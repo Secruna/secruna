@@ -4,12 +4,13 @@
 package parse
 
 import (
+	"bytes"
 	"context"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/hostclass"
 	"github.com/secruna/secruna/internal/scan/model"
@@ -115,7 +116,8 @@ type mcpDialect struct {
 
 // values converts env or headers. With outcomes (a privacy-restricted file,
 // §2.9) each value is already the outcome form and is not checked again
-// under its key name. An unknown outcome is Unknown. A secret outcome form
+// under its key name. An unknown outcome, and anything that is not a complete
+// string in an outcome form, is Unknown. A secret outcome form
 // <secret:p> is itself flagged by secrets.Detect, so it stays a probe (rules
 // see a secret) whose pattern is not p: the model has no constructor of a
 // probe from a summary yet (known follow-up).
@@ -125,13 +127,20 @@ func values(n *Node, outcomes bool) model.Value {
 	}
 	members := make([]model.Member, len(n.Members))
 	for i, m := range n.Members {
-		v := model.NewString(m.Value.String, "", loc(m.Value))
-		if m.Value.String == (Outcome{Kind: OutcomeUnknown}).form() {
-			v = model.NewUnknown(reasonUnparsed, loc(m.Value))
+		v := model.NewUnknown(reasonUnparsed, loc(m.Value))
+		if s, ok := plainString(m.Value); ok && isKnownOutcome(s) {
+			v = model.NewString(s, "", loc(m.Value))
 		}
 		members[i] = model.Member{Key: m.Name, Value: v}
 	}
 	return model.NewMap(members, loc(n))
+}
+
+// isKnownOutcome reports whether s is the form of an outcome other than
+// unknown.
+func isKnownOutcome(s string) bool {
+	return s == (Outcome{Kind: OutcomeReference}).form() || s == (Outcome{Kind: OutcomeNotSecret}).form() ||
+		(strings.HasPrefix(s, "<secret:") && strings.HasSuffix(s, ">"))
 }
 
 func dialectOf(client string) mcpDialect {
@@ -170,6 +179,19 @@ type mcpGroup struct {
 	bad     []*Node
 }
 
+// privacyRestricted reports whether f is read with the privacy reader of
+// §2.9: its discovery row restricts the keys, or it is a ~/.claude.json,
+// whatever its client label.
+func privacyRestricted(f FileInput) bool {
+	return len(f.Keys) > 0 || isClaudeJSONPath(f.Path)
+}
+
+// isClaudeJSONPath reports whether the last element of p, after a / or a \,
+// is .claude.json in any case (Windows and macOS ignore case).
+func isClaudeJSONPath(p string) bool {
+	return strings.EqualFold(p[strings.LastIndexAny(p, `/\`)+1:], ".claude.json")
+}
+
 // ModelMCPFile builds one mcp_server node per MCP entry of one client file
 // of scan-engine §8.1: mcpServers.<name> of the Claude Code, Cursor,
 // Copilot runtime and Claude Desktop files, servers.<name> of VS Code,
@@ -185,7 +207,7 @@ func ModelMCPFile(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Conte
 }
 
 func modelMCPFile(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Context, evidence bool) Produced {
-	restricted := f.Client == ClientClaudeCode && path.Base(f.Path) == ".claude.json"
+	restricted := privacyRestricted(f)
 	unparsed := func(diags []Diagnostic) Produced {
 		return Produced{Diagnostics: diags, Unparsed: []Unparsed{{Unit: u.ID, Path: f.Path, Kinds: []string{KindMCPServer}}}}
 	}
@@ -227,10 +249,11 @@ func modelMCPFile(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Conte
 	return out
 }
 
-// mcpRoot parses a client file into the tree type of the JSON parser.
+// mcpRoot parses a client file into the tree type of the JSON parser. A
+// ~/.claude.json is read with the privacy reader whatever the caller says.
 func mcpRoot(ctx context.Context, in Input, format string, restricted bool) (*Node, []Diagnostic) {
 	switch {
-	case restricted:
+	case restricted || isClaudeJSONPath(in.Path):
 		r, diags := ClaudeJSON(ctx, in)
 		if r == nil {
 			return nil, diags
@@ -241,7 +264,7 @@ func mcpRoot(ctx context.Context, in Input, format string, restricted bool) (*No
 		if doc == nil {
 			return nil, diags
 		}
-		return tomlNode(doc.Root, ""), diags
+		return tomlNode(doc.Root, "", tomlOffsets(in.Data)), diags
 	}
 	tree, diags := JSONC(ctx, in)
 	if tree == nil {
@@ -253,6 +276,7 @@ func mcpRoot(ctx context.Context, in Input, format string, restricted bool) (*No
 // mcpGroups returns the server objects of a file with the entries that are
 // objects, or the first container that is present and not an object.
 func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]mcpGroup, *Node) {
+	restricted = restricted || privacyRestricted(f)
 	key, nested := "mcpServers", ""
 	switch {
 	case restricted:
@@ -301,21 +325,26 @@ func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]m
 
 // tomlNode converts a TOML value to the tree type of the JSON parser, so that
 // one mapping serves every client file. Integers and floats keep their
-// literal without underscores; date-times become strings.
-func tomlNode(v *TOMLValue, ptr string) *Node {
-	at := Position{Line: v.Span.Start.Line, Column: v.Span.Start.Column}
-	n := &Node{Pointer: ptr, Start: at, End: Position{Line: v.Span.End.Line, Column: v.Span.End.Column}}
+// literal without underscores; date-times become strings. No string is
+// Truncated: the TOML parser never cuts one. A member name starts where the
+// span of its value does; its end is not known.
+func tomlNode(v *TOMLValue, ptr string, offset func(TOMLPos) int) *Node {
+	n := &Node{
+		Pointer: ptr, StartOffset: offset(v.Span.Start), EndOffset: offset(v.Span.End),
+		Start: Position{Line: v.Span.Start.Line, Column: v.Span.Start.Column},
+		End:   Position{Line: v.Span.End.Line, Column: v.Span.End.Column},
+	}
 	switch v.Kind {
 	case TOMLTable:
 		n.Kind = KindObject
 		for _, m := range v.Members {
-			start := Position{Line: m.Value.Span.Start.Line, Column: m.Value.Span.Start.Column}
-			n.Members = append(n.Members, Member{Name: m.Name, NameStart: start, Value: tomlNode(m.Value, ptr+"/"+pointerToken(m.Name))})
+			c := tomlNode(m.Value, ptr+"/"+pointerToken(m.Name), offset)
+			n.Members = append(n.Members, Member{Name: m.Name, NameStartOffset: c.StartOffset, NameStart: c.Start, Value: c})
 		}
 	case TOMLArray:
 		n.Kind = KindArray
 		for i, e := range v.Elems {
-			n.Elements = append(n.Elements, tomlNode(e, ptr+"/"+strconv.Itoa(i)))
+			n.Elements = append(n.Elements, tomlNode(e, ptr+"/"+strconv.Itoa(i), offset))
 		}
 	case TOMLBool:
 		n.Kind, n.Bool = KindBool, v.Text == "true"
@@ -325,6 +354,61 @@ func tomlNode(v *TOMLValue, ptr string) *Node {
 		n.Kind, n.String = KindString, v.Text
 	}
 	return n
+}
+
+// tomlMark is a position of a TOML file with its byte offset.
+type tomlMark struct {
+	pos TOMLPos
+	off int
+}
+
+// next returns the mark one code point further, counting as tomlCursor does.
+func (m tomlMark) next(data []byte) tomlMark {
+	r, size := utf8.DecodeRune(data[m.off:])
+	m.off += size
+	if m.pos.Column++; r == '\n' {
+		m.pos = TOMLPos{Line: m.pos.Line + 1, Column: 1}
+	}
+	return m
+}
+
+// tomlMarkStep is the number of code points between two kept marks.
+const tomlMarkStep = 1024
+
+// tomlOffsets returns the function that converts a position of the TOML
+// parser to the byte offset in data as read, a byte order mark included; the
+// zero position has offset 0. The values of a tree are not in source order,
+// so marks bound the walk of every conversion.
+func tomlOffsets(data []byte) func(TOMLPos) int {
+	text := bytes.TrimPrefix(data, []byte(bom))
+	var marks []tomlMark
+	m := tomlMark{pos: TOMLPos{Line: 1, Column: 1}}
+	for i := 0; m.off < len(text); i++ {
+		if i%tomlMarkStep == 0 {
+			marks = append(marks, m)
+		}
+		m = m.next(text)
+	}
+	return func(p TOMLPos) int {
+		after, _ := slices.BinarySearchFunc(marks, p, func(m tomlMark, p TOMLPos) int {
+			if m.pos.before(p) || m.pos == p {
+				return -1
+			}
+			return 1
+		})
+		if after == 0 {
+			return 0
+		}
+		m := marks[after-1]
+		for m.off < len(text) && m.pos.before(p) {
+			m = m.next(text)
+		}
+		return len(data) - len(text) + m.off
+	}
+}
+
+func (p TOMLPos) before(q TOMLPos) bool {
+	return p.Line < q.Line || (p.Line == q.Line && p.Column < q.Column)
 }
 
 // codexNames returns the variable names of a Codex entry (difference D-13):
@@ -530,8 +614,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 	fields := []model.Member{
 		{Key: "name", Value: name},
 		{Key: "server", Value: name},
-		// No key name: a long pointer would read as the keyed literal key=….
-		{Key: "key", Value: model.NewString(e.Pointer, "", none)},
+		{Key: "key", Value: keyValue(e.Pointer)},
 		{Key: "transport", Value: transport},
 		{Key: "command", Value: scalar(cmd, "command")},
 		{Key: "command_line", Value: line},
@@ -577,6 +660,25 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		model.Member{Key: "approval", Value: approvalOf(e, d)},
 		model.Member{Key: "enabled", Value: enabledOf(e, d)},
 	)
+}
+
+// keyValue is the key field: the pointer of an entry, or the probe of the
+// first name in it that is a secret under the key name "key". The names are
+// checked one by one, because a long pointer of plain names would read as the
+// keyed literal key=…. The path in /projects/<path> is only checked without a
+// key name: it is a directory, and readers of local entries need it.
+func keyValue(ptr string) model.Value {
+	for i, tok := range strings.Split(ptr, "/") {
+		if i == 2 && strings.HasPrefix(ptr, "/projects/") {
+			continue
+		}
+		name := strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		v := model.NewString(name, "key", model.Loc{})
+		if _, ok := v.Secret(); ok {
+			return v
+		}
+	}
+	return model.NewString(ptr, "", model.Loc{})
 }
 
 // launchFields returns launch_id, pinned, package and auto_yes (-y or --yes

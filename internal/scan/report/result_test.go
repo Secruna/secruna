@@ -110,6 +110,19 @@ func TestMultiClientResult(t *testing.T) {
 		}
 	}
 
+	// Written from the rules and the one gap of skeletonInput (SCN-702 not
+	// assessed for ~/.bashrc), not from the output.
+	statuses := map[string]string{
+		"ASI01": "not_assessed", "ASI02": "partially_assessed", "ASI03": "partially_assessed", "ASI04": "not_assessed",
+		"ASI05": "assessed", "ASI06": "assessed", "ASI07": "not_assessed", "ASI08": "not_assessed",
+		"ASI09": "not_assessed", "ASI10": "not_assessed",
+	}
+	for id, status := range statuses {
+		if got := doc.Coverage[id].Status; got != status {
+			t.Errorf("%s status = %q, want %q", id, got, status)
+		}
+	}
+
 	want := CoverageEntry{
 		Name: "ASI02", Status: "partially_assessed", Rules: []string{"SCN-702"}, RulesNotAssessed: []string{"SCN-702"}, Findings: 1,
 	}
@@ -312,5 +325,41 @@ func TestHomeMCPCommandUsesBasename(t *testing.T) {
 	}
 	if out := render(t, in); strings.Contains(string(out), "/tmp/x") {
 		t.Error("host path escaped into JSON")
+	}
+}
+
+// TestWorkflowSecretNames: an agent job lists the secrets the agent gets,
+// its model credential included, and those the job can reach; never
+// GITHUB_TOKEN, and never those of a job without an agent.
+func TestWorkflowSecretNames(t *testing.T) {
+	data := []byte(`on: push
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - run: ./deploy
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+        env:
+          OTHER: ${{ secrets.OTHER }}
+`)
+	p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: acmeUnit, Kind: "repository", OS: "linux", Mode: "local"}, parse.FileInput{
+		Path: ".github/workflows/a.yml", Client: "github-actions", Scope: model.ScopeProject, Format: "yaml", Size: int64(len(data)), Data: data,
+	}, parse.StepInput{})
+	got, _ := workflows(p.Nodes)
+	if len(got) != 1 {
+		t.Fatalf("%d workflows, want 1", len(got))
+	}
+	want := []agentJobJSON{{Job: "agent", Agents: []string{"anthropics/claude-code-action"}, SecretNames: []string{"ANTHROPIC_API_KEY", "DEPLOY_TOKEN"}}}
+	if diff := cmp.Diff(want, got[0].AgentJobs); diff != "" {
+		t.Errorf("agent jobs (-want +got):\n%s", diff)
 	}
 }

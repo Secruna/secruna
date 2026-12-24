@@ -1149,6 +1149,8 @@ var (
 	environmentName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	onBlockForm     = regexp.MustCompile(`^(on|"on"|'on'|true)\s*:$`)
 	releaseTrigger  = regexp.MustCompile(`^  (push|workflow_dispatch):$`)
+	// A job-level uses:, or in any spelling and indentation one that names a workflow file.
+	remoteJobUses = regexp.MustCompile(`^    uses:\s*["']?[^\s"'.]|(^|[\s{,])["']?uses["']?\s*:\s*["']?[^\s"'.]\S*/\.github/workflows/`)
 )
 
 // jobEnvironment is the environment: key of one job. The name is empty when
@@ -1222,7 +1224,11 @@ func eachPair(node *yaml.Node, visit func(key, value *yaml.Node)) {
 // Secruna/release-workflows only (signer), in the workflow that signs, which
 // starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
-// mapping indented by two spaces. Anything else is a violation. checkDispatch
+// mapping indented by two spaces. Outside release.yml, a job that calls a
+// reusable workflow of another repository (whose environment: would resolve
+// in this repository) is refused as well; the one
+// exception is the call of the rehearsal signer at a commit in RehearsalFile,
+// which rule W16 confines. Anything else is a violation. checkDispatch
 // confines a dispatch to the channel jobs.
 func checkEnvironment(lines []string, environments []jobEnvironment, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	for _, environment := range environments {
@@ -1239,6 +1245,13 @@ func checkEnvironment(lines []string, environments []jobEnvironment, onLines map
 	for index, raw := range lines {
 		number := index + 1
 		line := strings.TrimRight(stripComment(raw), " \t")
+
+		call := jobCall.FindStringSubmatch(line)
+		rehearsal := base == RehearsalFile && call != nil && rehearsalTarget.MatchString(call[1])
+
+		if base != "release.yml" && !rehearsal && remoteJobUses.MatchString(line) {
+			report(number, RuleEnvironment, "a reusable workflow of another repository may name the environment release, which resolves here: call only ./.github/workflows/ files")
+		}
 
 		if base != "release.yml" || !onLines[number] || line == "" {
 			continue

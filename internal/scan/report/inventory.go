@@ -95,6 +95,35 @@ func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) 
 	return inv, skipped, unknown
 }
 
+// scrubMCP replaces the host roots in the text that a user chose for a server
+// (its name, launcher and package) and restores the order of
+// MCPInventory, which must not depend on a host path.
+func (in Input) scrubMCP(records []MCPServerRecord) {
+	pm := in.Paths
+	for i := range records {
+		r := &records[i]
+		if in.keepsText(r.Unit, r.Scope) {
+			continue
+		}
+
+		r.Name, r.Key, r.Command = pm.scrub(r.Name), pm.scrubKey(r.Key), pm.scrub(r.Command)
+		if p := r.Package; p != nil {
+			p.Name, p.Coordinate = pm.scrub(p.Name), pm.scrub(p.Coordinate)
+			if p.Version != nil {
+				*p.Version = pm.scrub(*p.Version)
+			}
+		}
+	}
+
+	slices.SortFunc(records, func(a, b MCPServerRecord) int {
+		return cmp.Or(
+			strings.Compare(a.Unit, b.Unit), strings.Compare(a.Client, b.Client), strings.Compare(a.Scope, b.Scope),
+			strings.Compare(a.Name, b.Name), strings.Compare(a.ConfigPath, b.ConfigPath), strings.Compare(a.Key, b.Key),
+			strings.Compare(a.LaunchID, b.LaunchID), strings.Compare(a.EntrySHA256, b.EntrySHA256),
+		)
+	})
+}
+
 // clients groups the files and the node files by (unit, client, scope). A
 // client carries a version only when a file of it carries one detected
 // with --detect-versions (version_source detect_versions).
@@ -146,9 +175,12 @@ func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
 // workflows lists the workflows that have at least one job with an agent
 // step whose is_agent is true (scan-engine §4.10). A step whose
 // is_agent is unknown names no agent here; its job is returned in unknown.
+// secret_names holds the secrets the job can reach and those its agent steps
+// reference: reachable_secrets leaves out the model credential of the agent,
+// which the inventory shows.
 func workflows(nodes []model.Node) (out []workflowJSON, unknown []jobRef) {
 	str := func(n model.Node, k string) string { s, _ := nodeField(n, k).Str(); return s }
-	agents := map[jobRef][]string{}
+	agents, stepSecrets := map[jobRef][]string{}, map[jobRef][]string{}
 
 	for _, s := range nodes {
 		if s.Kind != "step" {
@@ -161,6 +193,7 @@ func workflows(nodes []model.Node) (out []workflowJSON, unknown []jobRef) {
 		if id, ok := agent.Str(); ok && isAgent {
 			k := jobRef{s.Unit, s.File, str(s, "job")}
 			agents[k] = append(agents[k], id)
+			stepSecrets[k] = append(stepSecrets[k], stringItems(nodeField(s, "secrets_referenced"))...)
 		}
 	}
 
@@ -190,11 +223,15 @@ func workflows(nodes []model.Node) (out []workflowJSON, unknown []jobRef) {
 				byFile[k] = &workflowJSON{AgentJobs: []agentJobJSON{}}
 			}
 
+			secrets := append(stringItems(nodeField(n, "reachable_secrets")), stepSecrets[job]...)
+			secrets = slices.DeleteFunc(secrets, func(s string) bool { return strings.EqualFold(s, "GITHUB_TOKEN") })
+			slices.Sort(secrets)
+
 			byFile[k].AgentJobs = append(byFile[k].AgentJobs, agentJobJSON{
 				Job:         job.job,
 				Agents:      slices.Compact(slices.Sorted(slices.Values(agents[job]))),
 				Permissions: jobPermissions(nodeField(n, "permissions_effective")),
-				SecretNames: stringItems(nodeField(n, "reachable_secrets")),
+				SecretNames: slices.Compact(secrets),
 			})
 		}
 	}

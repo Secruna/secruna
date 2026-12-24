@@ -16,16 +16,18 @@ func denied(variable string) Diagnostic {
 }
 
 // TestHomeAtVolumeRoot: a home directory that is the root of a volume, as in
-// some containers, stays an absolute path and is the parent of every root.
+// some containers, stays an absolute path and is the parent of every root, but
+// it is not the "~" prefix, so that paths below it keep their absolute form
+// (TestRootHome).
 func TestHomeAtVolumeRoot(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		goos, home, wantHome, claude, in, logical string
 	}{
-		{"linux", "/", "/", "/.claude", "/.claude/settings.json", "~/.claude/settings.json"},
-		{"linux", "//", "/", "/.claude", "/", "~"},
-		{"windows", `C:\`, `C:\`, `C:\.claude`, `c:\.claude\settings.json`, "~/.claude/settings.json"},
-		{"windows", `C:/`, `C:/`, `C:\.claude`, `C:\`, "~"},
+		{"linux", "/", "/", "/.claude", "/.claude/settings.json", "/.claude/settings.json"},
+		{"linux", "//", "/", "/.claude", "/", "/"},
+		{"windows", `C:\`, `C:\`, `C:\.claude`, `c:\.claude\settings.json`, "c:/.claude/settings.json"},
+		{"windows", `C:/`, `C:/`, `C:\.claude`, `C:\`, "C:/"},
 		{"windows", `C:\`, `C:\`, `C:\.claude`, `D:\x`, "D:/x"},
 		{"windows", `C:\`, `C:\`, `C:\.claude`, `C:x`, "C:x"},
 	}
@@ -105,7 +107,7 @@ func TestDeniedDirectoryHasItsOwnDiagnostic(t *testing.T) {
 			map[string]string{"CODEX_HOME": "/srv/locked/codex"},
 			nil,
 			[]string{"/srv/locked/codex"},
-			[]Root{active(RootCursorCLI, defCursor, "")},
+			[]Root{{Name: RootCursorCLI, Dir: defCursor}},
 			[]Diagnostic{denied("CODEX_HOME")},
 		},
 		{
@@ -113,7 +115,7 @@ func TestDeniedDirectoryHasItsOwnDiagnostic(t *testing.T) {
 			map[string]string{"XDG_CONFIG_HOME": "/srv/locked"},
 			nil,
 			[]string{"/srv/locked"},
-			[]Root{active(RootCursorCLI, defCursor, "")},
+			[]Root{{Name: RootCursorCLI, Dir: defCursor}},
 			[]Diagnostic{denied("XDG_CONFIG_HOME")},
 		},
 		{
@@ -121,7 +123,7 @@ func TestDeniedDirectoryHasItsOwnDiagnostic(t *testing.T) {
 			map[string]string{"XDG_CONFIG_HOME": "/srv/xdg"},
 			[]string{"/srv/xdg"},
 			[]string{"/srv/xdg/cursor"},
-			[]Root{active(RootCursorCLI, defCursor, "")},
+			[]Root{{Name: RootCursorCLI, Dir: defCursor}},
 			[]Diagnostic{denied("XDG_CONFIG_HOME")},
 		},
 		{

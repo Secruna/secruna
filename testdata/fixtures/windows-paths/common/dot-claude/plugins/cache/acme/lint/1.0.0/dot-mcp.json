@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "plugin-docs": {
+      "type": "http",
+      "url": "http://mcp.example.com/mcp"
+    },
+    "acme-lint": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@acme/lint-server@2.0.0"
+      ]
+    }
+  }
+}

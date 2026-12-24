@@ -157,9 +157,13 @@ secruna status --format json
 ```
 
 `status` defaults to table output; JSON has schema `secruna.status/v1`. On an enrolled device it reports the
-upload mode and source, last recorded attempt (`sent`, `queued` or `failed`) and queued count. Sources currently
-read by the CLI are `default`, `user` and `unreadable`; the format also defines `organisation` and `managed`,
-whose configuration sources are not yet connected in this build. Unavailable queue state is `not assessed`.
+enrolment, the last sync, the upload mode and source, the last recorded attempt (`sent`, `queued` or `failed`) and
+the queued count. After an attempt that was not sent it also shows the last sent upload (`last_sent` in JSON); the
+device-state report to Control carries only a sent upload. The source is `default`, `user`, `organisation` or
+`managed` (`lock_settings` of the configuration your IT department deploys). A stored `off` still stops automatic
+uploads under `lock_settings`, and `status` then shows `off (your setting)`. Unavailable queue state is
+`not assessed`; when another state file or `config.yaml` cannot be read, `status` exits 3 and names what was not
+assessed. On a device that is not enrolled it prints `not enrolled`.
 
 The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
 (`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;

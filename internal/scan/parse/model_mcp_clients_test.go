@@ -44,6 +44,7 @@ func mcpClientCases() []mcpClientCase {
 			{"dot-mcp.json", ".mcp.json", "claude-code", "json", model.ScopeProject},
 			{"dot-claude.json", "~/.claude.json", "claude-code", "json", model.ScopeUser},
 			{"managed-mcp.json", "/etc/claude-code/managed-mcp.json", "claude-code", "json", model.ScopeManaged},
+			{"plugin-mcp.json", "~/.claude/plugins/acme-tools/.mcp.json", "claude-code", "json", model.ScopeUser},
 		}},
 		{"claude-code-plugin", []mcpClientFile{
 			{"plugin-mcp.json", "~/.claude/plugins/cache/acme/tools/1.0.0/.mcp.json", "claude-code", "json", model.ScopeUser},
@@ -60,6 +61,7 @@ func mcpClientCases() []mcpClientCase {
 		{"copilot", []mcpClientFile{
 			{"user-mcp-config.json", "~/.copilot/mcp-config.json", "copilot", "json", model.ScopeUser},
 			{"repo-mcp.json", ".github/mcp.json", "copilot", "json", model.ScopeProject},
+			{"dot-mcp.json", ".mcp.json", "copilot", "json", model.ScopeProject},
 		}},
 		{"vscode", []mcpClientFile{
 			{"project-mcp.json", ".vscode/mcp.json", "vscode", "jsonc", model.ScopeProject},
@@ -236,6 +238,178 @@ func TestModelMCPClaudeJSONOutcomes(t *testing.T) {
 	}
 	if tracker.Scope != model.ScopeLocal {
 		t.Errorf("projects entry scope %s, want local", tracker.Scope)
+	}
+}
+
+// TestModelMCPClaudeJSONSelection: the privacy reader is chosen for a
+// ~/.claude.json whatever the separator, case or client label, and for any
+// file whose discovery row restricts its keys. Fail closed: a
+// raw env value never reaches the model.
+func TestModelMCPClaudeJSONSelection(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"mcpServers":{"a":{"command":"x","env":{"K":"acme-plain-value"}}},"other":"not-kept"}`)
+	for _, f := range []FileInput{
+		{Path: `C:\Users\alice\.claude.json`, Client: ClientClaudeCode},
+		{Path: "~/.CLAUDE.JSON", Client: ClientClaudeCode},
+		{Path: "~/.claude.json", Client: ""},
+		{Path: "~/state.json", Client: ClientClaudeCode, Keys: []string{"mcpServers", "projects"}},
+	} {
+		t.Run(f.Path, func(t *testing.T) {
+			t.Parallel()
+			f.Format, f.Scope, f.Data = "json", model.ScopeUser, data
+			p := ModelMCPFile(context.Background(), UnitInput{ID: "user", Kind: "user"}, f, mcpid.Context{})
+			if len(p.Nodes) != 1 {
+				t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+			}
+			if !p.Nodes[0].PrivacyRestricted {
+				t.Error("not privacy_restricted")
+			}
+			if s, _ := resolveOne(t, p.Nodes[0], "/env/K").Str(); s != "<not_secret>" {
+				t.Errorf("env K = %q, want the outcome", s)
+			}
+		})
+	}
+}
+
+// TestModelMCPOutcomeValuesFailClosed: an env or headers member of a
+// restricted file that is not a complete string in an outcome form is
+// Unknown, never a known value.
+func TestModelMCPOutcomeValuesFailClosed(t *testing.T) {
+	t.Parallel()
+	str := func(s string, cut bool) *Node { return &Node{Kind: KindString, String: s, Truncated: cut} }
+	in := &Node{Kind: KindObject, Members: []Member{
+		{Name: "number", Value: &Node{Kind: KindNumber, Number: "1"}},
+		{Name: "object", Value: &Node{Kind: KindObject}},
+		{Name: "truncated", Value: str("<not_secret>", true)},
+		{Name: "raw", Value: str("acme-plain-value", false)},
+		{Name: "empty", Value: str("", false)},
+		{Name: "reference", Value: str("<reference>", false)},
+		{Name: "not_secret", Value: str("<not_secret>", false)},
+	}}
+	got := map[string]string{}
+	for _, m := range values(in, true).Members() {
+		s, ok := m.Value.Str()
+		if m.Value.IsUnknown() {
+			s, ok = "unknown", true
+		}
+		if !ok {
+			s = m.Value.String()
+		}
+		got[m.Key] = s
+	}
+	want := map[string]string{
+		"number": "unknown", "object": "unknown", "truncated": "unknown", "raw": "unknown", "empty": "unknown",
+		"reference": "<reference>", "not_secret": "<not_secret>",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("values (-want +got):\n%s", diff)
+	}
+}
+
+// TestModelMCPTOMLLocations: a Codex value carries the byte span of its
+// key-value pair in the file as read (BOM included), and the server name its
+// key's start, so that a finding on the oauth.client_secret probe has an
+// end position.
+func TestModelMCPTOMLLocations(t *testing.T) {
+	t.Parallel()
+	data := expandSecretTemplates(t, []byte("\xEF\xBB\xBF# é\n[mcp_servers.billing]\nurl = \"https://mcp.example.com\"\n"+
+		"[mcp_servers.billing.oauth]\nclient_secret = \"{{secret:github_token:1}}\"\n"))
+	p := produceMCPFile(mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}, data)
+	if len(p.Nodes) != 1 {
+		t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+	}
+	n := p.Nodes[0]
+	for _, c := range []struct{ ptr, want string }{
+		{"/url", `url = "https://mcp.example.com"`},
+		{"/oauth/client_secret", `client_secret = "` + syntheticSecret + `"`},
+	} {
+		l := resolveOne(t, n, c.ptr).Loc()
+		if l.Offset <= 0 || l.End <= l.Offset || l.End > len(data) || string(data[l.Offset:l.End]) != c.want {
+			t.Errorf("%s loc %+v, want the span of %q", c.ptr, l, c.want)
+		}
+	}
+	if _, ok := resolveOne(t, n, "/oauth/client_secret").Secret(); !ok {
+		t.Error("client_secret is not a probe")
+	}
+	if l := field(t, n, "name").Loc(); l.Line != 2 || !bytes.HasPrefix(data[l.Offset:], []byte("mcp_servers.billing]")) {
+		t.Errorf("name loc %+v, want the header key", l)
+	}
+}
+
+// TestTOMLOffsets: the offset of every position tomlCursor gives is the
+// offset it came from, also past several marks, on long lines and out of
+// source order; the zero position has offset 0.
+func TestTOMLOffsets(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("é", 3*tomlMarkStep) + "\r\n" + strings.Repeat("a = 1\n", tomlMarkStep) + "# ü"
+	for _, prefix := range []string{"", bom} {
+		offset := tomlOffsets([]byte(prefix + text))
+		c := tomlCursor{data: []byte(text), line: 1, col: 1}
+		var offs []int
+		for off := range text {
+			offs = append(offs, off)
+		}
+		offs = append(offs, len(text))
+		at := make([]TOMLPos, len(offs))
+		for i, off := range offs {
+			at[i] = c.at(off)
+		}
+		for i := len(offs) - 1; i >= 0; i-- {
+			if got := offset(at[i]); got != len(prefix)+offs[i] {
+				t.Fatalf("offset(%v) = %d, want %d", at[i], got, len(prefix)+offs[i])
+			}
+		}
+		if got := offset(TOMLPos{}); got != 0 {
+			t.Errorf("offset of the zero position = %d, want 0", got)
+		}
+	}
+}
+
+// TestModelMCPCopilotLocalLaunchID: Copilot type local is stdio, and the same
+// server in Copilot's and Claude Code's .mcp.json has one launch_id.
+func TestModelMCPCopilotLocalLaunchID(t *testing.T) {
+	t.Parallel()
+	copilot := mcpNode(t, mcpCase(t, "copilot"), ".mcp.json", "files")
+	claude := mcpNode(t, mcpCase(t, "claude-code"), ".mcp.json", "files")
+	if s, _ := field(t, copilot, "transport").Str(); s != "stdio" {
+		t.Errorf("copilot transport %q, want stdio", s)
+	}
+	a, _ := field(t, copilot, "launch_id").Str()
+	b, _ := field(t, claude, "launch_id").Str()
+	if !strings.HasPrefix(a, "sl1:") || a != b {
+		t.Errorf("launch_id %q and %q, want one sl1: id", a, b)
+	}
+}
+
+// TestModelMCPKeyNameDetection: the key pointer is checked under the key name
+// "key" segment by segment, so a server name that only a keyed pattern finds
+// makes key a probe, while a long pointer of plain names does not.
+// The project path of a local entry never makes one: it is a directory.
+func TestModelMCPKeyNameDetection(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		probe bool
+	}{
+		{"Zx9Qw3Er7Ty1Ui5Op2As8Df4Gh6Jk0LmNb", true},
+		{"acme-issue-tracker-search-and-files-server", false},
+	} {
+		data := []byte(`{"mcpServers":{"` + c.name + `":{"command":"x"}}}`)
+		p := produceMCPFile(mcpClientFile{path: ".cursor/mcp.json", client: "cursor", format: "json", scope: model.ScopeProject}, data)
+		if len(p.Nodes) != 1 {
+			t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+		}
+		if _, ok := field(t, p.Nodes[0], "key").Secret(); ok != c.probe {
+			t.Errorf("%s: key probe %v, want %v", c.name, ok, c.probe)
+		}
+	}
+	data := []byte(`{"projects":{"/home/alice/Zx9Qw3Er7Ty1Ui5Op2As8Df4Gh6Jk0LmNb":{"mcpServers":{"a":{"command":"x"}}}}}`)
+	p := produceMCPFile(mcpClientFile{path: "~/.claude.json", client: "claude-code", format: "json", scope: model.ScopeUser}, data)
+	if len(p.Nodes) != 1 {
+		t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+	}
+	if s, _ := field(t, p.Nodes[0], "key").Str(); s != "/projects/~1home~1alice~1Zx9Qw3Er7Ty1Ui5Op2As8Df4Gh6Jk0LmNb/mcpServers/a" {
+		t.Errorf("key of a local entry = %q, want its pointer", s)
 	}
 }
 

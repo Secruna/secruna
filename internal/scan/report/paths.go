@@ -28,8 +28,15 @@ type PathMap struct {
 	Vars  []VarRoot  // relocated configuration roots (scan-engine §2.4)
 	// System are the fixed absolute system paths of scan-engine §2.2, shown
 	// as they are, with "/" separators. A segment may hold "*", and a
-	// segment "**" stands for any directories.
+	// segment "**" stands for any directories; a trailing "/" lists a
+	// directory and everything below it.
 	System []string
+	// KeepProject keeps the text of project files as committed: it is the
+	// same on every machine, while a replaced root would depend on the home
+	// directory of the run (scan-engine §5.7). Paths, and the text of user,
+	// local and managed files, are still made logical. The final check for a
+	// host root anywhere in the result does not apply then.
+	KeepProject bool
 }
 
 // UnitRoot is the root directory of a repository unit.
@@ -154,7 +161,12 @@ func (m PathMap) isSystem(p string) bool {
 	segments := strings.Split(fold(p), "/")
 
 	return slices.ContainsFunc(m.System, func(s string) bool {
-		return matchSystem(strings.Split(fold(s), "/"), segments)
+		pattern := strings.Split(fold(s), "/")
+		if strings.HasSuffix(s, "/") {
+			pattern[len(pattern)-1] = "**" // a directory: everything below it
+		}
+
+		return matchSystem(pattern, segments)
 	})
 }
 
@@ -246,6 +258,12 @@ func (rs hostRoots) scrub(s string) string {
 
 	return s
 }
+
+// scrubKey is scrub for the key of a location (a JSON pointer).
+func (m PathMap) scrubKey(key string) string { return m.roots().scrubKey(key) }
+
+// escapePointer writes s as one JSON pointer segment.
+func escapePointer(s string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(s) }
 
 // scrubKey is scrub for a key: in a JSON pointer a host path is one segment
 // with "/" written as "~1", and "/" separates segments.
@@ -350,6 +368,11 @@ func (m PathMap) leaks(data []byte) bool {
 	roots, leaked := m.roots(), false
 	_, err := rewriteJSONStrings(data, func(name, s string) string {
 		leaked = leaked || roots.scrubMember(name, s) != s
+		// A root written as one JSON pointer segment ("/" as "~1") inside
+		// any other string.
+		for _, r := range roots {
+			leaked = leaked || !r.volume() && strings.Contains(s, escapePointer(r.abs))
+		}
 
 		return s
 	})

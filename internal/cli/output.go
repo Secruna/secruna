@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -106,7 +107,19 @@ func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.
 		return internalError(stderr, "the result is invalid")
 	}
 
-	plan, diags, code := render(sf, &res, sc, start, stdout, stderr)
+	// JUnit failures follow --fail-on, not --min-severity: its result is
+	// assembled the same way from the findings before the display filter.
+	junit := res
+	if slices.ContainsFunc(sf.outputs, func(o outputSpec) bool { return o.format == "junit" }) {
+		unfiltered := *sc
+		unfiltered.res.Findings, unfiltered.hidden = sc.junitFindings, 0
+
+		if junit, err = assemble(sf, &unfiltered, start, exit, rulesCount, b); err != nil {
+			return internalError(stderr, "the result is invalid")
+		}
+	}
+
+	plan, diags, code := render(sf, &res, &junit, sc, start, stdout, stderr)
 	if code != ExitOK {
 		return code
 	}
@@ -360,11 +373,7 @@ func (h scanHost) pathMap() report.PathMap {
 		}
 	}
 
-	for _, row := range discover.Table() {
-		if p := row.Path.For(runtime.GOOS); row.Base == discover.BaseSystem && row.NotRead == "" && p != "" {
-			pm.System = append(pm.System, p)
-		}
-	}
+	pm.System = systemPaths(runtime.GOOS)
 
 	return pm
 }
@@ -383,6 +392,23 @@ func (h scanHost) configRoots() []report.ConfigRoot {
 	}
 
 	return out
+}
+
+// systemPaths returns the directories of the managed files that discovery
+// reads on goos, each with a trailing slash. Their paths are the same on
+// every machine and are shown as they are.
+func systemPaths(goos string) []string {
+	var out []string
+
+	for _, row := range discover.Table() {
+		if p := row.Path.For(goos); row.Base == discover.BaseSystem && row.NotRead == "" && p != "" {
+			out = append(out, path.Dir(p)+"/")
+		}
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // inventoryClient returns the result schema's client id ($defs/client of
@@ -427,7 +453,9 @@ func setBaselined(res *schema.Result, s baseline.Summary) error {
 // render renders every output of the run into memory. It returns the
 // pending writes and the diagnostics of the SARIF renderer, or an exit
 // code: 2 for more SARIF runs than fit in one file, 3 for any other error.
-func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
+// junit is the result with the findings that --min-severity hides; only
+// the junit format reads it.
+func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
 	specs, topts := outputSpecs(sf, stdout)
 
 	var (
@@ -441,13 +469,14 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 			err  error
 		)
 
+		findings := res.Findings
+
 		switch o.format {
 		case "codequality":
 			data, err = report.RenderCodeQuality(*res)
 		case "junit":
-			junitResult := *res
-			junitResult.Findings = sc.junitFindings
-			data, err = report.RenderJUnit(junitResult, sc.junitRules)
+			findings = junit.Findings
+			data, err = report.RenderJUnit(*junit, sc.junitRules)
 		case "json":
 			data, err = report.RenderJSON(*res)
 		case "html":
@@ -491,7 +520,7 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 			return nil, nil, internalError(stderr, "the "+o.format+" output is invalid")
 		}
 
-		plan = append(plan, pending{path: o.file, out: report.Output{Format: o.format, Data: data, Findings: res.Findings}})
+		plan = append(plan, pending{path: o.file, out: report.Output{Format: o.format, Data: data, Findings: findings}})
 	}
 
 	return plan, diags, ExitOK

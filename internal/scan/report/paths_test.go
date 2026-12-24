@@ -9,6 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/pkg/mcpid"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -259,5 +264,151 @@ func TestMalformedEvidenceFailsClosed(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "/tmp/acme") {
 		t.Error("error echoed evidence content")
+	}
+}
+
+// TestScrubKey: a host root in a JSON pointer segment or a TOML key gets
+// its logical form; a pointer that only looks like a root stays.
+func TestScrubKey(t *testing.T) {
+	pm := homePaths()
+	pm.Vars = append(pm.Vars, VarRoot{Var: "ZDOTDIR", Root: "/app"})
+	for _, tc := range []struct{ in, want string }{
+		{"/projects/~1tmp~1x~1home~1src~1app/mcpServers/p", "/projects/~0~1src~1app/mcpServers/p"},
+		{"/projects/~1tmp~1x~1home/hooks/0", "/projects/~0/hooks/0"},
+		{"/projects/~1tmp~1x~1homeless/hooks/0", "/projects/~1tmp~1x~1homeless/hooks/0"},
+		{`projects."/tmp/x/home/src".trust_level`, `projects."~/src".trust_level`},
+		{"/app/env/A~1B~0C", "/app/env/A~1B~0C"},
+		{"", ""},
+	} {
+		if got := pm.scrubKey(tc.in); got != tc.want {
+			t.Errorf("scrubKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if !pm.leaks([]byte(`{"key":"/projects/~1tmp~1x~1home~1a"}`)) {
+		t.Error("guard accepted a host root in JSON pointer form")
+	}
+}
+
+// TestSystemDirectory: an entry of System with a trailing slash lists the
+// directory and what is below it, and nothing beside it.
+func TestSystemDirectory(t *testing.T) {
+	pm := PathMap{System: []string{"/etc/claude-code/"}}
+	for _, p := range []string{"/etc/claude-code", "/etc/claude-code/managed-settings.d/50-acme.json"} {
+		if got, err := pm.Logical(p); err != nil || got != p {
+			t.Errorf("Logical(%q) = %q, %v; want it as it is", p, got, err)
+		}
+	}
+	for _, p := range []string{"/etc/claude-code-x/a", "/etc/passwd", "/etc/claude-code/../passwd"} {
+		if _, err := pm.Logical(p); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Logical(%q): %v, want ErrInvalid", p, err)
+		}
+	}
+}
+
+// TestSuppressedFindingHasNoHostPath: a suppressed finding is shown with
+// the same logical paths as a reported one, related locations included.
+func TestSuppressedFindingHasNoHostPath(t *testing.T) {
+	in := homeFixture()
+	f := in.Findings[1]
+	f.Location.Key = "/projects/~1tmp~1x~1home~1src/hooks/0"
+	f.RelatedLocations = []schema.RelatedLocation{{Location: schema.Location{Path: "/tmp/x/home/.claude.json", Key: "/projects/~1tmp~1x~1home~1src"}}}
+	in.Findings = append(in.Findings[:1:1], in.Findings[2:]...)
+	in.Suppressed = []schema.Suppressed{{Finding: f, Suppression: schema.Suppression{Rule: f.RuleID, Reason: "accepted", Source: "repo"}}}
+
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.Suppressed[0].Finding
+	want := []schema.RelatedLocation{{Location: schema.Location{Path: "~/.claude.json", Key: "/projects/~0~1src"}}}
+	if diff := cmp.Diff(want, got.RelatedLocations); diff != "" {
+		t.Errorf("related locations (-want +got):\n%s", diff)
+	}
+	if got.Location.Path != "~/.zshrc" || got.Location.Key != "/projects/~0~1src/hooks/0" {
+		t.Errorf("location = %+v", got.Location)
+	}
+	if in.Suppressed[0].Finding.RelatedLocations[0].Path != "/tmp/x/home/.claude.json" {
+		t.Error("Assemble changed the caller's related locations")
+	}
+}
+
+// mcpNodes models one .mcp.json with the given servers.
+func mcpNodes(t *testing.T, unit string, scope model.Scope, path, servers string) []model.Node {
+	t.Helper()
+	data := []byte(`{"mcpServers":` + servers + `}`)
+	kind := "repository"
+	if unit == "user" {
+		kind = "user"
+	}
+	return parse.ModelMCPServers(t.Context(), parse.UnitInput{ID: unit, Kind: kind, OS: "linux"}, parse.FileInput{
+		Path: path, Client: "claude-code", Scope: scope, Format: "json", Size: int64(len(data)), Data: data,
+	}, mcpid.Context{Home: "/tmp/x/home"}).Nodes
+}
+
+func mcpNames(t *testing.T, in Input) (names, keys []string) {
+	t.Helper()
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	var inv inventoryJSON
+	if err := json.Unmarshal(res.Inventory, &inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range inv.MCPServers {
+		names, keys = append(names, r.Name), append(keys, r.Key)
+	}
+	return names, keys
+}
+
+// TestInventoryHostPathIsScrubbed: a server named by a host path does not
+// refuse the result, and the order follows the logical name.
+func TestInventoryHostPathIsScrubbed(t *testing.T) {
+	in := skeletonInput()
+	in.Paths = homePaths()
+	in.Nodes = mcpNodes(t, "user", model.ScopeUser, "/tmp/x/home/.mcp.json",
+		`{"/tmp/x/home/a":{"command":"acme"},"zed":{"command":"acme"}}`)
+	names, keys := mcpNames(t, in)
+	if diff := cmp.Diff([]string{"zed", "~/a"}, names); diff != "" {
+		t.Errorf("server names (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"/mcpServers/zed", "/mcpServers/~0~1a"}, keys); diff != "" {
+		t.Errorf("server keys (-want +got):\n%s", diff)
+	}
+}
+
+// TestKeepProjectText: with KeepProject, text of a committed file is kept,
+// so that every machine reports the same; text of a user file and paths
+// are still made logical.
+func TestKeepProjectText(t *testing.T) {
+	in := homeFixture()
+	in.Paths.KeepProject = true
+	in.Findings[1].Location.Key = "/projects/~1tmp~1x~1home~1a"
+	in.Nodes = append(mcpNodes(t, "user", model.ScopeUser, "/tmp/x/home/.mcp.json", `{"/tmp/x/home/a":{"command":"acme"}}`),
+		mcpNodes(t, acmeUnit, model.ScopeProject, "/tmp/x/repo/.mcp.json", `{"/tmp/x/home/a":{"command":"acme"}}`)...)
+
+	names, _ := mcpNames(t, in)
+	if diff := cmp.Diff([]string{"/tmp/x/home/a", "~/a"}, names); diff != "" {
+		t.Errorf("server names (-want +got):\n%s", diff)
+	}
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		switch f.RuleID {
+		case "SCN-101":
+			if f.Location.Path != ".claude/settings.json" || !strings.Contains(string(f.Evidence), "/tmp/x/repo/.claude/hooks/check.js") {
+				t.Errorf("project finding = %+v, evidence %s", f.Location, f.Evidence)
+			}
+		case "SCN-702":
+			if f.Location.Key != "/projects/~0~1a" || strings.Contains(f.Message, "/tmp/x") {
+				t.Errorf("user finding = %+v, message %q", f.Location, f.Message)
+			}
+		}
+	}
+	in.Findings[0].Location.Path = "/srv/elsewhere/AGENTS.md"
+	if _, err := Assemble(in); !errors.Is(err, ErrInvalid) {
+		t.Errorf("stray absolute path: %v, want ErrInvalid", err)
 	}
 }

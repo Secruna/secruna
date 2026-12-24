@@ -19,7 +19,7 @@ func TestScanCoreGate(t *testing.T) {
 		"valid", "missing-corpus", "missing-inventory", "missing-rules", "missing-cli-rules",
 		"missing-bombs", "missing-discovery-bombs", "no-test-files", "skipped-test",
 		"test-failed", "list-failed", "package-list-failed", "empty-fuzz", "no-fuzz-match", "fuzz-failed",
-		"too-few-fuzz", "fuzztime-override",
+		"too-few-fuzz", "fuzztime-override", "missing-fuzz-package",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
@@ -47,6 +47,8 @@ func TestScanCoreGate(t *testing.T) {
 				args[2] = "SCAN_CORE_FUZZ_MIN=3"
 			case "fuzztime-override":
 				args = append(args, "FUZZTIME=1s")
+			case "missing-fuzz-package":
+				args = append(args, "SCAN_CORE_FUZZ_PKGS=./internal/scan/... ./pkg/secrets ./pkg/mcpid")
 			}
 			cmd := exec.CommandContext(t.Context(), "make", args...)
 			cmd.Dir = dir
@@ -66,6 +68,8 @@ func TestScanCoreGate(t *testing.T) {
 				checkFuzzLogs(t, dir)
 			} else if err == nil {
 				t.Fatalf("broken driver %s accepted\n%s", scenario, out)
+			} else if scenario == "missing-fuzz-package" && !strings.Contains(string(out), "fuzz packages lack ./pkg/classify") {
+				t.Fatalf("missing fuzz package refused for another reason\n%s", out)
 			} else if scenario == "too-few-fuzz" && !strings.Contains(string(out), "scan-core: 2 fuzz targets, fewer than 3") {
 				t.Fatalf("too few fuzz targets refused for another reason\n%s", out)
 			}
@@ -95,6 +99,11 @@ set -eu
 mode=$SCAN_CORE_SCENARIO
 if [ "$1" = list ]; then
   [ "$mode" != package-list-failed ] || exit 1
+  # Every package that parses scanned text: the scan model classifies its
+  # command and hook nodes with pkg/classify.
+  for pkg in ./internal/scan/... ./pkg/secrets ./pkg/mcpid ./pkg/classify; do
+    case " $* " in *" $pkg "*) ;; *) echo "fuzz packages lack $pkg" >&2; exit 1 ;; esac
+  done
   echo example.test/parse
   echo example.test/secrets
   exit 0

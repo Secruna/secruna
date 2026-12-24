@@ -361,6 +361,10 @@ type segState struct {
 	row  *progRow  // the table row of the program, when it has one
 	ent  *entryRow // the entry that matched
 	p    parsed    // the words after the sub-command of ent
+	// added holds the normalised path of every (word, op, source, dir) that
+	// add recorded: a repeat adds the same PathRef, which segment drops
+	// anyway, so it is neither normalised nor stored again (64 KiB inputs).
+	added map[[4]string]string
 }
 
 // distinctArgs returns the words of the segment without repeats, for the
@@ -374,11 +378,19 @@ func (s *segState) distinctArgs() []string {
 
 // add records a path and returns its normalised form, empty when unresolved.
 func (s *segState) add(word, op, source string) string {
+	key := [4]string{word, op, source, s.dir}
+	if p, ok := s.added[key]; ok {
+		return p
+	}
 	ref := PathRef{Op: op, Source: source}
 	if p, exists, ok := s.c.sc.normalise(word, s.dir); ok {
 		ref.Path, ref.Exists = p, exists
 	}
 	s.res.Paths = append(s.res.Paths, ref)
+	if s.added == nil {
+		s.added = map[[4]string]string{}
+	}
+	s.added[key] = ref.Path
 	return ref.Path
 }
 
@@ -648,7 +660,7 @@ func (s *segState) raise(base Class) {
 	class := maxClass(base, t.wrapperFloor(e.Wrappers))
 	// The tests below hold when one word has a property; repeats add nothing.
 	args := s.distinctArgs()
-	words := slices.Clone(args)
+	words := append(make([]string, 0, len(args)+len(e.Source.Redirs)+len(e.Source.Assigns)), args...)
 	for _, r := range e.Source.Redirs {
 		words = append(words, r.Target)
 	}

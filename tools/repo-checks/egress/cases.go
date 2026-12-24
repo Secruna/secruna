@@ -169,22 +169,20 @@ func cases(command string) ([]invocation, error) {
 			probes = append(probes, p.Name)
 		}
 		return []invocation{{args: []string{"guard", "doctor"}, code: 1, await: "registration", programs: probes}}, nil
-	// trust, pause and except are not part of this build. Each case ends
-	// today in the usage refusal of `guard` and, once the command exists, in
-	// its refusal of a caller without a terminal: exit 2 either way. Only
-	// `except list` needs no person; it may then exit 0.
+	// Mutating commands must reach the noninteractive caller refusal. The
+	// group itself prints its own usage; list reads the empty fixture store.
 	case "guard trust":
-		return []invocation{{args: []string{"guard", "trust"}, code: 2}}, nil
+		return []invocation{{args: []string{"guard", "trust"}, code: 2, await: "secruna guard trust must be run by a person in an interactive terminal"}}, nil
 	case "guard pause":
-		return []invocation{{args: []string{"guard", "pause", "--for", "5m", "--reason", "egress"}, code: 2}}, nil
+		return []invocation{{args: []string{"guard", "pause", "--for", "5m", "--reason", "egress"}, code: 2, await: "secruna guard pause must be run by a person in an interactive terminal"}}, nil
 	case "guard except":
-		return []invocation{{args: []string{"guard", "except"}, code: 2}}, nil
+		return []invocation{{args: []string{"guard", "except"}, code: 2, await: "secruna guard except [command]"}}, nil
 	case "guard except add":
-		return []invocation{{args: []string{"guard", "except", "add"}, code: 2}}, nil
+		return []invocation{{args: []string{"guard", "except", "add"}, code: 2, await: "secruna guard except must be run by a person in an interactive terminal"}}, nil
 	case "guard except list":
-		return []invocation{{args: []string{"guard", "except", "list"}, code: 2, codes: []int{0}}}, nil
+		return []invocation{{args: []string{"guard", "except", "list"}, code: 0, await: "No active exceptions."}}, nil
 	case "guard except remove":
-		return []invocation{{args: []string{"guard", "except", "remove", "x_1"}, code: 2}}, nil
+		return []invocation{{args: []string{"guard", "except", "remove", "exc-00000001"}, code: 2, await: "secruna guard except must be run by a person in an interactive terminal"}}, nil
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
 	case otherInvocations:
