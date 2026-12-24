@@ -1,0 +1,3 @@
+{
+  "oauthAccount": { "accessToken": "{{secret:anthropic_key:1}}" }
+}

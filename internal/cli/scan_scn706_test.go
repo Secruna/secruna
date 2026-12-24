@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,10 +27,12 @@ import (
 // (rules.TestProductionBranchRules). The git index of tree.git-index.yaml is
 // written as the golden harness writes it; a case without one has no
 // readable index and must be not_assessed git_state_unknown with no finding.
-// Findings match expected.json (rule, severity, location, evidence subset;
-// an expected null must be present as null), carry secret.sha256_8 of an
-// expanded secret where a summary is expected, say that Scan does not replace a general secrets scanner, and the output
-// holds no eight-character window of an expanded secret.
+// Findings match expected.json (rule, severity, location, evidence; an
+// expected null must be present as null), hold no evidence field beyond the
+// rule's own (checkEvidenceFields), carry secret.sha256_8 of an expanded
+// secret where a summary is expected, say that Scan does not replace a
+// general secrets scanner, and the output holds no eight-character window of
+// an expanded secret.
 func TestScanSCN706(t *testing.T) {
 	bin := buildBinary(t)
 	const id = "SCN-706"
@@ -100,8 +103,11 @@ func TestScanSCN706(t *testing.T) {
 				if err := json.Unmarshal(want.Evidence, &wantEvidence); err != nil {
 					t.Fatal(err)
 				}
+				checkEvidenceFields(t, evidence)
 				for key, value := range wantEvidence {
-					if key == "severity_modifiers" {
+					// The engine omits an empty list of modifiers;
+					// checkEvidenceFields refuses any other.
+					if key == "severity_modifiers" && jsonEqual(value, []any{}) {
 						continue
 					}
 					// An expected null must be a present null: an absent
@@ -121,6 +127,28 @@ func TestScanSCN706(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkEvidenceFields: a finding holds exactly the evidence fields of the
+// rule and, in a secret summary, exactly the fields of the summary, so a field
+// that expected.json does not name cannot pass unseen. The rule changes no
+// severity: severity_modifiers is refused like any other field. git_tracked is
+// always true, because the rule reports tracked files only.
+func checkEvidenceFields(t *testing.T, evidence map[string]any) {
+	t.Helper()
+	if got, want := slices.Sorted(maps.Keys(evidence)), []string{"file", "git_tracked", "kind", "secret", "variable"}; !slices.Equal(got, want) {
+		t.Errorf("evidence fields = %v, want %v", got, want)
+	}
+	if evidence["git_tracked"] != true {
+		t.Errorf("evidence git_tracked = %v, want true", evidence["git_tracked"])
+	}
+	summary, ok := evidence["secret"].(map[string]any)
+	if !ok {
+		return
+	}
+	if got, want := slices.Sorted(maps.Keys(summary)), []string{"length", "pattern", "prefix4", "sha256_8"}; !slices.Equal(got, want) {
+		t.Errorf("secret summary fields = %v, want %v", got, want)
 	}
 }
 
