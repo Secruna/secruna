@@ -520,14 +520,14 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, exclude, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
+		sel, walk, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
 
-		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: walk.ExcludePaths, MaxFileBytes: walk.MaxFileBytes, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
 		if errors.Is(err, engine.ErrExcludePaths) {
-			_, _ = fmt.Fprintln(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds a malformed glob")
+			_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds more than %d entries, a glob longer than %d bytes or a malformed glob\n", discover.MaxExcludePaths, discover.MaxGlobBytes)
 			return sc, ExitUsage
 		}
 
@@ -718,10 +718,10 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 
 // selectRules loads the scan configuration of the unit at root ("" for no
 // repository) and applies the rule selection (scan-engine §4.12). It also
-// returns walk.exclude_paths of that configuration for the repository walk
-// (§2.5 step 4); root "" returns none, since only a repository is walked. An
-// invalid configuration or selection exits 2.
-func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, []string, int) {
+// returns the walk settings of that configuration for the repository walk
+// (§2.5 steps 4 and 7); root "" returns none, since only a repository is
+// walked. An invalid configuration or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, int) {
 	cfg := config.Default()
 
 	if sf.config != "" || root != "" {
@@ -739,10 +739,10 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 			var inv *config.InvalidError
 			if errors.As(err, &inv) {
 				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
-				return rules.Selected{}, nil, ExitUsage
+				return rules.Selected{}, config.Walk{}, ExitUsage
 			}
 
-			return rules.Selected{}, nil, internalError(stderr, "the scan configuration cannot be loaded")
+			return rules.Selected{}, config.Walk{}, internalError(stderr, "the scan configuration cannot be loaded")
 		}
 
 		cfg = c
@@ -754,7 +754,7 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		custom, err := customRules(root, cmp.Or(cfg.Rules.CustomDir, rules.CustomDir), all)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
-			return rules.Selected{}, nil, ExitUsage
+			return rules.Selected{}, config.Walk{}, ExitUsage
 		}
 		all = slices.Concat(all, custom)
 	}
@@ -765,19 +765,19 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
-		return rules.Selected{}, nil, ExitUsage
+		return rules.Selected{}, config.Walk{}, ExitUsage
 	}
 
 	for _, id := range sel.Deprecated {
 		warn(sf, stderr, "rule "+id+" is deprecated")
 	}
 
-	var exclude []string
+	var walk config.Walk
 	if root != "" {
-		exclude = cfg.Walk.ExcludePaths
+		walk = cfg.Walk
 	}
 
-	return sel, exclude, ExitOK
+	return sel, walk, ExitOK
 }
 
 // suppress applies the suppressions of the unit at root ("" for no

@@ -40,9 +40,10 @@ import (
 var ErrUsage = errors.New("engine: PATH cannot be scanned")
 
 // ErrExcludePaths is returned by Scan when an entry of Options.ExcludePaths
-// is not a glob the walker can compile. The caller reports a configuration
-// error and exits with code 2; the text never carries the pattern.
-var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds a malformed glob")
+// is not a glob the walker can compile, or the list exceeds a limit of the
+// walker. The caller reports a configuration error and exits with code 2; the
+// text never carries the pattern.
+var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds too many entries or a glob that is too long or malformed")
 
 // errResolve is the internal error of a PATH that exists and is a directory
 // but whose unit could not be resolved (an I/O or permission failure). Its
@@ -97,7 +98,9 @@ type Options struct {
 	Rules []*rules.Rule
 	// ExcludePaths is walk.exclude_paths of the unit's scan configuration:
 	// doublestar globs over unit-relative paths that the repository walk
-	// skips (scan-engine §2.5 step 4). The user unit ignores it.
+	// skips (scan-engine §2.5 step 4). A script, local action or reusable
+	// workflow that a scanned file runs is read even below an excluded path.
+	// The user unit ignores it.
 	ExcludePaths []string
 	// MaxFileBytes is walk.max_file_bytes of the unit's scan configuration:
 	// it lowers, never raises, the repository walk's file limit; 0 keeps the
