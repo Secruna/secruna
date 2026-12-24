@@ -98,7 +98,8 @@ func TestPrivateSigningDryRun(t *testing.T) {
 	fixture := "for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do printf 'acme %s\\n' \"$target\" > \"p_$target\" && tar -czf \"dist/release/secruna_0.1.0_${target}.tar.gz\" \"p_$target\"; done\nprintf 'acme windows\\n' > p_win && tar -czf dist/release/secruna_0.1.0_windows_amd64.zip p_win\n(cd dist/release && sha256sum secruna_0.1.0_*.tar.gz secruna_0.1.0_*.zip > checksums.txt)\n"
 	cmd := exec.CommandContext(t.Context(), "bash", "-euc", fixture+full[start:])
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "COSIGN_PASSWORD=", "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "HOME=" + dir}
+	// macOS keeps sha256sum in /sbin.
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/sbin:/usr/local/bin:/opt/homebrew/bin", "COSIGN_PASSWORD=", "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "HOME=" + dir}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("private signing dry run: %v\n%s", err, out)
