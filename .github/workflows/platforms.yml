@@ -766,7 +766,7 @@ jobs:
 
   report:
     name: report
-    needs: [plan, macos, windows, determinism, gate]
+    needs: [plan, macos, windows, determinism, guard_linux, guard_macos, keychain_macos, keychain_windows, gate]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -782,7 +782,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: >-
-          gh issue create --repo "$REPOSITORY" --label platform
-          --title "Weekly platforms run failed"
-          --body "The weekly run of platforms.yml failed on macOS or Windows: $RUN_URL"
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          DETERMINISM: ${{ needs.determinism.result }}
+          GUARD_LINUX: ${{ needs.guard_linux.result }}
+          GUARD_MACOS: ${{ needs.guard_macos.result }}
+          KEYCHAIN_MACOS: ${{ needs.keychain_macos.result }}
+          KEYCHAIN_WINDOWS: ${{ needs.keychain_windows.result }}
+          GATE: ${{ needs.gate.result }}
+        run: |
+          gh issue create --repo "$REPOSITORY" --label platform \
+            --title "Weekly platforms run failed" \
+            --body "The weekly run of platforms.yml failed: $RUN_URL
+
+          macos: $MACOS
+          windows: $WINDOWS
+          determinism: $DETERMINISM
+          guard_linux: $GUARD_LINUX
+          guard_macos: $GUARD_MACOS
+          keychain_macos: $KEYCHAIN_MACOS
+          keychain_windows: $KEYCHAIN_WINDOWS
+          gate: $GATE"

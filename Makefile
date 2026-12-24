@@ -157,10 +157,15 @@ test-azure:
 TEST_TIMEOUT ?= 30m
 
 # The structure tests load the module with GOPROXY=off, and the CI jobs that run make test do not run lint-repo.
+# The doctor tests hold a hook round trip to its 150 ms budget, so they run after every other package, not beside them.
 test-go:
 	@$(GO) mod download
-	@echo "== test: go test -race"
-	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout $(TEST_TIMEOUT) ./...
+	@echo "== test: go test -race, every package except internal/guard/doctor"
+	@pkgs=$$($(GO) list ./...) || exit 1; \
+		pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -e '^$$' -e '/internal/guard/doctor$$') || exit 1; \
+		PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout $(TEST_TIMEOUT) $$pkgs
+	@echo "== test: go test -race, internal/guard/doctor on its own"
+	@PATH="$(BIN)/.venv/bin:$$PATH" $(GO) test -race -timeout $(TEST_TIMEOUT) ./internal/guard/doctor
 
 # Scan core checkpoint: the corpus test, the rule test runner and
 # the bomb set by name, then every fuzz target of the scan core for FUZZTIME each. Fewer targets than

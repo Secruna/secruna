@@ -84,7 +84,7 @@ func TestComputeBindingsGitChains(t *testing.T) {
 	)
 
 	b := newBindTree(t)
-	other := filepath.Join(b.root, "other")
+	other := filepath.ToSlash(filepath.Join(b.root, "other")) // a shell word: a backslash would be an escape
 	b.write("other/.git/HEAD", "ref: refs/heads/main\n")
 	b.write("other/.git/refs/heads/main", headTwo+"\n")
 	b.write("other/.git/config", "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n")

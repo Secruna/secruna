@@ -128,7 +128,8 @@ func (u LastScanUpload) valid() bool {
 		(u.ID == "" || regexp.MustCompile(`^scn_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(u.ID))
 }
 
-// RecordScanUpload replaces the last scan upload of home.
+// RecordScanUpload replaces the last scan upload of home. An attempt that was not sent keeps the last sent upload
+// beside it, and is refused when that one cannot be read; a sent upload replaces the whole record.
 func RecordScanUpload(ctx context.Context, home string, u LastScanUpload) error {
 	if !u.valid() {
 		return errors.New("controlclient: invalid scan upload record")
@@ -136,25 +137,60 @@ func RecordScanUpload(ctx context.Context, home string, u LastScanUpload) error 
 	if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
 		return errors.New("controlclient: state directory unavailable")
 	}
-	return updateState(ctx, home, scanUploadFile, "last", u, true)
+	record := ScanUploads{Last: &u}
+	if u.Status != "sent" {
+		held, err := ReadScanUploads(ctx, home)
+		if err != nil {
+			return err
+		}
+		record.LastSent = held.Sent()
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return errors.New("controlclient: invalid state update")
+	}
+	return writeFile(ctx, home, scanUploadFile, data)
 }
 
-// ReadLastScanUpload returns the last scan upload of home; nil when none was recorded. A record that cannot be
-// read or is invalid is an error, never "no upload".
-func ReadLastScanUpload(ctx context.Context, home string) (*LastScanUpload, error) {
+// ScanUploads is the content of state/scan-upload.json: the last upload attempt and, when that attempt was not
+// sent, the last sent upload before it.
+type ScanUploads struct {
+	Last     *LastScanUpload `json:"last"`
+	LastSent *LastScanUpload `json:"last_sent,omitempty"`
+}
+
+// Sent is the last upload that Control stored; nil when none is recorded.
+func (u ScanUploads) Sent() *LastScanUpload {
+	if u.Last != nil && u.Last.Status == "sent" {
+		return u.Last
+	}
+	return u.LastSent
+}
+
+// ReadScanUploads returns the scan uploads of home; none when none was recorded. A record that cannot be read or
+// is invalid is an error, never "no upload".
+func ReadScanUploads(ctx context.Context, home string) (ScanUploads, error) {
 	state, err := readState(ctx, home, scanUploadFile, true)
 	if err != nil {
-		return nil, err
+		return ScanUploads{}, err
 	}
-	raw, ok := state["last"]
-	if !ok {
-		return nil, nil // no upload was recorded: not an error, and no record
+	var u ScanUploads
+	for member, to := range map[string]**LastScanUpload{"last": &u.Last, "last_sent": &u.LastSent} {
+		raw, ok := state[member]
+		if !ok {
+			continue
+		}
+		if json.Unmarshal(raw, to) != nil || *to == nil || !(*to).valid() {
+			return ScanUploads{}, errors.New("controlclient: invalid scan upload record")
+		}
 	}
-	var u LastScanUpload
-	if json.Unmarshal(raw, &u) != nil || !u.valid() {
-		return nil, errors.New("controlclient: invalid scan upload record")
+	if u.LastSent != nil && (u.Last == nil || u.LastSent.Status != "sent") {
+		return ScanUploads{}, errors.New("controlclient: invalid scan upload record")
 	}
-	return &u, nil
+	if u.Last != nil && u.Last.Status == "sent" {
+		u.LastSent = nil // the last attempt is the last sent upload
+	}
+	return u, nil
 }
 
 // SyncSummary is what secruna status shows of state/sync.json: the time of the last sync run and the upload
