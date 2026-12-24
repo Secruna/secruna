@@ -44,6 +44,7 @@ const (
 	CheckLog           = "log"               // 8
 	CheckHome          = "registration_home" // 10 (registration path)
 	CheckManagedConfig = "managed_config"    // managed configuration, when one exists
+	CheckMaintenance   = "maintenance"       // tamper check and retention of the hook; warns only
 )
 
 const (
@@ -147,7 +148,7 @@ func Run(ctx context.Context, o Options) []Line {
 		trip, path := roundTrips(ctx, o, in, regs)
 		lines = append(lines, Line{in.Client, CheckRoundTrip, trip}, Line{in.Client, CheckFailurePath, path})
 	}
-	lines = append(lines, Line{"all", CheckLog, checkLog(ctx, o.Home)})
+	lines = append(lines, Line{"all", CheckLog, checkLog(ctx, o.Home)}, Line{"all", CheckMaintenance, checkMaintenance(ctx, o.Home, o.Now())})
 	// Check 9 runs on an enrolled device; an enrolment that cannot be examined counts as enrolled.
 	if _, err := os.Lstat(filepath.Join(o.Home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
 		lines = append(lines, Line{"all", CheckControl, call(o.Control == nil, func() Result { return o.Control(ctx) })})

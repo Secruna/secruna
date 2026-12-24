@@ -45,6 +45,7 @@ func (l *Log) stage(file string) (staged, error) {
 	}
 
 	s.tmp = tmp
+	preallocate(tmp)
 
 	return s, nil
 }

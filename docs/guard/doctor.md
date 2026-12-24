@@ -21,7 +21,9 @@ For each installation, `doctor` checks:
 7. the failure path: the same with an injected hook failure, which must block in enforce mode where the client can
    fail closed;
 8. the event log verifies ([The event log](event-log.md));
-9. every registration carries `--home` with Guard's state directory.
+9. every registration carries `--home` with Guard's state directory;
+10. the hook's maintenance runs: the check for changed registrations every ten minutes and the daily log retention.
+    This check only warns.
 
 This build does not check the connection to Control. It prints one line per check with `ok`, `warn` or `fail` and, for each line that is not `ok`, the remedy. It exits 1
 when a check fails.
@@ -33,6 +35,7 @@ when a check fails.
 | `registration` fail, "no readable install" | Guard is not installed; run `secruna guard apply` |
 | `policy` fail | The policy does not compile or a test fails; run `secruna guard validate` |
 | `log` fail, "chain broken at seq 1: no_records" | No call has gone through the hook yet; start a client session and run one tool call |
+| `maintenance` warn | Another process holds the maintenance lock, or hooks made decisions for ten minutes or more after maintenance was due. End any stuck `secruna` process, make one tool call in a client, then run `doctor` again |
 | Gap `fail_open_on_hook_failure` or `hook_failure_does_not_block` | The client runs the call when the hook fails; see the [capability matrix](capabilities.md) |
 | Gap `below_minimum_version` | Upgrade the client to the minimum version |
 | Gap `untested_version` | The client version is newer than the highest version tested by the compatibility job ([Client compatibility](../compatibility.md)) |
