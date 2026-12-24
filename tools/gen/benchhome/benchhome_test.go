@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -145,5 +146,56 @@ func TestFlagLimits(t *testing.T) {
 		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || strings.Contains(stderr.String(), args[len(args)-1]) {
 			t.Fatal("invalid flags must fail without echoing input or writing success")
 		}
+	}
+}
+
+// countdown is a context that is cancelled after a fixed number of checks:
+// it stops the generator in the middle of its writes.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestFailureLeavesNothing: a generation that stops half-way removes the tree
+// it created, so that the same command can run again; a destination it did not
+// create keeps its content.
+func TestFailureLeavesNothing(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tree")
+	var stdout, stderr bytes.Buffer
+	if code := run(&countdown{t.Context(), 20}, []string{"--out", out}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || strings.Contains(stderr.String(), out) {
+		t.Fatalf("interrupted generation: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Lstat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partial tree left behind: %v", err)
+	}
+	existing := t.TempDir()
+	kept := filepath.Join(existing, "kept.txt")
+	if err := os.WriteFile(kept, []byte("acme\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(t.Context(), []string{"--out", existing}, &stdout, &stderr); code != 1 {
+		t.Fatalf("existing destination: code=%d", code)
+	}
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "acme\n" {
+		t.Fatalf("existing destination changed: %q %v", data, err)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// TestStdoutFailure: a success that cannot be reported is not exit code 0.
+func TestStdoutFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := reportDone(brokenWriter{}, &stderr); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
 }

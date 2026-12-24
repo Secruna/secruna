@@ -172,6 +172,42 @@ runs:
         claude_args: --model ${{ inputs.model }}
 `
 
+// TestActionFileIsNotAWorkflow: an action definition has no jobs; its steps
+// belong to the calling workflow, so the file alone yields no node and no
+// diagnostic. A malformed definition, and a workflow without jobs, still do.
+func TestActionFileIsNotAWorkflow(t *testing.T) {
+	const actionPath = ".github/actions/review/action.yml"
+	for _, tc := range []struct {
+		name, path, data string
+		want             []string
+	}{
+		{"composite", actionPath, compositeAction, nil},
+		{"composite yaml", ".github/actions/review/action.yaml", compositeAction, nil},
+		{"node", actionPath, "runs: {using: node24, main: index.js}\n", nil},
+		{"no runs", actionPath, "name: review\n", []string{"action has no valid runs"}},
+		{"no using", actionPath, "runs: {steps: []}\n", []string{"action has no valid runs"}},
+		{"steps not a list", actionPath, "runs: {using: composite, steps: x}\n", []string{"action has no valid runs"}},
+		{"workflow named action", ".github/workflows/action.yml", compositeAction, []string{"jobs is not a mapping"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := stepNodes(t, tc.path, tc.data, nil)
+			var got []string
+			for _, d := range p.Diagnostics {
+				got = append(got, d.Message)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			if (len(p.Unparsed) != 0) != (tc.want != nil) {
+				t.Errorf("unparsed = %+v, want a record only with a diagnostic", p.Unparsed)
+			}
+			if tc.path != ".github/workflows/action.yml" && len(p.Nodes) != 0 {
+				t.Errorf("an action file yields %d workflow nodes", len(p.Nodes))
+			}
+		})
+	}
+}
+
 // TestStepCompositeExpansion is criterion 3: an agent step inside a local
 // composite action appears as a step of the calling job, with the caller's
 // with bound to the composite's inputs (one level deep).

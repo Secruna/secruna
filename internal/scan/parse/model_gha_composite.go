@@ -162,6 +162,25 @@ func (sp *stepProducer) expandComposite(dir string, with *YAMLValue, at YAMLPos)
 	return out, file, model.NewBool(true, model.Loc{})
 }
 
+// isActionFile reports whether file is an action definition by its name. A
+// file with that name in the workflow directory is a workflow.
+func isActionFile(file string) bool {
+	base := path.Base(file)
+	return (base == "action.yml" || base == "action.yaml") && path.Dir(file) != ".github/workflows"
+}
+
+// isAction reports whether root has the runs of an action that
+// expandComposite can read: a using, and for a composite a list of steps.
+func isAction(root *YAMLValue) bool {
+	runs := yamlMember(root, "runs")
+	using := yamlMember(runs, "using")
+	if using == nil || using.Kind != YAMLString {
+		return false
+	}
+	steps := yamlMember(runs, "steps")
+	return !strings.EqualFold(using.Text, "composite") || (steps != nil && steps.Kind == YAMLSeq)
+}
+
 const (
 	contextInputs  = "inputs"
 	contextSecrets = "secrets"

@@ -72,7 +72,8 @@ func triggerClass(event string) string {
 // document order. A file that does not parse, or whose root is not a
 // mapping, yields no node, a diagnostic and an Unparsed record naming
 // workflow and job; jobs that are not a mapping of mappings yield an
-// Unparsed record naming job.
+// Unparsed record naming job. A valid action definition yields nothing: it
+// has no jobs, and its steps are steps of the workflow that uses it.
 func ModelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig) Produced {
 	out := modelWorkflow(ctx, u, f, gha)
 	doc, _ := YAML(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data})
@@ -103,6 +104,12 @@ func modelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig)
 			root = &YAMLValue{Pos: YAMLPos{Line: 1, Column: 1}}
 		}
 		return unparsed(diags, root, "root is not a mapping", KindWorkflow, KindJob)
+	}
+	if isActionFile(f.Path) {
+		if isAction(root) {
+			return Produced{Diagnostics: diags}
+		}
+		return unparsed(diags, root, "action has no valid runs", KindWorkflow, KindJob)
 	}
 	on, triggers, classes := normaliseOn(yamlMember(root, "on"))
 	reusable := model.NewUnknown(reasonTriggers, model.Loc{})

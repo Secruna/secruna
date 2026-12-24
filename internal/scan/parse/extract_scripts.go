@@ -212,13 +212,17 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 	if doc == nil {
 		return nil, diags, false
 	}
+	if strings.ContainsAny(text, yamlOnlyBreaks) {
+		newYAMLLines(text).correct(doc, diags)
+	}
+	src := newYAMLSource(text)
 	var out []Script
 	add := func(v *YAMLValue) {
 		if v != nil && v.Kind == YAMLMap {
 			v = v.child("cmd")
 		}
 		if v != nil && v.Kind == YAMLString {
-			out = append(out, yamlScript(v))
+			out = append(out, src.script(v))
 		}
 	}
 	addAll := func(v *YAMLValue) {
@@ -243,16 +247,6 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 		}
 	}
 	return out, diags, true
-}
-
-// yamlScript returns the script of a YAML string. A literal or folded
-// block scalar starts on the next line, one line per line; any
-// other scalar is on its own line. Folded scalars are numbered as literal.
-func yamlScript(v *YAMLValue) Script {
-	if v.blockScalar {
-		return NewScript(v.Text, v.Pos.Line+1, true)
-	}
-	return NewScript(v.Text, v.Pos.Line, false)
 }
 
 // dockerScripts returns the RUN instructions in shell form of a Dockerfile:
