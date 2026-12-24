@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -38,12 +39,36 @@ const (
 	uploadSARIF = "github/codeql-action/upload-sarif"
 )
 
+// inheritedHome is the home directory of the person or runner that tests, read before TestMain replaces it.
+var inheritedHome string //nolint:gochecknoglobals // written once by TestMain, before any test runs
+
+// isolateHome gives this process and every process it starts a new, empty home directory and returns it: a scan in
+// the home of an enrolled device uploads its result to the real Control.
+func isolateHome() (string, error) {
+	home, err := os.MkdirTemp("", "secruna-test-home-")
+	if err != nil {
+		return "", err
+	}
+	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home))
+}
+
 // TestMain lets the test binary stand in for cosign: with ACTIONMIRROR_FAKE_COSIGN
 // set it checks its arguments and exits as that mode says.
 func TestMain(m *testing.M) {
 	switch os.Getenv(fakeCosign) {
 	case "":
-		os.Exit(m.Run())
+		inheritedHome, _ = os.UserHomeDir()
+		home, err := isolateHome()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "isolate the home directory:", err)
+			os.Exit(1)
+		}
+		code := m.Run()
+		if err := os.RemoveAll(home); err != nil {
+			fmt.Fprintln(os.Stderr, "remove the home directory of the tests:", err)
+			code = 1
+		}
+		os.Exit(code)
 	case "ok":
 		args := os.Args[1:]
 		// The reusable signing workflow, the calling repository and the tag; never release.yml, which signed before.
@@ -66,6 +91,21 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	default:
 		os.Exit(1)
+	}
+}
+
+// TestHomeIsNotInherited: no test of this package, and no process it starts, runs in the home directory of the
+// person who tests.
+func TestHomeIsNotInherited(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home == inheritedHome {
+		t.Fatal("the tests run in the inherited home directory; a scan on an enrolled device would upload its result")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".secruna")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the home directory of the tests holds a .secruna directory (%v)", err)
 	}
 }
 
