@@ -17,6 +17,8 @@ const (
 	detailBitbucketOIDC       = "the oidc value of the agent step cannot be read"
 	detailBitbucketDeployment = "the deployment of the agent step cannot be read"
 	detailBitbucketRedacted   = "a script line of the agent step is redacted as a secret"
+	detailBitbucketLong       = "a script line of the agent step is too long to be judged"
+	detailBitbucketPipe       = "a pipe of the agent step or its variables cannot be read"
 )
 
 // bitbucketModelKeys are the model credentials of an agent step on
@@ -54,7 +56,9 @@ func deploymentOf(job model.Value) model.Value {
 // mirror of SCN-607: a Bitbucket Pipelines step that calls an agent CLI and
 // sets oidc: true, with the pipes of the step that receive a role and the
 // cloud and vault login commands that SCN-627 also records. The relying
-// party's trust condition is not in the file and is not assessed.
+// party's trust condition is not in the file and is not assessed. A line or
+// a pipe that cannot be read may use the token: the hit stands, and an
+// unassessed record says that its uses may be incomplete.
 type BitbucketOIDC struct{ agentDetector }
 
 // Name is the detector name used in rule files.
@@ -78,20 +82,35 @@ func (BitbucketOIDC) Detect(ctx context.Context, in DetectInput) (DetectOutput, 
 			return
 		}
 		uses := []string{}
+		unread := func(reason, detail string) {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: reason, Detail: detail})
+		}
 		for _, l := range s.lines {
 			root := nodes[l.at].Root()
-			if ref, ok := l.pipe.Str(); ok {
-				vars, _ := root.Get("pipe_variables")
-				if slices.ContainsFunc(vars.Members(), func(m model.Member) bool {
+			if l.pipe.Kind() != model.KindNull {
+				ref, ok := l.pipe.Str()
+				vars := ghaField(root, "pipe_variables")
+				switch {
+				case !ok:
+					unread(unjudged(l.pipe), detailBitbucketPipe)
+				case vars.Kind() != model.KindMap && vars.Kind() != model.KindNull:
+					unread(unjudged(vars), detailBitbucketPipe)
+				case slices.ContainsFunc(vars.Members(), func(m model.Member) bool {
 					key := strings.ToUpper(m.Key)
 					return strings.Contains(key, "OIDC") || strings.Contains(key, "ROLE")
-				}) {
+				}):
 					uses = append(uses, ref)
 				}
 				continue
 			}
-			text, _ := ghaField(root, "run").Str()
+			run := ghaField(root, "run")
+			if _, secret := run.Secret(); secret {
+				unread(reasonUnsupported, detailBitbucketRedacted)
+				continue
+			}
+			text, _ := run.Str()
 			if len(text) > MaxMatchInput {
+				unread(reasonUnsupported, detailBitbucketLong)
 				continue
 			}
 			for _, m := range login.FindAllStringSubmatch(text, -1) {
@@ -109,8 +128,8 @@ func (BitbucketOIDC) Detect(ctx context.Context, in DetectInput) (DetectOutput, 
 // BitbucketSecretExposure is the detector bitbucket_secret_exposure of
 // SCN-648, the Bitbucket mirror of SCN-608: a Bitbucket Pipelines step
 // that calls an agent CLI and names a deployment environment, or whose
-// script and after-script lines reference variables that are neither
-// default (BITBUCKET_*), the model credential, a custom-pipeline variable,
+// script and after-script lines, or the variables of whose pipes, reference
+// variables that are neither default (BITBUCKET_*), the model credential, a custom-pipeline variable,
 // a shell name, nor a name the step assigned before. One hit per step at
 // the step's key.
 type BitbucketSecretExposure struct{ agentDetector }
@@ -127,12 +146,10 @@ func (BitbucketSecretExposure) Detect(ctx context.Context, in DetectInput) (Dete
 		if !named && dep.Kind() != model.KindNull {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: unjudged(dep), Detail: detailBitbucketDeployment})
 		}
-		names, redacted := s.secretNames(nodes)
+		names, unread := s.secretNames(nodes)
 		if !named && len(names) == 0 {
-			// A redacted line may reference a variable: not assessed, never clean.
-			if redacted {
-				out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: reasonUnsupported, Detail: detailBitbucketRedacted})
-			}
+			// What is not read may reference a variable: not assessed, never clean.
+			out.Unassessed = append(out.Unassessed, unread...)
 			return
 		}
 		ev := s.evidence()
@@ -148,11 +165,13 @@ func (BitbucketSecretExposure) Detect(ctx context.Context, in DetectInput) (Dete
 }
 
 // secretNames returns the sorted names that the step's script and
-// after-script lines reference and that may hold a workspace, repository
-// or deployment variable. A name assigned earlier in the same phase (the
-// phases are separate shells) is the step's own. redacted reports a line
-// that the parser replaced as a secret, whose references are not known.
-func (s *agentStep) secretNames(nodes []model.Node) (names []string, redacted bool) {
+// after-script lines and the variables of its pipes reference and that may
+// hold a workspace, repository or deployment variable. A name assigned
+// earlier in the same phase (the phases are separate shells) is the step's
+// own. unread holds a record for each line that the parser replaced as a
+// secret and each pipe whose variables cannot be read: their references are
+// not known.
+func (s *agentStep) secretNames(nodes []model.Node) (names []string, unread []Unassessed) {
 	env, _ := ghaField(s.job, "reachable_variables").Get("env")
 	var custom []string
 	for _, m := range env.Members() {
@@ -162,54 +181,93 @@ func (s *agentStep) secretNames(nodes []model.Node) (names []string, redacted bo
 		phase    string
 		assigned map[string]bool
 	)
+	keep := func(name string) bool {
+		return !assigned[name] && !strings.HasPrefix(name, "BITBUCKET_") &&
+			!slices.Contains(bitbucketModelKeys, name) && !slices.Contains(custom, name) &&
+			!slices.Contains(shellNames, name)
+	}
 	for _, l := range s.lines {
 		root := nodes[l.at].Root()
 		if p := stringAt(root, "phase"); p != phase || assigned == nil {
 			phase, assigned = p, map[string]bool{}
 		}
 		if _, secret := ghaField(root, "run").Secret(); secret {
-			redacted = true
+			unread = append(unread, Unassessed{Path: s.file, Reason: reasonUnsupported, Detail: detailBitbucketRedacted})
+		}
+		if vars := ghaField(root, "pipe_variables"); vars.Kind() != model.KindNull {
+			texts, ok := valueTexts(vars)
+			if !ok || vars.Kind() != model.KindMap {
+				unread = append(unread, Unassessed{Path: s.file, Reason: unjudged(vars), Detail: detailBitbucketPipe})
+			}
+			names = append(names, refs(texts, keep)...)
 		}
 		for _, c := range l.cmds {
-			names = append(names, refs([]string{blankSingle(c.text)}, func(name string) bool {
-				return !assigned[name] && !strings.HasPrefix(name, "BITBUCKET_") &&
-					!slices.Contains(bitbucketModelKeys, name) && !slices.Contains(custom, name) &&
-					!slices.Contains(shellNames, name)
-			})...)
+			names = append(names, refs([]string{blankSingle(c.text)}, keep)...)
 			for _, name := range assignedNames(shellWords(c.text)) {
 				assigned[name] = true
 			}
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), redacted
+	return slices.Compact(names), unread
 }
 
-// assignedNames returns the names a simple command assigns: NAME=value
-// words before the command, the operands of export, declare, local,
-// readonly and typeset, the names read reads into, and the variable of a
-// for loop.
+// valueTexts returns the strings of a value, those of nested lists and maps
+// included. ok is false when one is redacted as a secret or not known.
+func valueTexts(v model.Value) (texts []string, ok bool) {
+	if _, secret := v.Secret(); secret || v.IsUnknown() {
+		return nil, false
+	}
+	if s, isStr := v.Str(); isStr {
+		return []string{s}, true
+	}
+	ok = true
+	items := v.Items()
+	for _, m := range v.Members() {
+		items = append(items, m.Value)
+	}
+	for _, it := range items {
+		sub, known := valueTexts(it)
+		texts, ok = append(texts, sub...), ok && known
+	}
+	return texts, ok
+}
+
+// shellKeywords are the reserved words that a simple command may follow in
+// the same segment. A ( is not among them: a subshell keeps its names.
+var shellKeywords = []string{"if", "then", "elif", "else", "while", "until", "do", "{", "!"} //nolint:gochecknoglobals // immutable table
+
+// assignedNames returns the names a simple command assigns for the commands
+// after it: NAME=value words without a command (before one, they are set for
+// that command only), the NAME=value operands of export, declare, readonly
+// and typeset (a bare name keeps the value it has), the operands of local,
+// the names read reads into, and the variable of a for loop.
 func assignedNames(words []string) []string {
+	for len(words) > 0 && slices.Contains(shellKeywords, words[0]) {
+		words = words[1:]
+	}
 	var out []string
 	for len(words) > 0 && isAssign(words[0]) {
 		name, _, _ := strings.Cut(words[0], "=")
 		out, words = append(out, name), words[1:]
 	}
-	if len(words) < 2 {
+	if len(words) == 0 {
 		return out
 	}
+	out = nil
 	switch words[0] {
-	case "export", "declare", "local", "readonly", "typeset", "read":
+	case "export", "declare", "readonly", "typeset", "local", "read":
+		bare := words[0] == "local" || words[0] == "read"
 		for _, w := range words[1:] {
 			if strings.HasPrefix(w, "<") || strings.HasPrefix(w, ">") {
 				break
 			}
-			if name, _, _ := strings.Cut(w, "="); isAssign(name + "=") {
+			if name, _, valued := strings.Cut(w, "="); (valued || bare) && isAssign(name+"=") {
 				out = append(out, name)
 			}
 		}
 	case "for":
-		if isAssign(words[1] + "=") {
+		if len(words) > 1 && isAssign(words[1]+"=") {
 			out = append(out, words[1])
 		}
 	}

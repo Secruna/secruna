@@ -31,7 +31,8 @@ description:
     no job token whose scope the file sets, so the one credential the file grants a step is this token. The
     trust condition of the relying party is not in the file and is not assessed. A role that the step's
     image names (aws: oidc-role) is not yet read. A step whose oidc value cannot be read is reported as not
-    assessed.
+    assessed, and so is what a found step does with the token when a script line is redacted as a secret or
+    longer than 64 KiB, or a pipe or its variables cannot be read.
   rationale: >-
     A relying party exchanges the token for its own credentials. The token's subject fixes only the
     repository and the deployment environment, so a member can obtain it from a branch of their choice
@@ -68,6 +69,7 @@ tests:
   - { case: tp-1-oidc-agent-step, kind: true_positive, description: "pull-requests pipeline: claude -p in a step with oidc: true" }
   - { case: tp-2-pipe-role-deployment, kind: true_positive, description: "agent step with a deployment passes the token to a pipe that takes an OIDC role: high" }
   - { case: tp-3-anchor-login, kind: true_positive, description: "a step under definitions reused through an alias exchanges the token with a login command: high" }
+  - { case: tp-4-login-redacted, kind: true_positive, description: "agent step whose login command is redacted as a secret: medium, the use of the token not assessed" }
   - { case: tn-1-no-oidc, kind: true_negative, description: "agent step without oidc:" }
   - { case: tn-2-oidc-in-deploy-step, kind: true_negative, description: "only the deploy step, which runs no agent, sets oidc: true" }
   - { case: tn-3-oidc-false, kind: true_negative, description: "agent step with oidc: false" }

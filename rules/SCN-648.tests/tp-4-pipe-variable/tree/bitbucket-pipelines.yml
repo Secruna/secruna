@@ -1,0 +1,15 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Release notes and upload
+          script:
+            - claude -p "Write the release notes of commit $BITBUCKET_COMMIT into notes.md"
+            - pipe: acme/notes-upload:1.2.0
+              variables:
+                API_KEY: $UPLOAD_KEY
+                COMMIT: $BITBUCKET_COMMIT
+                LOCAL_PATH: notes.md

@@ -1,0 +1,2 @@
+description: "Scan redacts the login command as a secret: the step is found, and what it does with the token is not assessed."
+expected_not_assessed: ["SCN-647 bitbucket-pipelines.yml: rule_skipped"]
