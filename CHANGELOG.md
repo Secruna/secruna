@@ -26,6 +26,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
+- Guard hooks: a `SECRUNA_HOME` that is another spelling of the registered home, for example through a symbolic link, is no longer recorded as `env_redirect`; hooks that run at the same moment record one value once.
 - A policy document is refused when the `title` or the `description` of a rule holds a code point which can break a line or change how the text around it is shown: control characters (a tab included), zero-width and direction marks, line and paragraph separators, bidirectional embeddings, overrides and isolates, invisible operators and the byte order mark. `secruna guard validate` reports `POL-E002` at the key (exit code 1) and does not repeat the value; before, only a line feed and a carriage return were refused.
 
 ## [0.1.7] - 2026-12-22

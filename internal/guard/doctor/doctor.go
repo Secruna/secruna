@@ -42,7 +42,7 @@ const (
 	CheckRoundTrip     = "round_trip"        // 6
 	CheckFailurePath   = "failure_path"      // 7
 	CheckLog           = "log"               // 8
-	CheckHome          = "registration_home" // 10 (registration path)
+	CheckHome          = "registration_home" // 10 (registration path, settings env)
 	CheckManagedConfig = "managed_config"    // managed configuration, when one exists
 )
 
@@ -78,6 +78,7 @@ type Install struct {
 	Client, Mode, Scope, ClientVersion string
 	Surface                            string   // the Cursor surface: ide, cli or any; empty counts as any
 	StateHome                          string   // state_home recorded by apply
+	ProjectRoot                        string   // project_root of a project-scope install
 	Files                              []string // the files apply wrote; the JSON ones hold the registrations
 }
 
@@ -138,6 +139,10 @@ func Run(ctx context.Context, o Options) []Line {
 		reg := fail("registration not assessed", "re-run secruna guard apply")
 		if home.Status == StatusOK {
 			regs, reg = readRegistrations(in)
+			// The registrations carry --home, so a redirect in the settings does not keep them from running below.
+			if env := checkSettingsEnv(ctx, in); env.Status != StatusOK {
+				home = env
+			}
 		}
 		lines = append(lines,
 			Line{in.Client, CheckHome, home},
@@ -218,6 +223,7 @@ func readInstalls(home string) ([]Install, error) {
 		Installs  []struct {
 			Client, Surface, Mode, Scope string
 			ClientVersion                string `json:"client_version"`
+			ProjectRoot                  string `json:"project_root"`
 			Files                        []struct{ Path, Format string }
 		}
 	}
@@ -226,7 +232,7 @@ func readInstalls(home string) ([]Install, error) {
 	}
 	out := make([]Install, 0, len(m.Installs))
 	for _, in := range m.Installs {
-		i := Install{Client: in.Client, Surface: in.Surface, Mode: in.Mode, Scope: in.Scope, ClientVersion: in.ClientVersion, StateHome: m.StateHome}
+		i := Install{Client: in.Client, Surface: in.Surface, Mode: in.Mode, Scope: in.Scope, ClientVersion: in.ClientVersion, StateHome: m.StateHome, ProjectRoot: in.ProjectRoot}
 		for _, f := range in.Files {
 			if f.Format == "json" {
 				i.Files = append(i.Files, f.Path)
