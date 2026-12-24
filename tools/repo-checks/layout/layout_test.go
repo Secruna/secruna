@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -212,10 +213,11 @@ func TestCheckLicencesFailsClosed(t *testing.T) {
 	}
 }
 
-// TestCheckLicencesDebtT483 holds two negative controls: a
-// licence row that only appears inside a code fence and
-// a README that is a symbolic link. Each must be a problem.
-func TestCheckLicencesDebtT483(t *testing.T) {
+// TestCheckLicencesHiddenRows holds the negative controls for a row that a
+// reader of the README does not see as a table row: inside a code fence, an
+// indented code block or an HTML comment, or behind a symbolic link. Each must
+// be a problem.
+func TestCheckLicencesHiddenRows(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -234,6 +236,14 @@ func TestCheckLicencesDebtT483(t *testing.T) {
 		{"root module, row only in a tilde fence", "pkg/canon", &fstest.MapFile{Data: []byte(strings.Replace(tilde, "%s", rowApache, 1))}, noRowRoot},
 		{"a fence line with an info string does not close the fence", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n```\n```markdown\n" + rowApache + "\n```\n")}, noRowRoot},
 		{"a shorter fence does not close a longer one", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n````\n```\n" + rowApache + "\n````\n")}, noRowRoot},
+		{"an indented marker does not close a fence", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n```\n    ```\n" + rowApache + "\n```\n")}, noRowRoot},
+		{"row only in a block indented by spaces", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n    " + rowApache + "\n")}, noRowRoot},
+		{"row only in a block indented by a tab", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n\t" + rowApache + "\n")}, noRowRoot},
+		{"row only in a comment of several lines", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n<!--\n" + rowApache + "\n-->\n")}, noRowRoot},
+		{"row only in an unclosed comment", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n<!-- example\n" + rowApache + "\n")}, noRowRoot},
+		{"row on the line that closes a comment", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n<!--\n--> " + rowApache + "\n")}, noRowRoot},
+		{"row after a comment on the same line", "pkg/canon", &fstest.MapFile{Data: []byte("# `dir`\n\n<!-- x --> " + rowApache + "\n")}, noRowRoot},
+		{"licence only in a comment inside the row", "pkg/canon", readme("| Licence | <!-- Apache-2.0 --> |"), "pkg/canon: README.md licence row does not name Apache-2.0, the licence of this path (ADR 0010)"},
 		{"README is a symbolic link", "pkg/canon", &fstest.MapFile{Data: []byte("../other/README.md"), Mode: fs.ModeSymlink}, "pkg/canon: README.md is a symbolic link; expected a regular file with a licence row naming Apache-2.0 (ADR 0010)"},
 	}
 
@@ -250,24 +260,66 @@ func TestCheckLicencesDebtT483(t *testing.T) {
 	}
 }
 
-// A fenced example after the real row does not make it a second row.
-func TestCheckLicencesIgnoresFencedExampleBesideTheRow(t *testing.T) {
+// TestCheckLicencesRefusesALinkOutOfTheRepository repeats the symbolic link
+// control on a real file system, the one that the command reads: the target
+// lies outside the root and holds the right row.
+func TestCheckLicencesRefusesALinkOutOfTheRepository(t *testing.T) {
 	t.Parallel()
 
-	text := "# `dir`\n\n| | |\n|---|---|\n" + rowApache + "\n\n```\n| | |\n|---|---|\n" + rowProprietary + "\n```\n"
-	fsys := fstest.MapFS{"pkg/canon/README.md": &fstest.MapFile{Data: []byte(text)}}
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "README.md")
 
-	if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) != 0 {
-		t.Fatalf("problems = %q, want none", problems)
+	if err := os.MkdirAll(filepath.Join(root, "pkg", "canon"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(outside, readme(rowApache).Data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(outside, filepath.Join(root, "pkg", "canon", "README.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"pkg/canon: README.md is a symbolic link; expected a regular file with a licence row naming Apache-2.0 (ADR 0010)"}
+	if got := layout.CheckLicences([]string{"pkg/canon"}, os.DirFS(root)); !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
 	}
 }
 
-// FuzzCheckLicences: for any README text the check does not panic,
-// and no text passes that does not name Apache-2.0.
+// An example or a comment beside the real row neither hides it nor makes a
+// second row.
+func TestCheckLicencesIgnoresHiddenTextBesideTheRow(t *testing.T) {
+	t.Parallel()
+
+	for name, text := range map[string]string{
+		"fenced example after the row":   rowApache + "\n\n```\n| | |\n|---|---|\n" + rowProprietary + "\n```\n",
+		"indented example after the row": rowApache + "\n\n    " + rowProprietary + "\n",
+		"comment after the row":          rowApache + "\n\n<!--\n" + rowProprietary + "\n-->\n",
+		"comment before the row":         "<!-- one --> <!-- two\n```\n-->\n" + rowApache + "\n",
+		"comment inside the row":         "| Licence | Apache-2.0 <!-- not proprietary --> |\n",
+		"comment marker inside a fence":  "```\n<!--\n```\n" + rowApache + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{"pkg/canon/README.md": &fstest.MapFile{Data: []byte("# `dir`\n\n" + text)}}
+
+			if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) != 0 {
+				t.Errorf("problems = %q, want none", problems)
+			}
+		})
+	}
+}
+
+// FuzzCheckLicences: for any README text the check does not panic, no text
+// passes that does not name Apache-2.0, and no text passes inside a comment.
 func FuzzCheckLicences(f *testing.F) {
 	for _, seed := range []string{
 		rowApache, rowRootModule, rowProprietary, rowNoLicence,
 		"| Licence | Apache-2.0 or proprietary |", "```\n" + rowApache + "\n```", "|||||", "| Licence |", "",
+		"<!--\n" + rowApache + "\n-->", "    " + rowApache, "| Licence | Apache-2.0 <!-- x --> |",
 	} {
 		f.Add([]byte("| | |\n|---|---|\n" + seed + "\n"))
 	}
@@ -277,6 +329,16 @@ func FuzzCheckLicences(f *testing.F) {
 
 		if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) == 0 && !bytes.Contains(data, []byte("Apache-2.0")) {
 			t.Fatalf("a README passed without naming Apache-2.0: %q", data)
+		}
+
+		if bytes.Contains(data, []byte("-->")) {
+			return
+		}
+
+		fsys["pkg/canon/README.md"] = &fstest.MapFile{Data: slices.Concat([]byte("<!--\n"), data, []byte("\n-->\n"))}
+
+		if problems := layout.CheckLicences([]string{"pkg/canon"}, fsys); len(problems) == 0 {
+			t.Fatalf("a README passed with its text in a comment: %q", data)
 		}
 	})
 }
@@ -323,13 +385,36 @@ func TestManifestListsTheWave5FollowUps(t *testing.T) {
 	}
 }
 
+// repositoryRoot returns the nearest directory above this package that holds a
+// go.mod, so that the tests below do not depend on the depth of the package.
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above this package: the repository root was not found")
+		}
+
+		dir = parent
+	}
+}
+
 // TestRepositoryReadmesCarryTheirLicence runs the licence check on the READMEs
-// of this repository (three levels above this package), so that the gate and
-// the tree cannot drift apart.
+// of this repository, so that the gate and the tree cannot drift apart.
 func TestRepositoryReadmesCarryTheirLicence(t *testing.T) {
 	t.Parallel()
 
-	if problems := layout.CheckLicences(layout.Manifest(), os.DirFS("../../..")); len(problems) != 0 {
+	if problems := layout.CheckLicences(layout.Manifest(), os.DirFS(repositoryRoot(t))); len(problems) != 0 {
 		t.Fatalf("problems:\n%s", strings.Join(problems, "\n"))
 	}
 }
@@ -373,7 +458,7 @@ func mapProblems(readme string, dirs []string) []string {
 func TestExpectedLicencesMatchTheRepositoryMap(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile("../../../README.md")
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
