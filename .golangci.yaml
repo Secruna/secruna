@@ -86,6 +86,12 @@ linters:
           msg: "the log package is not used; use log/slog with an injected logger"
         - pattern: ^testing\.(T|B|F|TB)\.Skip(f|Now)?$
           msg: "a skipped test is a gate that did not run (sdl.md §2.1, G4); a skip needs //nolint:forbidigo with the issue URL as its reason"
+        # SEC-6: the constant-time helper of Token, Nonce and MAC (pkg/sign/types.go only, see exclusions) compares
+        # with subtle.ConstantTimeCompare. forbidigo cannot see argument types, so the typed rule elsewhere (bytes.Equal,
+        # bytes.Compare, reflect.DeepEqual or == after a conversion on those types) is not part of golangci-lint: the
+        # analyser tools/repo-checks/cryptolint checks it, run by make test (TestRepositoryComparesSecretsInConstantTime).
+        - pattern: ^(bytes\.(Equal|Compare)|reflect\.DeepEqual)$
+          msg: "SEC-6: the constant-time helper compares only with subtle.ConstantTimeCompare"
 
     depguard:
       rules:
@@ -183,8 +189,9 @@ linters:
             - github.com/santhosh-tekuri/jsonschema/v6/
             - github.com/bmatcuk/doublestar/v4$
             - github.com/bmatcuk/doublestar/v4/
-            - golang.org/x/crypto$
-            - golang.org/x/crypto/
+            # §2 pins golang.org/x/crypto for its Ed25519 helpers and HKDF only; another subpackage needs a §2 change.
+            - golang.org/x/crypto/ed25519$
+            - golang.org/x/crypto/hkdf$
             - github.com/yaronf/httpsign$
             - github.com/yaronf/httpsign/
             - github.com/zalando/go-keyring$
@@ -250,6 +257,10 @@ linters:
       - path: ^internal/cli/
         linters: [forbidigo]
         text: "fmt.Print\\* is allowed only in internal/cli"
+      # SEC-6: the forbidigo rule on variable-time comparisons applies to the constant-time helper only.
+      - path-except: ^pkg/sign/types\.go$
+        linters: [forbidigo]
+        text: "SEC-6: the constant-time helper"
       # The repository checks exist to read the files of this repository by computed path and to
       # run git and go on it; their arguments come from flags and from embedded governance files.
       - path: ^tools/repo-checks/

@@ -11,6 +11,10 @@
 // The analyser checks every release platform, including packages excluded from the host build.
 // Directory reads in the test process invalidate cached gate results when source files or packages are added.
 //
-// The check loads the packages with go list -export and type-checks each one from source; a package that does not
-// load or does not type-check fails the check, so a tree it cannot read is never reported clean.
+// The check loads the packages for each release platform (with CGO_ENABLED=0) with go list -export and type-checks
+// each one from source; a package that does not load, parse or type-check is a finding, and the other packages are
+// still checked. golangci-lint, in contrast, reports only the load error when one package does not load.
+//
+// A file that no release platform builds (another GOOS, a custom build tag, the constraint ignore, or a cgo file) has
+// no type information here: only its imports are checked, and a comparison in it is not. The import "C" is a finding.
 package cryptolint

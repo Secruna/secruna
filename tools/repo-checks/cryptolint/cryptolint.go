@@ -13,6 +13,7 @@ import (
 	"go/ast"
 	"go/importer"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"io"
@@ -28,9 +29,11 @@ import (
 )
 
 const (
-	signPath = "github.com/secruna/secruna/pkg/sign"
-	timeout  = 10 * time.Minute // for go list over a module
-	advice   = "compare with hmac.Equal, subtle.ConstantTimeCompare or the Equal method"
+	signPath  = "github.com/secruna/secruna/pkg/sign"
+	timeout   = 10 * time.Minute // for go list over a module
+	maxOutput = 256 << 20        // bytes read from each output of go list
+	advice    = "compare with the Equal method of the type, which never matches an absent value " +
+		"(hmac.Equal and subtle.ConstantTimeCompare match two empty values)"
 )
 
 // protectedTypes are the types of pkg/sign whose values are compared only in constant time.
@@ -61,8 +64,9 @@ func Run(ctx context.Context, dir string, env []string, stdout, stderr io.Writer
 		root, err = filepath.EvalSymlinks(root) // go list reports the directories with the links resolved
 	}
 
+	var files []string
 	if err == nil {
-		err = observeTree(root)
+		files, err = observeTree(root)
 	}
 
 	if err == nil {
@@ -70,7 +74,7 @@ func Run(ctx context.Context, dir string, env []string, stdout, stderr io.Writer
 
 		var checked int
 
-		findings, checked, err = check(ctx, root, env)
+		findings, checked, err = check(ctx, root, env, files)
 		if err == nil {
 			return report(findings, checked, stdout, stderr)
 		}
@@ -113,24 +117,42 @@ type listed struct {
 	Error      *struct{ Err string }
 }
 
-func list(ctx context.Context, root string, env []string) ([]listed, error) {
+// capped is a buffer that fails a write beyond max bytes, and with it the child process.
+type capped struct {
+	buf bytes.Buffer
+	max int
+	err error
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.err = fmt.Errorf("more than %d bytes of output", c.max)
+
+		return 0, c.err
+	}
+
+	return c.buf.Write(p)
+}
+
+// list returns the packages of ./... in root and their dependencies. Output beyond limit bytes is an error.
+func list(ctx context.Context, root string, env []string, limit int) ([]listed, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
+	stdout, stderr := capped{max: limit}, capped{max: limit}
 
 	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-export", "-deps",
 		"-json=ImportPath,Dir,GoFiles,Export,DepOnly,Standard,Error", "./...")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = root, &stdout, &stderr
 	cmd.Env = append(os.Environ(), env...)
 
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("go list: %w: %s", err, strings.TrimSpace(stderr.String()))
+	if err := errors.Join(cmd.Run(), stdout.err, stderr.err); err != nil {
+		return nil, fmt.Errorf("go list: %w: %s", err, strings.TrimSpace(stderr.buf.String()))
 	}
 
 	var pkgs []listed
 
-	for dec := json.NewDecoder(&stdout); dec.More(); {
+	for dec := json.NewDecoder(&stdout.buf); dec.More(); {
 		var p listed
 		if err := dec.Decode(&p); err != nil {
 			return nil, fmt.Errorf("go list output: %w", err)
@@ -142,31 +164,66 @@ func list(ctx context.Context, root string, env []string) ([]listed, error) {
 	return pkgs, nil
 }
 
-// check returns the sorted findings and the number of packages checked. A package that go list cannot load is an
-// error; a package that does not type-check is a finding.
-func check(ctx context.Context, root string, env []string) ([]string, int, error) {
+// check returns the sorted findings and the number of packages checked. A package that does not load, parse or
+// type-check is a finding. files are the non-test files of the module; the imports of those that no release platform
+// builds are checked too.
+func check(ctx context.Context, root string, env, files []string) ([]string, int, error) {
 	policy, err := readPolicy(root)
 	if err != nil {
 		return nil, 0, err
 	}
 	var findings []string
 	checked := 0
+	built := map[string]bool{}
 	for _, platform := range releasePlatforms() {
 		goos, arch, _ := strings.Cut(platform, "/")
 		targetEnv := append(slices.Clone(env), "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=0")
-		found, count, err := checkTarget(ctx, root, targetEnv, policy)
+		found, count, err := checkTarget(ctx, root, targetEnv, policy, built)
 		if err != nil {
 			return nil, 0, fmt.Errorf("%s: %w", platform, err)
 		}
 		findings = append(findings, found...)
 		checked += count
 	}
+	for _, file := range files {
+		if !built[file] {
+			found, err := checkUnbuilt(root, file, policy)
+			if err != nil {
+				return nil, 0, err
+			}
+			findings = append(findings, found...)
+		}
+	}
 	slices.Sort(findings)
 	return slices.Compact(findings), checked, nil
 }
 
-func checkTarget(ctx context.Context, root string, env []string, policy []string) ([]string, int, error) {
-	pkgs, err := list(ctx, root, env)
+// checkUnbuilt checks the imports of a file that no release platform builds. It has no type information, so the
+// comparisons are not checked, and a package counts as standard when its first path element has no dot, as in the go
+// command. The pseudo-package "C" is not standard: the check cannot see what cgo code does.
+func checkUnbuilt(root, file string, policy []string) ([]string, error) {
+	fset := token.NewFileSet()
+
+	f, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly|parser.SkipObjectResolution)
+	if err != nil {
+		return unparsed(root, file, err), nil
+	}
+
+	standards := map[string]bool{}
+
+	for _, spec := range f.Imports {
+		if path, err := strconv.Unquote(spec.Path.Value); err == nil {
+			first, _, _ := strings.Cut(path, "/")
+			standards[path] = path != "C" && !strings.Contains(first, ".")
+		}
+	}
+
+	return checkImports(fset, root, f, policy, standards)
+}
+
+// checkTarget checks the packages that the platform of env builds, and adds their files to built.
+func checkTarget(ctx context.Context, root string, env, policy []string, built map[string]bool) ([]string, int, error) {
+	pkgs, err := list(ctx, root, env, maxOutput)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -209,7 +266,12 @@ func checkTarget(ctx context.Context, root string, env []string, policy []string
 		// go list reports a package that does not compile; the type-check must then have found the cause. When it
 		// has not, the package is not taken as clean.
 		if p.Error != nil && len(found) == 0 {
-			return nil, 0, fmt.Errorf("package %s does not load: %s", p.ImportPath, p.Error.Err)
+			cause := strings.Join(strings.Fields(p.Error.Err), " ") // one finding is one line
+			found = []string{fmt.Sprintf("%s: SEC-6: the package does not load, so it cannot be checked: %s", p.ImportPath, cause)}
+		}
+
+		for _, name := range p.GoFiles {
+			built[filepath.Join(p.Dir, name)] = true
 		}
 
 		findings = append(findings, found...)
@@ -225,13 +287,57 @@ func checkTarget(ctx context.Context, root string, env []string, policy []string
 	return findings, checked, nil
 }
 
+// located returns the line that reports msg at pos, with the file relative to root.
+func located(root string, pos token.Position, msg string) string {
+	name := pos.Filename
+	if rel, err := filepath.Rel(root, name); err == nil {
+		name = filepath.ToSlash(rel)
+	}
+
+	return fmt.Sprintf("%s:%d:%d: %s", name, pos.Line, pos.Column, msg)
+}
+
+// unparsed returns the finding for a file that does not parse, at the first syntax error.
+func unparsed(root, file string, err error) []string {
+	pos := token.Position{Filename: file, Line: 1, Column: 1}
+
+	var list scanner.ErrorList
+	if errors.As(err, &list) && len(list) > 0 {
+		pos.Line, pos.Column = list[0].Pos.Line, list[0].Pos.Column
+	}
+
+	return []string{located(root, pos, "SEC-6: the package does not parse, so it cannot be checked")}
+}
+
+// checkImports checks the imports of f against the import rules of SEC-6.
+func checkImports(fset *token.FileSet, root string, f *ast.File, policy []string, standards map[string]bool) ([]string, error) {
+	var findings []string
+
+	for _, spec := range f.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid import: %w", err)
+		}
+
+		if path == "math/rand" || strings.HasPrefix(path, "math/rand/") {
+			findings = append(findings, located(root, fset.Position(spec.Pos()), "SEC-6: randomness comes from crypto/rand"))
+		} else if !allowedImport(path, policy, standards) {
+			findings = append(findings, located(root, fset.Position(spec.Pos()), "SEC-6: import is outside the pinned library allow-list"))
+		}
+	}
+
+	return findings, nil
+}
+
 func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed, policy []string, standards map[string]bool) ([]string, error) {
 	files := make([]*ast.File, 0, len(p.GoFiles))
 
 	for _, name := range p.GoFiles {
-		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+		file := filepath.Join(p.Dir, name)
+
+		f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, fmt.Errorf("package %s does not parse: %w", p.ImportPath, err)
+			return unparsed(root, file, err), nil
 		}
 
 		files = append(files, f)
@@ -240,14 +346,7 @@ func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed
 	var findings []string
 
 	at := func(pos token.Pos, msg string) {
-		position := fset.Position(pos)
-
-		name := position.Filename
-		if rel, err := filepath.Rel(root, name); err == nil {
-			name = filepath.ToSlash(rel)
-		}
-
-		findings = append(findings, fmt.Sprintf("%s:%d:%d: %s", name, position.Line, position.Column, msg))
+		findings = append(findings, located(root, fset.Position(pos), msg))
 	}
 
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
@@ -263,17 +362,13 @@ func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed
 	}
 
 	for _, f := range files {
-		for _, spec := range f.Imports {
-			path, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				return nil, fmt.Errorf("invalid import: %w", err)
-			}
-			if path == "math/rand" || strings.HasPrefix(path, "math/rand/") {
-				at(spec.Pos(), "SEC-6: randomness comes from crypto/rand")
-			} else if !allowedImport(path, policy, standards) {
-				at(spec.Pos(), "SEC-6: import is outside the pinned library allow-list")
-			}
+		found, err := checkImports(fset, root, f, policy, standards)
+		if err != nil {
+			return nil, err
 		}
+
+		findings = append(findings, found...)
+
 		ast.Inspect(f, func(n ast.Node) bool {
 			if what, name := comparison(info, n); name != "" {
 				at(n.Pos(), "SEC-6: "+what+" on sign."+name+"; "+advice)
