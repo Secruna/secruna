@@ -582,6 +582,8 @@ gen-notices: repo-checks
 generated: gen generated-feed ## G17: regenerate, then fail when a generated file differs from the committed one
 	@echo "== generated: git diff on generated paths"
 	@git diff --exit-code -- '*.gen.go' docs/scan/rules docs/scan/limits.md THIRD_PARTY_NOTICES
+	@new=$$(git ls-files --others --exclude-per-directory=.gitignore -- '*.gen.go' docs/scan/rules docs/scan/limits.md THIRD_PARTY_NOTICES) && \
+		{ [ -z "$$new" ] || { echo "generated: files that git does not track (git add them):"; echo "$$new"; exit 1; }; }
 
 generated-feed: gen-feed ## regenerate, then check the embedded feed against committed files
 	@git diff --exit-code -- internal/scan/feed/embedded/feed.gen.json internal/scan/feed/embedded/feed.gen.dsse.json
