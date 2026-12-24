@@ -36,6 +36,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard apply` for Claude Code no longer writes an empty MCP allowlist when the policy blocks unlisted servers but permits a listed one: the empty list made the client refuse the permitted server too. The hook still decides these calls. A note now names each native MCP entry that was left out, and each blocking rule that stays in the hook because it may be relaxed or overridden.
 - A valid local action file (`action.yml`, `action.yaml`) no longer gives the diagnostic `parse_error` with "jobs is not a mapping". Its steps are read, as before, as steps of the workflow that uses it.
 - Commands in a folded (`>`), plain or quoted Taskfile string over several lines, or below a tag or an anchor on its own line, have better line numbers. Before, a command could have the line of another one. Source lines that YAML joins into one still count as the first of them.
+- SCN-505 finds an MCP server whose command downloads and executes, decodes and executes, opens a reverse shell or runs inline code, with the severity of the rule (critical for the first three). Before, `secruna scan` did not assess the command: it left such a server out without a record, or reported it as high when an argument looked like a path in the repository.
 
 ### Security
 

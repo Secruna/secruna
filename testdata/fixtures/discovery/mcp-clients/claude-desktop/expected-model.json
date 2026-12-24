@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/fs-mcp@0.3.0 /home/alice/Documents",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",

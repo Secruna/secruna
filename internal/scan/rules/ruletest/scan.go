@@ -397,9 +397,7 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 			add(parse.ModelDocs(ctx, docUnit))
 		}
 		if fi.Parsed && slices.Contains(in.kinds, parse.KindMCPServer) {
-			p := parse.ModelMCPServers(ctx, ui, fi, mcpid.Context{Home: fixtureHome, Workspace: workspace})
-			p.Nodes = (&rules.Patterns{}).Annotate(p.Nodes)
-			add(p)
+			add(parse.ModelMCPServers(ctx, ui, fi, mcpid.Context{Home: fixtureHome, Workspace: workspace}))
 		}
 	}
 	add(parse.ModelHooks(ctx, ui))
