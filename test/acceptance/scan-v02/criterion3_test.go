@@ -87,9 +87,10 @@ func emitPoliciesBinary(t *testing.T, bin string, fx fixture) []string {
 	return []string{file}
 }
 
-// replayed is one corpus payload normalised to an action.
+// replayed is one corpus payload, as the client sends it and normalised to an action.
 type replayed struct {
-	name string
+	name string // <client>/<event>/<file>
+	data []byte
 	a    action.Action
 }
 
@@ -117,7 +118,7 @@ func hookCorpus(t *testing.T, mode string) []replayed {
 			Mode: mode, ModeSource: "env_explicit", Time: &schema.ActionTime{Local: "2026-12-19T10:00:00", Weekday: "sat"},
 		})
 		if nerr == nil {
-			out = append(out, replayed{name: name, a: a})
+			out = append(out, replayed{name: name, data: data, a: a})
 		}
 		return nil
 	})
