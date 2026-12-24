@@ -817,7 +817,7 @@ var (
 	// Any status function suppresses the implicit success() guard. Even
 	// success() can allow failure when combined with an alternative condition.
 	statusFunction = regexp.MustCompile(`(?i)\b(always|success|failure|cancelled)\s*\(`)
-	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\bnpm\s+publish\b|\bcosign\s+sign`)
+	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\b(p?npm|yarn(\s+npm)?|bun)\s+publish\b|\bcosign\s+sign`)
 	releaseCreate  = regexp.MustCompile(`\bgh\s+release\s+create\b`)
 	releaseEdit    = regexp.MustCompile(`\bgh\s+release\s+edit\b`)
 	draftFlag      = regexp.MustCompile(`\s--draft(\s|$)`)

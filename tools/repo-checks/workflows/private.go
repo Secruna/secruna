@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	publicChannel = regexp.MustCompile(`(?i)\bnpm\b|homebrew-tap|ghcr\.io|docker/(build-push-action|login-action)|\bdocker\s+(push|buildx|manifest\s+push)\b|\b(crane|oras|podman|skopeo)\s+(push|copy|cp)\b|\bko\s+(publish|build|resolve|apply)\b|\battest\b|/attestations\b|rekor-cli|ACTIONS_ID_TOKEN_REQUEST|sigstore\.dev|actions/attest|\bgh\s+attestation|slsa-framework/|\bplugin\b|action[-_]?mirror`)
+	publicChannel = regexp.MustCompile(`(?i)\bp?npm\b|\b(yarn|bun)\s+publish\b|\bnpmjs\.(org|com)\b|homebrew-tap|ghcr\.io|docker/(build-push-action|login-action)|\bdocker\s+(push|buildx|(image|manifest)\s+push)\b|\b(crane|oras|podman|buildah|skopeo)\s+(push|copy|cp)\b|\bregctl\s+(image|artifact)\s+(copy|put)\b|cosign["'}]*\s+(upload|copy|attach)\b|\bko\s+(publish|build|resolve|apply)\b|\battest\b|/attestations\b|rekor-cli|ACTIONS_ID_TOKEN_REQUEST|sigstore\.dev|actions/attest|\bgh\s+attestation|slsa-framework/|\bplugin\b|action[-_]?mirror`)
 	// cosign may be called through a variable; sign-blob and verify-blob are its own subcommands.
 	signCommand   = regexp.MustCompile(`(?i)\bsign-blob\b|cosign["'}]*\s+sign\b`)
 	verifyCommand = regexp.MustCompile(`\bverify-blob\b`)
@@ -201,7 +201,8 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 				if inPrivate {
 					// The installer's own verification does not stand in for that of checksums.txt.
 					privateVerified = privateVerified || (verifies && keyed && command != privateInstallerVerify)
-					privateChecked = privateChecked || checksumCheck.MatchString(command)
+					// Refusals above read comments too; a check in a comment proves nothing.
+					privateChecked = privateChecked || checksumCheck.MatchString(stripComment(command))
 				}
 				if privateOnly(step.If) && releaseCreate.MatchString(command) && (!privateVerified || !privateChecked) {
 					report(node.Line, RulePrivate, "the private draft must follow a key verify-blob and sha256sum --check that run in private mode")

@@ -56,8 +56,8 @@
 # cancelled(); and that no job runs gh release edit. The `reproduce workflow` step of
 # `make workflows` asserts that publishing needs the call, and in the signing workflow that
 # signing and publishing need rebuild. Permissions: the owner's release procedure (private).
-# STATUS: never run; Actions are not enabled for this repository yet, and the commit of the
-# signing workflow below is a placeholder that cannot resolve: no release until it is set.
+# STATUS: in use; docs/claims-evidence/release-rehearsal records the verification of v0.1.6. Job
+# build-sign pins the signing workflow at the commit of release-workflows v1.0.1.
 name: release
 
 on:
