@@ -46,7 +46,10 @@ func TestParseExample(t *testing.T) {
 		TrustedHosts:        []string{"llm-gateway.acme.example"},
 		TrustedMarketplaces: []string{"github:acme/claude-plugins"},
 		AcceptTagPinningFor: []string{"anthropics"},
+		ReadonlyServers:     []string{"docs"},
 		GHA:                 GHA{RepositoryVisibility: "public", DefaultWorkflowPermissions: "read"},
+		FailOn:              "high",
+		Lock:                Lock{Path: "secruna.lock"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("Parse(example) (-want +got):\n%s", diff)
@@ -58,7 +61,10 @@ func TestParseExample(t *testing.T) {
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
-	want := &Config{GHA: GHA{RepositoryVisibility: "unknown", DefaultWorkflowPermissions: "unknown"}}
+	want := &Config{
+		GHA:  GHA{RepositoryVisibility: "unknown", DefaultWorkflowPermissions: "unknown"},
+		Lock: Lock{Path: "secruna.lock"},
+	}
 	if diff := cmp.Diff(want, Default()); diff != "" {
 		t.Errorf("Default() (-want +got):\n%s", diff)
 	}
@@ -73,7 +79,8 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
-// TestParseAllKeys: every key of the configuration is read.
+// TestParseAllKeys: every key of the configuration is read, except suppress,
+// which internal/scan/baseline reads.
 func TestParseAllKeys(t *testing.T) {
 	t.Parallel()
 
@@ -81,17 +88,28 @@ func TestParseAllKeys(t *testing.T) {
   include: ["SCN-6*", "SCN-101"]
   exclude: ["*"]
   min_severity: high
+  custom_dir: policy/rules
+  custom: false
+fail_on: medium
 walk:
   exclude_paths: ["vendor/**"]
   max_file_bytes: 2048
+  max_depth: 5
 trusted_hosts: ["*.example.com:8443"]
 trusted_marketplaces: ["github:acme/plugins"]
+readonly_servers: ["docs"]
+trusted_helpers: ["acme-creds"]
 accept_tag_pinning_for: ["acme/tool"]
 gha:
   default_workflow_permissions: write
   repository_visibility: private
+  expected_write_scopes: [contents, id-token]
 baseline: .secruna/baseline.json
+lock:
+  path: ci/secruna.lock
+  verify: true
 `
+	custom := false
 
 	got, err := Parse(t.Context(), []byte(doc))
 	if err != nil {
@@ -99,13 +117,17 @@ baseline: .secruna/baseline.json
 	}
 
 	want := &Config{
-		Rules:               Rules{Include: []string{"SCN-6*", "SCN-101"}, Exclude: []string{"*"}, MinSeverity: "high"},
-		Walk:                Walk{ExcludePaths: []string{"vendor/**"}, MaxFileBytes: 2048},
+		Rules:               Rules{Include: []string{"SCN-6*", "SCN-101"}, Exclude: []string{"*"}, MinSeverity: "high", CustomDir: "policy/rules", Custom: &custom},
+		FailOn:              "medium",
+		Walk:                Walk{ExcludePaths: []string{"vendor/**"}, MaxFileBytes: 2048, MaxDepth: 5},
 		TrustedHosts:        []string{"*.example.com:8443"},
 		TrustedMarketplaces: []string{"github:acme/plugins"},
+		ReadonlyServers:     []string{"docs"},
+		TrustedHelpers:      []string{"acme-creds"},
 		AcceptTagPinningFor: []string{"acme/tool"},
-		GHA:                 GHA{RepositoryVisibility: "private", DefaultWorkflowPermissions: "write"},
+		GHA:                 GHA{RepositoryVisibility: "private", DefaultWorkflowPermissions: "write", ExpectedWriteScopes: []string{"contents", "id-token"}},
 		Baseline:            ".secruna/baseline.json",
+		Lock:                Lock{Path: "ci/secruna.lock", Verify: true},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("Parse (-want +got):\n%s", diff)
@@ -137,6 +159,19 @@ func TestParseInvalid(t *testing.T) {
 		{"not YAML", "schema: [" + marker + "\n", ""},
 		{"two documents", header + "---\n" + header, ""},
 		{"duplicate key", header + "baseline: a\nbaseline: " + marker + "\n", ""},
+		{"baseline above the unit", header + "baseline: ../" + marker + "\n", "/baseline"},
+		{"baseline above the unit after a directory", header + "baseline: a/../../" + marker + "\n", "/baseline"},
+		{"absolute baseline", header + "baseline: /" + marker + "\n", "/baseline"},
+		{"baseline on a drive", header + "baseline: 'C:" + marker + "'\n", "/baseline"},
+		{"baseline with a backslash", header + "baseline: '..\\" + marker + "'\n", "/baseline"},
+		{"baseline is the unit itself", header + "baseline: .\n", "/baseline"},
+		{"lock path above the unit", header + "lock:\n  path: ../" + marker + "\n", "/lock/path"},
+		{"empty lock path", header + "lock:\n  path: ''\n", "/lock/path"},
+		{"local tag on a scalar", header + "baseline: !acme " + marker + "\n", ""},
+		{"binary scalar", header + "baseline: !!binary aGk=\n", ""},
+		{"local tag on a mapping", header + "rules: !acme {exclude: ['*']}\n", ""},
+		{"local tag on a sequence", header + "trusted_hosts: !acme [example.com]\n", ""},
+		{"boolean tag on another word", header + "rules:\n  custom: !!bool " + marker + "\n", ""},
 		{"too large", header + "baseline: " + strings.Repeat("a", maxConfigBytes) + "\n", ""},
 	}
 	for _, tt := range tests {
@@ -150,6 +185,39 @@ func TestParseInvalid(t *testing.T) {
 
 			checkInvalid(t, err, tt.pointer)
 		})
+	}
+}
+
+// TestParseScalars: an unquoted date is a YAML timestamp and stays the text
+// that was written, explicit standard tags keep their value, and a relative
+// path may start with "./".
+func TestParseScalars(t *testing.T) {
+	t.Parallel()
+
+	doc := header + `suppress:
+  - rule: SCN-101
+    reason: Reviewed by the platform team.
+    expires: 2027-03-31
+rules:
+  custom: !!bool True
+walk:
+  max_file_bytes: !!int 2048
+baseline: !!str ./baseline.json
+`
+
+	got, err := Parse(t.Context(), []byte(doc))
+	if err != nil {
+		t.Fatalf("Parse = %v", err)
+	}
+
+	custom := true
+	want := Default()
+	want.Rules.Custom = &custom
+	want.Walk.MaxFileBytes = 2048
+	want.Baseline = "./baseline.json"
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Parse (-want +got):\n%s", diff)
 	}
 }
 
