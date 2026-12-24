@@ -287,12 +287,7 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	}
 
 	if sf.report == "assessment" {
-		units := make([]string, 0, len(sc.res.Units))
-		for _, u := range sc.res.Units {
-			units = append(units, u.ID)
-		}
-
-		if res.Assessment, err = assessment(res.Findings, units); err != nil {
+		if res.Assessment, err = report.Assessment(res); err != nil {
 			return schema.Result{}, err
 		}
 	}
@@ -339,104 +334,6 @@ func setBaselined(res *schema.Result, s baseline.Summary) error {
 	return nil
 }
 
-// assessment is the roll-up of --report assessment (scan-engine §6.4),
-// from the reported findings: units, findings by severity, the top five
-// rules with the units they affect, and the counts by severity per unit.
-// The inventory parts of §6.4 (clients, MCP servers, workflows) are not
-// built yet.
-func assessment(findings []schema.Finding, units []string) (json.RawMessage, error) {
-	type topRule struct {
-		RuleID string `json:"rule_id"`
-		Count  int    `json:"count"`
-		Units  int    `json:"units"`
-	}
-
-	type perUnit struct {
-		Unit       string          `json:"unit"`
-		BySeverity baseline.Counts `json:"by_severity"`
-	}
-
-	var org baseline.Counts
-
-	byUnit := map[string]*baseline.Counts{}
-	for _, u := range units {
-		byUnit[u] = &baseline.Counts{}
-	}
-
-	rules := map[string]*topRule{}
-	ruleUnits := map[string]map[string]bool{}
-
-	for _, f := range findings {
-		if byUnit[f.Unit] == nil {
-			byUnit[f.Unit] = &baseline.Counts{}
-		}
-
-		for _, c := range []*baseline.Counts{&org, byUnit[f.Unit]} {
-			if err := addSeverity(c, f.Severity); err != nil {
-				return nil, err
-			}
-		}
-
-		if rules[f.RuleID] == nil {
-			rules[f.RuleID], ruleUnits[f.RuleID] = &topRule{RuleID: f.RuleID}, map[string]bool{}
-		}
-
-		rules[f.RuleID].Count++
-		ruleUnits[f.RuleID][f.Unit] = true
-	}
-
-	top := make([]topRule, 0, len(rules))
-	for id, r := range rules {
-		r.Units = len(ruleUnits[id])
-		top = append(top, *r)
-	}
-
-	slices.SortFunc(top, func(a, b topRule) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.RuleID, b.RuleID))
-	})
-	top = top[:min(len(top), 5)]
-
-	per := make([]perUnit, 0, len(byUnit))
-	for u, c := range byUnit {
-		per = append(per, perUnit{Unit: u, BySeverity: *c})
-	}
-
-	slices.SortFunc(per, func(a, b perUnit) int {
-		x, y := a.BySeverity, b.BySeverity
-		return cmp.Or(cmp.Compare(y.Critical, x.Critical), cmp.Compare(y.High, x.High), cmp.Compare(y.Medium, x.Medium),
-			cmp.Compare(y.Low, x.Low), strings.Compare(a.Unit, b.Unit))
-	})
-
-	raw, err := json.Marshal(map[string]any{
-		"organisation": map[string]any{"units": len(byUnit), "by_severity": org, "top_rules": top},
-		"per_unit":     per,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("cli: encode assessment: %w", err)
-	}
-
-	return raw, nil
-}
-
-func addSeverity(c *baseline.Counts, severity string) error {
-	switch severity {
-	case "critical":
-		c.Critical++
-	case "high":
-		c.High++
-	case "medium":
-		c.Medium++
-	case "low":
-		c.Low++
-	case "info":
-		c.Info++
-	default:
-		return errors.New("cli: a finding has an unknown severity")
-	}
-
-	return nil
-}
-
 // render renders every output of the run into memory. It returns the
 // pending writes and the diagnostics of the SARIF renderer, or an exit
 // code: 2 for more SARIF runs than fit in one file, 3 for any other error.
@@ -466,7 +363,7 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, start engine.Start, 
 		case "html":
 			data, err = report.RenderHTML(*res)
 		case "md":
-			data, err = report.RenderMarkdown(*res, report.MarkdownOptions{GeneratedAt: start.At})
+			data, err = report.RenderMarkdownWithAssessment(*res, report.MarkdownOptions{GeneratedAt: start.At})
 			if err == nil {
 				data, err = report.AddComparison(data, *res, compareDetail(sc.comparison))
 			}

@@ -28,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
@@ -874,7 +875,13 @@ func readScanConfig(ctx context.Context, name string) ([]byte, error) {
 // maxScanConfig is the largest scan configuration read (internal/scan/config).
 const maxScanConfig = 256 << 10
 
+// merge adds the result of one engine run to the run. --scope all scans the
+// user unit with every PATH, each time with the rules and suppressions of
+// that repository: what an earlier PATH recorded for it is not added again,
+// and a finding that any PATH reports is reported, not suppressed.
 func merge(sc *scanned, r engine.Result) {
+	dropRepeated(&sc.res, &r)
+
 	sc.res.Units = append(sc.res.Units, r.Units...)
 	sc.res.Findings = append(sc.res.Findings, r.Findings...)
 	sc.res.Diagnostics = append(sc.res.Diagnostics, r.Diagnostics...)
@@ -888,6 +895,55 @@ func merge(sc *scanned, r engine.Result) {
 	if !r.Complete && sc.res.Complete {
 		sc.res.Complete, sc.res.IncompleteReason = false, r.IncompleteReason
 	}
+
+	reported := make(map[string]bool, len(sc.res.Findings)+len(sc.suppressed))
+	for _, f := range sc.res.Findings {
+		reported[f.ID] = true
+	}
+
+	sc.suppressed = slices.DeleteFunc(sc.suppressed, func(s schema.Suppressed) bool {
+		drop := reported[s.Finding.ID]
+		reported[s.Finding.ID] = true
+
+		return drop
+	})
+}
+
+// dropRepeated removes from r the records of a unit that res already holds.
+// The nodes and configuration files of such a unit do not depend on the
+// PATH; its findings, diagnostics and not_assessed records may, so only
+// those res holds are removed.
+func dropRepeated(res, r *engine.Result) {
+	held := make(map[string]bool, len(res.Units))
+	for _, u := range res.Units {
+		held[u.ID] = true
+	}
+
+	if !slices.ContainsFunc(r.Units, func(u engine.UnitResult) bool { return held[u.ID] }) {
+		return
+	}
+
+	findings := make(map[string]bool, len(res.Findings))
+	for _, f := range res.Findings {
+		findings[f.ID] = true
+	}
+
+	diagnostics := make(map[schema.Diagnostic]bool, len(res.Diagnostics))
+	for _, d := range res.Diagnostics {
+		diagnostics[d] = true
+	}
+
+	notAssessed := make(map[schema.NotAssessed]bool, len(res.NotAssessed))
+	for _, n := range res.NotAssessed {
+		notAssessed[n] = true
+	}
+
+	r.Units = slices.DeleteFunc(r.Units, func(u engine.UnitResult) bool { return held[u.ID] })
+	r.Findings = slices.DeleteFunc(r.Findings, func(f schema.Finding) bool { return held[f.Unit] && findings[f.ID] })
+	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(d schema.Diagnostic) bool { return held[d.Unit] && diagnostics[d] })
+	r.NotAssessed = slices.DeleteFunc(r.NotAssessed, func(n schema.NotAssessed) bool { return held[n.Unit] && notAssessed[n] })
+	r.Nodes = slices.DeleteFunc(r.Nodes, func(n model.Node) bool { return held[n.Unit] })
+	r.ConfigFiles = slices.DeleteFunc(r.ConfigFiles, func(f engine.ConfigFile) bool { return held[f.Unit] })
 }
 
 // applyBaseline keeps the current findings for --write-baseline and moves
