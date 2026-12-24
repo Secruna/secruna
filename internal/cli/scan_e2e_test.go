@@ -1375,6 +1375,7 @@ func cleanAssessmentViolations(r e2eResult) []string {
 		"Codex MDM preferences and cloud requirements",
 		"MDM and registry policy sources",
 		"Cursor MDM and Group Policy sources",
+		"VS Code registry policies",
 		"Cursor IDE run mode and auto-run allow-lists",
 		"OpenClaw MCP configuration",
 	}

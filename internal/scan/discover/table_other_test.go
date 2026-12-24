@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -561,14 +562,30 @@ func TestScriptRowsSizeCap(t *testing.T) {
 	}
 }
 
-// Relocated roots must find both VS Code variants and zsh/fish profiles.
+// The registry policy of VS Code on Windows is not read, so it is reported as
+// a gap there; no other operating system has such a source.
+func TestVSCodePolicyNotAssessed(t *testing.T) {
+	t.Parallel()
+	registry := []NotAssessedRecord{{Reason: ReasonUnsupportedInMode, Detail: "VS Code registry policies"}}
+	for goos, want := range map[string][]NotAssessedRecord{"darwin": {}, "linux": {}, "windows": registry} {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			res, _ := walkUserFixture(t, otherFixtures, goos, nil, slices.Concat(rowsOf("copilot"), rowsOf("vscode")))
+			eq(t, "not assessed", res.NotAssessedRecords, want)
+		})
+	}
+}
+
+// Relocated roots must find the Copilot files, both VS Code variants and the
+// zsh/fish profiles; the never-read rows of Copilot relocate with the others.
 func TestOtherRelocatedLinuxRows(t *testing.T) {
 	t.Parallel()
 	res, c := walkOtherUserEnv(t, "linux", map[string]string{
-		"XDG_CONFIG_HOME": "/home/bob/config", "ZDOTDIR": "/home/bob/zsh",
+		"COPILOT_HOME": "/home/bob/copilot", "XDG_CONFIG_HOME": "/home/bob/config", "ZDOTDIR": "/home/bob/zsh",
 	})
 	want := otherUserWant("linux")
 	for i := range want {
+		want[i].Path = strings.Replace(want[i].Path, "~/.copilot/", "$COPILOT_HOME/", 1)
 		if strings.Contains(want[i].Path, "/Code") || strings.Contains(want[i].Path, "/fish/") {
 			want[i].Path = strings.Replace(want[i].Path, "~/.config/", "$XDG_CONFIG_HOME/", 1)
 		}
@@ -581,6 +598,16 @@ func TestOtherRelocatedLinuxRows(t *testing.T) {
 	for _, p := range c.ops("open") {
 		if strings.Contains(p, "/.config/Code") || p == "/home/bob/.zshrc" || p == "/home/bob/.zprofile" {
 			t.Errorf("opened default instead of relocated file: %s", p)
+		}
+	}
+	for _, call := range c.calls {
+		if strings.Contains(call, "/.copilot") {
+			t.Errorf("default Copilot directory touched: %s", call)
+		}
+		for _, r := range rowsOf("copilot") {
+			if r.Base == BaseCopilot && r.NotRead != "" && strings.Contains(call, "/home/bob/copilot/"+strings.TrimSuffix(r.Path.Linux, "/")) {
+				t.Errorf("never-read location touched: %s", call)
+			}
 		}
 	}
 }
