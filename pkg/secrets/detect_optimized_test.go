@@ -16,10 +16,20 @@ import (
 // With overlap it also includes assignment contexts extending past an earlier
 // raw match, as keyed redaction requires, without the window/literal optimizations.
 func originalFind(tab *table, text string, from int, keyed, overlap bool) []span {
-	var out []span
 	if overlap {
-		out = originalFind(tab, text, from, keyed, false)
+		return originalOverlap(tab, text, from, keyed, originalFind(tab, text, from, keyed, false))
 	}
+	return originalScan(tab, text, from, keyed, false)
+}
+
+// originalOverlap is originalFind with overlap for a caller that already has found, the result
+// without overlap: the scan of a long text is the expensive part and is not repeated.
+func originalOverlap(tab *table, text string, from int, keyed bool, found []span) []span {
+	return slices.Concat(found, originalScan(tab, text, from, keyed, true))
+}
+
+func originalScan(tab *table, text string, from int, keyed, overlap bool) []span {
+	var out []span
 	for i, p := range tab.patterns {
 		if (keyed || overlap) && len(p.KeyHints) == 0 {
 			continue
@@ -78,14 +88,21 @@ func TestRequiredLiterals(t *testing.T) {
 
 func detectorEquivalent(t *testing.T, tab *table, text, key string) {
 	t.Helper()
-	want := originalFind(tab, text, 0, false, false)
+	unkeyed := originalFind(tab, text, 0, false, false)
+	want, all := unkeyed, originalOverlap(tab, text, 0, false, unkeyed)
 	if key != "" {
 		prefix := key + "="
-		for _, sp := range originalFind(tab, prefix+text, len(prefix), true, false) {
-			sp.start -= len(prefix)
-			sp.end -= len(prefix)
-			want = append(want, sp)
+		withoutPrefix := func(spans []span) []span {
+			out := slices.Clone(spans)
+			for i := range out {
+				out[i].start -= len(prefix)
+				out[i].end -= len(prefix)
+			}
+			return out
 		}
+		keyed := originalFind(tab, prefix+text, len(prefix), true, false)
+		want = slices.Concat(want, withoutPrefix(keyed))
+		all = slices.Concat(all, withoutPrefix(originalOverlap(tab, prefix+text, len(prefix), true, keyed)))
 	}
 	for _, detectOnly := range []bool{false, true} {
 		keep := func(sp span) bool { return !detectOnly || tab.patterns[sp.idx].Profile != ProfileRedact }
@@ -101,15 +118,6 @@ func detectorEquivalent(t *testing.T, tab *table, text, key string) {
 			t.Fatalf("span/order equivalence: want %#v, got %#v", expected, actual)
 		}
 		if !detectOnly {
-			all := originalFind(tab, text, 0, false, true)
-			if key != "" {
-				prefix := key + "="
-				for _, sp := range originalFind(tab, prefix+text, len(prefix), true, true) {
-					sp.start -= len(prefix)
-					sp.end -= len(prefix)
-					all = append(all, sp)
-				}
-			}
 			expected = merge(tab, all)
 			if got := collectAssignments(tab, nil, text, key, keep); !reflect.DeepEqual(expected, got) {
 				t.Fatalf("assignment spans: want %#v, got %#v", expected, got)

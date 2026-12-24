@@ -4,19 +4,23 @@
 package hook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
@@ -41,70 +45,259 @@ func maintenanceFixture(t *testing.T) (string, *eventlog.Log, func() event.Envel
 		t.Fatal(err)
 	}
 	stamp = stamp.AddDate(0, 0, 40)
-	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(home, "missing.json")}}}}}
+	manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(home, "missing.json")}}}}}
 	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
 	return home, log, envelope, &stamp
 }
 
+// corruptMaintenanceFile writes one unreadable form of a state file.
+func corruptMaintenanceFile(t *testing.T, path, kind string, stamp time.Time) {
+	t.Helper()
+	raw := "{"
+	switch kind {
+	case "partial-decode":
+		// No successfully decoded field may suppress checking or pruning after an error.
+		raw = fmt.Sprintf(`{"last_check_at":%q,"retention_day":%q,"last_digest":false}`, stamp.Add(time.Hour).Format(time.RFC3339), stamp.Format("2006-01-02"))
+	case "oversized":
+		raw = strings.Repeat("x", (1<<20)+1)
+	case "directory":
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMaintenanceCorruptState(t *testing.T) {
-	for _, kind := range []string{"invalid-json", "partial-decode", "oversized", "directory"} {
-		for _, force := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/force=%t", kind, force), func(t *testing.T) {
-				home, log, envelope, stamp := maintenanceFixture(t)
-				path := filepath.Join(home, "state", "tamper.json")
-				raw := "{"
-				switch kind {
-				case "partial-decode":
-					// No successfully decoded field may suppress checking or pruning after an error.
-					raw = fmt.Sprintf(`{"last_check_at":%q,"retention_day":%q,"last_digest":false}`, stamp.Add(time.Hour).Format(time.RFC3339), stamp.Format("2006-01-02"))
-				case "oversized":
-					raw = strings.Repeat("x", (1<<20)+1)
-				case "directory":
-					if err := os.Mkdir(path, 0o700); err != nil {
-						t.Fatal(err)
+	for _, name := range []string{"tamper.json", "hook-maintenance.json"} {
+		for _, kind := range []string{"invalid-json", "partial-decode", "oversized", "directory"} {
+			for _, force := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/force=%t", name, kind, force), func(t *testing.T) {
+					home, log, envelope, stamp := maintenanceFixture(t)
+					corruptMaintenanceFile(t, filepath.Join(home, "state", name), kind, *stamp)
+					maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, force)
+					recs := pipelineRecords(t, home)
+					for _, rec := range recs {
+						raw, err := json.Marshal(rec)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, problem := range recordProblems([][]byte{raw}) {
+							t.Error(problem)
+						}
 					}
-				}
-				if kind != "directory" {
-					if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-						t.Fatal(err)
+					if diff := cmp.Diff([]string{"unreadable", "removed"}, tamperStates(recs)); diff != "" {
+						t.Errorf("state error and manifest check (-want +got): %s", diff)
 					}
-				}
-				maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, force)
-				recs := pipelineRecords(t, home)
-				for _, rec := range recs {
-					raw, err := json.Marshal(rec)
-					if err != nil {
-						t.Fatal(err)
+					tampers := recordsOfType(recs, "guard.tamper.detected")
+					if len(tampers) == 1 {
+						finding := tampers[0]["tamper"].(map[string]any)["findings"].([]any)[0].(map[string]any)
+						if finding["path"] != "state/"+name || finding["client"] != "secruna" {
+							t.Errorf("state finding did not identify %s: %v", name, finding)
+						}
 					}
-					for _, problem := range recordProblems([][]byte{raw}) {
-						t.Error(problem)
+					if _, err := os.Stat(filepath.Join(home, "events", "2026-01-01.jsonl")); !os.IsNotExist(err) {
+						t.Errorf("retention did not remove the expired log: %v", err)
 					}
-				}
-				if diff := cmp.Diff([]string{"unreadable", "removed"}, tamperStates(recs)); diff != "" {
-					t.Errorf("state error and manifest check (-want +got): %s", diff)
-				}
-				tampers := recordsOfType(recs, "guard.tamper.detected")
-				if len(tampers) == 1 {
-					finding := tampers[0]["tamper"].(map[string]any)["findings"].([]any)[0].(map[string]any)
-					if finding["path"] != "state/tamper.json" || finding["client"] != "secruna" {
-						t.Error("state finding did not identify tamper.json")
+					if name == "hook-maintenance.json" && kind == "directory" {
+						return
 					}
-				}
-				if _, err := os.Stat(filepath.Join(home, "events", "2026-01-01.jsonl")); !os.IsNotExist(err) {
-					t.Errorf("retention did not remove the expired log: %v", err)
-				}
-				if kind != "directory" {
 					var state struct {
 						LastCheck time.Time `json:"last_check_at"`
 						Day       string    `json:"retention_day"`
 					}
-					if present, err := readState(t.Context(), path, &state); err != nil || !present || !state.LastCheck.Equal(*stamp) || state.Day != stamp.Format("2006-01-02") {
-						t.Errorf("schedule was not repaired: present=%t err=%v state=%+v", present, err, state)
+					if present, err := readState(t.Context(), filepath.Join(home, "state", "hook-maintenance.json"), &state); err != nil || !present || !state.LastCheck.Equal(*stamp) || state.Day != stamp.Format("2006-01-02") {
+						t.Errorf("schedule was not saved: present=%t err=%v state=%+v", present, err, state)
 					}
-				}
-			})
+				})
+			}
+		}
+	}
+}
+
+// watchedFile makes path the only file of the manifest, as apply wrote it, and returns its hash.
+func watchedFile(t *testing.T, home, path, text string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := policy.Digest([]byte(text))
+	manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{
+		"path": path, "written_size": info.Size(), "written_mtime_ns": info.ModTime().UnixNano(), "written_sha256": hash,
+	}}}}}
+	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+// An edit that guard status or sync accepted is no finding of the hook while the accepted state
+// holds, and the hook leaves the memory of those checks as they saved it.
+func TestMaintenanceAcceptedEdit(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	now := func() time.Time { return *stamp }
+	path := filepath.Join(home, "settings.json")
+	base := watchedFile(t, home, path, `{"hooks":{}}`)
+	edit := func(text string) os.FileInfo {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	const edited = `{"hooks":{},"theme":"dark"}`
+	info := edit(edited)
+	accepted := state.AcceptedChange{Path: path, BaseSHA256: base, SHA256: policy.Digest([]byte(edited)), Size: info.Size(), MtimeNS: info.ModTime().UnixNano()}
+	save := func(c state.AcceptedChange) []byte {
+		t.Helper()
+		if err := state.SaveTamper(t.Context(), home, state.TamperState{LastCheckAt: *stamp, Accepted: []state.AcceptedChange{c}}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(home, "state", "tamper.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	saved := save(accepted)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, true)
+	if got := tamperStates(pipelineRecords(t, home)); len(got) != 0 {
+		t.Fatalf("an accepted edit was reported: %v", got)
+	}
+	left, err := os.ReadFile(filepath.Join(home, "state", "tamper.json"))
+	if err != nil || !bytes.Equal(left, saved) {
+		t.Fatalf("the hook changed tamper.json: err=%v\n%s", err, left)
+	}
+	// Accepted against another written hash: the manifest has moved on, so it accepts nothing.
+	other := accepted
+	other.BaseSHA256 = policy.Digest([]byte("other"))
+	save(other)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, true)
+	if diff := cmp.Diff([]string{"modified"}, tamperStates(pipelineRecords(t, home))); diff != "" {
+		t.Fatalf("accepted against another base: %s", diff)
+	}
+	// Another edit after the accepted one.
+	save(accepted)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, true)
+	edit(`{"hooks":{},"theme":"light!"}`)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, true)
+	if diff := cmp.Diff([]string{"modified", "modified"}, tamperStates(pipelineRecords(t, home))); diff != "" {
+		t.Fatalf("edit after the accepted one: %s", diff)
+	}
+}
+
+// An unchanged finding is recorded again after a day, not at every check.
+func TestMaintenanceRepeatsDaily(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	now := func() time.Time { return *stamp }
+	start := *stamp
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {10 * time.Minute, 1}, {24*time.Hour - time.Second, 1}, {24*time.Hour + 10*time.Minute, 2}, {25 * time.Hour, 2}, {49 * time.Hour, 3}} {
+		*stamp = start.Add(step.after)
+		maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
+		if got := len(tamperStates(pipelineRecords(t, home))); got != step.want {
+			t.Fatalf("after %s: %d records, want %d", step.after, got, step.want)
+		}
+	}
+}
+
+// A clock that was set back does not suspend the check until it catches up.
+func TestMaintenanceClockSetBack(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	now := func() time.Time { return *stamp }
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
+	if err := os.WriteFile(filepath.Join(home, "state", "applied.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	*stamp = stamp.Add(-time.Hour)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
+	if diff := cmp.Diff([]string{"removed", "unreadable"}, tamperStates(pipelineRecords(t, home))); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+// A call between two checks writes nothing.
+func TestMaintenanceIdleWritesNothing(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	now := func() time.Time { return *stamp }
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
+	path := filepath.Join(home, "state", "hook-maintenance.json")
+	old := stamp.Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	*stamp = stamp.Add(time.Minute)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, now, false)
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("the schedule was written again: %v", err)
+	}
+}
+
+// Every file of the manifest is checked, whatever their number, and the findings are in one order.
+func TestTamperFindingsWholeManifest(t *testing.T) {
+	home := t.TempDir()
+	write := func(client string, reverse bool) {
+		t.Helper()
+		files := make([]any, 0, 101)
+		for i := range 100 {
+			files = append(files, map[string]any{"path": filepath.Join(home, fmt.Sprintf("absent-%03d.json", i))})
+		}
+		files = append(files, files[0]) // two installs may name one file
+		if reverse {
+			slices.Reverse(files)
+		}
+		manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": client, "files": files}}}
+		if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("codex", false)
+	got := tamperFindings(t.Context(), home)
+	if len(got) != 100 || slices.ContainsFunc(got, func(f schema.TamperFinding) bool { return f.State != "removed" }) {
+		t.Fatalf("%d findings, want 100 removed files", len(got))
+	}
+	write("codex", true)
+	if diff := cmp.Diff(got, tamperFindings(t.Context(), home)); diff != "" {
+		t.Fatalf("the order of the manifest changed the findings: %s", diff)
+	}
+	// A client that the event schema does not know would make the whole record unwritable.
+	write("acme-client", false)
+	for _, f := range tamperFindings(t.Context(), home) {
+		if f.Client != "secruna" {
+			t.Fatalf("finding names client %q", f.Client)
+		}
+	}
+}
+
+// A manifest that is not one of apply says nothing about the files: it is unreadable, not clean.
+func TestTamperFindingsForeignManifest(t *testing.T) {
+	want := []schema.TamperFinding{{Client: "secruna", Path: "state/applied.json", State: "unreadable"}}
+	for _, raw := range []string{`{}`, `null`, `{"installs":[]}`, `{"schema":"secruna.applied/v9","installs":[]}`} {
+		home := t.TempDir()
+		if err := os.Mkdir(filepath.Join(home, "state"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "state", "applied.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, tamperFindings(t.Context(), home)); diff != "" {
+			t.Errorf("%s: %s", raw, diff)
 		}
 	}
 }
@@ -147,8 +340,8 @@ func TestMaintenanceFindingPathRedacted(t *testing.T) {
 	marker := syntheticSecrets()["github_token:1"]
 	// Short absent paths: a long random temporary directory is itself redacted as high-entropy text.
 	base := filepath.Join(string(filepath.Separator), "absent", "acme")
-	plain, secret := filepath.Join(base, "settings.json"), filepath.Join(base, marker, "settings.json")
-	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": plain}, map[string]any{"path": secret}}}}}
+	plain, secret := filepath.Join(base, "config.json"), filepath.Join(base, marker, "settings.json")
+	manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": plain}, map[string]any{"path": secret}}}}}
 	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +419,10 @@ func TestMaintenanceLockUnavailable(t *testing.T) {
 			if !held && (len(errs) != 2 || errs[1]["error"].(map[string]any)["code"] != "maintenance.lock_unavailable") {
 				t.Errorf("lock refusal went unreported: %v", errs)
 			}
-			if _, err := os.Stat(filepath.Join(home, "state", "tamper.json")); !os.IsNotExist(err) {
-				t.Errorf("maintenance advanced its schedule without the lock: %v", err)
+			for _, name := range []string{"hook-maintenance.json", "tamper.json"} {
+				if _, err := os.Stat(filepath.Join(home, "state", name)); !os.IsNotExist(err) {
+					t.Errorf("maintenance wrote %s without the lock: %v", name, err)
+				}
 			}
 		})
 	}
