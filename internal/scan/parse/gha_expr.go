@@ -5,8 +5,10 @@ package parse
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	scanrules "github.com/secruna/secruna/internal/scan/rules"
 )
@@ -66,12 +68,17 @@ const (
 const GHALimitNotFollowed = "Untrusted text is not followed through step and job outputs, artefacts, caches, " +
 	"files written by one step and read by another, or text an agent fetches through its tools."
 
-// untrustedContexts returns the data list gha_untrusted_contexts
-// (definition 6) split into segments: lowercase paths in which "*" is any
-// one property or index.
-func untrustedContexts() [][]string {
-	return splitPaths(scanrules.BuiltinListValues("gha_untrusted_contexts")...)
-}
+// ghaPatterns are built on first use, not at initialisation (guard-runtime
+// §2.1 rule 3), and only once, because every reference of an expression is
+// matched against the first: the data list gha_untrusted_contexts (definition
+// 6) split into segments, lowercase paths in which "*" is any one property or
+// index; and process.env with the property read from it, when that is a
+// literal name, in one of the groups.
+var ghaPatterns = sync.OnceValues(func() ([][]string, *regexp.Regexp) { //nolint:gochecknoglobals // immutable, built once
+	return splitPaths(scanrules.BuiltinListValues("gha_untrusted_contexts")...),
+		regexp.MustCompile(`\bprocess\s*(?:\?\.|\.)\s*env\b(?:\s*(?:\?\.|\.)\s*([A-Za-z_]\w*)|` +
+			`\s*(?:\?\.)?\s*\[\s*(?:'(\w+)'|"(\w+)")\s*\])?`)
+})
 
 func splitPaths(paths ...string) [][]string {
 	out := make([][]string, len(paths))
@@ -326,7 +333,8 @@ func ghaReferences(toks []GHAToken) ([]GHAContextRef, []string) {
 // list are trusted (definition 8).
 func classifyGHAPath(segs []string) GHAContextRef {
 	r := GHAContextRef{Path: strings.Join(segs, ".")}
-	for _, p := range untrustedContexts() {
+	untrusted, _ := ghaPatterns()
+	for _, p := range untrusted {
 		if len(segs) > len(p) || !ghaPathMatch(segs, p[:len(segs)]) {
 			continue
 		}
@@ -358,7 +366,8 @@ type GHAField struct {
 	// through one env variable; ViaEnv when only through env.
 	Tainted bool
 	ViaEnv  bool
-	// TaintEnv names the tainted env variables the field uses, sorted.
+	// TaintEnv names the tainted env variables the field uses, sorted; "*" is
+	// any variable of an env whose names are not known.
 	TaintEnv []string
 	// NotFollowed is true when the field uses a step or job output.
 	NotFollowed bool
@@ -397,12 +406,13 @@ type ghaScope struct {
 // AnalyzeGHAJob lexes every expression in the if, run, with.* and env.*
 // fields of one job and its steps (scan-engine §4.10 definition 6) and
 // follows one hop of env: a variable of the workflow, job or step env defined
-// from an untrusted expression taints $NAME, ${NAME}, $env:NAME and env.NAME
-// throughout the same job, irrespective of step order or fixed-value
-// overrides. A variable defined only from another env variable is not
-// tainted (one hop). An env given as an untrusted expression (not a mapping)
-// taints every variable use of the job. WorkflowEnv records the workflow's
-// own env fields.
+// from an untrusted expression taints $NAME, ${NAME}, $env:NAME, env.NAME and
+// the process.env.NAME of a github-script step throughout the same job,
+// irrespective of step order or fixed-value overrides. A variable defined
+// only from another env variable is not tainted (one hop). An env given as an
+// untrusted expression (not a mapping) taints every variable use of the job,
+// and a variable whose value is a mapping or list is tainted. WorkflowEnv
+// records the workflow's own env fields.
 func AnalyzeGHAJob(workflow, job *YAMLValue) GHAJobExprs {
 	scope := &ghaScope{vars: make(map[string]ghaEnvVar)}
 	wfEnv := yamlMember(workflow, "env")
@@ -440,8 +450,7 @@ func (s *ghaScope) add(env *YAMLValue) {
 		return
 	case env.Kind != YAMLMap:
 		exprs := GHAExpressions(env.Text, false)
-		s.unknown = s.unknown || env.Kind == YAMLSeq || len(exprs) == 0 ||
-			slices.ContainsFunc(exprs, func(e GHAExpression) bool { return e.Untrusted })
+		s.unknown = s.unknown || env.Kind == YAMLSeq || len(exprs) == 0 || anyUntrusted(exprs)
 		return
 	}
 	for _, m := range env.Members {
@@ -450,11 +459,16 @@ func (s *ghaScope) add(env *YAMLValue) {
 			continue
 		}
 		v := ghaEnvVar{name: m.Name}
-		if m.Value != nil && m.Value.Kind != YAMLMap && m.Value.Kind != YAMLSeq {
-			v.tainted = slices.ContainsFunc(GHAExpressions(m.Value.Text, false), func(e GHAExpression) bool { return e.Untrusted })
+		if m.Value != nil {
+			// what a variable holds whose value is no scalar is not known
+			v.tainted = m.Value.Kind == YAMLMap || m.Value.Kind == YAMLSeq || anyUntrusted(GHAExpressions(m.Value.Text, false))
 		}
 		s.vars[key] = v
 	}
+}
+
+func anyUntrusted(exprs []GHAExpression) bool {
+	return slices.ContainsFunc(exprs, func(e GHAExpression) bool { return e.Untrusted })
 }
 
 // ghaFields analyses the if, run, with.* and env.* fields of a job or step.
@@ -466,27 +480,43 @@ func ghaFields(node *YAMLValue, scope *ghaScope) []GHAField {
 	if v := yamlMember(node, "run"); v != nil {
 		out = append(out, ghaField("run", SinkRun, v, scope, false))
 	}
+	script := isGitHubScript(yamlMember(node, "uses"))
 	for _, key := range []string{"with", "env"} {
 		m := yamlMember(node, key)
-		if key == "env" && m != nil && m.Kind != YAMLMap && m.Kind != YAMLSeq && m.Kind != YAMLNull {
-			// env given as one expression
-			out = append(out, ghaField("env", SinkEnv, m, scope, false))
+		if m == nil || m.Kind == YAMLNull {
+			continue
 		}
-		if m == nil || m.Kind != YAMLMap {
+		if m.Kind != YAMLMap {
+			// given as one expression or as a list; key is also its sink
+			out = append(out, ghaField(key, key, m, scope, false))
 			continue
 		}
 		for _, mb := range m.Members {
-			if mb.Value == nil || mb.Value.Kind == YAMLMap || mb.Value.Kind == YAMLSeq {
+			if mb.Value == nil {
 				continue
 			}
 			sink := SinkEnv
 			if key == "with" {
 				sink = ghaWithSink(mb.Name)
 			}
-			out = append(out, ghaField(key+"."+mb.Name, sink, mb.Value, scope, false))
+			f := ghaField(key+"."+mb.Name, sink, mb.Value, scope, false)
+			if script && key == "with" && strings.EqualFold(mb.Name, "script") {
+				f.addEnv(scope.scriptEnvUses(mb.Value.Text))
+			}
+			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// isGitHubScript reports whether uses names actions/github-script, whose
+// script input is JavaScript that reads env variables from process.env.
+func isGitHubScript(uses *YAMLValue) bool {
+	if uses == nil {
+		return false
+	}
+	action, _, _ := strings.Cut(uses.Text, "@")
+	return strings.EqualFold(action, "actions/github-script")
 }
 
 // ghaWithSink is the sink of one with input; input ids are
@@ -502,39 +532,97 @@ func ghaWithSink(name string) string {
 }
 
 func ghaField(name, sink string, v *YAMLValue, scope *ghaScope, bare bool) GHAField {
-	f := GHAField{Field: name, Sink: sink, Pos: v.Pos, Expressions: GHAExpressions(v.Text, bare)}
-	direct := false
+	f := GHAField{Field: name, Sink: sink, Pos: v.Pos, Expressions: nestedExpressions(v, bare)}
+	f.Tainted = anyUntrusted(f.Expressions)
 	var envs []string
-	use := func(n string) {
-		if ev := scope.vars[strings.ToLower(n)]; ev.tainted {
-			envs = append(envs, ev.name)
-		} else if scope.unknown {
-			envs = append(envs, n)
-		}
-	}
 	for _, e := range f.Expressions {
-		direct = direct || e.Untrusted
 		for _, c := range e.Contexts {
 			f.NotFollowed = f.NotFollowed || c.NotFollowed
 			if n, ok := strings.CutPrefix(c.Path, "env."); ok && !strings.Contains(n, ".") {
-				use(n)
+				envs = append(envs, scope.use(n)...)
 			}
 		}
 	}
 	if sink == SinkRun {
 		for _, n := range shellVarUses(v.Text) {
-			use(n)
+			envs = append(envs, scope.use(n)...)
 		}
 	}
-	slices.Sort(envs)
-	f.TaintEnv = slices.Compact(envs)
-	f.Tainted = direct || len(envs) > 0
-	f.ViaEnv = !direct && len(envs) > 0
+	f.addEnv(envs)
 	return f
 }
 
+// addEnv records that the field uses the tainted variables names.
+func (f *GHAField) addEnv(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	f.ViaEnv = f.ViaEnv || !f.Tainted
+	f.Tainted = true
+	f.TaintEnv = append(f.TaintEnv, names...)
+	slices.Sort(f.TaintEnv)
+	f.TaintEnv = slices.Compact(f.TaintEnv)
+}
+
+// nestedExpressions returns the expressions of v and, when v is a mapping or
+// list, of every value in it, in source order.
+func nestedExpressions(v *YAMLValue, bare bool) []GHAExpression {
+	if v == nil {
+		return nil
+	}
+	out := GHAExpressions(v.Text, bare)
+	for _, m := range v.Members {
+		out = append(out, nestedExpressions(m.Value, false)...)
+	}
+	for _, e := range v.Elems {
+		out = append(out, nestedExpressions(e, false)...)
+	}
+	return out
+}
+
+// use returns the tainted variable that a use of name reads, or nothing.
+func (s *ghaScope) use(name string) []string {
+	if ev := s.vars[strings.ToLower(name)]; ev.tainted {
+		return []string{ev.name}
+	}
+	if s.unknown {
+		return []string{name}
+	}
+	return nil
+}
+
+// scriptEnvUses returns the tainted variables that a github-script script
+// reads. A process.env without a literal name (process.env[k], const {A} =
+// process.env) may read every variable.
+func (s *ghaScope) scriptEnvUses(script string) []string {
+	_, processEnv := ghaPatterns()
+	var out []string
+	whole := false
+	for _, m := range processEnv.FindAllStringSubmatch(script, -1) {
+		if name := m[1] + m[2] + m[3]; name != "" {
+			out = append(out, s.use(name)...)
+		} else {
+			whole = true
+		}
+	}
+	if !whole {
+		return out
+	}
+	for _, v := range s.vars {
+		if v.tainted {
+			out = append(out, v.name)
+		}
+	}
+	if s.unknown {
+		out = append(out, "*")
+	}
+	return out
+}
+
 // shellVarUses returns the names of $NAME, ${NAME…} and $env:NAME in a run
-// script, in order. Quoting is not considered (a single-quoted use counts).
+// script, in order. Quoting is not considered: a use in single quotes or in a
+// quoted heredoc counts, because an inner shell (bash -c '… $NAME') can still
+// expand it.
 func shellVarUses(s string) []string {
 	var out []string
 	name := func(i int) int {

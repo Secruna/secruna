@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -459,22 +458,189 @@ func TestGHAEnvScalar(t *testing.T) {
 	}
 }
 
-// FuzzGHAExpression is acceptance criterion 4: no panic, bounded time, and
-// an unparsed expression is always untrusted.
+// TestGHANestedValues: a with or env that is not a mapping, and a value in
+// one that is itself a mapping or list, is analysed and not skipped. What a
+// variable with such a value holds is unknown, so its uses are tainted.
+func TestGHANestedValues(t *testing.T) {
+	a := analyseJob(t, `on: issues
+jobs:
+  j:
+    env:
+      LIST: [a, b]
+      SAFE: a
+    steps:
+      - with: ${{ fromJSON(github.event.issue.body) }}
+      - with:
+          prompt: [x, {y: "${{ github.event.issue.title }}"}]
+          other: {z: "${{ github.sha }}"}
+        env:
+          MAP: {k: "${{ github.head_ref }}"}
+      - with: ["${{ github.head_ref }}"]
+      - env: ["${{ github.head_ref }}"]
+`)
+	for _, r := range []struct {
+		step        int
+		field, sink string
+		exprs       int
+		tainted     bool
+	}{
+		{-1, "env.LIST", SinkEnv, 0, false},
+		{0, "with", SinkWith, 1, true},
+		{1, "with.prompt", SinkPrompt, 1, true},
+		{1, "with.other", SinkWith, 1, false},
+		{1, "env.MAP", SinkEnv, 1, true},
+		{2, "with", SinkWith, 1, true},
+		{3, "env", SinkEnv, 1, true},
+	} {
+		f := fieldOf(t, a, r.step, r.field)
+		if f.Sink != r.sink || len(f.Expressions) != r.exprs || f.Tainted != r.tainted || f.ViaEnv {
+			t.Errorf("step %d %s: %+v, want sink %q, %d expressions, tainted %v, not via env", r.step, r.field, f, r.sink, r.exprs, r.tainted)
+		}
+	}
+	a = analyseJob(t, `on: issues
+jobs:
+  j:
+    env:
+      LIST: [a, b]
+      SAFE: a
+    steps:
+      - run: echo $LIST $SAFE ${{ env.MAP }}
+        env:
+          MAP: {k: v}
+`)
+	if diff := cmp.Diff([]string{"LIST", "MAP"}, fieldOf(t, a, 0, "run").TaintEnv); diff != "" {
+		t.Errorf("uses of variables without a scalar value (-want +got):\n%s", diff)
+	}
+}
+
+// TestGHAScriptEnv: the script of actions/github-script reads env variables
+// as process.env.NAME; process.env without a literal name may read any.
+func TestGHAScriptEnv(t *testing.T) {
+	const script = "actions/github-script@v7"
+	for _, tt := range []struct {
+		name, uses, input, script string
+		envs                      []string
+	}{
+		{"property", script, "script", "core.info(process.env.TITLE)", []string{"TITLE"}},
+		{"optional chaining", script, "script", "process.env?.TITLE", []string{"TITLE"}},
+		{"index", script, "script", `f(process.env['TITLE'], process.env["BODY"])`, []string{"BODY", "TITLE"}},
+		{"template literal", script, "script", "`x ${process.env.TITLE}`", []string{"TITLE"}},
+		{"computed index", script, "script", "process.env[k]", []string{"BODY", "TITLE"}},
+		{"destructured", script, "script", "const { TITLE } = process.env", []string{"BODY", "TITLE"}},
+		{"case of action and input", "Actions/GitHub-Script@v7", "Script", "process.env.TITLE", []string{"TITLE"}},
+		{"trusted variable", script, "script", "process.env.SAFE", nil},
+		{"longer names", script, "script", "process.environment.TITLE + subprocess.env.TITLE + process.env.TITLES", nil},
+		{"other input", script, "result-encoding", "process.env.TITLE", nil},
+		{"other action", "acme/script@v1", "script", "process.env.TITLE", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := analyseJob(t, `on: issues
+jobs:
+  j:
+    env:
+      TITLE: ${{ github.event.issue.title }}
+      BODY: ${{ github.event.issue.body }}
+      SAFE: ${{ github.sha }}
+    steps:
+      - uses: `+tt.uses+`
+        with:
+          `+tt.input+": "+quoteYAML(tt.script)+"\n")
+			f := fieldOf(t, a, 0, "with."+tt.input)
+			if diff := cmp.Diff(tt.envs, f.TaintEnv); diff != "" {
+				t.Errorf("tainted env (-want +got):\n%s", diff)
+			}
+			if want := len(tt.envs) > 0; f.Tainted != want || f.ViaEnv != want {
+				t.Errorf("tainted=%v via_env=%v, want both %v", f.Tainted, f.ViaEnv, want)
+			}
+		})
+	}
+	a := analyseJob(t, `on: issues
+jobs:
+  j:
+    env: ${{ fromJSON(github.event.issue.body) }}
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: f(process.env)
+`)
+	if f := fieldOf(t, a, 0, "with.script"); !f.Tainted || !f.ViaEnv {
+		t.Errorf("whole process.env of an unknown scope: %+v, want tainted via env", f)
+	}
+}
+
+// TestGHAShellQuotedUse: a use in single quotes or in a quoted heredoc
+// counts, because an inner shell can still expand it.
+func TestGHAShellQuotedUse(t *testing.T) {
+	for _, run := range []string{`bash -c 'echo $TITLE'`, `echo '$TITLE'`, "bash <<'EOF'\necho $TITLE\nEOF"} {
+		a := analyseJob(t, `on: issues
+jobs:
+  j:
+    env:
+      TITLE: ${{ github.event.issue.title }}
+    steps:
+      - run: |
+          `+strings.ReplaceAll(run, "\n", "\n          ")+"\n")
+		if f := fieldOf(t, a, 0, "run"); !f.Tainted || !f.ViaEnv {
+			t.Errorf("%q: %+v, want tainted via env", run, f)
+		}
+	}
+}
+
+// BenchmarkGHAField analyses one run field of 64 KiB and of 1 MiB; the MB/s
+// of the two sizes of a shape are alike when the time is linear.
+func BenchmarkGHAField(b *testing.B) {
+	for _, shape := range []struct{ name, prefix, unit string }{
+		{"references", "", "${{ github.event.issue.title }} "},
+		{"dense", "", "${{ " + strings.Repeat("a ", 4000) + "}} "},
+		{"path", "${{ a", ".a"},
+		{"nested index", "${{ a", "[a"},
+		{"unterminated", "", "${{ ' "},
+		{"unlexable", "", "${{ ; }} "},
+		{"shell", "", "$TITLE ${X} "},
+		{"script", "", "process.env.TITLE "},
+	} {
+		for _, size := range []int{64 << 10, 1 << 20} {
+			text := (shape.prefix + strings.Repeat(shape.unit, size/len(shape.unit)+1))[:size]
+			step := &YAMLValue{Kind: YAMLMap, Members: []YAMLMember{
+				{Name: "uses", Value: &YAMLValue{Kind: YAMLString, Text: "actions/github-script@v7"}},
+				{Name: "run", Value: &YAMLValue{Kind: YAMLString, Text: text}},
+				{Name: "with", Value: &YAMLValue{Kind: YAMLMap, Members: []YAMLMember{{Name: "script", Value: &YAMLValue{Kind: YAMLString, Text: text}}}}},
+			}}
+			job := &YAMLValue{Kind: YAMLMap, Members: []YAMLMember{{Name: "steps", Value: &YAMLValue{Kind: YAMLSeq, Elems: []*YAMLValue{step}}}}}
+			b.Run(fmt.Sprintf("%s/%dKiB", shape.name, size>>10), func(b *testing.B) {
+				b.SetBytes(int64(size))
+				for b.Loop() {
+					AnalyzeGHAJob(nil, job)
+				}
+			})
+		}
+	}
+}
+
+// FuzzGHAExpression is acceptance criterion 4: no panic, output bounded by
+// the input and the limits, and an unparsed expression is always untrusted.
+// It reads no clock: the fuzz engine reports a hang, and BenchmarkGHAField
+// measures the time.
 func FuzzGHAExpression(f *testing.F) {
 	for _, seed := range []string{
 		"${{ github.event.issue.title }}", "${{ format('{0}', github.head_ref) }}", "${{ toJSON(github.event) }}",
 		"echo ${{ 'a''b' }} ${{", "${{ x[0][", "${{ a.*.b[inputs.c] }}", "$TITLE ${X} $env:Y", "}}${{}}", "${{ -1.e5 }}",
-		"${{ fromJSON('[1]')[0] }}", "${{ !(a) && b || c <= d }}",
+		"${{ fromJSON('[1]')[0] }}", "${{ !(a) && b || c <= d }}", "process.env.A process.env['B'] process.env",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		start := time.Now()
 		for _, bare := range []bool{false, true} {
-			for _, e := range GHAExpressions(s, bare) {
+			exprs := GHAExpressions(s, bare)
+			if len(exprs) > min(len(s), MaxGHAExprsPerField+2) {
+				t.Fatalf("%d expressions of %d bytes", len(exprs), len(s))
+			}
+			for _, e := range exprs {
 				if e.Unparsed && !e.Untrusted {
 					t.Fatalf("unparsed but trusted: %+v", e)
+				}
+				if n := len(e.Contexts) + len(e.Functions); n > min(len(s), MaxGHAExprTokens) {
+					t.Fatalf("%d references of %d bytes", n, len(s))
 				}
 				for _, c := range e.Contexts {
 					if c.Path == "" {
@@ -483,13 +649,13 @@ func FuzzGHAExpression(f *testing.F) {
 				}
 			}
 		}
-		_, _ = LexGHAExpression(s)
-		src := "on: issues\njobs:\n  j:\n    env:\n      A: " + quoteYAML(s) + "\n    steps:\n      - run: " + quoteYAML(s) + "\n"
+		if toks, _ := LexGHAExpression(s); len(toks) > min(len(s), MaxGHAExprTokens) {
+			t.Fatalf("%d tokens of %d bytes", len(toks), len(s))
+		}
+		src := "on: issues\njobs:\n  j:\n    env:\n      A: " + quoteYAML(s) + "\n    steps:\n      - run: " + quoteYAML(s) +
+			"\n      - uses: actions/github-script@v7\n        with:\n          script: " + quoteYAML(s) + "\n          list: [" + quoteYAML(s) + "]\n"
 		if doc, _ := YAML(context.Background(), Input{Path: workflowPath, Data: []byte(src)}); doc != nil && doc.Root != nil {
 			AnalyzeGHAJob(doc.Root, yamlMember(yamlMember(doc.Root, "jobs"), "j"))
-		}
-		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Fatalf("analysis took %v", elapsed)
 		}
 	})
 }
