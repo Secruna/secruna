@@ -1,7 +1,6 @@
 # CircleCI orb source: `secruna/scan`
 
-Apache-2.0 packaging; scan decisions belong in the binary. Design: ADR 0028 level 2
-and scan-engine §10.6 (design notes, private).
+Apache-2.0 packaging; scan decisions belong in the binary.
 The Orb Development Kit layout is `src/@orb.yml`, `commands/`, `executors/`,
 `jobs/`, and `scripts/`. No external orbs or libraries are imported.
 
@@ -15,6 +14,9 @@ sh integrations/circleci-orb/tool.sh pack .cache/circleci-orb-src > .cache/circl
 # Online validation; this command contacts CircleCI.
 sh integrations/circleci-orb/tool.sh validate .cache/circleci-orb.yml
 ```
+
+`tool.sh` compares the version output only and downloads nothing. Install the CLI from its release archive after
+checking the archive's SHA-256; the `ciwrappers` job of `.github/workflows/release.yml` pins it for linux/amd64.
 
 Required render variables: `SECRUNA_CI_IMAGE` (the CI repository plus `@sha256:`
 and 64 lowercase hex characters) and `SECRUNA_VERSION` (without a leading `v`).
@@ -43,15 +45,17 @@ and baseline govern it. Treat only pull-request runs as the protected check.
 With `path` set to a subdirectory, the watched configuration paths stay relative to the repository root.
 Set job time/resource limits for Git operations in the consuming pipeline.
 
-Offline checks (run from the repository root):
+Offline checks (run from the repository root). `TestCircleCIOrb` runs the harness with the built scanner and a
+double of the CircleCI CLI that packs the sources offline; the other two commands need the pinned CLI on PATH:
 
 ```sh
+tools/go test ./integrations/ci/test -run 'TestCircleCIOrb$' -v
 tools/go build -trimpath -o .cache/circleci-orb-secruna ./cmd/secruna
 bash integrations/ci/test/circleci_orb_test.sh local .cache/circleci-orb-secruna
 # With the verified image already loaded locally:
 bash integrations/ci/test/circleci_orb_test.sh container "$SECRUNA_CI_IMAGE"
 ```
 
-Container execution, live-platform verification and publication approval are still
-outstanding, as is the registration of claims and requirements; this README records
-prototype inputs and procedures only.
+Release packaging (`tools/gen/ciwrappers/package.sh circleci`) renders the verified release values and runs the
+container form against the release image. Not done yet: validation by CircleCI (`test/validate_test.sh`, online),
+a run on the live platform, and publication.
