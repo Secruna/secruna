@@ -67,6 +67,101 @@ func TestClassifyTable(t *testing.T) {
 	}
 }
 
+// TestClassifyTableAppliesPermittedDowngrades: an entry of a layer that allow_classify_downgrade
+// names lowers the built-in class in the table of the compiled policy and in that of the embedded
+// tests; an entry of any other layer, or for any other built-in entry, does not.
+func TestClassifyTableAppliesPermittedDowngrades(t *testing.T) {
+	const user = "version: 1\nname: acme\nmode: enforce\nclassify:\n  - {program: git, subcommand: push, class: local}\n"
+	grant := func(by string, entries ...string) string {
+		text := "version: 1\nname: acme\nmode: enforce\nallow_classify_downgrade:\n"
+		for _, e := range entries {
+			text += "  - {entry: " + e + ", by: [" + by + "]}\n"
+		}
+
+		return text
+	}
+	overlaps, err := BuiltinDowngrades(LayerClassify{LayerUser, ClassifyEntry{Program: OneOrMore{"git"}, Subcommand: OneOrMore{"push"}, Class: "local"}})
+	if err != nil || len(overlaps) == 0 {
+		t.Fatalf("built-in entries that the test entry lowers: %v, error %v", overlaps, err)
+	}
+
+	for name, tc := range map[string]struct {
+		org  string
+		want classify.Class
+	}{
+		"permitted to the layer":          {grant("user", overlaps...), classify.ClassLocal},
+		"permitted to several layers":     {grant("team, user", overlaps...), classify.ClassLocal},
+		"permitted to another layer":      {grant("repo", overlaps...), classify.ClassPublish},
+		"permitted for another entry":     {grant("user", "npm.publish"), classify.ClassPublish},
+		"no permission in a higher layer": {"version: 1\nname: acme\nmode: enforce\n", classify.ClassPublish},
+	} {
+		sources := []Source{{Doc: doc(t, "user.yaml", LayerUser, user)}, {Doc: doc(t, "org.yaml", LayerOrg, tc.org)}}
+		opt := CompileOptions{
+			Downgrades: BuiltinDowngrades, Engine: Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
+			Digests: map[string]string{"user.yaml": Digest([]byte(user)), "org.yaml": Digest([]byte(tc.org))},
+		}
+		e := Merge(sources, MergeOptions{})
+		c, err := Compile(e, opt)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		raw, err := c.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, err = Decode(raw); err != nil {
+			t.Fatal(err)
+		}
+		compiled, err := c.ClassifyTable()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		tested, err := effectiveTable(e)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for from, table := range map[string]*classify.Table{"compiled policy": compiled, "embedded tests": tested} {
+			if got := classify.Classify("git push origin main", classify.Scope{}, table).Class; got != tc.want {
+				t.Errorf("%s, %s: class of git push = %s, want %s", name, from, got, tc.want)
+			}
+		}
+	}
+
+	builtin, err := classify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := classify.Classify("git push origin main", classify.Scope{}, builtin).Class; got != classify.ClassPublish {
+		t.Errorf("the shared built-in table changed: git push is %s", got)
+	}
+}
+
+// TestClassifyTableIgnoresUnusablePermissions: a permission that the table refuses, or one that
+// names a layer which cannot be permitted, permits nothing.
+func TestClassifyTableIgnoresUnusablePermissions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		layer Layer
+		grant ClassifyDowngrade
+	}{
+		"no layer":         {LayerUser, ClassifyDowngrade{Entry: "git.push"}},
+		"no entry":         {LayerUser, ClassifyDowngrade{By: []Layer{LayerUser}}},
+		"the system layer": {LayerSystem, ClassifyDowngrade{Entry: "git.push", By: []Layer{LayerSystem}}},
+		"an unknown layer": {LayerUser, ClassifyDowngrade{Entry: "git.push", By: []Layer{LayerUser, "else"}}},
+	} {
+		c := &Compiled{
+			Classify:               []compiledClassify{{tc.layer, ClassifyEntry{Program: OneOrMore{"git"}, Subcommand: OneOrMore{"push"}, Class: "local"}}},
+			AllowClassifyDowngrade: []ClassifyDowngrade{tc.grant},
+		}
+		table, err := c.ClassifyTable()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := classify.Classify("git push origin main", classify.Scope{}, table).Class; got != classify.ClassPublish {
+			t.Errorf("%s: class of git push = %s, want publish", name, got)
+		}
+	}
+}
+
 // TestClassifyTableFailsClosed: without a compiled policy, or with an entry that the table
 // cannot apply, there is an error and no table, never the built-in table instead.
 func TestClassifyTableFailsClosed(t *testing.T) {

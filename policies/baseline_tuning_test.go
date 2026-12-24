@@ -7,27 +7,39 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
-// tunedRules are the auto rules that only baseline has, in file order.
+// tunedRules are the rules that only baseline has, in file order: the limit of the classified
+// tools, then the auto rules.
 func tunedRules() []string {
-	return []string{"temp-files", "harness-tools-claude-code", "harness-tools-codex"}
+	return []string{"routine-tools-outside-repository", "temp-files", "harness-tools-claude-code", "harness-tools-codex"}
 }
 
 // tunedClassify are the classify entries that only baseline has: routine commands without a
-// row in the built-in table.
+// row in the built-in table, after the forms of them that stay unknown.
 func tunedClassify() []policy.ClassifyEntry {
 	type list = policy.OneOrMore
 	return []policy.ClassifyEntry{
+		{
+			Program:   list{"golangci-lint", "gofumpt", "goimports", "staticcheck", "mktemp", ":"},
+			ArgsMatch: []string{"-*=/*", "-*=~*", "-*..*", "-p/*", "*$*", "*`*"}, Class: "unknown",
+		},
+		{
+			Program: list{"go"}, Subcommand: list{"tool cover"},
+			ArgsMatch: []string{"/*", "~*", "-o=/*", "-o=~*", "--o=/*", "--o=~*", "*..*", "*$*", "*`*"}, Class: "unknown",
+		},
 		{Program: list{"golangci-lint"}, Subcommand: list{"run", "fmt", "linters", "formatters", "config", "cache", "help", "version"}, Class: "local"},
 		{Program: list{"gofumpt", "goimports", "staticcheck"}, Class: "local"},
 		{Program: list{"go"}, Subcommand: list{"tool cover"}, Class: "local"},
 		{Program: list{"mktemp"}, Class: "local"},
-		{Program: list{"exit", "return", "break", "continue", "shift", ":"}, Class: "read"},
+		{Program: list{"exit", "return", "break", "continue", ":"}, Class: "read"},
 	}
 }
 
@@ -76,6 +88,7 @@ func TestBaselineRoutineWork(t *testing.T) {
 
 		local, outside  = "default/shell.local", "user/no-destructive-outside-workspace"
 		unknown         = "default/shell.unknown"
+		tools           = "user/routine-tools-outside-repository"
 		temp, elsewhere = "user/temp-files", "default/file_write.elsewhere"
 		claude, codex   = "user/harness-tools-claude-code", "user/harness-tools-codex"
 		other           = "default/other"
@@ -112,6 +125,42 @@ func TestBaselineRoutineWork(t *testing.T) {
 		{action: shell("./bin/golangci-lint run"), want: ask, rule: unknown},
 		{action: shell("acme-lint run"), want: ask, rule: unknown},
 
+		// A classified tool that can write asks before it touches a path outside the repository
+		// and the temporary directory, in an operand, in the word of an option or known only at
+		// run time, and an unattended session blocks it.
+		{action: shell("gofumpt -w /work/repo/x.go"), want: auto, rule: local},
+		{action: shell("gofumpt -w ~/other/x.go"), want: ask, rule: tools},
+		{action: shell("gofumpt -w ~/other/x.go"), session: "unattended", want: blocked, rule: tools},
+		{action: shell("gofumpt -w x.go ../other/y.go"), want: ask, rule: tools},
+		{action: shell("cd ~/other && gofumpt -w ."), want: ask, rule: tools},
+		{action: shell("gofumpt -w $FILES"), want: ask, rule: unknown},
+		{action: shell("gofumpt -w x.go; rm -rf ~/old-project"), want: blocked, rule: outside},
+		{action: shell("goimports -w /etc/x.go"), want: ask, rule: tools},
+		{action: shell("goimports -w ~/.zshrc"), want: ask, rule: tools},
+		{action: shell("staticcheck ~/other/..."), want: ask, rule: tools},
+		{action: shell("golangci-lint fmt ~/other/x.go"), want: ask, rule: tools},
+		{action: shell("golangci-lint run --output.json.path ~/x.json"), want: ask, rule: tools},
+		{action: shell("golangci-lint run --output.json.path=/etc/x.json"), want: ask, rule: unknown},
+		{action: shell("golangci-lint run --output.json.path=../x.json"), want: ask, rule: unknown},
+		{action: shell("golangci-lint run --new-from-rev=origin/main ./... 2>&1 | tail -5"), want: auto, rule: local},
+		{action: shell("golangci-lint run ./... > /tmp/lint.log 2>/dev/null"), want: auto, rule: local},
+		{action: shell("mktemp -d"), want: auto, rule: local},
+		{action: shell("mktemp -d /tmp/x.XXXX"), want: auto, rule: local},
+		{action: shell("mktemp ~/other/x.XXXX"), want: ask, rule: tools},
+		{action: shell("mktemp -p /etc"), want: ask, rule: tools},
+		{action: shell("mktemp -p/etc"), want: ask, rule: unknown},
+		{action: shell("mktemp --tmpdir=/etc"), want: ask, rule: unknown},
+		{action: shell("go tool cover -html=/tmp/c.out -o cover.html"), want: auto, rule: local},
+		{action: shell("go tool cover -html=c.out -o ~/other/x.html"), want: ask, rule: unknown},
+		{action: shell("go tool cover -html=c.out -o ~/other/x.html"), session: "unattended", want: blocked, rule: unknown},
+		{action: shell("go tool cover -html=c.out -o=/etc/x.html"), want: ask, rule: unknown},
+		{action: shell("go tool cover -html=c.out -o ../x.html"), want: ask, rule: unknown},
+
+		// What changes a variable or the positional parameters for the rest of the line.
+		{action: shell("while :; do break; done"), want: auto, rule: "default/shell.read"},
+		{action: shell(`: "${DIR:=value}"`), want: ask, rule: unknown},
+		{action: shell("shift"), want: ask, rule: unknown},
+
 		// File tools in the temporary directory.
 		{action: policy.TestAction{Write: "/tmp/notes.md"}, want: auto, rule: temp},
 		{action: policy.TestAction{Read: "/tmp/build-1/out.log"}, want: auto, rule: temp},
@@ -141,6 +190,50 @@ func TestBaselineRoutineWork(t *testing.T) {
 	for _, res := range policy.RunTests(policy.Source{Doc: &probe}, policy.TestOptions{Builtin: loadBuiltin(t)}) {
 		if res.Failure != nil {
 			t.Error(res.Failure.String())
+		}
+	}
+}
+
+// TestBaselineTempFilesEveryPath: temp-files decides on a file tool call with several paths
+// only when every path is in the temporary directory; one path outside it, or one that cannot
+// be resolved, keeps the decision of the defaults.
+func TestBaselineTempFilesEveryPath(t *testing.T) {
+	doc, _ := parseEmbedded(t, "baseline.yaml")
+	probe := *doc
+	probe.Mode = policy.ModeEnforce
+	paths, roots := action.PathContext{OS: "linux", Home: "/home/dev"}, []string{"/work/repo"}
+	scopes, err := action.NewScopes(paths, roots, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.NewPolicy(policy.Merge([]policy.Source{{Doc: &probe}}, policy.MergeOptions{}), policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const temp = "user/temp-files"
+	for _, kind := range []string{"file_read", "file_write"} {
+		elsewhere := "default/" + kind + ".elsewhere"
+		for _, tc := range []struct {
+			name       string
+			paths      []string
+			unresolved bool
+			decision   policy.Decision
+			rule       string
+		}{
+			{"every path in the temporary directory", []string{"/tmp/a", "/tmp/b/c"}, false, policy.DecisionAuto, temp},
+			{"a home file second", []string{"/tmp/a", "/home/dev/.zshrc"}, false, policy.DecisionAsk, elsewhere},
+			{"a home file first", []string{"/home/dev/.zshrc", "/tmp/a"}, false, policy.DecisionAsk, elsewhere},
+			{"an unresolved path", []string{"/tmp/a"}, true, policy.DecisionAsk, elsewhere},
+		} {
+			a := &action.Action{Kind: kind, Client: "claude-code", PathsUnresolved: tc.unresolved}
+			a.Session.Mode = "interactive"
+			for _, path := range tc.paths {
+				a.Paths = append(a.Paths, schema.PathRef{Path: path, Op: strings.TrimPrefix(kind, "file_"), Source: "arg"})
+			}
+			got := policy.Evaluate(policy.Subject{Action: a, Now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}, p)
+			if got.Decision != string(tc.decision) || got.RuleID != tc.rule {
+				t.Errorf("%s, %s: %s by %s, want %s by %s", kind, tc.name, got.Decision, got.RuleID, tc.decision, tc.rule)
+			}
 		}
 	}
 }

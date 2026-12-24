@@ -6,8 +6,8 @@ package policy
 import "github.com/secruna/secruna/pkg/classify"
 
 // ClassifyTable is the classification table that decides under c: the built-in table extended
-// by the classify entries of c, layer by layer (guard-classification §6.8). Without entries it
-// is the shared table of classify.Builtin, not a copy. The hook, guard explain, guard replay
+// by the classify entries of c, layer by layer, and by the downgrades that
+// allow_classify_downgrade permits (guard-classification §6.8). Without entries it is the shared table of classify.Builtin, not a copy. The hook, guard explain, guard replay
 // and the embedded tests all take their table from here. On an error a caller must fail closed,
 // never classify with the built-in table instead: an entry may raise a class.
 func (c *Compiled) ClassifyTable() (*classify.Table, error) {
@@ -46,6 +46,18 @@ func (c *Compiled) ClassifyTable() (*classify.Table, error) {
 		}
 	}
 
+	for _, g := range c.AllowClassifyDowngrade {
+		by := make([]string, len(g.By))
+		for i, l := range g.By {
+			by[i] = string(l)
+		}
+
+		// The merged list does not name the layer that permits. Only org and system may, so the
+		// lower of the two stands for both. A permission that the table refuses permits nothing,
+		// which is the strict outcome.
+		_ = table.AllowDowngrade(string(LayerSystem), g.Entry, by...)
+	}
+
 	return table, nil
 }
 
@@ -62,5 +74,5 @@ func effectiveTable(e *Effective) (*classify.Table, error) {
 		return nil, errClassify
 	}
 
-	return (&Compiled{Classify: list}).ClassifyTable()
+	return (&Compiled{Classify: list, AllowClassifyDowngrade: e.AllowClassifyDowngrade}).ClassifyTable()
 }

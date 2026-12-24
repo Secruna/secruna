@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 )
 
 func TestSyncRuntimeHeldVerification(t *testing.T) {
@@ -127,5 +129,59 @@ func TestSyncRuntimeHeldIdentityAndMembership(t *testing.T) {
 				t.Fatal("invalid identity or membership produced a runtime stage")
 			}
 		})
+	}
+}
+
+// TestSyncCompilesClassifyEntries: secruna sync compiles the classify entries of the organisation
+// document and of the user policy, and a downgrade of a built-in class only where the organisation
+// permits it.
+func TestSyncCompilesClassifyEntries(t *testing.T) {
+	const (
+		org   = "version: 1\nname: acme\nmode: enforce\nclassify:\n  - {program: make, subcommand: ship, class: publish}\n"
+		user  = "version: 1\nname: acme-user\nmode: enforce\nclassify:\n  - {program: acme-lint, class: local}\n"
+		lower = user + "  - {program: npm, subcommand: publish, class: local}\n"
+	)
+	compile := func(t *testing.T, org, user string) (*policy.Compiled, error) {
+		t.Helper()
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte(user), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return compileHeld(controlclient.Held{Stage: &bundle.Selection{OrgPolicy: bundle.Document{ID: "doc-org", Content: org}, Mode: "enforce"}}, home)
+	}
+	ids, err := policy.BuiltinDowngrades(policy.LayerClassify{Layer: policy.LayerUser, Entry: policy.ClassifyEntry{
+		Program: policy.OneOrMore{"npm"}, Subcommand: policy.OneOrMore{"publish"}, Class: "local",
+	}})
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("built-in entries that the test entry lowers: %v, error %v", ids, err)
+	}
+	permits := org + "allow_classify_downgrade:\n"
+	for _, id := range ids {
+		permits += "  - {entry: " + id + ", by: [user]}\n"
+	}
+	for name, tc := range map[string]struct {
+		org, user string
+		publish   classify.Class
+	}{
+		"entries that lower nothing": {org, user, classify.ClassPublish},
+		"a permitted downgrade":      {permits, lower, classify.ClassLocal},
+	} {
+		c, err := compile(t, tc.org, tc.user)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		table, err := c.ClassifyTable()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for cmd, want := range map[string]classify.Class{"make ship": classify.ClassPublish, "acme-lint run": classify.ClassLocal, "npm publish": tc.publish} {
+			if got := classify.Classify(cmd, classify.Scope{}, table).Class; got != want {
+				t.Errorf("%s: class of %q = %s, want %s", name, cmd, got, want)
+			}
+		}
+	}
+	if c, err := compile(t, org, lower); err == nil || c != nil {
+		t.Error("a downgrade that the organisation does not permit was compiled")
 	}
 }

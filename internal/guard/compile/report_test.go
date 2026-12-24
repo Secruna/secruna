@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/policies"
 )
 
 // reportPolicyHash is the policy hash the documentation example prints; the examples
@@ -60,12 +61,18 @@ func baselineInput(t *testing.T) ReportInput {
 // before the clients are compiled.
 func reportInput(t *testing.T, edit func(*policy.Compiled)) ReportInput {
 	t.Helper()
-	_, o := claudeFixture(t, "baseline")
 	c := exampleOnePolicy(t)
 	c.PolicyHash = reportPolicyHash
 	if edit != nil {
 		edit(c)
 	}
+	return reportInputFor(t, c)
+}
+
+// reportInputFor compiles c for every client at user scope on the macOS fixture.
+func reportInputFor(t *testing.T, c *policy.Compiled) ReportInput {
+	t.Helper()
+	_, o := claudeFixture(t, "baseline")
 	o.UserHome, o.StateHome = reportHome, reportHome+"/.secruna"
 	cc, err := ClaudeCode(c, o)
 	if err != nil {
@@ -215,6 +222,54 @@ func TestCompileReportSchema(t *testing.T) {
 	}
 	if err := validateReport(sch, []byte(`{"schema":"secruna.compile-report/v1"}`)); err == nil {
 		t.Error("an incomplete report validated")
+	}
+}
+
+// TestCompileReportShippedBaseline: the report of the baseline template as it ships, which has more
+// rules than the documentation example, validates against the schema and names every rule of the
+// template with its decision and an enforcement on every client.
+func TestCompileReportShippedBaseline(t *testing.T) {
+	c, _ := claudeFixture(t, "baseline")
+	r, err := BuildReport(reportInputFor(t, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateReport(compileReportSchema(t), got); err != nil {
+		t.Error(err)
+	}
+	data, err := policies.Files.ReadFile("baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := policy.Parse(data, policy.Options{File: "baseline", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if example := exampleOnePolicy(t); len(doc.Rules) <= len(example.Layers[len(example.Layers)-1].Rules) {
+		t.Fatalf("the template has %d rules, not more than the documentation example", len(doc.Rules))
+	}
+	for _, rule := range doc.Rules {
+		i := slices.IndexFunc(r.Rules, func(rr ReportRule) bool { return rr.RuleID == "user/"+rule.ID })
+		if i < 0 {
+			t.Errorf("rule %s is absent from the report", rule.ID)
+			continue
+		}
+		rr := r.Rules[i]
+		if rr.Decision != string(rule.Then.Decision) {
+			t.Errorf("rule %s: decision %s, want %s", rule.ID, rr.Decision, rule.Then.Decision)
+		}
+		for _, target := range []string{TargetClaudeCode, TargetCursorIDE, TargetCursorCLI, TargetCodex} {
+			if e := *rr.PerClient.at(target); e == nil || e.Enforcement == "" {
+				t.Errorf("rule %s has no enforcement for %s", rule.ID, target)
+			}
+		}
+		if !strings.Contains(r.Text(), "user/"+rule.ID) {
+			t.Errorf("rule %s is absent from the text report", rule.ID)
+		}
 	}
 }
 

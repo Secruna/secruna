@@ -23,13 +23,20 @@ scopes:
   temp_items: ["${temp}/*/**"]
 
 # Routine commands that have no class of their own. No entry lowers a built-in publish or
-# outbound class, and the rest of a command line keeps its own class.
+# outbound class, and the rest of a command line keeps its own class. The first entry that
+# matches decides.
 classify:
+  # What the rule routine-tools-outside-repository cannot see as a path is unknown: an option
+  # with a path or a parent directory in the same word, a value known only when the command runs.
+  - program: [golangci-lint, gofumpt, goimports, staticcheck, mktemp, ":"]
+    args_match: ["-*=/*", "-*=~*", "-*..*", "-p/*", "*$*", "*`*"]
+    class: unknown
+  - { program: go, subcommand: "tool cover", args_match: ["/*", "~*", "-o=/*", "-o=~*", "--o=/*", "--o=~*", "*..*", "*$*", "*`*"], class: unknown }
   - { program: golangci-lint, subcommand: [run, fmt, linters, formatters, config, cache, help, version], class: local }
   - { program: [gofumpt, goimports, staticcheck], class: local }
   - { program: go, subcommand: "tool cover", class: local }
   - { program: mktemp, class: local }
-  - { program: [exit, return, break, continue, shift, ":"], class: read }
+  - { program: [exit, return, break, continue, ":"], class: read }
 
 rules:
   # Block destructive shell commands whose paths are outside the workspace and not below a
@@ -48,6 +55,15 @@ rules:
     when: { kind: shell, tags: [install] }
     then: ask
     reason: "Installing software changes what runs on this machine."
+
+  # Ask when a formatter, a linter or mktemp names a path outside the repository and outside
+  # temporary directories: these tools can write there.
+  - id: routine-tools-outside-repository
+    title: "Formatting or linting outside the repository"
+    description: "Formatters, linters and mktemp can write files, so a path outside the repository and outside temporary directories is confirmed first."
+    when: { kind: shell, program: [golangci-lint, gofumpt, goimports, staticcheck, mktemp], path_not_in: [workspace, temp] }
+    then: ask
+    reason: "A tool that can write files names a path outside the repository."
 
   # The rules below hold in interactive sessions only; an unattended session keeps the defaults.
   # Read and write scratch files with the file tools, as shell commands already may.
@@ -121,6 +137,9 @@ tests:
   # Routine work that classify, temp_items and the last three rules let through, and its limits.
   - { action: { shell: "golangci-lint run ./..." }, expect: auto }
   - { action: { shell: "golangci-lint run && git push" }, expect: ask }
+  - { action: { shell: "gofumpt -w ~/other/x.go" }, expect: ask }
+  - { action: { shell: "gofumpt -w ~/other/x.go" }, session: unattended, expect: blocked }
+  - { action: { shell: "go tool cover -html=c.out -o ~/other/x.html" }, expect: ask }
   - { action: { shell: "rm -rf /tmp/build-1" }, expect: auto }
   - { action: { shell: "rm -rf /tmp" }, expect: blocked }
   - { action: { write: "/tmp/notes.md" }, expect: auto }

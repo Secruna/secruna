@@ -1,4 +1,4 @@
-Baseline (foundation, version 2): baseline
+Baseline (foundation, version 3): baseline
 Routine work runs; publishing and unknown commands ask; sending data out is blocked.
 
 no-destructive-outside-workspace
@@ -9,6 +9,11 @@ no-destructive-outside-workspace
 installs-ask
   title: Installing software
   description: Installing a program or a package changes what runs on the machine, so the developer confirms it first.
+  then: ask
+
+routine-tools-outside-repository
+  title: Formatting or linting outside the repository
+  description: Formatters, linters and mktemp can write files, so a path outside the repository and outside temporary directories is confirmed first.
   then: ask
 
 temp-files

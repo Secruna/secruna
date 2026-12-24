@@ -100,6 +100,31 @@ func TestGuardValidateCompile(t *testing.T) {
 	}
 }
 
+// TestGuardValidateCompileClassify: --compile accepts classify entries that lower no built-in class,
+// and reports an entry that lowers one as an error, without a compile report.
+func TestGuardValidateCompileClassify(t *testing.T) {
+	for name, tc := range map[string]struct {
+		entry string
+		code  int
+	}{
+		"entries that lower nothing":     {"  - {program: make, subcommand: ship, class: publish}\n", cli.ExitOK},
+		"a downgrade without permission": {"  - {program: git, subcommand: push, class: local}\n", cli.ExitFindings},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			file := filepath.Join(home, "policy.yaml")
+			text := "version: 1\nname: acme-classify\nmode: enforce\nclassify:\n  - {program: acme-lint, class: local}\n" + tc.entry
+			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errs := validate(t, cli.GuardValidateOptions{File: file, Compile: true, Home: home, BinaryPath: filepath.Join(home, "bin", "secruna"), Now: initClock})
+			if report := strings.Contains(out, "Compile report — policy acme-classify"); code != tc.code || report != (tc.code == cli.ExitOK) {
+				t.Errorf("exit %d, compile report %t, want exit %d; stdout:\n%s\nstderr:\n%s", code, report, tc.code, out, errs)
+			}
+		})
+	}
+}
+
 // TestGuardAuthoringCommands: guard init, validate and test are reachable from the command tree
 // of the binary and parse their flags and arguments; an unknown flag or a second FILE is a usage
 // error (exit 2).

@@ -229,14 +229,21 @@ func newSDOracle(t *testing.T) sdOracle {
 	}
 	// The template adds to Example 1 only what lets routine work through: the scope temp_items
 	// beside workspace in the first rule, classify entries that lower no built-in publish or
-	// outbound class, and auto rules after Example 1's. No row reaches them.
+	// outbound class, and after Example 1's rules the ask rule that limits the classified tools
+	// to the repository, and auto rules that are not for the shell. No row reaches them.
+	limit := func(r Rule) bool {
+		return r.ID == "routine-tools-outside-repository" && r.Then.Decision == DecisionAsk &&
+			slices.Equal(r.When.Kind, []string{"shell"}) && slices.Equal(r.When.PathNotIn, []string{"workspace", "temp"}) && len(r.When.Program) != 0
+	}
 	example, tuned := parse(examplesDir+"/01-baseline.yaml", LayerUser), *o.docs["baseline"]
 	if n := len(example.Rules); len(tuned.Rules) > n && slices.Equal(tuned.Rules[0].When.PathNotIn, []string{"workspace", "temp_items"}) &&
 		!slices.ContainsFunc(tuned.Classify, func(x ClassifyEntry) bool {
 			ids, err := BuiltinDowngrades(LayerClassify{Layer: LayerUser, Entry: x})
 			return err != nil || len(ids) != 0
 		}) &&
-		!slices.ContainsFunc(tuned.Rules[n:], func(r Rule) bool { return r.Then.Decision != DecisionAuto || slices.Contains(r.When.Kind, "shell") }) {
+		!slices.ContainsFunc(tuned.Rules[n:], func(r Rule) bool {
+			return !limit(r) && (r.Then.Decision != DecisionAuto || slices.Contains(r.When.Kind, "shell"))
+		}) {
 		tuned.Rules, tuned.Scopes, tuned.Classify = slices.Clone(tuned.Rules[:n]), nil, nil
 		tuned.Rules[0].When.PathNotIn = OneOrMore{"workspace"}
 	}
