@@ -24,6 +24,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-402 (rule version 2) also finds broad terminal approvals written with a path, a version, quotes, a wrapper such as `sudo`, or as a regular expression. The message and the evidence field `category` name the kind of approval, for example `interpreter`. The fingerprints change once: a baseline shows its SCN-402 findings again.
 - Findings on settings files: `location.key` is the key as the file has it, for example `/chat.tools.global.autoApprove`, without a leading `/doc`; a terminal approval entry has the key of its map. The fingerprints of other rules do not change.
 - SCN-109 (rule version 2): the new evidence field `plugins` lists every plugin that the settings file names in `enabledPlugins`, enabled or not.
+- Managed-configuration schema (`managed-config-v1`): a malformed IPv6 address in `control_url`, and a `device_label` or `asserted_user` in non-ASCII characters that exceeds the byte limit of the CLI, no longer pass. Before, such a file passed the schema and `secruna login --managed` refused it. An IPv6 address with an embedded IPv4 address, and some long texts that mix ASCII with other characters, are now refused by the schema only. Not named in the notes of 0.1.5: the schema and the [deployment templates](integrations/mdm/README.md) for macOS, Windows and Linux.
 
 ### Fixed
 
