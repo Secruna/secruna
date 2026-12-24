@@ -44,7 +44,7 @@ Each row has one of three results:
 | Result | Meaning |
 |---|---|
 | `pass` | every piece of evidence the criterion names is present and matches |
-| `FAIL` | some evidence contradicts the scenario, a record or event is missing, or `guard log --json` failed |
+| `FAIL` | some evidence contradicts the scenario, a record or event is missing, or `guard log --json` failed or printed a line that is not a JSON object |
 | `not assessed` | the named evidence is absent: no observed client outcome, or a missing-binary row without a real client |
 
 The default run (`make check`) fails on `FAIL` only and lists the `not assessed` rows in the summary. The run
@@ -91,7 +91,8 @@ check that comparison with a hook that fails closed once and one that always doe
 `evidence_test.go` includes a local stand-in client that completes a denied call, and checks
 that the real driver rejects it. It also checks missing observations, malformed or oversized
 client output, and that the acceptance run fails on `not assessed`. `harness_test.go` checks that a failing or
-empty `guard log --json` is `FAIL` even when a matching event file is present, and runs one interactive (forced)
+empty `guard log --json` is `FAIL` even when a matching event file is present, that one malformed line of its
+output is `FAIL` even beside a matching event, and runs one interactive (forced)
 and one unattended scenario per client over recorded payloads, checking the session of each decision event. A second stand-in client runs the missing-binary
 registration through the real driver and either refuses the call or runs it. That row fails
 on Claude Code and Cursor when the call ran, and on Codex when it was refused.
