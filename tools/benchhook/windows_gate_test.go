@@ -160,8 +160,8 @@ func windowsGateProblems(t *testing.T, platforms, release string) []string {
 		report(p[name].ContinueOnError == nil, name+": continues on error")
 	}
 	contains(required("windows", "Scan: rule-fixture and end-to-end suites", ""),
-		`go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?`,
-		`go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|`,
+		`go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?`,
+		`go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|`,
 		`if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi`)
 	contains(required("windows", "Scan: end-to-end smoke test (required)", ""), "set -euo pipefail\n", "TestWindowsSmoke")
 	// A run that matches no test exits 0, so the step also requires the reported pass.

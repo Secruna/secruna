@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna status`, `secruna guard doctor` and the device-state report no longer take a failed or queued scan upload for the last upload: status shows the attempt and, beside it, the last sent upload (`last_sent` in `secruna.status/v1`), and Control receives only a sent one. A device enrolled with an organisation enrolment token shows method `token` and identity `asserted` instead of `interactive` and `verified` while the managed configuration that enrolled it is in place or nobody has claimed it, and `lock_settings` shows as `on (managed by your IT department)`.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - `secruna report --format pdf` of a merged result names every rules version, and every version of a rule with a finding, that the merged results used; before, it showed only one.
 - `secruna scan --scope user` and `--scope all`: when no agent configuration is found, the "Checked" line of the terminal table names the user and machine settings that the scope covers; before, it listed only the repository paths.

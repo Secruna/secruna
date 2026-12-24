@@ -232,6 +232,49 @@
         "tools": []
       },
       "enabled": null
+    },
+    {
+      "kind": "mcp_server",
+      "unit": "user",
+      "file": "~/.claude/plugins/acme-tools/.mcp.json",
+      "scope": "user",
+      "client": "claude-code",
+      "git_tracked": null,
+      "also_read_by": [],
+      "privacy_restricted": false,
+      "name": "search",
+      "server": "search",
+      "key": "/mcpServers/search",
+      "transport": "http",
+      "command": null,
+      "command_line": null,
+      "command_base": null,
+      "args": [],
+      "cwd": null,
+      "env": {},
+      "env_keys": [],
+      "url": "https://search.example.com/mcp",
+      "url_host": "search.example.com",
+      "url_scheme": "https",
+      "headers": {
+        "X-Api-Key": "${env:SEARCH_KEY}"
+      },
+      "header_keys": [
+        "X-Api-Key"
+      ],
+      "helper_commands": [],
+      "launch_id": "sl1:ecjtmgb7ap6qaf6k8j3psyk7c6",
+      "pinned": null,
+      "package": null,
+      "env_var_names": [],
+      "env_file": null,
+      "auth": {},
+      "oauth": null,
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "enabled": null
     }
   ],
   "diagnostics": [],

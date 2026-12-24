@@ -305,7 +305,8 @@ type scanned struct {
 	suppressed    []schema.Suppressed  // findings hidden by a suppression (scan-engine §7.1)
 	current       []schema.Finding     // findings before baseline and --min-severity, for --write-baseline
 	hidden        int
-	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
+	roots         []report.UnitRoot // repository units, for logical paths
+	feed          feed.Snapshot     // the known-bad feed in use (scan-engine §8.8)
 }
 
 func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Build) int {
@@ -495,6 +496,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 	roots := slices.Clone(paths)
 	for _, u := range units {
 		roots = append(roots, u.Root)
+		sc.roots = append(sc.roots, report.UnitRoot{ID: u.ID, Root: filepath.ToSlash(u.Root)})
 	}
 
 	det := engine.NewDetector(roots...)
@@ -704,6 +706,8 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 		for _, r := range sel.Run {
 			sc.junitRules[u.ID] = append(sc.junitRules[u.ID], report.RuleInfo{ID: r.ID, ASI: r.ASI})
 		}
+		// One not_assessed record per skipped rule and unit, the user unit
+		// included, in every output format (scan-engine §4.12).
 		for _, skip := range sel.Skipped {
 			if !slices.ContainsFunc(res.NotAssessed, func(na schema.NotAssessed) bool { return na.Unit == u.ID && na.RuleID == skip.Rule }) {
 				res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: u.ID, RuleID: skip.Rule, Reason: skip.Reason})

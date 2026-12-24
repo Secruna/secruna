@@ -314,7 +314,7 @@ func TestMCPServersRestrictionAgrees(t *testing.T) {
 	for _, c := range []struct {
 		path  string
 		nodes int
-	}{{"~/.claude.json", 2}, {`C:\Users\alice\.claude.json`, 1}, {"~/.claude.json.backup", 1}} {
+	}{{"~/.claude.json", 2}, {`C:\Users\alice\.claude.json`, 2}, {"~/.claude.json.backup", 1}} {
 		f := mcpClientFile{path: c.path, client: "claude-code", format: "json", scope: model.ScopeUser}
 		p := produceServers(f, raw)
 		if len(p.Nodes) != c.nodes {
@@ -644,8 +644,8 @@ func TestMCPServersFixtures(t *testing.T) {
 			}
 		}
 	}
-	if nodes != 21 {
-		t.Errorf("%d fixture nodes, want 21", nodes)
+	if nodes != 23 {
+		t.Errorf("%d fixture nodes, want 23", nodes)
 	}
 }
 

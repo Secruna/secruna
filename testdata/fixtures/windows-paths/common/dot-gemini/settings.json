@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "gemini-docs": {
+      "url": "http://mcp.example.com/mcp"
+    }
+  }
+}

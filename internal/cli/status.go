@@ -22,6 +22,7 @@ import (
 	devconfig "github.com/secruna/secruna/internal/config"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/managed"
 )
 
 // statusReport is the secruna.status/v1 document (ADR 0033 item 4, FR-4.20). A device that is not enrolled has
@@ -61,8 +62,8 @@ type statusUploadSetting struct {
 // statusUpload is the scan upload part; nil Queued means the queue could not be read.
 type statusUpload struct {
 	statusUploadSetting
-	Last   *controlclient.LastScanUpload `json:"last"`
-	Queued *int                          `json:"queued"`
+	controlclient.ScanUploads
+	Queued *int `json:"queued"`
 }
 
 type statusEvents struct {
@@ -137,10 +138,11 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 	if u, err := url.Parse(d.ControlURL); err == nil {
 		host = u.Host
 	}
-	// Only the interactive device flow exists so far: a person confirmed it in the browser.
+	m := loadManaged(ctx)
+	method, identity := enrolmentMethod(d, m)
 	r.Enrolment = &statusEnrolment{
 		Organisation: cmp.Or(d.OrgName, d.OrgID), User: d.User, DeviceID: d.DeviceID, DeviceLabel: d.Label,
-		ControlHost: host, Method: "interactive", Identity: "verified",
+		ControlHost: host, Method: method, Identity: identity,
 	}
 	// Reject oversized enrolment fields instead of emitting a document outside status/v1.
 	for _, value := range []string{r.Enrolment.Organisation, d.User, d.Label, host} {
@@ -175,7 +177,12 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 	if r.ScanUpload.Source == "unreadable" {
 		return r, errors.New("scan upload setting not assessed")
 	}
-	r.ScanUpload.Last, err = controlclient.ReadLastScanUpload(ctx, home)
+	// lock_settings fixes on. A stored off from before it still stops the scan's upload, so status shows that off.
+	if locks := managedLocks(m); len(locks) > 0 && r.ScanUpload.Mode == "on" {
+		store.Locks = append(store.Locks, locks...)
+		r.ScanUpload.statusUploadSetting = uploadSetting(ctx, store)
+	}
+	r.ScanUpload.ScanUploads, err = controlclient.ReadScanUploads(ctx, home)
 	if err != nil {
 		return r, fmt.Errorf("last scan upload not assessed: %w", err)
 	}
@@ -184,6 +191,16 @@ func buildStatus(ctx context.Context, home string, store devconfig.Store) (statu
 		r.ScanUpload.Queued = &n
 	}
 	return r, nil
+}
+
+// enrolmentMethod is how the device was enrolled and whether a person confirmed its user. device.json does not
+// record it: no user, or the user that the trusted managed configuration of the same Control asserts, is taken as a
+// token enrolment, whose user is asserted and not verified.
+func enrolmentMethod(d controlclient.Device, m managed.Result) (method, identity string) {
+	if d.User == "unclaimed" || m.State == managed.StateTrusted && m.Config.ControlURL == d.ControlURL && m.Config.AssertedUser == d.User {
+		return "token", "asserted"
+	}
+	return "interactive", "verified"
 }
 
 // uploadSetting is the effective control.scan_upload and its source. A config.yaml that cannot be read is off, as
@@ -232,6 +249,9 @@ func statusLines(r statusReport) []string {
 	last := "—"
 	if u.Last != nil {
 		last = strings.Join(strings.Fields(statusTime(&u.Last.At)+" "+u.Last.ID+" "+u.Last.Status), " ")
+	}
+	if u.LastSent != nil {
+		last += " (last sent " + strings.TrimSpace(statusTime(&u.LastSent.At)+" "+u.LastSent.ID) + ")"
 	}
 	return []string{
 		fmt.Sprintf("%-14s%s (%s) · enrolled in %s (%s) as %s · method %s, identity %s", "device", printable(e.DeviceLabel), printable(e.DeviceID),
@@ -293,8 +313,9 @@ func statusStateMembers(ctx context.Context, home string, report *controlclient.
 		LastUploadID string `json:"last_upload_id,omitempty"`
 	}
 	upload := scanUpload{Mode: r.ScanUpload.Mode, Source: r.ScanUpload.Source, Queued: r.ScanUpload.Queued}
-	if last := r.ScanUpload.Last; last != nil {
-		upload.LastUploadAt, upload.LastUploadID = last.At, last.ID
+	// Only an upload that Control stored: the report has no status that would mark a failed or queued attempt.
+	if sent := r.ScanUpload.Sent(); sent != nil {
+		upload.LastUploadAt, upload.LastUploadID = sent.At, sent.ID
 	}
 	raw, err := json.Marshal(map[string]any{
 		"scan_upload": upload,

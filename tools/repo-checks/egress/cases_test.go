@@ -146,6 +146,43 @@ func TestCommandCases(t *testing.T) {
 	})
 }
 
+// A successful trace also needs evidence that the intended Guard command ran.
+func TestGuardCaseEvidence(t *testing.T) {
+	for _, name := range []string{"guard trust", "guard pause", "guard except", "guard except add", "guard except list", "guard except remove"} {
+		t.Run(name, func(t *testing.T) {
+			commands, err := cases(name)
+			if err != nil || len(commands) != 1 {
+				t.Fatalf("cases: %v, %v", commands, err)
+			}
+			inv := commands[0]
+			want := "secruna guard except must be run by a person in an interactive terminal"
+			switch name {
+			case "guard trust", "guard pause":
+				want = "secruna " + name + " must be run by a person in an interactive terminal"
+			case "guard except":
+				want = "secruna guard except [command]"
+			case "guard except list":
+				want = "No active exceptions."
+			}
+			if inv.await != want || !inv.complete(want) {
+				t.Errorf("await %q, want %q", inv.await, want)
+			}
+			for _, output := range []string{"", "unknown flag: --for", "Usage: secruna guard [command]", "some unrelated output"} {
+				if inv.complete(output) {
+					t.Errorf("accepted unrelated output %q", output)
+				}
+			}
+			wantCode := 2
+			if name == "guard except list" {
+				wantCode = 0
+			}
+			if inv.code != wantCode || len(inv.codes) != 0 {
+				t.Errorf("exit codes %d/%v, want only %d", inv.code, inv.codes, wantCode)
+			}
+		})
+	}
+}
+
 // withStdin feeds a scripted client to a command that reads os.Stdin through
 // the driver's feedStdin, which closes the pipe after the awaited response.
 func withStdin(parent context.Context, t *testing.T, command invocation, out *cappedBuffer) {

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -123,7 +124,8 @@ func fakeEnv(v normVector) Env {
 	exists := map[string]bool{}
 
 	for _, name := range append([]string{vectorRepo}, v.FS.Exists...) {
-		for name = strings.ToLower(name); name != "/" && name != "."; name = filepath.ToSlash(filepath.Dir(name)) {
+		// path.Dir, not filepath.Dir: on Windows filepath.Dir("c:/") is `c:\`, never "/" or ".".
+		for name = strings.ToLower(name); name != "/" && name != "."; name = path.Dir(name) {
 			exists[name] = true
 		}
 	}

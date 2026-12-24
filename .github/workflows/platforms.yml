@@ -113,8 +113,9 @@ jobs:
         shell: bash
         run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
       - name: "Action: serve the build as the release of the action's default version"
+        id: release
         shell: bash
-        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.7 8443 "$RUNNER_TEMP/release"
+        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.7 "$RUNNER_TEMP/release"
       - name: "Action: copy the fixture with a high finding into a new git work tree"
         shell: bash
         env:
@@ -126,7 +127,7 @@ jobs:
         uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
         env:
           SECRUNA_ACTION_TEST: "1"
-          SECRUNA_DOWNLOAD_BASE: https://127.0.0.1:8443
+          SECRUNA_DOWNLOAD_BASE: ${{ steps.release.outputs.base }}
           CURL_CA_BUNDLE: ${{ runner.temp }}/release/cert.pem
         with:
           path: ${{ runner.temp }}/fixture-high-$(touch${IFS}pwned)
@@ -275,13 +276,16 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       # Scan on Windows tier 1 (FR-2.12, NFR-0.3): every rule-fixture test (./internal/scan/...)
-      # and every Scan end-to-end, corpus, rule, pre-commit and upload test of ./internal/cli (the
-      # -run pattern; TestWindowsTier1Selection keeps it complete and equal to the Linux one). A
-      # failure fails this job, so G28 and the release. The sorted list of passed tests (package and name; "\" in a name read as
-      # "/") goes to the job determinism, which runs the same selection on Linux and fails when the
-      # two lists differ. The same selection, list and hash are in the job determinism. Both lists
-      # hold only the tests built for Linux and Windows (`determinism common`): a test declared in a
-      # file for one OS (//go:build unix, *_windows_test.go) runs there only and is listed apart.
+      # and the tests of `secruna scan` in ./internal/cli that the -run pattern names: end-to-end,
+      # corpus, rule selection, exit codes, strict mode, redaction, output formats, pre-commit and
+      # upload. TestWindowsTier1Selection keeps the pattern equal to the Linux one and requires the
+      # tests of its name list and those registered for FR-1.x and FR-2.x. The report, feed and
+      # config commands are not in it: they stay tier 2, in the step "Unit suite, other packages". A
+      # failure fails this job, so G28 and the release. The sorted list of passed tests (package and
+      # name; "\" in a name read as "/") goes to the job determinism, which runs the same selection
+      # on Linux and fails when the two lists differ. Both lists hold only the tests built for Linux
+      # and Windows (`determinism common`): a test declared in a file for one OS (//go:build unix,
+      # *_windows_test.go) runs there only and is listed apart.
       - name: "Scan: rule-fixture and end-to-end suites (tier 1, required)"
         id: scan_t1
         shell: bash
@@ -289,8 +293,16 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
           status=0
-          go test -count=1 -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
-          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          # Each test binary gets 30 minutes instead of the default 10: internal/scan/engine runs for
+          # minutes on a loaded runner. The limit stays below the job timeout, so that a hang still
+          # prints its diagnostics.
+          go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
+          go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture|TestJUnit|TestSkippedRules|TestAssembleSystemPaths)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          # A test binary that times out or crashes fails its package without a failing test, and go
+          # test attributes the panic to the test that ran: print the output events without a test
+          # (result and time of each package, exit status, start error) and the crash lines.
+          sed -nE '/"Action":"output"/{/"Package":"[^"]*","Output":/p;/"Output":"(panic: |fatal error: |runtime: |Exception 0x|\\t\\tTest[^"]* \([0-9hmsn.]+\)\\n)/p;}' "$out/scan.json" "$out/cli.json" > "$out/package.txt"
+          sed -E 's/^.*"Package":"([^"]*)".*"Output":"(([^"\\]|\\.)*)".*$/\1: \2/' "$out/package.txt"
           cat "$out/stderr.log"
           # Diagnostics only: the failing tests and their test-file lines. The shell runs with -e;
           # sed -n, unlike grep, does not fail when every test passed and no line matches.
@@ -376,8 +388,9 @@ jobs:
         shell: bash
         run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
       - name: "Action: serve the build as the release of the action's default version"
+        id: release
         shell: bash
-        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.7 8443 "$RUNNER_TEMP/release"
+        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.7 "$RUNNER_TEMP/release"
       - name: "Action: copy the fixture with a high finding into a new git work tree"
         shell: bash
         env:
@@ -389,7 +402,7 @@ jobs:
         uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
         env:
           SECRUNA_ACTION_TEST: "1"
-          SECRUNA_DOWNLOAD_BASE: https://127.0.0.1:8443
+          SECRUNA_DOWNLOAD_BASE: ${{ steps.release.outputs.base }}
           CURL_CA_BUNDLE: ${{ runner.temp }}/release/cert.pem
         with:
           path: ${{ runner.temp }}/fixture-high-$(touch${IFS}pwned)
@@ -646,8 +659,8 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
-          go test -count=1 -json ./internal/scan/... > "$out/scan.json"
-          go test -count=1 -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture)' ./internal/cli > "$out/cli.json"
+          go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json"
+          go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture|TestJUnit|TestSkippedRules|TestAssembleSystemPaths)' ./internal/cli > "$out/cli.json"
           grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
             | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
           go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"
@@ -753,7 +766,7 @@ jobs:
 
   report:
     name: report
-    needs: [plan, macos, windows, determinism, gate]
+    needs: [plan, macos, windows, determinism, guard_linux, guard_macos, keychain_macos, keychain_windows, gate]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -769,7 +782,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: >-
-          gh issue create --repo "$REPOSITORY" --label platform
-          --title "Weekly platforms run failed"
-          --body "The weekly run of platforms.yml failed on macOS or Windows: $RUN_URL"
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          DETERMINISM: ${{ needs.determinism.result }}
+          GUARD_LINUX: ${{ needs.guard_linux.result }}
+          GUARD_MACOS: ${{ needs.guard_macos.result }}
+          KEYCHAIN_MACOS: ${{ needs.keychain_macos.result }}
+          KEYCHAIN_WINDOWS: ${{ needs.keychain_windows.result }}
+          GATE: ${{ needs.gate.result }}
+        run: |
+          gh issue create --repo "$REPOSITORY" --label platform \
+            --title "Weekly platforms run failed" \
+            --body "The weekly run of platforms.yml failed: $RUN_URL
+
+          macos: $MACOS
+          windows: $WINDOWS
+          determinism: $DETERMINISM
+          guard_linux: $GUARD_LINUX
+          guard_macos: $GUARD_MACOS
+          keychain_macos: $KEYCHAIN_MACOS
+          keychain_windows: $KEYCHAIN_WINDOWS
+          gate: $GATE"
