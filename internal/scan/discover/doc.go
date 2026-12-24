@@ -30,9 +30,11 @@
 // was taken from the vendor page on its line (SourceOf returns the same URL):
 //
 //   - <repo>/.gemini/settings.json, $HOME/.gemini/settings.json: https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/configuration.md
+//   - /Library/Application Support/GeminiCli/settings.json (macOS), /etc/gemini-cli/settings.json (Linux), C:/ProgramData/gemini-cli/settings.json (Windows): https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/configuration.md
 //   - <appconfig>/Claude/claude_desktop_config.json (macOS, Windows): https://modelcontextprotocol.io/quickstart/user
 //   - $HOME/.codeium/windsurf/mcp_config.json: https://docs.windsurf.com/windsurf/cascade/mcp
 //   - $HOME/.aws/amazonq/mcp.json, <repo>/.amazonq/mcp.json: https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/command-line-mcp-configuration.html
+//   - $HOME/.aws/amazonq/cli-agents/*.json, <repo>/.amazonq/cli-agents/*.json (listed, not read): https://github.com/aws/amazon-q-developer-cli/blob/main/docs/agent-file-locations.md
 //   - $HOME/.openclaw/openclaw.json (listed, not read): https://docs.openclaw.ai/gateway/configuration
 //
 // Design notes (private): scan-engine §2 (§2.1 units and scopes, §2.2.1, §2.5 step 9).

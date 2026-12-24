@@ -41,6 +41,8 @@ No rule that a scan runs by default maps to these categories; a report lists the
 | copilot | `$COPILOT/session-state/` | state, tokens, history |
 | copilot | `$COPILOT/session-store.db` | state, tokens, history |
 | vscode | Windows registry VS Code policies | no file format |
+| generic | `~/.aws/amazonq/cli-agents/*.json` | Amazon Q Developer agent files: format not modelled |
+| generic | `<repo>/.amazonq/cli-agents/*.json` | Amazon Q Developer agent files: format not modelled |
 | generic | `~/.openclaw/openclaw.json` | no documented MCP configuration |
 
 [All rules](rules/README.md)

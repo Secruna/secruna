@@ -1360,6 +1360,117 @@ func TestScanE2EUserModels(t *testing.T) {
 	}
 }
 
+// TestScanClientsExtraResult runs the scan command on the clients-extra
+// fixtures and compares the assembled JSON result with their expected.json:
+// every MCP server is in the inventory under the result schema's client id
+// (gemini-cli, not discovery's gemini) with its scope, the literal token yields
+// SCN-501, and the output does not contain the token.
+func TestScanClientsExtraResult(t *testing.T) {
+	const fixtures = "../../testdata/fixtures/clients-extra"
+	// The value of {{secret:github_token:1}}, assembled so that no
+	// secret-shaped literal is stored.
+	secret := "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"
+	clearRelocation(t)
+	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "app")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	files := map[string]string{
+		filepath.Join(repo, ".gemini", "settings.json"):                                               "gemini-project-settings.json",
+		filepath.Join(repo, ".amazonq", "mcp.json"):                                                   "amazonq-mcp.json",
+		filepath.Join(home, ".gemini", "settings.json"):                                               "gemini-user-settings.json",
+		filepath.Join(home, ".codeium", "windsurf", "mcp_config.json"):                                "windsurf-mcp-config.json",
+		filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"): "claude-desktop-config.json",
+	}
+	for dst, src := range files {
+		data, err := os.ReadFile(filepath.Join(fixtures, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, bytes.ReplaceAll(data, []byte("{{secret:github_token:1}}"), []byte(secret)), 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temporary home or repository
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	type server struct{ Unit, Client, Scope, Path, Name, Transport string }
+	type finding struct {
+		Rule, Severity, Unit, Client, Scope, Path string
+		Line                                      int
+	}
+	var want struct {
+		Inventory []server
+		Findings  []finding
+	}
+	data, err := os.ReadFile(filepath.Join(fixtures, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	// Claude Desktop has a macOS path in the fixture home; the other systems
+	// do not read it.
+	if runtime.GOOS != "darwin" {
+		want.Inventory = slices.DeleteFunc(want.Inventory, func(s server) bool { return s.Client == "claude-desktop" })
+	}
+
+	stdout, stderr, code := runCLI(t, "scan", repo, "--scope", "all", "--output", "json")
+	if code > 1 || stderr != "" {
+		t.Fatalf("scan: exit %d, stderr %s", code, stderr)
+	}
+	for _, leak := range secretLeaks(stdout, []string{secret}) {
+		t.Error(leak)
+	}
+	var res struct {
+		Inventory struct {
+			MCPServers []struct {
+				Unit, Client, Scope, Name, Transport string
+				Path                                 string `json:"config_path"`
+			} `json:"mcp_servers"`
+		}
+		Findings []struct {
+			RuleID                        string `json:"rule_id"`
+			Severity, Unit, Client, Scope string
+			Location                      struct {
+				Path      string
+				StartLine int `json:"start_line"`
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var servers []server
+	for _, s := range res.Inventory.MCPServers {
+		// The managed files of the host are read too; only the fixture's count.
+		if s.Scope != "managed" {
+			servers = append(servers, server{s.Unit, s.Client, s.Scope, s.Path, s.Name, s.Transport})
+		}
+	}
+	slices.SortFunc(servers, func(a, b server) int {
+		return strings.Compare(a.Unit+"\x00"+a.Path, b.Unit+"\x00"+b.Path)
+	})
+	if diff := cmp.Diff(want.Inventory, servers); diff != "" {
+		t.Errorf("inventory (-want +got):\n%s", diff)
+	}
+	var findings []finding
+	for _, f := range res.Findings {
+		if strings.HasPrefix(f.RuleID, "SCN-5") && f.Scope != "managed" {
+			findings = append(findings, finding{f.RuleID, f.Severity, f.Unit, f.Client, f.Scope, f.Location.Path, f.Location.StartLine})
+		}
+	}
+	if diff := cmp.Diff(want.Findings, findings); diff != "" {
+		t.Errorf("SCN-5xx findings (-want +got):\n%s", diff)
+	}
+}
+
 // These built-ins are not assessed in a clean unit because a requirement of
 // theirs is unmet. Keep the exceptions explicit: a clean severity result does
 // not mean they passed. Require their records as well, so bypassing rule
@@ -1378,6 +1489,7 @@ func cleanAssessmentViolations(r e2eResult) []string {
 		"VS Code registry policies",
 		"Cursor IDE run mode and auto-run allow-lists",
 		"OpenClaw MCP configuration",
+		"Amazon Q Developer agent files",
 	}
 	// SCN-106 and SCN-706 require the git_index input, which the engine
 	// provides only to a repository unit whose index was read. The clean

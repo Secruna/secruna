@@ -15,7 +15,8 @@ package discover
 // Amazon Q Developer and OpenClaw rows carry the client id "generic" because
 // the result schema's client list has no entry for either. OpenClaw documents
 // no MCP configuration file, so its configuration is listed, not read, and
-// reported as not assessed.
+// reported as not assessed. The agent files of Amazon Q Developer can declare
+// MCP servers too; their format is not modelled, so they are listed the same way.
 
 // extraSource ties a row (base and per-OS path) to its documentation.
 type extraSource struct {
@@ -29,18 +30,31 @@ const (
 	srcClaudeDesktop = "https://modelcontextprotocol.io/quickstart/user"
 	srcWindsurf      = "https://docs.windsurf.com/windsurf/cascade/mcp"
 	srcAmazonQ       = "https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/command-line-mcp-configuration.html"
+	srcAmazonQAgents = "https://github.com/aws/amazon-q-developer-cli/blob/main/docs/agent-file-locations.md"
 	srcOpenClaw      = "https://docs.openclaw.ai/gateway/configuration"
 )
 
 // The paths of the rows, relative to their base, the same on every OS
-// (%USERPROFILE% on Windows) unless claudeDesktopPath says otherwise.
+// (%USERPROFILE% on Windows) unless a function below says otherwise.
 const (
-	pathGeminiSettings = ".gemini/settings.json"
-	pathWindsurf       = ".codeium/windsurf/mcp_config.json"
-	pathAmazonQUser    = ".aws/amazonq/mcp.json"
-	pathAmazonQRepo    = ".amazonq/mcp.json"
-	pathOpenClaw       = ".openclaw/openclaw.json"
+	pathGeminiSettings    = ".gemini/settings.json"
+	pathWindsurf          = ".codeium/windsurf/mcp_config.json"
+	pathAmazonQUser       = ".aws/amazonq/mcp.json"
+	pathAmazonQRepo       = ".amazonq/mcp.json"
+	pathAmazonQUserAgents = ".aws/amazonq/cli-agents/*.json"
+	pathAmazonQRepoAgents = ".amazonq/cli-agents/*.json"
+	pathOpenClaw          = ".openclaw/openclaw.json"
 )
+
+// geminiSystemPath is the settings file an administrator deploys. A path set
+// by GEMINI_CLI_SYSTEM_SETTINGS_PATH is not followed.
+func geminiSystemPath() PerOS {
+	return PerOS{
+		Darwin:  "/Library/Application Support/GeminiCli/settings.json",
+		Linux:   "/etc/gemini-cli/settings.json",
+		Windows: "C:/ProgramData/gemini-cli/settings.json",
+	}
+}
 
 // claudeDesktopPath is under the application configuration directory of
 // macOS and Windows; Linux has none documented (scan-engine §2.2.6).
@@ -52,10 +66,13 @@ func extraSources() []extraSource {
 	return []extraSource{
 		{BaseRepo, same(pathGeminiSettings), srcGemini},
 		{BaseHome, same(pathGeminiSettings), srcGemini},
+		{BaseSystem, geminiSystemPath(), srcGemini},
 		{BaseAppConfig, claudeDesktopPath(), srcClaudeDesktop},
 		{BaseHome, same(pathWindsurf), srcWindsurf},
 		{BaseHome, same(pathAmazonQUser), srcAmazonQ},
 		{BaseRepo, same(pathAmazonQRepo), srcAmazonQ},
+		{BaseHome, same(pathAmazonQUserAgents), srcAmazonQAgents},
+		{BaseRepo, same(pathAmazonQRepoAgents), srcAmazonQAgents},
 		{BaseHome, same(pathOpenClaw), srcOpenClaw},
 	}
 }
@@ -83,10 +100,23 @@ func extraRows() []Row {
 	return []Row{
 		user("gemini", pathGeminiSettings),
 		user("windsurf", pathWindsurf),
+		{
+			Client: "gemini", Scope: FindingManaged, Base: BaseSystem, Path: geminiSystemPath(),
+			Format: "json", Parser: "jsonc", Nodes: nodesExtraMCP(),
+		},
 		user("generic", pathAmazonQUser),
 		{
 			Client: "generic", Scope: FindingProject, Base: BaseRepo, Path: same(pathAmazonQRepo),
 			Format: "json", Parser: "jsonc", Nodes: nodesExtraMCP(),
+		},
+		{
+			Client: "generic", Scope: FindingUser, Base: BaseHome, Path: same(pathAmazonQUserAgents),
+			NotRead: "Amazon Q Developer agent files: format not modelled", NotAssessed: ReasonUnsupportedInMode,
+			Detail: "Amazon Q Developer agent files",
+		},
+		{
+			Client: "generic", Scope: FindingProject, Base: BaseRepo, Path: same(pathAmazonQRepoAgents),
+			NotRead: "Amazon Q Developer agent files: format not modelled",
 		},
 		{
 			Client: "generic", Scope: FindingUser, Base: BaseHome, Path: same(pathOpenClaw),
