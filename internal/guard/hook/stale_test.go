@@ -4,6 +4,8 @@
 package hook
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -161,6 +163,42 @@ func TestPolicyStale(t *testing.T) {
 	}
 	if r = run(staleAuto, false); r.record["decision"] != "auto" {
 		t.Fatalf("25 h, interactive auto changed: %v", r.record)
+	}
+}
+
+// TestPolicyStaleWaiting: an interactive call that waits for an approver carries the note beyond the limit, after
+// the normal waiting text, and the unchanged waiting text below the limit.
+func TestPolicyStaleWaiting(t *testing.T) {
+	const waiting = "Do not retry before the user confirms it was approved; then retry the same command once."
+	for _, c := range []struct {
+		age  time.Duration
+		note string
+	}{{23 * time.Hour, ""}, {25 * time.Hour, " " + staleNoteText}} {
+		t.Run(c.age.String(), func(t *testing.T) {
+			f := readHookIO(t, "claude-code-PreToolUse-deny_waiting.json")
+			g := newGolden(goldenScript{state: "pending"})
+			h := newHookIOHome(t, "", hookIOCase{policy: approverPolicy("")})
+			h.write(h.home, "control/device.json", `{"device_id":"dev_00000000000000000000000001"}`)
+			writeMembership(t, h.home, map[string]any{"max_age_hours": 24}, goldenStart().Add(-c.age).Format(time.RFC3339Nano))
+			in := pipelineInputs{
+				env: func(string) string { return "" }, version: "0.0.0-test", now: g.clock,
+				newID:     func() string { return fmt.Sprintf("evt_%026d", 1) },
+				approvals: func(context.Context, string, string) (ApprovalFunc, error) { return g.resolve, nil },
+			}
+			out := runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, nil)), in)
+			var got struct {
+				Output struct {
+					Decision string `json:"permissionDecision"`
+					Reason   string `json:"permissionDecisionReason"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal([]byte(out.stdout), &got); err != nil {
+				t.Fatalf("%v: %+v", err, out)
+			}
+			if got.Output.Decision != "deny" || !strings.Contains(got.Output.Reason, "WAITING FOR APPROVAL") || !strings.HasSuffix(got.Output.Reason, waiting+c.note) {
+				t.Fatalf("waiting answer: %+v, want the waiting text followed by %q", got.Output, c.note)
+			}
+		})
 	}
 }
 
