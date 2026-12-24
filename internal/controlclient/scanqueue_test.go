@@ -284,6 +284,159 @@ func TestScanQueueDrain(t *testing.T) {
 	}
 }
 
+// TestScanQueueConcurrent: scans that queue at the same time as a drain lose no request silently. Each one is sent,
+// still queued or noted as dropped; no drop is noted twice and the queue keeps its limit.
+func TestScanQueueConcurrent(t *testing.T) {
+	const writers, each = 4, 10
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return queueNow }}
+	uploads := make([][]ScanUpload, writers)
+	for w := range writers {
+		for i := range each {
+			uploads[w] = append(uploads[w], queuedUpload(t, scanIDAt(queueNow.Add(-time.Duration(i)*time.Second), w*each+i)))
+		}
+	}
+	errs := make(chan error, writers+1)
+	for _, batch := range uploads {
+		go func() {
+			var err error
+			for _, u := range batch {
+				_, perr := q.Put(t.Context(), u)
+				err = errors.Join(err, perr)
+			}
+			errs <- err
+		}()
+	}
+	accounted := map[string]bool{}
+	go func() {
+		var err error
+		for range each {
+			_, derr := q.Drain(t.Context(), func(_ context.Context, u ScanUpload) (ScanReceipt, error) {
+				accounted[u.ClientScanID] = true
+				return ScanReceipt{ID: "scn_01jd3m9x7k2q4w8e6r5t1y0v9z"}, nil
+			})
+			err = errors.Join(err, derr)
+		}
+		errs <- err
+	}()
+	for range writers + 1 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	noted := map[string]bool{}
+	for _, n := range droppedNotes(t, q.Home) {
+		if noted[n[0]] {
+			t.Errorf("%s: dropped twice", n[0])
+		}
+		noted[n[0]], accounted[n[0]] = true, true
+	}
+	left, err := q.Items(t.Context())
+	if err != nil || len(left) > 20 {
+		t.Fatalf("%d items left, %v", len(left), err)
+	}
+	for _, id := range left {
+		accounted[id] = true
+	}
+	for _, batch := range uploads {
+		for _, u := range batch {
+			if !accounted[u.ClientScanID] {
+				t.Errorf("%s: neither sent, queued nor noted", u.ClientScanID)
+			}
+		}
+	}
+}
+
+// TestScanQueueNotesRotate: when dropped.jsonl reaches 64 KiB it becomes dropped.1.jsonl, so the notes before it
+// are kept; the two files together stay below 128 KiB.
+func TestScanQueueNotesRotate(t *testing.T) {
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return queueNow }}
+	dir := filepath.Join(q.Home, "state", "scan-queue")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	full := bytes.Repeat([]byte("x"), 64<<10-1)
+	for name, data := range map[string][]byte{"dropped.jsonl": full, "dropped.1.jsonl": []byte("older")} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := scanIDAt(queueNow.Add(-8*24*time.Hour), 1)
+	if _, err := q.Put(t.Context(), queuedUpload(t, old)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "dropped.1.jsonl")); err != nil || !bytes.Equal(got, full) {
+		t.Fatalf("rotated notes: %d bytes, %v; want the %d bytes written before", len(got), err, len(full))
+	}
+	if diff := cmp.Diff([][2]string{{old, "queue_age"}}, droppedNotes(t, q.Home)); diff != "" {
+		t.Fatalf("notes (-want +got):\n%s", diff)
+	}
+}
+
+// TestScanQueueClockSetBack: an item queued while the clock ran ahead has an id from the future. It leaves a full
+// queue as an item of the corrected time does, and it expires 7 days after the queue first sees the corrected clock.
+func TestScanQueueClockSetBack(t *testing.T) {
+	now := queueNow.AddDate(3, 0, 0)
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return now }}
+	ahead := scanIDAt(now, 1)
+	put := func(id string) []string {
+		t.Helper()
+		dropped, err := q.Put(t.Context(), queuedUpload(t, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dropped
+	}
+	put(ahead)
+	now = queueNow
+	if dropped := put(scanIDAt(now, 2)); len(dropped) != 0 {
+		t.Fatalf("dropped %v when the clock was corrected", dropped)
+	}
+	now = now.Add(6 * 24 * time.Hour)
+	if dropped := put(scanIDAt(now, 3)); len(dropped) != 0 {
+		t.Fatalf("dropped %v within 7 days", dropped)
+	}
+	now = queueNow.Add(7*24*time.Hour + time.Minute)
+	if dropped := put(scanIDAt(now, 4)); !cmp.Equal(dropped, []string{scanIDAt(queueNow, 2), ahead}) {
+		t.Fatalf("dropped %v after 7 days, want both items of the first day", dropped)
+	}
+
+	q.Home, now = t.TempDir(), queueNow.AddDate(3, 0, 0)
+	put(ahead)
+	for i := range 19 {
+		now = queueNow.Add(time.Duration(i) * time.Minute)
+		put(scanIDAt(now, i))
+	}
+	// The first item was queued at the minute the corrected clock was seen, so these two are the oldest.
+	var dropped []string
+	for i := range 2 {
+		now = now.Add(time.Minute)
+		dropped = append(dropped, put(scanIDAt(now, 20+i))...)
+	}
+	if !cmp.Equal(dropped, []string{scanIDAt(queueNow, 0), ahead}) {
+		t.Fatalf("a full queue dropped %v, want the first item and the one with the future id", dropped)
+	}
+}
+
+// TestScanQueueRemovesInterruptedWrites: the temporary file of a write that was cut off is not an item and does
+// not stay outside the limits of the queue.
+func TestScanQueueRemovesInterruptedWrites(t *testing.T) {
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return queueNow }}
+	dir := filepath.Join(q.Home, "state", "scan-queue")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, scanIDAt(queueNow, 1)+".json.gz.tmp")
+	if err := os.WriteFile(tmp, []byte{0x1f, 0x8b}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Put(t.Context(), queuedUpload(t, scanIDAt(queueNow, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the interrupted write is still there: %v", err)
+	}
+}
+
 // TestScanTimeouts: the inline attempt of a scan connects within 3 s and ends within 15 s (ADR 0033 item 2).
 func TestScanTimeouts(t *testing.T) {
 	if ScanConnectTimeout != 3*time.Second || ScanTotalTimeout != 15*time.Second {

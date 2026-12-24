@@ -37,6 +37,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna report merge` attributes a not-assessed entry of a whole run to the units of its own result; before, a rule that one device did not assess could read as not assessed on every device. Different `secruna` versions of the inputs are recorded in `run.flags` (`merged_tool_versions=…`), and inputs that are together larger than 1 GiB are refused (exit 2).
 - `secruna guard hook` no longer blocks a large Claude Code tool call below the input cap of 8 MiB as invalid input because its text holds many `<`, `>` or `&`, such as a Write of an HTML file.
 - `secruna scan --output sarif` accepts a user unit named with `--unit-label`: its findings are left out by default and `--sarif-include-user` adds them in the run `user:LABEL`, which `--sarif-split` writes to `user_LABEL.sarif`; before, such a scan could exit 3 without a result. When a file of `--sarif-split` is over 10 MB after gzip, the error no longer suggests `--sarif-split`.
+- The queue of scan uploads that wait for the next `secruna sync` is locked while it changes, so scans that run at the same time do not record a dropped upload twice. An upload queued while the clock ran ahead expires 7 days after a scan or a sync first uses the queue with the corrected clock; before, it stayed until it was sent or the queue was full. Files of interrupted writes are removed, and the notes on dropped uploads are kept in `dropped.1.jsonl` when `dropped.jsonl` reaches 64 KiB.
 
 ### Security
 
