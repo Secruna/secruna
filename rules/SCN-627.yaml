@@ -28,7 +28,8 @@ description:
     declares more than one name, the ID tokens and secrets: entries are not told apart and are reported as
     not assessed. The job token's scope is a project setting and is not assessed. A pipeline with an
     include Scan cannot read, a template it cannot resolve or a line it cannot read is reported as not
-    assessed.
+    assessed. In a job with a finding, a line that Scan redacts as a secret or that is longer than 64 KiB is
+    reported as not assessed too, because it may hold a login command.
   rationale: >-
     GitLab signs an ID token for every job that asks for one, for any audience. A relying party that
     accepts it grants the agent job its cloud or vault access, and the agent can use or send the token
