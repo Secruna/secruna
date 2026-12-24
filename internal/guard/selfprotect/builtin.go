@@ -93,7 +93,7 @@ rules:
       args_match: ["guard {pause,trust,except,apply,remove,approve,login,logout}"]
     then: blocked
     final: true
-    reason: "Commands that change Guard's state are run by a person, not by an agent."
+    reason: "Commands that change Guard's state, or that Guard cannot read, are run by a person, not by an agent."
   - id: guard-commands-login
     when: {kind: shell, subcommand: [login, logout]}
     then: blocked

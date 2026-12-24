@@ -231,6 +231,10 @@ func TestArgsMatchRulesFailClosedInTheEvaluator(t *testing.T) {
 		reason, final := reasons[d.RuleID]
 		return d.Decision == "blocked" && d.Enforced && final && d.Reason == reason
 	}
+	// A person who sees the block of a harmless command can tell from the reason why.
+	if got := reasons["builtin/guard-commands"]; !strings.Contains(got, "cannot read") {
+		t.Errorf("reason of builtin/guard-commands %q does not name unreadable commands", got)
+	}
 	p := unchecked(t, user(relaxing))
 	pad := strings.Repeat("x", 65<<10)
 	for _, tc := range []struct {

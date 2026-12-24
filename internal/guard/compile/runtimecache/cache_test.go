@@ -719,3 +719,30 @@ func TestCacheStaleEntryWithoutGuardScope(t *testing.T) {
 		t.Errorf("after the recompilation: hit %v, scope guard %v; want a hit carrying the set", again.Hit, again.Policy.Scopes[action.ScopeGuard])
 	}
 }
+
+// TestCacheProtectedSetChanged: the protected set of a device can change without a change of the
+// policy sources, for example after another guard apply, and the inputs digest stays the same.
+// Lookup then compiles again instead of serving the old set, and Precompile does it ahead of the
+// next lookup, which is a hit with the current set.
+func TestCacheProtectedSetChanged(t *testing.T) {
+	before, after := []string{"/before/**"}, []string{"/after/**"}
+	for _, precompile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("precompile=%t", precompile), func(t *testing.T) {
+			c, repo := guardFixture(t, before)
+			seeded := lookup(t, c, repo)
+			c.Builtin.Scopes = map[string][]string{action.ScopeGuard: after}
+			if precompile {
+				if err := c.Precompile(t.Context(), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := lookup(t, c, repo)
+			if got.Hit != precompile || got.InputsDigest != seeded.InputsDigest {
+				t.Errorf("hit %t, same digest %t; want hit %t for the same inputs", got.Hit, got.InputsDigest == seeded.InputsDigest, precompile)
+			}
+			if set := got.Policy.Scopes[action.ScopeGuard]; !slices.Equal(set, after) {
+				t.Errorf("scope guard = %v; want %v", set, after)
+			}
+		})
+	}
+}
