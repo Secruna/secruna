@@ -20,13 +20,59 @@ import (
 	"github.com/secruna/secruna/pkg/policy"
 )
 
-// ruleLiteral is a string literal that is a whole qualified id of a built-in or default rule.
-var ruleLiteral = regexp.MustCompile(`^(builtin|default)/[a-z0-9][a-z0-9._-]*$`)
+// ruleLiteral is a string literal that is a whole qualified id of a built-in or default rule. An id
+// ends in a letter or a digit, so a prefix such as "builtin/guard-" is not one.
+var ruleLiteral = regexp.MustCompile(`^(builtin|default)/[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
+
+// isPrefixCheck reports whether name is a function of package strings whose argument
+// "builtin/" tests an id and emits none.
+func isPrefixCheck(name string) bool {
+	return name == "HasPrefix" || name == "CutPrefix" || name == "TrimPrefix"
+}
+
+// builtinLiterals returns the string literals of file that are whole built-in rule ids, and
+// the literals that start with "builtin/" but are not a whole id, so that the id they build
+// cannot be enumerated (a concatenation "builtin/"+x, a constant prefix). The bare "builtin/"
+// as an argument of a prefix check of package strings is neither.
+func builtinLiterals(file *ast.File) (ids, partial []string) {
+	checks := map[*ast.BasicLit]bool{}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && isPrefixCheck(sel.Sel.Name) {
+				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "strings" {
+					for _, a := range n.Args {
+						if lit, ok := a.(*ast.BasicLit); ok {
+							checks[lit] = true
+						}
+					}
+				}
+			}
+		case *ast.BasicLit:
+			s, err := strconv.Unquote(n.Value)
+			switch {
+			case n.Kind != token.STRING || err != nil || !strings.HasPrefix(s, "builtin/"):
+			case ruleLiteral.MatchString(s):
+				ids = append(ids, s)
+			case s != "builtin/" || !checks[n]:
+				partial = append(partial, s)
+			}
+		}
+
+		return true
+	})
+
+	return ids, partial
+}
 
 // emittedBuiltins returns every built-in rule id the binary can emit: the rules of the
 // built-in layer as Builtin builds it (variants included), and every string literal of the
-// non-test sources under internal/ and pkg/ that is a whole built-in rule id, which is how the
-// hook names the rules it decides itself (builtin/policy-stale, builtin/internal-error).
+// non-test sources under cmd/, internal/ and pkg/ that is a whole built-in rule id, which is
+// how the hook names the rules it decides itself (builtin/policy-stale, builtin/internal-error).
+// A literal that starts a built-in id without being one fails the test: the enumeration cannot
+// see the id it builds. The catalogue's own file is left out: its keys are no emitted ids, and
+// counting them would hide an entry whose rule is gone.
 func emittedBuiltins(t *testing.T) []string {
 	t.Helper()
 
@@ -40,10 +86,19 @@ func emittedBuiltins(t *testing.T) []string {
 		ids = append(ids, "builtin/"+r.ID)
 	}
 
-	for _, root := range []string{filepath.Join("..", ".."), filepath.Join("..", "..", "..", "pkg")} {
+	catalogue, skipped := filepath.Join("..", "..", "..", "pkg", "policy", "names.go"), false
+
+	roots := []string{filepath.Join("..", ".."), filepath.Join("..", "..", "..", "pkg"), filepath.Join("..", "..", "..", "cmd")}
+	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err
+			}
+
+			if path == catalogue {
+				skipped = true
+
+				return nil
 			}
 
 			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
@@ -51,15 +106,12 @@ func emittedBuiltins(t *testing.T) []string {
 				return err
 			}
 
-			ast.Inspect(file, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					if s, err := strconv.Unquote(lit.Value); err == nil && ruleLiteral.MatchString(s) && strings.HasPrefix(s, "builtin/") {
-						ids = append(ids, s)
-					}
-				}
+			found, partial := builtinLiterals(file)
+			for _, s := range partial {
+				t.Errorf("%s: %q builds a built-in rule id the enumeration cannot see", filepath.ToSlash(path), s)
+			}
 
-				return true
-			})
+			ids = append(ids, found...)
 
 			return nil
 		})
@@ -68,9 +120,42 @@ func emittedBuiltins(t *testing.T) []string {
 		}
 	}
 
+	if !skipped {
+		t.Fatalf("the catalogue is not at %s: its keys would count as emitted ids", filepath.ToSlash(catalogue))
+	}
+
 	slices.Sort(ids)
 
 	return slices.Compact(ids)
+}
+
+// TestBuiltinLiteralsFlagsBuiltIds is the sabotage twin of the enumeration: an id built from a
+// "builtin/" prefix is reported, a whole id is enumerated, and a prefix check is neither.
+func TestBuiltinLiteralsFlagsBuiltIds(t *testing.T) {
+	const src = `package p
+
+import "strings"
+
+const prefix = "builtin/"
+
+func f(x string) (string, string, bool) {
+	return "builtin/" + x, "builtin/guard-" + x, strings.HasPrefix(x, "builtin/") && x != "builtin/policy-stale"
+}
+`
+
+	file, err := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids, partial := builtinLiterals(file)
+	if !slices.Equal(ids, []string{"builtin/policy-stale"}) {
+		t.Errorf("ids = %v, want [builtin/policy-stale]", ids)
+	}
+
+	if want := []string{"builtin/", "builtin/", "builtin/guard-"}; !slices.Equal(partial, want) {
+		t.Errorf("partial = %q, want %q", partial, want)
+	}
 }
 
 // builtinTextGaps returns the emitted ids without an entry in catalogue, and the built-in

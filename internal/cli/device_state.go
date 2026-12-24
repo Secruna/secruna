@@ -126,7 +126,14 @@ func logoutStateWith(ctx context.Context, home string, b Build, d controlclient.
 	return state, nil
 }
 
+// deviceTimer is the state of the scheduled sync of this device: not_enrolled, the choice the
+// user made at login, or missing when the operating system's scheduler does not know the job.
 func deviceTimer(ctx context.Context, home string) string {
+	return deviceTimerWith(ctx, home, scheduleConfig(home))
+}
+
+// deviceTimerWith is deviceTimer with the scheduler of cfg.
+func deviceTimerWith(ctx context.Context, home string, cfg schedule.Config) string {
 	if _, err := os.Stat(filepath.Join(home, "control/device.json")); errors.Is(err, os.ErrNotExist) {
 		return "not_enrolled"
 	}
@@ -134,7 +141,7 @@ func deviceTimer(ctx context.Context, home string) string {
 	if err != nil {
 		return "missing"
 	}
-	return schedule.Status(ctx, scheduleConfig(home), d.SyncTimer)
+	return schedule.Status(ctx, cfg, d.SyncTimer)
 }
 
 func deviceStatusJSON(raw []byte, timer string) ([]byte, error) {

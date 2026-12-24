@@ -31,10 +31,10 @@ import (
 // newGuardDoctor is secruna guard doctor [--client ...] (guard-runtime §13.2 checks 1 to 8): one
 // line per check with ok, warn or fail and a remedy; exit 1 when any check fails.
 func newGuardDoctor(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
-	return newGuardDoctorUsing(ctx, stdout, stderr, b, code, doctorOptions)
+	return newGuardDoctorUsing(ctx, stdout, stderr, b, code, doctorOptions, deviceTimer)
 }
 
-func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build, code *int, options func(string, []string, string) doctor.Options) *cobra.Command {
+func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build, code *int, options func(string, []string, string) doctor.Options, timer func(context.Context, string) string) *cobra.Command {
 	var clients []string
 	c := &cobra.Command{
 		Use:   "doctor",
@@ -52,7 +52,7 @@ func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build,
 			}
 			lines := doctor.Run(ctx, options(home, clients, cmp.Or(b.Version, "0.0.0-dev")))
 			_, _ = io.WriteString(stdout, doctor.Render(lines))
-			if deviceTimer(ctx, home) == "missing" {
+			if timer(ctx, home) == "missing" {
 				_, _ = io.WriteString(stdout, "fail sync_timer_missing: scheduled sync missing; run secruna sync --install-timer to reinstall\n")
 				*code = ExitFindings
 			}
