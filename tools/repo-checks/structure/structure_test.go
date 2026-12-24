@@ -2059,6 +2059,29 @@ func TestMessageLinesAreCutAt4KiB(t *testing.T) {
 	}
 }
 
+// A long line is cut after redaction: a cut first could split a path, and the redactor would miss the part that
+// stays. The directive holds the path of the tree over and over, so that such a cut would fall into one of the copies.
+func TestMessageLinesAreCutAfterRedaction(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/secruna/secruna\n\ngo 1.27.0\n\n"+
+		strings.Repeat(dir+"x", 1000)+" y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := check(t, dir)
+	if code != kit.ExitCannotRun || !strings.Contains(out, "<work tree>x<work tree>x") || !strings.Contains(out, "bytes cut") {
+		t.Fatalf("exit code %d; want 2, the redacted path and a note of the cut:\n%.300s", code, out)
+	}
+
+	// What is left of the last copy is a part of "<work tree>x", never of the path or of the temporary directory.
+	kept, _, _ := strings.Cut(out, " ... (")
+	if tail := kept[strings.LastIndex(kept, "<work tree>x")+len("<work tree>x"):]; !strings.HasPrefix("<work tree>x", tail) {
+		t.Errorf("the cut line ends in %q, want a part of %q", tail, "<work tree>x")
+	}
+}
+
 // sabotageTags reads at most maxHeader bytes of a file: a constraint after them is not seen, so its file stays
 // unbuilt and fails the check. A file that cannot be opened gives no tag.
 func TestSabotageTagsReadsAtMostTheHeaderOfAFile(t *testing.T) {
