@@ -386,7 +386,9 @@ func BenchmarkYAMLBillionLaughs(b *testing.B) {
 
 // FuzzYAMLWorkflow: any input yields either a tree without error
 // diagnostics or no tree and exactly one diagnostic that is not info, never a
-// panic, and messages stay within the schema limit.
+// panic, and messages stay within the schema limit. The workflow producer
+// takes the same input: a file without a workflow node, or with fewer job
+// nodes than jobs, always has an Unparsed record.
 func FuzzYAMLWorkflow(f *testing.F) {
 	for _, data := range readYAMLBombs(f) {
 		f.Add(data)
@@ -398,6 +400,9 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		"? [a]\n: b\n",
 		"*x\n",
 		"a: !!binary aGk=\nb: !custom 1\nc: 2001-12-14\n",
+		"# gh-aw-metadata: {\"a\":[1]}\non: [issues, workflow_call]\npermissions: {contents: write}\njobs:\n  a: {uses: ./x.yml, secrets: inherit}\n" +
+			"  b: {runs-on: [self-hosted], env: {K: \"${{ secrets['A'] || toJSON(secrets) }}\"}, steps: [{uses: a/b@v1, with: {k: \"${{ secrets.B\"}}, 3]}\n",
+		"on: push\npermissions: 3\njobs: {a: 1, a: {steps: x, runs-on: {group: g}}}\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -417,6 +422,16 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		}
 		if doc != nil && errs != 0 {
 			t.Fatalf("a tree with error diagnostics %+v", diags)
+		}
+		p := ModelWorkflow(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: data}, GHAConfig{})
+		jobs := 0
+		if doc != nil {
+			if j := yamlMember(doc.Root, "jobs"); j != nil {
+				jobs = len(j.Members)
+			}
+		}
+		if len(p.Unparsed) == 0 && (len(nodesOf(p, KindWorkflow)) != 1 || len(nodesOf(p, KindJob)) != jobs) {
+			t.Fatalf("%d nodes for %d jobs without an Unparsed record", len(p.Nodes), jobs)
 		}
 	})
 }

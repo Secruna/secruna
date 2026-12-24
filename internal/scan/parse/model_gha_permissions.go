@@ -25,8 +25,7 @@ const (
 )
 
 // permissionScopes are the GITHUB_TOKEN permission keys of
-// github-actions notes §1, held here until S1A-eng-datalists moves them to
-// rules/data.
+// github-actions notes §1.
 var permissionScopes = []string{ //nolint:gochecknoglobals // immutable data list
 	"actions", "artifact-metadata", "attestations", "checks", "code-quality", "contents", "copilot-requests",
 	"deployments", "discussions", "id-token", "issues", "packages", "pages", "pull-requests", "security-events",
@@ -57,7 +56,9 @@ func declaredPermissions(v *YAMLValue) model.Value {
 // effectivePermissions expands a declared value (definition 3): read-all and
 // write-all give every scope read or write, a map gives its scopes and none
 // for the others. A level other than read, write or none is Unknown for its
-// scope; an Unknown declaration is Unknown.
+// scope; an Unknown declaration is Unknown. The read-only token of a pull
+// request from a fork is not applied: the same job also runs for branches of
+// the repository, with the permissions returned here.
 func effectivePermissions(declared model.Value) model.Value {
 	all := func(level string) []model.Member {
 		out := make([]model.Member, len(permissionScopes))
