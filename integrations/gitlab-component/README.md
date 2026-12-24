@@ -5,9 +5,9 @@ ADR 0028 level 2. Use only the scanner and shipped `secruna-pr-base` helper at r
 Python's standard library is needed for release rendering, not inside the CI job.
 
 `templates/scan.yml` is an **unrendered release source**, not an installable component.
-`digests.json` is intentionally empty. The release process must populate its version-to-`sha256:<64 hex>`
-mapping from verified release images and run the container tests before the platform
-trial and publication. Test mappings are synthetic and provide no release provenance.
+`digests.json` is intentionally empty here. The release generator `tools/gen/ciwrappers` writes its own
+tree with the version-to-`sha256:<64 hex>` mapping of a verified release image, and `package.sh` there
+runs the container tests before it packs that tree; both precede the platform trial and publication. Test mappings are synthetic and provide no release provenance.
 Follow tech-stack §8 and SDL §4 for signature identity, provenance, SBOM and pin verification;
 `render.py` only validates mapping syntax and membership, not those trust requirements.
 
@@ -40,6 +40,8 @@ include:
 
 Input contract: `stage` defaults to `test`; `path` is passed to the scanner as one argument,
 without word splitting (default `.`); the scanner requires a directory inside a git work tree.
+A subdirectory limits the scan to files below it: agent configuration at the root of the
+repository, such as `.claude/settings.json`, is then not read. Keep `.` to scan the repository.
 `fail-on` accepts critical/high/medium/low/none (default high). `format` selects stdout
 (table/md/json, default table). Markdown, JSON and Code Quality are requested independently.
 `baseline` is optional and passed as one argument; in merge requests the helper reads it
@@ -51,7 +53,11 @@ change, particularly options overriding scan configuration, outputs or base prot
 Path, baseline and args longer than 8192 characters are refused with exit 2; the helper
 imposes its own baseline limit. `sarif-report` is a boolean, default false. The job
 timeout is ten minutes. The job refuses to run (exit 2) when `secruna-reports` in the
-checkout is a symbolic link.
+checkout is a symbolic link, or when an earlier report there cannot be removed.
+
+The job ends with the exit code of the scan: 0, 1 for findings at or above `fail-on`, 2 for a
+usage error, 3 when a report cannot be written (no report is kept then). A scanner that cannot
+start or is killed fails the job with the code of the shell, such as 127 or 137.
 
 ADR 0028 S2 specifies Code Quality in merge requests on Free, Premium and Ultimate;
 S3 specifies SARIF reports on Ultimate. The minimum GitLab version and self-managed
@@ -62,4 +68,6 @@ provide the base commit in the checkout for offline tests. The job uses the runn
 Run `bash integrations/ci/test/gitlab_component_test.sh` for the local scanner contract.
 On the authorized release runner, pass `container` and the verified CI image by digest
 as the two arguments. Container mode uses `--pull=never --network=none`; preload the image
-through the release verification process. The final GitLab-rule self-scan is still to come.
+through the release verification process. `TestWrapperSelfScan` in `integrations/ci/test` runs
+the GitLab CI rules over the source template with the rule-test harness; the `secruna` binary
+of this version does not run these rules.

@@ -106,9 +106,13 @@ env = dict(PATH=str(bindir)+os.pathsep+os.environ['PATH'], HOME=str(home), LC_AL
            GIT_AUTHOR_DATE='2026-12-01T00:00:00Z', GIT_COMMITTER_DATE='2026-12-01T00:00:00Z')
 scanner = str(Path(sys.argv[2])) if mode == 'local' else '/usr/local/bin/secruna'
 # The shim only fixes the clock; it refuses anything but the scan subcommand.
-(bindir/'secruna').write_text('#!/bin/sh\n[ "${1-}" = scan ] || { echo "shim: not a scan" >&2; exit 97; }\n'
-                              'shift\nexec "'+scanner+'" scan --today 2026-12-01 "$@"\n')
-(bindir/'secruna').chmod(0o755)
+def shim(before=''):
+    (bindir/'secruna').write_text('#!/bin/sh\n[ "${1-}" = scan ] || { echo "shim: not a scan" >&2; exit 97; }\n'
+                                  'shift\n'+before+'\nexec "'+scanner+'" scan --today 2026-12-01 "$@"\n')
+    (bindir/'secruna').chmod(0o755)
+
+
+shim()
 if mode == 'local':
     shutil.copyfile(ROOT/'integrations/ci/secruna-pr-base', bindir/'secruna-pr-base')
     (bindir/'secruna-pr-base').chmod(0o755)
@@ -132,7 +136,7 @@ def run(overrides=None, ci=None, want=0):
     if mode == 'local':
         return command(['sh', str(script)], cwd=repo, env=runenv, want=want)
     else:
-        runenv['PATH'] = str(bindir)+':/usr/local/bin:/usr/bin:/bin'
+        runenv['PATH'] = (ci or {}).get('PATH', str(bindir)+':/usr/local/bin:/usr/bin:/bin')
         args = ['docker', 'run', '--rm', '--pull=never', '--network=none', '--user',
                 f'{os.getuid()}:{os.getgid()}', '-v', f'{work}:{work}', '-w', str(repo), '--entrypoint', 'sh']
         for k, v in runenv.items():
@@ -162,6 +166,8 @@ git('init', '-q', '--template=', '-b', 'main')
 (repo/'README.md').write_text('# acme\n')
 (repo/'.secruna').mkdir()
 (repo/'.secruna/baseline.json').write_text(json.dumps({'schema': 'secruna.baseline/v1', 'tool_version': '0.2.0', 'rules_version': '2026.12', 'entries': []}))
+spaced = '.secruna/base  line *.json'  # Splitting or globbing would name other files.
+shutil.copyfile(repo/'.secruna/baseline.json', repo/spaced)
 git('add', '.')
 git('commit', '-qm', 'base')
 base = git('rev-parse', 'HEAD')
@@ -208,6 +214,10 @@ assert {'SCN-701', 'SCN-101'} <= {f['finding']['rule_id'] for f in result['suppr
 run({'baseline': '.secruna/baseline.json'}, ci, want=1)
 assert {'SCN-701', 'SCN-710'} <= {e['check_name'] for e in reports()}
 run({'baseline': '.secruna/missing.json'}, want=2)
+run({'baseline': spaced}, want=0)
+(repo/spaced).write_text('invalid head baseline')
+run({'baseline': spaced}, ci, want=1)
+assert ('SCN-710', spaced) in {(e['check_name'], e['location']['path']) for e in reports()}
 print('ok: weakening merge request exit 1, hook and SCN-710; branch suppression proves fixture')
 for invalid in ('', 'bad', '-bad'):
     run(ci=dict(ci, CI_MERGE_REQUEST_DIFF_BASE_SHA=invalid), want=2)
@@ -236,4 +246,46 @@ for stdout_format in ('table', 'md', 'json'):
     for file in (repo/'secruna-reports').iterdir():
         assert secret not in file.read_text(), file.name
 print('ok: secret-bearing finding redacted in the job log, Code Quality, Markdown, JSON and SARIF')
+# A path is one argument: whitespace, a glob and a leading dash stay literal. The directory is a
+# work tree of its own; only there SCN-701 is not suppressed on a branch.
+odd = '-sub  dir *'
+(repo/odd/'.claude').mkdir(parents=True)
+shutil.copyfile(repo/'.claude/settings.json', repo/odd/'.claude/settings.json')
+git('init', '-q', '--template=', '--', './'+odd)
+run({'path': odd}, want=1)
+assert 'SCN-701' in {e['check_name'] for e in reports()}
+run({'path': 'sub  dir'}, want=2)
+# A plain subdirectory leaves the hook and the MCP file at the root of the repository unread; the
+# base-commit rule still applies.
+(repo/'plain').mkdir()
+run({'path': 'plain'}, ci, want=1)
+assert {e['check_name'] for e in reports()} == {'SCN-710'}
+print('ok: path and baseline with whitespace, a glob and a leading dash stay one argument')
+# No scanner, a killed scanner and no helper fail the job and leave no earlier report behind.
+bare = {'PATH': '/usr/bin:/bin'}
+for before, extra, want in (('', bare, 127), ('kill -KILL $$', {}, 137), ('', dict(ci, **bare), 2)):
+    shim()
+    run({'fail-on': 'none', 'sarif-report': True})
+    reports(True)
+    shim(before)
+    run({'fail-on': 'none', 'sarif-report': True}, extra, want=want)
+    assert list((repo/'secruna-reports').iterdir()) == [], want
+print('ok: a missing or killed scanner and a missing helper fail the job without stale reports')
+# A report that cannot be written fails the job, even when no finding would.
+for name in ('scan.md', 'scan.json', 'codequality.json', 'scan.sarif'):
+    blocked = repo/'secruna-reports'/name
+    shim('mkdir "secruna-reports/'+name+'"')
+    run({'fail-on': 'none', 'sarif-report': True}, want=3)
+    assert blocked.is_dir() and list(blocked.parent.iterdir()) == [blocked], name  # No partial set.
+    # The directory is still there: the job cannot clear it and refuses before the scan.
+    shim('echo "scanner started"')
+    p = run({'fail-on': 'none', 'sarif-report': True}, want=2)
+    assert p.stderr.endswith(die) and 'scanner started' not in p.stdout, name
+    blocked.rmdir()
+shutil.rmtree(repo/'secruna-reports')
+(repo/'secruna-reports').write_text('keep')
+assert run(want=2).stderr.endswith(die)
+assert (repo/'secruna-reports').read_text() == 'keep'
+print('ok: reports that cannot be cleared or written fail the job')
+assert list(tmp.iterdir()) == [], 'temporary directory left behind'
 print('gitlab_component_test: passed ('+mode+')')

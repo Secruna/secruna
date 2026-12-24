@@ -23,6 +23,12 @@ tests:
     test: TestRecipes
     requirements: [FR-1.24, SEC-1, SEC-16]
   - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestGitLabComponent
+    requirements: [FR-2.18, FR-2.17, FR-1.24]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestGitLabComponentPins
+    requirements: [FR-2.18]
+  - package: github.com/secruna/secruna/integrations/ci/test
     test: TestAppSecSARIF
     requirements: [FR-1.6, FR-1.9, SEC-1]
   - package: github.com/secruna/secruna/integrations/ci/test
