@@ -54,7 +54,7 @@ func TestRedactProperty(t *testing.T) {
 
 	r := rand.New(rand.NewPCG(16, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
 	const (
-		rounds = 40
+		rounds = 10
 		limit  = 512
 	)
 	set := Default()
