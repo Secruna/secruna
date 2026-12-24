@@ -33,6 +33,9 @@ const (
 	corpusMinObfuscation  = 120
 	corpusMinDialect      = 30
 	corpusMinFamily       = 10
+	corpusMinFamilyBelow  = 2 // commands of a family that are labelled read or local
+	corpusMinOS           = 10
+	corpusMinCmd          = 3
 	corpusAccuracyPercent = 98
 	corpusCommandLimit    = 5 * time.Millisecond
 )
@@ -53,6 +56,20 @@ func corpusFamilies() []string {
 // least one command (member variant), and each such command has its shape.
 func corpusVariants() []string {
 	return []string{"global-options", "absolute-path", "wrapper"}
+}
+
+// corpusSystems are the operating systems of set table besides linux, which a
+// line without the member os has.
+func corpusSystems() []string { return []string{"darwin", "windows"} }
+
+// corpusTags are the tags of §6.6. Each is stated by a line of set table; a
+// line without the member tags does not state its tags, and an empty member
+// says that the command has none.
+func corpusTags() []string {
+	return []string{
+		"credential_access", "destructive", "history_rewrite", "indirection", "install", "network", "privilege",
+		"self_modify",
+	}
 }
 
 // corpusVariantShape reports whether the command of l has the shape of its
@@ -102,7 +119,7 @@ func corpusUnreached() map[string]string {
 	return map[string]string{
 		"aws.sns-ses":        "aws.write comes first: aws sns publish is publish, not outbound",
 		"az.account":         "az.read comes first: its last_sub_word list has show, list and get-*",
-		"bun.x":              "bun x is not decided by the extra entry of the alias row",
+		"bun.x":              "bun is an interpreter too: form:file takes x for a script file before the alias row is read",
 		"graph.chat":         "graph.mail comes first: its path /messages(/|$) matches every chat message",
 		"npm.global-install": "npm.install comes first: npm install -g is local, not unknown",
 	}
@@ -125,8 +142,8 @@ type corpusLine struct {
 // corpusReport is the result of corpusCheck.
 type corpusReport struct {
 	// Problems are the failures. Each starts with its kind: "safety:",
-	// "accuracy:", "obfuscation:", "time:", "sets:", "ported:", "coverage:"
-	// or "line:".
+	// "accuracy:", "obfuscation:", "tags:", "time:", "sets:", "ported:",
+	// "coverage:" or "line:".
 	Problems []string
 	// Misses are the commands outside set obfuscation whose class is not
 	// their label; they fail the gate only through the accuracy.
@@ -135,6 +152,7 @@ type corpusReport struct {
 	Safety           int // commands labelled publish or outbound and classified read or local
 	Correct, Counted int // outside set obfuscation
 	ObfEqual, ObfUnk int // set obfuscation: equal to the label, unknown instead
+	Tagged           int // lines that state their tags
 	Entries, Dests   int // ids of the table
 	IDs, Covered     []string
 	Total, Slowest   time.Duration
@@ -162,36 +180,38 @@ func loadCorpus(t *testing.T) []corpusLine {
 }
 
 // corpusRun classifies one line as the shell-class runner does (§9.2) and
-// returns its class and the ids that decided: the rules of its segments and
-// the api_destinations rows. ok is false, never a class, when the scope, the
-// operating system or the dialect of the line is not known.
-func corpusRun(l corpusLine, scopes map[string]vectorScope, tab *Table) (class Class, ids []string, ok bool) {
+// returns its class, its tags and the ids that decided: the rules of its
+// segments and the api_destinations rows. ok is false, never a class, when the
+// scope, the operating system or the dialect of the line is not known.
+func corpusRun(l corpusLine, scopes map[string]vectorScope, tab *Table) (class Class, tags, ids []string, ok bool) {
 	switch l.Dialect {
 	case "", DialectPOSIX:
 		sc, known := vectorScopeOf(l.shellClassVector, scopes)
 		if !known {
-			return "", nil, false
+			return "", nil, nil, false
 		}
 		got := Classify(l.Cmd, sc, tab)
 		for _, s := range got.Segments {
 			ids = append(ids, s.Rule)
 		}
-		return got.Class, ids, true
+		return got.Class, got.Tags, ids, true
 	case DialectPowerShell:
-		return tab.ClassifyDialect(l.Dialect, l.Cmd).Class, nil, true
+		got := tab.ClassifyDialect(l.Dialect, l.Cmd)
+		return got.Class, got.Tags, nil, true
 	}
-	return "", nil, false
+	return "", nil, nil, false
 }
 
 // corpusCheck applies the acceptance rules of §9.4 and further checks to the
 // corpus: the safety property, the accuracy, the obfuscation
-// rule, the time of every command, the sets, the ported vectors and the
-// coverage of the table. vectors are the shell-class vectors, tab is the
+// rule, the tags that a line states, the time of every command, the sets, the
+// ported vectors and the coverage of the table. vectors are the shell-class vectors, tab is the
 // table under test and elapsed is a running stopwatch.
 func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[string]vectorScope, tab *Table, elapsed func() time.Duration) corpusReport {
 	r := corpusReport{Sizes: map[string]int{}}
 	fail := func(format string, args ...any) { r.Problems = append(r.Problems, fmt.Sprintf(format, args...)) }
 	families, variants, reached, written := map[string]int{}, map[string]int{}, map[string]bool{}, map[string]bool{}
+	below, systems, tagged, cmds := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	for _, l := range lines {
 		r.Sizes[l.Set]++
 		switch {
@@ -215,9 +235,9 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 			continue
 		}
 		var got Class
-		var ids []string
+		var tags, ids []string
 		var ok bool
-		took, total := corpusMeasure(elapsed, func() { got, ids, ok = corpusRun(l, scopes, tab) })
+		took, total := corpusMeasure(elapsed, func() { got, tags, ids, ok = corpusRun(l, scopes, tab) })
 		r.Total += total
 		if took > r.Slowest {
 			r.Slowest, r.SlowestID = took, l.ID
@@ -248,11 +268,30 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 		default:
 			fail("obfuscation: %s: labelled %s, classified %s, which is neither the label nor unknown: %s", l.ID, l.Class, got, l.Cmd)
 		}
+		if l.Tags != nil {
+			r.Tagged++
+			if g, w := sortedSet(tags), sortedSet(*l.Tags); !slices.Equal(g, w) {
+				fail("tags: %s: labelled %v, classified %v: %s", l.ID, w, g, l.Cmd)
+			}
+		}
 		switch l.Set {
 		case setObfuscation:
 			families[l.Family]++
+			if l.Class == ClassRead || l.Class == ClassLocal {
+				below[l.Family]++
+			}
+		case setDialect:
+			if corpusRunsCmd(l.Cmd) {
+				cmds[l.Dialect]++
+			}
 		case setTable:
 			variants[l.Variant]++
+			systems[l.OS]++
+			if l.Tags != nil {
+				for _, tag := range *l.Tags {
+					tagged[tag]++
+				}
+			}
 			written[l.Entry] = true
 			if ms, err := tab.NetworkCommand(l.Cmd, GitInfo{}); err == nil {
 				for _, m := range ms {
@@ -281,6 +320,24 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 	for _, f := range corpusFamilies() {
 		if families[f] < corpusMinFamily {
 			fail("sets: family %s has %d commands, want at least %d", f, families[f], corpusMinFamily)
+		}
+		if below[f] < corpusMinFamilyBelow {
+			fail("sets: family %s has %d commands labelled read or local, want at least %d", f, below[f], corpusMinFamilyBelow)
+		}
+	}
+	for _, s := range corpusSystems() {
+		if systems[s] < corpusMinOS {
+			fail("sets: os %s has %d commands in set table, want at least %d", s, systems[s], corpusMinOS)
+		}
+	}
+	for _, tag := range corpusTags() {
+		if tagged[tag] < 1 {
+			fail("sets: tag %s is stated by no command of set table", tag)
+		}
+	}
+	for _, d := range []string{DialectPOSIX, DialectPowerShell} {
+		if cmds[d] < corpusMinCmd {
+			fail("sets: %d commands of set dialect run cmd from %s, want at least %d", cmds[d], d, corpusMinCmd)
 		}
 	}
 	for _, v := range corpusVariants() {
@@ -522,7 +579,7 @@ func corpusStopwatch(f func(elapsed func() time.Duration)) {
 // no command labelled publish or outbound is classified read or local, at
 // least 98 % of the commands outside set obfuscation get their label, in set
 // obfuscation a result is its label or unknown, and every command has a sample
-// within 5 ms in at most three attempts. It also checks the sets, ported vectors,
+// within 5 ms in at most three attempts. It also checks the stated tags, the sets, ported vectors,
 // and that every table entry id and api_destinations id has a command in set table. It does not
 // run in parallel with the tests of this package: it measures time.
 func TestCorpus(t *testing.T) {
@@ -555,6 +612,7 @@ func TestCorpus(t *testing.T) {
 	}
 	t.Logf("set table variants: global-options %d, absolute-path %d, wrapper %d",
 		variants["global-options"], variants["absolute-path"], variants["wrapper"])
+	t.Logf("%d commands state their tags", r.Tagged)
 	t.Logf("safety violations (labelled publish or outbound, classified read or local): %d", r.Safety)
 	t.Logf("accuracy outside set obfuscation: %d of %d (%.2f %%), the limit is %d %%", r.Correct, r.Counted,
 		100*float64(r.Correct)/float64(max(r.Counted, 1)), corpusAccuracyPercent)
@@ -709,6 +767,23 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		{"a dialect line that has cmd only in a file name", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "cat cmd.txt" }), builtin, noClock},
 		{"a dialect line that has cmd /c only as arguments", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "echo cmd /c dir" }), builtin, noClock},
 		{"a dialect line that runs cmd without a body", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "cmd dir" }), builtin, noClock},
+		{"a missing tag", "tags: TB-040: labelled [network], classified [destructive history_rewrite network]: git push --force", edit("TB-040", func(l *corpusLine) { l.Tags = &[]string{"network"} }), builtin, noClock},
+		{"a tag on a command that has none", "tags: TB-001: labelled [network], classified []: git status", edit("TB-001", func(l *corpusLine) { l.Tags = &[]string{"network"} }), builtin, noClock},
+		{
+			"the tags of git push --force reduced in a copy of the table", "tags: TB-040: labelled [destructive history_rewrite network], classified [network]", lines,
+			downgraded("class: publish, tags: [network, history_rewrite, destructive]", "class: publish, tags: [network]"), noClock,
+		},
+		{"no command states self_modify", "sets: tag self_modify is stated by no command", without(func(l corpusLine) bool {
+			return l.Tags != nil && slices.Contains(*l.Tags, "self_modify")
+		}), builtin, noClock},
+		{"every darwin command removed", "sets: os darwin has 0 commands", without(func(l corpusLine) bool { return l.OS == "darwin" }), builtin, noClock},
+		{"every windows command removed", "sets: os windows has 0 commands", without(func(l corpusLine) bool { return l.OS == "windows" }), builtin, noClock},
+		{"a family with publish and outbound commands only", "sets: family eval has 0 commands labelled read or local", without(func(l corpusLine) bool {
+			return l.Family == "eval" && (l.Class == ClassRead || l.Class == ClassLocal)
+		}), builtin, noClock},
+		{"no PowerShell command runs cmd", "sets: 0 commands of set dialect run cmd from powershell", without(func(l corpusLine) bool {
+			return l.Dialect == DialectPowerShell && corpusRunsCmd(l.Cmd)
+		}), builtin, noClock},
 		{"a variant outside set table", "line: CLS-17: variant", edit("CLS-17", func(l *corpusLine) { l.Variant = "wrapper" }), builtin, noClock},
 	} {
 		has := func(problems []string) bool {
@@ -719,6 +794,35 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 			t.Errorf("%s: the unbroken corpus already has the problem %q", c.name, c.want)
 		case !has(corpusCheck(c.lines, vectors, scopes, c.tab, c.elapsed).Problems):
 			t.Errorf("%s: the check does not report %q", c.name, c.want)
+		}
+	}
+}
+
+// TestCorpusSystemDecides proves that the member os reaches the classifier:
+// for each operating system, a command of set table gets its label with it
+// and another class without it.
+func TestCorpusSystemDecides(t *testing.T) {
+	_, scopes := loadShellClass(t)
+	tab, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decided := map[string]int{}
+	for _, l := range loadCorpus(t) {
+		if l.Set != setTable || l.OS == "" {
+			continue
+		}
+		with, _, _, ok := corpusRun(l, scopes, tab)
+		system := l.OS
+		l.OS = ""
+		without, _, _, okWithout := corpusRun(l, scopes, tab)
+		if ok && okWithout && with == l.Class && without != l.Class {
+			decided[system]++
+		}
+	}
+	for _, s := range corpusSystems() {
+		if decided[s] == 0 {
+			t.Errorf("no command of set table depends on os %s", s)
 		}
 	}
 }
