@@ -15,8 +15,9 @@ const (
 const LocalFile = "feed/feed.dsse.json"
 
 // StateFile is the path below $SECRUNA_HOME, with forward slashes, that keeps the feed key set in use when it is
-// newer than the embedded one (scan-engine §8.8 verification step 1; ADR 0022): {"keyset": <the root-signed
-// envelope>, "keyset_version": <its version>}. Only UpdateKeySet writes it.
+// newer than the embedded one, and the highest accepted feed_version (scan-engine §8.8 verification steps 1 and 4;
+// ADR 0022): {"keyset": <the root-signed envelope>, "keyset_version": <its version>, "feed_version": <version>}.
+// The first two are absent until a key set is accepted. Only UpdateKeySet and UpdateInUseWith write it.
 const StateFile = "feed/state.json"
 
 // StaleAfterDays is the age in days from which a feed is stale: published_at more than this many days before

@@ -132,6 +132,20 @@ func TestFeedRotationCommands(t *testing.T) {
 		t.Fatal("an equal version rewrote the state or feed")
 	}
 
+	// A signed feed older than the accepted one is refused by the update and ignored by the scan.
+	accepted5 := bytes.Replace(state, []byte(`"feed_version":4`), []byte(`"feed_version":5`), 1)
+	if bytes.Equal(state, accepted5) {
+		t.Fatalf("the accepted feed_version is not kept: %s", state)
+	}
+	if err := os.WriteFile(statePath, accepted5, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(ExitFindings, "feed", "update")
+	scan(1, feed.SourceEmbedded) // the embedded feed is of the rotated-out key: development fallback
+	if err := os.WriteFile(statePath, state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// A verified revocation persists even when the accompanying feed is refused.
 	next = revoked.Next
 	run(ExitFindings, "feed", "update")
