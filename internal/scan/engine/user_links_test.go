@@ -54,8 +54,9 @@ func followedPaths(t *testing.T) []string {
 
 // TestScanUserLinkedRoot: a configuration directory that is itself a link is
 // recorded as symlink_followed (scan-engine §2.5), at its default place and
-// when a variable relocates it; the same directory without a link is not, nor
-// is a home directory that is itself a link.
+// when a variable relocates it, and so is a file below a linked skill
+// directory; the same directory without a link is not, nor is a home directory
+// that is itself a link.
 func TestScanUserLinkedRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -84,6 +85,17 @@ func TestScanUserLinkedRoot(t *testing.T) {
 			t.Helper()
 			return target
 		}, nil},
+		{"linked skill directory", func(t *testing.T, home, target string) string {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte("# Deploy\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, target, filepath.Join(home, ".claude", "skills", "deploy"))
+			return ""
+		}, []string{"~/.claude/skills/deploy/SKILL.md"}},
 		{"linked home directory beside a relocated root", func(t *testing.T, home, target string) string {
 			t.Helper()
 			if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}\n"), 0o600); err != nil {
