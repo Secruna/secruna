@@ -6,6 +6,7 @@ package rules
 import (
 	"errors"
 	"io/fs"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -17,10 +18,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 )
 
-// builtinListNames are the data lists of task S1A-eng-datalists
-// (scan-engine §4.11); part S1B adds the others with their rules
-// (package_runners and publish_command_prefixes: S1B-rule-105-106;
-// github_mcp_packages: S1B-rule-508-509).
+// builtinListNames are the embedded data lists (scan-engine §4.11).
 func builtinListNames() []string {
 	return []string{
 		"agent_credential_env", "bypass_flags", "claude_endpoint_env", "claude_helper_keys", "claude_telemetry_env", "credential_dirs",
@@ -34,11 +32,10 @@ func builtinListNames() []string {
 	}
 }
 
-// TestDataLists: acceptance criterion 1. The embedded lists are exactly the
-// twenty (including the empty official_marketplaces and
-// agent_credential_env), each decodes into DataList
-// without an unknown field and passes
-// the shape checks, and each is printed with its entry count.
+// TestDataLists: the embedded lists are exactly builtinListNames (only
+// official_marketplaces may be empty), each decodes into DataList without an
+// unknown field and passes the shape checks, and each is printed with its
+// entry count.
 func TestDataLists(t *testing.T) {
 	t.Parallel()
 	lists, err := BuiltinDataLists()
@@ -89,7 +86,7 @@ func TestEmptyOfficialMarketplaces(t *testing.T) {
 	}
 }
 
-// TestDataListsSourceNotEmpty: acceptance criterion 4. Every list has a
+// TestDataListsSourceNotEmpty: every list has a
 // non-empty source; every entry source that is present is non-empty; the
 // catalogue-only entries of difference D-8 say source: catalogue.
 func TestDataListsSourceNotEmpty(t *testing.T) {
@@ -194,7 +191,21 @@ func TestDataListsMembership(t *testing.T) {
 	}
 }
 
-// TestDataListsUnknownList: acceptance criterion 3. A rule that names a
+// TestDataListsMembershipAllocations: in_list on a literals list does not
+// copy the list for every value it tests. Not parallel: AllocsPerRun panics
+// in a parallel test.
+func TestDataListsMembershipAllocations(t *testing.T) {
+	lists, err := BuiltinDataLists()
+	if err != nil {
+		t.Fatalf("BuiltinDataLists: %v", err)
+	}
+	l := lists["gha_untrusted_contexts"]
+	if n := testing.AllocsPerRun(100, func() { l.test("github.event.no_such_property") }); n != 0 {
+		t.Errorf("in_list allocates %v times per value, want 0", n)
+	}
+}
+
+// TestDataListsUnknownList: a rule that names a
 // list that does not exist is rejected at load by the built-in registry; a
 // rule that names a built-in list is accepted.
 func TestDataListsUnknownList(t *testing.T) {
@@ -216,7 +227,7 @@ func TestDataListsUnknownList(t *testing.T) {
 	}
 }
 
-// TestDataListsNotHardCoded: acceptance criterion 2. No non-test Go file
+// TestDataListsNotHardCoded: no non-test Go file
 // under internal/scan declares the tables that the data lists replace, or
 // quotes a trigger event or a bypass flag of the lists.
 func TestDataListsNotHardCoded(t *testing.T) {
@@ -274,9 +285,10 @@ func TestDataListsNotHardCoded(t *testing.T) {
 	}
 }
 
-// TestDataListsVendorSources: every entry of a list whose
-// values a vendor or research source defines names that source at entry
-// level ("catalogue" where no integration reference confirms it).
+// TestDataListsVendorSources: every entry of a list whose values a vendor or
+// research source defines names that source at entry level: one or more
+// https URLs separated by a space, or "catalogue" where no vendor reference
+// confirms it. gemini -p is the one entry without a recorded vendor page.
 func TestDataListsVendorSources(t *testing.T) {
 	t.Parallel()
 	lists, err := BuiltinDataLists()
@@ -289,6 +301,16 @@ func TestDataListsVendorSources(t *testing.T) {
 		for _, e := range lists[name].Entries {
 			if e.Source == nil {
 				t.Errorf("%s: entry %q has no entry-level source", name, e.Value)
+				continue
+			}
+			if *e.Source == "catalogue" || (name == "gha_agent_clis" && e.Value == "gemini -p") {
+				continue
+			}
+			for _, w := range strings.Split(*e.Source, " ") {
+				if u, err := url.Parse(w); err != nil || u.Scheme != "https" || u.Host == "" {
+					t.Errorf("%s: entry %q: source %q is not a list of https URLs", name, e.Value, *e.Source)
+					break
+				}
 			}
 		}
 	}
