@@ -351,6 +351,12 @@ func TestEachContexts(t *testing.T) {
 			nil,
 		},
 		{"no context", `{"subject":{"kind":"k","each":"/missing/*"}}`, OutcomeNoMatch, []string{}, nil},
+		{
+			"a value that two pointers resolve to is one context per pointer", `{"subject":{"kind":"k","each":["/args/1","/args/*"]}}`,
+			OutcomeMatch,
+			[]string{"n /args/1 1", "n /args/0 0", "n /args/1 1"},
+			nil,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,6 +364,72 @@ func TestEachContexts(t *testing.T) {
 			check(t, Evaluate(rule(t, tc.match), u), tc.outcome, tc.hits, tc.records)
 		})
 	}
+}
+
+// TestContextsInDocumentOrder: the Unknown contexts of a pointer stand between
+// its values in document order.
+func TestContextsInDocumentOrder(t *testing.T) {
+	t.Parallel()
+	root := node("k", "env", fields("b/c", unknown("git_state_unknown"), "a", "1", "~", []any{"x", unknown("tree_truncated"), "y"}, "z", unknown(""))).Root()
+	for _, tc := range []struct {
+		each, want []string
+	}{
+		{[]string{"/env/*"}, []string{"/env/b~1c U git_state_unknown", "/env/a", "/env/~0", "/env/z U rule_skipped"}},
+		{[]string{"/env/~0/*", "/env/*/*"}, []string{
+			"/env/~0/0", "/env/~0/1 U tree_truncated", "/env/~0/2",
+			"/env/b~1c U git_state_unknown", "/env/~0/0", "/env/~0/1 U tree_truncated", "/env/~0/2", "/env/z U rule_skipped",
+		}},
+	} {
+		var got []string
+		for _, c := range contextsOf(tc.each, root) {
+			s := c.pointer
+			if c.value.IsUnknown() {
+				s += " U " + c.value.UnknownReason()
+			}
+			got = append(got, s)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("contextsOf(%q) = %q, want %q", tc.each, got, tc.want)
+		}
+	}
+
+	// A value that ** resolves and whose children it cuts off is both a value
+	// and an Unknown at one pointer; neither hides the other.
+	v := val(fields("c", "x"))
+	for range model.MaxWildcardDepth {
+		v = val(fields("d", v))
+	}
+	deep := contextsOf([]string{"/d/**"}, node("k", "d", v).Root())
+	n := len(deep)
+	if n < 2 || deep[n-2].pointer != deep[n-1].pointer || deep[n-2].value.IsUnknown() || deep[n-1].value.UnknownReason() != reasonLimit {
+		t.Errorf("/d/** built %d contexts; want the last two to be a value and its cut-off children at one pointer", n)
+	}
+}
+
+// TestEachKeySecret: a member name that is itself a secret is compared like
+// any other secret probe: in its redacted form, and not assessed by an
+// operator that needs its text.
+func TestEachKeySecret(t *testing.T) {
+	t.Parallel()
+	u := Unit{Nodes: []model.Node{node("k", "env", fields(token(), "1"))}}
+	for cond, want := range map[string]Tri{
+		`"equals":"<secret:github_token>"`: True, `"secret":true`: True, `"not_in":["A"]`: True,
+		`"in":["A"]`: False, `"matches":"^A"`: Unknown, `"prefix":"A"`: Unknown,
+	} {
+		res := Evaluate(rule(t, `{"subject":{"kind":"k","each":"/env/*"},"where":{"each_key":true,`+cond+`}}`), u)
+		if got := outcomeTri(res.Outcome); got != want {
+			t.Errorf("each_key %s = %s, want %s", cond, got, want)
+		}
+	}
+}
+
+// TestDeepConditions: the loader bounds how deep conditions nest, and the
+// evaluator decides the deepest rule of that size without a panic.
+func TestDeepConditions(t *testing.T) {
+	t.Parallel()
+	const depth = 9000 // encoding/json refuses more than 10,000 levels
+	cond := strings.Repeat(`{"all_of":[`, depth/2) + `{"path":"/s","equals":"hello"}` + strings.Repeat(`]}`, depth/2)
+	check(t, Evaluate(where(t, cond), Unit{Nodes: []model.Node{node("k", "id", "n", "s", "hello")}}), OutcomeMatch, []string{"n"}, nil)
 }
 
 func TestContextLimit(t *testing.T) {
@@ -455,6 +527,9 @@ func TestUnsupportedIsNotAssessed(t *testing.T) {
 		`{"none_of":[{"path":"/s","in_list":"no_such_list"}]}`,
 		// each_key outside an each context has no key to test.
 		`{"each_key":true,"equals":"x"}`, `{"each_key":true,"not_equals":"x"}`,
+		// Two sources: the evaluator does not choose one.
+		`{"path":"/s","value":"/n","equals":"hello"}`, `{"path":"/s","value":"/n","equals":"zzz"}`,
+		`{"value":"/s","each_key":true,"equals":"hello"}`,
 		// A secret pattern name that is neither built in nor custom:<name>.
 		`{"path":"/tok","secret":["github_tokn"]}`, `{"path":"/tok","secret":["github_token","nope"]}`,
 		`{"path":"/tok","secret":["custom:"]}`,
