@@ -322,7 +322,8 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
-// FuzzLaunchID: any entry gives an error or an sl1 identity over canonical JSON.
+// FuzzLaunchID: any entry gives an error or an sl1 identity over canonical JSON, and any string
+// gives package coordinates that are pinned only by an exact version, commit or digest.
 func FuzzLaunchID(f *testing.F) {
 	f.Add("", "npx", "-y", "@acme/docs-mcp@1.4.2", "", "/ws")
 	f.Add("http", "", "", "", "https://user:pw@mcp.example.com/v1/../mcp?a=1#x", "")
@@ -332,7 +333,15 @@ func FuzzLaunchID(f *testing.F) {
 	f.Add("", "uvx", "--from", "a[b]==1", "", "")
 	f.Add("", "dnx", "A@1.0", "--source", "", "")
 	f.Add("http", "", "", "", "https://u:pw@${env:HOST}/mcp?token=x&a=%74oken", "")
+	f.Add("", "npx", "git+https://example.com/acme/x#0123456789abcdef0123456789abcdef01234567", "@acme/x@^1.2.3", "", "")
+	f.Add("", "uvx", "git+https://example.com/acme/x@main", "acme[b,a]===1.*", "", "")
+	f.Add("", "docker", "run", "localhost:5000/acme/x:1@sha256:"+strings.Repeat("c", 64), "", "")
 	f.Fuzz(func(t *testing.T, transport, command, a1, a2, url, ws string) {
+		for _, spec := range []string{a1, a2} {
+			if msg := coordinateProblems(spec); msg != "" {
+				t.Fatal(msg)
+			}
+		}
 		if msg := urlProblem(canonicalURL, url); msg != "" {
 			t.Fatal(msg)
 		}
