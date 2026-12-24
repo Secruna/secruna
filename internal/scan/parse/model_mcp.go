@@ -44,8 +44,9 @@ const reasonUnparsed = "input_unparsed"
 
 // ModelClaudeMCP builds one mcp_server node per mcpServers.<name> of a Claude
 // Code project .mcp.json (scan-engine §8.1, §3.4). A file that does not
-// parse, or whose shape is not an object of server objects, yields no node,
-// its diagnostic and an Unparsed record naming mcp_server. ids carries the
+// parse, or whose mcpServers is not an object, yields no node, its diagnostic
+// and an Unparsed record naming mcp_server; an entry that is not an object
+// yields the same beside the nodes of the other entries. ids carries the
 // machine paths that pkg/mcpid replaces by tokens.
 func ModelClaudeMCP(ctx context.Context, in Input, ids mcpid.Context) Produced {
 	unparsed := func(diags []Diagnostic) Produced {
@@ -71,20 +72,35 @@ func ModelClaudeMCP(ctx context.Context, in Input, ids mcpid.Context) Produced {
 	if servers.Kind != KindObject {
 		return shapeError(servers, "mcpServers is not an object")
 	}
-	var nodes []model.Node
-	for _, m := range servers.Members {
-		if servers.Get(m.Name) != m.Value {
-			continue // a repeated name: the last member is the one used
-		}
-		if m.Value.Kind != KindObject {
-			return shapeError(m.Value, "mcpServers entry is not an object")
-		}
-		nodes = append(nodes, model.Node{
+	entries, bad := serverEntries(servers)
+	out := Produced{Diagnostics: diags}
+	for _, n := range bad {
+		out = shapeError(n, "mcpServers entry is not an object")
+		diags = out.Diagnostics
+	}
+	for _, m := range entries.Members {
+		out.Nodes = append(out.Nodes, model.Node{
 			Kind: KindMCPServer, Unit: in.Unit, File: in.Path, Scope: model.ScopeProject,
 			Client: ClientClaudeCode, Fields: serverFields(m, mcpDialect{headers: "headers", helper: "headersHelper"}, ids, false),
 		})
 	}
-	return Produced{Nodes: nodes, Diagnostics: diags}
+	return out
+}
+
+// serverEntries splits the members in use of a server container: a copy of
+// the container with the entries that are objects, and the values of the
+// others. A repeated name counts by its last value only.
+func serverEntries(servers *Node) (entries *Node, bad []*Node) {
+	c := *servers
+	c.Members = nil
+	for _, m := range objectMembers(servers) {
+		if m.Value.Kind == KindObject {
+			c.Members = append(c.Members, m)
+		} else {
+			bad = append(bad, m.Value)
+		}
+	}
+	return &c, bad
 }
 
 // mcpDialect names what one client's entry format adds to, or renames in,
@@ -145,11 +161,13 @@ func (d mcpDialect) urlKey(e *Node) string {
 }
 
 // mcpGroup is one object of server entries, with the scope and the machine
-// context of its entries.
+// context of its entries, and the values of the entries left out because they
+// are not objects.
 type mcpGroup struct {
 	servers *Node
 	scope   model.Scope
 	ids     mcpid.Context
+	bad     []*Node
 }
 
 // ModelMCPFile builds one mcp_server node per MCP entry of one client file
@@ -159,8 +177,9 @@ type mcpGroup struct {
 // config.toml layer. ~/.claude.json is read with the privacy reader of §2.9:
 // its top-level entries have scope user, its projects.<path> entries scope
 // local, and of env and headers only the outcome of each value is kept. A
-// file that does not parse, or whose containers or entries are not objects,
-// yields no node, its diagnostic and an Unparsed record naming mcp_server.
+// file that does not parse, or whose containers are not objects, yields no
+// node, its diagnostic and an Unparsed record naming mcp_server. An entry that
+// is not an object yields the same beside the nodes of the other entries.
 func ModelMCPFile(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Context) Produced {
 	return modelMCPFile(ctx, u, f, ids, false)
 }
@@ -190,22 +209,22 @@ func modelMCPFile(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Conte
 	}
 	d := dialectOf(f.Client)
 	d.outcomes = restricted
-	var nodes []model.Node
+	out := Produced{Diagnostics: diags}
+	for _, g := range groups {
+		for _, n := range g.bad {
+			out = shapeError(n, "MCP server entry is not an object")
+			diags = out.Diagnostics
+		}
+	}
 	for _, g := range groups {
 		for _, m := range g.servers.Members {
-			if g.servers.Get(m.Name) != m.Value {
-				continue // a repeated name: the last member is the one used
-			}
-			if m.Value.Kind != KindObject {
-				return shapeError(m.Value, "MCP server entry is not an object")
-			}
 			n := commonNode(u, f, KindMCPServer)
 			n.Scope, n.PrivacyRestricted = g.scope, n.PrivacyRestricted || restricted
 			n.Fields = serverFields(m, d, g.ids, evidence)
-			nodes = append(nodes, n)
+			out.Nodes = append(out.Nodes, n)
 		}
 	}
-	return Produced{Nodes: nodes, Diagnostics: diags}
+	return out
 }
 
 // mcpRoot parses a client file into the tree type of the JSON parser.
@@ -231,8 +250,8 @@ func mcpRoot(ctx context.Context, in Input, format string, restricted bool) (*No
 	return tree.Root, diags
 }
 
-// mcpGroups returns the server objects of a file, or the first container
-// that is present and not an object.
+// mcpGroups returns the server objects of a file with the entries that are
+// objects, or the first container that is present and not an object.
 func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]mcpGroup, *Node) {
 	key, nested := "mcpServers", ""
 	switch {
@@ -243,7 +262,7 @@ func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]m
 	case f.Client == "vscode":
 		key = "servers"
 	}
-	top := mcpGroup{root.Get(key), f.Scope, ids}
+	top := mcpGroup{servers: root.Get(key), scope: f.Scope, ids: ids}
 	if restricted {
 		top.scope = model.ScopeUser
 	}
@@ -259,7 +278,7 @@ func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]m
 			if m.Value.Kind != KindObject {
 				return nil, m.Value
 			}
-			g := mcpGroup{m.Value.Get(key), f.Scope, ids}
+			g := mcpGroup{servers: m.Value.Get(key), scope: f.Scope, ids: ids}
 			if restricted {
 				g.scope, g.ids.Workspace = model.ScopeLocal, m.Name
 			}
@@ -274,6 +293,7 @@ func mcpGroups(root *Node, f FileInput, restricted bool, ids mcpid.Context) ([]m
 		if g.servers.Kind != KindObject {
 			return nil, g.servers
 		}
+		g.servers, g.bad = serverEntries(g.servers)
 		out = append(out, g)
 	}
 	return out, nil

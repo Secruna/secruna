@@ -521,8 +521,8 @@ func TestMCPServersFixtures(t *testing.T) {
 			}
 		}
 	}
-	if nodes != 21 {
-		t.Errorf("%d fixture nodes, want 21", nodes)
+	if nodes != 23 {
+		t.Errorf("%d fixture nodes, want 23", nodes)
 	}
 }
 

@@ -280,7 +280,11 @@ func TestModelMCPFailClosed(t *testing.T) {
 			}
 		})
 	}
-	p := ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": {}}}`)}, testIDContext())
+	p := ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": 1, "b": {"command": "x"}}}`)}, testIDContext())
+	if len(p.Nodes) != 1 || len(p.Diagnostics) != 1 || len(p.Unparsed) != 1 {
+		t.Errorf("a bad entry beside a good one: nodes %d, diagnostics %v, unparsed %v, want one of each", len(p.Nodes), p.Diagnostics, p.Unparsed)
+	}
+	p = ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": {}}}`)}, testIDContext())
 	if len(p.Nodes) != 1 {
 		t.Fatalf("nodes %d, want 1", len(p.Nodes))
 	}

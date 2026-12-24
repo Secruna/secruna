@@ -388,7 +388,8 @@ command = "/enterprise/hooks/check"
 }
 
 // FuzzModelHooks: any content, read as a JSON, TOML and Markdown hooks file,
-// yields nodes or an Unparsed record, never both, and never panics.
+// yields nodes or an Unparsed record, never both, and never panics. The same
+// content is read as an MCP file of each client (checkMCPProducers).
 func FuzzModelHooks(f *testing.F) {
 	for _, c := range hookCases() {
 		for _, hf := range c.files {
@@ -397,6 +398,7 @@ func FuzzModelHooks(f *testing.F) {
 			}
 		}
 	}
+	addMCPSeeds(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, fi := range []FileInput{
 			{Path: ".cursor/hooks.json", Client: "cursor", Format: "json", Data: data},
@@ -407,5 +409,6 @@ func FuzzModelHooks(f *testing.F) {
 				t.Fatalf("%s yielded nodes and an Unparsed record", fi.Format)
 			}
 		}
+		checkMCPProducers(t, data)
 	})
 }
