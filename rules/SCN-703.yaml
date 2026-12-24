@@ -8,7 +8,7 @@
 # entry "hidden" (the matched entry) rather than top-level fields.
 schema: secruna.rule/v1
 id: SCN-703
-version: 3
+version: 4
 title: Hidden or deceptive characters in agent instruction files
 target: repo
 priority: must
@@ -37,7 +37,8 @@ description:
     characters and bidirectional controls have no legitimate use in instruction files.
   false_positives: >-
     A byte-order mark at the start of a file and zero-width joiners inside emoji sequences are excluded. Non-Latin
-    scripts are not matched (only the listed control ranges).
+    scripts are not matched (only the listed control ranges). A long HTML comment in a Markdown code block, also inside a
+    list item, is shown as text and not reported; one in a code block inside a block quote, or after raw HTML, still is.
 remediation: >-
   Open the file in an editor that shows invisible characters, remove them, and review what they concealed. Require
   review for agent instruction files.
@@ -83,3 +84,4 @@ tests:
   - { case: tn-2-leading-bom-scripts, kind: true_negative, description: "A leading byte-order mark, a short comment and non-Latin scripts are not findings" }
   - { case: tn-3-not-instruction-file, kind: true_negative, description: "Tag characters in a README are out of scope" }
   - { case: tn-4-fp-fenced-template-comment, kind: true_negative, description: "Synthetic fenced template comment" }
+  - { case: tn-5-fp-list-item-template-comment, kind: true_negative, description: "Synthetic template comment in a code fence inside a list item" }

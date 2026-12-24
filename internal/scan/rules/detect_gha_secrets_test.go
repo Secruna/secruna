@@ -195,6 +195,53 @@ func TestGHASecretExposureExpressions(t *testing.T) {
 	}
 }
 
+// TestGHASecretExposureCLICredentials: the environment variable an agent
+// command line reads its own model credential from is not an additional
+// secret at step level. Anything else in that environment stays a finding.
+func TestGHASecretExposureCLICredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, run, env string
+		want           []string
+	}{
+		{"claude key", "claude -p acme", `ANTHROPIC_API_KEY: "${{ secrets.MODEL_KEY }}"`, nil},
+		{"claude token", "claude -p acme", `ANTHROPIC_AUTH_TOKEN: "${{ secrets.MODEL_KEY }}"`, nil},
+		{"claude oauth", "claude -p acme", `CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets['MODEL_KEY'] }}"`, nil},
+		{"codex", "codex exec acme", `OPENAI_API_KEY: "${{ secrets.MODEL_KEY }}"`, nil},
+		{"gemini", "gemini -p acme", `GEMINI_API_KEY: "${{ secrets.MODEL_KEY }}", GOOGLE_API_KEY: "${{ secrets.OTHER_KEY }}"`, nil},
+		{"copilot", "copilot -p acme", `COPILOT_GITHUB_TOKEN: "${{ secrets.COPILOT_GITHUB_TOKEN }}"`, nil},
+		{"cursor", "cursor-agent -p acme", `CURSOR_API_KEY: "${{ secrets.MODEL_KEY }}"`, nil},
+		{"extra secret", "copilot -p acme", `COPILOT_GITHUB_TOKEN: "${{ secrets.MODEL_KEY }}", GH_TOKEN: "${{ secrets.BOT_PAT }}"`, []string{"step|BOT_PAT|false|high"}},
+		{"personal token as model credential", "copilot -p acme", `COPILOT_GITHUB_TOKEN: "${{ secrets.BOT_PAT }}"`, []string{"step|BOT_PAT|false|high"}},
+		{"credential of another agent", "claude -p acme", `OPENAI_API_KEY: "${{ secrets.MODEL_KEY }}"`, []string{"step|MODEL_KEY|false|high"}},
+		{"other case", "claude -p acme", `anthropic_api_key: "${{ secrets.MODEL_KEY }}"`, []string{"step|MODEL_KEY|false|high"}},
+		{"two references", "claude -p acme", `ANTHROPIC_API_KEY: "${{ secrets.MODEL_KEY }}${{ secrets.NPM_TOKEN }}"`, []string{"step|MODEL_KEY,NPM_TOKEN|false|high"}},
+		{"computed reference", "claude -p acme", `ANTHROPIC_API_KEY: "${{ secrets.MODEL_KEY || secrets.NPM_TOKEN }}"`, []string{"step|MODEL_KEY,NPM_TOKEN|false|high"}},
+		{"every secret", "claude -p acme", `ANTHROPIC_API_KEY: "${{ toJSON(secrets) }}"`, []string{"step|*|false|high"}},
+		{"command without a known variable", "aider --message acme", `OPENAI_API_KEY: "${{ secrets.MODEL_KEY }}"`, []string{"step|MODEL_KEY|false|high"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := "      - run: " + tc.run + "\n        env: {" + tc.env + "}\n"
+			out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, "on: push\njobs:\n  agent:\n    steps:\n"+step, nil))
+			if len(out.Unassessed) != 0 {
+				t.Fatalf("unassessed: %+v", out.Unassessed)
+			}
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, hitSummary(h))
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("hits (-want +got): %s", diff)
+			}
+		})
+	}
+	// At job level the credential reaches every step, so it stays a finding.
+	source := "on: push\njobs:\n  agent:\n    env: {ANTHROPIC_API_KEY: '${{ secrets.MODEL_KEY }}'}\n    steps:\n      - run: claude -p acme\n"
+	out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, source, nil))
+	if len(out.Hits) != 1 || hitSummary(out.Hits[0]) != "job|MODEL_KEY|false|high" {
+		t.Fatalf("job level: %+v", out.Hits)
+	}
+}
+
 func TestGHASecretExposureUnknown(t *testing.T) {
 	for _, field := range []string{"agent_steps", "env", "secrets_inherit"} {
 		t.Run(field, func(t *testing.T) {

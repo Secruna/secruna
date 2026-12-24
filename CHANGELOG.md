@@ -28,6 +28,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- SCN-703 (rule version 4) reports long HTML comments that a code fence in a list item, raw HTML in a list item, a comment over several lines or a fence in front matter hid from it, and no longer reports comments shown as text in code blocks of list items or in indented code.
+- SCN-608 (rule version 4) no longer reports the model credential that an agent command line such as `claude -p` or `copilot -p` reads from the environment of its own step. Other secrets there, personal access tokens by name, and credentials at job or workflow level are still reported.
 - SCN-108 (rule version 4) also reports `WebFetch(*)`, `Bash(node* *)` and approvals with several spaces before the wildcard in the `allowed-tools` of skills and commands, and bare `Write` or `Edit` when Claude Code settings of the same repository or user configuration add a directory outside it. Before, these were left out. `Bash(git pushd *)` is no longer read as `git push`.
 - SCN-403 finds a dangerous command in a Copilot setup step that also contains a workflow expression, such as a version in the download address, and reads `secrets['NAME']` and `github.token` like `secrets.NAME`; before, the step was reported as not assessed. A step without such a command whose expressions may hold any shell text is still not assessed.
 - A finding on a scope that `permissions: read-all` or `write-all` grants has the line of that declaration; before, it had no line.

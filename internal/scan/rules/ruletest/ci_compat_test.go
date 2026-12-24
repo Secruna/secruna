@@ -28,7 +28,9 @@ func TestCICompatibility(t *testing.T) {
 	// (tp-3-unknown, tp-6-widened); no other byte changes.
 	// SCN-601 v2 adds the combination with SCN-602 and its fixture; the results
 	// of the other fixtures change in rule_version only.
-	const want = "6c9636f57be54976ec1060d99613bade4c355933787adbbbca18b97eef3e05da"
+	// SCN-608 v4 leaves out the model credential of an agent command line and
+	// adds its fixture; the other fixtures change in rule_version only.
+	const want = "5636e8ff6ea92dc6ba3cbed008b0bb525e4c9542c462532edb4014f414fb133c"
 	digest := sha256.New()
 	count := 0
 	for _, r := range set {

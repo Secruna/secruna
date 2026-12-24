@@ -227,13 +227,12 @@ func truncateRunes(s string) string {
 // longHTMLComments returns the HTML comments of text longer than
 // maxHTMLCommentRunes code points, with the line where each starts. An
 // unterminated comment runs to the end of the text, as it hides the rest of
-// the rendered file.
+// the rendered file. A comment in a Markdown code block is shown as text and
+// not returned.
 func longHTMLComments(text string) []htmlComment {
 	var out []htmlComment
+	blocks := markdownBlocks{fresh: true}
 	line, off := 1, 0
-	var fence byte
-	var width int
-	possibleHTML := false
 	for off < len(text) {
 		endLine := len(text)
 		if i := strings.IndexAny(text[off:], "\r\n"); i >= 0 {
@@ -243,27 +242,14 @@ func longHTMLComments(text string) []htmlComment {
 			}
 		}
 		segment := text[off:endLine]
-		// Without a full Markdown block parser, a possible HTML opener makes
-		// later fence markers ambiguous. Keep scanning comments for the rest
-		// of the file, including across blank lines (e.g. script blocks).
-		// HTML inside an established code fence does not change this state.
-		if fence == 0 && strings.HasPrefix(strings.TrimSpace(segment), "<") {
-			possibleHTML = true
-		}
-		// Fences are block markers, never markers inside an HTML comment or
-		// in the middle of a line. Unicode checks still scan fenced text.
+		// Code blocks start and end on whole lines, never in the middle of a
+		// line. The scan for hidden characters still reads them.
 		if off == 0 || text[off-1] == '\n' || text[off-1] == '\r' {
-			marker, n, tail := commentFence(segment)
-			if fence != 0 {
-				if marker == fence && n >= width && strings.TrimSpace(tail) == "" {
-					fence = 0
-				}
-				line += lineBreaks(segment)
-				off = endLine
-				continue
+			content := strings.TrimRight(segment, "\r\n")
+			if off == 0 {
+				content = strings.TrimPrefix(content, string(rune(byteOrderMark)))
 			}
-			if !possibleHTML && n >= 3 && (marker != '`' || !strings.ContainsRune(tail, '`')) {
-				fence, width = marker, n
+			if blocks.code(content, off == 0) {
 				line += lineBreaks(segment)
 				off = endLine
 				continue
@@ -283,24 +269,214 @@ func longHTMLComments(text string) []htmlComment {
 		if n := utf8.RuneCountInString(text[start:end]); n > maxHTMLCommentRunes {
 			out = append(out, htmlComment{line: line, length: n})
 		}
-		line += lineBreaks(text[off:end])
+		breaks := lineBreaks(text[off:end])
+		// The block structure of the lines inside a comment is not followed.
+		blocks.opaque = blocks.opaque || breaks > 0
+		line += breaks
 		off = end
 	}
 	return out
 }
 
-// commentFence recognises top-level fenced code blocks with up to three
-// leading spaces. Other Markdown containers remain conservatively scanned.
-func commentFence(line string) (byte, int, string) {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 || len(trimmed) == 0 || (trimmed[0] != '`' && trimmed[0] != '~') {
-		return 0, 0, ""
+// markdownBlocks follows the part of the CommonMark block structure that
+// decides whether a line is in a code block: list items, fences and indented
+// code. Where the structure is not certain, the line counts as visible text,
+// so that a comment is reported and not dropped. Fences in block quotes are
+// not recognised; comments in them are reported.
+type markdownBlocks struct {
+	// items holds the content column of each open list item, outermost first.
+	items []int
+	// fresh is true when no paragraph can be open before the current line.
+	fresh bool
+	// front is true inside YAML front matter.
+	front bool
+	// unsure is true while the open list items are not known. A paragraph or
+	// a fence at the left margin ends the doubt.
+	unsure bool
+	// opaque is true for the rest of the text after raw HTML, a footnote or a
+	// possible fence that could not be placed.
+	opaque bool
+	// fence is the marker of the open code fence, 0 for none; width is its
+	// length and base the content column of the list item that holds it.
+	fence       byte
+	width, base int
+}
+
+// code reads the next line, without its line break, and reports whether it
+// belongs to a code block. first marks the first line of the text.
+func (m *markdownBlocks) code(line string, first bool) bool {
+	col, rest := indentation(line, 0)
+	if rest == "" {
+		m.fresh = m.fresh || m.fence == 0
+		return m.fence != 0
 	}
+	if first && strings.TrimRight(line, " \t") == "---" {
+		m.front = true
+		return false
+	}
+	if m.front {
+		end := strings.TrimRight(line, " \t")
+		m.front = end != "---" && end != "..."
+		m.opaque = m.opaque || mayOpen(rest)
+		m.fresh = !m.front
+		return false
+	}
+	if m.fence != 0 {
+		if m.inFence(col, rest) {
+			return true
+		}
+		// The list item ended, and its code block with it.
+		m.fence, m.fresh = 0, true
+	}
+	if m.opaque {
+		return false
+	}
+	fresh := m.fresh
+	m.fresh = false
+	if m.unsure && !m.settle(col, rest, fresh) {
+		m.doubt(rest)
+		return false
+	}
+	return m.block(col, rest, fresh)
+}
+
+// inFence reads a line while a fence is open. It returns false when the line
+// is left of the list item that holds the fence.
+func (m *markdownBlocks) inFence(col int, rest string) bool {
+	if col < m.base {
+		return false
+	}
+	marker, n, tail := commentFence(rest)
+	if marker == m.fence && n >= m.width && col-m.base <= 3 && strings.Trim(tail, " \t") == "" {
+		m.fence, m.fresh = 0, true
+	}
+	return true
+}
+
+// settle ends the doubt about the open list items at a line that closes all
+// of them: a fence or a new paragraph at the left margin.
+func (m *markdownBlocks) settle(col int, rest string, fresh bool) bool {
+	if marker, _, _ := commentFence(rest); col != 0 || marker == 0 && !fresh {
+		return false
+	}
+	if _, _, _, item := listMarker(rest, col); item {
+		return false
+	}
+	m.unsure, m.items = false, nil
+	return true
+}
+
+// block places a line outside fences among the open list items.
+func (m *markdownBlocks) block(col int, rest string, fresh bool) bool {
+	closed, nested := false, false
+	for len(m.items) > 0 && col < m.column() {
+		m.items, closed = m.items[:len(m.items)-1], true
+	}
+	for ; ; nested = true {
+		if col-m.column() > 3 {
+			// Indented code cannot interrupt a paragraph; the line is then text
+			// of that paragraph, which may belong to an item closed above.
+			m.fresh = fresh
+			m.unsure = closed && !fresh
+			m.opaque = !fresh && rest[0] == '<'
+			return fresh
+		}
+		if marker, n, _ := commentFence(rest); marker != 0 {
+			m.fence, m.width, m.base = marker, n, m.column()
+			return true
+		}
+		content, after, interrupts, item := listMarker(rest, col)
+		if !item {
+			break
+		}
+		if content == 0 || !interrupts && !nested && !closed && !fresh {
+			m.doubt(rest)
+			return false
+		}
+		m.items = append(m.items, content)
+		col, rest = content, after
+	}
+	m.opaque = rest[0] == '<' || strings.HasPrefix(rest, "[^")
+	// Text left of an open item may still continue its paragraph.
+	m.unsure = closed && !fresh && !nested
+	return false
+}
+
+// column is the content column of the innermost open list item.
+func (m *markdownBlocks) column() int {
+	if len(m.items) == 0 {
+		return 0
+	}
+	return m.items[len(m.items)-1]
+}
+
+// doubt records a line whose place among the list items is not known.
+func (m *markdownBlocks) doubt(rest string) {
+	m.unsure = true
+	m.opaque = mayOpen(rest)
+}
+
+// mayOpen reports whether a line that cannot be placed may start a code
+// fence, raw HTML or a footnote, also behind list item markers.
+func mayOpen(s string) bool {
+	inner := strings.TrimLeft(s, " \t-+*.)0123456789")
+	return strings.Contains(s, "```") || strings.Contains(s, "~~~") ||
+		strings.HasPrefix(inner, "<") || strings.HasPrefix(inner, "[^")
+}
+
+// indentation returns the column of the first character of s that is neither
+// a space nor a tab, and s from there. s starts at column col; tab stops are
+// four columns apart.
+func indentation(s string, col int) (int, string) {
+	for i := range len(s) {
+		switch s[i] {
+		case ' ':
+			col++
+		case '\t':
+			col += 4 - col%4
+		default:
+			return col, s[i:]
+		}
+	}
+	return col, ""
+}
+
+// listMarker reads a list item marker at the start of s, which is at column
+// col. It returns the content column of the item (0 when the item is empty or
+// starts with indented code), the content, and whether the marker may
+// interrupt a paragraph (a bullet or the number 1).
+func listMarker(s string, col int) (content int, rest string, interrupts, item bool) {
 	n := 0
-	for n < len(trimmed) && trimmed[n] == trimmed[0] {
+	for n < len(s) && n < 9 && s[n] >= '0' && s[n] <= '9' {
 		n++
 	}
-	return trimmed[0], n, trimmed[n:]
+	switch {
+	case n == len(s), n == 0 && !strings.ContainsRune("-+*", rune(s[0])), n > 0 && s[n] != '.' && s[n] != ')':
+		return 0, "", false, false
+	}
+	interrupts = n == 0 || strings.TrimLeft(s[:n], "0") == "1"
+	n++
+	if n < len(s) && s[n] != ' ' && s[n] != '\t' {
+		return 0, "", false, false
+	}
+	content, rest = indentation(s[n:], col+n)
+	if rest == "" || content-col-n > 4 {
+		content = 0
+	}
+	return content, rest, interrupts, true
+}
+
+// commentFence reads a code fence at the start of s, which is not empty: its
+// marker, its length and the text behind it. The marker is 0 for no fence.
+func commentFence(s string) (marker byte, width int, tail string) {
+	n := 0
+	for n < len(s) && s[n] == s[0] {
+		n++
+	}
+	if s[0] != '`' && s[0] != '~' || n < 3 || s[0] == '`' && strings.Contains(s[n:], "`") {
+		return 0, 0, ""
+	}
+	return s[0], n, s[n:]
 }
 
 // lineBreaks counts LF, CRLF and lone CR in s.
