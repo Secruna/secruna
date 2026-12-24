@@ -9,13 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,7 +56,21 @@ type egress struct {
 	lookups int               // connections the default resolver asked for, one or more per name looked up
 	fields  map[string]string // what the forwarded requests carried, by name: endpoint, query parameter, header, body key
 	values  bytes.Buffer      // the path, the decoded query values, the header values but Authorization and the body of every forwarded request
-	local   string            // the cache directory of the run: a local path that no request may carry
+	local   string            // the directory of the run's local files: a path that no request may carry
+}
+
+// undocumented returns what the forwarded requests sent (endpoints, query
+// parameters, headers, body keys) that the cell "Fields sent" does not name.
+func (e *egress) undocumented(cell string) []string {
+	var bad []string
+
+	for _, name := range slices.Sorted(maps.Keys(e.fields)) {
+		if !strings.Contains(cell, "`"+name+"`") {
+			bad = append(bad, fmt.Sprintf("the run sent the %s %s, which the organisation-mode row of PRIVACY.md does not list", e.fields[name], name))
+		}
+	}
+
+	return bad
 }
 
 // carried returns what the forwarded requests sent that the
@@ -370,10 +389,8 @@ func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
 				}
 			}
 
-			for _, name := range slices.Sorted(maps.Keys(e.fields)) {
-				if !strings.Contains(row[5], "`"+name+"`") {
-					t.Errorf("the run sent the %s %s, which the organisation-mode row of PRIVACY.md does not list", e.fields[name], name)
-				}
+			for _, p := range e.undocumented(row[5]) {
+				t.Error(p)
 			}
 
 			t.Logf("secruna scan %s: recorded hosts %s; %d requests; 0 requests around the proxy; 0 name lookups",
@@ -390,6 +407,186 @@ func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
 	for _, want := range []string{"`--github-org`", "`--github-repo`"} {
 		if !strings.Contains(row[4], want) {
 			t.Errorf("the cell \"When\" of the organisation-mode row lacks the trigger flag %s: %s", want, row[4])
+		}
+	}
+}
+
+// TestFilteredAndResumedRunContactsOnlyTheConfiguredHost is the egress run
+// with the filter and the state file: an organisation of 120 repositories,
+// so that the listing has a second page, with include and exclude patterns
+// and a rerun from the state file. The record holds the one host, every
+// field sent is in the organisation-mode row of PRIVACY.md, page included,
+// no request names an excluded repository, and neither the patterns nor the
+// path of the state file is sent. Not parallel, as the run above.
+func TestFilteredAndResumedRunContactsOnlyTheConfiguredHost(t *testing.T) {
+	clock := ghsim.NewClock(start())
+
+	sim, err := ghsim.New(ghsim.Config{
+		Org: "acme", Seed: 3, Repos: 120, MinEntries: 14, MaxEntries: 30,
+		Latency: 150 * time.Millisecond, PrimaryLimit: 5000, Files: catalogue(), Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("ghsim.New: %v", err)
+	}
+
+	e := &egress{allowed: "api.github.com:443", next: &wire{h: sim}, local: t.TempDir()}
+	e.arm(t)
+
+	cfg := (&env{clock: clock}).config()
+	cfg.Transport = e
+
+	c, err := github.New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	const include, exclude = "acme/example-11*", "**/example-*5"
+
+	for _, resumed := range []bool{false, true} {
+		res, err := c.Scan(t.Context(), github.Options{
+			Org: "acme", Filter: github.Filter{Include: []string{include}, Exclude: []string{exclude}},
+			ResumeFile: filepath.Join(e.local, "state.json"), Pipeline: newPipe(t).run,
+		})
+		if err != nil || !res.Complete || len(res.Repos) != 9 {
+			t.Fatalf("scan: %d repositories, complete %v, error %v; want example-110 to example-119 without example-115", len(res.Repos), res.Complete, err)
+		}
+
+		for _, o := range res.Repos {
+			if o.Resumed != resumed {
+				t.Errorf("%s: resumed %v, want %v", o.Repo.Name, o.Resumed, resumed)
+			}
+		}
+	}
+
+	for _, p := range slices.Concat(e.problems(), e.carried(), e.undocumented(strings.Split(organisationRow(t), "|")[5])) {
+		t.Error(p)
+	}
+
+	if e.fields["page"] == "" {
+		t.Error("the run asked for no second page: the record does not cover the query parameter page")
+	}
+
+	for _, l := range sim.Log() {
+		if name, ok := strings.CutPrefix(l.Path, "/repos/acme/"); ok && (!strings.HasPrefix(name, "example-11") || strings.HasPrefix(name, "example-115/")) {
+			t.Errorf("a request was sent for a repository outside the filter: %s", l.Path)
+		}
+	}
+
+	for _, p := range []string{include, exclude} {
+		if bytes.Contains(e.values.Bytes(), []byte(p)) {
+			t.Errorf("a forwarded request carried the pattern %s", p)
+		}
+	}
+}
+
+// ownConnections returns what a Go source holds that could open a connection
+// beside the configured transport, which the record of the egress runs would
+// miss (a transport of its own that dials an IP address asks no resolver):
+// an import that reaches the network or a process other than net/http, and
+// any use of net/http but the names that carry a request to the transport.
+// A name that is not listed counts, so that a new one is looked at.
+func ownConnections(file string, src any) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+
+	var bad []string
+
+	alias := ""
+
+	for _, im := range f.Imports {
+		p, err := strconv.Unquote(im.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+
+		first, _, _ := strings.Cut(p, "/")
+
+		switch {
+		case p == "net/http" && im.Name == nil:
+			alias = "http"
+		case p == "net/http" && im.Name.Name != "." && im.Name.Name != "_":
+			alias = im.Name.Name
+		case p == "net/url", strings.HasPrefix(p, "github.com/secruna/secruna/"):
+		case first == "net", first == "syscall", first == "plugin", first == "unsafe", p == "C", p == "os/exec", p == "crypto/tls", strings.Contains(first, "."):
+			bad = append(bad, "imports "+p)
+		}
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+
+		if x, ok := sel.X.(*ast.Ident); ok && alias != "" && x.Name == alias {
+			switch name := sel.Sel.Name; {
+			case strings.HasPrefix(name, "Status"), strings.HasPrefix(name, "Method"):
+			case slices.Contains([]string{"Client", "DefaultTransport", "Header", "NewRequestWithContext", "Request", "Response", "RoundTripper"}, name):
+			default:
+				bad = append(bad, "uses http."+name)
+			}
+		}
+
+		return true
+	})
+
+	return bad, nil
+}
+
+// TestClientOpensNoConnectionOfItsOwn covers what the tripwires of the
+// egress runs cannot see: no source of this package builds a transport or
+// dials. The scan stages need no such check here: the import rule R5 refuses
+// a network package in them.
+func TestClientOpensNoConnectionOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checked := 0
+
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+
+		checked++
+
+		bad, err := ownConnections(file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, p := range bad {
+			t.Errorf("%s %s: a connection beside the configured transport is not recorded", file, p)
+		}
+	}
+
+	if checked < 5 {
+		t.Errorf("%d sources checked: too few to be the package", checked)
+	}
+
+	// The negative control: each source is one that the check must refuse.
+	for name, tc := range map[string]struct{ src, want string }{
+		"a transport of its own":  {`import "net/http"; var t = &http.Transport{}`, "uses http.Transport"},
+		"under another name":      {`import web "net/http"; var t = web.Transport{}`, "uses http.Transport"},
+		"a request helper":        {`import "net/http"; var get = http.Get`, "uses http.Get"},
+		"a dial of an IP address": {`import "net"; var c, _ = net.Dial("tcp", "192.0.2.1:443")`, "imports net"},
+		"a dot import":            {`import . "net/http"; var t = Transport{}`, "imports net/http"},
+		"a child process":         {`import "os/exec"; var c = exec.Command("curl")`, "imports os/exec"},
+		"another module":          {`import "example.com/dial"; var c = dial.Now()`, "imports example.com/dial"},
+	} {
+		bad, err := ownConnections("control.go", "package p\n"+tc.src)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if !slices.Contains(bad, tc.want) {
+			t.Errorf("%s: the check reported %q, want %q", name, bad, tc.want)
 		}
 	}
 }
