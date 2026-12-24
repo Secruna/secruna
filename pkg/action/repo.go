@@ -537,7 +537,8 @@ func validHostPath(host, port, path string) bool {
 }
 
 // slashedRoot is root with forward slashes and a lower-case drive letter, the form of abs_path in
-// secruna.action/v1 ('c:/'), so a repository on a Windows drive yields a valid repo member.
+// secruna.action/v1 ('c:/'), so a repository on a Windows drive yields a valid repo member. The
+// form is the same on every operating system; a UNC root keeps its "//server/share" form.
 func slashedRoot(root string) string {
 	s := filepath.ToSlash(root)
 	if hasDrive(s) {

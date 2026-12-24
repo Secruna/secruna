@@ -132,6 +132,32 @@ func TestRepoIdentityFixtures(t *testing.T) {
 	}
 }
 
+// TestRootForm: repo.root has the one form of abs_path in secruna.action/v1 on every
+// operating system: forward slashes and a lower-case drive letter, so that a Windows root is
+// "c:/...", never the "C:/..." the schema rejects.
+func TestRootForm(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{"C:/Users/Dev/app", "c:/Users/Dev/app"},
+		{"Z:/", "z:/"},
+		{"c:/src/app", "c:/src/app"},
+		{"/home/dev/App", "/home/dev/App"},
+		{"//server/share/x", "//server/share/x"},
+	} {
+		in, want := tt.in, tt.want
+		got := slashedRoot(in)
+		if got != want {
+			t.Errorf("slashedRoot(%q) = %q, want %q", in, got, want)
+		}
+
+		a := minimal()
+		a.Repo = Repo{Remote: RemoteLocal, Root: got}
+
+		if err := Validate(a); err != nil {
+			t.Errorf("slashedRoot(%q) = %q is not a repo.root of secruna.action/v1: %v", in, got, err)
+		}
+	}
+}
+
 // TestNormaliseRemote covers the URL forms of guard-classification §5 step 6. The rows
 // "example" are the three examples of the section.
 func TestNormaliseRemote(t *testing.T) {
