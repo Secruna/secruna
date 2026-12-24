@@ -3,7 +3,10 @@
 
 package rules
 
-import "testing"
+import (
+	"regexp"
+	"testing"
+)
 
 // TestSemverPrecedence: the ordering examples of Semantic Versioning 2.0.0
 // §11 (normal versions, pre-releases, build metadata ignored) hold for every
@@ -56,9 +59,12 @@ func TestSemverEqualAndBuild(t *testing.T) {
 }
 
 // FuzzCompareSemver: any input is an order or an error, never a panic; an
-// order is antisymmetric and equal to itself.
+// order is antisymmetric and equal to itself. A client version follows the
+// client scheme only as plain MAJOR.MINOR.PATCH; any other string is "version
+// not recognised", never affected and never clean.
 func FuzzCompareSemver(f *testing.F) {
-	for _, s := range []string{"1.0.0", "1.0.0-alpha.1", "1.0.0-beta.11+b", "01.0.0", "1.0.0-", ""} {
+	plain := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	for _, s := range []string{"1.0.0", "1.0.0-alpha.1", "1.0.0-beta.11+b", "1.0.0+b", "2.1.0-dev+local", "01.0.0", "1.0.0-", ""} {
 		f.Add(s, "1.0.0-rc.1")
 	}
 	f.Fuzz(func(t *testing.T, a, b string) {
@@ -72,6 +78,14 @@ func FuzzCompareSemver(f *testing.F) {
 		}
 		if self, err := compareSemver(a, a); err == nil && self != 0 {
 			t.Fatalf("compareSemver(%q, itself) = %d", a, self)
+		}
+		recognised := clientScheme(a)
+		if recognised && !plain.MatchString(a) {
+			t.Fatalf("clientScheme(%q) accepted a version that is not MAJOR.MINOR.PATCH", a)
+		}
+		result, judged := judgeClientVersion(a, ClientAdvisory{AdvisoryID: "CVE-2025-0001", FixedIn: "1.0.0"})
+		if !judged || (result == resultNotRecognised) == recognised {
+			t.Fatalf("judgeClientVersion(%q) = %q, %t with recognised %t", a, result, judged, recognised)
 		}
 	})
 }

@@ -400,7 +400,8 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	return finishUpload(ctx, newUploadRun(ctx, plan, sf.upload.required, home, b, all), res, code, stderr)
 }
 
-// rulesFeed is the selected feed as the feed_match detector reads it.
+// rulesFeed is the selected feed as the feed_match and client_version_advisory
+// detectors read it.
 func rulesFeed(snap feed.Snapshot) *rules.Feed {
 	out := &rules.Feed{Version: snap.Version(), PublishedAt: snap.PublishedAt()}
 	for _, e := range snap.Entries() {
