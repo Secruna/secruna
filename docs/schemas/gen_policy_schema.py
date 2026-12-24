@@ -19,6 +19,10 @@ tag = {"enum": ["destructive", "install", "credential_access", "network", "privi
                 "self_modify", "history_rewrite"]}
 layer_low = {"enum": ["team", "repo", "user"]}
 duration = {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": DUR}]}
+# One line without controls (C0, DEL, C1), zero-width and direction marks, line and paragraph separators, embeddings,
+# overrides, isolates, invisible operators and the byte order mark. The pattern holds the code points themselves, so
+# that it means the same in ECMA-262 and in RE2.
+RULE_TEXT = "^[^\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]*$"
 AGENT_HINT = {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\r\\n]*$",
               "description": "Optional single line appended to the BLOCKED message for the agent (W5-33). Lint "
                              "POL-E043 rejects a hint that contains pause, remove, except, trust or --dangerously "
@@ -281,9 +285,9 @@ schema = {
             "type": "object", "required": ["id", "when", "then", "reason"], "additionalProperties": False,
             "properties": {
                 "id": {"type": "string", "pattern": ID},
-                "title": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\r\\n]*$",
+                "title": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": RULE_TEXT,
                           "description": "The rule's name for a person (FR-4.22). No effect on evaluation."},
-                "description": {"type": "string", "minLength": 1, "maxLength": 400, "pattern": "^[^\\r\\n]*$",
+                "description": {"type": "string", "minLength": 1, "maxLength": 400, "pattern": RULE_TEXT,
                                 "description": "One or two sentences on why the rule exists (FR-4.22). No effect on "
                                                "evaluation."},
                 "when": {"$ref": "#/$defs/when"},

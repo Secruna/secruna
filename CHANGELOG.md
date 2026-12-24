@@ -22,7 +22,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.7.
+- A policy document is refused when the `title` or the `description` of a rule holds a code point which can break a line or change how the text around it is shown: control characters (a tab included), zero-width and direction marks, line and paragraph separators, bidirectional embeddings, overrides and isolates, invisible operators and the byte order mark. `secruna guard validate` reports `POL-E002` at the key (exit code 1) and does not repeat the value; before, only a line feed and a carriage return were refused.
 
 ## [0.1.7] - 2026-12-22
 
