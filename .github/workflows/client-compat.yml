@@ -4,7 +4,8 @@
 # crash; test/integration/selfprotect; test/integration/native; the apply and remove byte identity
 # of internal/guard/apply), records the run in tools/gen/compat/matrix.json, regenerates
 # docs/compatibility.md and internal/cli/compat.gen.go (the tested versions of `guard status`), and
-# opens one issue when the run failed, with the failing clients and their versions in its title.
+# opens one issue when the run failed, with the failing clients and their versions in its title; a
+# later run that fails with the same title comments on that issue while it is open.
 # Codex uses recorded payloads in clients and selfprotect even with their real flags. Only
 # native's execpolicy checks run the installed Codex. The generator therefore keeps Codex
 # failed and excludes its installed version from tested versions until real hook drivers exist.
@@ -195,7 +196,7 @@ jobs:
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
-      - name: Open one issue for the failed run
+      - name: Open one issue for the failed run, or comment on the open one
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -204,5 +205,18 @@ jobs:
         run: |
           set -eu
           title="${TITLE:-client-compat: the run failed before any client was recorded}"
-          gh issue create --title "$title" \
-            --body "The client-compatibility run failed: $RUN_URL. Its job summary lists the installed client versions and the result of each suite."
+          body="The client-compatibility run failed: $RUN_URL. Its job summary lists the installed client versions and the result of each suite."
+          # Only an issue this workflow's token opened counts, by its exact title. A list that cannot
+          # be read leaves open empty, so the failure still opens an issue.
+          open=""
+          while read -r number name; do
+            if [ "$name" = "$title" ]; then
+              open="$number"
+              break
+            fi
+          done < <(gh issue list --state open --app github-actions --limit 200 --json number,title --jq '.[] | "\(.number) \(.title)"')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
