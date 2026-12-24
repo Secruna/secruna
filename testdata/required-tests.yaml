@@ -665,9 +665,12 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/feed
     test: TestKeySetUpdateRefusals
     requirements: [SEC-18, FR-2.5]
-# The introspection entries below verify header scope and token non-disclosure only. They are
-# partial evidence for NFR-2.3: its sandbox sentence (stdio servers never run on the host, refuse
-# without a sandbox) has no registered test yet, so they must never be tagged SEC-17.
+# The introspection entries below verify header scope, token non-disclosure and, for stdio servers, the
+# refusal without a container runtime. They are partial evidence for NFR-2.3: the container run that shows
+# an empty environment and no host mount is not a required test, so they must never be tagged SEC-17.
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestRefusesWithoutRuntime
+    requirements: [NFR-2.3]
   - package: github.com/secruna/secruna/internal/scan/introspect
     test: TestProjectScopeReceivesNoResolvedHeader
     requirements: [FR-2.2, NFR-2.3]
@@ -695,6 +698,16 @@ tests:
     requirements: [SEC-20]
   - package: github.com/secruna/secruna/internal/scan/github
     test: TestTokenComesOnlyFromTheNamedVariable
+    requirements: [SEC-20]
+# SEC-20, the egress run with one allowed host: a whole scan, a filtered and resumed one, and the control.
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestOrganisationModeContactsOnlyTheConfiguredHost
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestFilteredAndResumedRunContactsOnlyTheConfiguredHost
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestEgressRecordCatchesEveryOtherHost
     requirements: [SEC-20]
 # Guard v0.1 (release G1): only tests that cover the whole verification column of their requirement.
 # SEC-3, 22, 23, 24, 26, 28, 30, 31, 33, 34, 38, 39 and 40 have no entry until their missing evidence
