@@ -42,10 +42,10 @@ func TestQuoteMarkerMustPrecedeTheText(t *testing.T) {
 }
 
 // TestBackingTestMustRun: a test: backing counts only when its declaration is
-// compiled into the normal test run on the CI platform (linux/amd64, no build
-// tags) and never skips. A declaration in a block comment, in a file excluded
-// by a build constraint or a file-name suffix, or a test that calls t.Skip
-// does not back a claim.
+// compiled into a required-tests run on the CI platform (linux/amd64, without
+// build tags or with the tag "integration") and never skips. A declaration in a
+// block comment, in a file excluded by a build constraint or a file-name
+// suffix, or a test that calls t.Skip does not back a claim.
 func TestBackingTestMustRun(t *testing.T) {
 	t.Parallel()
 
@@ -56,6 +56,10 @@ func TestBackingTestMustRun(t *testing.T) {
 		"string literal": {"pkg/a/a_test.go", head + "var s = `\nfunc TestNoHost(t *testing.T) {}\n`\n"},
 		"ignore tag":     {"pkg/a/a_test.go", "//go:build ignore\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
 		"sabotage tag":   {"pkg/a/a_test.go", "//go:build sabotage_x\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
+		"other suite":    {"pkg/a/a_test.go", "//go:build e2e\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
+		"two suites":     {"pkg/a/a_test.go", "//go:build integration && e2e\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
+		"suite other OS": {"pkg/a/a_test.go", "//go:build integration && windows\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
+		"suite skip":     {"pkg/a/a_test.go", "//go:build integration\n\n" + head + "func TestNoHost(t *testing.T) { t.Skip(\"later\") }\n"},
 		"other OS tag":   {"pkg/a/a_test.go", "//go:build windows\n\n" + head + "func TestNoHost(t *testing.T) {}\n"},
 		"OS file name":   {"pkg/a/a_windows_test.go", head + "func TestNoHost(t *testing.T) {}\n"},
 		"method":         {"pkg/a/a_test.go", head + "type s struct{}\n\nfunc (s) TestNoHost(t *testing.T) {}\n"},
@@ -76,10 +80,13 @@ func TestBackingTestMustRun(t *testing.T) {
 		})
 	}
 
-	// A constraint that holds on linux/amd64 without tags still counts.
+	// A constraint that holds on linux/amd64 without tags or with the tag
+	// "integration" still counts.
 	for name, content := range map[string]string{
 		"linux tag":   "//go:build linux || darwin\n\n" + head + "func TestNoHost(t *testing.T) {}\n",
 		"negated tag": "//go:build !sabotage_x\n\n" + head + "func TestNoHost(t *testing.T) {}\n",
+		"suite tag":   "//go:build integration\n\n" + head + "func TestNoHost(t *testing.T) {}\n",
+		"not suite":   "//go:build !integration\n\n" + head + "func TestNoHost(t *testing.T) {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

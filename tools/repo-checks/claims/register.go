@@ -233,7 +233,7 @@ func backed(root, backing string) bool {
 	}
 }
 
-// testExists reports whether a _test.go file of dir that the normal test run
+// testExists reports whether a _test.go file of dir that a required-tests run
 // compiles declares the test, and the test holds no call of Skip, Skipf or
 // SkipNow. A skip inside a helper function is not seen here; the required-tests
 // gate fails on a test that skipped.
@@ -257,15 +257,22 @@ func testExists(root, dir, name string) bool {
 }
 
 // compiled reports whether the file name and the build constraints select the
-// file on the CI platform, linux/amd64, without build tags.
+// file on the CI platform, linux/amd64, in one of the two builds a
+// required-tests run uses: without build tags, or with the tag "integration".
+// A test the run of its repository does not compile is still caught: a backing
+// must be in the manifest, and that gate fails on a listed test that did not run.
 func compiled(name, content string) bool {
-	ctx := build.Default
-	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = "linux", "amd64", true, nil
-	ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil }
+	for _, tags := range [][]string{nil, {"integration"}} {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = "linux", "amd64", true, tags
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil }
 
-	match, err := ctx.MatchFile(".", name)
+		if match, err := ctx.MatchFile(".", name); err == nil && match {
+			return true
+		}
+	}
 
-	return err == nil && match
+	return false
 }
 
 // declares reports whether the Go source declares the test function name and
