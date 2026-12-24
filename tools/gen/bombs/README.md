@@ -1,7 +1,9 @@
 # `tools/gen/bombs`
 
 Generator of the parser-bomb inputs that are not committed: 1,000-level JSON and TOML nesting, a 5 MiB + 1 byte
-file, a 1 MiB single line, invalid UTF-8 and a git index that claims 2^31 entries.
+file, a 1 MiB single line, invalid UTF-8, a git index that claims 2^31 entries, an object and an array with one member
+or element too many, front matter with 1,000 nested arrays, a shell command of 64 KiB + 1 byte, and an MCP
+configuration with 10,000 servers (21 copies cross the model-node limit of a unit).
 
 | | |
 |---|---|
