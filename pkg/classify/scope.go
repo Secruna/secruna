@@ -38,7 +38,9 @@ type Scope struct {
 	// Home is the home directory, for a leading ~ and for the shell profiles.
 	Home string
 	// Cwd is the working directory of the first segment; the first root when
-	// empty. With neither, relative paths are unresolved.
+	// empty. With neither, relative paths are unresolved. A read segment in
+	// an unresolved or out-of-root directory is raised to unknown even when
+	// it has no explicit path operands.
 	Cwd string
 	// Normalise turns a path word into an absolute path, given the tracked
 	// working directory (empty when unresolved). ok is false when the path is
