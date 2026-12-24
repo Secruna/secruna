@@ -283,6 +283,7 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 		{Key: "name", Value: optional(yamlMember(st, "name"))},
 		{Key: "if", Value: optional(yamlMember(st, "if"))},
 		{Key: "uses", Value: uses},
+		{Key: "unpinned_actions", Value: unpinnedActions(uses)},
 		{Key: "with", Value: envMap(with)},
 		{Key: "env", Value: envMap(yamlMember(st, "env"))},
 		{Key: "run", Value: run},
@@ -631,6 +632,36 @@ func usesValue(v *YAMLValue) (model.Value, string) {
 		refV, kind = str(ref), refKind(ref)
 	}
 	return mk(owner, repo, p, refV, kind), ownerRepo
+}
+
+// unpinnedActions is unpinned_actions: a list with the step's uses unless it
+// is pinned, which a commit SHA, a local path (./path) and an image digest
+// are. It is null without uses and Unknown when uses is.
+func unpinnedActions(uses model.Value) model.Value {
+	if uses.Kind() != model.KindMap {
+		return uses // null or Unknown
+	}
+	text := func(key string) string {
+		v, _ := uses.Get(key)
+		s, _ := v.Str()
+		return s
+	}
+	kind := text("ref_kind")
+	if kind == "sha" || kind == "local" || kind == "docker" && hasImageDigest(text("path")) {
+		return model.NewList(nil, uses.Loc())
+	}
+	return model.NewList([]model.Value{uses}, uses.Loc())
+}
+
+// hasImageDigest reports whether an image reference ends in @sha256: and 64
+// lower-case hexadecimal characters.
+func hasImageDigest(image string) bool {
+	i := strings.LastIndex(image, "@sha256:")
+	if i < 0 {
+		return false
+	}
+	digest := image[i+len("@sha256:"):]
+	return len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // refKind is producer rule 1.

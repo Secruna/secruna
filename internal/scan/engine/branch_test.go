@@ -52,6 +52,44 @@ func TestBranchEvidence(t *testing.T) {
 	}
 }
 
+// TestPathEvidenceOfSeveralValues: a path: pointer that reaches several values
+// gives all of them, as rules.Plan.Fields does, and not only the first; one
+// that also reaches an Unknown gives null, so that a partial list does not
+// look complete.
+func TestPathEvidenceOfSeveralValues(t *testing.T) {
+	t.Parallel()
+	loc := model.Loc{}
+	text := func(s string) model.Value { return model.NewString(s, "", loc) }
+	for _, tc := range []struct {
+		name  string
+		items []model.Value
+		want  any
+	}{
+		{"none", nil, nil},
+		{"one", []model.Value{text("X")}, "X"},
+		{"several", []model.Value{text("X"), text("Y")}, []any{"X", "Y"}},
+		{"unknown", []model.Value{text("X"), model.NewUnknown("input_unparsed", loc)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &rules.Rule{Report: rules.Report{Evidence: map[string]rules.Evidence{"names": {From: "path:/names/*"}}}}
+			hit := rules.Hit{Node: model.Node{Kind: "step", Fields: []model.Member{{Key: "names", Value: model.NewList(tc.items, loc)}}}}
+			got, err := evidence(r.Report.Evidence, Raw{Hit: hit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := cmp.Diff(map[string]any{"names": tc.want}, got); d != "" {
+				t.Errorf("evidence (-want +got): %s", d)
+			}
+			plan := &rules.Plan{Rule: r}
+			groups := plan.Aggregate([]rules.PlanHit{{Hit: hit}}, rules.Env{})
+			if d := cmp.Diff(plan.Fields(groups[0], nil), got); d != "" {
+				t.Errorf("evidence (-plan +engine): %s", d)
+			}
+		})
+	}
+}
+
 func TestBranchKeysEvidence(t *testing.T) {
 	t.Parallel()
 	loc := model.Loc{}

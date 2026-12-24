@@ -463,28 +463,33 @@ func source(from string, raw Raw) (model.Value, error) {
 		if err != nil {
 			return model.Value{}, fmt.Errorf("%w: path", ErrEvidence)
 		}
-		if len(res.Hits) == 0 {
-			return model.NewNull(none), nil
-		}
-		return res.Hits[0].Value, nil
+		return resolved(res), nil
 	case strings.HasPrefix(from, "scan:"):
 		res, err := model.Resolve(raw.Scan, strings.TrimPrefix(from, "scan:"))
 		if err != nil {
 			return model.Value{}, fmt.Errorf("%w: scan pointer", ErrEvidence)
 		}
-		if len(res.Unknown) > 0 || len(res.Hits) == 0 {
-			return model.NewNull(none), nil
-		}
-		if len(res.Hits) == 1 {
-			return res.Hits[0].Value, nil
-		}
-		values := make([]model.Value, len(res.Hits))
-		for i, h := range res.Hits {
-			values[i] = h.Value
-		}
-		return model.NewList(values, none), nil
+		return resolved(res), nil
 	}
 	return model.Value{}, fmt.Errorf("%w: evidence source", ErrUnsupported)
+}
+
+// resolved is the evidence value of a pointer, as rules.Plan.Fields has it:
+// the one value it reaches, the list of several, and null when it reaches
+// none or also an Unknown, so that a partial list is never shown as whole.
+func resolved(res model.Resolution) model.Value {
+	var none model.Loc
+	if len(res.Unknown) > 0 || len(res.Hits) == 0 {
+		return model.NewNull(none)
+	}
+	if len(res.Hits) == 1 {
+		return res.Hits[0].Value
+	}
+	values := make([]model.Value, len(res.Hits))
+	for i, h := range res.Hits {
+		values[i] = h.Value
+	}
+	return model.NewList(values, none)
 }
 
 // truthy is fn bool, truthiness as rules.Plan.Fields (scan-engine §4.4):

@@ -14,8 +14,15 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Changed
+
+- SCN-403 (rule version 2): the evidence field `unpinned_actions` is a list and no longer one object.
+
 ### Fixed
 
+- SCN-403 finds a dangerous command in a Copilot setup step that also contains a workflow expression, such as a version in the download address, and reads `secrets['NAME']` and `github.token` like `secrets.NAME`; before, the step was reported as not assessed. A step without such a command whose expressions may hold any shell text is still not assessed.
+- A finding on a scope that `permissions: read-all` or `write-all` grants has the line of that declaration; before, it had no line.
+- An evidence field that reaches several values shows all of them and no longer only the first, for example the credential paths of SCN-701.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - `secruna scan --scope user`: a Cursor dashboard (team) hook on a pre-execution event is reported by SCN-705 as failing open even when its file sets `failClosed: true`, because Cursor takes no such option for team hooks. Before, the ignored value hid the finding.
 - HTML report: the section "Not assessed" names an OWASP category without coverage in the result, or with an unknown coverage status, as "coverage is missing or not known", as the grid does. Before, it was counted as a category without rules.

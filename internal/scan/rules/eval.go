@@ -166,10 +166,11 @@ func EvaluateContext(ctx context.Context, r *Rule, u Unit) Result {
 
 // evaluateBranches reuses the Plan evaluator so branch ordering, joins,
 // Unknown records and the shared context budget have the same semantics as
-// the golden harness. Rule does not retain YAML let order; those branches
-// remain not assessed until production retains compiled plans at load time.
-// Scoring beyond defaults also needs the complete PlanHit context downstream;
-// keep those rules not assessed rather than scoring partially propagated hits.
+// the golden harness. Rule does not retain YAML let order, and scoring beyond
+// defaults needs the complete PlanHit context: the engine runs such a rule on
+// its compiled plan and does not call this function for it. One that arrives
+// here all the same is not assessed rather than partly evaluated or scored;
+// that includes a rule which has a requires block as well.
 func evaluateBranches(ctx context.Context, r *Rule, u Unit) Result {
 	unsupported := Result{NotAssessed: []NotAssessed{{Reason: reasonUnsupported}}}
 	if r.Match.Selector != nil || ctx.Err() != nil || len(r.Severity.Cases) > 0 ||

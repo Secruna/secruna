@@ -524,6 +524,52 @@ jobs:
 	}
 }
 
+// TestStepUnpinnedActions: unpinned_actions lists the step's action as in
+// uses unless it is pinned: by a commit SHA, as a local path, or as an image
+// with a digest. A step without uses has null, and an action that is not known
+// is Unknown, never an empty list.
+func TestStepUnpinnedActions(t *testing.T) {
+	const (
+		sha    = "0123456789abcdef0123456789abcdef01234567"
+		digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	for _, tt := range []struct {
+		step     string
+		unpinned bool
+		want     string // when not unpinned
+	}{
+		{step: "uses: acme/setup@v1", unpinned: true},
+		{step: "uses: acme/setup@main", unpinned: true},
+		{step: "uses: acme/setup@0123456", unpinned: true},
+		{step: "uses: acme/setup", unpinned: true},
+		{step: "uses: docker://alpine:3", unpinned: true},
+		{step: "uses: docker://alpine@" + digest + "-x", unpinned: true},
+		{step: "uses: docker://alpine@" + digest + "0", unpinned: true},
+		{step: "uses: docker://alpine@" + digest[:len(digest)-1], unpinned: true},
+		{step: "uses: docker://alpine@" + digest[:len(digest)-1] + "F", unpinned: true},
+		{step: "uses: acme/setup@" + sha, want: "[]"},
+		{step: "uses: ./.github/actions/setup", want: "[]"},
+		{step: "uses: docker://alpine@" + digest, want: "[]"},
+		{step: "uses: acme/setup@${{ inputs.ref }}", want: "unknown"},
+		{step: "run: echo ready", want: "null"},
+	} {
+		t.Run(tt.step, func(t *testing.T) {
+			wf := "on: issues\njobs:\n  setup:\n    steps:\n      - " + tt.step + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d step nodes, want 1", len(steps))
+			}
+			want := tt.want
+			if tt.unpinned {
+				want = "[" + shown(steps[0], "uses") + "]"
+			}
+			if got := shown(steps[0], "unpinned_actions"); got != want {
+				t.Errorf("unpinned_actions = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // TestStepReusableBindsCallerWith: a local reusable
 // workflow is analysed with the caller's with inputs (else the input's
 // default) and secrets bound (definition 7).
