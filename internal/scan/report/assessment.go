@@ -99,9 +99,10 @@ func (s set) sorted() []string { return slices.Sorted(maps.Keys(s)) }
 
 // Assessment computes the roll-up of --report assessment (scan-engine
 // §6.4) from res: the reported findings only (suppressed and baselined
-// findings are not in res.Findings), the units and the inventory. Every
-// list is ordered by count descending then key; per_unit by critical,
-// high, medium and low descending, then unit id. A finding with an unknown
+// findings are not in res.Findings), the units and the inventory. A unit
+// that only a finding or the inventory names has its row too. Every list
+// is ordered by count descending then key; per_unit by critical, high,
+// medium and low descending, then unit id. A finding with an unknown
 // severity, or a units or inventory member that does not decode, is
 // ErrInvalid and no roll-up.
 func Assessment(res schema.Result) (json.RawMessage, error) {
@@ -161,6 +162,8 @@ func Assessment(res schema.Result) (json.RawMessage, error) {
 	clientUnits := set{}
 
 	for _, c := range inv.Clients {
+		row(c.Unit)
+
 		clientUnits[c.Client] = true
 		mark("client\x00"+c.Client, c.Unit)
 		mark("unit-client\x00"+c.Unit, c.Client)
@@ -172,6 +175,10 @@ func Assessment(res schema.Result) (json.RawMessage, error) {
 	}
 
 	slices.SortStableFunc(a.Organisation.Clients, func(x, y assessmentClient) int { return cmp.Compare(y.Units, x.Units) })
+
+	for _, s := range inv.MCPServers {
+		row(s.Unit)
+	}
 
 	a.Organisation.MCPServers = mcpByFrequency(inv.MCPServers, mark, unitsOf)
 
@@ -235,9 +242,11 @@ func mcpByFrequency(servers []MCPServerRecord, mark func(key, unit string), unit
 
 	for id, ns := range names {
 		e := assessmentMCP{LaunchID: id, Units: len(unitsOf["mcp\x00"+id])}
-		for n, c := range ns {
-			if c > ns[e.Name] || (c == ns[e.Name] && (e.Name == "" || n < e.Name)) {
-				e.Name = n
+		most := 0
+
+		for _, n := range slices.Sorted(maps.Keys(ns)) {
+			if ns[n] > most {
+				e.Name, most = n, ns[n]
 			}
 		}
 
@@ -292,16 +301,26 @@ func RenderMarkdownWithAssessment(res schema.Result, opts MarkdownOptions) ([]by
 		return nil, fmt.Errorf("%w: markdown: assessment template: %w", ErrInvalid, err)
 	}
 
-	// Every value above the Findings heading is escaped (a # gets a
-	// backslash), so its first occurrence is the heading of the template.
-	const findings = "\n## Findings\n"
+	return insertBeforeFindings(out, sections.Bytes())
+}
 
-	before, after, ok := bytes.Cut(out, []byte(findings))
-	if !ok {
-		return nil, fmt.Errorf("%w: markdown: no Findings section", ErrInvalid)
+// findingsHeading is the Findings heading of report.md.tmpl, which the
+// template emits whether or not there are findings.
+const findingsHeading = "\n## Findings\n"
+
+// insertBeforeFindings places sections before the Findings heading of
+// the report out. The heading must occur exactly once: the split does not
+// rely on how markdown.go escapes the values above it, and a second
+// occurrence (a value that reached the output as a heading) or none is
+// ErrInvalid and no output.
+func insertBeforeFindings(out, sections []byte) ([]byte, error) {
+	if n := bytes.Count(out, []byte(findingsHeading)); n != 1 {
+		return nil, fmt.Errorf("%w: markdown: %d Findings headings, want 1", ErrInvalid, n)
 	}
 
-	return slices.Concat(before, []byte("\n"), sections.Bytes(), []byte(findings), after), nil
+	before, after, _ := bytes.Cut(out, []byte(findingsHeading))
+
+	return slices.Concat(before, []byte("\n"), sections, []byte(findingsHeading), after), nil
 }
 
 func assessmentMarkdown(a assessmentJSON) assessmentView {
@@ -334,17 +353,12 @@ func assessmentMarkdown(a assessmentJSON) assessmentView {
 	}
 
 	for _, s := range o.MCPServers {
-		pinned := "unknown"
-		if s.Pinned != nil {
-			pinned = map[bool]string{true: "yes", false: "no"}[*s.Pinned]
-		}
+		// The cells are those of the inventory table, so that a server reads
+		// the same in both.
+		t := mdMCP([]MCPServerRecord{{Name: s.Name, LaunchID: s.LaunchID, Pinned: s.Pinned}})
+		of := func(column string) string { return t.Rows[0][slices.Index(t.Header, column)] }
 
-		id := "unknown"
-		if strings.HasPrefix(s.LaunchID, "sl1:") && len(s.LaunchID) >= len("sl1:")+12 {
-			id = md(s.LaunchID[:len("sl1:")+12])
-		}
-
-		v.MCP.Rows = append(v.MCP.Rows, []string{id, cell(s.Name), itoa(s.Units), pinned})
+		v.MCP.Rows = append(v.MCP.Rows, []string{of("Identity"), of("Name"), itoa(s.Units), of("Pinned")})
 	}
 
 	for _, u := range a.PerUnit {
