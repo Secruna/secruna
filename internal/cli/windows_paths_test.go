@@ -387,6 +387,55 @@ func TestWindowsTier1Selection(t *testing.T) {
 	}
 }
 
+// TestWindowsSmokeRequired: the Windows job of platforms.yml runs TestWindowsSmoke in a step that
+// cannot be skipped or fail without failing the job, and that demands the PASS line of the test.
+// The smoke test is built on Windows only, so the required-tests manifest, which is checked on
+// Linux, cannot list it; without this test its removal would show in no Linux run (NFR-1.5).
+func TestWindowsSmokeRequired(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow = bytes.ReplaceAll(workflow, []byte("\r\n"), []byte("\n")) // a Windows checkout may convert line ends
+
+	_, job, ok := strings.Cut(string(workflow), "\n  windows:\n")
+	if !ok {
+		t.Fatal("platforms.yml has no job windows")
+	}
+	if next := regexp.MustCompile(`(?m)^  \w+:$`).FindStringIndex(job); next != nil {
+		job = job[:next[0]]
+	}
+	_, step, ok := strings.Cut(job, "\n      - name: \"Scan: end-to-end smoke test (required)\"\n")
+	if !ok {
+		t.Fatal("the Windows job has no smoke test step")
+	}
+	step, _, _ = strings.Cut(step, "\n      - ")
+
+	for _, want := range []string{
+		"          set -euo pipefail\n",
+		"          go test -count=1 -v -run '^(TestWindowsSmoke|TestWindowsPathsFixture)$' ./internal/cli ",
+		"          for name in TestWindowsSmoke TestWindowsPathsFixture; do\n" +
+			"            if ! grep -qE \"^--- PASS: $name \\\\(\" \"$log\"; then\n" +
+			"              echo \"Required $name pass evidence is missing.\"\n" +
+			"              exit 1\n",
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("the smoke test step lacks %q", want)
+		}
+	}
+	if m := regexp.MustCompile(`(?m)^        (if|continue-on-error):.*$`).FindString(step); m != "" {
+		t.Errorf("the smoke test step is conditional or tolerates a failure: %q", m)
+	}
+
+	src, err := os.ReadFile("windows_smoke_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^func TestWindowsSmoke\(t \*testing\.T\)`).Match(src) {
+		t.Error("windows_smoke_test.go does not declare TestWindowsSmoke")
+	}
+}
+
 // TestWindowsTier1PackageFailure: a test binary that times out or crashes fails its package
 // without a failing test, and go test -json attributes the panic to the test that happened to run.
 // The tier-1 Scan step must therefore run ./internal/scan/... with a longer timeout than the
