@@ -125,6 +125,10 @@ func normalisePath(p string, ctx PathContext, host hostFS) (string, PathInfo) {
 
 	// Step 4.
 	if !isAbsPath(s) {
+		if len(ctx.Cwd) > MaxPathBytes-len(s)-1 {
+			return "", unresolved
+		}
+
 		cwd, cwdUNC := slashed(ctx.Cwd, windows)
 		if hasDrive(s) || !isAbsPath(cwd) {
 			return "", unresolved
@@ -167,16 +171,20 @@ func normalisePath(p string, ctx PathContext, host hostFS) (string, PathInfo) {
 		return "", unresolved
 	}
 
-	// Step 9.
+	// Step 9. Lower-casing can change the length of a non-ASCII string.
 	if ctx.OS != goosLinux {
 		out = strings.ToLower(out)
+	}
+	if len(out) > MaxPathBytes {
+		return "", unresolved
 	}
 
 	return out, info
 }
 
 // expandPath applies steps 2 and 3: the leading tilde and the allow-listed variables. It
-// reports false for ~user, any other variable or substitution, and a glob character.
+// reports false for ~user, any other variable or substitution, glob or brace syntax,
+// and any expansion exceeding MaxPathBytes.
 func expandPath(p string, ctx PathContext, windows bool) (string, bool) {
 	// The extended prefix \\?\ is removed first (step 5): its "?" is not a glob character.
 	if strings.HasPrefix(p, `\\?\`) || (windows && strings.HasPrefix(p, "//?/")) {
@@ -193,6 +201,10 @@ func expandPath(p string, ctx PathContext, windows bool) (string, bool) {
 	var b strings.Builder
 
 	if p[0] == '~' {
+		if len(ctx.Home) > MaxPathBytes {
+			return "", false
+		}
+
 		home, _ := slashed(ctx.Home, windows)
 		if !isAbsPath(home) || (len(p) > 1 && p[1] != '/' && (!windows || p[1] != '\\')) {
 			return "", false
@@ -207,7 +219,7 @@ func expandPath(p string, ctx PathContext, windows bool) (string, bool) {
 		name, used := "", 1
 
 		switch c := p[i]; {
-		case c == '*' || c == '?' || c == '[' || c == '`':
+		case c == '*' || c == '?' || c == '[' || c == '`' || c == '{' || c == '}':
 			return "", false
 		case c == '$':
 			name, used = dollarName(p[i+1:])
@@ -224,8 +236,14 @@ func expandPath(p string, ctx PathContext, windows bool) (string, bool) {
 		}
 
 		if name == "" {
+			if b.Len() == MaxPathBytes {
+				return "", false
+			}
 			b.WriteByte(p[i])
 		} else if value := ctx.Env[name]; value != "" {
+			if len(value) > MaxPathBytes-b.Len() {
+				return "", false
+			}
 			b.WriteString(value)
 		} else {
 			return "", false
@@ -344,29 +362,40 @@ func resolveLinks(root string, segs []string, windows bool, host hostFS) (string
 	unresolved := PathInfo{Unresolved: true}
 	info := PathInfo{Exists: true}
 	done := make([]string, 0, len(segs))
-	existing := 0 // the number of components of done that exist, while info.Exists is false
+	prefix := []byte(root) // root and done, with a trailing slash; updated incrementally
+	existing := 0          // the number of components of done that exist, while info.Exists is false
 
 	for hops := 0; len(segs) > 0; {
 		seg := segs[0]
 		segs = segs[1:]
 
 		if seg == "" || seg == "." || seg == ".." || !info.Exists {
-			done = cleanSegments(append(done, seg))
+			switch seg {
+			case "", ".":
+			case "..":
+				if len(done) > 0 {
+					prefix = prefix[:len(prefix)-len(done[len(done)-1])-1]
+					done = done[:len(done)-1]
+				}
+			default:
+				done = append(done, seg)
+				prefix = append(prefix, seg...)
+				prefix = append(prefix, '/')
+			}
 			info.Exists = info.Exists || len(done) <= existing
 
 			continue
 		}
 
-		name := root + strings.Join(done, "/") + "/" + seg
-		if len(done) == 0 {
-			name = root + seg
-		}
+		name := string(append(prefix, seg...))
 
 		isLink, err := host.lstat(name)
 
 		switch {
 		case err == nil && !isLink:
 			done = append(done, seg)
+			prefix = append(prefix, seg...)
+			prefix = append(prefix, '/')
 		case err == nil:
 			target, err := host.readlink(name)
 			if hops++; hops > MaxLinkHops || err != nil || target == "" {
@@ -387,12 +416,17 @@ func resolveLinks(root string, segs []string, windows bool, host hostFS) (string
 			case strings.HasPrefix(target, "/"):
 				done = done[:0]
 			}
+			if len(done) == 0 {
+				prefix = append(prefix[:0], root...)
+			}
 
 			info.SymlinkResolved = true
 			segs = append(strings.Split(target, "/"), segs...)
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 			info.Exists, existing = false, len(done)
 			done = append(done, seg)
+			prefix = append(prefix, seg...)
+			prefix = append(prefix, '/')
 		default:
 			return "", nil, unresolved
 		}
