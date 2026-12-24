@@ -701,12 +701,11 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 			if na.Reason == rules.DiagDetectorError {
 				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: rules.DiagDetectorError, Class: "error", Unit: ru.ID, RuleID: r.ID, Message: "detector failed"})
 			}
-			if na.Reason == "input_unparsed" && na.Detail == "local_action_unread" {
+			if code, message := modelDiagnostic(na.Detail); code != "" {
 				// The model keeps this input Unknown. Preserve strict failure
-				// without reporting an unread action as a detector crash.
+				// without reporting missing input as a detector crash.
 				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{
-					Code: string(parse.CodeParseError), Class: "error", Unit: ru.ID, RuleID: r.ID,
-					Path: na.Path, Message: "local action definition could not be parsed",
+					Code: string(code), Class: "error", Unit: ru.ID, RuleID: r.ID, Path: na.Path, Message: message,
 				})
 			}
 		}
@@ -1115,10 +1114,33 @@ func notAssessedReason(reason string) (string, string) {
 		// The default comes only from gha.default_workflow_permissions or
 		// --github-settings (scan-engine §7 item 3).
 		return "requires_flag", reason
-	case "permissions_unparsed", "local_action_unread":
+	case "permissions_unparsed", "local_action_unread", "triggers_unparsed":
 		return "input_unparsed", reason
+	case "composite_depth", "expansion_limit":
+		// A local action nested in a composite, or one beyond the step cap of
+		// a workflow, is not expanded.
+		return "rule_limit_exceeded", reason
+	case "runner_unknown":
+		// A custom label, a runner group or an expression: it parsed, but no
+		// static answer exists.
+		return "rule_skipped", reason
 	default:
 		return "detector_error", reason
+	}
+}
+
+// modelDiagnostic returns the error-class diagnostic of a not_assessed detail
+// that names missing workflow input, or "" for every other detail.
+func modelDiagnostic(detail string) (parse.Code, string) {
+	switch detail {
+	case "local_action_unread":
+		return parse.CodeParseError, "local action definition could not be parsed"
+	case "triggers_unparsed":
+		return parse.CodeParseError, "workflow triggers could not be parsed"
+	case "composite_depth", "expansion_limit":
+		return parse.CodeModelLimitExceeded, "local action is nested too deep or has too many steps to expand"
+	default:
+		return "", ""
 	}
 }
 

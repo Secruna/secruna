@@ -21,12 +21,15 @@
 // -goos, so that the Linux and Windows lists compare the tests built on both;
 // the others are printed. An unreadable or empty list fails.
 //
-//	determinism scan -bin SECRUNA -work DIR -out DIR [-root DIR] [-scopes repo,user,all]
+//	determinism scan -bin SECRUNA -work DIR -out DIR -min N [-root DIR] [-scopes repo,user,all]
+//	                        (N: the least number of fixture scopes of the whole corpus, before
+//	                        -scopes; optional only when -scopes leaves out a scope)
 //	determinism pack DIR    (base64 of a gzip tar of DIR, SARIF by hash only, to stdout)
 //	determinism compare [-across-os | -scopes repo,user,all] NAME=PATH...
 //	                        (PATH: a scan output directory or a pack file)
 //	determinism common [-root DIR] [-goos linux,windows] -out FILE LIST
 //	                        (the lines of LIST built for every GOOS to FILE)
+//	determinism eol         (git ls-files --eol on stdin: the worktree has the index line endings)
 //
 // Design: design notes, private: scan-engine §13.2 and §5.7; ADR 0026;
 // requirements FR-1.21, NFR-0.10, NFR-0.3.
