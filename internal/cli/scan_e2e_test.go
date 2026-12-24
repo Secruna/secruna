@@ -132,9 +132,23 @@ type e2eResult struct {
 func corpusFixtures(t *testing.T) []string {
 	t.Helper()
 
-	ents, err := os.ReadDir(corpusDir)
+	names, err := corpusFixtureNames(corpusDir)
 	if err != nil {
 		t.Fatalf("read corpus: %v", err)
+	}
+
+	if len(names) == 0 {
+		t.Fatal("the corpus has no fixture")
+	}
+
+	return names
+}
+
+// corpusFixtureNames returns the names of the repository fixtures below dir.
+func corpusFixtureNames(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("list fixtures: %w", err)
 	}
 
 	var names []string
@@ -143,17 +157,36 @@ func corpusFixtures(t *testing.T) []string {
 		// The Windows layouts have no repository; TestCorpusWindows scans
 		// them in-process through the injected operating system. The
 		// real-world fixtures are a directory of fixtures, scanned by
-		// TestCorpusRealWorld.
-		if e.IsDir() && e.Name() != windowsFixture && e.Name() != realworldDir {
+		// TestCorpusRealWorld. A dot-directory is no fixture.
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && e.Name() != windowsFixture && e.Name() != realworldDir {
 			names = append(names, e.Name())
 		}
 	}
 
-	if len(names) == 0 {
-		t.Fatal("the corpus has no fixture")
+	return names, nil
+}
+
+// TestCorpusFixtureNames: a directory whose name starts with a dot, such as one
+// that a local tool leaves in the work tree, is no fixture; a stored fixture path
+// spells a leading dot as "dot-".
+func TestCorpusFixtureNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b", "a", "dot-c", ".cache", windowsFixture, realworldDir} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	return names
+	got, err := corpusFixtureNames(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"a", "b", "dot-c"}, got); diff != "" {
+		t.Errorf("fixtures (-want +got):\n%s", diff)
+	}
 }
 
 // undot restores dot-prefixed paths and synthetic instruction-file names.

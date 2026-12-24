@@ -316,7 +316,8 @@ func fixtureLocations(t *testing.T, trees ...string) []string {
 // function with a prefix of scanTier1Prefixes, the two-roots determinism and version-detection
 // tests, and each test of this package that testdata/required-tests.yaml registers for a Scan
 // requirement (FR-1.x, FR-2.x). A Scan test left out would run only in the tier-2 step and its
-// Windows failure would not block a release (FR-2.12, NFR-0.3).
+// Windows failure would not block a release (FR-2.12, NFR-0.3). Both steps also write the list of
+// passed tests with the same command: a change to one of them alone would make equal runs differ.
 func TestWindowsTier1Selection(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
 	if err != nil {
@@ -328,6 +329,13 @@ func TestWindowsTier1Selection(t *testing.T) {
 	}
 	if !bytes.Equal(found[0][1], found[1][1]) {
 		t.Fatalf("the Windows and Linux selections differ:\n%s\n%s", found[0][1], found[1][1])
+	}
+	lists := regexp.MustCompile(`(?m)^ +grep -hE '"Action":"pass".*\\\r?\n.* > "\$out/passed\.txt"\r?$`).FindAll(workflow, -1)
+	if len(lists) != 2 {
+		t.Fatalf("want the list of passed tests in the Windows step and in its Linux comparison, found %d", len(lists))
+	}
+	if !bytes.Equal(lists[0], lists[1]) {
+		t.Fatalf("the Windows and Linux lists of passed tests are written differently:\n%s\n%s", lists[0], lists[1])
 	}
 	selection, err := regexp.Compile(string(found[0][1]))
 	if err != nil {
