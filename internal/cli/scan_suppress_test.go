@@ -116,7 +116,9 @@ func TestScanSuppressionsUserUnit(t *testing.T) {
 		{"all, config file", []string{"--scope", "all", "repo", "--config", "config.yaml"}, cli.ExitOK, nil, []string{repoFinding, userFinding}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := runBinary(t, bin, work, append([]string{"scan", "--rule", "SCN-104", "--output", "json", "--today", "2026-11-29"}, tc.args...)...)
+			// In a container SCN-104 is low, not high: --fail-on low makes the
+			// exit code say on every machine whether a finding was left.
+			got := runBinary(t, bin, work, append([]string{"scan", "--rule", "SCN-104", "--fail-on", "low", "--output", "json", "--today", "2026-11-29"}, tc.args...)...)
 			wantCode(t, got, tc.code)
 			var res suppressionResult
 			if err := json.Unmarshal([]byte(got.stdout), &res); err != nil {
