@@ -59,10 +59,9 @@ esac
 
 # Extraction is shared with other CI surfaces; Scan owns manifest validation and comparison.
 from_base() {
-	local base="$out/base" baseline=${INPUT_BASELINE:-} message
-	[[ -z $baseline ]] || baseline=${baseline#./}
+	local base="$out/base" message
 	rm -rf "$base" || die "cannot create ${base}"
-	message=$("${GITHUB_ACTION_PATH}/secruna-pr-base" "${BASE_SHA:-}" "$base" "$baseline" 2>&1) || die "$message"
+	message=$("${GITHUB_ACTION_PATH}/secruna-pr-base" "${BASE_SHA:-}" "$base" "${INPUT_BASELINE:-}" 2>&1) || die "$message"
 	args+=(--pr-base-dir "$base")
 }
 case ${EVENT_NAME:-} in

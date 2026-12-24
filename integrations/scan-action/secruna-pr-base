@@ -15,11 +15,16 @@ base=$1 dir=$2 baseline=${3:-}
 case $base in ''|*[!0-9a-fA-F]*) die 'the base commit of the pull request is unknown' ;; esac
 [ "${#base}" -eq 40 ] || [ "${#base}" -eq 64 ] || die 'the base commit of the pull request is unknown'
 base=$(printf '%s' "$base" | tr 'A-F' 'a-f')
+# Paths follow the scan's manifest reader: valid UTF-8 without control, format, line or paragraph separator
+# characters. The patterns match the bytes in hexadecimal, so the check needs no UTF-8 locale.
+c='[89ab].'
+char="([0-7].|(c[2-9a-f]|d.)$c|e0[ab].$c|(e[1-9abcef]|f0[9ab].|f48.)$c$c|ed[89].$c|f[123]$c$c$c)"
+unsafe='[01].|7f|c2[89].|c2ad|d88[0-5]|d89c|db9d|dc8f|e0a29[01]|e0a3a2|e1a08e|e2808[b-f]|e280a[89a-e]|e281a[0-46-9a-f]'
+unsafe="$unsafe|efbbbf|efbfb[9ab]|f09182bd|f091838d|f09390b.|f09bb2a[0-3]|f09d85b[3-9a]|f3a08081|f3a080[ab].|f3a081[89ab]."
 if [ -n "$baseline" ]; then
     [ "${#baseline}" -le 1024 ] || die 'the input baseline must be a path inside the repository'
-    case $baseline in *'
-'*) die 'the input baseline must be a path inside the repository' ;; esac
-    if printf '%s' "$baseline" | grep -q '[[:cntrl:]]'; then
+    hex=$(printf '%s' "$baseline" | od -An -v -tx1 | tr -d ' \n')
+    if ! printf '%s\n' "$hex" | grep -Eqx "$char+" || printf '%s\n' "$hex" | grep -Eq "^$char*($unsafe)"; then
         die 'the input baseline must be a path inside the repository'
     fi
     # Spell the path as Git lists it: no repeated slashes, no "." components.
@@ -34,16 +39,27 @@ fi
 [ -n "$dir" ] || die 'a new base directory is required'
 case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die 'a pull request scan needs the checked-out repository'
-cd "$top"
+cd "$top" || die 'a pull request scan needs the checked-out repository'
+# The fetch never prompts and stops after 300 seconds where a working timeout is on PATH.
+GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT
+fetch() {
+    if timeout 5 true >/dev/null 2>&1; then
+        timeout 300 git fetch --depth 1 origin "$base"
+    else
+        git fetch --depth 1 origin "$base"
+    fi </dev/null >/dev/null 2>&1
+}
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-    if ! git fetch --depth 1 origin "$base" >/dev/null 2>&1 || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    if ! fetch || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
         die 'the base commit of the pull request is not in the checkout and cannot be fetched; check out with fetch-depth: 2'
     fi
 fi
 # Require a fresh destination: no stale copies or pre-existing symlinks are reused.
 mkdir "$dir" 2>/dev/null || die 'cannot create a new base directory'
 scratch=$(mktemp -d "$dir/.extract.XXXXXX") || die 'cannot prepare base extraction'
-trap 'rm -rf "$scratch"' 0
+# Every failure exits 2, also that of a command without its own message.
+trap 'status=$?; rm -rf "$scratch"; [ "$status" -eq 0 ] || exit 2' 0
 trap 'exit 2' HUP INT TERM
 set -- .secruna/scan.yaml .secruna/rules/
 [ -z "$baseline" ] || set -- "$@" "$baseline"
@@ -58,8 +74,8 @@ set -- .secruna/scan.yaml .secruna/rules/
 # shellcheck disable=SC2016 # the worker program is single-quoted on purpose: only its own sh expands it
 xargs -0 sh -c '
     set -eu
-    dir=$1 entries=$2 baseline=$3
-    shift 3
+    dir=$1 entries=$2 baseline=$3 char=$4 unsafe=$5
+    shift 5
     tab=$(printf "\t")
     for record do
         meta=${record%%"$tab"*}
@@ -74,10 +90,11 @@ xargs -0 sh -c '
         .secruna/rules/*) [ -n "$meta" ] || continue ;;
         *) continue ;;
         esac
-        case $name in /*|*\\*|*:*|*/../*|*/./*|*//*|*/|*"
-"*) exit 2 ;; esac
+        case $name in /*|*\\*|*:*|*/../*|*/./*|*//*|*/) exit 2 ;; esac
         [ "${#name}" -le 1024 ] || exit 2
-        if printf "%s" "$name" | grep -q "[[:cntrl:]]"; then exit 2; fi
+        hex=$(printf "%s" "$name" | od -An -v -tx1 | tr -d " \n")
+        printf "%s\n" "$hex" | grep -Eqx "$char+" || exit 2
+        if printf "%s\n" "$hex" | grep -Eq "^$char*($unsafe)"; then exit 2; fi
         case $name in .secruna/rules/*)
             slashes=$(printf "%s" "$name" | tr -cd /)
             [ "${#slashes}" -le 32 ] || exit 2
@@ -94,7 +111,7 @@ xargs -0 sh -c '
         escaped=$(printf "%s" "$name" | sed "s/\\\\/\\\\\\\\/g;s/\"/\\\\\"/g")
         printf "{\"path\":\"%s\",\"present\":true},\n" "$escaped" >> "$entries"
     done
-' sh "$dir" "$scratch/entries" "$baseline" < "$scratch/tree" || die 'cannot read the base scan configuration within its limits'
+' sh "$dir" "$scratch/entries" "$baseline" "$char" "$unsafe" < "$scratch/tree" || die 'cannot read the base scan configuration within its limits'
 # Explicit absent entries are essential even when the base has no .secruna directory.
 set -- .secruna/scan.yaml
 [ -z "$baseline" ] || [ "$baseline" = .secruna/scan.yaml ] || set -- "$@" "$baseline"

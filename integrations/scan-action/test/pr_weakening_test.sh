@@ -97,7 +97,8 @@ run() {
 step() { sed -n "s/^$1"$'\t'"//p" "$steps"; }
 # member NAME: the lines of the top-level array NAME of the JSON result (indent two).
 member() { awk -v k="  \"$1\": [" 'index($0, k) == 1 { on = 1; next } on && /^  []}]/ { exit } on' "$json"; }
-in_member() { member "$1" | grep -qF -- "$2"; } # in_member NAME TEXT
+# No pipe into grep -q: its early exit can kill member, which pipefail reports as "not found".
+in_member() { [[ $(member "$1") == *"$2"* ]]; } # in_member NAME TEXT
 # shellcheck disable=SC2317,SC2329 # invoked indirectly as the condition of check
 not_in_member() { ! in_member "$1" "$2"; }
 # Match the finding itself, not a rule_id nested in related findings.
@@ -254,6 +255,11 @@ check "no base sha: secruna did not run" [ ! -e "$json" ]
 run pr-missing-base pull_request 0123456789abcdef0123456789abcdef01234567
 check "missing base commit: the Scan step exits 2" [ "$(step Scan)" = 2 ]
 check "missing base commit: secruna did not run" [ ! -e "$json" ]
+
+# A baseline input that names no file is refused, never read as "no baseline".
+run pr-empty-baseline pull_request "$base" baseline=./
+check "baseline ./: the Scan step exits 2" [ "$(step Scan)" = 2 ]
+check "baseline ./: secruna did not run" [ ! -e "$json" ]
 
 if [[ $failed -ne 0 ]]; then
 	printf 'pr_weakening_test: FAILED\n'
