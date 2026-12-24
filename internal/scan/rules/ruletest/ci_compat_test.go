@@ -24,7 +24,11 @@ func TestCICompatibility(t *testing.T) {
 	// SCN-608 v2 to low confidence (60.0% baseline) and add a boolean-check TN.
 	// Version 3 corrects fixture provenance; only rule_version changes in
 	// the rendered results, with matching and confidence unchanged.
-	const want = "7668f489989dfd2a625cc36c66678ea5f8f90e59d5b4cc25699ba383f3aa4cab"
+	// SCN-601 gives id_token_write null, not false, for Unknown permissions
+	// (tp-3-unknown, tp-6-widened); no other byte changes.
+	// SCN-601 v2 adds the combination with SCN-602 and its fixture; the results
+	// of the other fixtures change in rule_version only.
+	const want = "6c9636f57be54976ec1060d99613bade4c355933787adbbbca18b97eef3e05da"
 	digest := sha256.New()
 	count := 0
 	for _, r := range set {

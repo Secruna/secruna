@@ -61,6 +61,38 @@ func TestRunGHAExposure(t *testing.T) {
 	t.Fatal("missing SCN-601")
 }
 
+// TestScanGHAExposureGateCase: the case gate-present of a detector hit is
+// applied once, so the finding is high with exactly one modifier.
+func TestScanGHAExposureGateCase(t *testing.T) {
+	const workflow = "on: issue_comment\njobs:\n  audit:\n    permissions: {contents: write}\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+	root := t.TempDir()
+	dir := filepath.Join(root, ".github", "workflows")
+	for _, d := range []string{filepath.Join(root, ".git"), dir} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.yml"), []byte(workflow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := slices.DeleteFunc(accessRuleSet(t), func(r *rules.Rule) bool { return r.ID != "SCN-601" })
+	res, err := Scan(t.Context(), Options{Paths: []string{root}, Rules: set})
+	if err != nil || len(res.NotAssessed) != 0 || len(res.Findings) != 1 {
+		t.Fatalf("findings=%d not assessed=%v err=%v", len(res.Findings), res.NotAssessed, err)
+	}
+	f := res.Findings[0]
+	var ev struct {
+		Mods []Modifier `json:"severity_modifiers"`
+	}
+	if err := json.Unmarshal(f.Evidence, &ev); err != nil {
+		t.Fatal(err)
+	}
+	want := []Modifier{{Modifier: "case:gate-present", From: "critical", To: "high", Note: "An access gate limits who can trigger the agent."}}
+	if diff := cmp.Diff(want, ev.Mods); diff != "" || f.Severity != "high" || f.Confidence != "high" {
+		t.Errorf("severity=%s confidence=%s, modifiers (-want +got):\n%s", f.Severity, f.Confidence, diff)
+	}
+}
+
 // TestRunRuleSeverityCaseNeedsKnownGitState shows stage 5 on SCN-501: the
 // case "tracked" raises high to critical only when git_tracked is true; when
 // the git state is unknown (no index reader yet) or false, the case does not
@@ -260,13 +292,14 @@ func TestAccessProduction(t *testing.T) {
 	}
 	var selected []*rules.Rule
 	for _, r := range set {
-		if r.ID == "SCN-601" || r.ID == "SCN-603" || r.ID == "SCN-605" {
+		if slices.Contains([]string{"SCN-601", "SCN-602", "SCN-603", "SCN-605"}, r.ID) {
 			selected = append(selected, r)
 		}
 	}
 	widen := "uses: anthropics/claude-code-action@v1\n        with: {allowed_non_write_users: '*'}"
 	actionStep := "uses: anthropics/claude-code-action@v1\n        with: {claude_args: --dangerously-skip-permissions}"
 	run := "run: codex exec --dangerously-bypass-approvals-and-sandbox"
+	checkout := "uses: actions/checkout@v4\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n      - uses: anthropics/claude-code-action@v1"
 	workflow := func(trigger, perms, step string) string {
 		return "on: " + trigger + "\njobs:\n  audit:\n    permissions: " + perms + "\n    steps:\n      - " + step + "\n"
 	}
@@ -285,6 +318,8 @@ func TestAccessProduction(t *testing.T) {
 		{"trusted", map[string]string{"a.yml": workflow("push", "{contents: read}", actionStep), "b.yml": workflow("push", "{contents: read}", run)}, []string{"SCN-605:medium", "SCN-605:medium"}, false},
 		{"jobs", map[string]string{"a.yml": workflow("issue_comment", "{contents: write}", "uses: anthropics/claude-code-action@v1") + "  separate:\n    permissions: {contents: read}\n    steps:\n      - " + run + "\n"}, []string{"SCN-601:high", "SCN-605:high"}, false},
 		{"workflows", map[string]string{"a.yml": workflow("issue_comment", "{contents: write}", "uses: anthropics/claude-code-action@v1"), "b.yml": workflow("push", "{contents: read}", run)}, []string{"SCN-601:high", "SCN-605:medium"}, false},
+		{"checkout", map[string]string{"a.yml": workflow("pull_request_target", "{contents: write}", checkout)}, []string{"SCN-601:critical", "SCN-602:critical"}, true},
+		{"checkout-jobs", map[string]string{"a.yml": workflow("pull_request_target", "{contents: read}", checkout) + "  separate:\n    permissions: {contents: write}\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"}, []string{"SCN-601:high", "SCN-602:critical"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

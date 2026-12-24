@@ -245,6 +245,9 @@ func TestDetectorRegistry(t *testing.T) {
 	if d := diff([]string{"azure_agent_exposure", "azure_bypass", "azure_job_token", "azure_logging_commands", "azure_secret_exposure", "azure_unpinned", "azure_untrusted_fetch", "azure_untrusted_text", "bitbucket_bypass", "bitbucket_oidc", "bitbucket_secret_exposure", "bitbucket_unpinned", "bitbucket_untrusted_fetch", "bitbucket_untrusted_text", "circleci_bypass", "circleci_oidc", "circleci_secret_exposure", "circleci_unpinned", "circleci_untrusted_fetch", "circleci_untrusted_text", "client_version_advisory", "config_changed", "feed_match", "gha_agent_exposure", "gha_secret_exposure", "gha_untrusted_checkout", "gha_untrusted_interpolation", "gitlab_agent_bypass", "gitlab_agent_exposure", "gitlab_agent_unpinned", "gitlab_id_token", "gitlab_secret_exposure", "gitlab_untrusted_fetch", "gitlab_untrusted_text", "lock_drift", "mcp_shadowing", "mcp_tool_text"}, BuiltinDetectors().Names()); d != "" {
 		t.Errorf("BuiltinDetectors (want, got):\n%s", d)
 	}
+	if _, err := NewDetectors(builtinDetectors()...); err != nil {
+		t.Errorf("the built-in detectors are not a valid table: %v", err)
+	}
 	if d := diff(BuiltinListNames(), BuiltinRegistry().Lists); d != "" {
 		t.Errorf("BuiltinRegistry lists (want, got):\n%s", d)
 	}

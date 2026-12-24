@@ -32,47 +32,58 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 	return set, nil
 }
 
-// BuiltinDetectors returns the static detectors of this binary (§4.9).
+// builtinDetectors lists the static detectors of this binary (§4.9).
+func builtinDetectors() []Detector {
+	return []Detector{
+		AzureAgentExposure{},
+		AzureBypass{},
+		AzureJobToken{},
+		azureLogging{},
+		AzureSecretExposure{},
+		AzureUnpinned{},
+		AzureUntrustedFetch{},
+		AzureUntrustedText{},
+		BitbucketBypass{},
+		BitbucketOIDC{},
+		BitbucketSecretExposure{},
+		BitbucketUnpinned{},
+		BitbucketUntrustedFetch{},
+		BitbucketUntrustedText{},
+		CircleCIBypass{},
+		CircleCIOIDC{},
+		CircleCISecretExposure{},
+		CircleCIUnpinned{},
+		CircleCIUntrustedFetch{},
+		CircleCIUntrustedText{},
+		ClientVersionAdvisory{},
+		ConfigChanged{},
+		KnownBadFeed{},
+		ghaExposure{},
+		GHASecretExposure{},
+		GHAUntrustedCheckout{},
+		GHAInterpolation{},
+		GitLabAgentBypass{},
+		GitLabAgentExposure{},
+		GitLabAgentUnpinned{},
+		GitLabIDToken{},
+		GitLabSecretExposure{},
+		GitLabUntrustedFetch{},
+		GitLabUntrustedText{},
+		LockDriftDetector{},
+		MCPShadowing{},
+		MCPToolText{},
+	}
+}
+
+// BuiltinDetectors returns the table of the static detectors of this binary
+// (§4.9). A list that NewDetectors refuses gives the zero Detectors, so every
+// detector rule fails its load-time check (TestDetectorRegistry).
 func BuiltinDetectors() Detectors {
-	return Detectors{byName: map[string]Detector{
-		"azure_agent_exposure":        AzureAgentExposure{},
-		"azure_job_token":             AzureJobToken{},
-		"azure_logging_commands":      azureLogging{},
-		"azure_secret_exposure":       AzureSecretExposure{},
-		"azure_untrusted_fetch":       AzureUntrustedFetch{},
-		"azure_untrusted_text":        AzureUntrustedText{},
-		"bitbucket_bypass":            BitbucketBypass{},
-		"bitbucket_oidc":              BitbucketOIDC{},
-		"bitbucket_secret_exposure":   BitbucketSecretExposure{},
-		"bitbucket_unpinned":          BitbucketUnpinned{},
-		"bitbucket_untrusted_fetch":   BitbucketUntrustedFetch{},
-		"bitbucket_untrusted_text":    BitbucketUntrustedText{},
-		"circleci_bypass":             CircleCIBypass{},
-		"circleci_oidc":               CircleCIOIDC{},
-		"circleci_secret_exposure":    CircleCISecretExposure{},
-		"circleci_unpinned":           CircleCIUnpinned{},
-		"circleci_untrusted_fetch":    CircleCIUntrustedFetch{},
-		"circleci_untrusted_text":     CircleCIUntrustedText{},
-		"client_version_advisory":     ClientVersionAdvisory{},
-		"config_changed":              ConfigChanged{},
-		"feed_match":                  KnownBadFeed{},
-		"gha_agent_exposure":          ghaExposure{},
-		"gha_secret_exposure":         GHASecretExposure{},
-		"gha_untrusted_checkout":      GHAUntrustedCheckout{},
-		"gha_untrusted_interpolation": GHAInterpolation{},
-		"azure_bypass":                AzureBypass{},
-		"azure_unpinned":              AzureUnpinned{},
-		"gitlab_agent_bypass":         GitLabAgentBypass{},
-		"gitlab_agent_exposure":       GitLabAgentExposure{},
-		"gitlab_agent_unpinned":       GitLabAgentUnpinned{},
-		"gitlab_id_token":             GitLabIDToken{},
-		"gitlab_secret_exposure":      GitLabSecretExposure{},
-		"gitlab_untrusted_fetch":      GitLabUntrustedFetch{},
-		"gitlab_untrusted_text":       GitLabUntrustedText{},
-		"lock_drift":                  LockDriftDetector{},
-		"mcp_shadowing":               MCPShadowing{},
-		"mcp_tool_text":               MCPToolText{},
-	}}
+	set, err := NewDetectors(builtinDetectors()...)
+	if err != nil {
+		return Detectors{}
+	}
+	return set
 }
 
 // BuiltinLists returns the embedded data lists as detectors read them

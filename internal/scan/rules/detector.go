@@ -366,7 +366,8 @@ func (p *Plan) evaluateDetector(ctx context.Context, u Unit, env Env) PlanResult
 	x := DetectorRunner{Detectors: BuiltinDetectors(), Lists: BuiltinLists()}
 	r := x.RunUnit(ctx, []*Plan{p}, du)
 	out := PlanResult{Diagnostics: r.Diagnostics}
-	nodes := slices.Clone(u.Nodes)
+	// h.Subject counts in the order of the index the detector was given.
+	nodes := du.Nodes.Nodes()
 	if u.UserNodes != nil {
 		nodes = append(nodes, u.UserNodes.Nodes()...)
 	}

@@ -1035,7 +1035,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		if MissingJobGroup(ev.Hits[i].Node) {
 			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
 		}
-		applyCases(r, ev.Hits[i], ru, &f)
+		// Score applies the cases of a detector hit itself.
 		if d := ev.Hits[i].Detector; d != nil {
 			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
 				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
@@ -1049,6 +1049,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 			continue
 		}
 
+		applyCases(r, ev.Hits[i], ru, &f)
 		out = append(out, Scored{Finding: f, rule: r, group: group})
 	}
 

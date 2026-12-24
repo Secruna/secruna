@@ -425,7 +425,14 @@ func evidence(fields map[string]rules.Evidence, raw Raw) (map[string]any, error)
 		e := fields[name]
 		v, err := source(e.From, raw)
 		if e.From == "detector" && raw.Hit.Detector != nil {
-			v, err = raw.Hit.Detector.Evidence[name], nil
+			// An Unknown field is null; one the detector did not supply is a
+			// broken contract between the rule and the detector.
+			var supplied bool
+			if v, supplied = raw.Hit.Detector.Evidence[name]; supplied {
+				err = nil
+			} else {
+				err = fmt.Errorf("%w: field not supplied by the detector", ErrEvidence)
+			}
 		}
 		if err == nil {
 			out[name], err = apply(e.Fn, v, cmp.Or(e.MaxLength, maxEvidence))
