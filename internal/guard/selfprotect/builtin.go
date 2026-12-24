@@ -208,12 +208,39 @@ func Builtin(h Host) (*policy.Document, error) {
 			}
 			doc.Rules[i].When.Program = progs
 		case RuleIntrospect:
-			doc.Rules[i].When.PathGlob = []string{
-				home + "/policy.yaml", home + "/exceptions.yaml", home + "/config.yaml", home + "/state/compiled/**", home + "/events/**",
+			system, err := systemPolicies(h)
+			if err != nil {
+				return nil, err
 			}
+			doc.Rules[i].When.PathGlob = append([]string{
+				home + "/policy.yaml", home + "/exceptions.yaml", home + "/config.yaml", home + "/state/compiled/**", home + "/events/**",
+			}, system...)
 		}
 	}
 	return doc, nil
+}
+
+// systemPolicies returns the globs of the system policy file (guard-runtime §10.1) of h: on
+// Windows below the default program-data directory and the host's own.
+func systemPolicies(h Host) ([]string, error) {
+	dirs := []string{"/etc/secruna"}
+	if h.OS == "windows" {
+		dirs = []string{"C:/ProgramData/Secruna"}
+		if v := h.Env["ProgramData"]; v != "" {
+			dirs = append(dirs, v+"/Secruna")
+		}
+	}
+	var out []string
+	for _, dir := range dirs {
+		lit, err := h.literal(dir)
+		if err != nil {
+			return nil, err
+		}
+		if glob := lit + "/policy.yaml"; !slices.Contains(out, glob) {
+			out = append(out, glob)
+		}
+	}
+	return out, nil
 }
 
 // Embedded returns the built-in layer of h with the protected set of h as its scope guard
