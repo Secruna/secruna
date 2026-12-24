@@ -257,3 +257,43 @@ func TestModelUnitKeepsCrossFileHooks(t *testing.T) {
 		t.Fatalf("shared-client hook context lost: %v", hooks)
 	}
 }
+
+// Hooks are modelled with their file, under that file's own parse budget, so
+// one slow file cannot use up the budget of the others. The one fact a hook
+// needs from another file, that the repository configures Copilot, still
+// reaches it.
+func TestCandidateModelsHoldTheHooksOfTheirFile(t *testing.T) {
+	p := newPool()
+	defer p.close()
+	hook := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo example"}]}]}}`
+	ui := parse.UnitInput{ID: "local/acme", Kind: "repository", Files: []parse.FileInput{
+		{Path: ".claude/settings.json", Client: "claude-code", Scope: "project", Format: "json", Settings: true, Parsed: true, Data: []byte(hook)},
+		{Path: ".claude/settings.local.json", Client: "claude-code", Scope: "local", Format: "json", Settings: true, Parsed: true, Data: []byte(`{"hooks":[]}`)},
+		{Path: ".github/copilot/agents/example.agent.md", Client: "copilot", Scope: "project", Format: "markdown", Parsed: true, Data: []byte("# Example\n")},
+	}}
+	got, err := candidateModels(t.Context(), p, ui, make([]walked, len(ui.Files)), mcpid.Context{}, parse.TrustEnv{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks, unparsed []string
+	for i, m := range got {
+		for _, produced := range m {
+			for _, n := range produced.Nodes {
+				if n.Kind == parse.KindHook {
+					hooks = append(hooks, fmt.Sprintf("%d %s %v", i, n.File, n.AlsoReadBy))
+				}
+			}
+			for _, u := range produced.Unparsed {
+				if slices.Contains(u.Kinds, parse.KindHook) {
+					unparsed = append(unparsed, fmt.Sprintf("%d %s", i, u.Path))
+				}
+			}
+		}
+	}
+	if diff := cmp.Diff([]string{"0 .claude/settings.json [copilot]"}, hooks); diff != "" {
+		t.Errorf("hook nodes by candidate (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"1 .claude/settings.local.json"}, unparsed); diff != "" {
+		t.Errorf("unparsed hooks by candidate (-want +got):\n%s", diff)
+	}
+}

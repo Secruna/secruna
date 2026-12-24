@@ -637,19 +637,14 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 		})
 	}
 
-	// Hooks inspect other files to detect shared-client consumption; commands
-	// may follow scripts and consume nodes from multiple files. Keep those
-	// unit-wide phases together, still on the shared parser pool. The nodes
+	// Commands may follow scripts and consume nodes from multiple files. Keep
+	// that unit-wide phase together, still on the shared parser pool. The nodes
 	// enter the unit phase by phase, as one pass over the whole unit produces
 	// them: evidence and hit order inside a rule may follow node order.
 	err = parsers.run(ctx, 1, func(int) error {
 		pctx, cancel := parse.WithParseBudget(ctx)
 		defer cancel()
-		hooks := parse.ModelHooks(pctx, ui)
 		for phase := range phaseCount {
-			if phase == phaseDocs {
-				add(hooks)
-			}
 			for _, c := range candidates {
 				add(c[phase])
 			}

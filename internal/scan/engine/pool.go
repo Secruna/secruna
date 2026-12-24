@@ -116,6 +116,7 @@ const (
 	phaseFile = iota
 	phasePermissions
 	phaseMCP
+	phaseHooks
 	phaseDocs
 	phaseEnv
 	phaseTrust
@@ -133,6 +134,14 @@ type candidateModel [phaseCount]parse.Produced
 // queueing and other candidates do not consume that file's parse budget.
 func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files []walked, ids mcpid.Context, trust parse.TrustEnv, read func(string, int64) ([]byte, error)) ([]candidateModel, error) {
 	out := make([]candidateModel, len(ui.Files))
+	// A hook of a Claude Code settings file is also read by Copilot when the
+	// repository has a Copilot configuration. That is the only fact about
+	// other files ModelHooks uses, and it reads the path alone: an entry
+	// without a format defines no hook and is not parsed.
+	var copilot []parse.FileInput
+	if i := slices.IndexFunc(ui.Files, func(f parse.FileInput) bool { return strings.HasPrefix(f.Path, ".github/copilot/") }); i >= 0 {
+		copilot = []parse.FileInput{{Path: ui.Files[i].Path}}
+	}
 	err := p.run(ctx, len(ui.Files), func(i int) error {
 		pctx, cancel := parse.WithParseBudget(ctx)
 		defer cancel()
@@ -149,6 +158,9 @@ func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files
 		if fi.Parsed && slices.Contains(files[i].row.Nodes, parse.KindMCPServer) {
 			m[phaseMCP] = parse.ModelMCPServers(pctx, one, fi, ids)
 		}
+		hooks := one
+		hooks.Files = append([]parse.FileInput{fi}, copilot...)
+		m[phaseHooks] = parse.ModelHooks(pctx, hooks)
 		m[phaseDocs] = parse.ModelDocs(pctx, one)
 		m[phaseEnv] = parse.ModelEnv(pctx, one)
 		// These producers iterate independently over files; trust probes come
