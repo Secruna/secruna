@@ -444,6 +444,14 @@ check "control: on a runner the digest is appended" grep -qE '^[0-9a-f]{64}  sec
 
 check "workload identity upload permission and flags" bash "$here/workload_test.sh"
 
+# 12. A pull request cannot weaken the scan that checks it. The workflows run this file only, so the
+# security test runs from here; it needs jq and a binary without a suffix, so not on Windows.
+if [[ $exe == *.exe ]]; then
+	printf 'not run on Windows: pr_weakening_test.sh\n'
+else
+	check "a pull request cannot weaken the scan (pr_weakening_test.sh)" bash "$here/pr_weakening_test.sh" "$real"
+fi
+
 if [[ $failed -ne 0 ]]; then
 	printf 'scan_test: FAILED\n'
 	exit 1

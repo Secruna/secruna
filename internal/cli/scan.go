@@ -79,10 +79,11 @@ const maxConfigChanged = 202
 const maxConfigChangedPath = 1024
 
 // repoRelative reports whether p is a clean, repository-relative path in
-// slash form: not empty, not absolute, no .. segment, no control, format
-// (bidi, zero-width, tag) or line or paragraph separator character.
+// slash form: not empty, not the root itself, not absolute, no .. segment,
+// no control, format (bidi, zero-width, tag) or line or paragraph separator
+// character.
 func repoRelative(p string) bool {
-	return p != "" && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
+	return p != "" && p != "." && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
 		!strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\\:") && p != ".." && !strings.HasPrefix(p, "../") &&
 		!strings.ContainsFunc(p, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) })
 }
@@ -457,7 +458,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			return sc, internalError(stderr, "the scan did not complete")
 		}
 
-		if code := suppress(ctx, sf, "", today, &r, &sc, stderr); code != ExitOK {
+		if code := suppress(ctx, sf, discover.Unit{}, today, &r, &sc, stderr); code != ExitOK {
 			return sc, code
 		}
 
@@ -552,7 +553,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			r.NotAssessed = append(r.NotAssessed, schema.NotAssessed{RuleID: s.Rule, Unit: u.ID, Reason: s.Reason})
 		}
 
-		if code := suppress(ctx, sf, u.Root, today, &r, &sc, stderr); code != ExitOK {
+		if code := suppress(ctx, sf, u, today, &r, &sc, stderr); code != ExitOK {
 			return sc, code
 		}
 
@@ -781,15 +782,17 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	return sel, walk, ExitOK
 }
 
-// suppress applies the suppressions of the unit at root ("" for no
+// suppress applies the suppressions of the repository unit u (zero for no
 // repository) to r and keeps the suppressed findings in sc (scan-engine
-// §7.1, FR-1.11): those of --config when it is given, else those of
-// <root>/.secruna/scan.yaml unless --ignore-repo-config. The source of a
+// §7.1, FR-1.11): those of --config, for every unit, when it is given, else
+// those of <root>/.secruna/scan.yaml, for the findings of u only, unless
+// --ignore-repo-config: with --scope all, r also holds the findings of the
+// user unit, which a repository must not hide. The source of a
 // --config entry is the literal "--config", so that no host path enters the
 // result. An invalid entry exits 2; an unreadable file exits 3, and nothing
 // is suppressed then.
-func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.Result, sc *scanned, stderr io.Writer) int {
-	files := baseline.Files{IgnoreRepoConfig: sf.ignoreRepoConf || root == ""}
+func suppress(ctx context.Context, sf *scanFlags, u discover.Unit, today string, r *engine.Result, sc *scanned, stderr io.Writer) int {
+	files := baseline.Files{IgnoreRepoConfig: sf.ignoreRepoConf || u.Root == ""}
 
 	var err error
 
@@ -803,7 +806,7 @@ func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.
 		files.ConfigName = "--config"
 		files.Config, err = readScanConfig(ctx, sf.config)
 	case !files.IgnoreRepoConfig:
-		files.Repo, err = readScanConfig(ctx, filepath.Join(root, filepath.FromSlash(baseline.RepoConfigPath)))
+		files.Repo, err = readScanConfig(ctx, filepath.Join(u.Root, filepath.FromSlash(baseline.RepoConfigPath)))
 		if errors.Is(err, fs.ErrNotExist) {
 			files.Repo, err = nil, nil
 		}
@@ -828,12 +831,26 @@ func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.
 		return ExitOK
 	}
 
-	out, err := baseline.Apply(r.Findings, entries, today)
+	var others []schema.Finding
+
+	own := r.Findings
+	if sf.prBase != nil || sf.config == "" {
+		own = nil
+		for _, f := range r.Findings {
+			if f.Unit == u.ID {
+				own = append(own, f)
+			} else {
+				others = append(others, f)
+			}
+		}
+	}
+
+	out, err := baseline.Apply(own, entries, today)
 	if err != nil {
 		return internalError(stderr, "the suppressions cannot be applied")
 	}
 
-	r.Findings = out.Findings
+	r.Findings = append(out.Findings, others...)
 	r.Diagnostics = append(r.Diagnostics, out.Diagnostics...)
 	sc.suppressed = append(sc.suppressed, out.Suppressed...)
 
