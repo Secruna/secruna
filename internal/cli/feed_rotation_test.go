@@ -173,6 +173,66 @@ func feedRotationCommands(t *testing.T, secrunaHome string) {
 	}
 }
 
+// TestUnusableFeedKeyState: a kept feed key set that does not verify stops the scan before any report is written, and
+// feed status, with exit 3 (falling back to the embedded keys could accept a revoked key). The message names the file
+// by its documented location and never prints the path or the content.
+func TestUnusableFeedKeyState(t *testing.T) {
+	v := rotationVectors(t)["rotate-new-key"]
+
+	root, err := sign.ParseKeySet([]byte(v.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env, err := sign.ParseEnvelope([]byte(v.InUse))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := sign.CertifyFeedKeys(root, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("SECRUNA_HOME", home)
+
+	state := filepath.Join(home, filepath.FromSlash(feed.StateFile))
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(state, []byte(`{"marker":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.WithValue(t.Context(), feedInputsKey{}, feedInputs{
+		keys:  func() (*sign.FeedKeys, error) { return keys, nil },
+		clock: func() time.Time { return time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC) },
+	})
+
+	for _, args := range [][]string{{"scan", repo, "--scope", "repo", "--format", "json"}, {"feed", "status"}} {
+		var out, errs bytes.Buffer
+
+		code := Run(ctx, args, &out, &errs, Build{Version: "0.1.0"})
+		if code != ExitInternal || out.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q; want exit %d and no output", args[0], code, &out, ExitInternal)
+		}
+
+		if got := errs.String(); !strings.Contains(got, "the feed key set kept in $SECRUNA_HOME/feed/state.json does not verify") ||
+			strings.Contains(got, home) || strings.Contains(got, "marker") {
+			t.Errorf("%s: stderr %q; want the reason without the path or the content", args[0], got)
+		}
+	}
+}
+
 type rotationVector struct {
 	ID    string `json:"id"`
 	Root  string `json:"root"`

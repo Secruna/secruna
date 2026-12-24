@@ -366,7 +366,18 @@ func TestScanReportsTheFeed(t *testing.T) {
 				t.Errorf("tool.feed %s, feed_stale %v; want %s, %v", o.feed, o.staleDiag, tc.feed, tc.stale)
 			}
 
+			// The diagnostic and the warning line say the same; only the diagnostic names the scan date.
+			line := "the known-bad feed was published on " + tc.date + ", more than 30 days before the scan date%s; " +
+				"it is still applied, but servers listed since then are not matched."
+			if got := strings.Contains(o.stderr, "feed_stale: "+fmt.Sprintf(line, " "+tc.today)); got != tc.stale {
+				t.Errorf("feed_stale text on stderr %v, want %v:\n%s", got, tc.stale, o.stderr)
+			}
+
 			for name, text := range map[string]string{"table": o.table, "markdown": o.md} {
+				if got := strings.Contains(strings.Join(strings.Fields(text), " "), fmt.Sprintf(line, "")); got != tc.stale {
+					t.Errorf("%s: warning text %v, want %v:\n%s", name, got, tc.stale, text[:min(len(text), 500)])
+				}
+
 				header := "known-bad feed " + tc.date
 				if warned := strings.Contains(text, "more than 30 days"); warned != tc.stale || !strings.Contains(text, header) {
 					t.Errorf("%s: warning %v (want %v), header %q present %v:\n%s",

@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -92,6 +93,17 @@ func loadFeed(ctx context.Context, today string) (feed.Snapshot, []schema.Diagno
 	}
 
 	return s, diags, nil
+}
+
+// feedFailure is the message for an error of loadFeed. A kept key set that does not verify is named by its
+// documented location, because the user can act on it; the message never carries the path or the content.
+func feedFailure(err error) string {
+	const what = "the known-bad feed cannot be selected"
+	if errors.Is(err, feed.ErrState) {
+		return what + ": the feed key set kept in $SECRUNA_HOME/" + feed.StateFile + " does not verify"
+	}
+
+	return what
 }
 
 // reportFeed is tool.feed of the result for the snapshot. The development fallback has no stale member.
@@ -188,7 +200,7 @@ func feedUpdate(ctx context.Context, update func(context.Context) (feed.UpdateRe
 func feedStatus(ctx context.Context, today string, stdout, stderr io.Writer) int {
 	s, diags, err := loadFeed(ctx, today)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secruna feed: internal error: the feed cannot be selected")
+		_, _ = fmt.Fprintln(stderr, "secruna feed: internal error: "+feedFailure(err))
 		return ExitInternal
 	}
 

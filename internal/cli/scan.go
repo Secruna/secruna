@@ -343,7 +343,7 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 
 	snap, feedDiags, err := loadFeed(ctx, start.Today)
 	if err != nil {
-		return internalError(stderr, "the known-bad feed cannot be selected")
+		return internalError(stderr, feedFailure(err))
 	}
 
 	sc, code := scanUnits(ctx, sf, all, rulesFeed(snap), start.Today, stderr)

@@ -12,7 +12,8 @@
 // v0.1: one HTTPS GET of the latest release feed from github.com, redirects only to github.com,
 // objects.githubusercontent.com and release-assets.githubusercontent.com, verified as in selection before
 // anything is written, no downgrade, atomic write to $SECRUNA_HOME/feed/feed.dsse.json. Only the feed update
-// command calls it; secruna scan never does. The replay state of §8.8 step 4 is not implemented yet.
+// command calls it; secruna scan never does. The highest accepted feed_version (§8.8 step 4) is
+// not kept yet: Update compares with the feeds that are present.
 //
 // Design notes (private): scan-engine §8.8.
 package feed
