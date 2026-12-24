@@ -6,9 +6,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +183,121 @@ func TestImportWritesPayloadsFromTranscripts(t *testing.T) {
 
 	if diff := cmp.Diff(files, corpusFiles(t, out)); diff != "" {
 		t.Errorf("a second import changed the corpus (-first +second):\n%s", diff)
+	}
+}
+
+// TestImportTranscriptPermissionMode: a payload carries the permission mode that the transcript last
+// stated before the call, on a user record or a record of its own, and default before any.
+func TestImportTranscriptPermissionMode(t *testing.T) {
+	t.Parallel()
+
+	toolUse := func(id string) string {
+		return `{"type":"assistant","timestamp":"2026-11-02T09:15:00Z","sessionId":"s-1","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{"command":"ls"}}]}}`
+	}
+
+	transcripts, out := t.TempDir(), filepath.Join(t.TempDir(), "corpus")
+	writeCorpusTestFile(t, filepath.Join(transcripts, "a.jsonl"), strings.Join([]string{
+		toolUse("before"),
+		`{"type":"user","permissionMode":"acceptEdits","message":{"content":"go on"}}`,
+		toolUse("edits"),
+		`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`,
+		toolUse("still-edits"),
+		`{"type":"permission-mode","permissionMode":"plan","sessionId":"s-1"}`,
+		toolUse("plan"),
+	}, "\n"))
+	writeCorpusTestFile(t, filepath.Join(transcripts, "b.jsonl"), toolUse("other-session"))
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"import", "--from", "claude-transcripts", "--transcripts", transcripts, "--out", out}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	got := map[string]any{}
+
+	for _, f := range corpusFiles(t, out) {
+		p := readJSON(t, filepath.Join(out, f))
+		id, _ := p["tool_use_id"].(string)
+		got[id] = p["permission_mode"]
+	}
+
+	want := map[string]any{"before": "default", "edits": "acceptEdits", "still-edits": "acceptEdits", "plan": "plan", "other-session": "default"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("permission modes (-want +got):\n%s", diff)
+	}
+}
+
+// TestImportLineLimit: a line over maxImportLine ends its file, counted as skipped; the calls before
+// it and the other files are still imported.
+func TestImportLineLimit(t *testing.T) {
+	t.Parallel()
+
+	line := func(id string) string {
+		return `{"type":"assistant","timestamp":"2026-11-02T09:15:00Z","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{"command":"ls"}}]}}` + "\n"
+	}
+	logLine := func(id string) string {
+		return `{"type":"guard.decision","ts":"2026-11-05T10:00:00Z","client":"codex","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"` + id + `","mode":"observe","local":{"level":"full","args_redacted":"{}"}}` + "\n"
+	}
+	bomb := strings.Repeat("x", maxImportLine+1) + "\n"
+
+	in, out := t.TempDir(), t.TempDir()
+	writeCorpusTestFile(t, filepath.Join(in, "a.jsonl"), line("t-1")+bomb+line("t-2"))
+	writeCorpusTestFile(t, filepath.Join(in, "b.jsonl"), line("t-3"))
+
+	home := t.TempDir()
+	writeCorpusTestFile(t, filepath.Join(home, "events", "a.jsonl"), logLine("g-1")+bomb+logLine("g-2"))
+	writeCorpusTestFile(t, filepath.Join(home, "events", "b.jsonl"), logLine("g-3"))
+
+	w := &corpusWriter{dir: out, perClient: map[string]int{}}
+	if err := importTranscripts(in, w); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := importGuardLog(home, w); err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(map[string]int{"claude-code": 2, "codex": 2}, w.perClient); diff != "" || w.skipped != 2 {
+		t.Errorf("skipped %d, want 2; imported (-want +got):\n%s", w.skipped, diff)
+	}
+}
+
+// TestImportFileLimit: a source with more files than the limit is refused as such; one at the
+// limit is not.
+func TestImportFileLimit(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	for _, name := range []string{"a.jsonl", "b.jsonl", "c.jsonl"} {
+		writeCorpusTestFile(t, filepath.Join(root, "events", name), "")
+	}
+
+	for name, list := range map[string]func(string, int) ([]string, error){"transcripts": transcriptFiles, "guard log": guardLogFiles} {
+		if files, err := list(root, 3); err != nil || len(files) != 3 {
+			t.Errorf("%s at the limit: %d files, error %v", name, len(files), err)
+		}
+
+		if files, err := list(root, 2); !errors.Is(err, errTooManyFiles) || files != nil {
+			t.Errorf("%s over the limit: %d files, error %v", name, len(files), err)
+		}
+	}
+}
+
+// TestImportCorpusLimit: a full corpus takes no further payload.
+func TestImportCorpusLimit(t *testing.T) {
+	t.Parallel()
+
+	w := &corpusWriter{dir: t.TempDir(), perClient: map[string]int{}, seen: map[[2]string]bool{}}
+	for i := range maxImported {
+		w.seen[[2]string{"codex", strconv.Itoa(i)}] = true
+	}
+
+	ts := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	if err := w.emit("claude-code", "PreToolUse", ts, map[string]any{"tool_use_id": "one-more"}); err == nil {
+		t.Error("a payload over the corpus limit was accepted")
+	}
+
+	if n := len(corpusFiles(t, w.dir)); n != 0 {
+		t.Errorf("%d files written over the limit", n)
 	}
 }
 
