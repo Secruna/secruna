@@ -183,6 +183,7 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 		}
 	}
 	markLogin(s, segs)
+	markAgentRunners(s)
 	if sh.Dialect == "posix" {
 		markUnguardedEnv(s)
 		inner := encodedSegments(segs, strings.Contains(sh.Command, "|"))

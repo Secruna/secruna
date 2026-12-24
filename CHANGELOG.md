@@ -56,6 +56,9 @@ the currently pinned v1.0.1 does not include it.
 - HTML report: a page with text that looks like a secret and holds `+` or a quote, which the page spells as a character reference, is refused with exit code 3. Before, the last secret scan before writing did not see such text.
 - Shell classification: an argument, assignment value or redirection target in `$'…'` quoting is decoded before it is matched, so `cat $'\x2eenv'` gets the tag `credential_access` like `cat .env`. A string with an escape that shells read differently keeps its source text, and a program name in this quoting stays `unknown`.
 - Shell classification: the commands that `find` runs with `-exec`, `-execdir`, `-ok` and `-okdir` are classified like the body of `sh -c`, so `find . -exec git push ';'` is `publish` and no longer `unknown`. A `find` with such an action stays at least `unknown`.
+- `secruna guard`: the built-in rule `unguarded-agent` now also blocks a client that is started without hooks or permissions through a package runner (`npx`, `bunx`, `pnpx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bun x`) or as its installed script (`node …/node_modules/@anthropic-ai/claude-code/cli.js`), with the same flags and environment variables as for the client's own program. A plain run, an install or a view of the package is not matched. `npx -c '<command>'` is not read.
+- `secruna guard`: the built-in rule `guard-uninstall` now reads the pattern of `pkill`, and of `killall` with `-r` or `-m`, as a regular expression and blocks it when it selects a Guard process (`pkill secr`, `pkill -f 'secrun.*'`). A pattern that does not compile and an inverted selection are blocked too. A pattern built from a shell variable is not resolved.
+- `secruna guard` on Windows: a home directory, Guard home or installed file whose path holds `{` is protected under that name; before, the braces were read as a list of alternatives.
 
 ## [0.1.7] - 2026-12-22
 
