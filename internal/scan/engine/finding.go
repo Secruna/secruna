@@ -99,6 +99,9 @@ type Finding struct {
 	Fingerprint     string         `json:"fingerprint"`
 	commandSource   commandSource
 	commandPatterns []any
+	// runsScript is the tracked script that the originating command runs;
+	// followedScript is the script whose line an SCN-701 finding reports.
+	runsScript, followedScript string
 }
 
 // Origin is what the model builder knows about the source of a subject node
@@ -244,7 +247,7 @@ func draft(r *rules.Rule, raw Raw) (Finding, identity, error) {
 			f.Confidence = d.Confidence
 		}
 	}
-	f.commandSource, f.commandPatterns = commandProvenance(raw)
+	commandProvenance(&f, raw)
 	if b, ok := n.GitTracked.Bool(); ok {
 		f.GitTracked = &b
 	}
@@ -804,19 +807,31 @@ func normalSource(s commandSource) commandSource {
 }
 
 // commandProvenance carries invoked_by through Build, independently of the
-// rule's public evidence. Commands supplies patterns for hook/settings hits.
-func commandProvenance(raw Raw) (commandSource, []any) {
+// rule's public evidence. Commands supplies the patterns and the script of a
+// hit on another node: a hook, a settings key or an MCP entry.
+func commandProvenance(f *Finding, raw Raw) {
 	n := raw.Hit.Node
 	if n.Kind == "command" {
-		patterns, _ := n.Root().Get("dangerous_patterns")
-		values, _ := plain(patterns, maxEvidence).([]any)
-		return commandNodeSource(n), values
+		f.commandSource = commandNodeSource(n)
+		f.commandFacts(n)
+		return
 	}
 	s := commandSource{unit: n.Unit, client: n.Client, file: n.File}
 	switch n.Kind {
 	case "hook":
 		command, _ := n.Root().Get("command_line")
 		s.kind, s.line, s.column = "hook", command.Loc().Line, command.Loc().Col
+	case "mcp_server":
+		// An entry has a launch and a helper command; the rule decides which
+		// of them its finding is about.
+		s.kind, s.ref = "mcp_server", sourceString(n.Root(), "key")
+		if f.RuleID == "SCN-508" {
+			helpers, _ := n.Root().Get("helper_commands")
+			if len(helpers.Items()) == 0 || s.ref == "" {
+				return
+			}
+			s.kind, s.ref = "helper", s.ref+"/"+sourceString(helpers.Items()[0], "key")
+		}
 	case "settings":
 		s.ref = strings.TrimPrefix(raw.Hit.Pointer, "/doc")
 		switch {
@@ -827,23 +842,39 @@ func commandProvenance(raw Raw) (commandSource, []any) {
 		case strings.HasSuffix(s.ref, "/command") && strings.HasPrefix(s.ref, "/mcp_servers/"):
 			s.kind, s.ref = "mcp_server", strings.TrimSuffix(s.ref, "/command")
 		default:
-			return commandSource{}, nil
+			return
 		}
 	default:
-		return commandSource{}, nil
+		return
 	}
-	s = normalSource(s)
+	f.commandSource = normalSource(s)
+	if f.commandSource == (commandSource{}) {
+		return
+	}
 	for _, command := range raw.Commands {
 		if command.Kind != "command" || sourceString(command.Root(), "source_kind") == "followed_script" {
 			continue
 		}
-		if s != (commandSource{}) && s == commandNodeSource(command) {
-			patterns, _ := command.Root().Get("dangerous_patterns")
-			values, _ := plain(patterns, maxEvidence).([]any)
-			return s, values
+		if f.commandSource == commandNodeSource(command) {
+			f.commandFacts(command)
+			return
 		}
 	}
-	return s, nil
+}
+
+// commandFacts sets the patterns and the scripts of the command node n.
+func (f *Finding) commandFacts(n model.Node) {
+	root := n.Root()
+	patterns, _ := root.Get("dangerous_patterns")
+	f.commandPatterns, _ = plain(patterns, maxEvidence).([]any)
+	if sourceString(root, "source_kind") == "followed_script" {
+		f.followedScript = n.File
+		return
+	}
+	tracked, _ := root.Get("runs_tracked_script")
+	if runs, ok := tracked.Bool(); ok && runs {
+		f.runsScript = sourceString(root, "script_path")
+	}
 }
 
 func collectingRule(id string) bool {
@@ -855,8 +886,16 @@ func collectingRule(id string) bool {
 	}
 }
 
-func sameCommand(a, b Finding) bool {
-	return a.commandSource != (commandSource{}) && a.commandSource == b.commandSource
+// sameCommand reports whether the SCN-701 finding danger comes from the entry
+// that collector reports: the same command, or a line of the tracked script
+// that the entry runs. The model follows a script once per unit and names only
+// its first invoker, so every other invoker is matched by the script.
+func sameCommand(collector, danger Finding) bool {
+	if collector.commandSource == (commandSource{}) || danger.commandSource == (commandSource{}) {
+		return false
+	}
+	return collector.commandSource == danger.commandSource ||
+		(danger.followedScript != "" && collector.Unit == danger.Unit && collector.runsScript == danger.followedScript)
 }
 
 // linkCommandSources adds SCN-701's directional provenance and merges the
