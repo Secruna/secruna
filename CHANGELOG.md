@@ -17,6 +17,7 @@ the currently pinned v1.0.1 does not include it.
 ### Fixed
 
 - `secruna scan`: the unit id follows the git syntax of the `origin` url in `.git/config`: escapes, partly quoted values, continued lines, a key on the header line and a byte-order mark. Before, such a remote gave `local/<directory>` or the url of a continued line of another key.
+- `secruna scan --write-baseline` refuses to write a baseline larger than 4 MiB; before, it wrote a file that `--baseline` then refused.
 - `secruna scan` applies `walk.max_file_bytes` of the scan configuration; the CLI ignored it. A larger candidate is reported as `file_too_large` and its rules as not assessed. A `walk.exclude_paths` list over 256 entries or with a glob over 1024 bytes is reported as such, not as a malformed glob.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - `secruna scan`: `location.key` of a finding on a client settings value is the JSON pointer of the value in its file (`/permissions/defaultMode`); before, it started with `/doc`, which is not in the file. Fingerprints do not change, so baselines and suppressions keep matching.
