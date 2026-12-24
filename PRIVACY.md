@@ -110,13 +110,32 @@ device (`$SECRUNA_HOME/control/device.json` present). The host table above lists
 
 | Command | When | Requests |
 |---|---|---|
-| `secruna guard hook` | Only for an Ask that a policy rule routes to approvers | Signed `POST /v1/device/approvals` (the approval request: action fingerprint and bindings, rule, session and a redacted action summary; the first diff lines or the untruncated redacted values only when the rule opts in), then `GET /v1/device/approvals/{id}/wait` while the call is held and `POST /v1/device/approvals/{id}/consume` once approved. It also starts `secruna sync --background` when a sync is due |
+| `secruna guard hook` | Only for an Ask that a policy rule routes to approvers | Signed `POST /v1/device/approvals` (the approval request, fields below), then `GET /v1/device/approvals/{id}/wait` while the call is held and `POST /v1/device/approvals/{id}/consume` once approved (fields below). It also starts `secruna sync --background` when a sync is due |
 | `secruna guard doctor` | The Control check, run by a person | `GET /healthz` and a signed `GET /v1/device/membership` |
 | `secruna scan --upload` | After every scan, unless the run, a staged run or the scan upload setting turns it off (see the host table above); `--upload` sends the run in any case | Signed `POST /v1/device/scans`: the upload projection of the scan report (inventory, finding rule ids, severities, relative locations and titles, diagnostic codes) |
 
 `ci / egress` reads this table, refuses a host or URL in it, and traces each of these commands on a device that
-is not enrolled. No test records the requests of these three commands on an enrolled device yet:
-`TestControlRequestRecording` covers `login`, key refresh, `logout` and `sync` only.
+is not enrolled. For an enrolled device `TestEnrolledDeviceRequests` runs the device client of these three
+commands in process, not the commands themselves, on an injected transport, and fails on a request, a header or an
+approval field that this section does not list, and on a listed one that is not sent. `ci / egress-enrolled` traces
+the connections of `secruna scan` on an enrolled device. `TestControlRequestRecording` covers `login`, key refresh,
+`logout` and `sync`.
+
+The signed requests of these commands carry the headers `Signature`, `Signature-Input` (device id and creation
+time), `Content-Digest` and `User-Agent` (Secruna version, OS, architecture), with a body also `Content-Type`; the
+approval request and the scan upload add `Idempotency-Key`, the scan upload `Content-Encoding`. The health check is
+unsigned and has no body.
+
+The approval request body contains `action_fingerprint`, `fingerprint_version`, `bindings` (what the approval is
+bound to, each present only when it applies: the commit `git.head`, `git.remote_url`, `file.sha256` with the `path`
+and `sha256` of each file, `file.unbound`, the digest `env.sha256`, `mcp.launch_id`, `mcp.tool_hash`),
+`bindings_display` (`commit`, `remote`, `files` and the variable names `env_names`), `rule_id`, `route_group`,
+`policy_hash`, `bundle_version`, the rule's `reason`, `timeout_s`, `hold_s`, `grant_valid_s`, `two_person`,
+`allow_self_approval`, `session` (`mode`, `client`, `client_version`, `client_permission_mode`, `session_id`),
+`action` (`kind`, `native_tool`), `context` (`level`) and `local_event_id`.
+
+The consumption body contains `action_fingerprint`, `fingerprint_version`, `bindings_sha256`, `rule_id` and
+`local_event_id`.
 
 ### Introspection with `--allow-exec`
 

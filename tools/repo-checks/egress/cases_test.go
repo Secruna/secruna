@@ -6,6 +6,7 @@ package egress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -378,4 +379,43 @@ func egressJobProblems(workflow []byte) []string {
 		}
 	}
 	return problems
+}
+
+// The explain case explains an action in the fixture directory itself, whose
+// name the driver ends in a run of digits as here, and prints that directory.
+func TestExplainCaseRunsInTheFixtureDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secruna-egress-3141592653589793")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", filepath.Join(dir, "home"))
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("SECRUNA_HOME", filepath.Join(dir, "home", ".secruna"))
+	commands, err := cases("guard explain")
+	if err != nil || len(commands) != 1 {
+		t.Fatalf("%d explain cases, error %v; want 1", len(commands), err)
+	}
+	if slices.Contains(commands[0].args, "--repo") {
+		t.Error("the explain case names a directory other than the fixture's with --repo")
+	}
+	var out, errOut bytes.Buffer
+	args := append(slices.Clone(commands[0].args), "--format", "json")
+	if code := cli.Run(t.Context(), args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"}); code != 0 {
+		t.Fatalf("exit %d, want 0; stderr: %s", code, errOut.String())
+	}
+	var doc struct {
+		Action struct {
+			CWD string `json:"cwd"`
+		} `json:"action"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(doc.Action.CWD) != filepath.Base(dir) {
+		t.Errorf("explained directory %q, want %q", doc.Action.CWD, dir)
+	}
 }

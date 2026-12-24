@@ -218,6 +218,9 @@ tests:
     test: TestControlDestinationsRefuse
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestEnrolledDeviceRequests
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestGuardCaseEvidence
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress

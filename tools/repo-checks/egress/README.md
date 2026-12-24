@@ -57,8 +57,12 @@ malformed row, a row without a `METHOD /path` request and a host or URL anywhere
 the table are refused, so a destination other than the configured Control origin
 cannot be declared there. Each command of the table needs a host-table row that
 lists no host and, except for the hook, a scripted case with its flags
-(`coverControl`). The traced run uses a device that is not enrolled: the requests
-of an enrolled device to Control are not traced by this gate.
+(`coverControl`). The traced run uses a device that is not enrolled.
+`TestEnrolledDeviceRequests` runs the device client of the three commands of the
+table in process on an injected transport and requires exactly the requests, the
+headers and the approval fields that PRIVACY.md lists. It does not run the
+commands; the CI job `egress-enrolled` traces the connections of an enrolled
+`scan`, and no traced run covers `guard hook` or `guard doctor` on such a device.
 
 The local proxy records CONNECT authorities and returns 502 without forwarding.
 It keeps the first 32; one more fails the run. This exercises feed update's
@@ -98,10 +102,11 @@ These portable tests do not supply Linux runtime evidence.
 For a local run while Actions are unavailable, an authorized Linux operator can
 run `sh tools/repo-checks/egress/run-linux.sh` from the repository root. Prepare
 the pinned toolchain and module cache first; the script installs no tools.
-It requires `sudo`, `unshare`, `ip` and `strace`, builds the three binaries, and
-runs the same six checks as CI. Logs are left in `.cache/egress.log`,
-`.cache/egress-offline.log`, `.cache/leak.log`, `.cache/hookleak.log`, `.cache/missing.log` and
-`.cache/host.log`.
+It requires `sudo`, `unshare`, `ip` and `strace`, builds the driver, the CLI and
+the leak fixtures, and runs the same six checks as CI, then a child-execution
+control that CI does not run yet. Logs are left in `.cache/egress.log`,
+`.cache/egress-offline.log`, `.cache/leak.log`, `.cache/hookleak.log`, `.cache/missing.log`,
+`.cache/host.log` and `.cache/execleak.log`.
 `TestEgressLocalRunner` checks parity with the CI command blocks and detects
 removed checks. Passing that portable test does not establish a Linux result;
 retain the actual script output, exit status and logs for runtime evidence.

@@ -157,10 +157,7 @@ func cases(command string) ([]invocation, error) {
 	case "guard report":
 		return []invocation{{args: []string{"guard", "report"}, code: 0, await: "Guard report"}}, nil
 	case "guard explain":
-		// --repo /: explain refuses to print a trace whose working directory
-		// its display redaction changes, and a temporary fixture directory
-		// (a long run of digits in its name) is such a path.
-		return []invocation{{args: []string{"guard", "explain", "--shell", "terraform apply", "--repo", "/"}, code: 0, await: "decision"}}, nil
+		return []invocation{{args: []string{"guard", "explain", "--shell", "terraform apply"}, code: 0, await: "decision"}}, nil
 	case "guard doctor":
 		// Not enrolled: no Control check. The registration and client checks
 		// may run only the documented clients, each with --version alone.
