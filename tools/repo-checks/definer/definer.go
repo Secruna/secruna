@@ -42,6 +42,7 @@ type patterns struct {
 	create, alter, definer, alterRisk, path, anyPath, relation, comment, entry, schema *regexp.Regexp
 	security, invoker, quotedDefiner, quotedPath, digest                               *regexp.Regexp
 	cte, columns, dynamic, dynamicObject, rowType, test, literal                       *regexp.Regexp
+	rowLock, cursor, fromCall, fromWord                                                *regexp.Regexp
 }
 
 func compile() patterns {
@@ -61,7 +62,7 @@ func compile() patterns {
 		path: regexp.MustCompile(`(?is)\bSET\s+search_path\s*(?:=|\bTO\b)\s*(.*?)\s*(?:\$\$|\bSET\b|\bAS\b|\bLANGUAGE\b|` +
 			`\bRETURNS\b|\bSECURITY\b|\bIMMUTABLE\b|\bSTABLE\b|\bVOLATILE\b|\bSTRICT\b|\bCALLED\b|\bPARALLEL\b|\bCOST\b|\bROWS\b|` +
 			`\bLEAKPROOF\b|\bNOT\b|\bEXTERNAL\b|\bWINDOW\b|\bSUPPORT\b|\bTRANSFORM\b|$)`),
-		relation: regexp.MustCompile(`(?i)\b(DISTINCT\s+)?(?:FROM|JOIN|UPDATE|INSERT\s+INTO|LOCK\s+TABLE)\s+(?:ONLY\s+)?(` + ident + `)(\s*[.(])?`),
+		relation: regexp.MustCompile(`(?i)\b(DISTINCT\s+)?(?:FROM|JOIN|UPDATE|INSERT\s+INTO|LOCK\s+TABLE)\s+(?:(?:ONLY|LATERAL)\s+)?(` + ident + `)(\s*[.(])?`),
 		comment:  regexp.MustCompile(`--[^\n]*`),
 		entry:    regexp.MustCompile(`^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$`),
 		schema:   regexp.MustCompile(`^[a-z_][a-z0-9_]*$`),
@@ -75,6 +76,13 @@ func compile() patterns {
 		dynamic:       regexp.MustCompile(`(?i)^'\s*(?:SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|LOCK|COPY)\b`),
 		dynamicObject: regexp.MustCompile(`(?i)\b(?:TABLE|OF|ON|FROM|JOIN|INTO|UPDATE)\s+(?:ONLY\s+)?(` + ident + `|%[Is])(\s*[.(])?`),
 		rowType:       regexp.MustCompile(`(?i)(\.\s*)?(` + ident + `)%ROWTYPE`),
+		// Where UPDATE and FROM introduce no relation: a row lock (OF names aliases), a FETCH or MOVE statement
+		// (a column may have that name) and the functions whose arguments FROM separates.
+		rowLock: regexp.MustCompile(`(?i)\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b(?:\s+OF\s+` + ident + `(?:\s*,\s*` + ident + `)*)?(?:\s+(?:NOWAIT|SKIP\s+LOCKED)\b)?`),
+		cursor: regexp.MustCompile(`(?i)(^\s*|;\s*|\b(?:BEGIN|THEN|ELSE|LOOP)\s+)(?:FETCH|MOVE)\s+(?:(?:NEXT|PRIOR|FIRST|LAST|(?:ABSOLUTE|RELATIVE)\s+[-+]?\w+|(?:FORWARD|BACKWARD)(?:\s+\w+)?)\s+)?` +
+			`FROM\s+` + ident),
+		fromCall: regexp.MustCompile(`(?i)\b(?:EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*\(`),
+		fromWord: regexp.MustCompile(`(?i)^FROM\b`),
 	}
 }
 
@@ -475,6 +483,7 @@ func (p patterns) unqualified(bodies []string) []string {
 		}
 
 		body = p.literal.ReplaceAllString(body, "''")
+		body = p.cursor.ReplaceAllString(p.rowLock.ReplaceAllString(p.separators(body), " "), "$1 ")
 
 		for _, m := range p.relation.FindAllStringSubmatch(body, -1) {
 			if name := normalise(m[2]); m[1] == "" && m[3] == "" && !local[name] {
@@ -497,6 +506,32 @@ func (p patterns) unqualified(bodies []string) []string {
 	sort.Strings(out)
 
 	return out
+}
+
+// separators returns body without the FROM that separates the arguments of extract, substring, trim and overlay. A FROM
+// in deeper parentheses, which is that of a query, stays.
+func (p patterns) separators(body string) string {
+	out := []byte(body)
+
+	for _, call := range p.fromCall.FindAllStringIndex(body, -1) {
+		quoted := false
+
+		for i, depth := call[1], 1; i < len(body) && depth > 0; i++ {
+			switch {
+			case body[i] == '"':
+				quoted = !quoted
+			case quoted:
+			case body[i] == '(':
+				depth++
+			case body[i] == ')':
+				depth--
+			case depth == 1 && (body[i-1] == ' ' || body[i-1] == '\n' || body[i-1] == '\t' || body[i-1] == ')') && p.fromWord.MatchString(body[i:]):
+				copy(out[i:], "    ")
+			}
+		}
+	}
+
+	return string(out)
 }
 
 // normalise folds unquoted identifiers to lower case and keeps quoted ones as written, as PostgreSQL does.
