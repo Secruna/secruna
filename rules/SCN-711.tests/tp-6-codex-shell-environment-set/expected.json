@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "confidence": "high",
+    "client": "codex",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 8
+    },
+    "evidence": {
+      "variable": "CODEX_HOME",
+      "scope": "project",
+      "file": ".codex/config.toml",
+      "severity_modifiers": []
+    }
+  }
+]
