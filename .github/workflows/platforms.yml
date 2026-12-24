@@ -18,7 +18,8 @@
 # The job `gate` (status check `platforms / gate`, Linux) always runs. It reads the changed files of
 # the pull request through the API and fails when one matches `platform_paths` of
 # .github/workflow-policy.yaml and the label is absent; with the label or the variable it passes only if
-# both operating-system jobs of this run passed. A failed weekly run opens an issue labelled
+# both operating-system jobs of this run passed. The labels come from the event payload, so adding or
+# removing a label starts a new run. A failed weekly run opens an issue labelled
 # `platform` (job `report`, the only job with `issues: write`).
 #
 # `tools/repo-checks workflows` refuses a self-hosted runner in this file and checks the wiring of the
@@ -33,13 +34,15 @@ on:
   workflow_dispatch:
   workflow_call:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
 
 concurrency:
   group: platforms-${{ github.ref }}
-  cancel-in-progress: true
+  # a newer event cancels an older run of the same pull request (its gate then fails, and the newer
+  # run reports again); a weekly run is not cancelled: report opens no issue for a cancelled run
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -782,7 +785,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: >-
-          gh issue create --repo "$REPOSITORY" --label platform
-          --title "Weekly platforms run failed"
-          --body "The weekly run of platforms.yml failed on macOS or Windows: $RUN_URL"
+        # gh refuses an issue with a label that does not exist; --force updates an existing one.
+        run: |
+          set -eu
+          gh label create platform --repo "$REPOSITORY" --description "macOS and Windows test jobs" --force || echo "The label platform was not created or updated."
+          gh issue create --repo "$REPOSITORY" --label platform \
+            --title "Weekly platforms run failed" \
+            --body "The weekly run of platforms.yml failed: $RUN_URL"
