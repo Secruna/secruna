@@ -46,9 +46,10 @@ surface = _ALGORITHM.surface
 CTX_MAC = {"home": "/home/alice", "workspace": "/home/alice/src/app"}
 
 # Fixture templates (testdata/README.md): the file holds the template, the computation the value.
-SECRET_TEMPLATES = {"{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"}
+SECRET_TEMPLATES = {"{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP",
+                    "{{secret:github_token:2}}": "gh" + "p_" + "Z" * 36}
 GH_TOKEN_1 = "{{secret:github_token:1}}"
-GH_TOKEN_ROTATED = "gh" + "p_" + "Z" * 36
+GH_TOKEN_ROTATED = "{{secret:github_token:2}}"
 # Synthetic values that the committed file holds literally, assembled here so that no
 # secret-shaped literal is stored in source.
 LINEAR_KEY_1 = "lin_" + "api_" + "0123456789abcdefghij" + "ABCDEFGHIJ"

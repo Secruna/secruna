@@ -226,7 +226,7 @@
           "@acme/linear-mcp@0.9.1",
           "--api-key",
           "lin_api_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
-          "--token=ghp_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+          "--token={{secret:github_token:2}}",
           "--team",
           "core"
         ],

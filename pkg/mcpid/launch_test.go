@@ -97,6 +97,29 @@ func TestCanonicalCases(t *testing.T) {
 	}
 }
 
+// TestScopeWithoutName: a package spec that is a scope without a name has no unscoped name, so
+// the bin is always kept and two bins never share an identity. No vector can cover it: for the
+// first and the last spec mcpid_ref.py raises IndexError instead of giving an identity.
+func TestScopeWithoutName(t *testing.T) {
+	t.Parallel()
+	for spec, pkg := range map[string]string{
+		"@scope":       "npm:@scope",
+		"@scope/":      "npm:@scope/",
+		"@scope@1.0.0": "npm:@scope@1.0.0",
+	} {
+		for _, bin := range []string{"bin", "scope", "@scope"} {
+			got, err := LaunchID(Entry{Command: "npx", Args: []string{"-p", spec, bin}}, Context{})
+			if err != nil {
+				t.Fatalf("-p %s %s: %v", spec, bin, err)
+			}
+			want := `{"args":[],"bin":"` + bin + `","cmd":"npx","env_keys":[],"pkg":"` + pkg + `","t":"stdio"}`
+			if string(got.Canonical) != want {
+				t.Errorf("-p %s %s\n got %s\nwant %s", spec, bin, got.Canonical, want)
+			}
+		}
+	}
+}
+
 // TestMalformedBracketHost: an authority that opens "[" without closing it is kept
 // as written and marked url_unparsed, so distinct URLs never share the empty host. Deliberate
 // deviation from mcpid_ref.py, which collapses every such URL to "https:///mcp".
@@ -308,7 +331,11 @@ func FuzzLaunchID(f *testing.F) {
 	f.Add("", "docker", "run", "-itv", "", "")
 	f.Add("", "uvx", "--from", "a[b]==1", "", "")
 	f.Add("", "dnx", "A@1.0", "--source", "", "")
+	f.Add("http", "", "", "", "https://u:pw@${env:HOST}/mcp?token=x&a=%74oken", "")
 	f.Fuzz(func(t *testing.T, transport, command, a1, a2, url, ws string) {
+		if msg := urlProblem(canonicalURL, url); msg != "" {
+			t.Fatal(msg)
+		}
 		got, err := LaunchID(Entry{Transport: transport, Command: command, Args: []string{a1, a2}, URL: url, EnvKeys: []string{a2}},
 			Context{Home: "/home/alice", Workspace: ws})
 		if err != nil {
