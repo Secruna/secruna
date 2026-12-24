@@ -141,6 +141,10 @@ func TestMessageRemovesQuotedValues(t *testing.T) {
 		{"absolute path", "open /home/alice/MARKER-VALUE-2/x.json: permission denied", "open <path> permission denied"},
 		{"windows path", `open C:\Users\alice\MARKER-VALUE-2.json: denied`, "open <path> denied"},
 		{"home path", "open ~/MARKER-VALUE-2/x.json: denied", "open <path> denied"},
+		{"path after an equals sign", "file=/home/alice/MARKER-VALUE-2.json denied", "<path> denied"},
+		{"file URL", "open file:///home/alice/MARKER-VALUE-2.json", "open <path>"},
+		{"windows path after an equals sign", `file=C:\Users\alice\MARKER-VALUE-2.json denied`, "<path> denied"},
+		{"slash inside a word kept", "expected key/value and/or a table", "expected key/value and/or a table"},
 		{"control characters", "bad\nvalue 'MARKER-VALUE-2'\x1b[31m end", ""},
 		{"several quotes", `a "x" b 'MARKER-VALUE-2' c "y"`, "a <value> b <value> c <value>"},
 		// A quote directly after a word is still a quote.
