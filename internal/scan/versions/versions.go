@@ -5,6 +5,7 @@ package versions
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,10 @@ const Timeout = 2 * time.Second
 // DiagUntrusted is the diagnostic code of a program that was not run
 // because of its location (scan-engine §1.3, SEC-13).
 const DiagUntrusted = "binary_untrusted_location"
+
+// DiagUnknown is the diagnostic code of a program that passed the location
+// checks and gave no version.
+const DiagUnknown = "client_version_unknown"
 
 // Program is one client program whose --version is run.
 type Program struct {
@@ -39,7 +44,8 @@ func Programs() []Program {
 }
 
 // Runner runs one program; path is absolute. The consumer of this
-// interface is Detect; tests replace ExecRunner with a fake.
+// interface is Detect; tests replace ExecRunner with a fake. An error that
+// wraps ErrNotStarted means that no process was created.
 type Runner interface {
 	Run(ctx context.Context, path string, args, env []string) ([]byte, error)
 }
@@ -64,19 +70,29 @@ type Refusal struct {
 	Reason  string // the failed condition
 }
 
+// Failure is a program that passed the location checks and gave no version.
+type Failure struct {
+	Program string
+	Path    string // the resolved absolute path
+	Reason  string // what went wrong; never the program's output
+}
+
 // Result is the outcome of one detection. Executed lists every program
-// run as "<absolute path> --version", in run order; Ran holds the program
-// name of each entry, for output that must not name a host path.
+// run as "<absolute path> --version", in run order, whether or not it gave a
+// version; Ran holds the program name of each entry, for output that must
+// not name a host path. A program that could not be started did not run: it
+// is in Failed only.
 type Result struct {
 	Executed []string
 	Ran      []string
 	Versions []Version
 	Refused  []Refusal
+	Failed   []Failure
 }
 
 // Detect resolves and runs every program of Programs. A program absent
-// from PATH is skipped; one that is refused or whose output does not parse
-// keeps an unknown version.
+// from PATH is skipped; one that is refused, that fails or whose output does
+// not parse keeps an unknown version and is in Refused or Failed.
 func Detect(ctx context.Context, opts Options) Result {
 	getenv, runner, goos := opts.Getenv, opts.Runner, opts.GOOS
 	if getenv == nil {
@@ -107,22 +123,40 @@ func Detect(ctx context.Context, opts Options) Result {
 
 		rctx, cancel := context.WithTimeout(ctx, Timeout)
 		out, err := runner.Run(rctx, resolved, []string{"--version"}, env)
+		timedOut := errors.Is(rctx.Err(), context.DeadlineExceeded)
 
 		cancel()
 
-		res.Executed = append(res.Executed, resolved+" --version")
-		res.Ran = append(res.Ran, p.Name)
+		if !errors.Is(err, ErrNotStarted) {
+			res.Executed = append(res.Executed, resolved+" --version")
+			res.Ran = append(res.Ran, p.Name)
+		}
 
-		if err != nil {
+		v, ok := Parse(p.Name, out)
+		if err == nil && ok {
+			res.Versions = append(res.Versions, Version{Client: p.Client, Program: p.Name, Version: v})
 			continue
 		}
 
-		if v, ok := Parse(p.Name, out); ok {
-			res.Versions = append(res.Versions, Version{Client: p.Client, Program: p.Name, Version: v})
-		}
+		res.Failed = append(res.Failed, Failure{Program: p.Name, Path: resolved, Reason: failure(err, timedOut)})
 	}
 
 	return res
+}
+
+// failure is the reason of a run that gave no version. It is a fixed text:
+// the error and the output come from the program and are not repeated.
+func failure(err error, timedOut bool) string {
+	switch {
+	case errors.Is(err, ErrNotStarted):
+		return "it could not be started"
+	case err != nil && timedOut:
+		return "it was stopped after " + Timeout.String()
+	case err != nil:
+		return "it ended with an error"
+	}
+
+	return "its output is not a version"
 }
 
 // locate finds program in the first PATH entry that holds it, the way a
@@ -260,9 +294,8 @@ func safePath(path string, roots []string) string {
 func processEnv(name string) string {
 	switch name {
 	case "PATH", "HOME", "USERPROFILE", "SystemRoot":
-		// The child's PATH and HOME must come from this process; no
-		// granted file of the configuration packages provides them (known
-		// follow-up: move this read to internal/platform).
+		// The child's PATH and HOME must come from this process, and no
+		// configuration package provides them.
 		return os.Getenv(name) //nolint:forbidigo // only the four variables FR-1.7 passes to the child are read
 	}
 

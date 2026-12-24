@@ -5,27 +5,34 @@ package secrets
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
 
-// randomText returns up to n random words of lower-case letters and digits,
-// joined by random separators. The seed is fixed by the caller.
+// randomText returns up to n random words of letters, digits, punctuation and
+// characters of two to four bytes, joined by random separators. The seed is
+// fixed by the caller.
 func randomText(r *rand.Rand, n int) string {
-	const letters = "abcdefghijklmnopqrstuvwxyz0123456789"
-	seps := []string{" ", "\n", "\t", ", ", ": ", " = ", "; "}
+	letters := []rune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" +
+		"\"'`\\/._-+=:@#%$&|<>(){}[]*?!~^\u00e9\u00df\u0436\u2026\u65e5\U0001f600")
+	seps := []string{" ", "\n", "\r\n", "\t", ", ", ": ", " = ", "; "}
 	var b strings.Builder
 	for i := range r.IntN(n + 1) {
 		if i > 0 {
 			b.WriteString(seps[r.IntN(len(seps))])
 		}
 		for range 1 + r.IntN(10) {
-			b.WriteByte(letters[r.IntN(len(letters))])
+			b.WriteRune(letters[r.IntN(len(letters))])
 		}
 	}
 	return b.String()
 }
+
+// sameLine are the separators between the random text and an embedded
+// secret: none starts a new line.
+var sameLine = []string{" ", "\t", ", ", "; ", " | "} //nolint:gochecknoglobals // read-only test table
 
 // survives reports whether a substring of secret of 8 or more characters (the
 // whole secret when it is shorter) occurs in out.
@@ -43,8 +50,8 @@ func survives(secret, out string) bool {
 
 // TestRedactProperty is acceptance criterion 5 (S-R1). It embeds every
 // positive case of every pattern, both profiles, in random surrounding text of
-// up to about 600 bytes, so that the secret often straddles the 512-byte
-// truncation limit. For both forms, no 8-character substring of a span that
+// up to about 600 bytes, on the same line as that text, so that the secret
+// often straddles the 512-byte truncation limit. For both forms, no 8-character substring of a span that
 // Redact replaces survives the redacted output or its truncation to 512
 // bytes; the truncation is a prefix of the output, at most 512 bytes long,
 // valid UTF-8 and never ends inside a replacement token; and Redact is
@@ -68,8 +75,12 @@ func TestRedactProperty(t *testing.T) {
 		for i, c := range cases {
 			for round := range rounds {
 				before, after := randomText(r, 1+r.IntN(90)), randomText(r, 6)
-				in := before + "\n" + c.pre + c.span + c.post + "\n" + after
-				off := len(before) + 1 + len(c.pre)
+				if before == "" {
+					before = "x"
+				}
+				lead, trail := sameLine[r.IntN(len(sameLine))], sameLine[r.IntN(len(sameLine))]
+				in := before + lead + c.pre + c.span + c.post + trail + after
+				off := len(before) + len(lead) + len(c.pre)
 				ms := redactSpans(in)
 				covered := false
 				for _, m := range ms {
@@ -81,7 +92,7 @@ func TestRedactProperty(t *testing.T) {
 					t.Fatalf("pattern %s case %d round %d: the embedded secret is not replaced", p.ID, i, round)
 				}
 				for _, form := range []Form{FormLog, FormDisplay} {
-					out := set.Redact(in, form)
+					out, tokens := set.redact(in, "", form)
 					short := set.RedactLimit(in, form, limit)
 					if len(short) < len(out) {
 						cut++
@@ -89,7 +100,7 @@ func TestRedactProperty(t *testing.T) {
 					switch {
 					case len(short) > limit || !strings.HasPrefix(out, short) || !utf8.ValidString(short):
 						t.Fatalf("pattern %s case %d round %d form %d: bad truncation", p.ID, i, round, form)
-					case strings.Count(short, "[REDACTED:") != strings.Count(short, "]"):
+					case slices.ContainsFunc(tokens, func(tk [2]int) bool { return tk[0] < len(short) && len(short) < tk[1] }):
 						t.Fatalf("pattern %s case %d round %d form %d: truncation cut inside a token", p.ID, i, round, form)
 					}
 					for k, m := range ms {

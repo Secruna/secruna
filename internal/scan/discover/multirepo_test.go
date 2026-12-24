@@ -332,7 +332,7 @@ func TestDiscoverWalkLimit(t *testing.T) {
 		if got, want := viewUnits(t, base, d.Units), []unitView{{"example.com/acme/a", "a"}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("units\n got %v\nwant %v", got, want)
 		}
-		want := []UnitDiagnostic{{Code: DiagWalkLimitReached, Path: "x", Detail: "entries"}}
+		want := []UnitDiagnostic{{Code: DiagWalkLimitReached, Arg: 1, Path: "x", Detail: "entries"}}
 		if diff := cmp.Diff(want, d.Diagnostics); diff != "" {
 			t.Errorf("diagnostics (-want +got):\n%s", diff)
 		}
@@ -439,12 +439,175 @@ func TestDiscoverUnreadable(t *testing.T) {
 			if len(d.Units) != tt.wantUnits {
 				t.Errorf("units = %d, want %d", len(d.Units), tt.wantUnits)
 			}
-			want := []UnitDiagnostic{{Code: DiagPermissionDenied, Path: tt.blocked}}
+			want := []UnitDiagnostic{{Code: DiagPermissionDenied, Arg: 1, Path: tt.blocked}}
 			if diff := cmp.Diff(want, d.Diagnostics); diff != "" {
 				t.Errorf("diagnostics (-want +got):\n%s", diff)
 			}
 		})
 	}
+}
+
+// TestDiscoverDiagnosticArg: with several PATHs a diagnostic names the PATH
+// its path is relative to; one about units of all PATHs names none.
+func TestDiscoverDiagnosticArg(t *testing.T) {
+	t.Parallel()
+	var bases []string
+	for range 3 {
+		base := tempRoot(t)
+		makeRepo(t, filepath.Join(base, "a"), originConfig("https://example.com/acme/app"))
+		bases = append(bases, base)
+	}
+	for _, base := range bases[1:] {
+		for _, name := range []string{"b", "c", "d"} {
+			mkdir(t, filepath.Join(base, "x", name))
+		}
+	}
+	d := mustDiscover(t, MultiConfig{MaxDepth: DefaultMaxDepth, maxEntries: 4}, bases...)
+	want := []UnitDiagnostic{
+		{Code: DiagWalkLimitReached, Arg: 2, Path: "x", Detail: "entries"},
+		{Code: DiagWalkLimitReached, Arg: 3, Path: "x", Detail: "entries"},
+		{Code: DiagDuplicateUnitID, Unit: "example.com/acme/app#2", Detail: "example.com/acme/app"},
+		{Code: DiagDuplicateUnitID, Unit: "example.com/acme/app#3", Detail: "example.com/acme/app"},
+	}
+	if diff := cmp.Diff(want, d.Diagnostics); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
+	}
+}
+
+// listingFS records how many entries the search asks for in each directory
+// and runs before ahead of each listing.
+type listingFS struct {
+	walkFS
+	asked  map[string]int
+	before func(name string)
+}
+
+func (f listingFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	f.asked[name] = n
+	if f.before != nil {
+		f.before(name)
+	}
+	return f.walkFS.ReadDir(name, n)
+}
+
+func searchFS(t *testing.T, base string) listingFS {
+	t.Helper()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return listingFS{walkFS: rootFS{root}, asked: map[string]int{}}
+}
+
+// TestSearchBoundsListing: a directory is listed up to one entry more than
+// the rest of the entry limit, never in full, and one that exceeds the limit
+// gives no unit, whatever the order of its listing.
+func TestSearchBoundsListing(t *testing.T) {
+	t.Parallel()
+	base := tempRoot(t)
+	mkdir(t, filepath.Join(base, "x"))
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		makeRepo(t, filepath.Join(base, "x", name), "")
+	}
+	fsys := searchFS(t, base)
+	var diags []UnitDiagnostic
+	units, err := search(context.Background(), fsys, base, DefaultMaxDepth, 4, &diags)
+	if err != nil || len(units) != 0 {
+		t.Errorf("search = %v, %v; want no unit and no error", units, err)
+	}
+	if diff := cmp.Diff(map[string]int{".": 5, "x": 4}, fsys.asked); diff != "" {
+		t.Errorf("entries asked for (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]UnitDiagnostic{{Code: DiagWalkLimitReached, Path: "x", Detail: "entries"}}, diags); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
+	}
+}
+
+// TestSearchStaysInPath: a symbolic link to a directory is not followed, and
+// a directory replaced by a link out of the PATH during the search is an
+// error, never a listing of the link's target.
+func TestSearchStaysInPath(t *testing.T) {
+	t.Parallel()
+	outside := tempRoot(t)
+	makeRepo(t, filepath.Join(outside, "app"), "")
+	base := tempRoot(t)
+	mkdir(t, filepath.Join(base, "x"))
+	if err := os.Symlink(outside, filepath.Join(base, "link")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if d := mustDiscover(t, MultiConfig{MaxDepth: DefaultMaxDepth}, base); len(d.Units) != 0 {
+		t.Errorf("units %+v through a symbolic link, want none", d.Units)
+	}
+
+	fsys := searchFS(t, base)
+	fsys.before = func(name string) {
+		if name != "x" {
+			return
+		}
+		if err := os.Remove(filepath.Join(base, "x")); err != nil {
+			t.Errorf("Remove: %v", err)
+		}
+		if err := os.Symlink(outside, filepath.Join(base, "x")); err != nil {
+			t.Errorf("Symlink: %v", err)
+		}
+	}
+	var diags []UnitDiagnostic
+	if units, err := search(context.Background(), fsys, base, DefaultMaxDepth, MaxWalkEntries, &diags); err == nil {
+		t.Errorf("search = %+v with diagnostics %+v, want an error", units, diags)
+	}
+}
+
+// TestWalkUnitsStopsAfterFailure: a failed unit cancels the units after it
+// and no further unit starts; the units before it run on, so the error is
+// that of the first failing unit in unit order.
+func TestWalkUnitsStopsAfterFailure(t *testing.T) {
+	t.Parallel()
+	units := make([]Unit, 10)
+	for i := range units {
+		units[i] = Unit{ID: string(rune('a' + i))}
+	}
+	errFirst, errSecond := errors.New("first"), errors.New("second")
+	synctest.Test(t, func(t *testing.T) {
+		var started atomic.Int64
+		var firstCanceled, thirdCanceled atomic.Bool
+		failSecond, finishFirst := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, err := walkUnits(context.Background(), units, 3, func(ctx context.Context, u Unit) (WalkResult, error) {
+				started.Add(1)
+				switch u.ID {
+				case "a":
+					<-finishFirst
+					firstCanceled.Store(ctx.Err() != nil)
+					return WalkResult{}, errFirst
+				case "b":
+					<-failSecond
+					return WalkResult{}, errSecond
+				}
+				<-ctx.Done()
+				thirdCanceled.Store(true)
+				return WalkResult{}, ctx.Err()
+			})
+			done <- err
+		}()
+		synctest.Wait()
+		close(failSecond)
+		synctest.Wait()
+		if !thirdCanceled.Load() {
+			t.Error("the unit after the failed one was not cancelled")
+		}
+		close(finishFirst)
+		if err := <-done; !errors.Is(err, errFirst) {
+			t.Errorf("error %v, want the first in unit order", err)
+		}
+		if firstCanceled.Load() {
+			t.Error("the unit before the failed one was cancelled")
+		}
+		if got := started.Load(); got != 3 {
+			t.Errorf("%d units started, want 3", got)
+		}
+	})
 }
 
 // TestWalkUnits: units are walked with at most min(GOMAXPROCS, 8)

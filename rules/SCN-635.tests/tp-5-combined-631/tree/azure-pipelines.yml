@@ -1,0 +1,5 @@
+# Draft fixture: rests on Azure Pipelines facts not yet verified against the vendor documentation.
+jobs:
+  - job: review
+    steps:
+      - script: claude -p review --dangerously-skip-permissions

@@ -204,7 +204,7 @@ func (c *Client) scanRepo(ctx context.Context, w *discover.Walker, r Repo, o Opt
 	tree, err := c.Tree(ctx, r)
 	if err == nil {
 		out.SHA = tree.SHA
-		if prev, ok := st.done(r.Owner+"/"+r.Name, tree.SHA); ok {
+		if prev, ok := st.done(r.Owner+"/"+r.Name, tree.SHA); ok && hasCopilotRecord(*prev, out.Unit) {
 			out.Status, out.Resumed, out.Result = StatusDone, true, *prev
 			return out, nil
 		}

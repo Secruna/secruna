@@ -15,10 +15,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/parse"
 )
 
 // guardFS is the instrumented file system of the never-leaves-the-root
@@ -27,7 +31,9 @@ import (
 // the operating system would (filepath.EvalSymlinks on the real path: done by
 // the test, not by the code under test). An Open that would land outside the
 // unit root, and a ReadDir through a link, is refused before it reaches the
-// file system and is recorded as an escape.
+// file system and is recorded as an escape. After maxCalls calls every further
+// one fails, so a walk that does not terminate ends as a failure and not as a
+// hang.
 type guardFS struct {
 	inner   linkFS
 	dir     string // real path of the unit root
@@ -35,12 +41,34 @@ type guardFS struct {
 	calls   []string // "op name"
 	opened  []string // real paths reached by Open
 	escapes []string // refused calls
+	max     int      // calls allowed; 0 means maxGuardCalls
+}
+
+// maxGuardCalls is far above what the largest tree of these tests needs.
+const maxGuardCalls = 50_000
+
+var errGuardCalls = errors.New("guardFS: too many calls")
+
+// exhausted reports that the walk used up its calls.
+func (g *guardFS) exhausted() bool { return len(g.calls) > g.limit() }
+
+func (g *guardFS) limit() int {
+	if g.max > 0 {
+		return g.max
+	}
+	return maxGuardCalls
 }
 
 func (g *guardFS) check(op, name string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.exhausted() {
+		return errGuardCalls
+	}
 	g.calls = append(g.calls, op+" "+name)
+	if g.exhausted() {
+		return errGuardCalls
+	}
 	if op != "open" && op != "readdir" {
 		return nil
 	}
@@ -68,7 +96,9 @@ func (g *guardFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
 }
 
 func (g *guardFS) Lstat(name string) (fs.FileInfo, error) {
-	_ = g.check("lstat", name)
+	if err := g.check("lstat", name); err != nil {
+		return nil, err
+	}
 	return g.inner.Lstat(name)
 }
 
@@ -80,12 +110,16 @@ func (g *guardFS) Open(name string) (io.ReadCloser, error) {
 }
 
 func (g *guardFS) Readlink(name string) (string, error) {
-	_ = g.check("readlink", name)
+	if err := g.check("readlink", name); err != nil {
+		return "", err
+	}
 	return g.inner.Readlink(name)
 }
 
 func (g *guardFS) Stat(name string) (fs.FileInfo, error) {
-	_ = g.check("stat", name)
+	if err := g.check("stat", name); err != nil {
+		return nil, err
+	}
 	return g.inner.Stat(name)
 }
 
@@ -120,26 +154,41 @@ func walkGuarded(t *testing.T, cfg WalkConfig, dir string) (WalkResult, *guardFS
 	}
 	g := newGuard(t, dir)
 	res, err := w.walkLinks(context.Background(), g, Unit{ID: "local/test", Root: dir})
-	if len(g.escapes) != 0 {
-		t.Errorf("accesses that leave the unit root: %v", g.escapes)
+	if g.exhausted() {
+		t.Errorf("the walk did not end within %d file-system calls", g.limit())
+	}
+	for _, v := range violations(res, g) {
+		t.Error(v)
 	}
 	if err != nil {
 		t.Fatalf("walkLinks: %v", err)
 	}
-	for _, p := range g.opened {
-		if !insideDir(dir, p) {
-			t.Errorf("opened %s, outside the unit root", p)
-		}
-	}
 	for _, f := range res.Files {
-		if bytes.Contains(f.Content, []byte("MARKER")) {
-			t.Errorf("%s carries the content of a file outside the unit root", f.Path)
-		}
 		if f.Symlink != (f.LinkTarget != "") {
 			t.Errorf("%s: Symlink = %v with link target %q", f.Path, f.Symlink, f.LinkTarget)
 		}
 	}
 	return res, g
+}
+
+// violations lists what breaks the property in a walk through g: every access
+// that leaves the unit root and every file that carries outside content.
+func violations(res WalkResult, g *guardFS) []string {
+	out := []string{}
+	for _, e := range g.escapes {
+		out = append(out, "leaves the unit root: "+e)
+	}
+	for _, p := range g.opened {
+		if !insideDir(g.dir, p) {
+			out = append(out, "opened outside the unit root: "+p)
+		}
+	}
+	for _, f := range res.Files {
+		if bytes.Contains(f.Content, []byte("MARKER")) {
+			out = append(out, "carries content from outside the unit root: "+f.Path)
+		}
+	}
+	return out
 }
 
 // linkFixture is testdata/fixtures/parse-bombs/symlinks/tree.json.
@@ -253,12 +302,31 @@ func TestNeverLeavesRoot(t *testing.T) {
 		eq(t, "files", got, want.Files)
 	})
 
-	// Bounded-work evidence only, not a wall-time assertion: the walk reads each real directory once
-	// and never a directory behind a link (tree/up points to its parent).
+	// Bounded work, not wall time (unit tests read no real clock): the walk
+	// reads each real directory once and never a directory behind a link
+	// (tree/up points to its parent), and every call of any kind, link
+	// resolution included, is counted.
 	t.Run("terminates on the loops", func(t *testing.T) {
 		eq(t, "directories read", g.ops("readdir"), []string{".", ".github", ".github/workflows", "conf", "loop", "sub", "tree"})
 		if !res.Complete {
 			t.Error("the walk is incomplete")
+		}
+		// Resolving one link follows at most 40 links, two calls each.
+		if n, most := len(g.calls), 100*len(fx.Links); n > most {
+			t.Errorf("%d file-system calls for %d links; want at most %d", n, len(fx.Links), most)
+		}
+	})
+
+	// The engine gives a walk diagnostic the class of its code.
+	t.Run("diagnostic classes", func(t *testing.T) {
+		for _, d := range res.Diagnostics {
+			want := map[string]parse.Class{
+				DiagSymlinkOutsideRoot: parse.ClassWarning,
+				DiagSymlinkDirSkipped:  parse.ClassInfo,
+			}[d.Code]
+			if got := parse.Code(d.Code).Class(); got != want {
+				t.Errorf("%s at %s has class %q, want %q", d.Code, d.Path, got, want)
+			}
 		}
 	})
 
@@ -333,6 +401,19 @@ func TestNeverLeavesRoot(t *testing.T) {
 		_ = f.Close()
 		eq(t, "escapes", probe.escapes, []string{"open outside.json", "open abs-marker.json", "open sibling.json", "open self.json", "readdir tree/up"})
 		eq(t, "opened", probe.opened, []string{filepath.Join(unit, "conf", "real.json")})
+	})
+
+	t.Run("the instrumented file system ends a walk without end", func(t *testing.T) {
+		probe := newGuard(t, unit)
+		probe.max = 3
+		for i := range 5 {
+			if _, err := probe.Lstat("plain.json"); (err != nil) != (i >= 3) {
+				t.Errorf("call %d: error %v", i, err)
+			}
+		}
+		if !probe.exhausted() {
+			t.Error("the guard is not exhausted")
+		}
 	})
 
 	t.Run("non-candidate links are classified without reading content", func(t *testing.T) {
@@ -527,6 +608,80 @@ func checkTopology(t *testing.T, seed uint64) {
 	}
 }
 
+// followingFS makes the walk follow links. With entries set, a link looks like
+// its target in a listing and in Lstat; without it, the link is recorded as a
+// link and the policy is told that the target is inside the root.
+type followingFS struct {
+	linkFS
+	dir     string
+	entries bool
+}
+
+func (f followingFS) Stat(name string) (fs.FileInfo, error) {
+	return os.Stat(filepath.Join(f.dir, filepath.FromSlash(name)))
+}
+
+func (f followingFS) Readlink(string) (string, error) { return "inside", nil }
+
+func (f followingFS) Lstat(name string) (fs.FileInfo, error) {
+	if f.entries {
+		return f.Stat(name)
+	}
+	return f.linkFS.Lstat(name)
+}
+
+func (f followingFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	ents, err := f.linkFS.ReadDir(name, n)
+	for i, e := range ents {
+		if fi, serr := f.Stat(join(name, e.Name())); f.entries && serr == nil {
+			ents[i] = fs.FileInfoToDirEntry(fi)
+		}
+	}
+	return ents, err
+}
+
+// TestNeverLeavesRootNegativeControl is the test of the test: the property
+// check of TestNeverLeavesRoot must report a walk that follows links, and must
+// not report the real walk of the same tree.
+func TestNeverLeavesRootNegativeControl(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, target string
+		entries      bool
+		want         string
+	}{
+		{"listing follows a file link", "../outside/secret.json", true, "open link.json"},
+		{"listing follows an absolute file link", "${BASE}/outside/secret.json", true, "open link.json"},
+		{"listing follows a directory link", "../outside", true, "readdir link.json"},
+		{"listing follows a link to the root", ".", true, "readdir link.json"},
+		{"policy accepts a file link", "../outside/secret.json", false, "open link.json"},
+		{"policy accepts a sibling unit", "../sibling/.mcp.json", false, "open link.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := buildLinkFixture(t, linkFixture{
+				Outside: map[string]string{"outside/secret.json": "MARKER", "sibling/.mcp.json": "MARKER"},
+				Links:   map[string]string{"link.json": tc.target},
+			})
+			cfg := WalkConfig{Patterns: []Pattern{{Path: "**/*.json"}}}
+			walkGuarded(t, cfg, dir)
+			w, err := NewWalker(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newGuard(t, dir)
+			res, err := w.walkLinks(context.Background(), followingFS{g, dir, tc.entries}, Unit{Root: dir})
+			if err == nil {
+				t.Error("the guard let the access through")
+			}
+			eq(t, "violations", violations(res, g), []string{"leaves the unit root: " + tc.want})
+		})
+	}
+	t.Run("content from outside", func(t *testing.T) {
+		res := WalkResult{Files: []File{{Candidate: Candidate{Path: "link.json"}, Content: []byte("MARKER")}}}
+		eq(t, "violations", violations(res, newGuard(t, tempRoot(t))), []string{"carries content from outside the unit root: link.json"})
+	})
+}
+
 // A walk limit does not hide the links of the directories already read, a
 // partly read directory yields none, and walk.exclude_paths covers links.
 func TestWalkLinksLimitsAndExclusions(t *testing.T) {
@@ -555,6 +710,96 @@ func TestWalkLinksLimitsAndExclusions(t *testing.T) {
 	symlink(t, "missing", filepath.Join(dir, "a", "excluded.json"))
 	res, _ = walkGuarded(t, WalkConfig{Patterns: table, ExcludePaths: []string{"skipped", "b", "**/excluded.json"}}, dir)
 	eq(t, "candidates without the excluded link", filePaths(res), []string{"a/real.json", "a/x.json"})
+}
+
+// The links of a directory that was listed before the depth limit stopped the
+// walk are all reported, also those that sort after the stop: the result is
+// incomplete, and a refused link that was seen is not dropped from it.
+func TestDepthLimitKeepsTheLinksSeen(t *testing.T) {
+	t.Parallel()
+	dir := tempRoot(t)
+	mkdir(t, filepath.Join(dir, "a", "deep"))
+	writeFile(t, filepath.Join(dir, "real.json"), "{}")
+	symlink(t, "missing", filepath.Join(dir, "a", "z.json"))
+	symlink(t, "real.json", filepath.Join(dir, "z.json"))
+	res, _ := walkGuarded(t, WalkConfig{Patterns: []Pattern{{Path: "**/*.json"}}, maxDepth: 1}, dir)
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{
+		{Code: DiagWalkLimitReached, Path: "a/deep", Detail: "depth"},
+		{Code: DiagSymlinkOutsideRoot, Path: "a/z.json", Detail: string(LinkDangling)},
+	})
+	eq(t, "candidates", filePaths(res), []string{"a/z.json", "z.json"})
+	if res.Complete || res.NotAssessed != NotAssessedTreeTruncated {
+		t.Errorf("complete %v, not assessed %q; want a truncated walk", res.Complete, res.NotAssessed)
+	}
+}
+
+// A link to a pipe or a device inside the unit is never opened, because the
+// open could block. Like the pipe itself it is no candidate.
+func TestLinkToAPipeIsNeverOpened(t *testing.T) {
+	t.Parallel()
+	dir := tempRoot(t)
+	writeFile(t, filepath.Join(dir, "pipe"), "")
+	symlink(t, "pipe", filepath.Join(dir, ".mcp.json"))
+	g := newGuard(t, dir)
+	w, err := NewWalker(WalkConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifo := targetFS{g, func(fi fs.FileInfo) (fs.FileInfo, error) { return pipeInfo{fi}, nil }}
+	res, err := w.walkLinks(context.Background(), fifo, Unit{Root: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "opened paths", g.ops("open"), []string{})
+	eq(t, "candidates", res.Files, []File{})
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
+}
+
+// ListCandidates and the walk give the same link the same class.
+func TestLinkClassIsTheSameInBothListings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		links map[string]string
+		want  LinkTarget
+	}{
+		"self":    {map[string]string{".mcp.json": ".mcp.json"}, LinkDangling},
+		"loop":    {map[string]string{".mcp.json": "b", "b": ".mcp.json"}, LinkDangling},
+		"missing": {map[string]string{".mcp.json": "missing"}, LinkDangling},
+		"outside": {map[string]string{".mcp.json": "../outside.json"}, LinkOutside},
+		"escape":  {map[string]string{".mcp.json": "b", "b": "/"}, LinkOutside},
+		"root":    {map[string]string{".mcp.json": "/"}, LinkAbsolute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := buildLinkFixture(t, linkFixture{Links: tc.links})
+			listed, err := ListCandidates(context.Background(), Unit{Root: dir})
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("ListCandidates = %+v, %v; want one candidate", listed, err)
+			}
+			res, _ := walkGuarded(t, WalkConfig{}, dir)
+			f, _ := findFile(res, ".mcp.json")
+			eq(t, "classes", []LinkTarget{listed[0].LinkTarget, f.LinkTarget}, []LinkTarget{tc.want, tc.want})
+		})
+	}
+}
+
+// A client that reads the link gets the target, wherever it lies in the unit:
+// a target in an excluded or skipped directory or in a nested work tree is
+// read at the link's path, and never listed at its own.
+func TestLinkIntoUnwalkedDirectoryIsRead(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"excluded/a.json", "node_modules/p/a.json", ".git/a.json", "nested/a.json"} {
+		t.Run(target, func(t *testing.T) {
+			dir := tempRoot(t)
+			makeRepo(t, filepath.Join(dir, "nested"), "")
+			writeFile(t, filepath.Join(dir, filepath.FromSlash(target)), "{}")
+			symlink(t, target, filepath.Join(dir, "link.json"))
+			res, _ := walkGuarded(t, WalkConfig{Patterns: []Pattern{{Path: "**/*.json"}}, ExcludePaths: []string{"excluded"}}, dir)
+			eq(t, "candidates", filePaths(res), []string{"link.json"})
+			if f, _ := findFile(res, "link.json"); string(f.Content) != "{}" || f.LinkTarget != LinkInside {
+				t.Errorf("file = %+v; want the content of the target", f)
+			}
+		})
+	}
 }
 
 func TestWalkWithLinksThroughOSRoot(t *testing.T) {
@@ -587,17 +832,18 @@ func TestOpenUserFollowsLinksAndRecordsThem(t *testing.T) {
 	symlink(t, filepath.Join("store", "settings.json"), filepath.Join(dir, "link.json"))
 	symlink(t, "store", filepath.Join(dir, "dirlink"))
 	symlink(t, "missing", filepath.Join(dir, "dangling.json"))
-	ctx := context.Background()
+	symlink(t, "self.json", filepath.Join(dir, "self.json"))
+	ctx, r := context.Background(), homeResolver(t, dir)
 
 	for _, tc := range []struct {
-		name     string
-		followed bool
+		name    string
+		logical string // of a followed link
 	}{
-		{filepath.Join(dir, "store", "settings.json"), false},
-		{filepath.Join(dir, "link.json"), true},
-		{filepath.Join(dir, "dirlink", "settings.json"), true},
+		{filepath.Join(dir, "store", "settings.json"), ""},
+		{filepath.Join(dir, "link.json"), "~/link.json"},
+		{filepath.Join(dir, "dirlink", "settings.json"), "~/dirlink/settings.json"},
 	} {
-		f, d, err := OpenUser(ctx, tc.name)
+		f, d, err := OpenUser(ctx, r, tc.name)
 		if err != nil {
 			t.Errorf("OpenUser(%s): %v", tc.name, err)
 			continue
@@ -608,11 +854,12 @@ func TestOpenUserFollowsLinksAndRecordsThem(t *testing.T) {
 			t.Errorf("OpenUser(%s) read %q, %v", tc.name, got, err)
 		}
 		var want *WalkDiagnostic
-		if tc.followed {
-			want = &WalkDiagnostic{Code: DiagSymlinkFollowed, Path: filepath.ToSlash(tc.name)}
+		if tc.logical != "" {
+			want = &WalkDiagnostic{Code: DiagSymlinkFollowed, Path: tc.logical}
 		}
 		eq(t, "diagnostic of "+tc.name, d, want)
 	}
+	eq(t, "class", parse.Code(DiagSymlinkFollowed).Class(), parse.ClassInfo)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -621,10 +868,93 @@ func TestOpenUserFollowsLinksAndRecordsThem(t *testing.T) {
 		filepath.Join(dir, "store"):               ctx, // a directory
 		"link.json":                               ctx, // not absolute
 		filepath.Join(dir, "absent.json"):         ctx,
+		filepath.Join(dir, "self.json"):           ctx, // a loop
 		filepath.Join(dir, "store/settings.json"): cancelled,
 	} {
-		if f, d, err := OpenUser(c, name); err == nil || f != nil || d != nil {
+		f, d, err := OpenUser(c, r, name)
+		if err == nil || f != nil || d != nil {
 			t.Errorf("OpenUser(%s) = %v, %v, %v; want an error and nothing else", name, f, d, err)
+			continue
+		}
+		if strings.Contains(err.Error(), dir) {
+			t.Errorf("OpenUser(%s): the error names the absolute path: %v", name, err)
+		}
+	}
+	if _, _, err := OpenUser(ctx, r, filepath.Join(dir, "absent.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("absent file: %v; want fs.ErrNotExist", err)
+	}
+}
+
+// homeResolver resolves the user roots with home as the home directory.
+func homeResolver(t *testing.T, home string) *paths.Resolver {
+	t.Helper()
+	r, err := paths.New(paths.Env{
+		OS: runtime.GOOS, Home: home,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Exists:    func(string) bool { return false },
+	})
+	if err != nil {
+		t.Fatalf("paths.New: %v", err)
+	}
+	return r
+}
+
+// The file size limit of the walk holds for a user-scope file, also when the
+// file grows after it was opened; a cut-off read is never a clean end.
+func TestOpenUserLimitsTheSize(t *testing.T) {
+	t.Parallel()
+	dir := tempRoot(t)
+	name := filepath.Join(dir, "settings.json")
+	writeFile(t, name, "")
+	r := homeResolver(t, dir)
+	resize := func(size int64) {
+		t.Helper()
+		if err := os.Truncate(name, size); err != nil {
+			t.Fatalf("Truncate: %v", err)
+		}
+	}
+	resize(MaxCandidateBytes + 1)
+	if f, _, err := OpenUser(context.Background(), r, name); !errors.Is(err, errUserFileTooLarge) || f != nil {
+		t.Errorf("a file above the limit: %v, %v; want errUserFileTooLarge", f, err)
+	}
+	for _, grown := range []int64{0, 1} {
+		resize(MaxCandidateBytes)
+		f, _, err := OpenUser(context.Background(), r, name)
+		if err != nil {
+			t.Fatalf("OpenUser: %v", err)
+		}
+		resize(MaxCandidateBytes + grown)
+		data, err := io.ReadAll(f)
+		if len(data) != MaxCandidateBytes || errors.Is(err, errUserFileTooLarge) != (grown > 0) {
+			t.Errorf("grown by %d: read %d bytes, %v", grown, len(data), err)
+		}
+		if n, again := f.Read(make([]byte, 1)); grown > 0 && (n != 0 || !errors.Is(again, errUserFileTooLarge)) {
+			t.Errorf("read after the limit = %d, %v; want errUserFileTooLarge again", n, again)
+		}
+		_ = f.Close()
+	}
+}
+
+// What is opened must be the file that was checked: anything swapped in
+// between the check and the open is refused unread.
+func TestOpenUserRefusesASwappedFile(t *testing.T) {
+	t.Parallel()
+	dir := tempRoot(t)
+	name, other := filepath.Join(dir, "settings.json"), filepath.Join(dir, "other.json")
+	writeFile(t, name, "{}")
+	writeFile(t, other, "{}")
+	checked, err := os.Lstat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := openChecked(name, checked)
+	if err != nil {
+		t.Fatalf("openChecked of the checked file: %v", err)
+	}
+	_ = f.Close()
+	for _, swapped := range []string{other, dir} {
+		if f, err := openChecked(swapped, checked); !errors.Is(err, errChanged) || f != nil {
+			t.Errorf("openChecked(%s) = %v, %v; want errChanged", swapped, f, err)
 		}
 	}
 }
@@ -708,6 +1038,59 @@ func TestRecordedLinkChanges(t *testing.T) {
 			f, ok := findFile(r, "link.json")
 			if !ok || f.Symlink || string(f.Content) != "{}" || r.FilesExamined != 1 {
 				t.Errorf("replacement: result %+v; want one regular file read", r)
+			}
+		})
+	}
+}
+
+// changedOpenFS runs change after the link was classified, just before Open.
+type changedOpenFS struct {
+	linkFS
+	change func()
+}
+
+func (f changedOpenFS) Open(name string) (io.ReadCloser, error) {
+	f.change()
+	return f.linkFS.Open(name)
+}
+
+// A link that is pointed elsewhere between its classification and the read
+// fails the unit. The guard is left out: the os.Root itself must refuse.
+func TestLinkRetargetedBeforeTheRead(t *testing.T) {
+	t.Parallel()
+	for name, target := range map[string]string{
+		"outside file":     "../outside/secret.json",
+		"absolute file":    "${BASE}/outside/secret.json",
+		"inside directory": "conf",
+		"missing":          "missing",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := buildLinkFixture(t, linkFixture{
+				Outside: map[string]string{"outside/secret.json": "MARKER"},
+				Files:   map[string]string{"conf/real.json": "{}"},
+				Links:   map[string]string{"link.json": "conf/real.json"},
+			})
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			opens := 0
+			fsys := changedOpenFS{rootFS{root}, func() {
+				opens++
+				link := filepath.Join(dir, "link.json")
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				symlink(t, strings.ReplaceAll(target, "${BASE}", filepath.Dir(dir)), link)
+			}}
+			w, err := NewWalker(WalkConfig{Patterns: []Pattern{{Path: "*.json"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := w.walkLinks(context.Background(), fsys, Unit{Root: dir})
+			if err == nil || opens != 1 || res.Complete || len(res.Files) != 0 {
+				t.Errorf("result %+v, error %v after %d opens; want an error and no result", res, err, opens)
 			}
 		})
 	}

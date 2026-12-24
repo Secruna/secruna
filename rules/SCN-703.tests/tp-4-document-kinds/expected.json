@@ -1,0 +1,205 @@
+[
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/agents/reviewer.md",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": ".claude/agents/reviewer.md",
+      "doc_kind": "agent",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 5,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/commands/deploy.md",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": ".claude/commands/deploy.md",
+      "doc_kind": "command",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 1,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".claude/skills/release/SKILL.md",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": ".claude/skills/release/SKILL.md",
+      "doc_kind": "skill",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 5,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".cursor/rules/style.mdc",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": ".cursor/rules/style.mdc",
+      "doc_kind": "cursor_rule",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 5,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".cursorrules",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": ".cursorrules",
+      "doc_kind": "cursorrules",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 1,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".github/agents/triage.agent.md",
+      "start_line": 5
+    },
+    "evidence": {
+      "file": ".github/agents/triage.agent.md",
+      "doc_kind": "copilot_agent",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 5,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-703",
+    "confidence": "low",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".github/instructions/go.instructions.md",
+      "start_line": 4
+    },
+    "evidence": {
+      "file": ".github/instructions/go.instructions.md",
+      "doc_kind": "copilot_instructions",
+      "kind": "hidden",
+      "entry": {
+        "char_class": "zero_width",
+        "line": 4,
+        "count": 1,
+        "decoded_preview": "U+200B"
+      },
+      "severity_modifiers": [
+        {
+          "modifier": "case:zero-width",
+          "from": "high",
+          "to": "medium",
+          "note": "Zero-width characters can hide or split words."
+        }
+      ]
+    }
+  }
+]

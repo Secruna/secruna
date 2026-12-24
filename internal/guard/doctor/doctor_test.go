@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -92,9 +93,29 @@ func clientFile(t *testing.T, client, bin, home string, enforce, dropFailClosed 
 	return raw
 }
 
+// seedAttempts is how often install builds a fresh install when its seed hook call fails. The seed is the first
+// call in a new state directory, so it compiles the policy with a cold cache; on a loaded CI host that can pass
+// the hook's 2000 ms local deadline, which fails closed in enforce and logs nothing in observe.
+const seedAttempts = 3
+
 // install writes a healthy install of client in mode: policy, manifest, client file and one
-// logged hook call, so that the event log has a record to verify.
+// logged hook call, so that the event log has a record to verify. A seed that fails or logs
+// nothing is retried in a fresh state directory, so no record of a failed seed is kept.
 func install(t *testing.T, client, mode, bin string) fixture {
+	t.Helper()
+	var err error
+	for attempt := 1; attempt <= seedAttempts; attempt++ {
+		var f fixture
+		if f, err = installOnce(t, client, mode, bin); err == nil {
+			return f
+		}
+		t.Logf("attempt %d: %v", attempt, err)
+	}
+	t.Fatalf("seed the log: %v", err)
+	return fixture{}
+}
+
+func installOnce(t *testing.T, client, mode, bin string) (fixture, error) {
 	t.Helper()
 	home, cfg := t.TempDir(), t.TempDir()
 	home, _ = filepath.EvalSymlinks(home)
@@ -119,9 +140,12 @@ func install(t *testing.T, client, mode, bin string) fixture {
 	seed := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home)
 	seed.Stdin = strings.NewReader(`{"session_id":"acme","cwd":"/tmp","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-seed"}`)
 	if out, err := seed.CombinedOutput(); err != nil {
-		t.Fatalf("seed the log: %v: %s", err, out)
+		return f, fmt.Errorf("%w: %s", err, out)
 	}
-	return f
+	if logBytes(t, home) == "" {
+		return f, errors.New("the seed hook call logged no record")
+	}
+	return f, nil
 }
 
 func write(t *testing.T, path string, data []byte) {
@@ -153,8 +177,6 @@ func logBytes(t *testing.T, home string) string {
 	return all.String()
 }
 
-// runDoctor runs doctor on home with the checks the caller supplies (3 to 5) reported ok, and
-// returns its lines and the guard.error codes it emitted. budget zero is the design's 150 ms.
 // timedAttempts is how often runDoctorTimed measures the round trip before a slow one counts (owner decision
 // 2026-12-07): one hook start can exceed 150 ms on a loaded CI host although the code did not change.
 const timedAttempts = 3
@@ -193,6 +215,8 @@ func onlySlowRoundTrips(lines []Line) bool {
 	return slow
 }
 
+// runDoctor runs doctor on home with the checks the caller supplies (3 to 5) reported ok, and
+// returns its lines and the guard.error codes it emitted. budget zero is the design's 150 ms.
 func runDoctor(t *testing.T, home string, budget time.Duration, clients ...string) ([]Line, []string) {
 	t.Helper()
 	var emitted []string
@@ -219,6 +243,11 @@ func statusOf(lines []Line, check string) []Line {
 // TestDoctorHealthyInstalls: on a healthy install of each client in each mode every check is
 // ok, the round trip and the failure path pass, nothing is emitted, and the event log is
 // unchanged (acceptance criteria 2 and 3).
+//
+// Doctor measures one round trip per event against the design's 150 ms. A loaded test machine
+// can stretch one process run past it, so only that exact outcome (every failure a round trip
+// over 150 ms) is retried, in a fresh install, at most three times; a hook that answers
+// wrongly, or is slow on every run, still fails.
 func TestDoctorHealthyInstalls(t *testing.T) {
 	bin := secrunaBinary(t)
 	for _, client := range []string{"claude-code", "cursor", "codex"} {
@@ -263,6 +292,11 @@ func TestDoctorInjectedDefects(t *testing.T) {
 	if err := os.Chmod(wrong, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	partialDeny := filepath.Join(t.TempDir(), "secruna")
+	write(t, partialDeny, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}\\n'\nexit 0\n"))
+	if err := os.Chmod(partialDeny, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name   string
 		defect func(t *testing.T, f fixture)
@@ -277,6 +311,10 @@ func TestDoctorInjectedDefects(t *testing.T) {
 		}, []string{CheckRegistration}},
 		{
 			"hook answers wrongly", func(t *testing.T, f fixture) { repoint(t, f, bin, wrong) },
+			[]string{CheckFailurePath, CheckRoundTrip},
+		},
+		{
+			"hook omits blocked fields", func(t *testing.T, f fixture) { repoint(t, f, bin, partialDeny) },
 			[]string{CheckFailurePath, CheckRoundTrip},
 		},
 	} {
@@ -419,8 +457,8 @@ func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
 			}
 			trip, fault := roundTrips(t.Context(), Options{
 				Home: t.TempDir(), Now: now, NewNonce: func() string { return "fixture" }, RoundTripBudget: roundTripBudget,
-			}, Install{Client: "codex", Mode: "observe"}, map[string]registration{
-				"PreToolUse": {argv: []string{"/bin/sh", "-c", "cat >/dev/null"}},
+			}, Install{Client: "codex", Mode: "observe"}, map[string][]registration{
+				"PreToolUse": {{argv: []string{"/bin/sh", "-c", "cat >/dev/null"}}},
 			})
 			if trip.Status != tc.status || fault.Status != StatusOK {
 				t.Errorf("round trip %+v, failure path %+v", trip, fault)
@@ -430,6 +468,9 @@ func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
 			}
 			if tc.status == StatusFail && (trip.Remedy == "" || !strings.Contains(trip.Detail, "151 ms, more than 150 ms")) {
 				t.Errorf("missing latency failure/remedy: %+v", trip)
+			}
+			if tc.status == StatusOK && trip.Detail != "1 events, slowest 150 ms" {
+				t.Errorf("round trip detail %q, want the measured time", trip.Detail)
 			}
 		})
 	}
@@ -452,4 +493,411 @@ func TestOnlySlowRoundTrips(t *testing.T) {
 			t.Errorf("%s: got %t, want %t", name, got, tc.want)
 		}
 	}
+}
+
+// TestDoctorRegistrationMultipleAndClientFailClosed verifies that check 2 inspects every Guard
+// registration per event (never letting a later valid entry mask an earlier stale one), rejects
+// duplicate Guard registrations, and accepts only each client's own fail-closed key.
+func TestDoctorRegistrationMultipleAndClientFailClosed(t *testing.T) {
+	bin := secrunaBinary(t)
+	home := t.TempDir()
+	home, _ = filepath.EvalSymlinks(home)
+
+	mutateHooks := func(t *testing.T, client string, fn func(hooks map[string][]any)) Install {
+		t.Helper()
+		raw := clientFile(t, client, bin, home, true, false)
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		rawHooks, ok := doc["hooks"].(map[string]any)
+		if !ok {
+			t.Fatal("missing hooks map")
+		}
+		hooks := make(map[string][]any, len(rawHooks))
+		for k, v := range rawHooks {
+			hooks[k] = v.([]any)
+		}
+		fn(hooks)
+		doc["hooks"] = hooks
+		out, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "hooks.json")
+		write(t, file, out)
+		return Install{Client: client, Mode: "enforce", Scope: "user", StateHome: home, Files: []string{file}}
+	}
+
+	t.Run("stale registration before valid registration", func(t *testing.T) {
+		in := mutateHooks(t, "claude-code", func(hooks map[string][]any) {
+			stale := map[string]any{
+				"matcher": "*",
+				"hooks": []any{map[string]any{
+					"type": "command", "command": bin,
+					"args":    []string{"guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home},
+					"timeout": 120,
+				}},
+			}
+			hooks["PreToolUse"] = append([]any{stale}, hooks["PreToolUse"]...)
+		})
+		_, res := readRegistrations(in)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "fail-closed key is missing") {
+			t.Fatalf("readRegistrations = %+v, want fail for missing fail-closed key on stale entry", res)
+		}
+	})
+
+	t.Run("duplicate valid registrations", func(t *testing.T) {
+		in := mutateHooks(t, "claude-code", func(hooks map[string][]any) {
+			hooks["PreToolUse"] = append(hooks["PreToolUse"], hooks["PreToolUse"][0])
+		})
+		_, res := readRegistrations(in)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "duplicate Guard registrations") {
+			t.Fatalf("readRegistrations = %+v, want fail for duplicate registrations", res)
+		}
+	})
+
+	t.Run("registration for an event the compiler does not write", func(t *testing.T) {
+		in := mutateHooks(t, "claude-code", func(hooks map[string][]any) { hooks["Stop"] = hooks["PostToolUse"] })
+		_, res := readRegistrations(in)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "unexpected Guard registration") || res.Remedy == "" {
+			t.Fatalf("readRegistrations = %+v, want fail with a remedy for the extra registration", res)
+		}
+		if strings.Contains(res.Detail, "Stop") {
+			t.Errorf("detail repeats an event name of the client file: %q", res.Detail)
+		}
+	})
+
+	t.Run("oversized client file is not assessed", func(t *testing.T) {
+		in := mutateHooks(t, "codex", func(map[string][]any) {})
+		raw, err := os.ReadFile(in.Files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, in.Files[0], append(raw, bytes.Repeat([]byte(" "), maxManifest)...))
+		if regs, res := readRegistrations(in); len(regs) != 0 || res.Status != StatusFail || !strings.Contains(res.Detail, "unreadable") {
+			t.Fatalf("readRegistrations = %v %+v, want an unreadable file", regs, res)
+		}
+	})
+
+	t.Run("claude-code rejects cursor failClosed key", func(t *testing.T) {
+		in := mutateHooks(t, "claude-code", func(hooks map[string][]any) {
+			entry := hooks["PreToolUse"][0].(map[string]any)
+			h := entry["hooks"].([]any)[0].(map[string]any)
+			delete(h, "onFailure")
+			h["failClosed"] = true
+		})
+		_, res := readRegistrations(in)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "fail-closed key is missing") {
+			t.Fatalf("readRegistrations = %+v, want fail when claude-code uses failClosed instead of onFailure", res)
+		}
+	})
+
+	t.Run("cursor rejects claude-code onFailure key", func(t *testing.T) {
+		in := mutateHooks(t, "cursor", func(hooks map[string][]any) {
+			h := hooks["preToolUse"][0].(map[string]any)
+			delete(h, "failClosed")
+			h["onFailure"] = "block"
+		})
+		_, res := readRegistrations(in)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "fail-closed key is missing") {
+			t.Fatalf("readRegistrations = %+v, want fail when cursor uses onFailure instead of failClosed", res)
+		}
+	})
+
+	t.Run("duplicate entry with missing binary fails checkBinary", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing", "secruna")
+		in := mutateHooks(t, "codex", func(hooks map[string][]any) {
+			stale := map[string]any{"hooks": []any{map[string]any{
+				"type": "command", "command": "'" + missing + "' guard hook --client codex --event PreToolUse --home '" + home + "'", "timeout": 120,
+			}}}
+			hooks["PreToolUse"] = append([]any{stale}, hooks["PreToolUse"]...)
+		})
+		regs, _ := readRegistrations(in)
+		if res := checkBinary(t.Context(), regs); res.Status != StatusFail {
+			t.Fatalf("checkBinary = %+v, want fail for missing binary on duplicate entry", res)
+		}
+	})
+}
+
+// TestDoctorNpmShimWarning verifies SEC-130's shim check: a native binary reports ok, while a
+// shebang script, a .js file and a binary under node_modules each produce a warning with remedy.
+func TestDoctorNpmShimWarning(t *testing.T) {
+	bin := secrunaBinary(t)
+	rawBin, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyBin := func(t *testing.T, dst string) string {
+		t.Helper()
+		write(t, dst, rawBin)
+		if err := os.Chmod(dst, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dst
+	}
+
+	t.Run("native binary is ok", func(t *testing.T) {
+		res := checkBinary(t.Context(), map[string][]registration{"PreToolUse": {{argv: []string{bin}}}})
+		if res.Status != StatusOK {
+			t.Fatalf("native binary checkBinary = %+v, want ok", res)
+		}
+	})
+
+	t.Run("shebang script warns in full doctor run", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "secruna")
+		write(t, script, []byte("#!/bin/sh\nexec '"+bin+"' \"$@\"\n"))
+		if err := os.Chmod(script, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f := install(t, "codex", "observe", bin)
+		repoint(t, f, bin, script)
+		lines, emitted := runDoctor(t, f.home, 2*time.Second)
+		got := statusOf(lines, CheckBinary)
+		if len(got) != 1 || got[0].Status != StatusWarn || got[0].Remedy == "" {
+			t.Fatalf("shebang script binary check = %+v, want warn with remedy", got)
+		}
+		if Failed(lines) || len(emitted) != 0 {
+			t.Fatalf("warn should not fail doctor: failed=%v emitted=%v\n%s", Failed(lines), emitted, Render(lines))
+		}
+	})
+
+	t.Run(".js path warns", func(t *testing.T) {
+		jsBin := copyBin(t, filepath.Join(t.TempDir(), "secruna.js"))
+		res := checkBinary(t.Context(), map[string][]registration{"PreToolUse": {{argv: []string{jsBin}}}})
+		if res.Status != StatusWarn || res.Remedy == "" {
+			t.Fatalf(".js binary checkBinary = %+v, want warn with remedy", res)
+		}
+	})
+
+	t.Run("node_modules path warns", func(t *testing.T) {
+		nmBin := copyBin(t, filepath.Join(t.TempDir(), "node_modules", "secruna", "secruna"))
+		res := checkBinary(t.Context(), map[string][]registration{"PreToolUse": {{argv: []string{nmBin}}}})
+		if res.Status != StatusWarn || res.Remedy == "" {
+			t.Fatalf("node_modules binary checkBinary = %+v, want warn with remedy", res)
+		}
+	})
+}
+
+// TestShimRecognisesOnlyNativeBinaries: a file that does not start like an ELF, Mach-O or PE
+// binary counts as a shim, whatever its name; so does one that cannot be read.
+func TestShimRecognisesOnlyNativeBinaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, head string
+		want       bool
+	}{
+		{"elf", "\x7fELF\x02\x01", false},
+		{"mach-o 64-bit", "\xcf\xfa\xed\xfe\x0c", false},
+		{"mach-o universal", "\xca\xfe\xba\xbe\x00", false},
+		{"pe", "MZ\x90\x00", false},
+		{"shebang script", "#!/bin/sh\n", true},
+		{"batch launcher", "@ECHO off\r\n", true},
+		{"javascript", "'use strict'\n", true},
+		{"empty", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "secruna")
+			write(t, file, []byte(tc.head))
+			if got := shim(file); got != tc.want {
+				t.Errorf("shim = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if !shim(filepath.Join(t.TempDir(), "missing")) {
+		t.Error("a missing file is not a shim")
+	}
+}
+
+// TestExpectedEventsMatchCompiler: the registrations check 2 expects are exactly those the
+// compiler writes, read from its golden files, so that the two cannot drift apart unseen.
+func TestExpectedEventsMatchCompiler(t *testing.T) {
+	const golden = "../compile/testdata/"
+	for _, tc := range []struct{ client, mode, file string }{
+		{"claude-code", "enforce", "claude-code/user/settings.after-enforce.json"},
+		{"claude-code", "observe", "claude-code/user/settings.after-observe.json"},
+		{"cursor", "enforce", "cursor/user/hooks.json"},
+		{"cursor", "observe", "cursor/user/hooks.observe.json"},
+		{"codex", "enforce", "codex/user/hooks.json"},
+	} {
+		t.Run(tc.client+"/"+tc.mode, func(t *testing.T) {
+			regs, res := readRegistrations(Install{Client: tc.client, Mode: tc.mode, Files: []string{golden + tc.file}})
+			if res.Status != StatusOK {
+				t.Fatalf("registrations of the compiler's output: %+v", res)
+			}
+			got := map[string]expected{}
+			for name, list := range regs {
+				got[name] = expected{name, list[0].timeout, list[0].failClosed}
+			}
+			want := map[string]expected{}
+			for _, e := range expectedEvents(tc.client) {
+				e.failClosed = e.failClosed && tc.mode == "enforce"
+				want[e.event] = e
+			}
+			if diff := cmp.Diff(want, got, cmp.AllowUnexported(expected{})); diff != "" {
+				t.Errorf("expected registrations differ from the compiler (-expected +compiled):\n%s", diff)
+			}
+		})
+	}
+}
+
+// damaged returns raw, raw cut off at up to 200 evenly spaced bytes and raw without each of
+// these bytes; for a short raw that is every byte.
+func damaged(raw []byte) [][]byte {
+	out := [][]byte{raw}
+	for i := 0; i < len(raw); i += 1 + len(raw)/200 {
+		out = append(out, raw[:i], slices.Concat(raw[:i], raw[i+1:]))
+	}
+	return out
+}
+
+// TestRegistrationsDamagedFile: whatever a client file holds, check 2 is ok only when each
+// expected event has one registration with an absolute path, the timeout and the fail-closed
+// key, and no other event has one.
+func TestRegistrationsDamagedFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "hooks.json")
+	check := func(client string, raw []byte) {
+		t.Helper()
+		write(t, file, raw)
+		regs, res := readRegistrations(Install{Client: client, Mode: "enforce", Files: []string{file}})
+		if res.Status != StatusOK {
+			if res.Status != StatusFail || res.Remedy == "" {
+				t.Fatalf("%s: neither ok nor fail with a remedy: %+v\n%s", client, res, raw)
+			}
+			return
+		}
+		want := expectedEvents(client)
+		if len(regs) != len(want) {
+			t.Fatalf("%s: ok with %d events, want %d\n%s", client, len(regs), len(want), raw)
+		}
+		for _, e := range want {
+			list := regs[e.event]
+			if len(list) != 1 || !filepath.IsAbs(list[0].argv[0]) || list[0].timeout != e.timeout || e.failClosed && !list[0].failClosed {
+				t.Fatalf("%s: ok with %s registrations %+v\n%s", client, e.event, list, raw)
+			}
+		}
+	}
+	clients := []string{"claude-code", "cursor", "codex"}
+	for i, file := range []string{"claude-code/user/settings.after-enforce.json", "cursor/user/hooks.json", "codex/user/hooks.json"} {
+		raw, err := os.ReadFile("../compile/testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range damaged(raw) {
+			check(clients[i], d)
+		}
+	}
+	for _, raw := range []string{
+		`{"hooks":{"PreToolUse":[{"hooks":[{"command":"secruna guard hook --client claude-code"}]}]}}`,
+		`{"hooks":{"preToolUse":[null]}}`,
+	} {
+		for _, client := range clients {
+			for _, d := range damaged([]byte(raw)) {
+				check(client, d)
+			}
+		}
+	}
+}
+
+// TestInstallsDamagedManifest: an unreadable manifest yields no install, and a manifest that is
+// not JSON is never accepted.
+func TestInstallsDamagedManifest(t *testing.T) {
+	home := t.TempDir()
+	for _, raw := range []string{
+		`{"state_home":"/s","installs":[{"client":"cursor","surface":"cli","mode":"enforce","files":[{"path":"/c","format":"json"},{"path":"/r","format":"text"}]}]}`,
+		`{"installs":[{}]}`,
+		`{"installs":null}`,
+		`[`,
+	} {
+		for _, d := range damaged([]byte(raw)) {
+			write(t, filepath.Join(home, "state", "applied.json"), d)
+			installs, err := readInstalls(home)
+			if err != nil && len(installs) != 0 {
+				t.Fatalf("%d installs with error %v\n%s", len(installs), err, d)
+			}
+			if err == nil && !json.Valid(d) {
+				t.Fatalf("a manifest that is not JSON was accepted\n%s", d)
+			}
+		}
+	}
+}
+
+// TestDeniedShape verifies that denied() requires the exact §4 blocked output shape for each
+// client and event, rejecting missing fields, extra fields and trailing output.
+func TestDeniedShape(t *testing.T) {
+	msg := "Secruna Guard: BLOCKED — Protected Guard state (rule builtin/guard-state). Do not retry."
+	for _, tc := range []struct {
+		name, client, event, stdout string
+		want                        bool
+	}{
+		{"claude-code valid", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}}` + "\n", true},
+		{"codex valid", "codex", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}}` + "\n", true},
+		{"claude-code missing hookEventName", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}}`, false},
+		{"claude-code wrong hookEventName", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PostToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}}`, false},
+		{"claude-code missing reason", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}`, false},
+		{"claude-code empty reason", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":""}}`, false},
+		{"claude-code non-blocked reason", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied"}}`, false},
+		{"claude-code extra inner field", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `","updatedInput":{}}}`, false},
+		{"claude-code extra top field", "claude-code", "PreToolUse", `{"extra":1,"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}}`, false},
+		{"claude-code trailing output", "claude-code", "PreToolUse", `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` + msg + `"}} trailing`, false},
+		{"cursor preToolUse valid", "cursor", "preToolUse", `{"permission":"deny","user_message":"` + msg + `","agent_message":"` + msg + `"}` + "\n", true},
+		{"cursor beforeShellExecution valid", "cursor", "beforeShellExecution", `{"permission":"deny","user_message":"` + msg + `","agent_message":"` + msg + `"}` + "\n", true},
+		{"cursor beforeMCPExecution valid", "cursor", "beforeMCPExecution", `{"permission":"deny","user_message":"` + msg + `","agent_message":"` + msg + `"}` + "\n", true},
+		{"cursor preToolUse missing agent_message", "cursor", "preToolUse", `{"permission":"deny","user_message":"` + msg + `"}`, false},
+		{"cursor preToolUse missing user_message", "cursor", "preToolUse", `{"permission":"deny","agent_message":"` + msg + `"}`, false},
+		{"cursor beforeReadFile valid", "cursor", "beforeReadFile", `{"permission":"deny","user_message":"` + msg + `"}` + "\n", true},
+		{"cursor beforeReadFile forbids agent_message", "cursor", "beforeReadFile", `{"permission":"deny","user_message":"` + msg + `","agent_message":"` + msg + `"}`, false},
+		{"cursor extra field", "cursor", "beforeReadFile", `{"permission":"deny","user_message":"` + msg + `","extra":true}`, false},
+		{"cursor trailing output", "cursor", "beforeReadFile", `{"permission":"deny","user_message":"` + msg + `"}{}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := denied(tc.client, tc.event, tc.stdout); got != tc.want {
+				t.Errorf("denied(%q, %q, %q) = %v, want %v", tc.client, tc.event, tc.stdout, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDoctorCheckLog verifies check 8 for an empty log (fail closed with a fresh-install
+// remedy), a healthy log, a contended events/.lock and a tampered log.
+func TestDoctorCheckLog(t *testing.T) {
+	t.Run("empty log fails closed with fresh-install remedy", func(t *testing.T) {
+		res := checkLog(t.Context(), t.TempDir())
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "no records yet") || !strings.Contains(res.Remedy, "guard apply") {
+			t.Fatalf("empty log checkLog = %+v, want fail with empty-log detail and apply remedy", res)
+		}
+	})
+
+	bin := secrunaBinary(t)
+	f := install(t, "codex", "observe", bin)
+
+	t.Run("intact log passes", func(t *testing.T) {
+		res := checkLog(t.Context(), f.home)
+		if res.Status != StatusOK {
+			t.Fatalf("intact log checkLog = %+v, want ok", res)
+		}
+	})
+
+	t.Run("contended events/.lock fails within 50 ms", func(t *testing.T) {
+		lock, err := fslock.Acquire(t.Context(), filepath.Join(f.home, "events", ".lock"), fslock.Options{Budget: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Release() }()
+		res := checkLog(t.Context(), f.home)
+		if res.Status != StatusFail || !strings.Contains(res.Detail, "50 ms") || res.Remedy == "" {
+			t.Fatalf("locked checkLog = %+v, want fail with 50 ms lock message and remedy", res)
+		}
+	})
+
+	t.Run("tampered log fails with verify remedy", func(t *testing.T) {
+		files, err := filepath.Glob(filepath.Join(f.home, "events", "*.jsonl"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("log files: %v %v", files, err)
+		}
+		write(t, files[0], []byte("not-json\n"))
+		res := checkLog(t.Context(), f.home)
+		if res.Status != StatusFail || !strings.Contains(res.Remedy, "keep the log for analysis") {
+			t.Fatalf("tampered checkLog = %+v, want fail with analysis remedy", res)
+		}
+	})
 }

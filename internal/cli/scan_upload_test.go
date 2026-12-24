@@ -707,6 +707,8 @@ func TestFinishUploadFailure(t *testing.T) {
 		{"refused for good", uploadTestResult(t), &fakeSender{err: controlclient.ErrScanRejected}, false, false, ExitOK, 1, 0, "not uploaded"},
 		{"too large", big, &fakeSender{}, false, false, ExitOK, 0, 0, "fewer units"},
 		{"too large, required", big, &fakeSender{}, false, true, ExitInternal, 0, 0, "fewer units"},
+		{"too large compressed", uploadTestResult(t), &fakeSender{err: controlclient.ErrScanTooLarge}, false, false, ExitOK, 1, 0, "fewer units"},
+		{"too large compressed, required", uploadTestResult(t), &fakeSender{err: controlclient.ErrScanTooLarge}, false, true, ExitInternal, 1, 0, "fewer units"},
 		{"no device client", uploadTestResult(t), nil, true, true, ExitInternal, 0, 0, "not uploaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

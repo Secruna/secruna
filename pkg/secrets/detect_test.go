@@ -44,6 +44,12 @@ type family struct {
 // SHA-256 digest).
 func hex64() string { return strings.Repeat("0123456789abcdef", 4) }
 
+// run33 is a 33-character mixed-alphabet run of high entropy, and run24 a
+// 24-character one. Both are assembled at run time from parts.
+func run33() string { return j("Zx9Qw3ErTy7Ui1Op", "5As2Df8Gh4Jk6Lz0X") }
+
+func run24() string { return j("Zq7mWp2xLk9v", "Rt5sYu3oNb1c") }
+
 func families() map[string]family {
 	return map[string]family{
 		"private_key_pem": {
@@ -124,7 +130,7 @@ func families() map[string]family {
 			},
 		},
 		"bearer_literal": {
-			pos: []positive{{pre: j("-H 'Authorization: Bea", "rer "), span: "Zq7mWp2xLk9vRt5sYu3oNb1c", post: "'"}},
+			pos: []positive{{pre: j("-H 'Authorization: Bea", "rer "), span: run24(), post: "'"}},
 			neg: []negative{
 				{value: j("-H \"Authorization: Bea", "rer $TOKEN\"")},
 				{value: j("Bea", "rer <token>")},
@@ -137,6 +143,10 @@ func families() map[string]family {
 				{pre: j("\"client_", "secret\": \""), span: "Zq7mWp2xLk9v", post: "\""},
 				{pre: j("pass", "word=${DB_PASSWORD:-"), span: "Zq7mWp2xLk9v", post: "}"},
 				{span: "Zq7mWp2xLk", key: "DB_PASSWORD"},
+				{pre: j("api ", "key = "), span: "Zq7mWp2xLk9v"},
+				{span: "Zq7mWp2xLk9v", key: "API Key"},
+				{pre: j("pass", "word="), span: j("your-", "Zq7mWp2x", "Lk9vRt5s")},
+				{pre: j("pass", "word="), span: j("redacted", "Zq7mWp2xLk9v")},
 			},
 			neg: []negative{
 				{value: j("pass", "word=${DB_PASSWORD}")},
@@ -150,29 +160,39 @@ func families() map[string]family {
 		},
 		"high_entropy": {
 			pos: []positive{
-				{pre: j("signing_", "key: "), span: "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X"},
-				{pre: "hmac ", span: "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc"},
+				{pre: j("signing_", "key: "), span: run33()},
+				{pre: "hmac ", span: run33() + "c"},
 				{pre: "key=", span: hex64()},
-				{span: "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X", key: "signing_key"},
+				{span: run33(), key: "signing_key"},
+				// S-R3: a digest-length hexadecimal run after an assignment.
+				{pre: "key=", span: hex64()[:32]},
+				{pre: "hmac: ", span: hex64()[:40]},
 			},
 			neg: []negative{
 				{value: "key 3f2b0c1d-aaaa-4bbb-8ccc-0123456789ab"},
 				{value: "key listRoleEligibilityScheduleInstances"},
+				// S-R3: a digest-length hexadecimal run after a key word
+				// without an assignment (32, 40, 64 and 128 characters).
+				{value: "key " + hex64()[:32]},
+				{value: j("to", "ken ") + hex64()[:40]},
 				{value: "key " + hex64()},
+				{value: "hmac " + hex64() + hex64()},
+				// S-R4: a path with one long PascalCase part after a key word.
+				{value: j("to", "ken ") + "src/components/Authentication" + "ProviderWrapper/index"},
 				{value: "image@sha256:" + hex64()},
 				{value: "key " + strings.Repeat("ab12", 16) + "zz"},
-				{value: "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X", key: "description"},
+				{value: run33(), key: "description"},
 			},
 		},
 		"high_entropy_unkeyed": {
 			pos: []positive{
-				{pre: "echo ", span: "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc", post: " > out"},
+				{pre: "echo ", span: run33() + "c", post: " > out"},
 				{span: j("aB3dE-fG7hI-", "jK1lM-nO5pQ-", "rS9tU-vW2xY")},
 			},
 			neg: []negative{
 				{value: j("git checkout ", "0123456789abcdef0123", "456789abcdef01234567")},
 				{value: "3f2b0c1d-aaaa-4bbb-8ccc-0123456789ab"},
-				{value: "sha256=" + "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc"},
+				{value: "sha256=" + run33() + "c"},
 				{value: "abababababababababababababababababab"},
 			},
 		},
@@ -193,6 +213,18 @@ func TestDetect(t *testing.T) {
 	for _, p := range Patterns() {
 		ids = append(ids, p.ID)
 		profiles[p.ID] = p.Profile
+	}
+	// The families of scan-rules-catalogue §2.1, fixed here so that a family
+	// removed from both the table and families() fails.
+	catalogue := []string{
+		"anthropic_key", "openai_key", "github_token", "slack_token", "aws_access_key_id", "google_api_key",
+		"azure_client_secret", "jwt", "private_key_pem", "basic_auth_url", "bearer_literal", "password_pair",
+		"high_entropy",
+	}
+	for _, name := range catalogue {
+		if !slices.Contains(ids, name) {
+			t.Errorf("catalogue family %q is not in the pattern table", name)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(fams)) {
 		if !slices.Contains(ids, name) {
@@ -289,6 +321,7 @@ func TestIsReference(t *testing.T) {
 		"", "${VAR}", "${VAR:-}", "${VAR:-changeme}", "$VAR", "${env:VAR}", "${{ secrets.NAME }}",
 		"${input:apiKey}", "%VAR%", "<token>", "<your-token>", "YOUR_API_KEY", "your-token", "xxxxxxxx",
 		"XXX-XXX", "********", "changeme", "REDACTED", "[REDACTED]", "…", "...",
+		"YOUR_API_KEY_HERE", "your_token", "REDACTED_BY_CI", "[REDACTED:password_pair]",
 	}
 	for _, v := range refs {
 		if !IsReference(v) {
@@ -299,7 +332,11 @@ func TestIsReference(t *testing.T) {
 		j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx"), "Zq7mWp2xLk9v", "${VAR:-Zq7mWp2xLk9v}",
 		"$VAR-suffix", "prefix${VAR}", "change", "x",
 		// A run of x is a placeholder only when it is the whole value.
-		j("xxx", "Zq7mWp2xLk9vRt5sYu3oNb1c"), j("XXX", "mypassword"), j("XXX", "g7Lm2p9QwRt5s"), "xxx-Zq7m", "XXXX-",
+		j("xxx", run24()), j("XXX", "mypassword"), j("XXX", "g7Lm2p9QwRt5s"), "xxx-Zq7m", "XXXX-",
+		// YOUR_ and your- are placeholders only when the rest is one-case
+		// words; REDACTED is upper case and ends at a non-alphanumeric.
+		j("your-", "Zq7mWp2x", "Lk9vRt5s"), j("YOUR_", "Zq7mWp2xLk9v"), j("redacted", "Zq7mWp2xLk9v"),
+		j("REDACTED", "Zq7mWp2xLk9v"), "[redacted]",
 	}
 	for _, v := range literals {
 		if IsReference(v) {
@@ -322,7 +359,7 @@ func TestIsPlainIdentifier(t *testing.T) {
 		{j("abcdefgh-ijkl-mnop-qrst-", "uvwxyz012345="), false},      // SI-05
 		{"src/components/AuthenticationProviderWrapper/index", true}, // S-R4
 		{"listRoleEligibilityScheduleInstancesForSubscription", true},
-		{"qWrtZxPlkMnbVcxZqWrtZxPlkMnbVcxZ", false},
+		{strings.Repeat("qWrtZxPlkMnbVcxZ", 2), false},
 		{j("roleElig1bility", "ScheduleInstances"), false},
 	}
 	for _, c := range cases {
@@ -338,10 +375,10 @@ func TestXPrefixedLiteralDetected(t *testing.T) {
 	t.Parallel()
 
 	values := []string{
-		j("password=", "xxx", "Zq7mWp2xLk9vRt5s"),
-		j("Bearer ", "xxx", "Zq7mWp2xLk9vRt5sYu3oNb1c"),
+		j("password=", "xxx", "Zq7mWp2x", "Lk9vRt5s"),
+		j("Bearer ", "xxx", run24()),
 		j("https://user:", "XXX", "hunter2@example.com"),
-		j("key=", "xxx", "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc"),
+		j("key=", "xxx", run33()+"c"),
 	}
 	for _, v := range values {
 		if got := Detect(v, ""); len(got) == 0 {
@@ -465,6 +502,284 @@ func TestMergeAndOrder(t *testing.T) {
 	for range 3 {
 		if got := Detect(value, ""); !slices.Equal(got, want) {
 			t.Fatalf("Detect = %+v, want %+v", got, want)
+		}
+	}
+}
+
+// tableOf compiles the built-in rows named ids into a table.
+func tableOf(t *testing.T, ids ...string) *Set {
+	t.Helper()
+	ps := slices.DeleteFunc(Patterns(), func(p Pattern) bool { return !slices.Contains(ids, p.ID) })
+	tab, err := compileTable(ps, placeholderExprs())
+	if err != nil || len(ps) != len(ids) {
+		t.Fatalf("table of %v: %d rows, %v", ids, len(ps), err)
+	}
+	return &Set{t: tab}
+}
+
+// TestPostFiltersIsolated runs a pattern alone, so that the table order and
+// the merge cannot hide a post-filter that is missing.
+func TestPostFiltersIsolated(t *testing.T) {
+	t.Parallel()
+
+	anthropic := j("sk-", "ant-", "Ab3dEf6hIj9kLm2nOp5qRs8t")
+	if got := tableOf(t, "openai_key").Detect(anthropic, ""); len(got) != 0 {
+		t.Errorf("openai_key alone: Detect = %+v, want none (not_prefix:sk-ant-)", got)
+	}
+	uuid := "3f2b0c1d-aaaa-4bbb-8ccc-0123456789ab"
+	if got := tableOf(t, "high_entropy").Detect("key="+uuid, ""); len(got) != 0 {
+		t.Errorf("high_entropy alone: Detect = %+v, want none for a UUID", got)
+	}
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		filter, text string
+		want         bool
+	}{
+		{"not_prefix:sk-ant-", anthropic, false},
+		{"not_prefix:sk-ant-", j("sk-", "proj-", "Ab3dEf6hIj9kLm2nOp5qRs8tUv"), true},
+		{"not_uuid", uuid, false},
+		{"not_uuid", strings.ReplaceAll(uuid, "-", "_"), true},
+		{"not_hex_digest", hex64()[:40], false},
+		{"not_hex_digest", hex64()[:48], true},
+		{"entropy_min:3.0", strings.Repeat("ab", 16), false},
+		{"entropy_min:3.0", run33(), true},
+	}
+	for _, c := range cases {
+		f, err := tab.filter(c.filter)
+		if err != nil {
+			t.Fatalf("%s: %v", c.filter, err)
+		}
+		if _, _, ok := f(c.text, 0, len(c.text)); ok != c.want {
+			t.Errorf("%s(%q) = %v, want %v", c.filter, c.text, ok, c.want)
+		}
+	}
+	for _, n := range []int{32, 40, 64, 128} {
+		run := (hex64() + hex64())[:n]
+		for before, want := range map[string]bool{"key ": false, "key=": true, "key: ": true} {
+			text := before + run
+			if _, _, ok := hexDigestNeedsAssignment(text, len(before), len(text)); ok != want {
+				t.Errorf("hex_digest_needs_assignment(%q + %d hex) = %v, want %v", before, n, ok, want)
+			}
+		}
+	}
+}
+
+// TestMergeOverlap checks §8.1 step 3 on overlapping spans: the
+// earlier-starting span, or at the same start the earlier row, keeps its
+// pattern and extends to the later end.
+func TestMergeOverlap(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := merge(tab, []span{{idx: 2, start: 5, end: 30}, {idx: 1, start: 0, end: 10}, {idx: 3, start: 40, end: 50}, {idx: 4, start: 45, end: 48}})
+	want := []Match{
+		{Pattern: tab.patterns[1].ID, Start: 0, End: 30},
+		{Pattern: tab.patterns[3].ID, Start: 40, End: 50},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("merge = %+v, want %+v", got, want)
+	}
+
+	// github_token stops at the dot; password_pair, a later row with the same
+	// start, runs on to the end of the value.
+	token := j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx")
+	pre := j("pass", "word=")
+	value := pre + token + ".tail9"
+	wantDetect := []Match{{Pattern: "github_token", Start: len(pre), End: len(value)}}
+	if got := Detect(value, ""); !slices.Equal(got, wantDetect) {
+		t.Errorf("Detect = %+v, want %+v", got, wantDetect)
+	}
+}
+
+// spansOf returns the text of the matches ms in value.
+func spansOf(value string, ms []Match) []string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, value[m.Start:m.End])
+	}
+	return out
+}
+
+// TestNestedDefault checks ${A:-${B:-default}}: the span narrows to the
+// innermost default, which follows the same rules as a default at the first
+// level (a literal of at least 8 characters). Text that is not a complete
+// nested default is checked as a literal.
+func TestNestedDefault(t *testing.T) {
+	t.Parallel()
+
+	const lit = "Zq7mWp2xLk9v"
+	cases := []struct {
+		value string
+		want  []string
+	}{
+		{"${A:-${B}}", nil},
+		{"${A:-$B}", nil},
+		{"${A:-${B:-}}", nil},
+		{"${A:-${B:-changeme}}", nil},
+		{"${A:-${B:-short}}", nil},
+		{"${A:-${B:-${C}}}", nil},
+		{"${A:-${{secrets.B}}}", nil},
+		{"${A:-" + lit + "}", []string{lit}},
+		{"${A:-${B:-" + lit + "}}", []string{lit}},
+		{"${A:-${B:-${C:-" + lit + "}}}", []string{lit}},
+		{"${A:-${B}" + lit + "}", []string{"${B}" + lit}},
+		// No closing brace for the inner reference.
+		{"${A:-${B:-" + lit + "}", []string{"${B:-" + lit}},
+	}
+	for _, c := range cases {
+		text := j("pass", "word=") + c.value
+		if got := spansOf(text, Detect(text, "")); !slices.Equal(got, c.want) {
+			t.Errorf("Detect(%q) = %q, want %q", text, got, c.want)
+		}
+		if got := spansOf(c.value, Detect(c.value, "password")); !slices.Equal(got, c.want) {
+			t.Errorf("Detect(%q, password) = %q, want %q", c.value, got, c.want)
+		}
+		for _, form := range []Form{FormLog, FormDisplay} {
+			out := Default().Redact(text, form)
+			if strings.Contains(out, lit) {
+				t.Errorf("form %d: Redact(%q) = %q keeps the default", form, text, out)
+			}
+			if again := Default().Redact(out, form); again != out {
+				t.Errorf("form %d: Redact(%q) = %q, want it unchanged", form, out, again)
+			}
+		}
+	}
+}
+
+// TestUnusualKeyNames checks key names with spaces, quotes and non-ASCII
+// characters, and values that are not ASCII or not UTF-8. A key word followed
+// by more words must not make the scan take the rest of the key name for the
+// secret and drop the value.
+func TestUnusualKeyNames(t *testing.T) {
+	t.Parallel()
+
+	long := run33() + "c"
+	cases := []struct {
+		key, value, pattern string
+	}{
+		{"my password", "Zq7mWp2xLk", "password_pair"},
+		{" password ", "Zq7mWp2xLk", "password_pair"},
+		{"password\n", "Zq7mWp2xLk", "password_pair"},
+		{`"password"`, "Zq7mWp2xLk", "password_pair"},
+		{"'password'", "Zq7mWp2xLk", "password_pair"},
+		{"contraseña_token", "Zq7mWp2xLk", "password_pair"},
+		{"パスワード password", "Zq7mWp2xLk", "password_pair"},
+		{"\xffpassword", "Zq7mWp2xLk", "password_pair"},
+		// The long s and the Kelvin sign fold to s and k.
+		{"ſecret", "Zq7mWp2xLk", "password_pair"},
+		{"toKen", "Zq7mWp2xLk", "password_pair"},
+		{"password", "pässwörd-Zq7m", "password_pair"},
+		{"password", "Zq7m日本語Wp2x", "password_pair"},
+		{"password", "\xff\xfeZq7mWp2xLk", "password_pair"},
+		{"signing key", long, "high_entropy"},
+		{"auth key", long, "high_entropy"},
+		{"Auth Key", long, "high_entropy"},
+		{"auth signing_key", long, "high_entropy"},
+		{"auth hmac signing_key", long, "high_entropy"},
+		{`token "signing_key"`, long, "high_entropy"},
+		{"description", long, ""},
+		{"auth description", long, ""},
+		{"Beschreibung für Bob", long, ""},
+	}
+	for _, c := range cases {
+		var want []Match
+		if c.pattern != "" {
+			want = []Match{{Pattern: c.pattern, Start: 0, End: len(c.value)}}
+		}
+		got := Detect(c.value, c.key)
+		if !slices.Equal(got, want) {
+			t.Errorf("Detect(%q, %q) = %+v, want %+v", c.value, c.key, got, want)
+		}
+		if err := checkKeyedRedaction(c.value, c.key, got, logRedact); err != nil {
+			t.Errorf("key %q: %v", c.key, err)
+		}
+	}
+}
+
+// startsInContext reports whether p accepts in text a span that starts at
+// start, where the match does not depend on a suffix of text being taken for
+// the start of the input.
+func startsInContext(p compiledPattern, text string, start int) bool {
+	for q := start; q >= 0; q-- {
+		loc := p.re.FindStringSubmatchIndex(text[q:])
+		if loc == nil || (q > 0 && loc[0] == 0) {
+			continue
+		}
+		if s, _, ok := p.accept(text, q+loc[2*p.group], q+loc[2*p.group+1]); ok && s == start {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSearchRestartKeepsContext: a search that resumes after a span sees the
+// resume point as the start of the input, so ^ and \b could accept a match
+// that the full text does not have. No built-in pattern does, whatever
+// separates two secrets.
+func TestSearchRestartKeepsContext(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fams := families()
+	separators := []string{"", " ", "_", "-", ".", "=", ":", "@", "/", "+", "~", "\"", ",", "\n", "é", "\xff"}
+	restarted := 0
+	for _, id := range slices.Sorted(maps.Keys(fams)) {
+		for _, c := range fams[id].pos {
+			for _, sep := range separators {
+				for _, text := range []string{
+					c.pre + c.span + sep + c.span + c.post,
+					c.pre + c.span + sep + c.pre + c.span + c.post,
+				} {
+					for _, sp := range tab.find(text, 0, false) {
+						if sp.start > len(c.pre) {
+							restarted++
+						}
+						if p := tab.patterns[sp.idx]; !startsInContext(p, text, sp.start) {
+							t.Errorf("%s: span at %d of %q exists only at a resumed search", p.ID, sp.start, text)
+						}
+					}
+				}
+			}
+		}
+	}
+	if restarted == 0 {
+		t.Fatal("no span after the first; the test would pass vacuously")
+	}
+
+	// A custom pattern can be anchored. The resumed search then reports the
+	// adjacent run too: one more replaced span, never one less.
+	set, err := NewSet(Patterns(), []Custom{{Name: "anchored", Regex: `^(?P<s>acme_[0-9]{4})`}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Match{{Pattern: "custom:anchored", Start: 0, End: 9}, {Pattern: "custom:anchored", Start: 9, End: 18}}
+	if got := set.Detect("acme_1234acme_5678 acme_9012", ""); !slices.Equal(got, want) {
+		t.Errorf("anchored custom pattern: Detect = %+v, want %+v", got, want)
+	}
+}
+
+// TestIsCamelPart fixes the reading of "camelCase part" in plain-identifier
+// rule 4: a lower-case first letter, at least one capital, and a lower-case
+// letter or digit after every capital.
+func TestIsCamelPart(t *testing.T) {
+	t.Parallel()
+
+	for part, want := range map[string]bool{
+		"camelCase": true, "getV2": true, "aB3dE5f": true, "x1Yz": true,
+		"": false, "lower": false, "Pascal": false, "1camelCase": false, "endsInA": false, "someURLPart": false, "camel.Case": false, "caféBar": false,
+	} {
+		if got := isCamelPart(part); got != want {
+			t.Errorf("isCamelPart(%q) = %v, want %v", part, got, want)
 		}
 	}
 }

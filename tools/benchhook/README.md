@@ -29,7 +29,13 @@ writes `review/blocked.jsonl` and `review/ask.jsonl` (default `~/.secruna-bench/
 label file (`{"id": …, "label": "legitimate" | "illegitimate" | "expected" | "noise"}` per line), writes the
 aggregate-only `docs/claims-evidence/replay-<date>.json` and prints `PASS` or one `FAIL:` line per violation
 (legitimate, unlabelled or undecided entries, a median above 5 Asks per UTC day, fewer than 5,000 calls, 10 days
-or 2 clients); a failed gate exits with 1.
+or 2 clients); a failed gate exits with 1. A call is undecided when the hook logged no decision, failed closed,
+or gave the client an answer that contradicts the logged decision. Progress goes to stderr every 500 calls.
+
+Limits of the corpus: a transcript payload carries the permission mode the transcript last stated (`default`
+before any); a guard-log payload carries the redacted arguments, so a decision that depends on the exact value of
+a secret can differ at replay; `--checkouts` matches by base name only, because a missing `cwd` no longer tells
+its remote, so name the checkouts after the original directories.
 
 `--steps` needs a binary built with `-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
 process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,

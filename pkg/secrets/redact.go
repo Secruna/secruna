@@ -71,16 +71,43 @@ func (s *Set) redactMatches(text, keyName string) []Match {
 }
 
 // redact returns the redacted text and the byte ranges of its replacement
-// tokens.
+// tokens. TestRedactionMarkerNegativeControl (internal/guard) replaces the
+// line that sets ms to switch the redactor off; change the two together.
 func (s *Set) redact(text, keyName string, form Form) (string, [][2]int) {
 	ms := s.redactMatches(text, keyName)
-	if len(ms) == 0 {
+	return apply(text, ms, form)
+}
+
+// apply replaces the spans ms of text in form and returns the result and the
+// byte ranges of its tokens. collect returns sorted spans that do not
+// overlap; apply does not rely on it: an inverted span is turned
+// round, each span is clamped into the text, and spans are sorted by start and
+// overlapping ones merged, the earlier keeping its pattern, so that every
+// byte of every span is replaced and nothing panics. An empty span still
+// becomes a token (fail closed: the invalid-table match of an empty text).
+func apply(text string, ms []Match, form Form) (string, [][2]int) {
+	clamp := func(i int) int { return min(max(i, 0), len(text)) }
+	spans := make([]Match, 0, len(ms))
+	for _, m := range ms {
+		s, e := clamp(min(m.Start, m.End)), clamp(max(m.Start, m.End))
+		spans = append(spans, Match{Pattern: m.Pattern, Start: s, End: e})
+	}
+	if len(spans) == 0 {
 		return text, nil
 	}
+	slices.SortStableFunc(spans, func(a, b Match) int { return a.Start - b.Start })
+	merged := spans[:1]
+	for _, m := range spans[1:] {
+		if last := &merged[len(merged)-1]; m.Start < last.End {
+			last.End = max(last.End, m.End)
+			continue
+		}
+		merged = append(merged, m)
+	}
 	var b strings.Builder
-	tokens := make([][2]int, 0, len(ms))
+	tokens := make([][2]int, 0, len(merged))
 	last := 0
-	for _, m := range ms {
+	for _, m := range merged {
 		b.WriteString(text[last:m.Start])
 		start := b.Len()
 		b.WriteString(replacement(form, m.Pattern, text[m.Start:m.End]))

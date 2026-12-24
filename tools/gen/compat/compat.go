@@ -102,13 +102,13 @@ type testEvent struct {
 }
 
 // suiteOutcome requires passing scenario evidence for each client, or the shared apply test.
-// A named failure or missing evidence fails that client; an unassigned failure fails all.
+// A named failure or skip, or missing evidence, fails that client; an unassigned one fails all.
 func suiteOutcome(suite string, out []byte) (passed bool, failed map[string]bool, all bool) {
 	failed = map[string]bool{}
 	if len(out) > maxSuiteOutput {
 		return false, failed, true
 	}
-	var failedTests []string
+	var failedTests, notPassed []string // notPassed: the skipped tests and the innermost failed ones
 	evidence := map[string]bool{}
 	applyPass := false
 	pkgPass, pkgFail := false, false
@@ -127,7 +127,7 @@ func suiteOutcome(suite string, out []byte) (passed bool, failed map[string]bool
 		case e.Action == fail:
 			failedTests = append(failedTests, e.Test)
 		case e.Action == "skip":
-			all = true
+			notPassed = append(notPassed, e.Test)
 		case e.Action == pass:
 			applyPass = applyPass || e.Test == "TestApplyRemoveByteIdentical"
 			for _, c := range clientList() {
@@ -150,9 +150,12 @@ func suiteOutcome(suite string, out []byte) (passed bool, failed map[string]bool
 		}
 	}
 	for _, f := range failedTests {
-		if slices.ContainsFunc(failedTests, func(g string) bool { return strings.HasPrefix(g, f+"/") }) {
-			continue // a parent of a failed subtest
+		// A parent of a failed subtest is left out; a skipped subtest does not explain a failed parent.
+		if !slices.ContainsFunc(failedTests, func(g string) bool { return strings.HasPrefix(g, f+"/") }) {
+			notPassed = append(notPassed, f)
 		}
+	}
+	for _, f := range notPassed {
 		named := false
 		if _, sub, ok := strings.Cut(f, "/"); ok {
 			for _, c := range clientList() {
@@ -165,7 +168,7 @@ func suiteOutcome(suite string, out []byte) (passed bool, failed map[string]bool
 		}
 		all = all || !named
 	}
-	return pkgPass && !pkgFail && len(failedTests) == 0 && len(failed) == 0 && !all, failed, all
+	return pkgPass && !pkgFail && len(notPassed) == 0 && len(failed) == 0 && !all, failed, all
 }
 
 // scenarioFor excludes parent tests and negative controls from positive client evidence.

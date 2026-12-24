@@ -84,6 +84,68 @@ type exceptionsDoc struct {
 	Name       string           `yaml:"name"`
 	Mode       string           `yaml:"mode,omitempty"`
 	Exceptions []exceptionEntry `yaml:"exceptions"`
+
+	root *yaml.Node // the file as read, edited along with Exceptions; nil for a new file
+}
+
+// list is the exceptions sequence of the file as read; nil when it has none.
+func (d *exceptionsDoc) list() *yaml.Node {
+	if d.root == nil || len(d.root.Content) != 1 {
+		return nil
+	}
+	m := d.root.Content[0]
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if v := m.Content[i+1]; m.Content[i].Value == "exceptions" && v.Kind == yaml.SequenceNode && len(v.Content) == len(d.Exceptions) {
+			return v
+		}
+	}
+	return nil
+}
+
+func (d *exceptionsDoc) add(e exceptionEntry) {
+	list := d.list()
+	d.Exceptions = append(d.Exceptions, e)
+	var n yaml.Node
+	if list == nil || n.Encode(e) != nil {
+		d.root = nil
+		return
+	}
+	if len(list.Content) == 0 {
+		list.Style = 0 // "[]" becomes a block list
+	}
+	list.Content = append(list.Content, &n)
+}
+
+func (d *exceptionsDoc) remove(i int) {
+	list := d.list()
+	d.Exceptions = slices.Delete(d.Exceptions, i, i+1)
+	if list == nil {
+		d.root = nil
+		return
+	}
+	list.Content = slices.Delete(list.Content, i, i+1)
+}
+
+// marshal writes the edited file, which keeps the comments, the key order and the quoting of a
+// hand-edited one. When that text does not read back as the same document (the removed entry
+// held an anchor another entry uses), the document is written afresh without them.
+func (d *exceptionsDoc) marshal() ([]byte, error) {
+	want, err := yaml.Marshal(d)
+	if err != nil || d.root == nil {
+		return want, err
+	}
+	data, err := yaml.Marshal(d.root)
+	if err != nil {
+		return want, nil
+	}
+	var back exceptionsDoc
+	if yaml.Unmarshal(data, &back) != nil {
+		return want, nil
+	}
+	if got, err := yaml.Marshal(&back); err != nil || !bytes.Equal(got, want) {
+		return want, nil
+	}
+	return data, nil
 }
 
 type exceptionEntry struct {
@@ -142,6 +204,10 @@ func (s ExceptionStore) load(ctx context.Context) (exceptionsDoc, []byte, error)
 	dec.KnownFields(true)
 	if dec.Decode(&doc) != nil || doc.Version != 1 || doc.Name == "" {
 		return exceptionsDoc{}, nil, ErrExceptionStore
+	}
+	var root yaml.Node
+	if yaml.Unmarshal(data, &root) == nil {
+		doc.root = &root
 	}
 	return doc, data, nil
 }
@@ -202,8 +268,8 @@ func (s ExceptionStore) Add(ctx context.Context, req ExceptionRequest, base []po
 		if doc.Name == "" {
 			doc.Name, doc.Mode = s.newID(), string(policy.ModeEnforce)
 		}
-		doc.Exceptions = append(doc.Exceptions, e)
-		data, err := yaml.Marshal(doc)
+		doc.add(e)
+		data, err := doc.marshal()
 		if err != nil {
 			return e, ErrExceptionInvalid
 		}
@@ -248,7 +314,7 @@ func (s ExceptionStore) Remove(ctx context.Context, id string) (policy.Exception
 			return exceptionEntry{}, ErrNoException
 		}
 		e := doc.Exceptions[i]
-		doc.Exceptions = slices.Delete(doc.Exceptions, i, i+1)
+		doc.remove(i)
 		removed = policy.Exception{ID: e.ID, Relaxes: e.Relaxes, RelaxesLayer: e.RelaxesLayer, Reason: e.Reason, Ticket: e.Ticket, GrantedBy: e.GrantedBy, GrantedAt: e.GrantedAt, Expires: e.Expires}
 		return e, nil
 	}, EventExceptionRemoved)
@@ -277,7 +343,7 @@ func (s ExceptionStore) update(ctx context.Context, change func(*exceptionsDoc) 
 	if err != nil {
 		return err
 	}
-	data, err := yaml.Marshal(doc)
+	data, err := doc.marshal()
 	if err != nil {
 		return ErrExceptionStore
 	}

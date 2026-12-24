@@ -1,0 +1,6 @@
+alias ll='ls -la'; alias gy='gemini --yolo'
+command -v claude >/dev/null && alias cc='claude --dangerously-skip-permissions'
+cx() {
+  codex --sandbox danger-full-access "$@"
+}
+command -v codex >/dev/null && alias cs='codex --sandbox read-only'

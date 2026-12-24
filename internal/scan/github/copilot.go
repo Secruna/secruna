@@ -3,7 +3,11 @@
 
 package github
 
-import "github.com/secruna/secruna/pkg/schema"
+import (
+	"slices"
+
+	"github.com/secruna/secruna/pkg/schema"
+)
 
 // copilotAgentDetail names the part of SCN-404 that organisation mode does
 // not read.
@@ -20,4 +24,12 @@ const copilotAgentDetail = "MCP configuration of the Copilot cloud agent in the 
 // assessed by the rule, and their findings are kept.
 func copilotAgentConfig(unit string) schema.NotAssessed {
 	return schema.NotAssessed{RuleID: "SCN-404", Unit: unit, Reason: reasonUnsupported, Detail: copilotAgentDetail}
+}
+
+// hasCopilotRecord reports whether a result of the state file holds the
+// record of its repository. One written before the record existed does not:
+// resuming it would show SCN-404 as assessed, so the repository is scanned
+// again.
+func hasCopilotRecord(res RepoResult, unit string) bool {
+	return slices.Contains(res.NotAssessed, copilotAgentConfig(unit))
 }
