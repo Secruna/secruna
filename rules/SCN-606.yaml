@@ -24,7 +24,10 @@ severity:
 description:
   checks: Agent action references other than commit SHAs, unless actions.lock is present.
   rationale: A mutable action reference can change the code run with the job credentials.
-  false_positives: Accepted owners lower tag-like references to low; branch references remain high.
+  false_positives: >-
+    accept_tag_pinning_for is meant to lower tag and unknown references of the listed owners to low; a branch
+    reference stays high, because the key accepts tag pinning only. secruna scan does not apply the key yet, so
+    these references keep their severity.
 remediation: Pin the action to a full commit SHA and let a dependency bot propose updates.
 references:
   - title: GitHub Actions integration contract
