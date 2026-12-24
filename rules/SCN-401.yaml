@@ -58,6 +58,7 @@ tests:
   - { case: tp-2-allow-all, kind: true_positive, description: "allow all" }
   - { case: tp-3-container, kind: true_positive, description: "container" }
   - { case: tp-4-user-settings, kind: true_positive, description: "user settings are high" }
+  - { case: tp-5-user-profile-insiders, kind: true_positive, description: "a user profile and Code - Insiders" }
   - { case: tn-1-disabled, kind: true_negative, description: "disabled" }
   - { case: tn-2-absent, kind: true_negative, description: "absent" }
   - { case: tn-3-values-elsewhere, kind: true_negative, description: "values elsewhere" }

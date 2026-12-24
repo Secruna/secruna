@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -50,6 +51,8 @@ const (
 	maxMessage      = 600
 	maxMessageValue = 120
 	maxEvidence     = 512
+	// autoApproveKey is the VS Code settings key of the auto_approve entries.
+	autoApproveKey = "chat.tools.terminal.autoApprove"
 	// maxEvidenceItems bounds the items of a list and the members of a map in
 	// an evidence field; the first ones in document order are kept.
 	maxEvidenceItems = 100
@@ -269,6 +272,11 @@ func locate(mode string, raw Raw) (Location, string, error) {
 		if err != nil {
 			return Location{}, "", err
 		}
+		if sourceString(raw.Hit.Node.Root(), "list") == "auto_approve" {
+			// The entry is a member name of the map; its text stays out of
+			// location.key, as evidence that is not uploaded.
+			rel = []Segment{{Name: autoApproveKey}}
+		}
 		segs = append(segs, rel...)
 		if l := raw.Hit.Value.Loc(); l != (model.Loc{}) {
 			span = l
@@ -313,12 +321,25 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	if len(segs) == 0 {
 		return loc, anchorFile, nil
 	}
-	loc.KeyFormat = KeyJSONPointer
-	for _, s := range segs {
+	anchor, err := keyAnchor(segs, raw.Origin.Home)
+	keys := fileSegments(raw.Hit.Node, segs)
+	for _, s := range keys {
 		loc.Key += "/" + escape(s.Name)
 	}
-	anchor, err := keyAnchor(segs, raw.Origin.Home)
+	if loc.Key != "" {
+		loc.KeyFormat = KeyJSONPointer
+	}
 	return loc, anchor, err
+}
+
+// fileSegments is segs without the doc member of a settings node, which
+// holds the whole file: the key as the file has it. The anchor keeps the
+// model pointer, so that the fingerprints of settings findings hold.
+func fileSegments(n model.Node, segs []Segment) []Segment {
+	if n.Kind == parse.KindSettings && len(segs) > 0 && segs[0].Name == "doc" {
+		return segs[1:]
+	}
+	return segs
 }
 
 // maxRelated is the most related locations of a finding (scan-engine §5.1).

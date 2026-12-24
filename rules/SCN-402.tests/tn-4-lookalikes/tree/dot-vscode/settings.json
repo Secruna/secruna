@@ -1,0 +1,21 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "/^git status$/": true,
+    "/^npm test$/": true,
+    "/^(ls|cat)\\b/": true,
+    "bashful": true,
+    "node-gyp rebuild": true,
+    "nodemon": true,
+    "shellcheck": true,
+    "python-config": true,
+    "/usr/local/bin/bash-language-server": true,
+    "/opt/node/bin/tool": true,
+    "node_modules/.bin/eslint": true,
+    "git pushish": true,
+    "/^git pushd/": true,
+    "/^npm publisher/": true,
+    "sudo ls": true,
+    "echo bash": true,
+    "rg curl": true
+  }
+}

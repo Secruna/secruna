@@ -21,6 +21,8 @@ the currently pinned v1.0.1 does not include it.
 ### Changed
 
 - SCN-403 (rule version 2): the evidence field `unpinned_actions` is a list and no longer one object.
+- SCN-402 (rule version 2) also finds broad terminal approvals written with a path, a version, quotes, a wrapper such as `sudo`, or as a regular expression. The message and the evidence field `category` name the kind of approval, for example `interpreter`. The fingerprints change once: a baseline shows its SCN-402 findings again.
+- Findings on settings files: `location.key` is the key as the file has it, for example `/chat.tools.global.autoApprove`, without a leading `/doc`; a terminal approval entry has the key of its map. The fingerprints of other rules do not change.
 
 ### Fixed
 
