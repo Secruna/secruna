@@ -162,10 +162,9 @@ func caseLock(root string, cfg caseConfig) (*rules.Lock, error) {
 
 // addRecordedTools appends the mcp_tool nodes of the recorded tools/list
 // responses work/introspect/<server>.json (rules.RecordedToolsList) to the
-// unit of the first mcp_server node named <server>, in unit order. A file
-// that is not <server>.json, a server the case does not define and a
-// response that is refused fail the case: a recorded listing is never
-// dropped silently.
+// unit of every mcp_server node named <server>. A file that is not
+// <server>.json, a server the case does not define and a response that is
+// refused fail the case: a recorded listing is never dropped silently.
 func addRecordedTools(work string, units []caseUnit) error {
 	dir := filepath.Join(work, treeIntrospect)
 	entries, err := os.ReadDir(dir)
@@ -191,9 +190,11 @@ func addRecordedTools(work string, units []caseUnit) error {
 	return nil
 }
 
-// attachTools adds the tools of response to the unit of the first mcp_server
-// node named server.
+// attachTools adds the tools of response once per mcp_server node named
+// server, each to the unit of that node: introspection lists every definition
+// of the inventory, also when several share a name.
 func attachTools(units []caseUnit, server string, response []byte) error {
+	defined := false
 	for i := range units {
 		for _, n := range units[i].unit.Nodes {
 			name, _ := n.Root().Get("name")
@@ -205,10 +206,13 @@ func attachTools(units []caseUnit, server string, response []byte) error {
 				return err
 			}
 			units[i].unit.Nodes = append(units[i].unit.Nodes, tools...)
-			return nil
+			defined = true
 		}
 	}
-	return fmt.Errorf("the case defines no MCP server %q", server)
+	if !defined {
+		return fmt.Errorf("the case defines no MCP server %q", server)
+	}
+	return nil
 }
 
 // applyClientVersions sets the version of each client node named in

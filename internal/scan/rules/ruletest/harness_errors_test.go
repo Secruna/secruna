@@ -179,3 +179,43 @@ func TestVerifyRecordedTools(t *testing.T) {
 		})
 	}
 }
+
+// TestVerifyRecordedToolsEveryDefinition: when several configurations define
+// a server of the same name, the recorded listing becomes tools of each
+// definition, in one unit and across units, as introspection lists every
+// definition of the inventory. The other server of the case gets none.
+func TestVerifyRecordedToolsEveryDefinition(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.All() // SCN-510 is of a later release than the build's
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+	i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == "SCN-510" })
+	if i < 0 {
+		t.Fatal("SCN-510 is not a built-in rule")
+	}
+	finding := func(scope, path string) string {
+		return `{"rule_id":"SCN-510","severity":"high","confidence":"medium","scope":"` + scope +
+			`","location":{"path":"` + path + `"},"evidence":{"server":"acme","tool":"search","hidden_chars":["tag"]}}`
+	}
+	c := NewCase("testdata", set[i], rules.Test{Case: "recorded", Kind: KindTruePositive})
+	c.Dir = t.TempDir()
+	const server = `{"mcpServers":{"acme":{"url":"https://mcp.example.com/mcp"},"mail":{"url":"https://mail.example.com/mcp"}}}`
+	for name, data := range map[string]string{
+		"case.yaml":                "description: one server name, three definitions\nscope: all\nflags: [mcp_introspect]\n",
+		"tree/dot-mcp.json":        server,
+		"tree/dot-cursor/mcp.json": server,
+		"home/dot-cursor/mcp.json": server,
+		"introspect/acme.json":     `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Search.\udb40\udc41"}]}}`,
+		"expected.json": "[" + finding("project", ".cursor/mcp.json") + "," + finding("project", ".mcp.json") + "," +
+			finding("user", "~/.cursor/mcp.json") + "]\n",
+	} {
+		if err := writeFile(filepath.Join(c.Dir, filepath.FromSlash(name)), []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Verify(t.Context(), set, c, t.TempDir()); err != nil {
+		t.Errorf("Verify = %v, want a finding at each definition", err)
+	}
+}
