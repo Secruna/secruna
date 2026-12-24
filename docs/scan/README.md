@@ -39,12 +39,12 @@ the report; the user scope is one more unit.
 | Flag | Meaning |
 |---|---|
 | `--scope repo\|user\|all` | What to scan: repository content (default), the user's and machine's agent configuration, or both |
-| `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3) |
+| `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3); 0 does not search |
 | `--staged` | Scan the staged bytes of the git index; repository scope only ([pre-commit](pre-commit.md)) |
 | `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json`, `sarif`, `codequality`, `junit` or `html`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
 | `--format FMT` | The format of standard output: `table`, `md` or `json` |
 | `--fail-on LEVEL` | Exit 1 when a finding is at or above `critical`, `high` (default), `medium` or `low`; `none` never exits 1 for findings |
-| `--min-severity LEVEL` | Hide findings below this level (default `low`) |
+| `--min-severity LEVEL` | Hide findings below `critical`, `high`, `medium`, `low` (default) or `info` |
 | `--verbose` | Show `info` findings |
 | `--rule ID`, `--skip-rule ID` | Repeatable. Run only, or do not run, the rules matching an id or glob such as `SCN-6*` |
 | `--experimental` | Also run rules whose status is experimental |
@@ -63,7 +63,8 @@ the report; the user scope is one more unit.
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
 | `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR` |
-| `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed; the GitHub Action sets it |
+| `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed, for a CI system that lists the changed files itself |
+| `--pr-base-dir DIR` | For a pull request in CI: take the scan configuration, its suppressions and the baseline from the base-commit copies in `DIR` instead of the checked-out files, run no custom rules, and report SCN-710 for each scan configuration, baseline or custom rule file that differs from its copy. The helper `secruna-pr-base` writes `DIR` ([pull-request base extraction](../../integrations/ci/README.md#pull-request-base-extraction)); the GitHub Action uses it. Not with `--config`, `--baseline`, `--detect-versions` or `--scope user` |
 | `--quiet` | No warnings on standard error |
 | `--no-color` | No colour in the table |
 
@@ -77,16 +78,23 @@ metadata, relative locations and diagnostic codes. See the [automatic-upload rel
 
 A device is enrolled when `$SECRUNA_HOME/control/device.json` exists. On a device that is not enrolled,
 `secruna scan` behaves as before: it contacts no host and uploads nothing, and `--upload` or
-`--upload-required` is refused with exit 2 before the scan. The `secruna scan` row of the
-[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases.
+`--upload-required` without `--workload-identity` is refused with exit 2 before the scan. The `secruna scan` row of the
+[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases,
+except an upload with `--workload-identity`, which contacts Control from a machine that is not enrolled.
 
 - `--upload`: default false; explicitly request upload even when the stored preference is off.
 - `--no-upload`: default false; suppress upload for this run. Combining it with `--upload` or
   `--upload-required` is a usage error (exit 2).
 - `--upload-required`: default false; implies explicit upload and makes upload failure exit 3.
   An ordinary automatic upload or `--upload` failure leaves the scan's exit code unchanged and prints a warning.
+- `--workload-identity github|gitlab|auto|token`: for a CI job on a machine that is not enrolled; requires
+  `--upload` or `--upload-required`. After the scan the job enrols with its CI identity and uploads the result
+  ([Upload scan results from CI](ci-upload.md)).
+- `--control-url URL`: default `https://app.secruna.com`; the Control HTTPS origin for `--workload-identity`.
+- `--workload-token-env NAME`: default `SECRUNA_ID_TOKEN`; the environment variable that holds the GitLab job
+  token. This flag and `--control-url` exit 2 without `--workload-identity`.
 
-Both explicit-upload flags require enrolment; otherwise they exit 2 before scanning. `--staged` (default false)
+Both explicit-upload flags require enrolment or `--workload-identity`; otherwise they exit 2 before scanning. `--staged` (default false)
 suppresses automatic upload, but an explicit-upload flag overrides it. Scans through `secruna mcp serve` do not
 upload. A failed local output write prevents the subsequent upload step.
 

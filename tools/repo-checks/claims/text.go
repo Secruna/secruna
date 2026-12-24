@@ -55,24 +55,11 @@ func scanned(file, register string) (scan, withMarkers bool) {
 func scanText(file, text string, words []string, withMarkers bool) scanResult {
 	var result scanResult
 
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	quoteMarker := regexp.MustCompile(`<!--\s*claims:quote\s*-->|//\s*claims:quote\b`)
+	lines := splitLines(text)
 	claimMarker := regexp.MustCompile(`<!--\s*claim:\s+([^\s>]+)\s*-->|//\s*claim:\s+(\S+)|data-claim="([^"]*)"`)
 
-	quoted := make([]bool, len(lines))
-
-	for i, line := range lines {
-		if quoted[i] || !quoteMarker.MatchString(line) {
-			continue
-		}
-
-		result.quoted++
-		quoted[i] = true
-
-		if rest := quoteMarker.ReplaceAllString(line, ""); strings.TrimSpace(rest) == "" {
-			markBlock(lines, i+1, quoted)
-		}
-	}
+	quoted, count := quotedLines(lines)
+	result.quoted = count
 
 	for _, hit := range matches(lines, quoted, wordsFor(file, words)) {
 		result.findings = append(result.findings, finding{
@@ -112,6 +99,33 @@ func scanText(file, text string, words []string, withMarkers bool) scanResult {
 	return result
 }
 
+// splitLines splits a text into lines without their line ends.
+func splitLines(text string) []string {
+	return strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+}
+
+// quotedLines marks the lines that a claims:quote marker exempts and counts
+// the markers.
+func quotedLines(lines []string) (quoted []bool, count int) {
+	quoteMarker := regexp.MustCompile(`<!--\s*claims:quote\s*-->|//\s*claims:quote\b`)
+	quoted = make([]bool, len(lines))
+
+	for i, line := range lines {
+		if quoted[i] || !quoteMarker.MatchString(line) {
+			continue
+		}
+
+		count++
+		quoted[i] = true
+
+		if rest := quoteMarker.ReplaceAllString(line, ""); strings.TrimSpace(rest) == "" {
+			markBlock(lines, i+1, quoted)
+		}
+	}
+
+	return quoted, count
+}
+
 // Forbidden returns "<line>: <entry>" for each entry of words that text uses
 // outside a quoted prohibition, with the same matching and the same
 // claims:quote rule as the check (claims-register.md §5). Other packages use
@@ -119,9 +133,11 @@ func scanText(file, text string, words []string, withMarkers bool) scanResult {
 func Forbidden(file, text string, words []string) []string {
 	var found []string
 
-	for _, f := range scanText(file, text, words, false).findings {
-		word := strings.TrimSuffix(strings.TrimPrefix(f.Message, "forbidden phrase \""), "\"")
-		found = append(found, fmt.Sprintf("%d: %s", f.Line, word))
+	lines := splitLines(text)
+	quoted, _ := quotedLines(lines)
+
+	for _, hit := range matches(lines, quoted, wordsFor(file, words)) {
+		found = append(found, fmt.Sprintf("%d: %s", hit.line, hit.word))
 	}
 
 	return found
