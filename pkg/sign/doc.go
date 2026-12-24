@@ -10,10 +10,10 @@
 // bytes the caller supplies, and LoadKeySet also validates it against the embedded schema. Verify
 // returns the payload when one signature verifies under a key of the asked purpose that is valid at the given
 // time: pure Ed25519 over PAE, or ECDSA P-256 over SHA-256(PAE). Accept takes that time from the signed
-// payload instead of the caller, and FeedKeys.Verify calls Verify. No other exported function or method returns
-// the payload, and fmt prints an Envelope without it. PayloadType returns the payload type before verification:
+// payload instead of the caller, and so do FeedKeys.Verify and FeedKeys.VerifyReleaseDigests. No other exported
+// function or method returns the payload of an envelope, and fmt prints an Envelope without it. PayloadType returns the payload type before verification:
 // it is input, not authenticated data, until Verify succeeds. CertifyFeedKeys and EmbeddedFeedKeys
-// check the feed keys against the feed-root key set (ADR 0022); VerifyRotation accepts a new key set signed
+// check the feed keys against the feed-root key set and FeedKeys.Rotate replaces them (ADR 0022); VerifyRotation accepts a new key set signed
 // by a key of the pinned one. CheckRelease refuses a key set with test keys in a release build.
 //
 // Seal signs the canonical form of a JSON document with a Signer; NewEd25519Signer is the file-key signer of
