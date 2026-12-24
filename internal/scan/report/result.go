@@ -188,13 +188,22 @@ func Assemble(in Input) (schema.Result, error) {
 		return schema.Result{}, err
 	}
 
-	inv, skipped := buildInventory(in.ConfigFiles, in.Nodes, in.ConfigRoots)
+	inv, skipped, unknownJobs := buildInventory(in.ConfigFiles, in.Nodes, in.ConfigRoots)
+	hosts := in.Paths.roots()
 
 	diags := slices.Clone(in.Diagnostics)
 	for _, sk := range skipped {
 		diags = append(diags, schema.Diagnostic{
 			Code: "mcp_entry_unidentified", Class: "warning", Unit: sk.Unit, Path: sk.Path,
 			Message: "an MCP server entry has no launch identity and is not in the inventory",
+		})
+	}
+
+	for _, j := range unknownJobs {
+		diags = append(diags, schema.Diagnostic{
+			Code: "workflow_agent_unknown", Class: "warning", Unit: j.unit, Path: j.file,
+			Key:     hosts.scrubKey("/jobs/" + strings.ReplaceAll(strings.ReplaceAll(j.job, "~", "~0"), "/", "~1")),
+			Message: "it is not known whether every step of this workflow job runs an agent; the inventory may lack one",
 		})
 	}
 
@@ -254,6 +263,15 @@ func Assemble(in Input) (schema.Result, error) {
 		return schema.Result{}, err
 	}
 
+	// Names, commands and package coordinates of the inventory come from
+	// scanned files and may name a host path.
+	inventory, err := rewriteJSONStrings(res.Inventory, hosts.scrubMember)
+	if err != nil {
+		return schema.Result{}, err
+	}
+
+	res.Inventory = inventory
+
 	if all, err := json.Marshal(res); err != nil || in.Paths.leaks(all) {
 		return schema.Result{}, fmt.Errorf("%w: a host path remains outside run.roots, units[].root and run.host", ErrInvalid)
 	}
@@ -265,7 +283,13 @@ func Assemble(in Input) (schema.Result, error) {
 		}
 	}
 
-	return res, m.encode(&res)
+	if err := m.encode(&res); err != nil {
+		return schema.Result{}, err
+	}
+
+	res.Inventory = inventory
+
+	return res, nil
 }
 
 // members are the members of the result held as raw JSON.
@@ -306,7 +330,7 @@ func (m members) encode(res *schema.Result) error {
 // root in free text replaced (scan-engine §5.3). The caller's slices are
 // not changed.
 func logicalise(in Input) (Input, error) {
-	pm := in.Paths
+	pm, hosts := in.Paths, in.Paths.roots()
 
 	var errs []error
 
@@ -320,46 +344,53 @@ func logicalise(in Input) (Input, error) {
 		*p = s
 	}
 
-	in.Findings = slices.Clone(in.Findings)
-	for i := range in.Findings {
-		f := &in.Findings[i]
+	finding := func(f *schema.Finding) {
 		conv(&f.Location.Path, false)
+		f.Location.Key = hosts.scrubKey(f.Location.Key)
 
 		f.RelatedLocations = slices.Clone(f.RelatedLocations)
 		for j := range f.RelatedLocations {
 			conv(&f.RelatedLocations[j].Path, false)
+			f.RelatedLocations[j].Key = hosts.scrubKey(f.RelatedLocations[j].Key)
 		}
 
-		f.Message = pm.scrub(f.Message)
+		f.Title, f.Message = hosts.scrub(f.Title), hosts.scrub(f.Message)
 		if len(f.Evidence) > 0 {
 			var err error
-			f.Evidence, err = rewriteJSONStrings(f.Evidence, pm.scrub)
+			f.Evidence, err = rewriteJSONStrings(f.Evidence, hosts.scrubMember)
 			errs = append(errs, err)
 		}
+	}
+
+	in.Findings = slices.Clone(in.Findings)
+	for i := range in.Findings {
+		finding(&in.Findings[i])
 	}
 
 	in.Suppressed = slices.Clone(in.Suppressed)
 	for i := range in.Suppressed {
-		f := &in.Suppressed[i].Finding
-		conv(&f.Location.Path, false)
-		f.Message = pm.scrub(f.Message)
-		if len(f.Evidence) > 0 {
-			var err error
-			f.Evidence, err = rewriteJSONStrings(f.Evidence, pm.scrub)
-			errs = append(errs, err)
-		}
+		s := &in.Suppressed[i]
+		finding(&s.Finding)
+		// The reason and the path glob are the user's own text.
+		s.Suppression.Reason, s.Suppression.Path = hosts.scrub(s.Suppression.Reason), hosts.scrub(s.Suppression.Path)
 	}
 
 	in.Diagnostics = slices.Clone(in.Diagnostics)
 	for i := range in.Diagnostics {
-		conv(&in.Diagnostics[i].Path, true)
-		in.Diagnostics[i].Message = pm.scrub(in.Diagnostics[i].Message)
+		d := &in.Diagnostics[i]
+		conv(&d.Path, true)
+		d.Key, d.Message = hosts.scrubKey(d.Key), hosts.scrub(d.Message)
 	}
 
 	in.NotAssessed = slices.Clone(in.NotAssessed)
 	for i := range in.NotAssessed {
 		conv(&in.NotAssessed[i].Path, true)
-		in.NotAssessed[i].Detail = pm.scrub(in.NotAssessed[i].Detail)
+		in.NotAssessed[i].Detail = hosts.scrub(in.NotAssessed[i].Detail)
+	}
+
+	in.Run.Executed = slices.Clone(in.Run.Executed)
+	for i, x := range in.Run.Executed {
+		in.Run.Executed[i] = hosts.scrub(x)
 	}
 
 	in.Nodes = slices.Clone(in.Nodes)

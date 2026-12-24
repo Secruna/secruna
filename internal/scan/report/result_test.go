@@ -184,6 +184,12 @@ func TestScrubRootBoundaries(t *testing.T) {
 		{"/tmp/x/home-backup/a", "/tmp/x/home-backup/a"},
 		{"/opt/tmp/x/home/a", "/opt/tmp/x/home/a"},
 		{"/tmp/x/homeless/a /tmp/x/home/a", "/tmp/x/homeless/a ~/a"},
+		{"/tmp/x/home.bak/a", "/tmp/x/home.bak/a"},
+		{"It is in /tmp/x/home.", "It is in ~."},
+		{"cc -I/tmp/x/home/include >/tmp/x/home/log", "cc -I~/include >~/log"},
+		{"curl -d @/tmp/x/home/a file:///tmp/x/home/b", "curl -d @~/a file://~/b"},
+		{"https://example.com/tmp/x/home/a https://tmp/x/home", "https://example.com/tmp/x/home/a https://tmp/x/home"},
+		{"$ROOT/tmp/x/home **/tmp/x/home", "$ROOT/tmp/x/home **/tmp/x/home"},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			pm := homePaths()
@@ -192,8 +198,14 @@ func TestScrubRootBoundaries(t *testing.T) {
 			}
 			in := skeletonInput()
 			in.Paths, in.Findings[0].Message = pm, tc.text
-			_, err := Assemble(in)
-			if strings.Contains(tc.want, pm.Home) != errors.Is(err, ErrInvalid) {
+			// What is left is no host root but another path with the same
+			// characters in it: it does not refuse the result.
+			if _, err := Assemble(in); err != nil {
+				t.Errorf("Assemble refused an unrelated path: %v", err)
+			}
+			// A host root in text that nothing replaces still does.
+			in.Findings[0].Remediation = tc.text
+			if _, err := Assemble(in); (tc.want != tc.text) != errors.Is(err, ErrInvalid) {
 				t.Errorf("remaining host root must refuse the result: %v", err)
 			}
 		})

@@ -306,6 +306,7 @@ type scanned struct {
 	suppressed    []schema.Suppressed  // findings hidden by a suppression (scan-engine §7.1)
 	current       []schema.Finding     // findings before baseline and --min-severity, for --write-baseline
 	hidden        int
+	host          scanHost
 	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
 }
 
@@ -444,7 +445,15 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		minSev = "info"
 	}
 
-	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}}
+	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}, host: scanHost{home: home}}
+
+	if sf.scope != "repo" {
+		r, err := paths.FromProcess()
+		if err != nil {
+			return sc, internalError(stderr, "the home directory cannot be resolved")
+		}
+		sc.host.home, sc.host.user = r.Home(), r.Roots()
+	}
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
@@ -498,9 +507,18 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		sc.res.Complete, sc.res.IncompleteReason = false, reason
 	}
 
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return sc, internalError(stderr, "a PATH could not be resolved")
+		}
+		sc.host.args = append(sc.host.args, abs)
+	}
+
 	roots := slices.Clone(paths)
-	for _, u := range units {
+	for i, u := range units {
 		roots = append(roots, u.Root)
+		sc.host.addUnit(u.ID, u.Root, scanPaths[i])
 	}
 
 	det := engine.NewDetector(roots...)

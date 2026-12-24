@@ -17,7 +17,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/baseline"
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/sarif"
@@ -211,6 +213,8 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 			IncompleteReason: sc.res.IncompleteReason, FailOn: sf.failOn, ExitCode: exit, Flags: runFlags(sf),
 			Executed: executed(sc.res, sf.deterministic),
 		},
+		Paths:       sc.host.pathMap(),
+		ConfigRoots: sc.host.configRoots(),
 		Findings:    sc.res.Findings,
 		Diagnostics: sc.res.Diagnostics,
 		NotAssessed: sc.res.NotAssessed,
@@ -251,8 +255,18 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 		in.Run.OS = runtime.GOOS
 	}
 
+	in.Run.Roots = sc.host.args
+	if host, err := os.Hostname(); err == nil {
+		in.Run.Host = host
+	}
+
 	for _, u := range sc.res.Units {
-		in.Units = append(in.Units, report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined})
+		unit := report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined, Root: sc.host.unitRoot(u.ID)}
+		if u.ID == engine.UserUnit || strings.HasPrefix(u.ID, engine.UserUnit+":") {
+			unit.Kind, unit.Root = "user", sc.host.home
+		}
+
+		in.Units = append(in.Units, unit)
 		in.Run.FilesExamined += u.FilesExamined
 	}
 
@@ -293,6 +307,82 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	}
 
 	return res, nil
+}
+
+// scanHost are the absolute directories of the run, from which the result
+// makes logical paths (scan-engine §5.3).
+type scanHost struct {
+	home  string
+	args  []string          // the PATH arguments, absolute
+	units []report.UnitRoot // the repository units; two roots when a PATH reaches one through a link
+	user  []paths.Root      // the configuration roots; nil when the scope has no user unit
+}
+
+// addUnit records the unit at root that the PATH argument p names.
+func (h *scanHost) addUnit(id, root, p string) {
+	h.units = append(h.units, report.UnitRoot{ID: id, Root: root})
+
+	abs, err := filepath.Abs(p)
+	if err != nil || abs == root {
+		return
+	}
+
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved == root {
+		h.units = append(h.units, report.UnitRoot{ID: id, Root: abs})
+	}
+}
+
+// unitRoot is the root of the repository unit id; "" when it has none.
+func (h scanHost) unitRoot(id string) string {
+	for _, u := range h.units {
+		if u.ID == id {
+			return u.Root
+		}
+	}
+
+	return ""
+}
+
+// pathMap holds the host roots of the run and the system locations that the
+// discovery table reads on this operating system.
+func (h scanHost) pathMap() report.PathMap {
+	pm := report.PathMap{Home: h.home, Units: h.units}
+
+	for _, r := range h.user {
+		dir := r.Dir
+		// These two variables name the parent of the client's directory.
+		if r.Var == "XDG_CONFIG_HOME" || r.Var == "APPDATA" {
+			dir = filepath.Dir(dir)
+		}
+
+		if r.Var != "" && dir != h.home {
+			pm.Vars = append(pm.Vars, report.VarRoot{Var: r.Var, Root: dir})
+		}
+	}
+
+	for _, row := range discover.Table() {
+		if p := row.Path.For(runtime.GOOS); row.Base == discover.BaseSystem && row.NotRead == "" && p != "" {
+			pm.System = append(pm.System, p)
+		}
+	}
+
+	return pm
+}
+
+// configRoots is inventory.config_roots (scan-engine §2.4). The shell roots
+// belong to no single client.
+func (h scanHost) configRoots() []report.ConfigRoot {
+	clients := map[paths.RootName]string{
+		paths.RootClaude: "claude-code", paths.RootCodex: "codex", paths.RootCopilot: "copilot",
+		paths.RootCursorCLI: "cursor", paths.RootVSCodeUser: "vscode",
+	}
+
+	var out []report.ConfigRoot
+	for _, r := range h.user {
+		out = append(out, report.ConfigRoot{Client: cmp.Or(clients[r.Name], "generic"), Root: r.Dir, Variable: r.Var, Active: r.Active})
+	}
+
+	return out
 }
 
 // inventoryClient returns the result schema's client id ($defs/client of

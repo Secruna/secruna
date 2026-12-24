@@ -5,6 +5,7 @@ package report
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -38,10 +39,17 @@ type clientJSON struct {
 }
 
 type agentJobJSON struct {
-	Job         string   `json:"job"`
-	Agents      []string `json:"agents"`
-	SecretNames []string `json:"secret_names"`
+	Job    string   `json:"job"`
+	Agents []string `json:"agents"`
+	// Permissions are the scopes of the job's token with read or write; a
+	// scope that is not listed is none, and no member is not known. A result
+	// that is read back may hold the string form of the schema instead.
+	Permissions json.RawMessage `json:"permissions,omitempty"`
+	SecretNames []string        `json:"secret_names"`
 }
+
+// jobRef names one job of a workflow file.
+type jobRef struct{ unit, file, job string }
 
 type workflowJSON struct {
 	Unit           string         `json:"unit"`
@@ -69,11 +77,10 @@ type inventoryJSON struct {
 // buildInventory builds the inventory from the configuration files, the
 // model nodes and the roots, ordered as scan-engine §5.7 says. Paths
 // must already be logical. MCP nodes without an identity are returned in
-// skipped.
-func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) (inventoryJSON, []MCPSkipped) {
-	inv := inventoryJSON{Clients: clients(files, nodes), Workflows: workflows(nodes), ConfigRoots: []configRootJSON{}}
-
-	var skipped []MCPSkipped
+// skipped, and jobs that may run an agent that is not listed in unknown.
+func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) (inv inventoryJSON, skipped []MCPSkipped, unknown []jobRef) {
+	inv = inventoryJSON{Clients: clients(files, nodes), ConfigRoots: []configRootJSON{}}
+	inv.Workflows, unknown = workflows(nodes)
 
 	inv.MCPServers, skipped = MCPInventory(nodes)
 
@@ -85,7 +92,7 @@ func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) 
 		return cmp.Or(strings.Compare(a.Client, b.Client), strings.Compare(a.Root, b.Root), strings.Compare(a.Variable, b.Variable))
 	})
 
-	return inv, skipped
+	return inv, skipped, unknown
 }
 
 // clients groups the files and the node files by (unit, client, scope). A
@@ -138,24 +145,21 @@ func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
 
 // workflows lists the workflows that have at least one job with an agent
 // step whose is_agent is true (scan-engine §4.10). A step whose
-// is_agent is unknown names no agent here.
-func workflows(nodes []model.Node) []workflowJSON {
-	type jobKey struct{ unit, file, job string }
-
-	get := func(v model.Value, k string) model.Value { m, _ := v.Get(k); return m }
-	str := func(v model.Value, k string) string { s, _ := get(v, k).Str(); return s }
-	agents := map[jobKey][]string{}
+// is_agent is unknown names no agent here; its job is returned in unknown.
+func workflows(nodes []model.Node) (out []workflowJSON, unknown []jobRef) {
+	str := func(n model.Node, k string) string { s, _ := nodeField(n, k).Str(); return s }
+	agents := map[jobRef][]string{}
 
 	for _, s := range nodes {
 		if s.Kind != "step" {
 			continue
 		}
 
-		r := s.Root()
-		isAgent, _ := get(r, "is_agent").Bool()
+		isAgent, _ := nodeField(s, "is_agent").Bool()
+		agent, _ := nodeField(s, "agent").Get("id")
 
-		if id, ok := get(get(r, "agent"), "id").Str(); ok && isAgent {
-			k := jobKey{s.Unit, s.File, str(r, "job")}
+		if id, ok := agent.Str(); ok && isAgent {
+			k := jobRef{s.Unit, s.File, str(s, "job")}
 			agents[k] = append(agents[k], id)
 		}
 	}
@@ -167,7 +171,11 @@ func workflows(nodes []model.Node) []workflowJSON {
 			continue
 		}
 
-		r, k := n.Root(), [2]string{n.Unit, n.File}
+		k, job := [2]string{n.Unit, n.File}, jobRef{n.Unit, n.File, str(n, "id")}
+
+		if n.Kind == "job" && nodeField(n, "agent_steps").IsUnknown() {
+			unknown = append(unknown, job)
+		}
 
 		switch {
 		case n.Kind == "workflow":
@@ -175,22 +183,23 @@ func workflows(nodes []model.Node) []workflowJSON {
 				byFile[k] = &workflowJSON{AgentJobs: []agentJobJSON{}}
 			}
 
-			byFile[k].Unit, byFile[k].Path, byFile[k].Name = n.Unit, n.File, str(r, "name")
-			byFile[k].Triggers, byFile[k].TriggerClasses = stringItems(get(r, "triggers")), stringItems(get(r, "trigger_classes"))
-		case n.Kind == "job" && len(agents[jobKey{n.Unit, n.File, str(r, "id")}]) > 0:
+			byFile[k].Unit, byFile[k].Path, byFile[k].Name = n.Unit, n.File, str(n, "name")
+			byFile[k].Triggers, byFile[k].TriggerClasses = stringItems(nodeField(n, "triggers")), stringItems(nodeField(n, "trigger_classes"))
+		case n.Kind == "job" && len(agents[job]) > 0:
 			if byFile[k] == nil {
 				byFile[k] = &workflowJSON{AgentJobs: []agentJobJSON{}}
 			}
 
 			byFile[k].AgentJobs = append(byFile[k].AgentJobs, agentJobJSON{
-				Job:         str(r, "id"),
-				Agents:      slices.Compact(slices.Sorted(slices.Values(agents[jobKey{n.Unit, n.File, str(r, "id")}]))),
-				SecretNames: stringItems(get(r, "reachable_secrets")),
+				Job:         job.job,
+				Agents:      slices.Compact(slices.Sorted(slices.Values(agents[job]))),
+				Permissions: jobPermissions(nodeField(n, "permissions_effective")),
+				SecretNames: stringItems(nodeField(n, "reachable_secrets")),
 			})
 		}
 	}
 
-	out := []workflowJSON{}
+	out = []workflowJSON{}
 
 	for _, w := range byFile {
 		if w.Path != "" && len(w.AgentJobs) > 0 {
@@ -203,5 +212,38 @@ func workflows(nodes []model.Node) []workflowJSON {
 		return cmp.Or(strings.Compare(a.Unit, b.Unit), strings.Compare(a.Path, b.Path))
 	})
 
-	return out
+	return out, unknown
+}
+
+// nodeField is the field key of n without building the whole node value; the
+// last one of a repeated key counts, as in Node.Root.
+func nodeField(n model.Node, key string) model.Value {
+	for _, mb := range slices.Backward(n.Fields) {
+		if mb.Key == key {
+			return mb.Value
+		}
+	}
+
+	return model.Value{}
+}
+
+// jobPermissions converts the effective permissions of a job; nil when they
+// or the level of a scope are not known, because a partial list would show
+// that scope as none.
+func jobPermissions(v model.Value) json.RawMessage {
+	if v.Kind() != model.KindMap || hasUnknown(v) {
+		return nil
+	}
+
+	out := map[string]string{}
+
+	for _, mb := range v.Members() {
+		if level, ok := mb.Value.Str(); ok && level != "none" {
+			out[mb.Key] = level
+		}
+	}
+
+	b, _ := json.Marshal(out) // a map of strings always encodes
+
+	return b
 }
