@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"reflect"
@@ -53,8 +54,8 @@ type Output struct {
 // value with the member name that holds it as key name (secrets.Detect), so
 // that a span never crosses a token and a value that looks like a secret
 // only by its key is found; any other output is scanned as one text and, for
-// md and table, also with the Markdown escapes and the table wrapping undone
-// (lateMatches).
+// md, table and junit, also with the Markdown escapes, the table wrapping and
+// the XML character references undone (lateMatches).
 type SafeWriter struct {
 	Stdout, Stderr io.Writer // nil selects the standard stream of the process
 	// StrictLate is the test flag strict-late: a late redaction is the error
@@ -167,10 +168,11 @@ type lateMatch struct {
 // and a string value is scanned with the member name that holds it as key
 // name (for an element of an array, the member name that holds the array),
 // so that a value that is a secret only by its key is found as well.
-// Any other output is scanned as one text and, for the formats md and table,
-// also in the normalised views of normalisedViews, so that a secret that the
-// renderer escaped or wrapped is still found; a hit in a view redacts the
-// whole span of original bytes it stands for.
+// Any other output is scanned as one text and, for the formats md, table and
+// junit, also in the normalised views of normalisedViews, so that a secret that
+// the renderer escaped or wrapped is still found; a hit in a view redacts the
+// whole span of original bytes it stands for. In a table, a hit that ends
+// where a line of the full width ends is extended (pastCuts).
 func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 	if !isJSON {
 		var out []lateMatch
@@ -185,6 +187,13 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 			v := build(data)
 			for _, m := range secrets.Detect(string(v.text), "") {
 				out = append(out, lateMatch{Pattern: m.Pattern, Start: v.start[m.Start], End: v.endOf(m.End, len(data)), texts: [][]byte{v.text[m.Start:m.End]}})
+			}
+		}
+
+		if format == "table" && len(out) > 0 {
+			full := fullWidth(data)
+			for i := range out {
+				out[i].End = pastCuts(data, out[i].End, full)
 			}
 		}
 
@@ -270,14 +279,17 @@ func (v *view) endOf(i, n int) int {
 
 // normalisedViews undoes what a renderer does to a value after the value is
 // final (project decision): for md the backslash escapes and
-// the character references of md(); for table the line breaks of wrap (see
-// joinedView), once with hard cuts joined and once read as spaces only.
-// Other formats, and Markdown without an escape, have no view. The views are
+// the character references of md(); for junit the references of the XML
+// encoder; for table the line breaks of wrap (see joinedView), once with hard
+// cuts joined and once read as spaces only.
+// Other formats, and Markdown or JUnit without an escape, have no view. The views are
 // returned unbuilt, so that the caller holds one at a time.
 func normalisedViews(data []byte, format string) []func([]byte) view {
 	switch {
 	case format == "md" && (bytes.IndexByte(data, '\\') >= 0 || bytes.Contains(data, []byte("&#"))):
 		return []func([]byte) view{markdownView}
+	case format == "junit" && bytes.IndexByte(data, '&') >= 0:
+		return []func([]byte) view{xmlView}
 	case format == "table":
 		return []func([]byte) view{
 			func(d []byte) view { return joinedView(d, true) },
@@ -314,6 +326,39 @@ func markdownView(data []byte) view {
 	return v
 }
 
+// xmlView turns the character references that encoding/xml writes into the
+// characters they stand for.
+func xmlView(data []byte) view {
+	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
+
+	for i := 0; i < len(data); {
+		c, n := xmlRef(data[i:])
+		if n == 0 {
+			c, n = data[i], 1
+		}
+
+		v.add(c, i)
+		i += n
+	}
+
+	return v
+}
+
+// xmlRef decodes a reference of encoding/xml at the start of b; n is 0 when
+// there is none.
+func xmlRef(b []byte) (c byte, n int) {
+	for _, ref := range []struct {
+		text string
+		c    byte
+	}{{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&#x9;", '\t'}, {"&#xA;", '\n'}, {"&#xD;", '\r'}} {
+		if bytes.HasPrefix(b, []byte(ref.text)) {
+			return ref.c, len(ref.text)
+		}
+	}
+
+	return charRef(b)
+}
+
 // charRef decodes a decimal character reference &#N; of an ASCII character
 // at the start of b; n is 0 when there is none.
 func charRef(b []byte) (c byte, n int) {
@@ -345,17 +390,11 @@ func isASCIIPunct(c byte) bool {
 // the next line, as one space, except that with hard set a break after a
 // line of the full width is dropped: wrap cuts a line at a space, which it
 // drops, or, when the part has no space, hard at the width, inside a token.
-// The full width is the longest line counted in visible characters
-// (visibleWidth): RenderTable passes every line through wrap, so no line is
-// wider than the width and a line cut hard is a longest one, also when it
-// carries the colour of a severity word.
 func joinedView(data []byte, hard bool) view {
 	full := 0
 
 	if hard {
-		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			full = max(full, visibleWidth(line))
-		}
+		full = fullWidth(data)
 	}
 
 	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
@@ -384,6 +423,52 @@ func joinedView(data []byte, hard bool) view {
 	}
 
 	return v
+}
+
+// fullWidth is the width of a table: its longest line counted in visible
+// characters (visibleWidth). RenderTable passes every line through wrap, so
+// no line is wider than the width and a line cut hard is a longest one, also
+// when it carries the colour of a severity word.
+func fullWidth(data []byte) int {
+	full := 0
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		full = max(full, visibleWidth(line))
+	}
+
+	return full
+}
+
+// pastCuts returns the end of a hit in a table that ends at end. A line of
+// the full width can be cut hard or at a space, which the output does not
+// tell apart, so no view joins a token cut hard that follows a keyword cut at
+// a space. A hit that ends with such a line may therefore be the first part
+// of a token only: it is extended over the first word of the next line, and
+// on while that word ends a line of the full width as well.
+func pastCuts(data []byte, end, full int) int {
+	for end < len(data) && data[end] == '\n' {
+		line := data[bytes.LastIndexByte(data[:end], '\n')+1 : end]
+		if visibleWidth(line) != full {
+			break
+		}
+
+		next := end + 1
+		for next < len(data) && data[next] == ' ' {
+			next++
+		}
+
+		n := bytes.IndexAny(data[next:], " \n")
+		if n < 0 {
+			n = len(data) - next
+		}
+
+		if n == 0 {
+			break
+		}
+
+		end = next + n
+	}
+
+	return end
 }
 
 // visibleWidth is the number of characters of line without the colour
@@ -499,16 +584,24 @@ func findingTexts(findings []schema.Finding) findingJSON {
 
 // ruleOf names the rule of the first finding whose JSON form holds one of
 // texts, as it is (a span of a JSON output, or of a table, which shows a
-// line break as \n) or as a JSON string (a span of a Markdown output). White
+// line break as \n) or as a JSON string (a span of a Markdown output), in both
+// forms also with the character references of an HTML output decoded. White
 // space is left out on both sides, because a view cannot always tell a
 // wrapped line from a line cut inside a token.
 func (fj findingJSON) ruleOf(texts [][]byte) string {
 	var want [][]byte
 
 	for _, text := range texts {
-		want = append(want, squeeze(text))
-		if enc, err := marshalPlain(string(text)); err == nil {
-			want = append(want, squeeze(enc[1:len(enc)-1]))
+		forms := []string{string(text)}
+		if plain := html.UnescapeString(forms[0]); plain != forms[0] {
+			forms = append(forms, plain)
+		}
+
+		for _, form := range forms {
+			want = append(want, squeeze([]byte(form)))
+			if enc, err := marshalPlain(form); err == nil {
+				want = append(want, squeeze(enc[1:len(enc)-1]))
+			}
 		}
 	}
 

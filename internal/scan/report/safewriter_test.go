@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -863,6 +864,100 @@ func TestLateRedactionTableColouredHardCut(t *testing.T) {
 
 	if !lateReported(diags, "table", "") {
 		t.Errorf("no %s for format table: %+v", CodeSecretRedactedLate, diags)
+	}
+}
+
+// TestLateRedactionTableBreakAfterKeyword: the table breaks a line of
+// exactly the full width at the space after the word that makes the next
+// token a secret, and then cuts the token hard. Every alignment of the text
+// with the width is tried, so that each kind of break falls at each place.
+func TestLateRedactionTableBreakAfterKeyword(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 4)) //nolint:gosec // G404: deterministic test input, not a secret
+	_, core := synthetic(r, "bearer_literal")
+	_, more := synthetic(r, "bearer_literal")
+	core += more
+
+	for name, text := range map[string]string{
+		"bearer":   "Bearer " + core,
+		"password": "pass" + "word: " + core,
+	} {
+		if len(secrets.Detect(text, "")) == 0 {
+			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
+		}
+
+		for pad := range minTableWidth {
+			res := loadResult(t, sampleMarkdownResult)
+			res.Findings[0].Message = strings.Repeat("a", pad) + " " + text
+			out := Output{Format: "table", Data: []byte(renderTable(t, res, TableOptions{Width: minTableWidth})), Findings: res.Findings}
+
+			if !shows(out.Data, core) {
+				t.Fatalf("%s, pad %d: the renderer does not show the secret: the case would prove nothing", name, pad)
+			}
+
+			var stdout bytes.Buffer
+
+			diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
+			if err != nil {
+				t.Fatalf("%s, pad %d: write: %v", name, pad, err)
+			}
+
+			if shows(stdout.Bytes(), core) {
+				t.Errorf("%s, pad %d: the written output still shows 8 or more characters of the secret", name, pad)
+			}
+
+			if !lateReported(diags, "table", res.Findings[0].RuleID) {
+				t.Errorf("%s, pad %d: no %s for format table: %+v", name, pad, CodeSecretRedactedLate, diags)
+			}
+		}
+	}
+}
+
+// TestLateRedactionJUnitCharacterReferences: the XML encoder writes quotes
+// and line breaks as character references, so a secret behind a quote is not
+// in the bytes as its pattern expects it. The late writer still finds it.
+func TestLateRedactionJUnitCharacterReferences(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 5)) //nolint:gosec // G404: deterministic test input, not a secret
+	_, core := synthetic(r, "password_pair")
+	key := "pass" + "word"
+	pem, pemCore := synthetic(r, "private_key_pem")
+
+	for name, c := range map[string]struct{ text, core string }{
+		"double quotes": {key + `="` + core + `"`, core},
+		"single quotes": {key + `='` + core + `'`, core},
+		"JSON":          {`{"` + key + `":"` + core + `"}`, core},
+		"ampersand":     {`https://alice:` + core + `&x@db.example.com/app`, core},
+		"line break":    {"Bearer\n" + core, core},
+		"PEM block":     {pem, pemCore},
+	} {
+		if len(secrets.Detect(c.text, "")) == 0 {
+			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
+		}
+
+		var enc bytes.Buffer
+		if err := xml.EscapeText(&enc, []byte(c.text)); err != nil {
+			t.Fatal(err)
+		}
+
+		out := Output{Format: "junit", Data: []byte(`<failure message="` + enc.String() + `"></failure>` + "\n")}
+
+		var stdout bytes.Buffer
+
+		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
+		if err != nil {
+			t.Fatalf("%s: write: %v", name, err)
+		}
+
+		if shows(stdout.Bytes(), c.core) || !lateReported(diags, "junit", "") {
+			t.Errorf("%s: shown %t, diagnostics %+v; want the secret redacted and reported", name, shows(stdout.Bytes(), c.core), diags)
+		}
+
+		if _, err := (SafeWriter{Stdout: &stdout, StrictLate: true}).ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) {
+			t.Errorf("%s: strict-late: error %v, want ErrLateRedaction", name, err)
+		}
 	}
 }
 

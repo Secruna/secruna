@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -291,12 +293,13 @@ func newLeakIndex(t *testing.T, planted []plantedSecret) leakIndex {
 }
 
 // leaks returns the indexes of the planted secrets that data holds 8 or more
-// characters of, in order. Data is searched as written and without
-// backslashes, so that an escape a format adds does not hide a leak.
+// characters of, in order. Data is searched as written, without backslashes
+// and with the character references of HTML and XML decoded, so that an escape
+// a format adds does not hide a leak.
 func (idx leakIndex) leaks(data []byte) []int {
 	var out []int
 
-	for _, d := range [][]byte{data, bytes.ReplaceAll(data, []byte(`\`), nil)} {
+	for _, d := range [][]byte{data, bytes.ReplaceAll(data, []byte(`\`), nil), []byte(html.UnescapeString(string(data)))} {
 		for j := 0; j+minLeak <= len(d); j++ {
 			if i, ok := idx[string(d[j:j+minLeak])]; ok {
 				out = append(out, i)
@@ -315,16 +318,16 @@ type redactionOutput struct {
 	data []byte
 }
 
-// collectOutputs writes every output of v0.1 for the fixture through the
-// built binary: each of table, Markdown, JSON and SARIF once to stdout and
-// once with --verbose to a file, with the diagnostics of each run on stderr,
+// collectOutputs writes every output of secruna scan for the fixture through
+// the built binary: each format of --output once to stdout and once with
+// --verbose to a file, with the diagnostics of each run on stderr,
 // and the response of secruna mcp serve to a scan_path call.
 func collectOutputs(t *testing.T, bin string, fx corpusFixture) []redactionOutput {
 	t.Helper()
 
 	var outs []redactionOutput
 
-	for _, format := range []string{"table", "md", "json", "sarif"} {
+	for _, format := range []string{"table", "md", "json", "sarif", "codequality", "junit", "html"} {
 		got := runCorpusScan(t, bin, fx, "scan", "--scope", "all", "--deterministic", "--output", format, fx.repo)
 		if (got.code != 0 && got.code != 1) || got.stdout == "" {
 			t.Fatalf("%s to stdout: exit code %d, %d bytes", format, got.code, len(got.stdout))
@@ -488,8 +491,8 @@ func strictProblems(outs []redactionOutput, idx leakIndex, planted []plantedSecr
 // TestRedactionCorpus is the redaction corpus test (FR-1.8, NFR-1.4, SEC-19,
 // scan-engine §13.5): every template in every file type and value
 // position reaches the model as a secret probe, and no output of the scan —
-// table, Markdown, JSON, SARIF, diagnostics, --verbose, mcp serve — holds 8
-// or more characters of any planted secret or reports secret_redacted_late.
+// table, Markdown, JSON, SARIF, Code Quality, JUnit, HTML, diagnostics,
+// --verbose, mcp serve — holds 8 or more characters of any planted secret or reports secret_redacted_late.
 func TestRedactionCorpus(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(corpusDir, redactionCorpus, "tree/dot-github/workflows/ci.yml"))
 	if err != nil {
@@ -545,6 +548,14 @@ func TestRedactionCorpusNegativeControl(t *testing.T) {
 		if _, leaks := strictProblems(sabotaged, idx, planted); leaks != 1 {
 			t.Errorf("the search finds %d leaks in one fragment and one prefix, want 1", leaks)
 		}
+
+		// One character in the middle of the only fragment is a reference.
+		tail := v[len(v)-minLeak:]
+		escaped := []redactionOutput{{"escaped", fmt.Appendf(nil, "token %s&#%d;%s end", tail[:4], tail[4], tail[5:])}}
+
+		if _, leaks := strictProblems(escaped, idx, planted); leaks != 1 {
+			t.Errorf("the search finds %d leaks in one fragment with a character reference, want 1", leaks)
+		}
 	})
 
 	fx := materialiseCorpus(t, redactionNegative, t.TempDir())
@@ -563,10 +574,10 @@ func TestRedactionCorpusNegativeControl(t *testing.T) {
 		}
 	}
 
-	// The formats that show the server name (the inventory of md and json;
-	// the table and SARIF show no inventory) must each bring their late
+	// The formats that show the server name (the inventory of md, json and
+	// html; the others show no inventory) must each bring their late
 	// redaction to the strict search on their own.
-	for _, format := range []string{"md", "json"} {
+	for _, format := range []string{"md", "json", "html"} {
 		if !lateFormats[format] {
 			t.Errorf("the strict run passes the %s output, whose secret only the last line of defence redacted; problems %v", format, problems)
 		}
@@ -590,23 +601,77 @@ func leakText(p plantedSecret) string {
 	return key + p.tpl.Before + p.value + p.tpl.After
 }
 
+// leakField is one field of the result that rendererRedactionOff fills with
+// an unredacted text.
+type leakField struct {
+	name string
+	set  func(t *testing.T, res *schema.Result, text string)
+}
+
+// messageField is the field that carries every template through every format.
+func messageField() leakField {
+	return leakField{"message", func(_ *testing.T, res *schema.Result, text string) { res.Findings[0].Message = text }}
+}
+
+// otherLeakFields are further fields that a renderer shows: the text parts of
+// a finding, its evidence and the inventory.
+func otherLeakFields() []leakField {
+	return []leakField{
+		{"title", func(_ *testing.T, res *schema.Result, text string) { res.Findings[0].Title = text }},
+		{"remediation", func(_ *testing.T, res *schema.Result, text string) { res.Findings[0].Remediation = text }},
+		{"location path", func(_ *testing.T, res *schema.Result, text string) { res.Findings[0].Location.Path = text }},
+		{"evidence", func(t *testing.T, res *schema.Result, text string) {
+			t.Helper()
+
+			raw, err := json.Marshal(map[string]string{"value": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.Findings[0].Evidence = raw
+		}},
+		{"inventory server name", func(t *testing.T, res *schema.Result, text string) {
+			t.Helper()
+
+			var inv map[string]any
+			if err := json.Unmarshal(res.Inventory, &inv); err != nil {
+				t.Fatal(err)
+			}
+
+			servers, _ := inv["mcp_servers"].([]any)
+			if len(servers) == 0 {
+				t.Fatal("the result has no MCP server to carry the secret")
+			}
+
+			servers[0].(map[string]any)["name"] = text
+
+			raw, err := json.Marshal(inv)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.Inventory = raw
+		}},
+	}
+}
+
 // rendererRedactionOff is the test hook of criterion 3: the outputs of the
-// renderers with their normal redaction disabled. The finding's message is
-// the unredacted text (the redaction of the engine and of the rule messages
-// is off); the SARIF renderer redacts messages itself, so its message is
-// replaced after rendering. The "diagnostics sink" case is a diagnostics line
+// renderers with their normal redaction disabled. The field of the first
+// finding, or of the inventory, is the unredacted text (the redaction of the
+// engine and of the rule messages is off). The SARIF, Code Quality and JUnit
+// renderers redact by themselves, so for the message their text is replaced
+// after rendering, and for another field they are left out. The HTML renderer
+// may refuse the text (report.ErrLateRedaction): then there is no output, and
+// refused is true. The "diagnostics sink" case is a diagnostics line
 // written through SafeWriter.ToStderr; the CLI's own warnings on stderr do
 // not go through that writer yet, so this case does not cover them. No
 // production switch exists for this.
-func rendererRedactionOff(t *testing.T, base schema.Result, leak string) []lateCase {
+func rendererRedactionOff(t *testing.T, base schema.Result, field leakField, leak string) (outs []lateCase, refused bool) {
 	t.Helper()
 
 	res := base
-	f := base.Findings[0]
-	f.Message = leak
-	res.Findings = []schema.Finding{f}
-
-	var outs []lateCase
+	res.Findings = []schema.Finding{base.Findings[0]}
+	field.set(t, &res, leak)
 
 	add := func(name string, data []byte, err error) {
 		if err != nil {
@@ -626,15 +691,32 @@ func rendererRedactionOff(t *testing.T, base schema.Result, leak string) []lateC
 	data, err = report.RenderTable(res, report.TableOptions{ShowInfo: true})
 	add("table --verbose", data, err)
 
+	if data, err = report.RenderHTML(res); errors.Is(err, report.ErrLateRedaction) {
+		refused = true
+	} else {
+		add("html", data, err)
+	}
+
+	if field.name != messageField().name {
+		return outs, refused
+	}
+
 	files, _, err := sarif.Files(&res, sarif.Options{IncludeUser: true})
 	if err != nil || len(files) != 1 {
 		t.Fatalf("render sarif: %d files, %v", len(files), err)
 	}
 
 	add("sarif", sarifWithMessage(t, files[0].Data, leak), nil)
+	data, err = json.Marshal([]map[string]any{{"description": leak, "check_name": res.Findings[0].RuleID}})
+	add("codequality", data, err)
+
+	var esc bytes.Buffer
+
+	err = xml.EscapeText(&esc, []byte(leak))
+	add("junit", []byte(`<testsuites><testcase><failure message="`+esc.String()+`"></failure></testcase></testsuites>`), err)
 	add("diagnostics sink", []byte("secruna scan: warning: mcp_entry_unidentified: "+leak+"\n"), nil)
 
-	return outs
+	return outs, refused
 }
 
 // lateCase is one output of rendererRedactionOff: name tells the table and
@@ -692,6 +774,79 @@ func writeLate(ctx context.Context, w report.SafeWriter, o report.Output) ([]sch
 	return w.ToStdout(ctx, o)
 }
 
+// smallCarrier returns res with one element in each list that the hook does
+// not need whole. The late writer scans every byte of an output, so a carrier
+// with the whole inventory of the corpus only costs time.
+func smallCarrier(t *testing.T, res schema.Result) schema.Result {
+	t.Helper()
+
+	var inv map[string]any
+	if err := json.Unmarshal(res.Inventory, &inv); err != nil {
+		t.Fatal(err)
+	}
+
+	for k, v := range inv {
+		if list, ok := v.([]any); ok && len(list) > 1 {
+			inv[k] = list[:1]
+		}
+	}
+
+	raw, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Inventory = raw
+	res.Findings = res.Findings[:1]
+	res.NotAssessed = res.NotAssessed[:min(len(res.NotAssessed), 1)]
+	res.Diagnostics = res.Diagnostics[:min(len(res.Diagnostics), 1)]
+
+	return res
+}
+
+// lateTotals counts what TestRedactionCorpusLateWriterOnly wrote.
+type lateTotals struct{ written, late, leaks, refused int }
+
+// checkLateCase writes c, which holds planted secret i, through the late
+// writer. The written output must hold no fragment of a planted secret, the
+// late redaction must be reported and, with rule set, name that rule, and the
+// strict writer must refuse to write anything.
+func checkLateCase(t *testing.T, c lateCase, idx leakIndex, i int, p plantedSecret, rule string, total *lateTotals) {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	diags, err := writeLate(t.Context(), report.SafeWriter{Stdout: &buf, Stderr: &buf}, c.out)
+	if err != nil {
+		t.Errorf("%s, secret #%d (%s): write: %v", c.name, i+1, p, err)
+		return
+	}
+
+	total.written++
+
+	if slices.ContainsFunc(diags, func(d schema.Diagnostic) bool { return d.Code == lateCode }) {
+		total.late++
+	} else {
+		t.Errorf("%s, secret #%d (%s): no %s", c.name, i+1, p, lateCode)
+	}
+
+	for _, d := range diags {
+		if rule != "" && d.Code == lateCode && d.RuleID != rule {
+			t.Errorf("%s, secret #%d (%s): %s names rule %q, want %q", c.name, i+1, p, lateCode, d.RuleID, rule)
+		}
+	}
+
+	if l := idx.leaks(buf.Bytes()); len(l) > 0 {
+		total.leaks += len(l)
+		t.Errorf("%s, secret #%d (%s): the written output still holds %d planted secrets", c.name, i+1, p, len(l))
+	}
+
+	var strict bytes.Buffer
+	if _, err := writeLate(t.Context(), report.SafeWriter{Stdout: &strict, Stderr: &strict, StrictLate: true}, c.out); !errors.Is(err, report.ErrLateRedaction) || strict.Len() != 0 {
+		t.Errorf("%s, secret #%d (%s): strict write returned %v and wrote %d bytes", c.name, i+1, p, err, strict.Len())
+	}
+}
+
 // TestRedactionCorpusLateWriterOnly is criterion 3: with the renderers'
 // redaction off (rendererRedactionOff), every planted secret reaches the
 // writer in every output format; the last line of defence alone must leave
@@ -716,7 +871,12 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 		t.Fatalf("the result has no finding to carry the secret: %v", err)
 	}
 
-	var written, late, leaks, templates int
+	base = smallCarrier(t, base)
+
+	var (
+		total     lateTotals
+		templates int
+	)
 
 	// The text the hook puts into an output depends on the template only, not
 	// on the file type or position the secret was planted in, so one secret
@@ -732,44 +892,17 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 		seen[p.tpl.Name] = true
 		templates++
 
-		for _, c := range rendererRedactionOff(t, base, leakText(p)) {
+		outs, refused := rendererRedactionOff(t, base, messageField(), leakText(p))
+		if refused {
+			total.refused++
+		}
+
+		for _, c := range outs {
 			if !slices.Contains(idx.leaks(c.out.Data), i) {
 				t.Fatalf("the hook did not put planted secret #%d (%s) into the %s output", i+1, p, c.name)
 			}
 
-			var buf bytes.Buffer
-
-			diags, err := writeLate(t.Context(), report.SafeWriter{Stdout: &buf, Stderr: &buf}, c.out)
-			if err != nil {
-				t.Errorf("%s, secret #%d (%s): write: %v", c.name, i+1, p, err)
-				continue
-			}
-
-			written++
-
-			if slices.ContainsFunc(diags, func(d schema.Diagnostic) bool { return d.Code == lateCode }) {
-				late++
-			} else {
-				t.Errorf("%s, secret #%d (%s): no %s", c.name, i+1, p, lateCode)
-			}
-
-			// Each late redaction names the rule of the finding that holds the
-			// secret.
-			for _, d := range diags {
-				if rule := c.out.Findings[0].RuleID; d.Code == lateCode && d.RuleID != rule {
-					t.Errorf("%s, secret #%d (%s): %s names rule %q, want %q", c.name, i+1, p, lateCode, d.RuleID, rule)
-				}
-			}
-
-			if l := idx.leaks(buf.Bytes()); len(l) > 0 {
-				leaks += len(l)
-				t.Errorf("%s, secret #%d (%s): the written output still holds %d planted secrets", c.name, i+1, p, len(l))
-			}
-
-			var strict bytes.Buffer
-			if _, err := writeLate(t.Context(), report.SafeWriter{Stdout: &strict, Stderr: &strict, StrictLate: true}, c.out); !errors.Is(err, report.ErrLateRedaction) || strict.Len() != 0 {
-				t.Errorf("%s, secret #%d (%s): strict write returned %v and wrote %d bytes", c.name, i+1, p, err, strict.Len())
-			}
+			checkLateCase(t, c, idx, i, p, c.out.Findings[0].RuleID, &total)
 		}
 	}
 
@@ -777,5 +910,41 @@ func TestRedactionCorpusLateWriterOnly(t *testing.T) {
 		t.Errorf("late writer only: %d templates written, want %d", templates, want)
 	}
 
-	t.Logf("late writer only: %d secrets planted, %d templates, %d outputs written, %d reported %s, %d leaks", len(planted), templates, written, late, lateCode, leaks)
+	if total.refused == templates {
+		t.Error("the html renderer refused every template: the late writer was not tried on html")
+	}
+
+	// The other fields carry one secret: the pattern makes no difference to
+	// the place. A format that does not show the field is not a case.
+	i := slices.IndexFunc(planted, func(p plantedSecret) bool { return p.tpl.Name == "github_token" })
+	if i < 0 {
+		t.Fatal("the corpus plants no github_token")
+	}
+
+	for _, field := range otherLeakFields() {
+		outs, refused := rendererRedactionOff(t, base, field, leakText(planted[i]))
+		if refused {
+			t.Errorf("%s: the html renderer refused the text", field.name)
+		}
+
+		shown := 0
+
+		for _, c := range outs {
+			if !slices.Contains(idx.leaks(c.out.Data), i) {
+				continue
+			}
+
+			shown++
+
+			// The inventory belongs to no finding, so no rule is expected.
+			checkLateCase(t, lateCase{field.name + " in " + c.name, c.out}, idx, i, planted[i], "", &total)
+		}
+
+		if shown < 2 {
+			t.Errorf("%s: %d outputs show the secret, want json and at least one more", field.name, shown)
+		}
+	}
+
+	t.Logf("late writer only: %d secrets planted, %d templates, %d other fields, %d outputs written, %d reported %s, %d refused by the html renderer, %d leaks",
+		len(planted), templates, len(otherLeakFields()), total.written, total.late, lateCode, total.refused, total.leaks)
 }
