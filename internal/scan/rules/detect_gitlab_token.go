@@ -66,7 +66,7 @@ func (g gitlabJob) incomplete() bool {
 // a line that cannot be read and no visible agent call is not assessed.
 func (d gitlabDetector) agentJob(ctx context.Context, in DetectInput, job func(gitlabJob, []model.Node, *DetectOutput) bool) (DetectOutput, error) {
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
-		_, agent, unread := g.agentCall(nodes, clis)
+		agent, unread := g.agentCall(nodes, clis)
 		if agent == "" {
 			if unread {
 				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})

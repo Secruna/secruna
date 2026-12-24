@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -34,26 +35,55 @@ const (
 	maxGitFileBytes   = 4 << 10   // .git file, commondir, HEAD
 	maxBranchBytes    = 256       // repo.branch
 	maxRemoteBytes    = 2048      // a remote URL
+	maxCachedRepos    = 1024      // working directories that repoCache holds
 )
 
-// repoCache holds the identity per working directory for the life of the process.
-var repoCache sync.Map //nolint:gochecknoglobals // the per-process cache that guard-classification §5 requires
+// repoIdentities holds the identity per cleaned working directory. A full cache takes no new
+// directory: its identity is read again on every call.
+type repoIdentities struct {
+	mu    sync.Mutex
+	byDir map[string]Repo
+}
+
+// repoCache holds the identities for the life of the process.
+var repoCache repoIdentities //nolint:gochecknoglobals // the per-process cache that guard-classification §5 requires
 
 // RepoIdentity returns the repository that holds the absolute directory cwd, read from the
 // .git directory without running git (guard-classification §5). Remote is host/path,
 // RemoteLocal or RemoteNone and never carries userinfo; Root is the directory that holds
 // .git, absent outside a repository; Branch is absent for a detached HEAD. The result is
-// cached per process: a later change of the repository is not seen.
-func RepoIdentity(cwd string) Repo {
-	key := filepath.Clean(cwd)
-	if v, ok := repoCache.Load(key); ok {
-		if r, ok := v.(Repo); ok {
-			return r
-		}
+// cached per process for the first maxCachedRepos directories: a later change of the
+// repository is not seen. Only the config of the repository is read: an insteadOf rewrite of
+// the user's global or the system config is not applied.
+func RepoIdentity(cwd string) Repo { return repoCache.get(filepath.Clean(cwd)) }
+
+// get returns the identity of the cleaned directory dir. Concurrent first calls may each read
+// the repository; all return the identity that was stored first.
+func (c *repoIdentities) get(dir string) Repo {
+	c.mu.Lock()
+	r, ok := c.byDir[dir]
+	c.mu.Unlock()
+
+	if ok {
+		return r
 	}
 
-	r := repoIdentity(key)
-	repoCache.Store(key, r)
+	r = repoIdentity(dir)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if first, ok := c.byDir[dir]; ok {
+		return first
+	}
+
+	if c.byDir == nil {
+		c.byDir = map[string]Repo{}
+	}
+
+	if len(c.byDir) < maxCachedRepos {
+		c.byDir[dir] = r
+	}
 
 	return r
 }
@@ -116,7 +146,8 @@ func readRepo(root, dotGit string, isDir bool) Repo {
 }
 
 // readBranch returns the branch that <gitDir>/HEAD names, or "" for a detached HEAD and for
-// a name that repo.branch cannot hold.
+// a name that repo.branch cannot hold. A leading dot is no branch name in git: a repository
+// with the reftable format holds the placeholder refs/heads/.invalid, and its branch is not read.
 func readBranch(gitDir string) string {
 	data, _ := readCapped(filepath.Join(gitDir, "HEAD"), maxGitFileBytes)
 
@@ -126,7 +157,7 @@ func readBranch(gitDir string) string {
 	}
 
 	branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/")
-	if !ok || len(branch) > maxBranchBytes || !utf8.ValidString(branch) || strings.ContainsFunc(branch, unicode.IsControl) {
+	if !ok || strings.HasPrefix(branch, ".") || len(branch) > maxBranchBytes || !utf8.ValidString(branch) || strings.ContainsFunc(branch, unicode.IsControl) {
 		return ""
 	}
 
@@ -153,12 +184,22 @@ func readCapped(path string, limit int) ([]byte, bool) {
 		return nil, false
 	}
 
-	f, err := os.Open(path) //nolint:gosec // G304: a fixed git file name under the git directory of the working directory
+	return readRegular(path, limit)
+}
+
+// readRegular is readCapped without the check before the open. The open never blocks and the
+// opened file is checked, so a FIFO that replaces the file after the first check is refused.
+func readRegular(path string, limit int) ([]byte, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: a fixed git file name under the git directory of the working directory
 	if err != nil {
 		return nil, false
 	}
 
 	defer func() { _ = f.Close() }()
+
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil || len(data) > limit {
@@ -340,7 +381,8 @@ func parseValue(s string, i int) (string, int) {
 	return b.String()[:keep], i
 }
 
-// set records one entry: the first url of a remote and every insteadOf of a url section.
+// set records one entry: the first url of a remote, where an empty url resets the list as in
+// git, and every insteadOf of a url section.
 func (c *gitConfig) set(section, sub, key, value string) {
 	switch {
 	case section == "remote" && sub != "" && key != "":
@@ -351,7 +393,7 @@ func (c *gitConfig) set(section, sub, key, value string) {
 			c.remotes = append(c.remotes, gitRemote{name: sub})
 		}
 
-		if key == "url" && c.remotes[idx].url == "" {
+		if key == "url" && (value == "" || c.remotes[idx].url == "") {
 			c.remotes[idx].url = value
 		}
 	case section == "url" && key == "insteadof" && value != "":
@@ -416,7 +458,7 @@ func normaliseRemote(raw string) string {
 		}
 	}
 
-	host = strings.ToLower(host)
+	host = strings.TrimSuffix(strings.ToLower(host), ".") // the root dot of a full name (§7.1)
 	path = strings.Trim(path, "/")
 	trimmed := strings.HasSuffix(path, ".git")
 	path = strings.TrimSuffix(path, ".git")
@@ -473,9 +515,13 @@ func schemePort(scheme string) (port string, known bool) {
 }
 
 // validHostPath reports whether host, port and path have the form that repo.remote of
-// action-v1 accepts, and no path segment is `.` or `..`.
+// action-v1 accepts, host has no empty label and no path segment is `.` or `..`.
 func validHostPath(host, port, path string) bool {
 	if host == "" || strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" || strings.Trim(port, "0123456789") != "" {
+		return false
+	}
+
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
 		return false
 	}
 

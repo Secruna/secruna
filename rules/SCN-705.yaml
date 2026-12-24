@@ -110,6 +110,7 @@ tests:
   - { case: tp-3-disable-all-hooks-with-guard, kind: true_positive, description: "disableAllHooks true in project settings that configure a blocking PreToolUse hook is medium" }
   - { case: tp-4-disable-all-hooks-no-guard, kind: true_positive, description: "disableAllHooks true with only a PostToolUse formatter is low" }
   - { case: tp-5-copilot-and-codex, kind: true_positive, description: "Copilot preToolUse hook is low (fail-open on timeout, D-12); Codex PreToolUse hook is an info note (no fail-closed option); Stop and sessionStart are not findings" }
+  - { case: tp-6-cursor-pretooluse, kind: true_positive, description: "Cursor preToolUse without failClosed is low; failClosed true and postToolUse are not findings" }
   - { case: tn-1-posttooluse-formatter, kind: true_negative, description: "Claude Code PostToolUse formatter and Stop hooks are not findings" }
   - { case: tn-2-fail-closed-everywhere, kind: true_negative, description: "onFailure block on Claude Code pre-execution hooks, failClosed true on Cursor, disableAllHooks false: no finding" }
   - { case: tn-3-not-pre-execution, kind: true_negative, description: "Cursor afterShellExecution and prompt hooks, Copilot sessionStart and Codex Stop hooks are not pre-execution" }

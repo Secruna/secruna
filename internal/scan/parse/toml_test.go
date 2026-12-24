@@ -180,6 +180,31 @@ func TestTOMLInlineTablesAndArraysOfTables(t *testing.T) {
 	}
 }
 
+// TestTOMLElementSpans: a scalar element has its own span; a table or an
+// array inside an array has the span of the pair that holds it.
+func TestTOMLElementSpans(t *testing.T) {
+	t.Parallel()
+
+	doc := parseTOMLOK(t, "x = 0\na = [[1, [2]], { k = 3 }]\n")
+	pair := tspan(2, 1, 2, 26)
+	for _, tc := range []struct {
+		pointer string
+		span    TOMLSpan
+	}{
+		{"/a", pair},
+		{"/a/0", pair},
+		{"/a/0/0", tspan(2, 7, 2, 8)},
+		{"/a/0/1", pair},
+		{"/a/0/1/0", tspan(2, 11, 2, 12)},
+		{"/a/1", pair},
+		{"/a/1/k", tspan(2, 18, 2, 23)},
+	} {
+		if v, ok := doc.Lookup(tc.pointer); !ok || v.Span != tc.span {
+			t.Errorf("Lookup(%q) = %+v, %v; want span %+v", tc.pointer, v, ok, tc.span)
+		}
+	}
+}
+
 // TestTOMLRedefinitionIsParseError is acceptance criterion 2 (scan-engine
 // §3.1 rule 2): a duplicate key or another TOML error is parse_error with its
 // position, and there is no tree.
@@ -358,6 +383,14 @@ func TestTOMLLimits(t *testing.T) {
 			code: CodeParseLimitExceeded, limit: LimitElements, key: "a", line: 1,
 		},
 		{
+			name: "array elements that are arrays", src: "x = 0\na = [" + strings.Repeat("[],", MaxArrayElements) + "[]]\n",
+			code: CodeParseLimitExceeded, limit: LimitElements, key: "a", line: 2,
+		},
+		{
+			name: "array elements that are inline tables", src: "a = [\n" + strings.Repeat("{},", MaxArrayElements) + "\n{}]\n",
+			code: CodeParseLimitExceeded, limit: LimitElements, key: "a", line: 3,
+		},
+		{
 			name: "array of tables elements", src: strings.Repeat("[[p]]\n", MaxArrayElements+1),
 			code: CodeParseLimitExceeded, limit: LimitElements, key: "p", line: MaxArrayElements + 1,
 		},
@@ -388,6 +421,40 @@ func TestTOMLLimits(t *testing.T) {
 	parseTOMLOK(t, strings.Repeat("k.", MaxDepth-2)+"k = 1\n")
 	parseTOMLOK(t, members)
 	parseTOMLOK(t, "a = ["+strings.Repeat("0,", MaxArrayElements-1)+"0]\n")
+}
+
+// TestTOMLBudgetEndingDuringTheParse: the pre-scan passes, then the budget
+// ends at one of the later checks. The parse stops there, also inside an array
+// or an inline table, with parse_timeout and no tree.
+func TestTOMLBudgetEndingDuringTheParse(t *testing.T) {
+	t.Parallel()
+
+	in := Input{Path: "config.toml", Data: []byte("a = [1, [2]]\nb = { c = 3 }\n"), Syntax: SyntaxTOML}
+	pre := &countdownCtx{Context: context.Background(), left: 1 << 30}
+	if _, ok := Prescan(pre, in); !ok {
+		t.Fatal("pre-scan refused the input")
+	}
+	used := 1<<30 - pre.left
+	checks := []TOMLPos{
+		{},                              // before the first expression
+		{1, 1}, {1, 6}, {1, 1}, {1, 10}, // a, 1, [2] (at its pair), 2
+		{},             // before the second expression
+		{2, 1}, {2, 7}, // b, c
+	}
+	for k, want := range checks {
+		doc, diags := TOML(&countdownCtx{Context: context.Background(), left: used + k}, in)
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+			t.Errorf("budget ends at check %d: tree=%v, diagnostics=%+v; want no tree and parse_timeout", k, doc != nil, diags)
+			continue
+		}
+		if d := diags[0]; d.Path != "config.toml" || d.Line != want.Line || d.Column != want.Column {
+			t.Errorf("budget ends at check %d: parse_timeout at %d:%d, want %d:%d", k, d.Line, d.Column, want.Line, want.Column)
+		}
+	}
+	doc, diags := TOML(&countdownCtx{Context: context.Background(), left: used + len(checks)}, in)
+	if doc == nil || len(diags) != 0 {
+		t.Errorf("budget lasting the whole parse: tree=%v, diagnostics=%+v", doc != nil, diags)
+	}
 }
 
 // TestTOMLPathBytesLimit checks the path byte limit without exhausting memory:

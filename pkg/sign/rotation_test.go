@@ -201,3 +201,30 @@ func TestRotationRejectsWideningOfPinnedKeys(t *testing.T) {
 		t.Errorf("narrowed and extended by a new key: %v, want accepted", err)
 	}
 }
+
+// TestRejectionOfUnknownKeyBesideMalformedSignature: "unknown_key" tells a device to refresh its key set, so it is
+// given only when no signature names a key of the key set. A signature that names one and is not well-formed gives
+// "signature_invalid", in either order of the signatures.
+func TestRejectionOfUnknownKeyBesideMalformedSignature(t *testing.T) {
+	t.Parallel()
+	key1 := orgEdKey("bundle-1", "bundle")
+	pinned := loadSet(t, key1)
+	for _, signers := range [][]signer{
+		{{name: "bundle-9"}, {name: "bundle-1"}},
+		{{name: "bundle-1"}, {name: "bundle-9"}},
+	} {
+		env := rotation(t, artefactAt, []keyJSON{key1}, signers...)
+		for i, s := range env.signatures {
+			if s.keyID == "test-bundle-1" {
+				env.signatures[i].sig = s.sig[:len(s.sig)-1]
+			}
+		}
+		next, err := VerifyRotation(pinned, env)
+		if next != nil || !errors.Is(err, ErrUnknownKey) || !errors.Is(err, ErrMalformedSignature) {
+			t.Errorf("signers %v: key set %v, error %v; want ErrUnknownKey and ErrMalformedSignature", signers, next, err)
+		}
+		if got := Rejection(err); got != "signature_invalid" {
+			t.Errorf("signers %v: rejection %q, want signature_invalid", signers, got)
+		}
+	}
+}

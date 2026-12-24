@@ -56,6 +56,7 @@ func longString() string { return strings.Repeat("a", 70<<10) + "zz" }
 func TestOperatorsMatchCutBoundary(t *testing.T) {
 	t.Parallel()
 	limit := strings.Repeat("a", MaxMatchInput)
+	values := map[string]model.Value{} // one per input: secret detection over 64 KiB is slow
 	for _, tc := range []struct {
 		name, pattern, input string
 		want                 Tri // matches; not_matches is its Kleene negation
@@ -80,6 +81,11 @@ func TestOperatorsMatchCutBoundary(t *testing.T) {
 		{"exact cap true", `^[a-z]+$`, limit, True},
 		{"exact cap false", `^[a-z]+$`, limit[:len(limit)-1] + "!", False},
 	} {
+		v, ok := values[tc.input]
+		if !ok {
+			v = model.NewString(tc.input, "", model.Loc{})
+			values[tc.input] = v
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			for _, name := range []string{"matches", "not_matches"} {
 				c := &Condition{}
@@ -94,7 +100,6 @@ func TestOperatorsMatchCutBoundary(t *testing.T) {
 				} else if name == "not_matches" {
 					want = is(tc.want == False)
 				}
-				v := model.NewString(tc.input, "", model.Loc{})
 				if diff := cmp.Diff(want, test(v), cmp.AllowUnexported(verdict{})); diff != "" {
 					t.Errorf("%s (-want +got):\n%s", name, diff)
 				}
@@ -385,7 +390,7 @@ func TestOperatorsInConfigWithoutConfigIsNotAssessed(t *testing.T) {
 // wherever the condition is in the rule.
 func TestOperatorsLoadRejectsLookAround(t *testing.T) {
 	t.Parallel()
-	bad := []string{"(?=abc)x", "a(?!b)", "(?<=a)b", "(?<!a)b", `(a)\\1`, "(", strings.Repeat("a", 1025)}
+	bad := []string{"(?=abc)x", "a(?!b)", "(?<=a)b", "(?<!a)b", `(a)\\1`, "(", strings.Repeat("a", 1025), strings.Repeat("ä", 1025)}
 	for _, pattern := range bad {
 		for _, body := range []string{
 			`match: {subject: {kind: mcp_server}, where: {path: /s, matches: "` + pattern + `"}}`,
@@ -406,8 +411,10 @@ func TestOperatorsLoadRejectsLookAround(t *testing.T) {
 	if _, err := Compile(ruleFile(`match: {subject: {kind: mcp_server}, where: {path: /s, matches: "^(?:a|b)+\\d{2,3}$"}}`)); err != nil {
 		t.Errorf("a valid RE2 pattern: %v", err)
 	}
-	if _, err := Compile(ruleFile(`match: {subject: {kind: mcp_server}, where: {path: /s, matches: "` + strings.Repeat("a", 1024) + `"}}`)); err != nil {
-		t.Errorf("a pattern of 1,024 characters: %v", err)
+	for _, char := range []string{"a", "ä"} { // the cap counts characters, not bytes
+		if _, err := Compile(ruleFile(`match: {subject: {kind: mcp_server}, where: {path: /s, matches: "` + strings.Repeat(char, 1024) + `"}}`)); err != nil {
+			t.Errorf("a pattern of 1,024 times %s: %v", char, err)
+		}
 	}
 }
 

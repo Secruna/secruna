@@ -270,13 +270,36 @@ func TestRecord(t *testing.T) {
 			wantTitle: "client-compat: failure on Claude Code 2.1.330, Cursor CLI 2026.11.20-abc123, Codex 0.172.0",
 		},
 		{
-			name: "a skipped test is not a pass",
+			name: "a skipped test no client can be named for fails every client",
 			edit: func(_, s map[string][]byte) {
 				s["apply"] = []byte(ev("skip", "TestApplyRemoveByteIdentical") + ev("pass", ""))
 			},
 			want: map[string]string{
 				"claude-code": "2.1.330 fail", "cursor-cli": "2026.11.20-abc123 fail", "codex": "0.172.0 fail",
 				"suite clients": "pass", "suite selfprotect": "pass", "suite native": "pass", "suite apply": "fail",
+			},
+			wantTitle: "client-compat: failure on Claude Code 2.1.330, Cursor CLI 2026.11.20-abc123, Codex 0.172.0",
+		},
+		{
+			name: "a skipped scenario fails the client it names and no other",
+			edit: func(_, s map[string][]byte) {
+				s["clients"] = append([]byte(ev("skip", "TestClientScenarios/cursor/git-push")), s["clients"]...)
+			},
+			want: map[string]string{
+				"claude-code": "2.1.330 pass", "cursor-cli": "2026.11.20-abc123 fail", "codex": "0.172.0 fail",
+				"suite clients": "fail", "suite selfprotect": "pass", "suite native": "pass", "suite apply": "pass",
+			},
+			wantTitle: "client-compat: failure on Cursor CLI 2026.11.20-abc123, Codex 0.172.0",
+		},
+		{
+			name: "a skipped scenario does not explain a failed parent",
+			edit: func(_, s map[string][]byte) {
+				s["clients"] = []byte(ev("skip", "TestClientScenarios/cursor/git-push") + ev("fail", "TestClientScenarios") + ev("fail", ""))
+				s["clients"] = append(allPassing()["clients"], s["clients"]...)
+			},
+			want: map[string]string{
+				"claude-code": "2.1.330 fail", "cursor-cli": "2026.11.20-abc123 fail", "codex": "0.172.0 fail",
+				"suite clients": "fail", "suite selfprotect": "pass", "suite native": "pass", "suite apply": "pass",
 			},
 			wantTitle: "client-compat: failure on Claude Code 2.1.330, Cursor CLI 2026.11.20-abc123, Codex 0.172.0",
 		},
@@ -615,6 +638,54 @@ func TestExecuteExitCodes(t *testing.T) {
 			var stderr bytes.Buffer
 			if got := execute(args, now, &stderr); got != tc.want {
 				t.Errorf("exit %d, want %d; stderr=%s", got, tc.want, &stderr)
+			}
+		})
+	}
+}
+
+// TestSuiteNamesMatchAttribution reads the sources of the suites: the names record attributes
+// results by (the root test, the subtest format and the client names) are those the suites use, so
+// that a rename fails here and not in the next weekly run.
+func TestSuiteNamesMatchAttribution(t *testing.T) {
+	suites := map[string]struct {
+		dir, root, subtest string
+		client             *regexp.Regexp
+		sample             string
+	}{
+		"clients":     {"clients", "TestClientScenarios", `t.Run(c.name+"/"+s.id, `, regexp.MustCompile(`\{name: "([^"]+)", hookClient: `), "%s/x"},
+		"selfprotect": {"selfprotect", "TestSelfProtection", `t.Run(c.name+"/"+s.id, `, regexp.MustCompile(`\{name: "([^"]+)", hookClient: `), "%s/x"},
+		"native":      {"native", "TestNativeMappings", `t.Run(fmt.Sprintf("%02d-%s-%s", i, m.id, m.client), `, regexp.MustCompile(`\{id: "N\d+", client: "([^"]+)"`), "00-N1-%s"},
+	}
+	for suite, tc := range suites {
+		t.Run(suite, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "integration", tc.dir, tc.dir+"_test.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, ok := strings.Cut(string(src), "\nfunc "+tc.root+"(t *testing.T) {\n")
+			body, _, _ = strings.Cut(body, "\n}\n")
+			if !ok || !strings.Contains(body, tc.subtest) {
+				t.Fatalf("%s does not name its subtests with %s", tc.root, tc.subtest)
+			}
+			seen := map[string]bool{}
+			for _, m := range tc.client.FindAllStringSubmatch(string(src), -1) {
+				if m[1] == "cursor-ide" { // compiled only: the job does not run the IDE
+					continue
+				}
+				named := false
+				for _, c := range clientList() {
+					if scenarioFor(suite, tc.root+"/"+strings.Replace(tc.sample, "%s", m[1], 1), c) {
+						seen[c.key], named = true, true
+					}
+				}
+				if !named {
+					t.Errorf("client name %q is no alias of clientList", m[1])
+				}
+			}
+			for _, key := range clientKeys() {
+				if !seen[key] {
+					t.Errorf("the suite has no scenario named for %s", key)
+				}
 			}
 		})
 	}

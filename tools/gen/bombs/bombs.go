@@ -8,6 +8,7 @@ import (
 	"crypto/sha1" //nolint:gosec // G505: SHA-1 is the checksum of a git index file, not a security primitive.
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -23,6 +24,17 @@ const (
 	SingleLineBytes = 1 << 20
 	// ClaimedIndexEntries is the entry count the git index bomb claims.
 	ClaimedIndexEntries = 1 << 31
+	// TooManyMembers is one more than the member limit of an object.
+	TooManyMembers = 10_000 + 1
+	// TooManyElements is one more than the element limit of an array.
+	TooManyElements = 100_000 + 1
+	// LongCommandBytes is one byte more than the length limit of a shell
+	// command, 64 KiB.
+	LongCommandBytes = 64<<10 + 1
+	// ServersPerFile is the number of entries of one MCP servers file, the
+	// most that the member limit accepts: 21 such files hold more model nodes
+	// than a unit may have.
+	ServersPerFile = 10_000
 )
 
 // The names of the generated bombs.
@@ -33,6 +45,11 @@ const (
 	SingleLine   = "single-line"
 	InvalidUTF8  = "invalid-utf8"
 	GitIndex     = "git-index"
+	Members      = "members"
+	Elements     = "elements"
+	FrontMatter  = "front-matter-nesting"
+	ShellCommand = "shell-command"
+	MCPServers   = "mcp-servers"
 )
 
 // ErrUnknown is returned for a name that Names does not list.
@@ -40,7 +57,10 @@ var ErrUnknown = errors.New("bombs: unknown bomb name")
 
 // Names returns the names of the generated bombs, in a fixed order.
 func Names() []string {
-	return []string{JSONNesting, TOMLNesting, FileTooLarge, SingleLine, InvalidUTF8, GitIndex}
+	return []string{
+		JSONNesting, TOMLNesting, FileTooLarge, SingleLine, InvalidUTF8, GitIndex,
+		Members, Elements, FrontMatter, ShellCommand, MCPServers,
+	}
 }
 
 // Generate returns the bytes of the named bomb.
@@ -70,7 +90,33 @@ func Generate(name string) ([]byte, error) {
 		sum := sha1.Sum(body) //nolint:gosec // G401: the checksum of a git index file is SHA-1.
 
 		return append(body, sum[:]...), nil
+	case Members:
+		return numbered("{", TooManyMembers, `"k%d": 0`, "}\n"), nil
+	case Elements:
+		return []byte("[" + strings.Repeat("0,", TooManyElements-1) + "0]\n"), nil
+	case FrontMatter:
+		// A Markdown file whose front matter is one key with 1,000 arrays.
+		return []byte("---\na: " + strings.Repeat("[", NestingLevels) + strings.Repeat("]", NestingLevels) + "\n---\n# Title\n"), nil
+	case ShellCommand:
+		// One valid command of 64 KiB + 1 byte.
+		return []byte("echo " + strings.Repeat("a", LongCommandBytes-len("echo ")) + "\n"), nil
+	case MCPServers:
+		return numbered(`{"mcpServers": {`, ServersPerFile, `"s%d": {"command": "a"}`, "}}\n"), nil
 	default:
 		return nil, ErrUnknown
 	}
+}
+
+// numbered returns open, n comma-separated items and end. item formats the
+// index of an item.
+func numbered(open string, n int, item, end string) []byte {
+	b := []byte(open)
+	for i := range n {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = fmt.Appendf(b, item, i)
+	}
+
+	return append(b, end...)
 }

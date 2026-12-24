@@ -79,10 +79,11 @@ const maxConfigChanged = 202
 const maxConfigChangedPath = 1024
 
 // repoRelative reports whether p is a clean, repository-relative path in
-// slash form: not empty, not absolute, no .. segment, no control, format
-// (bidi, zero-width, tag) or line or paragraph separator character.
+// slash form: not empty, not the root itself, not absolute, no .. segment,
+// no control, format (bidi, zero-width, tag) or line or paragraph separator
+// character.
 func repoRelative(p string) bool {
-	return p != "" && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
+	return p != "" && p != "." && len(p) <= maxConfigChangedPath && utf8.ValidString(p) && path.Clean(p) == p &&
 		!strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\\:") && p != ".." && !strings.HasPrefix(p, "../") &&
 		!strings.ContainsFunc(p, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) })
 }
@@ -400,7 +401,8 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	return finishUpload(ctx, newUploadRun(ctx, plan, sf.upload.required, home, b, all), res, code, stderr)
 }
 
-// rulesFeed is the selected feed as the feed_match detector reads it.
+// rulesFeed is the selected feed as the feed_match and client_version_advisory
+// detectors read it.
 func rulesFeed(snap feed.Snapshot) *rules.Feed {
 	out := &rules.Feed{Version: snap.Version(), PublishedAt: snap.PublishedAt()}
 	for _, e := range snap.Entries() {
@@ -456,7 +458,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			return sc, internalError(stderr, "the scan did not complete")
 		}
 
-		if code := suppress(ctx, sf, "", today, &r, &sc, stderr); code != ExitOK {
+		if code := suppress(ctx, sf, discover.Unit{}, today, &r, &sc, stderr); code != ExitOK {
 			return sc, code
 		}
 
@@ -520,14 +522,14 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, exclude, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
+		sel, walk, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
 
-		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: exclude, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: walk.ExcludePaths, MaxFileBytes: walk.MaxFileBytes, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
 		if errors.Is(err, engine.ErrExcludePaths) {
-			_, _ = fmt.Fprintln(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds a malformed glob")
+			_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds more than %d entries, a glob longer than %d bytes or a malformed glob\n", discover.MaxExcludePaths, discover.MaxGlobBytes)
 			return sc, ExitUsage
 		}
 
@@ -551,7 +553,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			r.NotAssessed = append(r.NotAssessed, schema.NotAssessed{RuleID: s.Rule, Unit: u.ID, Reason: s.Reason})
 		}
 
-		if code := suppress(ctx, sf, u.Root, today, &r, &sc, stderr); code != ExitOK {
+		if code := suppress(ctx, sf, u, today, &r, &sc, stderr); code != ExitOK {
 			return sc, code
 		}
 
@@ -718,10 +720,10 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 
 // selectRules loads the scan configuration of the unit at root ("" for no
 // repository) and applies the rule selection (scan-engine §4.12). It also
-// returns walk.exclude_paths of that configuration for the repository walk
-// (§2.5 step 4); root "" returns none, since only a repository is walked. An
-// invalid configuration or selection exits 2.
-func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, []string, int) {
+// returns the walk settings of that configuration for the repository walk
+// (§2.5 steps 4 and 7); root "" returns none, since only a repository is
+// walked. An invalid configuration or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, int) {
 	cfg := config.Default()
 
 	if sf.config != "" || root != "" {
@@ -739,10 +741,10 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 			var inv *config.InvalidError
 			if errors.As(err, &inv) {
 				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
-				return rules.Selected{}, nil, ExitUsage
+				return rules.Selected{}, config.Walk{}, ExitUsage
 			}
 
-			return rules.Selected{}, nil, internalError(stderr, "the scan configuration cannot be loaded")
+			return rules.Selected{}, config.Walk{}, internalError(stderr, "the scan configuration cannot be loaded")
 		}
 
 		cfg = c
@@ -754,7 +756,7 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		custom, err := customRules(root, cmp.Or(cfg.Rules.CustomDir, rules.CustomDir), all)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
-			return rules.Selected{}, nil, ExitUsage
+			return rules.Selected{}, config.Walk{}, ExitUsage
 		}
 		all = slices.Concat(all, custom)
 	}
@@ -765,30 +767,32 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
-		return rules.Selected{}, nil, ExitUsage
+		return rules.Selected{}, config.Walk{}, ExitUsage
 	}
 
 	for _, id := range sel.Deprecated {
 		warn(sf, stderr, "rule "+id+" is deprecated")
 	}
 
-	var exclude []string
+	var walk config.Walk
 	if root != "" {
-		exclude = cfg.Walk.ExcludePaths
+		walk = cfg.Walk
 	}
 
-	return sel, exclude, ExitOK
+	return sel, walk, ExitOK
 }
 
-// suppress applies the suppressions of the unit at root ("" for no
+// suppress applies the suppressions of the repository unit u (zero for no
 // repository) to r and keeps the suppressed findings in sc (scan-engine
-// §7.1, FR-1.11): those of --config when it is given, else those of
-// <root>/.secruna/scan.yaml unless --ignore-repo-config. The source of a
+// §7.1, FR-1.11): those of --config, for every unit, when it is given, else
+// those of <root>/.secruna/scan.yaml, for the findings of u only, unless
+// --ignore-repo-config: with --scope all, r also holds the findings of the
+// user unit, which a repository must not hide. The source of a
 // --config entry is the literal "--config", so that no host path enters the
 // result. An invalid entry exits 2; an unreadable file exits 3, and nothing
 // is suppressed then.
-func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.Result, sc *scanned, stderr io.Writer) int {
-	files := baseline.Files{IgnoreRepoConfig: sf.ignoreRepoConf || root == ""}
+func suppress(ctx context.Context, sf *scanFlags, u discover.Unit, today string, r *engine.Result, sc *scanned, stderr io.Writer) int {
+	files := baseline.Files{IgnoreRepoConfig: sf.ignoreRepoConf || u.Root == ""}
 
 	var err error
 
@@ -802,7 +806,7 @@ func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.
 		files.ConfigName = "--config"
 		files.Config, err = readScanConfig(ctx, sf.config)
 	case !files.IgnoreRepoConfig:
-		files.Repo, err = readScanConfig(ctx, filepath.Join(root, filepath.FromSlash(baseline.RepoConfigPath)))
+		files.Repo, err = readScanConfig(ctx, filepath.Join(u.Root, filepath.FromSlash(baseline.RepoConfigPath)))
 		if errors.Is(err, fs.ErrNotExist) {
 			files.Repo, err = nil, nil
 		}
@@ -827,12 +831,26 @@ func suppress(ctx context.Context, sf *scanFlags, root, today string, r *engine.
 		return ExitOK
 	}
 
-	out, err := baseline.Apply(r.Findings, entries, today)
+	var others []schema.Finding
+
+	own := r.Findings
+	if sf.prBase != nil || sf.config == "" {
+		own = nil
+		for _, f := range r.Findings {
+			if f.Unit == u.ID {
+				own = append(own, f)
+			} else {
+				others = append(others, f)
+			}
+		}
+	}
+
+	out, err := baseline.Apply(own, entries, today)
 	if err != nil {
 		return internalError(stderr, "the suppressions cannot be applied")
 	}
 
-	r.Findings = out.Findings
+	r.Findings = append(out.Findings, others...)
 	r.Diagnostics = append(r.Diagnostics, out.Diagnostics...)
 	sc.suppressed = append(sc.suppressed, out.Suppressed...)
 

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -313,8 +314,15 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	if len(segs) == 0 {
 		return loc, anchorFile, nil
 	}
-	loc.KeyFormat = KeyJSONPointer
-	for _, s := range segs {
+	// A settings node holds its file under /doc, which is not in the file:
+	// the key leaves it out. The anchor keeps it, because the fingerprints in
+	// existing baselines and suppressions were computed with it.
+	inFile := segs
+	if raw.Hit.Node.Kind == parse.KindSettings && segs[0].Name == "doc" {
+		inFile = segs[1:]
+	}
+	for _, s := range inFile {
+		loc.KeyFormat = KeyJSONPointer
 		loc.Key += "/" + escape(s.Name)
 	}
 	anchor, err := keyAnchor(segs, raw.Origin.Home)

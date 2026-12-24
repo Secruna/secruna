@@ -12,7 +12,8 @@
 go.sum linguist-generated=true
 
 # Scan fixtures are byte-exact inputs of the determinism job (scan-engine.md §13.2): no
-# line-ending conversion on any checkout, so that a Windows checkout scans the same bytes. Last, so
+# line-ending conversion on any checkout, so that a Windows checkout scans the same bytes.
+# The testdata/ directories of the packages hold golden files, which are byte-exact too. Last, so
 # that these lines override the text attributes above.
-testdata/** -text
+**/testdata/** -text
 rules/*.tests/** -text

@@ -28,6 +28,9 @@ import (
 // maxReplayCalls bounds the corpus that replay reads (guard-runtime §20.4 item 2).
 const maxReplayCalls = 200000
 
+// progressEvery is the number of calls between two progress lines of a replay.
+const progressEvery = 500
+
 // versionLine is `secruna <version> (commit <c>, built <date>, rules <v>)`.
 var versionLine = regexp.MustCompile(`^secruna [0-9A-Za-z.+-]{1,64} \(commit [0-9A-Za-z.+-]{1,64}, built [0-9A-Za-z.:+-]{1,64}, rules [0-9A-Za-z.+-]{1,64}\)$`)
 
@@ -46,9 +49,10 @@ type call struct {
 	Payload                 []byte
 }
 
-// outcome is what the hook recorded for a call; an empty Decision is undecided.
+// outcome is what the hook recorded for a call; an empty Decision is undecided. Mode is the mode
+// the decision was made in: under observe the client is allowed whatever the decision.
 type outcome struct {
-	Decision, RuleID, Summary string
+	Decision, RuleID, Summary, Mode string
 }
 
 // result is a replayed call.
@@ -195,13 +199,14 @@ func readDecision(home string) (outcome, error) {
 				Type     string `json:"type"`
 				Decision string `json:"decision"`
 				RuleID   string `json:"rule_id"`
+				Mode     string `json:"mode"`
 				Summary  string `json:"summary"`
 				Local    struct {
 					Summary string `json:"summary"`
 				} `json:"local"`
 			}
 			if json.Unmarshal(line, &rec) == nil && rec.Type == "guard.decision" {
-				o = outcome{rec.Decision, rec.RuleID, cmp.Or(rec.Summary, rec.Local.Summary)}
+				o = outcome{rec.Decision, rec.RuleID, cmp.Or(rec.Summary, rec.Local.Summary), rec.Mode}
 				n++
 			}
 		})
@@ -217,9 +222,58 @@ func readDecision(home string) (outcome, error) {
 	return o, nil
 }
 
+// hookAnswer is what the client does with the hook's output and exit code (guard-runtime §4.5):
+// allow, ask or deny, or "" when the hook failed closed or its output is not an answer. No output
+// is allow, except for Cursor, whose permission events always answer an object.
+func hookAnswer(client string, stdout []byte, exit int) string {
+	if exit != 0 {
+		return ""
+	}
+
+	if len(stdout) == 0 && client != "cursor" {
+		return "allow"
+	}
+
+	var out struct {
+		Permission string `json:"permission"`
+		Specific   struct {
+			Decision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if json.Unmarshal(stdout, &out) != nil {
+		return ""
+	}
+
+	answer := out.Specific.Decision
+	if client == "cursor" {
+		answer = out.Permission
+	}
+
+	if !slices.Contains([]string{"allow", "ask", "deny"}, answer) {
+		return ""
+	}
+
+	return answer
+}
+
+// carriedOut reports whether answer is one the hook gives for the recorded decision: allow in
+// observe mode; else allow for auto, deny for blocked, and the native prompt or a deny that asks
+// for a grant for ask.
+func (o outcome) carriedOut(answer string) bool {
+	switch {
+	case o.Mode == "observe" || o.Decision == "auto":
+		return answer == "allow"
+	case o.Decision == "ask":
+		return answer == "ask" || answer == "deny"
+	default:
+		return answer == "deny"
+	}
+}
+
 // hookDecider runs one call through bin with a fresh SECRUNA_HOME holding pol and reads the
-// decision the hook logged. A non-zero exit is a hook answer; a process that cannot run is an
-// error that stops the replay.
+// decision the hook logged. A decision that the hook's answer does not carry out, as when the hook
+// failed closed after logging it, is undecided; a process that cannot run is an error that stops
+// the replay.
 func hookDecider(bin, tmp string, pol []byte, session, checkouts string) func(context.Context, call) (outcome, error) {
 	n := 0
 
@@ -241,14 +295,46 @@ func hookDecider(bin, tmp string, pol []byte, session, checkouts string) func(co
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", c.Client, "--event", c.Event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
-		cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = hookEnv(home, session), bytes.NewReader(payload), io.Discard, io.Discard
+
+		var stdout bytes.Buffer
+
+		cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = hookEnv(home, session), bytes.NewReader(payload), &stdout, io.Discard
+		cmd.WaitDelay = time.Second // a child that keeps the pipe open does not block Run
 
 		var exitErr *exec.ExitError
 		if err := cmd.Run(); err != nil && (!errors.As(err, &exitErr) || ctx.Err() != nil) {
 			return outcome{}, errors.New("the hook did not run to its end")
 		}
 
-		return readDecision(home)
+		o, err := readDecision(home)
+		if err != nil {
+			return outcome{}, err
+		}
+
+		if !o.carriedOut(hookAnswer(c.Client, stdout.Bytes(), cmd.ProcessState.ExitCode())) {
+			o.Decision = ""
+		}
+
+		return o, nil
+	}
+}
+
+// withProgress wraps decide to print the number of replayed calls to stderr every progressEvery
+// calls: counts only, never a call.
+func withProgress(stderr io.Writer, total int, decide func(context.Context, call) (outcome, error)) func(context.Context, call) (outcome, error) {
+	n := 0
+
+	return func(ctx context.Context, c call) (outcome, error) {
+		o, err := decide(ctx, c)
+		if err != nil {
+			return o, err
+		}
+
+		if n++; n%progressEvery == 0 {
+			_, _ = fmt.Fprintf(stderr, "%s: replayed %d of %d calls\n", binaryName, n, total) // progress only
+		}
+
+		return o, nil
 	}
 }
 
@@ -368,7 +454,7 @@ func replayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	results, err := replayCalls(ctx, calls, hookDecider(bin, tmp, pol, *session, *checkouts))
+	results, err := replayCalls(ctx, calls, withProgress(stderr, len(calls), hookDecider(bin, tmp, pol, *session, *checkouts)))
 	if err != nil {
 		return fail(stderr, exitFail, "replay: %v", err)
 	}

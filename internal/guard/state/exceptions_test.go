@@ -274,6 +274,83 @@ func TestExceptionRemove(t *testing.T) {
 	}
 }
 
+// excHand is an exceptions.yaml edited by hand: comments, keys in another order, a quoted date.
+const excHand = `# Exceptions of Alice, reviewed on Mondays.
+version: 1
+name: exc-0000000f
+mode: enforce
+exceptions:
+    # The rehearsal needs the mirror.
+    - reason: Release rehearsal.
+      id: exc-000000aa
+      relaxes: no-fetch
+      relaxes_layer: system
+      when: {kind: net_fetch}
+      then: auto
+      granted_at: "2026-11-20"
+      expires: "2026-11-25" # end of the freeze
+    # The import job.
+    - expires: "2026-11-30"
+      id: exc-000000bb
+      relaxes: no-fetch
+      relaxes_layer: system
+      when: {kind: net_fetch} # any host
+      then: auto
+      reason: Import job.
+      granted_at: "2026-11-20"
+`
+
+// TestExceptionKeepsHandEdits: remove takes out only its own entry with its comments, and add
+// only appends: the other comments, the key order and the quoting of a hand-edited file stay.
+func TestExceptionKeepsHandEdits(t *testing.T) {
+	t.Parallel()
+	f := newExcFixture(t)
+	if err := os.WriteFile(f.store.Path(), []byte(excHand), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.store.Add(t.Context(), fetchRequest("2026-11-28"), f.base); err != nil {
+		t.Fatal(err)
+	}
+	text := f.file(t)
+	if !strings.HasPrefix(text, excHand) || !strings.Contains(strings.TrimPrefix(text, excHand), "id: exc-00000001\n") {
+		t.Fatalf("after add:\n%s", text)
+	}
+	if _, err := f.store.Remove(t.Context(), "exc-00000001"); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(excHand, f.file(t)); diff != "" {
+		t.Fatalf("add and remove did not restore the file (-want +got):\n%s", diff)
+	}
+	if _, err := f.store.Remove(t.Context(), "exc-000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	head, rest, _ := strings.Cut(excHand, "    # The rehearsal")
+	_, rest, _ = strings.Cut(rest, "# end of the freeze\n")
+	if diff := cmp.Diff(head+rest, f.file(t)); diff != "" {
+		t.Fatalf("after remove (-want +got):\n%s", diff)
+	}
+}
+
+// TestExceptionRemoveAnchored: an entry whose anchor a later entry uses can still be removed;
+// the later entry keeps its content.
+func TestExceptionRemoveAnchored(t *testing.T) {
+	t.Parallel()
+	f := newExcFixture(t)
+	doc := strings.Replace(excHand, "when: {kind: net_fetch}\n", "when: &m {kind: net_fetch}\n", 1)
+	doc = strings.Replace(doc, "when: {kind: net_fetch} # any host", "when: *m", 1)
+	if err := os.WriteFile(f.store.Path(), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Remove(t.Context(), "exc-000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	text := f.file(t)
+	d, err := policy.Parse([]byte(text), policy.Options{File: "user-1-exceptions", Layer: policy.LayerUser})
+	if err != nil || len(d.Exceptions) != 1 || d.Exceptions[0].ID != "exc-000000bb" || !strings.Contains(text, "kind: net_fetch") {
+		t.Fatalf("after remove (%v):\n%s", err, text)
+	}
+}
+
 // TestExceptionFailClosed: a file not in the form guard except writes is not edited, an id
 // collision is retried, and an exception that cannot be logged is rolled back.
 func TestExceptionFailClosed(t *testing.T) {
@@ -364,6 +441,7 @@ func TestExceptionFragment(t *testing.T) {
 // Remove leaves the file byte-identical.
 func FuzzExceptionsFile(f *testing.F) {
 	f.Add("version: 1\nname: exc-0000000f\nmode: enforce\nexceptions: []\n")
+	f.Add(excHand)
 	f.Add("version: 1\nname: mine\nrules: []\n")
 	f.Add("{")
 	f.Fuzz(func(t *testing.T, content string) {

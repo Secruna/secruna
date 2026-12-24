@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,6 +77,7 @@ type Status struct {
 
 	now                         time.Time
 	unassessed                  bool // an input could not be read: never exit 0
+	logUnread                   bool // the log line may miss records or failures; also unassessed
 	exceptionsKnown, pauseKnown bool
 	trust                       *TrustStatus // text form only; nil is not assessed
 	trustRequested              bool         // StatusOptions.Trust was supplied
@@ -150,10 +152,17 @@ type ClientStatus struct {
 	Gaps           []string `json:"gaps"`
 }
 
-// ExceptionCounts are the active and expired exceptions.
+// ExceptionCounts are the active and expired exceptions. ActiveList names the active ones; shown in the
+// text form only.
 type ExceptionCounts struct {
-	Active  int `json:"active"`
-	Expired int `json:"expired"`
+	Active     int               `json:"active"`
+	Expired    int               `json:"expired"`
+	ActiveList []ActiveException `json:"-"`
+}
+
+// ActiveException is one active exception: its id and its last day.
+type ActiveException struct {
+	ID, Expires string
 }
 
 // PauseStatus is an active pause.
@@ -179,6 +188,7 @@ type TamperFinding struct {
 }
 
 // LogStatus is the log line: today's events, the chain state and the write failures of 24 hours.
+// WriteFailures24h is an upper bound: see logFailures.
 type LogStatus struct {
 	EventsToday      int    `json:"events_today"`
 	Chain            string `json:"chain"`
@@ -218,6 +228,7 @@ type statusManifest struct {
 
 type statusInstall struct {
 	Client, Mode, Scope string
+	Surface             string // Cursor: ide, cli or any
 	ClientVersion       string `json:"client_version"`
 	FailClosed          bool   `json:"fail_closed"`
 	Files               []struct{ Path, Format string }
@@ -255,13 +266,22 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 			s.Tamper.Status = "findings"
 		}
 	}
-	var lastDecision map[string]time.Time
-	s.Log, lastDecision = readLog(ctx, o.Home, now)
 
 	var m statusManifest
-	raw, err := os.ReadFile(filepath.Join(o.Home, "state", "applied.json"))
+	raw, err := readHomeFile(ctx, filepath.Join(o.Home, "state", "applied.json"))
 	if err != nil || len(raw) > maxManifest || json.Unmarshal(raw, &m) != nil || len(m.Installs) == 0 {
 		s.unassessed = true
+	}
+	var installed []string
+	for _, in := range m.Installs {
+		installed = append(installed, in.Client)
+	}
+	log, lastDecision, complete := readLog(ctx, o.Home, now, installed)
+	failures, err := logFailures(ctx, o.Home, now)
+	log.WriteFailures24h += failures
+	s.Log = log
+	if !complete || err != nil {
+		s.logUnread, s.unassessed = true, true
 	}
 	s.Binary = m.Binary
 	if !isDigest(s.Binary.SHA256) || !slices.Contains([]string{"homebrew", "npm", "release", "plugin", "unknown"}, s.Binary.InstallChannel) {
@@ -280,7 +300,7 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 				in.Files = append(in.Files, f.Path)
 			}
 		}
-		s.Clients = append(s.Clients, s.client(ctx, o, in, mi.FailClosed, mi.Verification.Status, s.Tamper.Findings, lastDecision))
+		s.Clients = append(s.Clients, s.client(ctx, o, in, mi, s.Tamper.Findings, lastDecision))
 	}
 	for _, mi := range m.Installs {
 		if !slices.Contains([]string{"claude-code", "cursor", "codex"}, mi.Client) {
@@ -341,8 +361,8 @@ func policyOf(ctx context.Context, o StatusOptions) PolicyStatus {
 }
 
 // client is the row of one install: hook state, gaps, last decision.
-func (s *Status) client(ctx context.Context, o StatusOptions, in Install, failClosed bool, verification string, findings []TamperFinding, last map[string]time.Time) ClientStatus {
-	c := ClientStatus{Client: in.Client, Version: in.ClientVersion, Installed: true, Scope: in.Scope, Mode: in.Mode, FailClosed: &failClosed, Gaps: []string{}}
+func (s *Status) client(ctx context.Context, o StatusOptions, in Install, mi statusInstall, findings []TamperFinding, last map[string]time.Time) ClientStatus {
+	c := ClientStatus{Client: in.Client, Version: in.ClientVersion, Installed: true, Scope: in.Scope, Mode: in.Mode, FailClosed: &mi.FailClosed, Gaps: []string{}}
 	if !slices.Contains([]string{"user", "project", "system"}, c.Scope) {
 		c.Scope, s.unassessed = "", true
 	}
@@ -351,9 +371,9 @@ func (s *Status) client(ctx context.Context, o StatusOptions, in Install, failCl
 	}
 	// The verification values of secruna.applied/v1 in the words of guard-status. not_verifiable is what
 	// apply records when no round trip ran; an absent or unknown value is not a healthy install.
-	switch verification {
+	switch v := mi.Verification.Status; v {
 	case "ok", "trust_pending":
-		c.Verification = verification
+		c.Verification = v
 	case "round_trip_failed", "managed_precedence_discards", "managed_hooks_only_blocks":
 		c.Verification = verifyFailed
 	case "not_verifiable":
@@ -375,6 +395,10 @@ func (s *Status) client(ctx context.Context, o StatusOptions, in Install, failCl
 	}
 	c.Hook = hookState(in, c.Verification, managed, findings, decided)
 	target := map[string]string{"claude-code": "claude-code", "cursor": "cursor-ide", "codex": "codex"}[in.Client]
+	if in.Client == "cursor" && !slices.Contains([]string{"", "any", "ide"}, mi.Surface) {
+		target = "cursor-cli" // guard apply takes any for the IDE; the CLI column has the most gaps
+		s.unassessed = s.unassessed || mi.Surface != "cli"
+	}
 	var gaps []string
 	if o.Gaps != nil {
 		gaps = o.Gaps(target, in.ClientVersion)
@@ -441,9 +465,11 @@ func hookState(in Install, verification, managed string, findings []TamperFindin
 }
 
 // readLog reads the chain state and, from the daily files, today's events, the log write
-// failures (guard.error log.*) of the last 24 hours and the last decision per client.
-func readLog(ctx context.Context, home string, now time.Time) (LogStatus, map[string]time.Time) {
-	st, last := LogStatus{Chain: "broken"}, map[string]time.Time{}
+// failures (guard.error log.*) of the last 24 hours and the last decision per client. It reads the
+// files newest first and stops before the 24-hour window once every client of clients has a
+// decision. It returns false when a file it needed could not be read to its end.
+func readLog(ctx context.Context, home string, now time.Time, clients []string) (LogStatus, map[string]time.Time, bool) {
+	st, last, complete := LogStatus{Chain: "broken"}, map[string]time.Time{}, true
 	if rep, err := eventlog.Verify(ctx, home); err == nil {
 		st.HeadSeq = max(rep.Head.Seq, 0)
 		if rep.Intact() {
@@ -459,13 +485,18 @@ func readLog(ctx context.Context, home string, now time.Time) (LogStatus, map[st
 	}
 	slices.Sort(files)
 	slices.Reverse(files)
-	today := now.Format(time.DateOnly) + ".jsonl"
+	today, window := now.Format(time.DateOnly)+".jsonl", now.Add(-24*time.Hour).Format(time.DateOnly)+".jsonl"
 	for _, name := range files[:min(len(files), maxLogFiles)] {
+		if name < window && !slices.ContainsFunc(clients, func(c string) bool { return last[c].IsZero() }) {
+			break
+		}
 		f, err := os.Open(filepath.Join(home, "events", name)) //nolint:gosec // G304: a daily file of the log.
 		if err != nil {
+			complete = complete && errors.Is(err, os.ErrNotExist) // pruned since the listing
 			continue
 		}
-		sc := bufio.NewScanner(io.LimitReader(f, maxLogFile))
+		lr := &io.LimitedReader{R: f, N: maxLogFile + 1}
+		sc := bufio.NewScanner(lr)
 		sc.Buffer(make([]byte, 64<<10), maxLogLine)
 		for sc.Scan() {
 			var r struct {
@@ -473,7 +504,7 @@ func readLog(ctx context.Context, home string, now time.Time) (LogStatus, map[st
 				Error            *struct{ Code string }
 			}
 			if json.Unmarshal(sc.Bytes(), &r) != nil {
-				continue
+				continue // no record: the chain is broken
 			}
 			ts, err := time.Parse(time.RFC3339Nano, r.TS)
 			if name == today {
@@ -487,9 +518,35 @@ func readLog(ctx context.Context, home string, now time.Time) (LogStatus, map[st
 				st.WriteFailures24h++
 			}
 		}
+		if sc.Err() != nil || lr.N <= 0 {
+			complete = false
+		}
 		_ = f.Close()
 	}
-	return st, last
+	return st, last, complete
+}
+
+// logFailures is the number of failed appends that the hook counted in state/log-failures.json, when the
+// last one is within 24 hours. The file holds a running count and only the time of the last failure, so
+// that the number is an upper bound. A counter that cannot be read is an error, not zero.
+func logFailures(ctx context.Context, home string, now time.Time) (int, error) {
+	path := filepath.Join(home, "state", "log-failures.json")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	var counted struct {
+		Count  int       `json:"count"`
+		LastAt time.Time `json:"last_at"`
+	}
+	raw, err := readHomeFile(ctx, path)
+	if err != nil || len(raw) > maxManifest || json.Unmarshal(raw, &counted) != nil ||
+		counted.Count < 1 || counted.Count > math.MaxInt32 || counted.LastAt.IsZero() {
+		return 0, errors.New("doctor: unreadable log failure counter")
+	}
+	if now.Sub(counted.LastAt) > 24*time.Hour {
+		return 0, nil
+	}
+	return counted.Count, nil
 }
 
 // versionAtMost reports whether version parses and is not newer than tested.
@@ -637,7 +694,15 @@ func RenderStatus(s Status) string {
 		line("", "%d pruned: the repository no longer exists", s.trust.Pruned)
 	}
 	if s.exceptionsKnown {
-		line("exceptions", "%d active · %d expired", s.Exceptions.Active, s.Exceptions.Expired)
+		var active []string
+		for _, e := range s.Exceptions.ActiveList {
+			active = append(active, clean(e.ID)+", expires "+clean(e.Expires))
+		}
+		named := ""
+		if len(active) > 0 {
+			named = " (" + strings.Join(active, "; ") + ")"
+		}
+		line("exceptions", "%d active%s · %d expired", s.Exceptions.Active, named, s.Exceptions.Expired)
 		if n := s.Exceptions.Expired; n > 0 {
 			line("", "%d expired exception%s, ignored; secruna guard except list --all lists it", n, map[bool]string{true: "s"}[n > 1])
 		}
@@ -663,7 +728,11 @@ func RenderStatus(s Status) string {
 	default:
 		line("tamper", "not checked")
 	}
-	line("log", "%s events today · chain %s · %d write failures in 24 h", thousands(s.Log.EventsToday), s.Log.Chain, s.Log.WriteFailures24h)
+	upTo := map[bool]string{true: "up to "}[s.Log.WriteFailures24h > 0]
+	line("log", "%s events today · chain %s · %s%d write failures in 24 h", thousands(s.Log.EventsToday), s.Log.Chain, upTo, s.Log.WriteFailures24h)
+	if s.logUnread {
+		line("", "log state not fully read: the counts may be too low")
+	}
 	return b.String()
 }
 

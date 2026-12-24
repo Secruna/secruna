@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": ["Shell(ls)"],
+    "deny": ["Read($HOME/.ssh/**)"]
+  },
+  "XDG_CONFIG_HOME": "/tmp/acme-prepared-711/cursor"
+}

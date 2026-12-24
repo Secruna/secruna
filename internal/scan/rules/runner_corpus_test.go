@@ -137,7 +137,11 @@ func fixtureCorpus(t *testing.T) []rules.RunUnit {
 		}
 		// realworld holds only its PENDING marker until its fixtures are
 		// added and the marker is deleted; from then on it is read like any other.
+		// Anything beside the marker fails, so the marker cannot hide fixtures.
 		if _, err := fs.Stat(root, entry.Name()+"/PENDING"); err == nil && entry.Name() == "realworld" {
+			if inside, err := fs.ReadDir(root, entry.Name()); err != nil || len(inside) != 1 {
+				t.Fatalf("%s: PENDING must be the only entry while it exists (%d entries, %v)", entry.Name(), len(inside), err)
+			}
 			continue
 		}
 		data, err := fs.ReadFile(root, entry.Name()+"/tree.git-index.yaml")

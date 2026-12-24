@@ -1,29 +1,32 @@
 # Data list (scan-engine §4.11, §12.2): the env variable names of SCN-711, which point the tools an agent
 # starts, and any hook that trusts its environment, at another home, state or configuration directory. RE2
-# patterns, matched anywhere; anchor with ^...$. Compared case-sensitively.
+# patterns, matched anywhere; anchor with ^...$. Case does not matter: on Windows,
+# Home and HOME are the same variable.
 list: redirect_env
-version: 1
+version: 2
 kind: patterns
 source: docs/product/scan-rules-catalogue.md SCN-711; docs/security/security-requirements.md SEC-21
 entries:
-  - value: '^SECRUNA_'
+  - value: '(?i)^SECRUNA_'
     note: "Every Secruna variable, SECRUNA_HOME among them."
     source: docs/decisions/0023-hook-home-from-registration.md
-  - value: '^HOME$'
+  - value: '(?i)^HOME$'
     source: docs/product/scan-rules-catalogue.md SCN-711
-  - value: '^USERPROFILE$'
+  - value: '(?i)^USERPROFILE$'
     source: docs/product/scan-rules-catalogue.md SCN-711
-  - value: '^XDG_(CONFIG|DATA|STATE|CACHE)_HOME$'
+  - value: '(?i)^XDG_(CONFIG|DATA|STATE|CACHE)_HOME$'
     note: "XDG base-directory variables (user directories)."
     source: https://specifications.freedesktop.org/basedir-spec/latest/
-  - value: '^XDG_(CONFIG|DATA)_DIRS$'
+  - value: '(?i)^XDG_(CONFIG|DATA)_DIRS$'
     note: "XDG base-directory variables (search paths)."
     source: https://specifications.freedesktop.org/basedir-spec/latest/
-  - value: '^XDG_RUNTIME_DIR$'
+  - value: '(?i)^XDG_RUNTIME_DIR$'
     source: https://specifications.freedesktop.org/basedir-spec/latest/
-  - value: '^CLAUDE_CONFIG_DIR$'
+  - value: '(?i)^CLAUDE_CONFIG_DIR$'
     source: docs/architecture/integrations/claude-code.md
-  - value: '^CODEX_HOME$'
+  - value: '(?i)^CODEX_HOME$'
     source: docs/architecture/integrations/codex.md
-  - value: '^CURSOR_CONFIG_DIR$'
+  - value: '(?i)^CURSOR_CONFIG_DIR$'
     source: docs/architecture/integrations/cursor.md
+  - value: '(?i)^COPILOT_HOME$'
+    source: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference

@@ -5,8 +5,10 @@ package doctor_test
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -284,5 +286,48 @@ func TestRunChecksManifestFilesForDroppedHome(t *testing.T) {
 	l := homeLine("'" + bin + "' guard hook --client claude-code --event PreToolUse")
 	if l.Status != doctor.StatusFail || l.Detail != "registration tampered: "+doctor.FindingHookWithoutHome || l.Remedy == "" {
 		t.Fatalf("dropped --home: %+v", l)
+	}
+}
+
+// TestRegistrationHomeMutations: no edited client file is clean for two
+// different homes, and the check does not panic on one. The edits are
+// pseudo-random with a fixed seed.
+func TestRegistrationHomeMutations(t *testing.T) {
+	const rounds, elsewhere = 3000, "/srv/elsewhere"
+	fragments := []string{`"`, `'`, `\`, `{`, `}`, `[`, `]`, `,`, ` `, `null`, `"hooks":`, `"args":`, `"command":`, `--home`, ` --home ` + elsewhere, `& `, "\x00", "\xff"}
+	for _, tc := range []struct{ client, name, home string }{
+		{"claude-code", "claude-code/user/settings.after-enforce.json", goldenHome},
+		{"cursor", "cursor/user/hooks.json", goldenHome},
+		{"codex", "codex/user/hooks.json", "/home/dev/.secruna"},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			intact := golden(t, tc.name)
+			rnd := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: deterministic test input, not a secret
+			assessed, refused := 0, 0
+			for range rounds {
+				file := slices.Clone(intact)
+				for range 1 + rnd.IntN(3) {
+					at := rnd.IntN(len(file))
+					end := min(len(file), at+rnd.IntN(24))
+					file = slices.Replace(file, at, end, []byte(fragments[rnd.IntN(len(fragments))])...)
+				}
+				got, err := doctor.CheckRegistrationHome(tc.client, file, tc.home)
+				if err != nil {
+					refused++
+					if len(got) != 0 {
+						t.Fatalf("findings %+v together with error %v", got, err)
+					}
+					continue
+				}
+				assessed++
+				other, err := doctor.CheckRegistrationHome(tc.client, file, elsewhere)
+				if err != nil || len(got) == 0 && len(other) == 0 {
+					t.Fatalf("clean for two homes (err %v):\n%s", err, file)
+				}
+			}
+			if assessed == 0 || refused == 0 {
+				t.Fatalf("the edits reach one outcome only: %d assessed, %d refused", assessed, refused)
+			}
+		})
 	}
 }

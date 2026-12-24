@@ -49,7 +49,8 @@ const (
 // ErrNotFound is returned by a Backend for an item that does not exist.
 var ErrNotFound = errors.New("keychain: item not found")
 
-// ErrNoKey is returned by Load when neither store holds the key.
+// ErrNoKey is returned by Load when neither store holds the key. A store that failed is reported as that failure:
+// it may hold the key.
 var ErrNoKey = errors.New("keychain: no device key")
 
 // Backend is an operating-system credential store.
@@ -143,7 +144,7 @@ func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, err
 		if err := s.Backend.Set(ctx, Service, s.Account, value); err == nil {
 			return StorageOS, nil
 		} else if !s.mayFallback(err) {
-			return "", errors.New("keychain: operating-system store refused the write")
+			return "", &storeError{"operating-system store refused the write", err}
 		}
 		s.fallback()
 	}
@@ -165,7 +166,7 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 	if err != nil {
 		return nil, "", err
 	}
-	missing := false
+	var storeErr error // why the store gave no answer; nil when it was not asked or the item is absent
 	if !s.forced {
 		value, err := s.Backend.Get(ctx, Service, s.Account)
 		if err == nil {
@@ -177,16 +178,21 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 		}
 		// A file key can predate Secret Service availability. Missing is distinct from
 		// refusal or corruption: only absence permits reading that existing key.
-		missing = errors.Is(err, ErrNotFound)
-		if !missing && !s.mayFallback(err) {
-			return nil, "", errors.New("keychain: operating-system store refused the read")
+		if !errors.Is(err, ErrNotFound) {
+			if !s.mayFallback(err) {
+				return nil, "", &storeError{"operating-system store refused the read", err}
+			}
+			storeErr = err
 		}
 	}
 	key, err := readFile(s.Home)
+	if storeErr != nil && errors.Is(err, ErrNoKey) {
+		return nil, "", &storeError{"the operating-system store failed and there is no key file", storeErr}
+	}
 	if err != nil {
 		return nil, "", err
 	}
-	if !s.forced && !missing {
+	if storeErr != nil {
 		s.fallback() // the key is read from the file although the store was not forced
 	}
 	return key, StorageFile, nil
@@ -202,18 +208,21 @@ func Delete(ctx context.Context, o Options) error {
 	var storeErr error
 	if !s.forced {
 		if err := s.Backend.Delete(ctx, Service, s.Account); err != nil && !errors.Is(err, ErrNotFound) {
-			storeErr = &deleteError{cause: err}
+			storeErr = &storeError{"remove the operating-system key failed", err}
 		}
 	}
 	return errors.Join(storeErr, removeFile(s.Home))
 }
 
-// deleteError keeps backend output out of the message while preserving errors.Is/As.
-type deleteError struct{ cause error }
+// storeError keeps backend output out of the message while preserving errors.Is/As.
+type storeError struct {
+	msg   string
+	cause error
+}
 
-func (*deleteError) Error() string { return "keychain: remove the operating-system key failed" }
+func (e *storeError) Error() string { return "keychain: " + e.msg }
 
-func (e *deleteError) Unwrap() error { return e.cause }
+func (e *storeError) Unwrap() error { return e.cause }
 
 func decodeSeed(value string) (ed25519.PrivateKey, error) {
 	seed, err := base64.StdEncoding.Strict().DecodeString(value)

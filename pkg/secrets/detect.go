@@ -195,6 +195,11 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 				next = e // resume after the end of the group s (§8.1 step 1)
 				if ns, ne, ok := p.accept(text, s, e); ok && ns >= from {
 					out = append(out, span{idx: i, start: ns, end: ne})
+				} else if ok && e > from {
+					// The rest of the key name was taken for the secret, as in
+					// "auth signing_key=…": search again from there, so that the
+					// value is checked against the last key word too.
+					next = s
 				}
 			}
 			if next <= pos {
@@ -441,8 +446,8 @@ func jwtHeader(text string, s, e int) (int, int, bool) {
 }
 
 // notReference rejects a reference or placeholder. For ${VAR:-default} it
-// narrows the span to the default, which must be a literal of at least 8
-// characters. A default that Redact already replaced in the display form is
+// narrows the span to the default, the innermost one of ${A:-${B:-default}},
+// which must be a literal of at least 8 characters. A default that Redact already replaced in the display form is
 // a reference too: that token holds spaces, so the span ends inside it and
 // lacks the closing brace. Only a complete token of a pattern of the table,
 // followed by the brace, counts (isDisplayToken); anything else is checked as
@@ -450,14 +455,23 @@ func jwtHeader(text string, s, e int) (int, int, bool) {
 func (t *table) notReference(text string, s, e int) (int, int, bool) {
 	v := text[s:e]
 	if d, off, ok := defaultOf(v); ok {
+		for in, o, nested := defaultOf(d); nested; in, o, nested = defaultOf(d) {
+			d, off = in, off+o
+		}
 		if len(d) < 8 || t.isReference(d) {
 			return 0, 0, false
 		}
 		return s + off, s + off + len(d), true
 	}
-	if i := strings.Index(v, ":-"); i > 0 && strings.HasPrefix(v, "${") && !strings.ContainsRune(v[:i], '}') &&
-		t.isDisplayToken(text[s+i+2:]) {
-		return 0, 0, false
+	for off := 0; strings.HasPrefix(v[off:], "${"); {
+		name, _, ok := strings.Cut(v[off:], ":-")
+		if !ok || strings.ContainsRune(name, '}') {
+			break
+		}
+		off += len(name) + len(":-")
+		if t.isDisplayToken(text[s+off:]) {
+			return 0, 0, false
+		}
 	}
 	return s, e, !t.isReference(v)
 }

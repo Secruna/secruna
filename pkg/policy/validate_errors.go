@@ -138,6 +138,7 @@ func (v *validator) report(code, pointer, message string) {
 func (v *validator) layer() {
 	l := v.e.Layers[v.i]
 	d, names, seen := l.Doc, v.defined(), map[string]bool{}
+	credentials := v.secrets()
 
 	for _, x := range lintEntries(d) {
 		if seen[x.id] {
@@ -155,7 +156,7 @@ func (v *validator) layer() {
 			{CodeSecretName, "title", x.title},
 			{CodeSecretName, "description", x.description},
 		} {
-			if len(secrets.Detect(f.text, "")) > 0 {
+			if len(credentials.Detect(f.text, "")) > 0 {
 				v.report(f.code, x.at+"/"+f.key, f.key+" of "+clean(x.id)+" contains a credential-shaped value")
 			}
 		}
@@ -219,6 +220,74 @@ func (v *validator) defined() map[string]bool {
 	}
 
 	return m
+}
+
+// secrets returns the built-in secret patterns with the custom patterns of the document of
+// layer v.i and of the layers above it, for POL-E013 and POL-E044. A custom pattern of the
+// document that the detection refuses although it is RE2 is reported (POL-E012), so that a
+// pattern without effect is never silent. min_length and entropy_min apply as in detection.
+func (v *validator) secrets() *secrets.Set {
+	var (
+		custom []secrets.Custom
+		at     []string // the pointer of an own pattern; empty for one of a higher layer
+	)
+
+	own, higher := rank(v.e.Layers[v.i].Layer), map[string]bool{}
+
+	for i, l := range v.e.Layers {
+		if i != v.i && rank(l.Layer) >= own || l.Doc.Secrets == nil {
+			continue
+		}
+
+		for j, c := range l.Doc.Secrets.Custom {
+			// POL-E012 by sets, and POL-E024 by Merge.
+			if !matcherRegexCompiles(c.Regex) || i == v.i && higher[c.Name] {
+				continue
+			}
+
+			x, pointer := secrets.Custom{Name: c.Name, Regex: c.Regex}, ""
+			if c.MinLength != nil {
+				x.MinLength = *c.MinLength
+			}
+
+			if c.EntropyMin != nil {
+				x.EntropyMin = float64(*c.EntropyMin) / 100
+			}
+
+			if i == v.i {
+				pointer = fmt.Sprintf("/secrets/custom/%d/regex", j)
+			} else {
+				higher[c.Name] = true
+			}
+
+			custom, at = append(custom, x), append(at, pointer)
+		}
+	}
+
+	if len(custom) == 0 {
+		return secrets.Default()
+	}
+
+	if set, err := secrets.NewSet(secrets.Patterns(), custom, nil, nil); err == nil {
+		return set
+	}
+
+	// At least one pattern is refused: keep the others.
+	set, kept := secrets.Default(), []secrets.Custom(nil)
+
+	for k, c := range custom {
+		next, err := secrets.NewSet(secrets.Patterns(), append(slices.Clip(kept), c), nil, nil)
+
+		switch {
+		case err == nil:
+			set, kept = next, append(kept, c)
+		case at[k] != "":
+			v.report(CodeRegex, at[k], "secrets.custom.regex: custom:"+clean(c.Name)+
+				" is refused: it matches the empty string or a value that is not a secret, or repeats a name")
+		}
+	}
+
+	return set
 }
 
 // when checks the names (POL-E011), regular expressions (POL-E012) and globs (POL-E014) of a
@@ -295,21 +364,67 @@ func (v *validator) regex(at, key, pattern string) {
 	}
 }
 
-// globs reports each glob of list that cannot be compiled (POL-E014). A path glob may start
-// with ${workspace}, ${home} or ${temp}.
+// globs reports each glob of list that cannot be compiled (POL-E014). A word glob is compiled
+// word by word, as the argument matchers split it at blanks; any other glob is compiled whole.
 func (v *validator) globs(at, key string, list []string, word bool) {
 	for k, g := range list {
-		for _, variable := range []string{"${workspace}", "${home}", "${temp}"} {
-			g = strings.TrimPrefix(g, variable)
+		words := []string{g}
+		if word && strings.HasPrefix(key, "args_match") {
+			words = strings.Fields(g)
 		}
+
+		detail := ""
 
 		switch {
 		case len(g) > maxPatternBytes:
-			v.report(CodeGlob, fmt.Sprintf("%s/%d", at, k), fmt.Sprintf("%s: longer than %d bytes", key, maxPatternBytes))
-		case globRegexp(g, word) == nil:
-			v.report(CodeGlob, fmt.Sprintf("%s/%d", at, k), key+": a brace is not closed")
+			detail = fmt.Sprintf("longer than %d bytes", maxPatternBytes)
+		case len(words) == 0:
+			detail = "holds no word"
+		case slices.ContainsFunc(words, func(w string) bool { return globRegexp(w, word) == nil }):
+			detail = "a brace is not closed"
+		case key == "path_glob" || key == "scopes":
+			detail = pathGlobError(g)
+		}
+
+		if detail != "" {
+			v.report(CodeGlob, fmt.Sprintf("%s/%d", at, k), key+": "+detail)
 		}
 	}
+}
+
+// pathGlobError returns why the path matcher refuses a glob on every operating system, or "".
+// The device is not known here, so a glob that one system accepts (a Windows path with
+// backslashes) is not an error. A leading "~", ${workspace}, ${home} or ${temp} stands for a
+// directory, as in Matcher.pathGlobs, so that compiling reads neither the home directory nor
+// the file system.
+func pathGlobError(glob string) string {
+	for _, variable := range []string{"~", "${workspace}", "${home}", "${temp}"} {
+		rest, ok := strings.CutPrefix(glob, variable)
+		if !ok {
+			continue
+		}
+
+		if variable == "~" && rest != "" && !strings.ContainsAny(rest[:1], `/\`) {
+			return "a tilde that is not the known home directory"
+		}
+
+		glob = "/d" + rest
+
+		break
+	}
+
+	detail := ""
+
+	for _, system := range []string{"windows", "darwin", "linux"} {
+		_, err := action.CompileGlob(glob, action.PathContext{OS: system})
+		if err == nil {
+			return ""
+		}
+
+		detail = strings.TrimPrefix(err.Error(), action.ErrBadGlob.Error()+": ")
+	}
+
+	return detail
 }
 
 // then checks the ask options of a decision: the ranges (POL-E015), the approver group
@@ -624,21 +739,25 @@ func (v *validator) sets(d *Document) {
 	}
 }
 
-// time checks the zone, the freezes and the windows of a time block (POL-E016).
+// time checks the zone, the freezes and the windows of a time block (POL-E016), as the matcher
+// compiles them: a freeze is compared in the zone, and a window is not empty.
 func (v *validator) time(t *Time) {
 	if t == nil {
 		return
 	}
 
-	if _, err := time.LoadLocation(t.Zone); t.Zone != "" && (err != nil || t.Zone == "Local") {
+	zone, err := time.LoadLocation(t.Zone) // UTC when absent
+	if err != nil || t.Zone == "Local" {
 		v.report(CodeTime, "/time/zone", "time.zone is not a known time zone")
+
+		zone = time.UTC
 	}
 
 	const layout = "2006-01-02T15:04"
 
 	for j, f := range t.Freezes {
-		from, errFrom := time.Parse(layout, f.From)
-		to, errTo := time.Parse(layout, f.To)
+		from, errFrom := time.ParseInLocation(layout, f.From, zone)
+		to, errTo := time.ParseInLocation(layout, f.To, zone)
 
 		switch at := fmt.Sprintf("/time/freezes/%d/from", j); {
 		case errFrom != nil || errTo != nil:
@@ -651,10 +770,13 @@ func (v *validator) time(t *Time) {
 	for _, name := range slices.Sorted(maps.Keys(t.Windows)) {
 		from, to, _ := strings.Cut(t.Windows[name].Hours, "-")
 		start, okStart := clock(from)
-		_, okEnd := clock(to)
+		end, okEnd := clock(to)
 
-		if !okStart || !okEnd || start == 24*60 {
-			v.report(CodeTime, "/time/windows/"+token(name)+"/hours", "window "+clean(name)+": hours are not HH:MM-HH:MM")
+		switch at := "/time/windows/" + token(name) + "/hours"; {
+		case !okStart || !okEnd || start == 24*60:
+			v.report(CodeTime, at, "window "+clean(name)+": hours are not HH:MM-HH:MM")
+		case start == end:
+			v.report(CodeTime, at, "window "+clean(name)+": starts and ends at the same time")
 		}
 	}
 }

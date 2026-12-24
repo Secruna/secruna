@@ -129,7 +129,7 @@ func Model(ctx context.Context, u parse.UnitInput, f parse.FileInput, files File
 	b.body(root, origin, triggers, variables{})
 	pipeline := model.CINode(b.base, model.KindCIPipeline, loc(root),
 		mb("name", str(get(root, "name"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
-		mb("pr_trigger", sourceValue(get(root, "pr"))), mb("webhooks", webhookNames(get(res, "webhooks"))),
+		mb("pr_trigger", prTrigger(get(root, "pr"))), mb("webhooks", webhookNames(get(res, "webhooks"))),
 		mb("model_complete", model.NewBool(!b.incomplete && !b.stopped, loc(root))),
 		mb("triggers", triggers.value(loc(root))), mb("external_references", model.NewList(b.refs, loc(root))))
 	b.out.Nodes = append([]model.Node{pipeline}, b.nodes...)
@@ -344,15 +344,8 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	if id == nil {
 		id = get(j, "deployment")
 	}
-	image, refs := b.image(get(j, "container"))
-	if services := get(j, "services"); services != nil {
-		for _, m := range services.Members {
-			_, r := b.image(m.Value)
-			for _, ref := range r {
-				refs = append(refs, serviceRef(ref))
-			}
-		}
-	}
+	image, refs := b.image(get(j, "container"), "image")
+	refs = append(refs, b.services(get(j, "services"))...)
 	slot := len(b.nodes)
 	b.nodes = append(b.nodes, model.Node{})
 	lists := []*parse.YAMLValue{get(j, "steps")}
@@ -537,16 +530,13 @@ func str(v *parse.YAMLValue, key string) model.Value {
 	return model.NewString(v.Text, key, loc(v))
 }
 
-// serviceRef marks an image reference of a job's services as a service, so
-// that rules can tell a service container from the job's own image.
-func serviceRef(r model.Value) model.Value {
-	members := slices.Clone(r.Members())
-	for i := range members {
-		if members[i].Key == "kind" {
-			members[i].Value = model.NewString("service", "", members[i].Value.Loc())
-		}
+// prTrigger retains the pr key: none, a list of branches or a mapping of
+// filters. Any other scalar is no documented form and stays unknown.
+func prTrigger(v *parse.YAMLValue) model.Value {
+	if scalar(v) && text(v) != "none" {
+		return model.NewUnknown(reasonUnparsed, loc(v))
 	}
-	return model.NewMap(members, r.Loc())
+	return sourceValue(v)
 }
 
 // sourceValue retains PR filters under the existing YAML depth and value budgets.

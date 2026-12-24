@@ -1,0 +1,4 @@
+{
+  "network": { "allow": ["example.com"] },
+  "paths": { "write": ["$HOME/tmp"] }
+}
