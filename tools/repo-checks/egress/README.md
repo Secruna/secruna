@@ -34,13 +34,13 @@ the driver traces `guard hook --client C --event E --home H` once per payload of
 `testdata/fixtures/hook-payloads/<client>/<event>/*.json` (at least 180) and per
 template under `policies/` (refused if it names approvers). Exit 0 or 2 is
 accepted; a home without a compiled cache afterwards fails. The `hookleak`
-fixture (tag `egressleak`, imports `internal/guard/hook`) queries 192.0.2.53
+fixture (tag `hookleak`, imports `internal/guard/hook`) queries 192.0.2.53
 only from a hook called with `--client`; CI requires the failure to name
 `secruna guard hook --client` and that address. `-verify-log` requires one
 `hook:` line per payload and policy and the `hook corpus:` summary.
 `TestR4NetHTTPReachableFromTheHookFailsTheStructureCheck` is the static half:
 `net/http` added to the package the hook reaches deepest fails rule R4 of the
-structure check on a copy of the tree. The separate `ci / offline` job runs
+structure check on a copy of the packages the hook reaches. The separate `ci / offline` job runs
 `go test ./internal/guard/... ./pkg/...` in a namespace with no interface up.
 
 Control destinations: the driver also reads the table under "Control destinations

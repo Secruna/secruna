@@ -228,14 +228,14 @@ type driver struct {
 	tracer       string // tracing program; empty means strace
 	out          io.Writer
 	scripted     bool
-	traceCommand func(context.Context, []string, int, string) (string, error)
+	traceCommand func(context.Context, invocation, string) (string, error)
 	startProxy   func(context.Context) (recordingProxy, error)
 }
 
 func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string, error) {
 	args, expected := inv.args, inv.code
 	if d.traceCommand != nil {
-		return d.traceCommand(ctx, args, expected, proxy)
+		return d.traceCommand(ctx, inv, proxy)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()

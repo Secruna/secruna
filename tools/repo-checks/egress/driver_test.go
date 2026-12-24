@@ -27,14 +27,14 @@ func TestRealHelpDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var visited []string
-	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, args []string, expected int, _ string) (string, error) {
+	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, inv invocation, _ string) (string, error) {
 		var out, errOut bytes.Buffer
-		code := cli.Run(ctx, args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
-		t.Logf("secruna %s (exit %d)\n%s%s", strings.Join(args, " "), code, &out, &errOut)
-		if code != expected {
-			t.Fatalf("exit %d, want %d", code, expected)
+		code := cli.Run(ctx, inv.args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+		t.Logf("secruna %s (exit %d)\n%s%s", strings.Join(inv.args, " "), code, &out, &errOut)
+		if code != inv.code {
+			t.Fatalf("exit %d, want %d", code, inv.code)
 		}
-		name := strings.Join(args[:len(args)-1], " ")
+		name := strings.Join(inv.args[:len(inv.args)-1], " ")
 		if name == "" {
 			name = "--help"
 		}
@@ -86,8 +86,8 @@ func TestFeedDriver(t *testing.T) {
 				startProxy: func(context.Context) (recordingProxy, error) {
 					return recordingProxy{address: "127.0.0.1:1234", hosts: func() []string { return tc.hosts }, close: func() { closed = true }}, nil
 				},
-				traceCommand: func(_ context.Context, args []string, expected int, proxy string) (string, error) {
-					if strings.Join(args, " ") != "feed update" || expected != 1 || proxy != "127.0.0.1:1234" {
+				traceCommand: func(_ context.Context, inv invocation, proxy string) (string, error) {
+					if strings.Join(inv.args, " ") != "feed update" || inv.code != 1 || proxy != "127.0.0.1:1234" {
 						t.Fatal("incorrect proxy invocation")
 					}
 					traced = true
