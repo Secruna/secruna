@@ -278,6 +278,8 @@ func ciEnvironment(env func(string) string) bool {
 // ancestor like any other: in a container without an init process the client
 // itself is pid 1. A look-up that fails ends the walk with an error so the
 // caller can distinguish an unavailable signal from a completed assessment.
+// The arguments are the ones the process shows: a client that rewrites its own
+// argument area can hide its options, and no other source has them.
 func clientProcessUnattended(ctx context.Context, tree ProcessTree, pid int) (bool, error) {
 	for range maxAncestors {
 		if pid <= 0 { // above the root of the process tree: no process left
@@ -292,17 +294,63 @@ func clientProcessUnattended(ctx context.Context, tree ProcessTree, pid int) (bo
 			return false, nil
 		}
 
-		switch filepath.Base(args[0]) {
+		switch client, options := clientCommand(args); client {
 		case "claude", "cursor-agent", "agent":
-			return slices.Contains(args[1:], "-p") || slices.Contains(args[1:], "--print"), nil
+			return slices.ContainsFunc(options, printOption), nil
 		case "codex":
-			return codexExec(args[1:]), nil
+			return codexExec(options), nil
 		}
 
 		pid = parent
 	}
 
 	return false, nil
+}
+
+// clientCommand returns the base name of the program that args runs and the
+// arguments of that program. Under node or bun the program is the script, for a
+// client installed as a package: the first argument that is not an option. An
+// argument right after an option may be the value of that option (node -r
+// ./hook.js claude), so the one behind it is looked at as well.
+func clientCommand(args []string) (name string, options []string) {
+	name = filepath.Base(args[0])
+	if name != "node" && name != "bun" {
+		return name, args[1:]
+	}
+
+	for i := 1; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			continue
+		}
+
+		switch script := filepath.Base(args[i]); {
+		case strings.Contains(args[i], "/@anthropic-ai/claude-code/"):
+			return "claude", args[i+1:]
+		case strings.Contains(args[i], "/@openai/codex/"):
+			return "codex", args[i+1:]
+		case script == "claude" || script == "cursor-agent" || script == "agent" || script == "codex":
+			return script, args[i+1:]
+		case !strings.HasPrefix(args[i-1], "-"):
+			return name, nil // the script, and not a client
+		}
+	}
+
+	return name, nil
+}
+
+// printOption reports whether arg is -p or --print, also with an attached value
+// (--print=x) or among combined short options (-cp). A value attached to
+// another short option (-dapi) can look like the latter: that errs towards
+// unattended.
+func printOption(arg string) bool {
+	if arg == "--print" || strings.HasPrefix(arg, "--print=") {
+		return true
+	}
+
+	letters, short := strings.CutPrefix(arg, "-")
+	notLetter := func(r rune) bool { return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') }
+
+	return short && strings.Contains(letters, "p") && !strings.ContainsFunc(letters, notLetter)
 }
 
 // codexExec reports whether the first non-option argument of a codex command

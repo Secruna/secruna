@@ -11,9 +11,11 @@ import (
 	"strconv"
 )
 
-// maxProcFile bounds one read of /proc/<pid>/cmdline or stat. A longer
-// argument vector is refused instead of being judged from its beginning.
-const maxProcFile = 2 << 20
+// maxProcFile bounds one read of /proc/<pid>/cmdline or stat. The kernel caps
+// the arguments of a process at 6 MiB, whatever its stack limit is, so no
+// argument vector passed at its start reaches the bound; a longer one is
+// refused instead of being judged from its beginning.
+const maxProcFile = 8 << 20
 
 // procfsTree reads the process tree from /proc (guard-runtime §5 signal 5).
 type procfsTree struct{}
