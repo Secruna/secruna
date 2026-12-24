@@ -11,6 +11,10 @@
 *.gen.go linguist-generated=true
 go.sum linguist-generated=true
 
+# CHANGELOG.md files merge with the changelog driver where it is configured: entries both sides added are kept.
+# Without the driver this attribute changes nothing.
+CHANGELOG.md merge=changelog
+
 # Scan fixtures are byte-exact inputs of the determinism job (scan-engine.md §13.2): no
 # line-ending conversion on any checkout, so that a Windows checkout scans the same bytes.
 # The testdata/ directories of the packages hold golden files, which are byte-exact too. Last, so
