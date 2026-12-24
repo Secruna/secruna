@@ -58,6 +58,9 @@ type pep440 struct {
 	local   []string // lower case
 }
 
+// pep440Space is the leading and trailing white space PEP 440 ignores.
+const pep440Space = " \t\n\r\f\v"
+
 // parsePEP440 parses a public or local version identifier of PEP 440.
 func parsePEP440(s string) (pep440, error) {
 	var v pep440
@@ -68,7 +71,7 @@ func parsePEP440(s string) (pep440, error) {
 	if err != nil {
 		return v, errPEP440
 	}
-	m := re.FindStringSubmatch(s)
+	m := re.FindStringSubmatch(strings.Trim(s, pep440Space))
 	if m == nil {
 		return v, errPEP440
 	}
