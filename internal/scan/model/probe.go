@@ -6,7 +6,6 @@ package model
 import (
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -14,28 +13,26 @@ import (
 // Probe stands in the model for a string that secrets.Detect flagged
 // (scan-engine §3.4 producer rule 4, §5.4). Its string form, in every
 // formatting verb, marshaller and log value, is <secret:pattern>. The
-// detected secret is held unexported and passed only to secrets.Summarise
-// by Summary, which never returns the secret itself. All methods
+// detected secret is passed to secrets.Summarise when the probe is built and
+// is not kept, so that reflection cannot read it either. All methods
 // have value receivers, so that a Probe copied by value is just as opaque.
 type Probe struct {
-	pattern string
 	loc     Loc
-	secret  string
+	summary secrets.Summary
 }
 
 // SecretSummary is an alias for the summary owned by pkg/secrets
 // (scan-engine §5.4 item 2, guard-classification §8.4).
 type SecretSummary = secrets.Summary
 
-// newProbe builds the probe of match m in value, whose location is loc. Only
-// the matched span is copied into independent storage; the probe does not
-// retain the surrounding text.
+// newProbe builds the probe of match m in value, whose location is loc. The
+// probe keeps the summary of the matched span and nothing else of value.
 func newProbe(m secrets.Match, value string, loc Loc) *Probe {
 	start, end := max(0, m.Start), min(len(value), m.End)
 	if start > end {
 		start, end = 0, len(value)
 	}
-	return &Probe{pattern: m.Pattern, loc: spanLoc(loc, value, start, end), secret: strings.Clone(value[start:end])}
+	return &Probe{loc: spanLoc(loc, value, start, end), summary: secrets.Summarise(m.Pattern, value[start:end])}
 }
 
 // spanLoc narrows loc, the location of value, to the bytes [start, end) of
@@ -69,20 +66,18 @@ func spanLoc(loc Loc, value string, start, end int) Loc {
 }
 
 // Pattern returns the pattern family name.
-func (p Probe) Pattern() string { return p.pattern }
+func (p Probe) Pattern() string { return p.summary.Pattern }
 
 // Loc returns the source span of the secret: the location of the value it
 // replaced, narrowed to the secret where the source text allows (spanLoc).
 func (p Probe) Loc() Loc { return p.loc }
 
-// Summary delegates to secrets.Summarise, the sole summary computation
-// entry point. It is the only method that reads the secret.
-func (p Probe) Summary() secrets.Summary {
-	return secrets.Summarise(p.pattern, p.secret)
-}
+// Summary returns the summary that secrets.Summarise, the sole summary
+// computation entry point, gave for the secret.
+func (p Probe) Summary() secrets.Summary { return p.summary }
 
 // String returns <secret:pattern>.
-func (p Probe) String() string { return "<secret:" + p.pattern + ">" }
+func (p Probe) String() string { return "<secret:" + p.Pattern() + ">" }
 
 // GoString returns <secret:pattern>, so that %#v prints no field.
 func (p Probe) GoString() string { return p.String() }

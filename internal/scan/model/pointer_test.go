@@ -260,6 +260,32 @@ func TestResolveDeduplicates(t *testing.T) {
 	}
 }
 
+// TestResolveLiteralStarKeys: a member named * or ** is an ordinary member of
+// a wildcard match, and a pointer cannot select it alone: * and ** in a
+// pointer are always wildcards, so the literal key is never missed.
+func TestResolveLiteralStarKeys(t *testing.T) {
+	v := m("b", str("1"), "*", str("2"), "**", str("3"))
+	for _, c := range []struct {
+		ptr  string
+		want []string
+	}{
+		{"/*", []string{"/b", "/*", "/**"}},
+		{"/**", []string{"", "/b", "/*", "/**"}},
+		{"/~0*", []string{}},
+	} {
+		r, err := Resolve(v, c.ptr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Pointers(); !slices.Equal(got, c.want) {
+			t.Errorf("Resolve(%q) pointers = %q, want %q", c.ptr, got, c.want)
+		}
+	}
+	if got, st := v.Get("*"); st != StatusFound || got.String() != `"2"` {
+		t.Errorf("Get(*) = %v, %v; want the literal member", got, st)
+	}
+}
+
 func TestResolveRoot(t *testing.T) {
 	r := resolve(t, fixtureNode(), "")
 	if got := r.Pointers(); !slices.Equal(got, []string{""}) {
