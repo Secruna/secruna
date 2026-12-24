@@ -246,9 +246,15 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		defer func() { _ = lock.Release() }()
 		// The age is measured from now, not from stamp: a simultaneous delivery that stamped
 		// earlier but waited for the lock would see the first record as created in its future.
-		if rec, found, lerr := loadDedup(ctx, inv.Home, key, now()); lerr != nil {
+		load := loadDedup
+		if p.handling == handleLog {
+			load = loadLogged
+		}
+		if rec, found, lerr := load(ctx, inv.Home, key, now()); lerr != nil {
 			key = ""
 			unreadable()
+		} else if found && p.handling == handleLog {
+			return answer{} // the outcome of this delivery is in the log
 		} else if found {
 			return renderResult(inv.Client, inv.Event, rec.Result)
 		}
@@ -329,16 +335,32 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 	})
 	recordOutcome := func(ruleID, decisionEventID string) answer {
-		out := postOutcome(ctx, appendRecord, envelope(), call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
-		if out.kind != "" {
+		id, err := postOutcome(ctx, appendRecord, envelope(), call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
+		if err != nil {
 			countLogFailure(ctx, inv.Home, stamp)
+			return failure(FailureLogNotWritable)
 		}
-		return out
+		if st != nil {
+			return answer{}
+		}
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, fslock.Options{}) // absent on failure
+		return answer{after: background, gate: gate}
 	}
 	if p.handling == handleEvaluate && st == nil {
 		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
 	}
 	if p.handling == handleLog {
+		if m, err := inputMismatch(ctx, inv.Home, p, a); err != nil {
+			unreadable()
+		} else if m != nil {
+			rec, err := event.NewInputMismatch(envelope(), a.Client, a.NativeTool, *m)
+			if err == nil {
+				err = appendRecord(ctx, rec)
+			}
+			if err != nil {
+				countLogFailure(ctx, inv.Home, stamp) // the outcome is still recorded
+			}
+		}
 		// The outcome names the rule of the call's own decision record, whatever the policy says now.
 		if ruleID, eventID := decidedBy(ctx, inv.Home, p, a); ruleID != "" {
 			return recordOutcome(ruleID, eventID)
@@ -475,9 +497,27 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		return rec, err
 	}
+	// decided is the record of the decision that a later delivery and the post-execution event read.
+	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
+		return dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
+	}
 	if p.cursor != nil {
+		after := background
+		logCursor := func(d schema.Decision, res Result) (event.Record, error) {
+			rec, err := logDecision(d, res)
+			// Only preToolUse carries the tool input in the form of the post-execution event.
+			if err == nil && inv.Event == cursor.EventPreToolUse && p.toolUseID != "" {
+				after = func() {
+					_ = gate.write(func(ctx context.Context) error {
+						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), fslock.Options{})
+					})
+					background()
+				}
+			}
+			return rec, err
+		}
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logDecision, unreadable: unreadable, now: now, known: known, after: background,
+			evaluate: evaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
 		})
 		out.gate = gate
 		return out
@@ -489,7 +529,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: rec.ID, Fingerprint: a.Fingerprint}, fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), fslock.Options{}) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)

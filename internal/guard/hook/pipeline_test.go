@@ -711,7 +711,7 @@ func TestPipelineTamperPathForm(t *testing.T) {
 	}
 	home := pipelineHome(t)
 	const missing = ".secruna-test-absent/settings.json"
-	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(account.HomeDir, missing)}}}}}
+	manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{"path": filepath.Join(account.HomeDir, missing)}}}}}
 	if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
 		t.Fatal(err)
 	}

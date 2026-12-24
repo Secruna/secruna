@@ -22,6 +22,9 @@ type dedupRecord struct {
 	RuleID      string    `json:"rule_id"`
 	EventID     string    `json:"event_id"`
 	Fingerprint string    `json:"action_fingerprint,omitempty"` // for decidedBy; absent in older records
+	// SessionID and InputSHA256 are what inputMismatch compares; absent in older records.
+	SessionID   string `json:"session_id,omitempty"`
+	InputSHA256 string `json:"input_sha256,omitempty"`
 }
 
 func dedupKey(client, toolID, event, generation, input string) string {
@@ -35,6 +38,16 @@ func dedupKey(client, toolID, event, generation, input string) string {
 }
 
 func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecord, bool, error) {
+	rec, fresh, err := loadLogged(ctx, home, key, now)
+	if err == nil && rec.EventID != "" && len(OutcomeResolutions(rec.Result.Outcome)) == 0 {
+		return rec, false, errors.New("invalid duplicate record")
+	}
+	return rec, fresh, err
+}
+
+// loadLogged is loadDedup for a post-execution event, whose record names the guard.outcome
+// already appended and has no result, because the event answers nothing.
+func loadLogged(ctx context.Context, home, key string, now time.Time) (dedupRecord, bool, error) {
 	var rec dedupRecord
 	if key == "" {
 		return rec, false, nil
@@ -43,10 +56,10 @@ func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecor
 	if err != nil || !present {
 		return rec, false, err
 	}
-	age := now.Sub(rec.CreatedAt)
-	if len(OutcomeResolutions(rec.Result.Outcome)) == 0 || !validDecisionID(rec.EventID) {
+	if !validDecisionID(rec.EventID) {
 		return rec, false, errors.New("invalid duplicate record")
 	}
+	age := now.Sub(rec.CreatedAt)
 	return rec, age >= 0 && age < 10*time.Second, nil
 }
 
