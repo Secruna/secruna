@@ -291,8 +291,17 @@ func TestReadLockRejectsCaseAndDuplicateKeys(t *testing.T) {
 		t.Fatal("the example lock has no pinned null")
 	}
 	// Keys written with escapes are the same keys and stay accepted.
-	if _, err := baseline.ReadLock([]byte(`{"schema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
+	if _, err := baseline.ReadLock([]byte(`{"\u0073chema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
 		t.Errorf("an escaped exact key is refused: %v", err)
+	}
+	// An escaped spelling does not hide a second copy or a folded key.
+	for name, bad := range map[string]string{
+		"key twice, once escaped": `{"schema":"secruna.lock/v1","lock_version":1,"\u006cock_version":1,"servers":[]}`,
+		"escaped upper-case key":  `{"\u0053chema":"secruna.lock/v1","lock_version":1,"servers":[]}`,
+	} {
+		if _, err := baseline.ReadLock([]byte(bad)); !errors.Is(err, baseline.ErrLock) {
+			t.Errorf("%s: err = %v, want ErrLock", name, err)
+		}
 	}
 }
 
@@ -470,6 +479,46 @@ func TestWriteLockKeepsSurface(t *testing.T) {
 	}
 	if res := baseline.VerifyLock(again, cur); len(res.Drifts) != 0 {
 		t.Errorf("a freshly written lock does not verify: %v", res.Drifts)
+	}
+}
+
+// TestWriteLockOCIDigest: the digest of a container image is known offline
+// from its coordinate and is written as artifact_digest; an image without a
+// valid digest and a package of another registry get none.
+func TestWriteLockOCIDigest(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct{ name, command, args, want string }{
+		{"digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp@` + digest + `"]`, digest},
+		{"tag and digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp:1.2@` + digest + `"]`, digest},
+		{"tag only", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp:1.2"]`, ""},
+		{"short digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp@sha256:abc"]`, ""},
+		{"npm version", "npx", `["-y", "@acme/docs-mcp@1.2.3"]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			data := []byte(`{"mcpServers": {"docs": {"command": "` + tc.command + `", "args": ` + tc.args + `}}}`)
+			ui := parse.UnitInput{ID: "local/app", Kind: "repository", OS: "linux", Mode: "local"}
+			fi := parse.FileInput{Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Parsed: true, Data: data, Settings: true}
+			p := parse.ModelMCPServers(t.Context(), ui, fi, mcpid.Context{Home: "/home/runner", Workspace: "/home/runner/work/app/app"})
+			raw, err := baseline.WriteLock(rules.CurrentLockServers(p.Nodes), nil, "secruna 0.2.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			validateLock(t, raw)
+			lock, err := baseline.ReadLock(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(lock.Servers) != 1 {
+				t.Fatalf("%d servers in the lock, want 1", len(lock.Servers))
+			}
+			if got := lock.Servers[0].ArtifactDigest; got != tc.want {
+				t.Errorf("artifact_digest = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
