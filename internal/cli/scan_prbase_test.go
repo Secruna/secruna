@@ -16,6 +16,7 @@ import (
 
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/scan/baseline"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 func prManifest(t *testing.T, dir, baseline string, files map[string]bool) {
@@ -283,5 +284,98 @@ func TestScanPRBaseBaseline(t *testing.T) {
 				t.Fatalf("missing baseline change: %v", ids)
 			}
 		})
+	}
+}
+
+// TestScanPRBaseCustomRules: the custom rules of the base run on a pull
+// request, whatever the head does to them, and only as the base selects them.
+func TestScanPRBaseCustomRules(t *testing.T) {
+	const config = "schema: secruna.scan-config/v1\n"
+	quiet := strings.Replace(cliCustomRule, "^internal-", "^nothing-", 1)
+	for name, tc := range map[string]struct {
+		config, dir string // base scan.yaml and directory of the base rule
+		head        string // head copy of the rule; "" when deleted
+		runs        bool
+	}{
+		"same at head":     {"", ".secruna/rules", cliCustomRule, true},
+		"deleted at head":  {"", ".secruna/rules", "", true},
+		"weakened at head": {config, ".secruna/rules", quiet, true},
+		"subdirectory":     {config + "rules:\n  custom_dir: ./.secruna/rules/team/\n", ".secruna/rules/team", "", true},
+		"off at base":      {config + "rules:\n  custom: false\n", ".secruna/rules", cliCustomRule, false},
+		"off, other dir":   {config + "rules:\n  custom: false\n  custom_dir: tools/rules\n", ".secruna/rules", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, base := hookRepo(t), t.TempDir()
+			rule := tc.dir + "/ACME-001.yaml"
+			writeFile(t, filepath.Join(repo, ".mcp.json"), internalMCP)
+			writeFile(t, filepath.Join(base, rule), cliCustomRule)
+			if tc.head != "" {
+				writeFile(t, filepath.Join(repo, rule), tc.head)
+			}
+			if tc.config != "" {
+				writeFile(t, filepath.Join(base, ".secruna/scan.yaml"), tc.config)
+			}
+			prManifest(t, base, "", map[string]bool{".secruna/scan.yaml": tc.config != "", rule: true})
+			res, code, stderr := scanIn(t, repo, "--pr-base-dir", base)
+			if code != cli.ExitFindings {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			ran := slices.ContainsFunc(res.Findings, func(f schema.Finding) bool { return f.RuleID == "ACME-001" && f.Custom })
+			if ran != tc.runs {
+				t.Fatalf("base rule ran %v, want %v: %v", ran, tc.runs, ruleIDs(res.Findings))
+			}
+			if got := slices.Contains(ruleIDs(res.Findings), "SCN-710 "+rule); got != (tc.head != cliCustomRule) {
+				t.Fatalf("SCN-710 for the rule file %v: %v", got, ruleIDs(res.Findings))
+			}
+		})
+	}
+}
+
+// TestScanPRBaseCustomRulesRefused: base rules that cannot run stop the scan;
+// they are not left out of a report that then looks clean.
+func TestScanPRBaseCustomRulesRefused(t *testing.T) {
+	for name, tc := range map[string]struct{ config, rule, want string }{
+		"invalid rule":    {"", "schema: secruna.rule/v1\n", "rule_invalid: rules: .secruna/rules/ACME-001.yaml"},
+		"other directory": {"rules:\n  custom_dir: tools/rules\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},
+		"parent":          {"rules:\n  custom_dir: .secruna/rules/../other\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},
+		"name prefix":     {"rules:\n  custom_dir: .secruna/rules-other\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, base := hookRepo(t), t.TempDir()
+			writeFile(t, filepath.Join(base, ".secruna/scan.yaml"), "schema: secruna.scan-config/v1\n"+tc.config)
+			writeFile(t, filepath.Join(base, ".secruna/rules/ACME-001.yaml"), tc.rule)
+			prManifest(t, base, "", map[string]bool{".secruna/scan.yaml": true, ".secruna/rules/ACME-001.yaml": true})
+			var out, errOut bytes.Buffer
+			code := cli.Run(t.Context(), []string{"scan", repo, "--output", "json", "--today", "2026-11-29", "--pr-base-dir", base}, &out, &errOut, cli.Build{Version: "0.1.0"})
+			if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
+				t.Fatalf("exit %d stdout %d bytes stderr %s, want %q", code, out.Len(), &errOut, tc.want)
+			}
+		})
+	}
+}
+
+// TestScanPRBaseRepositories: with several repositories each head is compared
+// with the one base, and no head configuration applies.
+func TestScanPRBaseRepositories(t *testing.T) {
+	same, other, base := hookRepo(t), hookRepo(t), t.TempDir()
+	gitRepo(t, other, "other")
+	const config = "schema: secruna.scan-config/v1\n"
+	writeFile(t, filepath.Join(base, ".secruna/scan.yaml"), config)
+	writeFile(t, filepath.Join(same, ".secruna/scan.yaml"), config)
+	writeFile(t, filepath.Join(other, ".secruna/scan.yaml"), suppressHook)
+	prManifest(t, base, "", map[string]bool{".secruna/scan.yaml": true})
+	res, code, stderr := scanIn(t, same, other, "--pr-base-dir", base, "--rule", "SCN-701", "--rule", "SCN-710")
+	if code != cli.ExitFindings {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	units := map[string][]string{}
+	for _, f := range res.Findings {
+		units[f.RuleID] = append(units[f.RuleID], f.Unit)
+	}
+	if len(units["SCN-701"]) != 2 || len(res.Suppressed) != 0 {
+		t.Fatalf("SCN-701 in %v, suppressed %v", units["SCN-701"], res.Suppressed)
+	}
+	if len(units["SCN-710"]) != 1 || !strings.Contains(units["SCN-710"][0], "other") {
+		t.Fatalf("SCN-710 in %v, want only the changed repository", units["SCN-710"])
 	}
 }

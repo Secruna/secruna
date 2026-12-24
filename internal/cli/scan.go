@@ -748,10 +748,24 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		cfg = c
 	}
 
-	// Custom rules of the unit (scan-engine §4.13); the head copies are not
-	// read on a pull request (--pr-base-dir).
-	if root != "" && !sf.ignoreRepoConf && sf.prBase == nil && (cfg.Rules.Custom == nil || *cfg.Rules.Custom) {
-		custom, err := customRules(root, cmp.Or(cfg.Rules.CustomDir, rules.CustomDir), all)
+	// Custom rules of the unit (scan-engine §4.13). On a pull request
+	// (--pr-base-dir) they are the base copies; the head copies are not read.
+	if root != "" && (sf.prBase != nil || !sf.ignoreRepoConf) && (cfg.Rules.Custom == nil || *cfg.Rules.Custom) {
+		dir := cmp.Or(cfg.Rules.CustomDir, rules.CustomDir)
+		var custom []*rules.Rule
+		var err error
+		if sf.prBase != nil {
+			// Only .secruna/rules is copied from the base: refuse another
+			// directory rather than leave its rules out.
+			dir = path.Clean(dir)
+			if dir != rules.CustomDir && !strings.HasPrefix(dir, rules.CustomDir+"/") {
+				_, _ = fmt.Fprintln(stderr, "secruna scan: invalid scan configuration: with --pr-base-dir, rules.custom_dir is outside .secruna/rules")
+				return rules.Selected{}, nil, ExitUsage
+			}
+			custom, err = rules.LoadCustom(sf.prBase.Rules(), dir, all, rules.BuiltinRegistry())
+		} else {
+			custom, err = customRules(root, dir, all)
+		}
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
 			return rules.Selected{}, nil, ExitUsage
