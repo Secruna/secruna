@@ -25,7 +25,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.7.
+- `secruna mcp serve` shows more invisible characters in text from scanned files as `\u{…}`: variation selectors, the soft hyphen, blank fillers and the remaining Unicode format characters, in addition to the bidirectional, zero-width and tag characters it already showed.
 
 ## [0.1.7] - 2026-12-22
 

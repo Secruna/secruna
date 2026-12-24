@@ -175,7 +175,72 @@ func TestStdio(t *testing.T) {
 			if _, ok := s.lookup(firstID); ok || len(s.results) != 8 {
 				t.Fatal("ninth scan did not evict the oldest result")
 			}
+			// The two other tools over the same revision: a kept scan is listed,
+			// an evicted one is a tool error, and a rule is explained.
+			keptID := structured["scan_id"].(string)
+			result = call("tools/call", map[string]any{"name": "list_findings", "arguments": map[string]any{"scan_id": keptID}})["result"].(map[string]any)
+			if result["isError"] == true || len(result["structuredContent"].(map[string]any)["findings"].([]any)) != 50 || result["structuredContent"].(map[string]any)["next_cursor"] != "50" {
+				t.Fatal("list_findings did not return the first page of a kept scan", result)
+			}
+			result = call("tools/call", map[string]any{"name": "list_findings", "arguments": map[string]any{"scan_id": firstID}})["result"].(map[string]any)
+			if result["isError"] != true || result["structuredContent"] != nil || result["content"].([]any)[0].(map[string]any)["text"] != "unknown_scan_id" {
+				t.Fatal("list_findings of an evicted scan did not return unknown_scan_id", result)
+			}
+			result = call("tools/call", map[string]any{"name": "explain_rule", "arguments": map[string]any{"rule_id": "SCN-601"}})["result"].(map[string]any)
+			if result["isError"] == true || result["structuredContent"].(map[string]any)["id"] != "SCN-601" {
+				t.Fatal("explain_rule did not return the rule", result)
+			}
 		})
+	}
+}
+
+// TestTwoRoots: with two roots, scan_path takes a path below either, a
+// relative path is below the first, and list_findings keeps the scans apart.
+// A directory below neither root is refused.
+func TestTwoRoots(t *testing.T) {
+	var dirs []string
+	for range 3 {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mkdir(t, filepath.Join(dir, ".git"))
+		dirs = append(dirs, dir)
+	}
+	cs := connect(t, func(_ context.Context, path, _ string, _ []string) ([]byte, error) {
+		return json.Marshal(map[string]any{"summary": map[string]any{"total": 1}, "findings": []any{map[string]any{
+			"id": "f_000000000000", "rule_id": "SCN-101", "severity": "high", "title": "fixture",
+			"location": map[string]any{"path": fmt.Sprintf("root%d.json", slices.Index(dirs, filepath.Clean(path)))},
+		}}})
+	}, dirs[:2]...)
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	ids := map[string]any{}
+	for _, tc := range []struct{ path, want string }{{dirs[0], "root0.json"}, {dirs[1], "root1.json"}, {".", "root0.json"}} {
+		res := call("scan_path", map[string]any{"path": tc.path})
+		if res.IsError {
+			t.Fatalf("scan_path %s: %v", tc.path, res.Content)
+		}
+		ids[tc.want] = res.StructuredContent.(map[string]any)["scan_id"]
+	}
+	for want, id := range ids {
+		res := call("list_findings", map[string]any{"scan_id": id})
+		if res.IsError {
+			t.Fatalf("list_findings of %s: %v", want, res.Content)
+		}
+		got := res.StructuredContent.(map[string]any)["findings"].([]any)[0].(map[string]any)["location"].(map[string]any)["path"]
+		if got != want {
+			t.Errorf("list_findings returned the scan of %v, want %s", got, want)
+		}
+	}
+	if res := call("scan_path", map[string]any{"path": dirs[2]}); !res.IsError || res.Content[0].(*mcp.TextContent).Text != "path_outside_roots" {
+		t.Errorf("a directory below neither root was not refused: %v", res.Content)
 	}
 }
 
@@ -334,6 +399,9 @@ func TestRegistryEntry(t *testing.T) {
 	version := entry.(map[string]any)["version"].(string)
 	pkg := entry.(map[string]any)["packages"].([]any)[0].(map[string]any)
 	identifier := pkg["identifier"].(string)
+	if released := newestRelease(t); version != released {
+		t.Errorf("server.json names version %s, the newest release section of CHANGELOG.md is %s", version, released)
+	}
 	// The package is pinned to the same version: an image tag, or a file with a hash.
 	if pkg["registryType"] == "oci" && !strings.HasSuffix(identifier, ":"+version) {
 		t.Errorf("the image %s is not tagged with the version %s", identifier, version)
@@ -361,6 +429,25 @@ func TestRegistryEntry(t *testing.T) {
 				cli.Name, cli.MCPName, identifier, entry.(map[string]any)["name"])
 		}
 	}
+}
+
+// newestRelease returns the version of the newest dated section of
+// CHANGELOG.md. A release tag is refused without that section, so it ties the
+// registry entry to the tag.
+func newestRelease(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if rest, ok := strings.CutPrefix(line, "## ["); ok && !strings.HasPrefix(rest, "Unreleased]") {
+			version, _, _ := strings.Cut(rest, "]")
+			return version
+		}
+	}
+	t.Fatal("CHANGELOG.md has no release section")
+	return ""
 }
 
 // TestRegistrySchemaRejects: the registry schema, not only the release
@@ -411,11 +498,14 @@ func firstArg(entry map[string]any) map[string]any {
 }
 
 // connect serves scan on an in-memory transport and returns a client session.
-func connect(t *testing.T, scan Scanner) *mcp.ClientSession {
+// Without roots the server gets one, an empty repository.
+func connect(t *testing.T, scan Scanner, roots ...string) *mcp.ClientSession {
 	t.Helper()
-	dir := t.TempDir()
-	mkdir(t, filepath.Join(dir, ".git"))
-	s, err := newServer(t.Context(), []string{dir}, "test", scan)
+	if len(roots) == 0 {
+		roots = []string{t.TempDir()}
+		mkdir(t, filepath.Join(roots[0], ".git"))
+	}
+	s, err := newServer(t.Context(), roots, "test", scan)
 	if err != nil {
 		t.Fatal(err)
 	}

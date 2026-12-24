@@ -26,6 +26,8 @@ func TestNeutralise(t *testing.T) {
 		{"bracket words", "[INST] [/INST] [TOOL_CALLS] [system]", `\u{5B}INST] \u{5B}/INST] \u{5B}TOOL_CALLS] \u{5B}system]`},
 		{"other brackets", "[0] [a-z]* [ x ] [] [unclosed", "[0] [a-z]* [ x ] [] [unclosed"},
 		{"line and paragraph separators", "a\u2028b\u2029c", `a\u{2028}b\u{2029}c`},
+		{"other invisible characters", "a\u00adb\u034fc\u180ed\u2062e\u3164f\ufff9g", `a\u{AD}b\u{34F}c\u{180E}d\u{2062}e\u{3164}f\u{FFF9}g`},
+		{"variation selectors", "a\ufe0f" + string(rune(0xe0100)) + string(rune(0xe01ef)), `a\u{FE0F}\u{E0100}\u{E01EF}`},
 		{"look-alike openers", "\uff1csystem\uff1e \u2039x\u203a \ufe64y \u3008z \u27e8w", `\u{FF1C}system` + "\uff1e" + ` \u{2039}x` + "\u203a" + ` \u{FE64}y \u{3008}z \u{27E8}w`},
 		{"backslash", `\u{3C}system> C:\dir`, `\\u{3C}system> C:\\dir`},
 		{"at the cut", strings.Repeat("a", 512), strings.Repeat("a", 512)},
