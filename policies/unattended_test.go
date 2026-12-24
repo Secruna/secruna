@@ -33,11 +33,13 @@ const (
 )
 
 // unattendedLayout keeps the vectors and policy scopes on the same synthetic device.
-// readRoots, when set, replaces the fixture's classify_scope.read_roots.
+// readRoots, when set, replaces the fixture's classify_scope.read_roots. scope, when
+// set, replaces the classifier scope derived from the workspace and the policy.
 type unattendedLayout struct {
 	home, workspace string
 	tempRoots       []string
 	readRoots       []any
+	scope           *classify.Scope
 }
 
 func newUnattendedLayout(t *testing.T, root string) unattendedLayout {
@@ -462,14 +464,21 @@ func (d unattendedLayout) classifyShell(t *testing.T, a *action.Action, e *polic
 		temp[i] = resolved
 	}
 
-	c := classify.Classify(a.Shell.Command, classify.Scope{
+	sc := classify.Scope{
 		Roots:    slices.Concat(a.WorkspaceRoots, temp, home(cs.ReadRoots), home(cs.Writable)),
 		Writable: slices.Concat(temp, home(cs.Writable)), ReadOnly: home(cs.ReadOnly),
 		// A fixture HOME under a host temporary root is not itself a writable
 		// root. More specific workspace and fixture roots remain in scope.
 		Exclude: []string{d.home},
 		Home:    d.home, Cwd: a.CWD, InScope: device.Builtin.InScope, Normalise: normalise,
-	}, table)
+	}
+	if d.scope != nil {
+		// A named scope has literal paths, which a host symlink such as macOS /var
+		// must not move, so the lexical default of pkg/classify normalises them.
+		sc = *d.scope
+		sc.Home, sc.Cwd, sc.InScope = d.home, a.CWD, device.Builtin.InScope
+	}
+	c := classify.Classify(a.Shell.Command, sc, table)
 
 	sh := &schema.ActionShell{Command: a.Shell.Command, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
 	a.Shell, a.Paths, a.Hosts, a.PathsUnresolved = sh, nil, nil, c.ParseError != ""
@@ -722,7 +731,7 @@ func unattendedDevice(t *testing.T) policy.Sets {
 	return (unattendedLayout{home: unattendedHome, workspace: unattendedWorkspace}).device(t)
 }
 
-func classifyShell(t *testing.T, a *action.Action, e *policy.Effective) ([][]string, []string) {
+func classifyShell(t *testing.T, a *action.Action, e *policy.Effective, sc *classify.Scope) ([][]string, []string) {
 	t.Helper()
-	return (unattendedLayout{home: unattendedHome, workspace: unattendedWorkspace}).classifyShell(t, a, e)
+	return (unattendedLayout{home: unattendedHome, workspace: unattendedWorkspace, scope: sc}).classifyShell(t, a, e)
 }
