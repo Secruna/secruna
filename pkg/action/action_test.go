@@ -317,8 +317,13 @@ func TestDecodeFailsClosed(t *testing.T) {
 		t.Fatalf("Encode = %v, want nil", err)
 	}
 
-	if a, err := Decode(valid); err != nil || !reflect.DeepEqual(generic(t, mustJSON(t, a)), generic(t, valid)) {
-		t.Fatalf("Decode(valid) = %v, want the action back", err)
+	a, err := Decode(valid)
+	if err != nil {
+		t.Fatalf("Decode(valid) = %v, want nil", err)
+	}
+
+	if got := mustJSON(t, a); !reflect.DeepEqual(generic(t, got), generic(t, valid)) {
+		t.Fatalf("Decode(valid) changed the action:\n got %s\nwant %s", got, valid)
 	}
 
 	// The schema does not require time; guard-classification §2.1 does.
@@ -363,8 +368,12 @@ func TestDecodeFailsClosed(t *testing.T) {
 			t.Parallel()
 
 			a, err := Decode(tt.doc)
-			if err == nil || !reflect.DeepEqual(a, Action{}) {
-				t.Errorf("Decode = %+v, %v; want the zero action and an error", a, err)
+			if err == nil {
+				t.Error("Decode = nil error, want an error")
+			}
+
+			if !reflect.DeepEqual(a, Action{}) {
+				t.Errorf("Decode returned an action with its error: %+v", a)
 			}
 		})
 	}
@@ -415,7 +424,7 @@ func TestContentMembers(t *testing.T) {
 	t.Parallel()
 
 	if got, want := ContentMembers(), []string{"mcp.args", "shell.command", "secrets[].fingerprint"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("ContentMembers = %v, want %v", got, want)
+		t.Errorf("ContentMembers = %q, want %q", got, want)
 	}
 
 	const marker = "CONTENT-MARKER"
@@ -450,6 +459,128 @@ func TestContentMembers(t *testing.T) {
 	}
 
 	if got := WithoutContent(minimal()); !reflect.DeepEqual(got, minimal()) {
-		t.Errorf("WithoutContent of an action without content = %+v", got)
+		t.Errorf("WithoutContent changed an action without content: %+v", got)
+	}
+
+	// A stripped action still validates, and the stripped mcp.args is omitted, never null.
+	m := mcpAction()
+	m.MCP.ArgKeys = []string{"title"}
+	m.MCP.Args = json.RawMessage(`{"title":"` + marker + `"}`)
+
+	enc, err := Encode(WithoutContent(m))
+	if err != nil {
+		t.Fatalf("Encode(WithoutContent) = %v, want nil", err)
+	}
+
+	mcp, _ := generic(t, enc).(map[string]any)["mcp"].(map[string]any)
+	if _, ok := mcp["args"]; ok || hasNull(generic(t, enc)) {
+		t.Errorf("the stripped mcp.args is still a member: %s", enc)
+	}
+
+	// The schema requires shell.command, so a stripped command stays as the empty string.
+	enc, err = Encode(WithoutContent(shellAction()))
+	if err != nil {
+		t.Fatalf("Encode(WithoutContent) = %v, want nil", err)
+	}
+
+	shell, _ := generic(t, enc).(map[string]any)["shell"].(map[string]any)
+	if command, ok := shell["command"]; !ok || command != "" {
+		t.Errorf("the stripped shell.command is %v (present: %t), want the empty string", command, ok)
+	}
+}
+
+// TestSizeLimit: Encode and Decode refuse a document larger than schema.MaxDocumentSize for
+// its size, and Decode accepts one of exactly that size.
+func TestSizeLimit(t *testing.T) {
+	t.Parallel()
+
+	a := mcpAction()
+	a.MCP.Args = json.RawMessage(`{"body":"` + strings.Repeat("a", schema.MaxDocumentSize) + `"}`)
+
+	if out, err := Encode(a); !errors.Is(err, schema.ErrTooLarge) || out != nil {
+		t.Errorf("Encode = %d bytes, %v; want no bytes and ErrTooLarge", len(out), err)
+	}
+
+	if err := Validate(a); !errors.Is(err, schema.ErrTooLarge) {
+		t.Errorf("Validate = %v, want ErrTooLarge", err)
+	}
+
+	valid, err := Encode(minimal())
+	if err != nil {
+		t.Fatalf("Encode = %v, want nil", err)
+	}
+
+	largest := append(valid, bytes.Repeat([]byte(" "), schema.MaxDocumentSize-len(valid))...)
+	if _, err := Decode(largest); err != nil {
+		t.Errorf("Decode(%d bytes) = %v, want nil", len(largest), err)
+	}
+
+	got, err := Decode(append(largest, ' '))
+	if !errors.Is(err, schema.ErrTooLarge) || !reflect.DeepEqual(got, Action{}) {
+		t.Errorf("Decode(%d bytes) = %v; want the zero action and ErrTooLarge", len(largest)+1, err)
+	}
+}
+
+// TestEncodeRefusesInvalidUTF8: a string member without a canonical form is refused, not
+// rewritten to U+FFFD, so the encoding never differs from the action in memory.
+func TestEncodeRefusesInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	for _, change := range []func(*Action){
+		func(a *Action) { a.CWD = "/work/\xff" },
+		func(a *Action) { a.NativeTool = "Bash\xff" },
+		func(a *Action) { a.Repo.Branch = "main\xff" },
+	} {
+		a := minimal()
+		change(&a)
+
+		if out, err := Encode(a); err == nil || out != nil {
+			t.Errorf("Encode = %s, %v; want no bytes and an error", out, err)
+		}
+
+		if err := Validate(a); err == nil {
+			t.Error("Validate = nil, want an error")
+		}
+	}
+}
+
+// TestErrorsCarryNoContent: the errors of Decode, Encode and InputSHA256 name what is wrong
+// and never a member name or a value of the input (S11; SEC-4).
+func TestErrorsCarryNoContent(t *testing.T) {
+	t.Parallel()
+
+	const marker = "CONTENTMARKER"
+
+	valid, err := Encode(minimal())
+	if err != nil {
+		t.Fatalf("Encode = %v, want nil", err)
+	}
+
+	unknownMember := append([]byte(`{"`+marker+`":"`+marker+`",`), valid[1:]...)
+	badValue := bytes.Replace(valid, []byte(`"kind":"other"`), []byte(`"kind":"`+marker+`"`), 1)
+
+	for name, doc := range map[string][]byte{"unknown member": unknownMember, "bad value": badValue} {
+		if _, err := Decode(doc); err == nil || strings.Contains(err.Error(), marker) {
+			t.Errorf("Decode(%s) = %v; want an error without the input", name, err)
+		}
+	}
+
+	a := minimal()
+	a.Kind = marker
+
+	if _, err := Encode(a); err == nil || strings.Contains(err.Error(), marker) {
+		t.Errorf("Encode = %v; want an error without the input", err)
+	}
+
+	for _, input := range []string{
+		`{"` + marker + `":"` + marker + `"`,
+		`{"` + marker + `":1,"` + marker + `":2}`,
+		`{"a":"` + marker + "\x01" + `"}`,
+		`{"a":"` + marker + "\xff" + `"}`,
+		`["` + marker + `"]`,
+	} {
+		if _, err := InputSHA256([]byte(input)); err == nil || strings.Contains(err.Error(), marker) {
+			t.Errorf("InputSHA256 = %v; want an error without the input", err)
+		}
 	}
 }
