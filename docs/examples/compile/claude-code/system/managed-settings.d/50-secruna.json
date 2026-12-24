@@ -209,6 +209,7 @@
   },
   "requiredMinimumVersion": "2.1.295",
   "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
   "allowedMcpServers": [
     {
       "serverCommand": [

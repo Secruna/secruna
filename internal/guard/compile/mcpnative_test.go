@@ -5,6 +5,7 @@ package compile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -82,8 +83,12 @@ func TestMCPNativeIdentity(t *testing.T) {
 						t.Fatal("identity-less entry allowed", string(e.Value))
 					}
 				}
-				// B.6.1 step 5 is for an identity that matches nothing; step 3 for no identity.
+				// B.6.1 step 5 is for an identity that matches nothing; step 3 for no identity. A
+				// server configured under the registry name with another launch is named as such.
 				wantNotes := []policy.CompileNote{{RuleID: "registry.registry", Client: claudeClient, Note: "server registry is not configured in claude-code; native allowlist entry not written"}}
+				if tc.name == "registry" {
+					wantNotes[0].Note = "server registry is configured in claude-code with a different launch_id; native entry not written"
+				}
 				if identity == "absent" {
 					wantNotes[0].Note = "server registry has no identity; native entry not written"
 				}
@@ -363,5 +368,83 @@ func TestMCPRuleOverridesUnlisted(t *testing.T) {
 	}
 	if hasClaude(p, "allowedMcpServers") {
 		t.Fatal("allowlist ignores a rule that permits an unlisted server")
+	}
+}
+
+// TestMCPNativeUndiscovered: nil Servers means that no discovery ran. An allowlist that
+// may leave out a permitted server must not be written then; an empty result may be.
+func TestMCPNativeUndiscovered(t *testing.T) {
+	const undiscovered = "configured MCP servers were not discovered; native entry not written"
+	for _, tc := range []struct {
+		name, server string
+		servers      []ClaudeMCPServer
+		allowlist    bool
+		notes        []string
+	}{
+		{"empty registry", "", nil, true, nil},
+		{"pinned permit", "{identity: %q, default: auto}", nil, false, []string{"configured MCP servers were not discovered; native MCP allowlist omitted", undiscovered}},
+		{"tool permit", `{identity: %q, default: blocked, tools: {"read": auto}}`, nil, false, []string{"configured MCP servers were not discovered; native MCP allowlist omitted", undiscovered}},
+		{"pinned block", "{identity: %q, default: blocked}", nil, true, []string{undiscovered}},
+		{"discovered none", "{identity: %q, default: auto}", []ClaudeMCPServer{}, true, []string{"server acme is not configured in claude-code; native allowlist entry not written"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := "version: 1\nname: system\nmode: enforce\nnative: {managed_hooks_only: true}\nmcp:\n  unlisted: blocked\n"
+			if tc.server != "" {
+				doc += "  servers:\n    acme: " + fmt.Sprintf(tc.server, "sl1:00000000000000000000000000") + "\n"
+			}
+			c, o := claudeLayered(t, "baseline", doc)
+			o.Scope, o.StateHome, o.Servers = "system", "/var/db/secruna", tc.servers
+			p, err := ClaudeCode(c, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"allowedMcpServers", "allowManagedMcpServersOnly"} {
+				if hasClaude(p, key) != tc.allowlist {
+					t.Errorf("%s written = %v, want %v", key, !tc.allowlist, tc.allowlist)
+				}
+			}
+			var notes []string
+			for _, n := range p.Notes {
+				if n.RuleID == "registry.acme" {
+					notes = append(notes, n.Note)
+				}
+			}
+			if diff := cmp.Diff(tc.notes, notes); diff != "" {
+				t.Error("compile notes (-want +got):", diff)
+			}
+		})
+	}
+}
+
+// TestMCPNativeRefusedServers: a server list the compiler cannot trust refuses the plan.
+func TestMCPNativeRefusedServers(t *testing.T) {
+	for name, servers := range map[string][]ClaudeMCPServer{
+		"no launch": {{Name: "acme"}},
+		"too many":  make([]ClaudeMCPServer, 4097),
+	} {
+		c, o := claudeFixture(t, "baseline")
+		o.Servers = servers
+		if _, err := ClaudeCode(c, o); !errors.Is(err, ErrInput) {
+			t.Errorf("%s: err = %v, want ErrInput", name, err)
+		}
+	}
+}
+
+// TestMCPNativeExceptionPermit: an exception that permits an MCP call, or whose matcher
+// cannot be read, keeps every MCP decision in the hook.
+func TestMCPNativeExceptionPermit(t *testing.T) {
+	for _, when := range []string{`{"kind":["mcp_call"]}`, `{`} {
+		c, o := claudeFixture(t, "strict")
+		c.Exceptions = []policy.CompiledException{{CompiledRule: policy.CompiledRule{ID: "user/except", When: json.RawMessage(when), Then: policy.CompiledThen{Decision: policy.DecisionAuto}, Mode: policy.ModeEnforce}}}
+		p, err := ClaudeCode(c, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasClaude(p, "allowedMcpServers") {
+			t.Error("allowlist ignores an exception", when)
+		}
+		if !slices.Contains(p.Notes, policy.CompileNote{RuleID: "user/except", Client: claudeClient, Note: "MCP exceptions may permit calls; native MCP settings omitted"}) {
+			t.Error("missing compile note", when, p.Notes)
+		}
 	}
 }

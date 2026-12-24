@@ -19,9 +19,17 @@ import (
 
 const claudeClient = "claude-code"
 
+// unitID names the one unit of a discovery for apply; it never reaches the output.
+const unitID = "local/guard"
+
 // DiscoverClaudeMCP uses Scan's bounded discovery table and privacy-aware MCP
 // parser. It reads only MCP rows and refuses incomplete or malformed discovery.
 // An empty repo requests user and managed configuration only. No server runs.
+// It returns every configured definition, not the ones the client would load: precedence,
+// approval and disabled servers are not modelled. The compiler matches by launch, so an
+// extra definition adds no server entry for a launch the registry does not name; a tool
+// deny carries the configured name and so covers every definition of that name. The list
+// is never nil on success, because the compiler reads nil as "not discovered".
 func DiscoverClaudeMCP(ctx context.Context, resolver *paths.Resolver, goos, repo string) ([]compile.ClaudeMCPServer, error) {
 	rows := []discover.Row{}
 	for _, r := range discover.Table() {
@@ -49,7 +57,7 @@ func discoverClaudeMCP(ctx context.Context, resolver *paths.Resolver, goos, repo
 		if err != nil {
 			return nil, fmt.Errorf("%w: MCP discovery setup failed", compile.ErrInput)
 		}
-		found, err := walker.Walk(ctx, discover.Unit{ID: "local/acme", Root: repo})
+		found, err := walker.Walk(ctx, discover.Unit{ID: unitID, Root: repo})
 		if err != nil || !found.Complete || len(found.Diagnostics) > 0 {
 			return nil, fmt.Errorf("%w: incomplete project MCP discovery", compile.ErrInput)
 		}
@@ -64,7 +72,7 @@ func discoverClaudeMCP(ctx context.Context, resolver *paths.Resolver, goos, repo
 		if f.Pattern.Scope == discover.FindingProject {
 			ids.Workspace = repo
 		}
-		produced := parse.ModelMCPFile(ctx, parse.UnitInput{ID: "local/acme", OS: goos}, parse.FileInput{Path: f.Path, Client: claudeClient, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format, Data: f.Content}, ids)
+		produced := parse.ModelMCPFile(ctx, parse.UnitInput{ID: unitID, OS: goos}, parse.FileInput{Path: f.Path, Client: claudeClient, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format, Data: f.Content}, ids)
 		if len(produced.Unparsed) > 0 || len(produced.Diagnostics) > 0 {
 			return nil, fmt.Errorf("%w: malformed MCP configuration", compile.ErrInput)
 		}

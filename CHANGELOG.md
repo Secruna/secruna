@@ -28,6 +28,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan --scope user` and `--scope all`: a configuration directory named by a variable such as `CLAUDE_CONFIG_DIR` that is itself a symbolic link is recorded as `symlink_followed`. Before, the link was followed without a record.
 - HTML report: the section "Not assessed" names an OWASP category without coverage in the result, or with an unknown coverage status, as "coverage is missing or not known", as the grid does. Before, it was counted as a category without rules.
 - Guard: the reason of `builtin/guard-commands` also names commands that Guard cannot read, such as one with an argument over 64 KiB or with syntax the parser refuses. Before, the block of such a command only spoke of commands that change Guard's state. The decision is unchanged.
+- `secruna guard apply` for Claude Code no longer writes an empty MCP allowlist when the policy blocks unlisted servers but permits a listed one: the empty list made the client refuse the permitted server too. The hook still decides these calls. A note now names each native MCP entry that was left out, and each blocking rule that stays in the hook because it may be relaxed or overridden.
 
 ### Security
 

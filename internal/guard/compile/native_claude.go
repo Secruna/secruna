@@ -15,6 +15,9 @@ import (
 	"github.com/secruna/secruna/pkg/policy"
 )
 
+// relaxableNote marks a rule that has a native form but does not block in every case.
+const relaxableNote = "block may be relaxed or overridden; native deny omitted"
+
 func nativeClaude(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) error {
 	deny := []string{}
 	addPaths := func(globs []string, read, write bool) error {
@@ -48,9 +51,10 @@ func nativeClaude(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) error {
 	}
 	for _, layer := range c.Layers {
 		for _, r := range layer.Rules {
-			if strings.HasPrefix(r.ID, "builtin/") || !nativeBlocked(c, r) {
+			if strings.HasPrefix(r.ID, "builtin/") || r.Mode != policy.ModeEnforce || r.Then.Decision != policy.DecisionBlocked || r.Unattended {
 				continue
 			}
+			always := nativeBlocked(c, r)
 			var w policy.When
 			dec := json.NewDecoder(bytes.NewReader(r.When))
 			dec.DisallowUnknownFields()
@@ -61,6 +65,10 @@ func nativeClaude(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) error {
 			rest.Kind = nil
 			rest.PathIn = nil
 			if len(w.PathIn) > 0 && reflect.DeepEqual(rest, policy.When{}) && len(w.Kind) > 0 && allKinds(w.Kind, "file_read", "file_write") {
+				if !always {
+					p.note(r.ID, relaxableNote)
+					continue
+				}
 				for _, scope := range w.PathIn {
 					globs := c.Scopes[scope]
 					if scope == "secrets" || scope == "guard" {
@@ -90,6 +98,10 @@ func nativeClaude(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) error {
 			rest.Program = nil
 			rest.Subcommand = nil
 			if len(w.Kind) == 1 && w.Kind[0] == "shell" && len(w.Program) > 0 && reflect.DeepEqual(rest, policy.When{}) {
+				if !always {
+					p.note(r.ID, relaxableNote)
+					continue
+				}
 				subs := w.Subcommand
 				if len(subs) == 0 {
 					subs = []string{""}

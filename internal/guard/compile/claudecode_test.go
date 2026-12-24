@@ -22,6 +22,13 @@ import (
 
 func claudeFixture(t *testing.T, template string) (*policy.Compiled, ClaudeOptions) {
 	t.Helper()
+	return claudeLayered(t, template, "")
+}
+
+// claudeLayered compiles the template at the user layer and, if system is not empty, that
+// policy text at the system layer, so native locks and the registry come from policy keys.
+func claudeLayered(t *testing.T, template, system string) (*policy.Compiled, ClaudeOptions) {
+	t.Helper()
 	data, err := policies.Files.ReadFile(template + ".yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +38,22 @@ func claudeFixture(t *testing.T, template string) (*policy.Compiled, ClaudeOptio
 		t.Fatal(err)
 	}
 	doc.Mode = policy.ModeEnforce
-	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{template: policy.Digest(data)}})
+	sources, digests := []policy.Source{{Doc: doc}}, map[string]string{template: policy.Digest(data)}
+	if system != "" {
+		sys, err := policy.Parse([]byte(system), policy.Options{File: "system", Layer: policy.LayerSystem})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources, digests["system"] = append(sources, policy.Source{Doc: sys}), policy.Digest([]byte(system))
+	}
+	merged := policy.Merge(sources, policy.MergeOptions{})
+	for _, d := range merged.Diagnostics {
+		// The template's weaker values are reported against the template; the system keys must hold.
+		if d.File == "system" {
+			t.Fatal("system policy key ignored:", d)
+		}
+	}
+	c, err := policy.Compile(merged, policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,18 +84,12 @@ func TestClaudeGolden(t *testing.T) {
 		{"system", "enforce", "", "system/managed-settings.d/50-secruna.json"},
 	} {
 		t.Run(tc.scope+"-"+tc.mode, func(t *testing.T) {
-			c, o := claudeFixture(t, "baseline")
-			c.PolicyMode = policy.Mode(tc.mode)
-			o.Scope = tc.scope
+			system := ""
+			servers := []ClaudeMCPServer{{Name: "acme", Entry: mcpid.Entry{Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github@2026.11.1"}}}, {Name: "docs-search", Entry: mcpid.Entry{URL: "https://docs-search.acme.example/mcp"}}, {Name: "messaging", Entry: mcpid.Entry{URL: "https://mcp.slack.com/*"}}}
 			if tc.scope == "system" {
-				o.StateHome = "/var/db/secruna"
-				c.Native.LockBypassModes = true
-				c.Native.ManagedHooksOnly = true
-				c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
-				c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
-				o.Servers = []ClaudeMCPServer{{Name: "acme", Entry: mcpid.Entry{Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github@2026.11.1"}}}, {Name: "docs-search", Entry: mcpid.Entry{URL: "https://docs-search.acme.example/mcp"}}, {Name: "messaging", Entry: mcpid.Entry{URL: "https://mcp.slack.com/*"}}}
-				reg := map[string]policy.CompiledServer{}
-				for i, s := range o.Servers {
+				// The B.5.2 policy as text: native locks and a pinned registry with unlisted blocked.
+				system = "version: 1\nname: system\nmode: enforce\nnative: {lock_bypass_modes: true, managed_hooks_only: true}\nmcp:\n  unlisted: blocked\n  servers:\n"
+				for i, s := range servers {
 					id, err := mcpid.LaunchID(s.Entry, s.Context)
 					if err != nil {
 						t.Fatal(err)
@@ -82,9 +98,15 @@ func TestClaudeGolden(t *testing.T) {
 					if i == 2 {
 						d = policy.DecisionBlocked
 					}
-					reg[s.Name] = policy.CompiledServer{Identity: id.ID, Values: map[string]policy.CompiledEntry{"default": {Then: policy.CompiledThen{Decision: d}}}}
+					system += fmt.Sprintf("    %s: {identity: %q, default: %s}\n", s.Name, id.ID, d)
 				}
-				c.MCP[len(c.MCP)-1] = reg
+			}
+			c, o := claudeLayered(t, "baseline", system)
+			c.PolicyMode = policy.Mode(tc.mode)
+			o.Scope = tc.scope
+			if tc.scope == "system" {
+				o.StateHome = "/var/db/secruna"
+				o.Servers = servers
 			}
 			plan, err := ClaudeCode(c, o)
 			if err != nil {
