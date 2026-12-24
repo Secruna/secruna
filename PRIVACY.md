@@ -12,11 +12,11 @@ the organisation-mode client in process against an API simulator; no traced run 
 refusals are traced; their Control requests are additionally recorded through an injected transport in
 `TestControlRequestRecording`. That test does not exercise an interactive browser or the OS keychain. On Linux the
 device key is stored in the Secret Service over the local D-Bus session bus; only when no Secret Service answers does
-it fall back to the file `$SECRUNA_HOME/control/device.key`. The Guard
-commands `init`, `validate`, `test`, `log`, `report`, `explain` and `doctor` run in this build but are not yet listed
-in its help; `ci / egress` runs each of them from a scripted case. This build does not offer `guard trust`,
-`guard pause` and `guard except` yet: the traced run of their rows ends in a usage refusal, and it covers the
-commands themselves only from the build that adds them, up to their refusal of a caller without a terminal.
+it fall back to the file `$SECRUNA_HOME/control/device.key`. The traced run
+covers `guard trust`, `guard pause`, `guard except add` and `guard except remove` only up to their refusal of a
+caller without a terminal. The commands `status`, `config` and `guard approve` run in this build but are not listed in
+its help; they belong to the row "every other invocation", and `ci / egress` runs each of them from a scripted case on
+a device that is not enrolled, `guard approve` up to the same refusal.
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 
@@ -60,12 +60,12 @@ This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login
 | `secruna` | `secruna guard report` | none | — | — |
 | `secruna` | `secruna guard explain` | none | — | — |
 | `secruna` | `secruna guard doctor` | none on a device that is not enrolled; on an enrolled device the configured Control origin | The Control check, only on an enrolled device (`$SECRUNA_HOME/control/device.json` present): see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device). The other checks run the registered hook and each client's `--version` locally | On an enrolled device: `GET /healthz` and a signed `GET /v1/device/membership` |
-| `secruna` | `secruna guard trust` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
-| `secruna` | `secruna guard pause` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
-| `secruna` | `secruna guard except` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
-| `secruna` | `secruna guard except add` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
-| `secruna` | `secruna guard except list` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
-| `secruna` | `secruna guard except remove` | none | Not offered by this build yet; the row is in place for the build that adds the command | — |
+| `secruna` | `secruna guard trust` | none | Only when a person runs it in an interactive terminal; the traced run ends at the refusal of any other caller | — |
+| `secruna` | `secruna guard pause` | none | Only when a person runs it in an interactive terminal; the traced run ends at the refusal of any other caller | — |
+| `secruna` | `secruna guard except` | none | — | — |
+| `secruna` | `secruna guard except add` | none | Only when a person runs it in an interactive terminal; the traced run ends at the refusal of any other caller | — |
+| `secruna` | `secruna guard except list` | none | — | — |
+| `secruna` | `secruna guard except remove` | none | Only when a person runs it in an interactive terminal; the traced run ends at the refusal of any other caller | — |
 | `secruna` | `secruna guard hook` | none | Every hook call of Claude Code, Cursor and Codex on a device that is not enrolled: the local decision path (allow, ask, block, fail closed) contacts nothing. On an enrolled device it contacts the configured Control origin: see [Control destinations of an enrolled device](#control-destinations-of-an-enrolled-device) | — |
 | `secruna` | `secruna version` | none | — | — |
 | `secruna` | `secruna --version` | none | — | — |

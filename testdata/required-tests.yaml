@@ -197,6 +197,21 @@ tests:
     test: TestTraceIsFresh
     requirements: [NFR-0.1, NFR-1.4, SEC-10, SEC-150]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestTraceTimeLimit
+    requirements: [NFR-0.1, SEC-10, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestTraceTeardown
+    requirements: [NFR-0.1, SEC-10, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestProxyRecorder
+    requirements: [NFR-0.1, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestScanCasesReportAFinding
+    requirements: [NFR-0.1, NFR-1.4, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestHiddenCommandCases
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestControlDestinations
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress

@@ -143,9 +143,9 @@ func cases(command string) ([]invocation, error) {
 		// Local state only, in the fixture home where Guard is not installed;
 		// the JSON status must name the fixture's approver-routed policy.
 		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1, await: `"name": "approver-routes"`}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
-	// The Guard commands that help does not list yet, in the fixture home with
-	// the approver-routed policy and no Guard install. init refuses to replace
-	// the fixture policy, so the later cases still read it.
+	// The next Guard commands run in the fixture home with the approver-routed
+	// policy and no Guard install. init refuses to replace the fixture policy,
+	// so the later cases still read it.
 	case "guard init":
 		return []invocation{{args: []string{"guard", "init"}, code: 2, await: "exists and was left as it is"}}, nil
 	case "guard validate":
@@ -186,13 +186,24 @@ func cases(command string) ([]invocation, error) {
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
 	case otherInvocations:
-		// A usage error, a bad flag, cobra's hidden completion command and the
-		// Guard hook, which main dispatches before the command tree exists.
+		// A usage error, a bad flag, cobra's hidden completion command, the
+		// Guard hook, which main dispatches before the command tree exists, and
+		// the commands that help does not list. The device is not enrolled;
+		// config unset removes the setting again, so later scans run with the
+		// default.
 		return []invocation{
 			{args: []string{"no-such-command"}, code: 2},
 			{args: []string{"scan", "--no-such-flag"}, code: 2},
 			{args: []string{"__complete", "scan", "--s"}, code: 0},
 			{args: []string{"guard", "hook"}, code: 2},
+			{args: []string{"status"}, code: 0, await: "not enrolled"},
+			{args: []string{"status", "--format", "json"}, code: 0, await: `"enrolled": false`},
+			{args: []string{"config"}, code: 2, await: "secruna config [command]"},
+			{args: []string{"config", "set", "control.scan_upload", "off"}, code: 0, await: "control.scan_upload: off (user)"},
+			{args: []string{"config", "get", "control.scan_upload"}, code: 0, await: "off (user)"},
+			{args: []string{"config", "unset", "control.scan_upload"}, code: 0, await: "control.scan_upload: on (default)"},
+			{args: []string{"config", "list"}, code: 0, await: "control.scan_upload: on (default)"},
+			{args: []string{"guard", "approve", "d_abc234"}, code: 2, await: "secruna guard approve must be run by a person in an interactive terminal"},
 		}, nil
 	case "login":
 		// The real binary refuses a caller without a terminal before loading a key.
@@ -263,9 +274,10 @@ func cases(command string) ([]invocation, error) {
 			// result.json is the previous result the line above wrote.
 			{"--compare", "result.json"},
 			{"--compare", "result.json", "--fail-on-new"},
+			{"--no-upload"},
 		} {
 			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}
-			inv := invocation{args: append(args, flags...)}
+			inv := invocation{args: append(args, flags...), await: scanAwait(flags)}
 			if slices.Contains(flags, "--detect-versions") {
 				for _, p := range versions.Programs() {
 					inv.programs = append(inv.programs, p.Name)
@@ -297,6 +309,24 @@ func cases(command string) ([]invocation, error) {
 	default:
 		return nil, fmt.Errorf("command has no scripted case: %s", command)
 	}
+}
+
+// scanAwait is the output that proves the finding of the fixture repository
+// (unpinnedMCP) was evaluated and reported; empty for the flags that select
+// other rules, scopes or files.
+func scanAwait(flags []string) string {
+	const markdown = "HIGH · SCN-502"
+	return map[string]string{
+		"":                                    markdown,
+		"--output table":                      "HIGH      SCN-502",
+		"--output md":                         markdown,
+		"--output json":                       `"rule_id": "SCN-502"`,
+		"--output sarif":                      `"ruleId": "SCN-502"`,
+		"--baseline baseline.json":            "1 finding is baselined.",
+		"--compare result.json":               markdown,
+		"--compare result.json --fail-on-new": markdown,
+		"--no-upload":                         markdown,
+	}[strings.Join(flags, " ")]
 }
 
 // proxied reports whether the scripted cases of a privacy row run behind the
@@ -353,6 +383,10 @@ report:
     server: { from: "path:/name", upload: true }
 `
 
+// unpinnedMCP gives the scans of the fixture repository one finding, SCN-502
+// for the unpinned package, and a remote server that no scan may contact.
+const unpinnedMCP = `{"mcpServers": {"build": {"command": "npx", "args": ["-y", "@acme/build-mcp"]}, "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}}}`
+
 const internalMCP = `{"mcpServers": {"internal-billing": {"command": "node", "args": ["server.js"]}}}`
 
 func fixture(ctx context.Context, dir string) error {
@@ -366,7 +400,7 @@ func fixture(ctx context.Context, dir string) error {
 	}
 	for _, file := range []struct{ name, data string }{
 		{"base/.secruna-pr-base", `{"schema":"secruna.pr-base/v1","base":"` + strings.Repeat("a", 40) + `","files":[{"path":".secruna/scan.yaml","present":false}]}`},
-		{"repo/.mcp.json", `{"mcpServers":{}}`},
+		{"repo/.mcp.json", unpinnedMCP},
 		{"scan.yaml", "schema: secruna.scan-config/v1\n"},
 		{"home/.secruna/policy.yaml", approverPolicy},
 		{"rules/pass/ACME-001.yaml", customRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n"},

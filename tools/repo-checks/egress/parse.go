@@ -287,7 +287,12 @@ func checkTrace(trace, proxy string) error {
 			delete(pending, pid)
 			continue
 		}
-		if strings.HasPrefix(line, "connect(") || strings.HasPrefix(line, "sendto(") || strings.HasPrefix(line, "sendmsg(") {
+		// A ring can connect and send without a further system call, so its
+		// creation already fails, whether or not the kernel allowed it.
+		if strings.HasPrefix(line, "io_uring_setup(") {
+			return fmt.Errorf("connection or DNS attempt: io_uring (operations not visible)")
+		}
+		if strings.HasPrefix(line, "connect(") || strings.HasPrefix(line, "sendto(") || strings.HasPrefix(line, "sendmsg(") || strings.HasPrefix(line, "sendmmsg(") {
 			addr, p := ip.FindStringSubmatch(line), port.FindStringSubmatch(line)
 			if proxy != "" && strings.HasPrefix(line, "connect(") && len(addr) == 2 && len(p) == 2 && net.JoinHostPort(addr[1], p[1]) == proxy {
 				if strings.HasSuffix(line, "<unfinished ...>") {

@@ -19,14 +19,22 @@ require an explicit test case. The document supplies the command and host lists.
 Help discovery reads every command section, cobra group headings included, and
 the flags of their definition lines. Hidden commands do not appear in help: the
 row "every other invocation" is required and its cases trace a usage error, an
-unknown flag, cobra's hidden `__complete` command and `guard hook`, which
-`cmd/secruna` dispatches before the command tree.
+unknown flag, cobra's hidden `__complete` command, `guard hook`, which
+`cmd/secruna` dispatches before the command tree, and the commands `status`,
+`config` and `guard approve`. Nothing discovers a hidden command or flag: one
+that is added needs its case added by hand.
+
+The trace records `connect`, `sendto`, `sendmsg` and `sendmmsg`, and refuses
+`io_uring_setup`, because operations on a ring are not visible to `strace`. A
+name that is answered from a local file such as `/etc/hosts` opens no connection
+and is not reported. Each traced command runs in a session of its own and has
+40 seconds; at the limit its whole process group is killed and the run fails. A
+process that starts another session is not in that group.
 
 Guard: the `secruna guard` commands other than the hook run with `HTTPS_PROXY` set to
 the recording proxy and an approver-routed policy in the fixture home; a recorded
 host fails, since their rows list none. Every row of the component `secruna` is
-traced, whether help lists its command or not: `init`, `validate`, `test`, `log`,
-`report`, `explain` and `doctor` run from scripted cases while help hides them.
+traced, whether help lists its command or not.
 The cases of `trust`, `pause`, `except add` and `except remove` require their
 command-specific refusal of a caller without a terminal. `except` requires its
 own usage text; `except list` requires exit 0 and the empty-store message. The row `secruna guard hook` is required:
@@ -53,11 +61,16 @@ lists no host and, except for the hook, a scripted case with its flags
 of an enrolled device to Control are not traced by this gate.
 
 The local proxy records CONNECT authorities and returns 502 without forwarding.
-This exercises feed update's initial destination and refusal path offline; it
-does not exercise TLS, redirects or a successful installation, and this gate
-does not cover them. The trace rejects bypasses of the proxy as well as DNS.
+It keeps the first 32; one more fails the run. This exercises feed update's
+initial destination and refusal path offline; it does not exercise TLS,
+redirects or a successful installation, and this gate does not cover them.
+`TestUpdateFollowsTheAllowedRedirects` and `TestUpdateRefusesAnUnlistedRedirect`
+of `internal/scan/feed` do, in process, without a trace.
+The trace rejects bypasses of the proxy as well as DNS.
 The suite covers CLI invocations on synthetic fixtures, not every input or flag
-combination. The scripted client of `mcp serve` calls `scan_path`, then
+combination. The scanned repository gives one finding, SCN-502, which the cases
+of each output format, `--baseline` and `--compare` must report; no other rule
+finds anything in it. The scripted client of `mcp serve` calls `scan_path`, then
 `list_findings` with the returned `scan_id`, then `explain_rule`; a refused or
 missing tool call fails the case.
 
@@ -78,6 +91,8 @@ start with `case:` to distinguish them from help discovery. Help-only logs and
 missing feed recordings are negative controls in `TestEgressTranscript`.
 `TestRealHelpDiscovery` walks the real CLI help without tracing;
 `TestFeedDriver` injects trace execution and proxy transport without sockets.
+`TestTraceTeardown` cancels a stand-in tracer and requires that its child is gone;
+`TestProxyRecorder` exceeds the proxy's record without sockets.
 These portable tests do not supply Linux runtime evidence.
 
 For a local run while Actions are unavailable, an authorized Linux operator can

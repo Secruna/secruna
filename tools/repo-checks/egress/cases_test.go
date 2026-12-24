@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
 	"go.yaml.in/yaml/v3"
 )
@@ -71,6 +72,9 @@ func TestCommandCases(t *testing.T) {
 				// The scripted MCP client must reach a completed scan_path,
 				// list_findings and explain_rule call, not only the handshake,
 				// so the trace covers a scan and the two tools that read it.
+				if name == "mcp serve" && !strings.Contains(out.String(), "SCN-502") {
+					t.Fatalf("scripted MCP client read no finding: %s", out.String())
+				}
 				if name == "mcp serve" && (len(command.then) != 2 || !command.complete(out.String()) || !strings.Contains(out.String(), `"id":5,"result"`)) {
 					t.Fatalf("scripted MCP client did not complete its three tool calls: %s", out.String())
 				}
@@ -180,6 +184,62 @@ func TestGuardCaseEvidence(t *testing.T) {
 				t.Errorf("exit codes %d/%v, want only %d", inv.code, inv.codes, wantCode)
 			}
 		})
+	}
+}
+
+// The scan cases must read a repository that gives a finding, in every output
+// format, against a baseline and against a previous result: a trace of scans
+// that find nothing does not cover the code that evaluates and reports one.
+func TestScanCasesReportAFinding(t *testing.T) {
+	t.Parallel()
+	commands, err := cases("scan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for flags, want := range map[string]string{
+		"":                                    "HIGH · SCN-502",
+		"--output table":                      "HIGH      SCN-502",
+		"--output md":                         "HIGH · SCN-502",
+		"--output json":                       `"rule_id": "SCN-502"`,
+		"--output sarif":                      `"ruleId": "SCN-502"`,
+		"--baseline baseline.json":            "1 finding is baselined.",
+		"--compare result.json":               "HIGH · SCN-502",
+		"--compare result.json --fail-on-new": "HIGH · SCN-502",
+		"--no-upload":                         "HIGH · SCN-502",
+	} {
+		args := strings.TrimSpace("scan repo --fail-on none --today 2026-11-26 " + flags)
+		at := slices.IndexFunc(commands, func(inv invocation) bool { return strings.Join(inv.args, " ") == args })
+		if at < 0 {
+			t.Errorf("no case: secruna %s", args)
+			continue
+		}
+		if commands[at].await != want || commands[at].complete("No findings were reported.") {
+			t.Errorf("secruna %s awaits %q, want %q", args, commands[at].await, want)
+		}
+	}
+}
+
+// Help names none of these commands, so discovery cannot require their cases.
+// config unset follows set and get, so later cases scan with the default.
+func TestHiddenCommandCases(t *testing.T) {
+	t.Parallel()
+	commands, err := cases(otherInvocations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, inv := range commands {
+		if inv.await != "" && !inv.complete("some unrelated output") {
+			got = append(got, strings.Join(inv.args, " "))
+		}
+	}
+	want := []string{
+		"status", "status --format json",
+		"config", "config set control.scan_upload off", "config get control.scan_upload", "config unset control.scan_upload", "config list",
+		"guard approve d_abc234",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
 	}
 }
 
