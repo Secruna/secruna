@@ -81,7 +81,7 @@ func ModelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig)
 	if doc != nil {
 		root = doc.Root
 	}
-	return addCIWorkflow(out, root)
+	return addCIWorkflow(out, root, nil)
 }
 
 func modelWorkflow(ctx context.Context, u UnitInput, f FileInput, gha GHAConfig) Produced {

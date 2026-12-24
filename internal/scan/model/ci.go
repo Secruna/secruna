@@ -42,8 +42,8 @@ func CITrigger(name, trust string, loc Loc) Value {
 }
 
 // CIReference records an unresolved include, template, component, orb, pipe,
-// action or image. Targets pass through Value's secret redaction. No resolution
-// or I/O is performed, even for an immutable pin.
+// action, image or service image. Targets pass through Value's secret redaction.
+// No resolution or I/O is performed, even for an immutable pin.
 func CIReference(kind string, target Value, pin string) Value {
 	loc := target.Loc()
 	p := NewUnknown("ci_pin_unknown", loc)
@@ -63,6 +63,9 @@ func CIReference(kind string, target Value, pin string) Value {
 // reachable_secrets (static names, * for dynamic/inherited), reachable_variables
 // (env values/vars names), token_scope, image, external_references and agent_steps.
 // These are local facts, not a runtime inventory; unresolved agents remain Unknown.
+// Names used only by a remote workflow, or only configured on the platform, are not
+// listed. For GitHub Actions, token_scope is the configured scope: it is not lowered
+// for a fork event, and an unconfigured repository default stays Unknown.
 func CINode(source Node, kind string, loc Loc, fields ...Member) Node {
 	source.Kind = kind
 	position := NewMap([]Member{

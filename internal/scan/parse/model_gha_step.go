@@ -145,12 +145,13 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 		out.Unparsed[i].Kinds = append(out.Unparsed[i].Kinds, KindStep)
 	}
 	doc, _ := YAML(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data})
+	bodies := map[string][]*YAMLValue{}
 	defer func() {
 		var root *YAMLValue
 		if doc != nil {
 			root = doc.Root
 		}
-		out = addCIWorkflow(out, root)
+		out = addCIWorkflow(out, root, bodies)
 	}()
 	if doc == nil || doc.Root == nil || doc.Root.Kind != YAMLMap || len(out.Nodes) == 0 {
 		return out
@@ -174,7 +175,8 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 		if !ok || m.Value.Kind != YAMLMap {
 			continue
 		}
-		groups, known := sp.jobGroups(doc.Root, m.Value)
+		groups, called, known := sp.jobGroups(doc.Root, m.Value)
+		bodies[m.Name] = localBodies(called, groups)
 		if lock && m.Name == "agent" && len(groups) == 1 {
 			markGHAw(groups[0].entries)
 		}
@@ -212,24 +214,41 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 }
 
 // jobGroups returns the step groups of one job: its own steps, or the jobs
-// of the local reusable workflow it calls. known is false when a step or
-// the called workflow could not be read.
-func (sp *stepProducer) jobGroups(root, job *YAMLValue) ([]stepGroup, bool) {
+// of the local reusable workflow it calls, and that workflow (nil without
+// one). known is false when a step or the called workflow could not be read.
+func (sp *stepProducer) jobGroups(root, job *YAMLValue) ([]stepGroup, *YAMLValue, bool) {
 	null := model.NewNull(model.Loc{})
 	ifs := []*YAMLValue{yamlMember(job, "if")}
 	if uses := yamlMember(job, "uses"); uses != nil {
 		if uses.Kind != YAMLString || !strings.HasPrefix(uses.Text, "./") {
-			return nil, uses.Kind == YAMLString // remote: not fetched
+			return nil, nil, uses.Kind == YAMLString // remote: not fetched
 		}
 		return sp.reusableGroups(job, uses, ifs)
 	}
 	steps := yamlMember(job, "steps")
 	if steps == nil {
-		return nil, true
+		return nil, nil, true
 	}
 	entries, known := sp.entries(steps, 0, null, "")
 	analyse(root, job, entries)
-	return []stepGroup{{root: root, job: job, ifs: ifs, entries: entries}}, known
+	return []stepGroup{{root: root, job: job, ifs: ifs, entries: entries}}, nil, known
+}
+
+// localBodies returns the YAML that a job runs from other local files: the
+// called workflow and the composite steps of its groups, inputs bound.
+func localBodies(called *YAMLValue, groups []stepGroup) []*YAMLValue {
+	var out []*YAMLValue
+	if called != nil {
+		out = append(out, called)
+	}
+	for _, g := range groups {
+		for _, e := range g.entries {
+			if e.composite.Kind() == model.KindMap {
+				out = append(out, e.v)
+			}
+		}
+	}
+	return out
 }
 
 // analyse fills the expression analysis of each entry, with the env scope

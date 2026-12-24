@@ -252,8 +252,9 @@ func reusableTrigger(root *YAMLValue) *YAMLValue {
 // workflow is analysed with the caller's with inputs (else their defaults)
 // and secrets bound, and its positions moved to the caller's uses. Composite
 // actions in it are expanded; a job that calls another workflow is not
-// followed. known is false when the workflow cannot be read.
-func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, bool) {
+// followed. It also returns the bound workflow; nil, and known false, when the
+// workflow cannot be read.
+func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, *YAMLValue, bool) {
 	p, ok := localPath(uses.Text)
 	var root *YAMLValue
 	if ok {
@@ -269,7 +270,7 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 	}
 	jobs := yamlMember(root, "jobs")
 	if jobs == nil || jobs.Kind != YAMLMap {
-		return nil, false
+		return nil, nil, false
 	}
 	var out []stepGroup
 	known, base := true, 0
@@ -285,5 +286,5 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 		analyse(root, m.Value, entries)
 		out = append(out, stepGroup{root: root, job: m.Value, ifs: append(slices.Clone(ifs), yamlMember(m.Value, "if")), entries: entries})
 	}
-	return out, known
+	return out, root, known
 }
