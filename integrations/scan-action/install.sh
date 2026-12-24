@@ -81,7 +81,7 @@ fi
 [[ $got == "$want" ]] || die "checksum mismatch for ${file}: refusing to install"
 
 # Refuse an archive with an absolute or parent path, then extract the binary's content only.
-# -P lists member names as stored: without it GNU tar strips a leading '/' before the check sees it.
+# -P makes tar list member names as stored, so that the check does not depend on a tar's defaults.
 # Git Bash on current windows-2025 runner images has no unzip; Windows ships bsdtar (System32\tar.exe),
 # which reads zip archives, lists the names as stored and ends its lines with CR LF.
 wintar=
@@ -99,24 +99,29 @@ elif [[ $ext == zip ]]; then
 else
 	names=$(tar -tzPf "$archive") || die "cannot list ${file}"
 fi
-found=0
+found=0 member=
 while IFS= read -r name; do
 	case $name in
 	/* | [A-Za-z]:* | *\\* | .. | ../* | */.. | */../*) die "unsafe path in ${file}: refusing to install" ;;
-	"$exe") found=1 ;;
+	"$exe" | "$exe"/*) found=$((found + 1)) member=$name ;;
 	esac
 done <<<"$names"
-[[ $found == 1 ]] || die "${file} does not contain ${exe}"
+# tar extracts every member of that name and everything below it, one after the other.
+[[ $found == 1 && $member == "$exe" ]] || die "${file} does not contain exactly one ${exe}"
 
+# At most max bytes are kept: head stops one byte later, and the size check then refuses the file.
+# tar.exe writes the whole member first, and may write a link instead of a file.
+max=268435456
 if [[ -n $wintar ]]; then
 	mkdir "$work/zip" && "$wintar" -xf "$archive" -C "$work/zip" "$exe" && mv -f "$work/zip/$exe" "$work/$exe" ||
 		die "cannot extract ${exe}"
 elif [[ $ext == zip ]]; then
-	unzip -p "$archive" "$exe" >"$work/$exe" || die "cannot extract ${exe}"
+	unzip -p "$archive" "$exe" | head -c "$((max + 1))" >"$work/$exe" || die "cannot extract ${exe} (at most ${max} bytes)"
 else
-	tar -xzOf "$archive" "$exe" >"$work/$exe" || die "cannot extract ${exe}"
+	tar -xzOf "$archive" "$exe" | head -c "$((max + 1))" >"$work/$exe" || die "cannot extract ${exe} (at most ${max} bytes)"
 fi
-[[ -s $work/$exe ]] || die "${exe} in ${file} is empty or not a regular file"
+[[ -f $work/$exe && ! -L $work/$exe && -s $work/$exe ]] || die "${exe} in ${file} is empty or not a regular file"
+[[ $(wc -c <"$work/$exe") -le $max ]] || die "${exe} in ${file} is larger than ${max} bytes"
 
 mkdir -p "$root/bin"
 chmod 0755 "$work/$exe"

@@ -55,11 +55,30 @@ cp "$action/install.sh" "$copy/install.sh" || {
 # Fixtures. Every archive is listed in checksums.txt with its true digest, except v1.0.1, whose served
 # file differs from the listed one in its last byte. Each unsafe archive has exactly one unsafe member,
 # so that each pattern of install.sh is tested on its own: v1.0.2 a '..' member, v1.0.3 an absolute
-# member, v1.0.4 (zip only) a Windows drive-letter member.
+# member, v1.0.4 (zip only) a Windows drive-letter member. In v1.0.5 to v1.0.8 the binary's own member is
+# wrong: a symbolic link to a file that exists, a hard link, listed twice, also a directory. In v1.0.9 it
+# is one byte above the size limit of install.sh.
+printf 'link target\n' >"$work/link-target"
 cat >"$work/fixtures.py" <<'PY'
-import hashlib, io, os, sys, tarfile, zipfile
-assets, sums, escape = sys.argv[1:4]
+import hashlib, io, os, stat, sys, tarfile, zipfile
+assets, sums, escape, target = sys.argv[1:5]
 binary = b"#!/bin/sh\necho secruna-fake\n"
+big = bytes((256 << 20) + 1)
+def tgz_link(kind, linkname):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        info = tarfile.TarInfo("LICENSE"); info.size = 2
+        t.addfile(info, io.BytesIO(b"x\n"))
+        info = tarfile.TarInfo("secruna"); info.type = kind; info.linkname = linkname
+        t.addfile(info)
+    return buf.getvalue()
+def zipped_link(linkname):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        info = zipfile.ZipInfo("secruna.exe", (1980, 1, 1, 0, 0, 0))
+        info.create_system = 3; info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        z.writestr(info, linkname)
+    return buf.getvalue()
 def tgz(members):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
@@ -71,7 +90,7 @@ def zipped(members):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name, data in members:
-            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data)
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 archives = [
     ("1.0.0", "secruna_1.0.0_linux_amd64.tar.gz", tgz([("secruna", binary), ("LICENSE", b"x\n")])),
@@ -82,6 +101,13 @@ archives = [
     ("1.0.3", "secruna_1.0.3_linux_amd64.tar.gz", tgz([(escape + "-abs-tar", b"x\n"), ("secruna", binary)])),
     ("1.0.3", "secruna_1.0.3_windows_amd64.zip", zipped([(escape + "-abs-zip", b"x\n"), ("secruna.exe", binary)])),
     ("1.0.4", "secruna_1.0.4_windows_amd64.zip", zipped([("C:/escape-drive-zip", b"x\n"), ("secruna.exe", binary)])),
+    ("1.0.5", "secruna_1.0.5_linux_amd64.tar.gz", tgz_link(tarfile.SYMTYPE, target)),
+    ("1.0.5", "secruna_1.0.5_windows_amd64.zip", zipped_link(target)),
+    ("1.0.6", "secruna_1.0.6_linux_amd64.tar.gz", tgz_link(tarfile.LNKTYPE, "LICENSE")),
+    ("1.0.7", "secruna_1.0.7_linux_amd64.tar.gz", tgz([("secruna", binary), ("secruna", binary)])),
+    ("1.0.8", "secruna_1.0.8_linux_amd64.tar.gz", tgz([("secruna", binary), ("secruna/x", b"x\n")])),
+    ("1.0.9", "secruna_1.0.9_linux_amd64.tar.gz", tgz([("secruna", big)])),
+    ("1.0.9", "secruna_1.0.9_windows_amd64.zip", zipped([("secruna.exe", big)])),
 ]
 lines = ["# test checksums\n"]
 for version, name, data in archives:
@@ -94,7 +120,7 @@ for version, name, data in archives:
 with open(sums, "w") as f:
     f.writelines(lines)
 PY
-python3 -I "$work/fixtures.py" "$assets" "$copy/checksums.txt" "$work/escape"
+python3 -I "$work/fixtures.py" "$assets" "$copy/checksums.txt" "$work/escape" "$work/link-target"
 
 # A self-signed certificate for 127.0.0.1, valid for one day.
 cat >"$work/cert.cnf" <<'CNF'
@@ -274,7 +300,7 @@ check "traversal: no file written outside the target" [ -z "$(find "$work" -name
 # 7. Injection through the version input is refused as an invalid version; no injected command runs.
 injected=0
 for version in "1.0.0; echo pwned" "1.0.0; touch $work/pwned" "\$(touch $work/pwned)" \
-	"\`touch $work/pwned\`" $'1.0.0\ntouch '"$work/pwned" "1.0.0 && touch $work/pwned" "../1.0.0" ""; do
+	"\`touch $work/pwned\`" $'1.0.0\ntouch '"$work/pwned" "1.0.0 && touch $work/pwned" "../1.0.0" "1.0.0+build.1" ""; do
 	injected=$((injected + 1))
 	run_case "inject-$injected" "$version"
 	check "injection $injected: refused" [ "$status" -ne 0 ]
@@ -283,13 +309,17 @@ for version in "1.0.0; echo pwned" "1.0.0; touch $work/pwned" "\$(touch $work/pw
 	check "injection $injected: no echo of the input" [ "$(grep -c pwned "$out")" = 0 ]
 done
 check "injection: no injected command ran" [ ! -e "$work/pwned" ]
+run_case prerelease 1.0.0-rc.1
+check "pre-release version: valid, but not listed" grep -qF -- "version 1.0.0-rc.1 is not listed" "$out"
 
 # 8. Without SECRUNA_ACTION_TEST=1 the download base override is ignored: the script goes to
 # github.com (through an unreachable proxy, so that the test uses no network) and the fake release
-# host receives nothing.
+# host receives nothing. NO_PROXY exempts 127.0.0.1 from that proxy, so a request to the fake host
+# would reach it and be counted: without it the dead proxy would swallow such a request as well, and
+# the "not contacted" check could not fail.
 for flag in "" 0 true yes; do
 	run_case "production-$flag" 1.0.0 SECRUNA_ACTION_TEST="$flag" \
-		HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
+		HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 	check "production (SECRUNA_ACTION_TEST='$flag'): refused" [ "$status" -ne 0 ]
 	check "production (SECRUNA_ACTION_TEST='$flag'): local server not contacted" [ "$requests" -eq 0 ]
 	check "production (SECRUNA_ACTION_TEST='$flag'): uses the release URL" grep -qF -- \
@@ -315,6 +345,65 @@ check "unknown RUNNER_ARCH: refused" [ "$status" -ne 0 ]
 run_case nopath 1.0.0 GITHUB_PATH=
 check "missing GITHUB_PATH: refused" [ "$status" -ne 0 ]
 check "missing GITHUB_PATH: no download" [ "$requests" -eq 0 ]
+
+# 10. The binary's own member must be one regular file of at most 256 MiB.
+for spec in "symlink 1.0.5 Linux" "hardlink 1.0.6 Linux" "twice 1.0.7 Linux" "directory 1.0.8 Linux" \
+	"oversize-tar 1.0.9 Linux" "oversize-zip 1.0.9 Windows"; do
+	read -r kind version os <<<"$spec"
+	run_case "member-$kind" "$version" RUNNER_OS="$os"
+	check "member $kind: downloaded" [ "$requests" -eq 1 ]
+	check "member $kind: refused" [ "$status" -ne 0 ]
+	check "member $kind: GITHUB_PATH unchanged" [ ! -s "$path_file" ]
+	check "member $kind: no binary" [ ! -e "$runner_temp/secruna/bin" ]
+done
+
+# 11. Windows without unzip: install.sh reads the zip with System32\tar.exe. PATH holds wrappers of the
+# tools it needs and no unzip; stand-ins for cygpath and tar.exe (CR LF line ends, links extracted as
+# links) show the branch's logic, not the behaviour of the real tar.exe.
+nounzip="$work/nounzip"
+system32="$work/winroot/System32"
+mkdir -p "$nounzip" "$system32"
+for tool in awk bash chmod cp curl dirname head mkdir mktemp mv rm sha256sum shasum wc; do
+	real=$(PATH="$run_path" command -v "$tool") || continue
+	printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" >"$nounzip/$tool"
+done
+printf '#!/bin/sh\nprintf "%%s\\n" "$2"\n' >"$nounzip/cygpath"
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$work/wintar.py" >"$system32/tar.exe"
+chmod +x "$nounzip"/* "$system32/tar.exe"
+cat >"$work/wintar.py" <<'PY'
+import os, stat, sys, zipfile
+mode, archive = sys.argv[1:3]
+with zipfile.ZipFile(archive) as z:
+    if mode == "-tf":
+        for name in z.namelist():
+            sys.stdout.write(name + "\r\n")
+    elif mode == "-xf" and sys.argv[3] == "-C" and len(sys.argv) == 6:
+        info = z.getinfo(sys.argv[5])
+        path = os.path.join(sys.argv[4], info.filename)
+        if stat.S_ISLNK(info.external_attr >> 16):
+            os.symlink(z.read(info).decode(), path)
+        else:
+            with open(path, "wb") as f:
+                f.write(z.read(info))
+    else:
+        sys.exit("tar.exe stand-in: unexpected arguments")
+PY
+run_case wintar 1.0.0 RUNNER_OS=Windows PATH="$nounzip" SYSTEMROOT="$work/winroot"
+check "tar.exe: exit 0" [ "$status" -eq 0 ]
+check "tar.exe: the binary is the archive's" cmp -s "$runner_temp/secruna/bin/secruna.exe" <(printf '#!/bin/sh\necho secruna-fake\n')
+check "tar.exe: GITHUB_PATH has the bin directory" [ "$(cat "$path_file")" = "$runner_temp/secruna/bin" ]
+for spec in "traversal 1.0.2" "symlink 1.0.5" "oversize 1.0.9"; do
+	read -r kind version <<<"$spec"
+	run_case "wintar-$kind" "$version" RUNNER_OS=Windows PATH="$nounzip" SYSTEMROOT="$work/winroot"
+	check "tar.exe $kind: downloaded" [ "$requests" -eq 1 ]
+	check "tar.exe $kind: refused" [ "$status" -ne 0 ]
+	check "tar.exe $kind: GITHUB_PATH unchanged" [ ! -s "$path_file" ]
+	check "tar.exe $kind: no binary" [ ! -e "$runner_temp/secruna/bin" ]
+done
+run_case nozip 1.0.0 RUNNER_OS=Windows PATH="$nounzip"
+check "neither unzip nor tar.exe: refused" [ "$status" -ne 0 ]
+check "neither unzip nor tar.exe: says so" grep -qF -- "neither unzip nor" "$out"
+check "neither unzip nor tar.exe: GITHUB_PATH unchanged" [ ! -s "$path_file" ]
 
 if [[ $failed -ne 0 ]]; then
 	printf 'install_test: FAILED\n'
