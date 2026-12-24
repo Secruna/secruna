@@ -131,8 +131,8 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   `off` stays in `config.yaml` but is ignored with a warning, and applies again when the organisation returns to
   `user_choice`. `secruna scan --staged` sends nothing, as before. `secruna status` shows
   `enforced by your organisation`.
-- Guard required: `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with
-  `Guard is required by your organisation <org>` and change no file; `secruna guard pause --end` still works.
+- Guard required: `secruna guard pause` exits 2 with `Guard is required by your organisation <org>` and changes
+  no file; `secruna guard pause --end` still works. This build does not yet offer `secruna guard remove`.
   The login wizard installs Guard for every detected client without asking only on a device that already holds
   a verified membership. On a first enrolment the membership arrives with the first `secruna sync`, after the
   wizard, so the wizard asks as usual and the requirement applies from that sync on.
@@ -140,7 +140,7 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   replaced, the other copy, checked again, keeps the last verified settings in force.
 - If neither copy can be verified, no setting is taken from them, and neither enforcement nor an opt-out is
   assumed: `secruna scan` (without `--upload`) writes its outputs, sends nothing and exits 2;
-  `secruna guard remove` and `secruna guard pause` exit 2; `secruna config` and `secruna status` exit 3, until
+  `secruna guard pause` exits 2; `secruna config` and `secruna status` exit 3, until
   `secruna sync` has fetched a membership that verifies. Meanwhile the device-state report that `secruna sync`
   sends to Control leaves the upload setting out (not assessed).
 
@@ -165,9 +165,19 @@ secruna status --format json
 ```
 
 `status` defaults to table output; JSON has schema `secruna.status/v1`. On an enrolled device it reports the
-upload mode and source, last recorded attempt (`sent`, `queued` or `failed`) and queued count. Sources currently
-read by the CLI are `default`, `user` and `unreadable`; the format also defines `organisation` and `managed`,
-whose configuration sources are not yet connected in this build. Unavailable queue state is `not assessed`.
+upload mode and source, last recorded attempt (`sent`, `queued` or `failed`) and queued count. An unreadable
+queue is `not assessed`. The upload setting is reported as follows:
+
+| Source | Mode in JSON | Table output |
+|---|---|---|
+| `default` | `on` | `on (default)` |
+| `user` | `on` | `on (your setting)` |
+| `user` | `off` | `off (your setting)` |
+| `organisation` | `enforced` | `enforced by your organisation` |
+
+If `config.yaml` cannot be read, `status` exits 3 and prints no report. The format also defines the source `managed`.
+In this build only `secruna config` applies the `lock_settings` of a managed configuration; `secruna scan` and
+`secruna status` do not read it, so an `off` stored before the lock still turns automatic upload off.
 
 The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
 (`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;
