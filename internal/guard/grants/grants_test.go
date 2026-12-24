@@ -6,6 +6,7 @@ package grants_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,6 +75,16 @@ func fingerprint(t *testing.T, a action.Action) string {
 }
 
 const rule = "org/prod-deploy"
+
+// marshal encodes a record as the store writes it.
+func marshal(t *testing.T, rec grants.Record) []byte {
+	t.Helper()
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
 
 // approved creates a pending decision for (f, rule) and approves it.
 func approved(t *testing.T, s grants.Store, f string) string {
@@ -459,15 +470,13 @@ func FuzzPendingRecord(f *testing.F) {
 	f.Add([]byte(`{"decision_ref":"d_abc123","action_fingerprint":"sha256:aa","rule_id":"r","expires_at":"2026-11-20T09:05:00Z"}`))
 	f.Add([]byte(`{"decision_ref":"d_abc123","grant_key":"../../x","action_fingerprint":"a","rule_id":"r","created_at":"2026-11-20T09:00:00Z","expires_at":"2999-01-01T00:00:00Z"}`))
 	f.Add([]byte(`{not json`))
+	// One home for all inputs, emptied before each: a directory per input dominates the run time.
+	s := grants.Store{Home: f.TempDir(), Now: t0}
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		s, _, _ := newStore(t)
-		dir := filepath.Join(s.Home, "state", "grants", "pending")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := os.RemoveAll(filepath.Join(s.Home, "state")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "d_abc123.json"), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writePending(t, s, string(raw))
 		rec, err := s.Pending(t.Context(), "d_abc123")
 		if err != nil {
 			return
