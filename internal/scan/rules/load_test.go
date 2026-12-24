@@ -140,13 +140,14 @@ func TestParseRejects(t *testing.T) {
 		name    string
 		in      []byte
 		problem *schema.Problem // expected among the problems, when the fault is a schema fault
-		detail  string          // required member pointer in the diagnostic
+		detail  string          // text of the diagnostic: a required member pointer or a line
 		wantErr error
 	}{
 		{
 			name:    "unknown top-level key",
 			in:      edit("version: 1\n", "version: 1\ncolour: red\n"),
 			problem: &schema.Problem{Pointer: "/colour", Keyword: "additionalProperties"},
+			detail:  "at line 6:",
 		},
 		{
 			name:    "missing asi",
@@ -165,12 +166,29 @@ func TestParseRejects(t *testing.T) {
 			in:      edit("  location: value\n", "  location: value\n  colour: red\n"),
 			problem: &schema.Problem{Pointer: "/report/colour", Keyword: "additionalProperties"},
 		},
+		{
+			name:    "empty clause",
+			in:      edit("      - { value: \"\", type: string }\n      - { value: \"\", secret: true }\n", "      []\n"),
+			problem: &schema.Problem{Pointer: "/match/where/all_of", Keyword: "minItems"},
+		},
 		{name: "empty", in: nil, wantErr: ErrNotYAML},
 		{name: "not yaml", in: []byte("id: [unclosed\n"), wantErr: ErrNotYAML},
 		{name: "two documents", in: []byte(valid + "---\nid: SCN-502\n"), wantErr: ErrNotYAML},
 		{name: "non-string key", in: []byte("1: one\n"), wantErr: ErrNotYAML},
 		{name: "duplicate key", in: []byte("id: SCN-501\n" + valid), wantErr: ErrNotYAML},
 		{name: "too large", in: bytes.Repeat([]byte("#"), MaxRuleSize+1), wantErr: ErrTooLarge},
+		{name: "too deep", in: []byte("a: " + strings.Repeat("[", maxRuleDepth) + strings.Repeat("]", maxRuleDepth)), wantErr: ErrTooDeep},
+		{name: "alias of itself", in: []byte("a: &a [*a]\n"), wantErr: ErrTooDeep},
+		{
+			name:    "aliased text expands beyond the limit",
+			in:      []byte("a: &a " + strings.Repeat("x", 32<<10) + "\nb: [" + strings.Repeat("*a,", 64) + "]\n"),
+			wantErr: ErrTooLarge,
+		},
+		{
+			name:    "nested aliases expand beyond the limit",
+			in:      aliasBomb(),
+			wantErr: ErrTooLarge,
+		},
 	}
 
 	for _, tc := range tests {
@@ -205,6 +223,91 @@ func TestParseRejects(t *testing.T) {
 
 			t.Logf("rejected: %v", err)
 		})
+	}
+}
+
+// aliasBomb is a small document of 9 levels, each ten aliases of the one below:
+// 10^9 nodes when expanded.
+func aliasBomb() []byte {
+	var sb strings.Builder
+	sb.WriteString("l0: &l0 x\n")
+	for i := 1; i <= 9; i++ {
+		_, _ = fmt.Fprintf(&sb, "l%d: &l%d [%s]\n", i, i, strings.Repeat(fmt.Sprintf("*l%d,", i-1), 10))
+	}
+
+	return []byte(sb.String())
+}
+
+// TestParseLimitsAdmitRules: the limits on depth and expansion refuse no rule
+// that is within MaxRuleSize and holds no excessive alias.
+func TestParseLimitsAdmitRules(t *testing.T) {
+	t.Parallel()
+
+	valid := string(readFile(t, filepath.Join("testdata", "examples", "SCN-501.yaml")))
+
+	aliased := strings.Replace(valid, "server: { from: \"path:/name\", upload: true }", "server: &e { from: \"path:/name\", upload: true }\n    again: *e", 1)
+
+	r, err := Parse([]byte(aliased))
+	if err != nil {
+		t.Fatalf("a rule with a few aliases: %v", err)
+	}
+
+	if diff := cmp.Diff(r.Report.Evidence["server"], r.Report.Evidence["again"]); diff != "" {
+		t.Fatalf("aliased evidence (-anchor +alias):\n%s", diff)
+	}
+
+	// Many short nodes, no alias.
+	dense := []byte("a: [" + strings.Repeat("a,", (MaxRuleSize-8)/2) + "]\n")
+	if _, err := toJSON(dense); err != nil {
+		t.Fatalf("a file within MaxRuleSize and without an alias: %v", err)
+	}
+}
+
+// TestParseFaultLines: a schema fault names the line of the faulty member of
+// the YAML file, also below lists and aliases; a fault of the whole document
+// has no line. No line depends on the order of the problems.
+func TestParseFaultLines(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, in, want string }{
+		{"two members", "schema: secruna.rule/v1\n\nid: 7\n# note\nversion: x\n", "at line 3, 5: "},
+		{"list item", "asi:\n  - ASI01\n  - 7\n", "at line 3: "},
+		{"escaped key", "id: SCN-501\n\"a/b~c\": 1\n", "at line 2: "},
+		{"inside an alias", "tags: &t\n  - 7\nasi: *t\n", "at line 2: "},
+	} {
+		_, err := Parse([]byte(tc.in))
+
+		var verr *schema.ValidationError
+		if !errors.As(err, &verr) {
+			t.Fatalf("%s: error = %v, want a schema fault", tc.name, err)
+		}
+
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want %q in it", tc.name, err, tc.want)
+		}
+	}
+
+	valid := string(readFile(t, filepath.Join("testdata", "examples", "SCN-501.yaml")))
+	if _, err := Parse([]byte(strings.Replace(valid, "asi: [ASI03]\n", "", 1))); err == nil || strings.Contains(err.Error(), "at line") {
+		t.Errorf("missing member: error = %v, want a fault without a line", err)
+	}
+}
+
+// TestCatalogueIDIsFileName: a built-in rule whose id differs from its file
+// name fails the whole load, so that two files cannot hold one id.
+func TestCatalogueIDIsFileName(t *testing.T) {
+	t.Parallel()
+
+	src := readFile(t, filepath.Join("testdata", "examples", "SCN-501.yaml"))
+	c := &Catalogue{fsys: fstest.MapFS{"SCN-501.yaml": {Data: src}, "SCN-502.yaml": {Data: src}}}
+
+	got, err := c.Rules()
+	if !errors.Is(err, errFileName) || got != nil {
+		t.Fatalf("Rules = %d rules, %v; want none and %v", len(got), err, errFileName)
+	}
+
+	if !strings.Contains(err.Error(), "SCN-502.yaml") {
+		t.Fatalf("error %q does not name the file", err)
 	}
 }
 
