@@ -70,6 +70,9 @@ func entryExamples() []struct {
 		{"entry after fence", "```\n- Example.\n```\n- A change.", true},
 		{"longer closing fence", "~~~\n- Example.\n~~~~\n- A change.", true},
 		{"headings and links in fence", "```\n## Example\n[x]: example\n```\n- A change.", true},
+		{"entry after a link definition", "[x]: https://example.com\n- A change.", false},
+		{"entry after a label with prose", "[x]: more than one word\n- A change.", true},
+		{"label with prose between entries", "- A change.\n[x]: more than one word\n- Last change.", true},
 	}
 }
 
@@ -262,6 +265,24 @@ func TestCutFirstRelease(t *testing.T) {
 	}
 
 	expect(t, changelog.Check(got, "ee/v", "ee/v0.1.0"), "")
+}
+
+// Text between the Unreleased heading and its first level-3 heading describes
+// the release: the cut moves it with the entries and leaves Unreleased empty.
+func TestCutMovesTextBeforeTheFirstHeading(t *testing.T) {
+	t.Parallel()
+
+	content := replace(t, "## [Unreleased]\n", "## [Unreleased]\n\nA summary.\n")
+
+	got, err := changelog.Cut([]byte(content), "v", "1.3.0", "2026-12-13")
+	if err != nil {
+		t.Fatalf("Cut: %v", err)
+	}
+
+	want := "## [Unreleased]\n\n## [1.3.0] - 2026-12-13\n\nA summary.\n\n### Added\n\n- Feature C.\n"
+	if !strings.Contains(string(got), want) {
+		t.Fatalf("after the cut:\n%s\nwant it to contain:\n%s", got, want)
+	}
 }
 
 func TestCutRefuses(t *testing.T) {
