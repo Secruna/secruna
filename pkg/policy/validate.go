@@ -29,10 +29,10 @@ type Input struct {
 // CheckOptions are what Validate knows beyond the documents.
 type CheckOptions struct {
 	Checks   ValidateOptions // the options of the semantic checks; Today and Control are read by lint too
-	Merge    MergeOptions
-	Builtin  *Document     // the built-in layer the embedded tests run with; nil is none
-	Enrolled bool          // the device is enrolled in Control (POL-W022)
-	Notes    []CompileNote // compile notes for POL-I002 (guard validate --compile)
+	Merge    MergeOptions    // RepoTrusted is ignored: every supplied document is validated
+	Builtin  *Document       // the built-in layer the embedded tests run with; nil is none
+	Enrolled bool            // the device is enrolled in Control (POL-W022)
+	Notes    []CompileNote   // compile notes for POL-I002 (guard validate --compile)
 }
 
 // Result is what guard validate prints (ux §2.4) and its exit code.
@@ -73,6 +73,12 @@ func Validate(docs []Input, opt CheckOptions) Result {
 			var pe *Error
 			if errors.As(err, &pe) {
 				diags = append(diags, pe.Diagnostics...)
+			} else {
+				message := "cannot parse: policy document could not be read"
+				if errors.Is(err, ErrUnknownLayer) {
+					message = "cannot parse: unknown policy layer"
+				}
+				diags = append(diags, Diagnostic{File: in.File, Line: 1, Column: 1, Code: CodeParse, Message: message})
 			}
 
 			continue
@@ -98,7 +104,11 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	sortDiagnostics(diags)
 
 	stages := []string{StageSchema}
-	e := Merge(sources, opt.Merge)
+	// Validation inspects the supplied sources before trust is granted. This local merge
+	// neither grants trust nor changes which documents runtime evaluation accepts.
+	mergeOpt := opt.Merge
+	mergeOpt.RepoTrusted = true
+	e := Merge(sources, mergeOpt)
 
 	// stage records that a stage ran and appends its messages, sorted, after those of the
 	// stages before it, so that the order of the stages is visible in Diagnostics.
@@ -118,7 +128,7 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	var failures []Diagnostic
 
 	for i, layer := range e.Layers {
-		if layer.Layer == LayerBuiltin {
+		if layer.Layer == LayerBuiltin || len(layer.Doc.Tests) == 0 {
 			continue
 		}
 
