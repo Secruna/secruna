@@ -521,7 +521,7 @@ func TestR3PkgImportsNoInternalNetHTTPOsExecDatabaseSQLOrUnlistedModule(t *testi
 	})
 
 	// No package under pkg/: R3 checked nothing, which is no pass. SEC-7 has no pkg/sign either.
-	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7")
+	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7", "SEC-19")
 
 	// A file behind a sabotage tag (sabotage_*) is checked in a graph loaded with the tag.
 	if out := violates(t, "r3-sabotage-tag", "R3", b+"os/exec on "); !strings.Contains(out, " with tags sabotage_x") {
@@ -607,8 +607,10 @@ func TestR5ScanReachesNetworkOnlyThroughGithubIntrospectFeed(t *testing.T) {
 		// A sub-package of an exempt package has the importers of its package.
 		"r5-importer-subpackage": scan + "report -> " + scan + "github/ghsim, which only " + scan +
 			"engine may import (tech-stack.md §3.1) on ",
-		"no-scan": "no package of " + scan + "* in the import graph",
 	})
+
+	// Without internal/scan, SEC-19 checks no renderer file either, which is not a pass.
+	violates(t, "no-scan", "R5", "no package of "+scan+"* in the import graph", "SEC-19")
 }
 
 // Rule R5 (b) lets the test variant of the Scan v0.2 acceptance package, and nothing else outside the scan engine,

@@ -2,7 +2,5 @@ R5 (b): test code is in scope; a test of report imports internal/scan/feed, and 
 exemptImporters.
 -- internal/scan/report/report.go --
 package report
--- internal/scan/report/safewriter.go --
-package report
 -- internal/scan/report/report_test.go --
 package report; import ("testing"; _ "github.com/secruna/secruna/internal/scan/feed"); func TestReport(*testing.T) {}

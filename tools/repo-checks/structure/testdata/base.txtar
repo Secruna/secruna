@@ -3,7 +3,8 @@ reference to the platform repository (R1), pkg/a importing a listed third-party 
 target generated names the generated set of rule R10, none of which exists. Each other archive is an overlay on it;
 an empty entry removes a file. For R4 and R5 it takes each allowed route to the network: the hook through
 controlclient, engine and cli through feed, engine through introspect and (in an external test) github, github
-through its sub-package ghsim; discover imports net/url, a standard package that does not import net.
+through its sub-package ghsim; discover imports net/url, a standard package that does not import net. For SEC-19 a
+renderer file of internal/scan/report and the wrapper, which hands the output to Detect of pkg/secrets.
 -- go.mod --
 module github.com/secruna/secruna
 
@@ -62,3 +63,15 @@ gen:
 
 generated: gen
 	@git diff --exit-code -- '*.gen.go' docs/rules THIRD_PARTY_NOTICES
+-- internal/scan/report/render.go --
+package report
+-- internal/scan/report/safewriter.go --
+package report
+
+import "github.com/secruna/secruna/pkg/secrets"
+
+func Clean(data []byte) bool { return len(secrets.Detect(string(data), "")) == 0 }
+-- pkg/secrets/secrets.go --
+package secrets
+
+func Detect(value, keyName string) []string { return nil }

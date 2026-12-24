@@ -30,25 +30,32 @@ const CodeSecretRedactedLate = "secret_redacted_late"
 // output held text that looks like a secret. Nothing is written then.
 var ErrLateRedaction = errors.New("report: secret redacted late")
 
+// MaxOutputBytes is the default limit of one output: a larger one is not
+// scanned and not written (fail closed). The wrapper holds about three copies
+// of the bytes while it scans them.
+const MaxOutputBytes = 256 << 20
+
 // Output is one serialised output on its way to a file or a stream.
 type Output struct {
-	Format   string           // the output format: json, sarif, md, table, diagnostics, …; never empty
+	Format   string           // the output format: json, sarif, md, table, diagnostics, …; an empty one is refused with ErrWrite
 	Data     []byte           // the serialised bytes
-	Findings []schema.Finding // the findings of the result, read only to name the rule of a late redaction
+	Findings []schema.Finding // optional: the findings of the result, read only to name the rule of a late redaction
 }
 
-// SafeWriter is the last line of defence of scan-engine §5.4 step 5 and
-// is to be the only writer of scan output: every renderer and every
-// diagnostic sink hands its serialised bytes to it (the structure rule SEC-19
-// of tools/repo-checks refuses another write path in this package and in
-// internal/scan/sarif). One bypass is recorded debt, not yet closed: WriteJSON
-// in json.go writes the JSON result without this wrapper, and the
-// rule's ok line names it. Before the bytes are written they are scanned with
-// secrets.Detect; each hit is replaced by <redacted:pattern> and reported as
-// a diagnostic secret_redacted_late that names the output format, the pattern
-// and, where a finding holds the text, its rule. Bytes without a hit are
-// written unchanged. No provider is asked whether a hit is a real secret
-// (FR-1.8): the wording is "looks like".
+// SafeWriter is the last line of defence of scan-engine §5.4 step 5, meant
+// to be the only writer of scan output. That is not yet so: WriteJSON in
+// json.go writes the JSON result without this wrapper (recorded debt). The
+// structure rule SEC-19 of tools/repo-checks lets only tests call it. The rule
+// reads the syntax only: in this package and in internal/scan/sarif it refuses
+// the standard streams, the file functions of os, fmt.Print*, and fmt, io and
+// encoding/json writes to anything but a local buffer, but not a method Write
+// on a writer that a renderer is handed. Before the bytes are written they are
+// scanned with secrets.Detect; each hit is replaced by <redacted:pattern> and
+// reported as a diagnostic secret_redacted_late that names the output format,
+// the pattern and, where a finding holds the text, its rule. The diagnostics
+// are returned and emitted (Warn). Bytes without a hit are written unchanged.
+// No provider is asked whether a hit is a real secret (FR-1.8): the wording is
+// "looks like".
 //
 // A document that is valid JSON is scanned one string token at a time, each
 // value with the member name that holds it as key name (secrets.Detect), so
@@ -59,11 +66,43 @@ type Output struct {
 type SafeWriter struct {
 	Stdout, Stderr io.Writer // nil selects the standard stream of the process
 	// StrictLate is the test flag strict-late: a late redaction is the error
-	// ErrLateRedaction and nothing is written. The rule test runner
-	// (scan-engine §4.14) and the redaction corpus test (§13.5) are to
-	// write every output through a SafeWriter with this field set, and to
-	// fail the case on errors.Is(err, ErrLateRedaction).
+	// ErrLateRedaction, which counts the spans, and nothing is written, on
+	// each of the three write paths; the diagnostics are returned, one per
+	// span. The rule test runner (scan-engine §4.14) writes its outputs with
+	// this field set and fails the case on the error; the redaction corpus
+	// test (§13.5) fails on any secret_redacted_late of the built binary.
 	StrictLate bool
+	// Warn receives each secret_redacted_late of a write that succeeded
+	// without StrictLate. When it is nil, a caller that set Stderr prints the
+	// returned diagnostics itself, in its own form; with Stderr nil as well,
+	// each is one line "warning: <code>: <message>" on the standard error
+	// stream of the process, so that a caller that checks only the error
+	// still leaves a trace. A diagnostic never holds the redacted text.
+	Warn func(schema.Diagnostic)
+	// Limit is the largest output in bytes; 0 selects MaxOutputBytes.
+	Limit int
+}
+
+func (w SafeWriter) limit() int { return cmp.Or(w.Limit, MaxOutputBytes) }
+
+// emit hands each diagnostic to Warn, or, when the caller set neither Warn
+// nor Stderr, writes it to the standard error stream of the process. A failed
+// warning is no error of the output, which is written already and holds no
+// secret.
+func (w SafeWriter) emit(diags []schema.Diagnostic) {
+	for _, d := range diags {
+		switch {
+		case w.Warn != nil:
+			w.Warn(d)
+		case w.Stderr == nil:
+			line := "warning: " + d.Code + ": " + d.Message
+			if d.RuleID != "" {
+				line += " (rule " + d.RuleID + ")"
+			}
+
+			_, _ = io.WriteString(os.Stderr, line+"\n")
+		}
+	}
 }
 
 // ToStdout writes out to the standard output. It returns one diagnostic per
@@ -86,7 +125,13 @@ func (w SafeWriter) ToFile(ctx context.Context, path string, out Output) ([]sche
 		return diags, err
 	}
 
-	return diags, writeAtomic(path, data)
+	if err := writeAtomic(path, data); err != nil {
+		return diags, err
+	}
+
+	w.emit(diags)
+
+	return diags, nil
 }
 
 func (w SafeWriter) stream(ctx context.Context, dst io.Writer, out Output) ([]schema.Diagnostic, error) {
@@ -99,6 +144,8 @@ func (w SafeWriter) stream(ctx context.Context, dst io.Writer, out Output) ([]sc
 		return diags, fmt.Errorf("%w: write: %w", ErrWrite, cause(err))
 	}
 
+	w.emit(diags)
+
 	return diags, nil
 }
 
@@ -110,6 +157,10 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 
 	if out.Format == "" {
 		return nil, nil, fmt.Errorf("%w: the output names no format", ErrWrite)
+	}
+
+	if len(out.Data) > w.limit() {
+		return nil, nil, fmt.Errorf("%w: the %s output has %d bytes, over the limit of %d", ErrWrite, out.Format, len(out.Data), w.limit())
 	}
 
 	isJSON := json.Valid(out.Data)
@@ -127,6 +178,12 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 	last := 0
 
 	for _, m := range matches {
+		if m.Start < last || m.End < m.Start || m.End > len(out.Data) {
+			// lateMatches promises sorted, disjoint spans; anything else is
+			// not written rather than spliced wrongly.
+			return nil, nil, fmt.Errorf("%w: the late spans of the %s output overlap", ErrWrite, out.Format)
+		}
+
 		b.Write(out.Data[last:m.Start])
 		b.WriteString("<redacted:" + m.Pattern + ">")
 
@@ -251,7 +308,9 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 		}
 	}
 
-	return out
+	// Each Detect call merges its own spans and string tokens do not overlap,
+	// so this changes nothing today; it keeps the order that checked needs.
+	return mergeSpans(out)
 }
 
 // view is a normalised copy of output bytes: text[i] stands for the

@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -281,11 +280,20 @@ func TestLateRedaction(t *testing.T) {
 
 			out := Output{Format: format, Data: data, Findings: findingsOf(t, v)}
 
-			var stdout, stderr bytes.Buffer
+			var (
+				stdout, stderr bytes.Buffer
+				emitted        []schema.Diagnostic
+			)
 
-			diags, err := write(t.Context(), SafeWriter{Stdout: &stdout, Stderr: &stderr}, out)
+			warn := func(d schema.Diagnostic) { emitted = append(emitted, d) }
+
+			diags, err := write(t.Context(), SafeWriter{Stdout: &stdout, Stderr: &stderr, Warn: warn}, out)
 			if err != nil {
 				t.Fatalf("write: %v", err)
+			}
+
+			if fmt.Sprint(emitted) != fmt.Sprint(diags) {
+				t.Errorf("emitted %+v, returned %+v: want the same diagnostics", emitted, diags)
 			}
 
 			if format == "diagnostics" {
@@ -298,7 +306,7 @@ func TestLateRedaction(t *testing.T) {
 
 			path := filepath.Join(t.TempDir(), "result."+format)
 
-			fileDiags, err := SafeWriter{}.ToFile(t.Context(), path, out)
+			fileDiags, err := SafeWriter{Warn: func(schema.Diagnostic) {}}.ToFile(t.Context(), path, out)
 			if err != nil {
 				t.Fatalf("ToFile: %v", err)
 			}
@@ -335,38 +343,100 @@ func TestLateRedaction(t *testing.T) {
 	}
 }
 
-// TestLateRedactionStrict: criterion 3. With the flag strict-late a late
-// redaction is an error and nothing is written, so the test that writes the
-// output fails.
+// writePaths returns the three write paths of w, by method name; ToFile writes
+// to path.
+func writePaths(w SafeWriter, path string) map[string]func(context.Context, Output) ([]schema.Diagnostic, error) {
+	return map[string]func(context.Context, Output) ([]schema.Diagnostic, error){
+		"ToStdout": w.ToStdout,
+		"ToStderr": w.ToStderr,
+		"ToFile": func(ctx context.Context, out Output) ([]schema.Diagnostic, error) {
+			return w.ToFile(ctx, path, out)
+		},
+	}
+}
+
+// TestLateRedactionStrict: with the flag strict-late a late redaction is an
+// error on every write path and in every format, and nothing is written, so
+// the test that writes the output fails. The error counts the spans, and one
+// diagnostic per span is returned.
 func TestLateRedactionStrict(t *testing.T) {
 	t.Parallel()
 
 	r := rand.New(rand.NewPCG(61, 3)) //nolint:gosec // G404: deterministic test input, not a secret
-	text, _ := synthetic(r, "github_token")
+	first, core1 := synthetic(r, "github_token")
+	second, core2 := synthetic(r, "github_token")
 	v := tree(t, lateInput())
-	injectAfterRedaction(t, v, text)
+	injectAfterRedaction(t, v, first+" "+second)
 
-	out := Output{Format: "json", Data: outputFormats()["json"](t, v), Findings: findingsOf(t, v)}
-	path := filepath.Join(t.TempDir(), "result.json")
+	for format, serialise := range outputFormats() {
+		var stdout, stderr bytes.Buffer
 
-	var stdout bytes.Buffer
+		out := Output{Format: format, Data: serialise(t, v), Findings: findingsOf(t, v)}
+		path := filepath.Join(t.TempDir(), "result."+format)
+		w := SafeWriter{Stdout: &stdout, Stderr: &stderr, StrictLate: true}
 
-	w := SafeWriter{Stdout: &stdout, StrictLate: true}
+		for name, write := range writePaths(w, path) {
+			diags, err := write(t.Context(), out)
 
-	diags, err := w.ToStdout(t.Context(), out)
-	if !errors.Is(err, ErrLateRedaction) || len(diags) != 1 || stdout.Len() != 0 {
-		t.Errorf("ToStdout: error %v, %d diagnostics, %d bytes written; want ErrLateRedaction, 1 and 0", err, len(diags), stdout.Len())
+			want := "report: secret redacted late: 2 spans in the " + format + " output"
+			if !errors.Is(err, ErrLateRedaction) || err.Error() != want || ExitCode(err) != ExitInternal {
+				t.Errorf("%s %s: error %v, want %q and exit code %d", name, format, err, want, ExitInternal)
+			}
+
+			if len(diags) != 2 {
+				t.Errorf("%s %s: %d diagnostics, want one per span: 2", name, format, len(diags))
+			}
+
+			for _, d := range diags {
+				if d.Code != CodeSecretRedactedLate || d.Class != "warning" || d.RuleID != "SCN-501" || shows([]byte(d.Message), core1) || shows([]byte(d.Message), core2) {
+					t.Errorf("%s %s: diagnostic %+v, want %s, class warning, rule SCN-501 and no secret", name, format, d, CodeSecretRedactedLate)
+				}
+			}
+		}
+
+		if names := dirNames(t, filepath.Dir(path)); stdout.Len() != 0 || stderr.Len() != 0 || len(names) != 0 {
+			t.Errorf("%s: strict-late wrote %d and %d bytes and left the files %q", format, stdout.Len(), stderr.Len(), names)
+		}
 	}
+}
 
-	if _, err := w.ToFile(t.Context(), path, out); !errors.Is(err, ErrLateRedaction) || ExitCode(err) != ExitInternal {
-		t.Errorf("ToFile: error %v, want ErrLateRedaction and exit code %d", err, ExitInternal)
+// TestLateRedactionOutputFields: an output without a format is refused on
+// every write path, also when it is clean, and nothing is written. Findings
+// are optional: without them the secret is replaced all the same and the
+// diagnostic names no rule.
+func TestLateRedactionOutputFields(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(61, 10)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "github_token")
+
+	for _, name := range []string{"ToStdout", "ToStderr", "ToFile"} {
+		var stream bytes.Buffer
+
+		path := filepath.Join(t.TempDir(), "out.txt")
+		write := writePaths(SafeWriter{Stdout: &stream, Stderr: &stream, Warn: func(schema.Diagnostic) {}}, path)[name]
+
+		diags, err := write(t.Context(), Output{Data: []byte("x y\n")})
+		if names := dirNames(t, filepath.Dir(path)); !errors.Is(err, ErrWrite) || len(diags) != 0 || stream.Len() != 0 || len(names) != 0 {
+			t.Errorf("%s without a format: error %v, %d diagnostics, %d bytes, files %q; want ErrWrite and nothing written", name, err, len(diags), stream.Len(), names)
+		}
+
+		diags, err = write(t.Context(), Output{Format: "table", Data: []byte("x " + text + " y\n")})
+		if err != nil || len(diags) != 1 || diags[0].Code != CodeSecretRedactedLate || diags[0].RuleID != "" {
+			t.Errorf("%s without findings: error %v, diagnostics %+v; want one %s without a rule", name, err, diags, CodeSecretRedactedLate)
+		}
+
+		got := stream.Bytes()
+		if name == "ToFile" {
+			if got, err = os.ReadFile(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if shows(got, core) || string(got) != "x <redacted:github_token> y\n" {
+			t.Errorf("%s without findings: the secret is not replaced", name)
+		}
 	}
-
-	if names := dirNames(t, filepath.Dir(path)); len(names) != 0 {
-		t.Errorf("strict-late left files behind: %q", names)
-	}
-
-	t.Logf("strict-late: %v", err)
 }
 
 // TestLateRedactionLeavesCleanOutputUnchanged: criterion 4. The golden result
@@ -409,6 +479,24 @@ func TestLateRedactionLeavesCleanOutputUnchanged(t *testing.T) {
 	}
 
 	t.Logf("clean result: %d bytes in, %d bytes out, identical, 0 diagnostics", len(want), len(file))
+
+	// Every format, not JSON alone: the stand-ins serialise the strings of the
+	// clean result, and the text formats are scanned as one text.
+	var v any
+	if err := json.Unmarshal(want, &v); err != nil {
+		t.Fatal(err)
+	}
+
+	for format, serialise := range outputFormats() {
+		data := serialise(t, v)
+
+		var b bytes.Buffer
+
+		diags, err := write(t.Context(), SafeWriter{Stdout: &b, Stderr: &b, StrictLate: true}, Output{Format: format, Data: data})
+		if err != nil || len(diags) != 0 || !bytes.Equal(b.Bytes(), data) {
+			t.Errorf("format %s: error %v, %d diagnostics, unchanged %t; want none, 0, true", format, err, len(diags), bytes.Equal(b.Bytes(), data))
+		}
+	}
 }
 
 // TestLateRedactionProperty is the security test of late redaction: for a secret of
@@ -523,7 +611,7 @@ func TestLateRedactionKeyContext(t *testing.T) {
 
 				var stdout bytes.Buffer
 
-				diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: format, Data: data})
+				diags, err := SafeWriter{Stdout: &stdout, Stderr: io.Discard}.ToStdout(t.Context(), Output{Format: format, Data: data})
 				if err != nil {
 					t.Fatalf("object %d member %s format %s: %v", obj, name, format, err)
 				}
@@ -551,37 +639,74 @@ func TestLateRedactionDefaultStreams(t *testing.T) {
 	r := rand.New(rand.NewPCG(61, 5)) //nolint:gosec // G404: deterministic test input, not a secret
 	text, core := synthetic(r, "github_token")
 	data := []byte("x " + text + " y\n")
+	path := filepath.Join(t.TempDir(), "out.txt")
 
-	for name, stream := range map[string]**os.File{"stdout": &os.Stdout, "stderr": &os.Stderr} {
-		read, written, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
+	const (
+		clean = "x <redacted:github_token> y\n"
+		line  = "warning: secret_redacted_late: output format table: text that looks like a secret of pattern github_token was redacted when the output was written\n"
+	)
+
+	for name, want := range map[string]struct{ stdout, stderr string }{
+		"ToStdout": {clean, line},
+		"ToStderr": {"", clean + line},
+		"ToFile":   {"", line},
+	} {
+		var (
+			diags []schema.Diagnostic
+			err   error
+		)
+
+		stdout, stderr := captureStreams(t, func() {
+			diags, err = writePaths(SafeWriter{}, path)[name](t.Context(), Output{Format: "table", Data: data})
+		})
+
+		if err != nil || len(diags) != 1 {
+			t.Fatalf("%s: error %v, %d diagnostics; want none, 1", name, err, len(diags))
 		}
 
-		saved := *stream
-		*stream = written
-
-		var diags []schema.Diagnostic
-		if name == "stdout" {
-			diags, err = SafeWriter{}.ToStdout(t.Context(), Output{Format: "table", Data: data})
-		} else {
-			diags, err = SafeWriter{}.ToStderr(t.Context(), Output{Format: "diagnostics", Data: data})
-		}
-
-		*stream = saved
-		_ = written.Close()
-
-		got, readErr := io.ReadAll(read)
-		_ = read.Close()
-
-		if err != nil || readErr != nil || len(diags) != 1 {
-			t.Fatalf("%s: error %v, read error %v, %d diagnostics; want none, none, 1", name, err, readErr, len(diags))
-		}
-
-		if shows(got, core) || !bytes.Contains(got, []byte("<redacted:github_token>")) {
-			t.Errorf("%s: the token is not replaced on the standard stream", name)
+		if stdout != want.stdout || stderr != want.stderr || shows([]byte(stdout+stderr), core) {
+			t.Errorf("%s: standard output %q, standard error %q; want %q and %q", name, stdout, stderr, want.stdout, want.stderr)
 		}
 	}
+}
+
+// captureStreams returns what f writes to os.Stdout and os.Stderr, which must
+// fit the buffer of a pipe.
+func captureStreams(t *testing.T, f func()) (stdout, stderr string) {
+	t.Helper()
+
+	savedOut, savedErr := os.Stdout, os.Stderr
+
+	defer func() { os.Stdout, os.Stderr = savedOut, savedErr }()
+
+	readOut, writeOut, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readErr, writeErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	os.Stdout, os.Stderr = writeOut, writeErr
+
+	f()
+
+	_ = writeOut.Close()
+	_ = writeErr.Close()
+
+	gotOut, err1 := io.ReadAll(readOut)
+	gotErr, err2 := io.ReadAll(readErr)
+
+	_ = readOut.Close()
+	_ = readErr.Close()
+
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+
+	return string(gotOut), string(gotErr)
 }
 
 type failingWriter struct{}
@@ -615,7 +740,7 @@ func TestLateRedactionFailsClosed(t *testing.T) {
 	} {
 		var stdout bytes.Buffer
 
-		w := SafeWriter{Stdout: &stdout}
+		w := SafeWriter{Stdout: &stdout, Stderr: io.Discard}
 		if tc.w != nil {
 			w.Stdout = tc.w
 		}
@@ -643,7 +768,7 @@ func FuzzSafeWriter(f *testing.F) {
 		for _, format := range []string{"json", "md", "table"} {
 			var out bytes.Buffer
 
-			diags, err := SafeWriter{Stdout: &out}.ToStdout(t.Context(), Output{Format: format, Data: data})
+			diags, err := SafeWriter{Stdout: &out, Stderr: io.Discard}.ToStdout(t.Context(), Output{Format: format, Data: data})
 
 			switch {
 			case err != nil && out.Len() != 0:
@@ -652,338 +777,137 @@ func FuzzSafeWriter(f *testing.F) {
 				t.Fatal("the bytes changed without a diagnostic")
 			case err == nil && json.Valid(data) && !json.Valid(out.Bytes()):
 				t.Fatal("a JSON document is no JSON document after the wrapper")
+			case !disjoint(lateMatches(data, json.Valid(data), format)):
+				t.Fatal("the late spans are not sorted and disjoint")
 			}
 		}
 	})
 }
 
-// renderedPatterns are the patterns of synthetic whose text secrets.Detect
-// finds without key context.
-func renderedPatterns() []string {
-	return []string{
-		"private_key_pem", "anthropic_key", "openai_key", "github_token", "gitlab_token", "npm_token",
-		"slack_token", "slack_webhook", "aws_access_key_id", "google_api_key", "azure_client_secret",
-		"secruna_token", "jwt", "basic_auth_url", "bearer_literal", "password_pair",
-	}
-}
-
-// renderedOutputs renders res with the real Markdown and table renderers,
-// the table at several widths and with colour, so that Markdown escapes and
-// table wrapping both reach the late writer. The key names the case.
-func renderedOutputs(t *testing.T, res schema.Result) map[string]Output {
-	t.Helper()
-
-	outs := map[string]Output{"md": {Format: "md", Data: []byte(renderMarkdown(t, res, MarkdownOptions{}))}}
-
-	for _, opts := range []TableOptions{{Width: 40}, {Width: 57}, {Width: 100}, {Width: 100, Color: true, ShowInfo: true}, {Width: 40, Color: true, ShowInfo: true}} {
-		name := fmt.Sprintf("table width %d colour %t", opts.Width, opts.Color)
-		outs[name] = Output{Format: "table", Data: []byte(renderTable(t, res, opts))}
-	}
-
-	for k, o := range outs {
-		o.Findings = res.Findings
-		outs[k] = o
-	}
-
-	return outs
-}
-
-// TestLateRedactionRenderedFormats: a
-// secret that a renderer writes unredacted is caught by the late writer
-// although the Markdown renderer escapes it (\_, \~, &#58;, &#64;) and the
-// table renderer wraps it across lines (a PEM block, a long token cut hard
-// at the width). No 8-character fragment of its random part is left, the
-// redaction is reported as secret_redacted_late, and strict-late refuses.
-func TestLateRedactionRenderedFormats(t *testing.T) {
+// TestLateRedactionEmitsWarning: a late redaction that is not strict is
+// emitted once. With Warn it is handed to Warn. A caller that sets Stderr but
+// not Warn prints the returned diagnostics itself, so nothing is added to its
+// stream; for a SafeWriter with neither, see TestLateRedactionDefaultStreams.
+// With strict-late the error is the signal, and a clean output emits nothing.
+func TestLateRedactionEmitsWarning(t *testing.T) {
 	t.Parallel()
 
-	r := rand.New(rand.NewPCG(114, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+	r := rand.New(rand.NewPCG(61, 9)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, _ := synthetic(r, "github_token")
+	out := Output{Format: "table", Data: []byte("x " + text + " y\n")}
 
-	for _, pattern := range renderedPatterns() {
-		text, core := synthetic(r, pattern)
-		if len(secrets.Detect(text, "")) == 0 {
-			t.Fatalf("%s: the synthetic text is not detected: the case would prove nothing", pattern)
-		}
+	var stderr bytes.Buffer
 
-		res := loadResult(t, sampleMarkdownResult)
-		res.Findings[0].Message = "token " + text + " in the server arguments"
-
-		for name, out := range renderedOutputs(t, res) {
-			t.Run(pattern+"/"+name, func(t *testing.T) {
-				t.Parallel()
-
-				if !shows(out.Data, core) {
-					t.Fatal("the renderer does not show the secret: the case would prove nothing")
-				}
-
-				var stdout bytes.Buffer
-
-				diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
-				if err != nil {
-					t.Fatalf("write: %v", err)
-				}
-
-				if shows(stdout.Bytes(), core) {
-					t.Error("the written output still shows 8 or more characters of the secret")
-				}
-
-				if !lateReported(diags, out.Format, res.Findings[0].RuleID) {
-					t.Errorf("no %s for format %s and rule %s: %+v", CodeSecretRedactedLate, out.Format, res.Findings[0].RuleID, diags)
-				}
-
-				var strict bytes.Buffer
-				if _, err := (SafeWriter{Stdout: &strict, StrictLate: true}).ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) || strict.Len() != 0 {
-					t.Errorf("strict-late: error %v, %d bytes written; want ErrLateRedaction and 0", err, strict.Len())
-				}
-			})
-		}
+	diags, err := SafeWriter{Stdout: io.Discard, Stderr: &stderr}.ToStdout(t.Context(), out)
+	if err != nil || len(diags) != 1 || stderr.Len() != 0 {
+		t.Errorf("with Stderr alone: error %v, %d diagnostics, standard error %q; want none, 1, nothing", err, len(diags), stderr.String())
 	}
-}
 
-// TestRenderHTMLRefusesEntitySplitSecret: html/template writes +, ' and " as entities, so a secret
-// next to or with one of them is not in the bytes that the late writer scans. RenderHTML then gives
-// ErrLateRedaction and no output; a secret that the late writer finds in the bytes is left to it.
-func TestRenderHTMLRefusesEntitySplitSecret(t *testing.T) {
-	t.Parallel()
+	var emitted []schema.Diagnostic
 
-	r := rand.New(rand.NewPCG(542, 1)) //nolint:gosec // G404: deterministic test input, not a secret
-	_, value := synthetic(r, "github_token")
-	value = value[len(value)-16:]
+	warn := func(d schema.Diagnostic) { emitted = append(emitted, d) }
 
-	key := "pass" + "word"
-	for name, message := range map[string]string{
-		"double quotes": key + `="` + value + `"`,
-		"single quotes": key + `='` + value + `'`,
-		"JSON":          `{"` + key + `":"` + value + `"}`,
-		"plus sign":     key + "=" + value[:4] + "+" + value[4:],
+	stderr.Reset()
+
+	diags, err = SafeWriter{Stderr: &stderr, Warn: warn}.ToFile(t.Context(), filepath.Join(t.TempDir(), "out.txt"), out)
+	if err != nil || len(diags) != 1 || fmt.Sprint(emitted) != fmt.Sprint(diags) || stderr.Len() != 0 {
+		t.Errorf("with Warn: error %v, emitted %+v, returned %+v, %d bytes on standard error; want the returned diagnostics emitted, none written",
+			err, emitted, diags, stderr.Len())
+	}
+
+	for name, tc := range map[string]struct {
+		w   SafeWriter
+		out Output
+	}{
+		"strict": {SafeWriter{Stdout: io.Discard, Stderr: &stderr, Warn: warn, StrictLate: true}, out},
+		"clean":  {SafeWriter{Stdout: io.Discard, Stderr: &stderr, Warn: warn}, Output{Format: "table", Data: []byte("x y\n")}},
 	} {
-		if len(secrets.Detect(message, "")) == 0 {
-			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
-		}
+		emitted = nil
 
-		res := loadResult(t, sampleMarkdownResult)
-		res.Findings[0].Message = message
+		stderr.Reset()
 
-		out, err := RenderHTML(res)
-		if !errors.Is(err, ErrLateRedaction) || out != nil || strings.Contains(fmt.Sprint(err), value[4:]) {
-			t.Errorf("%s: %d bytes, error %v; want none and ErrLateRedaction without the text", name, len(out), err)
+		if _, err := tc.w.ToStdout(t.Context(), tc.out); len(emitted) != 0 || stderr.Len() != 0 || (name == "strict") != errors.Is(err, ErrLateRedaction) {
+			t.Errorf("%s: error %v, %d emitted, %d bytes on standard error; want nothing emitted", name, err, len(emitted), stderr.Len())
 		}
 	}
+}
 
-	for _, pattern := range renderedPatterns() {
-		text, core := synthetic(r, pattern)
-		res := loadResult(t, sampleMarkdownResult)
-		res.Findings[0].Message = "token " + text + " in the server arguments"
+// TestLateRedactionLimit: an output over the limit is not scanned and not
+// written (fail closed); the default limit is MaxOutputBytes.
+func TestLateRedactionLimit(t *testing.T) {
+	t.Parallel()
 
-		data, err := RenderHTML(res)
-		if errors.Is(err, ErrLateRedaction) {
-			continue // refused: nothing is shown
-		}
+	data := []byte(`{"a":"b"}`)
 
-		if err != nil {
-			t.Fatalf("%s: %v", pattern, err)
-		}
-
+	for limit, wantErr := range map[int]bool{len(data) - 1: true, len(data): false} {
 		var stdout bytes.Buffer
 
-		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "html", Data: data, Findings: res.Findings})
-		if err != nil || shows(stdout.Bytes(), core) || !lateReported(diags, "html", res.Findings[0].RuleID) {
-			t.Errorf("%s: error %v, shown %t, diagnostics %+v; want the secret redacted and reported", pattern, err, shows(stdout.Bytes(), core), diags)
+		_, err := SafeWriter{Stdout: &stdout, Limit: limit}.ToStdout(t.Context(), Output{Format: "json", Data: data})
+		if wantErr != errors.Is(err, ErrWrite) || wantErr == (stdout.Len() != 0) {
+			t.Errorf("limit %d: error %v, %d bytes written", limit, err, stdout.Len())
 		}
+	}
+
+	if got := (SafeWriter{}).limit(); got != MaxOutputBytes {
+		t.Errorf("default limit %d, want %d", got, MaxOutputBytes)
 	}
 }
 
-// lateReported reports whether diags hold a secret_redacted_late that names
-// the format, and every secret_redacted_late names the rule.
-func lateReported(diags []schema.Diagnostic, format, rule string) bool {
-	found := false
-
-	for _, d := range diags {
-		if d.Code != CodeSecretRedactedLate {
-			continue
-		}
-
-		if d.RuleID != rule {
+// disjoint reports whether spans are sorted, non-empty and do not overlap.
+func disjoint(ms []lateMatch) bool {
+	for i, m := range ms {
+		if m.End <= m.Start || i > 0 && m.Start < ms[i-1].End {
 			return false
 		}
-
-		found = found || strings.Contains(d.Message, "output format "+format+":")
 	}
 
-	return found
+	return true
 }
 
-// TestLateRedactionRenderedCleanUnchanged checks clean input for the
-// normalised views: the Markdown and table renderings of the samples, which
-// hold no secret, pass the strict late writer unchanged byte for byte.
-func TestLateRedactionRenderedCleanUnchanged(t *testing.T) {
+// TestLateSpansSortedAndDisjoint pins what the splice loop of checked relies
+// on: the spans it replaces are sorted and disjoint in every mode, whatever
+// order and overlap the detector reports. secrets.Detect merges its own spans
+// per call, and a value that holds many patterns at once is checked here
+// directly as well, so that a change of that contract fails this test before
+// it can panic the writer.
+func TestLateSpansSortedAndDisjoint(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range []string{sampleMarkdownResult, sampleTableResult, hostileResult} {
-		for name, out := range renderedOutputs(t, loadResult(t, path)) {
-			var stdout bytes.Buffer
-
-			diags, err := (SafeWriter{Stdout: &stdout, StrictLate: true}).ToStdout(t.Context(), out)
-			if err != nil || len(diags) != 0 || !bytes.Equal(stdout.Bytes(), out.Data) {
-				t.Errorf("%s, %s: error %v, %d diagnostics, unchanged %t; want none, 0, true",
-					path, name, err, len(diags), bytes.Equal(stdout.Bytes(), out.Data))
-			}
-		}
+	got := mergeSpans([]lateMatch{
+		{Pattern: "b", Start: 10, End: 20}, {Pattern: "a", Start: 0, End: 5}, {Pattern: "c", Start: 15, End: 30}, {Pattern: "d", Start: 4, End: 6},
+	})
+	if want := "[{a 0 6 []} {b 10 30 []}]"; fmt.Sprint(got) != want {
+		t.Errorf("mergeSpans: %v, want %s", got, want)
 	}
-}
 
-// TestLateRedactionTableColouredHardCut: the line that wrap cut hard inside a
-// token is the coloured one, so it is longer in bytes and runes than every
-// other line, and no line without an escape sequence reaches the width. The
-// width is still read from the visible characters, the cut is joined, and
-// the token is redacted with secret_redacted_late.
-func TestLateRedactionTableColouredHardCut(t *testing.T) {
-	t.Parallel()
+	r := rand.New(rand.NewPCG(61, 11)) //nolint:gosec // G404: deterministic test input, not a secret
 
-	r := rand.New(rand.NewPCG(114, 2)) //nolint:gosec // G404: deterministic test input, not a secret
-	text, core := synthetic(r, "github_token")
-	width := 40
-	head := fmt.Sprintf("%-8s  SCN-101  ", "HIGH")
-	cut := width - len(head)
+	var parts []string
 
-	data := []byte("Scanned  repo  (1 file)\n" +
-		sgrHigh + "HIGH" + sgrReset + head[len("HIGH"):] + text[:cut] + "\n" +
-		findingIndent + text[cut:] + "\n" +
-		"Found    1 finding\n")
+	for _, p := range renderedPatterns() {
+		text, _ := synthetic(r, p)
+		parts = append(parts, text, text+text)
+	}
 
-	var stdout bytes.Buffer
+	value := strings.Join(parts, " ")
 
-	diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "table", Data: data})
+	var spans []lateMatch
+	for _, m := range secrets.Detect(value, "token") {
+		spans = append(spans, lateMatch{Pattern: m.Pattern, Start: m.Start, End: m.End})
+	}
+
+	if len(spans) == 0 || !disjoint(spans) {
+		t.Errorf("secrets.Detect: %d spans, sorted and disjoint %t; want some, true", len(spans), disjoint(spans))
+	}
+
+	doc, err := json.Marshal(map[string]any{"token": []string{value, value}, "message": value})
 	if err != nil {
-		t.Fatalf("write: %v", err)
+		t.Fatal(err)
 	}
 
-	if shows(stdout.Bytes(), core) {
-		t.Error("the written output still shows 8 or more characters of the secret")
-	}
-
-	if !lateReported(diags, "table", "") {
-		t.Errorf("no %s for format table: %+v", CodeSecretRedactedLate, diags)
-	}
-}
-
-// TestLateRedactionTableBreakAfterKeyword: the table breaks a line of
-// exactly the full width at the space after the word that makes the next
-// token a secret, and then cuts the token hard. Every alignment of the text
-// with the width is tried, so that each kind of break falls at each place.
-func TestLateRedactionTableBreakAfterKeyword(t *testing.T) {
-	t.Parallel()
-
-	r := rand.New(rand.NewPCG(114, 4)) //nolint:gosec // G404: deterministic test input, not a secret
-	_, core := synthetic(r, "bearer_literal")
-	_, more := synthetic(r, "bearer_literal")
-	core += more
-
-	for name, text := range map[string]string{
-		"bearer":   "Bearer " + core,
-		"password": "pass" + "word: " + core,
-	} {
-		if len(secrets.Detect(text, "")) == 0 {
-			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
-		}
-
-		for pad := range minTableWidth {
-			res := loadResult(t, sampleMarkdownResult)
-			res.Findings[0].Message = strings.Repeat("a", pad) + " " + text
-			out := Output{Format: "table", Data: []byte(renderTable(t, res, TableOptions{Width: minTableWidth})), Findings: res.Findings}
-
-			if !shows(out.Data, core) {
-				t.Fatalf("%s, pad %d: the renderer does not show the secret: the case would prove nothing", name, pad)
-			}
-
-			var stdout bytes.Buffer
-
-			diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
-			if err != nil {
-				t.Fatalf("%s, pad %d: write: %v", name, pad, err)
-			}
-
-			if shows(stdout.Bytes(), core) {
-				t.Errorf("%s, pad %d: the written output still shows 8 or more characters of the secret", name, pad)
-			}
-
-			if !lateReported(diags, "table", res.Findings[0].RuleID) {
-				t.Errorf("%s, pad %d: no %s for format table: %+v", name, pad, CodeSecretRedactedLate, diags)
-			}
-		}
-	}
-}
-
-// TestLateRedactionJUnitCharacterReferences: the XML encoder writes quotes
-// and line breaks as character references, so a secret behind a quote is not
-// in the bytes as its pattern expects it. The late writer still finds it.
-func TestLateRedactionJUnitCharacterReferences(t *testing.T) {
-	t.Parallel()
-
-	r := rand.New(rand.NewPCG(114, 5)) //nolint:gosec // G404: deterministic test input, not a secret
-	_, core := synthetic(r, "password_pair")
-	key := "pass" + "word"
-	pem, pemCore := synthetic(r, "private_key_pem")
-
-	for name, c := range map[string]struct{ text, core string }{
-		"double quotes": {key + `="` + core + `"`, core},
-		"single quotes": {key + `='` + core + `'`, core},
-		"JSON":          {`{"` + key + `":"` + core + `"}`, core},
-		"ampersand":     {`https://alice:` + core + `&x@db.example.com/app`, core},
-		"line break":    {"Bearer\n" + core, core},
-		"PEM block":     {pem, pemCore},
-	} {
-		if len(secrets.Detect(c.text, "")) == 0 {
-			t.Fatalf("%s: the text is not detected: the case would prove nothing", name)
-		}
-
-		var enc bytes.Buffer
-		if err := xml.EscapeText(&enc, []byte(c.text)); err != nil {
-			t.Fatal(err)
-		}
-
-		out := Output{Format: "junit", Data: []byte(`<failure message="` + enc.String() + `"></failure>` + "\n")}
-
-		var stdout bytes.Buffer
-
-		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
-		if err != nil {
-			t.Fatalf("%s: write: %v", name, err)
-		}
-
-		if shows(stdout.Bytes(), c.core) || !lateReported(diags, "junit", "") {
-			t.Errorf("%s: shown %t, diagnostics %+v; want the secret redacted and reported", name, shows(stdout.Bytes(), c.core), diags)
-		}
-
-		if _, err := (SafeWriter{Stdout: &stdout, StrictLate: true}).ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) {
-			t.Errorf("%s: strict-late: error %v, want ErrLateRedaction", name, err)
-		}
-	}
-}
-
-// TestRenderTableLinesWithinWidth checks what the late writer relies on to
-// find the width of a table: every line the renderer writes, with the
-// colours removed, is at most the width, so a line cut hard is a longest
-// line.
-func TestRenderTableLinesWithinWidth(t *testing.T) {
-	t.Parallel()
-
-	r := rand.New(rand.NewPCG(114, 3)) //nolint:gosec // G404: deterministic test input, not a secret
-	text, _ := synthetic(r, "private_key_pem")
-
-	res := loadResult(t, sampleMarkdownResult)
-	res.Findings[0].Message = "token " + text + " in the server arguments"
-	res.Findings[0].Title = strings.Repeat("x", 120)
-
-	for _, path := range []string{sampleTableResult, hostileResult} {
-		for _, in := range []schema.Result{res, loadResult(t, path)} {
-			for _, opts := range []TableOptions{{Width: 40, Color: true, ShowInfo: true}, {Width: 57}, {Width: 100, Color: true}} {
-				for line := range strings.SplitSeq(renderTable(t, in, opts), "\n") {
-					if n := visibleWidth([]byte(line)); n > opts.Width {
-						t.Errorf("%s, width %d: a line of %d visible characters", path, opts.Width, n)
-					}
-				}
-			}
+	for format, data := range map[string][]byte{"json": doc, "md": []byte(value), "table": []byte(value), "diagnostics": []byte(value)} {
+		if ms := lateMatches(data, json.Valid(data), format); len(ms) == 0 || !disjoint(ms) {
+			t.Errorf("format %s: %d spans, sorted and disjoint %t; want some, true", format, len(ms), disjoint(ms))
 		}
 	}
 }

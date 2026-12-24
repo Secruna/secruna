@@ -1,0 +1,12 @@
+SEC-19: a file named like the wrapper writes the output but never hands it to Detect of pkg/secrets, so the
+name alone must not pass the rule.
+-- internal/scan/report/safewriter.go --
+package report
+
+import (
+	"os"
+
+	_ "github.com/secruna/secruna/pkg/secrets"
+)
+
+func Write(path string, data []byte) error { return os.WriteFile(path, data, 0o600) }
