@@ -53,6 +53,55 @@ func TestModuleBacking(t *testing.T) {
 	}
 }
 
+// TestModuleComesFromGoMod: without -module, the module is the one go.mod
+// declares under the root, so a renamed module needs no change of the check. A
+// go.mod that is absent or does not declare exactly one module stops the
+// check; with -module it is not read.
+func TestModuleComesFromGoMod(t *testing.T) {
+	t.Parallel()
+
+	for name, content := range map[string]string{
+		"plain":            "module " + otherModule + "\n\ngo 1.27.0\n",
+		"quoted, comments": "// module example.com/acme/old\nmodule \"" + otherModule + "\" // the service\r\n",
+	} {
+		files := with(with(base(), "testdata/required-tests.yaml", otherTests), "go.mod", content)
+		if code, stdout, stderr := check(t, files); code != kit.ExitClean {
+			t.Errorf("%s: exit %d, want %d\n%s%s", name, code, kit.ExitClean, stdout, stderr)
+		}
+	}
+
+	renamed := with(base(), "go.mod", "module "+otherModule+"\n")
+	if code, stdout, _ := check(t, renamed); code != kit.ExitViolation || !strings.Contains(stdout, "CLAIM003") {
+		t.Errorf("manifest of the old module: exit %d, want %d\n%s", code, kit.ExitViolation, stdout)
+	}
+
+	for name, content := range map[string]string{
+		"empty":        "",
+		"no module":    "go 1.27.0\n",
+		"no path":      "module\n",
+		"invalid path": "module /abs\n",
+		"two paths":    "module example.com/a example.com/b\n",
+		"two modules":  goMod + goMod,
+		"block":        "module (\n\tgithub.com/secruna/secruna\n)\n",
+	} {
+		code, stdout, stderr := check(t, with(base(), "go.mod", content))
+		if code != kit.ExitCannotRun || !strings.Contains(stderr, "go.mod") {
+			t.Errorf("%s: exit %d, want %d\n%s%s", name, code, kit.ExitCannotRun, stdout, stderr)
+		}
+	}
+
+	absent := base()
+	delete(absent, "go.mod")
+
+	if code, _, stderr := check(t, absent); code != kit.ExitCannotRun || !strings.Contains(stderr, "go.mod") {
+		t.Errorf("no go.mod: exit %d, want %d\n%s", code, kit.ExitCannotRun, stderr)
+	}
+
+	if code, stdout, stderr := check(t, absent, "-module", "github.com/secruna/secruna"); code != kit.ExitClean {
+		t.Errorf("no go.mod, -module set: exit %d, want %d\n%s%s", code, kit.ExitClean, stdout, stderr)
+	}
+}
+
 // TestModuleFlagRefusesMalformedValues: a module that is empty, has a trailing
 // slash or contains spaces cannot name a package, so the check cannot run.
 func TestModuleFlagRefusesMalformedValues(t *testing.T) {

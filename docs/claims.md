@@ -8,7 +8,8 @@ it is not softened here.
 `tools/repo-checks claims` (`make claims`, job `ci / claims`) parses the table; text outside it is free. Each row
 is tied to its texts by a marker such as `<!-- claim: CLM-… -->` beside the sentence. The check fails on a marker
 without a row, a row without its markers, a backing that does not exist, a marked text that does not contain the
-registered sentence, and a forbidden word in a scanned text.
+registered sentence, and a forbidden word in a scanned text. It does not find a statement that has no marker; review
+of the text does.
 
 | Id | Claim (exact sentence as published) | Where it appears | Backing | Kind | Since | Status |
 |---|---|---|---|---|---|---|
@@ -97,19 +98,24 @@ that qualification in its own text.
 
 The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
 secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
-The signed-release row names `release / release`. `make claims` confirms only that this job exists; what it
-does is asserted by the required test `tools/repo-checks/claims#TestJobBackingsHoldTheirSteps`: its step
-"Verify the signature, the checksums and the SBOMs against the built files" runs `cosign verify-blob` against
-the identity of the release workflow at the tag, `sha256sum --check --strict` and an SBOM presence check,
-without tolerating a failure, before the step that creates the draft. No release has shipped yet. The
-install-matrix row describes an enforced time limit, not a published performance measurement; the same test
+The signed-release row names `release / build-sign`, which calls the reusable signing workflow at a commit.
+`make claims` confirms only that this job exists; the required test
+`tools/repo-checks/claims#TestJobBackingsHoldTheirSteps` asserts the call and reads the source of the signing
+workflow in `tools/release-workflows`, not the copy at the called commit. In that source, the step "Verify the
+signature, the checksums and the SBOMs against the built files" of the job `release` runs `cosign verify-blob`
+against the identity of the signing workflow, `sha256sum --check --strict`, an SBOM presence check and
+`gh attestation verify`, without tolerating a failure, before the step that creates the draft.
+The install-matrix row describes an enforced time limit, not a published performance measurement; the same test
 asserts that the job `install` lists five platforms and fails a cell at 300 seconds.
 
 ## Release gate
 
 A test backing counts only when the test is listed in `testdata/required-tests.yaml`, so that deleting or skipping
 it fails CI. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
-publishing job `release` needs it: a release cannot be drafted while the check fails.
+job `build-sign`, which creates the draft, needs it: a release cannot be drafted while the check fails.
+
+A job backing is checked for existence only: a workflow of that name has a job of that name. The check does not
+confirm that the job is a required status check, because this repository does not hold the list of required checks.
 
 ## Claims of Scan v0.1 that have no row
 
