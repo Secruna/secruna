@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -415,5 +418,127 @@ func TestRejectUnexpectedFiles(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// limited counts the files that the generator opens and cancels the run when it opens the second one.
+type limited struct {
+	fstest.MapFS
+	opened *int
+	cancel context.CancelFunc
+}
+
+func (l limited) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, ".yaml") {
+		if *l.opened++; *l.opened == 2 {
+			l.cancel()
+		}
+	}
+	return l.MapFS.Open(name)
+}
+
+func TestCancelledDuringTheWalk(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := inputs(entry, advisory)
+	f["entries/SKB-2026-0002.yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(entry, "SKB-2026-0001", "SKB-2026-0002"))}
+	opened := 0
+	payload, err := assemble(ctx, limited{f, &opened, cancel})
+	if !errors.Is(err, context.Canceled) || payload != nil {
+		t.Fatalf("got %d bytes and error %v, want a cancellation", len(payload), err)
+	}
+	if opened != 2 {
+		t.Fatalf("opened %d files, want the walk to stop after 2", opened)
+	}
+}
+
+func TestInputLimits(t *testing.T) {
+	many := fstest.MapFS{}
+	for i := range 1001 {
+		id := fmt.Sprintf("SKB-2026-%04d", i)
+		many["entries/"+id+".yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(entry, "SKB-2026-0001", id))}
+	}
+	directories := inputs(entry, advisory)
+	for i := range 4096 {
+		directories[fmt.Sprintf("entries/%04d", i)] = &fstest.MapFile{Mode: fs.ModeDir}
+	}
+	link := inputs(entry, advisory)
+	link["entries/SKB-2026-0002.yaml"] = &fstest.MapFile{Data: []byte("SKB-2026-0001.yaml"), Mode: fs.ModeSymlink}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		want  string
+	}{
+		{"entries", many, "feed: too many entries"},
+		{"directories", directories, "feed: directory limit or non-regular input"},
+		{"symbolic link", link, "feed: directory limit or non-regular input"},
+		{"no entries", fstest.MapFS{}, "feed: no entries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := assemble(t.Context(), tc.files)
+			if err == nil || payload != nil {
+				t.Fatal("input beyond a limit produced a payload")
+			}
+			if diff := cmp.Diff(tc.want, err.Error()); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+// names lists a directory, so that a test sees temporary files that were left behind.
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range list {
+		got = append(got, e.Name())
+	}
+	return got
+}
+
+func TestWriteOutputsReplacesBoth(t *testing.T) {
+	dir := t.TempDir()
+	for _, version := range []string{"old", "new"} {
+		if err := writeOutputs(dir, []byte(version+" payload"), []byte(version+" envelope")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if diff := cmp.Diff([]string{envelopeFile, payloadFile}, names(t, dir)); diff != "" {
+		t.Fatal(diff)
+	}
+	for name, want := range map[string]string{payloadFile: "new payload", envelopeFile: "new envelope"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
+		}
+	}
+}
+
+// TestWriteOutputsLeavesNoMismatchedPair: the envelope cannot be replaced, so the new payload must not stay
+// beside the old envelope.
+func TestWriteOutputsLeavesNoMismatchedPair(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, payloadFile), []byte("old payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A directory in the place of the envelope makes its replacement fail for every user.
+	if err := os.MkdirAll(filepath.Join(dir, envelopeFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOutputs(dir, []byte("new payload"), []byte("new envelope")); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if diff := cmp.Diff([]string{envelopeFile}, names(t, dir)); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestWriteOutputsReportsAMissingDirectory(t *testing.T) {
+	if err := writeOutputs(filepath.Join(t.TempDir(), "absent"), []byte("p"), []byte("e")); err == nil {
+		t.Fatal("a failed write was not reported")
 	}
 }

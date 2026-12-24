@@ -5,7 +5,9 @@ Imports the standard library, pinned YAML parser, and `pkg/{canon,schema,sign}`.
 Run from the repository root with `make gen-feed` (also part of `make gen`).
 Sources live in `feed/entries` and `feed/advisories`; publication metadata is
 explicit in `feed.go`. Update the version and date when publishing new content.
-The generated files are `internal/scan/feed/embedded/feed.gen{,.dsse}.json`.
+The generated files are `internal/scan/feed/embedded/feed.gen{,.dsse}.json`. Both are
+written to temporary files first; when the envelope cannot be replaced, the new payload
+is removed, so that a failed run does not leave a mismatched pair.
 Signing and embedding require the `testkeys` build tag. Vendor signing and
 release key provisioning are not part of this generator.
 
@@ -41,7 +43,9 @@ tools/go test -race -count=1 -tags testkeys ./tools/gen/feed ./internal/scan/fee
 `TestSchemaAndDeterminism` checks schema validation and JCS bytes.
 `TestSortIgnoresDirectoryOrder` checks the order of entries and advisories.
 `TestRejectInvalidInput` covers missing sources and `fixed_in`, among other invalid
-inputs. `TestSeedEnvelope` compares the assembled seeds with the committed payload and
+inputs; `TestInputLimits` and `TestCancelledDuringTheWalk` cover the input limits and
+cancellation. The `TestWriteOutputs…` tests cover the replacement of the generated pair.
+`TestSeedEnvelope` compares the assembled seeds with the committed payload and
 verifies the committed envelope under the public test keys; with `testkeys`, it also
 signs again and compares the bytes. `TestGeneratedTargetComparesTheFeed` checks that
 `make generated` compares both files, and `TestSeedSourcesAreListed` checks the table above. These checks
