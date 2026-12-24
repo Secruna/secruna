@@ -121,7 +121,7 @@ func TestApplyRemoveUnattendedRoot(t *testing.T) {
 // TestStateChangingCommandsWithoutTerminal is acceptance criterion 3 (SEC-26 (b)): with
 // standard input not a terminal, each state-changing command that this build has exits 2 and
 // writes nothing below $SECRUNA_HOME. guard apply and guard remove are
-// TestApplyRemoveWithoutTerminal; login and logout do not exist yet.
+// TestApplyRemoveWithoutTerminal; login and logout are TestLoginLogoutCallerCheck.
 func TestStateChangingCommandsWithoutTerminal(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("SECRUNA_HOME", home)
