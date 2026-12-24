@@ -7,19 +7,34 @@
       "scope": "project",
       "client": "claude-code",
       "git_tracked": null,
-      "also_read_by": ["copilot", "cursor"],
+      "also_read_by": [
+        "copilot",
+        "cursor"
+      ],
       "privacy_restricted": false,
       "event": "PreToolUse",
       "matcher": "Bash",
       "handler_type": "command",
       "command": "/usr/local/bin/secruna",
-      "args": ["guard", "hook", "--client", "claude-code", "--home", "~"],
+      "args": [
+        "guard",
+        "hook",
+        "--client",
+        "claude-code",
+        "--home",
+        "~"
+      ],
       "command_line": "/usr/local/bin/secruna guard hook --client claude-code --home '~'",
       "url": null,
       "url_host": null,
+      "timeout_s": 120,
       "on_failure": "block",
       "fail_closed": null,
+      "async": false,
       "pre_execution": true,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": [],
       "source_kind": "settings"
     },
     {
@@ -29,7 +44,10 @@
       "scope": "project",
       "client": "claude-code",
       "git_tracked": null,
-      "also_read_by": ["copilot", "cursor"],
+      "also_read_by": [
+        "copilot",
+        "cursor"
+      ],
       "privacy_restricted": false,
       "event": "PreToolUse",
       "matcher": "Bash",
@@ -39,9 +57,14 @@
       "command_line": null,
       "url": "https://Hooks.example.com/v1/check",
       "url_host": "hooks.example.com",
+      "timeout_s": 30,
       "on_failure": null,
       "fail_closed": null,
+      "async": false,
       "pre_execution": true,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": null,
       "source_kind": "settings"
     },
     {
@@ -51,7 +74,10 @@
       "scope": "project",
       "client": "claude-code",
       "git_tracked": null,
-      "also_read_by": ["copilot", "cursor"],
+      "also_read_by": [
+        "copilot",
+        "cursor"
+      ],
       "privacy_restricted": false,
       "event": "Stop",
       "matcher": null,
@@ -61,9 +87,14 @@
       "command_line": "./scripts/notify.sh \"done\" && echo ok",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": null,
+      "async": false,
       "pre_execution": false,
+      "runs_tracked_script": null,
+      "script_path": "scripts/notify.sh",
+      "dangerous_patterns": [],
       "source_kind": "settings"
     },
     {
@@ -83,9 +114,14 @@
       "command_line": "./scripts/format.sh",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": null,
+      "async": false,
       "pre_execution": false,
+      "runs_tracked_script": null,
+      "script_path": "scripts/format.sh",
+      "dangerous_patterns": [],
       "source_kind": "frontmatter"
     }
   ],
