@@ -120,19 +120,26 @@ An unused id has no counterpart on that system, as the rule catalogue explains; 
 The test `TestWrapperSelfScan` in `integrations/ci/test` runs each rule family through the rule-test harness over
 the recipe of its system's page, the GitLab CI/CD component template (`integrations/gitlab-component`) and the CircleCI
 orb sources (`integrations/circleci-orb`) packed into one configuration, with the scripts included and every parameter
-at its default value. An orb used with other parameter values is not covered.
+at its default value. The test packs the orb itself; it does not run `orb pack` of the CircleCI CLI. An orb used with
+other parameter values is not covered.
 
-The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe: these rules do not distinguish the
-shell's command substitution `$(…)` from an Azure macro, and do not judge a script that contains either. The test
-therefore also runs the family over a copy of the recipe in which backquotes replace each `$(…)`.
+The Azure DevOps task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have no
+pipeline file of their own. For each, the test builds a pipeline that contains the wrapper's shell script (`scan.sh`,
+`pipe.sh`) as an inline step, and runs the family of that system over it. This covers the script text only: the task's
+`index.js`, the installer, the pipe's Code Insights reporter and a pipeline that refers to the task or the pipe are not
+judged.
+
+The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe and for the script of the
+Azure DevOps task: these rules do not distinguish the shell's command substitution `$(…)` from an Azure macro, and do not
+judge a script that contains either. The test therefore also runs the family over a copy of each in which backquotes
+replace each `$(…)`. SCN-639 is not assessed for either copy of the Azure DevOps task's script, because it does not judge
+a script that names a program through a variable, as `scan.sh` does for the installed binary.
 
 The pinning rules SCN-626, SCN-636, SCN-646 and SCN-656 judge only jobs that run an agent. None of these pipelines
 runs one, so the self-scan is not evidence that their images are pinned.
 
-The Azure DevOps task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have no
-pipeline file of their own. The same test also scans `integrations/ci`, the four wrapper directories and `docs/ci`,
-each as a repository of its own, with the rules the binary runs. Its result is not yet a published claim about the
-wrappers.
+The same test also scans `integrations/ci`, the four wrapper directories and `docs/ci`, each as a repository of its own,
+with the rules the binary runs. Its result is not yet a published claim about the wrappers.
 
 ## AppSec SARIF uploads
 

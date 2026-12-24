@@ -6,6 +6,7 @@ package cirecipes
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,11 +43,11 @@ type selfScanUnit struct {
 	family   string            // the first two digits of the rule ids, "62" for SCN-62x
 	files    map[string]string // destination path -> content
 	positive selfScanControl
-	// notAssessed are the rules that cannot judge the pipeline file
-	// (rule_skipped). They are reported as not assessed, never as clean, and
-	// the list is exact: a rule that starts or stops assessing the file
-	// fails the test until the list and docs/ci/README.md are updated.
-	notAssessed []string
+	// notAssessed are the rules that cannot judge the pipeline file, each
+	// with the reason it reports. They are reported as not assessed, never as
+	// clean, and the map is exact: a rule that starts or stops assessing the
+	// file fails the test until the map and docs/ci/README.md are updated.
+	notAssessed map[string]string
 }
 
 // TestWrapperSelfScan checks that no rule of the GitLab CI, Azure Pipelines,
@@ -84,14 +85,30 @@ func TestWrapperSelfScan(t *testing.T) {
 	bitbucket := selfScanControl{"SCN-645", "tp-1-skip-permissions", "bitbucket-pipelines.yml", "bitbucket-pipelines.yml"}
 	circleci := selfScanControl{"SCN-655", "tp-1-flags", "dot-circleci/config.yml", ".circleci/config.yml"}
 	// SCN-635 and SCN-636 cannot tell the shell's $(command) from the Azure
-	// macro $(variable), so they do not judge the recipe as written. The
-	// second Azure unit spells each substitution with backquotes, which the
-	// shell reads alike, so that both rules judge the rest of the recipe.
-	azureRecipe := recipe("azure-pipelines")
-	azureBackquoted := regexp.MustCompile(`\$\(([^()]*)\)`).ReplaceAllString(azureRecipe, "`$1`")
-	if azureBackquoted == azureRecipe || strings.Contains(azureBackquoted, "$(") {
-		t.Fatal("recipe azure-pipelines: the command substitutions were not rewritten")
+	// macro $(variable), so they do not judge a script with a substitution as
+	// written. Each Azure pipeline therefore has a second unit that spells its
+	// substitutions with backquotes, which the shell reads alike, so that both
+	// rules judge the rest of the script.
+	backquoted := func(name, pipeline string) string {
+		out := regexp.MustCompile(`\$\(([^()]*)\)`).ReplaceAllString(pipeline, "`$1`")
+		if out == pipeline || strings.Contains(out, "$(") {
+			t.Fatalf("%s: the command substitutions were not rewritten", name)
+		}
+		return out
 	}
+	azureRecipe := recipe("azure-pipelines")
+	// The Azure DevOps task and the Bitbucket pipe have no pipeline file. Each
+	// unit is a pipeline with the wrapper's shell script as an inline step,
+	// because the Azure rules do not look into a task that is only referenced.
+	// SCN-639 judges no script that names a program through a variable, as
+	// scan.sh does for the installed binary.
+	azureTask := selfScanPipeline(t, map[string]any{"steps": []any{
+		map[string]any{"checkout": "self", "fetchDepth": 2, "persistCredentials": false},
+		map[string]any{"script": read("integrations/azure-devops/scan.sh")},
+	}})
+	bitbucketPipe := selfScanPipeline(t, map[string]any{"pipelines": map[string]any{"pull-requests": map[string]any{"**": []any{
+		map[string]any{"step": map[string]any{"image": selfScanImage, "script": []any{read("integrations/bitbucket-pipe/pipe.sh")}}},
+	}}}})
 	units := []selfScanUnit{
 		{"recipe gitlab", "62", map[string]string{".gitlab-ci.yml": recipe("gitlab")}, gitlab, nil},
 		{"gitlab component", "62", map[string]string{".gitlab-ci.yml": read("integrations/gitlab-component/templates/scan.yml")}, gitlab, nil},
@@ -99,10 +116,27 @@ func TestWrapperSelfScan(t *testing.T) {
 			"recipe azure-pipelines", "63",
 			map[string]string{"azure-pipelines.yml": azureRecipe},
 			azure,
-			[]string{"SCN-635", "SCN-636"},
+			map[string]string{"SCN-635": "rule_skipped", "SCN-636": "rule_skipped"},
 		},
-		{"recipe azure-pipelines, backquoted", "63", map[string]string{"azure-pipelines.yml": azureBackquoted}, azure, nil},
+		{
+			"recipe azure-pipelines, backquoted", "63",
+			map[string]string{"azure-pipelines.yml": backquoted("recipe azure-pipelines", azureRecipe)},
+			azure, nil,
+		},
+		{
+			"azure task script", "63",
+			map[string]string{"azure-pipelines.yml": azureTask},
+			azure,
+			map[string]string{"SCN-635": "rule_skipped", "SCN-636": "rule_skipped", "SCN-639": "input_unparsed"},
+		},
+		{
+			"azure task script, backquoted", "63",
+			map[string]string{"azure-pipelines.yml": backquoted("azure task script", azureTask)},
+			azure,
+			map[string]string{"SCN-639": "input_unparsed"},
+		},
 		{"recipe bitbucket", "64", map[string]string{"bitbucket-pipelines.yml": recipe("bitbucket")}, bitbucket, nil},
+		{"bitbucket pipe script", "64", map[string]string{"bitbucket-pipelines.yml": bitbucketPipe}, bitbucket, nil},
 		{"recipe circleci", "65", map[string]string{".circleci/config.yml": recipe("circleci")}, circleci, nil},
 		{"circleci orb", "65", map[string]string{".circleci/config.yml": resolvedOrb(t, root)}, circleci, nil},
 	}
@@ -123,7 +157,7 @@ func TestWrapperSelfScan(t *testing.T) {
 			t.Parallel()
 			family := ciFamily(t, set, unit.family)
 			for _, r := range family {
-				want := selfScanWant{kind: ruletest.KindTrueNegative, findings: "[]", skipped: slices.Contains(unit.notAssessed, r.ID)}
+				want := selfScanWant{kind: ruletest.KindTrueNegative, findings: "[]", notAssessed: unit.notAssessed[r.ID]}
 				if err := selfScanCase(t, set, r, unit.files, want); err != nil {
 					t.Errorf("self-scan: %v", err)
 				}
@@ -191,9 +225,21 @@ func ciFamily(t *testing.T, set []*rules.Rule, family string) []*rules.Rule {
 	return out
 }
 
+// selfScanPipeline renders a pipeline file.
+func selfScanPipeline(t *testing.T, pipeline map[string]any) string {
+	t.Helper()
+	data, err := yaml.Marshal(pipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 // resolvedOrb packs the orb sources into one configuration as CircleCI
 // resolves them for a project that runs the orb's job with every parameter at
-// its default: the scripts are included and no parameter reference is left.
+// its default: the scripts are included and no parameter reference is left. It
+// stands in for `orb pack` of the CircleCI CLI, which is not a test dependency,
+// and refuses a source entry it does not pack.
 func resolvedOrb(t *testing.T, root string) string {
 	t.Helper()
 	src := filepath.Join(root, "integrations/circleci-orb/src")
@@ -203,6 +249,24 @@ func resolvedOrb(t *testing.T, root string) string {
 			t.Fatal(err)
 		}
 		return string(data)
+	}
+	// scripts/ is packed through the includes; @orb.yml holds only the version
+	// and the description.
+	sources, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range sources {
+		if !slices.Contains([]string{"@orb.yml", "commands", "executors", "jobs", "scripts"}, entry.Name()) {
+			t.Fatalf("orb: %s is not packed, so the self-scan would not cover it", entry.Name())
+		}
+	}
+	var header map[string]any
+	if err := yaml.Unmarshal([]byte(read("@orb.yml")), &header); err != nil {
+		t.Fatalf("orb @orb.yml: %v", err)
+	}
+	if keys := slices.Sorted(maps.Keys(header)); !slices.Equal(keys, []string{"description", "version"}) {
+		t.Fatalf("orb @orb.yml has the keys %v, want only description and version", keys)
 	}
 	pins := strings.NewReplacer("@@CI_IMAGE@@", selfScanImage, "@@VERSION@@", "0.2.0")
 	include := regexp.MustCompile(`^<<include\((scripts/[a-z]+\.sh)\)>>$`)
@@ -266,9 +330,9 @@ func resolveOrbNode(v any, resolve func(string) string) any {
 
 // selfScanWant is the expected result of one rule over one unit.
 type selfScanWant struct {
-	kind     string // ruletest.KindTruePositive or KindTrueNegative
-	findings string // the content of expected.json
-	skipped  bool   // the rule yields rule_skipped for every file
+	kind        string // ruletest.KindTruePositive or KindTrueNegative
+	findings    string // the content of expected.json
+	notAssessed string // the reason the rule reports for every file; empty when it judges them
 }
 
 // selfScanCase runs rule r through the rule-test harness over files: an error
@@ -289,10 +353,10 @@ func selfScanCase(t *testing.T, set []*rules.Rule, r *rules.Rule, files map[stri
 		}
 	}
 	write("expected.json", want.findings)
-	if want.skipped {
+	if want.notAssessed != "" {
 		var records []string
 		for path := range files {
-			records = append(records, r.ID+" "+path+": rule_skipped")
+			records = append(records, r.ID+" "+path+": "+want.notAssessed)
 		}
 		slices.Sort(records)
 		data, err := json.Marshal(map[string]any{"expected_not_assessed": records})
