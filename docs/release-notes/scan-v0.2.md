@@ -2,8 +2,8 @@
 
 Scan v0.2 has not been released. These notes describe what the `secruna` binary built from this source offers,
 what it does not offer yet, and the measurements recorded so far. Each command in a console example of the linked user
-pages runs in the docs test `docs/scan/examples_test.go`; commands named only in the text, such as
-`secruna feed update`, are not run.
+pages runs in the docs test `docs/scan/examples_test.go`, on macOS and Linux; commands named only in the text are not
+run.
 
 ## What the binary offers
 
@@ -38,7 +38,7 @@ the user guide documents no command for them:
 3. The lock file `secruna.lock` and its verification.
 4. `--emit-policy` (a starter Guard policy from a scan).
 
-The binary runs the 46 rules of the catalogue release `scan-0.1` (`secruna rules list`). The 28 rules of the
+The binary runs the 46 rules of the catalogue release `scan-0.1` (`secruna rules list`). The 31 rules of the
 release `scan-0.2`, among them SCN-510 to SCN-513 for MCP tool descriptions and the lock, have
 [rule pages](../scan/rules/README.md) but are not active in this binary.
 
@@ -62,11 +62,12 @@ yet. Scan records the versions of installed clients only with `--detect-versions
 
 ## Known gaps
 
-1. The four features above are not available in the binary, and the 28 rules of `scan-0.2` are not active.
+1. The four features above are not available in the binary, and the 31 rules of `scan-0.2` are not active.
 2. The real-organisation figures are pending (above).
 3. The PDF report is a prototype whose output has not been verified with a real Typst in CI.
-4. `secruna feed update` needs the network; the docs test does not run it.
-5. The rule page of SCN-513 names a command to update the lock that the binary does not have.
-6. Windows: the Scan suites have not yet passed on a hosted runner.
+4. The docs test runs `secruna feed update` only without a connection, where it is refused; it does not run a download.
+5. The rule page of SCN-513 names options of `secruna scan` and a command to update the lock that the binary does not
+   have.
+6. Windows: the Scan suites have not yet passed on a hosted runner, and the docs test does not run on Windows.
 
 [Scan user guide](../scan/README.md) · [What Scan cannot see](../scan/limits.md) · [Changelog](../../CHANGELOG.md)

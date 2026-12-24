@@ -312,7 +312,8 @@ The following parts of Scan v0.2 exist in the source code, but `secruna scan` do
   permissions and the list of rules that cannot run in this mode (`unsupported_in_mode`).
 - MCP introspection: contacting configured MCP servers for their tool lists; the header rule is in
   [MCP introspection: configuration headers](introspection.md).
-- The lock file `secruna.lock` and its verification.
+- The lock file `secruna.lock` and its verification. The [page of SCN-513](rules/SCN-513.md) names options and a
+  command for it that the binary does not have.
 - `--emit-policy`: writing a starter Guard policy from a scan.
 - The CI rule families SCN-621 to SCN-659 for GitLab CI, Azure Pipelines, Bitbucket Pipelines and CircleCI: the
   scan engine does not read these pipeline files yet, and `--experimental` does not run them

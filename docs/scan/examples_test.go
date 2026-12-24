@@ -16,11 +16,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // pages are the pages of the Scan user guide whose commands the docs test runs. A page with a
 // console block that is missing here fails TestEveryConsolePageIsRun.
 func pages() []string { return []string{"reports.md", "custom-rules.md", "feed.md"} }
+
+// localFeed is the path of an installed feed below ~/.secruna. The import rules keep the feed
+// package out of this one; the home case of TestFeedHomeIsNotTheVariable fails if the path is wrong.
+const localFeed = "feed/feed.dsse.json"
 
 // Markers of a page for the docs test. fileMarker before a fenced block: the block is a file of
 // the fixture repository at the named path. exitMarker before a console block: every command of
@@ -168,7 +174,8 @@ func TestUnshippedFlagsHaveNoExample(t *testing.T) {
 // empty home and no other program on PATH (so no Typst), the page's files are written and its
 // commands run in document order from the repository. Each command exits with the code the
 // page states and prints every output line the page shows; a refused command with -o writes no
-// file.
+// file. The proxy of the environment does not answer, so secruna feed update runs without a
+// download and must install nothing.
 func TestDocumentedCommandsRun(t *testing.T) {
 	bin := build(t)
 	for _, page := range pages() {
@@ -191,7 +198,7 @@ func TestDocumentedCommandsRun(t *testing.T) {
 					t.Fatalf("%s:%d: %s exited %d, the page says %d:\n%s", page, s.line, cmd, exit, s.exit, out)
 				}
 				for _, want := range s.want {
-					if !strings.Contains(out, want) {
+					if !printed(out, want) {
 						t.Errorf("%s:%d: %s does not print %q:\n%s", page, s.line, cmd, want, out)
 					}
 				}
@@ -200,14 +207,109 @@ func TestDocumentedCommandsRun(t *testing.T) {
 						t.Errorf("%s:%d: %s failed but wrote %s (%v)", page, s.line, cmd, s.args[o+1], err)
 					}
 				}
+				if _, err := os.Stat(filepath.Join(f.home, ".secruna", filepath.FromSlash(localFeed))); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s:%d: %s installed a feed without a download (%v)", page, s.line, cmd, err)
+				}
 			}
 		})
 	}
 }
 
+// TestFeedUpdateIsRun: the feed page shows secruna feed update in a console block, so the docs
+// test runs it.
+func TestFeedUpdateIsRun(t *testing.T) {
+	if !slices.ContainsFunc(steps(t, "feed.md"), func(s step) bool { return slices.Equal(s.args, []string{"feed", "update"}) }) {
+		t.Error("feed.md shows no secruna feed update in a console block")
+	}
+}
+
+// TestFeedStatusFields: the feed page shows every line that secruna feed status prints, in order.
+func TestFeedStatusFields(t *testing.T) {
+	names := func(lines []string) []string {
+		var out []string
+		for _, l := range lines {
+			name, _, _ := strings.Cut(l, " ")
+			out = append(out, name)
+		}
+		return out
+	}
+	i := slices.IndexFunc(steps(t, "feed.md"), func(s step) bool { return len(s.args) > 1 && s.args[1] == "status" })
+	if i < 0 {
+		t.Fatal("feed.md shows no secruna feed status")
+	}
+	shown := steps(t, "feed.md")[i]
+	exit, out := newFixture(t).run(t, build(t), shown.args...)
+	if exit != 0 {
+		t.Fatalf("exit %d:\n%s", exit, out)
+	}
+	if diff := cmp.Diff(names(strings.Split(strings.TrimSpace(out), "\n")), names(shown.want)); diff != "" {
+		t.Errorf("lines of secruna feed status (-printed +shown):\n%s", diff)
+	}
+}
+
+// TestFeedHomeIsNotTheVariable: the feed is looked for in ~/.secruna and not in the directory that
+// the variable SECRUNA_HOME names. An invalid local feed shows which directory is read.
+func TestFeedHomeIsNotTheVariable(t *testing.T) {
+	bin := build(t)
+	for name, inHome := range map[string]bool{"home": true, "variable": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := filepath.Join(f.tmp, "state")
+			if inHome {
+				dir = filepath.Join(f.home, ".secruna")
+			} else {
+				f.env = []string{"SECRUNA_HOME=" + dir}
+			}
+			file := filepath.Join(dir, filepath.FromSlash(localFeed))
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			exit, out := f.run(t, bin, "feed", "status")
+			if exit != 0 || strings.Contains(out, "feed_invalid") != inHome {
+				t.Errorf("exit %d, want feed_invalid %v:\n%s", exit, inHome, out)
+			}
+		})
+	}
+}
+
+// printed reports whether out has the output line that a page shows. A line that ends in "…"
+// stands for a line with that beginning and some value after it.
+func printed(out, want string) bool {
+	prefix, elided := strings.CutSuffix(want, "…")
+	if !elided {
+		return strings.Contains(out, want)
+	}
+	return slices.ContainsFunc(strings.Split(out, "\n"), func(l string) bool {
+		value, ok := strings.CutPrefix(l, prefix)
+		return ok && strings.TrimSpace(value) != ""
+	})
+}
+
+func TestPrinted(t *testing.T) {
+	const out = "source   embedded\nversion  4\ndate     \n"
+	for want, ok := range map[string]bool{
+		"source   embedded": true,
+		"source   updated":  false,
+		"version  …":        true,
+		"date     …":        false, // no value
+		"entries  …":        false,
+		"ersion  …":         false, // not the beginning of a line
+	} {
+		if printed(out, want) != ok {
+			t.Errorf("printed(%q) = %v, want %v", want, !ok, ok)
+		}
+	}
+}
+
 // fixture is an empty home, a repository with a git directory, an empty PATH directory and a
-// temporary directory.
-type fixture struct{ home, repo, path, tmp string }
+// temporary directory. env adds variables to the environment of a run.
+type fixture struct {
+	home, repo, path, tmp string
+	env                   []string
+}
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -228,12 +330,17 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-// run runs the binary in the repository with only HOME, PATH and TMPDIR of the fixture set.
+// noProxy is a proxy address on which nothing listens: a command that opens a connection fails
+// instead of reaching the network.
+const noProxy = "http://127.0.0.1:9"
+
+// run runs the binary in the repository with only HOME, PATH, TMPDIR and env of the fixture
+// and noProxy set.
 func (f *fixture) run(t *testing.T, bin string, args ...string) (int, string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Dir = f.repo
-	cmd.Env = []string{"HOME=" + f.home, "PATH=" + f.path, "TMPDIR=" + f.tmp}
+	cmd.Env = append([]string{"HOME=" + f.home, "PATH=" + f.path, "TMPDIR=" + f.tmp, "HTTPS_PROXY=" + noProxy, "HTTP_PROXY=" + noProxy}, f.env...)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {

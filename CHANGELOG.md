@@ -37,6 +37,7 @@ the currently pinned v1.0.1 does not include it.
 - A valid local action file (`action.yml`, `action.yaml`) no longer gives the diagnostic `parse_error` with "jobs is not a mapping". Its steps are read, as before, as steps of the workflow that uses it.
 - Commands in a folded (`>`), plain or quoted Taskfile string over several lines, or below a tag or an anchor on its own line, have better line numbers. Before, a command could have the line of another one. Source lines that YAML joins into one still count as the first of them.
 - SCN-505 finds an MCP server whose command downloads and executes, decodes and executes, opens a reverse shell or runs inline code, with the severity of the rule (critical for the first three). Before, `secruna scan` did not assess the command: it left such a server out without a record, or reported it as high when an argument looked like a path in the repository.
+- Documentation only, the binary is unchanged: the [known-bad feed](docs/scan/feed.md) page names the directory in which the feed is looked for, `~/.secruna/feed/`, and says that the variable `SECRUNA_HOME` does not change it; it shows every line of `secruna feed status` and what `secruna feed update` prints without a connection. The [Scan v0.2 release notes](docs/release-notes/scan-v0.2.md) give the number of rules that this binary does not run as 31, not 28.
 
 ### Security
 
