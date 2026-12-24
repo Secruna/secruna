@@ -532,7 +532,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		if errors.Is(err, engine.ErrUsage) {
-			if indexPath != "" {
+			if sf.staged {
 				_, _ = fmt.Fprintln(stderr, "secruna scan: staged repository or index cannot be read")
 			} else {
 				_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be a directory inside a git work tree, one PATH per work tree")

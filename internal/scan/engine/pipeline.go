@@ -372,16 +372,6 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	if err != nil {
 		return fmt.Errorf("engine: walk unit: %w", err)
 	}
-	if opts.Staged {
-		wr = w.Staged(ctx, u, idx, wr)
-	}
-
-	addWalk(res, u.ID, wr)
-
-	files, err := withDiscoveryRows(wr.Files, rowOf)
-	if err != nil {
-		return err
-	}
 
 	root, err := os.OpenRoot(u.Root)
 	if err != nil {
@@ -391,16 +381,32 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	defer func() { _ = root.Close() }()
 
 	read := readUnder(root)
+	if opts.Staged {
+		read = workingRegular(root, read)
+		if wr, err = stagedWalk(ctx, w, u, idx, wr, read); err != nil {
+			return err
+		}
+	}
+
+	addWalk(res, u.ID, wr)
+
+	files, err := withDiscoveryRows(wr.Files, rowOf)
+	if err != nil {
+		return err
+	}
+
 	ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "local", Environment: environment(), Tracked: idx.Tracked}
+	var refused refusals
 	if opts.Staged {
 		ui.Mode = "staged"
-		read = readStaged(ctx, w, u, idx, read)
+		read = readStaged(ctx, w, u, idx, read, &refused)
 	}
 	ui.CodeownersFile, ui.Codeowners = codeowners(files)
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: opts.Home, Workspace: u.Root}, parse.TrustEnv{Home: opts.Home}, read, res, parsers)
 	if err != nil {
 		return err
 	}
+	addRefusals(res, u.ID, wr.Diagnostics, refused.codes)
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
 	// git_index only for a read index: missing or unreadable stays
@@ -520,6 +526,16 @@ func addWalk(res *Result, unit string, wr discover.WalkResult) {
 	if !wr.Complete {
 		res.Complete, res.IncompleteReason = false, wr.IncompleteReason
 		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{Unit: unit, Reason: wr.NotAssessed})
+	}
+}
+
+// addRefusals records the refusals of auxiliary files that the walk of the
+// unit has not already reported for the same file as a candidate.
+func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes map[string]string) {
+	for p, code := range codes {
+		if !slices.ContainsFunc(walk, func(d discover.WalkDiagnostic) bool { return d.Path == p && d.Code == code }) {
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(parse.NewDiagnostic(parse.Code(code), parse.Location{Unit: unit, Path: p}, "")))
+		}
 	}
 }
 
