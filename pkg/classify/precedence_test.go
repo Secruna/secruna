@@ -165,6 +165,9 @@ func TestRaiseRules(t *testing.T) {
 		{name: "detector raises an api call that sends", scope: "SA", cmd: "az devops invoke --area build --resource logs --http-method POST --in-file a.json", class: ClassPublish, tags: []string{TagNetwork}},
 		{name: "detector reads every method", scope: "SA", cmd: "az devops invoke --area build --resource logs --http-method GET --http-method=DELETE", class: ClassPublish},
 		{name: "detector keeps a get with a body", scope: "SA", cmd: "az devops invoke --area build --resource logs --in-file a.json", class: ClassUnknown},
+		{name: "detector sees an abbreviated in-file", scope: "SA", cmd: "az devops invoke --area build --resource logs --in-f a.json", class: ClassUnknown},
+		{name: "detector sees an abbreviated method", scope: "SA", cmd: "az devops invoke --area build --resource logs --http-m DELETE", class: ClassPublish},
+		{name: "an abbreviated out-file is a write", scope: "SA", cmd: "az devops invoke --area build --resource logs --out-f a.log", class: ClassLocal},
 		{name: "every out-file is a write", scope: "SA", cmd: "az devops invoke --area build --resource logs --out-file a.log --out-file /etc/a.log", class: ClassUnknown},
 		{name: "actions read", scope: "SA", cmd: "gh api /repos/acme/widgets/actions/runs/1/jobs --jq '.jobs[].name'", class: ClassRead, tags: []string{TagNetwork}},
 		{name: "api call that is no actions read", scope: "SA", cmd: "gh api repos/acme/widgets/pulls/12", class: ClassPublish},
@@ -214,6 +217,8 @@ func TestRaiseRules(t *testing.T) {
 		{name: "here-document body with an expansion", scope: "SA", cmd: "bash <<EOF\n$CMD\nEOF", class: ClassUnknown, tags: []string{TagIndirection, TagInstall}},
 		{name: "here-document body that does not parse", scope: "SA", cmd: "bash <<'EOF'\nif then\nEOF", class: ClassUnknown, tags: []string{TagIndirection, TagInstall}},
 		{name: "here-document of a read program is data", scope: "SA", cmd: "cat <<'EOF'\ngit push\nEOF", class: ClassRead, tags: none()},
+		{name: "here-document on another fd is not the body", scope: "SA", cmd: "bash <<'A' 3<<'B'\ngit push\nA\nls\nB", class: ClassPublish, tags: []string{TagIndirection, TagInstall, TagNetwork}},
+		{name: "here-document on fd 0 is the body", scope: "SA", cmd: "bash 0<<'A'\ngit push\nA", class: ClassPublish, tags: []string{TagIndirection, TagInstall, TagNetwork}},
 		// §6.10: the pieces of a cmd /c body.
 		{name: "cmd body", scope: "SA", cmd: `cmd /c "dir & del x"`, class: ClassUnknown, tags: []string{"destructive", TagIndirection}},
 		{name: "cmd body that publishes", scope: "SA", cmd: `cmd.exe /C "git push"`, class: ClassPublish, tags: []string{TagIndirection, TagNetwork}},

@@ -517,11 +517,15 @@ func isLiteral(wd *syntax.Word) bool {
 	return true
 }
 
-// stdinText returns the last here-document or here-string of s. A literal
+// stdinText returns the last here-document or here-string of s on standard
+// input; one on another descriptor is not what the shell runs. A literal
 // here-document is returned as written: the shell that reads it removes the
 // quoting.
 func (c *classifier) stdinText(s *syntax.Stmt) (text string, literal, ok bool) {
 	for _, r := range s.Redirs {
+		if r.N != nil && r.N.Value != "0" {
+			continue
+		}
 		if t, l, found := c.w.stdin(r); found {
 			text, literal, ok = t, l, true
 		}

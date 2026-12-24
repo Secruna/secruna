@@ -94,7 +94,11 @@ type scopeClassifier struct {
 // The dns_programs row, the detectors gh_api and az_devops_invoke, a literal
 // here-document or here-string fed to a shell, the substitution exception of
 // §6.2 and the body of cmd /c are applied with the logic of NetworkCommand,
-// ClassifyCommand and ClassifyDialect (project decision).
+// ClassifyCommand and ClassifyDialect (project decision). The two entry points
+// differ in one way: the detectors only raise in both, and Classify alone
+// then lowers two calls to read, an az devops invoke that only reads (azReads)
+// and a gh api Actions read without a write marker (ghReads). NetworkCommand
+// keeps the class of the entry for them.
 //
 // Not applied yet: interpreters beyond unknown and their inline detectors,
 // function calls, decode pipelines and host extraction (§6.3 step 5, §6.4,
@@ -331,7 +335,9 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 	case e.Form == FormShellStdin: // §6.4: a literal here-document or here-string is the body
 		body := ""
 		for _, r := range e.Source.Redirs {
-			body = cmp.Or(r.Body, body)
+			if r.Fd == "" || r.Fd == "0" { // a body on another descriptor is not what the shell runs
+				body = cmp.Or(r.Body, body)
+			}
 		}
 		u := unwrapper{}
 		if inner, tree, _ = u.tree(body, e.Depth+1); len(inner) == 0 {
@@ -564,7 +570,7 @@ func (s *segState) builtin(m EntryMatch, matched *entryRow, mp parsed) Class {
 		}
 	}
 	if s.ent.Detector == "az_devops_invoke" { // every occurrence is a file that may be written
-		writes = append(writes, optionValues(e.Args, "--out-file")...)
+		writes = append(writes, azOptionValues(e.Args, "--out-file")...)
 	}
 	for _, name := range s.ent.TargetOption { // cp -t dir
 		writes = append(writes, everyOptionValue(s.p.rest, name)...)
