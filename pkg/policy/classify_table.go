@@ -3,13 +3,31 @@
 
 package policy
 
-import "github.com/secruna/secruna/pkg/classify"
+import (
+	"errors"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
+)
+
+// maxLayerClassify is the number of classify entries that one layer may hold, all its documents
+// together: the limit of classify.Table.Extend, which takes a layer once.
+const maxLayerClassify = 256
+
+var (
+	errClassifyLimit = errors.New("the documents of one layer hold more than 256 classify entries together")
+	errReadOnlyScope = errors.New("classify_scope.read_only holds a directory that cannot be resolved; write an absolute path or one below ~, without a pattern")
+)
 
 // ClassifyTable is the classification table that decides under c: the built-in table extended
 // by the classify entries of c, layer by layer, and by the downgrades that
-// allow_classify_downgrade permits (guard-classification §6.8). Without entries it is the shared table of classify.Builtin, not a copy. The hook, guard explain, guard replay
-// and the embedded tests all take their table from here. On an error a caller must fail closed,
-// never classify with the built-in table instead: an entry may raise a class.
+// allow_classify_downgrade permits (guard-classification §6.8). Without entries it is the shared
+// table of classify.Builtin, not a copy. The hook, guard explain, guard replay and the embedded
+// tests all take their table from here. On an error a caller must fail closed, never classify
+// with the built-in table instead: an entry may raise a class.
 func (c *Compiled) ClassifyTable() (*classify.Table, error) {
 	if c == nil {
 		return nil, errClassify
@@ -41,6 +59,10 @@ func (c *Compiled) ClassifyTable() (*classify.Table, error) {
 	}
 
 	for _, l := range layers {
+		if len(byLayer[l]) > maxLayerClassify {
+			return nil, errClassifyLimit
+		}
+
 		if table.Extend(byLayer[l], string(l)) != nil {
 			return nil, errClassify
 		}
@@ -75,4 +97,74 @@ func effectiveTable(e *Effective) (*classify.Table, error) {
 	}
 
 	return (&Compiled{Classify: list, AllowClassifyDowngrade: e.AllowClassifyDowngrade}).ClassifyTable()
+}
+
+// Resolve returns s with every directory in the form resolve gives it. A read_roots or writable
+// directory that cannot be resolved is left out: it would widen what counts as read or local. A
+// read_only directory that cannot be resolved is an error, on which a caller must fail closed:
+// without it a write there would keep its class.
+func (s ClassifyScope) Resolve(resolve func(dir string) (string, bool)) (ClassifyScope, error) {
+	all := func(dirs []string) ([]string, bool) {
+		var out []string
+
+		for _, d := range dirs {
+			if p, ok := resolve(d); ok {
+				out = append(out, p)
+			}
+		}
+
+		return out, len(out) == len(dirs)
+	}
+
+	var out ClassifyScope
+
+	out.ReadRoots, _ = all(s.ReadRoots)
+	out.Writable, _ = all(s.Writable)
+
+	var ok bool
+	if out.ReadOnly, ok = all(s.ReadOnly); !ok {
+		return ClassifyScope{}, errReadOnlyScope
+	}
+
+	return out, nil
+}
+
+// ForDevice is Resolve with the paths of a device. A relative directory is unresolved: a policy
+// has no working directory.
+func (s ClassifyScope) ForDevice(paths action.PathContext) (ClassifyScope, error) {
+	paths.Cwd = ""
+
+	return s.Resolve(func(dir string) (string, bool) {
+		p, info := action.NormalisePath(dir, paths)
+
+		return p, !info.Unresolved
+	})
+}
+
+// Extend adds the directories of s, which Resolve returned, to the scope of a classification
+// (guard-classification §6.2). A writable directory is also a root.
+func (s ClassifyScope) Extend(scope classify.Scope) classify.Scope {
+	scope.Roots = slices.Concat(scope.Roots, s.ReadRoots, s.Writable)
+	scope.Writable = slices.Concat(scope.Writable, s.Writable)
+	scope.ReadOnly = slices.Concat(scope.ReadOnly, s.ReadOnly)
+
+	return scope
+}
+
+// syntheticDir resolves a classify_scope directory of an embedded test lexically, for the
+// synthetic home.
+func syntheticDir(dir string) (string, bool) {
+	for _, v := range [...]string{"~", "$HOME", "${HOME}"} {
+		if rest, ok := strings.CutPrefix(dir, v); ok && (rest == "" || rest[0] == '/') {
+			dir = SyntheticHome + rest
+
+			break
+		}
+	}
+
+	if !strings.HasPrefix(dir, "/") || strings.ContainsAny(dir, "$`*?[") {
+		return "", false
+	}
+
+	return path.Clean(dir), true
 }

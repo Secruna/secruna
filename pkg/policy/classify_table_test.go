@@ -173,3 +173,39 @@ func TestClassifyTableFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyScopeInEmbeddedTests: the classify_scope of the effective policy takes part in the
+// classification of the embedded tests, as in the hook; one that cannot be resolved fails them.
+func TestClassifyScopeInEmbeddedTests(t *testing.T) {
+	const head = "version: 1\nname: acme\nmode: enforce\n"
+	for name, tc := range map[string]struct {
+		text   string
+		passed bool
+	}{
+		"read root":             {"classify_scope: {read_roots: [~/data]}\ntests:\n  - {action: {shell: cat ~/data/a.txt}, expect: auto}\n", true},
+		"no read root":          {"tests:\n  - {action: {shell: cat ~/data/a.txt}, expect: ask}\n", true},
+		"read-only directory":   {"classify_scope: {read_only: [/work/repo/gen]}\ntests:\n  - {action: {shell: touch gen/a.txt}, expect: ask}\n", true},
+		"unresolved, read-only": {"classify_scope: {read_only: [gen]}\ntests:\n  - {action: {shell: git status}, expect: auto}\n", false},
+	} {
+		res := Validate([]Input{{Data: []byte(head + tc.text), File: "user.yaml", Layer: LayerUser}}, CheckOptions{})
+		if !res.SchemaOK || (res.TestsPassed == 1 && res.TestsFailed == 0) != tc.passed {
+			t.Errorf("%s: %d passed, %d failed, want passed %t: %v", name, res.TestsPassed, res.TestsFailed, tc.passed, res.Diagnostics)
+		}
+	}
+}
+
+// TestClassifyScopeResolve: a directory that widens the scope and cannot be resolved is left out,
+// one that narrows it is an error, and the policy's own lists are not changed.
+func TestClassifyScopeResolve(t *testing.T) {
+	resolve := func(dir string) (string, bool) { return "/abs" + dir, dir != "/bad" }
+	in := ClassifyScope{ReadRoots: []string{"/bad", "/r"}, Writable: []string{"/w", "/bad"}, ReadOnly: []string{"/o"}}
+	got, err := in.Resolve(resolve)
+	equal(t, "resolved", got, ClassifyScope{ReadRoots: []string{"/abs/r"}, Writable: []string{"/abs/w"}, ReadOnly: []string{"/abs/o"}})
+	equal(t, "input", in, ClassifyScope{ReadRoots: []string{"/bad", "/r"}, Writable: []string{"/w", "/bad"}, ReadOnly: []string{"/o"}})
+	if err != nil {
+		t.Error(err)
+	}
+	if got, err := (ClassifyScope{ReadRoots: []string{"/r"}, ReadOnly: []string{"/o", "/bad"}}).Resolve(resolve); err == nil {
+		t.Errorf("an unresolved read_only directory gives %+v, want an error", got)
+	}
+}

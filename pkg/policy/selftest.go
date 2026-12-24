@@ -521,7 +521,7 @@ func found(value, where string) []schema.Secret {
 }
 
 // shellAction classifies a command line with pkg/classify for the synthetic workspace and home
-// and the classify entries of the effective policy, and sets the shell member, the paths and
+// and the classify entries and classify_scope of the effective policy, and sets the shell member, the paths and
 // the hosts. It returns the argument words and the program word as written per segment, or
 // an error when they cannot be aligned with successfully classified segments. Path words
 // are normalised lexically; syntheticDevice's scope construction consults the filesystem.
@@ -536,10 +536,15 @@ func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []stri
 		return nil, nil, err
 	}
 
-	c := classify.Classify(cmd, classify.Scope{
+	extra, err := e.ClassifyScope.Resolve(syntheticDir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	c := classify.Classify(cmd, extra.Extend(classify.Scope{
 		Roots: []string{SyntheticWorkspace, syntheticTemp}, Writable: []string{syntheticTemp}, Home: SyntheticHome, Cwd: a.CWD,
 		InScope: device.Builtin.InScope,
-	}, table)
+	}), table)
 
 	sh := &schema.ActionShell{Command: cmd, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
 	a.Shell, a.PathsUnresolved = sh, c.ParseError != ""

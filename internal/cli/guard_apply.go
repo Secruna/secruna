@@ -79,7 +79,9 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 		newGuardExcept(ctx, os.Stdin, stdout, stderr, b, code))
 	approve := newGuardApprove(ctx, os.Stdin, stdout, stderr, b, code)
 	approve.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
-	g.AddCommand(approve)
+	replay := newGuardReplay(ctx, stdout, stderr, b, code)
+	replay.Hidden = true // as approve
+	g.AddCommand(approve, replay)
 	return g
 }
 

@@ -125,6 +125,26 @@ func TestGuardValidateCompileClassify(t *testing.T) {
 	}
 }
 
+// TestGuardValidateClassifyScope: a read_only directory that Guard cannot resolve makes the hook
+// fail closed, so validate reports it, with and without --compile.
+func TestGuardValidateClassifyScope(t *testing.T) {
+	for dir, code := range map[string]int{
+		"/srv/acme": cli.ExitOK, "~/acme": cli.ExitOK, "/srv/acme/**": cli.ExitFindings, "generated": cli.ExitFindings, "$ACME/x": cli.ExitFindings,
+	} {
+		for _, compile := range []bool{false, true} {
+			home := t.TempDir()
+			file := filepath.Join(home, "policy.yaml")
+			if err := os.WriteFile(file, []byte("version: 1\nname: acme-scope\nmode: enforce\nclassify_scope: {read_only: [\""+dir+"\"]}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, out, errs := validate(t, cli.GuardValidateOptions{File: file, Compile: compile, Home: home, BinaryPath: filepath.Join(home, "bin", "secruna"), Now: initClock})
+			if got != code || strings.Contains(out, "classify_scope.read_only") != (code != cli.ExitOK) {
+				t.Errorf("read_only %q, compile %t: exit %d, want %d; stdout:\n%s\nstderr:\n%s", dir, compile, got, code, out, errs)
+			}
+		}
+	}
+}
+
 // TestGuardAuthoringCommands: guard init, validate and test are reachable from the command tree
 // of the binary and parse their flags and arguments; an unknown flag or a second FILE is a usage
 // error (exit 2).

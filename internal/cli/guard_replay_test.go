@@ -294,6 +294,54 @@ func TestGuardReplayClassifyEntries(t *testing.T) {
 	}
 }
 
+// TestGuardReplayDecidesAsExplain: replay decides a logged command as guard explain, and so the
+// hook, does: the operand pass blocks a command whose unresolved target may be a file of Guard, and the
+// classify_scope of each policy takes part in the class of the command.
+func TestGuardReplayDecidesAsExplain(t *testing.T) {
+	plain := string(currentPolicy(t))
+	for _, tc := range []struct {
+		name, command, next string
+		current, replayed   string // the decision under each policy
+	}{
+		{
+			"an unresolved operand", `rm -r "$TARGET"/policy.yaml`,
+			plain + "rules:\n  - {id: no-rm, when: {kind: shell, program: rm}, then: blocked, reason: \"Test.\"}\n", "blocked", "blocked",
+		},
+		{"a read root", "cat /srv/acme/a.txt", plain + "classify_scope: {read_roots: [/srv/acme]}\n", "ask", "auto"},
+		{"a read-only directory", "touch generated/a.txt", plain + "classify_scope: {read_only: [~/payments-api/generated]}\n", "auto", "ask"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExplainFixture(t, []byte(plain))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if strings.HasPrefix(e.Summary, "git push origin feature") {
+					e.Summary = tc.command
+				}
+			})
+			next := filepath.Join(t.TempDir(), "next.yaml")
+			if err := os.WriteFile(next, []byte(tc.next), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for policy, want := range map[string]string{"": tc.current, next: tc.replayed} {
+				out, err := guardExplain(t.Context(), guardExplainOptions{Shell: tc.command, Client: "claude-code", Mode: "interactive", Format: "json", Policy: policy}, f.dev)
+				if err != nil || !strings.Contains(strings.ReplaceAll(out, " ", ""), `"decision":"`+want+`"`) {
+					t.Errorf("explain with policy %q: %v, %s; want %s", policy, err, out, want)
+				}
+			}
+			code, out, errOut := replay(t, f, "--policy", next)
+			if code != ExitOK || errOut != "" {
+				t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+			}
+			want := "Totals: 56 replayed · 0 changed · 56 unchanged"
+			if tc.current != tc.replayed {
+				want = "  " + tc.current + " → " + tc.replayed
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		})
+	}
+}
+
 // TestReplayArgRules: a rule or an exception that matches MCP argument values makes MCP records
 // approximate; the registry has no argument matchers (guard-runtime §13.4 step 2).
 func TestReplayArgRules(t *testing.T) {
@@ -344,7 +392,7 @@ rules:
 	}
 }
 
-// TestNewGuardReplay: the subcommand the guard command will register is named replay.
+// TestNewGuardReplay: the subcommand that the guard command registers is named replay.
 func TestNewGuardReplay(t *testing.T) {
 	var out bytes.Buffer
 	code := ExitOK

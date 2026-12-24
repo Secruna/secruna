@@ -6,8 +6,10 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/controlclient"
@@ -183,5 +185,43 @@ func TestSyncCompilesClassifyEntries(t *testing.T) {
 	}
 	if c, err := compile(t, org, lower); err == nil || c != nil {
 		t.Error("a downgrade that the organisation does not permit was compiled")
+	}
+}
+
+// TestSyncRefusesTooManyClassifyEntries: each document may hold 256 classify entries, and so may a
+// layer. Two team overlays that hold more together are refused by secruna sync with the reason; the
+// hook would fail closed on the policy they give.
+func TestSyncRefusesTooManyClassifyEntries(t *testing.T) {
+	overlay := func(team string, entries int) bundle.Document {
+		text := "version: 1\nname: " + team + "\nclassify:\n"
+		for i := range entries {
+			text += fmt.Sprintf("  - {program: %s-tool-%d, class: publish}\n", team, i)
+		}
+		return bundle.Document{ID: "doc-" + team, TeamName: team, Content: text}
+	}
+	for second, valid := range map[int]bool{56: true, 57: false} {
+		c, err := compileHeld(controlclient.Held{Stage: &bundle.Selection{
+			OrgPolicy: bundle.Document{ID: "doc-org", Content: "version: 1\nname: acme\nmode: enforce\n"}, Mode: "enforce",
+			Overlays: []bundle.Document{overlay("acme-one", 200), overlay("acme-two", second)},
+		}}, t.TempDir())
+		if valid && (err != nil || c == nil) {
+			t.Errorf("%d entries: %v, want a policy", 200+second, err)
+		}
+		if !valid && (err == nil || c != nil || !strings.Contains(err.Error(), "256 classify entries")) {
+			t.Errorf("%d entries: policy %t, error %v; want a refusal that names the limit", 200+second, c != nil, err)
+		}
+	}
+}
+
+// TestSyncRefusesUnresolvedReadOnlyScope: secruna sync refuses a policy whose read_only directory this
+// device cannot resolve, so the documents held before stay in force; the hook would fail closed on it.
+func TestSyncRefusesUnresolvedReadOnlyScope(t *testing.T) {
+	for dir, valid := range map[string]bool{"~/acme": true, "generated": false, "~/acme-*": false} {
+		c, err := compileHeld(controlclient.Held{Stage: &bundle.Selection{Mode: "enforce", OrgPolicy: bundle.Document{
+			ID: "doc-org", Content: "version: 1\nname: acme\nmode: enforce\nclassify_scope: {read_only: [\"" + dir + "\"]}\n",
+		}}}, t.TempDir())
+		if (err == nil) != valid || (c != nil) != valid || (!valid && !strings.Contains(err.Error(), "classify_scope.read_only")) {
+			t.Errorf("read_only %q: policy %t, error %v; want valid %t", dir, c != nil, err, valid)
+		}
 	}
 }

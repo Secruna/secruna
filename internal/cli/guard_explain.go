@@ -166,6 +166,10 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 	if err != nil {
 		return "", refuse("the classify entries of the policy cannot be applied; the hook would fail closed (policy_invalid).")
 	}
+	extra, err := compiled.ClassifyScope.ForDevice(action.PathContext{OS: dev.OS, Home: dev.UserHome})
+	if err != nil {
+		return "", refuse(err.Error() + "; the hook would fail closed (policy_invalid).")
+	}
 	source := map[bool]string{true: "default", false: "env_explicit"}[o.Mode == "interactive"]
 	env := action.Env{
 		OS: dev.OS, Home: dev.UserHome, Mode: o.Mode, ModeSource: source, Identity: dev.Identity,
@@ -192,7 +196,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		if err != nil || compiled.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}) != nil {
 			return "", refuse("the policy cannot be bound to this device; the hook would fail closed (policy_invalid).")
 		}
-		s := explainClassify(&a, paths, scopes, table)
+		s := explainClassify(&a, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		s.Now = at
 		d := compiled.Evaluate(s) // on the action exactly as the hook holds it
@@ -450,22 +454,22 @@ func explainAction(client, event string, payload []byte, env action.Env) (action
 }
 
 // explainClassify is the hook's classifyAction (internal/guard/hook/pipeline.go): the shell
-// classification of a POSIX command with table, the one of the effective policy, and the argument
-// words of its segments. The package cannot import the hook; TestExplainClassifyIsTheHooks fails
+// classification of a POSIX command with table and extra, the classification table and the resolved
+// classify_scope of the effective policy, and the argument words of its segments. The package cannot import the hook; TestExplainClassifyIsTheHooks fails
 // when the two bodies differ.
-func explainClassify(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table) policy.Subject {
+func explainClassify(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra policy.ClassifyScope) policy.Subject {
 	s := policy.Subject{Action: a}
 	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
 		return s
 	}
-	c := classify.Classify(a.Shell.Command, classify.Scope{
+	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
 		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
 		Normalise: func(word, cwd string) (string, bool, bool) {
 			paths.Cwd = cwd
 			p, info := action.NormalisePath(word, paths)
 			return p, info.Exists, !info.Unresolved
 		},
-	}, table)
+	}), table)
 	sh := a.Shell
 	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
 	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
