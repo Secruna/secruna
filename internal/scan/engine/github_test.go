@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -555,5 +556,161 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 				t.Errorf("evidence %s, git_tracked %v; want %s and git_tracked true", f.Evidence, f.GitTracked, tc.want)
 			}
 		})
+	}
+}
+
+// auditWorkflow has a job without a permissions block that runs an agent on
+// untrusted input: SCN-601 needs the default permission of the repository.
+const auditWorkflow = "on: issue_comment\njobs:\n  audit:\n    steps:\n      - run: claude -p audit\n"
+
+// only returns the built-in rule id as the rules of a scan.
+func only(t *testing.T, id string) []*rules.Rule {
+	t.Helper()
+
+	return []*rules.Rule{builtinRule(t, id)}
+}
+
+// TestGitHubSettingsReachTheFindings: with the settings option the value that
+// the API answers for a repository decides its finding, from the request to
+// the evidence: "write" gives it, "read" gives none. When the token may not
+// read the settings, or the option is off, the finding stays with the
+// permissions marked unknown; only the denied run names the missing permission.
+func TestGitHubSettingsReachTheFindings(t *testing.T) {
+	t.Parallel()
+
+	const file = ".github/workflows/audit.yml"
+
+	for _, tc := range []struct {
+		name           string
+		settings, deny bool
+	}{{"allowed", true, false}, {"denied", true, true}, {"off", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := simulated(t, ghsim.Config{
+				Seed: 11, Repos: 24, MinEntries: 14, MaxEntries: 30, DenyAdministration: tc.deny,
+				Files: []ghsim.File{{Path: file, Content: []byte(auditWorkflow)}},
+			})
+			scan := settled(Options{Rules: only(t, "SCN-601")})
+			setting, planted := map[string]string{}, map[string]bool{}
+
+			res, err := c.Scan(t.Context(), github.Options{Org: "acme", Settings: tc.settings, Pipeline: func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+				_, err := u.Source.Lstat(file)
+				setting[u.ID], planted[u.ID] = u.WorkflowPermissions, err == nil
+
+				return scan(ctx, u)
+			}})
+			if err != nil || !res.Complete {
+				t.Fatalf("Scan: complete %v, error %v", res.Complete, err)
+			}
+
+			seen := map[string]int{}
+
+			for _, o := range res.Repos {
+				if missing := slices.ContainsFunc(o.Result.Diagnostics, func(d schema.Diagnostic) bool { return d.Code == "github_permission_missing" }); missing != tc.deny {
+					t.Errorf("%s: github_permission_missing %v, want %v", o.Unit, missing, tc.deny)
+				}
+
+				if !planted[o.Unit] {
+					continue
+				}
+
+				value := setting[o.Unit]
+				seen[value]++
+
+				if value == "read" {
+					if len(o.Result.Findings) != 0 {
+						t.Errorf("%s: %d findings with the default read, want none", o.Unit, len(o.Result.Findings))
+					}
+
+					continue
+				}
+
+				if len(o.Result.Findings) != 1 {
+					t.Errorf("%s: %d findings with the default %q, want 1", o.Unit, len(o.Result.Findings), value)
+
+					continue
+				}
+
+				f, confidence := o.Result.Findings[0], "high"
+				if value == "" {
+					confidence = "medium"
+				}
+
+				if f.Confidence != confidence || strings.Contains(string(f.Evidence), "unknown (repository default)") != (value == "") {
+					t.Errorf("%s: default %q gives confidence %q, evidence %s; want confidence %q", o.Unit, value, f.Confidence, f.Evidence, confidence)
+				}
+			}
+
+			known := tc.settings && !tc.deny
+			if (seen["read"] > 0) != known || (seen["write"] > 0) != known || (seen[""] > 0) == known {
+				t.Errorf("repositories with the workflow by default permission: %v; the test proves too little", seen)
+			}
+		})
+	}
+}
+
+// TestGitHubPipelineKeepsFindingsOfALimitedWalk: a walk that a limit cuts
+// gives the findings of the files it reached, with the reason; the part it
+// did not reach is not assessed.
+func TestGitHubPipelineKeepsFindingsOfALimitedWalk(t *testing.T) {
+	t.Parallel()
+
+	src, err := discover.NewMemSource([]discover.MemFile{
+		{Path: ".github/workflows/audit.yml", Content: []byte(auditWorkflow)},
+		{Path: strings.Repeat("z/", discover.MaxWalkDepth+1) + "AGENTS.md", Content: []byte("# Agents\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u := github.Unit{ID: "github.com/acme/app", Source: src, WorkflowPermissions: "write"}
+
+	got, err := settled(Options{Rules: only(t, "SCN-601")})(t.Context(), u)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+
+	if len(got.Findings) != 1 || got.IncompleteReason == "" {
+		t.Errorf("%d findings, incomplete reason %q; want the finding of the part that was walked, and a reason", len(got.Findings), got.IncompleteReason)
+	}
+
+	if !slices.Contains(got.NotAssessed, schema.NotAssessed{Unit: u.ID, Reason: "tree_truncated"}) {
+		t.Errorf("not assessed %+v; want a tree_truncated record of the unit", got.NotAssessed)
+	}
+}
+
+// TestCompileRuleOncePerBuiltinRule: a built-in rule is compiled once and
+// every unit uses that plan, from several goroutines too. A rule that has the
+// id of a built-in one and differs from it gets a plan of its own.
+func TestCompileRuleOncePerBuiltinRule(t *testing.T) {
+	t.Parallel()
+
+	r := builtinRule(t, "SCN-601")
+	plans := make([]*rules.Plan, 8)
+
+	var wg sync.WaitGroup
+	for i := range plans {
+		wg.Go(func() { plans[i], _ = compileRule(r) })
+	}
+
+	wg.Wait()
+
+	for i, p := range plans {
+		if p == nil || p != plans[0] {
+			t.Fatalf("plan %d is %p, the first one %p; want one plan for the rule", i, p, plans[0])
+		}
+	}
+
+	changed := *r
+	changed.Title += " (changed)"
+
+	p, err := compileRule(&changed)
+	if err != nil || p == plans[0] || p.Rule.Title != changed.Title {
+		t.Errorf("a changed rule: error %v, plan of the built-in rule %v; want its own plan", err, p == plans[0])
+	}
+
+	if p, err := compileRule(r); err != nil || p != plans[0] {
+		t.Errorf("the built-in rule after a changed one: error %v, same plan %v", err, p == plans[0])
 	}
 }

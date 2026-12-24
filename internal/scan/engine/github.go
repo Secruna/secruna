@@ -26,8 +26,10 @@ import (
 // is tracked when the tree lists it, followed files are read through the
 // unit, and the disk is not touched. Of opts it uses Rules, Feed and
 // ExcludePaths. The unit's default workflow permission decides has_write of
-// a job without a permissions block; unknown stays Unknown. A failed walk or
-// model is an error: the repository has no result, which is not a clean one.
+// a job without a permissions block; unknown stays Unknown. A walk that a
+// limit cut gives the findings of the files it reached and the reason. A
+// failed walk or model is an error: the repository has no result, which is
+// not a clean one.
 func GitHubPipeline(opts Options) github.Pipeline {
 	rs := slices.Clone(opts.Rules)
 	slices.SortFunc(rs, func(a, b *rules.Rule) int { return strings.Compare(a.ID, b.ID) })
@@ -50,9 +52,7 @@ func GitHubPipeline(opts Options) github.Pipeline {
 			return github.RepoResult{}, fmt.Errorf("engine: walk unit: %w", err)
 		}
 		res := Result{Complete: true}
-		if addWalk(&res, u.ID, wr); !res.Complete {
-			return github.RepoResult{}, fmt.Errorf("engine: the walk of the unit stopped at a limit (%s)", res.IncompleteReason)
-		}
+		addWalk(&res, u.ID, wr)
 		files, err := withDiscoveryRows(wr.Files, rowOf)
 		if err != nil {
 			return github.RepoResult{}, err
@@ -110,6 +110,9 @@ func GitHubPipeline(opts Options) github.Pipeline {
 			return github.RepoResult{}, fmt.Errorf("engine: encode the inventory: %w", err)
 		}
 
-		return github.RepoResult{Findings: res.Findings, Inventory: inventory, NotAssessed: res.NotAssessed, Diagnostics: res.Diagnostics}, nil
+		return github.RepoResult{
+			Findings: res.Findings, Inventory: inventory, NotAssessed: res.NotAssessed, Diagnostics: res.Diagnostics,
+			IncompleteReason: res.IncompleteReason,
+		}, nil
 	}
 }

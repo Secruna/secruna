@@ -920,3 +920,231 @@ func TestScanFailsOnContentOfAnotherCommit(t *testing.T) {
 		t.Errorf("the rerun fetched content of %d repositories, want the %d that failed", refetched, failed)
 	}
 }
+
+// eightRepos is an organisation of eight repositories with whole trees, all of
+// them scanned.
+func eightRepos(c *ghsim.Config) {
+	c.Repos, c.ArchivedPercent, c.ForkPercent, c.TruncatedPercent, c.Files = 8, 0, 0, 0, catalogue()
+}
+
+// treeOf reports whether r asks for a tree of the repository name.
+func treeOf(r *http.Request, name string) bool {
+	return strings.HasPrefix(r.URL.Path, "/repos/acme/"+name+"/git/trees/")
+}
+
+// answering answers the tree requests of the repository *name with status and
+// body until *name is empty; every other request reaches next.
+func answering(name *string, status int, body string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if *name == "" || !treeOf(r, *name) {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		})
+	}
+}
+
+// outcomeOf returns the outcome of the repository name; every other
+// repository of the run must be done.
+func outcomeOf(t *testing.T, res github.Result, name string) github.Outcome {
+	t.Helper()
+
+	var out github.Outcome
+
+	for _, o := range res.Repos {
+		if o.Repo.Name == name {
+			out = o
+		} else if o.Status != github.StatusDone || len(o.Result.NotAssessed) == 0 {
+			t.Errorf("%s: status %q; the other repositories are done", o.Repo.Name, o.Status)
+		}
+	}
+
+	if out.Unit == "" || len(res.Repos) != 8 {
+		t.Fatalf("%d repositories, %s among them %v; want 8 with it", len(res.Repos), name, out.Unit != "")
+	}
+
+	return out
+}
+
+// TestScanStatusOfARefusedTree: what the API answers instead of a tree
+// decides the outcome. The rate limit leaves the repository incomplete and
+// any other error failed: neither has findings, each has one diagnostic that
+// names the cause without the text of the answer, and the next run scans that
+// repository again and no other. A repository without a commit has no tree
+// and no file: it is done, and a diagnostic says why nothing was scanned.
+func TestScanStatusOfARefusedTree(t *testing.T) {
+	t.Parallel()
+
+	const detail = "text of the answer"
+
+	for _, tc := range []struct {
+		name          string
+		http          int
+		body          string
+		status        string
+		code, class   string
+		scannedByScan bool
+	}{
+		{"rate limit", http.StatusForbidden, `{"message":"` + detail + `"}`, github.StatusIncomplete, "github_rate_limited", "warning", false},
+		{"server error", http.StatusInternalServerError, detail, github.StatusFailed, "github_repository_failed", "error", false},
+		{"not found", http.StatusNotFound, `{"message":"` + detail + `"}`, github.StatusFailed, "github_repository_failed", "error", false},
+		{"no tree in the answer", http.StatusOK, `{"message":"` + detail + `"}`, github.StatusFailed, "github_repository_failed", "error", false},
+		{"another conflict", http.StatusConflict, `{"message":"` + detail + `"}`, github.StatusFailed, "github_repository_failed", "error", false},
+		{"conflict that does not parse", http.StatusConflict, "Git Repository is empty.", github.StatusFailed, "github_repository_failed", "error", false},
+		{"empty repository", http.StatusConflict, `{"message":"Git Repository is empty.","status":"409"}`, github.StatusDone, "github_repository_empty", "info", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var target string
+
+			e := setup(t, eightRepos, answering(&target, tc.http, tc.body))
+			name := e.sim.Repos()[3].Name
+			target = name
+			unit := "github.com/acme/" + name
+			state := filepath.Join(t.TempDir(), "state.json")
+			first := newPipe(t)
+
+			res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: first.run})
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+
+			o := outcomeOf(t, res, name)
+			if o.Status != tc.status || o.SHA != "" || len(o.Result.Findings) != 0 || res.Complete != (tc.status == github.StatusDone) {
+				t.Errorf("status %q, SHA %q, %d findings, run complete %v; want %q without SHA and findings",
+					o.Status, o.SHA, len(o.Result.Findings), res.Complete, tc.status)
+			}
+
+			if d := o.Result.Diagnostics; len(d) != 1 || d[0].Code != tc.code || d[0].Class != tc.class || d[0].Unit != unit ||
+				d[0].Message == "" || strings.Contains(d[0].Message, detail) {
+				t.Errorf("diagnostics %+v; want one %s of class %s for the unit, without the text of the answer", d, tc.code, tc.class)
+			}
+
+			if slices.Contains(first.units(), unit) != tc.scannedByScan {
+				t.Errorf("the pipeline ran over the repository: %v, want %v", !tc.scannedByScan, tc.scannedByScan)
+			}
+
+			target = "" // the API answers with the tree now
+			again := newPipe(t)
+
+			res, err = e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: again.run})
+			if err != nil || !res.Complete {
+				t.Fatalf("rerun: complete %v, error %v", res.Complete, err)
+			}
+
+			if diff := cmp.Diff([]string{unit}, again.units()); diff != "" {
+				t.Errorf("repositories scanned by the rerun (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestScanLeavesOutUnusablePaths: a file whose name the in-memory tree cannot
+// hold (a backslash, a name that is no UTF-8) does not take the rest of the
+// repository with it. The other files are scanned, and one record says how
+// many were left out: they are never read as absent. Reading such a file by
+// name reports content that was not fetched.
+func TestScanLeavesOutUnusablePaths(t *testing.T) {
+	t.Parallel()
+
+	const odd = `.claude/skills/a\b/SKILL.md`
+
+	var target string
+
+	e := setup(t, eightRepos, func(next http.Handler) http.Handler {
+		return rewriting(next, func(r *http.Request, body []byte) []byte {
+			if target == "" || !treeOf(r, target) {
+				return body
+			}
+
+			// Raw bytes: the second name is not UTF-8, as git allows.
+			blob := `","mode":"100644","type":"blob","sha":"0123456789012345678901234567890123456789","size":5}`
+			added := `"tree":[{"path":".claude/skills/a\\b/SKILL.md` + blob + `,{"path":"docs/` + "\xff" + blob + `,{"path":"docs/` + "\xfe" + blob + `,`
+
+			return bytes.Replace(body, []byte(`"tree":[`), []byte(added), 1)
+		})
+	})
+	target = e.sim.Repos()[3].Name
+	p := newPipe(t)
+
+	run := func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+		if u.ID == "github.com/acme/"+target {
+			if _, err := u.ReadFile(odd, 10); !errors.Is(err, github.ErrNotFetched) {
+				t.Errorf("read of the left-out file: %v, want ErrNotFetched", err)
+			}
+		}
+
+		return p.run(ctx, u)
+	}
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", Pipeline: run})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	o := outcomeOf(t, res, target)
+	if o.Status != github.StatusDone || !slices.Contains(p.units(), o.Unit) {
+		t.Fatalf("status %q, scanned %v; want done", o.Status, p.units())
+	}
+
+	want := schema.NotAssessed{Unit: o.Unit, Reason: "input_unparsed", Detail: "files with a name that cannot be used: 3"}
+
+	for _, r := range res.Repos {
+		if got := slices.Contains(r.Result.NotAssessed, schema.NotAssessed{Unit: r.Unit, Reason: want.Reason, Detail: want.Detail}); got != (r.Unit == want.Unit) {
+			t.Errorf("%s: record of the left-out files %v; not assessed %+v", r.Unit, got, r.Result.NotAssessed)
+		}
+	}
+}
+
+// TestScanKeepsPartialFindings: when the pipeline stops at a limit, the
+// repository is incomplete with the findings made before it, and so is the
+// run. The state file keeps no result for it: the next run scans it again.
+func TestScanKeepsPartialFindings(t *testing.T) {
+	t.Parallel()
+
+	e := setup(t, eightRepos, nil)
+	name := e.sim.Repos()[3].Name
+	unit := "github.com/acme/" + name
+	state := filepath.Join(t.TempDir(), "state.json")
+	out := &lines{}
+	p := newPipe(t)
+	p.extra = []schema.Finding{{RuleID: "TEST-002", Evidence: json.RawMessage("{}")}}
+
+	limited := func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+		res, err := p.run(ctx, u)
+		if u.ID == unit {
+			res.IncompleteReason = "limit"
+		}
+
+		return res, err
+	}
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: limited, Progress: out})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	o := outcomeOf(t, res, name)
+	if o.Status != github.StatusIncomplete || res.Complete || o.Result.IncompleteReason != "limit" ||
+		!slices.ContainsFunc(o.Result.Findings, func(f schema.Finding) bool { return f.RuleID == "TEST-002" }) {
+		t.Errorf("status %q, run complete %v, reason %q, %d findings; want incomplete with the partial findings",
+			o.Status, res.Complete, o.Result.IncompleteReason, len(o.Result.Findings))
+	}
+
+	if !slices.ContainsFunc(out.got, func(l string) bool { return strings.HasSuffix(l, "/"+name+" ... incomplete\n") }) {
+		t.Errorf("progress %q; want the repository reported as incomplete", out.got)
+	}
+
+	again := newPipe(t)
+
+	res, err = e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", ResumeFile: state, Version: version, Pipeline: again.run})
+	if diff := cmp.Diff([]string{unit}, again.units()); err != nil || diff != "" || !res.Complete {
+		t.Errorf("rerun: complete %v, error %v, scanned (-want +got):\n%s", res.Complete, err, diff)
+	}
+}

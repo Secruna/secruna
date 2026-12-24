@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/secruna/secruna/internal/platform/paths"
@@ -1057,9 +1058,43 @@ func hasJoin(c *rules.Condition) bool {
 	return false
 }
 
+// builtinPlan is the plan of a built-in rule file and the JSON encoding of
+// its rule. Neither is changed after it is stored.
+type builtinPlan struct {
+	plan    *rules.Plan
+	encoded []byte
+}
+
+// builtinPlans holds the builtinPlan of each built-in rule by id, stored when
+// a unit first needs it: a scan evaluates every rule once per unit.
+var builtinPlans sync.Map //nolint:gochecknoglobals // cache of plans compiled from the embedded, immutable rule files
+
+// compileBuiltin returns the plan of the built-in rule file with the given
+// source, compiled at most once per id but for concurrent first calls, which
+// all return the same plan.
+func compileBuiltin(id string, source []byte) (builtinPlan, error) {
+	if v, ok := builtinPlans.Load(id); ok {
+		return v.(builtinPlan), nil //nolint:forcetypeassert // the map holds nothing else
+	}
+
+	p, err := rules.Compile(source)
+	if err != nil {
+		return builtinPlan{}, fmt.Errorf("engine: compile built-in rule: %w", err)
+	}
+
+	encoded, err := json.Marshal(p.Rule)
+	if err != nil {
+		return builtinPlan{}, fmt.Errorf("engine: encode built-in rule: %w", err)
+	}
+
+	v, _ := builtinPlans.LoadOrStore(id, builtinPlan{plan: p, encoded: encoded})
+
+	return v.(builtinPlan), nil //nolint:forcetypeassert // the map holds nothing else
+}
+
 // compileRule compiles a rule to its plan. A built-in rule is compiled from
-// its source, which keeps the source order of its let bindings; a rule given
-// only as a struct must have independently bound lets.
+// its source, which keeps the source order of its let bindings, and its plan
+// is shared; a rule given only as a struct must have independently bound lets.
 func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	data, err := json.Marshal(r)
 	if err != nil {
@@ -1067,13 +1102,13 @@ func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	}
 
 	if source, err := builtin.Files.ReadFile(r.ID + ".yaml"); err == nil {
-		p, err := rules.Compile(source)
+		b, err := compileBuiltin(r.ID, source)
 		if err != nil {
-			return nil, fmt.Errorf("engine: compile built-in rule: %w", err)
+			return nil, err
 		}
 
-		if encoded, err := json.Marshal(p.Rule); err == nil && bytes.Equal(encoded, data) {
-			return p, nil
+		if bytes.Equal(b.encoded, data) {
+			return b.plan, nil
 		}
 	}
 
