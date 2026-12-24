@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -110,7 +109,7 @@ func TestPoolMatchesSerialProducers(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := producerSnapshot{ru.Nodes, result.Diagnostics, ru.Unparsed}
-					if diff := cmp.Diff(want, got, cmp.Exporter(func(reflect.Type) bool { return true }),
+					if diff := cmp.Diff(want, got, compareAll(),
 						cmpopts.SortSlices(parityLess[schema.Diagnostic]), cmpopts.SortSlices(parityLess[rules.UnparsedFile])); diff != "" {
 						t.Errorf("producer model (-serial +pool):\n%s", diff)
 					}

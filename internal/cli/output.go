@@ -12,12 +12,15 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/baseline"
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/sarif"
@@ -168,7 +171,19 @@ func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.
 		table.sc = sc.table
 	}
 
-	plan, diags, code := render(sf, &res, sc, table, start, stdout, stderr)
+	// JUnit failures follow --fail-on, not --min-severity: its result is
+	// assembled the same way from the findings before the display filter.
+	junit := res
+	if slices.ContainsFunc(sf.outputs, func(o outputSpec) bool { return o.format == "junit" }) {
+		unfiltered := *sc
+		unfiltered.res.Findings, unfiltered.hidden = sc.junitFindings, 0
+
+		if junit, err = assemble(sf, &unfiltered, start, exit, rulesCount, b); err != nil {
+			return internalError(stderr, "the result is invalid"), false
+		}
+	}
+
+	plan, diags, code := render(sf, &res, &junit, sc, table, start, stdout, stderr)
 	if code != ExitOK {
 		return code, false
 	}
@@ -407,6 +422,7 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 		Hidden:      sc.hidden,
 		Suppressed:  sc.suppressed,
 	}
+	in.Paths, in.ConfigRoots = hostRoots(sf.scope, sc.roots)
 
 	// Coverage and JUnit use the same per-unit rule selections, including
 	// rules that produced no findings. Coverage sorts and deduplicates them.
@@ -442,7 +458,11 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	}
 
 	for _, u := range sc.res.Units {
-		in.Units = append(in.Units, report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined})
+		kind := "repository"
+		if u.ID == engine.UserUnit || strings.HasPrefix(u.ID, engine.UserUnit+":") {
+			kind = "user"
+		}
+		in.Units = append(in.Units, report.Unit{ID: u.ID, Kind: kind, FilesExamined: u.FilesExamined})
 		in.Run.FilesExamined += u.FilesExamined
 	}
 
@@ -488,6 +508,67 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	}
 
 	return res, nil
+}
+
+// hostRoots returns the host roots of this process for logical paths
+// (scan-engine §5.3) and, when user files are scanned, the configuration
+// roots for the inventory. A repository in the home directory is left to
+// "~", so that a user file that names it still tells which one it is.
+func hostRoots(scope string, units []report.UnitRoot) (report.PathMap, []report.ConfigRoot) {
+	pm := report.PathMap{System: systemPaths(runtime.GOOS), KeepProject: true}
+
+	r, err := paths.FromProcess()
+	if err != nil {
+		// Without a home directory the engine reads no user file.
+		pm.Units = units
+		return pm, nil
+	}
+
+	pm.Home = filepath.ToSlash(r.Home())
+	for _, u := range units {
+		if !strings.HasPrefix(u.Root+"/", pm.Home+"/") {
+			pm.Units = append(pm.Units, u)
+		}
+	}
+
+	clients := map[paths.RootName]string{
+		paths.RootClaude: "claude-code", paths.RootCodex: "codex", paths.RootCopilot: "copilot",
+		paths.RootCursorCLI: "cursor", paths.RootVSCodeUser: "vscode",
+	}
+
+	var roots []report.ConfigRoot
+
+	for _, root := range r.Roots() {
+		logical := r.Logical(root.Dir)
+		if root.Var != "" {
+			// The variable may name a parent of the root ($XDG_CONFIG_HOME/fish).
+			below := strings.TrimPrefix(logical, "$"+root.Var)
+			pm.Vars = append(pm.Vars, report.VarRoot{Var: root.Var, Root: strings.TrimSuffix(filepath.ToSlash(root.Dir), below)})
+		}
+
+		if id := clients[root.Name]; id != "" && scope != "repo" {
+			roots = append(roots, report.ConfigRoot{Client: id, Root: logical, Variable: root.Var, Active: root.Active})
+		}
+	}
+
+	return pm, roots
+}
+
+// systemPaths returns the directories of the managed files that discovery
+// reads on goos, each with a trailing slash. Their paths are the same on
+// every machine and are shown as they are.
+func systemPaths(goos string) []string {
+	var out []string
+
+	for _, row := range discover.Table() {
+		if p := row.Path.For(goos); row.Base == discover.BaseSystem && row.NotRead == "" && p != "" {
+			out = append(out, path.Dir(p)+"/")
+		}
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // inventoryClient returns the result schema's client id ($defs/client of
@@ -637,7 +718,10 @@ type tableView struct {
 // render renders every output of the run into memory. It returns the
 // pending writes and the diagnostics of the SARIF renderer, or an exit
 // code: 2 for more SARIF runs than fit in one file, 3 for any other error.
-func render(sf *scanFlags, res *schema.Result, sc *scanned, table tableView, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
+//
+// junit is the result with the findings that --min-severity hides; only
+// the junit format reads it.
+func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, table tableView, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
 	specs, topts := outputSpecs(sf, stdout)
 
 	var (
@@ -656,9 +740,8 @@ func render(sf *scanFlags, res *schema.Result, sc *scanned, table tableView, sta
 		case "codequality":
 			data, err = report.RenderCodeQuality(*res)
 		case "junit":
-			junitResult := *res
-			junitResult.Findings = sc.junitFindings
-			data, err = report.RenderJUnit(junitResult, sc.junitRules)
+			findings = junit.Findings
+			data, err = report.RenderJUnit(*junit, sc.junitRules)
 		case "json":
 			data, err = report.RenderJSON(*res)
 		case "html":

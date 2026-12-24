@@ -166,7 +166,7 @@ func snapshotCoverage(text string) error {
 	// (for example an unresolved base digest) never hides them; the image steps are unconditional.
 	order := []string{
 		`make snapshot-repro SNAPSHOT_SKIP=docker 2>&1 | tee "$RUNNER_TEMP/snapshot.log"`,
-		`grep -F "notarisation skipped: snapshot" "$RUNNER_TEMP/snapshot.log"`,
+		`if ! LC_ALL=C sed "s/$esc\[[0-9;]*m//g" "$RUNNER_TEMP/snapshot.log" | grep -Eq 'echo notarisation skipped: snapshot[[:space:]"]*$'; then`,
 		`"$brew" audit --cask secruna/snapshot/secruna`,
 		"make snapshot-repro SNAPSHOT_SKIP=",
 		"make image-binaries",

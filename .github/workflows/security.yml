@@ -176,7 +176,8 @@ jobs:
   required-tests:
     name: required-tests
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 20
+    # 12-16 minutes on an idle workstation runner with a cold module cache; 20 cut a run off at a busy hour
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

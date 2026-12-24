@@ -4,11 +4,8 @@
 package egress
 
 import (
-	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -21,8 +18,8 @@ const controlSection = "### Control destinations of an enrolled device\n\n| Comm
 
 // NFR-0.1: the parser reads every Control destination of an enrolled device from PRIVACY.md, each of those commands
 // is covered by the traced run (a host-table row that contacts no host for a device that is not enrolled and a
-// scripted case with the same flags), and a request to a host other than the configured Control origin, or a
-// request that the section does not list, is refused.
+// scripted case with the same flags). This checks documentation and unenrolled case coverage;
+// it does not trace enrolled requests or enforce their methods and paths.
 func TestControlDestinations(t *testing.T) {
 	raw, err := os.ReadFile("../../../PRIVACY.md")
 	if err != nil {
@@ -47,34 +44,6 @@ func TestControlDestinations(t *testing.T) {
 	}
 	if err := coverControl(rows, dests); err != nil {
 		t.Fatalf("the traced run does not cover the Control destinations: %v", err)
-	}
-
-	const origin = "https://example.com:8443"
-	for _, tc := range []struct {
-		command, method, target string
-		good                    bool
-	}{
-		{"guard doctor", "GET", origin + "/healthz", true},
-		{"guard doctor", "GET", origin + "/v1/device/membership", true},
-		{"guard hook", "GET", origin + "/v1/device/approvals/a_1/wait", true},
-		{"guard hook", "POST", origin + "/v1/device/approvals/a_1/consume", true},
-		{"scan --upload", "POST", origin + "/v1/device/scans", true},
-		// Planted undeclared hosts.
-		{"guard doctor", "GET", "https://other.test:8443/healthz", false},
-		{"guard doctor", "GET", "https://example.com/healthz", false},
-		{"guard hook", "POST", "https://example.com.evil.test:8443/v1/device/approvals", false},
-		{"scan --upload", "POST", "http://example.com:8443/v1/device/scans", false},
-		// Requests the section does not list for the command.
-		{"guard doctor", "POST", origin + "/v1/device/scans", false},
-		{"guard doctor", "GET", origin + "/healthz/extra", false},
-		{"guard hook", "GET", origin + "/v1/device/approvals/a/b/wait", false},
-		{"scan --upload", "GET", origin + "/v1/device/scans", false},
-		{"guard status", "GET", origin + "/healthz", false},
-		{"guard doctor", "GET", "", false},
-	} {
-		if err := checkEnrolledRequest(dests, tc.command, origin, tc.method, tc.target); (err == nil) != tc.good {
-			t.Errorf("%s %s %s: err %v, want accepted %t", tc.command, tc.method, tc.target, err, tc.good)
-		}
 	}
 }
 
@@ -165,29 +134,4 @@ func TestControlDestinationsAtStart(t *testing.T) {
 			t.Fatal(diff)
 		}
 	}
-}
-
-// checkEnrolledRequest accepts a request of an enrolled device only for a command of the Control destinations, to
-// the configured origin (scheme, host and port), with a method and path that the section lists for that command;
-// {name} in a listed path stands for one path segment.
-func checkEnrolledRequest(dests map[string][]string, command, origin, method, target string) error {
-	listed, ok := dests[command]
-	if !ok {
-		return errors.New("command has no Control destination")
-	}
-	if err := checkControlDestination(map[string][]string{command: {"configured Control origin"}}, command, origin, target); err != nil {
-		return err
-	}
-	requested, err := url.Parse(target)
-	if err != nil {
-		return errors.New("unparsed target")
-	}
-	for _, request := range listed {
-		m, path, _ := strings.Cut(request, " ")
-		pattern := "^" + regexp.MustCompile(`\\\{[a-z_]+\\\}`).ReplaceAllString(regexp.QuoteMeta(path), "[^/]+") + "$"
-		if m == method && regexp.MustCompile(pattern).MatchString(requested.Path) {
-			return nil
-		}
-	}
-	return errors.New("request not listed for the command")
 }

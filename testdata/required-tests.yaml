@@ -178,6 +178,15 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestControlDestinationsRefuse
     requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestGuardCaseEvidence
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestGuardPlatformJobs
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestGuardPlatformReport
+    requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
     test: TestCheckRefusesInstallHooks
     requirements: [NFR-0.6]
@@ -661,6 +670,15 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestWindowsPathsFixture
     requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsPathsFixtureCoversTable
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsTier1Selection
+    requirements: [NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsTier1PackageFailure
+    requirements: [NFR-0.3]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRules
     requirements: [FR-2.13]

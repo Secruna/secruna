@@ -4,11 +4,19 @@
 #
 # Harness of action-test.yml while no release exists: packs BINARY as this runner's archive of
 # VERSION, appends its SHA-256 to the runner's copy of checksums.txt and serves it on
-# https://127.0.0.1:PORT (self-signed DIR/cert.pem), so install.sh verifies it as a release.
-# Usage: fixture_release.sh BINARY VERSION PORT DIR. Needs python3 (or python) and openssl.
+# https://127.0.0.1 (self-signed DIR/cert.pem), so install.sh verifies it as a release. The system picks
+# a free port; the step output `base` is the resulting download base.
+# Usage: fixture_release.sh BINARY VERSION DIR. Needs python3 (or python) and openssl.
+# Refuses to run off a GitHub runner: checksums.txt is a tracked file that pins release digests, and
+# a developer could commit the appended line.
 set -euo pipefail
 
-binary=$1 version=$2 port=$3 dir=$4
+[[ ${GITHUB_ACTIONS:-} == true ]] || {
+	printf 'fixture_release: runs only on a GitHub runner (GITHUB_ACTIONS=true): it changes checksums.txt\n' >&2
+	exit 2
+}
+
+binary=$1 version=$2 dir=$3
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sums="$(dirname -- "$here")/checksums.txt"
 py=python3
@@ -45,18 +53,28 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config "$dir/cert.cnf" \
 	-keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
 
 cat >"$dir/server.py" <<'PY'
-import functools, http.server, ssl, sys
-root, cert, key, port = sys.argv[1:5]
+import functools, http.server, os, ssl, sys
+root, cert, key, portfile = sys.argv[1:5]
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+with open(portfile + ".tmp", "w") as f:
+    f.write(str(srv.server_address[1]))
+os.replace(portfile + ".tmp", portfile)
 srv.serve_forever()
 PY
-nohup "$py" -I "$dir/server.py" "$dir/assets" "$dir/cert.pem" "$dir/key.pem" "$port" >"$dir/server.log" 2>&1 &
+rm -f "$dir/port"
+nohup "$py" -I "$dir/server.py" "$dir/assets" "$dir/cert.pem" "$dir/key.pem" "$dir/port" >"$dir/server.log" 2>&1 &
 for _ in $(seq 1 50); do
-	curl -fsS --cacert "$dir/cert.pem" -o /dev/null "https://127.0.0.1:$port/v$version/$file" && exit 0
+	if [[ -s $dir/port ]]; then
+		base="https://127.0.0.1:$(cat "$dir/port")"
+		if curl -fsS --cacert "$dir/cert.pem" -o /dev/null "$base/v$version/$file"; then
+			printf 'base=%s\n' "$base" >>"$GITHUB_OUTPUT"
+			exit 0
+		fi
+	fi
 	sleep 0.2
 done
 printf 'fixture_release: the HTTPS server did not start\n' >&2

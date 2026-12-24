@@ -122,8 +122,10 @@ const maxReadme = 64 << 10
 const licenceSource = " (ADR 0010)"
 
 // expectedLicence returns the licence that ADR 0010 gives a directory, by its
-// top-level path element. ok is false for a path that no class covers, which is
-// a problem, never a pass.
+// top-level path element. The whole module is Apache-2.0 (ADR 0010, point 1);
+// the repository map of the root README states it for each path listed here,
+// and a test compares the two. ok is false for a path that no class covers,
+// which is a problem, never a pass.
 func expectedLicence(dir string) (licence string, ok bool) {
 	top, _, _ := strings.Cut(dir, "/")
 
@@ -234,7 +236,8 @@ func readBounded(fsys fs.FS, name string) (string, error) {
 
 // licenceRows returns the value cells of the table rows whose first cell is
 // "Licence" or "Module and licence" (bold allowed). Lines inside a fenced code
-// block (``` or ~~~) are examples, not rows; an unclosed fence runs to the end.
+// block (``` or ~~~) are examples, not rows. Only a bare marker at least as long
+// as the opening one closes a fence; an unclosed fence runs to the end.
 func licenceRows(text string) []string {
 	var (
 		rows  []string
@@ -244,17 +247,19 @@ func licenceRows(text string) []string {
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 
-		if marker := fenceMarker(trimmed); marker != "" && (fence == "" || strings.HasPrefix(marker, fence)) {
-			if fence == "" {
-				fence = marker
-			} else {
+		marker := fenceMarker(trimmed)
+
+		if fence != "" {
+			if marker == trimmed && strings.HasPrefix(marker, fence) {
 				fence = ""
 			}
 
 			continue
 		}
 
-		if fence != "" {
+		if marker != "" {
+			fence = marker
+
 			continue
 		}
 
@@ -272,8 +277,8 @@ func licenceRows(text string) []string {
 	return rows
 }
 
-// fenceMarker returns the run of three or more backticks or tildes that opens
-// line, or "" if line does not start a fence.
+// fenceMarker returns the run of three or more backticks or tildes that line
+// starts with, or "" if there is none.
 func fenceMarker(line string) string {
 	for _, char := range []string{"`", "~"} {
 		run := len(line) - len(strings.TrimLeft(line, char))
@@ -291,19 +296,23 @@ var clauseSep = regexp.MustCompile(`[;,()—]|\.(\s|$)`)
 
 // classify returns the one licence class that value states, or "" if it
 // states none or both. A clause states a class if it contains the class's
-// token (case-insensitive) and no negator; a negated clause states nothing.
+// token and no negator; a negated clause states nothing. "Apache-2.0" counts
+// only in this spelling, the SPDX identifier; "proprietary" in any case.
 func classify(value string) string {
 	stated := map[string]bool{}
 
-	for _, clause := range clauseSep.Split(strings.ToLower(strings.ReplaceAll(value, "**", "")), -1) {
-		if negated(clause) {
+	for _, clause := range clauseSep.Split(strings.ReplaceAll(value, "**", ""), -1) {
+		lower := strings.ToLower(clause)
+		if negated(lower) {
 			continue
 		}
 
-		for _, class := range []string{licenceApache, licenceProprietary} {
-			if strings.Contains(clause, strings.ToLower(class)) {
-				stated[class] = true
-			}
+		if strings.Contains(clause, licenceApache) {
+			stated[licenceApache] = true
+		}
+
+		if strings.Contains(lower, licenceProprietary) {
+			stated[licenceProprietary] = true
 		}
 	}
 
