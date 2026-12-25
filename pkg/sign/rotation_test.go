@@ -4,10 +4,12 @@
 package sign
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/pkg/canon"
 )
@@ -99,8 +101,11 @@ func TestRotationRejected(t *testing.T) {
 	}
 }
 
-// FuzzVerifyRotation: LoadKeySet and VerifyRotation do not panic on any key set or envelope text, an error comes
-// with no key set and has a rejection value, and an accepted rotation lists bundle keys only.
+// FuzzVerifyRotation: LoadKeySet, VerifyRotation and Accept do not panic on any key set or envelope text, an error
+// comes with no key set, payload or key id and has a rejection value, an accepted rotation lists bundle keys only, and
+// an accepted payload is the signed one, under a key that checkAccepted allows. The seeds hold bundles signed by a
+// revoked, an expired and a feed key, so an Accept that ignores one of these fails on the seeds. Minimising an input
+// can take the whole fuzzing time; -fuzzminimizetime 10x bounds it.
 func FuzzVerifyRotation(f *testing.F) {
 	key1, key2 := orgEdKey("bundle-1", "bundle"), orgEdKey("bundle-2", "bundle")
 	pinnedText, err := json.Marshal(keySetJSON{Schema: "secruna.keyset/v1", Keys: []keyJSON{key1}})
@@ -119,6 +124,27 @@ func FuzzVerifyRotation(f *testing.F) {
 	f.Add(pinnedText, envText)
 	f.Add(payload, envText)
 	f.Add(pinnedText, payload)
+	bundle, err := canon.Marshal(map[string]any{"schema": "secruna.bundle/v1", "created_at": artefactAt})
+	if err != nil {
+		f.Fatal(err)
+	}
+	bundleSig := ed25519.Sign(orgKey("bundle-1"), refPAE(bundleType, bundle))
+	bundleText, err := json.Marshal(envJSON{PayloadType: bundleType, Payload: b64(bundle), Signatures: []sigJSON{{KeyID: "test-bundle-1", Sig: b64(bundleSig)}}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, k := range []keyJSON{
+		key1,
+		withTimes(key1, "", revokedAt),
+		withTimes(key1, "2026-06-30T23:59:59.999Z", ""),
+		orgEdKey("bundle-1", "feed"),
+	} {
+		text, err := json.Marshal(keySetJSON{Schema: "secruna.keyset/v1", Keys: []keyJSON{k}})
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(text, bundleText)
+	}
 	f.Fuzz(func(t *testing.T, keySetText, envelopeText []byte) {
 		pinned, err := LoadKeySet(keySetText)
 		if (pinned == nil) == (err == nil) {
@@ -139,7 +165,51 @@ func FuzzVerifyRotation(f *testing.F) {
 				}
 			}
 		}
+		body, kid, err := Accept(env, pinned)
+		if err != nil {
+			if body != nil || kid != "" || Rejection(err) == "" {
+				t.Fatalf("Accept: payload %d bytes and key %q with error %v", len(body), kid, err)
+			}
+			return
+		}
+		checkAccepted(t, pinned, env, body, kid)
 	})
+}
+
+// checkAccepted fails when Accept took an envelope that the rules of conventions §5.2 refuse: the payload is not the
+// signed one, or the key is not in the key set, has another purpose than the payload type, or is not valid or is
+// revoked at the timestamp of the payload.
+func checkAccepted(t *testing.T, ks *KeySet, env *Envelope, body []byte, kid string) {
+	t.Helper()
+	k := ks.find(kid)
+	if k == nil || !bytes.Equal(body, env.payload) {
+		t.Fatalf("accepted %d bytes under key %q, which is not the signed payload under a key of the key set", len(body), kid)
+	}
+	members := map[string]struct {
+		purpose Purpose
+		member  string
+	}{
+		bundleType: {PurposeBundle, "created_at"},
+		"application/vnd.secruna.membership.v1+json":         {PurposeBundle, "issued_at"},
+		"application/vnd.secruna.licence.v1+json":            {PurposeLicence, "issued_at"},
+		"application/vnd.secruna.checkpoint.v1+json":         {PurposeAudit, "created_at"},
+		"application/vnd.secruna.audit-export.v1+json":       {PurposeAudit, "created_at"},
+		"application/vnd.secruna.evidence-manifest.v1+json":  {PurposeAudit, "generated_at"},
+		"application/vnd.secruna.deletion-statement.v1+json": {PurposeAudit, "completed_at"},
+	}
+	want, ok := members[env.payloadType]
+	if !ok || k.purpose != want.purpose {
+		t.Fatalf("accepted payload type %q under a key of purpose %s", env.payloadType, k.purpose)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("accepted payload: %v", err)
+	}
+	text, _ := doc[want.member].(string)
+	at, err := time.Parse(time.RFC3339, text)
+	if err != nil || at.Before(k.notBefore) || at.After(k.notAfter) || (k.revoked && !at.Before(k.revokedAt)) {
+		t.Fatalf("accepted a payload of %q under a key that is not valid or is revoked then", text)
+	}
 }
 
 // Revocation in the pinned set must not be undone by a signer's backdated issued_at.
