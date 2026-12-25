@@ -7,6 +7,8 @@
 # with an empty environment and an empty PATH. Each channel's quick start is timed, and all channels
 # of a platform together must finish in under 300 s. The job `table` writes the table of the release
 # notes. A caller that tests a draft release passes the secret `draft_token`.
+# GitHub retired the macos-13 image: macos-15-intel is the x86_64 runner, and the macOS cells check
+# that the binary declares macOS 13 or older as its oldest. Nothing here runs on macOS 13.
 #
 # Input `version`: `snapshot` (default) builds a GoReleaser snapshot on the runner, signs its
 # checksums.txt with a throwaway cosign key, renders install-ci.sh with tools/gen/installci (which
@@ -276,6 +278,15 @@ jobs:
             [ "$(sha256_of "$2")" = "$want" ] || { say "the installed binary differs from checksums-unsigned.txt"; return 1; }
             say "the installed binary is the one of checksums-unsigned.txt"
           }
+          # check_macos_floor BIN: the oldest macOS that BIN declares is 13.0 or older (NFR-0.3). GitHub
+          # has no macOS 13 runner: this reads the declaration, it does not run BIN there.
+          check_macos_floor() {
+            local minos
+            minos=$(otool -l "$1" | awk '$1 == "minos" { print $2 }') || return 1
+            [[ $minos =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { say "the binary declares no readable oldest macOS"; return 1; }
+            [ "${minos%%.*}" -lt 13 ] || [[ $minos =~ ^13(\.0)+$ ]] || { say "the binary needs macOS $minos, want 13.0 or older"; return 1; }
+            say "the binary declares macOS $minos as its oldest"
+          }
           # offline CMD...: run CMD with the network cut (Linux, macOS) or as is (Windows).
           offline() {
             case $RUNNER_OS in
@@ -444,6 +455,11 @@ jobs:
         run: |
           . "$RUNNER_TEMP/qs.sh"
           check_unsigned "$QS_SERVE/checksums-unsigned.txt" "$RUNNER_TEMP/qs-archive/.secruna/bin/secruna$QS_EXE"
+      - name: "macOS: the installed binary declares macOS 13 or older as its oldest"
+        if: runner.os == 'macOS'
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          check_macos_floor "$RUNNER_TEMP/qs-archive/.secruna/bin/secruna"
       - name: "Quick start: npm"
         run: |
           . "$RUNNER_TEMP/qs.sh"
