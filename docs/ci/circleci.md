@@ -7,14 +7,23 @@ checkout, platform environment and artefact settings below, omitting the contain
 
 Use the presence of `CIRCLE_PULL_REQUEST`. The target branch comes from the `base-branch` pipeline parameter.
 Pipelines started by a push webhook cannot pass parameters, so those runs use its default: set the default to the
-branch that pull requests target. A pipeline started through the API may pass another branch. An empty value
+branch that pull requests target. For a pull request with another target, start the pipeline of its branch through
+the CircleCI API and name the target in the request body, for example
+`{"branch": "change", "parameters": {"base-branch": "release"}}`. Whether a pipeline started in this way carries
+`CIRCLE_PULL_REQUEST` is unverified here; without it the run is a plain scan. An empty value
 stops a pull-request run with exit code 2. Keep the parameter in the environment mapping, not in shell text.
 Do not use `pipeline.git.base_revision` as a PR base; it identifies the previous build.
 Use a checkout with sufficient history for the merge base; shallow history may require a fuller checkout.
 The artefact steps carry `when: always` so that reports of a failed scan are kept; CircleCI's acceptance of that
 key on `store_artifacts` is unverified here, so validate the rendered configuration before use.
-A build of a branch before its pull request is opened runs the plain scan; do not count that result for the
-pull request.
+
+A build of a branch before its pull request is opened has no `CIRCLE_PULL_REQUEST`. It runs the plain scan with the
+head configuration, so a commit that suppresses its own finding can pass. Opening the pull request does not by
+itself start a new build when pipelines start on push, and the earlier result stays on the commit. Do not count that
+result for the pull request: push a further commit after opening it, and before merging check that the build of the
+head commit started after the pull request was opened. The project setting that builds only branches with an open
+pull request avoids the earlier build; its effect on this recipe is unverified here.
+
 CircleCI configuration has no limit on a job's total run time; `no_output_timeout: 10m` stops the step only after
 ten minutes without output. Use the plan's or the organisation's maximum job run time as the overall limit.
 
@@ -42,6 +51,7 @@ jobs:
             mkdir -p secruna-reports
             work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
             trap 'rm -rf "$work"' 0
+            baseline=.secruna/baseline.json
             set --
             if [ "${CIRCLE_PULL_REQUEST+x}" = x ]; then
               branch=${SECRUNA_BASE_BRANCH:-}
@@ -50,8 +60,10 @@ jobs:
               git check-ref-format "refs/heads/$branch" >/dev/null || exit 2
               git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" || exit 2
               base=$(git merge-base HEAD "refs/remotes/origin/$branch") || exit 2
-              secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
+              secruna-pr-base "$base" "$work/base" "$baseline" || exit 2
               set -- --pr-base-dir "$work/base"
+            elif [ -e "$baseline" ]; then
+              set -- --baseline "$baseline"
             fi
             secruna scan . --scope repo "$@" --output md=secruna-reports/scan.md \
               --output json=secruna-reports/scan.json --output sarif=secruna-reports/scan.sarif

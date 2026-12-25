@@ -53,6 +53,7 @@ the currently pinned v1.0.1 does not include it.
 - The Bitbucket Pipelines recipe in `docs/ci/bitbucket.md` trusts the clone directory for git. On Bitbucket
   Cloud the image's non-root user does not own the clone, so git refused it and pull-request builds stopped
   before the scan.
+- The four CI recipes in `docs/ci/` apply `.secruna/baseline.json` on branch runs too; before, only pull-request runs applied it. The GitLab CI recipe stops with exit code 2 in a pipeline for an external pull request; before, it ran a plain scan with the head configuration.
 - The GitLab CI, Azure Pipelines and CircleCI recipes in `docs/ci/` trust the clone directory for git in the
   same way, so a runner that owns the clone does not stop pull-request builds before the scan.
 
