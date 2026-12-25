@@ -320,8 +320,8 @@ type redactionOutput struct {
 
 // collectOutputs writes every output of secruna scan for the fixture through
 // the built binary: each format of --output once to stdout and once with
-// --verbose to a file, with the diagnostics of each run on stderr,
-// and the response of secruna mcp serve to a scan_path call.
+// --verbose and the info findings to a file, with the diagnostics of each run
+// on stderr, and the response of secruna mcp serve to a scan_path call.
 func collectOutputs(t *testing.T, bin string, fx corpusFixture) []redactionOutput {
 	t.Helper()
 
@@ -337,7 +337,8 @@ func collectOutputs(t *testing.T, bin string, fx corpusFixture) []redactionOutpu
 
 		file := filepath.Join(fx.out, format+".verbose")
 
-		got = runCorpusScan(t, bin, fx, "scan", "--scope", "all", "--deterministic", "--verbose", "--output", format+"="+file, fx.repo)
+		got = runCorpusScan(t, bin, fx, "scan", "--scope", "all", "--deterministic", "--verbose", "--min-severity", "info",
+			"--output", format+"="+file, fx.repo)
 
 		data, err := os.ReadFile(file)
 		if (got.code != 0 && got.code != 1) || err != nil || len(data) == 0 {

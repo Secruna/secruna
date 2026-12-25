@@ -53,7 +53,7 @@ func claudeLayered(t *testing.T, template, system string) (*policy.Compiled, Cla
 			t.Fatal("system policy key ignored:", d)
 		}
 	}
-	c, err := policy.Compile(merged, policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests})
+	c, err := policy.Compile(merged, policy.CompileOptions{Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: digests})
 	if err != nil {
 		t.Fatal(err)
 	}

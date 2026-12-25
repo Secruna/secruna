@@ -33,12 +33,13 @@ const MaxContexts = 10000
 const (
 	reasonUnparsed = "input_unparsed"
 	reasonLimit    = "rule_limit_exceeded"
-	// reasonUnsupported is recorded for what this evaluator does not
-	// implement yet (lets, branches, detectors, joins, the other operators
-	// and sources), for a rule the loader would have rejected, and for an
-	// Unknown whose cause the evaluator cannot tell (an Unknown without a
-	// reason, a reported pointer that leads to no value). The closed reason
-	// set of §4.5 has no closer reason.
+	// reasonUnsupported is recorded for what Evaluate does not decide (lets,
+	// joins, the sources and modifiers that only a Plan evaluates), for a
+	// rule the loader would have rejected, and for an Unknown whose cause
+	// the evaluator cannot tell (an Unknown without a reason, a reported
+	// pointer that leads to no value). It is also the reason of a rule the
+	// user skipped, so a record alone does not say which of the two it was:
+	// the closed reason set of §4.5 has no closer reason.
 	reasonUnsupported = "rule_skipped"
 )
 
@@ -324,10 +325,11 @@ type valueContext struct {
 }
 
 // contextsOf returns the contexts of a node: the node itself without each,
-// otherwise every value the pointers resolve to, in pointer order, then
-// document order, and one Unknown context per Unknown reached. It stops at
-// MaxContexts+1 contexts, so one large node cannot grow the list past the
-// point where the caller's counter records rule_limit_exceeded.
+// otherwise every value the pointers resolve to and one Unknown context per
+// Unknown reached, in pointer order, then document order. A value that several
+// pointers resolve to is one context per pointer. It stops at MaxContexts+1
+// contexts, so one large node cannot grow the list past the point where the
+// caller's counter records rule_limit_exceeded.
 func contextsOf(each []string, root model.Value) []valueContext {
 	if len(each) == 0 {
 		return []valueContext{{node: root, value: root}}
@@ -339,21 +341,58 @@ func contextsOf(each []string, root model.Value) []valueContext {
 			out = append(out, valueContext{node: root, pointer: ptr, value: model.NewUnknown(reasonUnsupported, model.Loc{})})
 			continue
 		}
-		for _, h := range res.Hits {
+		for _, h := range inDocumentOrder(root, res) {
 			if len(out) > MaxContexts {
 				return out
+			}
+			if h.Value.IsUnknown() {
+				h.Value = model.NewUnknown(reasonAt(root, h.Pointer), model.Loc{})
 			}
 			key := h.Pointer[strings.LastIndex(h.Pointer, "/")+1:]
 			out = append(out, valueContext{node: root, pointer: h.Pointer, eachKey: unescape(key), value: h.Value})
 		}
-		for _, p := range res.Unknown {
-			if len(out) > MaxContexts {
-				return out
-			}
-			out = append(out, valueContext{node: root, pointer: p, value: model.NewUnknown(reasonAt(root, p), model.Loc{})})
-		}
 	}
 	return out
+}
+
+// inDocumentOrder merges the values and the Unknown pointers of a resolution
+// against root, each already in document order, into one list in document
+// order. An Unknown is a hit with an Unknown value; it follows the value at the
+// same pointer, whose children ** cut off.
+func inDocumentOrder(root model.Value, res model.Resolution) []model.Hit {
+	if len(res.Unknown) == 0 {
+		return res.Hits
+	}
+	hits, unknown := res.Hits, res.Unknown
+	out := make([]model.Hit, 0, len(hits)+len(unknown))
+	var walk func(v model.Value, pointer string)
+	walk = func(v model.Value, pointer string) {
+		if len(hits) > 0 && hits[0].Pointer == pointer {
+			out, hits = append(out, hits[0]), hits[1:]
+		}
+		if len(unknown) > 0 && unknown[0] == pointer {
+			out, unknown = append(out, model.Hit{Pointer: pointer}), unknown[1:]
+		}
+		if len(hits) == 0 || len(unknown) == 0 {
+			return // what is left is of one kind and in order
+		}
+		for _, m := range v.Members() {
+			walk(m.Value, pointer+"/"+escape(m.Key))
+		}
+		for i, item := range v.Items() {
+			walk(item, pointer+"/"+strconv.Itoa(i))
+		}
+	}
+	walk(root, "")
+	out = append(out, hits...)
+	for _, pointer := range unknown {
+		out = append(out, model.Hit{Pointer: pointer})
+	}
+	return out
+}
+
+func escape(key string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
 }
 
 func unescape(segment string) string {
@@ -363,7 +402,7 @@ func unescape(segment string) string {
 // reasonAt returns the reason of the Unknown value at a concrete pointer
 // that a resolution reported as Unknown: the reason of the first Unknown on
 // the path. A value there that is not Unknown was cut off by the depth limit
-// of ** (rule_limit_exceeded). A pointer that leads to no value, and an
+// of **, a limit of the engine like MaxContexts (rule_limit_exceeded). A pointer that leads to no value, and an
 // Unknown without a reason, have no known cause (reasonUnsupported).
 func reasonAt(root model.Value, pointer string) string {
 	v := root

@@ -28,7 +28,7 @@ of the text does.
 | CLM-ci-rule-fixtures | Every rule of the four families has at least three true-positive and three true-negative fixture cases, and each case yields exactly its expected findings in the rule-test harness. | docs/ci/README.md | test:internal/scan/rules#TestRules | test | S2 | active |
 | CLM-pipe-egress | The Bitbucket pipe test fails when the Code Insights reporter dials any address other than `host.docker.internal:29418` or requests an authority other than `api.bitbucket.org`. | PRIVACY.md | test:integrations/bitbucket-pipe#TestPipe | test | S2 | active |
 | CLM-pipe-redaction | The Bitbucket pipe sends secrets in Code Insights annotation text only in redacted form. | PRIVACY.md | test:integrations/bitbucket-pipe#TestRedactionCorpus | test | S2 | active |
-| CLM-secruna-version-no-host | `secruna version` contacts no host. | PRIVACY.md | test:tools/repo-checks/claims#TestSecrunaVersionContactsNoHost | test | S1 | active |
+| CLM-secruna-version-no-host | `secruna version` contacts no host. | PRIVACY.md | job:ci / egress | job | S1 | active |
 | CLM-secruna-feed-update-hosts | `secruna feed update` requests the feed only from github.com, objects.githubusercontent.com and release-assets.githubusercontent.com; when `HTTPS_PROXY` is set, it connects to that proxy and asks it for connections to these hosts only. | PRIVACY.md; docs/scan/feed.md | test:internal/scan/feed#TestUpdateRefusesAnUnlistedRedirect | test | S1 | active |
 | CLM-scan-no-host | On a device that is not enrolled in Control, `secruna scan` contacts no host. | README.md; PRIVACY.md | job:ci / egress | job | S1 | active |
 | CLM-scan-enrolled-upload | On an enrolled device `secruna scan` sends its upload projection to Control after every run, without a flag | CHANGELOG.md | job:ci / egress-enrolled | job | CB | active |
@@ -117,8 +117,9 @@ asserts that the job `install` lists five platforms and fails a cell at 300 seco
 ## Release gate
 
 A test backing counts only when the test is listed in `testdata/required-tests.yaml`, so that deleting or skipping
-it fails CI. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
-job `build-sign`, which creates the draft, needs it: a release cannot be drafted while the check fails.
+it fails CI, and when its file is part of the normal test run on Linux and the test itself never calls `t.Skip`. The
+job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the job `build-sign`,
+which creates the draft, needs it: a release cannot be drafted while the check fails.
 
 A job backing is checked for existence only: a workflow of that name has a job of that name. The check does not
 confirm that the job is a required status check, because this repository does not hold the list of required checks.

@@ -58,15 +58,15 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, script string
-		timeout      time.Duration
 		ok           bool
+		limit        time.Duration
 	}{
-		// The stand-ins that end get a limit that a loaded machine does not reach.
 		// PATH holds only the stand-in, so the script uses shell built-ins only.
-		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, 30 * time.Second, true},
-		{"refuses", `echo "parse error" >&2; exit 1`, 30 * time.Second, false},
-		// A check that never ends is killed at the timeout and refused.
-		{"hangs", `while :; do :; done`, 200 * time.Millisecond, false},
+		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, true, time.Minute},
+		{"refuses", `echo "parse error" >&2; exit 1`, false, time.Minute},
+		// A check that never ends is killed at the timeout and refused. Only this case needs a short
+		// limit: the others end by themselves, and a busy machine may start them slowly.
+		{"hangs", `while :; do :; done`, false, 200 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -74,7 +74,7 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir)
-			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), tc.timeout)
+			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), tc.limit)
 			if (err == nil) != tc.ok || errors.Is(err, compile.ErrCodexAbsent) {
 				t.Fatalf("got %v", err)
 			}

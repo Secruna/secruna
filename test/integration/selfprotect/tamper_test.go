@@ -52,7 +52,7 @@ func newTamperInstall(t *testing.T, bin string, policyText []byte) tamperInstall
 		t.Fatal(err)
 	}
 	compiled, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy.yaml": policy.Digest(policyText)},
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: map[string]string{"policy.yaml": policy.Digest(policyText)},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -29,11 +29,13 @@ const (
 )
 
 // FlagSet returns the flags of a run that change its result, one "name=value"
-// string per flag and per pattern, sorted; runs share a state file only when
-// their sets are equal. Flags that only change the output (quiet, the state
-// file) are left out; the caller puts every other such scan flag into Extra.
+// string per flag and per pattern, sorted, with the scanner version; runs
+// share a state file only when their sets are equal (Client.FlagSet adds the
+// API host). Flags that only change the output (quiet, the state file) are
+// left out; the caller puts every other such scan flag into Extra.
 func (o Options) FlagSet() []string {
 	set := []string{
+		"version=" + o.Version,
 		"github-org=" + o.Org,
 		"github-settings=" + strconv.FormatBool(o.Settings),
 		"include-archived=" + strconv.FormatBool(o.Filter.IncludeArchived),
@@ -45,6 +47,16 @@ func (o Options) FlagSet() []string {
 			set = append(set, prefix+v) // sorted below, so the map order does not show
 		}
 	}
+	slices.Sort(set)
+	return set
+}
+
+// FlagSet returns the flag set of a run of o with this client: that of o
+// and the API the client reads, so that an organisation of the same name on
+// another host has another state file.
+func (c *Client) FlagSet(o Options) []string {
+	set := o.FlagSet()
+	set = append(set, "github-api-url="+c.rest)
 	slices.Sort(set)
 	return set
 }

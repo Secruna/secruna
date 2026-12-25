@@ -24,8 +24,8 @@ import (
 // console block that is missing here fails TestEveryConsolePageIsRun.
 func pages() []string { return []string{"reports.md", "custom-rules.md", "feed.md"} }
 
-// localFeed is the path of an installed feed below ~/.secruna. The import rules keep the feed
-// package out of this one; the home case of TestFeedHomeIsNotTheVariable fails if the path is wrong.
+// localFeed is the path of an installed feed below $SECRUNA_HOME. The import rules keep the feed
+// package out of this one; the default case of TestFeedHomeIsTheVariable fails if the path is wrong.
 const localFeed = "feed/feed.dsse.json"
 
 // Markers of a page for the docs test. fileMarker before a fenced block: the block is a file of
@@ -247,18 +247,24 @@ func TestFeedStatusFields(t *testing.T) {
 	}
 }
 
-// TestFeedHomeIsNotTheVariable: the feed is looked for in ~/.secruna and not in the directory that
-// the variable SECRUNA_HOME names. An invalid local feed shows which directory is read.
-func TestFeedHomeIsNotTheVariable(t *testing.T) {
+// TestFeedHomeIsTheVariable: the feed is looked for in the directory that the variable SECRUNA_HOME
+// names, ~/.secruna without it, and only there. An invalid local feed shows which directory is read.
+func TestFeedHomeIsTheVariable(t *testing.T) {
 	bin := build(t)
-	for name, inHome := range map[string]bool{"home": true, "variable": false} {
+	for name, tc := range map[string]struct{ variable, inHome, read bool }{
+		"default":                {false, true, true},
+		"variable":               {true, false, true},
+		"home with the variable": {true, true, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			dir := filepath.Join(f.tmp, "state")
-			if inHome {
+			state := filepath.Join(f.tmp, "state")
+			if tc.variable {
+				f.env = []string{"SECRUNA_HOME=" + state}
+			}
+			dir := state
+			if tc.inHome {
 				dir = filepath.Join(f.home, ".secruna")
-			} else {
-				f.env = []string{"SECRUNA_HOME=" + dir}
 			}
 			file := filepath.Join(dir, filepath.FromSlash(localFeed))
 			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -268,8 +274,8 @@ func TestFeedHomeIsNotTheVariable(t *testing.T) {
 				t.Fatal(err)
 			}
 			exit, out := f.run(t, bin, "feed", "status")
-			if exit != 0 || strings.Contains(out, "feed_invalid") != inHome {
-				t.Errorf("exit %d, want feed_invalid %v:\n%s", exit, inHome, out)
+			if exit != 0 || strings.Contains(out, "feed_invalid") != tc.read {
+				t.Errorf("exit %d, want feed_invalid %v:\n%s", exit, tc.read, out)
 			}
 		})
 	}

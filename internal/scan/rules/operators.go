@@ -38,14 +38,20 @@ var ErrPattern = errors.New("rules: a regular expression is not RE2, too long, o
 // otherwise U when an Unknown was reached on the pointer path or the
 // operator could not judge a value; otherwise F, or T for an operator that
 // holds on an absent value. A source, modifier or operator that is not
-// implemented, and a malformed operand, are U. This evaluator has no scan
-// configuration, so in_config is U here.
+// implemented, several sources and a malformed operand are U. This evaluator
+// has no scan configuration, so in_config is U here.
 func (c valueContext) predicate(p *Condition) verdict {
 	if p.Transform != "" || (p.Every != nil && *p.Every) || p.Config != "" || p.Scan != "" || p.Evidence != nil || p.Let != "" {
 		return unsupported()
 	}
+	sources := 0
+	for _, set := range []bool{p.Path != nil, p.Value != nil, p.EachKey} {
+		if set {
+			sources++
+		}
+	}
 	test, onAbsent, ok := operator(p, model.Value{})
-	if !ok {
+	if !ok || sources != 1 {
 		return unsupported()
 	}
 	var (
@@ -59,14 +65,12 @@ func (c valueContext) predicate(p *Condition) verdict {
 	case p.Value != nil:
 		root = c.value
 		res, err = model.Resolve(root, *p.Value)
-	case p.EachKey:
+	default: // each_key
 		// Without each there is no key: not assessed, never an absent value.
 		if c.pointer == "" {
 			return unsupported()
 		}
 		res.Hits = []model.Hit{{Value: model.NewString(c.eachKey, "", model.Loc{})}}
-	default:
-		return unsupported()
 	}
 	if err != nil {
 		return unsupported()
@@ -113,7 +117,8 @@ func boolTest(f func(model.Value) bool) opTest {
 // operator holds when no value resolved. ok is false unless exactly one
 // operator is set, it is implemented and its operand is well formed. Every
 // test is total: a value of the wrong type is F and an Unknown value is U
-// (scan-engine §4.4, §4.5). config is the effective scan configuration
+// (scan-engine §4.4, §4.5). not_in holds on an absent value because it is
+// not_equals over a list; §4.4 states this for not_equals only. config is the effective scan configuration
 // that in_config reads; the zero Value is a configuration not provided.
 func operator(p *Condition, config model.Value) (test opTest, onAbsent, ok bool) {
 	set := 0

@@ -445,7 +445,7 @@ func TestFilteredAndResumedRunContactsOnlyTheConfiguredHost(t *testing.T) {
 	for _, resumed := range []bool{false, true} {
 		res, err := c.Scan(t.Context(), github.Options{
 			Org: "acme", Filter: github.Filter{Include: []string{include}, Exclude: []string{exclude}},
-			ResumeFile: filepath.Join(e.local, "state.json"), Pipeline: newPipe(t).run,
+			ResumeFile: filepath.Join(e.local, "state.json"), Version: version, Pipeline: newPipe(t).run,
 		})
 		if err != nil || !res.Complete || len(res.Repos) != 9 {
 			t.Fatalf("scan: %d repositories, complete %v, error %v; want example-110 to example-119 without example-115", len(res.Repos), res.Complete, err)

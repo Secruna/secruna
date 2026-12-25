@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -409,13 +410,17 @@ func parseWordList(text string) ([]string, error) {
 	return words, nil
 }
 
-// readFile reads a repository-relative path that must stay inside the root.
+// readFile reads a repository-relative path. The path is opened through
+// os.Root, so neither ".." nor a symbolic link leads out of the repository.
 func readFile(root, path string) (string, error) {
-	if !filepath.IsLocal(filepath.FromSlash(path)) {
-		return "", fmt.Errorf("%w: path leaves the repository", os.ErrNotExist)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return "", fmt.Errorf("open the root: %w", err)
 	}
 
-	file, err := os.Open(filepath.Join(root, filepath.FromSlash(path)))
+	defer func() { _ = dir.Close() }()
+
+	file, err := dir.Open(filepath.FromSlash(path))
 	if err != nil {
 		return "", fmt.Errorf("open: %w", err)
 	}
@@ -432,4 +437,22 @@ func readFile(root, path string) (string, error) {
 	}
 
 	return string(content), nil
+}
+
+// readDir lists a repository-relative directory, confined like readFile. A
+// directory it cannot list has no entries.
+func readDir(root, path string) []fs.DirEntry {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil
+	}
+
+	defer func() { _ = dir.Close() }()
+
+	entries, err := fs.ReadDir(dir.FS(), path)
+	if err != nil {
+		return nil
+	}
+
+	return entries
 }

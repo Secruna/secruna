@@ -50,6 +50,9 @@ var (
 	// that does not parse, or without a file that was asked for. Nothing of
 	// such an answer is used.
 	ErrStatus = errors.New("github: unexpected answer")
+	// ErrEmptyRepository means that a repository has no commit, so no tree and
+	// no file. The client returns it together with ErrStatus.
+	ErrEmptyRepository = errors.New("the repository is empty")
 	// ErrName means that an organisation, repository or reference name
 	// holds characters the client does not put into a request.
 	ErrName = errors.New("github: a name has characters outside the accepted set")
@@ -239,6 +242,8 @@ func (c *Client) get(ctx context.Context, ep endpoint, u, accept string, limit i
 		return nil, "", err
 	case status == http.StatusNotModified && old.ETag != "":
 		return old.Body, old.Link, nil
+	case ep == epTree && status == http.StatusConflict && emptyRepository(body):
+		return nil, "", fmt.Errorf("%w: %w", ErrStatus, ErrEmptyRepository)
 	case status != http.StatusOK:
 		return nil, "", fmt.Errorf("%w: %s: status %d", ErrStatus, ep, status)
 	}
@@ -253,6 +258,16 @@ func (c *Client) get(ctx context.Context, ep endpoint, u, accept string, limit i
 	}
 
 	return body, link, nil
+}
+
+// emptyRepository reports whether the body of a 409 for a tree says that the
+// repository has no commit. Any other conflict says nothing about its files.
+func emptyRepository(body []byte) bool {
+	var ans struct {
+		Message string `json:"message"`
+	}
+
+	return json.Unmarshal(body, &ans) == nil && ans.Message == "Git Repository is empty."
 }
 
 // Repo is one repository of a listing.

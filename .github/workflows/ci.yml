@@ -851,13 +851,13 @@ jobs:
           "$out/secruna" report --format pdf -o "$out/report.pdf" internal/scan/report/testdata/multi-client-result.json
           pdfseparate -f 1 -l 1 "$out/report.pdf" "$out/untagged.pdf"
           docker pull --quiet "$image"
-          docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/report.pdf > "$out/report.xml"
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/report.pdf > "$out/report.xml"
           cat "$out/report.xml"
           grep -Fq 'PDF/UA-1' "$out/report.xml"
           grep -Fq 'isCompliant="true"' "$out/report.xml"
           if grep -Fq 'isCompliant="false"' "$out/report.xml"; then echo 'veraPDF: the report is not PDF/UA-1'; exit 1; fi
           status=0
-          docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf > "$out/untagged.xml" || status=$?
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf > "$out/untagged.xml" || status=$?
           cat "$out/untagged.xml"
           echo "veraPDF exit status on the copy without structure tree: $status"
           grep -Fq 'isCompliant="false"' "$out/untagged.xml"

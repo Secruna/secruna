@@ -281,12 +281,18 @@ func staleFeed(f feedJSON, now time.Time) string {
 		return "the known-bad feed has no readable publication date; treat its matches as out of date."
 	}
 
-	if (f.Stale != nil && *f.Stale) || (f.Stale == nil && now.Sub(t) > feedStaleAfter) {
-		return "the known-bad feed was published on " + t.Format("2006-01-02") +
-			", more than 30 days ago; servers listed since then are not matched."
+	reference := "the scan date"
+
+	switch {
+	case f.Stale != nil && !*f.Stale, f.Stale == nil && now.Sub(t) <= feedStaleAfter:
+		return ""
+	case f.Stale == nil:
+		reference = "this report was generated"
 	}
 
-	return ""
+	// The diagnostic feed_stale (internal/scan/feed) uses the same words.
+	return "the known-bad feed was published on " + t.Format("2006-01-02") + ", more than 30 days before " + reference +
+		"; it is still applied, but servers listed since then are not matched."
 }
 
 func mdScope(d tableData, units []mdUnit) string {

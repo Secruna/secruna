@@ -14,7 +14,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,11 +28,42 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+// builtBinaries holds the secruna binary of each tag set, built once per run of this package:
+// most tests need the same one. No test may change a binary that it gets from pipelineBinary.
+var builtBinaries struct { //nolint:gochecknoglobals // one build per tag set shared by the tests of this process; removed by TestMain
+	sync.Mutex
+	dir    string
+	byTags map[string]string
+}
+
+// removeBinaries removes what pipelineBinary built. TestMain calls it after the tests.
+func removeBinaries() error {
+	builtBinaries.Lock()
+	defer builtBinaries.Unlock()
+	if builtBinaries.dir == "" {
+		return nil
+	}
+	return os.RemoveAll(builtBinaries.dir)
+}
+
+// pipelineBinary returns the path of the secruna binary with tags. A failed build is not kept.
 func pipelineBinary(t *testing.T, tags string) string {
 	t.Helper()
+	builtBinaries.Lock()
+	defer builtBinaries.Unlock()
+	if bin, ok := builtBinaries.byTags[tags]; ok {
+		return bin
+	}
+	if builtBinaries.dir == "" {
+		dir, err := os.MkdirTemp("", "secruna-hook-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		builtBinaries.dir, builtBinaries.byTags = dir, map[string]string{}
+	}
 	// tools/go is a POSIX shell script. The Windows job of platforms.yml puts the toolchain of
 	// go.mod on PATH, and the hook is the real secruna.exe there (guard-runtime §16).
-	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	bin, goTool := filepath.Join(builtBinaries.dir, strconv.Itoa(len(builtBinaries.byTags)), "secruna"), "../../../tools/go"
 	if runtime.GOOS == "windows" {
 		bin, goTool = bin+".exe", "go"
 	}
@@ -38,6 +71,7 @@ func pipelineBinary(t *testing.T, tags string) string {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+	builtBinaries.byTags[tags] = bin
 	return bin
 }
 

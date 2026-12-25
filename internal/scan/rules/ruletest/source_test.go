@@ -19,7 +19,7 @@ import (
 
 func sourcePlans(t *testing.T, ids ...string) []*rules.Plan {
 	t.Helper()
-	all, err := rules.LoadPlans(nil, rules.BuiltinRegistry())
+	all, err := builtinPlans()
 	if err != nil {
 		t.Fatal(err)
 	}

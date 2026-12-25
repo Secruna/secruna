@@ -2,7 +2,7 @@
 # Co-located tests: rules/SCN-508.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-508
-version: 1
+version: 2
 title: MCP configuration runs a credential or header helper from the repository
 target: mcp
 priority: should
@@ -13,9 +13,13 @@ confidence: high
 severity:
   default: high
   # The model does not record whether the file an envFile names is tracked; the env-file branch therefore uses
-  # the tracked state of the configuration file that names it. Cases are read in order; a hit of the env-file
-  # branch on an entry without a helper command is medium.
+  # the tracked state of the configuration file that names it. Cases are read in order. Only the env-file
+  # branch iterates a string (each: /env_file); the helper-command branch's value is the server entry.
   cases:
+    - id: env-file
+      when: { value: "", type: string }
+      severity: medium
+      note: "envFile points outside the repository or is named by a tracked configuration file."
     - id: trusted-helper
       when:
         all_of:
@@ -23,10 +27,6 @@ severity:
           - { path: /helper_commands/*/command, in_config: trusted_helpers, every: true }
       severity: medium
       note: "The helper command is a bare program name on trusted_helpers in the scan configuration."
-    - id: env-file
-      when: { path: /helper_commands, length_lt: 1 }
-      severity: medium
-      note: "envFile points outside the repository or is named by a tracked configuration file."
 description:
   checks: >-
     Project-scope MCP entries with a helper command: Claude Code headersHelper (run as a shell command after
@@ -51,7 +51,7 @@ match:
       subject: { kind: mcp_server, filter: { scope: project } }
       where: { path: /helper_commands, length_gt: 0 }
     - name: env-file
-      subject: { kind: mcp_server, filter: { scope: project, client: cursor } }
+      subject: { kind: mcp_server, filter: { scope: project, client: cursor }, each: /env_file }
       where:
         all_of:
           - { path: /env_file, type: string }
@@ -75,6 +75,7 @@ tests:
   - { case: tp-1-claude-headers-helper, kind: true_positive, description: "headersHelper in a tracked .mcp.json and http_headers_helper in a tracked project config.toml are high" }
   - { case: tp-3-cursor-env-file-tracked, kind: true_positive, description: "envFile named by a tracked .cursor/mcp.json is medium" }
   - { case: tp-4-cursor-env-file-outside, kind: true_positive, description: "envFile in a credential directory outside the repository is medium" }
+  - { case: tp-5-cursor-helper-and-env-file, kind: true_positive, description: "a tracked Cursor entry with a headersHelper and an envFile: the helper is high, the envFile medium" }
   - { case: tn-1-user-scope-helper, kind: true_negative, description: "helper and envFile in the user's own ~/.cursor/mcp.json" }
   - { case: tn-2-static-headers, kind: true_negative, description: "tracked .mcp.json with static headers and no helper" }
   - { case: tn-3-cursor-env-file-untracked, kind: true_negative, description: "untracked .cursor/mcp.json with an envFile inside the repository" }

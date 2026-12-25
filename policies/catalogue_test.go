@@ -78,7 +78,7 @@ func TestCatalogueManifest(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s v%d %s", p.ID, p.Kind, p.Version, p.File))
 	}
 	want := []string{
-		"baseline foundation v1 baseline.yaml",
+		"baseline foundation v4 baseline.yaml",
 		"strict foundation v1 strict.yaml",
 		"unattended add-on v1 unattended.yaml",
 		"protected-branches add-on v1 protected-branches.yaml",
@@ -245,13 +245,14 @@ func TestCatalogueVersionBumpNegative(t *testing.T) {
 	bumped := Catalogue{Schema: cat.Schema, Policies: slices.Clone(cat.Policies)}
 	bumped.Policies[0].Version++
 	errs = versionErrors(bumped, changed, sums)
-	if len(errs) != 1 || !strings.Contains(errs[0], "baseline: version 2 has no recorded hash") {
+	next := strconv.Itoa(bumped.Policies[0].Version)
+	if len(errs) != 1 || !strings.Contains(errs[0], "baseline: version "+next+" has no recorded hash") {
 		t.Fatalf("bumped, not recorded: %v", errs)
 	}
 	data, _ := changed("baseline.yaml")
 	sum := sha256.Sum256(data)
 	recorded := maps.Clone(sums)
-	recorded["baseline 2"] = hex.EncodeToString(sum[:])
+	recorded["baseline "+next] = hex.EncodeToString(sum[:])
 	if errs := versionErrors(bumped, changed, recorded); len(errs) != 0 {
 		t.Fatalf("bumped and recorded: %v", errs)
 	}

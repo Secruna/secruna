@@ -336,7 +336,7 @@ func TestQuotedProhibitionIsAllowed(t *testing.T) {
 			t.Parallel()
 
 			fenced := base()["README.md"] + "\n<!-- claims:quote -->\n```text\nDo not write \"" + phrase +
-				"\" about Secruna.\n\nNor \"" + phrase + "\".\n```\n\nSame line: " + phrase + " <!-- claims:quote -->\n"
+				"\" about Secruna.\n\nNor \"" + phrase + "\".\n```\n\n<!-- claims:quote --> Same line: " + phrase + "\n"
 			expect(t, with(base(), "README.md", fenced), kit.ExitClean, "quoted prohibitions: 2 (limit 10)")
 		})
 	}
@@ -379,9 +379,27 @@ func TestDisguisedPhrasesFail(t *testing.T) {
 		{"README.md", "It is a sand\u200bbox.", "sandbox"},
 		{"README.md", "It is tamper\u00adproof.", "tamper-proof"},
 		{"README.md", "It is tamper proof.", "tamper-proof"},
+		// Entities, non-breaking hyphens and spaces, and emphasis inside a phrase.
+		{"README.md", "Secruna can **never** leak.", "can never"},
+		{"README.md", "It is secure by *default*.", "secure by default"},
+		{"README.md", "Secruna can&nbsp;never leak.", "can never"},
+		{"README.md", "It is tamper&#8209;proof.", "tamper-proof"},
+		{"README.md", "It is tamper&#x2011;proof.", "tamper-proof"},
+		{"README.md", "It is tamper\u2011proof.", "tamper-proof"},
+		{"README.md", "It is tamper\u2013proof.", "tamper-proof"},
+		{"README.md", "Secruna can\u00a0never leak.", "can never"},
+		{"README.md", "It is a sand&#8203;box.", "sandbox"},
+		{"README.md", "It is a sand\u2060box.", "sandbox"},
+		{"README.md", "It is a s&#97;ndbox.", "sandbox"},
 		{"README.md", "It ~~ensures~~ that no\nhost is reached.", "ensures that no"},
 		{"internal/cli/messages.go", "const m = \"Secruna can \" + \"never leak\"", "can never"},
 		{"internal/cli/messages.go", "const m = \"Secruna can \" +\n\t\"never leak\"", "can never"},
+		// Escape sequences of a string literal.
+		{"internal/cli/messages.go", `const m = "Secruna can\nnever leak"`, "can never"},
+		{"internal/cli/messages.go", `const m = "\tcompliant"`, "compliant"},
+		{"internal/cli/messages.go", `const m = "a s\x61ndbox"`, "sandbox"},
+		{"internal/guard/compile/testdata/a.json", `{"reason": "secure\u0020by\u00a0default"}`, "secure by default"},
+		{"integrations/a/action.yml", `description: "a sand\u0062ox"`, "sandbox"},
 	} {
 		t.Run(c.text, func(t *testing.T) {
 			t.Parallel()
@@ -443,10 +461,10 @@ func TestStemsMatchAndOtherWordsDoNot(t *testing.T) {
 func TestEleventhQuoteFails(t *testing.T) {
 	t.Parallel()
 
-	readme := base()["README.md"] + strings.Repeat("\nNot a sandbox. <!-- claims:quote -->\n", 11)
+	readme := base()["README.md"] + strings.Repeat("\n<!-- claims:quote --> Not a sandbox.\n", 11)
 	expect(t, with(base(), "README.md", readme), kit.ExitViolation, "CLAIM007 quoted prohibitions: 11 (limit 10)")
 
-	readme = base()["README.md"] + strings.Repeat("\nNot a sandbox. <!-- claims:quote -->\n", 10)
+	readme = base()["README.md"] + strings.Repeat("\n<!-- claims:quote --> Not a sandbox.\n", 10)
 	expect(t, with(base(), "README.md", readme), kit.ExitClean, "quoted prohibitions: 10 (limit 10)")
 }
 

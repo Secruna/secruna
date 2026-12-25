@@ -33,6 +33,7 @@ import (
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/schedule"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
@@ -421,10 +422,23 @@ func compileHeld(held controlclient.Held, home string) (*policy.Compiled, error)
 		digests[in.File] = policy.Digest(in.Data)
 	}
 	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{StageMode: policy.Mode(sel.Mode)}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the effective policy cannot be compiled: %w", err)
+	}
+	// The hook fails closed on a policy whose classify entries or classify_scope it cannot apply. Refused
+	// here, the documents held before stay in force.
+	if _, err := c.ClassifyTable(); err != nil {
+		return nil, fmt.Errorf("the effective policy cannot be applied: %w", err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return nil, errors.New("the user's home directory is unknown")
+	}
+	if _, err := c.ClassifyScope.ForDevice(action.PathContext{OS: runtime.GOOS, Home: userHome}); err != nil {
+		return nil, fmt.Errorf("the effective policy cannot be applied: %w", err)
 	}
 	return c, nil
 }

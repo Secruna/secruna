@@ -30,8 +30,8 @@ A local feed that is unsigned, signed by an unknown key or altered after signing
 ## Updating the feed
 
 `secruna feed update` downloads the latest signed feed, verifies its signature and installs it in
-`~/.secruna/feed/` if its version is higher than the version in use; a lower version is refused. `secruna feed` and
-`secruna scan` look for the feed only there; they do not read the variable `SECRUNA_HOME` for it.
+`$SECRUNA_HOME/feed/` if its version is higher than the version in use; a lower version is refused. `SECRUNA_HOME`
+defaults to `~/.secruna`. `secruna feed` and `secruna scan` look for the updated feed only there.
 <!-- claim: CLM-secruna-feed-update-hosts -->
 `secruna feed update` requests the feed only from github.com, objects.githubusercontent.com and release-assets.githubusercontent.com;
 when `HTTPS_PROXY` is set, it connects to that proxy and asks it for connections to these hosts only.
