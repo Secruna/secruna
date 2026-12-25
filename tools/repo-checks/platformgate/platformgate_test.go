@@ -35,7 +35,14 @@ func TestPlatformPathsOfTheRepository(t *testing.T) {
 		t.Fatalf("PlatformPaths: %v", err)
 	}
 
-	want := []string{"internal/platform/**", "**/*_windows.go", "**/*_darwin.go", "**/*_unix.go", ".gitattributes"}
+	// The last four are the command files that build Windows-only behaviour
+	// at run time (by runtime.GOOS, not by file suffix) and the Windows smoke
+	// test itself: a change to them must run the Windows job.
+	want := []string{
+		"internal/platform/**", "**/*_windows.go", "**/*_darwin.go", "**/*_unix.go", ".gitattributes",
+		"internal/cli/windows_smoke_test.go", "internal/cli/guard_pause*.go", "internal/cli/guard_trust*.go",
+		"internal/cli/guard_remove*.go",
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("platform_paths = %q, want %q", got, want)
 	}
@@ -111,6 +118,10 @@ func TestMatch(t *testing.T) {
 		{"**/*_unix.go", "a/b/unix.go", false},
 		{".gitattributes", ".gitattributes", true},
 		{".gitattributes", "web/.gitattributes", false},
+		{"internal/cli/guard_pause*.go", "internal/cli/guard_pause.go", true},
+		{"internal/cli/guard_pause*.go", "internal/cli/guard_pause_test.go", true},
+		{"internal/cli/guard_pause*.go", "internal/cli/guard.go", false},
+		{"internal/cli/guard_trust*.go", "pkg/internal/cli/guard_trust.go", false},
 	} {
 		if got := platformgate.Match(test.pattern, test.name); got != test.want {
 			t.Errorf("Match(%q, %q) = %v, want %v", test.pattern, test.name, got, test.want)
