@@ -615,7 +615,11 @@ func TestLoginWizardPersistFailureStopsSetup(t *testing.T) {
 	ops.login = func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
 		d, err := enrol(ctx, cfg)
 		if err == nil {
-			err = os.MkdirAll(filepath.Join(fx.home, "control", "device.json.tmp"), 0o700)
+			// A directory that holds a file cannot be replaced by the device record.
+			record := filepath.Join(fx.home, "control", "device.json")
+			if err = os.RemoveAll(record); err == nil {
+				err = os.MkdirAll(filepath.Join(record, "occupied"), 0o700)
+			}
 		}
 		return d, err
 	}
