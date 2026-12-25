@@ -1,0 +1,2 @@
+# A committed Cursor entry with a headersHelper and an envFile: the helper is high, the envFile medium
+tracked: [.cursor/mcp.json]

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -20,6 +21,9 @@ type CircleCIUntrustedText struct{ CircleCIUntrustedFetch }
 
 // Name is the detector name used in rule files.
 func (CircleCIUntrustedText) Name() string { return "circleci_untrusted_text" }
+
+// Version changes when source classification or hit multiplicity changes.
+func (CircleCIUntrustedText) Version() int { return 2 }
 
 // Kinds includes pipelines so generated configuration stays not assessed.
 func (CircleCIUntrustedText) Kinds() []string {
@@ -60,7 +64,8 @@ func (CircleCIUntrustedText) Detect(ctx context.Context, in DetectInput) (Detect
 		c.text(nodes, clis, &out, unknown)
 	}
 	slices.SortStableFunc(out.Hits, CompareHits)
-	out.Hits = slices.CompactFunc(out.Hits, func(a, b DetectHit) bool { return CompareHits(a, b) == 0 })
+	// Identical calls in a step are separate occurrences. The finding builder
+	// numbers repeated identities so each can be baselined independently.
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int { return strings.Compare(a.Path, b.Path) })
 	out.Unassessed = slices.Compact(out.Unassessed)
 	return out, nil
@@ -69,6 +74,7 @@ func (CircleCIUntrustedText) Detect(ctx context.Context, in DetectInput) (Detect
 func (c circleJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput, unknown func(string)) {
 	s := &textStep{job: c.root, files: map[string]string{}, p: textPlatform{named: func(string) string { return "" }, commandSource: circleTextSource}}
 	persistent := map[string]string{}
+	windows := c.windows()
 	for _, i := range c.steps {
 		n := nodes[i]
 		root := n.Root()
@@ -84,7 +90,7 @@ func (c circleJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput, 
 			continue
 		}
 		text, restore, literal, unresolved := circleTextTemplates(raw)
-		if unresolved {
+		if unresolved || windows || circleForeignShebang(raw) {
 			unknown(c.file)
 		}
 		s.vars = maps.Clone(persistent)
@@ -108,8 +114,8 @@ func (c circleJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput, 
 			}
 		}
 		s.p.hit = func(_ *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
-			if literal(seg) != "" {
-				sink = "template"
+			if templateSource := literal(seg); templateSource != "" {
+				sink, src = "template", templateSource
 			}
 			return circleTextHit(c, n, i, sink, src, restore(seg))
 		}
@@ -135,6 +141,27 @@ func (c circleJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput, 
 	if s.agent {
 		out.Hits = append(out.Hits, s.hits...)
 	}
+}
+
+// windows reports whether the job names a Windows machine, whose steps may run
+// in PowerShell. The model does not hold the shell key of a step or executor.
+func (c circleJob) windows() bool {
+	return strings.Contains(strings.ToLower(stringAt(c.root, "resource_class")+" "+stringAt(c.root, "image")), "windows")
+}
+
+// circleForeignShebang reports whether a script names an interpreter that the
+// POSIX shell walker cannot read.
+func circleForeignShebang(script string) bool {
+	line, _, _ := strings.Cut(script, "\n")
+	interpreter, ok := strings.CutPrefix(line, "#!")
+	if !ok {
+		return false
+	}
+	words := strings.Fields(interpreter)
+	if len(words) > 1 && path.Base(words[0]) == "env" {
+		words = words[1:]
+	}
+	return len(words) == 0 || !slices.Contains([]string{"sh", "bash", "dash", "ash", "ksh", "zsh"}, path.Base(words[0]))
 }
 
 func circleTextHit(c circleJob, n model.Node, i int, sink, src, seg string) DetectHit {
@@ -226,25 +253,82 @@ func circleTextSource(seg string) string {
 		return ""
 	}
 	args := words[1:]
-	for len(args) > 1 && (args[0] == "-C" || args[0] == "-c") {
-		args = args[2:]
-	}
-	if len(args) == 0 || args[0] != "log" {
-		return ""
-	}
-	for _, arg := range args[1:] {
-		if strings.HasPrefix(arg, "--format=") || strings.HasPrefix(arg, "--pretty=") {
-			_, format, _ := strings.Cut(arg, "=")
-			if slices.ContainsFunc([]string{"%s", "%b", "%B", "%an", "%aN", "%ae", "%aE"}, func(s string) bool { return strings.Contains(format, s) }) {
-				return textSourceGitLog
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+			if len(args) < 2 {
+				return ""
 			}
-			if !strings.Contains(format, "%") {
-				return textSourceGitLog
-			}
-			return ""
+			args = args[2:]
+		default:
+			args = args[1:]
 		}
 	}
+	if len(args) == 0 || (args[0] != "log" && args[0] != "show") {
+		return ""
+	}
+	format, patch, extra := "", args[0] == "show", false
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break // the rest names paths, not options
+		}
+		value, isFormat := strings.CutPrefix(arg, "--format=")
+		if !isFormat {
+			value, isFormat = strings.CutPrefix(arg, "--pretty=")
+		}
+		switch {
+		case isFormat:
+			format = value
+		case arg == "-s" || arg == "--no-patch":
+			patch = false // of git show; an option that adds output still counts
+		case strings.HasPrefix(arg, "-") && !circleTextQuietOption(arg):
+			extra = true
+		}
+	}
+	if !patch && !extra && circleTextSafeFormat(format) {
+		return ""
+	}
 	return textSourceGitLog
+}
+
+// circleTextQuietOption reports whether a git log option only selects or
+// orders commits or renders dates and hashes. Any other option may print a
+// patch, file names or a message, or replace the format (--oneline).
+func circleTextQuietOption(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	if strings.Trim(strings.TrimPrefix(name, "-n"), "-0123456789") == "" {
+		return true // -1, -n, -n1
+	}
+	return slices.Contains([]string{
+		"--max-count", "--skip", "--since", "--after", "--until", "--before", "--author", "--committer", "--grep",
+		"--merges", "--no-merges", "--first-parent", "--reverse", "--all", "--branches", "--tags", "--remotes",
+		"--date", "--abbrev", "--abbrev-commit", "--no-abbrev-commit", "--no-color",
+	}, name)
+}
+
+// circleTextSafeFormat excludes only explicit hashes, dates and separators.
+// Contributor fields, named formats and unknown placeholders remain sources.
+func circleTextSafeFormat(format string) bool {
+	format = strings.TrimPrefix(strings.TrimPrefix(format, "tformat:"), "format:")
+	if !strings.Contains(format, "%") {
+		return false
+	}
+	for {
+		_, rest, found := strings.Cut(format, "%")
+		if !found {
+			return true
+		}
+		matched := false
+		for _, safe := range []string{"H", "h", "T", "t", "P", "p", "at", "aI", "ai", "aD", "ad", "as", "ct", "cI", "ci", "cD", "cd", "cs", "%", "n"} {
+			if after, ok := strings.CutPrefix(rest, safe); ok {
+				format, matched = after, true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
 }
 
 // circleBashEnv follows literal echo/printf export assignments. Other writes

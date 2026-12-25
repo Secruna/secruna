@@ -126,8 +126,9 @@ func Select(ctx context.Context, o Options) (Snapshot, []schema.Diagnostic, erro
 		best.stale = true
 		diags = append(diags, schema.Diagnostic{
 			Code: string(parse.CodeFeedStale), Class: string(parse.ClassWarning),
+			// The warning line of the reports (internal/scan/report) uses the same words.
 			Message: "the known-bad feed was published on " + best.Date() + ", more than 30 days before the scan date " +
-				o.Today + "; it is still applied.",
+				o.Today + "; it is still applied, but servers listed since then are not matched.",
 		})
 	}
 
@@ -173,7 +174,7 @@ func readLocal(path string) (data []byte, found bool, reason string) {
 
 	switch {
 	case err != nil:
-		return nil, true, "it is not a readable regular file"
+		return nil, true, unreadable
 	case len(data) > maxLocalBytes:
 		return nil, true, "it is larger than 5 MiB"
 	}

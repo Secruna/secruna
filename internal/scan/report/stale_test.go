@@ -41,10 +41,11 @@ func TestStaleFlagDecidesTheWarning(t *testing.T) {
 				t.Fatalf("RenderTable: %v", err)
 			}
 
-			const warning = "the known-bad feed was published on 2026-09-18, more than 30 days"
+			const warning = "the known-bad feed was published on 2026-09-18, more than 30 days before the scan date; " +
+				"it is still applied, but servers listed since then are not matched."
 
 			for format, out := range map[string]string{"markdown": md, "table": string(table)} {
-				if got := strings.Contains(out, warning); got != tc.want {
+				if got := strings.Contains(strings.Join(strings.Fields(out), " "), warning); got != tc.want {
 					t.Errorf("%s: warning line %v, want %v:\n%s", format, got, tc.want, out[:min(len(out), 600)])
 				}
 
@@ -53,6 +54,24 @@ func TestStaleFlagDecidesTheWarning(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStaleTextWithoutTheFlag: a result without tool.feed.stale is judged at the generation time, and the warning
+// names that reference, not the scan date.
+func TestStaleTextWithoutTheFlag(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleMarkdownResult)
+	res.Run = json.RawMessage(`{"deterministic":false}`)
+	res.Tool = json.RawMessage(`{"name":"secruna","version":"0.1.0","rules_version":"2026.11","rules_count":45,` +
+		`"feed":{"feed_version":3,"published_at":"2026-09-18T09:00:00.000Z","source":"updated","entries":1}}`)
+
+	const warning = "the known-bad feed was published on 2026-09-18, more than 30 days before this report was generated; " +
+		"it is still applied, but servers listed since then are not matched."
+
+	if md := renderMarkdown(t, res, MarkdownOptions{GeneratedAt: generatedAt()}); !strings.Contains(md, warning) {
+		t.Errorf("markdown: want %q:\n%s", warning, md[:min(len(md), 600)])
 	}
 }
 

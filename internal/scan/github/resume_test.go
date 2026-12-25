@@ -4,6 +4,7 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -21,14 +23,16 @@ import (
 // TestFlagSetKey: the key of the state file is the first 12 hexadecimal
 // characters of the SHA-256 of the sorted flag set. It does not depend on
 // the order in which patterns were given, changes with every flag that
-// changes the result, and ignores the flags that only change the output.
+// changes the result (the API host and the scanner version among them), and
+// ignores the flags that only change the output.
 func TestFlagSetKey(t *testing.T) {
 	t.Parallel()
 
-	base := Options{Org: "acme", Filter: Filter{Include: []string{"acme/a*", "acme/b*"}, MaxRepos: 300}, Extra: []string{"rules=all"}}
+	base := Options{Org: "acme", Filter: Filter{Include: []string{"acme/a*", "acme/b*"}, MaxRepos: 300}, Extra: []string{"rules=all"}, Version: "0.2.0"}
+	public, enterprise := testClient(t, ""), testClient(t, "https://ghe.example.com/api/v3")
 
 	path := func(o Options) string {
-		p, err := ResumePath("/home/alice/.secruna", o.Org, o.FlagSet())
+		p, err := ResumePath("/home/alice/.secruna", o.Org, public.FlagSet(o))
 		if err != nil {
 			t.Fatalf("ResumePath: %v", err)
 		}
@@ -57,6 +61,7 @@ func TestFlagSetKey(t *testing.T) {
 		"max-repos":        func(o *Options) { o.Filter.MaxRepos = 299 },
 		"github-settings":  func(o *Options) { o.Settings = true },
 		"extra":            func(o *Options) { o.Extra = []string{"rules=must"} },
+		"version":          func(o *Options) { o.Version = "0.2.1" },
 	} {
 		o := base
 		o.Filter.Include = append([]string(nil), base.Filter.Include...)
@@ -65,6 +70,11 @@ func TestFlagSetKey(t *testing.T) {
 		if got := path(o); got == want {
 			t.Errorf("%s: the key did not change", name)
 		}
+	}
+
+	// The same organisation name on another host is another organisation.
+	if a, b := public.FlagSet(base), enterprise.FlagSet(base); slices.Equal(a, b) {
+		t.Errorf("the flag set does not name the API host: %q", a)
 	}
 
 	// A pattern is one flag value: two patterns never read as another one.
@@ -80,6 +90,24 @@ func TestFlagSetKey(t *testing.T) {
 			t.Errorf("organisation %q: got path %q, want an error", org, p)
 		}
 	}
+}
+
+// testClient is a client of the API at apiURL ("" is the public one) that
+// sends nothing.
+func testClient(t *testing.T, apiURL string) *Client {
+	t.Helper()
+
+	c, err := New(Config{
+		APIURL:    apiURL,
+		LookupEnv: func(string) (string, bool) { return "token-of-the-test", true },
+		Now:       func() time.Time { return time.Time{} },
+		Sleep:     func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	return c
 }
 
 // TestStateStatusHandling: only a repository recorded as done, with a

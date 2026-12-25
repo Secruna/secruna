@@ -174,6 +174,22 @@ func TestNewMemSourceRefusesUnusablePaths(t *testing.T) {
 	}
 }
 
+// TestUsableMemPath: the check a caller makes before it builds a tree
+// accepts the path of a file that NewMemSource accepts, and no other.
+func TestUsableMemPath(t *testing.T) {
+	t.Parallel()
+
+	for p, want := range map[string]bool{
+		"a": true, ".claude/settings.json": true, "docs/a b\"c.md": true,
+		"": false, ".": false, "../x": false, "/a": false, "a//b": false, "a/": false, `a\b`: false, "a\xff": false,
+	} {
+		_, err := NewMemSource([]MemFile{{Path: p}})
+		if got := UsableMemPath(p); got != want || (err == nil) != want {
+			t.Errorf("%q: usable %v, NewMemSource error %v; want usable %v", p, got, err, want)
+		}
+	}
+}
+
 // TestMemSourceTrackedAndRead: every file of the tree is tracked, and the
 // read by name returns at most limit+1 bytes of a fetched file only.
 func TestMemSourceTrackedAndRead(t *testing.T) {

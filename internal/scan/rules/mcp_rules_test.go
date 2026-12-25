@@ -95,7 +95,8 @@ func exampleAndRule(t *testing.T, id string) (example, rule string) {
 // scan-engine §4.2 (difference D-9) apart from its match block, which
 // reads the fields the MCP producer emits (url_host, url, args,
 // package.coordinate) instead of url_parts and package.name, and apart from
-// its tests. The match names every flag, variable and header of D-9.
+// its tests. The match block itself names every flag, variable and header
+// of D-9.
 func TestSCN509WorkedExample(t *testing.T) {
 	want, got := exampleAndRule(t, "SCN-509")
 	strip := func(s string) string {
@@ -112,8 +113,12 @@ func TestSCN509WorkedExample(t *testing.T) {
 	if diff := cmp.Diff(strip(want), strip(got)); diff != "" {
 		t.Errorf("SCN-509 differs from the worked example outside match (-want +got): %s", diff)
 	}
-	for _, name := range []string{"--read-only", "--lockdown-mode", "GITHUB_READ_ONLY", "GITHUB_LOCKDOWN_MODE", "/readonly", "x-mcp-(readonly|lockdown)"} {
-		if !strings.Contains(got, name) {
+	// Only the match block counts: description.checks names the same
+	// switches, so a check over the whole file would pass without them.
+	_, match, _ := strings.Cut(got, "\nmatch:\n")
+	match, _, _ = strings.Cut(match, "\nreport:\n")
+	for _, name := range []string{"--read-only", "--lockdown-mode", "GITHUB_READ_ONLY", "GITHUB_LOCKDOWN_MODE", "/readonly", "X-MCP-Readonly", "X-MCP-Lockdown"} {
+		if !strings.Contains(match, name) {
 			t.Errorf("SCN-509 match does not name %s (D-9)", name)
 		}
 	}

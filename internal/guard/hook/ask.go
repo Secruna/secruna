@@ -127,14 +127,14 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 	}
 
 	// Step 1: observe, or paused and not decided by a builtin rule (qualified id builtin/<id>,
-	// policy-language A.7). A paused decision without a rule id or with an unknown word cannot
-	// show that no builtin rule decided it, so it is an internal error, not a pause.
+	// policy-language A.7). A paused decision whose rule id names no known layer or whose word is
+	// unknown cannot show that no builtin rule decided it, so it is an internal error, not a pause.
 	if req.Mode == "observe" {
 		return Result{Outcome: NoObjection, Enforced: OutcomeEnforced(NoObjection, req.Decision), Resolution: ResolutionNone}
 	}
 
 	if req.Paused {
-		if req.RuleID == "" || !slices.Contains([]string{"auto", "ask", "blocked"}, req.Decision) {
+		if !qualifiedRule(req.RuleID) || !slices.Contains([]string{"auto", "ask", "blocked"}, req.Decision) {
 			return internalError(session, req.OnErrorAllow)
 		}
 
@@ -154,7 +154,9 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 
 		return Result{Outcome: NoObjection, Enforced: true, Resolution: ResolutionNone}
 	case "blocked":
-		if req.UnattendedTransform != nil && *req.UnattendedTransform {
+		// The transform exists only in unattended sessions (policy-language A.4.3); a record that
+		// carries it in an interactive one is a plain block, whose text claims no missing person.
+		if req.UnattendedTransform != nil && *req.UnattendedTransform && session == string(ModeUnattended) {
 			return r.unattended(msg)
 		}
 
@@ -165,6 +167,21 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 	}
 
 	return internalError(session, req.OnErrorAllow)
+}
+
+// qualifiedRule reports whether id is <qualifier>/<id> with a qualifier that evaluation writes
+// (policy-language A.7): a layer, team:<name>, builtin, or default for a default key.
+func qualifiedRule(id string) bool {
+	qualifier, name, _ := strings.Cut(id, "/")
+	if name == "" {
+		return false
+	}
+
+	if team, ok := strings.CutPrefix(qualifier, "team:"); ok {
+		return team != ""
+	}
+
+	return slices.Contains([]string{"builtin", "default", "org", "system", "repo", "user"}, qualifier)
 }
 
 // ask is steps 2 and 3.1 of the algorithm of §4.4.

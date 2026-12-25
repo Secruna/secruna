@@ -145,3 +145,20 @@ func TestGuardPersonCommandsRunFromTheTree(t *testing.T) {
 		}
 	})
 }
+
+// TestGuardReplayReachable: guard replay runs from the command tree. Help does not list it, because
+// PRIVACY.md has no row of its own for it yet.
+func TestGuardReplayReachable(t *testing.T) {
+	explainHome(t)
+	if code, out, errOut := runTree(t, "guard", "replay"); code != ExitUsage || out != "" || !strings.Contains(errOut, "--policy is required") {
+		t.Errorf("without --policy: exit %d, stdout %q, stderr %q; want 2 and the refusal of replay", code, out, errOut)
+	}
+	next := filepath.Join(t.TempDir(), "next.yaml")
+	statusWrite(t, next, []byte("version: 1\nname: next\nmode: enforce\n"))
+	if code, out, errOut := runTree(t, "guard", "replay", "--policy", next); code != ExitOK || !strings.Contains(out, "Totals: 0 replayed") || errOut != "" {
+		t.Errorf("empty log: exit %d, stdout %q, stderr %q; want 0 and the totals", code, out, errOut)
+	}
+	if _, help, _ := runTree(t, "guard", "--help"); slices.Contains(helpCommands(help), "replay") {
+		t.Error("guard --help lists replay")
+	}
+}
