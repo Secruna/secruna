@@ -568,6 +568,33 @@ func TestPostFiltersIsolated(t *testing.T) {
 	}
 }
 
+// TestPostFilterLists fixes the post-filters of every row that has some
+// (§8.2). not_uuid overlaps with not_plain_identifier, so no input shows that
+// it is missing from a row.
+func TestPostFilterLists(t *testing.T) {
+	t.Parallel()
+
+	want := map[string][]string{
+		"private_key_pem":      {"pem_extend_to_end"},
+		"openai_key":           {"not_prefix:sk-ant-"},
+		"jwt":                  {"jwt_header_json"},
+		"basic_auth_url":       {"not_reference"},
+		"bearer_literal":       {"not_reference"},
+		"password_pair":        {"not_reference"},
+		"high_entropy":         {"not_reference", "not_plain_identifier", "not_uuid", "hex_digest_needs_assignment", "entropy_min:3.0"},
+		"high_entropy_unkeyed": {"not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
+	}
+	for _, p := range Patterns() {
+		if !slices.Equal(p.Post, want[p.ID]) {
+			t.Errorf("%s: post-filters = %q, want %q", p.ID, p.Post, want[p.ID])
+		}
+		delete(want, p.ID)
+	}
+	for _, id := range slices.Sorted(maps.Keys(want)) {
+		t.Errorf("pattern %q is not in the table", id)
+	}
+}
+
 // TestMergeOverlap checks §8.1 step 3 on overlapping spans: the
 // earlier-starting span, or at the same start the earlier row, keeps its
 // pattern and extends to the later end.
@@ -656,7 +683,8 @@ func TestNestedDefault(t *testing.T) {
 // TestUnusualKeyNames checks key names with spaces, quotes and non-ASCII
 // characters, and values that are not ASCII or not UTF-8. A key word followed
 // by more words must not make the scan take the rest of the key name for the
-// secret and drop the value.
+// secret and drop the value, and neither must a separator at the end of the key
+// name.
 func TestUnusualKeyNames(t *testing.T) {
 	t.Parallel()
 
@@ -684,6 +712,18 @@ func TestUnusualKeyNames(t *testing.T) {
 		{"auth signing_key", long, "high_entropy"},
 		{"auth hmac signing_key", long, "high_entropy"},
 		{`token "signing_key"`, long, "high_entropy"},
+		// A key name that already ends in its separator.
+		{"password=", "Zq7mWp2xLk", "password_pair"},
+		{"password =", "Zq7mWp2xLk", "password_pair"},
+		{"password: ", "Zq7mWp2xLk", "password_pair"},
+		{"password==", "Zq7mWp2xLk", "password_pair"},
+		{"auth signing_key=", long, "high_entropy"},
+		{"key=", hex64(), "high_entropy"},
+		{"password=", "short", ""},
+		{"password=", "${DB_PASSWORD}", ""},
+		{"password=", "changeme", ""},
+		{"key=", "listRoleEligibilityScheduleInstances", ""},
+		{"description=", long, ""},
 		{"description", long, ""},
 		{"auth description", long, ""},
 		{"Beschreibung für Bob", long, ""},

@@ -295,7 +295,7 @@ func TestParseVectorsFailsClosed(t *testing.T) {
 func TestNoEntropyOnlyDetection(t *testing.T) {
 	t.Parallel()
 
-	run := "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X"
+	run := run33()
 	for _, c := range []struct {
 		value, key string
 		want       bool
