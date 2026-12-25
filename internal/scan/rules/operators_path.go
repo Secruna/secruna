@@ -47,9 +47,10 @@ func globTest(raw Raw) (opTest, bool, bool) {
 
 // globPattern rewrites the doublestar class negation [! to the [^ of
 // path.Match and reports whether every segment is well formed and the
-// pattern has no unescaped brace.
+// pattern has no unescaped brace. Inside an open class [ and ! are literals.
 func globPattern(p string) (string, bool) {
 	var b strings.Builder
+	inClass := false
 	for i := 0; i < len(p); i++ {
 		switch {
 		case p[i] == '\\' && i+1 < len(p):
@@ -58,10 +59,15 @@ func globPattern(p string) (string, bool) {
 			continue
 		case p[i] == '{' || p[i] == '}':
 			return p, false
-		case p[i] == '[' && i+1 < len(p) && p[i+1] == '!':
-			b.WriteString("[^")
-			i++
-			continue
+		case p[i] == '[' && !inClass:
+			inClass = true
+			if i+1 < len(p) && p[i+1] == '!' {
+				b.WriteString("[^")
+				i++
+				continue
+			}
+		case p[i] == ']':
+			inClass = false
 		}
 		b.WriteByte(p[i])
 	}
