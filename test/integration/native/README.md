@@ -44,12 +44,15 @@ tools/go test -count=1 -timeout 60m -v ./test/integration/native/ \
 `TestNegativeControl` removes the native entry from a plan, adds a Guard hook to the settings, feeds the probe
 evaluation runs with an effect or without an attempt, and puts a stand-in `codex` on `PATH` that allows everything
 or forbids everything; each must fail. `TestProbeClients` runs the probes, control run included, against stand-in
-`claude` and `cursor-agent` commands: one that honours the native settings passes; one that ignores them, refuses
-everything, does nothing, or does not print what it read fails.
+`claude` and `cursor-agent` commands that accept only the documented flags the probes pass: one that honours the native
+settings passes every probe, also when it refuses a call before the recorder hook sees it and only lists it in
+`permission_denials` (Claude Code); one that ignores them, refuses everything, does nothing, or does not print what it
+read fails.
 
 ## Not covered
 
 - Whether a released client behaves as assumed is shown only by a run with `-native.real`; the default run uses
-  stand-ins.
+  stand-ins. This includes that `allowedMcpServers` and `deniedMcpServers` apply to `--mcp-config` servers, that
+  `cursor-agent` reads `.cursor/cli.json`, and the form of `permission_denials`.
 - System scope (N13, N15-N18, N20), the Cursor IDE (N14), Codex beyond `execpolicy check`, and Windows.
 - Interactive client sessions: the probes run `-p`.

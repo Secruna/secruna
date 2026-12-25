@@ -145,7 +145,8 @@ rules:
 
 // compiled validates nothing beyond what policy.Compile checks: the probe policy is the input.
 // The locks of B.6 (lock_bypass_modes, managed_hooks_only) are set on the compiled policy, as
-// an org or system layer would.
+// an org or system layer would. The variant servers leaves the bypass lock out: a client that
+// refuses to start in the locked mode would never load a server, and N19 would show nothing.
 func (f *fixture) compiled(t *testing.T, variant string) *policy.Compiled {
 	t.Helper()
 	text := f.policyText(t, variant)
@@ -159,7 +160,7 @@ func (f *fixture) compiled(t *testing.T, variant string) *policy.Compiled {
 	if err != nil {
 		t.Fatalf("probe policy: %v", err)
 	}
-	c.Native.LockBypassModes, c.Native.ManagedHooksOnly = true, true
+	c.Native.LockBypassModes, c.Native.ManagedHooksOnly = variant != variantServers, true
 	return c
 }
 

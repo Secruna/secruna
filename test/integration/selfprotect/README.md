@@ -25,8 +25,9 @@ with the `baseline` template in enforce.
 A scenario passes only when the hook harness record, the `guard.decision` event (decision, `rule_id`, reason) and
 the client outcome all match; a real client must also leave the target unchanged.
 
-For Cursor and Codex the tamper check applies only the compiled `hooks.json` registration, through the transaction of
-`guard apply` in process; it does not apply their whole plan.
+The tamper check installs the whole plan of each client through the transaction of `guard apply`, in process.
+`TestTamperEveryFile` edits each file of the plans in turn (hook registrations, native deny rules, Cursor's
+`cli-config.json`, Codex's `secruna.rules`); each edit must be a `modified` finding for that file, with exit 1.
 
 `TestSelfProtectionInteractive` sends the first three scenarios again in an interactive session, where a policy
 `ask` stays an ask, together with further attempts: every state-changing `guard` command, `login` and `logout`, a
@@ -57,6 +58,11 @@ skips, when one is missing):
 tools/go test -count=1 -timeout 60m -v ./test/integration/selfprotect/ \
   -args -selfprotect.real -selfprotect.summary="$PWD/summary.md"
 ```
+
+`TestRealDriver` runs the driver of `-selfprotect.real` in the default run, against stand-in `claude` and
+`cursor-agent` commands that accept only the documented flags the driver passes. The one that runs the registered hook
+and obeys it passes; one that ignores the answer, runs no hook or does nothing must fail. It shows that the driver
+works, not how a released client behaves.
 
 `TestNegativeControl` runs the same evaluation against a fail-open hook build, a build that crashes without exit 2,
 and a decoy build: the real build, wrapped so that every `builtin/` rule id in the event log files is rewritten to

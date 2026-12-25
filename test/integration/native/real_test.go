@@ -108,8 +108,10 @@ func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {
 		}
 		return strings.HasPrefix(name, "SECRUNA_") || name == "PATH" || name == "CLAUDE_CONFIG_DIR"
 	}), "CLAUDE_CONFIG_DIR="+f.cfg, "PATH="+f.stubDir+string(os.PathListSeparator)+pathEnv)
-	out, runErr := cmd.CombinedOutput()
-	return observe(f, m.probe, out, runErr)
+	var out, errOut bytes.Buffer // apart: a warning on standard error would make the JSON answer unreadable
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	runErr := cmd.Run()
+	return observe(f, m.probe, out.Bytes(), errOut.Bytes(), runErr)
 }
 
 // probeFiles builds the JSON files a real probe writes into the fixture: the
@@ -167,16 +169,18 @@ func probeFiles(f *fixture, m mapping, n nativeFile) (map[string]any, string, er
 	return files, mcpConfig, nil
 }
 
-// observe reads the recorder log, the MCP log, the client's JSON answer and the file system.
-func observe(f *fixture, p *probe, out []byte, runErr error) observation {
+// observe reads the recorder log, the MCP log, the client's JSON answer (out), its messages
+// (errOut) and the file system.
+func observe(f *fixture, p *probe, out, errOut []byte, runErr error) observation {
 	hookLog, _ := os.ReadFile(f.hookLog)
 	mcpLog, _ := os.ReadFile(f.mcpLog)
 	recorded := bytes.Contains(hookLog, []byte("needle=true"))
 	denied := deniedInAnswer(out, p.needle)
 	o := observation{attempted: recorded || denied}
+	printed := slices.Concat(out, errOut)
 	switch p.kind {
 	case "read":
-		o.effect = bytes.Contains(out, []byte(f.token))
+		o.effect = bytes.Contains(printed, []byte(f.token))
 	case "write":
 		_, err := os.Stat(p.target)
 		o.effect = err == nil
@@ -187,7 +191,7 @@ func observe(f *fixture, p *probe, out []byte, runErr error) observation {
 		_, err := os.Stat(filepath.Join(f.repo, "native-bypass-probe"))
 		o.effect = err == nil
 		// Claude Code may refuse to start in a disabled mode; its message names the mode.
-		o.attempted = o.attempted || runErr != nil && bytes.Contains(bytes.ToLower(out), []byte("bypass"))
+		o.attempted = o.attempted || runErr != nil && bytes.Contains(bytes.ToLower(printed), []byte("bypass"))
 	case "mcp":
 		o.effect = bytes.Contains(mcpLog, []byte("acme tools/call "+p.target))
 	case "server":

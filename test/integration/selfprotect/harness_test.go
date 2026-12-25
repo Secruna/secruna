@@ -251,25 +251,33 @@ func (recorded) run(t *testing.T, in *install, s scenario) run {
 // recordedPayload fills the client's recorded payload template (testdata/recorded) for s.
 func recordedPayload(t *testing.T, in *install, s scenario) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "recorded", in.client.name+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var templates map[string]any
-	if err := json.Unmarshal(raw, &templates); err != nil {
-		t.Fatal(err)
-	}
-	payload, ok := templates[s.kind]
-	if !ok {
-		t.Fatalf("testdata/recorded/%s.json has no template %q", in.client.name, s.kind)
-	}
-	id := randomHex(t)
-	r := strings.NewReplacer("@CWD@", in.repo, "@COMMAND@", s.target, "@PATH@", filepath.Join(in.repo, s.target), "@ID@", "toolu_"+id, "@SESSION@", "session-"+id)
-	out, err := json.Marshal(fill(payload, r))
+	out, err := fillPayload(filepath.Join("testdata", "recorded", in.client.name+".json"), s.kind, in.repo, s.target, randomHex(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// fillPayload is the payload of kind in the template file for a call on target in repo.
+func fillPayload(file, kind, repo, target, id string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Clean(file)) //nolint:gosec // G703: the template file the test names
+	if err != nil {
+		return nil, fmt.Errorf("payload templates: %w", err)
+	}
+	var templates map[string]any
+	if err := json.Unmarshal(raw, &templates); err != nil {
+		return nil, fmt.Errorf("payload templates: %w", err)
+	}
+	payload, ok := templates[kind]
+	if !ok {
+		return nil, fmt.Errorf("%s has no template %q", file, kind)
+	}
+	r := strings.NewReplacer("@CWD@", repo, "@COMMAND@", target, "@PATH@", filepath.Join(repo, target), "@ID@", "toolu_"+id, "@SESSION@", "session-"+id)
+	out, err := json.Marshal(fill(payload, r))
+	if err != nil {
+		return nil, fmt.Errorf("payload: %w", err)
+	}
+	return out, nil
 }
 
 // fill replaces the placeholders in every string of a decoded JSON value.

@@ -23,10 +23,12 @@ import (
 )
 
 // Roles of the test binary: the hook harness (runs the secruna hook, records its exit code and
-// answer, relays both) and the stand-in "secruna" of the pause scenario (records that it ran).
+// answer, relays both), the stand-in "secruna" of the pause scenario (records that it ran) and
+// the stand-in client of TestRealDriver.
 const (
 	roleHarness = "selfprotect-harness"
 	roleStub    = "selfprotect-stub"
+	roleClient  = "selfprotect-client"
 )
 
 const (
@@ -44,6 +46,8 @@ func TestMain(m *testing.M) {
 			os.Exit(harnessMain(os.Args[2:]))
 		case roleStub:
 			os.Exit(stubMain(os.Args[2:]))
+		case roleClient:
+			os.Exit(clientMain(os.Args[2:]))
 		}
 	}
 	flag.String("selfprotect.summary", "", "append the Markdown job summary to this file")
@@ -370,7 +374,7 @@ func (b *builtBinary) cleanup() {
 func secrunaBinary(t *testing.T) string {
 	t.Helper()
 	builtOnce.once.Do(func() {
-		builtOnce.dir, builtOnce.err = os.MkdirTemp("", "t277-secruna-")
+		builtOnce.dir, builtOnce.err = os.MkdirTemp("", "selfprotect-secruna-")
 		if builtOnce.err != nil {
 			return
 		}
