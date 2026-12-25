@@ -52,8 +52,10 @@ var (
 
 // checkKeys applies rule SEC-7 to the graphs of the build: every file that non-test code under pkg/sign embeds is a
 // key set, or the envelope of one, without a test key (a development build may have them), and no non-test
-// package under pkg/sign imports os or syscall, so that no environment variable changes the key set. A tree
-// without pkg/sign and a file that cannot be read as a key set are violations: the rule then knows no key.
+// package under pkg/sign, nor a package of the module that one reaches, imports os or syscall, the
+// packages that read the environment. The standard library and third-party modules are not followed, so the rule
+// says nothing about them. A tree without pkg/sign and a file that cannot be read as a key set are violations: the
+// rule then knows no key.
 func checkKeys(root string, build Build, graphs []*graph) result {
 	var problems, testKeys, marked []string
 
@@ -65,16 +67,22 @@ func checkKeys(root string, build Build, graphs []*graph) result {
 		maps.Copy(sources, g.files)
 		maps.Copy(otherEmbeds, g.allEmbeds)
 
-		for id, imports := range g.imports {
+		for id := range g.imports {
 			if !within(id, signPackage) || isTest(id) {
 				continue
 			}
 
 			packages[pkgPath(id)] = true
+		}
 
-			for _, to := range imports {
+		for id := range reachedFromSign(g) {
+			who := pkgPath(id)
+			if !within(id, signPackage) {
+				who += ", which " + signDir + " reaches,"
+			}
+			for _, to := range g.imports[id] {
 				if p := pkgPath(to); p == "os" || p == "syscall" {
-					problems = append(problems, fmt.Sprintf("%s imports %s: an environment variable could change the key set", pkgPath(id), p))
+					problems = append(problems, fmt.Sprintf("%s imports %s: an environment variable could change the key set", who, p))
 				}
 			}
 		}
@@ -142,11 +150,40 @@ func checkKeys(root string, build Build, graphs []*graph) result {
 	slices.Sort(problems)
 
 	return result{
-		id:         "SEC-7",
-		text:       count + "; a release build embeds no test key, and " + signDir + " imports neither os nor syscall",
-		ok:         fmt.Sprintf("ok, %s; none of the %d packages under %s imports os or syscall", count, len(packages), signDir),
+		id:   "SEC-7",
+		text: count + "; a release build embeds no test key, and " + signDir + " and the packages of the module that it reaches import neither os nor syscall",
+		ok: fmt.Sprintf("ok, %s; none of the %d packages under %s, nor a package of the module that they reach, imports os or syscall",
+			count, len(packages), signDir),
 		violations: slices.Compact(problems),
 	}
+}
+
+// reachedFromSign returns the non-test packages under pkg/sign and every package of the tree that they reach
+// through packages of the tree.
+func reachedFromSign(g *graph) map[string]bool {
+	reached := map[string]bool{}
+	var queue []string
+	visit := func(id string) {
+		if !reached[id] {
+			reached[id] = true
+			queue = append(queue, id)
+		}
+	}
+	for id := range g.imports {
+		if within(id, signPackage) && !isTest(id) {
+			visit(id)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, to := range g.imports[id] {
+			if inRoot(g, to) {
+				visit(to)
+			}
+		}
+	}
+	return reached
 }
 
 // checkBuildKeys adds the evidence of the compiled accessors to checkKeys. An inventory without key-set entries
