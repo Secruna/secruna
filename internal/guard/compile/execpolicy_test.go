@@ -56,15 +56,20 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return // the stand-in is a POSIX shell script; the real-codex test above covers Windows
 	}
+	// Only the case that never ends gets a short limit: starting a process can
+	// take longer than that on a loaded machine.
+	const ends, never = time.Minute, 200 * time.Millisecond
 	for _, tc := range []struct {
 		name, script string
+		timeout      time.Duration
 		ok           bool
+		exited       bool // the stand-in ended by itself with a failure
 	}{
 		// PATH holds only the stand-in, so the script uses shell built-ins only.
-		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, true},
-		{"refuses", `echo "parse error" >&2; exit 1`, false},
+		{"accepts", `[ "$1 $2 $3" = "execpolicy check --rules" ] && [ "$5 $6" = "-- true" ] && read -r line < "$4" && [ "${line%%(*}" = prefix_rule ]`, ends, true, false},
+		{"refuses", `echo "parse error" >&2; exit 1`, ends, false, true},
 		// A check that never ends is killed at the timeout and refused.
-		{"hangs", `while :; do :; done`, false},
+		{"hangs", `while :; do :; done`, never, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -72,9 +77,13 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir)
-			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), 200*time.Millisecond)
+			err := compile.ValidateRulesWithin(context.Background(), []byte("prefix_rule(pattern = [\"x\"], decision = \"forbidden\")\n"), tc.timeout)
 			if (err == nil) != tc.ok || errors.Is(err, compile.ErrCodexAbsent) {
 				t.Fatalf("got %v", err)
+			}
+			var exit *exec.ExitError
+			if exited := errors.As(err, &exit) && exit.Exited(); exited != tc.exited {
+				t.Fatalf("stand-in ended by itself = %t, want %t: %v", exited, tc.exited, err)
 			}
 		})
 	}
