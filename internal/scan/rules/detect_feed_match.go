@@ -13,10 +13,11 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 )
 
-// Feed is the known-bad feed as the feed_match detector reads it
-// (scan-engine §8.8): the verified payload's version, publication time
-// and entries. internal/scan/feed builds it from a Snapshot; this package
-// cannot import that one. Read-only.
+// Feed is the known-bad feed as the feed_match and client_version_advisory
+// detectors read it (scan-engine §8.8): the verified payload's version,
+// publication time, entries and client advisories. internal/cli builds it
+// from a feed.Snapshot, because this package cannot import internal/scan/feed.
+// Read-only.
 type Feed struct {
 	Version     int         `json:"feed_version" yaml:"feed_version"`
 	PublishedAt string      `json:"published_at" yaml:"published_at"`

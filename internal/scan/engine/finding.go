@@ -325,8 +325,7 @@ func locate(mode string, raw Raw) (Location, string, error) {
 		return loc, anchorFile, nil
 	}
 	anchor, err := keyAnchor(segs, raw.Origin.Home)
-	keys := fileSegments(raw.Hit.Node, segs)
-	for _, s := range keys {
+	for _, s := range fileSegments(raw.Hit.Node, segs) {
 		loc.Key += "/" + escape(s.Name)
 	}
 	if loc.Key != "" {
@@ -337,7 +336,8 @@ func locate(mode string, raw Raw) (Location, string, error) {
 
 // fileSegments is segs without the doc member of a settings node, which
 // holds the whole file: the key as the file has it. The anchor keeps the
-// model pointer, so that the fingerprints of settings findings hold.
+// model pointer: the fingerprints in existing baselines and suppressions were
+// computed with it.
 func fileSegments(n model.Node, segs []Segment) []Segment {
 	if n.Kind == parse.KindSettings && len(segs) > 0 && segs[0].Name == "doc" {
 		return segs[1:]

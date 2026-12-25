@@ -20,10 +20,10 @@ inputs:
     description: "Extra outputs, comma-separated, among sarif, json and md, written under RUNNER_TEMP/secruna/"
     default: "sarif"
   baseline:
-    description: Path of a baseline file in the repository (--baseline); on pull requests read from the base commit
+    description: "Path of a baseline file in the repository (--baseline). On pull requests the baseline and .secruna/ are read from the base commit: check out with fetch-depth: 2, or the action fetches that commit"
     default: ""
   allow-privileged-trigger:
-    description: "When false, the action fails on pull_request_target and workflow_run events"
+    description: "When false, the action fails on pull_request_target and workflow_run events. Set true only in a job without secrets and with a read-only token; the pull request's head commit must then be checked out, and a workflow_run event must name a pull request"
     default: "false"
   upload:
     description: "Upload scan metadata to Control using CI identity (needs permissions: id-token: write)"
@@ -80,7 +80,9 @@ runs:
         INPUT_ALLOW_PRIVILEGED: ${{ inputs.allow-privileged-trigger }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         RUN_BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        RUN_HEAD_SHA: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_CATEGORY: ${{ inputs.sarif-category }}
       run: 'bash "${GITHUB_ACTION_PATH}/scan.sh"'

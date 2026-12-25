@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // maxKeyFile bounds the read of the key file; a PKCS #8 PEM Ed25519 key is 119 bytes.
@@ -24,7 +25,8 @@ func keyPath(home string) (dir, file string) {
 }
 
 // writeFile writes the key as PKCS #8 PEM with mode 0600 into control/ with mode 0700, through a temporary file
-// in the same directory and a rename.
+// in the same directory and a rename. CreateTemp opens a new file only, and the rename replaces a link at the key
+// path, so nothing is written through a link.
 func writeFile(home string, key ed25519.PrivateKey) error {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -57,6 +59,8 @@ func writeFile(home string, key ed25519.PrivateKey) error {
 	return nil
 }
 
+// readFile reads the key file. A path that is not a regular file, or a file that other accounts can access, is
+// refused: such a key may have been copied or replaced.
 func readFile(home string) (ed25519.PrivateKey, error) {
 	dir, _ := keyPath(home)
 	root, err := os.OpenRoot(dir)
@@ -67,14 +71,33 @@ func readFile(home string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("keychain: open the key directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	f, err := root.Open("device.key")
+	// Checked before the open, which would follow a link and wait on a named pipe.
+	entry, err := root.Lstat("device.key")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoKey
 	}
 	if err != nil {
 		return nil, fmt.Errorf("keychain: open the key file: %w", err)
 	}
+	if !entry.Mode().IsRegular() {
+		return nil, errors.New("keychain: the key file is not a regular file")
+	}
+	f, err := root.Open("device.key")
+	if err != nil {
+		return nil, fmt.Errorf("keychain: open the key file: %w", err)
+	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("keychain: open the key file: %w", err)
+	}
+	if !os.SameFile(entry, info) {
+		return nil, errors.New("keychain: the key file changed while it was opened")
+	}
+	// Windows has no permission bits; the file inherits the profile's ACL.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("keychain: other accounts can access the key file; restrict it to mode 0600")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
 	if err != nil {
 		return nil, fmt.Errorf("keychain: read the key file: %w", err)

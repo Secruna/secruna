@@ -133,40 +133,26 @@ func TestAzurePinGrades(t *testing.T) {
 }
 
 func TestAzureBypassCombinations(t *testing.T) {
-	shipped := circleAgentPlan(t, "SCN-635").Rule
-	if len(shipped.Severity.CombinedWith) != 0 || shipped.Severity.Default != "high" {
-		t.Fatalf("SCN-635 severity: %+v", shipped.Severity)
+	r := circleAgentPlan(t, "SCN-635").Rule
+	want := []rules.Combination{{Rule: "SCN-631", Within: "file", Severity: "critical"}, {Rule: "SCN-632", Within: "file", Severity: "critical"}}
+	if diff := cmp.Diff(want, r.Severity.CombinedWith); diff != "" || r.Severity.Default != "high" {
+		t.Fatalf("SCN-635 severity %s: %s", r.Severity.Default, diff)
 	}
-	// The catalogue §4.9.2 combinations are restored in the rule file once
-	// SCN-631 and SCN-632 are in the same tree; scoring is checked here.
-	copied := *shipped
-	r := &copied
-	r.Severity.CombinedWith = []rules.Combination{{Rule: "SCN-631", Within: "job", Severity: "critical"}, {Rule: "SCN-632", Within: "job", Severity: "critical"}}
+	score := func(r *rules.Rule, file string) engine.Scored {
+		t.Helper()
+		f := engine.Finding{RuleID: r.ID, Unit: "local/acme-app", Scope: "project", Location: engine.Location{Path: file}}
+		s, err := engine.Score(engine.Input{Rule: r, Finding: f, When: func(*rules.Condition) rules.Tri { return rules.False }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
 	for _, id := range []string{"SCN-631", "SCN-632"} {
-		for _, same := range []bool{false, true} {
-			group := engine.Group{Workflow: "azure-pipelines.yml", Job: "audit"}
-			a, err := engine.Score(engine.Input{Rule: r, Finding: engine.Finding{RuleID: r.ID, Unit: "local/acme-app", Scope: "project"}, Group: group})
-			if err != nil {
-				t.Fatal(err)
-			}
-			// These companion rules may belong to a later catalogue build.
-			other := *r
-			other.ID = id
-			other.Severity.CombinedWith = nil
-			if !same {
-				group.Job = "other"
-			}
-			b, err := engine.Score(engine.Input{Rule: &other, Finding: engine.Finding{RuleID: id, Unit: "local/acme-app", Scope: "project"}, Group: group})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := engine.Combine([]engine.Scored{a, b})
-			want := "high"
-			if same {
-				want = "critical"
-			}
+		other := circleAgentPlan(t, id).Rule
+		for file, want := range map[string]string{"azure-pipelines.yml": "critical", "other.yml": "high"} {
+			got, err := engine.Combine([]engine.Scored{score(r, "azure-pipelines.yml"), score(other, file)})
 			if err != nil || got[0].Severity != want {
-				t.Fatalf("%s %v: %+v %v", id, same, got, err)
+				t.Fatalf("%s in %s: %+v %v", id, file, got, err)
 			}
 		}
 	}
@@ -297,5 +283,123 @@ func TestAzureInstallPins(t *testing.T) {
 		if len(out.Hits) != tc.hits {
 			t.Fatal(tc, out)
 		}
+	}
+}
+
+// azureTemplateInput is azureAgentInput with local template files.
+func azureTemplateInput(t *testing.T, source string, files azureMemFiles) rules.DetectInput {
+	t.Helper()
+	in := azureAgentInput(t, "")
+	p := ciazure.Model(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: "azure-pipelines.yml", Client: ciazure.Platform, Scope: model.ScopeProject, Data: []byte(source)}, files)
+	in.Nodes = model.NewIndex(p.Nodes...)
+	return in
+}
+
+// A finding in a local template points at the template file and at the line of
+// the step or job in it.
+func TestAzureAgentTemplateLocations(t *testing.T) {
+	files := azureMemFiles{
+		"t/steps.yml": "steps:\n- script: npm install -g @anthropic-ai/claude-code\n- script: claude -p audit --dangerously-skip-permissions\n",
+		"t/jobs.yml":  "jobs:\n- job: audit\n  container: acme/agent:1\n  steps:\n  - template: steps.yml\n",
+	}
+	for _, tc := range []struct {
+		name, detector, source string
+		want                   []rules.Location
+	}{
+		{"bypass in a steps template", "azure_bypass", "steps:\n- template: t/steps.yml\n", []rules.Location{{Path: "t/steps.yml", Line: 3}}},
+		{"bypass in a nested template", "azure_bypass", "jobs:\n- template: t/jobs.yml\n", []rules.Location{{Path: "t/steps.yml", Line: 3}}},
+		{"install in a steps template", "azure_unpinned", "steps:\n- template: t/steps.yml\n", []rules.Location{{Path: "t/steps.yml", Line: 2}}},
+		{"image in a jobs template", "azure_unpinned", "jobs:\n- template: t/jobs.yml\n", []rules.Location{{Path: "t/jobs.yml", Line: 2}, {Path: "t/steps.yml", Line: 2}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, tc.detector), azureTemplateInput(t, tc.source, files))
+			if len(out.Unassessed) != 0 {
+				t.Fatal(out.Unassessed)
+			}
+			var got []rules.Location
+			for _, h := range out.Hits {
+				got = append(got, h.Location)
+				if file, _ := h.Evidence["file"].Str(); file != h.Location.Path {
+					t.Errorf("evidence file %q, location %q", file, h.Location.Path)
+				}
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+// A container alias is graded by the image it names; an entry of
+// resources.containers that no agent job uses is no finding; an image that
+// the file does not name is not assessed.
+func TestAzureContainerResources(t *testing.T) {
+	const agent = "steps:\n- script: claude -p audit\n"
+	resources := "resources:\n  containers:\n  - {container: tagged, image: 'acme/agent:1'}\n" +
+		"  - {container: fixed, image: 'acme/agent@sha256:" + strings.Repeat("a", 64) + "'}\n" +
+		"  - {container: registry, type: ACR, registry: acme, repository: agent}\n"
+	for _, tc := range []struct {
+		name, use  string
+		want       []string
+		unassessed bool
+	}{
+		{"unused entries", "", nil, false},
+		{"tagged alias", "container: tagged\n", []string{"image acme/agent:1 tag"}, false},
+		{"digest alias", "container: fixed\n", nil, false},
+		{"alias without image", "container: registry\n", nil, true},
+		{"tagged service alias", "services: {db: tagged}\n", []string{"service acme/agent:1 tag"}, false},
+		{"digest service alias", "services: {db: fixed}\n", nil, false},
+		{"service alias without image", "services: {db: registry}\n", nil, true},
+		{"service without a value", "services: {db: }\n", nil, true},
+		{"services as an expression", "services: '${{ parameters.services }}'\n", nil, true},
+		{"service as an expression", "services: {db: '$(image)'}\n", []string{"service $(image) variable"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_unpinned"), azureAgentInput(t, resources+tc.use+agent))
+			var got []string
+			for _, h := range out.Hits {
+				kind, _ := h.Evidence["kind"].Str()
+				ref, _ := h.Evidence["reference"].Str()
+				refKind, _ := h.Evidence["ref_kind"].Str()
+				got = append(got, kind+" "+ref+" "+refKind)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Error(diff)
+			}
+			if (len(out.Unassessed) != 0) != tc.unassessed {
+				t.Errorf("unassessed %+v, want %v", out.Unassessed, tc.unassessed)
+			}
+		})
+	}
+}
+
+// The finding stays whatever the pr key holds; a value of no documented form
+// is recorded as unknown and the file as not assessed.
+func TestAzurePullRequestEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		pr, want string
+		unknown  bool
+	}{
+		{"", "null", false},
+		{"pr: none\n", `"none"`, false},
+		{"pr: [main, 1]\n", `["main","1"]`, false},
+		{"pr: 1\n", "", true},
+		{"pr: 1.5\n", "", true},
+		{"pr: false\n", "", true},
+		{"pr: $(pr)\n", "", true},
+	} {
+		t.Run(tc.pr, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_bypass"), azureAgentInput(t, tc.pr+"steps:\n- script: codex --yolo\n"))
+			if len(out.Hits) != 1 {
+				t.Fatal(out)
+			}
+			got := out.Hits[0].Evidence["pr_trigger"]
+			if got.IsUnknown() != tc.unknown || (len(out.Unassessed) != 0) != tc.unknown {
+				t.Fatalf("pr_trigger %s, unassessed %+v", got.String(), out.Unassessed)
+			}
+			if !tc.unknown && got.String() != tc.want {
+				t.Fatalf("pr_trigger %s, want %s", got.String(), tc.want)
+			}
+		})
 	}
 }

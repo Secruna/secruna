@@ -31,9 +31,13 @@ const (
 	cmdFollowed = "followed_script"
 )
 
+// fishProfile is the base name of the fish profile, whose alias command has a
+// syntax of its own.
+const fishProfile = "config.fish"
+
 // profileNames are the base names of the POSIX-family shell profiles of
 // §2.2.6; PowerShell profiles are not modelled yet.
-var profileNames = []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", "config.fish"} //nolint:gochecknoglobals // immutable data list
+var profileNames = []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", fishProfile} //nolint:gochecknoglobals // immutable data list
 
 // CommandInput is what the command producer reads besides the unit's files.
 type CommandInput struct {
@@ -219,10 +223,13 @@ func (p *commandProducer) emitShell(common model.Node, doc *ShellDoc, kind, dir 
 			kind: kind, ref: c.Key(), line: c.Line, text: c.Text, known: true, fallback: c.Fallback || c.Truncated,
 			dir: dir,
 		}
-		bodies, isAlias := aliasBodies(c.Text)
-		if kind != cmdProfile || !isAlias {
+		if kind != cmdProfile {
 			p.emit(common, s, by)
 			continue
+		}
+		bodies, only := aliasBodies(c.Text, path.Base(common.File) == fishProfile)
+		if !only {
+			p.emit(common, s, by)
 		}
 		for _, b := range bodies {
 			s.kind, s.text, s.lineText = cmdAlias, b, c.Text
@@ -231,19 +238,43 @@ func (p *commandProducer) emitShell(common model.Node, doc *ShellDoc, kind, dir 
 	}
 }
 
-// aliasBodies returns the bodies of an alias name=body … statement.
-func aliasBodies(text string) ([]string, bool) {
+// aliasBodies returns the bodies of the alias definitions of a profile
+// statement, in source order. only is true when the statement runs nothing
+// but alias commands; a statement that does not parse has no bodies and is
+// not only aliases.
+func aliasBodies(text string, fish bool) (bodies []string, only bool) {
 	parsed, err := classify.Parse(text)
-	if err != nil || len(parsed.Segments) != 1 || parsed.Segments[0].Program != "alias" {
+	if err != nil || len(parsed.Segments) == 0 {
 		return nil, false
 	}
-	var out []string
-	for _, a := range parsed.Segments[0].Args {
-		if _, body, ok := strings.Cut(a, "="); ok {
-			out = append(out, body)
+	only = true
+	for _, seg := range parsed.Segments {
+		if seg.Program != "alias" {
+			only = false
+			continue
+		}
+		args := seg.Args
+		if fish {
+			args = fishAlias(args)
+		}
+		for _, a := range args {
+			if _, body, ok := strings.Cut(a, "="); ok {
+				bodies = append(bodies, body)
+			}
 		}
 	}
-	return out, true
+	return bodies, only
+}
+
+// fishAlias returns the definition of a fish alias command as name=body:
+// fish also takes the name and the body as two words, and the body may then
+// hold a = of its own.
+func fishAlias(args []string) []string {
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") })
+	if len(args) < 2 || strings.Contains(args[0], "=") {
+		return args
+	}
+	return []string{args[0] + "=" + strings.Join(args[1:], " ")}
 }
 
 // setupScripts emits the Cursor setup commands: install, start and

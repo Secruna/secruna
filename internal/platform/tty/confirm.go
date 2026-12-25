@@ -57,12 +57,16 @@ func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
 		err  error
 	}
 	done := make(chan answer, 1)
-	go func() { // ends when the caller closes the terminal, at the latest
+	go func() { // ends at the deadline set below, or else when the terminal is closed
 		line, err := bufio.NewReader(io.LimitReader(term, maxAnswer)).ReadString('\n')
 		done <- answer{line, err}
 	}()
 	select {
 	case <-ctx.Done():
+		// End the pending read where the terminal has deadlines, so that it takes no later line.
+		if d, ok := term.(interface{ SetReadDeadline(t time.Time) error }); ok && d.SetReadDeadline(time.Unix(1, 0)) == nil {
+			<-done
+		}
 		return ErrNotConfirmed
 	case a := <-done:
 		typed := strings.ToUpper(strings.TrimSpace(a.line))

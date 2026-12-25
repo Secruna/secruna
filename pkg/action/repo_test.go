@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -200,6 +202,14 @@ func TestNormaliseRemote(t *testing.T) {
 		{"dot segments", "https://github.com/acme/app/../../other/repo", RemoteLocal},
 		{"query", "https://example.com/acme/app?ref=x", RemoteLocal},
 		{"IPv6 host", "ssh://git@[::1]:2222/acme/app", RemoteLocal},
+		{"one trailing dot of the host", "https://GitHub.com./Acme/App.git", "github.com/acme/app"},
+		{"trailing dot of the host, scp-like", "git@github.com.:Acme/App.git", "github.com/acme/app"},
+		{"trailing dot of the host before a port", "ssh://git@example.com.:2222/acme/app", "example.com:2222/acme/app"},
+		{"host of dots", "https://../acme/app", RemoteLocal},
+		{"host with an empty label", "https://example..com/acme/app", RemoteLocal},
+		{"host with an underscore", "https://git_host.example.com/acme/app", RemoteLocal},
+		{"host outside ASCII", "https://ex\u00e4mple.com/acme/app", RemoteLocal},
+		{"host of a single label", "git@gitserver:acme/app.git", "gitserver/acme/app"},
 		{"no path", "https://example.com/", RemoteLocal},
 		{"percent-encoded path", "https://dev.azure.com/acme/My%20Project/_git/app", RemoteLocal},
 		{"port that is not a number", "https://example.com:http/acme/app", RemoteLocal},
@@ -274,6 +284,8 @@ func TestParseGitConfig(t *testing.T) {
 		{"escaped subsection", "[remote \"a\\\"b\"]\n\turl = one:a/b\n", "one:a/b"},
 		{"dotted section", "[remote \"other\"]\n\turl = two:a/b\n[Remote.Origin]\n\turl = one:a/b\n", "one:a/b"},
 		{"the first url of a remote", "[remote \"origin\"]\n\turl = one:a/b\n\turl = two:a/b\n", "one:a/b"},
+		{"an empty url resets the list", "[remote \"origin\"]\n\turl = one:a/b\n\turl =\n\turl = two:a/b\n", "two:a/b"},
+		{"an empty url at the end leaves none", "[remote \"origin\"]\n\turl = one:a/b\n\turl =\n", ""},
 		{"pushurl is not the identity", "[remote \"origin\"]\n\tpushurl = two:a/b\n\turl = one:a/b\n", "one:a/b"},
 		{"a remote without url", "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote \"b\"]\n\turl = two:a/b\n", ""},
 		{"a section split in two", "[remote \"origin\"]\n\tfetch = x\n[core]\n\tbare = false\n[remote \"origin\"]\n\turl = one:a/b\n", "one:a/b"},
@@ -301,7 +313,7 @@ func TestParseGitConfig(t *testing.T) {
 }
 
 // writeFiles writes files (path below dir → content) and returns dir.
-func writeFiles(t *testing.T, dir string, files map[string]string) string {
+func writeFiles(t testing.TB, dir string, files map[string]string) string {
 	t.Helper()
 
 	for name, content := range files {
@@ -337,6 +349,7 @@ func TestRepoIdentityWithoutAUsableRemote(t *testing.T) {
 		{".git file to a missing directory", map[string]string{".git": "gitdir: ../missing\n"}, ""},
 		{"branch above the cap", map[string]string{".git/HEAD": "ref: refs/heads/" + strings.Repeat("b", maxBranchBytes+1) + "\n"}, ""},
 		{"branch with a control character", map[string]string{".git/HEAD": "ref: refs/heads/a\x1bb\n"}, ""},
+		{"HEAD of a reftable repository", map[string]string{".git/HEAD": "ref: refs/heads/.invalid\n"}, ""},
 		{"HEAD of another kind", map[string]string{".git/HEAD": "ref: refs/remotes/origin/main\n"}, ""},
 	}
 
@@ -442,6 +455,97 @@ func TestRepoIdentityIsCachedPerProcess(t *testing.T) {
 
 	if got := repoIdentity(dir); got.Remote != "example.com/acme/two" {
 		t.Errorf("uncached read: got %s", show(got))
+	}
+}
+
+// TestRepoIdentityCacheIsBounded: a full cache still answers for a new directory, keeps what
+// it holds and does not grow.
+func TestRepoIdentityCacheIsBounded(t *testing.T) {
+	dir := writeFiles(t, t.TempDir(), map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/one.git\n",
+	})
+
+	var c repoIdentities
+
+	for i := range maxCachedRepos + 1 {
+		if got := c.get(filepath.Join(dir, strconv.Itoa(i))); got.Remote != "example.com/acme/one" {
+			t.Fatalf("directory %d: got %s", i, show(got))
+		}
+	}
+
+	if len(c.byDir) != maxCachedRepos {
+		t.Errorf("the cache holds %d directories, want %d", len(c.byDir), maxCachedRepos)
+	}
+
+	writeFiles(t, dir, map[string]string{".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/two.git\n"})
+
+	if got := c.get(filepath.Join(dir, "0")); got.Remote != "example.com/acme/one" {
+		t.Errorf("a cached directory: got %s", show(got))
+	}
+
+	if got := c.get(filepath.Join(dir, strconv.Itoa(maxCachedRepos))); got.Remote != "example.com/acme/two" {
+		t.Errorf("a directory above the bound: got %s", show(got))
+	}
+}
+
+// TestRepoIdentityConcurrentCalls: concurrent first calls for one directory all return its
+// identity; the race detector checks the cache.
+func TestRepoIdentityConcurrentCalls(t *testing.T) {
+	dir := writeFiles(t, t.TempDir(), map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
+	})
+	want := Repo{Remote: "example.com/acme/app", Root: slashedRoot(dir), Branch: "main"}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if got := RepoIdentity(dir); got != want {
+				t.Errorf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
+			}
+		})
+	}
+
+	wg.Wait()
+}
+
+// BenchmarkRepoIdentity is the cost of a first call in the root of a repository: the uncached
+// read of HEAD, commondir and config.
+func BenchmarkRepoIdentity(b *testing.B) {
+	dir := writeFiles(b, b.TempDir(), map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
+	})
+
+	for b.Loop() {
+		if got := repoIdentity(dir); got.Remote != "example.com/acme/app" {
+			b.Fatalf("got %s", show(got))
+		}
+	}
+}
+
+// TestRepoIdentityFollowsUnusualGitFiles: a .git file with CRLF line ends, an absolute path in
+// commondir and a .git that is a symbolic link lead to the same repository as the plain forms.
+func TestRepoIdentityFollowsUnusualGitFiles(t *testing.T) {
+	base := writeFiles(t, t.TempDir(), map[string]string{
+		"main/.git/HEAD":              "ref: refs/heads/main\n",
+		"main/.git/config":            "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
+		"main/.git/worktrees/wt/HEAD": "ref: refs/heads/task\r\n",
+		"wt/.git":                     "gitdir: ../main/.git/worktrees/wt\r\n",
+		"link/README":                 "",
+	})
+	writeFiles(t, base, map[string]string{
+		"main/.git/worktrees/wt/commondir": filepath.Join(base, "main", ".git") + "\r\n",
+	})
+	mustSymlink(t, filepath.Join(base, "main", ".git"), filepath.Join(base, "link", ".git"))
+
+	for dir, branch := range map[string]string{"wt": "task", "link": "main"} {
+		want := Repo{Remote: "example.com/acme/app", Root: slashedRoot(filepath.Join(base, dir)), Branch: branch}
+
+		if got := RepoIdentity(filepath.Join(base, dir)); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", dir, show(got), show(want))
+		}
 	}
 }
 

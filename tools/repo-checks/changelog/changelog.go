@@ -186,8 +186,8 @@ func Check(data []byte, prefix, tag string) []string {
 	return p.problems
 }
 
-// Cut moves nonempty Unreleased entries into a dated section and updates compare
-// links. It refuses invalid input, non-increasing versions and decreasing dates.
+// Cut moves nonempty Unreleased entries, with any text above them, into a dated
+// section and updates compare links. It refuses invalid input, non-increasing versions and decreasing dates.
 func Cut(data []byte, prefix, version, date string) ([]byte, error) {
 	if !versionOnly.MatchString(version) {
 		return nil, fmt.Errorf("version %q is not X.Y.Z", version)

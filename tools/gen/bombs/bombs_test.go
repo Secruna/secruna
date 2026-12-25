@@ -6,6 +6,7 @@ package bombs
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"testing"
 	"unicode/utf8"
@@ -31,6 +32,15 @@ func TestGenerate(t *testing.T) {
 		GitIndex: func(b []byte) bool {
 			return len(b) == 12+20 && string(b[:4]) == "DIRC" && binary.BigEndian.Uint32(b[8:12]) == 1<<31
 		},
+		Members:  func(b []byte) bool { return json.Valid(b) && bytes.Count(b, []byte{':'}) == 10_001 },
+		Elements: func(b []byte) bool { return json.Valid(b) && bytes.Count(b, []byte{'0'}) == 100_001 },
+		FrontMatter: func(b []byte) bool {
+			return bytes.HasPrefix(b, []byte("---\na: [")) && bytes.Contains(b, []byte("]\n---\n")) && bytes.Count(b, []byte{'['}) == NestingLevels
+		},
+		ShellCommand: func(b []byte) bool {
+			return bytes.HasPrefix(b, []byte("echo ")) && len(bytes.TrimSuffix(b, []byte{'\n'})) == 64*1024+1
+		},
+		MCPServers: func(b []byte) bool { return json.Valid(b) && bytes.Count(b, []byte(`"command"`)) == 10_000 },
 	}
 
 	names := Names()

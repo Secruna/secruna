@@ -50,7 +50,7 @@ func (d GitLabUntrustedText) Detect(ctx context.Context, in DetectInput) (Detect
 		}
 		// The file may hold the agent call as well as the sink.
 		if s.script {
-			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabScript})
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabScriptFile})
 		}
 		if s.agent {
 			out.Hits = append(out.Hits, s.hits...)

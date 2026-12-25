@@ -42,7 +42,7 @@ const (
 	CheckRoundTrip     = "round_trip"        // 6
 	CheckFailurePath   = "failure_path"      // 7
 	CheckLog           = "log"               // 8
-	CheckHome          = "registration_home" // 10 (registration path)
+	CheckHome          = "registration_home" // 10 (registration path, settings env)
 	CheckManagedConfig = "managed_config"    // managed configuration, when one exists
 	CheckMaintenance   = "maintenance"       // tamper check and retention of the hook; warns only
 )
@@ -77,7 +77,9 @@ type Line struct {
 // Install is one install of state/applied.json that doctor checks.
 type Install struct {
 	Client, Mode, Scope, ClientVersion string
+	Surface                            string   // the Cursor surface: ide, cli or any; empty counts as any
 	StateHome                          string   // state_home recorded by apply
+	ProjectRoot                        string   // project_root of a project-scope install
 	Files                              []string // the files apply wrote; the JSON ones hold the registrations
 }
 
@@ -134,10 +136,14 @@ func Run(ctx context.Context, o Options) []Line {
 			continue
 		}
 		home := checkInstallHome(ctx, in)
-		var regs map[string]registration
+		var regs map[string][]registration
 		reg := fail("registration not assessed", "re-run secruna guard apply")
 		if home.Status == StatusOK {
-			regs, reg = registrations(in)
+			regs, reg = readRegistrations(in)
+			// The registrations carry --home, so a redirect in the settings does not keep them from running below.
+			if env := checkSettingsEnv(ctx, in); env.Status != StatusOK {
+				home = env
+			}
 		}
 		lines = append(lines,
 			Line{in.Client, CheckHome, home},
@@ -209,21 +215,17 @@ func call(missing bool, f func() Result) Result {
 }
 
 func readInstalls(home string) ([]Install, error) {
-	f, err := os.Open(filepath.Join(home, "state", "applied.json")) //nolint:gosec // G304: the designed manifest path.
+	raw, err := readBounded(filepath.Join(home, "state", "applied.json"))
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, maxManifest+1))
-	if err != nil || len(raw) > maxManifest {
-		return nil, errors.New("doctor: unreadable manifest")
 	}
 	var m struct {
 		StateHome string `json:"state_home"`
 		Installs  []struct {
-			Client, Mode, Scope string
-			ClientVersion       string `json:"client_version"`
-			Files               []struct{ Path, Format string }
+			Client, Surface, Mode, Scope string
+			ClientVersion                string `json:"client_version"`
+			ProjectRoot                  string `json:"project_root"`
+			Files                        []struct{ Path, Format string }
 		}
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -231,7 +233,7 @@ func readInstalls(home string) ([]Install, error) {
 	}
 	out := make([]Install, 0, len(m.Installs))
 	for _, in := range m.Installs {
-		i := Install{Client: in.Client, Mode: in.Mode, Scope: in.Scope, ClientVersion: in.ClientVersion, StateHome: m.StateHome}
+		i := Install{Client: in.Client, Surface: in.Surface, Mode: in.Mode, Scope: in.Scope, ClientVersion: in.ClientVersion, StateHome: m.StateHome, ProjectRoot: in.ProjectRoot}
 		for _, f := range in.Files {
 			if f.Format == "json" {
 				i.Files = append(i.Files, f.Path)
@@ -240,6 +242,27 @@ func readInstalls(home string) ([]Install, error) {
 		out = append(out, i)
 	}
 	return out, nil
+}
+
+// readBounded reads a regular file of at most maxManifest bytes; anything else is an error.
+func readBounded(name string) ([]byte, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("doctor: not a regular file")
+	}
+	f, err := os.Open(name) //nolint:gosec // G304: the designed manifest path or a client file the manifest names.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxManifest+1))
+	if err != nil || len(raw) > maxManifest {
+		return nil, errors.New("doctor: unreadable or oversized file")
+	}
+	return raw, nil
 }
 
 // expected is one registration Part B prescribes: event, timeout and whether enforce needs the
@@ -270,15 +293,44 @@ type registration struct {
 }
 
 // registrations reads the Guard registrations of the install from its client files (not the
-// manifest) and checks them against Part B: check 2.
+// manifest) and checks them against Part B: check 2. It returns one registration per event
+// for callers that only inspect event presence and binary paths (guard status).
 func registrations(in Install) (map[string]registration, Result) {
+	all, res := readRegistrations(in)
+	if len(all) == 0 {
+		return nil, res
+	}
+	first := make(map[string]registration, len(all))
+	for event, list := range all {
+		if len(list) > 0 {
+			first[event] = list[0]
+		}
+	}
+	return first, res
+}
+
+// hasFailClosed reports whether a handler carries the client's own fail-closed key (Part B.3).
+func hasFailClosed(client, onFailure string, failClosed bool) bool {
+	switch client {
+	case "claude-code":
+		return onFailure == "block"
+	case "cursor":
+		return failClosed
+	default:
+		return false
+	}
+}
+
+// readRegistrations reads every Guard registration of the install from its client files (not
+// the manifest) and checks every registration against Part B: check 2.
+func readRegistrations(in Install) (map[string][]registration, Result) {
 	want := expectedEvents(in.Client)
 	if want == nil || (in.Mode != "enforce" && in.Mode != "observe") {
 		return nil, fail("unknown client or mode in the manifest; not assessed", "re-run secruna guard apply")
 	}
-	regs := map[string]registration{}
+	regs := map[string][]registration{}
 	for _, path := range in.Files {
-		raw, err := os.ReadFile(path) //nolint:gosec // G304: a client file the manifest names.
+		raw, err := readBounded(path)
 		if err != nil {
 			return nil, fail("a client file is unreadable; not assessed", "re-run secruna guard apply")
 		}
@@ -318,24 +370,37 @@ func registrations(in Install) (map[string]registration, Result) {
 							FailClosed bool   `json:"failClosed"`
 						}
 						_ = json.Unmarshal(mustJSON(h), &r)
-						regs[event] = registration{argv: argv, timeout: r.Timeout, failClosed: r.OnFailure == "block" || r.FailClosed}
+						regs[event] = append(regs[event], registration{
+							argv:       argv,
+							timeout:    r.Timeout,
+							failClosed: hasFailClosed(in.Client, r.OnFailure, r.FailClosed),
+						})
 					}
 				}
 			}
 		}
 	}
 	for _, w := range want {
-		r, ok := regs[w.event]
-		switch {
-		case !ok:
+		list := regs[w.event]
+		if len(list) == 0 {
 			return regs, fail("no Guard registration for "+w.event, "re-run secruna guard apply")
-		case !filepath.IsAbs(r.argv[0]):
-			return regs, fail(w.event+": the binary path is not absolute", "re-run secruna guard apply")
-		case r.timeout != w.timeout:
-			return regs, fail(fmt.Sprintf("%s: timeout %d s, expected %d s", w.event, r.timeout, w.timeout), "re-run secruna guard apply")
-		case in.Mode == "enforce" && w.failClosed && !r.failClosed:
-			return regs, fail(w.event+": the fail-closed key is missing in enforce", "re-run secruna guard apply")
 		}
+		for _, r := range list {
+			switch {
+			case !filepath.IsAbs(r.argv[0]):
+				return regs, fail(w.event+": the binary path is not absolute", "re-run secruna guard apply")
+			case r.timeout != w.timeout:
+				return regs, fail(fmt.Sprintf("%s: timeout %d s, expected %d s", w.event, r.timeout, w.timeout), "re-run secruna guard apply")
+			case in.Mode == "enforce" && w.failClosed && !r.failClosed:
+				return regs, fail(w.event+": the fail-closed key is missing in enforce", "re-run secruna guard apply")
+			}
+		}
+		if len(list) > 1 {
+			return regs, fail(w.event+": duplicate Guard registrations", "re-run secruna guard apply")
+		}
+	}
+	if len(regs) > len(want) { // every expected event has one, so the rest are not the compiler's
+		return regs, fail("unexpected Guard registration for another event", "re-run secruna guard apply; if it persists, remove the extra Guard hook from the client file")
 	}
 	return regs, Result{Status: StatusOK, Detail: fmt.Sprintf("%d registrations", len(want))}
 }
@@ -347,11 +412,13 @@ func mustJSON(h map[string]json.RawMessage) []byte {
 
 // checkBinary is check 1: every registered binary exists, is executable and answers --version
 // within 1 s; a script or an npm shim instead of the native binary is a warning (SEC-130).
-func checkBinary(ctx context.Context, regs map[string]registration) Result {
+func checkBinary(ctx context.Context, regs map[string][]registration) Result {
 	var bins []string
-	for _, r := range regs {
-		if !slices.Contains(bins, r.argv[0]) {
-			bins = append(bins, r.argv[0])
+	for _, list := range regs {
+		for _, r := range list {
+			if !slices.Contains(bins, r.argv[0]) {
+				bins = append(bins, r.argv[0])
+			}
 		}
 	}
 	slices.Sort(bins)
@@ -377,6 +444,8 @@ func checkBinary(ctx context.Context, regs map[string]registration) Result {
 	return res
 }
 
+// shim reports whether bin is not the native binary: it does not start like an executable of a
+// release platform (ELF, Mach-O or PE), or it is a file of an npm package. Unreadable counts as a shim.
 func shim(bin string) bool {
 	resolved, err := filepath.EvalSymlinks(bin)
 	if err != nil {
@@ -390,9 +459,11 @@ func shim(bin string) bool {
 		return true
 	}
 	defer func() { _ = f.Close() }()
-	head := make([]byte, 2)
+	head := make([]byte, 4)
 	n, _ := io.ReadFull(f, head)
-	return n == 2 && string(head) == "#!"
+	return !slices.ContainsFunc([]string{"\x7fELF", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe", "MZ"}, func(magic string) bool {
+		return strings.HasPrefix(string(head[:n]), magic)
+	})
 }
 
 // preExecution are the events the round trip and the failure path run (§13.2 check 6).
@@ -406,11 +477,11 @@ func preExecution(client string) []string {
 // roundTrips are checks 6 and 7: with a nonce file valid for 30 s, the exact command line of
 // every registered pre-execution event runs once with a synthetic payload and once with the
 // panic fault, and the answers must have the shape of §4.5.
-func roundTrips(ctx context.Context, o Options, in Install, regs map[string]registration) (Result, Result) {
+func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]registration) (Result, Result) {
 	notAssessed := fail("not assessed", "fix the failing checks above, then run secruna guard doctor again")
 	var events []string
 	for _, e := range preExecution(in.Client) {
-		if _, ok := regs[e]; ok {
+		if len(regs[e]) > 0 {
 			events = append(events, e)
 		}
 	}
@@ -433,27 +504,34 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string]regi
 	enforce := in.Mode == "enforce"
 	trip, path := Result{Status: StatusOK, Detail: fmt.Sprintf("%d events", len(events))}, Result{Status: StatusOK, Detail: fmt.Sprintf("%d events", len(events))}
 	remedy := "re-run secruna guard apply; if it persists, report it with the output of secruna guard doctor"
+	var slowest time.Duration
 	for _, e := range events {
-		out, errOut, code, took, err := runHook(ctx, o.Now, regs[e].argv, payload(in.Client, e, nonce, cwd, false))
-		switch {
-		case trip.Status != StatusOK:
-		case err != nil:
-			trip = fail(e+": the hook did not run", remedy)
-		case errOut != "" || code != 0 || (enforce && !denied(in.Client, out)) || (!enforce && !allowed(in.Client, out)):
-			trip = fail(e+": wrong answer to the self-test", remedy)
-		case took > o.RoundTripBudget:
-			trip = fail(fmt.Sprintf("%s: %d ms, more than %d ms", e, took.Milliseconds(), o.RoundTripBudget.Milliseconds()), remedy)
+		for _, reg := range regs[e] {
+			out, errOut, code, took, err := runHook(ctx, o.Now, reg.argv, payload(in.Client, e, nonce, cwd, false))
+			slowest = max(slowest, took)
+			switch {
+			case trip.Status != StatusOK:
+			case err != nil:
+				trip = fail(e+": the hook did not run", remedy)
+			case errOut != "" || code != 0 || (enforce && !denied(in.Client, e, out)) || (!enforce && !allowed(in.Client, out)):
+				trip = fail(e+": wrong answer to the self-test", remedy)
+			case took > o.RoundTripBudget:
+				trip = fail(fmt.Sprintf("%s: %d ms, more than %d ms", e, took.Milliseconds(), o.RoundTripBudget.Milliseconds()), remedy)
+			}
+			out, errOut, code, _, err = runHook(ctx, o.Now, reg.argv, payload(in.Client, e, nonce, cwd, true))
+			switch {
+			case path.Status != StatusOK:
+			case err != nil:
+				path = fail(e+": the hook did not run", remedy)
+			case enforce && (code != 2 || errOut != failClosedText || out != ""):
+				path = fail(e+": an internal error does not fail closed", remedy)
+			case !enforce && (code != 0 || !allowed(in.Client, out)):
+				path = fail(e+": an internal error in observe does not allow", remedy)
+			}
 		}
-		out, errOut, code, _, err = runHook(ctx, o.Now, regs[e].argv, payload(in.Client, e, nonce, cwd, true))
-		switch {
-		case path.Status != StatusOK:
-		case err != nil:
-			path = fail(e+": the hook did not run", remedy)
-		case enforce && (code != 2 || errOut != failClosedText || out != ""):
-			path = fail(e+": an internal error does not fail closed", remedy)
-		case !enforce && (code != 0 || !allowed(in.Client, out)):
-			path = fail(e+": an internal error in observe does not allow", remedy)
-		}
+	}
+	if trip.Status == StatusOK {
+		trip.Detail = fmt.Sprintf("%d events, slowest %d ms", len(events), slowest.Milliseconds())
 	}
 	return trip, path
 }
@@ -515,22 +593,79 @@ func payload(client, event, nonce, cwd string, fault bool) []byte {
 	return raw
 }
 
-// denied is the blocked answer of §4.5: Cursor permission deny; Claude Code and Codex
-// hookSpecificOutput.permissionDecision deny, both with exit 0.
-func denied(client, stdout string) bool {
-	var out struct {
-		Permission string `json:"permission"`
-		Specific   struct {
-			Decision string `json:"permissionDecision"`
-		} `json:"hookSpecificOutput"`
-	}
-	if json.Unmarshal([]byte(stdout), &out) != nil {
+// denied is the blocked answer of §4.1-§4.3 and §4.5: a single JSON object with no trailing
+// output and the exact fields of the client and event, with exit 0.
+func denied(client, event, stdout string) bool {
+	top, ok := singleJSONObject(stdout)
+	if !ok {
 		return false
 	}
 	if client == "cursor" {
-		return out.Permission == "deny"
+		wantKeys := 3
+		if event == "beforeReadFile" {
+			wantKeys = 2
+		}
+		if len(top) != wantKeys || !jsonStringEqual(top["permission"], "deny") || !blockedMessage(top["user_message"]) {
+			return false
+		}
+		if event == "beforeReadFile" {
+			_, hasAgent := top["agent_message"]
+			return !hasAgent
+		}
+		return blockedMessage(top["agent_message"])
 	}
-	return out.Specific.Decision == "deny"
+	if len(top) != 1 {
+		return false
+	}
+	rawInner, ok := top["hookSpecificOutput"]
+	if !ok {
+		return false
+	}
+	inner, ok := singleJSONObject(string(rawInner))
+	if !ok || len(inner) != 3 {
+		return false
+	}
+	return jsonStringEqual(inner["hookEventName"], event) &&
+		jsonStringEqual(inner["permissionDecision"], "deny") &&
+		blockedMessage(inner["permissionDecisionReason"])
+}
+
+func singleJSONObject(s string) (map[string]json.RawMessage, bool) {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "{") {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	var obj map[string]json.RawMessage
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return obj, true
+}
+
+func jsonString(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func jsonStringEqual(raw json.RawMessage, want string) bool {
+	s, ok := jsonString(raw)
+	return ok && s == want
+}
+
+func blockedMessage(raw json.RawMessage) bool {
+	s, ok := jsonString(raw)
+	return ok && strings.HasPrefix(s, "Secruna Guard: BLOCKED — ")
 }
 
 // allowed is the no_objection and fail_open answer of §4.5: no output, or on Cursor allow.
@@ -542,8 +677,13 @@ func allowed(client, stdout string) bool {
 }
 
 // checkLog is check 8: guard log --verify passes and the lock is taken within 50 ms.
+// An empty log fails closed (guard log --verify exits 1 on no_records) with a remedy suited
+// to a fresh install rather than suspected tampering.
 func checkLog(ctx context.Context, home string) Result {
 	rep, err := eventlog.Verify(ctx, home)
+	if err == nil && rep.Failure != nil && rep.Failure.Reason == eventlog.ReasonNoRecords {
+		return fail("the event log has no records yet; not assessed", "run secruna guard apply or trigger a client hook call, then run secruna guard doctor again")
+	}
 	if err != nil || !rep.Intact() {
 		return fail("the event log does not verify ("+rep.String()+")", "run secruna guard log --verify and keep the log for analysis")
 	}

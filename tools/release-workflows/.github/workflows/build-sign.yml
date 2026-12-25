@@ -851,7 +851,7 @@ jobs:
               return 1
             }
             fenced($0) { if (on) { line[++n] = $0; if ($0 != "") last = n }; next }
-            on && (/^## / || /^\[[^]]*\]: /) { exit }
+            on && (/^## / || /^\[[^]]+\]: [^[:space:]]+$/) { exit }
             !on && substr($0, 1, length(head)) == head && substr($0, length(head) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { on = 1 }
             on { line[++n] = $0; if ($0 != "") last = n; if ($0 ~ /^- [[:space:]]*[^[:space:]]/) entry = 1 }
             END {

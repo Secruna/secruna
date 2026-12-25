@@ -4,8 +4,10 @@
 
 """Exercise the snapshot feed guards with local, inert build fixtures."""
 
+import base64
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import platform
@@ -25,7 +27,7 @@ HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine().lower
 EMBEDS = "rules/SCN-101.yaml\ninternal/scan/feed/embedded/feed.dsse.json\n"
 PIN = "@sha256:" + "a" * 64
 GORELEASER = '      - "--build-arg=SOURCE_DATE_EPOCH={{ .CommitTimestamp }}"\n'
-# A stand-in go: `list` prints the fixture's embed listings, `env` the host, anything else a -trimpath build line.
+# A stand-in go: `list` prints the fixture's embed listings, `env` the host, anything else (version -m) fake/buildinfo.txt.
 FAKE_GO = (
     "#!/bin/sh\n"
     'd=$(dirname "$0")\n'
@@ -33,13 +35,14 @@ FAKE_GO = (
     "list) for a; do last=$a; done\n"
     '  case "$last" in ./cmd/secruna) sed "s|^|$PWD/|" "$d/fake/deps.txt" ;; *) f=$d/fake/feedembed.$GOOS.txt; [ -f "$f" ] || f=$d/fake/feedembed.txt; cat "$f" ;; esac ;;\n'
     'env) case "$2" in GOHOSTOS) echo ' + HOST_OS + " ;; GOHOSTARCH) echo " + HOST_ARCH + " ;; esac ;;\n"
-    "*) printf '\\tbuild\\t-trimpath=true\\n' ;;\n"
+    '*) cat "$d/fake/buildinfo.txt" ;;\n'
     "esac\n"
 )
+BUILDINFO = "\tbuild\t-trimpath=true\n\tbuild\tCGO_ENABLED=0\n"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 COMMIT_UTC = "2026-12-01T09:00:00Z"
 # A stand-in git (the sandbox of the checks may not create a repository): the files of fake/tracked.txt are
-# tracked, HEAD is COMMIT, and the commit time is COMMIT_UTC.
+# tracked, HEAD is COMMIT, the commit time is COMMIT_UTC, and a remote exists unless fake/noremote does.
 FAKE_GIT = (
     "#!/bin/sh\n"
     'd=$(dirname "$0")\n'
@@ -47,6 +50,7 @@ FAKE_GIT = (
     'ls-files) for a; do f=$a; done; grep -qxF -- "${f#"$PWD/"}" "$d/fake/tracked.txt" ;;\n'
     "rev-parse) echo " + COMMIT + " ;;\n"
     'log) case "$*" in *%cI*) echo 2026-12-01T10:00:00+01:00 ;; *) echo ' + COMMIT_UTC + " ;; esac ;;\n"
+    'ls-remote) [ ! -e "$d/fake/noremote" ] || exit 128; echo https://example.com/secruna.git ;;\n'
     "*) exit 64 ;;\n"
     "esac\n"
 )
@@ -74,6 +78,7 @@ class SnapshotFeedTest(unittest.TestCase):
         self.write("fake/tracked.txt", EMBEDS)
         self.write("fake/deps.txt", EMBEDS)
         self.write("fake/feedembed.txt", "feed.dsse.json\n")
+        self.write("fake/buildinfo.txt", BUILDINFO)
         self.write("rules/SCN-101.yaml", "id: SCN-101\n")
         self.write(".goreleaser.yaml", GORELEASER)
         for name in ("integrations/docker/secruna.Dockerfile", "integrations/ci/Dockerfile"):
@@ -199,6 +204,69 @@ class SnapshotFeedTest(unittest.TestCase):
             self.write(self.binary(platform), b"no feed")
         result = self.run_make("snapshot-binaries")
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_none_rejects_a_feed_whatever_its_payload_starts_with(self):
+        self.write("feed.lock", "feed: none\nreason: fixture\n")
+        self.write("internal/scan/feed/embedded/feed.dsse.json", b"")
+        real = json.loads((ROOT / "internal/scan/feed/embedded/feed.dsse.json").read_bytes())
+        payload = base64.b64encode(b'{"entries":[]}').decode()
+        envelope = json.dumps({**real, "payload": payload}, separators=(",", ":")).encode()
+        for platform in PLATFORMS:
+            self.write(self.binary(platform), b"no feed")
+        for platform in PLATFORMS:
+            with self.subTest(platform=platform):
+                self.write(self.binary(platform), b"binary-prefix\x00" + envelope + b"\x00binary-suffix")
+                result = self.run_make("snapshot-binaries")
+                self.write(self.binary(platform), b"no feed")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("embeds a feed, but feed.lock is none", result.stdout)
+        # The media type alone is a constant of the feed reader, present in every binary: not a feed.
+        self.write(self.binary(PLATFORMS[0]), real["payloadType"].encode())
+        result = self.run_make("snapshot-binaries")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_binaries_built_with_other_flags_are_refused(self):
+        cases = {
+            "no trimpath": ("\tbuild\tCGO_ENABLED=0\n", "built without -trimpath"),
+            "empty build info": ("", "built without -trimpath"),
+            "testkeys tag": (BUILDINFO + "\tbuild\t-tags=testkeys\n", "built with the tag testkeys"),
+            "testkeys among tags": (BUILDINFO + "\tbuild\t-tags=netgo,testkeys\n", "built with the tag testkeys"),
+            "VCS stamp": (BUILDINFO + "\tbuild\tvcs.revision=" + COMMIT + "\n", "carries VCS stamps"),
+        }
+        for name, (info, message) in cases.items():
+            with self.subTest(name=name):
+                self.write("fake/buildinfo.txt", info)
+                result = self.run_make("snapshot-binaries")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+
+    def test_test_switch_or_missing_binary_is_refused(self):
+        path = self.binary("windows_amd64")
+        self.write(path, FEED + b"SECRUNA_TEST_CLOCK")
+        result = self.run_make("snapshot-binaries")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("contains SECRUNA_TEST_", result.stdout)
+        (self.root / path).unlink()
+        result = self.run_make("snapshot-binaries")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("snapshot: 4 release binaries, want 5", result.stdout)
+
+    def test_release_config_builds_without_vcs_stamp_or_tags(self):
+        builds = (ROOT / ".goreleaser.yaml").read_text().split("\nbuilds:\n")[1].split("\nnotarize:")[0]
+        lines = [line.strip() for line in builds.splitlines()]
+        for flag in ("-trimpath", "-buildvcs=false", "-mod=readonly"):
+            self.assertEqual(lines.count("- " + flag), 1, flag)
+        settings = "\n".join(line for line in lines if not line.startswith("#"))
+        self.assertNotIn("-buildvcs=true", settings)
+        self.assertNotIn("tags", settings)
+
+    def test_checkout_without_a_remote_stops_before_build(self):
+        # GoReleaser then stamps "commit none" into a snapshot instead of failing.
+        self.write("fake/noremote", "")
+        result = self.run_make("snapshot")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertNotIn("BUILD_STARTED", result.stdout)
+        self.assertIn("snapshot: this checkout has no git remote", result.stdout)
 
     def test_none_requires_an_empty_release_feed_source(self):
         self.write("feed.lock", "feed: none\nreason: fixture\n")

@@ -832,6 +832,35 @@ func TestLoadKeySetValidates(t *testing.T) {
 	}
 }
 
+// TestLoadKeySetNamesTheFailedSchemaRule: the error of a key set that only the schema refuses names the place and the
+// rule, so that an operator finds the entry, and never the value.
+func TestLoadKeySetNamesTheFailedSchemaRule(t *testing.T) {
+	t.Parallel()
+	good, spaced := orgEdKey("bundle-1", "bundle"), orgEdKey("bundle-2", "bundle")
+	spaced.Kid = "secret value"
+	withMember := func(name, value string) []byte {
+		return bytes.Replace(setText(t, good), []byte(`"keys"`), []byte(`"`+name+`": "`+value+`", "keys"`), 1)
+	}
+	for _, tc := range []struct {
+		name, value, want string
+		text              []byte
+	}{
+		{"kid with a space", spaced.Kid, "/keys/1/kid (pattern)", setText(t, good, spaced)},
+		{"org_id", "acme", "/org_id (pattern)", withMember("org_id", "acme")},
+		{"issued_at", "yesterday", "/issued_at (pattern)", withMember("issued_at", "yesterday")},
+		{"note", "nnn", "/note (maxLength)", withMember("note", strings.Repeat("n", 301))},
+	} {
+		ks, err := LoadKeySet(tc.text)
+		if ks != nil || !errors.Is(err, ErrKeySet) || Rejection(err) != "schema_invalid" {
+			t.Errorf("%s: key set %v, error %v; want no key set and ErrKeySet", tc.name, ks, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.value) {
+			t.Errorf("%s: %v, want it to name %s and not the value", tc.name, err, tc.want)
+		}
+	}
+}
+
 // TestAcceptPurposeValidityRevocation: Accept takes the purpose from the payload
 // type, and accepts a signature only from a key of that purpose that is valid at the artefact's timestamp and not
 // revoked then. The first three cases are the basic ones: purpose, validity and revocation.

@@ -7,8 +7,10 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -104,6 +106,26 @@ func TestRedactForms(t *testing.T) {
 			"[REDACTED:gitlab_token] and [REDACTED:aws_access_key_id].",
 		},
 		{"unkeyed random run", "echo Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc > out", "echo [REDACTED:high_entropy_unkeyed] > out"},
+		// A keyed span without = or : is not an assignment: it keeps its
+		// pattern name.
+		{"bare high entropy", "hmac Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc", "hmac [REDACTED:high_entropy]"},
+		{"high entropy in a sentence", "the hmac Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0Xc is old", "the hmac [REDACTED:high_entropy] is old"},
+		// bearer_literal and github_token cover the same span; Detect merges
+		// them and the earlier table row names it.
+		{
+			"overlapping families", j("Authorization: Bea", "rer ", "gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8t"),
+			j("Authorization: Bea", "rer [REDACTED:github_token]"),
+		},
+		// The keyed span starts first and ends first: the merged span keeps its
+		// name and reaches the end of the other family's span.
+		{
+			"keyed span merges with a longer PEM block", j("pass", "word=Zq7mWp2x") + pemBody + "\nafter",
+			j("pass", "word=[REDACTED:password_pair]\nafter"),
+		},
+		{
+			"keyed span contains another family", j("pass", "word=Zq7mWp2x.", "gl", "pat-", "Ab3dEf6hIj9kLm2nOp5q", " tail"),
+			j("pass", "word=[REDACTED:password_pair] tail"),
+		},
 	}
 	for _, c := range cases {
 		if got := Default().Redact(c.in, FormLog); got != c.want {
@@ -143,7 +165,8 @@ func TestRedactCommitIDUnchanged(t *testing.T) {
 }
 
 // corpus returns every line the package tests use: the positive and
-// negative cases of every family and the rows of shapes.jsonl.
+// negative cases of every family, the rows of shapes.jsonl and every string
+// member of every row of testdata/corpus/*.jsonl.
 func corpus(t *testing.T) []string {
 	t.Helper()
 	var lines []string
@@ -173,6 +196,40 @@ func corpus(t *testing.T) []string {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
+	return append(lines, corpusFiles(t)...)
+}
+
+// corpusFiles returns, in file, row and key order, every string member of
+// every row of testdata/corpus/*.jsonl. No row is a failure: the corpus must
+// not be silently empty.
+func corpusFiles(t *testing.T) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "..", "testdata", "corpus", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+			var r map[string]any
+			if err := json.Unmarshal([]byte(row), &r); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(p), err)
+			}
+			keys := slices.Sorted(maps.Keys(r))
+			for _, k := range keys {
+				if v, ok := r[k].(string); ok {
+					lines = append(lines, v)
+				}
+			}
+		}
+	}
+	if len(lines) == 0 {
+		t.Fatal("testdata/corpus has no rows; the corpus part of the idempotence check would be vacuous")
+	}
 	return lines
 }
 
@@ -201,6 +258,41 @@ func TestRedactIdempotent(t *testing.T) {
 	t.Logf("%d corpus lines, %d redacted, all idempotent in both forms", len(lines), changed)
 }
 
+// TestReplacementTokensAreStable checks the reason Redact is idempotent: the
+// token of every pattern, in both forms, is not a secret in any context that
+// makes a value one (assignment, quoted member, default of a reference, bearer
+// header, URL userinfo, key word before a blank).
+func TestReplacementTokensAreStable(t *testing.T) {
+	t.Parallel()
+
+	contexts := []struct{ pre, post string }{
+		{"", ""},
+		{j("pass", "word="), ""},
+		{j("pass", "word="), "tail"},
+		{j(`{"client_`, `secret": "`), `"}`},
+		{j("pass", "word=${DB_PASSWORD:-"), "}"},
+		{j("Authorization: Bea", "rer "), ""},
+		{"https://deploy:", "@git.example.com/x.git"},
+		{"hmac ", " tail"},
+	}
+	for _, p := range Patterns() {
+		cases := keyless(p.ID)
+		if len(cases) == 0 {
+			t.Errorf("pattern %s: no positive case without a key name", p.ID)
+			continue
+		}
+		for _, form := range []Form{FormLog, FormDisplay} {
+			token := replacement(form, p.ID, cases[0].span)
+			for _, c := range contexts {
+				in := c.pre + token + c.post
+				if got := Default().Redact(in, form); got != in {
+					t.Errorf("pattern %s form %d: Redact(%q) = %q, want it unchanged", p.ID, form, in, got)
+				}
+			}
+		}
+	}
+}
+
 // TestRedactDefaultOfReference pins the display form of ${VAR:-default}: the
 // default is replaced, a second pass changes nothing, and text that only
 // resembles a display token after ${VAR:- is still replaced.
@@ -223,6 +315,43 @@ func TestRedactDefaultOfReference(t *testing.T) {
 		text := j("pass", "word=", "${DB_PASSWORD:-", tail)
 		if out := Default().Redact(text, FormDisplay); strings.Contains(out, "${DB_PASSWORD") {
 			t.Errorf("Redact(%q) = %q: the unclosed reference was not replaced", text, out)
+		}
+	}
+}
+
+// TestApplySpans checks that apply replaces every byte of every span whatever
+// the order, overlap or bounds of the spans: a broken ordering contract of
+// collect must never panic or leave a byte of a span.
+func TestApplySpans(t *testing.T) {
+	t.Parallel()
+
+	const text = "0123456789"
+	cases := []struct {
+		name string
+		ms   []Match
+		want string
+	}{
+		{"none", nil, text},
+		{"nested", []Match{{"A", 0, 8}, {"B", 2, 5}}, "[REDACTED:A]89"},
+		{"partial overlap", []Match{{"A", 0, 5}, {"B", 3, 8}}, "[REDACTED:A]89"},
+		{"unsorted", []Match{{"B", 6, 8}, {"A", 0, 3}}, "[REDACTED:A]345[REDACTED:B]89"},
+		{"adjacent", []Match{{"A", 0, 3}, {"B", 3, 5}}, "[REDACTED:A][REDACTED:B]56789"},
+		{"same start", []Match{{"B", 2, 4}, {"A", 2, 6}}, "01[REDACTED:B]6789"},
+		{"end past the text", []Match{{"A", 7, 99}}, "0123456[REDACTED:A]"},
+		{"negative start", []Match{{"A", -3, 2}}, "[REDACTED:A]23456789"},
+		{"inverted", []Match{{"A", 6, 4}}, "0123[REDACTED:A]6789"},
+		{"empty span", []Match{{"A", 5, 5}}, "01234[REDACTED:A]56789"},
+		{"wholly past the text", []Match{{"A", 20, 30}}, "0123456789[REDACTED:A]"},
+	}
+	for _, c := range cases {
+		out, tokens := apply(text, c.ms, FormLog)
+		if out != c.want {
+			t.Errorf("%s: apply = %q, want %q", c.name, out, c.want)
+		}
+		for _, tk := range tokens {
+			if !strings.HasPrefix(out[tk[0]:tk[1]], "[REDACTED:") || !strings.HasSuffix(out[tk[0]:tk[1]], "]") {
+				t.Errorf("%s: token range %v is %q", c.name, tk, out[tk[0]:tk[1]])
+			}
 		}
 	}
 }

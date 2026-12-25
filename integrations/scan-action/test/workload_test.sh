@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 grep -Fq 'INPUT_UPLOAD: ${{ inputs.upload }}' "$here/action.yml"
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-workload-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat >"$work/bin/secruna" <<'STUB'

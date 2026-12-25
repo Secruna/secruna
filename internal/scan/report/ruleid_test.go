@@ -70,20 +70,11 @@ func TestFindingRuleIDs(t *testing.T) {
 			// scanned twice (Verify materialises it), so the test takes the
 			// first true-positive case of every rule and every user or
 			// managed one, the record kinds a renderer may treat apart.
-			// ScanMaterialised refuses not_assessed records, so a case that
-			// lists expected_not_assessed is not a representative.
 			if tc.Kind != ruletest.KindTruePositive ||
 				!first && !strings.Contains(tc.Case, "user") && !strings.Contains(tc.Case, "managed") {
 				continue
 			}
 			c := ruletest.NewCase(rulesDir, r, tc)
-			expectsNA, err := c.ExpectsNotAssessed()
-			if err != nil {
-				t.Fatalf("%s/%s: %v", r.ID, tc.Case, err)
-			}
-			if expectsNA {
-				continue
-			}
 			first = false
 			t.Run(r.ID+"/"+tc.Case, func(t *testing.T) {
 				t.Parallel()
@@ -168,7 +159,7 @@ func TestFindingRuleIDs(t *testing.T) {
 			})
 		}
 		if first {
-			t.Errorf("%s has no true-positive case without expected_not_assessed; no rule may drop out of the corpus", r.ID)
+			t.Errorf("%s has no true-positive case; no rule may drop out of the corpus", r.ID)
 		}
 	}
 }

@@ -14,6 +14,83 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// corpusFloor is the number of fixture scopes of the corpus and the rule
+// cases: 335 tree/ (repo), 39 home/ (user) and 12 with both (all). Adding a
+// fixture keeps the job green; removing one needs this floor and the
+// workflows lowered on purpose.
+const corpusFloor = "386"
+
+// TestDeterminismSteps: every corpus scan has a fixture floor, every
+// comparison keeps its hash table in the job summary, and the Windows job
+// checks that the checkout kept the line endings of the fixtures.
+func TestDeterminismSteps(t *testing.T) {
+	type steps []struct{ Run string }
+	var ci, platforms struct {
+		Jobs map[string]struct{ Steps steps }
+	}
+	for file, into := range map[string]any{"ci.yml": &ci, "platforms.yml": &platforms} {
+		data, err := os.ReadFile("../../../.github/workflows/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(data, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, compares := 0, 0
+	for job, s := range map[string]steps{
+		"ci determinism": ci.Jobs["determinism"].Steps, "platforms determinism": platforms.Jobs["determinism"].Steps,
+		"platforms macos": platforms.Jobs["macos"].Steps, "platforms windows": platforms.Jobs["windows"].Steps,
+	} {
+		for _, step := range s {
+			if strings.Contains(step.Run, "determinism scan") {
+				scans++
+				if !strings.Contains(step.Run, " -min "+corpusFloor+" ") {
+					t.Errorf("%s: a corpus scan without -min %s:\n%s", job, corpusFloor, step.Run)
+				}
+			}
+			if strings.Contains(step.Run, "determinism compare") {
+				compares++
+				if !strings.Contains(step.Run, `>> "$GITHUB_STEP_SUMMARY"`) {
+					t.Errorf("%s: the hash table is not kept in the job summary:\n%s", job, step.Run)
+				}
+			}
+		}
+	}
+	// One full scan per leg (two checkouts of ci.yml share a step) and one
+	// more of user and all scope on each OS of platforms.yml, compared there.
+	if scans != 7 || compares != 5 {
+		t.Errorf("%d scan and %d compare steps, want 7 and 5", scans, compares)
+	}
+	eol := false
+	for _, step := range platforms.Jobs["windows"].Steps {
+		eol = eol || strings.Contains(step.Run, "git ls-files --eol testdata rules ':(glob)**/testdata/**' | go run ./tools/repo-checks/determinism eol")
+	}
+	if !eol {
+		t.Error("the windows job does not check the line endings of the fixtures")
+	}
+}
+
+// TestFixtureAttributes: no checkout converts the line endings of a rule case
+// or of a testdata directory, nested ones included, and no later line of
+// .gitattributes turns the conversion on again.
+func TestFixtureAttributes(t *testing.T) {
+	data, err := os.ReadFile("../../../.gitattributes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && f[0] != "#" {
+			last = append(last, strings.Join(f, " "))
+		}
+	}
+	want := []string{"**/testdata/** -text", "rules/*.tests/** -text"}
+	if len(last) < len(want) || !reflect.DeepEqual(last[len(last)-len(want):], want) {
+		t.Errorf("last attribute lines %q, want %q", last[max(0, len(last)-len(want)):], want)
+	}
+}
+
 // TestDeterminismWorkflow exercises the actual workflow prerequisite script:
 // an explicit false plan passes without hosted legs; a true plan requires both
 // legs to succeed; failed, skipped or unknown planning never passes.

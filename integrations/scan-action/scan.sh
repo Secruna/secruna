@@ -76,6 +76,24 @@ extra=(${INPUT_ARGS:-}) paths=(${INPUT_PATH:-})
 set +f
 [[ ${#paths[@]} -gt 0 ]] || paths=(.)
 
+# On a privileged trigger the default checkout is the base branch: its scan would pass without the
+# change. Every path must be in a work tree at the head of the pull request or at a merge of it.
+check_head() {
+	local want=$1 path commit
+	[[ $want =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || die "the head commit of the pull request is unknown"
+	for path in "${paths[@]}"; do
+		[[ $(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null) != "$want" ]] || continue
+		commit=$(git -C "$path" cat-file commit HEAD 2>/dev/null) || commit=''
+		commit=${commit%%$'\n\n'*} # the header, without the message
+		[[ $commit$'\n' == *$'\n'"parent $want"$'\n'* ]] ||
+			die "the checked-out commit is not the head of the pull request; check out its head commit"
+	done
+}
+case ${EVENT_NAME:-} in
+pull_request_target) check_head "${HEAD_SHA:-}" ;;
+workflow_run) check_head "${RUN_HEAD_SHA:-}" ;;
+esac
+
 secruna "${args[@]}" ${extra[@]+"${extra[@]}"} -- "${paths[@]}"
 code=$?
 

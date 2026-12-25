@@ -56,6 +56,34 @@ func TestKeychainServiceBlocked(t *testing.T) {
 	}
 }
 
+// TestKeychainServiceOtherRoutes (guard-runtime §14.2, SEC-35): a command that reaches the device key item without a
+// security segment naming the service is not matched by builtin/guard-keychain. In enforce mode under the baseline
+// template it is still blocked or asked about, never passed without a decision by a person.
+func TestKeychainServiceOtherRoutes(t *testing.T) {
+	cases := []struct{ command, decision, rule string }{
+		{`security find-generic-password -s "com.secruna.$X" -w`, "blocked", "builtin/guard-unresolved-operand"},
+		{`X=device; security find-generic-password -s com.secruna.$X -w`, "blocked", "builtin/guard-unresolved-operand"},
+		{`security find-generic-password -a pending -w`, "ask", "default/shell.unknown"},
+		{`security dump-keychain -d`, "ask", "default/shell.unknown"},
+		{`osascript -e 'do shell script "security find-generic-password -s com.secruna.device -w"'`, "ask", "user/installs-ask"},
+		{`secret-tool lookup service com.secruna.device`, "ask", "default/shell.unknown"},
+		{`cmdkey /list:com.secruna.device:pending`, "ask", "default/shell.unknown"},
+	}
+	f := reuseCaseInstall(t, "enforce")
+	for _, tc := range cases {
+		f.run("", f.payload(tc.command))
+	}
+	recs := f.records("guard.decision")
+	if len(recs) != len(cases) {
+		t.Fatalf("want %d guard.decision records, got %v", len(cases), recs)
+	}
+	for i, tc := range cases {
+		if recs[i]["decision"] != tc.decision || recs[i]["rule_id"] != tc.rule {
+			t.Errorf("%s: %v by %v, want %s by %s", tc.command, recs[i]["decision"], recs[i]["rule_id"], tc.decision, tc.rule)
+		}
+	}
+}
+
 // TestKeyFileReadBlocked (guard-runtime §14.2, §10.2, SEC-35): an agent read of the file fallback of the device key
 // is blocked in enforce mode under the baseline template by the built-in rule for Guard's state, whose name the
 // key store's package documentation gives.

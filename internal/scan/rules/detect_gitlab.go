@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/pkg/classify"
 )
 
 // gitlabPlatform is the platform of the nodes of the GitLab CI parser.
@@ -19,11 +20,12 @@ const gitlabPlatform = "gitlab-ci"
 // The details of the GitLab detectors' unassessed records (fixed text,
 // SEC-4).
 const (
-	detailGitLabSources = "the pipeline sources of an agent job are not derived from the file"
-	detailGitLabLine    = "a script line of the job cannot be read"
-	detailGitLabScript  = "a script file that the job runs is not read"
-	detailGitLabInclude = "an include of the pipeline is not resolved"
-	detailGitLabVars    = "a variable of the agent job cannot be read"
+	detailGitLabSources    = "the pipeline sources of an agent job are not derived from the file"
+	detailGitLabLine       = "a script line of the job cannot be read"
+	detailGitLabScriptFile = "a script file that the job runs is not read"
+	detailGitLabInclude    = "an include of the pipeline is not resolved"
+	detailGitLabVars       = "a variable of the agent job cannot be read"
+	detailGitLabScript     = "a script or program that the job calls is not read"
 )
 
 // The sources of untrusted values in GitLab jobs: a merge request ref named
@@ -215,9 +217,9 @@ func strList(ss []string) model.Value {
 	return model.NewList(out, model.Loc{})
 }
 
-// agentCall returns the first agent call of the job's lines (position and
-// program), and whether a line before it could not be read.
-func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (int, string, bool) {
+// agentCall returns the program of the first agent call of the job's lines,
+// and whether a line before it could not be read.
+func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (string, bool) {
 	unread := false
 	for _, i := range g.steps {
 		run := ghaField(nodes[i].Root(), "run")
@@ -233,12 +235,77 @@ func (g gitlabJob) agentCall(nodes []model.Node, clis []agentCLI) (int, string, 
 			}
 			if len(words) > 0 {
 				if agent := agentOf(words, clis); agent != "" {
-					return i, agent, unread
+					return agent, unread
 				}
 			}
 		}
 	}
-	return -1, "", unread
+	return "", unread
+}
+
+// exposedCall returns the first agent call of the job's lines (position and
+// program), nested shells, eval, wrappers and compound commands included.
+// Without one, detail says why the job may still call an agent; it is empty
+// when every command was read.
+func (g gitlabJob) exposedCall(nodes []model.Node, clis []agentCLI) (at int, agent, detail string) {
+	for _, i := range g.steps {
+		run := ghaField(nodes[i].Root(), "run")
+		text, ok := run.Str()
+		if !ok {
+			if run.Kind() != model.KindNull {
+				detail = cmp.Or(detail, detailGitLabLine)
+			}
+			continue
+		}
+		found, hidden := lineAgent(text, clis)
+		if found != "" {
+			return i, found, ""
+		}
+		detail = cmp.Or(detail, hidden)
+	}
+	if g.incomplete() {
+		detail = cmp.Or(detail, detailGitLabExtends)
+	}
+	return -1, "", detail
+}
+
+// lineAgent returns the agent CLI that a script line starts, or why the
+// line may start one that is not in its text.
+func lineAgent(text string, clis []agentCLI) (agent, detail string) {
+	facts, err := classify.Facts(text)
+	if err != nil {
+		detail = detailGitLabLine
+	}
+	for _, seg := range facts.Segments {
+		if a := agentOf(append([]string{seg.Program}, seg.Args...), clis); a != "" {
+			return a, ""
+		}
+		if callsScript(seg) {
+			detail = detailGitLabScript
+		}
+	}
+	// The plain split also reads a line that does not parse and the
+	// here-document that a shell runs.
+	if a := azureAgent(text, clis); a != "" {
+		return a, ""
+	}
+	return "", detail
+}
+
+// callsScript reports whether a command runs code that is not in the line:
+// a program named by an expansion, a .sh file, or a shell or source with a
+// .sh file or an expansion as an argument. A script without that extension
+// is not recognised.
+func callsScript(seg classify.SegmentFacts) bool {
+	if seg.Program == classify.ProgramDynamic || strings.HasSuffix(seg.Program, ".sh") {
+		return true
+	}
+	if seg.InlineCode != "" || (seg.Program != "." && seg.Program != "source" && !slices.Contains(shellPrograms, seg.Program)) {
+		return false
+	}
+	return slices.ContainsFunc(seg.Args, func(a string) bool {
+		return strings.HasSuffix(a, ".sh") || strings.Contains(a, "$")
+	})
 }
 
 // gitlabDetector holds what the GitLab detectors share: version, node
@@ -291,7 +358,8 @@ func (gitlabDetector) detect(ctx context.Context, in DetectInput, job func(gitla
 // GitLabAgentExposure is the detector gitlab_agent_exposure of SCN-621: a
 // GitLab CI job that calls an agent CLI and that merge request pipelines
 // reach or that reads relayed text. An agent job whose pipeline sources the
-// model does not derive is not assessed.
+// model does not derive, and a job that may call an agent from a script or
+// template that is not read, are not assessed.
 type GitLabAgentExposure struct{ gitlabDetector }
 
 // Name is the detector name used in rule files.
@@ -300,10 +368,10 @@ func (GitLabAgentExposure) Name() string { return "gitlab_agent_exposure" }
 // Detect reports each exposed agent job at its first agent call.
 func (d GitLabAgentExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
-		i, agent, unread := g.agentCall(nodes, clis)
+		i, agent, detail := g.exposedCall(nodes, clis)
 		if agent == "" {
-			if unread {
-				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})
+			if detail != "" {
+				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detail})
 			}
 			return
 		}
@@ -387,10 +455,14 @@ func (d GitLabUntrustedFetch) Detect(ctx context.Context, in DetectInput) (Detec
 		// A line the walk could not judge may hold the fetch, the agent call
 		// or both: without a hit the job is not assessed, never clean.
 		if len(hits) == 0 && j.pending != "" {
-			if _, _, unread := g.agentCall(nodes, nil); unread {
+			if _, unread := g.agentCall(nodes, nil); unread {
 				j.unassessed(reasonUnsupported, detailGitLabLine)
 			}
 			j.unassessed(j.pending, j.pendingDetail)
+		}
+		// So may a template that is not resolved.
+		if len(hits) == 0 && g.incomplete() {
+			j.unassessed(reasonUnsupported, detailGitLabExtends)
 		}
 		if j.reason != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: j.reason, Detail: j.detail})

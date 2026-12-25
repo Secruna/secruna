@@ -172,6 +172,11 @@ func TestGHASecretExposureExpressions(t *testing.T) {
 		{"PAT beside certain exposure", `with: {github_token: "${{ secrets.BOT_PAT }}", prompt: "${{ secrets.NPM_TOKEN }}"}`, []string{"step|BOT_PAT|true|low", "step|NPM_TOKEN|false|high"}, 0},
 		{"app token", `with: {github_token: "${{ steps.app.outputs.token }}"}`, nil, 0},
 		{"quoted text", `with: {prompt: "${{ 'secrets.NPM_TOKEN' }}"}`, nil, 0},
+		{"github token input case", `with: {GitHub_Token: "${{ secrets.BOT_PAT }}"}`, []string{"step|BOT_PAT|true|low"}, 0},
+		{"credential of another action", `with: {openai-api-key: "${{ secrets.OPENAI_API_KEY }}"}`, []string{"step|OPENAI_API_KEY|false|high"}, 0},
+		{"step id ending in secrets", `env: {TOKEN: "${{ steps.get-secrets.outputs.token }}"}`, nil, 0},
+		{"malformed keeps reference", `env: {TOKEN: "${{ (secrets.NPM_TOKEN }}"}`, []string{"step|NPM_TOKEN|false|high"}, 0},
+		{"malformed index", `env: {TOKEN: "${{ secrets[ }}"}`, []string{"step|*|false|high"}, 0},
 		{"whole context", `env: {ALL: "${{ toJSON(secrets) }}"}`, []string{"step|*|false|high"}, 0},
 		{"unknown env", `env: "${{ inputs.env }}"`, nil, 1},
 		{"broken expression", `env: {TOKEN: "${{ secrets.NPM_TOKEN"}`, nil, 1},
@@ -323,12 +328,37 @@ func TestGHASecretExposureOrphanStep(t *testing.T) {
 }
 
 func TestGHASecretExposureExclusions(t *testing.T) {
-	for _, input := range rules.BuiltinListValues("gha_agent_credential_inputs") {
-		t.Run(input, func(t *testing.T) {
-			source := "on: push\njobs:\n  agent:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with: {" + input + ": '${{ secrets.MODEL_KEY }}'}\n"
+	cases := [][2]string{
+		{"anthropic_api_key", "anthropics/claude-code-action"},
+		{"claude_code_oauth_token", "anthropics/claude-code-base-action"},
+		{"openai-api-key", "OpenAI/codex-action"},
+		{"gemini_api_key", "google-github-actions/run-gemini-cli"},
+		{"google_api_key", "google-github-actions/run-gemini-cli"},
+	}
+	var covered []string
+	for _, tc := range cases {
+		covered = append(covered, tc[0])
+	}
+	if diff := cmp.Diff(rules.BuiltinListValues("gha_agent_credential_inputs"), covered); diff != "" {
+		t.Fatalf("listed inputs without a case (-list +cases): %s", diff)
+	}
+	for _, tc := range cases {
+		input, action := tc[0], tc[1]
+		// Input names are case-insensitive.
+		for _, name := range []string{input, strings.ToUpper(input)} {
+			t.Run(name, func(t *testing.T) {
+				source := "on: push\njobs:\n  agent:\n    steps:\n      - uses: " + action + "@v1\n        with: {" + name + ": '${{ secrets.MODEL_KEY }}'}\n"
+				out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, source, nil))
+				if len(out.Hits)+len(out.Unassessed) != 0 {
+					t.Fatalf("credential input: %+v", out)
+				}
+			})
+		}
+		t.Run(input+" of an action without it", func(t *testing.T) {
+			source := "on: push\njobs:\n  agent:\n    steps:\n      - uses: actions/ai-inference@v2\n        with: {" + input + ": '${{ secrets.MODEL_KEY }}'}\n"
 			out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, source, nil))
-			if len(out.Hits)+len(out.Unassessed) != 0 {
-				t.Fatalf("credential input: %+v", out)
+			if len(out.Hits) != 1 || hitSummary(out.Hits[0]) != "step|MODEL_KEY|false|high" || len(out.Unassessed) != 0 {
+				t.Fatalf("credential input of another action: %+v", out)
 			}
 		})
 	}
@@ -383,5 +413,157 @@ func TestGHASecretExposureJobIdentity(t *testing.T) {
 	}
 	if len(built) != 2 || built[0].ID == built[1].ID {
 		t.Fatal("workflow exposures in different jobs share an identity")
+	}
+}
+
+// TestGHASecretExposureComposite: the env of a step that calls a local
+// composite action reaches the agent step inside it, and is reported once.
+func TestGHASecretExposureComposite(t *testing.T) {
+	const agent = "    - uses: anthropics/claude-code-action@v1\n"
+	workflow := func(env string) string {
+		return "on: push\njobs:\n  agent:\n    steps:\n      - run: echo acme\n        env: {OTHER: '${{ secrets.OTHER }}'}\n      - uses: ./review\n        env: " + env + "\n"
+	}
+	for _, tc := range []struct {
+		name, env, steps string
+		hits             []string
+		unknown          int
+	}{
+		{"caller env", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", agent, []string{"step|NPM_TOKEN|false|high"}, 0},
+		{"two agent steps", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", agent + agent, []string{"step|NPM_TOKEN|false|high"}, 0},
+		{"no agent step", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", "    - run: echo acme\n", nil, 0},
+		{"unknown caller env", "'${{ inputs.env }}'", agent, nil, 1},
+		{"nested local action", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", "    - uses: ./deeper\n", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(name string, _ int64) ([]byte, error) {
+				if name != "review/action.yml" {
+					return nil, os.ErrNotExist
+				}
+				return []byte("runs:\n  using: composite\n  steps:\n" + tc.steps), nil
+			}
+			out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, workflow(tc.env), read))
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, hitSummary(h))
+				if h.Location.Pointer != "/jobs/agent/steps/1/env" || h.Location.Line != 8 {
+					t.Errorf("location = %+v, want the env of the calling step", h.Location)
+				}
+			}
+			if diff := cmp.Diff(tc.hits, got); diff != "" {
+				t.Errorf("hits (-want +got): %s", diff)
+			}
+			if len(out.Unassessed) != tc.unknown {
+				t.Errorf("unassessed: %+v, want %d", out.Unassessed, tc.unknown)
+			}
+		})
+	}
+}
+
+// TestGHASecretExposureCompositeCaller: an agent step of a composite action
+// whose calling step is not in the model is unassessed.
+func TestGHASecretExposureCompositeCaller(t *testing.T) {
+	read := func(string, int64) ([]byte, error) {
+		return []byte("runs:\n  using: composite\n  steps:\n    - uses: anthropics/claude-code-action@v1\n"), nil
+	}
+	in := ghaSecretsInput(t, "on: push\njobs:\n  agent:\n    steps:\n      - uses: ./review\n", read)
+	all := in.Nodes.Nodes()
+	nodes := slices.DeleteFunc(slices.Clone(all), func(n model.Node) bool {
+		composite, _ := n.Root().Get("composite")
+		return n.Kind == "step" && composite.Kind() != model.KindMap
+	})
+	in.Nodes = model.NewIndex(nodes...)
+	out := dettest.Run(t, rules.GHASecretExposure{}, in)
+	if len(all)-len(nodes) != 1 || len(out.Unassessed) != 1 || len(out.Hits) != 0 {
+		t.Fatalf("%d of %d nodes: %+v", len(nodes), len(all), out)
+	}
+}
+
+const (
+	ghaCallerSource = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+	ghaCalledSource = "on: workflow_call\nenv: {A: '${{ secrets.NPM_TOKEN }}'}\njobs:\n  review:\n    env: {B: '${{ secrets.DEPLOY_KEY }}'}\n    steps:\n" +
+		"      - uses: anthropics/claude-code-action@v1\n        env: {C: '${{ secrets.ACME_TOKEN }}'}\n        with: {github_token: '${{ secrets.BOT_PAT }}'}\n"
+)
+
+// ghaCallerInput models a workflow, the local reusable workflow it calls and
+// one more, as a scan does: each file of the workflows directory on its own.
+func ghaCallerInput(t *testing.T) rules.DetectInput {
+	t.Helper()
+	files := map[string]string{
+		".github/workflows/called.yml": ghaCalledSource,
+		".github/workflows/caller.yml": ghaCallerSource,
+		".github/workflows/other.yml":  "on: push\nenv: '${{ inputs.env }}'\njobs:\n  agent:\n    steps:\n      - run: codex exec acme\n",
+	}
+	read := func(name string, _ int64) ([]byte, error) { return []byte(files[name]), nil }
+	var nodes []model.Node
+	for _, name := range []string{".github/workflows/called.yml", ".github/workflows/caller.yml", ".github/workflows/other.yml"} {
+		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: name, Client: "github-actions", Parsed: true, Data: []byte(files[name])}, parse.StepInput{ReadFile: read})
+		if len(p.Unparsed) != 0 {
+			t.Fatalf("unparsed fixture %s: %+v", name, p.Unparsed)
+		}
+		nodes = append(nodes, p.Nodes...)
+	}
+	return rules.DetectInput{Unit: "local/acme-app", Nodes: model.NewIndex(nodes...), Lists: rules.BuiltinLists()}
+}
+
+// TestGHASecretExposureReusable: the workflow and job env of a local reusable
+// workflow are reported in its own file, inheritance at the calling job (the
+// model has no line for it).
+func TestGHASecretExposureReusable(t *testing.T) {
+	out := dettest.Run(t, rules.GHASecretExposure{}, ghaCallerInput(t))
+	var got []string
+	for _, h := range out.Hits {
+		got = append(got, filepath.Base(h.Location.Path)+":"+strconv.Itoa(h.Location.Line)+" "+hitSummary(h))
+	}
+	slices.Sort(got)
+	want := []string{
+		"called.yml:2 workflow|NPM_TOKEN|false|high",
+		"called.yml:5 job|DEPLOY_KEY|false|high",
+		"called.yml:8 step|ACME_TOKEN|false|high",
+		"called.yml:9 step|BOT_PAT|true|low",
+		"caller.yml:0 inherit|*|false|high",
+		"caller.yml:4 step|ACME_TOKEN|false|high",
+		"caller.yml:4 step|BOT_PAT|true|low",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("hits (-want +got): %s", diff)
+	}
+	if diff := cmp.Diff([]rules.Unassessed{{Path: ".github/workflows/other.yml", Reason: "input_unparsed"}}, out.Unassessed); diff != "" {
+		t.Errorf("unassessed (-want +got): %s", diff)
+	}
+}
+
+// TestGHASecretExposureOrder: the output does not depend on the order of the
+// nodes, not even within one kind, which the shared harness keeps.
+func TestGHASecretExposureOrder(t *testing.T) {
+	in := ghaCallerInput(t)
+	// run returns the output without the subjects, which are node positions;
+	// the node each one names is compared instead.
+	run := func(nodes []model.Node) string {
+		in.Nodes = model.NewIndex(nodes...)
+		out, err := rules.GHASecretExposure{}.Detect(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		subjects := make([]model.Node, len(out.Hits))
+		for i := range out.Hits {
+			subjects[i], out.Hits[i].Subject = nodes[out.Hits[i].Subject], 0
+		}
+		b, err := json.Marshal([]any{out, subjects})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	nodes := in.Nodes.Nodes()
+	want := run(nodes)
+	for i := range nodes {
+		rotated := slices.Concat(nodes[i:], nodes[:i])
+		reversed := slices.Clone(rotated)
+		slices.Reverse(reversed)
+		for _, order := range [][]model.Node{rotated, reversed} {
+			if diff := cmp.Diff(want, run(order)); diff != "" {
+				t.Fatalf("output depends on the node order (rotation %d): %s", i, diff)
+			}
+		}
 	}
 }

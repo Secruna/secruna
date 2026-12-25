@@ -132,5 +132,11 @@ alerts "$work/moved.json"
 jq -n --slurpfile first "$work/first.json" --slurpfile second "$work/second.json" --slurpfile moved "$work/moved.json" \
 	'{first: $first[0], second: $second[0], moved: $moved[0]}' > "$work/session.json"
 
+# The session as one log line, reduced to the fields of the sessions in testdata, so that a real run can be
+# recorded there. The test repository and its alerts are public.
+printf 'sarif-upload: session '
+jq -c 'map_values(map({number, state, rule: {id: .rule.id}, tool: {name: .tool.name},
+	most_recent_instance: (.most_recent_instance | {ref, location})}))' "$work/session.json"
+
 "$checker" -expected "$fixture/expected.json" -session "$work/session.json" \
 	-move-path "$move_path" -move-lines "$move_lines"

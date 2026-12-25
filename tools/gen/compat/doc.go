@@ -21,9 +21,10 @@
 // (clients, selfprotect, native, apply). A client passes a run only when its version is known and
 // every client suite reports passing scenario evidence for it and no suite failed for it.
 // The shared apply suite must report TestApplyRemoveByteIdentical passing. A suite that is
-// absent, did not report a package result, skipped a test or failed in a way no client can be
-// named for fails every client (fail closed). Codex remains failed because clients and
-// selfprotect replay recorded payloads even in real mode; its installed version is not tested.
+// absent, did not report a package result, or skipped or failed a test that names no client fails
+// every client (fail closed); a skipped test that names a client fails that client. Codex remains
+// failed because clients and selfprotect replay recorded payloads even in real mode; its installed
+// version is not tested.
 //
 // Exit codes: 0 done (record: the run passed; check: fresh), 1 record: the run failed, check: the
 // matrix is stale or unreadable, 2 refused or could not run.

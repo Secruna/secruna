@@ -36,8 +36,8 @@ const (
 )
 
 // TOMLPos is a 1-based line and column; columns count Unicode code points
-// after the BOM is removed.
-type TOMLPos struct{ Line, Column int }
+// after the BOM is removed. It is the position type of the JSON tree.
+type TOMLPos = Position
 
 // TOMLSpan is a source range: Start is the first character, End the position
 // just past the last character.
@@ -106,14 +106,14 @@ func TOML(ctx context.Context, in Input) (*TOMLDoc, []Diagnostic) {
 	if d, ok := Prescan(ctx, pre); !ok {
 		return nil, []Diagnostic{d}
 	}
-	b := &tomlBuilder{pos: tomlCursor{data: data, line: 1, col: 1}, root: newTOMLTable(tomlHeader, TOMLSpan{}, 0)}
+	b := &tomlBuilder{ctx: ctx, pos: tomlCursor{data: data, line: 1, col: 1}, root: newTOMLTable(tomlHeader, TOMLSpan{}, 0)}
 	b.cur = b.root
 	at := Location{Unit: in.Unit, Path: in.Path}
 	var p unstable.Parser
 	p.Reset(data)
 	for p.NextExpression() {
 		if ctx.Err() != nil {
-			return nil, []Diagnostic{NewDiagnostic(CodeParseTimeout, at, "parse wall-time budget exceeded")}
+			return nil, []Diagnostic{(&tomlError{timeout: true}).diagnostic(at)}
 		}
 		if err := b.expression(p.Expression()); err != nil {
 			return nil, []Diagnostic{err.diagnostic(at)}
@@ -181,12 +181,14 @@ func tomlLibraryMessage(s string) string {
 	return strings.Join(kept, " ")
 }
 
-// tomlError is a parse failure at a position.
+// tomlError is a parse failure at a position: an exceeded limit if limit is
+// set, a spent wall-time budget if timeout is set, a TOML error otherwise.
 type tomlError struct {
-	at    TOMLPos
-	msg   string
-	key   string
-	limit Limit
+	at      TOMLPos
+	msg     string
+	key     string
+	limit   Limit
+	timeout bool
 }
 
 func (e *tomlError) diagnostic(at Location) Diagnostic {
@@ -195,6 +197,9 @@ func (e *tomlError) diagnostic(at Location) Diagnostic {
 		d := NewDiagnostic(CodeParseLimitExceeded, at, "limit: "+string(e.limit))
 		d.Limit = e.limit
 		return d
+	}
+	if e.timeout {
+		return NewDiagnostic(CodeParseTimeout, at, "parse wall-time budget exceeded")
 	}
 	return NewDiagnostic(CodeParseError, at, e.msg)
 }
@@ -370,6 +375,7 @@ func newTOMLTable(state tomlState, span TOMLSpan, depth int) *TOMLValue {
 // enforces the TOML rules the parser leaves to its caller: no key is defined
 // twice and no table is reopened.
 type tomlBuilder struct {
+	ctx       context.Context
 	pos       tomlCursor
 	root      *TOMLValue
 	cur       *TOMLValue
@@ -516,7 +522,7 @@ func (b *tomlBuilder) keyValue(t *TOMLValue, path tomlPath, n *unstable.Node) *t
 	b.pathBytes += size // reserve before recursively visiting inline values
 	idx := len(b.entries)
 	b.entries = append(b.entries, TOMLEntry{Key: path.key(), Pointer: path.pointer()})
-	v, err := b.value(n.Value(), path, t.depth+1)
+	v, err := b.value(n.Value(), path, t.depth+1, start)
 	if err != nil {
 		return err
 	}
@@ -543,7 +549,13 @@ func setTOMLSpan(v *TOMLValue, span TOMLSpan) {
 	}
 }
 
-func (b *tomlBuilder) value(n *unstable.Node, path tomlPath, depth int) (*TOMLValue, *tomlError) {
+// value converts the value n of path. Its errors are reported at the position
+// at. The budget is checked here, before every value, because one expression
+// can hold a whole file of nested values.
+func (b *tomlBuilder) value(n *unstable.Node, path tomlPath, depth int, at TOMLPos) (*TOMLValue, *tomlError) {
+	if b.ctx.Err() != nil {
+		return nil, &tomlError{at: at, timeout: true}
+	}
 	v := &TOMLValue{Text: string(n.Data), depth: depth, state: tomlClosed}
 	switch n.Kind {
 	case unstable.String:
@@ -572,17 +584,18 @@ func (b *tomlBuilder) value(n *unstable.Node, path tomlPath, depth int) (*TOMLVa
 			if c.Kind == unstable.Comment {
 				continue
 			}
-			if len(v.Elems) >= MaxArrayElements {
-				return nil, &tomlError{at: b.pos.at(int(c.Raw.Offset)), key: path.key(), limit: LimitElements}
-			}
-			// Only scalars have a byte range; nested arrays get the span of
-			// the enclosing pair (setTOMLSpan), so positions stay in order.
+			// Only scalars have a whole byte range; containers get the span of
+			// the enclosing pair (setTOMLSpan). For errors, an inline table
+			// has the offset of its brace and an array has none.
 			scalar := c.Kind != unstable.Array && c.Kind != unstable.InlineTable
-			var start TOMLPos
-			if scalar {
+			start := at
+			if c.Kind != unstable.Array {
 				start = b.pos.at(int(c.Raw.Offset))
 			}
-			e, err := b.value(c, path.with(tomlStep{idx: len(v.Elems)}), depth+1)
+			if len(v.Elems) >= MaxArrayElements {
+				return nil, &tomlError{at: start, key: path.key(), limit: LimitElements}
+			}
+			e, err := b.value(c, path.with(tomlStep{idx: len(v.Elems)}), depth+1, start)
 			if err != nil {
 				return nil, err
 			}
@@ -592,9 +605,9 @@ func (b *tomlBuilder) value(n *unstable.Node, path tomlPath, depth int) (*TOMLVa
 			v.Elems = append(v.Elems, e)
 		}
 	case unstable.Invalid, unstable.Comment, unstable.Key, unstable.Table, unstable.ArrayTable, unstable.KeyValue:
-		return nil, &tomlError{at: b.pos.at(int(n.Raw.Offset)), key: path.key(), msg: "unsupported TOML value"}
+		return nil, &tomlError{at: at, key: path.key(), msg: "unsupported TOML value"}
 	default:
-		return nil, &tomlError{at: b.pos.at(int(n.Raw.Offset)), key: path.key(), msg: "unsupported TOML value"}
+		return nil, &tomlError{at: at, key: path.key(), msg: "unsupported TOML value"}
 	}
 	return v, nil
 }
