@@ -11,8 +11,13 @@ branch that pull requests target. A pipeline started through the API may pass an
 stops a pull-request run with exit code 2. Keep the parameter in the environment mapping, not in shell text.
 Do not use `pipeline.git.base_revision` as a PR base; it identifies the previous build.
 Use a checkout with sufficient history for the merge base; shallow history may require a fuller checkout.
-The artefact steps carry `when: always` so that reports of a failed scan are kept; CircleCI's acceptance of that
-key on `store_artifacts` is unverified here, so validate the rendered configuration before use.
+The artefact steps carry `when: always` so that reports of a failed scan are kept; CircleCI accepted that key on
+`store_artifacts` in the 0.1.7 trial (see `docs/claims-evidence/ci-recipes/circleci/`). Validate the rendered
+configuration before use.
+With the CircleCI GitHub App, the default trigger runs on pushes only: opening a pull request does not start a
+pipeline, so a scan of the pull request runs on the next push to its branch, or add a pull-request trigger.
+CircleCI adds OIDC tokens (`CIRCLE_OIDC_TOKEN*`) to every job; do not let a cloud role trust this project's OIDC
+identity for pull-request builds.
 A build of a branch before its pull request is opened runs the plain scan; do not count that result for the
 pull request.
 CircleCI configuration has no limit on a job's total run time; `no_output_timeout: 10m` stops the step only after
