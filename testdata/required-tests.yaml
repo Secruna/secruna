@@ -802,3 +802,9 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestWrapperSelfScan
+    requirements: [FR-2.18, FR-2.20, NFR-1.2]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestPrecisionReviewList
+    requirements: [FR-2.18, FR-2.20]

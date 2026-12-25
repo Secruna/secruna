@@ -138,8 +138,13 @@ a script that names a program through a variable, as `scan.sh` does for the inst
 The pinning rules SCN-626, SCN-636, SCN-646 and SCN-656 judge only jobs that run an agent. None of these pipelines
 runs one, so the self-scan is not evidence that their images are pinned.
 
-The same test also scans `integrations/ci`, the four wrapper directories and `docs/ci`, each as a repository of its own,
-with the rules the binary runs. Its result is not yet a published claim about the wrappers.
+The same test also scans six directories with the CLI, each as a repository of its own and with the rules the binary
+runs: `integrations/ci`, the four wrapper directories and `docs/ci`. The binary does not read the four systems' pipeline
+files, so this scan does not assess them; only the rule-test harness runs the four families.
+
+No rule of SCN-621 to SCN-659 reports a finding on the four recipes, the GitLab CI/CD component template and the packed CircleCI orb, a positive control in each unit yields its expected findings, and the CLI scan of the six directories reports nothing above info. <!-- claim: CLM-ci-wrapper-selfscan -->
+A rule listed above as not assessed reports no finding because it did not judge the file; that is not a clean result.
+The test is a required test (`testdata/required-tests.yaml`) and runs in the `self-scan` job of `ci.yml`.
 
 ## AppSec SARIF uploads
 

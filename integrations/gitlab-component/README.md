@@ -62,4 +62,5 @@ provide the base commit in the checkout for offline tests. The job uses the runn
 Run `bash integrations/ci/test/gitlab_component_test.sh` for the local scanner contract.
 On the authorized release runner, pass `container` and the verified CI image by digest
 as the two arguments. Container mode uses `--pull=never --network=none`; preload the image
-through the release verification process. The final GitLab-rule self-scan is still to come.
+through the release verification process. The self-scan with the GitLab CI rules and its limits are described in
+[docs/ci](../../docs/ci/README.md#self-scan-of-the-wrappers).
