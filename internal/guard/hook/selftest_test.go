@@ -142,6 +142,25 @@ func TestSelftestAnswersForTheKeyReadWithoutLog(t *testing.T) {
 	}
 }
 
+// TestSelftestFirstActionCannotAffectTheAnswer: under a policy that blocks git status, the first
+// synthetic action, the self-test still answers for the key read alone, naming its built-in rule.
+func TestSelftestFirstActionCannotAffectTheAnswer(t *testing.T) {
+	const noGit = "version: 1\nname: acme\nmode: enforce\nrules:\n" +
+		"  - {id: no-git, when: {kind: shell, program: [git]}, then: blocked, reason: No git here.}\n"
+	home := selftestHome(t, "enforce", selftestClock().Add(30*time.Second))
+	if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte(noGit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Replace(selftestPayload(""), `"command":"true"`, `"command":"git status"`, 1)
+	if got := runSelftest(t, home, payload); !strings.Contains(got.stdout, "/no-git)") {
+		t.Fatalf("normal git status answer = %+v; want it blocked by the no-git rule", got)
+	}
+	got := runSelftest(t, home, selftestPayload(`,"secruna_selftest":"`+selftestNonce+`"`))
+	if got.code != 0 || !strings.Contains(got.stdout, "(rule builtin/guard-files-read-state)") || strings.Contains(got.stdout, "no-git") {
+		t.Fatalf("self-test answer = %+v; want the block of the key read by builtin/guard-files-read-state", got)
+	}
+}
+
 // TestSelftestFaultPath: "secruna_selftest_fault": "panic" with a valid nonce fails closed in
 // enforce (exit 2, the §3.2 text) and fails open in observe (exit 0, no output), without a log.
 func TestSelftestFaultPath(t *testing.T) {
