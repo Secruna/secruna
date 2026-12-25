@@ -14,8 +14,10 @@ that suppresses the hook's findings, as the local recipe harness does.
 | 5 | pull request into `main` | 1 | failed | `pull-request.log` |
 
 The pull-request report carries the findings the default branch does not: SCN-101 (repository-committed hook),
-SCN-701 (hook downloads and runs code), SCN-704, SCN-705 and SCN-710 (scan configuration changed in this pull
-request, from the base-commit rule). Nothing was suppressed. Both builds uploaded the three reports as the shared
+SCN-701 (hook downloads and runs code), SCN-705 and SCN-710 (scan configuration changed in this pull
+request, from the base-commit rule). Nothing was suppressed. SCN-704 is not a finding: its count rises by one
+because the SCN-101 remediation text names it, and the CircleCI trial's `scan.json`, with the same counts, lists
+SCN-704 as not assessed. Both builds uploaded the three reports as the shared
 artifact `secruna-reports`.
 
 The logs come from a copy of the recipe with one diagnostic `after-script` that prints the exit code and the rule

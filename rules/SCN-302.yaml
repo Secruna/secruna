@@ -31,7 +31,7 @@ description:
     "never", which SCN-301 reports); sandbox_workspace_write.network_access = true;
     sandbox_workspace_write.writable_roots containing the home directory, / or a credentials directory;
     network_proxy.dangerously_allow_all_unix_sockets = true; network_proxy.dangerously_allow_non_loopback_proxy =
-    true.
+    true. Each file is checked by itself: a value in one file is not combined with a value in another.
   rationale: >-
     Each setting widens what a command run by Codex can reach. A writable root that is the home directory, the
     file-system root or a credentials directory lets a command change credentials and shell start-up files: the
@@ -106,6 +106,10 @@ tests:
   - { case: tp-5-user-profiles, kind: true_positive, description: "User profile files: dev with danger-full-access and writable root ~ yields SCN-302 for profile dev; ci with the SCN-301 combination yields SCN-301 only" }
   - { case: tp-6-managed, kind: true_positive, description: "network_access true in /etc/codex/managed_config.toml: info, set by your organisation" }
   - { case: tp-7-wildcard-domains, kind: true_positive, description: "network_access true with allowed_domains that contain \"*\": medium, the list restricts nothing" }
+  - { case: tp-8-user-config, kind: true_positive, description: "~/.codex/config.toml with danger-full-access and network_access true: medium each; a profile file with its own allowed_domains: low" }
+  - { case: tp-9-ci, kind: true_positive, description: "danger-full-access and writable root ~/.aws on a CI runner: medium and high, not lowered" }
+  - { case: tp-10-container, kind: true_positive, description: "danger-full-access and writable root ~/.aws in a container: medium and high, not lowered" }
+  - { case: tp-11-split-files, kind: true_positive, description: "approval_policy never in config.toml, danger-full-access in the profile file dev: SCN-302 for profile dev, no SCN-301" }
   - { case: tn-1-never-full-access, kind: true_negative, description: "approval_policy never with danger-full-access is SCN-301, not SCN-302" }
   - { case: tn-2-safe-roots, kind: true_negative, description: "workspace-write with project, /tmp and home subdirectory roots, network and proxy keys false" }
   - { case: tn-3-values-elsewhere, kind: true_negative, description: "danger-full-access, ~/.ssh and network access only in a comment and in MCP server arguments and env" }

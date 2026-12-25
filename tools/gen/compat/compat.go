@@ -35,6 +35,12 @@ const (
 const codexLimit = "Codex uses recorded payloads in clients and selfprotect; native checks only execpolicy. " +
 	"Its installed version is not credited as tested, and the compatibility run remains failed."
 
+const windowsGaps = "The client-process signal of session detection is not implemented on Windows: Guard does not read the\n" +
+	"command line of the client there. A Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run,\n" +
+	"counts as unattended on Windows only when another signal of [Unattended mode](guard/unattended.md) says so;\n" +
+	"otherwise it is treated as interactive. Enrolment, policy fetch and approvals against Control are tier 2 on\n" +
+	"Windows: no run of them on a Windows runner is recorded."
+
 // Bounds of the inputs of one run.
 const (
 	maxVersionOutput = 4 << 10
@@ -353,6 +359,7 @@ func markdown(m Matrix) string {
 	b.WriteString("every client. `secruna guard status` reports `untested_version` for a client newer than its highest passing\n")
 	b.WriteString("version below; the job does not run the Cursor IDE, so Cursor always reports it.\n\n")
 	b.WriteString(codexLimit + "\n\n")
+	b.WriteString("## Windows\n\n" + windowsGaps + "\n\n")
 	b.WriteString("Last passing run: " + orNone(lastPass) + "\n\n")
 	b.WriteString("## Tested versions\n\n| Client | Lowest passing version | Highest passing version | Last passing run |\n|---|---|---|---|\n")
 	for _, c := range clientList() {

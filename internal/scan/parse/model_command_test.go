@@ -663,6 +663,34 @@ func TestCommandInterpreterOptions(t *testing.T) {
 		{"deno run", true},
 		{"deno eval", false},
 		{"bun run", true},
+		{"bash -o pipefail", true},
+		{"bash -eo pipefail", true},
+		{"bash -euo pipefail", true},
+		{"bash +e", true},
+		{"bash -O extglob --rcfile ci.rc", true},
+		{"bash --init-file=ci.rc", true},
+		{"bash -o pipefail -c", false},
+		{"bash -s", false},
+		{"bash -", true},
+		{"python3 -W ignore", true},
+		{"python3 -Wignore", true},
+		{"python3 -uX dev", true},
+		{"python3 --check-hash-based-pycs never", true},
+		{"python3 -uc", false},
+		{"python3 -Im", false},
+		{"python3 -", false},
+		{"node --require ./hook.js", true},
+		{"node -r ./hook.js --import ./esm.mjs", true},
+		{"node --require=./hook.js", true},
+		{"node --env-file .env.ci", true},
+		{"node -pe", false},
+		{"node --eval=1", false},
+		{"node -", false},
+		{"deno run --config deno.json --import-map map.json -A", true},
+		{"bun --preload ./setup.ts run", true},
+		{"source", true},
+		{".", true},
+		{"source --", true},
 	} {
 		t.Run(tc.prefix, func(t *testing.T) {
 			r := &fileReader{files: map[string][]byte{script: []byte("echo checked\n")}}
@@ -913,6 +941,222 @@ func TestCommandAliasSourceLine(t *testing.T) {
 	}
 	if want := []string{"claude --dangerously-skip-permissions", "gemini --yolo"}; !slices.Equal(bodies, want) {
 		t.Errorf("alias command_line = %q, want %q", bodies, want)
+	}
+}
+
+// commandAt is the first command node of kind whose command line is text.
+func commandAt(t *testing.T, p Produced, kind, text string) model.Node {
+	t.Helper()
+	for _, n := range p.Nodes {
+		if cmdShow(field(t, n, "source_kind")) == kind && cmdShow(field(t, n, "command_line")) == text {
+			return n
+		}
+	}
+	t.Fatalf("no %s node for %q", kind, text)
+	return model.Node{}
+}
+
+// TestCommandSourceOptions: source with an option, or without a file, names
+// no script and nothing is followed.
+func TestCommandSourceOptions(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{"source", ". --", "source -p lib s.sh"} {
+		r := &fileReader{files: map[string][]byte{"s.sh": []byte("echo x\n")}}
+		p := produceCommands(t, singleHookUnit(cmd, trackedIndex([]string{"s.sh", "lib"})), r)
+		if v, ok := field(t, firstNode(t, p), "runs_tracked_script").Bool(); (ok && v) || len(r.asked) != 0 {
+			t.Errorf("%q: runs_tracked_script = %v, read %v; want no tracked script", cmd,
+				field(t, firstNode(t, p), "runs_tracked_script"), r.asked)
+		}
+	}
+}
+
+// TestCommandGHAWorkingDirectory: a relative script of a run: step resolves
+// from the working directory of the step, the job defaults or the workflow
+// defaults, in that order; one with an expression makes it Unknown.
+func TestCommandGHAWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	const wf = "on: push\n" +
+		"defaults: {run: {working-directory: flow}}\n" +
+		"jobs:\n" +
+		"  a:\n" +
+		"    defaults: {run: {working-directory: ./job/}}\n" +
+		"    steps:\n" +
+		"      - run: bash one.sh\n" +
+		"        working-directory: step\n" +
+		"      - run: bash two.sh\n" +
+		"      - run: bash three.sh\n" +
+		"        working-directory: ${{ matrix.dir }}\n" +
+		"      - run: bash $GITHUB_WORKSPACE/four.sh\n" +
+		"        working-directory: ${{ matrix.dir }}\n" +
+		"      - run: bash five.sh\n" +
+		"        working-directory: ${{ github.workspace }}/ws\n" +
+		"      - run: bash six.sh\n" +
+		"        working-directory: ../other\n" +
+		"      - run: bash seven.sh\n" +
+		"        working-directory: /opt\n" +
+		"  b:\n" +
+		"    steps:\n" +
+		"      - run: bash eight.sh\n"
+	u := UnitInput{
+		ID: acmeRepo, Kind: "repository",
+		Tracked: trackedIndex([]string{
+			"step/one.sh", "job/two.sh", "three.sh", "four.sh", "ws/five.sh", "six.sh", "seven.sh", "flow/eight.sh",
+		}),
+		Files: []FileInput{{
+			Path: ".github/workflows/ci.yml", Client: "github-actions", Format: "yaml",
+			Scope: model.ScopeProject, Data: []byte(wf),
+		}},
+	}
+	p := produceCommands(t, u, &fileReader{})
+	for cmd, want := range map[string][2]string{
+		"bash one.sh":                    {"true", "step/one.sh"},
+		"bash two.sh":                    {"true", "job/two.sh"},
+		"bash three.sh":                  {"?", "-"},
+		"bash $GITHUB_WORKSPACE/four.sh": {"true", "four.sh"},
+		"bash five.sh":                   {"true", "ws/five.sh"},
+		"bash six.sh":                    {"false", "-"},
+		"bash seven.sh":                  {"false", "-"},
+		"bash eight.sh":                  {"true", "flow/eight.sh"},
+	} {
+		n := commandAt(t, p, cmdGHA, cmd)
+		got := [2]string{cmdShow(field(t, n, "runs_tracked_script")), cmdShow(field(t, n, "script_path"))}
+		if got != want {
+			t.Errorf("%q: tracked, script = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// TestCommandMCPCwd: a relative script of an MCP command line resolves from
+// the cwd of the entry; a cwd that is not known makes it Unknown.
+func TestCommandMCPCwd(t *testing.T) {
+	t.Parallel()
+	for cwd, want := range map[string][2]string{
+		`"tools"`:                    {"true", "tools/server.js"},
+		`"${workspaceFolder}/tools"`: {"true", "tools/server.js"},
+		`"${workspaceFolder}"`:       {"false", "server.js"},
+		`"$TOOLS"`:                   {"?", "-"},
+		`7`:                          {"?", "-"},
+	} {
+		doc := `{"mcpServers":{"files":{"command":"node","args":["server.js"],"cwd":` + cwd + `}}}`
+		u := UnitInput{ID: acmeRepo, Kind: "repository", Tracked: trackedIndex([]string{"tools/server.js"}), Files: []FileInput{{
+			Path: ".mcp.json", Client: "claude-code", Format: "json", Scope: model.ScopeProject, Data: []byte(doc),
+		}}}
+		n := commandAt(t, produceCommands(t, u, &fileReader{}), cmdMCP, "node server.js")
+		got := [2]string{cmdShow(field(t, n, "runs_tracked_script")), cmdShow(field(t, n, "script_path"))}
+		if got != want {
+			t.Errorf("cwd %s: tracked, script = %v, want %v", cwd, got, want)
+		}
+	}
+}
+
+// TestCommandFollowedKeepsDirectory: the lines of a followed script run in
+// the directory of the command that runs it.
+func TestCommandFollowedKeepsDirectory(t *testing.T) {
+	t.Parallel()
+	u := UnitInput{ID: acmeRepo, Kind: "repository", Tracked: trackedIndex([]string{"web/a.sh", "web/b.sh"}), Files: []FileInput{{
+		Path: "web/package.json", Client: "generic", Format: "json", Scope: model.ScopeProject,
+		Data: []byte(`{"scripts":{"setup":"bash a.sh"}}`),
+	}}}
+	p := produceCommands(t, u, &fileReader{files: map[string][]byte{"web/a.sh": []byte("bash b.sh\n")}})
+	n := commandAt(t, p, cmdFollowed, "bash b.sh")
+	if got := cmdShow(field(t, n, "script_path")); got != "web/b.sh" {
+		t.Errorf("script_path = %s, want web/b.sh", got)
+	}
+}
+
+// TestCommandGHABlockLines: the commands of a block scalar are on the lines
+// of its text, also when it is anchored or reached through an alias.
+func TestCommandGHABlockLines(t *testing.T) {
+	t.Parallel()
+	const wf = "on: push\n" +
+		"jobs:\n" +
+		"  a:\n" +
+		"    steps:\n" +
+		"      - run: &setup |\n" +
+		"          echo one\n" +
+		"          echo two\n" +
+		"  b:\n" +
+		"    steps:\n" +
+		"      - run: *setup\n" +
+		"      - run: '| echo'\n"
+	u := UnitInput{ID: acmeRepo, Kind: "repository", Files: []FileInput{{
+		Path: ".github/workflows/ci.yml", Client: "github-actions", Format: "yaml",
+		Scope: model.ScopeProject, Data: []byte(wf),
+	}}}
+	var got []string
+	for _, n := range produceCommands(t, u, &fileReader{}).Nodes {
+		got = append(got, cmdShow(field(t, n, "job"))+" "+cmdShow(field(t, n, "line"))+" "+cmdShow(field(t, n, "command_line")))
+	}
+	want := []string{"a 6 echo one", "a 7 echo two", "b 6 echo one", "b 7 echo two", "b 11 | echo"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("commands (-want +got):\n%s", diff)
+	}
+}
+
+// TestCommandTruncatedStrings: a hook or MCP command cut to the string limit
+// yields a node with an Unknown command line, never a command of its prefix.
+func TestCommandTruncatedStrings(t *testing.T) {
+	t.Parallel()
+	long := "bash s.sh " + strings.Repeat("a", MaxStringBytes)
+	hook := singleHookUnit(long, trackedIndex([]string{"s.sh"}))
+	mcp := hook
+	mcp.Files = []FileInput{{
+		Path: ".mcp.json", Client: "claude-code", Format: "json", Scope: model.ScopeProject,
+		Data: []byte(`{"mcpServers":{"files":{"command":"` + long + `"}}}`),
+	}}
+	for kind, u := range map[string]UnitInput{cmdHook: hook, cmdMCP: mcp} {
+		r := &fileReader{files: map[string][]byte{"s.sh": []byte("echo x\n")}}
+		p := produceCommands(t, u, r)
+		n := firstNode(t, p)
+		if len(p.Nodes) != 1 || cmdShow(field(t, n, "source_kind")) != kind || len(r.asked) != 0 {
+			t.Errorf("%s: %d nodes, read %v; want one %s node", kind, len(p.Nodes), r.asked, kind)
+		}
+		for _, k := range []string{"command_line", "program", "segments", "runs_tracked_script"} {
+			if v := field(t, n, k); !v.IsUnknown() {
+				t.Errorf("%s: %s is known, want Unknown", kind, k)
+			}
+		}
+		if b, _ := field(t, n, "parse_fallback").Bool(); !b {
+			t.Errorf("%s: parse_fallback is false", kind)
+		}
+	}
+}
+
+// TestCommandBudgetEnded: when the parse budget has ended, every file that
+// holds commands and every script to follow is recorded unparsed with a
+// parse_timeout diagnostic, and no script is read.
+func TestCommandBudgetEnded(t *testing.T) {
+	t.Parallel()
+	u := singleHookUnit("bash s.sh", trackedIndex([]string{"s.sh"}))
+	in := CommandInput{Nodes: ModelHooks(context.Background(), u).Nodes}
+	r := &fileReader{files: map[string][]byte{"s.sh": []byte("echo x\n")}}
+	in.ReadFile = r.read
+	u.Files = append(
+		u.Files,
+		FileInput{Path: ".codex/config.toml", Client: "codex", Format: "toml", Scope: model.ScopeProject, Settings: true, Data: []byte("notify = [\"a\"]\n")},
+		FileInput{Path: "Makefile", Client: "generic", Format: "line", Scope: model.ScopeProject, Data: []byte("a:\n\techo a\n")},
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := ModelCommands(ctx, u, in)
+	want := []string{"s.sh", ".claude/settings.json", ".codex/config.toml", "Makefile"}
+	var diags, unparsed []string
+	for _, d := range p.Diagnostics {
+		if d.Code == CodeParseTimeout {
+			diags = append(diags, d.Path)
+		}
+	}
+	for _, x := range p.Unparsed {
+		unparsed = append(unparsed, x.Path)
+	}
+	if diff := cmp.Diff(want, diags); diff != "" {
+		t.Errorf("parse_timeout diagnostics (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, unparsed); diff != "" {
+		t.Errorf("unparsed (-want +got):\n%s", diff)
+	}
+	if len(r.asked) != 0 {
+		t.Errorf("read %v after the budget ended", r.asked)
 	}
 }
 

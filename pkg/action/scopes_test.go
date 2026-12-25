@@ -236,6 +236,68 @@ func TestScopesSecretsCoverage(t *testing.T) {
 	}
 }
 
+// Replay every witness of a glob that all systems share on each OS, including Windows drive
+// paths, separators, case folding and the %USERPROFILE% spelling of the named built-in glob.
+func TestScopesSharedWitnessesPerOS(t *testing.T) {
+	t.Parallel()
+
+	vectors := loadScopeVectors(t)
+	for _, osName := range []string{osLinux, osDarwin, osWindows} {
+		t.Run(osName, func(t *testing.T) {
+			ctx, scopes := scopeEnv(t, osName)
+			checked := map[string]int{}
+			for _, v := range vectors {
+				if v.OS != osLinux || !slices.Contains(slices.Concat(secretsHome(), secretsAnywhere()), v.Glob) {
+					continue
+				}
+
+				t.Run(v.ID, func(t *testing.T) {
+					input := strings.ReplaceAll(v.Input, v.Cwd, ctx.Cwd)
+					input = strings.ReplaceAll(input, v.Home, ctx.Home)
+					glob := v.Glob
+					if osName == osWindows {
+						if strings.HasPrefix(input, "/") {
+							input = "D:" + input
+						}
+						input = strings.ReplaceAll(input, "/", `\`)
+						if rest, ok := strings.CutPrefix(glob, "~"); ok {
+							glob = "%USERPROFILE%" + rest
+						}
+					}
+					if osName != osLinux {
+						input = strings.ToUpper(input)
+					}
+
+					path, info := normalisePath(input, ctx, noFS())
+					want := slices.Contains(v.Expect.In, ScopeSecrets)
+					if info.Unresolved || scopes.InScope(path, ScopeSecrets) != want {
+						t.Fatalf("scope membership mismatch: unresolved=%t, want secrets=%t", info.Unresolved, want)
+					}
+
+					found := false
+					for _, g := range scopes.globs[ScopeSecrets] {
+						if g.text == glob {
+							found = true
+							if g.glob.Match(path) != want {
+								t.Error("named glob membership mismatch")
+							}
+						}
+					}
+					if !found {
+						t.Error("named glob missing")
+					}
+				})
+				checked[v.Glob]++
+			}
+			for _, glob := range slices.Concat(secretsHome(), secretsAnywhere()) {
+				if checked[glob] < 2 {
+					t.Errorf("glob %q: %d witnesses, want at least an in/out pair", glob, checked[glob])
+				}
+			}
+		})
+	}
+}
+
 // scopeEnv is the context of the unit tests of one operating system. Nothing in it exists,
 // and the file system is not consulted.
 func scopeEnv(t *testing.T, osName string) (PathContext, *Scopes) {
@@ -435,6 +497,56 @@ func TestScopesWindowsAppDataDefault(t *testing.T) {
 	}
 }
 
+// A workspace root and a variable value are directories, not patterns: a glob character in
+// them is text.
+func TestScopesDirectoryWithGlobCharacters(t *testing.T) {
+	t.Parallel()
+
+	linux := PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": "/scratch/t[1]"}}
+	windows := PathContext{OS: osWindows, Home: `C:\Profiles\Me`, Env: map[string]string{"TEMP": `D:\T[1]`, "APPDATA": `D:\Roam[1]`}}
+
+	cases := []struct {
+		ctx             PathContext
+		root, scope     string
+		inside, outside string
+	}{
+		{linux, "/w/app[1]", ScopeWorkspace, "/w/app[1]/a", "/w/app1/a"},
+		{linux, "/w/a*b?", ScopeWorkspace, "/w/a*b?/a", "/w/axbx/a"},
+		{linux, "/w/`x`/", ScopeWorkspace, "/w/`x`/a", "/w/x/a"},
+		{linux, "/w/app[1]", ScopeTemp, "/scratch/t[1]/a", "/scratch/t1/a"},
+		{windows, `\\?\C:\W\App`, ScopeWorkspace, "c:/w/app/a", "c:/w/app1/a"},
+		{windows, `C:\W\App[1]`, ScopeWorkspace, "c:/w/app[1]/a", "c:/w/app1/a"},
+		{windows, `C:\W\App[1]`, ScopeTemp, "d:/t[1]/a", "d:/t1/a"},
+		{windows, `C:\W\App[1]`, ScopeSecrets, "d:/roam[1]/gcloud/a", "d:/roam1/gcloud/a"},
+	}
+
+	for _, tc := range cases {
+		scopes, err := newScopes(tc.ctx, []string{tc.root}, nil, noFS())
+		if err != nil {
+			t.Errorf("root %q: newScopes: %v", tc.root, err)
+
+			continue
+		}
+
+		if !scopes.InScope(tc.inside, tc.scope) || scopes.InScope(tc.outside, tc.scope) {
+			t.Errorf("root %q: %s holds %q = %t, %q = %t; want true, false", tc.root, tc.scope,
+				tc.inside, scopes.InScope(tc.inside, tc.scope), tc.outside, scopes.InScope(tc.outside, tc.scope))
+		}
+	}
+
+	// Its links are resolved like those of any other root.
+	host := hostFS{
+		os:       osLinux,
+		lstat:    func(name string) (bool, error) { return name == "/w/link[1]", nil },
+		readlink: func(string) (string, error) { return "/real[2]", nil },
+	}
+
+	scopes, err := newScopes(PathContext{OS: osLinux, Home: "/home/u"}, []string{"/w/link[1]"}, nil, host)
+	if err != nil || !scopes.InScope("/real[2]/a", ScopeWorkspace) || scopes.InScope("/w/link[1]/a", ScopeWorkspace) {
+		t.Errorf("linked root: the workspace is not the target of the link (err %v)", err)
+	}
+}
+
 // Scopes that cannot be built are refused; a nil set and an absent variable match nothing.
 func TestNewScopesFailsClosed(t *testing.T) {
 	t.Parallel()
@@ -453,10 +565,24 @@ func TestNewScopesFailsClosed(t *testing.T) {
 		{"relative home directory", PathContext{OS: osLinux, Home: "home/u"}, nil, nil, ErrBadScope},
 		{"unresolved workspace root", linux, []string{"$FOO/repo"}, nil, ErrBadScope},
 		{"empty workspace root", linux, []string{""}, nil, ErrBadScope},
+		{"relative root with a glob character", linux, []string{"app[1]"}, nil, ErrBadScope},
+		{"root with a glob character and a variable", linux, []string{"/w/$FOO/app[1]"}, nil, ErrBadScope},
+		{"root with a glob character and a percent variable", globCtx(osWindows), []string{`C:\%FOO%\app[1]`}, nil, ErrBadScope},
+		{"root with a glob character and NUL", linux, []string{"/w/app[1]\x00"}, nil, ErrBadScope},
+		{"root with a glob character, not known to be in NFC", linux, []string{"/w/cafe\u0301[1]"}, nil, ErrBadScope},
+		{"extended root with a glob character", globCtx(osWindows), []string{`\\?\C:\app[1]`}, nil, ErrBadScope},
+		{"temp above the home directory, with a glob character", PathContext{OS: osLinux, Home: "/h[1]/u", Env: map[string]string{"TMPDIR": "/h[1]"}}, nil, nil, ErrBadScope},
 		{"unresolved variable value", PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": "$FOO/tmp"}}, nil, nil, ErrBadScope},
 		{"relative variable value", PathContext{OS: osLinux, Home: "/home/u", Cwd: "/w", Env: map[string]string{"TMPDIR": "tmp"}}, nil, nil, ErrBadScope},
 		{"invalid guard glob", linux, nil, []string{"/var/lib/secruna/["}, ErrBadGlob},
 		{"relative guard glob", linux, nil, []string{".secruna/**"}, ErrBadGlob},
+		{"unsupported guard class", linux, nil, []string{"**/[!.]*.key"}, ErrBadGlob},
+		{"windows guard variable", globCtx(osWindows), nil, []string{"**/%APPDATA%/x"}, ErrBadGlob},
+		{"temp at the root", PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": "/"}}, nil, nil, ErrBadScope},
+		{"temp at the home directory", PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": "/home/u"}}, nil, nil, ErrBadScope},
+		{"temp above the home directory", PathContext{OS: osDarwin, Home: "/Users/u", Env: map[string]string{"TMPDIR": "/USERS"}}, nil, nil, ErrBadScope},
+		{"temp at a drive root", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TEMP": `D:\`}}, nil, nil, ErrBadScope},
+		{"temp at the profile", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TMP": `c:\users\U`}}, nil, nil, ErrBadScope},
 	}
 
 	for _, tc := range cases {
@@ -483,5 +609,14 @@ func TestNewScopesFailsClosed(t *testing.T) {
 
 	if scopes.InScope("/work/repo/a", ScopeWorkspace) || scopes.InScope("/work/repo/a", ScopeTemp) || scopes.InScope("/work/repo/a", ScopeGuard) {
 		t.Error("a path is in a scope that has no glob")
+	}
+
+	// A temp root below the home directory or beside it is accepted.
+	for _, dir := range []string{"/home/u/tmp", "/home/u2", "/scratch"} {
+		ctx := PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": dir}}
+		scopes, err := newScopes(ctx, nil, nil, noFS())
+		if err != nil || !scopes.InScope(dir+"/a", ScopeTemp) || scopes.InScope("/home/u/.ssh/id", ScopeTemp) {
+			t.Errorf("TMPDIR=%s: temp scope wrong (err %v)", dir, err)
+		}
 	}
 }

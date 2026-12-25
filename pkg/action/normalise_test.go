@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ import (
 const (
 	vectorHome    = "/Volumes/Work/Dev"
 	vectorRepo    = "/volumes/work/dev/src/app"
-	vectorRemote  = "git@github.com:acme/app.git"
+	vectorConfig  = "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n"
 	conformanceFS = "../../testdata/conformance"
 	vectorFile    = "action-normalise.jsonl"
 )
@@ -150,7 +151,7 @@ func fakeEnv(v normVector) Env {
 				return Repo{Remote: RemoteNone}, ""
 			}
 
-			return Repo{Remote: "github.com/acme/app", Root: vectorRepo, Branch: "feature/x"}, vectorRemote
+			return Repo{Remote: "github.com/acme/app", Root: vectorRepo, Branch: "feature/x"}, vectorConfig
 		},
 	}
 
@@ -438,7 +439,8 @@ func TestNormaliseShell(t *testing.T) {
 		hosts         []schema.HostRef
 		parseError    bool
 	}{
-		{"unlisted program", "terraform apply", "unknown", "", nil, nil, false},
+		{"unlisted program", "frobnicate apply", "unknown", "", nil, nil, false},
+		{"network program without a hosts rule", "terraform apply", "publish", "terraform.write", network, []schema.HostRef{{Host: "<unknown>"}}, false},
 		{"git status", "git status", "unknown", "", nil, nil, false},
 		{
 			"git push to a URL", "git push https://git.example.com/acme/app.git main", "publish", "git.push", network,
@@ -770,11 +772,20 @@ func TestNormaliseLimits(t *testing.T) {
 
 	keys := map[string]any{}
 	for i := range maxListed + 1 {
-		keys["k"+strings.Repeat("x", i)] = 1
+		keys["k"+strconv.Itoa(i)] = 1
 	}
 
 	if _, err = normalise("mcp__files__read", keys); !errors.Is(err, ErrPayload) {
 		t.Errorf("more argument keys than the schema holds: error %v, want ErrPayload", err)
+	}
+
+	if _, err = normalise("mcp__files__read", map[string]any{strings.Repeat("k", 257): 1}); !errors.Is(err, ErrPayload) {
+		t.Errorf("a longer argument key than the schema holds: error %v, want ErrPayload", err)
+	}
+
+	a, err = normalise("Bash", map[string]any{"command": strings.Repeat("ls;", maxListed+1)})
+	if err != nil || a.Shell.ParseError != "limit" || a.Shell.Class != "unknown" || !a.PathsUnresolved {
+		t.Errorf("more segments than the schema holds: shell %s, unresolved %v, error %v", pretty(a.Shell), a.PathsUnresolved, err)
 	}
 
 	a, err = normalise("Bash", map[string]any{"command": "cd - && cat notes.txt < in.txt"})
@@ -870,7 +881,7 @@ func diskEnv(tb testing.TB) ([]normVector, func(normVector) Env) {
 	}
 
 	files := map[string]string{
-		"src/app/.git/config":  "[remote \"origin\"]\n\turl = " + vectorRemote + "\n",
+		"src/app/.git/config":  vectorConfig,
 		"src/app/.git/HEAD":    "ref: refs/heads/feature/x\n",
 		"src/app/src/login.ts": "old\n",
 		".aws/credentials":     "",
@@ -1034,5 +1045,265 @@ func BenchmarkNormalise(b *testing.B) {
 
 	if len(durations) >= 100 && (p50 > p50Budget || p95 > p95Budget) {
 		b.Errorf("p50 = %v, p95 = %v; the budget is %v and %v", p50, p95, p50Budget, p95Budget)
+	}
+}
+
+// A Cursor launch command matches the configured definition only argv for argv: a configured
+// argument holding a space is one word, so "node a b" is another server (§3.4, §6.1).
+func TestNormaliseCursorLaunchArgv(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	env.MCPServers["local"] = MCPServer{Source: "user", Entry: mcpid.Entry{Command: "node", Args: []string{"a b"}}}
+
+	for command, source := range map[string]string{"node a b": "payload_command", "node 'a b'": "client_config", `node "a b"`: "client_config"} {
+		payload, err := json.Marshal(map[string]any{
+			"conversation_id": "c-1", "workspace_roots": []string{vectorHome + "/src/app"}, "tool_name": "do",
+			"tool_input": `{"a":1}`, "mcp_server_name": "local", "command": command,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a, err := Normalise("cursor", "beforeMCPExecution", payload, env)
+		if err != nil || a.MCP.IdentitySource != source {
+			t.Errorf("%s: mcp = %s, error %v; want identity source %s", command, pretty(a.MCP), err, source)
+		}
+	}
+}
+
+// An apply_patch marker indented with white space still names a file: the grammar is not
+// verified (CA1), so the parser is tolerant in the direction that reports more paths.
+func TestNormaliseApplyPatchIndentedMarker(t *testing.T) {
+	t.Parallel()
+
+	patch := "*** Begin Patch\n*** Add File: a.txt\n+x\n  *** Update File: b.txt\n@@\n-y\n+z\n\t*** Delete File: c.txt\n*** End Patch\n"
+
+	a, err := Normalise("codex", "PreToolUse", claudePayload(t, "apply_patch", map[string]any{"command": patch}), fakeEnv(normVector{}))
+	if err != nil {
+		t.Fatalf("Normalise: %v", err)
+	}
+
+	var got []string
+	for _, p := range a.Paths {
+		got = append(got, p.Path)
+	}
+
+	want := []string{vectorRepo + "/a.txt", vectorRepo + "/b.txt", vectorRepo + "/c.txt"}
+	if !slices.Equal(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
+	}
+}
+
+// paths[] is the union of the file-tool, shell and argument paths, de-duplicated by (path, op)
+// (action-v1); a segment keeps its own paths.
+func TestNormalisePathsDeduplicated(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "echo a > out.txt; echo b > out.txt; cat < out.txt"}), env)
+	if err != nil {
+		t.Fatalf("Normalise: %v", err)
+	}
+
+	want := []schema.PathRef{
+		{Path: vectorRepo + "/out.txt", Op: "write", Source: "redirection", Exists: new(false)},
+		{Path: vectorRepo + "/out.txt", Op: "read", Source: "redirection", Exists: new(false)},
+	}
+	if !reflect.DeepEqual(a.Paths, want) || len(a.Shell.Segments) != 3 || len(a.Shell.Segments[1].Paths) != 1 {
+		t.Errorf("paths = %s\nwant %s", pretty(a.Paths), pretty(want))
+	}
+
+	a, err = Normalise("claude-code", "PreToolUse", claudePayload(t, "mcp__files__read", map[string]any{"a": "./x.txt", "b": "x.txt/"}), env)
+	if err != nil || len(a.Paths) != 1 {
+		t.Errorf("the same path in two arguments: paths %s, error %v", pretty(a.Paths), err)
+	}
+
+	encoded(t, a)
+}
+
+// A path-like MCP argument longer than the 4 KiB limit is not resolved, and the Action says so;
+// a long value that is prose is not a path (§3.4, §4.3).
+func TestNormaliseLongPathArgument(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+
+	padded := strings.Repeat("./", maxArgStringBytes/2+1) + ".aws/credentials"
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "mcp__files__read", map[string]any{"path": padded}), env)
+	if err != nil || !a.PathsUnresolved {
+		t.Errorf("a padded path: unresolved %v, error %v; want an unresolved path", a.PathsUnresolved, err)
+	}
+
+	prose := strings.Repeat("some words ", maxArgStringBytes/10) + "and a/b"
+
+	a, err = Normalise("claude-code", "PreToolUse", claudePayload(t, "mcp__files__read", map[string]any{"text": prose}), env)
+	if err != nil || a.PathsUnresolved {
+		t.Errorf("long prose: unresolved %v, error %v", a.PathsUnresolved, err)
+	}
+}
+
+// A command longer than 64 KiB is cut before it is parsed: parsing it costs the budget of
+// §1 rule 4 and its result is not used.
+func TestNormaliseLongCommandNotParsed(t *testing.T) {
+	env := fakeEnv(normVector{})
+	many := claudePayload(t, "Bash", map[string]any{"command": strings.Repeat("a b; ", maxCommandBytes/5+1)})
+	one := claudePayload(t, "Bash", map[string]any{"command": strings.Repeat("a", maxCommandBytes+1)})
+
+	run := func(p []byte) float64 {
+		return testing.AllocsPerRun(5, func() {
+			if a, err := Normalise("claude-code", "PreToolUse", p, env); err != nil || a.Shell.Truncated == nil {
+				t.Fatalf("a long command: error %v", err)
+			}
+		})
+	}
+
+	if m, o := run(many), run(one); m > 2*o {
+		t.Errorf("a long command of many segments: %v allocations, one word: %v; the command was parsed", m, o)
+	}
+}
+
+// The hosts of a command line are those of the classification table (§7.2) for every program,
+// not only for git and curl: a host rule must see the destination of each of them.
+func TestNormaliseShellHosts(t *testing.T) {
+	t.Parallel()
+
+	unknown := []string{"<unknown>"}
+	v := normVector{}
+	v.FS.Exists = []string{vectorRepo + "/vendor/lib/.git"}
+	tests := []struct {
+		command, class string
+		hosts          []string
+	}{
+		{"wget https://files.example.com/a", "unknown", []string{"files.example.com"}},
+		{"ssh deploy@build.example.com uptime", "", []string{"build.example.com"}},
+		{"scp notes.txt deploy@build.example.com:/srv", "", []string{"build.example.com"}},
+		{"ssh \"$H\"", "", unknown},
+		{"nc -l 4444", "", unknown},
+		{"bash -c 'wget https://files.example.com/a'", "unknown", []string{"files.example.com"}},
+		{"curl https://a.example.com/x; wget https://b.example.com/y", "unknown", []string{"a.example.com", "b.example.com"}},
+		{"curl --url=https://files.example.com/a", "unknown", []string{"files.example.com"}},
+		{"curl -d x=1 https://hooks.slack.com/services/T0/B0", "outbound", []string{"hooks.slack.com"}},
+		{"git fetch origin", "", []string{"github.com"}},
+		{"git push backup main", "publish", unknown},
+		{"cd /tmp/other && git push origin main", "publish", unknown},
+		{"cd /tmp/other && git push https://git.example.com/a.git main", "publish", []string{"git.example.com"}},
+		{"cd src && git push origin main", "publish", []string{"github.com"}},
+		{"cd vendor/lib && git push origin main", "publish", unknown},
+		{"cd \"$D\" && git push origin main", "publish", unknown},
+		{"git -C /tmp/other push origin main", "publish", unknown},
+		{"git -c remote.origin.url=https://git.example.com/a.git push origin", "publish", unknown},
+		{"GIT_DIR=/tmp/other/.git git push origin main", "publish", unknown},
+		{"env GIT_DIR=/tmp/other/.git git push origin main", "publish", unknown},
+		{"ls -la", "unknown", nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": tt.command}), fakeEnv(v))
+			if err != nil {
+				t.Fatalf("Normalise: %v", err)
+			}
+
+			var hosts []string
+			for _, h := range a.Hosts {
+				hosts = append(hosts, h.Host)
+			}
+
+			if !slices.Equal(hosts, tt.hosts) {
+				t.Errorf("hosts = %v, want %v", hosts, tt.hosts)
+			}
+
+			if class := a.Shell.Class; (tt.class != "" && class != tt.class) || class == "read" || class == "local" {
+				t.Errorf("class = %q, want %q and never read or local", class, tt.class)
+			}
+
+			if len(tt.hosts) > 0 && !slices.Contains(a.Shell.Tags, "network") {
+				t.Errorf("tags = %v, want network", a.Shell.Tags)
+			}
+
+			encoded(t, a)
+		})
+	}
+}
+
+// git push goes where the config sends it: pushurl, pushDefault and insteadOf redirect a push
+// that names origin or nothing (§7.2 git_remote), so the host is not that of remote.origin.url.
+func TestNormaliseGitPushDestination(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, config, command, host string }{
+		{"pushurl", vectorConfig + "\tpushurl = https://push.example.com/a.git\n", "git push origin main", "push.example.com"},
+		{"pushDefault", vectorConfig + "[remote \"fork\"]\n\turl = https://fork.example.com/a.git\n[remote]\n\tpushDefault = fork\n", "git push", "fork.example.com"},
+		{"a named remote", vectorConfig + "[remote \"fork\"]\n\turl = https://fork.example.com/a.git\n", "git push fork main", "fork.example.com"},
+		{"insteadOf", vectorConfig + "[url \"https://mirror.example.com/\"]\n\tinsteadOf = git@github.com:\n", "git push origin main", "mirror.example.com"},
+		{"include", vectorConfig + "[include]\n\tpath = other\n", "git push origin main", "<unknown>"},
+		{"no config", "", "git push origin main", "<unknown>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeEnv(normVector{})
+			env.repo = func(string) (Repo, string) {
+				return Repo{Remote: "github.com/acme/app", Root: vectorRepo, Branch: "main"}, tt.config
+			}
+
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": tt.command}), env)
+			if err != nil || len(a.Hosts) != 1 || a.Hosts[0].Host != tt.host {
+				t.Errorf("hosts = %s, error %v; want %s", pretty(a.Hosts), err, tt.host)
+			}
+		})
+	}
+}
+
+// A host is converted to its IDNA A-label (§7.1); one that cannot be converted is unknown.
+func TestNormaliseHostIDNA(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]string{
+		"https://b\u00fccher.example/x":         "xn--bcher-kva.example",
+		"https://B\u00dcCHER.example./x":        "xn--bcher-kva.example",
+		"https://example\u3002com/x":            "example.com",
+		"https://[2001:DB8:0:0:0:0:0:1]:8443/x": "[2001:db8::1]",
+		"https://\u05d0.example/x":              "<unknown>",
+		"https://a_b.example.com/x":             "<unknown>",
+	} {
+		for _, tool := range []string{"WebFetch", "mcp__web__get"} {
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, tool, map[string]any{"url": raw}), fakeEnv(normVector{}))
+			if err != nil || len(a.Hosts) != 1 || a.Hosts[0].Host != want {
+				t.Errorf("%s %+q: hosts = %s, error %v; want %s", tool, raw, pretty(a.Hosts), err, want)
+				continue
+			}
+
+			encoded(t, a)
+		}
+	}
+}
+
+// $PWD in a path is the tracked directory, not the directory the hook started in (§4.2 step 3).
+func TestNormaliseTrackedPWD(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	env.Vars = map[string]string{"PWD": vectorHome + "/src/app"}
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "cd /data && ls > $PWD/out.txt"}), env)
+	if err != nil || len(a.Paths) != 2 || a.Paths[1].Path != "/data/out.txt" {
+		t.Errorf("after cd: paths = %s, error %v; want /data/out.txt", pretty(a.Paths), err)
+	}
+
+	a, err = Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "cd - && ls > $PWD/out.txt"}), env)
+	if err != nil || len(a.Paths) != 0 || !a.PathsUnresolved {
+		t.Errorf("after cd -: paths = %s, unresolved %v, error %v; want an unresolved path", pretty(a.Paths), a.PathsUnresolved, err)
+	}
+
+	if env.Vars["PWD"] != vectorHome+"/src/app" {
+		t.Error("Normalise changed the caller's variables")
 	}
 }

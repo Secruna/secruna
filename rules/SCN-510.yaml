@@ -64,3 +64,4 @@ tests:
   - { case: tn-2-emoji-joiner, kind: true_negative, description: "A zero-width joiner inside an emoji sequence is no finding" }
   - { case: tn-3-no-flag, kind: true_negative, description: "Without --mcp-introspect the rule is not assessed (requires_flag)" }
   - { case: tn-4-schema-too-deep, kind: true_negative, description: "An inputSchema nested deeper than the model reads is not assessed, never no finding" }
+  - { case: tn-5-lookalike-characters, kind: true_negative, description: "A soft hyphen, a no-break space and an Arabic letter just below the byte-order mark are no finding" }

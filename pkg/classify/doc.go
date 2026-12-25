@@ -59,7 +59,10 @@
 //
 // A parse failure or an exceeded limit is returned as an error or as class unknown, never as an
 // empty result that reads as "nothing dangerous"; Scan lowers the confidence of the affected
-// findings (scan-engine §3.1 rule 5). The limits of guard-classification §11 (PR-22) that
+// findings (scan-engine §3.1 rule 5). The facts of Facts are recognised shapes, not a proof
+// of safety: a command that parses but whose shape is not known (another downloader,
+// decoder or interpreter spelling) gets no fact, so a result without facts means "no known
+// shape", not "nothing dangerous". The limits of guard-classification §11 (PR-22) that
 // concern this package:
 //
 //   - classification is a heuristic over command text; an obfuscated command is at best

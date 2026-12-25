@@ -1,4 +1,4 @@
 functions:
   - name: auth.device_lookup
-    note: Maps one device key hash to its organisation; reviewed for the fixture.
+    note: Maps one device key hash to its organisation; bound by TestDeviceLookup.
     sha256: [c7c29af8008b15b806f9604a70cab7f612f59efe9fd1dc974cc0b4c5c3f1fbd9]

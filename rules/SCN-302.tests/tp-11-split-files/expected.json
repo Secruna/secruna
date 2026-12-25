@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/dev.config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "value": "danger-full-access",
+      "profile": "dev",
+      "severity_modifiers": []
+    }
+  }
+]

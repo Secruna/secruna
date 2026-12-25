@@ -1,1 +1,1 @@
-{"version": 1, "approvalMode": "allowlist"}
+{"version": 1, "authInfo": {"email": "bob@example.com", "teamName": "acme"}, "model": {"modelId": "m-1"}, "approvalMode": "allowlist"}

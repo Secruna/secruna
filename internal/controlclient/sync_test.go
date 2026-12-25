@@ -49,6 +49,9 @@ type eventsControl struct {
 	gaps     int
 	batches  []seenBatch
 	states   [][]byte
+	// ack and stateAnswer, when set, replace the body of a 200 to the n-th batch (nil keeps it) and to a report.
+	ack         func(n int) []byte
+	stateAnswer []byte
 }
 
 type seenBatch struct {
@@ -78,6 +81,9 @@ func (c *eventsControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 304, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil)), Request: r}, nil
 	case "/v1/device/state":
 		c.states = append(c.states, body)
+		if c.stateAnswer != nil {
+			return respond(200, json.RawMessage(c.stateAnswer))
+		}
 		return respond(200, map[string]any{"received_at": "2026-11-22T14:31:07.620Z", "min_guard_version": "0.1.0", "outdated": false, "revoked": false, "server_time": "2026-11-22T14:31:07.620Z"})
 	case "/v1/device/events":
 	default:
@@ -107,7 +113,16 @@ func (c *eventsControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fault
 	}
 	if status != 200 {
-		return respond(status, map[string]string{"code": "events.rejected"})
+		code := "events.rejected"
+		if status == http.StatusForbidden {
+			code = "device.revoked"
+		}
+		return respond(status, map[string]string{"code": code})
+	}
+	if c.ack != nil {
+		if raw := c.ack(len(c.batches) - 1); raw != nil {
+			return respond(200, json.RawMessage(raw))
+		}
 	}
 	chainStatus := "continuous"
 	if len(b.Gaps) > 0 {
@@ -237,20 +252,19 @@ func (h *uploadHome) appendRecord(rec event.Record) {
 	}
 }
 
-// fillers writes a fresh log of n chained guard.error records from ts, one millisecond apart, whose
-// stored lines are about size bytes, with its head, in one write (faster than n appends).
-func (h *uploadHome) fillers(ts time.Time, n, size int) {
+// fillers writes a fresh log of n guard.error records at ts, whose stored lines are about size bytes, with its
+// head, and returns the size of each line, newline included. Only the first two records and the last are sealed;
+// the others repeat the second under their own seq, so the log suits a test that reads and measures it, not one
+// that verifies its chain.
+func (h *uploadHome) fillers(ts time.Time, n, size int) []int64 {
 	h.t.Helper()
-	a, err := chain.NewAppender(chain.EventLog(), chain.GenesisLink())
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	var last time.Time
-	for i := range n {
-		last = ts.Add(time.Duration(i) * time.Millisecond)
-		env := h.env(last, "")
-		env.FirstOfFile, env.ChainID, env.OS = i == 0, uploadChain, "linux"
+	seal := func(prev chain.Link) ([]byte, chain.Link) {
+		a, err := chain.NewAppender(chain.EventLog(), prev)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		env := h.env(ts, "")
+		env.FirstOfFile, env.ChainID, env.OS = prev.Seq == 0, uploadChain, "linux"
 		rec, err := event.NewError(env, schema.EventError{Code: "test.filler"})
 		if err != nil {
 			h.t.Fatal(err)
@@ -260,13 +274,37 @@ func (h *uploadHome) fillers(ts time.Time, n, size int) {
 		if err != nil {
 			h.t.Fatal(err)
 		}
-		buf.Write(append(line, '\n'))
+		return append(line, '\n'), a.Head()
+	}
+	first, link := seal(chain.GenesisLink())
+	second, link := seal(link)
+	before, after, ok := bytes.Cut(second, []byte(`"seq":2,`))
+	if !ok {
+		h.t.Fatal("fixture: the sealed record names no seq")
+	}
+	last, link := seal(chain.Link{Seq: int64(n - 1), Hash: link.Hash})
+	var buf bytes.Buffer
+	sizes := make([]int64, 0, n)
+	for seq := 1; seq <= n; seq++ {
+		start := buf.Len()
+		switch seq {
+		case 1:
+			buf.Write(first)
+		case n:
+			buf.Write(last)
+		default:
+			buf.Write(before)
+			fmt.Fprintf(&buf, `"seq":%d,`, seq)
+			buf.Write(after)
+		}
+		sizes = append(sizes, int64(buf.Len()-start))
 	}
 	file := ts.Format("2006-01-02") + ".jsonl"
-	head := mustJSON(h.t, map[string]any{"chain_id": uploadChain, "seq": a.Head().Seq, "hash": a.Head().Hash, "file": file, "offset_end": buf.Len(), "ts": last.Format(syncStamp)})
+	head := mustJSON(h.t, map[string]any{"chain_id": uploadChain, "seq": link.Seq, "hash": link.Hash, "file": file, "offset_end": buf.Len(), "ts": ts.Format(syncStamp)})
 	if os.WriteFile(filepath.Join(h.home, "events", file), buf.Bytes(), 0o600) != nil || os.WriteFile(filepath.Join(h.home, "state", "chain-head.json"), head, 0o600) != nil {
 		h.t.Fatal("write the fixture log")
 	}
+	return sizes
 }
 
 func (h *uploadHome) run(reason string, now time.Time) error {
@@ -383,11 +421,10 @@ func TestUploadSizeCap(t *testing.T) {
 	h := newUploadHome(t, "")
 	h.control.answer = func(int, EventUpload) (int, error, bool) { return 503, nil, false }
 	now := epoch().Add(24 * time.Hour)
-	h.fillers(now.Add(-time.Hour), 3900, 16000) // 3,900 lines of about 16,000 bytes
-	all := h.records()
+	sizes := h.fillers(now.Add(-time.Hour), 3900, 16000) // 3,900 lines of about 16,000 bytes
 	var total int64
-	for _, r := range all {
-		total += r.Size
+	for _, size := range sizes {
+		total += size
 	}
 	if total <= 60_000_000 {
 		t.Fatalf("fixture holds %d bytes, want more than 60 MB", total)
@@ -400,10 +437,10 @@ func TestUploadSizeCap(t *testing.T) {
 		t.Fatalf("gap records = %+v, want one queue_size gap from seq 1", gaps)
 	}
 	var rest int64
-	for _, r := range all[gaps[0].ToSeq:] {
-		rest += r.Size
+	for _, size := range sizes[gaps[0].ToSeq:] {
+		rest += size
 	}
-	if rest > 52_428_800 || rest+all[gaps[0].ToSeq-1].Size <= 52_428_800 {
+	if rest > 52_428_800 || rest+sizes[gaps[0].ToSeq-1] <= 52_428_800 {
 		t.Errorf("remaining %d bytes; want at most 52,428,800 with one more record above it", rest)
 	}
 	if *gaps[0].Bytes != total-rest {
@@ -518,6 +555,178 @@ func TestUpload413HalvesBatch(t *testing.T) {
 	}
 	if diff := cmp.Diff(seqRange(1, 300), h.control.seqs); diff != "" || h.uploaded() != 300 {
 		t.Errorf("stored (-want +got):\n%s; uploaded_through_seq %d", diff, h.uploaded())
+	}
+}
+
+// TestUpload413SingleRecord: a 413 to a batch of one record cannot be halved further: the run ends with
+// back-off and a guard.error, the cursor stays, and the next run sends the same batch under the same key.
+func TestUpload413SingleRecord(t *testing.T) {
+	h := newUploadHome(t, "")
+	h.decision(epoch(), "", "interactive", "default", "")
+	h.decision(epoch().Add(time.Second), "", "interactive", "default", "")
+	h.control.answer = func(int, EventUpload) (int, error, bool) { return http.StatusRequestEntityTooLarge, nil, false }
+	if err := h.run("timer", epoch().Add(time.Hour)); err == nil {
+		t.Fatal("Sync with every batch refused as too large: no error")
+	}
+	if s := h.state(); s.Uploaded != 0 || s.Backoff.Failures != 1 || s.LastError == nil || *s.LastError != "sync.http_413" {
+		t.Errorf("sync.json = %+v; want cursor 0, one failure, sync.http_413", s)
+	}
+	recs := h.records()
+	var last schema.Event
+	if err := json.Unmarshal(recs[len(recs)-1].Line, &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 3 || last.Error == nil || last.Error.Code != "sync.http_413" {
+		t.Errorf("log: %d records, the last of type %s; want a third, guard.error sync.http_413", len(recs), last.Type)
+	}
+	h.control.answer = nil
+	if err := h.run("manual", epoch().Add(2*time.Hour)); err != nil {
+		t.Fatalf("Sync once Control accepts: %v", err)
+	}
+	b := h.control.seen()
+	var sizes []int
+	for _, s := range b {
+		sizes = append(sizes, s.records)
+	}
+	if diff := cmp.Diff([]int{2, 1, 1, 2}, sizes); diff != "" {
+		t.Fatalf("batch sizes (-want +got):\n%s", diff)
+	}
+	if b[1].key != b[2].key || b[0].key == b[1].key {
+		t.Errorf("keys %q, %q, %q; want a new key after halving and the same key on retry", b[0].key, b[1].key, b[2].key)
+	}
+	if diff := cmp.Diff(seqRange(1, 3), h.control.seqs); diff != "" || h.uploaded() != 3 {
+		t.Errorf("stored (-want +got):\n%s; uploaded_through_seq %d", diff, h.uploaded())
+	}
+}
+
+// TestUploadRevoked: a 403 device.revoked during the upload stops the run: the cursor keeps the batches
+// acknowledged before, no state report follows, and no later run contacts Control (§14.3).
+func TestUploadRevoked(t *testing.T) {
+	h := newUploadHome(t, "")
+	h.report = func(context.Context) (DeviceState, error) { return DeviceState{SyncTimer: "declined"}, nil }
+	for i := range 4 {
+		h.decision(epoch().Add(time.Duration(i)*time.Second), "", "interactive", "default", "")
+	}
+	statuses := []int{http.StatusRequestEntityTooLarge, http.StatusOK, http.StatusForbidden}
+	h.control.answer = func(n int, _ EventUpload) (int, error, bool) { return statuses[n], nil, true }
+	if err := h.run("timer", epoch().Add(time.Hour)); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("Sync = %v, want ErrRevoked", err)
+	}
+	if s := h.state(); s.Uploaded != 2 || s.Backoff.Failures != 0 || s.LastError == nil || *s.LastError != "sync.revoked" {
+		t.Errorf("sync.json = %+v; want cursor 2, no back-off, sync.revoked", s)
+	}
+	h.checkRevoked(3, 0)
+}
+
+// checkRevoked checks that the revocation is recorded, that Control saw the given numbers of batches and
+// reports, and that a further manual run sends nothing.
+func (h *uploadHome) checkRevoked(batches, reports int) {
+	h.t.Helper()
+	var device struct {
+		RevokedAt string `json:"revoked_at"`
+	}
+	if err := json.Unmarshal(h.file("control/device.json"), &device); err != nil || device.RevokedAt == "" {
+		h.t.Errorf("device.json: revoked_at %q, %v; want the time of the revocation", device.RevokedAt, err)
+	}
+	if err := h.run("manual", h.now.Add(time.Hour)); !errors.Is(err, ErrRevoked) {
+		h.t.Errorf("Sync of a revoked device = %v, want ErrRevoked", err)
+	}
+	if b, s := len(h.control.seen()), len(h.control.states); b != batches || s != reports {
+		h.t.Errorf("Control saw %d batches and %d state reports, want %d and %d", b, s, batches, reports)
+	}
+}
+
+// TestUploadUnacknowledged: a 200 that does not acknowledge the whole batch is a failure: the cursor stays, the
+// run ends with back-off, and the next run sends the batch again under the same key.
+func TestUploadUnacknowledged(t *testing.T) {
+	for name, body := range map[string]string{
+		"short":         `{"acknowledged_through_seq":2,"acknowledged_through_hash":""}`,
+		"absent":        `{"accepted":3}`,
+		"null":          `{"acknowledged_through_seq":null}`,
+		"not a number":  `{"acknowledged_through_seq":"3"}`,
+		"not an object": `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newUploadHome(t, "")
+			for i := range 3 {
+				h.decision(epoch().Add(time.Duration(i)*time.Second), "", "interactive", "default", "")
+			}
+			h.control.ack = func(n int) []byte {
+				if n == 0 {
+					return []byte(body)
+				}
+				return nil
+			}
+			if err := h.run("timer", epoch().Add(time.Hour)); err == nil {
+				t.Fatal("Sync without an acknowledgement of the batch: no error")
+			}
+			if s := h.state(); s.Uploaded != 0 || s.Backoff.Failures != 1 || s.LastError == nil || *s.LastError != "sync.events_response" {
+				t.Errorf("sync.json = %+v; want cursor 0, one failure, sync.events_response", s)
+			}
+			if err := h.run("manual", epoch().Add(2*time.Hour)); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if b := h.control.seen(); len(b) != 2 || b[0].key != b[1].key || b[1].dup != 3 || h.uploaded() != 3 {
+				t.Errorf("%d batches, uploaded_through_seq %d; want the batch again under its key and 3", len(b), h.uploaded())
+			}
+		})
+	}
+}
+
+// TestUploadRetentionGap: records that retention deleted before they were sent are declared as one gap, which
+// stays declared until a batch is acknowledged, so the server records a gap and no break.
+func TestUploadRetentionGap(t *testing.T) {
+	h := newUploadHome(t, "")
+	lg, err := eventlog.Open(eventlog.Config{Home: h.home, ChainID: uploadChain, OS: "linux", Version: "0.1.0", RetentionDays: 2, Now: func() time.Time { return h.now }, NewID: h.newID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.log = lg
+	const day = 24 * time.Hour
+	h.decision(epoch(), "", "interactive", "default", "")
+	h.decision(epoch().Add(time.Hour), "", "interactive", "default", "")
+	if err := h.run("timer", epoch().Add(2*time.Hour)); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	h.decision(epoch().Add(3*time.Hour), "", "interactive", "default", "") // seq 3, pruned
+	h.decision(epoch().Add(day), "", "interactive", "default", "")         // seq 4, pruned
+	h.decision(epoch().Add(4*day), "", "interactive", "default", "")       // seq 5
+	h.now = epoch().Add(4*day + time.Hour)
+	if files, err := h.log.Prune(t.Context()); err != nil || len(files) != 2 {
+		t.Fatalf("Prune deleted %v, %v; want two daily files", files, err)
+	}
+	left := h.records()
+	if len(left) != 1 || left[0].Seq != 5 {
+		t.Fatalf("fixture: %d records left, want seq 5 only", len(left))
+	}
+	h.control.answer = func(n int, _ EventUpload) (int, error, bool) {
+		if n == 1 {
+			return http.StatusServiceUnavailable, nil, false
+		}
+		return http.StatusOK, nil, true
+	}
+	if err := h.run("timer", h.now); err == nil {
+		t.Fatal("Sync with Control answering 503: no error")
+	}
+	if err := h.run("manual", h.now.Add(time.Hour)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	b := h.control.seen()
+	if len(b) != 3 {
+		t.Fatalf("%d batches, want 3", len(b))
+	}
+	want := []batchGap{{FromSeq: 3, ToSeq: 4, Count: 2, LastHash: left[0].PrevHash, Reason: "retention"}}
+	for _, s := range b[1:] {
+		var sent EventUpload
+		if err := json.Unmarshal(s.body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, sent.Gaps); diff != "" {
+			t.Errorf("declared gaps (-want +got):\n%s", diff)
+		}
+	}
+	if c := h.control; c.gaps != 1 || c.breaks != 0 || h.uploaded() != 5 {
+		t.Errorf("server: %d gaps, %d breaks; uploaded_through_seq %d; want 1, 0, 5", c.gaps, c.breaks, h.uploaded())
 	}
 }
 
@@ -806,6 +1015,44 @@ func TestDeviceStateReport(t *testing.T) {
 	h.decision(now.Add(17*time.Minute), "", "interactive", "bypassPermissions", "")
 	if err := h.run("timer", now.Add(18*time.Minute)); err != nil || len(h.control.states) != 3 {
 		t.Errorf("after a change: %d reports, %v; want a new report", len(h.control.states), err)
+	}
+}
+
+// TestDeviceStateAnswer: revoked in the answer to a state report stops the device as 403 device.revoked does;
+// an answer that does not say whether the device is revoked is a failure, and the report is sent again. outdated
+// changes nothing: the minimum version in force is the one of the signed membership.
+func TestDeviceStateAnswer(t *testing.T) {
+	for _, tc := range []struct{ name, answer, lastError string }{
+		{"in force", `{"min_guard_version":"0.1.0","outdated":false,"revoked":false}`, ""},
+		{"outdated", `{"min_guard_version":"9.0.0","outdated":true,"revoked":false}`, ""},
+		{"revoked", `{"min_guard_version":"0.1.0","outdated":false,"revoked":true}`, "sync.revoked"},
+		{"revoked absent", `{"min_guard_version":"0.1.0","outdated":false}`, "sync.state_response"},
+		{"revoked null", `{"revoked":null}`, "sync.state_response"},
+		{"revoked not a boolean", `{"revoked":"no"}`, "sync.state_response"},
+		{"not an object", `[]`, "sync.state_response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUploadHome(t, "")
+			h.report = func(context.Context) (DeviceState, error) { return DeviceState{SyncTimer: "declined"}, nil }
+			h.control.stateAnswer = []byte(tc.answer)
+			err := h.run("timer", epoch())
+			if (err == nil) != (tc.lastError == "") || errors.Is(err, ErrRevoked) != (tc.lastError == "sync.revoked") {
+				t.Fatalf("Sync = %v, want last_error %q", err, tc.lastError)
+			}
+			s := h.state()
+			if got := s.LastError; (got == nil) != (tc.lastError == "") || (got != nil && *got != tc.lastError) {
+				t.Errorf("sync.json = %+v, want last_error %q", s, tc.lastError)
+			}
+			switch tc.lastError {
+			case "sync.revoked":
+				h.checkRevoked(0, 1)
+			case "sync.state_response":
+				h.control.stateAnswer = nil
+				if err := h.run("manual", epoch().Add(time.Minute)); err != nil || s.Backoff.Failures != 1 || len(h.control.states) != 2 {
+					t.Errorf("retry: %v, %d failures before it, %d reports; want nil, 1, 2", err, s.Backoff.Failures, len(h.control.states))
+				}
+			}
+		})
 	}
 }
 

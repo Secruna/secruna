@@ -39,7 +39,9 @@ func cursorRows() []Row {
 		{
 			Client: cur, Scope: FindingUser, Base: BaseCursorCLI, Path: same("cli-config.json"), Format: json, Parser: jsonc,
 			Nodes: nodesSettings,
-			// The other keys hold account identity (§2.2.2).
+			// The other keys hold account identity (§2.2.2). The model reads
+			// a row with Keys through the allow-list reader (§2.9), whatever
+			// its Parser, so their values are never stored.
 			Keys: []string{"version", "permissions", "approvalMode", "sandbox"},
 		},
 		home(FindingManaged, "managed/team_*/hooks/*.json", nodesHooks),
@@ -86,7 +88,8 @@ func cursorAlsoReads() []string {
 
 // withCursorAlsoReadBy marks the Claude Code rows of cursorAlsoReads as also
 // read by Cursor, so that such a file is read once and its findings carry
-// also_read_by ["cursor"].
+// also_read_by ["cursor"]. The mark does not depend on a .cursor/ directory:
+// Cursor loads these hooks from any repository.
 func withCursorAlsoReadBy(rows []Row) []Row {
 	for i, r := range rows {
 		if r.Client == "claude-code" && r.Base == BaseRepo && slices.Contains(cursorAlsoReads(), r.Path.Linux) {

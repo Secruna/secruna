@@ -1,0 +1,60 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "value": "danger-full-access",
+      "profile": null,
+      "scope": "user",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/config.toml",
+      "start_line": 5
+    },
+    "evidence": {
+      "branch": "network-access",
+      "value": true,
+      "allowed_domains_present": false,
+      "profile": null,
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "low",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.codex/net.config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "network-access",
+      "value": true,
+      "allowed_domains_present": true,
+      "profile": "net",
+      "severity_modifiers": [
+        {
+          "modifier": "case:allowed-domains",
+          "from": "medium",
+          "to": "low",
+          "note": "network_proxy.allowed_domains restricts the destinations."
+        }
+      ]
+    }
+  }
+]

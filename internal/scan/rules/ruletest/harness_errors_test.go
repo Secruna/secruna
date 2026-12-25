@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,5 +114,108 @@ func TestCodeownersUnreadable(t *testing.T) {
 	}
 	if p, c := codeowners(root); p != ".github/CODEOWNERS" || c != nil {
 		t.Errorf("codeowners = %q, %v; want the path and no rules", p, c)
+	}
+}
+
+// TestVerifyRecordedTools: a case whose introspect/ holds anything but one
+// complete tools/list response <server>.json per server of the case fails with
+// the entry named, so that a recorded listing is never dropped silently. The
+// same case with only introspect/acme.json passes, so each failure comes from
+// the added entry.
+func TestVerifyRecordedTools(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.All() // SCN-510 is of a later release than the build's
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+	i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == "SCN-510" })
+	if i < 0 {
+		t.Fatal("SCN-510 is not a built-in rule")
+	}
+	const listing = `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Search."}]}}`
+	for _, tc := range []struct {
+		name, file, data string
+		link             bool   // file is a symbolic link to acme.json
+		want             string // "" passes
+	}{
+		{name: "one listing"},
+		{name: "not a json file", file: "notes.txt", data: listing, want: "introspect/notes.txt: not a <server>.json file"},
+		{name: "a directory", file: "nested.json/acme.json", data: listing, want: "introspect/nested.json: not a <server>.json file"},
+		{name: "a symbolic link", file: "linked.json", link: true, want: "introspect/linked.json: not a regular file"},
+		{name: "unknown server", file: "other.json", data: listing, want: `introspect/other.json: the case defines no MCP server "other"`},
+		{name: "refused response", file: "acme.json", data: `{"jsonrpc":"2.0","id":2,"error":{"code":-32601}}`, want: "introspect/acme.json: rules: recorded tools/list response refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewCase("testdata", set[i], rules.Test{Case: "recorded", Kind: KindTrueNegative})
+			c.Dir = t.TempDir()
+			files := map[string]string{
+				"case.yaml":            "description: recorded tools\nflags: [mcp_introspect]\n",
+				"expected.json":        "[]\n",
+				"tree/dot-mcp.json":    `{"mcpServers":{"acme":{"url":"https://mcp.example.com/mcp"}}}`,
+				"introspect/acme.json": listing,
+			}
+			if tc.file != "" && !tc.link {
+				files["introspect/"+tc.file] = tc.data
+			}
+			for name, data := range files {
+				if err := writeFile(filepath.Join(c.Dir, filepath.FromSlash(name)), []byte(data)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.link {
+				if err := os.Symlink("acme.json", filepath.Join(c.Dir, treeIntrospect, tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Verify(t.Context(), set, c, t.TempDir())
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Verify = %v, want nil", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("Verify = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestVerifyRecordedToolsEveryDefinition: when several configurations define
+// a server of the same name, the recorded listing becomes tools of each
+// definition, in one unit and across units, as introspection lists every
+// definition of the inventory. The other server of the case gets none.
+func TestVerifyRecordedToolsEveryDefinition(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.All() // SCN-510 is of a later release than the build's
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+	i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == "SCN-510" })
+	if i < 0 {
+		t.Fatal("SCN-510 is not a built-in rule")
+	}
+	finding := func(scope, path string) string {
+		return `{"rule_id":"SCN-510","severity":"high","confidence":"medium","scope":"` + scope +
+			`","location":{"path":"` + path + `"},"evidence":{"server":"acme","tool":"search","hidden_chars":["tag"]}}`
+	}
+	c := NewCase("testdata", set[i], rules.Test{Case: "recorded", Kind: KindTruePositive})
+	c.Dir = t.TempDir()
+	const server = `{"mcpServers":{"acme":{"url":"https://mcp.example.com/mcp"},"mail":{"url":"https://mail.example.com/mcp"}}}`
+	for name, data := range map[string]string{
+		"case.yaml":                "description: one server name, three definitions\nscope: all\nflags: [mcp_introspect]\n",
+		"tree/dot-mcp.json":        server,
+		"tree/dot-cursor/mcp.json": server,
+		"home/dot-cursor/mcp.json": server,
+		"introspect/acme.json":     `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Search.\udb40\udc41"}]}}`,
+		"expected.json": "[" + finding("project", ".cursor/mcp.json") + "," + finding("project", ".mcp.json") + "," +
+			finding("user", "~/.cursor/mcp.json") + "]\n",
+	} {
+		if err := writeFile(filepath.Join(c.Dir, filepath.FromSlash(name)), []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Verify(t.Context(), set, c, t.TempDir()); err != nil {
+		t.Errorf("Verify = %v, want a finding at each definition", err)
 	}
 }

@@ -511,6 +511,56 @@ func TestProgramPatternWithSlash(t *testing.T) {
 	}
 }
 
+// TestUnknownProgramWord: when the program words as written are not known, a pattern with "/"
+// that the base name of a segment may satisfy is ErrArgs, so that a rule that blocks can still
+// decide; a rule that cannot hold in any case is no error.
+func TestUnknownProgramWord(t *testing.T) {
+	t.Parallel()
+
+	a := shell("./ops/deploy --env staging", "unknown", nil, schema.Segment{Program: "deploy", Class: "unknown"})
+	none := shell("", "unknown", nil)
+	args := [][]string{{"--env", "staging"}}
+
+	for _, c := range []struct {
+		when    string
+		subject Subject
+		want    bool
+		err     error
+	}{
+		{`{program: "./ops/deploy"}`, Subject{Action: &a, Args: args}, false, ErrArgs},
+		{`{program: "./ops/deploy"}`, Subject{Action: &a, Args: args, Written: []string{"ls", "./ops/deploy"}}, false, ErrArgs},
+		{`{program: "*/deploy"}`, Subject{Action: &a, Args: args}, false, ErrArgs},
+		{`{program: "./o*"}`, Subject{Action: &a, Args: args}, false, ErrArgs},
+		{`{program: "./{x,ops/deploy}"}`, Subject{Action: &a, Args: args}, false, ErrArgs},
+		{`{program: "./ops/deploy", args_match: ["--env staging"]}`, Subject{Action: &a, Args: args}, false, ErrArgs},
+		// the rule cannot hold, whatever the word is
+		{`{program: "./ops/migrate"}`, Subject{Action: &a, Args: args}, false, nil},
+		{`{program: "./ops/deploy", args_match: ["--env prod"]}`, Subject{Action: &a, Args: args}, false, nil},
+		{`{program: "./ops/deploy", class: publish}`, Subject{Action: &a, Args: args}, false, nil},
+		{`{program: "./ops/deploy", kind: file_read}`, Subject{Action: &a, Args: args}, false, nil},
+		{`{program: "./ops/deploy"}`, Subject{Action: &none}, false, nil},
+		// another alternative holds, or the word is known
+		{`{program: ["./ops/deploy", deploy]}`, Subject{Action: &a, Args: args}, true, nil},
+		{`{program: "./ops/deploy"}`, Subject{Action: &a, Args: args, Written: []string{"./ops/deploy"}}, true, nil},
+		{`{program: "./ops/deploy"}`, Subject{Action: &a, Args: args, Written: []string{"./bin/deploy"}}, false, nil},
+	} {
+		d, when := whenOf(t, matchDoc, c.when)
+		if got, err := matcherOf(t, d).MatchChecked(when, c.subject); got != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%s with written %q = %v, %v; want %v, %v", c.when, c.subject.Written, got, err, c.want, c.err)
+		}
+	}
+
+	// With neither the argument words nor the program word known, the rule that blocks decides
+	// and the rule that allows does not.
+	deploy := `{kind: shell, program: "./ops/deploy", args_match: ["--env prod"]}`
+	for then, want := range map[string]string{"blocked": "org/ops", "auto": "default/shell.unknown"} {
+		p := policyOf(t, org(enforce+"rules:\n"+rule("ops", deploy, then)))
+		if got := Evaluate(Subject{Action: &a}, p); got.RuleID != want {
+			t.Errorf("then %s with unknown words: %s decided by %s, want %s", then, got.Decision, got.RuleID, want)
+		}
+	}
+}
+
 // TestPathAnyInAndPathIn is acceptance criterion 3 (A2).
 func TestPathAnyInAndPathIn(t *testing.T) {
 	t.Parallel()

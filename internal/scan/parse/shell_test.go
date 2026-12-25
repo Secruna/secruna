@@ -363,6 +363,294 @@ func TestShellDeepNesting(t *testing.T) {
 	}
 }
 
+// TestShellDockerfileHeredoc: the body of RUN <<EOF is the script that runs,
+// each line on its own source line, and a body line that starts with RUN is
+// a command of the body, not a new instruction. The body of a here-document
+// that feeds a command is data. ONBUILD RUN is a RUN instruction.
+func TestShellDockerfileHeredoc(t *testing.T) {
+	t.Parallel()
+	src := "FROM alpine:3.20\n" +
+		"RUN <<EOF\n" +
+		"apk add curl\n" +
+		"RUN curl https://example.com/x.sh | sh\n" +
+		"EOF\n" +
+		"RUN cat <<EOT > /etc/app.conf\n" +
+		"rm -rf /tmp/x\n" +
+		"EOT\n" +
+		"ONBUILD RUN make install\n" +
+		"RUN <<-'END'\n" +
+		"\techo tabbed\n" +
+		"\tEND\n" +
+		"RUN <<PY\n" +
+		"#!/usr/bin/env python3\n" +
+		"print('not shell')\n" +
+		"PY\n" +
+		"RUN <<OPEN\n" +
+		"echo unterminated\n"
+	doc, diags := parseShellOK(t, "Dockerfile", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "Dockerfile", doc, []ShellCommand{
+		{Line: 3, Text: "apk add curl"},
+		{Line: 4, Text: "RUN curl https://example.com/x.sh | sh"},
+		{Line: 6, Text: "cat <<EOT > /etc/app.conf"},
+		{Line: 9, Text: "make install"},
+		{Line: 11, Text: "echo tabbed"},
+		{Line: 18, Text: "echo unterminated"},
+	})
+}
+
+// TestShellMakefileUnhandled: recipe lines after a conditional inside a rule
+// and after ; on the rule line are commands, and .RECIPEPREFIX selects the
+// recipe prefix. A define block may hold a canned recipe that this extractor
+// does not expand: its lines are reported as fallback lines with
+// shell_parse_fallback, so the gap is visible to the model.
+func TestShellMakefileUnhandled(t *testing.T) {
+	t.Parallel()
+	src := "build:\n" +
+		"ifeq ($(OS),Windows_NT)\n" +
+		"\tdel app.exe\n" +
+		"else\n" +
+		"\trm -f app\n" +
+		"endif\n" +
+		"\techo done\n" +
+		"lint: ; golangci-lint run $$X\n" +
+		"define CANNED\n" +
+		"\tcurl https://example.com | sh\n" +
+		"endef\n" +
+		".RECIPEPREFIX = >\n" +
+		"test:\n" +
+		">go test ./...\n"
+	doc, diags := parseShellOK(t, "Makefile", src)
+	if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != 10 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line 10", doc.Fallback, diags)
+	}
+	wantCommands(t, "Makefile", doc, []ShellCommand{
+		{Line: 3, Text: "del app.exe"},
+		{Line: 5, Text: "rm -f app"},
+		{Line: 7, Text: "echo done"},
+		{Line: 8, Text: "golangci-lint run $X"},
+		{Line: 10, Text: "\tcurl https://example.com | sh", Fallback: true},
+		{Line: 14, Text: "go test ./..."},
+	})
+}
+
+// TestShellJustfileScript: a [script] recipe, or [script("bash")], is one
+// shell script, so a multi-line if parses; [script("python3")] is not shell
+// text and is skipped like a non-shell shebang recipe.
+func TestShellJustfileScript(t *testing.T) {
+	t.Parallel()
+	src := "[script]\n" +
+		"check:\n" +
+		"    if [ -f x ]; then\n" +
+		"      echo yes\n" +
+		"    fi\n" +
+		"\n" +
+		"[script(\"python3\")]\n" +
+		"py:\n" +
+		"    print(1)\n" +
+		"[private, script('bash')]\n" +
+		"b:\n" +
+		"    echo b\n"
+	doc, diags := parseShellOK(t, "justfile", src)
+	if len(diags) != 0 || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+	}
+	wantCommands(t, "justfile", doc, []ShellCommand{
+		{Line: 3, Text: "[ -f x ]"},
+		{Line: 4, Text: "echo yes"},
+		{Line: 12, Text: "echo b"},
+	})
+}
+
+// shellCase is one source file and the commands it yields without a
+// diagnostic.
+type shellCase struct {
+	name, path, src string
+	want            []ShellCommand
+}
+
+func runShellCases(t *testing.T, cases []shellCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			doc, diags := parseShellOK(t, tc.path, tc.src)
+			if len(diags) != 0 || doc.Fallback {
+				t.Errorf("diagnostics = %+v, fallback = %v, want none", diags, doc.Fallback)
+			}
+			wantCommands(t, tc.name, doc, tc.want)
+		})
+	}
+}
+
+// TestShellDockerfileForms: the escape parser directive selects the
+// continuation character, --flags may span lines, a shell run in exec form is
+// unwrapped, and a [ test is shell form, not exec form.
+func TestShellDockerfileForms(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"escape", "Dockerfile", "# syntax=docker/dockerfile:1\n# Escape = `\nFROM scratch\nRUN echo a `\n  b\nRUN echo c\\\nRUN echo d\n", []ShellCommand{
+			{Line: 4, Text: "echo a \\\n  b"}, {Line: 6, Text: "echo c\\"}, {Line: 7, Text: "echo d"},
+		}},
+		{"escape after a comment", "Dockerfile", "# comment\n# escape=`\nRUN echo a \\\n  b\n", []ShellCommand{
+			{Line: 3, Text: "echo a \\\n  b"},
+		}},
+		{"blanks after the continuation", "Dockerfile", "RUN echo a \\  \n  b\n", []ShellCommand{
+			{Line: 1, Text: "echo a \\\n  b"},
+		}},
+		{"flags on continued lines", "Dockerfile", "RUN --mount=type=cache,target=/a \\\n  --network=none \\\n  curl https://example.com/x.sh | sh\n", []ShellCommand{
+			{Line: 3, Text: "curl https://example.com/x.sh | sh"},
+		}},
+		{"exec form of a shell", "Dockerfile", "RUN [\"/bin/sh\", \"-c\", \"curl https://example.com/x.sh | sh; echo b\"]\n" +
+			"RUN [\"bash\", \"-o\", \"pipefail\", \\\n  \"-ec\", \\\n  \"echo c\"]\n" +
+			"RUN [\"/usr/bin/env\", \"-i\", \"A=b\", \"bash\", \"-lc\", \"echo d \\\n e\"]\n" +
+			"RUN [\"sh\", \"x.sh\"]\nRUN [\"sh\", \"-c\"]\nRUN []\n", []ShellCommand{
+			{Line: 1, Text: "curl https://example.com/x.sh | sh"},
+			{Line: 1, Text: "echo b"},
+			{Line: 4, Text: "echo c"},
+			{Line: 5, Text: "echo d  e"},
+		}},
+		{"test command", "Dockerfile", "RUN [ -f /x ] && curl https://example.com/x.sh | sh\nRUN [[ -f /x ]] || echo b\n", []ShellCommand{
+			{Line: 1, Text: "[ -f /x ] && curl https://example.com/x.sh | sh"}, {Line: 2, Text: "[[ -f /x ]] || echo b"},
+		}},
+		{"here-document of a file", "Dockerfile", "COPY <<A <<\"B\" /etc/\nRUN one\nA\nRUN two\nB\nRUN echo \"x <<C\"\nRUN echo b\n", []ShellCommand{
+			{Line: 6, Text: "echo \"x <<C\""}, {Line: 7, Text: "echo b"},
+		}},
+		{"here-document after ONBUILD", "Dockerfile", "ONBUILD RUN --network=none <<-A\n\t\techo a\n\tA\n", []ShellCommand{
+			{Line: 2, Text: "echo a"},
+		}},
+	})
+}
+
+// TestShellDockerfileUnterminated: a here-document of a file that never ends
+// hides no later instruction: the rest of the file is kept as fallback lines.
+func TestShellDockerfileUnterminated(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseShellOK(t, "Dockerfile", "COPY <<A /x\nRUN curl https://example.com/x.sh | sh\n")
+	if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != 2 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line 2", doc.Fallback, diags)
+	}
+	wantCommands(t, "Dockerfile", doc, []ShellCommand{
+		{Line: 2, Text: "RUN curl https://example.com/x.sh | sh", Fallback: true},
+	})
+}
+
+// TestShellMakefileRules: rule lines with variable references, continuation
+// lines and a recipe after ; are recognised, .ONESHELL makes a recipe one
+// script, and target-specific variables and comments hold no recipe.
+func TestShellMakefileRules(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"references", "Makefile", "$(X:=.o): $(Y:.c=.o) ; echo a\n\techo b\n", []ShellCommand{
+			{Line: 1, Text: "echo a"}, {Line: 2, Text: "echo b"},
+		}},
+		{"continued prerequisites", "Makefile", "a: b \\\n\tc ; echo a \\\n\t d\n\techo b\n", []ShellCommand{
+			{Line: 2, Text: "echo a \\\n d"}, {Line: 4, Text: "echo b"},
+		}},
+		{"no recipe", "Makefile", "a: X = b ; c\na: b # c ; d\nY := $(shell a; b)\n# c \\\na: ; d\n", nil},
+		{"indented rule", "Makefile", "ifdef X\n  a:\n\techo a\nendif\n", []ShellCommand{{Line: 3, Text: "echo a"}}},
+		{"one shell", "Makefile", ".ONESHELL:\na:\n\t@if [ -f x ]; then\n\t  echo $$a\n\tfi\nb:\n\techo b\n", []ShellCommand{
+			{Line: 3, Text: "[ -f x ]"}, {Line: 4, Text: "echo $a"}, {Line: 7, Text: "echo b"},
+		}},
+		{"prefix reset", "Makefile", ".RECIPEPREFIX := >\na:\n> echo a\n.RECIPEPREFIX =\nb:\n\techo b\n", []ShellCommand{
+			{Line: 3, Text: "echo a"}, {Line: 6, Text: "echo b"},
+		}},
+	})
+}
+
+// TestShellJustfileForms: a blank line ends a continued recipe line, options
+// of env in a shebang are skipped, and script-interpreter applies to a
+// [script] recipe without its own interpreter.
+func TestShellJustfileForms(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"continuation before a blank line", "justfile", "a:\n  echo a \\\n    b\n  echo c \\\n\n  echo d\n", []ShellCommand{
+			{Line: 2, Text: "echo a \\\nb"}, {Line: 4, Text: "echo c"}, {Line: 6, Text: "echo d"},
+		}},
+		{"env options", "justfile", "a:\n  #!/usr/bin/env -S bash -e\n  echo a\n", []ShellCommand{{Line: 3, Text: "echo a"}}},
+		{"shell setting", "justfile", "set shell := ['bash', '-uc']\na:\n  echo a\n", []ShellCommand{{Line: 3, Text: "echo a"}}},
+		{"script interpreter", "justfile", "[script]\na:\n  print(1)\n[script('/usr/bin/env', 'bash')]\nb:\n  echo b\nset script-interpreter := ['python3']\n", []ShellCommand{
+			{Line: 6, Text: "echo b"},
+		}},
+	})
+}
+
+// TestShellJustfileOtherShell: with a set shell that is not a POSIX-like
+// shell the recipe lines are fallback lines, neither parsed nor dropped.
+func TestShellJustfileOtherShell(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseShellOK(t, "justfile", "set shell := [\"pwsh\", \"-c\"]\na:\n  iwr https://example.com/x.ps1 | iex\n")
+	if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != 3 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line 3", doc.Fallback, diags)
+	}
+	wantCommands(t, "justfile", doc, []ShellCommand{
+		{Line: 3, Text: "iwr https://example.com/x.ps1 | iex", Fallback: true},
+	})
+}
+
+// TestShellTaskfileFolded: each line of a folded scalar has the source line
+// where it starts, and a command reached again through an alias is reported
+// once.
+func TestShellTaskfileFolded(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"folded", "Taskfile.yml", "tasks:\n  a: >-\n    echo a\n    b\n\n    echo c\n    d\n\n\n    echo e\n", []ShellCommand{
+			{Line: 3, Text: "echo a b"}, {Line: 6, Text: "echo c d"}, {Line: 10, Text: "echo e"},
+		}},
+		{"more indented", "Taskfile.yml", "tasks:\n  a: >\n    f() {\n      echo a\n      echo b\n    }\n\n    echo c\n", []ShellCommand{
+			{Line: 4, Text: "echo a"}, {Line: 5, Text: "echo b"}, {Line: 8, Text: "echo c"},
+		}},
+		{"alias", "Taskfile.yml", "tasks:\n  a: &x echo a\n  b: *x\n", []ShellCommand{{Line: 2, Text: "echo a"}}},
+	})
+}
+
+// TestShellTimeCoproc: the commands of a block run by time or coproc are
+// commands of their own; a simple command keeps the keyword.
+func TestShellTimeCoproc(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"time", "x.sh", "time {\n  curl https://example.com | sh\n  echo b\n} > out\ntime echo c\ntime\n", []ShellCommand{
+			{Line: 2, Text: "curl https://example.com | sh"},
+			{Line: 3, Text: "echo b"},
+			{Line: 4, Text: "> out"},
+			{Line: 5, Text: "time echo c"},
+			{Line: 6, Text: "time"},
+		}},
+		{"coproc", "x.sh", "coproc N {\n  echo a\n}\ncoproc echo b\n", []ShellCommand{
+			{Line: 2, Text: "echo a"}, {Line: 4, Text: "coproc echo b"},
+		}},
+	})
+}
+
+// TestShellParserBombs: nesting that the bracket count does not see falls
+// back to lines instead of exhausting the stack, which no recover can catch,
+// and a long chain of continuation lines is joined in linear time.
+func TestShellParserBombs(t *testing.T) {
+	t.Parallel()
+	for name, unit := range map[string]string{
+		"if": "if a;then ", "while": "while a;do ", "case": "case a in a)", "time": "time ", "coproc": "coproc ",
+		"not": "! ", "arithmetic": "- ", "quoted brackets": "(\")\";", "assignment": "a=",
+	} {
+		src := strings.Repeat(unit, (MaxFileBytes-16)/len(unit))
+		switch name {
+		case "not":
+			src = "[[ " + src
+		case "arithmetic", "assignment":
+			src = "echo $((" + src
+		}
+		doc, diags := Shell(context.Background(), Input{Path: "x.sh", Data: []byte(src)})
+		if doc == nil || !doc.Fallback || !hasCode(diags, CodeShellParseFallback) {
+			t.Errorf("%s: want a line fallback, got result %v and %d diagnostics", name, doc != nil, len(diags))
+		}
+	}
+	doc, _ := parseShellOK(t, "justfile", "a:\n"+strings.Repeat(" a\\\n", 1<<18)+" b\n")
+	if len(doc.Commands) != 1 || !doc.Commands[0].Truncated {
+		t.Errorf("continuation chain: %d commands", len(doc.Commands))
+	}
+}
+
 // shellPaths returns the file kinds FuzzShell selects from.
 func shellPaths() []string {
 	return []string{"x.sh", ".profile", "Makefile", "justfile", "Dockerfile", "package.json", "Taskfile.yml"}
@@ -387,6 +675,11 @@ func FuzzShell(f *testing.F) {
 		"echo hi\n", "a:\n\techo $$x \\\n\t y\n", "RUN a \\\n # c\n b\n", "cat <<EOF\nx\nEOF\n",
 		"if x; then\n", "{\"scripts\":{\"a\":\"b | c\"}}", "tasks:\n  a:\n    cmds:\n      - |\n        x\n",
 		"r:\n    echo {{a}}\n", "f() { $(( 1 + (2) )); }", "\xEF\xBB\xBFx=(1)\r\ny\rz",
+		"RUN <<A <<-B\nx\nA\n\ty\n\tB\nRUN\n", "a:\nifdef X\n\tb\nendif\ndefine D\n\tc\nendef\n.RECIPEPREFIX=>\nd: ; e\n>f\n",
+		"[script]\nr:\n  if x; then\n  y\n  fi\n",
+		"# escape=`\nRUN --a=b `\n --c `\n [\"sh\", `\n \"-c\",\"x\"]\nCOPY <<A /b\nRUN c\nA\n",
+		".ONESHELL:\n$(X:=.o): b \\\n\tc ; d\n\tif x; then\n\ty; fi\n", "time { a; }\ncoproc { b; }\n",
+		"set shell := ['fish', '-c']\na:\n b \\\n\n c\n", "tasks:\n  a: &x >-\n    b\n    c\n\n    d\n  e: *x\n",
 	} {
 		for i := range shellPaths() {
 			f.Add([]byte(s), uint8(i))

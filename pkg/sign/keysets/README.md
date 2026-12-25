@@ -9,12 +9,12 @@ The key sets that a build embeds for the known-bad feed (ADR 0022).
 | May import | the standard library only (`embed`) |
 | Imported by | `pkg/sign` |
 | Design | Design notes (private): conventions §5.2, ADR 0022 |
-| Status | **Prototype.** Test keys only, behind the build tag `testkeys`. A build without the tag embeds no key set |
+| Status | **Prototype.** A build without tags embeds the release key set; a build with the tag `testkeys` embeds the test keys instead |
 
 | File | Content | Embedded in |
 |---|---|---|
-| `feed-root.json` | The public `feed-root` key, a `secruna.keyset/v1` document | **Does not exist yet.** The key is created offline; the change that adds the file adds its `//go:embed` line to `release.go` |
-| `feed.dsse.json` | The `feed` key set as a DSSE envelope signed by the `feed-root` key | **Does not exist yet**, as above |
+| `feed-root.json` | The public `feed-root` key, a `secruna.keyset/v1` document | Builds without the tag `testkeys` (`release.go`) |
+| `feed.dsse.json` | The `feed` key set as a DSSE envelope signed by the `feed-root` key | Builds without the tag `testkeys` (`release.go`) |
 | `testkeys/feed-root.json` | The test `feed-root` key `secruna-feed-root-test` | Builds with the tag `testkeys` only |
 | `testkeys/feed.dsse.json` | The documented test key `secruna-feed-test` of `docs/examples/scan`, signed by the test root | Builds with the tag `testkeys` only |
 

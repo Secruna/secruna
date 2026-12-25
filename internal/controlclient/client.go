@@ -211,12 +211,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, payload []by
 			return 0, nil, nil, errors.New("controlclient: invalid error response")
 		}
 		if response.StatusCode == 403 && problem.Code == "device.revoked" {
-			c.revoked = true // latch before persistence: a write failure must not allow another send
-			at := c.cfg.Now().Add(time.Duration(c.offset) * time.Millisecond).UTC().Format(time.RFC3339Nano)
-			if err = updateState(ctx, c.cfg.Home, "control/device.json", "revoked_at", at, false); err != nil {
-				return 0, nil, nil, errors.Join(ErrRevoked, err)
-			}
-			return 0, nil, nil, ErrRevoked
+			return 0, nil, nil, c.revoke(ctx)
 		}
 		if response.StatusCode == 401 && problem.Code == "device.clock_skew" && attempt == 0 {
 			at, err := time.Parse(time.RFC3339Nano, problem.ServerTime)
@@ -237,6 +232,16 @@ func (c *Client) exchange(ctx context.Context, method, path string, payload []by
 		return response.StatusCode, response.Header, data, nil
 	}
 	return 0, nil, nil, errors.New("controlclient: retry exhausted")
+}
+
+// revoke records that Control revoked the device (§14.3) and returns ErrRevoked. The caller holds c.mu.
+func (c *Client) revoke(ctx context.Context) error {
+	c.revoked = true // latch before persistence: a write failure must not allow another send
+	at := c.cfg.Now().Add(time.Duration(c.offset) * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	if err := updateState(ctx, c.cfg.Home, "control/device.json", "revoked_at", at, false); err != nil {
+		return errors.Join(ErrRevoked, err)
+	}
+	return ErrRevoked
 }
 
 func approvalPath(path, suffix string) bool {
