@@ -259,7 +259,7 @@ func initWorkBaseline() map[string]int {
 		scan + "baseline/suppress.go" + must:         3,
 		scan + "parse/model_docs.go" + must:          1,
 		scan + "parse/model_gha_step.go" + must:      4,
-		scan + "parse/model_gha_workflow.go" + must:  3,
+		scan + "parse/model_gha_workflow.go" + must:  2,
 		scan + "parse/model_permission.go" + must:    1,
 		scan + "parse/yaml.go" + must:                1,
 		scan + "report/deterministic.go" + must:      1,

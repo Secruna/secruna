@@ -1,0 +1,6 @@
+{
+  "env": {
+    "COPILOT_MODEL": "gpt-5",
+    "COPILOT_HOME": "/tmp/acme-prepared-711/copilot"
+  }
+}

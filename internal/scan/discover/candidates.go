@@ -15,8 +15,8 @@ import (
 
 // Pattern is one row of the candidate-pattern table (scan-engine §2.2).
 type Pattern struct {
-	// Path is the unit-relative path, / separated. The table supports fixed
-	// paths only; glob rows arrive with the repository walk (§2.5).
+	// Path is the unit-relative path, / separated. The repository walk (§2.5)
+	// reads it as a doublestar glob; ListCandidates takes fixed paths only.
 	Path string
 	// Client is the agent client the file belongs to.
 	Client string
@@ -75,7 +75,8 @@ type Candidate struct {
 // files under u.Path. Every lookup goes through an os.Root at the unit root,
 // so no candidate escapes it; symbolic links are classified, not followed
 // out of the root. Entries that are neither regular files nor symbolic links
-// are not candidates.
+// are not candidates. A link that is replaced while it is classified is an
+// error.
 func ListCandidates(ctx context.Context, u Unit) ([]Candidate, error) {
 	root, err := os.OpenRoot(u.Root)
 	if err != nil {
@@ -104,6 +105,9 @@ func ListCandidates(ctx context.Context, u Unit) ([]Candidate, error) {
 
 func candidate(fsys linkFS, p Pattern) (Candidate, bool, error) {
 	name := p.Path
+	if strings.ContainsAny(name, `*?[{\`) {
+		return Candidate{}, false, fmt.Errorf("discover: candidate row %s is no fixed path", name)
+	}
 	fi, err := fsys.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Candidate{}, false, nil
@@ -125,13 +129,22 @@ func candidate(fsys linkFS, p Pattern) (Candidate, bool, error) {
 	// resolved for another reason than leaving the root is dangling.
 	c.Symlink = true
 	c.LinkTarget = classify(fsys, name)
+	var tfi fs.FileInfo
+	var statErr error
+	if c.LinkTarget == LinkInside {
+		tfi, statErr = fsys.Stat(name)
+	}
+	// The class and the size come from later lookups than fi. They describe
+	// this entry only when the same link is still there after them.
+	if after, err := fsys.Lstat(name); err != nil || after.Mode() != fi.Mode() || !os.SameFile(fi, after) {
+		return Candidate{}, false, fmt.Errorf("%w: %s", errChanged, name)
+	}
 	switch c.LinkTarget {
 	case "":
 		return Candidate{}, false, nil
 	case LinkInside:
-		tfi, err := fsys.Stat(name)
-		if err != nil || !tfi.Mode().IsRegular() {
-			return Candidate{}, false, fmt.Errorf("%w: %s", errChanged, p.Path)
+		if statErr != nil || !tfi.Mode().IsRegular() {
+			return Candidate{}, false, fmt.Errorf("%w: %s", errChanged, name)
 		}
 		c.Size = tfi.Size()
 	case LinkOutside, LinkAbsolute, LinkDangling, LinkDirectory:

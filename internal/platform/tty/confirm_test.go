@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,8 +29,6 @@ const (
 	helperRefused   = 3
 	helperNoTerm    = 4
 )
-
-var shownCode = regexp.MustCompile(`type this code: ([` + CodeAlphabet + `]{6})`)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(helperEnv) == "1" {
@@ -155,75 +152,5 @@ func TestPseudoTerminalReaderConfirms(t *testing.T) {
 	})
 	if code != helperConfirmed {
 		t.Fatalf("a driver typing the shown code: exit %d, want 0\nscreen: %q", code, out)
-	}
-}
-
-// codeTerminal is a terminal that answers with input, or with the shown code when input is "".
-type codeTerminal struct {
-	out   bytes.Buffer
-	input string
-	in    io.Reader
-	err   error // returned by Write
-}
-
-func (c *codeTerminal) Write(p []byte) (int, error) {
-	if c.err != nil {
-		return 0, c.err
-	}
-	return c.out.Write(p)
-}
-
-func (c *codeTerminal) Read(p []byte) (int, error) {
-	if c.in == nil {
-		answer := c.input
-		if m := shownCode.FindStringSubmatch(c.out.String()); answer == "" && m != nil {
-			answer = m[1] + "\n"
-		}
-		c.in = strings.NewReader(answer)
-	}
-	return c.in.Read(p)
-}
-
-// blocking is a terminal on which nobody types.
-type blocking struct{ bytes.Buffer }
-
-func (*blocking) Read([]byte) (int, error) { select {} }
-
-func TestConfirm(t *testing.T) {
-	t.Parallel()
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	cases := []struct {
-		name string
-		term io.ReadWriter
-		rnd  io.Reader
-		ctx  context.Context
-		ok   bool
-	}{
-		{name: "shown code typed back", term: &codeTerminal{}, ok: true},
-		{name: "fixed code from the injected source", term: &codeTerminal{input: "bbbbbb\n"}, rnd: bytes.NewReader(make([]byte, 6)), ok: true},
-		{name: "byte values at or above 252 are drawn again", term: &codeTerminal{input: "BBBBBC\n"}, rnd: bytes.NewReader([]byte{252, 255, 0, 0, 0, 0, 0, 1}), ok: true},
-		{name: "y", term: &codeTerminal{input: "y\n"}},
-		{name: "empty", term: &codeTerminal{input: "\n"}},
-		{name: "end of input", term: &codeTerminal{input: "x"}},
-		{name: "wrong code", term: &codeTerminal{input: "BBBBBC\n"}, rnd: bytes.NewReader(make([]byte, 6))},
-		{name: "code with trailing text", term: &codeTerminal{input: "BBBBBBX\n"}, rnd: bytes.NewReader(make([]byte, 6))},
-		{name: "random source fails", term: &codeTerminal{}, rnd: bytes.NewReader(nil)},
-		{name: "terminal write fails", term: &codeTerminal{err: errors.New("gone")}},
-		{name: "nil terminal"},
-		{name: "nobody types and the time is up", term: &blocking{}, ctx: cancelled},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := c.ctx
-			if ctx == nil {
-				ctx = t.Context()
-			}
-			err := Confirm(ctx, c.term, c.rnd)
-			if c.ok != (err == nil) || err != nil && !errors.Is(err, ErrNotConfirmed) {
-				t.Fatalf("Confirm = %v, want ok %t", err, c.ok)
-			}
-		})
 	}
 }

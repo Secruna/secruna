@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -455,6 +456,193 @@ printf '{"type":"guard.decision","decision":"%s","rule_id":"r"}\n' "$d" > "$SECR
 		if o.Decision != "auto" {
 			t.Fatalf("call %d: decision %q; a reused home answers blocked, a cwd not rewritten answers ask", i, o.Decision)
 		}
+	}
+}
+
+// TestHookDeciderCrossChecksTheAnswer: the logged decision counts only when the client was given an
+// answer that carries it out. A fail-closed exit, an unreadable answer or an answer that contradicts
+// the record leaves the call undecided, which fails the gate.
+func TestHookDeciderCrossChecksTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		claudeAsk  = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"r"}}`
+		claudeDeny = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"r"}}`
+	)
+
+	// One stub for every case: it runs the policy file of its home, which holds the case's answer.
+	stub := filepath.Join(t.TempDir(), "secruna")
+	script := "#!/bin/sh\ncat > /dev/null\nmkdir -p \"$SECRUNA_HOME/events\"\n. \"$SECRUNA_HOME/policy.yaml\"\n"
+
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		client, decision, mode, stdout string
+		exit                           int
+		want                           string
+	}{
+		"auto without output":             {"claude-code", "auto", "enforce", "", 0, "auto"},
+		"ask as native prompt":            {"claude-code", "ask", "enforce", claudeAsk, 0, "ask"},
+		"ask as deny with grant":          {"codex", "ask", "enforce", claudeDeny, 0, "ask"},
+		"blocked as deny":                 {"claude-code", "blocked", "enforce", claudeDeny, 0, "blocked"},
+		"cursor allow":                    {"cursor", "auto", "enforce", `{"permission":"allow"}`, 0, "auto"},
+		"observe allows a blocked call":   {"claude-code", "blocked", "observe", "", 0, "blocked"},
+		"auto but failed closed":          {"claude-code", "auto", "enforce", "", 2, ""},
+		"blocked but failed closed":       {"claude-code", "blocked", "enforce", "", 2, ""},
+		"auto but denied":                 {"claude-code", "auto", "enforce", claudeDeny, 0, ""},
+		"blocked but allowed":             {"claude-code", "blocked", "enforce", "", 0, ""},
+		"blocked but asked":               {"claude-code", "blocked", "enforce", claudeAsk, 0, ""},
+		"blocked without a mode, allowed": {"claude-code", "blocked", "", "", 0, ""},
+		"ask but allowed":                 {"cursor", "ask", "enforce", `{"permission":"allow"}`, 0, ""},
+		"observe but denied":              {"claude-code", "blocked", "observe", claudeDeny, 0, ""},
+		"cursor without output":           {"cursor", "auto", "enforce", "", 0, ""},
+		"output is not JSON":              {"claude-code", "auto", "enforce", "ok", 0, ""},
+		"output without a decision":       {"claude-code", "auto", "enforce", "{}", 0, ""},
+		"unknown decision word":           {"cursor", "auto", "enforce", `{"permission":"maybe"}`, 0, ""},
+		"answer but no record":            {"claude-code", "", "enforce", claudeDeny, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			record := ""
+			if tc.decision != "" {
+				record = fmt.Sprintf(`{"type":"guard.decision","decision":%q,"mode":%q,"rule_id":"r"}`, tc.decision, tc.mode)
+			}
+
+			answer := fmt.Sprintf("printf '%%s\\n' '%s' > \"$SECRUNA_HOME/events/log.jsonl\"\nprintf '%%s' '%s'\nexit %d\n", record, tc.stdout, tc.exit)
+			decide := hookDecider(stub, t.TempDir(), []byte(answer), "interactive", "")
+
+			o, err := decide(t.Context(), call{Client: tc.client, Event: "PreToolUse", Payload: []byte(`{"tool_use_id":"c"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if o.Decision != tc.want {
+				t.Errorf("decision %q, want %q", o.Decision, tc.want)
+			}
+		})
+	}
+}
+
+// TestHookAnswerReadsTheContract: hookAnswer reads the documented output of every client and
+// outcome of docs/examples/guard/hook-io as the answer the client acts on.
+func TestHookAnswerReadsTheContract(t *testing.T) {
+	t.Parallel()
+
+	names, err := filepath.Glob("../../docs/examples/guard/hook-io/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]int{}
+
+	for _, name := range names {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var ex struct {
+			Client, Outcome string
+			Expected        struct {
+				Stdout string
+				Exit   int `json:"exit_code"`
+			}
+		}
+		if err := json.Unmarshal(raw, &ex); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		var want string
+
+		switch ex.Outcome {
+		case "no_objection", "pre_approve", "allow_by_grant", "fail_open":
+			want = "allow"
+		case "ask_native":
+			want = "ask"
+		case "deny", "deny_grant_needed", "deny_waiting":
+			want = "deny"
+		case "fail_closed":
+			want = ""
+		default:
+			continue // log_only and the replay of a recorded decision
+		}
+
+		seen[want]++
+
+		if got := hookAnswer(ex.Client, []byte(ex.Expected.Stdout), ex.Expected.Exit); got != want {
+			t.Errorf("%s: answer %q, want %q", filepath.Base(name), got, want)
+		}
+	}
+
+	for _, want := range []string{"allow", "ask", "deny", ""} {
+		if seen[want] == 0 {
+			t.Errorf("no example with the answer %q", want)
+		}
+	}
+}
+
+// TestWithProgress: a long replay reports its position on stderr every progressEvery calls, with
+// counts only, and passes the outcome and the error of each call through.
+func TestWithProgress(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+
+	failure := errors.New("stop")
+	n := 0
+	decide := withProgress(&stderr, 2*progressEvery+1, func(context.Context, call) (outcome, error) {
+		if n++; n > 2*progressEvery {
+			return outcome{}, failure
+		}
+
+		return outcome{Decision: "auto", Summary: "ls /home/alice"}, nil
+	})
+
+	for range 2 * progressEvery {
+		if o, err := decide(t.Context(), call{}); err != nil || o.Decision != "auto" {
+			t.Fatalf("outcome %+v, error %v", o, err)
+		}
+	}
+
+	if _, err := decide(t.Context(), call{}); !errors.Is(err, failure) {
+		t.Fatalf("error %v, want %v", err, failure)
+	}
+
+	want := fmt.Sprintf("benchhook: replayed %d of %d calls\nbenchhook: replayed %d of %d calls\n",
+		progressEvery, 2*progressEvery+1, 2*progressEvery, 2*progressEvery+1)
+	if diff := cmp.Diff(want, stderr.String()); diff != "" {
+		t.Errorf("progress (-want +got):\n%s", diff)
+	}
+}
+
+// TestReplayInputLimits: a corpus payload and a label file one byte over their limits are refused.
+func TestReplayInputLimits(t *testing.T) {
+	t.Parallel()
+
+	corpus := t.TempDir()
+	payload := filepath.Join(corpus, "claude-code", "PreToolUse", "2026-11-02-a.json")
+	writeCorpusTestFile(t, payload, `{"tool_use_id":"call-1"}`)
+
+	if err := os.Truncate(payload, maxPayloadBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := loadReplayCorpus(corpus); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("an oversized payload: error %v", err)
+	}
+
+	labels := filepath.Join(t.TempDir(), "labels.jsonl")
+	writeCorpusTestFile(t, labels, "")
+
+	if err := os.Truncate(labels, maxLabelBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := readLabels(labels); err == nil || !strings.Contains(err.Error(), "cannot read the label file") {
+		t.Errorf("an oversized label file: error %v", err)
 	}
 }
 

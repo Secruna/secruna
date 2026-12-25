@@ -26,8 +26,9 @@ var ErrTestKey = errors.New("sign: key set lists test keys, which a release buil
 
 // LoadKeySet parses and validates a secruna.keyset/v1 document (conventions §5.1, policy-language C.4):
 // what ParseKeySet checks, the JSON Schema keyset-v1 (at most 16 keys, the kid pattern, the purposes bundle,
-// audit, feed, feed-root and licence, org_id, issued_at and note). With an error, which wraps ErrKeySet and
-// carries no bytes of the input, it returns no key set. Like ParseKeySet it does not decide whether the key set is trusted.
+// audit, feed, feed-root and licence, org_id, issued_at and note). On failure it returns no key set and an error that
+// wraps ErrKeySet, names the JSON pointer and keyword of a failed schema rule, and carries no value of the input. Like
+// ParseKeySet it does not decide whether the key set is trusted.
 func LoadKeySet(data []byte) (*KeySet, error) {
 	ks, err := ParseKeySet(data)
 	if err != nil {
@@ -36,8 +37,9 @@ func LoadKeySet(data []byte) (*KeySet, error) {
 		}
 		return nil, fmt.Errorf("%w: %w", ErrKeySet, err)
 	}
-	if schema.Validate("keyset-v1", data) != nil {
-		return nil, fmt.Errorf("%w: does not match the schema %s", ErrKeySet, keySetSchema)
+	if err := schema.Validate("keyset-v1", data); err != nil {
+		// The text is JSON pointers and keywords; ParseKeySet has refused every member name that is not in the schema.
+		return nil, fmt.Errorf("%w: %w", ErrKeySet, err)
 	}
 	return ks, nil
 }
@@ -99,7 +101,8 @@ func rawKey(text string) []byte {
 
 // CheckRelease returns an error that wraps ErrTestKey and names every marked test key of the key set when this is
 // a release build (no tag testkeys, keysets.TestKeys is false); in a build with the tag it returns nil. An absent
-// key set is an error in both builds. Accept and VerifyRotation call it first.
+// key set is an error in both builds. Accept and VerifyRotation call it first. Verify, ParseKeySet and LoadKeySet do
+// not: a caller that passes a key set from outside the build to Verify calls CheckRelease itself.
 func CheckRelease(ks *KeySet) error {
 	return refuseTestKeys(ks, !keysets.TestKeys)
 }

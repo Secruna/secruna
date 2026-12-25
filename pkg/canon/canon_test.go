@@ -236,6 +236,40 @@ func TestScanEngineExamples(t *testing.T) {
 	}
 }
 
+// numbersFile holds IEEE 754 values with their ECMAScript rendering, written by
+// testdata/numbers.mjs.
+const numbersFile = "testdata/numbers.tsv"
+
+// TestNumberCorpus compares number rendering with that of an ECMAScript implementation.
+func TestNumberCorpus(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(numbersFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	const totalNumbers = 2740
+	if len(lines) != totalNumbers {
+		t.Fatalf("got %d numbers, want exactly %d", len(lines), totalNumbers)
+	}
+	for i, line := range lines {
+		bitsHex, want, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("line %d: no tab", i+1)
+		}
+		bits, err := strconv.ParseUint(bitsHex, 16, 64)
+		if err != nil {
+			t.Fatalf("line %d: %v", i+1, err)
+		}
+		if got, err := formatNumber(math.Float64frombits(bits)); err != nil || got != want {
+			t.Errorf("line %d: formatNumber(%s) = %q, %v; want %q", i+1, bitsHex, got, err, want)
+		}
+		if got, err := Transform([]byte(want)); err != nil || string(got) != want {
+			t.Errorf("line %d: Transform(%q) = %q, %v", i+1, want, got, err)
+		}
+	}
+}
+
 // TestTransformRejects checks that malformed or non-canonicalisable input returns an error
 // and no bytes.
 func TestTransformRejects(t *testing.T) {
@@ -298,6 +332,7 @@ func TestTransformAccepts(t *testing.T) {
 		"escapes":                 {"\"\\b\\f\\n\\r\\t\\u001f\\u007f\u2028\"", "\"\\b\\f\\n\\r\\t\\u001f\x7f\u2028\""},
 		"surrogate pair":          {`"\ud83d\ude00"`, "\"\U0001F600\""},
 		"numbers":                 {`[1E2,-0.0,1e-7,100e-2,123456789012345678901234]`, `[100,0,1e-7,1,1.2345678901234569e+23]`},
+		"integer above 2^53":      {`9007199254740993`, `9007199254740992`},
 		"utf16 order non-BMP":     {"{\"\U0001F600\":1,\"\ufb33\":2}", "{\"\U0001F600\":1,\"\ufb33\":2}"},
 		"utf16 order shorter 1st": {`{"ab":1,"a":2}`, `{"a":2,"ab":1}`},
 		"max depth":               {strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth), strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth)},
@@ -422,6 +457,19 @@ type namedEmbedded struct {
 	EmbeddedText `json:"b"`
 }
 
+type hiddenString string
+
+type HiddenStruct struct{ Text string }
+
+// ignoredFields has invalid UTF-8 only in fields that encoding/json never encodes.
+type ignoredFields struct {
+	hiddenString
+	private      string
+	Skipped      string `json:"-"`
+	HiddenStruct `json:"-"`
+	V            int
+}
+
 type Chain struct {
 	*Chain `json:"next"`
 	S      string
@@ -498,6 +546,29 @@ func TestMarshalTextValid(t *testing.T) {
 	}
 }
 
+// TestMarshalIgnoredFields checks that a field that is never encoded cannot make Marshal
+// refuse a value, and that a field with the JSON name "-" is still checked.
+func TestMarshalIgnoredFields(t *testing.T) {
+	t.Parallel()
+	in := ignoredFields{"\xff", "\xff", "\xff", HiddenStruct{"\xff"}, 1}
+	got, err := Marshal(in)
+	if err != nil || string(got) != `{"V":1}` {
+		t.Fatalf("Marshal = %q, %v; want the encoded field only", got, err)
+	}
+	// Built by reflection because linters read this tag as a mistyped "-".
+	dash := reflect.New(reflect.StructOf([]reflect.StructField{
+		{Name: "V", Type: reflect.TypeFor[string](), Tag: `json:"-,"`},
+	})).Elem()
+	dash.Field(0).SetString("v")
+	if got, err := Marshal(dash.Interface()); err != nil || string(got) != `{"-":"v"}` {
+		t.Fatalf("Marshal = %q, %v; want a member named \"-\"", got, err)
+	}
+	dash.Field(0).SetString("\xff")
+	if out, err := Marshal(dash.Interface()); !errors.Is(err, ErrInvalid) || out != nil {
+		t.Fatalf("Marshal = %q, %v; want no bytes and ErrInvalid", out, err)
+	}
+}
+
 // TestMarshalEmbeddedChain checks that a long chain of embedded pointers is walked once;
 // walking each link twice would not finish.
 func TestMarshalEmbeddedChain(t *testing.T) {
@@ -563,6 +634,26 @@ func TestMarshalErrorsDoNotEchoInput(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "marker") || strings.Contains(err.Error(), "'z'") {
 				t.Fatal("Marshal error echoes input content")
+			}
+		})
+	}
+}
+
+// BenchmarkTransform measures a wide document and one at the depth limit, whose inner bytes
+// are copied once per level.
+func BenchmarkTransform(b *testing.B) {
+	member := `{"rule_id":"SCN-501","path":".mcp.json","anchor":"key:/a","v":1,"note":"\u00e9"}`
+	wide := "[" + strings.Repeat(member+",", 999) + member + "]"
+	deep := strings.Repeat("[", maxDepth-2) + wide + strings.Repeat("]", maxDepth-2)
+	for _, c := range []struct{ name, in string }{{"small", member}, {"wide", wide}, {"deep", deep}} {
+		b.Run(c.name, func(b *testing.B) {
+			in := []byte(c.in)
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Transform(in); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

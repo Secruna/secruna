@@ -287,7 +287,7 @@ func (GitLabAgentUnpinned) Name() string { return "gitlab_agent_unpinned" }
 func (d GitLabAgentUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	included := map[int]bool{} // pipelines whose includes are reported
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
-		_, agent, unread := g.firstCall(nodes, func(words []string) string { return agentOf(runnerCall(words), clis) })
+		agent, unread := g.firstCall(nodes, func(words []string) string { return agentOf(runnerCall(words), clis) })
 		if agent == "" {
 			if unread {
 				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})

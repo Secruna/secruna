@@ -10,7 +10,6 @@ Suppressions, baselines, comparison.
 | Imported by | `internal/scan/engine` |
 | Design | Design notes (private): scan-engine §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
+| Status | **Implemented:** suppressions (`suppress.go`), baselines (`baseline.go`), comparison with a previous result (`compare.go`), and reading, writing and verifying `secruna.lock` (`lock.go`). Not yet wired into the scan command: the unit map of a renamed repository (`ParseUnitMap`), the `baseline:` key of the scan configuration, and the lock file |
 
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+`placeholder.go` and `placeholder_test.go` hold only the smoke test of the import path.

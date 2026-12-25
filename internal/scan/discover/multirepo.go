@@ -55,9 +55,12 @@ type MultiConfig struct {
 }
 
 // UnitDiagnostic is a diagnostic of discovery. It never carries an absolute
-// path: Path is relative to the searched PATH.
+// path: Path is relative to the searched PATH, which Arg names.
 type UnitDiagnostic struct {
 	Code string `json:"code"`
+	// Arg is the position, from 1, of the PATH among the paths of Discover;
+	// 0 for a diagnostic about the units of all PATHs (duplicate_unit_id).
+	Arg int `json:"arg,omitempty"`
 	// Unit is the unit id the diagnostic belongs to, if any.
 	Unit string `json:"unit,omitempty"`
 	// Path is a directory relative to the PATH, with / separators.
@@ -109,9 +112,11 @@ func CheckMaxDepth(n int) error {
 // breadth-first to MaxDepth for directories holding .git, skipping the
 // directory names of §2.5 step 4 and never entering a found unit except for
 // its submodules within the depth. A PATH without a work tree that holds a
-// discovery file is one unit local/<basename>. Units are de-duplicated by
-// the real path of the root and sorted by id, then root; repeated ids get
-// the suffixes #2, #3 with duplicate_unit_id. git is never run.
+// discovery file is one unit local/<basename>; next to work trees, files
+// outside them belong to no unit and are not reported. Units are
+// de-duplicated by the real path of the root and sorted by id, then root;
+// repeated ids get the suffixes #2, #3 with duplicate_unit_id. git is never
+// run.
 func Discover(ctx context.Context, paths []string, cfg MultiConfig) (Discovery, error) {
 	if err := CheckMaxDepth(cfg.MaxDepth); err != nil {
 		return Discovery{}, err
@@ -120,7 +125,7 @@ func Discover(ctx context.Context, paths []string, cfg MultiConfig) (Discovery, 
 		return Discovery{}, fmt.Errorf("%w: no PATH", ErrUsage)
 	}
 	d := Discovery{Units: []Unit{}, Diagnostics: []UnitDiagnostic{}}
-	for _, p := range paths {
+	for i, p := range paths {
 		u, err := Resolve(ctx, p)
 		switch {
 		case err == nil:
@@ -129,9 +134,14 @@ func Discover(ctx context.Context, paths []string, cfg MultiConfig) (Discovery, 
 		case !errors.Is(err, ErrNoUnit):
 			return Discovery{}, err
 		}
-		found, err := searchPath(ctx, p, cfg, &d.Diagnostics)
+		var diags []UnitDiagnostic
+		found, err := searchPath(ctx, p, cfg, &diags)
 		if err != nil {
 			return Discovery{}, err
+		}
+		for _, x := range diags {
+			x.Arg = i + 1
+			d.Diagnostics = append(d.Diagnostics, x)
 		}
 		d.Units = append(d.Units, found...)
 	}
@@ -157,12 +167,11 @@ func searchPath(ctx context.Context, p string, cfg MultiConfig, diags *[]UnitDia
 	if err != nil {
 		return nil, fmt.Errorf("discover: resolve PATH: %w", err)
 	}
-	diagStart := len(*diags)
 	limit := MaxWalkEntries
 	if cfg.maxEntries > 0 {
 		limit = cfg.maxEntries
 	}
-	units, err := search(ctx, start, cfg.MaxDepth, limit, diags)
+	units, err := searchRoot(ctx, start, cfg.MaxDepth, limit, diags)
 	if err != nil || len(units) > 0 {
 		return units, err
 	}
@@ -180,7 +189,7 @@ func searchPath(ctx context.Context, p string, cfg MultiConfig, diags *[]UnitDia
 	for _, diagnostic := range res.Diagnostics {
 		d := UnitDiagnostic{Code: diagnostic.Code, Path: diagnostic.Path, Detail: diagnostic.Detail}
 		// Search and fallback can encounter the same unreadable directory.
-		if !slices.Contains((*diags)[diagStart:], d) {
+		if !slices.Contains(*diags, d) {
 			*diags = append(*diags, d)
 		}
 	}
@@ -190,15 +199,30 @@ func searchPath(ctx context.Context, p string, cfg MultiConfig, diags *[]UnitDia
 	return []Unit{u}, nil
 }
 
-// search is the breadth-first search of §2.6 item 2. Directories are read
-// in byte order of their names; symbolic links are never followed.
-func search(ctx context.Context, start string, maxDepth, maxEntries int, diags *[]UnitDiagnostic) ([]Unit, error) {
+// searchRoot runs search through an os.Root at start.
+func searchRoot(ctx context.Context, start string, maxDepth, maxEntries int, diags *[]UnitDiagnostic) ([]Unit, error) {
+	root, err := os.OpenRoot(start)
+	if errors.Is(err, fs.ErrPermission) {
+		*diags = append(*diags, UnitDiagnostic{Code: DiagPermissionDenied, Path: "."})
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("discover: open PATH: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	return search(ctx, rootFS{root}, start, maxDepth, maxEntries, diags)
+}
+
+// search is the breadth-first search of §2.6 item 2 of the directory start,
+// which fsys is rooted at. Directories are read in byte order of their
+// names; symbolic links are never followed.
+func search(ctx context.Context, fsys walkFS, start string, maxDepth, maxEntries int, diags *[]UnitDiagnostic) ([]Unit, error) {
 	type item struct {
-		dir   string
+		dir   string // relative to start, with / separators
 		depth int
 	}
 	var units []Unit
-	queue := []item{{start, 0}}
+	queue := []item{{".", 0}}
 	entries := 0
 	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -206,28 +230,33 @@ func search(ctx context.Context, start string, maxDepth, maxEntries int, diags *
 		}
 		it := queue[0]
 		queue = queue[1:]
-		ents, err := os.ReadDir(it.dir) // sorted by name
+		// At most one entry more than the budget is read. A directory that
+		// exceeds it is not visited: a partial read is in directory order.
+		remaining := maxEntries - entries
+		ents, err := fsys.ReadDir(it.dir, remaining+1)
 		if errors.Is(err, fs.ErrPermission) {
-			*diags = append(*diags, UnitDiagnostic{Code: DiagPermissionDenied, Path: relTo(start, it.dir)})
+			*diags = append(*diags, UnitDiagnostic{Code: DiagPermissionDenied, Path: it.dir})
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("discover: read directory: %w", err)
 		}
-		if entries += len(ents); entries > maxEntries {
-			*diags = append(*diags, UnitDiagnostic{Code: DiagWalkLimitReached, Path: relTo(start, it.dir), Detail: "entries"})
+		if len(ents) > remaining {
+			*diags = append(*diags, UnitDiagnostic{Code: DiagWalkLimitReached, Path: it.dir, Detail: "entries"})
 			return units, nil
 		}
+		entries += len(ents)
+		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 		for _, e := range ents {
 			name := e.Name()
 			if !e.Type().IsDir() || name == ".git" || isSkipName(name) {
 				continue
 			}
-			dir := filepath.Join(it.dir, name)
-			if name == "env" && fileExists(filepath.Join(dir, "pyvenv.cfg")) {
+			dir := join(it.dir, name)
+			if name == "env" && exists(fsys, dir+"/pyvenv.cfg") {
 				continue
 			}
-			found, err := unitsAt(dir, it.depth+1, maxDepth)
+			found, err := unitsAt(filepath.Join(start, filepath.FromSlash(dir)), it.depth+1, maxDepth)
 			if err != nil {
 				return nil, err
 			}
@@ -300,19 +329,6 @@ func isUnder(root, p string) bool {
 	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
-func fileExists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
-}
-
-func relTo(base, p string) string {
-	rel, err := filepath.Rel(base, p)
-	if err != nil {
-		return ""
-	}
-	return filepath.ToSlash(rel)
-}
-
 // dedupe keeps one unit per real root path, preferring the whole work tree
 // (empty Path), and sorts by unit id, then root, then Path.
 func dedupe(units []Unit) ([]Unit, error) {
@@ -372,25 +388,54 @@ func WalkConcurrency() int {
 
 // WalkUnits runs walk for every unit, at most WalkConcurrency at a time. The
 // results are in unit order; on failure the error of the first failing unit
-// in unit order is returned and no result.
+// in unit order is returned and no result. A failure cancels the units after
+// the failed one and starts no further unit; the units before it run on,
+// because one of them may fail too and its error is then the one returned.
 func WalkUnits(ctx context.Context, units []Unit, walk func(context.Context, Unit) (WalkResult, error)) ([]WalkResult, error) {
+	return walkUnits(ctx, units, WalkConcurrency(), walk)
+}
+
+func walkUnits(ctx context.Context, units []Unit, limit int, walk func(context.Context, Unit) (WalkResult, error)) ([]WalkResult, error) {
 	results := make([]WalkResult, len(units))
 	errs := make([]error, len(units))
-	sem := make(chan struct{}, WalkConcurrency())
+	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
+	var mu sync.Mutex // guards failed and cancels
+	failed := false
+	cancels := make([]context.CancelFunc, 0, len(units)) // of the started units
+	fail := func(i int) {
+		mu.Lock()
+		defer mu.Unlock()
+		failed = true
+		for _, cancel := range cancels[i+1:] {
+			cancel()
+		}
+	}
 	for i, u := range units {
 		sem <- struct{}{}
+		mu.Lock()
+		if failed {
+			mu.Unlock()
+			break
+		}
+		unitCtx, cancel := context.WithCancel(ctx)
+		cancels = append(cancels, cancel)
+		mu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			if err := ctx.Err(); err != nil {
-				errs[i] = err
-				return
+			if errs[i] = unitCtx.Err(); errs[i] == nil {
+				results[i], errs[i] = walk(unitCtx, u)
 			}
-			results[i], errs[i] = walk(ctx, u)
+			if errs[i] != nil {
+				fail(i)
+			}
 		}()
 	}
 	wg.Wait()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for i, err := range errs {
 		if err != nil {
 			return nil, fmt.Errorf("discover: walk unit %s: %w", units[i].ID, err)

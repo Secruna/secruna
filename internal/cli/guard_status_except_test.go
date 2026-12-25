@@ -57,3 +57,25 @@ func TestGuardStatusReportsExpiredException(t *testing.T) {
 		}
 	})
 }
+
+// TestGuardStatusNamesActiveException: guard status names an active exception with its id and last day in the text
+// form, as the user needs both to review it.
+func TestGuardStatusNamesActiveException(t *testing.T) {
+	home := statusHome(t)
+	t.Chdir(t.TempDir())
+	store := state.ExceptionStore{
+		Home:  filepath.Join(home, ".secruna"),
+		Now:   logNow,
+		NewID: func() string { return "exc-0a1b2c3d" },
+		Log:   func(context.Context, string, string, string, string) error { return nil },
+	}
+	system := "version: 1\nname: acme\nrules:\n  - {id: no-fetch, when: {kind: net_fetch}, then: blocked, reason: No fetches., relaxable_by: [user]}\n"
+	expires := logNow().AddDate(0, 0, 7).Format(time.DateOnly)
+	req := state.ExceptionRequest{Rule: "system/no-fetch", When: "{kind: net_fetch}", Then: "auto", Reason: "Release rehearsal.", Expires: expires, GrantedBy: "alice"}
+	if _, diags, err := store.Add(t.Context(), req, []policy.Input{{Data: []byte(system), File: "system", Layer: policy.LayerSystem}}); err != nil {
+		t.Fatalf("add: %v %v", err, diags)
+	}
+	if _, out := executeGuardStatus(t); !regexp.MustCompile(`(?m)^exceptions\s+1 active \(exc-0a1b2c3d, expires ` + expires + `\) · 0 expired$`).MatchString(out) {
+		t.Fatalf("the active exception is not named:\n%s", out)
+	}
+}

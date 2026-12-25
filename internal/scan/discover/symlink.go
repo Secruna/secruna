@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/secruna/secruna/internal/platform/paths"
 )
 
 // The diagnostic codes of the symbolic-link policy (scan-engine §2.5 step
@@ -69,7 +71,8 @@ func rootStat(r *os.Root, name string) (fi fs.FileInfo, ok bool, err error) {
 //   - a link whose path matches a candidate pattern and whose target is a
 //     regular file inside the root is read through the os.Root and reported
 //     at the link's path (Symlink set, LinkTarget LinkInside, the size of the
-//     target);
+//     target), also when the target lies in a directory the walk skips or in a
+//     nested work tree: a client that reads the link gets that content;
 //   - any non-excluded link whose target is absolute, leaves the root or
 //     cannot be resolved (dangling, a loop) is
 //     not followed: it yields symlink_outside_root with the target class in
@@ -275,13 +278,17 @@ func unresolvedLinkClass(fsys linkFS, p string) LinkTarget {
 	return LinkDangling
 }
 
+// errUserFileTooLarge is a user-scope file above MaxCandidateBytes.
+var errUserFileTooLarge = errors.New("discover: user-scope file is larger than the candidate size limit")
+
 // OpenUser opens the user-scope file at the absolute path name after
 // filepath.EvalSymlinks (scan-engine §2.5): a user-scope link is followed,
 // because the files belong to the same user. The diagnostic is
-// symlink_followed at name when a link was followed, on any segment of the
-// path, and nil otherwise; it never names the target. Only a regular file is
-// opened.
-func OpenUser(ctx context.Context, name string) (io.ReadCloser, *WalkDiagnostic, error) {
+// symlink_followed at the logical path of name when a link was followed, on
+// any segment of the path, and nil otherwise; it never names the target. Only
+// a regular file of at most MaxCandidateBytes is opened, and a read past that
+// size fails. Errors name the logical path (scan-engine §5.3).
+func OpenUser(ctx context.Context, r *paths.Resolver, name string) (io.ReadCloser, *WalkDiagnostic, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -289,19 +296,77 @@ func OpenUser(ctx context.Context, name string) (io.ReadCloser, *WalkDiagnostic,
 		return nil, nil, errors.New("discover: user-scope path is not absolute")
 	}
 	name = filepath.Clean(name)
+	logical := r.Logical(name)
 	resolved, err := filepath.EvalSymlinks(name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("discover: resolve user-scope file: %w", err)
+		return nil, nil, fmt.Errorf("discover: resolve user-scope file %s: %w", logical, withoutPath(err))
 	}
-	if fi, err := os.Lstat(resolved); err != nil || !fi.Mode().IsRegular() {
-		return nil, nil, errors.Join(errors.New("discover: user-scope path is not a regular file"), err)
-	}
-	f, err := os.Open(resolved)
+	fi, err := os.Lstat(resolved)
 	if err != nil {
-		return nil, nil, fmt.Errorf("discover: open user-scope file: %w", err)
+		return nil, nil, fmt.Errorf("discover: lstat user-scope file %s: %w", logical, withoutPath(err))
 	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("discover: user-scope path %s is not a regular file", logical)
+	}
+	if fi.Size() > MaxCandidateBytes {
+		return nil, nil, fmt.Errorf("%w: %s", errUserFileTooLarge, logical)
+	}
+	f, err := openChecked(resolved, fi)
+	if err != nil {
+		return nil, nil, fmt.Errorf("discover: open user-scope file %s: %w", logical, withoutPath(err))
+	}
+	uf := &userFile{f: f, left: MaxCandidateBytes}
 	if resolved == name {
-		return f, nil, nil
+		return uf, nil, nil
 	}
-	return f, &WalkDiagnostic{Code: DiagSymlinkFollowed, Path: filepath.ToSlash(name)}, nil
+	return uf, &WalkDiagnostic{Code: DiagSymlinkFollowed, Path: logical}, nil
 }
+
+// withoutPath drops the absolute path of a *fs.PathError and keeps its cause
+// for errors.Is.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// openChecked opens name and refuses it unless it is the file that checked
+// describes, so nothing swapped in after the check is read.
+func openChecked(name string, checked fs.FileInfo) (*os.File, error) {
+	f, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(checked, fi) {
+		_ = f.Close()
+		return nil, errChanged
+	}
+	return f, nil
+}
+
+// userFile reads at most left bytes of f. A file that holds more fails with
+// errUserFileTooLarge instead of ending early.
+type userFile struct {
+	f    *os.File
+	left int64 // -1 after the limit was passed
+}
+
+func (u *userFile) Read(p []byte) (int, error) {
+	if u.left < 0 {
+		return 0, errUserFileTooLarge
+	}
+	if int64(len(p)) > u.left+1 {
+		p = p[:u.left+1]
+	}
+	n, err := u.f.Read(p)
+	if int64(n) > u.left {
+		n, u.left = int(u.left), -1
+		return n, errUserFileTooLarge
+	}
+	u.left -= int64(n)
+	return n, err
+}
+
+func (u *userFile) Close() error { return u.f.Close() }

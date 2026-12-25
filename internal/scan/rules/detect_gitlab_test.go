@@ -177,6 +177,87 @@ test:
 	})
 }
 
+// TestGitLabAgentCallForms: an agent call inside a nested shell, eval, a
+// wrapper, a compound command or a multi-line block is found, and a job
+// whose commands are not in the file (a shell script, a program or script
+// from a variable, a line that does not parse) is not assessed, never clean.
+func TestGitLabAgentCallForms(t *testing.T) {
+	t.Parallel()
+	const head = "review:\n  only: [merge_requests]\n  script:\n    - |\n      "
+	hit := []string{glPath + ":4 job=review agent=claude"}
+	unread := []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script line of the job cannot be read"}}
+	called := []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script or program that the job calls is not read"}}
+	for _, tc := range []struct {
+		name, script string
+		want         []string
+		unassessed   []rules.Unassessed
+	}{
+		{name: "sh -c", script: `sh -c "claude -p review"`, want: hit},
+		{name: "nested sh -c", script: `bash -c 'sh -c "claude -p review"'`, want: hit},
+		{name: "eval", script: `eval "claude -p review"`, want: hit},
+		{name: "wrapper", script: `timeout 600 claude -p review`, want: hit},
+		{name: "command substitution", script: `OUT="$(claude -p review)"`, want: hit},
+		{name: "if block", script: "if [ -n \"$RUN\" ]; then\n        claude -p review\n      fi", want: hit},
+		{name: "after a comment with a quote", script: "# don't stop\n      claude -p review", want: hit},
+		{name: "here-document of a shell", script: "bash <<EOF\n      claude -p review\n      EOF", want: hit},
+		{name: "called script beside a visible agent", script: "./ci/setup.sh\n      claude -p review", want: hit},
+		{name: "called script", script: `./ci/review.sh`, unassessed: called},
+		{name: "script of a shell", script: `bash -eo pipefail ci/review.sh all`, unassessed: called},
+		{name: "sourced script", script: `. ci/review.sh`, unassessed: called},
+		{name: "program from a variable", script: `$AGENT -p review`, unassessed: called},
+		{name: "script from a variable", script: `sh -c "$AGENT_COMMAND"`, unassessed: called},
+		{name: "a line that does not parse", script: `echo "open`, unassessed: unread},
+		{name: "script made executable, agent named in text", script: "chmod +x ci/review.sh\n      echo 'claude -p review'"},
+		{name: "nested shell without an agent", script: `sh -c "npm test"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.GitLabAgentExposure{}, gitlabInput(t, "SCN-621", head+tc.script+"\n"))
+			var got []string
+			for _, h := range out.Hits {
+				got = append(got, gitlabView(h, "job", "agent"))
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unassessed, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestGitLabMissingTemplate: a job that extends a template absent from the
+// file may take its agent call or its fetch from there, so a job without a
+// hit is not assessed; a hit stands, and a resolved template is read.
+func TestGitLabMissingTemplate(t *testing.T) {
+	t.Parallel()
+	const fetch = "    - git fetch origin refs/merge-requests/7/head\n"
+	for _, tc := range []struct {
+		name, file string
+		hits       int
+		unassessed []rules.Unassessed
+	}{
+		{name: "no script", file: "review:\n  extends: .missing\n  only: [merge_requests]\n", unassessed: glExtendsMissing},
+		{name: "no agent and no fetch in the script", file: "review:\n  extends: .missing\n  only: [merge_requests]\n  script:\n    - npm test\n", unassessed: glExtendsMissing},
+		{name: "visible hit", file: "review:\n  extends: .missing\n  only: [merge_requests]\n  script:\n" + fetch + "    - claude -p review\n", hits: 1},
+		{name: "resolved template", file: ".tpl:\n  script:\n    - npm test\nreview:\n  extends: .tpl\n  only: [merge_requests]\n"},
+	} {
+		for _, d := range []rules.Detector{rules.GitLabAgentExposure{}, rules.GitLabUntrustedFetch{}} {
+			t.Run(d.Name()+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				out := dettest.Run(t, d, gitlabInput(t, "SCN-621", tc.file))
+				if len(out.Hits) != tc.hits {
+					t.Errorf("hits = %v, want %d", out.Hits, tc.hits)
+				}
+				if diff := cmp.Diff(tc.unassessed, out.Unassessed); diff != "" {
+					t.Errorf("unassessed (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
 // TestGitLabFetchCases: a git command that fetches merge request code into
 // the agent's directory before the agent call of the same job, with the
 // shell of before_script and script shared and after_script separate

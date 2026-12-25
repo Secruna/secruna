@@ -33,8 +33,8 @@ type Feed struct {
 }
 
 // Run describes the run (run in scan-engine §5.2). The caller supplies
-// every value; nothing here reads a clock or the host. Timestamps are not
-// written yet. Roots and Host are omitted when Deterministic is set.
+// every value; nothing here reads a clock or the host. Finish adds the
+// timestamps. Roots and Host are omitted when Deterministic is set.
 type Run struct {
 	Scope            string // repo, user, all
 	Mode             string // local, staged, github
@@ -99,8 +99,8 @@ func knownConfidence(c string) bool { return c == "high" || c == "medium" || c =
 // asiCount is the number of ASI categories, ASI01 to ASI10.
 const asiCount = 10
 
-// emptyBaselined is the smallest baselined member: baselines are a later
-// task.
+// emptyBaselined is the baselined member of a run without a baseline; the
+// caller replaces it when a baseline was applied.
 const emptyBaselined = `{"count":0}`
 
 type toolJSON struct {

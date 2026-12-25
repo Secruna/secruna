@@ -36,8 +36,8 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `scan:/environment` `container`), `rules` (other rules whose findings the case expects), `flags` (`detect_versions`,
 `mcp_introspect`). In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
-`$CODEX` (as `~/.codex`, `home/dot-codex/`) and the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) are
-matched yet.
+`$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
+profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
 
 `feed` in `case.yaml` is the known-bad feed of the case and makes the input `feed` available in every unit. Without
 the key, a rule with `requires.inputs: [feed]` is not run and is recorded as `rule_skipped`. The key holds the

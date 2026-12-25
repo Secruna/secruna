@@ -5,10 +5,10 @@
 # Runs the steps of a composite action.yml locally as a runner would, for the tests of scan-action
 # (scan-engine §10.1). Usage: run_action.sh ACTION_DIR WORK_DIR [INPUT=VALUE...]. Bash 3.2 or later.
 # Supported subset: the YAML layout of scan-action/action.yml, `shell: bash` steps, expressions
-# inputs.NAME, steps.ID.outputs.NAME, github.event_name (from RUN_ACTION_EVENT_NAME) and
-# github.event.pull_request.base.sha (from RUN_ACTION_BASE_SHA),
-# github.event.workflow_run.pull_requests[0].base.sha (from RUN_ACTION_RUN_BASE_SHA), and if: terms always(), success(), failure(), true,
-# false, X == 'v', X != 'v' joined by &&. Expressions are substituted as text into env:, run: and
+# inputs.NAME, steps.ID.outputs.NAME, github.event_name (from RUN_ACTION_EVENT_NAME),
+# github.event.pull_request.base.sha and .head.sha (from RUN_ACTION_BASE_SHA and RUN_ACTION_HEAD_SHA),
+# github.event.workflow_run.pull_requests[0].base.sha and .head.sha (from RUN_ACTION_RUN_BASE_SHA and
+# RUN_ACTION_RUN_HEAD_SHA), and if: terms always(), success(), failure(), true, false, X == 'v', X != 'v' joined by &&. Expressions are substituted as text into env:, run: and
 # with:, as the runner does, so an expression in run: is executed by the shell here too. A `uses:`
 # step is not run; when its if: holds, its reference and with: go to WORK_DIR/uses.
 # Writes WORK_DIR/steps (one line per step: name TAB exit code, "skipped" or "not run (uses)") and
@@ -97,6 +97,8 @@ value() { # value EXPRESSION: the value of inputs.NAME or steps.ID.outputs.NAME
 	github.event_name) printf '%s' "${RUN_ACTION_EVENT_NAME:-}" ;;
 	github.event.pull_request.base.sha) printf '%s' "${RUN_ACTION_BASE_SHA:-}" ;;
 	'github.event.workflow_run.pull_requests[0].base.sha') printf '%s' "${RUN_ACTION_RUN_BASE_SHA:-}" ;;
+	github.event.pull_request.head.sha) printf '%s' "${RUN_ACTION_HEAD_SHA:-}" ;;
+	'github.event.workflow_run.pull_requests[0].head.sha') printf '%s' "${RUN_ACTION_RUN_HEAD_SHA:-}" ;;
 	*) unsupported "expression $1" ;;
 	esac
 }

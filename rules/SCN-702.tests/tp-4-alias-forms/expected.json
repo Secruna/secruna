@@ -1,0 +1,78 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 1
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 1,
+      "tool": "gemini",
+      "command_redacted": "gemini --yolo",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 2,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.bashrc",
+      "start_line": 4
+    },
+    "evidence": {
+      "file": "~/.bashrc",
+      "line": 4,
+      "tool": "codex",
+      "command_redacted": "codex --sandbox danger-full-access \"$@\"",
+      "context": "profile-alias",
+      "source_kind": "profile_line",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.config/fish/config.fish",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": "~/.config/fish/config.fish",
+      "line": 2,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions",
+      "context": "profile-alias",
+      "source_kind": "alias",
+      "severity_modifiers": []
+    }
+  }
+]

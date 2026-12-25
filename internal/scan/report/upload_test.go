@@ -270,6 +270,44 @@ func TestUploadRequestLimits(t *testing.T) {
 	}
 }
 
+// TestUploadRequestBoundary: a valid projection whose request is exactly
+// 5 MiB, the largest that Control accepts, is built; one byte more is refused.
+func TestUploadRequestBoundary(t *testing.T) {
+	const id = "0193f1a2-7c4e-7d10-8b2a-5e6f7a8b9c0d"
+
+	var res schema.Result
+	readJSON(t, filepath.Join(examplesDir, "scan-result.json"), &res)
+
+	up, err := report.UploadProjection(res, func(string) []string { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	padded := func(n int) schema.Result {
+		out := up
+		out.Findings = slices.Clone(up.Findings)
+		out.Findings[0].Evidence = json.RawMessage(`{"pad":"` + strings.Repeat("a", n) + `"}`)
+
+		return out
+	}
+
+	small, err := report.UploadRequest(id, padded(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fill := report.MaxUploadBytes - len(small)
+
+	body, err := report.UploadRequest(id, padded(fill))
+	if err != nil || len(body) != report.MaxUploadBytes {
+		t.Fatalf("request of the limit: %d bytes, err = %v, want %d bytes", len(body), err, report.MaxUploadBytes)
+	}
+
+	if _, err := report.UploadRequest(id, padded(fill+1)); !errors.Is(err, report.ErrUploadTooLarge) {
+		t.Errorf("one byte over the limit: err = %v, want ErrUploadTooLarge", err)
+	}
+}
+
 // uploadFixture is one materialised corpus fixture and what it plants.
 type uploadFixture struct {
 	work, repo, home string

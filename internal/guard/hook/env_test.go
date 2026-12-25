@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,6 +262,119 @@ func TestEnvSameHomeIsNotRedirect(t *testing.T) {
 				t.Fatalf("envRedirect(%q) = %v, want %v", tc.value, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestEnvLinkedHomeIsNotRedirect: SECRUNA_HOME and --home are compared as
+// directories, so two spellings of one directory (/var and /private/var on
+// macOS) are not a finding. A link to another directory, and a path that
+// cannot be examined, still are.
+func TestEnvLinkedHomeIsNotRedirect(t *testing.T) {
+	root := t.TempDir()
+	home, other := filepath.Join(root, "home"), filepath.Join(root, "other")
+	for _, dir := range []string{home, other} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(name, target string) string {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	toHome, toOther, dangling := link("to-home", home), link("to-other", other), link("dangling", filepath.Join(root, "gone"))
+	for _, tc := range []struct {
+		name, value, home string
+		want              bool
+	}{
+		{"value is a link to the home", toHome, home, false},
+		{"home is the link", home, toHome, false},
+		{"link to another directory", toOther, home, true},
+		{"dangling link", dangling, home, true},
+		{"both absent", filepath.Join(root, "gone"), filepath.Join(root, "gone-too"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, got := envRedirect(func(string) string { return tc.value }, tc.home); got != tc.want {
+				t.Fatalf("envRedirect = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestEnvRedirectConcurrent: hooks that run at the same moment with the same
+// redirect record it once between them.
+func TestEnvRedirectConcurrent(t *testing.T) {
+	const hooks, rounds = 4, 40
+	home := t.TempDir()
+	envelope := func() event.Envelope {
+		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
+	}
+	for round := range rounds {
+		value := fmt.Sprintf("/tmp/elsewhere-%d", round)
+		var records atomic.Int32
+		appendRecord := func(ctx context.Context, _ event.Record) error {
+			records.Add(1)
+			runtime.Gosched()
+			return ctx.Err()
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range hooks {
+			wg.Go(func() {
+				<-start
+				recordEnvRedirect(t.Context(), func(string) string { return value }, home, envelope, appendRecord)
+			})
+		}
+		close(start)
+		wg.Wait()
+		if n := records.Load(); n != 1 {
+			t.Fatalf("round %d: %d records of one value, want 1", round, n)
+		}
+	}
+}
+
+// TestEnvRedirectMarkersBounded: the markers do not grow without limit. The
+// oldest go first, so the newest value stays suppressed and a dropped one is
+// recorded again rather than silenced.
+func TestEnvRedirectMarkersBounded(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "state", "env-redirect")
+	envelope := func() event.Envelope {
+		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
+	}
+	records := 0
+	record := func(value string) {
+		recordEnvRedirect(t.Context(), func(string) string { return value }, home, envelope, func(context.Context, event.Record) error { records++; return nil })
+	}
+	old := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	value := func(i int) string { return fmt.Sprintf("/tmp/elsewhere-%d", i) }
+	for i := range maxRedirectMarkers {
+		record(value(i))
+		stamp := old.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(filepath.Join(dir, conversationDigest(value(i))[:32]), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(value(maxRedirectMarkers))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != maxRedirectMarkers || records != maxRedirectMarkers+1 {
+		t.Fatalf("%d markers after %d records, want %d after %d", len(entries), records, maxRedirectMarkers, maxRedirectMarkers+1)
+	}
+	records = 0
+	record(value(maxRedirectMarkers))
+	record(value(1))
+	if records != 0 {
+		t.Fatalf("a kept marker did not suppress its value: %d records", records)
+	}
+	record(value(0))
+	if records != 1 {
+		t.Fatalf("the dropped value was recorded %d times, want 1", records)
 	}
 }
 

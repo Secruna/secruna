@@ -21,7 +21,7 @@ type GHASecretExposure struct{}
 func (GHASecretExposure) Name() string { return "gha_secret_exposure" }
 
 // Version implements Detector.
-func (GHASecretExposure) Version() int { return 2 }
+func (GHASecretExposure) Version() int { return 3 }
 
 // Kinds implements Detector.
 func (GHASecretExposure) Kinds() []string { return []string{"workflow", "job", "step"} }
@@ -41,6 +41,20 @@ func (GHASecretExposure) CheckParams(params map[string]any, lists DataLists) err
 		return errGHASecretsList
 	}
 	return nil
+}
+
+// ghaCredentialOwner is the owner of the agent actions that take the listed
+// credential input; "" for an input that is not tied to one owner.
+func ghaCredentialOwner(input string) string {
+	switch input {
+	case "anthropic_api_key", "claude_code_oauth_token":
+		return "anthropics"
+	case "openai-api-key":
+		return "openai"
+	case "gemini_api_key", "google_api_key":
+		return "google-github-actions"
+	}
+	return ""
 }
 
 type ghaSecrets struct {
@@ -111,6 +125,7 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 		} else if inherit {
 			d.hit(i, job, "inherit", prefix+"/secrets", model.Loc{}, []string{"*"}, false)
 		}
+		callers := map[int64]bool{}
 		for _, si := range steps[job.File+"\x00"+id] {
 			st := nodes[si]
 			agent, known := fieldValue(st, "is_agent").Bool()
@@ -127,8 +142,31 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				continue
 			}
 			ptr := prefix + "/steps/" + strconv.FormatInt(index, 10)
-			d.scan(si, st, "step", ptr+"/env", fieldValue(st, "env"), false)
 			d.scan(si, st, "step", ptr+"/with", fieldValue(st, "with"), true)
+			env := fieldValue(st, "env")
+			if fieldValue(st, "composite").Kind() != model.KindMap {
+				d.scan(si, st, "step", ptr+"/env", env, false)
+				continue
+			}
+			// A step of a local composite action has the index of the step that
+			// calls the action and carries its env, which is reported once, at
+			// the calling step.
+			ci := slices.IndexFunc(steps[job.File+"\x00"+id], func(i int) bool {
+				at, ok := fieldValue(nodes[i], "index").Int()
+				return ok && at == index && fieldValue(nodes[i], "composite").Kind() != model.KindMap
+			})
+			if ci < 0 {
+				d.scan(si, st, "step", ptr+"/env", env, false)
+				d.unknown(st.File)
+				continue
+			}
+			ci = steps[job.File+"\x00"+id][ci]
+			outer := fieldValue(nodes[ci], "env")
+			d.scan(si, st, "step", ptr+"/env", ownEnv(env, outer), false)
+			if !callers[index] {
+				callers[index] = true
+				d.scan(ci, nodes[ci], "step", ptr+"/env", outer, false)
+			}
 		}
 	}
 	// A step whose job matches no job node cannot be placed; unless it is
@@ -149,10 +187,33 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 	return d.out, nil
 }
 
+// ownEnv is the env of a composite step without the variables it has from
+// outer, the env of the calling step: those have the same name and position.
+func ownEnv(env, outer model.Value) model.Value {
+	if env.Kind() != model.KindMap {
+		return env
+	}
+	own := slices.DeleteFunc(slices.Clone(env.Members()), func(m model.Member) bool {
+		v, st := outer.Get(m.Key)
+		return st != model.StatusAbsent && v.Loc() == m.Value.Loc()
+	})
+	return model.NewMap(own, env.Loc())
+}
+
 func fieldValue(n model.Node, key string) model.Value { v, _ := n.Root().Get(key); return v }
 
 func (d *ghaSecrets) unknown(path string) {
 	d.out.Unassessed = append(d.out.Unassessed, Unassessed{Path: path, Reason: "input_unparsed"})
+}
+
+// credential reports whether input is a model-credential input of the action
+// that step n uses. Input names are case-insensitive.
+func (d *ghaSecrets) credential(n model.Node, input string) bool {
+	owner := rootString(fieldValue(n, "uses"), "owner")
+	return slices.ContainsFunc(d.credentials, func(c string) bool {
+		want := ghaCredentialOwner(c)
+		return strings.EqualFold(c, input) && (want == "" || strings.EqualFold(want, owner))
+	})
 }
 
 func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v model.Value, with bool) {
@@ -162,7 +223,7 @@ func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v mo
 	}
 	var names []string
 	for _, m := range v.Members() {
-		if with && slices.Contains(d.credentials, m.Key) {
+		if with && d.credential(n, m.Key) {
 			continue
 		}
 		s, ok := m.Value.Str()
@@ -184,8 +245,8 @@ func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v mo
 		// low, kept apart from the other references. While the rule ships
 		// low this equals the default; if the rule default is raised, the
 		// heuristic hit stays low and the other references take the default.
-		if with && m.Key == "github_token" && slices.ContainsFunc(refs, patSuspected) {
-			d.hit(subject, n, level, pointer+"/github_token", m.Value.Loc(), refs, true)
+		if with && strings.EqualFold(m.Key, "github_token") && slices.ContainsFunc(refs, patSuspected) {
+			d.hit(subject, n, level, pointer+"/"+m.Key, m.Value.Loc(), refs, true)
 			continue
 		}
 		names = append(names, refs...)
@@ -241,7 +302,7 @@ func (d *ghaSecrets) names(s string) ([]string, bool) {
 			if expr[m[0]] == '\'' {
 				continue
 			}
-			if m[0] > 0 && strings.ContainsRune("._abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", rune(expr[m[0]-1])) {
+			if m[0] > 0 && strings.ContainsRune("._-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", rune(expr[m[0]-1])) {
 				continue
 			}
 			name := "*"

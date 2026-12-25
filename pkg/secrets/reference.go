@@ -15,13 +15,16 @@ func placeholderExprs() []string {
 		`^\$\{\{[^}]*\}\}$`,
 		`^%[A-Za-z_][A-Za-z0-9_]*%$`,
 		`^<[^>]*>$`,
-		`(?i)^your[_-]`,
+		// YOUR_ or your- (in any case) followed by one-case words; a literal
+		// that only starts with your- is checked as a secret.
+		`^(?i:your)[_-](?:[A-Z0-9_-]*|[a-z0-9_-]*)$`,
 		// The whole value is runs of x (xxxx, XXX-XXX); a literal that only
 		// starts with xxx is checked as a secret.
 		`(?i)^x{3,}(?:[-_]x{3,})*$`,
 		`^\*{3,}$`,
 		`(?i)^changeme$`,
-		`(?i)^\[?redacted`,
+		// REDACTED or [REDACTED, upper case, then the end or a separator.
+		`^\[?REDACTED(?:$|[^A-Za-z0-9])`,
 		`^(?:…|\.\.\.)$`,
 	}
 }

@@ -1,0 +1,47 @@
+[
+  {
+    "rule_id": "SCN-632",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "nightly",
+      "triggers": [
+        "IndividualCI",
+        "PullRequest",
+        "Schedule"
+      ],
+      "fetch_command": "git fetch origin +refs/pull/42/head:pr-42",
+      "ref_expression": "+refs/pull/42/head:pr-42",
+      "ref_source": "pull_ref",
+      "checkout_dir": null,
+      "agent": "codex",
+      "webhook_sender": "not_assessed"
+    }
+  },
+  {
+    "rule_id": "SCN-635",
+    "severity": "critical",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "azure-pipelines.yml",
+      "start_line": 12
+    },
+    "evidence": {
+      "file": "azure-pipelines.yml",
+      "job": "nightly",
+      "flag": "--sandbox danger-full-access",
+      "pr_trigger": null,
+      "webhooks": [],
+      "token_to_agent": false,
+      "env_secrets": [],
+      "agent_kind": "not_assessed"
+    }
+  }
+]

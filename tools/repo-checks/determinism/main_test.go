@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/tools/repo-checks/kit"
 )
 
 // fakeBinary builds testdata/fakesecruna under the given name, which selects
@@ -34,7 +36,7 @@ func fakeBinary(t *testing.T, name string) string {
 
 func runTool(ctx context.Context, args ...string) (int, string) {
 	var out bytes.Buffer
-	code := run(ctx, args, &out, &out)
+	code := run(ctx, args, strings.NewReader(""), &out, &out)
 	return code, out.String()
 }
 
@@ -43,7 +45,7 @@ func runTool(ctx context.Context, args ...string) (int, string) {
 func scanLeg(t *testing.T, bin, parent string) string {
 	t.Helper()
 	out := filepath.Join(parent, "out")
-	code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", "testdata/root", "-work", filepath.Join(parent, "work"), "-out", out)
+	code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", "testdata/root", "-min", "6", "-work", filepath.Join(parent, "work"), "-out", out)
 	if code != 0 {
 		t.Fatalf("scan exit %d:\n%s", code, log)
 	}
@@ -307,10 +309,10 @@ func TestScopes(t *testing.T) {
 // an unreadable pack never pass.
 func TestFailsClosed(t *testing.T) {
 	ctx := t.Context()
-	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "failing"), "-root", "testdata/root", "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
+	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "failing"), "-root", "testdata/root", "-min", "6", "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
 		t.Errorf("scan with a failing binary passed:\n%s", log)
 	}
-	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "stable"), "-root", t.TempDir(), "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
+	if code, log := runTool(ctx, "scan", "-bin", fakeBinary(t, "stable"), "-root", t.TempDir(), "-min", "1", "-work", t.TempDir(), "-out", t.TempDir()); code == 0 {
 		t.Errorf("scan of a root without fixtures passed:\n%s", log)
 	}
 
@@ -448,7 +450,7 @@ func TestScanRealUserScopes(t *testing.T) {
 	var legs []string
 	for _, parent := range []string{t.TempDir(), filepath.Join(t.TempDir(), "longer", "path")} {
 		dst := filepath.Join(parent, "out")
-		code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-work", filepath.Join(parent, "work"), "-out", dst)
+		code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-min", "4", "-work", filepath.Join(parent, "work"), "-out", dst)
 		if code != 0 {
 			t.Fatalf("scan exit %d: %s", code, log)
 		}
@@ -514,7 +516,7 @@ func TestScanRejectsInvalidHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := t.TempDir()
-			code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-work", t.TempDir(), "-out", out)
+			code, log := runTool(t.Context(), "scan", "-bin", bin, "-root", root, "-min", "1", "-work", t.TempDir(), "-out", out)
 			if code != 2 {
 				t.Fatalf("scan exit %d, want 2: %s", code, log)
 			}
@@ -532,7 +534,7 @@ func TestFixtureScopeNameCollision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := fixtures(root); err == nil {
+	if _, _, _, err := fixtures(root); err == nil {
 		t.Fatal("ambiguous scope names silently omit a fixture")
 	}
 
@@ -543,7 +545,7 @@ func TestFixtureScopeNameCollision(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, "testdata", "fixtures", "corpus", name, "tree"), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := fixtures(root); err == nil {
+		if _, _, _, err := fixtures(root); err == nil {
 			t.Errorf("fixture %s accepted", name)
 		}
 	}
@@ -683,6 +685,79 @@ func TestCommonFailsClosed(t *testing.T) {
 	} {
 		if code, out := runTool(t.Context(), args...); code != 2 {
 			t.Errorf("%s: exit %d, want 2:\n%s", name, code, out)
+		}
+	}
+}
+
+// TestScanRefusesTooFewFixtures: a missing floor, or fewer fixture scopes than
+// the floor (a narrowed glob, a renamed corpus, a sparse checkout), never
+// publishes a manifest.
+func TestScanRefusesTooFewFixtures(t *testing.T) {
+	bin := fakeBinary(t, "stable")
+	for name, floor := range map[string][]string{"no floor": nil, "zero": {"-min", "0"}, "above": {"-min", "7"}, "garbage": {"-min", "x"}} {
+		out := t.TempDir()
+		args := append([]string{"scan", "-bin", bin, "-root", "testdata/root", "-work", t.TempDir(), "-out", out}, floor...)
+		if code, log := runTool(t.Context(), args...); code != kit.ExitCannotRun {
+			t.Errorf("%s: exit %d, want %d:\n%s", name, code, kit.ExitCannotRun, log)
+		}
+		if _, err := os.Stat(filepath.Join(out, sumsFile)); !os.IsNotExist(err) {
+			t.Errorf("%s: published a manifest: %v", name, err)
+		}
+	}
+}
+
+// TestFixturesRefuseCaseWithoutInput: a case directory with no tree/, home/
+// or managed/ (for example cases nested one level deeper) is an error, not a
+// silently smaller corpus; a managed-only or PENDING case is listed as not
+// scanned.
+func TestFixturesRefuseCaseWithoutInput(t *testing.T) {
+	scans, _, skipped, err := fixtures("testdata/root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"corpus/driveonly (system paths only)", "corpus/pending (PENDING)", "rules/SCN-900.tests/managedonly (system paths only)"}
+	if diff := cmp.Diff(want, skipped); diff != "" {
+		t.Errorf("skipped cases (-want +got):\n%s", diff)
+	}
+	if len(scans) != 6 {
+		t.Errorf("%d scans, want 6", len(scans))
+	}
+	_, log := runTool(t.Context(), "scan", "-bin", fakeBinary(t, "stable"), "-root", "testdata/root", "-min", "6", "-work", t.TempDir(), "-out", t.TempDir())
+	if !strings.Contains(log, strings.Join(want, ", ")) {
+		t.Errorf("the scan log does not name the skipped cases:\n%s", log)
+	}
+
+	root := t.TempDir()
+	for _, p := range []string{"rules/SCN-1.tests/tp-1/tree/a.yml", "rules/SCN-1.tests/group/tp-2/tree/a.yml"} {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(p)), []byte("a: 1\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, _, err := fixtures(root); err == nil || !strings.Contains(err.Error(), "group") {
+		t.Fatalf("a case without an input passed: %v", err)
+	}
+}
+
+// TestEOL: the working tree keeps the line endings of the index for every
+// file; a converted file, a missing worktree file, a malformed line or an
+// empty listing fails.
+func TestEOL(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, named string
+		want            int
+	}{
+		{"same", "i/lf    w/lf    attr/-text            \ttestdata/a.json\ni/none  w/none  attr/-text            \trules/x.tests/tp-8/tree/a\ni/-text w/-text attr/-text            \ttestdata/bomb.gz\n", "", kit.ExitClean},
+		{"crlf in the worktree", "i/lf    w/lf    attr/-text            \ttestdata/a\ni/lf    w/crlf  attr/text eol=crlf    \trules/b\n", "rules/b", kit.ExitViolation},
+		{"absent in the worktree", "i/lf    w/      attr/-text            \ttestdata/c\n", "testdata/c", kit.ExitViolation},
+		{"malformed", "i/lf w/lf\n", "", kit.ExitCannotRun},
+		{"empty", "", "", kit.ExitCannotRun},
+	} {
+		var out bytes.Buffer
+		if code := run(t.Context(), []string{"eol"}, strings.NewReader(tc.in), &out, &out); code != tc.want {
+			t.Errorf("%s: exit %d, want %d:\n%s", tc.name, code, tc.want, out.String())
+		}
+		if !strings.Contains(out.String(), tc.named) || (tc.want == kit.ExitViolation && strings.Contains(out.String(), "testdata/a\n")) {
+			t.Errorf("%s: want only %q named:\n%s", tc.name, tc.named, out.String())
 		}
 	}
 }
