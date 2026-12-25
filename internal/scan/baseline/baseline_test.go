@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -285,6 +286,75 @@ func TestEncodeRefusesInvalidFinding(t *testing.T) {
 	bad := sev(finding("SCN-502", ".mcp.json", fp502, unitApp), "severe")
 	if _, err := baseline.Encode([]schema.Finding{bad}, meta); err == nil {
 		t.Fatal("Encode accepted a finding with an unknown severity")
+	}
+}
+
+// TestEncodeVersions: Encode writes only versions that a scan result may
+// carry, and its error does not quote the refused value.
+func TestEncodeVersions(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../schemas/scan-v1.schema.json")
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+
+	var scan struct {
+		Properties struct {
+			Tool struct {
+				Properties map[string]struct {
+					Pattern string `json:"pattern"`
+				} `json:"properties"`
+			} `json:"tool"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &scan); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, tool, rules string
+		ok                bool
+	}{
+		{"release", "0.1.0", "2026.11", true},
+		{"pre-release and rules patch", "0.0.0-dev", "2026.11.3", true},
+		{"build between tags", "0.1.7-156-gc3627e62-dirty", "2026.11", true},
+		{"no tool version", "", "2026.11", false},
+		{"no rules version", "0.1.0", "", false},
+		{"tool version with v", "v0.1.0", "2026.11", false},
+		{"tool version is a commit", "c3627e62", "2026.11", false},
+		{"tool version with a line break", "0.1.0\n", "2026.11", false},
+		{"rules version without month", "0.1.0", "2026", false},
+		{"rules version with a suffix", "0.1.0", "2026.11-marker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tool := scan.Properties.Tool.Properties
+			inResult := regexp.MustCompile(tool["version"].Pattern).MatchString(tc.tool) &&
+				regexp.MustCompile(tool["rules_version"].Pattern).MatchString(tc.rules)
+
+			if inResult != tc.ok {
+				t.Fatalf("the scan result schema accepts the versions = %t, want %t", inResult, tc.ok)
+			}
+
+			out, err := baseline.Encode(exampleFindings(), baseline.Meta{ToolVersion: tc.tool, RulesVersion: tc.rules})
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Encode: %v", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, baseline.ErrVersion) || out != nil {
+				t.Fatalf("%d bytes, err %v; want none and ErrVersion", len(out), err)
+			}
+
+			if strings.Contains(err.Error(), "marker") {
+				t.Errorf("the error quotes the version: %v", err)
+			}
+		})
 	}
 }
 
