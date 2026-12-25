@@ -135,6 +135,8 @@ func TestStatusEnrolmentDetail(t *testing.T) {
 			}
 			body, _ := json.Marshal(map[string]any{"accepted": 1, "duplicates": 0, "acknowledged_through_seq": batch.LastSeq, "acknowledged_through_hash": "", "chain_status": "continuous"})
 			return 200, body
+		case "/v1/device/state":
+			return 200, []byte(stateAnswer)
 		}
 		return 200, []byte(`{}`)
 	}

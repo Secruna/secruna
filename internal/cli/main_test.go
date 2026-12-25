@@ -5,6 +5,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"flag"
@@ -13,10 +14,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/guard/hook"
 )
 
 // isolateHome gives this process and every process it starts a new, empty home directory and returns it: a scan in
@@ -33,7 +36,17 @@ func isolateHome() (string, error) {
 // after every caller has finished, including parallel tests. A copy of the test binary named secruna stands in for
 // the installed binary (copyTestBinary): it keeps the fixture home that its caller gave it. A copy of this test
 // binary that a test installed as a hook is started as "guard hook ..."; it exits instead of running every test again.
+//
+// The copy named secruna that guard apply registered (TestGuardQuickstartSteps) answers as the installed binary does,
+// so the round trip that guard apply records and guard status reads runs the real hook.
 func TestMain(m *testing.M) {
+	if self, err := os.Executable(); err == nil && filepath.Base(self) == "secruna" && len(os.Args) > 1 &&
+		!strings.HasPrefix(os.Args[1], "-test.") {
+		if len(os.Args) > 3 && os.Args[1] == "guard" && os.Args[2] == "hook" {
+			hook.MainWith(os.Args[3:], os.Getenv, "0.1.0", cli.HookApprovals) // as cmd/secruna: answers and exits
+		}
+		os.Exit(cli.Run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"}))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "guard" {
 		os.Exit(3)
 	}
