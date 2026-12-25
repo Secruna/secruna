@@ -146,7 +146,7 @@ func negctlMeasured() measured {
 	for i := range r {
 		r[i] = run{wall: time.Millisecond, rss: 1e6}
 	}
-	return measured{repo: r, user: r, version: r}
+	return measured{repo: r, user: r, version: r, bomb: r}
 }
 
 func findFailure(fails []string, prefix, substr string) string {

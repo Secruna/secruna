@@ -411,3 +411,48 @@ func TestGuardTrustVerdictFailsClosed(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, stdout)
 	}
 }
+
+// heldTrustFixture is a trust fixture on a device enrolled with the shared conformance
+// organisation that holds the signed bundle vector bundleID.
+func heldTrustFixture(t *testing.T, bundleID, policyText string) *trustFixture {
+	t.Helper()
+	f := newTrustFixture(t, policyText)
+	f.store.Home, f.opts.Version = cli.HeldDevice(t, bundleID)
+	return f
+}
+
+// TestGuardTrustHeldBundle: on an enrolled device the organisation and team layers of the held
+// bundle are base layers of the check, as in the hook. A relaxation of an organisation rule is
+// judged against that rule and rejected; a policy that only tightens is trusted.
+func TestGuardTrustHeldBundle(t *testing.T) {
+	t.Parallel()
+	f := heldTrustFixture(t, "BV-01", strings.ReplaceAll(trustRelax, "no-push", "push-protected-branch"))
+	code, stdout, stderr := f.run(t, person("y\n"))
+	if code != cli.ExitFindings || !strings.Contains(stdout, "repo/open relaxes push-protected-branch: rejected (POL-E032") || len(f.entries(t)) != 0 {
+		t.Fatalf("relaxation: exit %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	g := heldTrustFixture(t, "BV-01", trustV1)
+	code, stdout, stderr = g.run(t, person("y\n"))
+	// The user policy of the device expects a question for a fetch, which this policy blocks.
+	if code != cli.ExitOK || len(g.entries(t)) != 1 || !strings.Contains(stdout, "they do not prevent trust") {
+		t.Fatalf("tightening: exit %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// TestGuardTrustHeldBundleUnverified: when the held bundle does not verify, the organisation
+// layer is unknown, so nothing is shown as acceptable and nothing is trusted. Revoking still works.
+func TestGuardTrustHeldBundleUnverified(t *testing.T) {
+	t.Parallel()
+	f := heldTrustFixture(t, "BV-13", trustV1)
+	code, stdout, stderr := f.run(t, person("y\n"))
+	if code != cli.ExitInternal || stdout != "" || !strings.Contains(stderr, "held Control bundle cannot be verified") || len(f.entries(t)) != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := f.store.Trust(t.Context(), f.root, "", []byte(trustV1), state.TrustLint{}); err != nil {
+		t.Fatal(err)
+	}
+	f.opts.Revoke = true
+	if code, _, stderr := f.run(t, person("")); code != cli.ExitOK || len(f.entries(t)) != 0 {
+		t.Fatalf("revoke: exit %d, stderr %q", code, stderr)
+	}
+}

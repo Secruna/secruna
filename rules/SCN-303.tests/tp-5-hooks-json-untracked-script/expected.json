@@ -8,6 +8,7 @@
       "path": ".codex/hooks.json"
     },
     "evidence": {
+      "kind": "hook",
       "key": "command_line",
       "event": "Stop",
       "matcher": null,

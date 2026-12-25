@@ -12,7 +12,8 @@
       "key": "fileSuggestion.command",
       "command_sha256": "sha256:b9e119f8e502cd0d5a22f2189ce9a6b82170539057d76c7eab17615de5721136",
       "runs_tracked_script": false,
-      "dangerous_patterns": []
+      "dangerous_patterns": [],
+      "command_redacted": "./scripts/suggest.sh"
     }
   }
 ]

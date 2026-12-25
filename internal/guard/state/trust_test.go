@@ -5,7 +5,9 @@ package state_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -255,6 +257,99 @@ func TestTrustPrune(t *testing.T) {
 	}
 }
 
+// markers returns the number of files below state/trust/untrusted of the store.
+func markers(t *testing.T, s state.TrustStore) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(filepath.Join(s.Home, "state", "trust", "untrusted"), func(_ string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil && !d.IsDir() {
+			n++
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestTrustMarkersPruned: the markers that keep guard.untrusted at one event per hash go away
+// with the trust decision they belong to: on trust, revoke and prune, for that root only. A
+// hash that is untrusted again after a new decision is logged again.
+func TestTrustMarkersPruned(t *testing.T) {
+	t.Parallel()
+	s, events := newStore(t)
+	ctx := t.Context()
+	root, other := newRepo(t, repoV1), newRepo(t, repoV1)
+	v1, v2, v3 := state.Digest([]byte(repoV1)), state.Digest([]byte(repoV2)), state.Digest([]byte(repoV2+"#\n"))
+	trust := func(r, content string) {
+		t.Helper()
+		if _, err := s.Trust(ctx, r, "", []byte(content), state.TrustLint{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse := func(r, sum string) {
+		t.Helper()
+		for range 2 {
+			if trusted(t, s, r, sum) {
+				t.Fatalf("%s is trusted", sum)
+			}
+		}
+	}
+	count := func(step string, want int) {
+		t.Helper()
+		if got := markers(t, s); got != want {
+			t.Fatalf("%s: %d markers, want %d", step, got, want)
+		}
+	}
+	// A marker of an earlier version: one file directly in the directory, naming no root.
+	old := filepath.Join(s.Home, "state", "trust", "untrusted", strings.Repeat("0", 32))
+	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trust(root, repoV1)
+	trust(other, repoV1)
+	count("trust removes a marker of no trusted root", 0)
+	refuse(root, v2)
+	refuse(root, v3)
+	refuse(other, v2)
+	count("changed files", 3)
+	trust(root, repoV2)
+	count("re-trust", 1)
+	refuse(root, v3)
+	count("changed after the re-trust", 2)
+	if _, err := s.Revoke(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	count("revoke", 1)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count("prune", 0)
+	want := []trustEvent{
+		{state.EventTrusted, root, v1},
+		{state.EventTrusted, other, v1},
+		{state.EventUntrusted, root, v2},
+		{state.EventUntrusted, root, v3},
+		{state.EventUntrusted, other, v2},
+		{state.EventTrusted, root, v2},
+		{state.EventUntrusted, root, v3},
+		{state.EventUntrusted, root, v2}, // the revoke
+	}
+	if diff := cmp.Diff(want, *events); diff != "" {
+		t.Fatalf("events (-want +got):\n%s", diff)
+	}
+}
+
 // TestTrustStoreUnreadableIsAbsent: an unreadable trust store is treated as absent and logged
 // (guard-runtime §9.2 state_unreadable): nothing is trusted, the hook does not fail, one
 // guard.untrusted is logged per hash, and guard status still reports the store as unreadable.
@@ -318,7 +413,7 @@ func TestTrustLogFailure(t *testing.T) {
 	}
 }
 
-func writeTrustFile(t testing.TB, home, content string) {
+func writeTrustFile(t *testing.T, home, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
 		t.Fatal(err)
@@ -494,20 +589,37 @@ func linuxDevice(tb testing.TB) policy.Sets {
 	return policy.Sets{Builtin: scopes, Paths: ctx}
 }
 
-// FuzzTrustFile: no content of trust.json panics the hook's check, and an error never trusts.
+// FuzzTrustFile: no content of trust.json panics the reader the hook's check uses; invalid content
+// holds no entry, so it trusts nothing, and an accepted entry names an absolute root and a
+// SHA-256 and survives a rewrite unchanged.
 func FuzzTrustFile(f *testing.F) {
-	f.Add(`{"schema":"secruna.trust/v1","entries":[]}`)
-	f.Add(`{"schema":"secruna.trust/v1","entries":[{"repo_root":"/r","repo_remote":"<local>","policy_sha256":"sha256:` +
-		"0000000000000000000000000000000000000000000000000000000000000000" + `","trusted_at":"2026-11-20T09:12:44Z"}]}`)
-	f.Add("{")
-	f.Fuzz(func(t *testing.T, content string) {
-		home := t.TempDir()
-		writeTrustFile(t, home, content)
-		s := state.TrustStore{Home: home, Now: func() time.Time { return time.Time{} }, Log: func(context.Context, string, string, string) error { return nil }}
-		ok, err := s.Trusted(context.Background(), string(filepath.Separator)+"r", "sha256:"+
-			"0000000000000000000000000000000000000000000000000000000000000000")
-		if ok && err != nil {
-			t.Fatal("trusted with an error")
+	f.Add([]byte(`{"schema":"secruna.trust/v1","entries":[]}`))
+	f.Add([]byte(`{"schema":"secruna.trust/v1","entries":[{"repo_root":"/r","repo_remote":"<local>","policy_sha256":"sha256:` +
+		strings.Repeat("0", 64) + `","trusted_at":"2026-11-20T09:12:44Z","lint":{"errors":0,"warnings":1}}]}`))
+	f.Add([]byte("{"))
+	f.Fuzz(func(t *testing.T, content []byte) {
+		got, err := state.ParseTrustFile(content)
+		if err != nil {
+			if !errors.Is(err, state.ErrTrustStore) || len(got.Entries) != 0 {
+				t.Fatalf("invalid content: %d entries, error %v", len(got.Entries), err)
+			}
+			return
+		}
+		for _, e := range got.Entries {
+			if !filepath.IsAbs(e.RepoRoot) || len(e.PolicySHA256) != len("sha256:")+64 {
+				t.Fatalf("accepted entry %+v", e)
+			}
+		}
+		data, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := state.ParseTrustFile(data)
+		if err != nil {
+			t.Fatalf("a rewritten store is refused: %v", err)
+		}
+		if diff := cmp.Diff(got, again); diff != "" {
+			t.Fatalf("a rewrite changed the store (-first +second):\n%s", diff)
 		}
 	})
 }

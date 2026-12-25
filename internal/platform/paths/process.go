@@ -4,7 +4,9 @@
 package paths
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime"
 )
@@ -17,7 +19,7 @@ func FromProcess() (*Resolver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("paths: home directory: %w", err)
 	}
-	return New(Env{OS: runtime.GOOS, Home: home, LookupEnv: os.LookupEnv, Exists: dirExists})
+	return New(Env{OS: runtime.GOOS, Home: home, LookupEnv: os.LookupEnv, Exists: dirExists, Denied: dirDenied})
 }
 
 // GitIndexFromProcess returns Git's index override for the current invocation.
@@ -30,4 +32,9 @@ func GitIndexFromProcess() string {
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func dirDenied(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, fs.ErrPermission)
 }

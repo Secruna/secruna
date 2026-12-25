@@ -39,6 +39,13 @@ func pluginRows() []Row {
 			MaxBytes: MaxScriptBytes,
 		}
 	}
+	// One row per level instead of a second "**": the two would share
+	// MaxDepth. The level is a wildcard, so only directories are entered.
+	pluginScript := func(p string) Row {
+		r := plugin("skills/*/"+p, "line", "shell", []string{"file", "command"})
+		r.MaxBytes = MaxScriptBytes
+		return r
+	}
 	return []Row{
 		plugin(".claude-plugin/plugin.json", json, jsonc, []string{"file", "agent_doc"}),
 		plugin("hooks/hooks.json", json, jsonc, []string{"file", "hook", "command"}),
@@ -46,6 +53,10 @@ func pluginRows() []Row {
 		plugin("skills/*/SKILL.md", markdown, fm, nodesDoc),
 		plugin("agents/*.md", markdown, fm, nodesDoc),
 		plugin("commands/*.md", markdown, fm, nodesDoc),
+		pluginScript("*.sh"),
+		pluginScript("*.bash"),
+		pluginScript("*/*.sh"),
+		pluginScript("*/*.bash"),
 		script(FindingUser, BaseClaude, "", "sh"),
 		script(FindingUser, BaseClaude, "", "bash"),
 		script(FindingProject, BaseRepo, ".claude/", "sh"),
@@ -53,8 +64,8 @@ func pluginRows() []Row {
 		{
 			// Listed so the limits page names the plugin content no row reads.
 			Client: cc, Scope: FindingUser, Base: BaseClaude,
-			Path:    same("$CLAUDE/plugins/ bin/, monitors/, .lsp.json, plugin skill scripts, component files at custom manifest paths"),
-			NotRead: "Scan v0.2 (FR-2.6): not modelled; a flat .mcp.json yields no MCP server",
+			Path:    same("$CLAUDE/plugins/ bin/, monitors/, .lsp.json, skill scripts below skills/SKILL/DIR/, components at custom manifest paths or inline in the manifest"),
+			NotRead: "Scan v0.2 (FR-2.6): not modelled; rules on such manifest components and on a flat .mcp.json (no mcpServers) report not assessed",
 		},
 	}
 }

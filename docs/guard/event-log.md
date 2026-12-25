@@ -17,7 +17,7 @@ secruna guard log --follow
 
 | Flag | Meaning |
 |---|---|
-| `--since`, `--until` | The period; a duration such as `2h` or `7d`, or a time |
+| `--since`, `--until` | The period; a duration such as `2h` or `7d` (a day is 24 hours), a date (UTC) or an RFC 3339 time |
 | `--decision` | Only these decisions: `auto`, `ask`, `blocked` |
 | `--rule`, `--client` | Only records decided by this rule, or from this client |
 | `--enforced` | `true` or `false`; in observe mode decisions are recorded with `enforced: false` |

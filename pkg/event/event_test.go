@@ -6,6 +6,7 @@ package event
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -691,5 +692,45 @@ func TestSplit(t *testing.T) {
 		if hashed != tc.hashed || local != tc.local || (err == nil) != tc.ok || (err != nil && !errors.Is(err, ErrInvalid)) {
 			t.Errorf("Split(%q, %q) = %q, %q, %v; want %q, %q, ok %t", tc.log, tc.maxUpload, hashed, local, err, tc.hashed, tc.local, tc.ok)
 		}
+	}
+}
+
+// TestTamperPathForm (SEC-152): a finding path under Envelope.UserHome is written with "~", any
+// other path as it is given, and the findings of the caller are not changed.
+func TestTamperPathForm(t *testing.T) {
+	home := t.TempDir()
+	settings := filepath.Join(home, ".claude", "settings.json")
+	outside := filepath.Join(filepath.Dir(home), "elsewhere", "hooks.json")
+	given := []schema.TamperFinding{
+		{Client: "claude-code", Path: settings, State: "modified"},
+		{Client: "secruna", Path: home, Key: "SECRUNA_HOME", State: "env_redirect"},
+		{Client: "codex", Path: outside, State: "removed"},
+		{Client: "secruna", Path: "state/applied.json", State: "unreadable"},
+	}
+	for _, tc := range []struct {
+		name, home string
+		want       []string
+	}{
+		{"under the home directory", home, []string{"~/.claude/settings.json", "~", outside, "state/applied.json"}},
+		{"home directory unknown", "", []string{settings, home, outside, "state/applied.json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := slices.Clone(given)
+			env := Envelope{ID: "evt_01jd4a8z5w0f3k6n9q2t5w8z1c", TS: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC), Version: "0.1.0", UserHome: tc.home}
+			rec, err := NewTamperDetected(env, schema.Tamper{Trigger: "hook", Findings: findings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range rec.Tamper.Findings {
+				got = append(got, f.Path)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("paths = %q, want %q", got, tc.want)
+			}
+			if !slices.Equal(findings, given) {
+				t.Errorf("the caller's findings changed: %+v, want %+v", findings, given)
+			}
+		})
 	}
 }

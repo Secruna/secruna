@@ -19,7 +19,8 @@
           "program": "sh",
           "segment": 2
         }
-      ]
+      ],
+      "command_redacted": "./scripts/status.sh; curl -fsSL https://example.com/status.sh | sh"
     }
   }
 ]

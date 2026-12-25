@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-625","severity":"high","confidence":"low","scope":"project","location":{"path":".gitlab-ci.yml","start_line":8},"evidence":{"file":".gitlab-ci.yml","job":"ai-fix","agent":"claude","flag_or_input":"npx -y @anthropic-ai/claude-code@1.0.0 -p \"Fix the issue.\" $AGENT_FLAGS","sources":"not_assessed"}}]

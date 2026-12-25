@@ -10,8 +10,8 @@ import (
 	"encoding/asn1"
 )
 
-// verifyP256 uses the same strict SPKI validation as LoadKeySet, including for
-// callers of ParseKeySet. No x509 import: it brings network packages into pkg.
+// verifyP256 repeats the strict SPKI validation of ParseKeySet, so that it accepts
+// nothing under a key that did not pass it. No x509 import: it brings network packages into pkg.
 func verifyP256(public, message, sig []byte) bool {
 	if !isP256PublicKey(public) {
 		return false

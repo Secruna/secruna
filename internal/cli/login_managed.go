@@ -100,8 +100,8 @@ func runManagedLoginWith(ctx context.Context, f loginFlags, home string, out, er
 	if f.origin != "" && strings.TrimSuffix(f.origin, "/") != c.ControlURL {
 		return usage("--control-url differs from the Control set by your IT department")
 	}
-	if c.LockSettings && (f.noTimer || f.noScanUpload) {
-		return usage("--no-timer and --no-scan-upload are managed by your IT department")
+	if text := lockedOptOut(r, f); text != "" {
+		return usage(text)
 	}
 	host, err := m.host()
 	if err != nil {
@@ -113,7 +113,12 @@ func runManagedLoginWith(ctx context.Context, f loginFlags, home string, out, er
 	}
 	ops.login = func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
 		cfg.Transport = m.transport
-		return tokenLogin(ctx, cfg, c)
+		d, err := tokenLogin(ctx, cfg, c)
+		if err != nil {
+			// The texts of tokenLogin are fixed: they carry neither the token nor the answer of Control.
+			_, _ = fmt.Fprintf(errOut, "secruna: %v\n", err)
+		}
+		return d, err
 	}
 	ops.browse = func(context.Context, string) error { return nil }
 	return loginWith(ctx, f, home, quietTerm{out}, out, errOut, b, ops)
@@ -151,10 +156,10 @@ func tokenLogin(ctx context.Context, cfg controlclient.LoginConfig, c managed.Co
 		AssertedUser: c.AssertedUser, Proof: base64.StdEncoding.EncodeToString(proof),
 	})
 	if err != nil {
-		return d, errors.New("managed login: Control unreachable")
+		return d, errors.New("managed login: the enrolment request did not complete (network, answer of Control or system Control pin)")
 	}
 	if status != 200 {
-		return d, errors.New("managed login: enrolment refused")
+		return d, enrolmentRefusal(status)
 	}
 	var r tokenResult
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
@@ -178,6 +183,19 @@ func tokenLogin(ctx context.Context, cfg controlclient.LoginConfig, c managed.Co
 		Schema: "secruna.device/v1", DeviceID: r.DeviceID, OrgID: r.OrgID, OrgName: r.OrgName, User: display, ControlURL: cfg.Origin,
 		KeyStorage: cfg.KeyStorage, PublicKey: pub, Keyset: r.Keyset, Label: cfg.Label, SyncTimer: "unavailable", EnrolledAt: cfg.Now().UTC().Format(time.RFC3339Nano),
 	}, nil
+}
+
+// enrolmentRefusal is the fixed text for the status of a refused token enrolment; an unknown status is a refusal too.
+func enrolmentRefusal(status int) error {
+	switch status {
+	case 401:
+		return errors.New("managed login: Control did not accept the enrolment token; ask your IT department")
+	case 402:
+		return errors.New("managed login: the organisation has no free seat; ask your IT department")
+	case 429:
+		return errors.New("managed login: too many enrolment requests; try again later")
+	}
+	return errors.New("managed login: enrolment refused")
 }
 
 // managedDoctor is the guard doctor line of the managed configuration; false when there is none.
@@ -204,4 +222,13 @@ func managedLocks(r managed.Result) []config.Value {
 		return nil
 	}
 	return config.ManagedLocks(r.Config.LockSettings)
+}
+
+// lockedOptOut refuses the login flags that decline the sync timer or scan uploads when a trusted managed
+// configuration sets lock_settings; "" when nothing is locked or declined.
+func lockedOptOut(r managed.Result, f loginFlags) string {
+	if r.State == managed.StateTrusted && r.Config.LockSettings && (f.noTimer || f.noScanUpload) {
+		return "--no-timer and --no-scan-upload are managed by your IT department"
+	}
+	return ""
 }

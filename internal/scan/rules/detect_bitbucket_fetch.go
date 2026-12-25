@@ -21,6 +21,9 @@ import (
 const (
 	refSourcePRAPI  = "pr_api"
 	refSourceCustom = "custom_variable"
+	// refSourceUnsure marks a shell variable of an earlier phase that may
+	// or may not reach this one; it is never reported as evidence.
+	refSourceUnsure = "unsure"
 )
 
 // bitbucketPlatform is the platform of the nodes the detector reads.
@@ -36,10 +39,16 @@ const (
 	detailFetchLine = "a script line before the agent cannot be judged"
 	detailFetchGit  = "a git command with an untrusted value cannot be judged"
 	detailFetchEval = "a command built from an untrusted value cannot be judged"
+	detailFetchCall = "a command after an untrusted fetch may run an agent"
+	detailFetchArgs = "a script or function called with an untrusted value cannot be judged"
+	detailFetchVars = "a git command with a variable of an earlier phase cannot be judged"
 )
 
 // maxShellDepth bounds the nesting of sh -c and eval the detector reads.
 const maxShellDepth = 4
+
+// maxSubshells bounds the open ( … ) of a script the detector follows.
+const maxSubshells = 16
 
 // prAPIResource marks a read of the pull-request API of Bitbucket Cloud:
 // /2.0/repositories/{workspace}/{repo_slug}/pullrequests and its
@@ -158,12 +167,16 @@ type fetchSpec struct {
 	// shell names the shell a phase runs in: phases with the same shell
 	// share their directory and variables.
 	shell func(phase string) string
+	// unsure: whether variables and the directory of a phase reach the next
+	// shell is not known.
+	unsure bool
 	// hit builds the hit of an agent call after the fetch f.
 	hit func(j *fetchJob, n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit
 }
 
 // bitbucketFetchSpec reads custom-pipeline variables and the pull-request
-// API; script and after-script are separate shells.
+// API. script and after-script are read as separate shells, and what the
+// first leaves to the second is not known.
 func bitbucketFetchSpec(custom []string) fetchSpec {
 	return fetchSpec{
 		named: func(name string) string {
@@ -173,8 +186,9 @@ func bitbucketFetchSpec(custom []string) fetchSpec {
 			return ""
 		},
 		subst: []string{prAPIResource}, substSource: refSourcePRAPI,
-		shell: func(phase string) string { return phase },
-		hit:   (*fetchJob).bitbucketHit,
+		shell:  func(phase string) string { return phase },
+		unsure: true,
+		hit:    (*fetchJob).bitbucketHit,
 	}
 }
 
@@ -184,9 +198,14 @@ type fetchJob struct {
 	spec    fetchSpec
 	base    map[string]string // shell variables every shell of the job starts with
 	vars    map[string]string
-	cwd     string // "" when unknown
+	cwd     string   // "" when unknown
+	dirs    []string // the directories pushd left
 	phase   string
-	depth   int // nesting of sh -c and eval
+	depth   int               // nesting of sh -c and eval
+	files   map[string]string // file written from an untrusted value -> source
+	funcs   map[string]bool   // shell functions the job defines
+	out     string            // source of the last command's output, for a pipe
+	opaque  bool              // a script or function got an untrusted value
 	fetches []untrustedFetch
 	// pending is the reason and detail of an earlier line that cannot be
 	// judged, recorded when an agent call is not matched.
@@ -251,8 +270,7 @@ func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []Dete
 	for _, i := range steps {
 		root := nodes[i].Root()
 		if phase := j.spec.shell(stringAt(root, "phase")); phase != j.phase {
-			j.phase, j.cwd, j.vars = phase, ".", map[string]string{}
-			maps.Copy(j.vars, j.base)
+			j.enter(phase)
 		}
 		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
 			if len(j.fetches) > 0 {
@@ -269,62 +287,324 @@ func (j *fetchJob) walk(nodes []model.Node, steps []int, clis []agentCLI) []Dete
 			continue
 		}
 		line := lineLocation(nodes[i])
-		for _, seg := range shellSegments(text) {
-			if h, ok := j.segment(nodes[i], i, line, seg, clis); ok {
-				hits = append(hits, h)
-			}
-		}
+		hits = append(hits, j.script(nodes[i], i, line, text, clis)...)
 	}
 	return hits
 }
 
-// segment reads one simple command of a line; it returns the hit when the
-// command is an agent call after an untrusted fetch into its directory.
-func (j *fetchJob) segment(n model.Node, i int, line Location, seg string, clis []agentCLI) (DetectHit, bool) {
+// enter starts the shell of a phase.
+func (j *fetchJob) enter(phase string) {
+	earlier, cwd := j.vars, j.cwd
+	j.phase, j.cwd, j.dirs, j.vars = phase, ".", nil, map[string]string{}
+	if j.spec.unsure {
+		for name := range earlier {
+			j.vars[name] = refSourceUnsure
+		}
+		if cwd != "." {
+			j.cwd = ""
+		}
+	}
+	maps.Copy(j.vars, j.base)
+}
+
+// shellScope is what a subshell does not carry back to its parent.
+type shellScope struct {
+	cwd  string
+	dirs []string
+	vars map[string]string
+}
+
+// script reads the simple commands of a shell text in order. The directory
+// and variables of a ( … ) end with it.
+func (j *fetchJob) script(n model.Node, i int, line Location, text string, clis []agentCLI) []DetectHit {
+	var (
+		hits []DetectHit
+		open []shellScope
+	)
+	leave := func(k int) {
+		j.cwd, j.dirs, j.vars = open[k].cwd, open[k].dirs, open[k].vars
+		open = open[:k]
+	}
+	for _, c := range shellCommands(text) {
+		stdin := ""
+		if c.piped {
+			stdin = j.out
+		}
+		j.out = ""
+		seg, opens, closes := ungroup(c.text)
+		for range opens {
+			if len(open) == maxSubshells {
+				j.later(reasonUnsupported, detailFetchLine)
+				break
+			}
+			open = append(open, shellScope{cwd: j.cwd, dirs: slices.Clone(j.dirs), vars: j.vars})
+			j.vars = maps.Clone(j.vars)
+		}
+		if h, ok := j.segment(n, i, line, seg, stdin, clis); ok {
+			hits = append(hits, h)
+		}
+		if closes = min(closes, len(open)); closes > 0 {
+			leave(len(open) - closes)
+		}
+	}
+	if len(open) > 0 {
+		leave(0)
+	}
+	return hits
+}
+
+// ungroup removes the parentheses of subshells around a simple command and
+// the pattern of a case branch before it. opens and closes count the
+// subshells that start before and end after the command.
+func ungroup(seg string) (cmd string, opens, closes int) {
+	for strings.HasPrefix(seg, "(") {
+		opens++
+		seg = strings.TrimSpace(seg[1:])
+	}
+	var quote byte
+	depth, start, end := 0, 0, len(seg)
+	for k := 0; k < len(seg); k++ {
+		switch c := seg[k]; {
+		case c == '\\' && quote != '\'':
+			k++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == ')':
+			rest := strings.TrimSpace(seg[k+1:])
+			redirect := strings.IndexAny(strings.TrimLeft(rest, "0123456789"), "<>") == 0
+			if closes == 0 && rest != "" && rest[0] != ')' && !redirect {
+				start, opens = k+1, max(opens-1, 0) // a case pattern
+				continue
+			}
+			end = min(end, k)
+			closes++
+		}
+	}
+	return strings.TrimSpace(seg[start:end]), opens, closes
+}
+
+// segment reads one simple command of a line with the source of its
+// standard input; it returns the hit when the command is an agent call
+// after an untrusted fetch into its directory.
+func (j *fetchJob) segment(n model.Node, i int, line Location, seg, stdin string, clis []agentCLI) (DetectHit, bool) {
 	words := shellWords(seg)
 	if j.spec.words != nil {
 		words = j.spec.words(words)
 	}
-	if len(words) == 1 {
-		if m := shell().assign.FindStringSubmatch(seg); m != nil {
-			if _, src := j.taint(m[2]); src != "" {
-				j.vars[m[1]] = src
-			} else {
-				delete(j.vars, m[1])
-			}
-			return DetectHit{}, false
+	for len(words) > 0 {
+		head := j.define(words)
+		if head == 0 && shellKeyword(words[0]) {
+			head = 1
+		}
+		if head == 0 {
+			break
+		}
+		for range head {
+			words, seg = words[1:], strings.TrimSpace(strings.TrimPrefix(seg, words[0]))
 		}
 	}
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
-		words, seg = words[1:], strings.TrimSpace(strings.TrimPrefix(seg, words[0]))
-	}
-	if len(words) == 0 {
+	if len(words) == 0 || strings.HasPrefix(words[0], "#") || j.assign(words, stdin) {
 		return DetectHit{}, false
 	}
+	for len(words) > 0 && isAssign(words[0]) {
+		words, seg = words[1:], strings.TrimSpace(strings.TrimPrefix(seg, words[0]))
+	}
+	words = unwrapped(words)
 	if _, src := j.taint(words[0]); src != "" {
 		j.later(reasonUnsupported, detailFetchEval)
 		return DetectHit{}, false
 	}
+	j.write(seg, words, stdin)
 	program := path.Base(words[0])
 	switch {
 	case words[0] == "cd":
 		j.cwd = changeDir(j.cwd, words[1:])
+	case words[0] == "pushd":
+		j.dirs = append(j.dirs, j.cwd)
+		j.cwd = changeDir(j.cwd, words[1:])
+	case words[0] == "popd":
+		j.cwd = ""
+		if k := len(j.dirs) - 1; k >= 0 && len(words) == 1 {
+			j.cwd, j.dirs = j.dirs[k], j.dirs[:k]
+		}
 	case program == "git":
 		j.git(line, seg, words[1:])
 	case words[0] == "eval":
 		return j.nested(n, i, line, strings.Join(words[1:], " "), clis, false)
-	case slices.Contains(shellPrograms, program):
+	case isShell(program):
 		if script, ok := shellScript(words[1:]); ok {
 			return j.nested(n, i, line, script, clis, true)
 		}
+		j.called(words)
 	default:
-		return j.agentCall(n, i, line, agentOf(words, clis))
+		if agent := agentOf(runnerCall(words), clis); agent != "" {
+			return j.agentCall(n, i, line, agent)
+		}
+		j.called(words)
+		j.wrapped(n, i, line, words, stdin, clis)
 	}
 	return DetectHit{}, false
 }
 
-// shellPrograms are the shells whose -c script the detector reads.
-var shellPrograms = []string{"sh", "bash", "dash", "zsh", "ksh"} //nolint:gochecknoglobals // immutable table
+// shellKeyword reports whether w is a reserved word that a simple command
+// may follow.
+func shellKeyword(w string) bool {
+	switch w {
+	case "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}":
+		return true
+	}
+	return false
+}
+
+// define records the function whose definition words start with and returns
+// the number of words of the definition's head, or 0.
+func (j *fetchJob) define(words []string) int {
+	name, head := words[0], 0
+	switch {
+	case name == "function" && len(words) > 1:
+		name, head = words[1], 2
+		if len(words) > 2 && words[2] == "()" {
+			head = 3
+		}
+	case len(words) > 1 && words[1] == "()":
+		head = 2
+	case strings.HasSuffix(name, "()"):
+		head = 1
+	default:
+		return 0
+	}
+	if j.funcs == nil {
+		j.funcs = map[string]bool{}
+	}
+	j.funcs[strings.TrimSuffix(name, "()")] = true
+	return head
+}
+
+// assign reads a command that only sets shell variables, and reports
+// whether words is one.
+func (j *fetchJob) assign(words []string, stdin string) bool {
+	set := func(name, src string) {
+		if src != "" {
+			j.vars[name] = src
+		} else {
+			delete(j.vars, name)
+		}
+	}
+	args := words
+	switch words[0] {
+	case "export", "declare", "local", "readonly", "typeset":
+		args = words[1:]
+	case "for", "read":
+		_, src := j.taint(strings.Join(words[1:], " "))
+		src = cmp.Or(stdin, src, j.reads(words))
+		for _, name := range assignedNames(words) {
+			set(name, src)
+		}
+		return true
+	default:
+		if slices.ContainsFunc(words, func(w string) bool { return !isAssign(w) }) {
+			return false
+		}
+	}
+	for _, w := range args {
+		if name, value, _ := strings.Cut(w, "="); isAssign(w) {
+			_, src := j.taint(value)
+			set(name, src)
+		}
+	}
+	return true
+}
+
+// unwrapped returns the command that a wrapper (timeout 600 claude) starts;
+// other words are returned as they are.
+func unwrapped(words []string) []string {
+	for {
+		k := 1
+		switch path.Base(words[0]) {
+		case "command", "env", "exec", "nice", "nohup", "sudo", "time", "timeout":
+			for k < len(words) && (strings.HasPrefix(words[k], "-") || isAssign(words[k])) {
+				k++
+			}
+			if path.Base(words[0]) == "timeout" {
+				k++ // the duration
+			}
+		default:
+			return words
+		}
+		if k >= len(words) {
+			return words
+		}
+		words = words[k:]
+	}
+}
+
+// reads is the source of the first tracked file that words name, or "".
+func (j *fetchJob) reads(words []string) string {
+	for _, w := range words {
+		if src := j.files[strings.TrimPrefix(w, "<")]; src != "" {
+			return src
+		}
+	}
+	return ""
+}
+
+// write records where the output of a command goes when an untrusted value
+// is in it: to the next command of the pipe and to a file.
+func (j *fetchJob) write(seg string, words []string, stdin string) {
+	_, src := j.taint(strings.Join(words, " "))
+	if slices.ContainsFunc(j.spec.subst, func(m string) bool { return strings.Contains(seg, m) }) {
+		src = j.spec.substSource
+	}
+	j.out = cmp.Or(src, j.reads(words[1:]), stdin)
+	if f := outputFile(words); j.out != "" && f != "" && !strings.HasPrefix(f, "/dev/") {
+		if j.files == nil {
+			j.files = map[string]string{}
+		}
+		j.files[f] = j.out
+	}
+}
+
+// called notes a function, a script of the repository or an interpreter's
+// script that gets an untrusted value: what it does with it is not read.
+func (j *fetchJob) called(words []string) {
+	program := path.Base(words[0])
+	script := strings.Contains(words[0], "/") && !strings.HasPrefix(words[0], "/")
+	if !script && !j.funcs[words[0]] && !isShell(program) && !readsCode(program) {
+		return
+	}
+	if _, src := j.taint(strings.Join(words[1:], " ")); src != "" {
+		j.opaque = true
+	}
+}
+
+// wrapped looks for a git command with an untrusted value and for an agent
+// call among the arguments of a program that is not known: whether the
+// program runs them is not known either.
+func (j *fetchJob) wrapped(n model.Node, i int, line Location, words []string, stdin string, clis []agentCLI) {
+	for k := 1; k < len(words); k++ {
+		w := words[k:]
+		if path.Base(w[0]) == "git" && slices.ContainsFunc(w, func(a string) bool { return slices.Contains(gitFetchCommands, a) }) {
+			if _, src := j.taint(strings.Join(w, " ")); src != "" || stdin != "" {
+				j.later(reasonUnsupported, detailFetchGit)
+			}
+			return
+		}
+		if agent := agentOf(runnerCall(w), clis); agent != "" {
+			if _, ok := j.agentCall(n, i, line, agent); ok {
+				j.unassessed(reasonUnsupported, detailFetchCall)
+			}
+			return
+		}
+	}
+}
 
 // shellScript is the script of a shell's -c option, from its arguments:
 // the first word after the options when one of them holds c.
@@ -346,7 +626,7 @@ func (j *fetchJob) nested(n model.Node, i int, line Location, script string, cli
 		j.later(reasonUnsupported, detailFetchEval)
 		return DetectHit{}, false
 	}
-	cwd, vars := j.cwd, j.vars
+	cwd, dirs, vars := j.cwd, slices.Clone(j.dirs), j.vars
 	if child {
 		j.vars = maps.Clone(vars)
 	}
@@ -354,13 +634,11 @@ func (j *fetchJob) nested(n model.Node, i int, line Location, script string, cli
 	defer func() {
 		j.depth--
 		if child {
-			j.cwd, j.vars = cwd, vars
+			j.cwd, j.dirs, j.vars = cwd, dirs, vars
 		}
 	}()
-	for _, seg := range shellSegments(script) {
-		if h, ok := j.segment(n, i, line, seg, clis); ok {
-			return h, true
-		}
+	if hits := j.script(n, i, line, script, clis); len(hits) > 0 {
+		return hits[0], true
 	}
 	return DetectHit{}, false
 }
@@ -381,6 +659,9 @@ func (j *fetchJob) agentCall(n model.Node, i int, line Location, agent string) (
 	}
 	if j.pending != "" {
 		j.unassessed(j.pending, j.pendingDetail)
+	}
+	if j.opaque {
+		j.unassessed(reasonUnsupported, detailFetchArgs)
 	}
 	return DetectHit{}, false
 }
@@ -424,6 +705,10 @@ func (j *fetchJob) git(line Location, seg string, args []string) {
 		j.later(reasonUnsupported, detailFetchGit)
 		return
 	}
+	if src == refSourceUnsure {
+		j.later(reasonUnsupported, detailFetchVars)
+		return
+	}
 	if args[k] == "clone" {
 		dir = joinDir(dir, cloneDir(rest))
 	}
@@ -432,7 +717,8 @@ func (j *fetchJob) git(line Location, seg string, args []string) {
 
 // taint returns the first expression of text whose value is untrusted (an
 // untrusted variable of the spec, a shell variable that holds such a value,
-// a command substitution or a word with the spec's marker), with its
+// a command substitution with the spec's marker or the name of a file
+// written from such a value, or a word with the spec's marker), with its
 // source.
 func (j *fetchJob) taint(text string) (expr, source string) {
 	at := -1
@@ -452,13 +738,25 @@ func (j *fetchJob) taint(text string) (expr, source string) {
 			break
 		}
 	}
-	for _, marker := range j.spec.subst {
+	subst := func(marker, src string) {
 		s, e := substitution(text, marker)
 		if bs, be := backticks(text, marker); bs >= 0 && (s < 0 || bs < s) {
 			s, e = bs, be
 		}
 		if s >= 0 && (at < 0 || s < at) {
-			at, expr, source = s, text[s:e], j.spec.substSource
+			at, expr, source = s, text[s:e], src
+		}
+	}
+	for _, marker := range j.spec.subst {
+		subst(marker, j.spec.substSource)
+	}
+	if len(j.files) > 0 {
+		names := strings.FieldsFunc(text, fileNameEnd)
+		slices.Sort(names)
+		for _, w := range slices.Compact(names) {
+			if src := j.files[w]; src != "" {
+				subst(w, src)
+			}
 		}
 	}
 	if j.spec.literal != nil {
@@ -468,6 +766,9 @@ func (j *fetchJob) taint(text string) (expr, source string) {
 	}
 	return expr, source
 }
+
+// fileNameEnd reports whether r ends an unquoted file name in a command.
+func fileNameEnd(r rune) bool { return strings.ContainsRune(" \t\n\"'`;|&<>()", r) }
 
 // literalWord is a fetchSpec literal: the first word of a text that
 // contains marker, with source.
@@ -673,10 +974,13 @@ func shellSegments(text string) []string {
 }
 
 // shellCommand is a simple command of a script line; piped is true when a
-// single | feeds it the output of the command before it.
+// single | feeds it the output of the command before it; chained is true when
+// an operator other than ; or a line end stands beside it, so that it may not
+// run or may run in another shell.
 type shellCommand struct {
-	text  string
-	piped bool
+	text    string
+	piped   bool
+	chained bool
 }
 
 // shellCommands is shellSegments with the pipes between the commands.
@@ -688,10 +992,13 @@ func shellCommands(text string) []shellCommand {
 		depth        int
 		prevDollarAt = -2
 		piped, next  bool
+		chained      bool
 	)
-	flush := func() {
+	// after: a single | or & follows the command; an operator before it is
+	// remembered in chained, also over a line end.
+	flush := func(after bool) {
 		if s := strings.TrimSpace(cur.String()); s != "" {
-			out, piped = append(out, shellCommand{text: s, piped: piped}), false
+			out, piped, chained = append(out, shellCommand{text: s, piped: piped, chained: chained || after}), false, false
 		}
 		cur.Reset()
 		piped = piped || next
@@ -722,12 +1029,14 @@ func shellCommands(text string) []shellCommand {
 			quote = c
 		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
 			next = c == '|' && (k+1 >= len(text) || text[k+1] != '|') && (k == 0 || text[k-1] != '|')
-			flush()
+			joins := c == '|' || c == '&'
+			flush(joins && (k+1 >= len(text) || text[k+1] != c))
+			chained = chained || joins
 			continue
 		}
 		cur.WriteByte(c)
 	}
-	flush()
+	flush(false)
 	return out
 }
 

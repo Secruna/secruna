@@ -13,6 +13,11 @@ import "encoding/json"
 //   - an optional boolean or integer whose zero value is meaningful is a pointer;
 //   - an optional slice is omitted when nil and written as [] when empty (omitzero);
 //   - an optional object is a pointer.
+//
+// Two things are lost when a record is decoded and encoded again: an optional
+// string that is present and empty, and a member the type does not model. So a
+// hash or a signature is checked over the bytes that were read, never over a
+// record that was encoded again.
 
 // Decision is the decision record secruna.decision/v1 (policy-language A.7,
 // FR-3.8, schema decision-v1).

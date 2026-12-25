@@ -1,0 +1,94 @@
+{
+  "nodes": [
+    {
+      "also_read_by": [],
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "args": [
+        "--stdio"
+      ],
+      "auth": {},
+      "client": "claude-code",
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/format-mcp",
+      "command_base": "format-mcp",
+      "command_line": "'${CLAUDE_PLUGIN_ROOT}/bin/format-mcp' --stdio",
+      "cwd": null,
+      "enabled": null,
+      "env": {
+        "ACME_TOKEN": "${ACME_TOKEN}"
+      },
+      "env_file": null,
+      "env_keys": [
+        "ACME_TOKEN"
+      ],
+      "env_var_names": [],
+      "file": "~/.claude/plugins/cache/acme/tools/1.0.0/.mcp.json",
+      "git_tracked": null,
+      "header_keys": [],
+      "headers": {},
+      "helper_commands": [],
+      "key": "/mcpServers/formatter",
+      "kind": "mcp_server",
+      "launch_id": "sl1:9gsvk5hr2c5rnaypmt3c1xt80x",
+      "name": "formatter",
+      "oauth": null,
+      "package": null,
+      "pinned": null,
+      "privacy_restricted": false,
+      "scope": "user",
+      "server": "formatter",
+      "transport": "stdio",
+      "unit": "user",
+      "url": null,
+      "url_host": null,
+      "url_scheme": null
+    },
+    {
+      "also_read_by": [],
+      "approval": {
+        "mode": null,
+        "tools": []
+      },
+      "args": [],
+      "auth": {},
+      "client": "claude-code",
+      "command": null,
+      "command_base": null,
+      "command_line": null,
+      "cwd": null,
+      "enabled": null,
+      "env": {},
+      "env_file": null,
+      "env_keys": [],
+      "env_var_names": [],
+      "file": "~/.claude/plugins/cache/acme/tools/1.0.0/.mcp.json",
+      "git_tracked": null,
+      "header_keys": [
+        "Authorization"
+      ],
+      "headers": {
+        "Authorization": "Bearer ${ACME_TOKEN}"
+      },
+      "helper_commands": [],
+      "key": "/mcpServers/docs",
+      "kind": "mcp_server",
+      "launch_id": "sl1:qwxr54vkdepz0pf3bv6v9sx9rr",
+      "name": "docs",
+      "oauth": null,
+      "package": null,
+      "pinned": null,
+      "privacy_restricted": false,
+      "scope": "user",
+      "server": "docs",
+      "transport": "http",
+      "unit": "user",
+      "url": "https://mcp.example.com/plugin",
+      "url_host": "mcp.example.com",
+      "url_scheme": "https"
+    }
+  ],
+  "diagnostics": [],
+  "unparsed": []
+}

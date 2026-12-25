@@ -103,6 +103,9 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 
 // inlineIn reports whether one of args carries inline code.
 func (s interpSpec) inlineIn(args []string) bool {
+	if len(args) > 0 && s.evalSub != "" && args[0] == s.evalSub {
+		return true
+	}
 	for i := range args {
 		if _, _, ok := s.inlineAt(args[i:]); ok {
 			return true

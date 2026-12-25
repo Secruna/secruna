@@ -311,6 +311,19 @@ func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variab
 			}
 			continue
 		}
+		// A conditional entry hides its entries: Unknown, as in the mapping
+		// form. Another element without a name, group or template is not
+		// modelled.
+		if e.Kind == parse.YAMLMap && len(e.Members) == 1 && strings.HasPrefix(e.Members[0].Name, "${{") {
+			if b.take(&b.values, 1, maxValues) {
+				out.env = append(out.env, mb(e.Members[0].Name, model.NewUnknown(reasonUnparsed, loc(e))))
+			}
+			continue
+		}
+		if get(e, "name") == nil && get(e, "group") == nil {
+			b.incomplete = true
+			continue
+		}
 		add(&out.names, text(get(e, "name")))
 		value(text(get(e, "name")), get(e, "value"))
 		add(&out.groups, text(get(e, "group")))

@@ -12,11 +12,20 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
 // bom is the UTF-8 byte order mark, removed before parsing and counting.
 const bom = "\xef\xbb\xbf"
+
+// LimitPointerBytes is the limit on the JSON pointers of one tree together.
+const LimitPointerBytes Limit = "pointer_bytes"
+
+// maxPointerBytes bounds the pointers of one tree. Every value repeats the
+// names above it in its pointer, so without a bound a file within MaxFileBytes
+// that has one long name could take gigabytes.
+const maxPointerBytes = 64 << 20
 
 // JSONC parses a JSON or JSONC file into a positioned tree
 // (scan-engine §3.1, parser jsonc). It returns either a
@@ -35,21 +44,22 @@ func JSONC(ctx context.Context, in Input) (*Tree, []Diagnostic) {
 	if d, ok := Prescan(ctx, in); !ok {
 		return nil, []Diagnostic{d}
 	}
-	p := &jsoncParser{ctx: ctx, at: Location{Unit: in.Unit, Path: in.Path}, pos: positioner{data: data, line: 1, col: 1}}
+	p := newJSONCParser(ctx, Location{Unit: in.Unit, Path: in.Path}, data)
 	if !utf8.Valid(data) {
 		return nil, []Diagnostic{NewDiagnostic(CodeInvalidUTF8, p.loc(invalidUTF8(data), ""), "file is not valid UTF-8")}
 	}
-	std, first, bad := standardize(data)
+	std, first, bad, why := standardize(data)
 	if bad >= 0 {
-		return nil, []Diagnostic{NewDiagnostic(CodeParseError, p.loc(bad, ""), "unterminated block comment")}
+		return nil, []Diagnostic{NewDiagnostic(CodeParseError, p.loc(bad, ""), why)}
 	}
 	var diags []Diagnostic
 	if first >= 0 {
 		diags = append(diags, NewDiagnostic(CodeNonstandardJSON, p.loc(first, ""), "comments or trailing commas in JSON"))
 	}
-	p.data = std
-	p.dec = json.NewDecoder(bytes.NewReader(std))
-	p.dec.UseNumber()
+	if off := unpairedSurrogate(std); off >= 0 {
+		diags = append(diags, NewDiagnostic(CodeNonstandardJSON, p.loc(off, ""), "unpaired surrogate escape, read as U+FFFD"))
+	}
+	p.read(std)
 	root, err := p.parse()
 	if err != nil {
 		var f *failure
@@ -76,10 +86,13 @@ func invalidUTF8(data []byte) int {
 
 // standardize returns a copy of data with comments and trailing commas
 // replaced by spaces (newlines are kept), the lowest offset changed or -1,
-// and the offset of an unterminated block comment or -1. A trailing comma is
+// and the offset of a comment error or -1 with its message. A trailing comma is
 // blanked only when its closing bracket is reached, after later comments, so
 // the lowest offset is kept rather than the first one blanked.
-func standardize(data []byte) (out []byte, first, bad int) {
+//
+// A line comment with text after a lone CR is an error: some clients end the
+// comment at the CR and read that text, which must not be dropped silently.
+func standardize(data []byte) (out []byte, first, bad int, why string) {
 	out = bytes.Clone(data)
 	first, comma := -1, -1
 	var last byte // last significant byte
@@ -104,12 +117,15 @@ func standardize(data []byte) (out []byte, first, bad int) {
 			if j < 0 {
 				j = len(out) - i
 			}
+			if cr := bytes.IndexByte(bytes.TrimRight(out[i:i+j], "\r"), '\r'); cr >= 0 {
+				return nil, -1, i + cr, "lone carriage return in a line comment"
+			}
 			blank(i, i+j)
 			i += j - 1
 		case c == '/' && i+1 < len(out) && out[i+1] == '*':
 			j := bytes.Index(out[i+2:], []byte("*/"))
 			if j < 0 {
-				return nil, -1, i
+				return nil, -1, i, "unterminated block comment"
 			}
 			blank(i, i+j+4)
 			i += j + 3
@@ -127,7 +143,44 @@ func standardize(data []byte) (out []byte, first, bad int) {
 			comma, last = -1, c
 		}
 	}
-	return out, first, -1
+	return out, first, -1, ""
+}
+
+// unpairedSurrogate returns the offset of the first \u escape of a surrogate
+// that is not half of a pair, or -1. encoding/json reads it as U+FFFD without
+// an error. In a standardized input that parses, a backslash is only in strings.
+func unpairedSurrogate(std []byte) int {
+	for i := 0; i < len(std); {
+		k := bytes.IndexByte(std[i:], '\\')
+		if k < 0 {
+			return -1
+		}
+		i += k
+		switch r := unicodeEscape(std[i:]); {
+		case r < 0:
+			i += 2
+		case !utf16.IsSurrogate(r):
+			i += 6
+		case utf16.DecodeRune(r, unicodeEscape(std[i+6:])) == utf8.RuneError:
+			return i
+		default:
+			i += 12
+		}
+	}
+	return -1
+}
+
+// unicodeEscape returns the code unit of the \uXXXX escape that b starts with,
+// or -1.
+func unicodeEscape(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	v, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	if err != nil {
+		return -1
+	}
+	return rune(v)
 }
 
 // positioner converts byte offsets to positions. Offsets are asked for in
@@ -135,12 +188,14 @@ func standardize(data []byte) (out []byte, first, bad int) {
 type positioner struct {
 	data           []byte
 	off, line, col int
+	rewinds        int // walks back to the start; each costs up to the whole input
 }
 
 func (p *positioner) at(off int) Position {
 	off = min(off, len(p.data))
 	if off < p.off {
 		p.off, p.line, p.col = 0, 1, 1
+		p.rewinds++
 	}
 	for ; p.off < off; p.off++ {
 		switch c := p.data[p.off]; {
@@ -165,6 +220,22 @@ type jsoncParser struct {
 	at    Location
 	pos   positioner
 	diags []Diagnostic
+	ptrs  int // bytes of the pointers so far
+}
+
+// newJSONCParser returns a parser of data, which has no BOM. Positions are those
+// of data, also after read replaces the bytes that are parsed.
+func newJSONCParser(ctx context.Context, at Location, data []byte) *jsoncParser {
+	p := &jsoncParser{ctx: ctx, at: at, pos: positioner{data: data, line: 1, col: 1}}
+	p.read(data)
+	return p
+}
+
+// read makes the parser read std, which has the byte offsets of the input.
+func (p *jsoncParser) read(std []byte) {
+	p.data = std
+	p.dec = json.NewDecoder(bytes.NewReader(std))
+	p.dec.UseNumber()
 }
 
 func (p *jsoncParser) loc(off int, key string) Location {
@@ -254,6 +325,9 @@ func (p *jsoncParser) parse() (*Node, error) {
 // value builds the node of a token; depth is the nesting level a container
 // at this place would have.
 func (p *jsoncParser) value(tok json.Token, start, end int, ptr string, depth int) (*Node, error) {
+	if p.ptrs += len(ptr); p.ptrs > maxPointerBytes {
+		return nil, p.limit(LimitPointerBytes, start, "") // no key: it may be megabytes
+	}
 	n := &Node{Pointer: ptr, StartOffset: start, EndOffset: end, Start: p.pos.at(start)}
 	switch v := tok.(type) {
 	case json.Delim:

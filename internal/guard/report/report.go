@@ -144,7 +144,10 @@ func readFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = fh.Close() }()
-	b, err := io.ReadAll(io.LimitReader(fh, MaxFile+1))
+	if fi, err := fh.Stat(); err != nil || fi.Size() > MaxFile {
+		return nil, cmp.Or(err, errors.New("larger than the limit"))
+	}
+	b, err := io.ReadAll(io.LimitReader(fh, MaxFile+1)) // the file may grow meanwhile
 	if err == nil && len(b) > MaxFile {
 		err = errors.New("larger than the limit")
 	}
@@ -185,13 +188,15 @@ type Group struct {
 
 // Report is the result of secruna guard report (guard-runtime §13.3).
 type Report struct {
-	Since              string           `json:"since"`
-	Until              string           `json:"until"`
-	Policy             string           `json:"policy"`
-	Mode               string           `json:"mode"`
-	Clients            int              `json:"clients"`
-	Unreadable         int              `json:"unreadable_lines"`
-	Total              int              `json:"decisions"`
+	Since      string `json:"since"`
+	Until      string `json:"until"`
+	Policy     string `json:"policy"`
+	Mode       string `json:"mode"`
+	Clients    int    `json:"clients"`
+	Unreadable int    `json:"unreadable_lines"`
+	Total      int    `json:"decisions"`
+	// Decisions counts a record with a stricter observed decision under both: as "ask" and as
+	// "would block", for example. The counts can therefore add up to more than Total.
 	Decisions          []Count          `json:"by_decision"`
 	Days               []Day            `json:"asks_per_day"`
 	MedianAsks         float64          `json:"median_asks_per_day"`
@@ -228,6 +233,27 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 	asks, blocked := map[[2]string]*Group{}, map[[2]string]*Group{}
 	modes, ends := map[string]bool{}, map[string]time.Time{}
 	var lastPolicy string
+	tally := func(e schema.Event, day string, enforced, readLocal bool) { // one decision, made or observed
+		key := e.Decision
+		if !enforced && e.Decision != "auto" {
+			key = "would " + e.Decision
+		}
+		counts[key]++
+		fired[e.RuleID] = true
+		switch e.Decision {
+		case "ask":
+			days[day]++
+			addGroup(asks, e, readLocal)
+			if e.MCP != nil && (e.DefaultUsed == "mcp.unlisted" || e.RuleID == "mcp.unlisted") {
+				f.unlisted[e.MCP.Server]++
+			}
+		case "blocked":
+			addGroup(blocked, e, readLocal)
+			if readLocal {
+				f.blockedRL++
+			}
+		}
+	}
 	for _, e := range events {
 		ts, err := time.Parse(time.RFC3339Nano, e.TS)
 		if err != nil {
@@ -256,17 +282,12 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			enforced := e.Enforced != nil && *e.Enforced
 			r.Total++
 			lastPolicy, clients[e.Client], modes[e.Mode] = e.PolicyHash, true, true
-			key := e.Decision
-			if !enforced && e.Decision != "auto" {
-				key = "would " + e.Decision
-			}
-			counts[key]++
 			rules[e.RuleID]++
-			fired[e.RuleID] = true
 			for _, m := range e.MatchedRules {
 				fired[m.RuleID] = true
 			}
-			days[ts.UTC().Format(dayLayout)] += 0 // a day with a decision counts, even with no Ask
+			day := ts.UTC().Format(dayLayout)
+			days[day] += 0 // a day with a decision counts, even with no Ask
 			readLocal := e.Shell != nil && (e.Shell.Class == "read" || e.Shell.Class == "local")
 			if readLocal {
 				f.readLocal++
@@ -274,18 +295,10 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			if e.Resolution == "internal_error" && !enforced {
 				r.FailOpen++
 			}
-			switch e.Decision {
-			case "ask":
-				days[ts.UTC().Format(dayLayout)]++
-				addGroup(asks, e, readLocal)
-				if e.MCP != nil && (e.DefaultUsed == "mcp.unlisted" || e.RuleID == "mcp.unlisted") {
-					f.unlisted[e.MCP.Server]++
-				}
-			case "blocked":
-				addGroup(blocked, e, readLocal)
-				if readLocal {
-					f.blockedRL++
-				}
+			tally(e, day, enforced, readLocal)
+			if stricterWould(e) {
+				e.Decision, e.RuleID, e.DefaultUsed = e.Would.Decision, e.Would.RuleID, ""
+				tally(e, day, false, readLocal)
 			}
 		}
 	}
@@ -324,6 +337,12 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 	}
 	r.Recommendations = recommend(r, f)
 	return r
+}
+
+// stricterWould reports whether observed rules would have decided e more strictly than it was. The
+// record of an internal error in observe mode repeats its own decision there and is not counted twice.
+func stricterWould(e schema.Event) bool {
+	return e.Would != nil && (e.Would.Decision == "blocked" && e.Decision != "blocked" || e.Would.Decision == "ask" && e.Decision == "auto")
 }
 
 func addGroup(groups map[[2]string]*Group, e schema.Event, readLocal bool) {
@@ -525,7 +544,7 @@ func (r Report) perDayLine() string {
 
 func (r Report) table() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Guard report · %s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, Display(r.Policy), cmp.Or(r.Mode, "unknown"), r.Clients)
+	fmt.Fprintf(&b, "Guard report · %s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, Display(r.Policy), Display(cmp.Or(r.Mode, "unknown")), r.Clients)
 	fmt.Fprintf(&b, "%-16s%s\n%-16s%s\n\n", "Decisions", r.decisionsLine(), "Per day", r.perDayLine())
 	for i, groups := range [][]Group{r.TopAsk, r.TopBlocked} {
 		title := "Top " + r.label([]string{"ask", "block"}[i])
@@ -556,15 +575,33 @@ func (r Report) table() string {
 	return b.String()
 }
 
-// cell escapes a value for a Markdown table cell.
-func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+// escape returns s as plain Markdown text, also inside a table cell: every character that could
+// start markup or HTML is escaped, so that text of the log or the policy shows as it is.
+func escape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune("\\`*_[]<>~|", r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// code returns s as a code span for a table cell, or as escaped text where a code span cannot hold it.
+func code(s string) string {
+	if strings.ContainsAny(s, "`\\") {
+		return escape(s)
+	}
+	return "`" + strings.ReplaceAll(s, "|", `\|`) + "`"
+}
 
 func (r Report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Guard report\n\n%s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, cell(Display(r.Policy)), cmp.Or(r.Mode, "unknown"), r.Clients)
+	fmt.Fprintf(&b, "# Guard report\n\n%s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, escape(Display(r.Policy)), escape(Display(cmp.Or(r.Mode, "unknown"))), r.Clients)
 	fmt.Fprintf(&b, "- Decisions: %s\n- Per day: %s\n", r.decisionsLine(), r.perDayLine())
 	for _, s := range r.sections() {
-		fmt.Fprintf(&b, "- %s: %s\n", s[0], s[1])
+		fmt.Fprintf(&b, "- %s: %s\n", s[0], escape(s[1]))
 	}
 	b.WriteString("\n## Asks per day\n\n| Day | Asks |\n|---|---:|\n")
 	for _, d := range r.Days {
@@ -573,12 +610,12 @@ func (r Report) markdown() string {
 	for i, groups := range [][]Group{r.TopAsk, r.TopBlocked} {
 		fmt.Fprintf(&b, "\n## Top %s\n\n| Action | Count | Rule |\n|---|---:|---|\n", r.label([]string{"ask", "block"}[i]))
 		for _, g := range groups {
-			fmt.Fprintf(&b, "| `%s` | %d | %s |\n", cell(strings.ReplaceAll(g.Action, "`", "'")), g.N, cell(Display(g.Rule)))
+			fmt.Fprintf(&b, "| %s | %d | %s |\n", code(g.Action), g.N, escape(Display(g.Rule)))
 		}
 	}
 	b.WriteString("\n## Suggestions\n\n")
 	for _, rec := range r.Recommendations {
-		fmt.Fprintf(&b, "- %s\n", cell(rec.Text))
+		fmt.Fprintf(&b, "- %s\n", escape(rec.Text))
 	}
 	return b.String()
 }

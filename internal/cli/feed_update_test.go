@@ -132,7 +132,7 @@ func countConnections(t *testing.T) func() int64 {
 	http.DefaultTransport = &http.Transport{DialContext: refuse}
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: refuse}
 
-	if _, err := feed.Update(t.Context(), feed.UpdateOptions{}); !errors.Is(err, feed.ErrDownload) || count.Load() == 0 {
+	if _, err := feed.Update(t.Context(), feed.UpdateOptions{Home: t.TempDir()}); !errors.Is(err, feed.ErrDownload) || count.Load() == 0 {
 		t.Fatalf("the counter does not see the feed update (error %v)", err)
 	}
 

@@ -72,12 +72,14 @@ var (
 	ErrKeyNotValid = errors.New("sign: key is not valid at the given time")
 	// ErrKeyRevoked: the time is at or after revoked_at of the key.
 	ErrKeyRevoked = errors.New("sign: key is revoked")
-	// ErrUnsupportedAlgorithm: the key has an algorithm that this package does not verify yet.
+	// ErrUnsupportedAlgorithm: the key has an algorithm that this package does not verify. ParseKeySet refuses
+	// such a key, so a key set that it returned never leads here.
 	ErrUnsupportedAlgorithm = errors.New("sign: key algorithm is not supported")
 	// ErrSignedWithoutPAE: the signature verifies over the bare payload, not over the pre-authentication encoding.
 	ErrSignedWithoutPAE = errors.New("sign: signature covers the payload without the pre-authentication encoding")
 	// ErrMalformedSignature: the signature is not a well-formed Ed25519 signature: it is not 64 bytes, or its
-	// scalar S is not below the group order (RFC 8032 §5.1.7). The envelope is rejected as for a mismatch.
+	// scalar S is not below the group order (RFC 8032 §5.1.7). The envelope is rejected as for a mismatch. A
+	// signature under a P-256 key that is not ASN.1 DER is an ErrSignatureMismatch.
 	ErrMalformedSignature = errors.New("sign: signature is not a well-formed Ed25519 signature")
 	// ErrSignatureMismatch: a well-formed signature does not verify under the key. A changed payload and a
 	// changed signature point R both end here; a verifier cannot tell them apart.
@@ -122,7 +124,8 @@ type keyDoc struct {
 // ParseKeySet parses the JSON text of a key set (conventions §5.1). It checks what Verify relies on: member
 // names spelt exactly and not repeated, no null, the schema name, 1 to 16 keys, unique non-empty key ids, a
 // known algorithm, one of the purposes of this package, canonical base64 of the
-// public key (32 bytes for ed25519), and the timestamps. It returns no key set with an error. The caller decides
+// public key (32 bytes for ed25519, the SubjectPublicKeyInfo DER of a P-256 key for ecdsa-p256-sha256), and the
+// timestamps. It returns no key set with an error. The caller decides
 // whether the key set is trusted: ParseKeySet does not verify where it comes from.
 func ParseKeySet(data []byte) (*KeySet, error) {
 	if len(data) > MaxKeySetBytes {
@@ -168,8 +171,17 @@ func parseKey(d keyDoc) (key, error) {
 	if k.public, err = decodeBase64(d.PublicKey); err != nil {
 		return key{}, err
 	}
-	if k.alg != algP256 && (k.alg != algEd25519 || len(k.public) != ed25519.PublicKeySize) {
-		return key{}, errors.New("unknown algorithm or wrong public key length")
+	switch k.alg {
+	case algEd25519:
+		if len(k.public) != ed25519.PublicKeySize {
+			return key{}, errors.New("public_key is not 32 bytes")
+		}
+	case algP256:
+		if !isP256PublicKey(k.public) {
+			return key{}, errors.New("public_key is not the SubjectPublicKeyInfo of a P-256 key")
+		}
+	default:
+		return key{}, errors.New("unknown algorithm")
 	}
 	if k.notBefore, err = time.Parse(timeLayout, d.NotBefore); err != nil {
 		return key{}, errors.New("not_before is not a timestamp")
@@ -201,11 +213,16 @@ func (ks *KeySet) find(id string) *key {
 // Verify returns the payload of the envelope and the id of the key that signed it, when at least one signature
 // verifies under a key that the key set accepts: the key id of the signature is in the key set, the key has the
 // given purpose, at is within not_before and not_after (both included) and before revoked_at, and the signature
-// is pure Ed25519 over PAE or P-256 ECDSA over SHA-256(PAE), with an ASN.1 DER signature. Signatures are tried in the order of the envelope and the first that verifies wins.
+// is pure Ed25519 over PAE or P-256 ECDSA over SHA-256(PAE), with an ASN.1 DER signature. Signatures are tried in
+// the order of the envelope and the first that verifies wins.
 //
 // In every other case Verify returns no payload, no key id and an error that wraps the reason of every
 // signature. The time is the caller's: the package never reads the clock. Verify compares the payload
 // type against the key purpose and does not parse the payload.
+//
+// Verify trusts the key set that the caller passes and does not call CheckRelease: it accepts a signature by a
+// public test key in a release build too. Accept and VerifyRotation refuse such a key set; use them for documents
+// and rotations.
 func Verify(env *Envelope, ks *KeySet, purpose Purpose, at time.Time) (payload []byte, keyID string, err error) {
 	if env == nil || len(env.signatures) == 0 {
 		return nil, "", ErrNoSignatures

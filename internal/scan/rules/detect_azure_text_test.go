@@ -163,6 +163,38 @@ func TestAzureTextCases(t *testing.T) {
 		{"env unquoted", head + step("echo $MSG\nclaude -p review") + msgEnv, []string{"4 Build.SourceVersionMessage env unquoted"}},
 		{"env through shell variable", head + step("T=\"$MSG\"\nclaude -p \"$T\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
 
+		{"macro in single quotes", head + step(`claude -p '$(Build.SourceVersionMessage)'`), []string{"4 Build.SourceVersionMessage macro prompt"}},
+		{"macro in single-quoted args", head + step(`claude -p review --append-system-prompt='$(Build.QueuedBy)'`), []string{"4 Build.QueuedBy macro args"}},
+		{"macro in single-quoted eval", head + step("eval 'echo $(Build.QueuedBy)'\nclaude -p review"), []string{"4 Build.QueuedBy macro eval"}},
+		{"macro in single-quoted shell string", head + step("bash -c 'echo $(Build.QueuedBy)'\nclaude -p review"), []string{"4 Build.QueuedBy macro shell_string"}},
+		{"macros on several lines", head + step("echo \"$(Build.QueuedBy)\"\necho \"$(Build.RequestedFor)\"\necho \"$(Build.QueuedBy) again\"\nclaude -p review"), []string{
+			"4 Build.QueuedBy macro script", "4 Build.RequestedFor macro script",
+		}},
+		{"macros on one line", head + step("echo \"$(Build.QueuedBy) $(Build.RequestedFor)\"\nclaude -p review"), []string{
+			"4 Build.QueuedBy macro script", "4 Build.RequestedFor macro script",
+		}},
+		{"script macro beside a prompt macro", head + step("echo \"$(Build.QueuedBy)\"\nclaude -p \"$(Build.RequestedFor)\""), []string{
+			"4 Build.RequestedFor macro prompt", "4 Build.QueuedBy macro script",
+		}},
+
+		// A plain assignment replaces the env value; one that may not run,
+		// that runs in another shell or that is not plain text does not.
+		{"env overridden", head + step("MSG=fixed\nclaude -p \"$MSG\"") + msgEnv, nil},
+		{"env overridden by export", head + step("export MSG='a fixed text'; claude -p \"$MSG\"") + msgEnv, nil},
+		{"env overridden before a shell document", head + step("MSG=fixed\nbash <<'EOF'\nclaude -p \"$MSG\"\nEOF") + msgEnv, nil},
+		{"env used before the override", head + step("claude -p \"$MSG\"\nMSG=fixed") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden after a test", head + step("[ -n \"$MSG\" ] || MSG=fixed\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden after a broken line", head + step("test -f x &&\nMSG=fixed\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in a branch", head + step("if test -f x; then\nMSG=fixed\nfi\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in a subshell", head + step("(\nMSG=fixed\n)\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in a pipe", head + step("MSG=fixed | true\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in the background", head + step("MSG=fixed &\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in a child shell", head + step("bash <<'EOF'\nMSG=fixed\nEOF\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env shortened", head + step("MSG=\"${MSG:0:80}\"\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env prefix assignment", head + step("MSG=fixed claude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden then read", head + step("MSG=fixed\nread -r MSG < title.txt\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env overridden in another step", head + step("MSG=fixed") + msgEnv + step(`claude -p "$BUILD_SOURCEVERSIONMESSAGE"`), []string{"8 Build.SourceVersionMessage env prompt"}},
+
 		{"runtime parameter", "parameters:\n- name: text\n  type: string\n" + head + step(`claude -p "${{ parameters.text }}"`), nil},
 		{"source branch", head + step(`claude -p "$(Build.SourceBranch) $(Build.SourceBranchName)"`), nil},
 		{"build number fixed", head + step(`claude -p "$(Build.BuildNumber)"`), nil},
@@ -201,15 +233,31 @@ func TestAzureTextCases(t *testing.T) {
 // not assessed, never clean.
 func TestAzureTextUnknown(t *testing.T) {
 	d := azureTextDetector(t)
-	for _, tc := range []struct{ name, file string }{
-		{"variable value", "variables:\n  TEXT: {nested: 1}\nsteps:\n- bash: claude -p review\n"},
-		{"step env", "steps:\n- bash: claude -p \"$MSG\"\n  env: [MSG]\n"},
-		{"script", "steps:\n- bash: claude -p review\n- bash: [x]\n"},
+	const vars, env, script = "a variable value of the agent job cannot be read",
+		"a step env of the agent job cannot be read", "a script of the job cannot be read"
+	for _, tc := range []struct {
+		name, file string
+		want       []string
+	}{
+		{"variable value", "variables:\n  TEXT: {nested: 1}\nsteps:\n- bash: claude -p review\n", []string{vars}},
+		{"conditional list entry", "variables:\n- ${{ if eq(1, 1) }}:\n  - name: TEXT\n    value: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
+		{"conditional mapping entry", "variables:\n  ${{ if eq(1, 1) }}:\n    TEXT: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
+		{"step env", "steps:\n- bash: claude -p \"$MSG\"\n  env: [MSG]\n", []string{env}},
+		{"step env value", "steps:\n- bash: claude -p \"$MSG\"\n  env: {MSG: [x]}\n", []string{env}},
+		{"variable value and step env", "variables:\n  TEXT: [x]\nsteps:\n- bash: claude -p \"$MSG\"\n  env: [MSG]\n", []string{env, vars}},
+		{"script", "steps:\n- bash: claude -p review\n- bash: [x]\n", []string{script}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := dettest.Run(t, d, azureInput(t, tc.file))
-			if len(out.Unassessed) == 0 || len(out.Hits) != 0 {
-				t.Fatalf("hits=%v unassessed=%v", out.Hits, out.Unassessed)
+			got := []string{}
+			for _, u := range out.Unassessed {
+				if u.Path != azPath || u.Reason != "input_unparsed" {
+					t.Errorf("unassessed %+v, want reason input_unparsed at %s", u, azPath)
+				}
+				got = append(got, u.Detail)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" || len(out.Hits) != 0 {
+				t.Fatalf("hits=%v, unassessed (-want +got):\n%s", out.Hits, diff)
 			}
 		})
 	}

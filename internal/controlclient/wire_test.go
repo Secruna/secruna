@@ -703,3 +703,55 @@ func TestPathRecheckScope(t *testing.T) {
 		t.Error(`DOMAIN\user: the user element in cwd was not found`)
 	}
 }
+
+// TestPathRecheckUserNames (SEC-152): the user name is found as a whole word whatever its script
+// and letter case, a letter or digit of any script next to it makes it part of another word, and
+// of a DOMAIN\user name only the user counts.
+func TestPathRecheckUserNames(t *testing.T) {
+	for _, c := range []struct {
+		user, cwd string
+		want      bool
+	}{
+		{"zoë", "/srv/zoë-app", true},
+		{"zoë", "/srv/ZOË", true},
+		{"zoë", "/srv/zoëy", false},
+		{"zoë", "/srv/zo-app", false},
+		{"zo", "/srv/zoë", false},
+		{"алиса", "/srv/АЛИСА.d", true},
+		{"алиса", "/srv/калиса", false},
+		{"爱丽丝", "/srv/爱丽丝_1", true},
+		{"爱丽丝", "/srv/小爱丽丝", false},
+		{"éé", "/srv/xéé/éé", true}, // the first match is inside a word, the second is not
+		{"alice", "/srv/malice/alice2/alice", true},
+		{"alice", "/srv/malice/alice2", false},
+		{"alice", "/srv/alice٣", false}, // an Arabic-Indic digit continues the word
+		{`ACME\Alice`, "/srv/alice-x", true},
+		{`ACME\Alice`, "/srv/acme", false},
+		{`ACME\zoë`, `D:\work\ZOË`, true},
+	} {
+		raw, err := json.Marshal(map[string]string{"cwd": c.cwd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (identity{home: "/home/other", user: c.user}).names(raw); got != c.want {
+			t.Errorf("user %q, cwd %q: names = %v, want %v", c.user, c.cwd, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		s, word string
+		want    bool
+	}{
+		{"", "", false},
+		{"alice", "", false},
+		{"", "alice", false},
+		{"alice", "alice", true},
+		{"é", "é", true},
+		{"éa", "é", false},
+		{"aé", "é", false},
+		{"\xffalice\xff", "alice", true}, // bytes that are no character do not extend the word
+	} {
+		if got := hasWord(c.s, c.word); got != c.want {
+			t.Errorf("hasWord(%q, %q) = %v, want %v", c.s, c.word, got, c.want)
+		}
+	}
+}

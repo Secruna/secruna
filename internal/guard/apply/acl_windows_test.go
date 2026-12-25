@@ -154,10 +154,11 @@ func TestRestrictHomeACLRefusesMissing(t *testing.T) {
 }
 
 // homeACLPlan exercises the transaction without the POSIX compiler paths in claudePlan.
-func homeACLPlan(f fixture) InstallPlan {
+func homeACLPlan(t *testing.T, f fixture) InstallPlan {
+	t.Helper()
 	return InstallPlan{
 		Client: "claude-code", Scope: "user", Mode: "enforce",
-		ClientVersion: ClaudeFailClosedFloor, FailClosed: true,
+		ClientVersion: claudeFloor(t), FailClosed: true,
 		Files: []FilePlan{{
 			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
 			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
@@ -176,7 +177,7 @@ func TestApplyProtectsHomeACL(t *testing.T) {
 	if err != nil || home.Dir != f.home {
 		t.Fatalf("home = %+v, %v; want %s", home, err, f.home)
 	}
-	result, err := Apply(t.Context(), f.options(), []InstallPlan{homeACLPlan(f)})
+	result, err := Apply(t.Context(), f.options(), []InstallPlan{homeACLPlan(t, f)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestApplyRefusesWhenACLFails(t *testing.T) {
 	opt := f.options()
 	var restricted string
 	opt.restrict = func(dir string) error { restricted = dir; return errors.New("injected SetNamedSecurityInfoW failure") }
-	_, err := Apply(t.Context(), opt, []InstallPlan{homeACLPlan(f)})
+	_, err := Apply(t.Context(), opt, []InstallPlan{homeACLPlan(t, f)})
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "home directory rights") {
 		t.Fatalf("err = %v, want a refusal naming the home directory rights", err)
 	}

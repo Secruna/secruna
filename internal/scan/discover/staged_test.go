@@ -6,7 +6,9 @@ package discover
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha1" //nolint:gosec // G505: SHA-1 is the git object-name and index-checksum format, not a security primitive.
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -32,12 +34,26 @@ const (
 	mcpHTTPS = `{"mcpServers":{"acme":{"url":"https://mcp.example.com"}}}`
 )
 
+// testSum is the object-name and index-checksum hash of a repository.
+func testSum(format gitindex.ObjectFormat, data []byte) []byte {
+	if format == gitindex.SHA256 {
+		sum := sha256.Sum256(data)
+		return sum[:]
+	}
+	sum := sha1.Sum(data) //nolint:gosec // G401: git object names are SHA-1 in SHA-1 repositories.
+	return sum[:]
+}
+
 // testBlob returns the git object of a blob (header and content) and its
 // SHA-1 object name.
 func testBlob(content string) ([]byte, string) {
+	return testBlobIn(gitindex.SHA1, content)
+}
+
+// testBlobIn is testBlob in a repository of the given object format.
+func testBlobIn(format gitindex.ObjectFormat, content string) ([]byte, string) {
 	obj := []byte("blob " + strconv.Itoa(len(content)) + "\x00" + content)
-	sum := sha1.Sum(obj) //nolint:gosec // G401: git object names are SHA-1 in SHA-1 repositories.
-	return obj, hex.EncodeToString(sum[:])
+	return obj, hex.EncodeToString(testSum(format, obj))
 }
 
 func deflate(t testing.TB, data []byte) []byte {
@@ -66,6 +82,12 @@ type stagedEntry struct {
 // its unit.
 func stagedRepo(t *testing.T, work map[string]string, entries []stagedEntry) Unit {
 	t.Helper()
+	return stagedRepoIn(t, gitindex.SHA1, work, entries)
+}
+
+// stagedRepoIn is stagedRepo in a repository of the given object format.
+func stagedRepoIn(t *testing.T, format gitindex.ObjectFormat, work map[string]string, entries []stagedEntry) Unit {
+	t.Helper()
 	root := t.TempDir()
 	gitDir := filepath.Join(root, ".git")
 	for name, content := range work {
@@ -76,7 +98,7 @@ func stagedRepo(t *testing.T, work map[string]string, entries []stagedEntry) Uni
 	_ = binary.Write(&b, binary.BigEndian, uint32(2))
 	_ = binary.Write(&b, binary.BigEndian, uint32(len(entries))) //nolint:gosec // G115: test sizes are small.
 	for _, e := range entries {
-		obj, oid := testBlob(e.staged)
+		obj, oid := testBlobIn(format, e.staged)
 		if e.loose {
 			writeTestFile(t, filepath.Join(gitDir, "objects", oid[:2], oid[2:]), deflate(t, obj))
 		}
@@ -94,9 +116,11 @@ func stagedRepo(t *testing.T, work map[string]string, entries []stagedEntry) Uni
 		b.WriteString(e.path)
 		b.Write(make([]byte, start+((b.Len()-start+8)&^7)-b.Len()))
 	}
-	sum := sha1.Sum(b.Bytes()) //nolint:gosec // G401: the index checksum is SHA-1 here.
-	b.Write(sum[:])
+	b.Write(testSum(format, b.Bytes()))
 	writeTestFile(t, filepath.Join(gitDir, "index"), b.Bytes())
+	if format == gitindex.SHA256 {
+		writeTestFile(t, filepath.Join(gitDir, "config"), []byte("[extensions]\n\tobjectformat = sha256\n"))
+	}
 	return Unit{ID: "local/acme", Root: root, GitDir: gitDir}
 }
 
@@ -315,6 +339,198 @@ func TestStagedContentChecks(t *testing.T) {
 		if f := mcpFile(t, res); f.Content != nil || f.Refused != tc.want {
 			t.Errorf("%s: refused %q, want %s", name, f.Refused, tc.want)
 		}
+	}
+}
+
+// In a SHA-256 repository the working-tree content is used when its blob id
+// matches, the loose object when it does not, and a missing object is packed.
+func TestStagedSHA256(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		work          string
+		loose         bool
+		want, refused string
+	}{
+		"blob id match": {work: mcpHTTP, want: mcpHTTP},
+		"loose object":  {work: mcpHTTPS, loose: true, want: mcpHTTP},
+		"packed object": {work: mcpHTTPS, refused: DiagStagedObjectPacked},
+	} {
+		u := stagedRepoIn(t, gitindex.SHA256, map[string]string{".mcp.json": tc.work}, []stagedEntry{{path: ".mcp.json", staged: mcpHTTP, loose: tc.loose}})
+		res, ix := walkStaged(t, u)
+		if ix.Format != gitindex.SHA256 {
+			t.Fatalf("%s: object format %q", name, ix.Format)
+		}
+		if f := mcpFile(t, res); string(f.Content) != tc.want || f.Refused != tc.refused {
+			t.Errorf("%s: content %q refused %q, want %q %q", name, f.Content, f.Refused, tc.want, tc.refused)
+		}
+	}
+}
+
+// cancelledAfter is a context that reports cancellation after n checks.
+type cancelledAfter struct {
+	context.Context
+	n int
+}
+
+func (c *cancelledAfter) Err() error {
+	if c.n--; c.n < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// Cancellation lists every candidate not yet handled as unread, without
+// content, although its working-tree content is the staged one.
+func TestStagedCancelled(t *testing.T) {
+	t.Parallel()
+	work := map[string]string{"a.json": "{}", "b.json": mcpHTTP}
+	u := stagedRepo(t, work, []stagedEntry{{path: "a.json", staged: "{}"}, {path: "b.json", staged: mcpHTTP}})
+	ix := gitindex.Load(t.Context(), u.Root)
+	w, err := NewWalker(WalkConfig{Patterns: []Pattern{{Path: "*.json"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	walked, err := w.Walk(t.Context(), u)
+	if err != nil || len(walked.Files) != 2 {
+		t.Fatalf("walk: files %+v err %v", walked.Files, err)
+	}
+	for handled := range 3 {
+		res := w.Staged(&cancelledAfter{Context: t.Context(), n: handled}, u, ix, walked)
+		if len(res.Files) != 2 {
+			t.Fatalf("cancelled after %d: files %+v", handled, res.Files)
+		}
+		for i, f := range res.Files {
+			if unread := i >= handled; f.Unread != unread || (f.Content == nil) != unread {
+				t.Errorf("cancelled after %d: %s unread %v content %q", handled, f.Path, f.Unread, f.Content)
+			}
+		}
+	}
+}
+
+// Diagnostics stay in walk order: those of the staged content take their
+// place between those of the walk.
+func TestStagedDiagnosticsInWalkOrder(t *testing.T) {
+	t.Parallel()
+	u := stagedRepo(t, nil, []stagedEntry{{path: "a/x.json", staged: "1"}, {path: "c.json", staged: "2"}, {path: "d.json", staged: "3", loose: true}})
+	w, err := NewWalker(WalkConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(p, refused string) File { return File{Candidate: Candidate{Path: p}, Refused: refused} }
+	res := w.Staged(t.Context(), u, gitindex.Load(t.Context(), u.Root), WalkResult{
+		Files: []File{file("a/x.json", ""), file("c.json", DiagBinaryFile), file("d.json", DiagFileTooLarge)},
+		Diagnostics: []WalkDiagnostic{
+			{Code: DiagPermissionDenied, Path: "a/y"},
+			{Code: DiagSymlinkDirSkipped, Path: "b"},
+			{Code: DiagBinaryFile, Path: "c.json"},
+			{Code: DiagFileTooLarge, Path: "d.json"},
+			{Code: DiagPermissionDenied, Path: "e"},
+		},
+	})
+	want := []WalkDiagnostic{
+		{Code: DiagStagedObjectPacked, Path: "a/x.json"},
+		{Code: DiagPermissionDenied, Path: "a/y"},
+		{Code: DiagSymlinkDirSkipped, Path: "b"},
+		{Code: DiagStagedObjectPacked, Path: "c.json"},
+		{Code: DiagPermissionDenied, Path: "e"},
+	}
+	if diff := cmp.Diff(want, res.Diagnostics); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
+	}
+}
+
+// A tracked link that the walk did not follow keeps its diagnostic with the
+// target class; an untracked one is no candidate.
+func TestStagedKeepsLinkDiagnostic(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		entries []stagedEntry
+		want    []WalkDiagnostic
+	}{
+		"tracked":   {entries: []stagedEntry{{path: ".mcp.json", staged: "../mcp.json", mode: 0o120000}}, want: []WalkDiagnostic{{Code: DiagSymlinkOutsideRoot, Path: ".mcp.json", Detail: string(LinkOutside)}}},
+		"untracked": {},
+	} {
+		u := stagedRepo(t, nil, tc.entries)
+		w, err := NewWalker(WalkConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := File{Candidate: Candidate{Path: ".mcp.json", Symlink: true, LinkTarget: LinkOutside}, Refused: DiagSymlinkOutsideRoot}
+		res := w.Staged(t.Context(), u, gitindex.Load(t.Context(), u.Root), WalkResult{
+			Files:       []File{link},
+			Diagnostics: []WalkDiagnostic{{Code: DiagSymlinkOutsideRoot, Path: ".mcp.json", Detail: string(LinkOutside)}},
+		})
+		if diff := cmp.Diff(tc.want, res.Diagnostics); diff != "" {
+			t.Errorf("%s: diagnostics (-want +got):\n%s", name, diff)
+		}
+		if len(res.Files) != len(tc.entries) || (len(res.Files) == 1 && res.Files[0].Content != nil) {
+			t.Errorf("%s: files %+v", name, res.Files)
+		}
+	}
+}
+
+// Only <git-dir>/objects is read: an object that is found only through
+// objects/info/alternates, or whose common directory cannot be located, is
+// staged_object_packed, never the working-tree content.
+func TestStagedOtherObjectStores(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"alternates", "commondir"} {
+		u := stagedRepo(t, map[string]string{".mcp.json": mcpHTTPS}, []stagedEntry{{path: ".mcp.json", staged: mcpHTTP}})
+		obj, oid := testBlob(mcpHTTP)
+		store := t.TempDir()
+		writeTestFile(t, filepath.Join(store, "objects", oid[:2], oid[2:]), deflate(t, obj))
+		ix := gitindex.Load(t.Context(), u.Root)
+		if name == "alternates" {
+			writeTestFile(t, filepath.Join(u.GitDir, "objects", "info", "alternates"), []byte(filepath.Join(store, "objects")+"\n"))
+		} else {
+			writeTestFile(t, filepath.Join(u.GitDir, "commondir"), []byte(filepath.Join(store, "missing")+"\n"))
+		}
+		w, err := NewWalker(WalkConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		walked, err := w.Walk(t.Context(), u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := mcpFile(t, w.Staged(t.Context(), u, ix, walked)); f.Content != nil || f.Refused != DiagStagedObjectPacked {
+			t.Errorf("%s: content %q refused %q, want %s", name, f.Content, f.Refused, DiagStagedObjectPacked)
+		}
+	}
+}
+
+// What the walk found wrong with the working-tree file says nothing about the
+// staged content: a packed object is reported as packed.
+func TestStagedPackedReplacesWalkRefusal(t *testing.T) {
+	t.Parallel()
+	u := stagedRepo(t, map[string]string{".mcp.json": "{\x00}"}, []stagedEntry{{path: ".mcp.json", staged: mcpHTTP}})
+	res, _ := walkStaged(t, u)
+	if diff := cmp.Diff([]WalkDiagnostic{{Code: DiagStagedObjectPacked, Path: ".mcp.json"}}, res.Diagnostics); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
+	}
+}
+
+// A candidate tracked only through a sparse directory has no blob id, so it
+// is listed unread and its working-tree content is not used.
+func TestStagedBelowSparseDirectoryUnread(t *testing.T) {
+	t.Parallel()
+	u := stagedRepo(t, map[string]string{"dir/a.json": "{}"}, nil)
+	files, err := gitindex.Synthesize(gitindex.Spec{SparseDirs: []string{"dir"}, Version: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(u.GitDir, "index"), files.Index)
+	w, err := NewWalker(WalkConfig{Patterns: []Pattern{{Path: "dir/*.json"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	walked, err := w.Walk(t.Context(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := w.Staged(t.Context(), u, gitindex.Load(t.Context(), u.Root), walked)
+	if len(res.Files) != 1 || !res.Files[0].Unread || res.Files[0].Content != nil {
+		t.Errorf("files %+v, want one unread candidate", res.Files)
 	}
 }
 

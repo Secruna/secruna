@@ -29,6 +29,11 @@ var ErrMergeRefused = errors.New("report: merge refused")
 // MaxMergeInputs is the largest number of results one merge reads.
 const MaxMergeInputs = 10000
 
+// maxScopedNotAssessed is the largest number of not-assessed entries that
+// scopeNotAssessed adds in one merge. Units times run-wide entries of a
+// hostile input would otherwise grow the report without limit.
+const maxScopedNotAssessed = 200000
+
 // mergePatterns are the forms a merge checks its inputs against.
 type mergePatterns struct {
 	// host is the form of a run.host usable in a unit id: the characters
@@ -214,16 +219,74 @@ func rename(unit string, names map[string]string) string {
 	return unit
 }
 
+// scopeNotAssessed returns the merged entries of one not-assessed entry of
+// an input with the given units. An entry with a unit moves to its new unit.
+// An entry without one speaks for the whole run of its input only, so it
+// becomes one entry per unit of that input; left as it is, it would read as
+// a gap of every other result too. It stays without a unit when it names a
+// file and the input has several units (the file belongs to one of them, not
+// known which), when the input has no unit, and when more than room entries
+// would be added: all of these report less coverage, never more.
+func scopeNotAssessed(na schema.NotAssessed, units []unitJSON, names map[string]string, room int) []schema.NotAssessed {
+	if na.Unit != "" {
+		na.Unit = rename(na.Unit, names)
+		return []schema.NotAssessed{na}
+	}
+
+	if len(units) == 0 || len(units) > 1 && na.Path != "" || len(units)-1 > room {
+		return []schema.NotAssessed{na}
+	}
+
+	out := make([]schema.NotAssessed, len(units))
+	for i, u := range units {
+		out[i] = na
+		out[i].Unit = rename(u.ID, names)
+	}
+
+	return out
+}
+
+// unassessedRules returns, for the coverage only, a run-wide entry for each
+// rule that some results lack and that no unit of the others assessed: a
+// result without the rule is no evidence that the rule was assessed. rules
+// maps a rule to its categories, ruleUnits to the units of the results that
+// have it; total is the number of units of the merge.
+func unassessedRules(rules, ruleUnits map[string][]string, total int, notAssessed []schema.NotAssessed) []schema.NotAssessed {
+	var out []schema.NotAssessed
+
+	for _, id := range slices.Sorted(maps.Keys(rules)) {
+		if len(ruleUnits[id]) == total {
+			continue // every unit has the rule: Coverage decides
+		}
+
+		gaps := map[string]bool{}
+
+		for _, na := range notAssessed {
+			broad := na.RuleID == "" && na.Path == "" && (na.ASI == "" || slices.Contains(rules[id], na.ASI))
+			if na.RuleID == id || broad {
+				gaps[na.Unit] = true
+			}
+		}
+
+		if !slices.ContainsFunc(ruleUnits[id], func(u string) bool { return !gaps[u] }) {
+			out = append(out, schema.NotAssessed{RuleID: id, Reason: "rule_skipped"})
+		}
+	}
+
+	return out
+}
+
 // Merge merges scan results, given as raw JSON in argument order, into one
 // organisation report (scan-engine §6.6, FR-2.15): units are concatenated
 // and user units renamed (unitNames); inventories, findings, suppressed,
 // not-assessed entries and diagnostics are united, never de-duplicated
-// across units; coverage, summary and assessment are recomputed (summary
-// fail_on_count is the sum of the inputs' counts);
-// run.mode is the common mode. Different rule versions are recorded in
-// run.flags as merged_rules_versions. The tool member is that of the first
-// input. Refusals wrap ErrMergeRefused; an internal failure wraps
-// ErrInvalid.
+// across units; a not-assessed entry of a whole run is attributed to the
+// units of its input (scopeNotAssessed); coverage, summary and assessment
+// are recomputed (summary fail_on_count is the sum of the inputs' counts);
+// run.mode is the common mode. The tool member is that of the first input;
+// different rule versions and different binary versions are recorded in
+// run.flags as merged_rules_versions and merged_tool_versions. Refusals
+// wrap ErrMergeRefused; an internal failure wraps ErrInvalid.
 func Merge(inputs [][]byte) (schema.Result, error) {
 	ins, err := decodeMergeInputs(inputs)
 	if err != nil {
@@ -247,9 +310,11 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 		notAssessed = []schema.NotAssessed{}
 		diags       = []schema.Diagnostic{}
 		inv         = inventoryJSON{Clients: []clientJSON{}, MCPServers: []MCPServerRecord{}, Workflows: []workflowJSON{}, ConfigRoots: []configRootJSON{}}
-		rules       = map[string][]string{}
+		rules       = map[string][]string{} // rule id: its categories
+		ruleUnits   = map[string][]string{} // rule id: the units of the inputs that have it
 		hidden      int
 		failOn      int
+		room        = maxScopedNotAssessed
 		baselined   struct {
 			Count      int            `json:"count"`
 			BySeverity map[string]int `json:"by_severity,omitempty"`
@@ -276,8 +341,9 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 		}
 
 		for _, na := range in.res.NotAssessed {
-			na.Unit = rename(na.Unit, n)
-			notAssessed = append(notAssessed, na)
+			scoped := scopeNotAssessed(na, in.units, n, room)
+			room -= len(scoped) - 1
+			notAssessed = append(notAssessed, scoped...)
 		}
 
 		for _, d := range in.res.Diagnostics {
@@ -306,11 +372,21 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 			}
 		}
 
+		has := map[string]bool{}
+
 		for asi, e := range in.cov {
 			for _, id := range e.Rules {
+				has[id] = true
+
 				if !slices.Contains(rules[id], asi) {
 					rules[id] = append(rules[id], asi)
 				}
+			}
+		}
+
+		for id := range has {
+			for _, u := range in.units {
+				ruleUnits[id] = append(ruleUnits[id], rename(u.ID, n))
 			}
 		}
 
@@ -365,8 +441,9 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 	// count is kept rather than recounted to fewer.
 	m.summary.FailOnCount = failOn
 	m.coverage = Coverage(CoverageInput{
-		Version: ins[0].tool.Version, Rules: ruleInfo, Findings: findings, NotAssessed: notAssessed,
-		Units: unitIDs, Complete: r.Complete,
+		Version: ins[0].tool.Version, Rules: ruleInfo, Findings: findings,
+		NotAssessed: slices.Concat(notAssessed, unassessedRules(rules, ruleUnits, len(units), notAssessed)),
+		Units:       unitIDs, Complete: r.Complete,
 	})
 
 	res := schema.Result{
@@ -401,7 +478,7 @@ func mergeRun(ins []mergeIn) (runJSON, error) {
 		FailOn: first.FailOn, OS: first.OS, Flags: []string{}, NetworkHosts: []string{}, Executed: []string{},
 	}
 
-	var versions []string
+	var rulesVersions, toolVersions []string
 
 	for _, in := range ins {
 		x := in.run
@@ -429,7 +506,8 @@ func mergeRun(ins []mergeIn) (runJSON, error) {
 		r.Flags = append(r.Flags, x.Flags...)
 		r.NetworkHosts = append(r.NetworkHosts, x.NetworkHosts...)
 		r.Executed = append(r.Executed, x.Executed...)
-		versions = append(versions, in.tool.RulesVersion)
+		rulesVersions = append(rulesVersions, in.tool.RulesVersion)
+		toolVersions = append(toolVersions, in.tool.Version)
 	}
 
 	if !r.Complete {
@@ -441,11 +519,20 @@ func mergeRun(ins []mergeIn) (runJSON, error) {
 		*s = slices.Compact(*s)
 	}
 
-	slices.Sort(versions)
-
-	if versions = slices.Compact(versions); len(versions) > 1 {
-		r.Flags = append(r.Flags, "merged_rules_versions="+strings.Join(versions, ","))
-	}
+	r.Flags = append(r.Flags, versionsFlag("merged_rules_versions", rulesVersions)...)
+	r.Flags = append(r.Flags, versionsFlag("merged_tool_versions", toolVersions)...)
 
 	return r, nil
+}
+
+// versionsFlag is the run.flags entry name=<versions> in sorted order, or
+// none when every version is the same.
+func versionsFlag(name string, versions []string) []string {
+	slices.Sort(versions)
+
+	if versions = slices.Compact(versions); len(versions) < 2 {
+		return nil
+	}
+
+	return []string{name + "=" + strings.Join(versions, ",")}
 }

@@ -189,6 +189,28 @@ func TestSplitAdditionReplacesSharedPath(t *testing.T) {
 	}
 }
 
+// git refuses to combine a split index with a sparse index ("cannot use
+// split index with a sparse index"), so a replacement of or by a sparse
+// directory entry is malformed, never a directory that reads as untracked.
+func TestSplitSparseReplacementFailsClosed(t *testing.T) {
+	t.Parallel()
+	file, dir := synthEntry{path: "a"}, synthEntry{path: "dir/", dir: true, skipWorktree: true}
+	for name, fx := range map[string]splitFixture{
+		"directory replaces file": {shared: []synthEntry{file}, split: []synthEntry{{dir: true, skipWorktree: true}}, replace: []int{0}},
+		"file replaces directory": {shared: []synthEntry{dir}, split: []synthEntry{{}}, replace: []int{0}},
+		"directory replaced":      {shared: []synthEntry{dir}, split: []synthEntry{{dir: true, skipWorktree: true}}, replace: []int{0}},
+		"skip-worktree clear":     {shared: []synthEntry{dir}, split: []synthEntry{{dir: true}}, replace: []int{0}},
+		"added without a name":    {shared: []synthEntry{file}, split: []synthEntry{{dir: true, skipWorktree: true}}},
+		"shared without a name":   {shared: []synthEntry{{dir: true, skipWorktree: true}}},
+	} {
+		fx.format, fx.version = SHA1, 3
+		ix := Load(t.Context(), fx.repo(t))
+		if ix.State != StateUnreadable || ix.Code != CodeUnreadable || ix.Tracked("dir/x") != TrackedUnknown {
+			t.Errorf("%s: state %q code %q", name, ix.State, ix.Code)
+		}
+	}
+}
+
 // readEWAH expands run-length words and refuses a set bit at or beyond the
 // number of shared entries, and truncated input.
 func TestReadEWAH(t *testing.T) {

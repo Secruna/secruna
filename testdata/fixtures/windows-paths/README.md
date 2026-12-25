@@ -9,7 +9,7 @@ that home and `%APPDATA%` to its `AppData/Roaming`, on macOS and Linux with `HOM
 
 | Client | Files |
 |---|---|
-| Claude Code | `.claude.json`; in `.claude/`: `settings.json`, `remote-settings.json`, `CLAUDE.md`, an agent, a command, a skill with two scripts, and a plugin with its manifest, hooks, MCP servers, agent, command and skill |
+| Claude Code | `.claude.json`; in `.claude/`: `settings.json`, `remote-settings.json`, `CLAUDE.md`, an agent, a command, a skill with two scripts, and a plugin with its manifest, hooks, MCP servers, agent, command and a skill with four scripts |
 | Cursor | in `.cursor/`: `mcp.json`, `hooks.json`, `cli-config.json`, `permissions.json`, `sandbox.json`, `managed/team_1/hooks/check.json` |
 | Codex | in `.codex/`: `config.toml`, `ci.config.toml`, `hooks.json`, `rules/default.rules` |
 | Copilot | in `.copilot/`: `settings.json`, `mcp-config.json`, `permissions-config.json`, `hooks/check.json`, `copilot-instructions.md` |

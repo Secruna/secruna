@@ -419,7 +419,9 @@ func TestPrune(t *testing.T) {
 	if err := os.Chtimes(recent, t0().Add(6*24*time.Hour), t0().Add(6*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	other := fingerprint(t, action.Action{Client: "codex", Kind: "shell", CWD: "/x", Session: schema.Session{Mode: "interactive"}})
+	elsewhere := baseAction()
+	elsewhere.CWD = "/x"
+	other := fingerprint(t, elsewhere)
 	grantDID := approved(t, s, other)
 	pendingDID, err := s.CreatePending(t.Context(), grants.Record{ActionFingerprint: "sha256:aa", RuleID: rule})
 	if err != nil {

@@ -1,0 +1,2 @@
+# A server id of 250 and an event name of 100 characters: the uploaded key and event are cut to their limits
+tracked: [.codex/config.toml]

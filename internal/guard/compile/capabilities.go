@@ -64,8 +64,8 @@ func minimumOf(target string) (Minimum, bool) {
 	return Minimum{}, false
 }
 
-// targetName is the display name of a target key.
-func targetName(target string) string {
+// TargetName is the display name of a target key, "" for an unknown target.
+func TargetName(target string) string {
 	return map[string]string{TargetClaudeCode: "Claude Code", TargetCursorIDE: "Cursor IDE", TargetCursorCLI: "Cursor CLI", TargetCodex: "Codex"}[target]
 }
 
@@ -114,7 +114,7 @@ func CheckApply(target, version string, mode policy.Mode, allowFailOpen bool) er
 	if mode != policy.ModeEnforce && mode != policy.ModeObserve {
 		return fmt.Errorf("%w: unknown policy mode", ErrClientRefused)
 	}
-	name, shown := targetName(target), "(version unknown)"
+	name, shown := TargetName(target), "(version unknown)"
 	if _, ok := parseVersion(version); ok {
 		shown = version
 	}

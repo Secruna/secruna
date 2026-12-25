@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -412,19 +413,35 @@ func TestNewRefusesAnIncompleteEnv(t *testing.T) {
 	}
 }
 
-// TestFromProcessUsesTheUserHome checks the production constructor. It sets
-// HOME and USERPROFILE so that the result does not depend on the runner
-// ; t.Setenv rules out t.Parallel.
-func TestFromProcessUsesTheUserHome(t *testing.T) {
-	home := t.TempDir()
+// TestFromProcess checks the production constructor on temporary directories:
+// it reads the home directory and the variables of the process, and tests
+// directories on the real file system.
+func TestFromProcess(t *testing.T) {
+	home, codex := t.TempDir(), t.TempDir()
+	file := filepath.Join(home, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"COPILOT_HOME", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "APPDATA", "ZDOTDIR"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", codex)
+	t.Setenv("CLAUDE_CONFIG_DIR", file)
 	r, err := FromProcess()
 	if err != nil {
 		t.Fatalf("FromProcess: %v", err)
 	}
 	if r.Home() != home {
 		t.Errorf("Home() = %q, want %q", r.Home(), home)
+	}
+	if got, want := rootsNamed(r, RootCodex), []Root{active(RootCodex, codex, "CODEX_HOME")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("codex\n got %#v\nwant %#v", got, want)
+	}
+	// A regular file is not a directory.
+	if got, want := r.Diagnostics(), []Diagnostic{missing("CLAUDE_CONFIG_DIR")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("diagnostics\n got %#v\nwant %#v", got, want)
 	}
 }
 

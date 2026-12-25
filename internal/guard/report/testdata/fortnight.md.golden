@@ -48,8 +48,8 @@
 
 ## Suggestions
 
-- "pnpm dlx <…>" asked 23 times by installs-ask: if this is routine, classify it as local or relax the rule for it.
-- "mcp linear.*" asked 19 times: add server "linear" to mcp.servers with per-tool decisions.
+- "pnpm dlx \<…\>" asked 23 times by installs-ask: if this is routine, classify it as local or relax the rule for it.
+- "mcp linear.\*" asked 19 times: add server "linear" to mcp.servers with per-tool decisions.
 - Rule no-destructive-outside-workspace never fired: check its matcher with secruna guard explain.
 - Rule secrets-in-arguments never fired: check its matcher with secruna guard explain.
 - 0 would-block decisions on commands classified read or local.

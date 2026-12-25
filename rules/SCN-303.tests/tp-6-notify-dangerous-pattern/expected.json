@@ -7,7 +7,12 @@
       "path": ".codex/config.toml"
     },
     "evidence": {
-      "key": "doc.notify"
+      "kind": "notify",
+      "key": "doc.notify",
+      "dangerous_patterns": [
+        { "pattern": "download_exec", "program": "sh", "segment": 2 },
+        { "pattern": "inline_interpreter", "program": "sh", "segment": 0 }
+      ]
     }
   },
   {

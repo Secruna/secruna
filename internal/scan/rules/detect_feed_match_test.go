@@ -411,7 +411,7 @@ func TestFeedMatchEcosystemRouting(t *testing.T) {
 		{"npm-not-nuget", "npm", "acme-http", "13.0.0.9", fixedAt("13.0.1"), nil, false, []string{"input_unparsed version not comparable"}},
 		{"pypi-not-semver", "pypi", "requests", "2.32.0-rc.1.x", fixedAt("2.32.0"), nil, false, []string{"input_unparsed version not comparable"}},
 		// OCI has digests only: a range is never ordered.
-		{"oci-range", "oci", "ghcr.io/acme/mcp", "1.0.0", fixedAt("2.0.0"), nil, false, []string{"input_unparsed version not comparable"}},
+		{"oci-range", "oci", "ghcr.io/acme/mcp", "1.0.0", fixedAt("2.0.0"), nil, false, []string{"input_unparsed ecosystem has no version ordering"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -493,5 +493,65 @@ func TestFeedMatchHostEdges(t *testing.T) {
 	want := []feedHit{{0, "SKB-2026-0013", ""}, {1, "SKB-2026-0014", ""}}
 	if diff := cmp.Diff(want, hits); diff != "" || na != nil {
 		t.Errorf("hits (-want +got):\n%s\nunassessed: %v", diff, na)
+	}
+}
+
+// TestFeedMatchNoEntries: a feed without entries compares nothing, so the
+// rule is not assessed, never "no finding".
+func TestFeedMatchNoEntries(t *testing.T) {
+	hits, na := feedRun(t, feedInput(feedOf(), pinned("1.0.16")))
+	if diff := cmp.Diff([]string{"rule_skipped feed without entries"}, na); hits != nil || diff != "" {
+		t.Errorf("hits %v, unassessed (-want +got):\n%s", hits, diff)
+	}
+}
+
+// TestFeedMatchPathPrefix: path and prefix compare without
+// percent escapes and dot segments (RFC 3986 §5.2.4) and case-sensitively; a
+// prefix or URL with an invalid escape is not assessed.
+func TestFeedMatchPathPrefix(t *testing.T) {
+	cases := []struct {
+		name, prefix, path string
+		want               bool
+		wantNA             []string
+	}{
+		{"plain", "/bad", "/bad/x", true, nil},
+		{"other", "/bad", "/good", false, nil},
+		{"no-path", "/", "", true, nil},
+		{"dot-segments", "/bad", "/good/../bad/x", true, nil},
+		{"dot-segments-leave", "/bad", "/bad/../good", false, nil},
+		{"dot-segments-above-root", "/bad", "/../../bad", true, nil},
+		{"single-dot", "/bad/x", "/bad/./x", true, nil},
+		{"trailing-dot-dot", "/bad/", "/bad/x/..", true, nil},
+		{"encoded-dot-segments", "/bad", "/good/%2e%2E/bad", true, nil},
+		{"encoded-letter", "/bad", "/%62ad", true, nil},
+		{"encoded-letter-in-prefix", "/%62ad", "/bad", true, nil},
+		{"escape-case", "/a%2Fb", "/a%2fb", true, nil},
+		{"encoded-slash-is-data", "/a/b", "/a%2Fb", false, nil},
+		{"encoded-sub-delimiter", "/bad!", "/bad%21", true, nil},
+		{"encoded-percent-is-data", "/%2562ad", "/bad", false, nil},
+		{"non-ascii", "/bäd", "/b%c3%a4d", true, nil},
+		{"dot-segments-in-prefix", "/x/../bad", "/bad", true, nil},
+		{"partial-dot-is-not-a-segment", "/.", "/good", false, nil},
+		{"partial-dot-name", "/.", "/.well-known/mcp", true, nil},
+		{"case-sensitive", "/bad", "/BAD", false, nil},
+		{"invalid-prefix", "/bad%zz", "/bad", false, []string{"input_unparsed path prefix not comparable"}},
+		{"truncated-prefix", "/bad%6", "/bad", false, []string{"input_unparsed path prefix not comparable"}},
+		{"invalid-url", "/bad", "/bad%zz", false, []string{"input_unparsed url unknown"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := feedOf(entry("SKB-2026-0018", rules.FeedCondition{Type: "url_host", Host: "paths.example.net", PathPrefix: tc.prefix}))
+			hits, na := feedRun(t, feedInput(feed, server{name: "s", url: "https://paths.example.net" + tc.path, host: "paths.example.net"}))
+			var want []feedHit
+			if tc.want {
+				want = []feedHit{{0, "SKB-2026-0018", ""}}
+			}
+			if diff := cmp.Diff(want, hits); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantNA, na); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

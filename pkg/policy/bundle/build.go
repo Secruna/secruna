@@ -6,6 +6,7 @@ package bundle
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/policy"
@@ -57,12 +58,31 @@ func BuildBundle(b *Bundle) ([]byte, error) {
 	return payload, nil
 }
 
-// BuildMembership returns the canonical payload of m after validating it against membership-v1.
+// BuildMembership returns the canonical payload of m after validating it against membership-v1 and checking that
+// valid_until is after issued_at (C.3; ErrInvalid).
 func BuildMembership(m *Membership) ([]byte, error) {
 	if m == nil {
 		return nil, ErrInvalid
 	}
-	return build(m, membershipSchemaName)
+	payload, err := build(m, membershipSchemaName)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := validUntil(m); !ok {
+		return nil, fmt.Errorf("%w: valid_until is not after issued_at", ErrInvalid)
+	}
+	return payload, nil
+}
+
+// validUntil returns the end of the validity of m, and false when issued_at or valid_until is not a time or
+// valid_until is not after issued_at.
+func validUntil(m *Membership) (time.Time, bool) {
+	issued, errIssued := time.Parse(timeLayout, m.IssuedAt)
+	until, errUntil := time.Parse(timeLayout, m.ValidUntil)
+	if errIssued != nil || errUntil != nil || !until.After(issued) {
+		return time.Time{}, false
+	}
+	return until, true
 }
 
 // BuildKeySet returns the canonical payload of k after validating it against keyset-v1.

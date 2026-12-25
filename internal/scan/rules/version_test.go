@@ -290,6 +290,7 @@ func TestFeedUnparsableVersion(t *testing.T) {
 // assessed against a range.
 func TestFeedComparatorRouting(t *testing.T) {
 	notComparable := []Unassessed{{Path: ".mcp.json", Reason: reasonUnparsed, Detail: "version not comparable"}}
+	noOrdering := []Unassessed{{Path: ".mcp.json", Reason: reasonUnparsed, Detail: "ecosystem has no version ordering"}}
 	// Each installed version is below fixed only under its own ecosystem's
 	// rules; another ecosystem's comparator rejects it.
 	for _, tc := range []struct {
@@ -304,9 +305,9 @@ func TestFeedComparatorRouting(t *testing.T) {
 		{"npm", "1.0.0.1", "1.0.1", 0, notComparable},
 		{"pypi", "1.0.0-alpha.x", "1.0.0", 0, notComparable},
 		{"nuget", "1.0.post1", "1.0.1", 0, notComparable},
-		{"oci", "1.0.0", "2.0.0", 0, notComparable},
-		{"cargo", "1.0.0", "2.0.0", 0, notComparable},
-		{"PyPI", "1.0.0", "2.0.0", 0, notComparable},
+		{"oci", "1.0.0", "2.0.0", 0, noOrdering},
+		{"cargo", "1.0.0", "2.0.0", 0, noOrdering},
+		{"PyPI", "1.0.0", "2.0.0", 0, noOrdering},
 	} {
 		out := detectPinned(t, tc.installed, FeedCondition{
 			Type: "package", Ecosystem: tc.eco, Name: "acme-mcp",

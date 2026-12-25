@@ -44,6 +44,7 @@ type fakeHost struct {
 	// killErr is what the kill returns; with hangKill the kill returns only when its context ends.
 	killErr  error
 	hangKill bool
+	exits    bool // the runtime's client ends at once, without an answer
 	mu       sync.Mutex
 	looked   []string
 	calls    [][]string // path and arguments of every Start and Run, in order
@@ -70,6 +71,10 @@ func (h *fakeHost) Start(_ context.Context, path string, args []string) (io.Read
 	}
 	p := newFakeProc(h)
 	h.procs = append(h.procs, p)
+	if h.exits {
+		_ = p.inR.Close()
+		_ = p.outW.Close()
+	}
 
 	return p, nil
 }
@@ -350,6 +355,8 @@ func TestStdioUnavailable(t *testing.T) {
 		{"binary of the host", stdioTarget(t, "/usr/local/bin/x"), "bridge", DetailHostProgram},
 		{"binary of the repository", stdioTarget(t, "./bin/server", "--stdio"), "bridge", DetailHostProgram},
 		{"package in the repository", stdioTarget(t, "npx", "-y", "./tools/server"), "bridge", DetailLocal},
+		{"Python package in the repository", stdioTarget(t, "uvx", "./server"), "bridge", DetailLocal},
+		{"Python package in the home directory", stdioTarget(t, "uvx", "--from", "~/server", "serve"), "bridge", DetailLocal},
 		{"redacted argument", stdioTarget(t, "npx", "-y", "@acme/server", "--api-key", "example"), "bridge", DetailRedacted},
 		{"redacted container argument", stdioTarget(t, "docker", "run", "acme/files:1.0", "--token=example"), "", DetailRedacted},
 		{"absolute host path", stdioTarget(t, "npx", "-y", "@acme/server", "/home/alice/notes"), "bridge", DetailHostPath},
@@ -363,6 +370,8 @@ func TestStdioUnavailable(t *testing.T) {
 		{"launcher option", stdioTarget(t, "npx", "--registry", "https://npm.example.com", "@acme/server"), "bridge", DetailUnsupported},
 		{"package with another binary", stdioTarget(t, "npx", "-p", "@acme/server", "other"), "bridge", DetailUnsupported},
 		{"package from a URL", stdioTarget(t, "npx", "-y", "https://example.com/server.tgz"), "bridge", DetailUnsupported},
+		{"requirement with a direct URL", stdioTarget(t, "uvx", "acme-server @ https://example.com/server.whl"), "bridge", DetailUnsupported},
+		{"requirement with a version that is not a number", stdioTarget(t, "uvx", "acme-server@beta"), "bridge", DetailUnsupported},
 		{"image that is a variable", stdioTarget(t, "docker", "run", "${IMAGE}"), "", DetailUnsupported},
 		{"unreadable launch definition", StdioTarget{Name: "local", Canonical: []byte("{")}, "bridge", DetailUnsupported},
 		{"launch definition of a remote server", StdioTarget{Name: "local", Canonical: []byte(`{"t":"http","url":"https://mcp.example.com"}`)}, "", DetailUnsupported},

@@ -78,18 +78,24 @@ func askLine(term io.ReadWriter, prompt string, limit int64) (string, error) {
 }
 
 // askControl is wizard step 1: Enter keeps the hosted Control; a self-hosted URL must be an HTTPS
-// origin, otherwise login refuses.
+// origin. Any other answer is asked again, and after the third login refuses.
 func askControl(term io.ReadWriter) (string, error) {
-	line, err := askLine(term, "Control ["+hostedControl+"] (hosted; self-hosted: your HTTPS URL): ", 2050)
-	switch {
-	case err != nil:
-		return "", err
-	case line == "":
-		return hostedControl, nil
-	case !httpsOrigin(line):
-		return "", errLoginFlags
+	prompt := "Control [" + hostedControl + "] (hosted; self-hosted: your HTTPS URL): "
+	for attempt := range 3 {
+		line, err := askLine(term, prompt, 2050)
+		switch {
+		case err != nil && attempt > 0:
+			return "", errLoginFlags
+		case err != nil:
+			return "", err
+		case line == "":
+			return hostedControl, nil
+		case httpsOrigin(line):
+			return strings.TrimSuffix(line, "/"), nil
+		}
+		prompt = "Not an HTTPS origin such as https://control.example.com.\nControl [" + hostedControl + "]: "
 	}
-	return strings.TrimSuffix(line, "/"), nil
+	return "", errLoginFlags
 }
 
 // askYes asks a question whose default is yes. Only Enter, y and yes accept; any other answer, a
@@ -179,16 +185,34 @@ func detectAgentClients(ctx context.Context) []controlclient.LoginClient {
 }
 
 // saveDeviceChoices replaces device.json, which SaveDevice has validated and written, with the
-// same record and member choices.
-func saveDeviceChoices(d controlclient.Device, home string, c loginChoices) error {
+// same record and member choices: loginChoices, or the member that deviceChoices read.
+func saveDeviceChoices(d controlclient.Device, home string, choices any) error {
 	raw, err := json.Marshal(struct {
 		controlclient.Device
-		Choices loginChoices `json:"choices"`
-	}{d, c})
+		Choices any `json:"choices"`
+	}{d, choices})
 	if err != nil {
 		return err
 	}
 	return writeAtomic(filepath.Join(home, "control", "device.json"), raw, 0o600, true)
+}
+
+// deviceChoices returns member choices of device.json as it is stored, or nil when the record has none.
+func deviceChoices(home string) (json.RawMessage, error) {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := root.ReadFile("control/device.json")
+	_ = root.Close()
+	if err != nil || len(raw) > 64<<10 {
+		return nil, errors.New("device record unavailable")
+	}
+	var record struct {
+		Choices json.RawMessage `json:"choices"`
+	}
+	err = json.Unmarshal(raw, &record)
+	return record.Choices, err
 }
 
 // loginSummary is the summary of ux.md §2.9: what is sent to which organisation and host, what

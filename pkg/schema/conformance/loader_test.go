@@ -6,13 +6,21 @@ package conformance_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema/conformance"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // dir is testdata/conformance of the repository, seen from this package.
@@ -177,8 +185,7 @@ func TestPartsAreJoined(t *testing.T) {
 }
 
 // SEC-001 reaches a test as the whole key, and the file stores it only in
-// parts (acceptance criterion 2; a standing repository-wide search for the
-// joined value is the follow-up task G1A-conformance-repocheck).
+// parts. Only this file is searched for the joined value, not the repository.
 func TestSEC001IsJoinedAndNotStoredJoined(t *testing.T) {
 	t.Parallel()
 
@@ -213,7 +220,7 @@ func TestSEC001IsJoinedAndNotStoredJoined(t *testing.T) {
 	t.Error("SEC-001 not found in secrets.jsonl")
 }
 
-// A duplicate id fails the load and names both lines (acceptance criterion 4).
+// A duplicate id fails the load and names both lines.
 func TestDuplicateIDNamesBothLines(t *testing.T) {
 	t.Parallel()
 
@@ -260,6 +267,11 @@ func TestMalformedInputFails(t *testing.T) {
 		"changed without why":         {header, `{"id": "V-1", "origin": "v1", "status": "changed", "legacy": "read"}`},
 		"parts not strings":           {header, `{"id": "V-1", "origin": "new", "parts": ["a", 1]}`},
 		"parts empty":                 {header, `{"id": "V-1", "origin": "new", "parts": []}`},
+		"member twice":                {header, `{"id": "V-1", "origin": "new", "` + marker + `": 1, "` + marker + `": 2}`},
+		"nested member twice":         {header, `{"id": "V-1", "origin": "new", "expect": [{"` + marker + `": 1, "` + marker + `": 2}]}`},
+		"header member twice":         {`{"provenance": {"origin": "x", "origin": "y", "date": "2026-11-23", "reviewed_for_client_names": true, "reviewed_for_confidential_content": true}}`, vec},
+		"nested too deeply":           {header, nested(conformance.MaxDepth)},
+		"invalid UTF-8":               {header, `{"id": "V-1", "origin": "new", "note": "` + marker + "\xff" + `"}`},
 		"line too long":               {header, `{"id": "V-1", "origin": "new", "note": "` + strings.Repeat("x", conformance.MaxLineBytes) + `"}`},
 	}
 
@@ -280,6 +292,304 @@ func TestMalformedInputFails(t *testing.T) {
 				t.Errorf("error %q does not name the file", err)
 			}
 		})
+	}
+}
+
+// nested is a vector whose member holds the given number of nested lists; the
+// vector itself is one level more.
+func nested(lists int) string {
+	return `{"id": "V-1", "origin": "new", "note": ` + strings.Repeat("[", lists) + strings.Repeat("]", lists) + `}`
+}
+
+// MaxDepth itself is accepted: the limit is not lower than documented.
+func TestDepthLimitIsInclusive(t *testing.T) {
+	t.Parallel()
+
+	if _, err := parse(t, "x.jsonl", header, nested(conformance.MaxDepth-1)); err != nil {
+		t.Errorf("Parse at MaxDepth = %v, want nil", err)
+	}
+}
+
+// Windows line endings give the same vectors as Unix ones, and a blank line
+// fails with either.
+func TestWindowsLineEndings(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{header, `{"id": "V-1", "origin": "new", "note": "a\r\nb"}`, `{"id": "V-2", "origin": "new"}`}
+
+	unix, err := parse(t, "x.jsonl", lines...)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	windows, err := parse(t, "x.jsonl", strings.Join(lines, "\r\n")+"\r")
+	if err != nil {
+		t.Fatalf("Parse with CRLF: %v", err)
+	}
+
+	if !reflect.DeepEqual(unix, windows) {
+		t.Errorf("CRLF file = %+v, want %+v", windows, unix)
+	}
+
+	if _, err := parse(t, "x.jsonl", header+"\r", "\r", lines[1]+"\r"); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("Parse with a blank CRLF line = %v, want an error naming line 2", err)
+	}
+}
+
+// A file over MaxFileBytes fails, even when every line of it is valid: a
+// truncated read must not pass for the whole file.
+func TestFileTooLargeFails(t *testing.T) {
+	t.Parallel()
+
+	const lineBytes = conformance.MaxLineBytes / 2
+
+	readers := []io.Reader{strings.NewReader(header + "\n")}
+
+	for i := range conformance.MaxFileBytes/lineBytes + 1 {
+		start := `{"id": "V-` + strings.Repeat("i", i+1) + `", "origin": "new"`
+		readers = append(readers, strings.NewReader(start+strings.Repeat(" ", lineBytes-len(start)-2)+"}\n"))
+	}
+
+	_, err := conformance.Parse("x.jsonl", io.MultiReader(readers...), placeholders())
+	if !errors.Is(err, conformance.ErrInvalid) || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("Parse = %v, want an error for the size", err)
+	}
+}
+
+// failingFS holds one file that gives a valid beginning and then an error, from
+// Read or from Close.
+type failingFS struct {
+	fstest.MapFS
+
+	readErr, closeErr error
+}
+
+type failingFile struct {
+	fs.File
+
+	readErr, closeErr error
+}
+
+func (f failingFS) Open(name string) (fs.File, error) {
+	file, err := f.MapFS.Open(name)
+
+	return failingFile{File: file, readErr: f.readErr, closeErr: f.closeErr}, err
+}
+
+func (f failingFile) Read(p []byte) (int, error) {
+	n, err := f.File.Read(p)
+	if errors.Is(err, io.EOF) && f.readErr != nil {
+		err = f.readErr
+	}
+
+	return n, err
+}
+
+func (f failingFile) Close() error { return errors.Join(f.File.Close(), f.closeErr) }
+
+// An I/O error fails the load, also after a part of the file was read well.
+func TestLoadReportsIOErrors(t *testing.T) {
+	t.Parallel()
+
+	errIO := errors.New("disk error")
+	files := fstest.MapFS{"x.jsonl": {Data: []byte(header + "\n" + `{"id": "A", "origin": "new"}` + "\n")}}
+
+	cases := map[string]struct {
+		fsys fs.FS
+		name string
+		want error
+	}{
+		"absent": {files, "y.jsonl", fs.ErrNotExist},
+		"read":   {failingFS{MapFS: files, readErr: errIO}, "x.jsonl", errIO},
+		"close":  {failingFS{MapFS: files, closeErr: errIO}, "x.jsonl", errIO},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, err := conformance.Load(tc.fsys, tc.name, placeholders())
+			if !errors.Is(err, tc.want) || !strings.HasPrefix(err.Error(), tc.name+": ") || len(f.Vectors) != 0 {
+				t.Errorf("Load = %d vectors, %v; want none and %v naming %s", len(f.Vectors), err, tc.want, tc.name)
+			}
+		})
+	}
+}
+
+// {home} is what NormalisePath makes of Home on the systems that fold case, so
+// an expected path written with it is the path the classifier produces.
+func TestHomeFoldIsNormalisePaths(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ os, home string }{
+		{"darwin", "/Volumes/Work/Dev"},
+		{"darwin", "/Volumes/Work/ÄÉØ Dev"},
+		{"windows", "D:/Work/Dev"},
+	} {
+		f, err := conformance.Parse("paths.jsonl",
+			strings.NewReader(header+"\n"+`{"id": "P-1", "origin": "new", "expect": "{home}/x"}`+"\n"),
+			conformance.Placeholders{Home: tc.home})
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+
+		var got struct{ Expect string }
+		if err := f.Vectors[0].Decode(&got); err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+
+		want, info := action.NormalisePath("~/x", action.PathContext{OS: tc.os, Home: tc.home, Cwd: tc.home})
+		if info.Unresolved || got.Expect != want {
+			t.Errorf("%s: {home}/x = %q, NormalisePath gives %q (unresolved %t)", tc.os, got.Expect, want, info.Unresolved)
+		}
+	}
+}
+
+// A Home with backslashes has a normalised form that folding alone does not
+// give, so {home} refuses it; {HOME} takes it as it is.
+func TestHomeFoldRefusesBackslashes(t *testing.T) {
+	t.Parallel()
+
+	p := conformance.Placeholders{Home: `D:\Work\Dev`}
+
+	in := header + "\n" + `{"id": "P-1", "origin": "new", "expect": "{home}/x"}` + "\n"
+	if _, err := conformance.Parse("paths.jsonl", strings.NewReader(in), p); err == nil ||
+		!strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), "{home}") {
+		t.Errorf("Parse = %v, want an error naming line 2 and {home}", err)
+	}
+
+	in = header + "\n" + `{"id": "P-1", "origin": "new", "home": "{HOME}"}` + "\n"
+	if _, err := conformance.Parse("paths.jsonl", strings.NewReader(in), p); err != nil {
+		t.Errorf("Parse with {HOME} only = %v, want nil", err)
+	}
+}
+
+// storedSecrets names every line of the root *.jsonl files of fsys that holds a
+// secret-shaped value in one piece. The value itself is not repeated. The
+// high_entropy pattern is left out: digests, signatures and public keys match it.
+func storedSecrets(t *testing.T, fsys fs.FS) []string {
+	t.Helper()
+
+	names, err := fs.Glob(fsys, "*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var found []string
+
+	for _, name := range names {
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i, line := range strings.Split(string(raw), "\n") {
+			for _, m := range secrets.Detect(line, "") {
+				if m.Pattern != "high_entropy" {
+					found = append(found, fmt.Sprintf("%s:%d: %s", name, i+1, m.Pattern))
+				}
+			}
+		}
+	}
+
+	return found
+}
+
+// A secret-shaped value is stored only as parts: no line of a root *.jsonl
+// file holds one that the built-in patterns recognise. Subdirectories and other
+// file types are not checked here.
+func TestSecretsAreStoredOnlyAsParts(t *testing.T) {
+	t.Parallel()
+
+	for _, f := range storedSecrets(t, os.DirFS(dir)) {
+		t.Errorf("%s: secret-shaped value in one piece; split it into parts", f)
+	}
+
+	// Negative control: the same value is found in one piece and not as parts.
+	key := []string{"sk-" + "ant-", "api" + "03-", "Ab3dEf6hIj9kLm2nOp5qRs8t"}
+	control := fstest.MapFS{
+		"a.jsonl": {Data: []byte(header + "\n" + `{"id": "A", "origin": "new", "parts": ["` + strings.Join(key, `", "`) + `"]}`)},
+		"b.jsonl": {Data: []byte(header + "\n" + `{"id": "A", "origin": "new", "cmd": "` + strings.Join(key, "") + `"}`)},
+	}
+
+	if got := storedSecrets(t, control); len(got) != 1 || !strings.HasPrefix(got[0], "b.jsonl:2: ") {
+		t.Errorf("negative control = %q, want only b.jsonl line 2", got)
+	}
+}
+
+// walk lists the regular files of fsys in lexical order.
+func walk(t *testing.T, fsys fs.FS) []string {
+	t.Helper()
+
+	var names []string
+
+	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, name)
+		}
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return names
+}
+
+// headerless lists the *.jsonl files below the root of fsys that do not start
+// with a valid provenance header.
+func headerless(t *testing.T, fsys fs.FS) []string {
+	t.Helper()
+
+	var names []string
+
+	for _, name := range walk(t, fsys) {
+		if !strings.HasSuffix(name, ".jsonl") || !strings.Contains(name, "/") {
+			continue
+		}
+
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The first line is judged with a vector that is known to be good,
+		// because a nested set may have another vector format.
+		first, _, _ := strings.Cut(string(raw), "\n")
+		if _, err := parse(t, name, first, `{"id": "A", "origin": "new"}`); err != nil {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+// The nested vector sets below came before the header rule reached them, and
+// their readers do not skip a header yet. The list only shrinks: a new nested
+// file needs a header, and a file that gets one leaves the list.
+func TestNestedProvenanceHeaders(t *testing.T) {
+	t.Parallel()
+
+	want := []string{
+		"canon/vectors.jsonl",
+		"fingerprint/vectors.jsonl",
+		"secrets/negative/flipped.jsonl",
+		"secrets/shapes.jsonl",
+		"secrets/vectors.jsonl",
+		"sign/envelopes.jsonl",
+		"sign/keysets.jsonl",
+	}
+	if got := headerless(t, os.DirFS(dir)); !slices.Equal(want, got) {
+		t.Errorf("nested files without a provenance header = %q, want %q", got, want)
+	}
+
+	// Negative control: only the nested file without the header is reported.
+	vec := `{"id": "A", "origin": "new"}` + "\n"
+	control := fstest.MapFS{"a/new.jsonl": {Data: []byte(vec)}, "a/ok.jsonl": {Data: []byte(header + "\n" + vec)}}
+
+	if got := headerless(t, control); !slices.Equal([]string{"a/new.jsonl"}, got) {
+		t.Errorf("negative control = %q, want a/new.jsonl", got)
 	}
 }
 
@@ -325,9 +635,9 @@ func TestLoadAllNamesTheFailingFile(t *testing.T) {
 	}
 }
 
-// Negative control of the provenance gate (ADR 0020 decision 2, acceptance
-// criterion 3): a real sample file with its header line removed fails, and the
-// error names that file; the same tree with the header passes.
+// Negative control of the provenance gate (ADR 0020 decision 2): a real sample
+// file with its header line removed fails, and the error names that file; the
+// same tree with the header passes.
 func TestFileWithoutProvenanceHeaderFails(t *testing.T) {
 	t.Parallel()
 
@@ -355,11 +665,8 @@ func TestFileWithoutProvenanceHeaderFails(t *testing.T) {
 	}
 }
 
-// Files below a subdirectory are loaded too, under their relative path, so
-// that a nested file cannot escape the provenance gate.
-// LoadAll reads the area files at the root only; the subdirectories hold other
-// vector sets in their own formats (an open follow-up). A headerless
-// file at the root still fails.
+// LoadAll reads the area files at the root only; TestNestedProvenanceHeaders
+// checks the subdirectories. A headerless file at the root still fails.
 func TestLoadAllReadsOnlyTheRoot(t *testing.T) {
 	t.Parallel()
 
@@ -377,6 +684,130 @@ func TestLoadAllReadsOnlyTheRoot(t *testing.T) {
 	if _, err := conformance.LoadAll(fsys, placeholders()); err == nil || !strings.HasPrefix(err.Error(), "d.jsonl: ") {
 		t.Errorf("LoadAll = %v, want an error naming d.jsonl", err)
 	}
+}
+
+// Two object keys that become equal after substitution fail the load: which
+// value survived would otherwise depend on map order (NFR-0.10).
+func TestKeysEqualAfterSubstitutionFail(t *testing.T) {
+	t.Parallel()
+
+	for _, vec := range []string{
+		`{"id": "P-1", "origin": "new", "fs": {"symlinks": {"{HOME}/l": "a", "/Volumes/Work/Dev/l": "b"}}}`,
+		`{"id": "P-1", "origin": "new", "{W}": 1, "/work/acme": 2}`,
+	} {
+		if _, err := parse(t, "paths.jsonl", header, vec); err == nil ||
+			!strings.HasPrefix(err.Error(), "paths.jsonl: line 2: ") || !strings.Contains(err.Error(), "equal after substitution") {
+			t.Errorf("Parse = %v, want an error naming line 2 and the key collision", err)
+		}
+	}
+}
+
+// With several bad keys the error is the same on every run: keys are
+// substituted in sorted order, not in map order (NFR-0.10).
+func TestSubstitutionErrorIsDeterministic(t *testing.T) {
+	t.Parallel()
+
+	in := header + "\n" + `{"id": "P-1", "origin": "new", "m": {"{W}a": 1, "{home}b": 2, "{FS}c": 3, "{W}d": 4}}` + "\n"
+
+	var first string
+
+	for i := range 64 {
+		_, err := conformance.Parse("paths.jsonl", strings.NewReader(in), conformance.Placeholders{})
+		if err == nil {
+			t.Fatal("Parse succeeded, want an error")
+		}
+
+		if i == 0 {
+			first = err.Error()
+		} else if err.Error() != first {
+			t.Fatalf("run %d: error %q, first run %q", i, err, first)
+		}
+	}
+
+	if !strings.Contains(first, "{FS}") {
+		t.Errorf("error %q, want the first key in sorted order ({FS}c)", first)
+	}
+}
+
+// sample is the folder of the published sample files.
+const sample = "../../../docs/examples/classification/conformance"
+
+// A vector of testdata/conformance that keeps the id of a sample vector and
+// says status "kept" is that vector: every member equals the sample's, except
+// the home paths rewritten to {HOME} and {home}. A vector changed further must
+// get a new id. formOnly lists the members whose difference is form only.
+func TestKeptSampleVectorsAreUnchanged(t *testing.T) {
+	t.Parallel()
+
+	formOnly := map[string]bool{
+		// The default policy is left out (guard-classification.md §9.2), and the
+		// fixture file is named unattended-fixture.yaml.
+		"unattended.jsonl UNEW-05 policy":  true,
+		"unattended.jsonl UNEW-05 fixture": true,
+	}
+
+	samples, err := os.ReadDir(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compared := 0
+
+	for _, entry := range samples {
+		want := decodeLines(t, sample+"/"+entry.Name())
+
+		have := decodeLines(t, dir+"/"+entry.Name())
+
+		for _, id := range slices.Sorted(maps.Keys(have)) {
+			got := have[id]
+			if got["status"] != "kept" || want[id] == nil {
+				continue
+			}
+
+			compared++
+
+			for _, member := range slices.Sorted(maps.Keys(want[id])) {
+				value := want[id][member]
+				raw, _ := json.Marshal(got[member])
+				if bytes.Contains(raw, []byte("{HOME}")) || bytes.Contains(raw, []byte("{home}")) ||
+					formOnly[entry.Name()+" "+id+" "+member] {
+					continue
+				}
+
+				if !reflect.DeepEqual(value, got[member]) {
+					t.Errorf("%s: %s is kept, but member %s differs from the sample", entry.Name(), id, member)
+				}
+			}
+		}
+	}
+
+	if compared == 0 {
+		t.Error("no kept sample vector compared")
+	}
+}
+
+func decodeLines(t *testing.T, path string) map[string]map[string]any {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := map[string]map[string]any{}
+
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		var v map[string]any
+		if err := json.Unmarshal(line, &v); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+
+		if id, ok := v["id"].(string); ok {
+			out[id] = v
+		}
+	}
+
+	return out
 }
 
 // Parse never panics, and what it accepts has unique ids and a valid header.
