@@ -264,6 +264,18 @@ func TestCheckRunners(t *testing.T) {
 		t.Errorf("gate that needs more jobs: %q", problems)
 	}
 
+	// Only the step that runs the gate must be unconditional.
+	otherStep := strings.Replace(platforms, "      - env:\n", "      - if: needs.plan.outputs.run == 'true'\n        run: test \"$DETERMINISM\" = success\n      - env:\n", 1)
+	if problems := platformgate.CheckRunners(ci, otherStep); len(problems) != 0 {
+		t.Errorf("a condition on another step of the gate: %q", problems)
+	}
+
+	// The block of a runner key ends at the next key or list item.
+	afterBlock := ci + "    strategy:\n      matrix:\n        include:\n          - os:\n              - linux\n          - name: not windows\n"
+	if problems := platformgate.CheckRunners(afterBlock, platforms); len(problems) != 0 {
+		t.Errorf("a platform word after the block of a runner key: %q", problems)
+	}
+
 	for _, test := range []struct {
 		name, ci, platforms, want string
 	}{
@@ -286,6 +298,12 @@ func TestCheckRunners(t *testing.T) {
 		{"macOS label in a ci block list", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on:\n      - self-hosted\n      - macOS", 1), platforms, "ci.yml"},
 		{"Windows label in a ci runner group", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on:\n      group: g\n      labels: [Windows]", 1), platforms, "ci.yml"},
 		{"windows os in a ci matrix block list", ci + "    strategy:\n      matrix:\n        os:\n          - windows\n", platforms, "ci.yml"},
+		{"macOS label in a ci list at the indentation of its key", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on:\n    - self-hosted\n    - macOS", 1), platforms, "ci.yml"},
+		{"macOS label in a ci flow list over two lines", strings.Replace(ci, "runs-on: ubuntu-24.04", "runs-on: [self-hosted,\n      macOS]", 1), platforms, "ci.yml"},
+		{"macOS label under a quoted ci key", strings.Replace(ci, "runs-on: ubuntu-24.04", `"runs-on": macOS`, 1), platforms, "ci.yml"},
+		{"windows os in a ci flow mapping", ci + "    strategy:\n      matrix:\n        include: [{arch: x64, os: windows}]\n", platforms, "ci.yml"},
+		{"PC label under a quoted key in platforms", ci, strings.Replace(platforms, "runs-on: macos-15", `"runs-on": secruna-ephemeral`, 1), "GitHub-hosted"},
+		{"PC label in a flow mapping in platforms", ci, platforms + "  extra: {runs-on: secruna-ephemeral}\n", "GitHub-hosted"},
 
 		// Other ways to grant issues: write.
 		{"write-all on another job", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions: write-all\n", 1), "write-all"},
@@ -294,6 +312,9 @@ func TestCheckRunners(t *testing.T) {
 		{"issues: write in a flow mapping", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions: { issues: write }\n", 1), "issues: write"},
 		{"issues: write with a quoted key", ci, strings.Replace(platforms, "  macos:\n", "  macos:\n    permissions:\n      \"issues\": 'write'\n", 1), "issues: write"},
 
+		{"issues: write on a job with a quoted name", ci, platforms + "  \"extra\":\n    runs-on: ubuntu-24.04\n    permissions:\n      issues: write\n", "issues: write"},
+		{"permissions of report through an alias", ci, strings.Replace(strings.Replace(platforms, "    permissions:\n      issues: write\n", "    permissions: &p\n      issues: write\n", 1), "  macos:\n", "  macos:\n    permissions: *p\n", 1), "alias"},
+
 		// The wiring of the job gate is what keeps it fail-closed.
 		{"gate without if: always()", ci, strings.Replace(platforms, "    if: always()\n", "", 1), "gate"},
 		{"gate without needs on windows", ci, strings.Replace(platforms, "[plan, macos, windows]", "[plan, macos]", 1), "gate"},
@@ -301,6 +322,9 @@ func TestCheckRunners(t *testing.T) {
 		{"gate with an overriding flag", ci, strings.Replace(platforms, `-macos "$MACOS" -windows "$WINDOWS"`+"\n", `-macos "$MACOS" -windows "$WINDOWS"`+"\n          -macos success\n", 1), "gate"},
 		{"gate with a constant result", ci, strings.Replace(platforms, "MACOS: ${{ needs.macos.result }}", "MACOS: success", 1), "gate"},
 		{"gate with continue-on-error", ci, strings.Replace(platforms, "    if: always()\n", "    if: always()\n    continue-on-error: true\n", 1), "gate"},
+		{"gate step with a condition", ci, strings.Replace(platforms, "      - env:\n", "      - if: needs.plan.outputs.run == 'true'\n        env:\n", 1), "gate"},
+		{"gate step with a condition after its command", ci, strings.Replace(platforms, `-windows "$WINDOWS"`+"\n", `-windows "$WINDOWS"`+"\n        if: false\n", 1), "gate"},
+		{"gate step that ignores the exit code", ci, strings.Replace(platforms, `-windows "$WINDOWS"`+"\n", `-windows "$WINDOWS"`+"\n          || true\n", 1), "gate"},
 		{"no gate job", ci, strings.Replace(platforms, gate, "", 1), "gate"},
 	} {
 		problems := platformgate.CheckRunners(test.ci, test.platforms)
