@@ -1,10 +1,11 @@
 # Secruna
 
-Control plane for AI coding agents: see what they can do, decide what they may do, prove what they did.
+Security for AI coding agents: see what they can do, decide what they may do, prove what they did.
 
-> **Status: pre-alpha.** Scan v0.1 is released: the [releases](https://github.com/Secruna/secruna/releases) carry the
-> signed archives, and the channels below install them. Its rules and output may still change between versions.
-> Guard, Control and Evidence are not ready for use.
+> **Status: early access.** Releases are published: the [releases](https://github.com/Secruna/secruna/releases)
+> carry the signed archives of the `secruna` binary, with Scan and Guard, and the channels below install them. Rules,
+> output and the policy language may still change between versions. Control and Evidence, in the private platform
+> repository, are open to invited organisations.
 
 ## Scan: what it is and what it is not
 
@@ -98,11 +99,10 @@ tag, and the README of the tag `v0.1.1` holds the commands for it.
 
 ## The products
 
-Four products are planned, built from two deliverables. Only Scan is near a first release; the table states intent,
-not capability. This repository holds the `secruna` binary (Scan and Guard); Control and Evidence live in the private
-platform repository.
+Four products, built from two deliverables. This repository holds the `secruna` binary (Scan and Guard); Control and
+Evidence live in the private platform repository.
 
-| Product | Intended purpose | Deliverable | Licence |
+| Product | Purpose | Deliverable | Licence |
 |---|---|---|---|
 | **Scan** | Read agent, MCP and workflow configuration and report risky settings | `secruna` binary | Apache-2.0 |
 | **Guard** | Turn one YAML policy into each agent client's native settings and hooks, and decide tool calls locally | `secruna` binary | Apache-2.0 |
@@ -111,8 +111,9 @@ platform repository.
 
 ## Guard
 
-Guard (`secruna guard`) is not ready for use. In this build `secruna guard apply` installs only into Claude Code at
-user scope. The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
+Guard (`secruna guard`) turns one policy into the settings and hooks of the agent clients. In this build `secruna
+guard apply` installs into Claude Code, Cursor and Codex at user scope (`--client claude-code,cursor,codex`; the
+default is `claude-code`), and only into Claude Code at system scope (`--scope system`). The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
 language and the commands. Guard evaluates arguments, not traffic: it decides on the arguments an agent client
 passes to its hook and does not see what a program does after it starts. [What Guard cannot do](docs/guard/limits.md)
 lists its stated limits, and the [capability matrix](docs/guard/capabilities.md), generated from the code, shows
@@ -120,7 +121,6 @@ what each client version supports.
 
 ### Guard quick start
 
-This build runs `guard init`, `guard validate` and `guard log` but does not yet list them in `secruna guard --help`.
 The [Guard quick start](docs/guard/quickstart.md) explains each step. Write a starter policy in observe mode,
 validate it, review the changes, install the hooks, check the installation and read the decisions that Guard
 records:
