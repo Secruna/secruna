@@ -15,7 +15,7 @@ import (
 // appears after the check that precedes the open. An open that waits for a writer hangs here,
 // and the test fails on the timeout of the test binary.
 func TestRepoIdentityRefusesAFIFO(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureRoot(t)
 
 	fifo := filepath.Join(dir, ".git")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
