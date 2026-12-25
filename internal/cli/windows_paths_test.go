@@ -21,6 +21,7 @@ import (
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/engine/enginetest"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -180,10 +181,10 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 		}
 	}
 
-	d := driveFS{drive}
+	d := enginetest.DriveFS{FS: drive}
 
 	r, err := paths.New(paths.Env{
-		OS: "windows", Home: windowsHome, LookupEnv: func(string) (string, bool) { return "", false }, Exists: d.isDir,
+		OS: "windows", Home: windowsHome, LookupEnv: func(string) (string, bool) { return "", false }, Exists: d.IsDir,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +223,7 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 	}
 
 	var got []string
-	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome).Findings {
+	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
 		got = append(got, f.RuleID)
 	}
 
