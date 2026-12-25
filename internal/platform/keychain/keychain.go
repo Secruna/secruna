@@ -142,6 +142,10 @@ func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, err
 	if !s.forced {
 		value := base64.StdEncoding.EncodeToString(key.Seed())
 		if err := s.Backend.Set(ctx, Service, s.Account, value); err == nil {
+			// Load prefers a key file, so an older one must not stay.
+			if err := removeOlderFile(s.Home); err != nil {
+				return "", err
+			}
 			return StorageOS, nil
 		} else if !s.mayFallback(err) {
 			return "", &storeError{"operating-system store refused the write", err}
@@ -155,7 +159,9 @@ func Store(ctx context.Context, o Options, key ed25519.PrivateKey) (Storage, err
 }
 
 // Load returns the key for one of the five allowed callers. An unknown purpose is refused before any store is read.
-// A value that is present but unusable is an error, never a reason to look elsewhere.
+// A value that is present but unusable is an error, never a reason to look elsewhere. A key file is always the key
+// stored last, because Store removes it when the operating-system store takes a key; it is preferred over an item
+// that an earlier Store left there.
 func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, Storage, error) {
 	switch purpose {
 	case PurposeSync, PurposeApprover, PurposeDoctor, PurposeLogout, PurposeScanUpload:
@@ -170,15 +176,19 @@ func Load(ctx context.Context, purpose Purpose, o Options) (ed25519.PrivateKey, 
 	if !s.forced {
 		value, err := s.Backend.Get(ctx, Service, s.Account)
 		if err == nil {
-			key, err := decodeSeed(value)
+			newer, err := hasKeyFile(s.Home)
 			if err != nil {
 				return nil, "", err
 			}
-			return key, StorageOS, nil
-		}
-		// A file key can predate Secret Service availability. Missing is distinct from
-		// refusal or corruption: only absence permits reading that existing key.
-		if !errors.Is(err, ErrNotFound) {
+			if !newer {
+				key, err := decodeSeed(value)
+				if err != nil {
+					return nil, "", err
+				}
+				return key, StorageOS, nil
+			}
+		} else if !errors.Is(err, ErrNotFound) {
+			// A store that refuses access is an error although a key file exists; an unavailable one is not.
 			if !s.mayFallback(err) {
 				return nil, "", &storeError{"operating-system store refused the read", err}
 			}

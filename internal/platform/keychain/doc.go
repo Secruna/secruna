@@ -14,6 +14,9 @@
 // SECRUNA_KEY_STORAGE=file forces it. A key file that is not a regular file or, except on Windows, that other
 // accounts can access is refused. Store returns the key_storage value; the caller records it.
 //
+// A key file is always the key stored last: Store removes it after the operating-system store took a key, and Load
+// prefers it over an item that an earlier Store left in that store. Load does not need the recorded key_storage.
+//
 // Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and a secruna scan
 // whose upload is due (an enrolled device, unless turned off) load the key, never the local decision path and never a
 // scan that sends nothing. callers_test.go fails when another file calls Load or when internal/guard/hook
