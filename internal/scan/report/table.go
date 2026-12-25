@@ -178,7 +178,7 @@ func RenderTable(res schema.Result, opts TableOptions) ([]byte, error) {
 	}
 
 	inv := d.inventory
-	if len(res.Findings) == 0 && len(inv.Clients) == 0 && len(inv.MCPServers) == 0 && len(inv.Workflows) == 0 {
+	if len(res.Findings) == 0 && len(res.Suppressed) == 0 && len(inv.Clients) == 0 && len(inv.MCPServers) == 0 && len(inv.Workflows) == 0 {
 		t.scanned(d, res.Diagnostics)
 		t.add("No agent configuration found.", "")
 		t.add("Checked  "+checkedPaths, labelIndent)
@@ -204,6 +204,8 @@ func RenderTable(res schema.Result, opts TableOptions) ([]byte, error) {
 		t.finding(f)
 		t.add("", "")
 	}
+
+	t.suppressed(res.Suppressed)
 
 	hidden := d.summary.Hidden + len(res.Findings) - len(shown)
 	t.add("Summary   "+summaryLine(d.summary, opts.ShowInfo, hidden), findingIndent)
@@ -364,6 +366,29 @@ func (t *table) finding(f schema.Finding) {
 	if f.Remediation != "" {
 		t.add(findingIndent+"Fix: "+SanitiseTerminal(f.Remediation), findingIndent)
 	}
+}
+
+// suppressed lists every suppressed finding, info included, with its
+// location and the expiry and reason of its entry (scan-engine §7.1 item 6).
+func (t *table) suppressed(ss []schema.Suppressed) {
+	if len(ss) == 0 {
+		return
+	}
+
+	t.add("Suppressed", "")
+
+	for _, s := range ss {
+		loc := SanitiseTerminal(s.Finding.Location.Path)
+		if s.Finding.Location.StartLine > 0 {
+			loc += ":" + strconv.Itoa(s.Finding.Location.StartLine)
+		}
+
+		expires := cmp.Or(SanitiseTerminal(s.Suppression.Expires), "never")
+		t.add(findingIndent+SanitiseTerminal(s.Finding.RuleID)+"  "+loc+"   expires "+expires, findingIndent)
+		t.add(findingIndent+"Reason: "+SanitiseTerminal(s.Suppression.Reason), findingIndent)
+	}
+
+	t.add("", "")
 }
 
 // owasp writes the ASI categories: those with rules with their findings and
