@@ -2,7 +2,8 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 #
-# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: [SCAN_TEST_TREE=mirrored] scan_test.sh SECRUNA_BINARY.
+# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: scan_test.sh SECRUNA_BINARY; for a
+# mirrored tree with SCAN_TEST_TREE=mirrored SCAN_TEST_UPLOAD_COMMIT=<reviewed commit of upload-sarif>.
 # The binary scans testdata/fixtures/scan-action and the action directory; a stub `secruna` serves the
 # injection, truncation and count cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
 set -euo pipefail
@@ -16,10 +17,17 @@ real=${1:-}
 	exit 2
 }
 real=$(CDPATH='' cd -- "$(dirname -- "$real")" && pwd)/$(basename -- "$real")
-# SCAN_TEST_TREE: source (default) expects upload-sarif at the tag v4; mirrored, at a full commit.
+# SCAN_TEST_TREE: source (default) expects upload-sarif at the tag v4; mirrored, at exactly
+# the commit SCAN_TEST_UPLOAD_COMMIT.
 case ${SCAN_TEST_TREE:-source} in
 source) upload_ref='v4' ;;
-mirrored) upload_ref='[0-9a-f]{40}' ;;
+mirrored)
+	upload_ref=${SCAN_TEST_UPLOAD_COMMIT:-}
+	[[ $upload_ref =~ ^[0-9a-f]{40}$ ]] || {
+		printf 'scan_test: SCAN_TEST_UPLOAD_COMMIT must be the full commit that the mirrored tree pins\n' >&2
+		exit 2
+	}
+	;;
 *)
 	printf 'scan_test: SCAN_TEST_TREE must be source or mirrored\n' >&2
 	exit 2
@@ -260,7 +268,7 @@ for case in 'true json' 'true md' 'true ' 'yes sarif'; do
 done
 
 # 8. action.yml: every input reaches run: only through env, the final step is as tested here, and
-# every uses: is a full commit (upload-sarif only: the tag v4 in the source tree, a commit in the mirrored tree).
+# every uses: is a full commit (upload-sarif only: the tag v4 in the source tree, the reviewed commit in the mirrored tree).
 yml="$action/action.yml"
 # run_expressions FILE: each line of a run: value that holds an expression, whether on the run: line
 # or on a continuation line (block scalar or multi-line plain scalar, indented beyond the key).
@@ -275,10 +283,12 @@ run_expressions() {
 }
 no_run_expressions() { [[ -f $1 && -z $(run_expressions "$1") ]]; }
 check "action.yml: no expression in a run: value" no_run_expressions "$yml"
-# unpinned_uses FILE: each uses: line whose reference is not a full commit or the expected upload-sarif one.
+# unpinned_uses FILE: each uses: line whose reference is not a full commit or, for upload-sarif, not the expected one.
 unpinned_uses() {
-	grep -nE '^ *(- *)?["'\'']?uses["'\'']? *:' "$1" |
-		grep -vE "uses: ([A-Za-z0-9_./-]+@[0-9a-f]{40}|github/codeql-action/upload-sarif@$upload_ref)( +#.*)?\$" || true
+	local lines upload='github/codeql-action/upload-sarif'
+	lines=$(grep -nE '^ *(- *)?["'\'']?uses["'\'']? *:' "$1") || return 0
+	grep -F "$upload" <<<"$lines" | grep -vE "uses: $upload@$upload_ref( +#.*)?\$" || true
+	grep -vF "$upload" <<<"$lines" | grep -vE 'uses: [A-Za-z0-9_./-]+@[0-9a-f]{40}( +#.*)?$' || true
 }
 all_uses_pinned() { grep -q 'uses:' "$1" && [[ -z $(unpinned_uses "$1") ]]; }
 check "action.yml: every uses: is pinned" all_uses_pinned "$yml"
@@ -357,9 +367,9 @@ run_action act-upload "$work/real" -- path="$work/fixtures/high" fail-on=critica
 	sarif-category=acme-scan version=9.9.9
 check "action upload: install got the version input" grep -qx 9.9.9 "$installed"
 check "action upload: the upload step would run" [ "$(step 'Upload SARIF')" = 'not run (uses)' ]
-# The reference is exactly @v4 in the source tree, and a full commit in the mirrored tree.
+# The reference is exactly @v4 in the source tree, and the reviewed commit in the mirrored tree.
 check "action upload: upload-sarif at $upload_ref" sh -c \
-	'head -n 1 "$1" | grep -qxE "uses=github/codeql-action/upload-sarif@$2"' sh "$uses" "$upload_ref"
+	'head -n 1 "$1" | grep -qxF "uses=github/codeql-action/upload-sarif@$2"' sh "$uses" "$upload_ref"
 check "action upload: upload-sarif with the SARIF file and category" sh -c \
 	'[ "$(tail -n +2 "$1")" = "$(printf "sarif_file=%s\ncategory=acme-scan" "$2/secruna/scan.sarif")" ]' \
 	sh "$uses" "$temp"
@@ -424,6 +434,10 @@ check "control: a wrong output mapping is caught" [ -z "$(aout findings)" ]
 
 mutant m-uses 'uses: github/codeql-action/upload-sarif@' $'uses: actions/upload-artifact@v4\n    - uses: github/codeql-action/upload-sarif@'
 check "control: a tag reference of another action is caught" [ -n "$(unpinned_uses "$work/m-uses.yml")" ]
+other=$(printf 'f%.0s' {1..40})
+mutant m-commit "upload-sarif@$upload_ref" "upload-sarif@$other"
+check "control: upload-sarif at another commit is caught" [ -n "$(unpinned_uses "$work/m-commit.yml")" ]
+check "control: upload-sarif at the expected commit is accepted" [ -z "$(upload_ref=$other && unpinned_uses "$work/m-commit.yml")" ]
 
 # 11. fixture_release.sh changes the pins in checksums.txt only on a GitHub runner. A copy is run, and
 # openssl fails there, so that no server starts even if the script goes on.

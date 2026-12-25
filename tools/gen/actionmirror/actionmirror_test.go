@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v3"
@@ -1039,7 +1040,8 @@ func TestRunVerifiesThroughCosign(t *testing.T) {
 // TestReleaseWorkflowActionMirror checks the action-mirror job of release.yml:
 // it reads reviewed pins from tools/gen/actionmirror/pins.txt, runs the
 // mirrored action without overriding version:, and publishes the tested
-// dist/action-mirror directory directly with --publish-tree.
+// dist/action-mirror directory directly with --publish-tree. The tool is built
+// before the step that holds the token, so that no Go toolchain runs with it.
 func TestReleaseWorkflowActionMirror(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
@@ -1062,18 +1064,34 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 		t.Fatalf("release.yml has no action-mirror job")
 	}
 
-	var sawBuild, sawActionRun, sawPublish, sawScanTest bool
+	const tool = `"$RUNNER_TEMP/build/actionmirror"`
+
+	var sawCompile, sawBuild, sawActionRun, sawPublish, sawScanTest bool
+
+	goCommand := regexp.MustCompile(`(?m)(?:^|[\s;&|(/])go\s`)
 
 	for _, step := range job.Steps {
+		if _, holdsToken := step.Env[tokenEnv]; holdsToken {
+			if goCommand.MatchString(step.Run) || step.Uses != "" {
+				t.Errorf("the step with %s must run only the tool built before it:\n%s", tokenEnv, step.Run)
+			}
+		} else if strings.Contains(step.Run, "go build -trimpath -o "+tool+" ./tools/gen/actionmirror") {
+			sawCompile = true
+		}
+
 		if strings.Contains(step.Run, "dist/action-mirror/test/scan_test.sh") {
 			sawScanTest = true
 
 			if step.Env["SCAN_TEST_TREE"] != "mirrored" {
 				t.Errorf("scan_test.sh of the mirrored tree must run with SCAN_TEST_TREE=mirrored, got env %v", step.Env)
 			}
+
+			if !strings.Contains(step.Run, "SCAN_TEST_UPLOAD_COMMIT=") || !strings.Contains(step.Run, defaultPins) {
+				t.Errorf("scan_test.sh of the mirrored tree must get the reviewed commit of %s:\n%s", defaultPins, step.Run)
+			}
 		}
 
-		if strings.Contains(step.Run, "./tools/gen/actionmirror") && strings.Contains(step.Run, "--dry-run") {
+		if strings.Contains(step.Run, tool+" --dry-run") {
 			sawBuild = true
 
 			if !strings.Contains(step.Run, "--pins "+defaultPins) || !strings.Contains(step.Run, "--out dist/action-mirror") {
@@ -1093,8 +1111,12 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 			}
 		}
 
-		if strings.Contains(step.Run, "./tools/gen/actionmirror") && !strings.Contains(step.Run, "--dry-run") {
+		if strings.Contains(step.Run, tool+" --publish-tree") {
 			sawPublish = true
+
+			if !sawCompile || step.Env[tokenEnv] == "" {
+				t.Errorf("publish step must hold %s and run the tool compiled by an earlier step", tokenEnv)
+			}
 
 			if !strings.Contains(step.Run, "--publish-tree dist/action-mirror") || !strings.Contains(step.Run, "--pins "+defaultPins) {
 				t.Errorf("publish step must publish the tested tree with --publish-tree dist/action-mirror and --pins %s:\n%s", defaultPins, step.Run)
@@ -1106,8 +1128,40 @@ func TestReleaseWorkflowActionMirror(t *testing.T) {
 		}
 	}
 
-	if !sawBuild || !sawActionRun || !sawPublish || !sawScanTest {
-		t.Errorf("action-mirror steps missing: build=%v actionRun=%v publish=%v scanTest=%v", sawBuild, sawActionRun, sawPublish, sawScanTest)
+	if !sawCompile || !sawBuild || !sawActionRun || !sawPublish || !sawScanTest {
+		t.Errorf("action-mirror steps missing: compile=%v build=%v actionRun=%v publish=%v scanTest=%v", sawCompile, sawBuild, sawActionRun, sawPublish, sawScanTest)
+	}
+}
+
+// TestScanTestNeedsTheReviewedCommit: scan_test.sh checks a mirrored tree only
+// against the one commit it is given; without a full commit it does not run.
+func TestScanTestNeedsTheReviewedCommit(t *testing.T) {
+	// A stub, never this test binary: the script would start the tests again.
+	stub := filepath.Join(t.TempDir(), "secruna")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatalf("write the stub: %v", err)
+	}
+
+	script := filepath.ToSlash(filepath.Join(repo, "integrations", "scan-action", "test", "scan_test.sh"))
+
+	for name, commit := range map[string]string{
+		"absent": "", "tag": "v4", "short": pinnedSHA[:39], "pattern": "[0-9a-f]{40}", "two": pinnedSHA + "\n" + pinnedSHA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), childTimeout)
+			defer cancel()
+
+			cmd := exec.CommandContext(ctx, "bash", script, filepath.ToSlash(stub))
+			cmd.WaitDelay = time.Second
+			cmd.Env = append(os.Environ(), "SCAN_TEST_TREE=mirrored", "SCAN_TEST_UPLOAD_COMMIT="+commit)
+
+			out, err := cmd.CombinedOutput()
+
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "SCAN_TEST_UPLOAD_COMMIT") {
+				t.Errorf("want exit code 2 that names SCAN_TEST_UPLOAD_COMMIT, got %v:\n%.500s", err, out)
+			}
+		})
 	}
 }
 
@@ -1370,7 +1424,7 @@ func TestMirroredActionIntegration(t *testing.T) {
 			}
 
 			usesText := readFile(t, filepath.Join(runWork, "uses"))
-			if want := "uses=" + uploadSARIF + "@" + pinnedSHA; !strings.Contains(usesText, want) {
+			if want := "uses=" + uploadSARIF + "@" + pinnedSHA; !slices.Contains(strings.Split(usesText, "\n"), want) {
 				t.Errorf("uses does not carry pinned commit %q:\n%s", want, usesText)
 			}
 
@@ -1416,6 +1470,105 @@ func TestMirroredActionIntegration(t *testing.T) {
 	}
 }
 
+var (
+	// expression is one ${{ }}; a quoted string inside it may hold the closing braces.
+	expression = regexp.MustCompile(`(?s)\$\{\{((?:'[^']*'|[^'])*?)\}\}`)
+	// wholeSecrets matches the context secrets used other than as secrets.NAME: secrets[...], toJSON(secrets), secrets.*.
+	wholeSecrets = regexp.MustCompile(`(?i)\bsecrets\b\s*(?:$|[^.\s]|\.\s*\*)`)
+)
+
+// wholeSecretReads returns each place of a workflow that reads the secrets by
+// index or as a whole, or that hands all of them to a reusable workflow. It reads
+// the YAML tree, so that quoting, comments and line breaks hide nothing.
+func wholeSecretReads(text string) ([]string, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, fmt.Errorf("parse the workflow: %w", err)
+	}
+
+	var found []string
+
+	var walk func(node *yaml.Node, key string)
+	walk = func(node *yaml.Node, key string) {
+		switch node.Kind {
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				walk(node.Content[i], "")
+				walk(node.Content[i+1], strings.ToLower(node.Content[i].Value))
+			}
+		case yaml.ScalarNode:
+			var parts []string
+			for _, match := range expression.FindAllStringSubmatch(node.Value, -1) {
+				parts = append(parts, match[1])
+			}
+
+			if key == "if" {
+				parts = append(parts, node.Value) // an if: is an expression without ${{ }} too
+			}
+
+			if slices.ContainsFunc(parts, wholeSecrets.MatchString) || (key == "secrets" && strings.EqualFold(strings.TrimSpace(node.Value), "inherit")) {
+				found = append(found, fmt.Sprintf("line %d: %s", node.Line, node.Value))
+			}
+		case yaml.AliasNode:
+			if node.Alias.Kind == yaml.ScalarNode { // a mapping or sequence is read where its anchor is
+				walk(node.Alias, key)
+			}
+		case yaml.DocumentNode, yaml.SequenceNode:
+			for _, child := range node.Content {
+				walk(child, key)
+			}
+		}
+	}
+	walk(&doc, "")
+
+	return found, nil
+}
+
+// TestWholeSecretReads: every form that reaches a secret without writing
+// secrets.NAME is found, and the named form is not.
+func TestWholeSecretReads(t *testing.T) {
+	const job = "jobs:\n  extra:\n    "
+
+	for name, tc := range map[string]struct {
+		text string
+		want int
+	}{
+		"named":                  {job + "env:\n      A: ${{ secrets.ACTION_MIRROR_TOKEN }}", 0},
+		"passed by name":         {job + "secrets:\n      A: ${{ secrets.A }}", 0},
+		"word outside":           {job + "name: all secrets [x] ${{ github.ref }}", 0},
+		"comment":                {job + "name: x # secrets: inherit, ${{ toJSON(secrets) }}", 0},
+		"index":                  {job + "env:\n      A: ${{ secrets['ACTION_MIRROR_TOKEN'] }}", 1},
+		"index with blank":       {job + "env:\n      A: ${{ SECRETS [ 'ACTION_MIRROR_TOKEN' ] }}", 1},
+		"computed index":         {job + "env:\n      A: ${{ secrets[format('{0}_TOKEN', 'ACTION_MIRROR')] }}", 1},
+		"toJSON":                 {job + "env:\n      A: ${{ toJSON(secrets) }}", 1},
+		"object filter":          {job + "env:\n      A: ${{ join(secrets.*, ',') }}", 1},
+		"after quoted braces":    {job + "env:\n      A: ${{ format('}}{0}', toJSON(secrets)) }}", 1},
+		"second on the line":     {job + "env:\n      A: ${{ github.ref }}${{ toJSON(secrets) }}", 1},
+		"over two lines":         {job + "steps:\n      - run: |\n          echo ${{ toJSON(\n            secrets) }}", 1},
+		"if without braces":      {job + "if: contains(toJSON(secrets), 'x')", 1},
+		"inherit":                {job + "secrets: inherit", 1},
+		"inherit quoted":         {job + "secrets: \"inherit\" # all of them", 1},
+		"inherit in a flow map":  {"jobs: {extra: {uses: ./x.yml, secrets: inherit}}", 1},
+		"inherit by alias":       {job + "name: &all inherit\n    secrets: *all", 1},
+		"inherit on a next line": {job + "secrets:\n      inherit", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := wholeSecretReads(tc.text)
+			if err != nil {
+				t.Fatalf("wholeSecretReads: %v", err)
+			}
+
+			if len(got) != tc.want {
+				t.Errorf("found %q, want %d", got, tc.want)
+			}
+		})
+	}
+
+	if _, err := wholeSecretReads("jobs: ["); err == nil {
+		t.Errorf("a workflow that does not parse was accepted")
+	}
+}
+
 // TestTokenOnlyInReleaseEnvironment: the token of the action repository is
 // named only in release.yml (the tag workflow) and in the reusable signing
 // workflow that it calls, only in jobs of the environment
@@ -1439,9 +1592,7 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 		files = append(files, filepath.Join(dir, entry.Name()))
 	}
 
-	jobLine := regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
-	expression := regexp.MustCompile(`\$\{\{(.*?)\}\}`)
-	wholeSecrets := regexp.MustCompile(`(?i)\bsecrets\b\s*(?:$|[^.\s])`) // secrets[...], toJSON(secrets), ${{ secrets }}
+	jobLine := regexp.MustCompile(`^  ["']?([A-Za-z0-9_-]+)["']?:\s*(?:#.*)?$`)
 	presence := "${{ secrets." + tokenEnv + " != '' }}"
 	token := strings.ToLower(tokenEnv)
 	passed, declared := "      "+tokenEnv+": ${{ secrets."+tokenEnv+" }}", "      "+tokenEnv+":"
@@ -1456,17 +1607,24 @@ func TestTokenOnlyInReleaseEnvironment(t *testing.T) {
 
 		var mentions []mention
 
-		for _, line := range strings.Split(readFile(t, file), "\n") {
+		text := readFile(t, file)
+
+		wholeReads, err := wholeSecretReads(text)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		for _, read := range wholeReads {
+			t.Errorf("%s reads the secrets by index or as a whole: %s", name, read)
+		}
+
+		for _, line := range strings.Split(text, "\n") {
 			if match := jobLine.FindStringSubmatch(line); match != nil {
 				job = match[1]
 			}
 
 			if strings.TrimSpace(line) == "environment: release" {
 				environments[job] = true
-			}
-
-			if slices.ContainsFunc(expression.FindAllStringSubmatch(line, -1), func(m []string) bool { return wholeSecrets.MatchString(m[1]) }) || strings.TrimSpace(line) == "secrets: inherit" {
-				t.Errorf("%s: job %q reads the secrets by index or as a whole: %s", name, job, strings.TrimSpace(line))
 			}
 
 			if strings.Contains(strings.ToLower(line), token) {

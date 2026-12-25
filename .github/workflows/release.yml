@@ -596,10 +596,12 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
           gh release download "$TAG" --dir "$RUNNER_TEMP/release" \
             --pattern checksums.txt --pattern checksums.txt.sigstore.json
+      - name: Build the mirror tool; the step that holds the token runs only this binary
+        run: go build -trimpath -o "$RUNNER_TEMP/build/actionmirror" ./tools/gen/actionmirror
       - name: Build the mirrored tree (dry run); cosign verifies checksums.txt, every action reference becomes a reviewed commit
         run: |
           version=${TAG#v}
-          go run ./tools/gen/actionmirror --dry-run --release "$RUNNER_TEMP/release" --version "$version" \
+          "$RUNNER_TEMP/build/actionmirror" --dry-run --release "$RUNNER_TEMP/release" --version "$version" \
             --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt --out dist/action-mirror
           test "$(grep -c "^[0-9a-f]\{64\}  secruna_${version}_" dist/action-mirror/checksums.txt)" -eq 5
           if grep -n '@v[0-9]' dist/action-mirror/action.yml; then exit 1; fi
@@ -611,8 +613,10 @@ jobs:
         run: bash dist/action-mirror/test/install_test.sh
       - name: Tests of scan.sh and action.yml from the mirrored tree
         env:
-          SCAN_TEST_TREE: mirrored # every remote uses: must be a full commit
-        run: bash dist/action-mirror/test/scan_test.sh "$RUNNER_TEMP/build/secruna"
+          SCAN_TEST_TREE: mirrored # upload-sarif must be at exactly the reviewed commit of pins.txt
+        run: |
+          commit=$(sed -n 's|^github/codeql-action@v4=\([0-9a-f]\{40\}\).*$|\1|p' tools/gen/actionmirror/pins.txt)
+          SCAN_TEST_UPLOAD_COMMIT=$commit bash dist/action-mirror/test/scan_test.sh "$RUNNER_TEMP/build/secruna"
       - name: Copy the fixture with a high finding into a new git work tree
         run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/fixture-high" && git init -q "$RUNNER_TEMP/fixture-high"
       - name: Run the mirrored action without version:; it installs the default release, checked against the filled checksums.txt
@@ -641,7 +645,7 @@ jobs:
         run: |
           test -n "$ACTION_MIRROR_TOKEN"
           test -n "$ACTION_MIRROR_REPOSITORY"
-          go run ./tools/gen/actionmirror --publish-tree dist/action-mirror --release "$RUNNER_TEMP/release" \
+          "$RUNNER_TEMP/build/actionmirror" --publish-tree dist/action-mirror --release "$RUNNER_TEMP/release" \
             --version "${TAG#v}" --cosign bin/cosign --pins tools/gen/actionmirror/pins.txt \
             --repository "$ACTION_MIRROR_REPOSITORY"
 
