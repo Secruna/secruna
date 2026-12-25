@@ -142,8 +142,9 @@ func (b *builder) resources(list *parse.YAMLValue, key string) map[string]*parse
 }
 
 // image returns the image of a container value (an image name, the alias of
-// a resources.containers entry or a mapping with image) and its reference.
-func (b *builder) image(c *parse.YAMLValue) (model.Value, []model.Value) {
+// a resources.containers entry or a mapping with image) and its reference of
+// the given kind: image for the job's own container, service for a service.
+func (b *builder) image(c *parse.YAMLValue, kind string) (model.Value, []model.Value) {
 	if c == nil {
 		return model.NewNull(model.Loc{}), nil
 	}
@@ -157,11 +158,37 @@ func (b *builder) image(c *parse.YAMLValue) (model.Value, []model.Value) {
 	if ref == "" || !b.spend() {
 		return model.NewUnknown(reasonImage, loc(c)), nil
 	}
-	refs := []model.Value{reference("image", str(v, ""), imagePin(ref))}
+	refs := []model.Value{reference(kind, str(v, ""), imagePin(ref))}
 	if dynamic(ref) {
 		return model.NewUnknown(reasonImage, loc(v)), refs
 	}
 	return str(v, ""), refs
+}
+
+// services returns one reference of kind service per service container of a
+// job. A service whose image the file does not name keeps an unknown target:
+// it is never read as a job without that service.
+func (b *builder) services(v *parse.YAMLValue) []model.Value {
+	if v == nil || v.Kind == parse.YAMLNull {
+		return nil
+	}
+	var refs []model.Value
+	unread := func(c *parse.YAMLValue) {
+		if b.spend() {
+			refs = append(refs, reference("service", model.NewUnknown(reasonImage, loc(c)), ""))
+		}
+	}
+	if v.Kind != parse.YAMLMap {
+		unread(v)
+	}
+	for _, m := range v.Members {
+		if _, r := b.image(m.Value, "service"); len(r) > 0 {
+			refs = append(refs, r...)
+		} else {
+			unread(m.Value)
+		}
+	}
+	return refs
 }
 
 // reference is an unresolved reference of the CI model with further members.

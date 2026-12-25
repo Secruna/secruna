@@ -11,7 +11,8 @@
 // Secret Service is unavailable; a reachable service refusing access returns an error. Other platforms
 // retain fallback on operating-system store errors. The file is $SECRUNA_HOME/control/device.key
 // (PKCS #8 PEM, mode 0600, directory 0700), with a one-line warning when fallback is selected;
-// SECRUNA_KEY_STORAGE=file forces it. Store returns the key_storage value.
+// SECRUNA_KEY_STORAGE=file forces it. A key file that is not a regular file or, except on Windows, that other
+// accounts can access is refused. Store returns the key_storage value; the caller records it.
 //
 // Load takes a Purpose: only secruna sync, the approver path of the hook, doctor check 9, logout and a secruna scan
 // whose upload is due (an enrolled device, unless turned off) load the key, never the local decision path and never a
@@ -22,9 +23,10 @@
 // created, and the key file. The hook's built-in layer blocks a shell segment of the security program that names
 // the service (builtin/guard-keychain) and an agent read below $SECRUNA_HOME/control (builtin/guard-files-read-state),
 // guard-runtime §14.2, §10.2. A security command that reaches the item without naming the service (selection by
-// account, an interactive session fed on standard input, a dump of the keychain) is not matched by that rule; it
-// is decided by the template's rules for unknown commands. Nothing here protects the key from other programs of
-// that user.
+// account, an interactive session fed on standard input, a dump of the keychain) and another program that reaches it
+// (osascript, secret-tool, cmdkey) are not matched by that rule; the template's rules decide them. A service name
+// built at run time is blocked as an unresolved operand (builtin/guard-unresolved-operand). Nothing here protects
+// the key from other programs of that user.
 //
 // Design notes (private): guard-runtime §14.2; tech-stack §3.1;
 // ADR 0008.

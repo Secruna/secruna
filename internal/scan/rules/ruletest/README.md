@@ -39,8 +39,8 @@ does not read is refused, never ignored. File and directory names beginning `dot
 omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
 `expected_not_assessed` (below). In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
-`$CODEX` (as `~/.codex`, `home/dot-codex/`) and the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) are
-matched yet.
+`$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
+profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
 
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
 instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.

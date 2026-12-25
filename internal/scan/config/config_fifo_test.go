@@ -49,3 +49,27 @@ func TestLoadFIFO(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadDevice: a character device named by --config is config_invalid. The
+// null device reads as an empty file and /dev/zero never ends, so the error
+// must come from the file type.
+func TestLoadDevice(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{os.DevNull, "/dev/zero"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Load(t.Context(), Source{UnitDir: t.TempDir(), ConfigFile: name})
+			if got != nil {
+				t.Fatal("Load returned a configuration for a device")
+			}
+
+			checkInvalid(t, err, "")
+
+			if want := "config_invalid: the configuration file cannot be read"; err.Error() != want {
+				t.Errorf("error = %q, want %q", err, want)
+			}
+		})
+	}
+}

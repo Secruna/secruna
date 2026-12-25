@@ -293,6 +293,8 @@ func finishUpload(ctx context.Context, u uploadRun, res schema.Result, code int,
 	switch {
 	case errors.Is(err, report.ErrUploadTooLarge):
 		text += ": the upload is larger than 5 MiB uncompressed; scan fewer units per upload"
+	case errors.Is(err, controlclient.ErrScanTooLarge):
+		text += ": the upload is larger than Control accepts; scan fewer units per upload"
 	case body != nil && u.Queue != nil && !refusedForGood(err):
 		if dropped, qerr := u.Queue.Put(ctx, controlclient.ScanUpload{ClientScanID: id, Gzip: body}); qerr == nil {
 			text, outcome = text+"; queued for the next secruna sync", "queued"

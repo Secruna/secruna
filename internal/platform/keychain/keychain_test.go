@@ -423,3 +423,108 @@ func TestDeleteBothStores(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadStoreFailureWithoutFile: when the store failed and no key file exists, nobody knows whether a key exists.
+// Load reports the store failure, not ErrNoKey, and keeps the store's own text out of the message.
+func TestLoadStoreFailureWithoutFile(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("{{secret:backend-error:1}}")
+	for name, b := range map[string]Backend{
+		"fallback permitted": &memBackend{fail: failure},
+		"fallback refused":   &strictBackend{memBackend{fail: failure}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var warn bytes.Buffer
+			key, storage, err := Load(context.Background(), PurposeSync, options(t, b, "", &warn))
+			if key != nil || storage != "" || !errors.Is(err, failure) || errors.Is(err, ErrNoKey) {
+				t.Fatalf("Load = %q, %v; want the store failure and not ErrNoKey", storage, err)
+			}
+			if strings.Contains(err.Error(), failure.Error()) || warn.Len() != 0 {
+				t.Fatalf("Load exposed backend text or warned about a file that does not exist: %v, %q", err, warn.String())
+			}
+		})
+	}
+}
+
+// TestKeyFileModeChecked: a key file that another account can read or write is refused, and its mode is left alone.
+func TestKeyFileModeChecked(t *testing.T) {
+	t.Parallel()
+	for mode, ok := range map[os.FileMode]bool{0o600: true, 0o400: true, 0o640: false, 0o604: false, 0o620: false, 0o644: false} {
+		t.Run(mode.String(), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			o := options(t, &memBackend{}, "file", &bytes.Buffer{})
+			if _, err := Store(ctx, o, testKey()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(keyFile(o), mode); err != nil {
+				t.Fatal(err)
+			}
+			// Windows has no permission bits; the file inherits the profile's ACL.
+			ok := ok || runtime.GOOS == "windows"
+			key, _, err := Load(ctx, PurposeSync, o)
+			if (err == nil) != ok || (key != nil) != ok {
+				t.Fatalf("Load of a key file with mode %o: %v; want it loaded: %v", mode, err, ok)
+			}
+			if errors.Is(err, ErrNoKey) {
+				t.Fatal("a refused key file was reported as absent")
+			}
+			if runtime.GOOS != "windows" {
+				checkMode(t, keyFile(o), mode)
+			}
+		})
+	}
+}
+
+// TestKeyFileNotRegular: Load refuses a key path that is a link or a directory, also when the link's target is a
+// good key; Store replaces a link and never writes through it.
+func TestKeyFileNotRegular(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("directory", func(t *testing.T) {
+		t.Parallel()
+		o := options(t, &memBackend{}, "file", &bytes.Buffer{})
+		if err := os.MkdirAll(keyFile(o), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if key, _, err := Load(ctx, PurposeSync, o); err == nil || errors.Is(err, ErrNoKey) || key != nil {
+			t.Fatalf("Load of a directory: %v", err)
+		}
+	})
+	t.Run("link", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			return // creating a link needs a privilege there
+		}
+		o := options(t, &memBackend{}, "file", &bytes.Buffer{})
+		if _, err := Store(ctx, o, testKey()); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(filepath.Dir(keyFile(o)), "other")
+		if err := os.Rename(keyFile(o), target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", keyFile(o)); err != nil {
+			t.Fatal(err)
+		}
+		if key, _, err := Load(ctx, PurposeSync, o); err == nil || errors.Is(err, ErrNoKey) || key != nil {
+			t.Fatalf("Load through a link: %v", err)
+		}
+		before, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x2b}, ed25519.SeedSize))
+		if _, err := Store(ctx, o, second); err != nil {
+			t.Fatal(err)
+		}
+		if after, err := os.ReadFile(target); err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("Store wrote through the link: %v", err)
+		}
+		checkMode(t, keyFile(o), 0o600)
+		if key, _, err := Load(ctx, PurposeSync, o); err != nil || !key.Equal(second) {
+			t.Fatalf("Load after Store replaced the link: %v", err)
+		}
+	})
+}

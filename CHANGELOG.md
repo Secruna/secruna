@@ -20,6 +20,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan`: the unit id follows the git syntax of the `origin` url in `.git/config`: escapes, partly quoted values, continued lines, a key on the header line and a byte-order mark. Before, such a remote gave `local/<directory>` or the url of a continued line of another key.
+- `secruna scan --write-baseline` refuses to write a baseline larger than 4 MiB; before, it wrote a file that `--baseline` then refused.
+- `secruna scan` applies `walk.max_file_bytes` of the scan configuration; the CLI ignored it. A larger candidate is reported as `file_too_large` and its rules as not assessed. A `walk.exclude_paths` list over 256 entries or with a glob over 1024 bytes is reported as such, not as a malformed glob.
 - `secruna evidence verify` names the entries of the pack directory that the signed manifest does not list ("unlisted"), so that they are not taken for verified files; the exit code does not change.
 - `secruna scan --pr-base-dir` loads the custom rules in `.secruna/rules/` from the base copies; before, a pull-request scan ran without them. A `rules.custom_dir` outside `.secruna/rules/` is not part of the base copies and is reported as not assessed.
 - `secruna scan` keeps a backslash in a file name on macOS and Linux instead of reporting it as a directory separator, and no longer gives two findings of one rule the same fingerprint when the text that tells them apart ends in `#1`, `#2` and so on. Other fingerprints are unchanged.
@@ -27,6 +30,9 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan` names the step that failed when a scan ends with an internal error (exit 3), for example `the scan did not complete (step: resolve the user roots)` when the home directory is not known.
 - `secruna status`, `secruna guard doctor` and the device-state report no longer take a failed or queued scan upload for the last upload: status shows the attempt and, beside it, the last sent upload (`last_sent` in `secruna.status/v1`), and Control receives only a sent one. A device enrolled with an organisation enrolment token shows method `token` and identity `asserted` instead of `interactive` and `verified` while the managed configuration that enrolled it is in place or nobody has claimed it, and `lock_settings` shows as `on (managed by your IT department)`.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
+- `secruna scan`: `location.key` of a finding on a client settings value is the JSON pointer of the value in its file (`/permissions/defaultMode`); before, it started with `/doc`, which is not in the file. Fingerprints do not change, so baselines and suppressions keep matching.
+- `secruna scan`: a rule with a `requires` block and `aggregate: file` or `aggregate: subject` is evaluated; before, it was reported as `rule_skipped` in every unit where it matched. A path that two branches of an aggregated rule match is listed once.
+- `secruna scan`, rule SCN-608: secrets in the `env` of a step that calls a local composite action with an agent step are reported; before, they were missed. A model-credential input such as `openai-api-key` is left out only on the action of its vendor, and in any letter case. A step id that ends in `-secrets` is no longer read as a secret reference.
 - SCN-602: a workflow step whose `uses:` is an expression is reported as not assessed with the reason `rule_skipped` instead of `input_unparsed`, because the file itself was parsed.
 - SCN-602: a pull-request checkout in one job of a local reusable workflow is no longer reported for an agent step in another job of that workflow, and a checkout in a run step that also starts an agent is now seen by the later agent steps of the job.
 - SCN-605 also reports bypass flags in the run steps of local composite actions and local reusable workflows, and `claude --allowedTools` with bare `Bash` or `Bash(*)` in run lines and anywhere in the list. On a trusted trigger it is medium only when the job token is known to be read-only, otherwise high.
@@ -35,6 +41,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
+- Guard hooks: a `SECRUNA_HOME` that is another spelling of the registered home, for example through a symbolic link, is no longer recorded as `env_redirect`; hooks that run at the same moment record one value once.
+- A policy document is refused when the `title` or the `description` of a rule holds a code point which can break a line or change how the text around it is shown: control characters (a tab included), zero-width and direction marks, line and paragraph separators, bidirectional embeddings, overrides and isolates, invisible operators and the byte order mark. `secruna guard validate` reports `POL-E002` at the key (exit code 1) and does not repeat the value; before, only a line feed and a carriage return were refused.
 - `secruna evidence verify` refuses a manifest whose files add up to more than 1 GiB before it reads a file (exit 1, `declared_size_over_limit`), so that a declared size cannot keep it hashing.
 
 ## [0.1.7] - 2026-12-22

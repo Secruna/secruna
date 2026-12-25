@@ -20,7 +20,9 @@ import (
 // SchemaV1 is the schema value of a baseline file.
 const SchemaV1 = "secruna.baseline/v1"
 
-// MaxFileBytes is the largest baseline file read.
+// MaxFileBytes is the largest baseline file read or written. The format sets
+// no limit; at a few hundred bytes per entry this holds more than 10,000
+// entries, and it bounds the memory a hostile file can take.
 const MaxFileBytes = 4 << 20
 
 // maxUnitMap is the largest number of --baseline-unit-map pairs.
@@ -32,6 +34,10 @@ const NoteSeverityIncreased = "severity increased since baseline"
 
 // codeBaselineInvalid is the diagnostic code of a refused baseline file.
 const codeBaselineInvalid = "baseline_invalid"
+
+// ErrTooLarge is returned by Encode for a baseline that Read would refuse
+// because it is larger than MaxFileBytes.
+var ErrTooLarge = errors.New("baseline: the written baseline is too large to be read again")
 
 // ErrUnitMap is returned by ParseUnitMap for a malformed OLD=NEW pair.
 var ErrUnitMap = errors.New("baseline: --baseline-unit-map takes unique OLD=NEW pairs with both sides non-empty")
@@ -47,7 +53,9 @@ type File struct {
 	ToolVersion  string   `json:"tool_version"`
 }
 
-// Record is one entry of a baseline; keys in lexical order.
+// Record is one entry of a baseline; keys in lexical order. Note is a remark
+// that people add to the file by hand: Read keeps it, Split ignores it and
+// Encode never writes it, so a rewritten baseline has no notes.
 type Record struct {
 	Fingerprint string `json:"fingerprint"`
 	Note        string `json:"note,omitempty"`
@@ -87,7 +95,8 @@ func (e *FileError) ExitCode() int { return 2 }
 // Encode writes the reported findings (after suppressions) as a baseline:
 // entries sorted by unit and fingerprint, two-space indentation, final
 // newline. The result is validated against the schema; a finding the
-// schema refuses fails the whole file.
+// schema refuses fails the whole file, and so does a result larger than
+// MaxFileBytes (ErrTooLarge).
 func Encode(findings []schema.Finding, m Meta) ([]byte, error) {
 	f := File{Schema: SchemaV1, ToolVersion: m.ToolVersion, RulesVersion: m.RulesVersion, Entries: []Record{}}
 	if !m.CreatedAt.IsZero() {
@@ -113,6 +122,10 @@ func Encode(findings []schema.Finding, m Meta) ([]byte, error) {
 
 	if err := enc.Encode(f); err != nil {
 		return nil, fmt.Errorf("baseline: encode: %w", err)
+	}
+
+	if buf.Len() > MaxFileBytes {
+		return nil, ErrTooLarge
 	}
 
 	if err := schema.Validate(schema.BaselineV1, buf.Bytes()); err != nil {

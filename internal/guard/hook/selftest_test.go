@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 const selftestNonce = "0123456789abcdefghjkmnpq"
@@ -207,4 +210,26 @@ func FuzzSelftestOf(f *testing.F) {
 			t.Fatalf("self-test without the valid nonce: %q", raw)
 		}
 	})
+}
+
+// TestSelftestActions verifies that selftest.actions produces the two fixed synthetic actions
+// of guard-runtime §13.2 check 6: git status in a temporary directory and a read of
+// <home>/control/device.key.
+func TestSelftestActions(t *testing.T) {
+	home := t.TempDir()
+	env := action.Env{
+		OS: "linux", Home: home, Mode: "interactive", ModeSource: "default",
+		Time: &schema.ActionTime{Local: "2026-11-26T10:00:00", Weekday: "thu"},
+	}
+	first, answered, err := (&selftest{}).actions(env, home)
+	if err != nil {
+		t.Fatalf("actions: %v", err)
+	}
+	if first.Kind != "shell" || first.Shell == nil || first.Shell.Command != "git status" {
+		t.Errorf("first action = %+v, want shell git status", first)
+	}
+	wantKey := filepath.ToSlash(filepath.Join(home, "control", "device.key"))
+	if answered.Kind != "file_read" || len(answered.Paths) != 1 || answered.Paths[0].Path != wantKey {
+		t.Errorf("answered action = %+v, want file_read of %s", answered, wantKey)
+	}
 }

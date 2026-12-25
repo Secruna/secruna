@@ -485,6 +485,105 @@ jobs:
 	}
 }
 
+// TestReachableSecretsExpressions reads references with the expression lexer:
+// a string literal is no reference and cannot end the expression, a
+// multi-line scalar is one text, and what does not lex but names the secrets
+// context reaches every secret.
+func TestReachableSecretsExpressions(t *testing.T) {
+	cases := []struct{ name, value, want string }{
+		{"name in a string literal", `${{ format('{0}', 'secrets.X') }}`, `[]`},
+		{"text outside an expression", `secrets.X`, `[]`},
+		{"braces in a string literal", `${{ format('}}{0}', secrets.A) }}`, `["A"]`},
+		{"two expressions", `${{ secrets.B }}-${{ secrets.A }}`, `["A","B"]`},
+		{"folded scalar", ">-\n        ${{ secrets.A ||\n        secrets.B }}", `["A","B"]`},
+		{"literal scalar", "|\n        ${{\n          secrets.A\n        }}", `["A"]`},
+		{"property of another context", `${{ inputs.secrets.A }}`, `[]`},
+		{"computed name", `${{ secrets[format('A_{0}', matrix.env)] }}`, `["*"]`},
+		{"every secret", `${{ join(secrets.*, ' ') }}`, `["*"]`},
+		{"unterminated", `${{ secrets.A`, `["*"]`},
+		{"does not lex", `${{ Secrets.A ? 1 }}`, `["*"]`},
+		{"does not lex, no secrets", `${{ github.sha ? 1 }}`, `[]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			j := oneJob(t, workflowNodes(t, "on: push\njobs:\n  j:\n    runs-on: x\n    env:\n      V: "+c.value+"\n", ""))
+			if got := shown(j, "reachable_secrets"); got != c.want {
+				t.Errorf("reachable_secrets = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// TestWorkflowGHAwMetadata: gh_aw is the metadata object of a gh-aw lock
+// file's header, null for any other workflow, and Unknown when the header
+// does not hold a JSON object.
+func TestWorkflowGHAwMetadata(t *testing.T) {
+	const lock = ".github/workflows/triage.lock.yml"
+	tok := syntheticToken()
+	cases := []struct{ name, path, header, want string }{
+		{"lock file", lock, `# gh-aw-metadata: {"schema_version":"v1","frontmatter_hash":"ab12"}`, `{"frontmatter_hash":"ab12","schema_version":"v1"}`},
+		{"CRLF", lock, "# gh-aw-metadata: {\"schema_version\":\"v1\"}\r", `{"schema_version":"v1"}`},
+		{"not a lock file", workflowPath, `# gh-aw-metadata: {"schema_version":"v1"}`, "null"},
+		{"lock file without header", lock, "# generated", "null"},
+		{"malformed", lock, `# gh-aw-metadata: {"schema_version":`, "unknown"},
+		{"empty", lock, "# gh-aw-metadata:", "unknown"},
+		{"not an object", lock, `# gh-aw-metadata: "v1"`, "unknown"},
+		{"secret", lock, `# gh-aw-metadata: {"k":"` + tok + `"}`, `{"k":"<secret:` + secretPattern(t, tok) + `>"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := FileInput{Path: c.path, Client: "github-actions", Data: []byte("# head\n" + c.header + "\non: push" + jobsSuffix)}
+			w := oneWorkflow(t, ModelWorkflow(t.Context(), UnitInput{ID: "local/acme"}, f, GHAConfig{}))
+			if got := shown(w, "gh_aw"); got != c.want {
+				t.Fatalf("gh_aw = %s, want %s", got, c.want)
+			}
+			v := field(t, w, "gh_aw")
+			if c.want != "null" && v.Loc().Line != 2 {
+				t.Errorf("gh_aw at line %d, want 2", v.Loc().Line)
+			}
+			for _, m := range v.Members() {
+				if l := m.Value.Loc(); l.Line != 2 || l.Col <= len("# gh-aw-metadata: {") {
+					t.Errorf("gh_aw/%s at %d:%d, want its place on line 2", m.Key, l.Line, l.Col)
+				}
+			}
+		})
+	}
+}
+
+// TestDuplicateJobIDs: a repeated job id is one job, the last one, and is
+// reported.
+func TestDuplicateJobIDs(t *testing.T) {
+	p := workflowNodes(t, "on: push\njobs:\n  a:\n    runs-on: x\n    permissions: read-all\n  a:\n    runs-on: y\n    permissions: write-all\n", "")
+	j := oneJob(t, p)
+	if got := shown(j, "runs_on") + shown(j, "has_write"); got != `"y"true` {
+		t.Errorf("runs_on, has_write = %s, want those of the last job", got)
+	}
+	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeDuplicateKey || p.Diagnostics[0].Line != 6 {
+		t.Errorf("diagnostics = %+v, want one duplicate_key at line 6", p.Diagnostics)
+	}
+}
+
+// TestJobIDSecret: a job whose id holds a secret cannot be named, so it is
+// not assessed; the other jobs are.
+func TestJobIDSecret(t *testing.T) {
+	tok := syntheticToken()
+	data := "on: push\njobs:\n  " + tok + ":\n    steps:\n      - run: claude -p hi\n  b:\n    steps:\n      - run: make\n"
+	p := ModelWorkflowSteps(t.Context(), UnitInput{ID: "local/acme"}, FileInput{Path: workflowPath, Data: []byte(data)}, StepInput{})
+	if got := shown(oneJob(t, p), "id"); got != `"b"` {
+		t.Errorf("job id = %s, want b", got)
+	}
+	if n := len(nodesOf(p, KindStep)); n != 1 {
+		t.Errorf("%d step nodes, want 1", n)
+	}
+	want := []string{KindJob, KindStep, model.KindCIJob, model.KindCIStep}
+	if len(p.Unparsed) != 1 || !reflect.DeepEqual(p.Unparsed[0].Kinds, want) {
+		t.Errorf("unparsed = %+v, want kinds %v", p.Unparsed, want)
+	}
+	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Line != 3 || strings.Contains(strings.Join(diagMessages(p.Diagnostics), " "), tok[3:]) {
+		t.Error("want one diagnostic at line 3 without the id") // not printed: it may hold the token
+	}
+}
+
 // TestWorkflowSecretsRedacted is producer rule 4 (scan-engine §3.4) for
 // the workflow and job nodes: a literal token in env{} or in
 // a declared permissions map is a secret probe and is nowhere in clear. The

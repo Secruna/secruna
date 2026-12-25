@@ -194,6 +194,7 @@ func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOp
 					n.Expired++
 				} else {
 					n.Active++
+					n.ActiveList = append(n.ActiveList, doctor.ActiveException{ID: v.Exception.ID, Expires: v.Exception.Expires})
 				}
 			}
 			return n, errors.Join(err, ownErr, listErr)

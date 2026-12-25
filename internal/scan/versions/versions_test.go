@@ -367,6 +367,10 @@ func TestTimeout(t *testing.T) {
 	if diff := cmp.Diff([]string{resolved + " --version"}, res.Executed); diff != "" {
 		t.Errorf("executed (-want +got):\n%s", diff)
 	}
+
+	if diff := cmp.Diff([]Failure{{Program: "claude", Path: resolved, Reason: "it was stopped after 2s"}}, res.Failed); diff != "" {
+		t.Errorf("failed (-want +got):\n%s", diff)
+	}
 }
 
 // TestDeadlineIsTwoSeconds: every run gets its own deadline of Timeout.
@@ -590,20 +594,53 @@ func TestOutputBomb(t *testing.T) {
 	}
 }
 
+// TestNotStartedIsNotExecuted: a program the operating system refuses to
+// start did not run, so it is not listed as executed; the failure keeps it
+// visible.
+func TestNotStartedIsNotExecuted(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, exe("claude"))
+	if err := os.WriteFile(path, []byte("not a program"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: ExecRunner{}})
+
+	if len(res.Executed)+len(res.Ran)+len(res.Versions) != 0 {
+		t.Errorf("result = %+v, want nothing executed", res)
+	}
+
+	if diff := cmp.Diff([]Failure{{Program: "claude", Path: realPath(t, path), Reason: "it could not be started"}}, res.Failed); diff != "" {
+		t.Errorf("failed (-want +got):\n%s", diff)
+	}
+}
+
+// TestUnparsedOrFailedStaysUnknown: a program that was run and gave no
+// version is recorded as run, its version stays unknown, and the failure
+// says why without repeating the program's output.
 func TestUnparsedOrFailedStaysUnknown(t *testing.T) {
 	t.Parallel()
 	dir := fake(t, t.TempDir(), "version", "claude")
+	path := realPath(t, filepath.Join(dir, exe("claude")))
 	for _, tc := range []struct {
 		name, out string
 		err       error
+		reason    string
 	}{
-		{"empty", "", nil}, {"malformed", "unrecognised", nil}, {"failed", "1.2.3", errors.New("failed")},
+		{"empty", "", nil, "its output is not a version"},
+		{"malformed", "unrecognised", nil, "its output is not a version"},
+		{"failed", "1.2.3", errors.New("failed"), "it ended with an error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := runnerFunc(func(context.Context, string, []string, []string) ([]byte, error) { return []byte(tc.out), tc.err })
 			got := Detect(t.Context(), Options{Getenv: env(map[string]string{"PATH": dir}), Runner: r})
 			if len(got.Executed) != 1 || len(got.Versions) != 0 {
 				t.Fatalf("result = %+v", got)
+			}
+			if diff := cmp.Diff([]Failure{{Program: "claude", Path: path, Reason: tc.reason}}, got.Failed); diff != "" {
+				t.Errorf("failed (-want +got):\n%s", diff)
 			}
 		})
 	}

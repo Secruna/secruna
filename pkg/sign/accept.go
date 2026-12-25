@@ -81,7 +81,8 @@ func acceptedSchema(payloadType string) string {
 }
 
 // Rejection returns the rejection value of policy-language C.5 for an error of Accept or VerifyRotation:
-// "unknown_key" when no signature names a key of the key set, "too_large", "schema_invalid" for an envelope or a
+// "unknown_key" when no signature names a key of the key set (one that does and fails gives "signature_invalid", also
+// beside signatures of unknown keys), "too_large", "schema_invalid" for an envelope or a
 // key set that does not parse or validate, and "signature_invalid" for every other error. It returns "" for nil.
 func Rejection(err error) string {
 	switch {
@@ -91,7 +92,7 @@ func Rejection(err error) string {
 		return "too_large"
 	case errors.Is(err, ErrWrongPurpose), errors.Is(err, ErrKeyNotValid), errors.Is(err, ErrKeyRevoked),
 		errors.Is(err, ErrUnsupportedAlgorithm), errors.Is(err, ErrSignedWithoutPAE),
-		errors.Is(err, ErrSignatureMismatch), errors.Is(err, ErrTestKey):
+		errors.Is(err, ErrMalformedSignature), errors.Is(err, ErrSignatureMismatch), errors.Is(err, ErrTestKey):
 		return "signature_invalid"
 	case errors.Is(err, ErrUnknownKey):
 		return "unknown_key"

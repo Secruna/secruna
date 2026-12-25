@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"\\ufb33\":1,\"\\ud83d\\ude00\":2}")

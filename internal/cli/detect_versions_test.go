@@ -122,7 +122,13 @@ func fakeClient(t *testing.T, path, sentinel, output string) {
 // with its absolute path.
 func TestDetectVersionsEndToEnd(t *testing.T) {
 	bin := buildBinary(t)
-	work := t.TempDir()
+	// Without links, so that the paths in PATH start with the root of the
+	// scanned repository on every system: on macOS the temporary directory is
+	// reached through one.
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(work, "repo")
 	gitRepo(t, repo, "versions")
 	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
@@ -206,6 +212,51 @@ func TestDetectVersionsEndToEnd(t *testing.T) {
 		}
 		if !slices.Contains(r.Run.Flags, "--detect-versions") {
 			t.Errorf("run.flags = %q, want --detect-versions", r.Run.Flags)
+		}
+	})
+
+	// A space ends an unquoted path when host paths are replaced, so the
+	// rest of the path would stay in the message. A path under the root of the
+	// scanned repository is written relative to it, which names no host path;
+	// the same file reached through a link outside that root is not.
+	t.Run("deterministic output hides a path with a space", func(t *testing.T) {
+		spaced := filepath.Join(t.TempDir(), "Alice Tools", "bin")
+		fakeClient(t, filepath.Join(spaced, "codex"), "", "no version here\n")
+		inRepo := filepath.Join(repo, "my tools")
+		fakeClient(t, filepath.Join(inRepo, "claude"), sentinel, "9.9.9\n")
+
+		claudeAt := map[string]string{inRepo: "./my tools/claude"}
+		if runtime.GOOS != "windows" { // a link needs a privilege there
+			link := filepath.Join(t.TempDir(), "Bob Link")
+			if err := os.Symlink(inRepo, link); err != nil {
+				t.Fatal(err)
+			}
+			claudeAt[link] = "<absolute path>"
+		}
+
+		for dir, shown := range claudeAt {
+			r := scanWithPath(t, bin, work, dir+string(os.PathListSeparator)+spaced, repo, "--detect-versions", "--deterministic")
+
+			noSentinel(t)
+
+			got := map[string]string{}
+			for _, d := range r.Diagnostics {
+				if d.Code == "binary_untrusted_location" || d.Code == "client_version_unknown" {
+					got[d.Code] += strings.NewReplacer(`\`, "/", ".exe", "").Replace(d.Message)
+				}
+				for _, part := range []string{"Alice", "Bob", work} {
+					if strings.Contains(d.Message, part) {
+						t.Errorf("diagnostic %q names a part of a host path", d.Message)
+					}
+				}
+			}
+			want := map[string]string{
+				"binary_untrusted_location": `claude at "` + shown + `" was not run: inside a scanned root or containment cannot be verified`,
+				"client_version_unknown":    `codex at "<absolute path>" gave no version: its output is not a version`,
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
 		}
 	})
 

@@ -129,7 +129,7 @@ func (GitLabAgentUnpinned) Name() string { return "gitlab_agent_unpinned" }
 // Detect reports each mutable reference of each agent job at the job.
 func (d GitLabAgentUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
-		_, agent, unread := g.agentCall(nodes, clis)
+		agent, unread := g.agentCall(nodes, clis)
 		if agent == "" {
 			if unread {
 				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})

@@ -18,7 +18,8 @@
 # The job `gate` (status check `platforms / gate`, Linux) always runs. It reads the changed files of
 # the pull request through the API and fails when one matches `platform_paths` of
 # .github/workflow-policy.yaml and the label is absent; with the label or the variable it passes only if
-# both operating-system jobs of this run passed. A failed weekly run opens an issue labelled
+# both operating-system jobs of this run passed. The labels come from the event payload, so adding or
+# removing a label starts a new run. A failed weekly run opens an issue labelled
 # `platform` (job `report`, the only job with `issues: write`).
 #
 # `tools/repo-checks workflows` refuses a self-hosted runner in this file and checks the wiring of the
@@ -33,13 +34,15 @@ on:
   workflow_dispatch:
   workflow_call:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
 
 concurrency:
   group: platforms-${{ github.ref }}
-  cancel-in-progress: true
+  # a newer event cancels an older run of the same pull request (its gate then fails, and the newer
+  # run reports again); a weekly run is not cancelled: report opens no issue for a cancelled run
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -164,7 +167,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -172,8 +175,12 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
-          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          status=0
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
+          cat "$RUNNER_TEMP/table-b.txt"
+          { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   windows:
     # Scan is tier 1 on Windows (FR-2.12, NFR-0.3): the step "Scan: rule-fixture and end-to-end
@@ -433,13 +440,20 @@ jobs:
           test ! -e pwned && test ! -e "$RUNNER_TEMP/pwned"
           grep -qF 'fixture-high-$(touch${IFS}pwned)' "$JSON_FILE"
           grep -qF 'e2e/secruna-action/' "$SARIF_FILE"
+      # .gitattributes keeps fixture bytes on a Windows checkout: every file of testdata/ (nested
+      # ones too) and rules/ has the line endings of its index entry in the working tree.
+      - name: "Determinism: fixtures keep their line endings"
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --eol testdata rules ':(glob)**/testdata/**' | go run ./tools/repo-checks/determinism eol
       # The corpus with --deterministic; the job `determinism` compares the hashes with Linux.
       - name: "Determinism: scan the corpus and pack the results"
         id: determinism
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -447,8 +461,12 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
-          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          status=0
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
+          cat "$RUNNER_TEMP/table-b.txt"
+          { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   # Guard on Linux and macOS. The package suites: the public packages (the classifier and its
   # conformance vectors), internal/guard and internal/platform, on this operating system. The
@@ -641,13 +659,17 @@ jobs:
         run: |
           set -eu
           go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
       - name: "Linux: user and all scope again in another directory"
         if: needs.plan.outputs.run == 'true'
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
-          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          status=0
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
+          cat "$RUNNER_TEMP/table-b.txt"
+          { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       # FR-2.12, NFR-0.3: the Scan selection of the step "Scan: rule-fixture and end-to-end suites"
       # of the job `test (windows)`, run here on Linux. The sorted lists of the passed tests built for
       # Linux and Windows must have the same count and SHA-256; an empty or missing result fails.
@@ -677,6 +699,7 @@ jobs:
             echo "Windows passed $WINDOWS_COUNT Scan tests (sha256 $WINDOWS_SHA256), Linux $count (sha256 $sum); compare the two lists in the logs."
             exit 1
           fi
+      # The hash table is also kept in the job summary, which stays with the run.
       - name: Compare the hashes of Linux, macOS and Windows
         if: needs.plan.outputs.run == 'true'
         env:
@@ -700,7 +723,11 @@ jobs:
           set -eu
           printf '%s' "$MACOS_1" "$MACOS_2" "$MACOS_3" "$MACOS_4" "$MACOS_5" "$MACOS_6" "$MACOS_7" "$MACOS_8" > "$RUNNER_TEMP/macos.pack"
           printf '%s' "$WINDOWS_1" "$WINDOWS_2" "$WINDOWS_3" "$WINDOWS_4" "$WINDOWS_5" "$WINDOWS_6" "$WINDOWS_7" "$WINDOWS_8" > "$RUNNER_TEMP/windows.pack"
-          go run ./tools/repo-checks/determinism compare -across-os "linux=$RUNNER_TEMP/determinism/results" "macos=$RUNNER_TEMP/macos.pack" "windows=$RUNNER_TEMP/windows.pack"
+          status=0
+          go run ./tools/repo-checks/determinism compare -across-os "linux=$RUNNER_TEMP/determinism/results" "macos=$RUNNER_TEMP/macos.pack" "windows=$RUNNER_TEMP/windows.pack" > "$RUNNER_TEMP/table.txt" || status=$?
+          cat "$RUNNER_TEMP/table.txt"
+          { echo '```'; cat "$RUNNER_TEMP/table.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   gate:
     name: gate
@@ -790,7 +817,10 @@ jobs:
           KEYCHAIN_MACOS: ${{ needs.keychain_macos.result }}
           KEYCHAIN_WINDOWS: ${{ needs.keychain_windows.result }}
           GATE: ${{ needs.gate.result }}
+        # gh refuses an issue with a label that does not exist; --force updates an existing one.
         run: |
+          set -eu
+          gh label create platform --repo "$REPOSITORY" --description "macOS and Windows test jobs" --force || echo "The label platform was not created or updated."
           gh issue create --repo "$REPOSITORY" --label platform \
             --title "Weekly platforms run failed" \
             --body "The weekly run of platforms.yml failed: $RUN_URL

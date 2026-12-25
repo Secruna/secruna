@@ -40,9 +40,10 @@ import (
 var ErrUsage = errors.New("engine: PATH cannot be scanned")
 
 // ErrExcludePaths is returned by Scan when an entry of Options.ExcludePaths
-// is not a glob the walker can compile. The caller reports a configuration
-// error and exits with code 2; the text never carries the pattern.
-var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds a malformed glob")
+// is not a glob the walker can compile, or the list exceeds a limit of the
+// walker. The caller reports a configuration error and exits with code 2; the
+// text never carries the pattern.
+var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds too many entries or a glob that is too long or malformed")
 
 // errResolve is the internal error of a PATH that exists and is a directory
 // but whose unit could not be resolved (an I/O or permission failure). Its
@@ -141,7 +142,9 @@ type Options struct {
 	Rules []*rules.Rule
 	// ExcludePaths is walk.exclude_paths of the unit's scan configuration:
 	// doublestar globs over unit-relative paths that the repository walk
-	// skips (scan-engine §2.5 step 4). The user unit ignores it.
+	// skips (scan-engine §2.5 step 4). A script, local action or reusable
+	// workflow that a scanned file runs is read even below an excluded path.
+	// The user unit ignores it.
 	ExcludePaths []string
 	// MaxFileBytes is walk.max_file_bytes of the unit's scan configuration:
 	// it lowers, never raises, the repository walk's file limit; 0 keeps the
@@ -743,12 +746,11 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 			if na.Reason == rules.DiagDetectorError {
 				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: rules.DiagDetectorError, Class: "error", Unit: ru.ID, RuleID: r.ID, Message: "detector failed"})
 			}
-			if na.Reason == "input_unparsed" && na.Detail == "local_action_unread" {
+			if code, message := modelDiagnostic(na.Detail); code != "" {
 				// The model keeps this input Unknown. Preserve strict failure
-				// without reporting an unread action as a detector crash.
+				// without reporting missing input as a detector crash.
 				res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{
-					Code: string(parse.CodeParseError), Class: "error", Unit: ru.ID, RuleID: r.ID,
-					Path: na.Path, Message: "local action definition could not be parsed",
+					Code: string(code), Class: "error", Unit: ru.ID, RuleID: r.ID, Path: na.Path, Message: message,
 				})
 			}
 		}
@@ -805,8 +807,9 @@ func NewDetector(roots ...string) *versions.Detector {
 }
 
 // detect runs the client version detection when DetectVersions is set and
-// records the programs run, the versions and one binary_untrusted_location
-// warning per program that was not run (scan-engine §1.3).
+// records the programs run, the versions, one binary_untrusted_location
+// warning per program refused for its location (scan-engine §1.3) and one
+// client_version_unknown warning per other program that gave no version.
 func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 	if !opts.DetectVersions {
 		return
@@ -825,13 +828,23 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
-	for _, r := range vr.Refused {
-		msg := r.Program + " at " + r.Path + " was not run: " + r.Reason
+	// The path is quoted, so that --deterministic replaces all of a path that
+	// holds a space.
+	warn := func(code, program, path, outcome string) {
+		msg := program + ` at "` + path + `" ` + outcome
 		if len(msg) > maxDiagMessage {
 			msg = strings.ToValidUTF8(msg[:maxDiagMessage], "")
 		}
 
-		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: versions.DiagUntrusted, Class: "warning", Message: msg})
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: code, Class: "warning", Message: msg})
+	}
+
+	for _, r := range vr.Refused {
+		warn(versions.DiagUntrusted, r.Program, r.Path, "was not run: "+r.Reason)
+	}
+
+	for _, f := range vr.Failed {
+		warn(versions.DiagUnknown, f.Program, f.Path, "gave no version: "+f.Reason)
 	}
 }
 
@@ -1002,8 +1015,11 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		return nil, notAssessed, nil
 	}
 
-	if r.Report.Aggregate == "unit" {
-		return scoreUnit(r, unit, ru, ev.Hits, notAssessed)
+	// The requires block holds, or there would be no hit. The hits of
+	// rules.EvaluateContext carry no node index, which grouping needs, so an
+	// aggregate runs on the compiled plan.
+	if r.Report.AggregateOrDefault() != rules.DefaultAggregate {
+		return scorePlan(ctx, r, unit, ru)
 	}
 
 	raws := make([]Raw, 0, len(ev.Hits))
@@ -1121,8 +1137,9 @@ func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	return p, nil
 }
 
-// scorePlan is scoreRule for a planOnly rule: evaluation, aggregation,
-// evidence and scoring as the rule-test harness does them.
+// scorePlan is scoreRule for a planOnly rule and for a rule with an
+// aggregate: evaluation, aggregation, evidence and scoring as the rule-test
+// harness does them. It does not check the requires block.
 func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
 	p, err := compileRule(r)
 	if err != nil {
@@ -1155,31 +1172,34 @@ func notAssessedReason(reason string) (string, string) {
 		// The default comes only from gha.default_workflow_permissions or
 		// --github-settings (scan-engine §7 item 3).
 		return "requires_flag", reason
-	case "permissions_unparsed", "local_action_unread":
+	case "permissions_unparsed", "local_action_unread", "triggers_unparsed":
 		return "input_unparsed", reason
+	case "composite_depth", "expansion_limit":
+		// A local action nested in a composite, or one beyond the step cap of
+		// a workflow, is not expanded.
+		return "rule_limit_exceeded", reason
+	case "runner_unknown":
+		// A custom label, a runner group or an expression: it parsed, but no
+		// static answer exists.
+		return "rule_skipped", reason
 	default:
 		return "detector_error", reason
 	}
 }
 
-// scoreUnit is scoreRule for an aggregate: unit rule whose hits
-// rules.EvaluateContext found (it checked the requires block): the hits are
-// grouped, built and scored on the compiled plan, as scorePlan does.
-func scoreUnit(r *rules.Rule, unit string, ru rules.Unit, hits []rules.Hit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
-	p, err := compileRule(r)
-	if err != nil {
-		return nil, nil, err
+// modelDiagnostic returns the error-class diagnostic of a not_assessed detail
+// that names missing workflow input, or "" for every other detail.
+func modelDiagnostic(detail string) (parse.Code, string) {
+	switch detail {
+	case "local_action_unread":
+		return parse.CodeParseError, "local action definition could not be parsed"
+	case "triggers_unparsed":
+		return parse.CodeParseError, "workflow triggers could not be parsed"
+	case "composite_depth", "expansion_limit":
+		return parse.CodeModelLimitExceeded, "local action is nested too deep or has too many steps to expand"
+	default:
+		return "", ""
 	}
-
-	// Index is the hit's position, not its node's: no two hits share a
-	// subject, so Aggregate drops no hit as a same-anchor duplicate of
-	// another branch (no finding lost).
-	planHits := make([]rules.PlanHit, 0, len(hits))
-	for i, h := range hits {
-		planHits = append(planHits, rules.PlanHit{Hit: h, Index: i, Branch: h.Branch})
-	}
-
-	return scoreGroups(p, r, unit, ru, planHits, na)
 }
 
 // scoreGroups aggregates, builds and scores the plan hits of rule r in one
@@ -1419,7 +1439,9 @@ func schemaDiagnostic(d parse.Diagnostic) schema.Diagnostic {
 	}
 }
 
-// applyVersions fills client.version before rules consume the model.
+// applyVersions fills client.version before rules consume the model. The
+// first version of a client in the order of versions.Programs counts: for
+// cursor the editor's, and that of cursor-agent only without it.
 func applyVersions(nodes []model.Node, detected []versions.Version) {
 	for i := range nodes {
 		n := &nodes[i]

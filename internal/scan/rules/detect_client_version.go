@@ -55,6 +55,9 @@ const resultNotRecognised = "version not recognised"
 // client's scheme is one "version not recognised" hit per advisory; a
 // version at or above introduced_in (when set) and below fixed_in is a hit.
 // An advisory whose versions do not parse is not assessed, never "no match".
+// A client without an advisory gives no record, even when its version is
+// Unknown: there is nothing to compare. UserNodes is not read: the user unit
+// judges its own client nodes.
 func (ClientVersionAdvisory) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	var out DetectOutput
 	if in.Feed == nil {
@@ -132,9 +135,9 @@ func judgeClientVersion(installed string, a ClientAdvisory) (result string, judg
 	return "below fixed_in " + a.FixedIn + " of " + a.AdvisoryID, true
 }
 
-// clientScheme reports a version of the scheme every client uses (project
-// decision; the per-client list is TBC-INT): strict numeric
-// MAJOR.MINOR.PATCH, without a pre-release or build suffix.
+// clientScheme reports a version of the one scheme applied to every client
+// (project decision): strict numeric MAJOR.MINOR.PATCH, without a pre-release
+// or build suffix.
 func clientScheme(v string) bool {
 	s, err := parseSemver(v)
 	return err == nil && len(s.pre) == 0 && !strings.Contains(v, "+")

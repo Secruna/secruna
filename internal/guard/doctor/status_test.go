@@ -603,3 +603,180 @@ func TestStatusEnrolmentMembers(t *testing.T) {
 		})
 	}
 }
+
+// TestStatusWriteFailures: the failed appends that the hook counts in state/log-failures.json reach the log line
+// while the last one is within 24 hours. A counter that cannot be read is not zero failures: status exits 1.
+func TestStatusWriteFailures(t *testing.T) {
+	const unread = "log state not fully read"
+	for _, tc := range []struct {
+		name, counter string
+		want          int
+		text          string
+		failed        bool
+	}{
+		{"absent", "", 0, "· 0 write failures in 24 h\n", false},
+		{"recent", `{"count":3,"last_at":"2026-11-22T10:00:00Z"}`, 3, "· up to 3 write failures in 24 h\n", false},
+		{"last failure before the window", `{"count":3,"last_at":"2026-11-21T14:40:02Z"}`, 0, "· 0 write failures in 24 h\n", false},
+		{"malformed", `{"count":`, 0, unread, true},
+		{"null", `null`, 0, unread, true},
+		{"no time", `{"count":3}`, 0, unread, true},
+		{"negative count", `{"count":-1,"last_at":"2026-11-22T10:00:00Z"}`, 0, unread, true},
+		{"oversized", strings.Repeat(" ", maxManifest+1), 0, unread, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusInstalls(t, "ok")
+			if tc.counter != "" {
+				write(t, filepath.Join(f.home, "state", "log-failures.json"), []byte(tc.counter))
+			}
+			s := BuildStatus(t.Context(), f.options(nil))
+			if s.Log.WriteFailures24h != tc.want || s.Failed() != tc.failed {
+				t.Errorf("write failures %d, failed %t; want %d, %t", s.Log.WriteFailures24h, s.Failed(), tc.want, tc.failed)
+			}
+			if text := RenderStatus(s); !strings.Contains(text, tc.text) {
+				t.Errorf("text form lacks %q:\n%s", tc.text, text)
+			}
+			raw, _ := s.JSON()
+			if err := validateGuardStatus(raw); err != nil {
+				t.Errorf("does not validate: %v\n%s", err, raw)
+			}
+		})
+	}
+}
+
+// logRecord is one unchained line of a daily file, for the tests of readLog alone.
+func logRecord(typ, client, ts string) string {
+	return fmt.Sprintf(`{"type":%q,"client":%q,"ts":%q,"error":{"code":"log.torn_tail"}}`+"\n", typ, client, ts)
+}
+
+// TestStatusLogReadStopsEarly: status reads the daily files newest first and opens none before the 24-hour window
+// once every installed client has its last decision. The oldest file holds a record with a later time, so that
+// reading it shows.
+func TestStatusLogReadStopsEarly(t *testing.T) {
+	home := t.TempDir()
+	day := func(name, content string) { write(t, filepath.Join(home, "events", name+".jsonl"), []byte(content)) }
+	day("2026-11-22", logRecord("guard.decision", "cursor", "2026-11-22T10:00:00Z"))
+	day("2026-11-21", logRecord("guard.error", "", "2026-11-21T20:00:00Z")+logRecord("guard.error", "", "2026-11-21T01:00:00Z"))
+	day("2026-11-20", logRecord("guard.decision", "codex", "2026-11-20T10:00:00Z"))
+	day("2026-11-19", logRecord("guard.decision", "cursor", "2026-11-22T14:00:00Z"))
+	for _, tc := range []struct {
+		name       string
+		clients    []string
+		wantCursor string
+		wantCodex  bool
+	}{
+		{"decisions inside the window", []string{"cursor"}, "10:00", false},
+		{"one decision before the window", []string{"cursor", "codex"}, "10:00", true},
+		{"a client without a decision reads every file", []string{"cursor", "claude-code"}, "14:00", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, last, complete := readLog(t.Context(), home, statusNow(), tc.clients)
+			if got := last["cursor"].Format("15:04"); got != tc.wantCursor || last["codex"].IsZero() == tc.wantCodex {
+				t.Errorf("last decisions %v; want cursor at %s, codex found %t", last, tc.wantCursor, tc.wantCodex)
+			}
+			if !complete || st.WriteFailures24h != 1 || st.EventsToday != 1 {
+				t.Errorf("complete %t, log %+v; want the one failure of the window and one event today", complete, st)
+			}
+		})
+	}
+}
+
+// TestStatusLogReadIncomplete: a daily file that status cannot read to its end is not a count of the records before
+// the failure.
+func TestStatusLogReadIncomplete(t *testing.T) {
+	line := logRecord("guard.decision", "cursor", "2026-11-22T10:00:00Z")
+	for name, content := range map[string]string{
+		"line over the bound": line + strings.Repeat("x", maxLogLine+1) + "\n" + line,
+		"file over the bound": strings.Repeat(strings.Repeat(" ", maxLogLine/2)+"\n", 2*maxLogFile/maxLogLine) + line,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(content))
+			if _, _, complete := readLog(t.Context(), home, statusNow(), []string{"cursor"}); complete {
+				t.Error("a truncated read counts as complete")
+			}
+		})
+	}
+}
+
+// TestStatusCursorSurface: an install of the Cursor CLI has the gaps of the CLI column of policy-language B.8; the
+// IDE and an install for any surface have those of the IDE; an unknown surface is not a healthy install.
+func TestStatusCursorSurface(t *testing.T) {
+	for _, tc := range []struct {
+		surface        string
+		wantCLI, wantF bool
+	}{{"", false, false}, {"any", false, false}, {"ide", false, false}, {"cli", true, false}, {"web", true, true}} {
+		t.Run(tc.surface, func(t *testing.T) {
+			f := statusInstalls(t, "ok")
+			path := filepath.Join(f.home, "state", "applied.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.surface != "" {
+				raw = bytes.Replace(raw, []byte(`"client":"cursor",`), fmt.Appendf(nil, `"client":"cursor","surface":%q,`, tc.surface), 1)
+			}
+			write(t, path, raw)
+			s := BuildStatus(t.Context(), f.options(nil))
+			if got := slices.Contains(client(t, s, "cursor").Gaps, "cli_hooks_unverified"); got != tc.wantCLI || s.Failed() != tc.wantF {
+				t.Errorf("cli_hooks_unverified %t, failed %t; want %t, %t", got, s.Failed(), tc.wantCLI, tc.wantF)
+			}
+		})
+	}
+}
+
+// TestStatusNamesActiveExceptions: the text form names each active exception with its last day (ux §2.5); the JSON
+// form keeps the counts only.
+func TestStatusNamesActiveExceptions(t *testing.T) {
+	f := statusInstalls(t, "ok")
+	o := f.options(nil)
+	o.Exceptions = func(context.Context) (ExceptionCounts, error) {
+		return ExceptionCounts{Active: 2, ActiveList: []ActiveException{{ID: "exc-0a1b2c3d", Expires: "2026-12-05"}, {ID: "ex-\x1b[31m", Expires: "2026-12-09"}}}, nil
+	}
+	s := BuildStatus(t.Context(), o)
+	want := "exceptions    2 active (exc-0a1b2c3d, expires 2026-12-05; ex-?[31m, expires 2026-12-09) · 0 expired\n"
+	if text := RenderStatus(s); !strings.Contains(text, want) {
+		t.Errorf("text form lacks %q:\n%s", want, text)
+	}
+	raw, _ := s.JSON()
+	if err := validateGuardStatus(raw); err != nil {
+		t.Errorf("does not validate: %v\n%s", err, raw)
+	}
+}
+
+// TestStatusMalformedState feeds status malformed bytes as the manifest, today's daily file and the failure counter:
+// it must not panic, the JSON form must validate, and bytes that are no chained log never exit 0.
+func TestStatusMalformedState(t *testing.T) {
+	const (
+		manifest = `{"binary":{"path":"/opt/secruna","sha256":"x"},"installs":[{"client":"cursor","surface":"cli","scope":"user","mode":"enforce","client_version":"3.21.18","files":[{"path":"/nonexistent/hooks.json","format":"json"}]}]}`
+		counter  = `{"count":3,"last_at":"2026-11-22T10:00:00Z"}`
+	)
+	record := logRecord("guard.decision", "cursor", "2026-11-22T10:00:00Z")
+	for _, tc := range []struct{ name, manifest, log, counter string }{
+		{"unchained record", manifest, record, counter},
+		{"null manifest, torn log", `null`, "{\n", `{"count":1e9}`},
+		{"empty files", "", "", ""},
+		{"wrong types", `{"installs":{}}`, "[]\n", `[]`},
+		{"install without members", `{"installs":[{}]}`, "null\n", `{}`},
+		{"truncated", manifest[:len(manifest)/2], record[:len(record)/2], counter[:len(counter)/2]},
+		{"not UTF-8", "\xff\xfe", "\x00\xff\n", "\xff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			write(t, filepath.Join(home, "state", "applied.json"), []byte(tc.manifest))
+			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(tc.log))
+			write(t, filepath.Join(home, "state", "log-failures.json"), []byte(tc.counter))
+			s := BuildStatus(t.Context(), statusFixture{home: home}.options(nil))
+			_ = RenderStatus(s)
+			raw, err := s.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateGuardStatus(raw); err != nil {
+				t.Fatalf("does not validate: %v\n%s", err, raw)
+			}
+			if !s.Failed() && s.Log.Chain != "intact" {
+				t.Fatalf("exit 0 without an intact chain:\n%s", raw)
+			}
+		})
+	}
+}

@@ -170,12 +170,13 @@ func TestCheckDetected(t *testing.T) {
 	if err := checkDetected(tp, good); err != nil {
 		t.Errorf("checkDetected of a synthetic value = %v, want nil", err)
 	}
-	// your_… is a placeholder to pkg/secrets; the other is another pattern.
+	// your_ and one-case words are a placeholder to pkg/secrets; the other is
+	// another pattern.
 	other, err := Synthetic("github_token", "s", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"your_" + good[5:], other, ""} {
+	for _, v := range []string{"your_" + strings.ToLower(good[5:]), other, ""} {
 		err := checkDetected(tp, v)
 		if err == nil {
 			t.Errorf("checkDetected accepted a value of %d characters that is no %s", len(v), tp.Pattern)

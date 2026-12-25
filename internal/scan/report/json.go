@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -64,9 +65,11 @@ func RenderJSON(res schema.Result) ([]byte, error) {
 
 // WriteJSON renders res and writes it to path atomically: a temporary file
 // in the directory of path, written, synced, set to mode 0644 and renamed
-// over path. On any error the temporary file is removed and an earlier file
-// at path is unchanged. Errors wrap ErrWrite or ErrInvalid; ExitCode maps
-// both to ExitInternal.
+// over path. The bytes pass the late secret scan of SafeWriter first; a hit
+// is an error, because no diagnostic could be returned with a redacted
+// result. On any error the temporary file is removed and an earlier file at
+// path is unchanged. Errors wrap ErrWrite, ErrInvalid or ErrLateRedaction;
+// ExitCode maps each to ExitInternal.
 func WriteJSON(ctx context.Context, path string, res schema.Result) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", ErrWrite, err)
@@ -77,7 +80,9 @@ func WriteJSON(ctx context.Context, path string, res schema.Result) error {
 		return err
 	}
 
-	return writeAtomic(path, data)
+	_, err = SafeWriter{StrictLate: true}.ToFile(ctx, path, Output{Format: "json", Data: data, Findings: res.Findings})
+
+	return err
 }
 
 func writeAtomic(path string, data []byte) (err error) {
@@ -115,7 +120,28 @@ func writeAtomic(path string, data []byte) (err error) {
 		return fmt.Errorf("%w: rename: %w", ErrWrite, cause(err))
 	}
 
+	// The complete result is in place now. A directory that cannot be synced
+	// (no read permission, or a file system without directory sync) costs only
+	// durability after a power loss; an error would claim that nothing was
+	// written.
+	_ = syncDir(filepath.Dir(path))
+
 	return nil
+}
+
+// syncDir syncs dir, so that a rename into it survives a power loss. Windows
+// refuses to sync a directory handle, so nothing is done there.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
+	d, err := os.Open(dir) //nolint:gosec // G304: the directory of the output the user named.
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // cause strips the path from an os error, so that an error message carries

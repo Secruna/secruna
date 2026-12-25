@@ -96,16 +96,6 @@ func (cfg caseConfig) reads(tree string) bool {
 	return cfg.Scope == "user" || cfg.Scope == "all"
 }
 
-// ExpectsNotAssessed reports whether the case.yaml of c lists
-// expected_not_assessed records. A case.yaml that cannot be read is an error.
-func (c Case) ExpectsNotAssessed() (bool, error) {
-	cfg, err := readCaseConfig(c.Dir)
-	if err != nil {
-		return false, err
-	}
-	return len(cfg.ExpectedNotAssessed) > 0, nil
-}
-
 // readFile reads a fixture file of at most maxFixtureBytes.
 func readFile(name string) ([]byte, error) {
 	if fi, err := os.Stat(name); err != nil || fi.Size() > maxFixtureBytes {

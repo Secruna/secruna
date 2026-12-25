@@ -88,7 +88,10 @@ var (
 
 // Resolve resolves an RFC 6901 pointer against root. The segment * matches
 // any one member name or list index; ** matches 0 to MaxWildcardDepth
-// segments. The empty pointer is root itself. Errors never echo the pointer.
+// segments. RFC 6901 has no escape for them, so a member whose key is itself *
+// or ** is matched by the wildcard together with its siblings and cannot be
+// selected alone; Value.Get reads it. The empty pointer is root itself.
+// Errors never echo the pointer.
 func Resolve(root Value, pointer string) (Resolution, error) {
 	segs, err := parsePointer(pointer)
 	if err != nil {

@@ -82,10 +82,11 @@ func Patterns() []Pattern {
 		},
 		{ID: "bearer_literal", Expr: `(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/-]{20,}=*)`, MinLen: 20, Post: []string{"not_reference"}},
 		{
-			ID:       "password_pair",
-			Expr:     passwordPairExpr,
-			MinLen:   8,
-			KeyHints: []string{"password", "passwd", "secret", "token", "api[_-]?key", "access[_-]?key", "private[_-]?key"},
+			ID:     "password_pair",
+			Expr:   passwordPairExpr,
+			MinLen: 8,
+			// api key and access key also with a space ("api key = …").
+			KeyHints: []string{"password", "passwd", "secret", "token", "api[_ -]?key", "access[_ -]?key", "private[_-]?key"},
 			Post:     []string{"not_reference"},
 		},
 		{

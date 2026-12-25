@@ -288,6 +288,87 @@ func TestEncodeRefusesInvalidFinding(t *testing.T) {
 	}
 }
 
+// TestSizeLimit: Read accepts a file of exactly MaxFileBytes and refuses one
+// byte more; Encode refuses to write a file that Read would refuse.
+func TestSizeLimit(t *testing.T) {
+	t.Parallel()
+
+	data, err := baseline.Encode(exampleFindings(), meta)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	full := append(data, bytes.Repeat([]byte(" "), baseline.MaxFileBytes-len(data))...)
+	if f, err := baseline.Read(bytes.NewReader(full)); err != nil || len(f.Entries) != 2 {
+		t.Errorf("file of MaxFileBytes: %d entries, err %v; want 2 entries", len(f.Entries), err)
+	}
+
+	checkRefused(t, func() error { _, err := baseline.Read(bytes.NewReader(append(full, ' '))); return err }, "SCN-")
+
+	// padded returns a baseline of one finding whose path has n characters.
+	padded := func(n int) ([]byte, error) {
+		return baseline.Encode([]schema.Finding{sev(finding("SCN-502", strings.Repeat("p", n), fp502, unitApp), "high")}, meta)
+	}
+
+	small, err := padded(1)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	room := baseline.MaxFileBytes - len(small) + 1
+
+	largest, err := padded(room)
+	if err != nil || len(largest) != baseline.MaxFileBytes {
+		t.Fatalf("largest baseline: %d bytes, err %v; want %d bytes", len(largest), err, baseline.MaxFileBytes)
+	}
+
+	if _, err := baseline.Read(bytes.NewReader(largest)); err != nil {
+		t.Errorf("Read refuses the largest written baseline: %v", err)
+	}
+
+	if out, err := padded(room + 1); !errors.Is(err, baseline.ErrTooLarge) || out != nil {
+		t.Errorf("one byte over the limit: %d bytes, err %v; want none and ErrTooLarge", len(out), err)
+	}
+}
+
+// TestNote: the optional note of an entry is accepted up to 300 characters
+// and read back, does not change matching, and is never written.
+func TestNote(t *testing.T) {
+	t.Parallel()
+
+	const field = `"path": ".mcp.json",`
+
+	data, err := baseline.Encode(exampleFindings(), meta)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	if bytes.Contains(data, []byte(`"note"`)) {
+		t.Errorf("Encode wrote a note:\n%s", data)
+	}
+
+	withNote := func(note string) string {
+		return strings.Replace(string(data), field, `"note": "`+note+`", `+field, 1)
+	}
+
+	note := strings.Repeat("n", 300)
+
+	f, err := baseline.Read(strings.NewReader(withNote(note)))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	if f.Entries[0].Note != note {
+		t.Errorf("note = %q, want the note of the file", f.Entries[0].Note)
+	}
+
+	if got := baseline.Split(exampleFindings(), f, nil); len(got.Findings) != 0 || got.Summary.Count != 2 {
+		t.Errorf("reported %v, count %d; want none and 2", ids(got.Findings), got.Summary.Count)
+	}
+
+	checkRefused(t, func() error { _, err := baseline.Read(strings.NewReader(withNote(note + "n"))); return err }, note)
+}
+
 // TestUnitMap: a renamed unit matches its old baseline entries only through
 // --baseline-unit-map OLD=NEW.
 func TestUnitMap(t *testing.T) {

@@ -830,3 +830,23 @@ func TestRuleInputTypes(t *testing.T) {
 		t.Fatal(persist)
 	}
 }
+
+// Every service keeps a reference of kind service: an image the file does not
+// name has an unknown target, so that it is not read as a job without services.
+func TestServiceImages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ services, target, pin string }{
+		{"{db: 'acme/db:1'}", `"acme/db:1"`, `"exact_version"`},
+		{"{db: {image: acme/db}}", `"acme/db"`, `"none"`},
+		{"{db: named}", `"acme/named:2"`, `"exact_version"`},
+		{"{db: registry}", "<unknown:ci_image_unparsed>", "<unknown:ci_pin_unknown>"},
+		{"{db: }", "<unknown:ci_image_unparsed>", "<unknown:ci_pin_unknown>"},
+		{"[db]", "<unknown:ci_image_unparsed>", "<unknown:ci_pin_unknown>"},
+		{"'${{ parameters.services }}'", "<unknown:ci_image_unparsed>", "<unknown:ci_pin_unknown>"},
+	} {
+		p := run("resources:\n  containers:\n  - {container: named, image: 'acme/named:2'}\n  - {container: registry, type: ACR}\njobs:\n- job: j\n  services: "+tc.services+"\n  steps: []\n", nil)
+		job := first(t, p, model.KindCIJob)
+		got := []string{at(job, "external_references", "0", "kind"), at(job, "external_references", "0", "target"), at(job, "external_references", "0", "pin")}
+		diff(t, tc.services, got, []string{`"service"`, tc.target, tc.pin})
+	}
+}

@@ -4,7 +4,6 @@
 package discover
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -136,15 +135,27 @@ func resolve(ctx context.Context, path string, device deviceFunc) (Unit, error) 
 		if level == MaxAncestorLevels || parent == dir || !devKnown {
 			return Unit{}, ErrNoUnit
 		}
-		pfi, err := os.Stat(parent)
+		same, err := sameDevice(parent, startDev, device)
 		if err != nil {
-			return Unit{}, ErrNoUnit
+			return Unit{}, err
 		}
-		if d, ok := device(parent, pfi); !ok || d != startDev {
+		if !same {
 			return Unit{}, ErrNoUnit
 		}
 		dir = parent
 	}
+}
+
+// sameDevice reports whether dir is on the device dev; an unknown device is
+// not. A dir that cannot be examined is an error, not the end of the search:
+// a work tree may lie above it.
+func sameDevice(dir string, dev any, device deviceFunc) (bool, error) {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return false, fmt.Errorf("discover: stat parent directory: %w", err)
+	}
+	d, ok := device(dir, fi)
+	return ok && d == dev, nil
 }
 
 func newUnit(root, gitDir, start string) (Unit, error) {
@@ -338,59 +349,142 @@ func firstLine(data []byte) string {
 }
 
 // originURL returns the first url of [remote "origin"] in a git config, or
-// "" when there is none. Section and key names are case-insensitive, the
-// subsection name is case-sensitive (git-config(1)). include directives are
-// not followed.
+// "" when there is none or git would refuse its value. Section and key names
+// are case-insensitive, the subsection name is case-sensitive (git-config(1)).
+// include directives and url.<base>.insteadOf are not applied: the unit id is
+// the remote as this file states it, the same on every machine.
 func originURL(data []byte) string {
+	s := strings.ReplaceAll(strings.TrimPrefix(string(data), bom), "\r\n", "\n")
 	in := false
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 4096), maxGitConfigBytes)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || line[0] == '#' || line[0] == ';' {
+	for {
+		s = strings.TrimLeft(s, " \t\r\n\v\f")
+		if s == "" {
+			return ""
+		}
+		if s[0] == '[' {
+			// A key may follow the header on the same line.
+			in, s = cutHeader(s)
 			continue
 		}
-		if line[0] == '[' {
-			in = isOriginHeader(line)
+		// A line without = is a comment or a key without a value.
+		end := strings.IndexAny(s, "=#;\n")
+		if end < 0 {
+			return ""
+		}
+		if s[end] != '=' {
+			s = skipLine(s)
 			continue
 		}
-		if !in {
-			continue
+		key := strings.TrimSpace(s[:end])
+		var value string
+		var ok bool
+		value, s, ok = cutValue(s[end+1:])
+		if in && strings.EqualFold(key, "url") {
+			if !ok {
+				return ""
+			}
+			return value
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(key), "url") {
-			return configValue(value)
-		}
+	}
+}
+
+// skipLine returns s from its first line end on.
+func skipLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[i:]
 	}
 	return ""
 }
 
-func isOriginHeader(line string) bool {
-	end := strings.IndexByte(line, ']')
-	if end < 0 {
-		return false
+// cutHeader reads the section header at the start of s and reports whether it
+// is [remote "origin"]; rest is the text after it. A malformed header is not
+// the origin, and its line is skipped.
+func cutHeader(s string) (origin bool, rest string) {
+	end := strings.IndexAny(s, "] \t\n")
+	if end < 0 || s[end] == '\n' {
+		return false, skipLine(s)
 	}
-	header := strings.TrimSpace(line[1:end])
-	if name, sub, ok := strings.Cut(header, " "); ok {
-		return strings.EqualFold(name, "remote") && strings.TrimSpace(sub) == `"origin"`
+	name := s[1:end]
+	if s[end] == ']' {
+		// Deprecated form [remote.origin]: the subsection is lower-cased by git.
+		return strings.EqualFold(name, "remote.origin"), s[end+1:]
 	}
-	// Deprecated form [remote.origin]: the subsection is lower-cased by git.
-	return strings.EqualFold(header, "remote.origin")
+	quoted, ok := strings.CutPrefix(strings.TrimLeft(s[end:], " \t"), `"`)
+	if !ok {
+		return false, skipLine(s)
+	}
+	var sub strings.Builder
+	for i := 0; i < len(quoted) && quoted[i] != '\n'; i++ {
+		switch c := quoted[i]; {
+		case c == '"':
+			if rest, ok = strings.CutPrefix(quoted[i+1:], "]"); !ok {
+				return false, skipLine(s)
+			}
+			return strings.EqualFold(name, "remote") && sub.String() == "origin", rest
+		case c == '\\' && i+1 < len(quoted) && quoted[i+1] != '\n':
+			i++
+			sub.WriteByte(quoted[i])
+		default:
+			sub.WriteByte(c)
+		}
+	}
+	return false, skipLine(s)
 }
 
-// configValue strips an inline comment and surrounding double quotes.
+// configValue is cutValue for a value that ends with its line; an unusable
+// value is "".
 func configValue(v string) string {
-	v = strings.TrimSpace(v)
-	if strings.HasPrefix(v, `"`) {
-		if end := strings.IndexByte(v[1:], '"'); end >= 0 {
-			return v[1 : end+1]
-		}
+	value, _, ok := cutValue(v)
+	if !ok {
 		return ""
 	}
-	if i := strings.IndexAny(v, "#;"); i >= 0 {
-		v = v[:i]
+	return value
+}
+
+// cutValue reads the value at the start of s: double quotes may enclose any
+// part of it, a backslash escapes a character or continues the line, # and ;
+// start a comment, and unquoted white space at both ends is dropped. ok is
+// false for an unclosed quote, an unknown escape, and the escapes \n and \b,
+// which no remote holds. rest starts at the line end after the value.
+func cutValue(s string) (value, rest string, ok bool) {
+	var b strings.Builder
+	keep := 0 // length of the value without trailing white space
+	quote, ok := false, true
+	i := 0
+scan:
+	for ; i < len(s) && s[i] != '\n'; i++ {
+		c := s[i]
+		switch {
+		case c == '"':
+			quote = !quote
+			continue
+		case !quote && (c == '#' || c == ';'):
+			i = len(s) - len(skipLine(s[i:]))
+			break scan
+		case !quote && strings.IndexByte(" \t\r\v\f", c) >= 0:
+			if b.Len() > 0 {
+				b.WriteByte(c)
+			}
+			continue
+		case c == '\\':
+			i++
+			if i == len(s) {
+				break scan
+			}
+			switch c = s[i]; c {
+			case '\n':
+				continue
+			case 't':
+				c = '\t'
+			case '\\', '"':
+			default:
+				ok = false
+			}
+		}
+		b.WriteByte(c)
+		keep = b.Len()
 	}
-	return strings.TrimSpace(v)
+	return b.String()[:keep], s[i:], ok && !quote
 }
 
 // normaliseRemote applies scan-engine §2.1 to a remote URL: scheme, user

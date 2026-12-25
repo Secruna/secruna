@@ -21,9 +21,9 @@
 # checksums.txt changed after signing (refused by the generator: no install-ci.sh is rendered), an
 # install-ci.sh changed after signing (refused by cosign, the command of "Verifying a release"),
 # (Linux, macOS) the local server must be unreachable under the network cut, the empty environment
-# must hide the caller's variables, and the cell time must refuse 300 s, a missing channel and an
-# unreadable time.
-# Owner procedure and known gaps: the owner's release procedure (private), section "The install matrix".
+# must hide the caller's variables, npm must refuse a tampered launcher package, and the cell time must
+# refuse 300 s, a missing channel and an unreadable time. test/integration/installmatrix rehearses the
+# scripts of this file without a runner.
 # STATUS: local only; nothing has run on a hosted runner.
 name: install-matrix
 
@@ -149,7 +149,7 @@ jobs:
           gh release download "$INPUT_VERSION" --repo "$GITHUB_REPOSITORY" --dir "$QS_SERVE" \
             --pattern 'secruna_*.tar.gz' --pattern 'secruna_*.zip' --pattern checksums.txt \
             --pattern checksums.txt.sigstore.json --pattern install-ci.sh --pattern install-ci.sh.sigstore.json \
-            --pattern secruna.rb
+            --pattern secruna.rb --pattern 'secruna_*.spdx.json' --pattern checksums-unsigned.txt
           mv "$QS_SERVE/secruna.rb" "$RUNNER_TEMP/secruna.rb"
           # The generator accepts this release's checksums.txt (keyless signature at the tag); the
           # published install-ci.sh is checked by its own signature below.
@@ -166,8 +166,23 @@ jobs:
           mkdir -p "$QS_SERVE/v$version"
           cp "$QS_SERVE"/secruna_*.tar.gz "$QS_SERVE"/secruna_*.zip "$QS_SERVE/install-ci.sh" "$QS_SERVE/v$version/"
           go run ./tools/gen/npm -dist "$QS_SERVE" -version "$version" -out "$RUNNER_TEMP/npm"
-          npm_config_cache="$RUNNER_TEMP/.npm-pack" npm pack --ignore-scripts --silent --pack-destination "$QS_SERVE" \
-            "$RUNNER_TEMP/npm/cli" "$RUNNER_TEMP/npm/cli-$QS_NPM"
+          # All six packages, so that npm itself picks the one of this platform.
+          (cd "$RUNNER_TEMP/npm" && npm_config_cache="$RUNNER_TEMP/.npm-pack" \
+            npm pack --ignore-scripts --silent --pack-destination "$QS_SERVE" ./*)
+          # A static npm registry under /npm/: one document per package, with the integrity of its tarball.
+          node - "$QS_SERVE" "$RUNNER_TEMP/npm" "$QS_BASE" << 'JS'
+          const fs = require("fs"), path = require("path"), crypto = require("crypto");
+          const [serve, packages, base] = process.argv.slice(2);
+          fs.mkdirSync(path.join(serve, "npm", "@secruna"), { recursive: true });
+          for (const dir of fs.readdirSync(packages)) {
+            const m = JSON.parse(fs.readFileSync(path.join(packages, dir, "package.json"), "utf8"));
+            const tgz = `secruna-${dir}-${m.version}.tgz`;
+            const sum = crypto.createHash("sha512").update(fs.readFileSync(path.join(serve, tgz))).digest("base64");
+            const version = { ...m, dist: { tarball: `${base}/${tgz}`, integrity: `sha512-${sum}` } };
+            const doc = { name: m.name, "dist-tags": { latest: m.version }, versions: { [m.version]: version } };
+            fs.writeFileSync(path.join(serve, "npm", "@secruna", dir), JSON.stringify(doc));
+          }
+          JS
           sed -E 's#https://github\.com/secruna/secruna/releases/download/[^/"]+/#http://127.0.0.1:8480/#' \
             "$RUNNER_TEMP/secruna.rb" > "$QS_SERVE/secruna.rb"
           grep -q 'url "http://127\.0\.0\.1:8480/secruna_' "$QS_SERVE/secruna.rb"
@@ -224,6 +239,43 @@ jobs:
             (cd "$dir" && sh install-ci.sh) || { say "install-ci.sh refused to install"; return 4; }
             QS_BIN="$dir/.secruna/bin/secruna$QS_EXE"
             [ -f "$QS_BIN" ] || return 4
+          }
+          # install_npm REGISTRY DIR: a new project in DIR that depends on exactly this version of
+          # @secruna/cli; npm resolves it, and the package of this platform, from REGISTRY.
+          install_npm() {
+            rm -rf "$2"; mkdir -p "$2" || return 1
+            printf '{"name":"app","version":"1.0.0","private":true,"devDependencies":{"@secruna/cli":"%s"}}\n' "$QS_VERSION" > "$2/package.json" || return 1
+            (cd "$2" && npm_config_registry=$1 npm_config_cache="$2/.npm" npm install --ignore-scripts)
+          }
+          # sha256_of FILE. From stdin: sha256sum changes its line when the path has a backslash.
+          sha256_of() { { sha256sum 2> /dev/null || shasum -a 256; } < "$1" | cut -d' ' -f1; }
+          # check_files DIR CASK: checksums.txt lists each of the five archives once with its SHA-256;
+          # the cask names both darwin ones and no SHA-256 that checksums.txt does not list. In release
+          # mode each archive has an SPDX SBOM.
+          check_files() {
+            local dir=$1 cask=$2 target file want
+            for target in darwin_amd64.tar.gz darwin_arm64.tar.gz linux_amd64.tar.gz linux_arm64.tar.gz windows_amd64.zip; do
+              file=secruna_${QS_VERSION}_$target
+              want=$(awk -v f="$file" '$2 == f { print $1 }' "$dir/checksums.txt") || return 1
+              [[ $want =~ ^[0-9a-f]{64}$ ]] || { say "checksums.txt does not list $file once"; return 1; }
+              [ "$(sha256_of "$dir/$file")" = "$want" ] || { say "$file differs from checksums.txt"; return 1; }
+              case $target in darwin_*) grep -q "\"$want\"" "$cask" || { say "secruna.rb has no SHA-256 of $file"; return 1; } ;; esac
+              [ "$QS_MODE" = snapshot ] || grep -q '"spdxVersion"' "$dir/$file.spdx.json" || { say "no SPDX SBOM of $file"; return 1; }
+            done
+            for want in $(grep -oE '[0-9a-f]{64}' "$cask"); do
+              grep -q "^$want  " "$dir/checksums.txt" || { say "secruna.rb names a SHA-256 that is not in checksums.txt"; return 1; }
+            done
+            say "the archives and secruna.rb agree with checksums.txt"
+          }
+          # check_unsigned SUMS BIN: BIN is the binary of this platform in SUMS, the list that the
+          # independent rebuild compared. The darwin binaries are signed after it: only listed.
+          check_unsigned() {
+            local want
+            want=$(awk -v t="$QS_GOOS/$QS_GOARCH" '$2 == t { print $1 }' "$1") || return 1
+            [[ $want =~ ^[0-9a-f]{64}$ ]] || { say "checksums-unsigned.txt does not list $QS_GOOS/$QS_GOARCH once"; return 1; }
+            if [ "$QS_GOOS" = darwin ]; then say "the darwin binary is signed: not compared with checksums-unsigned.txt"; return 0; fi
+            [ "$(sha256_of "$2")" = "$want" ] || { say "the installed binary differs from checksums-unsigned.txt"; return 1; }
+            say "the installed binary is the one of checksums-unsigned.txt"
           }
           # offline CMD...: run CMD with the network cut (Linux, macOS) or as is (Windows).
           offline() {
@@ -288,7 +340,12 @@ jobs:
         run: |
           . "$RUNNER_TEMP/qs.sh"
           verify_installer "$QS_SERVE"
-      - name: Negative controls (tampered archive, changed checksums, changed installer, network cut)
+      # checksums.txt itself: tools/gen/installci verified its signature in the harness.
+      - name: "The files of the release agree with checksums.txt (archives, cask, SBOMs)"
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          check_files "$QS_SERVE" "$RUNNER_TEMP/secruna.rb"
+      - name: Negative controls (tampered archive and npm package, changed checksums, changed installer, network cut)
         env:
           SECRUNA_CI_INSTALL_TEST: "1"
           CURL_CA_BUNDLE: ${{ runner.temp }}/tls/cert.pem
@@ -329,6 +386,16 @@ jobs:
           printf 'echo changed\n' >> "$neg/installer/install-ci.sh"
           if verify_installer "$neg/installer"; then say "NEGATIVE CONTROL: a changed install-ci.sh verified"; exit 1; fi
           say "negative control: cosign refused the changed install-ci.sh"
+          # A launcher tarball that differs from the integrity in the registry: npm must refuse it.
+          mkdir -p "$neg/npm/@secruna"
+          { cat "$QS_SERVE/secruna-cli-$QS_VERSION.tgz"; printf 'x'; } > "$neg/npm/launcher.tgz"
+          sed "s#$QS_BASE/secruna-cli-$QS_VERSION\.tgz#$QS_BASE/negative/npm/launcher.tgz#" "$QS_SERVE/npm/@secruna/cli" > "$neg/npm/@secruna/cli"
+          code=0
+          install_npm "$QS_BASE/negative/npm/" "$RUNNER_TEMP/neg-npm" > "$RUNNER_TEMP/neg-npm.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/neg-npm.log"
+          [ "$code" -ne 0 ] && grep -q EINTEGRITY "$RUNNER_TEMP/neg-npm.log" \
+            || { say "NEGATIVE CONTROL: a tampered npm package gave $code, want a refusal (EINTEGRITY)"; exit 1; }
+          say "negative control: npm refused the tampered launcher package"
           if [ "$QS_OFFLINE" != "not cut" ]; then
             # The wrapper must run a command at all; otherwise the curl below fails for the wrong reason.
             offline sh -c 'exit 0' || { say "NEGATIVE CONTROL: $QS_OFFLINE does not run a command"; exit 1; }
@@ -373,17 +440,19 @@ jobs:
           t1=$(date +%s)
           scan_sample archive "${QS_BARE[@]}" "$QS_BIN"
           finish archive "$t0" "$t1" "$(date +%s)"
+      - name: "The installed binary is the one that the independent rebuild compared (release mode)"
+        if: env.QS_MODE == 'release'
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          check_unsigned "$QS_SERVE/checksums-unsigned.txt" "$RUNNER_TEMP/qs-archive/.secruna/bin/secruna$QS_EXE"
       - name: "Quick start: npm"
         run: |
           . "$RUNNER_TEMP/qs.sh"
-          app=$RUNNER_TEMP/qs-npm; mkdir -p "$app"; cd "$app"
+          app=$RUNNER_TEMP/qs-npm
           export npm_config_cache="$app/.npm" npm_config_update_notifier=false npm_config_audit=false npm_config_fund=false
-          # A project that depends on the launcher and this platform's package, both from the server.
-          printf '{"name":"app","version":"1.0.0","private":true,"dependencies":{"@secruna/cli":"file:launcher.tgz","@secruna/cli-%s":"file:platform.tgz"}}\n' "$QS_NPM" > package.json
           t0=$(date +%s)
-          curl -fsSL -o launcher.tgz "$QS_BASE/secruna-cli-$QS_VERSION.tgz"
-          curl -fsSL -o platform.tgz "$QS_BASE/secruna-cli-$QS_NPM-$QS_VERSION.tgz"
-          npm install --offline --ignore-scripts
+          install_npm "$QS_BASE/npm/" "$app"
+          cd "$app"
           # npm needs Node.js by design, so this channel keeps the runner's PATH.
           check_version offline npx --offline --no-install secruna
           t1=$(date +%s)

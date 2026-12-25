@@ -106,7 +106,7 @@ func TestAssignmentRunsEquivalent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fragments := []string{
-		"password", "paſſword", "api_key", "toKen", "credentials", "key", "signature", "=", "=", ":", ":=", "=>",
+		"password", "paſſword", "api_key", "api key", "access key", "toKen", "credentials", "key", "signature", "=", "=", ":", ":=", "=>",
 		" ", " ", "\n", "\"", "'", ",", "&", "${A:-", "}", "é", "\xff", ".", "-", "00000000", "Zq7mWp2xLk9v",
 		"Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X", strings.Repeat("password=", 12), strings.Repeat("key=", 30),
 	}

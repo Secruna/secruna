@@ -149,6 +149,48 @@ func TestUnitIDFromConfig(t *testing.T) {
 	}
 }
 
+// TestOriginURLSyntax covers the value and header syntax of git-config(1).
+func TestOriginURLSyntax(t *testing.T) {
+	t.Parallel()
+	const header = "[remote \"origin\"]\n"
+	const want = "git@example.com:acme/app.git"
+	for name, tt := range map[string]struct{ config, want string }{
+		"plain":                 {header + "url = " + want + "\n", want},
+		"no final newline":      {header + "url=" + want, want},
+		"crlf":                  {"[remote \"origin\"]\r\n\turl = " + want + "\r\n", want},
+		"byte-order mark":       {"\xef\xbb\xbf" + header + "url = " + want + "\n", want},
+		"key on header line":    {"[remote \"origin\"] url = " + want + "\n", want},
+		"dotted header":         {"[remote.origin]\nurl = " + want + "\n", want},
+		"escaped subsection":    {"[remote \"o\\rigin\"]\nurl = " + want + "\n", want},
+		"bracket in subsection": {"[remote \"origin]\"]\nurl = git@example.com:acme/x.git\n" + header + "url = " + want + "\n", want},
+		"continuation":          {header + "url = git@example.com:\\\nacme/app.git\n", want},
+		"continuation crlf":     {header + "url = git@example.com:\\\r\nacme/app.git\r\n", want},
+		"partly quoted":         {header + "url = git@\"example.com\":acme/app.git # note\n", want},
+		"quoted comment char":   {header + "url = \"https://example.com/a#b\" ; note\n", "https://example.com/a#b"},
+		"escapes":               {header + "url = \"a\\\\b\\\"c\\td\"\n", "a\\b\"c\td"},
+		"inner space":           {header + "url = a b  \n", "a b"},
+		"continuation at end":   {header + "url = " + want + "\\", want},
+		"key without value":     {header + "url\nurl = " + want + "\n", want},
+
+		// Text that only looks like the key.
+		"continued other value": {header + "fetch = a\\\nurl = git@example.com:acme/x.git\nurl = " + want + "\n", want},
+		"commented header":      {"# " + header + "url = git@example.com:acme/x.git\n", ""},
+		"comment is one line":   {header + "# note \\\nurl = " + want + "\n", want},
+		"comment after key":     {header + "x # y = \"z \\\nurl = " + want + "\n", want},
+		"next section":          {header + "[core]\nurl = " + want + "\n", ""},
+
+		// Values git refuses give no origin, never a guess.
+		"unclosed quote":   {header + "url = \"" + want + "\nurl = git@example.com:acme/x.git\n", ""},
+		"unknown escape":   {header + "url = C:\\git\\app\n", ""},
+		"unclosed header":  {"[remote \"origin\"\nurl = " + want + "\n", ""},
+		"text after quote": {"[remote \"origin\" x]\nurl = " + want + "\n", ""},
+	} {
+		if got := originURL([]byte(tt.config)); got != tt.want {
+			t.Errorf("%s: originURL = %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
 // TestLocalIDIsSanitised: the local/<basename> form passes the
 // same safety rule as a remote-derived id; whitespace, control characters,
 // backslashes and @ become _, and a root without a usable basename gives
@@ -304,12 +346,35 @@ func TestSearchIsBoundedTo32Levels(t *testing.T) {
 	}
 }
 
+// TestNoWorkTree puts everything above its own directory on another device, so
+// the result does not depend on where the temporary directory lies.
 func TestNoWorkTree(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join(tempRoot(t), "plain")
+	base := tempRoot(t)
+	dir := filepath.Join(base, "plain")
 	mkdir(t, dir)
-	if u, err := Resolve(context.Background(), dir); !errors.Is(err, ErrNoUnit) {
-		t.Errorf("Resolve = %+v, %v; want ErrNoUnit", u, err)
+	device := func(path string, _ fs.FileInfo) (any, bool) {
+		return path == base || path == dir, true
+	}
+	if u, err := resolve(context.Background(), dir, device); !errors.Is(err, ErrNoUnit) {
+		t.Errorf("resolve = %+v, %v; want ErrNoUnit", u, err)
+	}
+}
+
+// TestParentStatFailureIsNotNoUnit: a parent that cannot be examined is an
+// error of its own; "not inside a git work tree" is said only when the search
+// has ended.
+func TestParentStatFailureIsNotNoUnit(t *testing.T) {
+	t.Parallel()
+	base := tempRoot(t)
+	device := func(string, fs.FileInfo) (any, bool) { return 1, true }
+	if same, err := sameDevice(filepath.Join(base, "absent"), 1, device); same || !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrNoUnit) {
+		t.Errorf("sameDevice(absent) = %v, %v; want false and the stat error", same, err)
+	}
+	for dev, want := range map[int]bool{1: true, 2: false} {
+		if same, err := sameDevice(base, dev, device); err != nil || same != want {
+			t.Errorf("sameDevice(device %d) = %v, %v; want %v", dev, same, err, want)
+		}
 	}
 }
 
@@ -645,6 +710,98 @@ func TestCandidateLinkTargetClass(t *testing.T) {
 	}
 }
 
+// swapFS changes the tree once, just before the named step of the link
+// classification.
+type swapFS struct {
+	linkFS
+	step string
+	swap func()
+}
+
+func (f *swapFS) at(step string) {
+	if f.step == step && f.swap != nil {
+		f.swap()
+		f.swap = nil
+	}
+}
+
+func (f *swapFS) Readlink(name string) (string, error) {
+	f.at("readlink")
+	return f.linkFS.Readlink(name)
+}
+
+func (f *swapFS) Stat(name string) (fs.FileInfo, error) {
+	f.at("stat")
+	return f.linkFS.Stat(name)
+}
+
+// TestCandidateChangedDuringClassification: an entry that is replaced or
+// removed while its link is classified is an error, never a candidate with the
+// facts of two different entries.
+func TestCandidateChangedDuringClassification(t *testing.T) {
+	t.Parallel()
+	replace := func(t *testing.T, root string) {
+		if err := os.Rename(filepath.Join(root, "next"), filepath.Join(root, ".mcp.json")); err != nil {
+			t.Errorf("Rename: %v", err)
+		}
+	}
+	changes := map[string]func(t *testing.T, root string){
+		"regular-file": func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "next"), "{}")
+			replace(t, root)
+		},
+		"other-link": func(t *testing.T, root string) {
+			symlink(t, "conf/other.json", filepath.Join(root, "next"))
+			replace(t, root)
+		},
+		"removed": func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, ".mcp.json")); err != nil {
+				t.Errorf("Remove: %v", err)
+			}
+		},
+	}
+	for name, change := range changes {
+		for _, step := range []string{"readlink", "stat"} {
+			t.Run(name+"/"+step, func(t *testing.T) {
+				t.Parallel()
+				root := tempRoot(t)
+				writeFile(t, filepath.Join(root, "conf", "mcp.json"), "{}")
+				writeFile(t, filepath.Join(root, "conf", "other.json"), "{ }")
+				symlink(t, "conf/mcp.json", filepath.Join(root, ".mcp.json"))
+				r, err := os.OpenRoot(root)
+				if err != nil {
+					t.Fatalf("OpenRoot: %v", err)
+				}
+				t.Cleanup(func() { _ = r.Close() })
+				fsys := &swapFS{linkFS: rootFS{r}, step: step, swap: func() { change(t, root) }}
+				if c, ok, err := candidate(fsys, Patterns()[0]); ok || !errors.Is(err, errChanged) {
+					t.Errorf("candidate = %+v, %v, %v; want errChanged", c, ok, err)
+				}
+				if fsys.swap != nil {
+					t.Errorf("the tree was not changed at %s", step)
+				}
+			})
+		}
+	}
+}
+
+// TestCandidateRefusesGlobRow: a glob is matched by the walk; looked up as a
+// file name it would silently find nothing.
+func TestCandidateRefusesGlobRow(t *testing.T) {
+	t.Parallel()
+	root := tempRoot(t)
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	for _, p := range []string{"*.json", "**/x.json", "a?.json", "[ab].json", "{a,b}.json"} {
+		if c, ok, err := candidate(rootFS{r}, Pattern{Path: p}); ok || err == nil {
+			t.Errorf("candidate(%q) = %+v, %v, %v; want an error", p, c, ok, err)
+		}
+	}
+}
+
 func symlink(t *testing.T, target, link string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err != nil {
@@ -686,6 +843,7 @@ func FuzzOriginURL(f *testing.F) {
 	f.Add([]byte(originConfig("git@example.com:acme/app.git")))
 	f.Add([]byte("[remote \"origin\"\nurl=\"x"))
 	f.Add([]byte("[remote.origin]\nurl = ;"))
+	f.Add([]byte("[remote \"o\\rigin\"] url = \"a\\\\b\" \\\n c # d\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		u := originURL(data)
 		if strings.Contains(u, "\n") {
@@ -695,4 +853,41 @@ func FuzzOriginURL(f *testing.F) {
 			t.Fatalf("unsafe id %q from config", id)
 		}
 	})
+}
+
+// TestGitFilesHostile feeds the .git file and the commondir file of a linked
+// work tree: Resolve returns either an error that is not ErrNoUnit with an
+// empty unit, or a unit with an existing git directory and a safe id.
+func TestGitFilesHostile(t *testing.T) {
+	for _, tc := range []struct{ name, dotGit, commonDir string }{
+		{"valid", "gitdir: ../gitdir\n", "../common\n"},
+		{"empty commondir", "gitdir: ../gitdir\r\n", ""},
+		{"empty gitdir", "gitdir:", "."},
+		{"missing gitdir", "gitdir: ../missing", "../common"},
+		{"nul bytes", "gitdir: ../gitdir\x00", "\x00"},
+		{"not a git file", "not a git file", "../common"},
+		{"oversized git file", strings.Repeat("a", maxGitFileBytes+1), "../common"},
+		{"oversized commondir", "gitdir: ../gitdir", strings.Repeat("a", maxGitFileBytes+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := tempRoot(t)
+			root := filepath.Join(base, "app")
+			writeFile(t, filepath.Join(base, "common", "config"), originConfig("git@example.com:acme/app.git"))
+			writeFile(t, filepath.Join(base, "gitdir", "commondir"), tc.commonDir)
+			writeFile(t, filepath.Join(root, ".git"), tc.dotGit)
+			u, err := Resolve(context.Background(), root)
+			if err != nil {
+				if errors.Is(err, ErrNoUnit) || u != (Unit{}) {
+					t.Fatalf("Resolve = %+v, %v; want an empty unit and an error other than ErrNoUnit", u, err)
+				}
+				return
+			}
+			if fi, err := os.Lstat(u.GitDir); err != nil || !fi.IsDir() || u.Root != root {
+				t.Fatalf("Resolve = %+v; git directory: %v", u, err)
+			}
+			if !safe(u.ID) || !strings.Contains(u.ID, "/") {
+				t.Fatalf("unsafe id %q", u.ID)
+			}
+		})
+	}
 }

@@ -7,16 +7,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/config"
 	"github.com/secruna/secruna/internal/scan/rules"
 )
 
-// TestSelectRulesExcludePaths: selectRules returns walk.exclude_paths of the
+// TestSelectRulesExcludePaths: selectRules returns the walk settings of the
 // configuration that applies to a repository unit, and none when
 // --ignore-repo-config is set or the scope has no repository (root "")
-// (scan-engine §2.5 step 4, §13.7).
+// (scan-engine §2.5 steps 4 and 7, §13.7).
 func TestSelectRulesExcludePaths(t *testing.T) {
 	var cat rules.Catalogue
 	all, err := cat.Rules()
@@ -34,30 +36,33 @@ func TestSelectRulesExcludePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(repo, ".secruna", "scan.yaml"), "schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\"testdata/**\"]\n")
+	write(filepath.Join(repo, ".secruna", "scan.yaml"), "schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\"testdata/**\"]\n  max_file_bytes: 2048\n")
 	file := filepath.Join(t.TempDir(), "scan.yaml")
-	write(file, "schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\"fixtures/**\"]\n")
+	write(file, "schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\"fixtures/**\"]\n  max_file_bytes: 4096\n")
+
+	repoWalk := config.Walk{ExcludePaths: []string{"testdata/**"}, MaxFileBytes: 2048}
+	fileWalk := config.Walk{ExcludePaths: []string{"fixtures/**"}, MaxFileBytes: 4096}
 
 	for _, tc := range []struct {
 		name string
 		sf   scanFlags
 		root string
-		want []string
+		want config.Walk
 	}{
-		{"repository config", scanFlags{}, repo, []string{"testdata/**"}},
-		{"ignore-repo-config", scanFlags{ignoreRepoConf: true}, repo, nil},
-		{"config file", scanFlags{config: file}, repo, []string{"fixtures/**"}},
-		{"config file, ignore-repo-config", scanFlags{config: file, ignoreRepoConf: true}, repo, []string{"fixtures/**"}},
-		{"user scope", scanFlags{}, "", nil},
-		{"user scope, config file", scanFlags{config: file}, "", nil},
+		{"repository config", scanFlags{}, repo, repoWalk},
+		{"ignore-repo-config", scanFlags{ignoreRepoConf: true}, repo, config.Walk{}},
+		{"config file", scanFlags{config: file}, repo, fileWalk},
+		{"config file, ignore-repo-config", scanFlags{config: file, ignoreRepoConf: true}, repo, fileWalk},
+		{"user scope", scanFlags{}, "", config.Walk{}},
+		{"user scope, config file", scanFlags{config: file}, "", config.Walk{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, got, _, code := selectRules(t.Context(), &tc.sf, all, tc.root, "", io.Discard)
 			if code != ExitOK {
 				t.Fatalf("exit %d", code)
 			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("exclude paths = %q, want %q", got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("walk settings (-want +got):\n%s", diff)
 			}
 		})
 	}

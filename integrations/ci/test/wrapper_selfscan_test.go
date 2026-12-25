@@ -111,7 +111,13 @@ func TestWrapperSelfScan(t *testing.T) {
 	}}}})
 	units := []selfScanUnit{
 		{"recipe gitlab", "62", map[string]string{".gitlab-ci.yml": recipe("gitlab")}, gitlab, nil},
-		{"gitlab component", "62", map[string]string{".gitlab-ci.yml": read("integrations/gitlab-component/templates/scan.yml")}, gitlab, nil},
+		{
+			// The job extends templates whose names hold component inputs.
+			"gitlab component", "62",
+			map[string]string{".gitlab-ci.yml": read("integrations/gitlab-component/templates/scan.yml")},
+			gitlab,
+			map[string]string{"SCN-621": "rule_skipped", "SCN-622": "rule_skipped"},
+		},
 		{
 			"recipe azure-pipelines", "63",
 			map[string]string{"azure-pipelines.yml": azureRecipe},
