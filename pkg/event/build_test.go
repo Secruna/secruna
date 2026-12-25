@@ -138,7 +138,10 @@ func TestSummaryTruncation(t *testing.T) {
 		{"one over", strings.Repeat("b", MaxSummary+1), strings.Repeat("b", MaxSummary), true},
 		{"token across the limit", filler + secret + " tail", filler, true},
 		{"token long after the limit", strings.Repeat("c", 2000) + secret, strings.Repeat("c", MaxSummary), true},
-		{"multi-byte across the limit", strings.Repeat("d", MaxSummary-1) + "é", strings.Repeat("d", MaxSummary-1), true},
+		{"multi-byte at the limit", strings.Repeat("d", MaxSummary-1) + "é", strings.Repeat("d", MaxSummary-1) + "é", false},
+		{"multi-byte, exactly at the limit", strings.Repeat("日", MaxSummary), strings.Repeat("日", MaxSummary), false},
+		{"multi-byte, one over", strings.Repeat("日", MaxSummary+1), strings.Repeat("日", MaxSummary), true},
+		{"token across the limit after multi-byte", strings.Repeat("é", 500) + " " + secret + " tail", strings.Repeat("é", 500) + " ", true},
 		{
 			"redaction shortens below the limit", strings.Repeat("e", 470) + " password=" + strings.Repeat("Zq9", 20),
 			strings.Repeat("e", 470) + " password=[REDACTED:password_pair]", false,
@@ -151,8 +154,8 @@ func TestSummaryTruncation(t *testing.T) {
 			t.Errorf("%s: Summary = %q, truncated %t; want %q, %t", tc.name, got, truncated, tc.want, tc.truncated)
 		}
 
-		if len(got) > MaxSummary || !utf8.ValidString(got) || strings.Contains(got, secret) {
-			t.Errorf("%s: summary of %d bytes is too long, not UTF-8 or carries the value", tc.name, len(got))
+		if n := utf8.RuneCountInString(got); n > MaxSummary || !utf8.ValidString(got) || strings.Contains(got, secret) {
+			t.Errorf("%s: summary of %d characters is too long, not UTF-8 or carries the value", tc.name, n)
 		}
 	}
 
@@ -169,6 +172,37 @@ func TestSummaryTruncation(t *testing.T) {
 	rec := must(t)(NewDecision(testEnv(Standard, ""), call, testDecision(), testResolved()))
 	if rec.SummaryTruncated == nil || !*rec.SummaryTruncated || len(rec.Summary) != MaxSummary {
 		t.Errorf("summary_truncated = %v for a summary of %d bytes, want true and %d", rec.SummaryTruncated, len(rec.Summary), MaxSummary)
+	}
+}
+
+// TestMemberLimitsCountCharacters: the other limited members are cut at the character counts of
+// the published schema too, and no member is larger than maxBytes whatever its characters are,
+// because the log refuses a record above 16 KiB.
+func TestMemberLimitsCountCharacters(t *testing.T) {
+	t.Parallel()
+
+	call, dec := testCall(), testDecision()
+	call.RepoBranch, call.CWD = strings.Repeat("é", 257), strings.Repeat("日", maxPath)
+	dec.Reason = strings.Repeat("日", maxReason+1)
+	dec.Would = &schema.Would{Decision: "ask", RuleID: "org/ask-push", Reason: strings.Repeat("日", 201)}
+
+	rec := must(t)(NewDecision(testEnv(Standard, ""), call, dec, testResolved()))
+	for _, m := range []struct{ name, got, want string }{
+		{"reason", rec.Reason, strings.Repeat("日", maxReason)},
+		{"would.reason", rec.Would.Reason, strings.Repeat("日", 200)},
+		{"repo.branch", rec.Repo.Branch, strings.Repeat("é", 256)},
+		{"cwd", rec.CWD, strings.Repeat("日", maxBytes/len("日"))},
+	} {
+		if m.got != m.want {
+			t.Errorf("%s: %d characters, %d bytes; want %d, %d", m.name,
+				utf8.RuneCountInString(m.got), len(m.got), utf8.RuneCountInString(m.want), len(m.want))
+		}
+	}
+	sealed(t, rec)
+
+	args, truncated := Args(secrets.Default(), `{"content":"`+strings.Repeat("日", MaxArgs)+`"}`)
+	if !truncated || len(args) > maxBytes || len(args) <= maxBytes-utf8.UTFMax || !utf8.ValidString(args) {
+		t.Errorf("Args of multi-byte text: %d bytes, truncated %t; want at most %d, true", len(args), truncated, maxBytes)
 	}
 }
 
