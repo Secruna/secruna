@@ -224,7 +224,8 @@ func jobNode(u UnitInput, f FileInput, id string, job *YAMLValue, inherited mode
 // jobSecrets is definition 4 for one job: the secrets referenced in the
 // workflow env, the job env, with and secrets map, and every step's env and
 // with, except the credential inputs of an agent action step; "*" for
-// secrets: inherit; sorted and distinct.
+// secrets: inherit; sorted, and distinct without regard to case, as GitHub
+// compares secret names, in the spelling that sorts first.
 func jobSecrets(job, steps *YAMLValue, wfSecrets []string, inherit bool) []string {
 	out := slices.Clone(wfSecrets)
 	if inherit {
@@ -250,7 +251,13 @@ func jobSecrets(job, steps *YAMLValue, wfSecrets []string, inherit bool) []strin
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	seen := map[string]bool{}
+	return slices.DeleteFunc(out, func(name string) bool {
+		key := strings.ToLower(name)
+		dup := seen[key]
+		seen[key] = true
+		return dup
+	})
 }
 
 // secretRefs returns the secret names referenced in expressions of the
