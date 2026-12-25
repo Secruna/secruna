@@ -37,11 +37,13 @@ func Accept(env *Envelope, ks *KeySet) (payload []byte, keyID string, err error)
 	if err != nil {
 		return nil, "", err
 	}
-	// The payload is verified and canonical (stamp), so its one schema member is the one every reader sees.
-	var doc struct {
-		Schema *string `json:"schema"`
-	}
-	if json.Unmarshal(payload, &doc) != nil || doc.Schema == nil || *doc.Schema != schemaName {
+	// The payload is verified and canonical (stamp), so no member occurs twice. A map finds the member by its exact
+	// name; a struct field would also match "Schema" or another name that folds to schema.
+	var (
+		doc  map[string]json.RawMessage
+		text string
+	)
+	if json.Unmarshal(payload, &doc) != nil || json.Unmarshal(doc["schema"], &text) != nil || text != schemaName {
 		return nil, "", fmt.Errorf("%w: the payload does not name the schema %s", ErrPayloadType, schemaName)
 	}
 	return payload, keyID, nil
