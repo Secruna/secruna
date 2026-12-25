@@ -177,6 +177,8 @@ Known gaps:
    profiles in the Windows user profile are checked.
 6. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
    simulated Windows file system, not on a Windows runner.
+7. Guard does not read the command line of the client process on Windows, so an unattended run is recognised only
+   through another session signal ([Client compatibility](docs/compatibility.md#windows)).
 
 Unit tests that fail on Windows. The first complete Windows run (v0.1.0-rc.10,
 [run 48064761839](https://github.com/Secruna/secruna/actions/runs/48064761839), job summary) failed 240 tests in 44

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	ss "github.com/zalando/go-keyring/secret_service"
@@ -36,6 +37,10 @@ type fakeBus struct {
 	names  map[string]string   // well-known name -> unique name
 	next   int
 	serial uint32
+	left   chan string // unique names of the clients that disconnected
+
+	prompts  map[string]uint32 // client -> serial of its Prompt call
+	prompted chan string       // clients whose Prompt call was answered: they now wait for the Completed signal
 }
 
 func (b *fakeBus) serve(ln net.Listener) {
@@ -83,6 +88,10 @@ func (b *fakeBus) handle(c net.Conn) {
 	b.conns[name] = c
 	b.mu.Unlock()
 	defer func() {
+		select {
+		case b.left <- name:
+		default:
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		delete(b.conns, name)
@@ -112,7 +121,18 @@ func (b *fakeBus) handle(c net.Conn) {
 		switch {
 		case ok:
 			msg.Body = nil
+			if member, _ := msg.Headers[dbus.FieldMember].Value().(string); msg.Type == dbus.TypeMethodCall && member == "Prompt" {
+				b.mu.Lock()
+				b.prompts[name] = binary.LittleEndian.Uint32(raw[8:12])
+				b.mu.Unlock()
+			}
 			b.send(target, msg, raw, bodyAt)
+			b.mu.Lock()
+			serial, waiting := b.prompts[dest]
+			b.mu.Unlock()
+			if replyTo, _ := msg.Headers[dbus.FieldReplySerial].Value().(uint32); waiting && replyTo == serial {
+				b.prompted <- dest
+			}
 		case msg.Type == dbus.TypeMethodCall && msg.Flags&dbus.FlagNoReplyExpected == 0:
 			b.answer(name, msg, "org.freedesktop.DBus.Error.ServiceUnknown", "the name has no owner")
 		}
@@ -217,7 +237,7 @@ func readMessage(in *bufio.Reader) (*dbus.Message, []byte, int, error) {
 }
 
 // privateBus starts an isolated in-process D-Bus session; no desktop service or device key is used.
-func privateBus(t *testing.T) *dbus.Conn {
+func privateBus(t *testing.T) (*dbus.Conn, *fakeBus) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "bus")
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
@@ -225,7 +245,8 @@ func privateBus(t *testing.T) *dbus.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go (&fakeBus{conns: map[string]net.Conn{}, names: map[string]string{}}).serve(ln)
+	bus := &fakeBus{conns: map[string]net.Conn{}, names: map[string]string{}, left: make(chan string, 64), prompts: map[string]uint32{}, prompted: make(chan string, 1)}
+	go bus.serve(ln)
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+path)
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
@@ -237,7 +258,7 @@ func privateBus(t *testing.T) *dbus.Conn {
 			_ = shared.Close()
 		}
 	})
-	return conn
+	return conn, bus
 }
 
 // fakeSecretService speaks the protocol used by go-keyring, including attributes and session references.
@@ -320,7 +341,7 @@ func fakeSecretService(t *testing.T, conn *dbus.Conn) func(bool) {
 }
 
 func TestLinuxSecretService(t *testing.T) {
-	conn := privateBus(t)
+	conn, _ := privateBus(t)
 	t.Run("unavailable", func(t *testing.T) { checkFallback(t, nil, true) })
 	var fallbackWarning bytes.Buffer
 	fallback := options(t, nil, "", &fallbackWarning)
@@ -396,6 +417,98 @@ func TestLinuxSecretService(t *testing.T) {
 		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "absent"))
 		checkFallback(t, nil, true)
 	})
+}
+
+// TestLinuxPendingPromptEnds ends a Store while the Secret Service waits for its user to answer an unlock prompt,
+// by cancelling it and by closing the bus: the call returns an error, writes no file, and leaves no connection to
+// the bus, so that an answer given later cannot complete the operation the caller was told had failed.
+func TestLinuxPendingPromptEnds(t *testing.T) {
+	for _, cause := range []string{"cancelled", "bus closed"} {
+		t.Run(cause, func(t *testing.T) { checkPendingPrompt(t, cause == "cancelled") })
+	}
+}
+
+func checkPendingPrompt(t *testing.T, cancelled bool) {
+	t.Helper()
+	conn, bus := privateBus(t)
+	const prompt = dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1")
+	root := dbus.ObjectPath("/org/freedesktop/secrets")
+	for _, e := range []struct {
+		path    dbus.ObjectPath
+		iface   string
+		methods map[string]interface{}
+	}{
+		{root, "org.freedesktop.Secret.Service", map[string]interface{}{
+			"OpenSession": func(string, dbus.Variant) (dbus.Variant, dbus.ObjectPath, *dbus.Error) {
+				return dbus.MakeVariant(""), root + "/session/test", nil
+			},
+			"Unlock": func([]dbus.ObjectPath) ([]dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+				return []dbus.ObjectPath{}, prompt, nil
+			},
+		}},
+		{root, "org.freedesktop.DBus.Properties", map[string]interface{}{
+			"Get": func(_, _ string) (dbus.Variant, *dbus.Error) {
+				return dbus.MakeVariant([]dbus.ObjectPath{root + "/collection/login"}), nil
+			},
+		}},
+		{prompt, "org.freedesktop.Secret.Prompt", map[string]interface{}{
+			"Prompt": func(string) *dbus.Error { return nil },
+		}},
+	} {
+		if err := conn.ExportMethodTable(e.methods, e.path, e.iface); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reply, err := conn.RequestName("org.freedesktop.secrets", dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("fake Secret Service name: %d, %v", reply, err)
+	}
+
+	var warning bytes.Buffer
+	o := options(t, nil, "", &warning)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stored := make(chan error, 1)
+	go func() {
+		_, err := Store(ctx, o, testKey())
+		stored <- err
+	}()
+	hang := time.After(20 * time.Second) // only bounds a failing run
+	var client string
+	select {
+	case client = <-bus.prompted:
+	case err := <-stored:
+		t.Fatalf("Store ended before the prompt: %v", err)
+	case <-hang:
+		t.Fatal("the prompt was not shown")
+	}
+	if cancelled {
+		cancel()
+	} else {
+		bus.mu.Lock()
+		_ = bus.conns[client].Close()
+		bus.mu.Unlock()
+	}
+	select {
+	case err := <-stored:
+		if err == nil {
+			t.Fatal("Store succeeded without an answer to the prompt")
+		}
+	case <-hang:
+		t.Fatal("Store did not return")
+	}
+	if _, err := os.Stat(keyFile(o)); !errors.Is(err, os.ErrNotExist) || warning.Len() != 0 {
+		t.Fatal("an unanswered prompt selected the file")
+	}
+	for {
+		select {
+		case name := <-bus.left:
+			if name == client {
+				return
+			}
+		case <-hang:
+			t.Fatal("the ended operation kept its connection to the bus")
+		}
+	}
 }
 
 func TestLinuxHeadlessFallback(t *testing.T) {

@@ -39,4 +39,14 @@ func TestGuardStatusLimits(t *testing.T) {
 			t.Errorf("item %d %q is not at the start of a line", i+1, item)
 		}
 	}
+	// guard trust takes a y/N answer, so item 8 must not list it with the commands that ask for a code.
+	_, item, _ := strings.Cut(string(source), "\n8. ")
+	item = strings.Join(strings.Fields(item), " ")
+	codes, _, ok := strings.Cut(item, " ask for a code shown on the controlling terminal only")
+	if !ok || strings.Contains(codes, "`trust`") {
+		t.Errorf("item 8 says that guard trust asks for a code:\n%s", item)
+	}
+	if !strings.Contains(item, "`trust` accepts `y` or `yes` at its confirmation prompt") {
+		t.Errorf("item 8 does not state the confirmation of guard trust:\n%s", item)
+	}
 }

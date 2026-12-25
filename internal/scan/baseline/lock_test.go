@@ -267,9 +267,41 @@ func TestReadLockRejectsCaseAndDuplicateKeys(t *testing.T) {
 			t.Errorf("%s: the error echoes the input: %v", name, err)
 		}
 	}
+	// null is a value only pinned may have (lock-v1.schema.json): every other
+	// key has a string, object or array type, and null must not decode into an
+	// empty value that skips its check.
+	for name, bad := range map[string]string{
+		"tools null":           regexp.MustCompile(`"tools": \{[^}]*\}`).ReplaceAllString(g, `"tools": null`),
+		"generated_by null":    strings.Replace(g, `"generated_by": "secruna 0.2.0"`, `"generated_by": null`, 1),
+		"note null":            regexp.MustCompile(`"note": "[^"]*"`).ReplaceAllString(g, `"note": null`),
+		"package null":         strings.Replace(g, `"package": "npm:@acme/docs-mcp"`, `"package": null`, 1),
+		"artifact_digest null": regexp.MustCompile(`"artifact_digest": "[^"]*"`).ReplaceAllString(g, `"artifact_digest": null`),
+		"server_name null":     strings.Replace(g, `"server_name": "docs"`, `"server_name": null`, 1),
+		"tool hash null":       strings.Replace(g, `"fetch": "`+toolHashA+`"`, `"fetch": null`, 1),
+		"servers null":         `{"schema":"secruna.lock/v1","lock_version":1,"servers":null}`,
+	} {
+		if bad == g {
+			t.Fatalf("%s: the replacement did not apply", name)
+		}
+		if _, err := baseline.ReadLock([]byte(bad)); !errors.Is(err, baseline.ErrLock) {
+			t.Errorf("%s: err = %v, want ErrLock", name, err)
+		}
+	}
+	if !strings.Contains(g, `"pinned": null`) {
+		t.Fatal("the example lock has no pinned null")
+	}
 	// Keys written with escapes are the same keys and stay accepted.
-	if _, err := baseline.ReadLock([]byte(`{"schema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
+	if _, err := baseline.ReadLock([]byte(`{"\u0073chema":"secruna.lock/v1","lock_version":1,"servers":[]}`)); err != nil {
 		t.Errorf("an escaped exact key is refused: %v", err)
+	}
+	// An escaped spelling does not hide a second copy or a folded key.
+	for name, bad := range map[string]string{
+		"key twice, once escaped": `{"schema":"secruna.lock/v1","lock_version":1,"\u006cock_version":1,"servers":[]}`,
+		"escaped upper-case key":  `{"\u0053chema":"secruna.lock/v1","lock_version":1,"servers":[]}`,
+	} {
+		if _, err := baseline.ReadLock([]byte(bad)); !errors.Is(err, baseline.ErrLock) {
+			t.Errorf("%s: err = %v, want ErrLock", name, err)
+		}
 	}
 }
 
@@ -447,6 +479,46 @@ func TestWriteLockKeepsSurface(t *testing.T) {
 	}
 	if res := baseline.VerifyLock(again, cur); len(res.Drifts) != 0 {
 		t.Errorf("a freshly written lock does not verify: %v", res.Drifts)
+	}
+}
+
+// TestWriteLockOCIDigest: the digest of a container image is known offline
+// from its coordinate and is written as artifact_digest; an image without a
+// valid digest and a package of another registry get none.
+func TestWriteLockOCIDigest(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct{ name, command, args, want string }{
+		{"digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp@` + digest + `"]`, digest},
+		{"tag and digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp:1.2@` + digest + `"]`, digest},
+		{"tag only", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp:1.2"]`, ""},
+		{"short digest", "docker", `["run", "-i", "--rm", "ghcr.io/acme/docs-mcp@sha256:abc"]`, ""},
+		{"npm version", "npx", `["-y", "@acme/docs-mcp@1.2.3"]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			data := []byte(`{"mcpServers": {"docs": {"command": "` + tc.command + `", "args": ` + tc.args + `}}}`)
+			ui := parse.UnitInput{ID: "local/app", Kind: "repository", OS: "linux", Mode: "local"}
+			fi := parse.FileInput{Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Parsed: true, Data: data, Settings: true}
+			p := parse.ModelMCPServers(t.Context(), ui, fi, mcpid.Context{Home: "/home/runner", Workspace: "/home/runner/work/app/app"})
+			raw, err := baseline.WriteLock(rules.CurrentLockServers(p.Nodes), nil, "secruna 0.2.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			validateLock(t, raw)
+			lock, err := baseline.ReadLock(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(lock.Servers) != 1 {
+				t.Fatalf("%d servers in the lock, want 1", len(lock.Servers))
+			}
+			if got := lock.Servers[0].ArtifactDigest; got != tc.want {
+				t.Errorf("artifact_digest = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

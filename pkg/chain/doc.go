@@ -19,15 +19,16 @@
 // compares every prev_hash with the previous hash, checks that seq increases by exactly 1, checks
 // a present detached member against its digest and reports an absent one as erased. It starts
 // from GenesisLink, or from the tombstone or anchor of a pruned prefix, and reports the first
-// failing seq with a Reason. A record longer than MaxRecordBytes is refused, and a Verifier that
-// has verified no record reports ErrNoRecords rather than an intact chain.
+// failing seq with a Reason, the number of the record and the record's own seq. A record longer than MaxRecordBytes is refused, and a Verifier that
+// has verified no record reports ErrNoRecords rather than an intact chain; whether an empty
+// remainder after a tombstone is acceptable is the caller's decision.
 //
 // # Stated limits
 //
 // Truncation at the tail is not detectable from the chain alone (conventions §4.1); the
 // caller compares the head with a checkpoint or a manifest. A chain shows that records were not
-// changed after they were hashed, not that they were true when written. Files, locks and
-// rotation are the caller's.
+// changed after they were hashed, not that they were true when written. Files, locks,
+// rotation and the NFC normalisation of strings are the caller's.
 //
 // Design notes (private): conventions §4.1; guard-runtime §8.2;
 // ADR 0005.

@@ -764,7 +764,7 @@ func shellDecideSubject(t *testing.T, v shellDecideVector, compiled shellDecideC
 		a.Shell = &schema.ActionShell{Command: a.Shell.Command, Dialect: c.Dialect, Class: string(c.Class), Tags: c.Tags, Programs: c.Programs, ParseError: c.ParseError}
 		a.Paths = nil
 		a.PathsUnresolved = c.ParseError != ""
-		s.Args, s.Written = segmentArgs(a.Shell.Command, c.Segments)
+		s.Args, s.Written, _ = segmentArgs(a.Shell.Command, c.Segments, table, classify.GitInfo{})
 		for _, r := range c.Segments {
 			seg := schema.Segment{Program: r.Program, Subcommand: r.Subcommand, Class: string(r.Class), Tags: r.Tags, CWD: r.Cwd, Rule: r.Rule}
 			for _, ref := range r.Paths {

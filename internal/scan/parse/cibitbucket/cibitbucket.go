@@ -61,8 +61,25 @@ type builder struct {
 	sections               []string
 	// failed is the first error; it ends the parse without nodes.
 	failed *parse.Diagnostic
-	// spent is the text passed to the secret detector so far.
+	// convert is model.NewString, which runs the secret detector.
+	convert convertFunc
+	// texts are the strings converted so far, one entry for all the uses of
+	// an aliased string.
+	texts map[textKey]model.Value
+	// spent is the text converted so far, each use of an aliased string
+	// included.
 	spent int
+}
+
+// convertFunc turns text under a key into a string value, redacted when it
+// holds a credential.
+type convertFunc func(s, key string, at model.Loc) model.Value
+
+// textKey is what a converted string depends on. A value reached through an
+// alias has the position of its anchor, so its uses share one key.
+type textKey struct {
+	s, key string
+	at     model.Loc
 }
 
 // pipeline is one pipeline of the file while its items are read.
@@ -81,8 +98,14 @@ type pipeline struct {
 // each job followed by its steps. A file that does not parse, or that
 // exceeds a limit, yields diagnostics, no node and an Unparsed record.
 func Parse(ctx context.Context, in Input) parse.Produced {
+	return parseWith(ctx, in, model.NewString)
+}
+
+// parseWith is Parse with the conversion of strings as a parameter, so that
+// a test can count the strings that reach the secret detector.
+func parseWith(ctx context.Context, in Input, convert convertFunc) parse.Produced {
 	doc, diags := parse.YAML(ctx, parse.Input{Unit: in.Unit, Path: in.Path, Data: in.Data, MaxFileBytes: in.MaxFileBytes})
-	b := &builder{ctx: ctx, in: in, nodes: []model.Node{{}}}
+	b := &builder{ctx: ctx, in: in, convert: convert, texts: map[textKey]model.Value{}, nodes: []model.Node{{}}}
 	if doc != nil {
 		b.root = doc.Root
 		if b.root == nil || b.root.Kind == parse.YAMLNull {
@@ -310,7 +333,7 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 		}
 	}
 	deployment := member(s, "deployment")
-	if deployment == nil {
+	if deployment == nil || deployment.Kind == parse.YAMLNull {
 		deployment = member(stage, "deployment")
 	}
 

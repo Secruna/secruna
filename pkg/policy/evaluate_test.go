@@ -615,6 +615,14 @@ func TestRelaxations(t *testing.T) {
 			[]string{"team:docs/unlock auto rejected_relaxation"},
 		},
 		{
+			// Not final, but without relaxable_by: a lower layer may tighten it, never relax it.
+			"the relaxed rule is a builtin rule without final",
+			[]src{{layer: LayerBuiltin, body: "rules:\n" + rule("open", publish, "ask")}, org(rules(rule("unlock", publish, "auto", "relaxes: open")))},
+			pushMain(),
+			"ask self by builtin/open, enforced true, mode enforce",
+			[]string{"builtin/open ask(self) applied", "org/unlock auto rejected_relaxation"},
+		},
+		{
 			"the relaxed rule does not exist",
 			[]src{org(enforce), team("docs", rules(rule("unlock", publish, "auto", "relaxes: no-such-rule")))},
 			pushMain(),
@@ -636,6 +644,195 @@ func TestRelaxations(t *testing.T) {
 			[]string{"org/other ask(approvers:leads) applied", "org/pub ask(approvers:leads) relaxed by team:docs/easy", "team:docs/easy auto rejected_relaxation"},
 		},
 	})
+}
+
+// TestRelaxationsCombined: step 3 of A.5.3 with more than one relaxation or target. Lowest
+// layer first: a relaxed rule relaxes nothing itself, and a rule that is relaxed twice is
+// replaced by the strictest of the relaxations.
+func TestRelaxationsCombined(t *testing.T) {
+	const publish = "{kind: shell, class: publish}"
+
+	pub := org(rules(rule("pub", publish, "blocked", "relaxable_by: [team, repo]")))
+	leads := "{ask: {approvers: leads}}"
+
+	runSteps(t, []stepCase{
+		{
+			"a chain: the relaxed relaxation no longer relaxes",
+			[]src{
+				pub, team("docs", rules(rule("easy", publish, leads, "relaxes: pub", "relaxable_by: [repo]"))),
+				repo(rules(rule("easier", publish, "auto", "relaxes: easy"))),
+			},
+			pushMain(),
+			"blocked by org/pub, enforced true, mode enforce",
+			[]string{
+				"org/pub blocked applied", "team:docs/easy ask(approvers:leads) relaxed by repo/easier",
+				"repo/easier auto rejected_relaxation",
+			},
+		},
+		{
+			"two layers relax one rule",
+			[]src{
+				pub, team("docs", rules(rule("easy", publish, leads, "relaxes: pub"))),
+				repo(rules(rule("easier", publish, "ask", "relaxes: pub"))),
+			},
+			pushMain(),
+			"ask approvers:leads by team:docs/easy, enforced true, mode enforce",
+			[]string{
+				"org/pub blocked relaxed by repo/easier", "team:docs/easy ask(approvers:leads) applied",
+				"repo/easier ask(self) rejected_relaxation",
+			},
+		},
+		{
+			"two overlays relax one rule",
+			[]src{
+				pub, team("docs", rules(rule("easy", publish, "ask", "relaxes: pub"))),
+				team("web", rules(rule("easy", publish, leads, "relaxes: pub"))),
+			},
+			pushMain(),
+			"ask approvers:leads by team:web/easy, enforced true, mode enforce",
+			[]string{
+				"org/pub blocked relaxed by team:web/easy", "team:docs/easy ask(self) shadowed",
+				"team:web/easy ask(approvers:leads) applied",
+			},
+		},
+		{
+			"two overlays define the relaxed id: one relaxation replaces one of them",
+			[]src{
+				team("docs", rules(rule("pub", publish, leads, "relaxable_by: [repo]"))),
+				team("web", rules(rule("pub", publish, leads, "relaxable_by: [repo]"))),
+				repo(rules(rule("easy", publish, "ask", "relaxes: pub"))),
+			},
+			pushMain(),
+			"ask approvers:leads by team:docs/pub, enforced true, mode enforce",
+			[]string{
+				"team:docs/pub ask(approvers:leads) applied", "team:web/pub ask(approvers:leads) relaxed by repo/easy",
+				"repo/easy ask(self) rejected_relaxation",
+			},
+		},
+	})
+}
+
+// validRecord fails when a record does not validate against secruna.decision/v1.
+func validRecord(t *testing.T, d schema.Decision) {
+	t.Helper()
+
+	doc, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := schema.Validate("decision-v1", doc); err != nil {
+		t.Errorf("the record does not validate: %v", err)
+	}
+}
+
+// TestRecordCaps: a record keeps the caps of secruna.decision/v1, says what it left out and
+// never leaves out the deciding rule; the decision itself does not change.
+func TestRecordCaps(t *testing.T) {
+	many := func(n int) string {
+		list := make([]string, 0, n)
+		for i := range n {
+			list = append(list, rule(fmt.Sprintf("r%03d", i), anyFetch, "ask"))
+		}
+
+		return enforce + "rules:\n" + strings.Join(list, "")
+	}
+
+	t.Run("matched_rules at the cap", func(t *testing.T) {
+		d := Evaluate(subject(fetch()), policyOf(t, org(many(256))))
+		validRecord(t, d)
+		equal(t, "matched_rules", len(d.MatchedRules), 256)
+		equal(t, "compile_notes", len(d.CompileNotes), 0)
+	})
+
+	t.Run("matched_rules over the cap", func(t *testing.T) {
+		// The deciding rule and a rejected relaxation come last in the order of the record.
+		p := policyOf(t, org(many(300)), user(rules(rule("strict", anyFetch, "blocked"), rule("loose", anyFetch, "auto"))))
+		d := Evaluate(subject(fetch()), p)
+		validRecord(t, d)
+		equal(t, "record", brief(d), "blocked by user/strict, enforced true, mode enforce")
+		equal(t, "matched_rules", len(d.MatchedRules), 256)
+		equal(t, "the first and the last two", append(statuses(d)[:1:1], statuses(d)[254:]...), []string{
+			"org/r000 ask(self) shadowed", "user/loose auto rejected_relaxation", "user/strict blocked applied",
+		})
+		equal(t, "compile_notes", d.CompileNotes, []string{"matched_rules: 46 of 302 omitted"})
+	})
+
+	t.Run("matched_rules over the cap while observing", func(t *testing.T) {
+		// Every element in observe mode is observe_only, also the one that decided or that
+		// would names: those two stay in the record.
+		p := policyOf(t, org("mode: observe\nrules:\n"+strings.TrimPrefix(many(300), enforce+"rules:\n")+
+			rule("hard", anyFetch, "{ask: {approvers: leads}}", "mode: enforce")), user("mode: observe\nrules:\n"+rule("strict", anyFetch, "blocked")))
+		d := Evaluate(subject(fetch()), p)
+		validRecord(t, d)
+		equal(t, "record", brief(d), "ask approvers:leads by org/hard, enforced true, mode enforce")
+		equal(t, "would", d.Would.RuleID, "user/strict")
+		equal(t, "the last", statuses(d)[len(d.MatchedRules)-1], "user/strict blocked observe_only")
+
+		p = policyOf(t, org("mode: observe\nrules:\n"+strings.TrimPrefix(many(300), enforce+"rules:\n")), user("mode: observe\nrules:\n"+rule("strict", anyFetch, "blocked")))
+		d = Evaluate(subject(fetch()), p)
+		validRecord(t, d)
+		equal(t, "record", brief(d), "blocked by user/strict, enforced false, mode observe")
+		equal(t, "the last", statuses(d)[len(d.MatchedRules)-1], "user/strict blocked observe_only")
+	})
+
+	t.Run("compile_notes", func(t *testing.T) {
+		p := policyOf(t, org(rules(rule("fetch", anyFetch, "ask"))))
+		notes := []string{strings.Repeat("é", 300)}
+		for i := range 39 {
+			notes = append(notes, fmt.Sprintf("note %d", i))
+		}
+
+		p.Notes = map[string][]string{"org/fetch": notes}
+		d := Evaluate(subject(fetch()), p)
+		validRecord(t, d)
+		equal(t, "compile_notes", len(d.CompileNotes), 32)
+		equal(t, "a long note", d.CompileNotes[0], strings.Repeat("é", 255)+"…")
+		equal(t, "the last note", d.CompileNotes[31], "compile_notes: 9 of 40 omitted")
+		equal(t, "the notes of the policy", p.Notes["org/fetch"], notes)
+	})
+
+	t.Run("reason", func(t *testing.T) {
+		for _, tc := range []struct{ name, reason, want string }{
+			{"at the cap", strings.Repeat("é", 200), strings.Repeat("é", 200)},
+			{"over the cap", strings.Repeat("é", 201), strings.Repeat("é", 199) + "…"},
+			{"empty", "", "The deciding rule gives no reason."},
+		} {
+			e := merged(t, org("mode: observe\nrules:\n"+rule("hard", anyFetch, "ask", "mode: enforce")+rule("soft", anyFetch, "blocked")))
+			for i := range e.Layers[0].Doc.Rules { // Parse refuses these; a decoded policy is not checked for them
+				e.Layers[0].Doc.Rules[i].Reason = tc.reason
+			}
+
+			d := Evaluate(subject(fetch()), compiled(t, e))
+			validRecord(t, d)
+			equal(t, tc.name, []string{d.Reason, d.Would.Reason}, []string{tc.want, tc.want})
+		}
+	})
+
+	t.Run("a long group name", func(t *testing.T) {
+		group := strings.Repeat("g", 64)
+		d := Evaluate(subject(fetch()), policyOf(t, org(rules(rule("fetch", anyFetch, "{ask: {approvers: "+group+", two_person: true}}")))))
+		validRecord(t, d)
+		equal(t, "route", d.Route, "approvers:"+group)
+		equal(t, "matched_rules", d.MatchedRules[0].Decision, "ask(approvers:"+strings.Repeat("g", 37)+"…,two_person)")
+	})
+}
+
+// TestRecordIsDetached: changing a record changes neither the policy nor a later record.
+func TestRecordIsDetached(t *testing.T) {
+	p := rollout(t)
+	p.Notes = map[string][]string{"default/net_fetch": {"note"}}
+	want := Evaluate(subject(fetch()), p)
+
+	d := Evaluate(subject(fetch()), p)
+	*d.BundleVersion = 99
+
+	for i := range d.CompileNotes {
+		d.CompileNotes[i] = "changed"
+	}
+
+	equal(t, "bundle version of the policy", p.BundleVersion, 12)
+	equal(t, "a later record", Evaluate(subject(fetch()), p), want)
 }
 
 // TestStrictestAndTieBreak: step 4 of A.5.3 in isolation: the strictness order of A.3.1 and
@@ -860,6 +1057,68 @@ func TestAskOptions(t *testing.T) {
 	yes := true
 	d = Evaluate(subject(fetch()), policyOf(t, org(rules(rule("fetch-ok", anyFetch, "{auto: {skip_native_prompt: true}}")))))
 	equal(t, "skip_native_prompt", d.SkipNativePrompt, &yes)
+}
+
+// TestUnattendedApproverFallback: ask_self applies only interactively (A.3.1).
+func TestUnattendedApproverFallback(t *testing.T) {
+	for _, mode := range []string{"observe", "enforce"} {
+		p := policyOf(t, org("mode: "+mode+"\nrules:\n"+
+			rule("fetch-leads", anyFetch, "{ask: {approvers: leads, on_unreachable: ask_self}}")))
+		for _, session := range []string{"unattended", "", "unknown", "interactive"} {
+			t.Run(mode+"/"+session, func(t *testing.T) {
+				d := Evaluate(in(session, subject(fetch())), p)
+				want := "deny"
+				if session == "interactive" {
+					want = "ask_self"
+				}
+
+				if d.Ask == nil {
+					t.Fatal("missing approver options")
+				}
+
+				equal(t, "fallback", d.Ask.OnUnreachable, want)
+				equal(t, "route", d.Route, "approvers:leads")
+				equal(t, "decision", d.Decision, "ask")
+				equal(t, "enforced", d.Enforced, mode == "enforce")
+				// This flag names the ask(self) -> blocked transform only (A.7).
+				equal(t, "unattended_transform", d.UnattendedTransform, (*bool)(nil))
+			})
+		}
+	}
+}
+
+// TestMissingActionFailsClosed: absent action data matches no rule, not even a broad
+// auto rule, and yields the blocked default (SEC-3); an observing policy keeps its mode
+// and does not enforce it (FR-3.9).
+func TestMissingActionFailsClosed(t *testing.T) {
+	for _, mode := range []string{"observe", "enforce"} {
+		p := policyOf(t, org("mode: "+mode+"\nrules:\n"+
+			rule("broad-auto", "{session: {mode: interactive}}", "auto")))
+		for _, tc := range []struct {
+			name string
+			a    *action.Action
+		}{
+			{"nil", nil},
+			{"empty", &action.Action{}},
+			{"missing kind", &action.Action{Fingerprint: pushPrint, Session: schema.Session{Mode: "interactive"}}},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				d := Evaluate(Subject{Action: tc.a, Now: nov23()}, p)
+				equal(t, "record", brief(d), fmt.Sprintf("blocked by default/other, enforced %t, mode %s", mode == "enforce", mode))
+				equal(t, "policy_hash", d.PolicyHash, fixedHash)
+				equal(t, "matched_rules", len(d.MatchedRules), 0)
+				if tc.a != nil && tc.a.Fingerprint != "" {
+					data, err := json.Marshal(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := schema.Validate("decision-v1", data); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+	}
 }
 
 // TestOrderIndependence: neither the order of the rules in a document nor the order of the

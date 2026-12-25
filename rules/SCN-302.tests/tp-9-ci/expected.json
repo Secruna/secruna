@@ -1,0 +1,37 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "value": "danger-full-access",
+      "severity_modifiers": []
+    }
+  },
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "scope": "project",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 5
+    },
+    "evidence": {
+      "branch": "writable-roots",
+      "value": "~/.aws",
+      "severity_modifiers": [
+        {
+          "modifier": "case:sensitive-root",
+          "from": "medium",
+          "to": "high",
+          "note": "The writable root is the home directory, the file-system root or a credentials directory."
+        }
+      ]
+    }
+  }
+]

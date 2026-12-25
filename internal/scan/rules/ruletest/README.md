@@ -31,7 +31,7 @@ does not read is refused, never ignored. File and directory names beginning `dot
 | `tree/` (with optional `tree.git-index.yaml`) | `repo` (default), `all` | The repository unit `local/acme-app` |
 | `home/` | `user`, `all` | The logical `~` of the unit `user`: `home/dot-claude/settings.json` is `~/.claude/settings.json` |
 | `managed/` | `user`, `all` | The file-system root of the case's `os` (default `linux`) for the managed locations of the unit `user`: `managed/etc/claude-code/managed-settings.json` is `/etc/claude-code/managed-settings.json` |
-| `introspect/<server>.json` | every scope | A recorded `tools/list` response of the MCP server `<server>` defined in the case: one `mcp_tool` node per tool (`rules.RecordedToolsList`) in that server's unit, at its file. Only `flags: [mcp_introspect]` lets the rules that need introspection run; without it they are `requires_flag`. A server the case does not define, a response with `nextCursor` and an error response fail the case |
+| `introspect/<server>.json` | every scope | A recorded `tools/list` response of the MCP server `<server>` defined in the case: one `mcp_tool` node per tool (`rules.RecordedToolsList`) in that server's unit, at its file. When several files define a server of that name, each definition gets the tools. Only `flags: [mcp_introspect]` lets the rules that need introspection run; without it they are `requires_flag`. A server the case does not define, a response with `nextCursor` and an error response fail the case |
 
 `case.yaml` keys: `description`, `derived_from`, `scope` (`repo`, `user`, `all`), `os` (`linux`, `darwin`,
 `windows`), `env` (variables the scan sees; `CI: "true"` makes `scan:/environment` `ci`), `container` (`true` makes

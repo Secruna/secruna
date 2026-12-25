@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -193,7 +194,7 @@ command = "cmd-c"
 		t.Fatal("no launch for cmd-b")
 	}
 	n := a
-	n.Fields = withIdentity(a, other)
+	n.Fields = withIdentity(a, mcpLaunch{Launch: other})
 	for _, key := range append(identityFields(), "launch_id", "package") {
 		if !field(t, n, key).IsUnknown() {
 			t.Errorf("misaligned launch: %s = %v, want unknown", key, field(t, n, key))
@@ -363,6 +364,28 @@ func TestMCPServersRepoLocal(t *testing.T) {
 		{"reference argument", projectMCP(), `{"command":"node","args":["${SERVER_PATH}"]}`, false},
 		{"ordinary option", projectMCP(), `{"command":"node","args":["serve","--verbose"]}`, false},
 		{"local package", projectMCP(), `{"command": "npx", "args": ["./local-pkg"]}`, true},
+		{"workspace file package", projectMCP(), `{"command":"npx","args":["file:/work/acme/pkg"]}`, true},
+		{"workspace file URL package", projectMCP(), `{"command":"npx","args":["file:///work/acme/pkg"]}`, true},
+		{"workspace path package", projectMCP(), `{"command":"npx","args":["/work/acme/pkg"]}`, true},
+		{"path package outside", projectMCP(), `{"command":"npx","args":["/work/acme-other/pkg"]}`, false},
+		{"path package leaving the workspace", projectMCP(), `{"command":"npx","args":["/work/acme/../other/pkg"]}`, false},
+		{"file URL package outside", projectMCP(), `{"command":"npx","args":["file:///srv/pkg"]}`, false},
+		{"npm GitHub shorthand", projectMCP(), `{"command":"npx","args":["tools/mcp"]}`, false},
+		{"relative python package", projectMCP(), `{"command":"uvx","args":["--from","./tools/srv","srv"]}`, true},
+		{"workspace python package", projectMCP(), `{"command":"uvx","args":["${workspaceFolder}/srv"]}`, true},
+		{"relative pipx package", projectMCP(), `{"command":"pipx","args":["run","--spec","../srv","srv"]}`, true},
+		{"python file package", projectMCP(), `{"command":"uvx","args":["--from","file:tools/srv","srv"]}`, true},
+		{"python direct reference", projectMCP(), `{"command":"uvx","args":["--from","srv @ file:///work/acme/srv","srv"]}`, true},
+		{"python git repository", projectMCP(), `{"command":"uvx","args":["--from","git+file:///work/acme","srv"]}`, true},
+		{"python direct reference outside", projectMCP(), `{"command":"uvx","args":["--from","srv @ file:///srv/x","srv"]}`, false},
+		{"python direct reference URL", projectMCP(), `{"command":"uvx","args":["--from","srv @ https://example.com/srv.whl","srv"]}`, false},
+		{"python git remote", projectMCP(), `{"command":"uvx","args":["--from","git+https://example.com/acme/srv","srv"]}`, false},
+		{"python package", projectMCP(), `{"command":"uvx","args":["--from","acme-tool==1.0","acme-tool"]}`, false},
+		{"workspace file URL argument", projectMCP(), `{"command":"node","args":["file:///work/acme/x.js"]}`, true},
+		{"workspace variable file URL", projectMCP(), `{"command":"node","args":["file://${workspaceFolder}/x.js"]}`, true},
+		{"file URL argument outside", projectMCP(), `{"command":"node","args":["file:///srv/x.js"]}`, false},
+		{"file URL of another host", projectMCP(), `{"command":"node","args":["file://server/x.js"]}`, false},
+		{"absolute workspace option", projectMCP(), `{"command":"node","args":["--import=/work/acme/x.js"]}`, true},
 		{"package", projectMCP(), `{"command": "npx", "args": ["-y", "@acme/mcp-files@1.4.2"]}`, false},
 		{"system binary", projectMCP(), `{"command": "/usr/local/bin/acme-mcp", "args": ["--root", "/srv/data"]}`, false},
 		{"home binary", projectMCP(), `{"command": "~/tools/acme-mcp"}`, false},
@@ -379,6 +402,106 @@ func TestMCPServersRepoLocal(t *testing.T) {
 				t.Errorf("feed_matches = %v, want an empty list", fm)
 			}
 		})
+	}
+}
+
+// TestMCPServersRepoLocalRoots: a path below the workspace is recognised
+// when the entry names it through the home directory or with a Windows drive,
+// and an unknown workspace matches nothing.
+func TestMCPServersRepoLocalRoots(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, entry string
+		ids         mcpid.Context
+		want        bool
+	}{
+		{"home path", `{"command":"node","args":["~/src/acme/x.js"]}`, mcpid.Context{Home: "/home/alice", Workspace: "/home/alice/src/acme"}, true},
+		{"home command", `{"command":"${HOME}/src/acme/bin/srv"}`, mcpid.Context{Home: "/home/alice/", Workspace: "/home/alice/src/acme/"}, true},
+		{"home path outside", `{"command":"node","args":["~/src/other/x.js"]}`, mcpid.Context{Home: "/home/alice", Workspace: "/home/alice/src/acme"}, false},
+		{"windows file URL", `{"command":"node","args":["file:///c:/work/acme/x.js"]}`, mcpid.Context{Workspace: `C:\work\acme`}, true},
+		{"windows option", `{"command":"node","args":["--import=C:\\work\\acme\\x.js"]}`, mcpid.Context{Workspace: `C:\work\acme`}, true},
+		{"windows path outside", `{"command":"node","args":["file:///c:/work/acme2/x.js"]}`, mcpid.Context{Workspace: `C:\work\acme`}, false},
+		{"no workspace", `{"command":"node","args":["--import=/work/acme/x.js"]}`, mcpid.Context{}, false},
+		{"root workspace", `{"command":"node","args":["--import=/work/acme/x.js"]}`, mcpid.Context{Workspace: "/"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			data := `{"mcpServers": {"s": ` + c.entry + `}}`
+			p := ModelMCPServers(t.Context(), UnitInput{ID: acmeRepo, Kind: "repository"}, FileInput{
+				Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Size: int64(len(data)), Data: []byte(data),
+			}, c.ids)
+			if len(p.Nodes) != 1 {
+				t.Fatalf("%d nodes, diagnostics %v", len(p.Nodes), p.Diagnostics)
+			}
+			if got, ok := field(t, p.Nodes[0], "repo_local").Bool(); !ok || got != c.want {
+				t.Errorf("repo_local = %v (boolean %v), want %v", got, ok, c.want)
+			}
+		})
+	}
+}
+
+// TestMCPServersProperties: over generated entries, the identity fields are
+// all known or all Unknown together with launch_id; a package keeps its
+// coordinate, of which name and version are parts; the same entry in user
+// scope is never repository-local; and no known identity field holds a
+// secret. The generator is seeded, so a failure repeats.
+func TestMCPServersProperties(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(43, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+	commands := []string{"npx", "npm", "uvx", "pipx", "dnx", "docker", "node", "./bin/srv", `tools\srv.exe`, "/usr/bin/node", "", "~/x"}
+	tokens := []string{
+		"-y", "--", "exec", "run", "--from", "--spec", "-p", "-c", "--root=", "--token", "@", "@acme/x", "@acme/x@1.2.3", "x@", ":", "#",
+		"./pkg", "../pkg", "file:", "file:pkg", "file://", "file:///work/acme/x", "/work/acme/x", "/", ".", "", "srv @ ./srv", "acme==1.0", "acme[b,a]>=1",
+		"github:acme/x#main", "git+https://example.com/x@v1", "git+file:///work/acme", "ghcr.io/acme/x:1", "localhost:5000/x", "x@sha256:0a",
+		"https://example.com/x.tgz?sig=acme", "https://alice:pass@example.com/x", "${workspaceFolder}", "${HOME}/x", "${X}", "C:\\x", "\u00e9/x",
+		syntheticSecret, "--api-key=" + syntheticSecret, "https://example.com/" + syntheticSecret,
+	}
+	user := mcpClientFile{path: "~/.cursor/mcp.json", client: "cursor", format: "json", scope: model.ScopeUser}
+	known, packages, local := 0, 0, 0
+	for range 400 {
+		args := make([]string, rng.IntN(5))
+		for i := range args {
+			args[i] = tokens[rng.IntN(len(tokens))]
+		}
+		b, err := json.Marshal(map[string]any{"command": commands[rng.IntN(len(commands))], "args": args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := oneServer(t, projectMCP(), "s", string(b))
+		unknown := field(t, n, "launch_id").IsUnknown()
+		for _, key := range append(identityFields(), "package") {
+			v := field(t, n, key)
+			if v.IsUnknown() != unknown {
+				t.Fatalf("%s: %s unknown %v, launch_id unknown %v", b, key, v.IsUnknown(), unknown)
+			}
+			if out, err := v.MarshalJSON(); err != nil || strings.Contains(string(out), syntheticSecret) {
+				t.Fatalf("%s: %s holds a secret or does not render (%v)", b, key, err)
+			}
+		}
+		if unknown {
+			continue
+		}
+		known++
+		if is, _ := field(t, n, "repo_local").Bool(); is {
+			local++
+		}
+		if is, ok := field(t, oneServer(t, user, "s", string(b)), "repo_local").Bool(); !ok || is {
+			t.Fatalf("%s: repo_local in user scope = %v (boolean %v)", b, is, ok)
+		}
+		pkg := field(t, n, "package")
+		if pkg.Kind() == model.KindNull {
+			continue
+		}
+		packages++
+		coord := strAt(t, n, "/package/coordinate")
+		version, _ := pkg.Get("version")
+		ver, _ := version.Str()
+		if name := strAt(t, n, "/package/name"); !strings.Contains(coord, name) || !strings.HasSuffix(coord, ver) {
+			t.Fatalf("%s: name %q and version %q are not parts of %q", b, name, ver, coord)
+		}
+	}
+	if known < 100 || packages < 50 || local < 25 {
+		t.Errorf("%d known, %d packages, %d repository-local: the generator proves too little", known, packages, local)
 	}
 }
 

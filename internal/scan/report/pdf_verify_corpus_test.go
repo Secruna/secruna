@@ -432,10 +432,15 @@ func TestPDFObjectText(t *testing.T) {
 // fragment of any secret of any corpus fixture (lateOnly aside), nor of the merged multi-repository
 // result, and is byte-identical when built twice (FR-1.8, NFR-2.4). Negative control: the data file of
 // the scratch unredacted result holds every secret of its fixture, so the search finds a secret that
-// reaches the data file.
+// reaches the data file. The data.json that is written for Typst from the merged result holds no
+// secret of any fixture, lateOnly included: Typst reads nothing else that comes from the result.
 func TestPDFDataCorpus(t *testing.T) {
 	cases, spans := pdfCorpus(t), publicSpans(t)
-	merged, _ := mergedCorpus(t, cases)
+	merged, all := mergedCorpus(t, cases)
+
+	if got := pdfLeaks(writtenPDFData(t, merged), all, spans); len(got) > 0 {
+		t.Errorf("merged: the written data.json holds %d of %d planted secrets", len(got), len(all))
+	}
 
 	var engineRedacted []string
 	for _, c := range cases {
@@ -485,6 +490,28 @@ func TestPDFDataCorpus(t *testing.T) {
 	if controls == 0 {
 		t.Fatal("negative control: no corpus result has a finding to carry the secrets")
 	}
+}
+
+// writtenPDFData returns the data.json that the report command hands to Typst for res.
+func writtenPDFData(t *testing.T, res schema.Result) []byte {
+	t.Helper()
+
+	in, err := report.PreparePDF(res, pdfOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := in.WriteDir(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "data.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return data
 }
 
 // repositoryUnits counts the distinct repository units of a result.

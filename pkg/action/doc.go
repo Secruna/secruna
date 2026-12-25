@@ -31,12 +31,17 @@
 // pkg/classify does not import this package. Path normalisation and the built-in scopes reach
 // the classifier as functions in classify.Scope.
 //
-// Interim: Normalise does not call classify.Classify. It builds the shell member from
-// classify.Unwrap with a few rules in normalise.go (cd, git push, curl); every other segment is
-// class unknown, never read or local. For a POSIX command that is not truncated, the hook and
-// guard explain then replace the class, tags, programs, segments and paths by the result of
-// classify.Classify before they evaluate the policy; the hosts stay those of Normalise. Another
+// Interim: Normalise does not call classify.Classify, which needs the scopes of the policy. It
+// builds the shell member from classify.Unwrap, and its hosts, network tags and API destinations
+// from the classification table (classify.Table.NetworkCommand); a segment without the network is
+// class unknown, never read or local (cd excepted). For a POSIX command that is not truncated, the
+// hook and guard explain then replace the class, tags, programs, segments and paths by the result
+// of classify.Classify before they evaluate the policy; the hosts stay those of Normalise. Another
 // caller that needs the class of a command has to do the same.
+//
+// I/O: Normalise only reads. It resolves paths (NormalisePath), finds the repository
+// (RepoIdentity) and reads <repository root>/.git/config for the remotes of git commands. A
+// remote of another repository or of an included config is the host "<unknown>".
 //
 // FingerprintV2 is the version-2 fingerprint of an approver-routed request (§2.3, ADR 0024):
 // the version-1 members and the content bindings that ComputeBindings reads from the work

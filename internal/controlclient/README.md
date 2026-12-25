@@ -10,7 +10,7 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 | Imported by | `internal/cli` (the hook declares the approvals types it consumes and does not import this package) |
 | Design | Design notes (private): guard-runtime §14, overview §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report (`secruna sync` does not yet supply `SyncConfig.State`, so it sends no state report); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). `--dry-run --show` belongs to later work |
+| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report; `DryRun`, the requests of the next sync without sending them (`secruna sync --dry-run --show`); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). |
 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
@@ -27,6 +27,12 @@ the membership's `max_upload_detail`, and hold no secret of the current pattern 
 `skipped`. Batches hold at most 500 records or 1 MiB, carry an `Idempotency-Key` reused when the same batch is
 sent again, halve on `413`, and number at most 40 per run; the cursor moves only on `200`. The device-state
 report is sent when its digest changed or 15 minutes passed, with the session modes of the last 24 hours.
+
+A `200` that does not acknowledge the whole batch is a failure (`sync.events_response`): the cursor stays and the
+next run sends the batch again under its key. So is a `413` to a batch of one record (`sync.http_413`). The answer
+to a state report must say whether the device is revoked (`sync.state_response` otherwise); `revoked: true` stops
+the device as `403 device.revoked` does. Its `outdated` and `min_guard_version` are not used: the minimum in force
+is the one of the signed membership.
 
 `Sync` takes `state/sync.lock` without waiting (`ErrSyncBusy` when held) and runs under a 120-second
 self-deadline. It honours the back-off of `state/sync.json`, fetches the membership (conditionally while

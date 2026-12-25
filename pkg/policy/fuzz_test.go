@@ -5,6 +5,7 @@ package policy
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func degradePolicy(p genPolicy, degrade uint8, words string) genPolicy {
 
 		// A rule without when and then (matches everything, decides nothing) and an exception
 		// without any member. The rule keeps an id and a reason: a rule without them is refused
-		// by validation before Merge and yields a record that the schema refuses (an open follow-up).
+		// by validation before Merge and yields a record that the schema refuses.
 		if degrade&degNoMembers != 0 {
 			d.Rules = append(d.Rules, Rule{ID: "rn", Reason: "No decision."})
 			d.Exceptions = append(d.Exceptions, Exception{})
@@ -173,14 +174,126 @@ func checkArgsFailClosed(t *testing.T, s Subject, words string, shape uint8) {
 	}
 }
 
+// recordViolation says what is wrong with the record d of subject s under policy p, or is empty.
+// Every record names the action and the policy it was given and validates against
+// decision-v1.schema.json. Without an action or a policy it is blocked, enforced unless an
+// observing policy only logs it (ADR 0002 decision 3), and there is no action_fingerprint or
+// policy_hash to name: Evaluate leaves exactly that member empty, which the schema refuses. Only
+// that member is replaced before the validation, so that the rest of the record is still checked.
+func recordViolation(d schema.Decision, s Subject, p *Policy) string {
+	fingerprint, hash := "", ""
+	if s.Action != nil {
+		fingerprint = s.Action.Fingerprint
+	}
+
+	if p != nil {
+		hash = p.Hash
+	}
+
+	if d.ActionFingerprint != fingerprint || d.PolicyHash != hash {
+		return fmt.Sprintf("the record names action %q and policy %q; want %q and %q", d.ActionFingerprint, d.PolicyHash, fingerprint, hash)
+	}
+
+	if s.Action == nil || p == nil {
+		enforcing := p == nil || p.Effective.Mode == ModeEnforce
+		if d.Decision != string(DecisionBlocked) || d.Enforced != enforcing {
+			return fmt.Sprintf("without an action or a policy the record is %s, enforced %t; want blocked, enforced %t", d.Decision, d.Enforced, enforcing)
+		}
+	}
+
+	if s.Action == nil {
+		d.ActionFingerprint = fixedHash
+	}
+
+	if p == nil {
+		d.PolicyHash = fixedHash
+	}
+
+	doc, err := json.Marshal(d)
+	if err != nil {
+		return fmt.Sprintf("the record does not encode: %v", err)
+	}
+
+	if err := schema.Validate(schema.DecisionV1, doc); err != nil {
+		return fmt.Sprintf("the record does not validate against decision-v1: %v\n%s", err, doc)
+	}
+
+	return ""
+}
+
+// TestRecordViolation: the check of FuzzEvaluate accepts the records of Evaluate for a subject
+// with and without an action and a policy, and catches a record broken in any other member.
+func TestRecordViolation(t *testing.T) {
+	t.Parallel()
+
+	policyOf := func(m Mode) *Policy {
+		return compiledFor(t, Merge(genPolicy{{doc: Document{Layer: LayerOrg, File: "org.yaml", Version: 1, Mode: m}}}.sources(), MergeOptions{}))
+	}
+	push := Subject{Action: &schema.Action{
+		Kind: "net_fetch", Client: "claude-code", Fingerprint: pushPrint, Session: schema.Session{Mode: "interactive"},
+	}, Now: genTimes[0]}
+	none := Subject{Now: genTimes[0]}
+
+	broken := []struct {
+		name   string
+		change func(d *schema.Decision)
+	}{
+		{"another schema", func(d *schema.Decision) { d.Schema = "secruna.decision/v0" }},
+		{"an unknown decision", func(d *schema.Decision) { d.Decision = "allowed" }},
+		{"an unknown mode", func(d *schema.Decision) { d.Mode = "" }},
+		{"an unknown session mode", func(d *schema.Decision) { d.SessionMode = "batch" }},
+		{"no list of matched rules", func(d *schema.Decision) { d.MatchedRules = nil }},
+		{"another action", func(d *schema.Decision) { d.ActionFingerprint += "0" }},
+		{"another policy", func(d *schema.Decision) { d.PolicyHash += "0" }},
+	}
+	loosened := []struct {
+		name   string
+		change func(d *schema.Decision)
+	}{
+		{"allowed", func(d *schema.Decision) { d.Decision = string(DecisionAuto) }},
+		{"enforced flipped", func(d *schema.Decision) { d.Enforced = !d.Enforced }},
+	}
+
+	for _, tc := range []struct {
+		name string
+		s    Subject
+		p    *Policy
+	}{
+		{"action and policy", push, policyOf(ModeEnforce)},
+		{"no action, enforcing policy", none, policyOf(ModeEnforce)},
+		{"no action, observing policy", none, policyOf(ModeObserve)},
+		{"no policy", push, nil},
+		{"no action, no policy", none, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if msg := recordViolation(Evaluate(tc.s, tc.p), tc.s, tc.p); msg != "" {
+				t.Fatalf("the record of Evaluate: %s", msg)
+			}
+
+			controls := broken
+			if tc.s.Action == nil || tc.p == nil {
+				controls = slices.Concat(broken, loosened)
+			}
+
+			for _, c := range controls {
+				d := Evaluate(tc.s, tc.p)
+				if c.change(&d); recordViolation(d, tc.s, tc.p) == "" {
+					t.Errorf("%s: the check did not catch the broken record", c.name)
+				}
+			}
+		})
+	}
+}
+
 // FuzzEvaluate: Evaluate is total (ADR 0002 decision 2, PR-32, policy-language A.14): random
 // and adversarial subjects (absent members, empty lists, 64 KiB commands) under a generated
 // policy that degrade makes degenerate (absent members, empty lists and blocks, degenerate time
 // blocks, fuzzed patterns) always yield a record. A policy that NewPolicy refuses is evaluated
-// as no policy, which is what a caller holds then. Every record validates against
-// decision-v1.schema.json, except that a record without an action or a policy validates only
-// after its empty action_fingerprint or policy_hash is replaced (see below). A shell subject is
-// also checked against the fail-closed property of args_match (checkArgsFailClosed).
+// as no policy, which is what a caller holds then. recordViolation is what every record must
+// satisfy, with or without an action and a policy. A shell subject is also checked against the
+// fail-closed property of args_match (checkArgsFailClosed).
 func FuzzEvaluate(f *testing.F) {
 	long := strings.Repeat("git push origin main ", (64<<10)/21+1)[:64<<10]
 
@@ -220,34 +333,8 @@ func FuzzEvaluate(f *testing.F) {
 			t.Fatalf("a rule without a decision decides %s", d.Decision)
 		}
 
-		// Without an action or a policy the record is blocked, enforced unless an observing
-		// policy only logs it (ADR 0002 decision 3). Evaluate leaves action_fingerprint or
-		// policy_hash empty there, which the schema refuses: acceptance criterion 3 is not met
-		// for these inputs until Evaluate fills them (a known gap in Evaluate).
-		// Exactly those two members are replaced, after checking that they are empty, so that
-		// the rest of the record is still validated.
-		if s.Action == nil || p == nil {
-			enforcing := p == nil || p.Effective.Mode == ModeEnforce
-			if d.Decision != string(DecisionBlocked) || d.Enforced != enforcing {
-				t.Fatalf("without an action or a policy the record is %s, enforced %t; want blocked, enforced %t", d.Decision, d.Enforced, enforcing)
-			}
-
-			if s.Action == nil && d.ActionFingerprint == "" {
-				d.ActionFingerprint = fixedHash
-			}
-
-			if p == nil && d.PolicyHash == "" {
-				d.PolicyHash = fixedHash
-			}
-		}
-
-		doc, err := json.Marshal(d)
-		if err != nil {
-			t.Fatalf("the record does not encode: %v", err)
-		}
-
-		if err := schema.Validate(schema.DecisionV1, doc); err != nil {
-			t.Fatalf("the record does not validate against decision-v1: %v\n%s", err, doc)
+		if msg := recordViolation(d, s, p); msg != "" {
+			t.Fatal(msg)
 		}
 	})
 }

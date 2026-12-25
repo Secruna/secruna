@@ -10,8 +10,7 @@ import (
 	"io/fs"
 )
 
-// The ceremony adds an explicit embed directive here when it installs both public files.
-// Before provisioning, the zero-value filesystem contains no keys or placeholders.
+// releaseFiles holds the public files of the release key set, each named in the directive.
 //
 //go:embed feed-root.json feed.dsse.json
 var releaseFiles embed.FS
@@ -19,10 +18,10 @@ var releaseFiles embed.FS
 // TestKeys reports whether this build embeds the test key set.
 const TestKeys = false
 
-// FeedRoot returns the owner's public root key set, or empty before provisioning.
+// FeedRoot returns the owner's public root key set.
 func FeedRoot() string { return releaseText(releaseFiles, "feed-root.json") }
 
-// FeedKeySet returns the owner's certified feed key set, or empty before provisioning.
+// FeedKeySet returns the owner's certified feed key set.
 func FeedKeySet() string { return releaseText(releaseFiles, "feed.dsse.json") }
 
 func releaseText(files fs.FS, name string) string {

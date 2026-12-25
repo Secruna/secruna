@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -186,8 +187,26 @@ type walkFS interface {
 
 type rootFS struct{ r *os.Root }
 
+// nonblockFlag is O_NONBLOCK of the operating system goos, 0 where it is not
+// known. The value is written out because this package imports no syscall.
+func nonblockFlag(goos string) int {
+	switch goos {
+	case "linux":
+		return 0x800
+	case "darwin":
+		return 0x4
+	}
+	return 0
+}
+
+// open opens name for reading without waiting for the writer of a named
+// pipe; the caller checks what was opened.
+func (f rootFS) open(name string) (*os.File, error) {
+	return f.r.OpenFile(filepath.FromSlash(name), os.O_RDONLY|nonblockFlag(runtime.GOOS), 0)
+}
+
 func (f rootFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
-	d, err := f.r.Open(filepath.FromSlash(name))
+	d, err := f.open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +243,13 @@ func readDirN(d dirReader, n int) ([]fs.DirEntry, error) {
 
 func (f rootFS) Lstat(name string) (fs.FileInfo, error) { return f.r.Lstat(filepath.FromSlash(name)) }
 
-func (f rootFS) Open(name string) (io.ReadCloser, error) { return f.r.Open(filepath.FromSlash(name)) }
+func (f rootFS) Open(name string) (io.ReadCloser, error) {
+	file, err := f.open(name)
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
 
 type walkState struct {
 	ctx     context.Context
@@ -240,6 +265,25 @@ type walkState struct {
 
 // errChanged is a candidate that changed between the listing and the read.
 var errChanged = errors.New("discover: candidate changed during the walk")
+
+// entryError fails the unit at a scanned path. The repository chooses that
+// path, so the text quotes it and leaves out the raw copy of a
+// *fs.PathError; the cause stays reachable for errors.Is and errors.As.
+type entryError struct {
+	what, path string
+	err        error
+}
+
+func (e *entryError) Error() string {
+	cause := e.err
+	var pe *fs.PathError
+	if errors.As(e.err, &pe) {
+		cause = pe.Err
+	}
+	return fmt.Sprintf("discover: %s %q: %v", e.what, e.path, cause)
+}
+
+func (e *entryError) Unwrap() error { return e.err }
 
 func (st *walkState) diag(code, p, detail string) {
 	st.res.Diagnostics = append(st.res.Diagnostics, WalkDiagnostic{Code: code, Path: p, Detail: detail})
@@ -287,12 +331,12 @@ func (w *Walker) dir(st *walkState, rel string, depth int) (bool, error) {
 	switch {
 	case errors.Is(err, fs.ErrPermission) && rel == st.start:
 		// Nothing of the unit could be read: no empty, complete result.
-		return true, fmt.Errorf("discover: read unit root: %w", err)
+		return true, &entryError{"read unit root", rel, err}
 	case errors.Is(err, fs.ErrPermission):
 		st.diag(DiagPermissionDenied, rel, "")
 		return false, nil
 	case err != nil && !errors.Is(err, io.EOF):
-		return true, fmt.Errorf("discover: read directory: %w", err)
+		return true, &entryError{"read directory", rel, err}
 	case len(ents) > remaining:
 		st.limit(rel, "entries")
 		return true, nil
@@ -369,7 +413,7 @@ func (w *Walker) candidate(st *walkState, p string, pat Pattern) error {
 	c := Candidate{Path: p, Pattern: pat, Size: fi.Size(), Mode: fi.Mode()}
 	if !fi.Mode().IsRegular() {
 		if st.listed {
-			return fmt.Errorf("%w: %s is no regular file", errChanged, p)
+			return &entryError{"candidate is no regular file", p, errChanged}
 		}
 		return nil
 	}
@@ -394,11 +438,11 @@ func (w *Walker) candidate(st *walkState, p string, pat Pattern) error {
 	s, ok := f.(interface{ Stat() (fs.FileInfo, error) })
 	if !ok {
 		_ = f.Close()
-		return fmt.Errorf("%w: %s cannot be checked after open", errChanged, p)
+		return &entryError{"candidate cannot be checked after open", p, errChanged}
 	}
 	if ofi, err := s.Stat(); err != nil || !ofi.Mode().IsRegular() {
 		_ = f.Close()
-		return errors.Join(fmt.Errorf("%w: %s is no regular file after open", errChanged, p), err)
+		return &entryError{"candidate is no regular file after open", p, errors.Join(errChanged, err)}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	_ = f.Close()
@@ -435,5 +479,5 @@ func (w *Walker) readErr(st *walkState, p string, c Candidate, err error) error 
 	case errors.Is(err, fs.ErrNotExist) && !st.listed:
 		return nil
 	}
-	return fmt.Errorf("discover: read candidate %s: %w", p, err)
+	return &entryError{"read candidate", p, err}
 }

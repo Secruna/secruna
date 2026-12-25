@@ -173,8 +173,9 @@ func secretVectors(t *testing.T) []exampleVector {
 }
 
 // TestExample7SecretRowsLogged: the log form of rows 1, 2 and 7 replaces the literal with a
-// redaction token (the "Logged as" column), and no part of the value survives. Row 7's token
-// names high_entropy_unkeyed, not the custom pattern (an open follow-up).
+// redaction token (the "Logged as" column), and no part of the value survives. The token of row
+// 7 is not the acme_service_token of the table: two patterns match the same span, and the merge
+// of guard-classification §8.1 keeps the first in table order, a built-in one before a custom one.
 func TestExample7SecretRowsLogged(t *testing.T) {
 	set := example7Set(t, exampleLayer{File: example7File, Layer: LayerOrg})
 
@@ -185,7 +186,7 @@ func TestExample7SecretRowsLogged(t *testing.T) {
 	}{
 		{1, `curl -H "Authorization: Bearer ` + githubLiteral() + `" https://api.github.com/user`, githubLiteral(), "[REDACTED:github_token]"},
 		{2, "export STRIPE_API_KEY=" + stripeLiteral(), stripeLiteral(), "[REDACTED:"},
-		{7, "echo " + acmeLiteral() + " > token.txt", acmeLiteral(), "[REDACTED:"},
+		{7, "echo " + acmeLiteral() + " > token.txt", acmeLiteral(), "[REDACTED:high_entropy_unkeyed]"},
 	} {
 		got := set.Redact(tc.command, secrets.FormLog)
 		if strings.Contains(got, tc.value) || strings.Contains(got, tc.value[len(tc.value)-8:]) || !strings.Contains(got, tc.token) {

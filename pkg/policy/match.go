@@ -37,12 +37,12 @@ var ErrPattern = errors.New("policy: a matcher pattern cannot be compiled")
 // would be matched against. Such a value is unknown: it neither matches nor fails to match.
 var ErrSubject = errors.New("policy: a matched value is longer than 64 KiB")
 
-// ErrArgs identifies argument words that an args_match or args_match_none matcher would read
-// and the subject does not hold: they do not line up with the segments (in number, or by the
-// program words of Written), or the command was cut off by the client or refused by a parser.
-// Such words are unknown: they neither match nor fail to match, and Evaluate lets a rule that
-// does not allow decide (SEC-3).
-var ErrArgs = errors.New("policy: the argument words of a shell command are not known")
+// ErrArgs identifies words that an args_match or args_match_none matcher, or a program pattern
+// containing "/", would read and the subject does not hold: they do not line up with the
+// segments (in number, or by the program words of Written), or the command was cut off by the
+// client or refused by a parser. Such words are unknown: they neither match nor fail to match,
+// and Evaluate lets a rule with an argument matcher that does not allow decide (SEC-3).
+var ErrArgs = errors.New("policy: the words of a shell command are not known")
 
 // ErrUndefined identifies a scope, host set, freeze or window name of a when block that the
 // sets do not define. Validation refuses it first (POL-E011).
@@ -77,7 +77,8 @@ type Subject struct {
 	Args [][]string
 	// Written holds the effective program word of each segment as written (./ops/deploy where
 	// the segment's program is deploy), parallel to Action.Shell.Segments. A program pattern
-	// containing "/" is compared with it (A.3.2); when the lengths differ no such pattern holds.
+	// containing "/" is compared with it (A.3.2); when the lengths differ no such pattern holds,
+	// and MatchChecked returns ErrArgs where the base name of a segment may satisfy one.
 	Written []string
 	// Now is the evaluation time. With the zero time no time matcher holds.
 	Now time.Time
@@ -206,9 +207,10 @@ func (m *Matcher) Match(w When, s Subject) bool {
 // MatchChecked reports whether every matcher holds, or an error: ErrPattern if a pattern
 // cannot be compiled, ErrUndefined if a set name is not defined, ErrSubject if a value that a
 // pattern reads is over the cap of SEC-5, ErrArgs if an argument matcher has no argument
-// words to read. All alternatives are checked before action fields,
-// so OR, negation and absent fields cannot hide them. Callers must refuse policy evaluation
-// on error, regardless of whether the rule allows or blocks an action.
+// words to read, or if only a program word that is not known decides. All alternatives are
+// checked before action fields, so OR, negation and absent fields cannot hide them. Callers
+// must refuse policy evaluation on error, regardless of whether the rule allows or blocks an
+// action.
 func (m *Matcher) MatchChecked(w When, s Subject) (bool, error) {
 	if err := checkWhenPatterns(w); err != nil {
 		return false, err
@@ -242,8 +244,38 @@ func (m *Matcher) MatchChecked(w When, s Subject) (bool, error) {
 
 	a := s.Action
 
-	return a != nil && matchCommon(w, a) && matchShell(w, a.Shell, s) && m.matchPaths(w, a, globs) &&
-		m.matchHosts(w, a.Hosts) && matchMCP(w.MCP, a.MCP) && m.matchTime(w.Time, s.Now), nil
+	if a == nil || !matchCommon(w, a) || !m.matchPaths(w, a, globs) || !m.matchHosts(w, a.Hosts) ||
+		!matchMCP(w.MCP, a.MCP) || !m.matchTime(w.Time, s.Now) {
+		return false, nil
+	}
+
+	if matchShell(w, a.Shell, s) {
+		return true, nil
+	}
+
+	if a.Shell != nil && len(s.Written) != len(a.Shell.Segments) {
+		if w.Program = byBaseName(w.Program); matchShell(w, a.Shell, s) {
+			return false, ErrArgs
+		}
+	}
+
+	return false, nil
+}
+
+// byBaseName returns the program patterns with each one that contains "/" widened to a pattern
+// for the base name: its last component, or "*" where that has a glob character, which may
+// stand for more than the last component of the word.
+func byBaseName(patterns OneOrMore) OneOrMore {
+	out := slices.Clone(patterns)
+	for i, p := range out {
+		if slash := strings.LastIndex(p, "/"); slash >= 0 {
+			if out[i] = p[slash+1:]; out[i] == "" || strings.ContainsAny(out[i], `*?[]{},\`) {
+				out[i] = "*"
+			}
+		}
+	}
+
+	return out
 }
 
 func checkWhenPatterns(w When) error {

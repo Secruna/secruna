@@ -514,17 +514,22 @@ func oneResult(fs ...schema.Finding) *schema.Result {
 	}
 }
 
-// TestAbsolutePathRefused: a finding whose path is not unit-relative is an
-// error, never an absolute URI in the file.
+// TestAbsolutePathRefused: a finding whose path is not unit-relative is
+// ErrPath, never an absolute URI in the file. The same finding with a
+// unit-relative path renders, so the path alone causes the refusal.
 func TestAbsolutePathRefused(t *testing.T) {
 	t.Parallel()
+
+	if _, err := Render(oneResult(oneFinding()), Options{}); err != nil {
+		t.Fatalf("unit-relative path: %v", err)
+	}
 
 	for _, p := range []string{"/home/alice/.claude/settings.json", "file:///x", `C:\x\settings.json`, "", "../outside.json"} {
 		f := oneFinding()
 		f.Location.Path = p
 
-		if _, err := Render(oneResult(f), Options{}); err == nil {
-			t.Errorf("path %q: Render succeeded, want an error", p)
+		if out, err := Render(oneResult(f), Options{}); !errors.Is(err, ErrPath) || out != nil {
+			t.Errorf("path %q: err = %v with %d bytes, want ErrPath and no output", p, err, len(out))
 		}
 	}
 }
@@ -661,8 +666,12 @@ func TestLevelMapping(t *testing.T) {
 	f := oneFinding()
 	f.Severity = "severe"
 
-	if _, err := Render(oneResult(f), Options{}); err == nil {
-		t.Error("unknown severity: Render succeeded")
+	// With rule metadata the descriptor has a known severity, so the refusal
+	// must come from the finding itself.
+	for name, opts := range map[string]Options{"no metadata": {}, "rule metadata": {Rules: exampleRules()}} {
+		if _, err := Render(oneResult(f), opts); !errors.Is(err, ErrSeverity) {
+			t.Errorf("unknown severity, %s: err = %v, want ErrSeverity", name, err)
+		}
 	}
 }
 
@@ -687,8 +696,8 @@ func TestFingerprints(t *testing.T) {
 		f := oneFinding()
 		f.Fingerprint = fp
 
-		if _, err := Render(oneResult(f), Options{}); err == nil {
-			t.Errorf("fingerprint %q: Render succeeded", fp)
+		if _, err := Render(oneResult(f), Options{}); !errors.Is(err, ErrFingerprint) {
+			t.Errorf("fingerprint %q: err = %v, want ErrFingerprint", fp, err)
 		}
 	}
 }
@@ -820,20 +829,22 @@ func TestIncompleteRunNotSuccessful(t *testing.T) {
 	}
 }
 
-// TestRefusesBadInput: a nil result, a result without units and more than 20
-// units are errors.
+// TestRefusesBadInput: a nil result, a result without readable units and more
+// than 20 units are errors, each with its own reason.
 func TestRefusesBadInput(t *testing.T) {
 	t.Parallel()
 
-	if _, err := Render(nil, Options{}); err == nil {
-		t.Error("nil result rendered")
+	if _, err := Render(nil, Options{}); !errors.Is(err, ErrNoResult) {
+		t.Errorf("nil result: err = %v, want ErrNoResult", err)
 	}
 
-	noUnits := oneResult()
-	noUnits.Units = json.RawMessage(`[]`)
+	for _, units := range []string{"", "null", `[]`, `{}`, `[{"id":""}]`} {
+		noUnits := oneResult()
+		noUnits.Units = json.RawMessage(units)
 
-	if _, err := Render(noUnits, Options{}); err == nil {
-		t.Error("result without units rendered")
+		if _, err := Render(noUnits, Options{}); !errors.Is(err, ErrNoUnits) {
+			t.Errorf("units %q: err = %v, want ErrNoUnits", units, err)
+		}
 	}
 
 	many := oneResult()

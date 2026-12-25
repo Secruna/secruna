@@ -307,6 +307,39 @@ func TestPrecompile(t *testing.T) {
 	}
 }
 
+// stagedFile is the only staged file of c; a second one would be a stage that nothing removes.
+func stagedFile(t *testing.T, c *Cache) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(c.Home, "state", "compiled", "held*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("staged files %v, %v; want one", files, err)
+	}
+	return files[0]
+}
+
+// TestStagedFileOfEarlierVersion: a stage recorded under the fixed name held.json still decides after an update of
+// the binary, and the next sync replaces it.
+func TestStagedFileOfEarlierVersion(t *testing.T) {
+	c, repo, _ := fixture(t)
+	h := writeHeld(t, c.Home, heldCase{})
+	if err := c.Precompile(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(c.Home, "state", "compiled", "held.json")
+	if err := os.Rename(stagedFile(t, c), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if d, rule := evaluate(t, lookup(t, c, repo).Policy); d != policy.DecisionBlocked || rule != "org/no-fetch" {
+		t.Fatalf("stage of an earlier version: %s by %s", d, rule)
+	}
+	if err := c.Precompile(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	if got := stagedFile(t, c); got == legacy {
+		t.Fatal("the next sync kept the fixed name")
+	}
+}
+
 // Corrupt staging must never be treated as an absent organisation policy.
 func TestHeldStageCorruption(t *testing.T) {
 	for _, damage := range []string{"missing", "changed", "oversized", "index"} {
@@ -318,7 +351,7 @@ func TestHeldStageCorruption(t *testing.T) {
 			}
 			// Change local input to force a miss and a read of the staged documents.
 			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("auto"))
-			path := c.heldPath()
+			path := stagedFile(t, c)
 			switch damage {
 			case "missing":
 				if err := os.Remove(path); err != nil {
@@ -335,6 +368,52 @@ func TestHeldStageCorruption(t *testing.T) {
 				t.Fatalf("corrupt held stage yielded a policy: %v", err)
 			}
 		})
+	}
+}
+
+// interruptedContext reports cancellation from its nth check on. Every file operation of the cache checks the
+// context first, so the values of n are the points at which a sync can be interrupted.
+type interruptedContext struct {
+	context.Context
+
+	left int
+}
+
+func (c *interruptedContext) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestInterruptedStagingKeepsAStage interrupts the replacement of a held stage at each of its steps: a later
+// cache miss still finds a complete stage, the previous or the new one, and decides with its org rule.
+func TestInterruptedStagingKeepsAStage(t *testing.T) {
+	for n, finished := 0, false; !finished; n++ {
+		c, repo, _ := fixture(t)
+		writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+		lookup(t, c, repo)
+		held := writeHeld(t, c.Home, heldCase{})
+		if err := c.Precompile(t.Context(), held); err != nil {
+			t.Fatal(err)
+		}
+		held.Bundle, held.Version = policy.Digest([]byte("replacement")), 8
+		finished = c.Precompile(&interruptedContext{Context: t.Context(), left: n}, held) == nil
+
+		writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("auto")) // a miss reads the staged documents
+		r, err := c.Lookup(t.Context(), repo)
+		if err != nil {
+			t.Fatalf("interrupted at check %d: no policy: %v", n, err)
+		}
+		if d, rule := evaluate(t, r.Policy); r.Hit || d != policy.DecisionBlocked || rule != "org/no-fetch" {
+			t.Fatalf("interrupted at check %d: hit %t, %s by %s; want a miss blocked by org/no-fetch", n, r.Hit, d, rule)
+		}
+		if finished {
+			stagedFile(t, c) // the finished run removed the previous stage
+		}
+		if n > 100 {
+			t.Fatal("the staging never finished")
+		}
 	}
 }
 

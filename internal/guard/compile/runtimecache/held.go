@@ -17,7 +17,7 @@ import (
 	"github.com/secruna/secruna/pkg/policy"
 )
 
-// maxHeld bounds state/compiled/held.json: a bundle payload is at most 1 MiB and its documents are stored as
+// maxHeld bounds a staged file (heldPath): a bundle payload is at most 1 MiB and its documents are stored as
 // base64 here.
 const maxHeld = 4 << 20
 
@@ -35,7 +35,7 @@ type Held struct {
 }
 
 // heldRef is the member "held" of index.json: the digests of the verified bundle and membership, which are
-// inputs of the cache key (§2.3 step 1), and the SHA-256 of state/compiled/held.json, which holds the Held that
+// inputs of the cache key (§2.3 step 1), and the SHA-256 of the staged file (heldPath), which holds the Held that
 // was recorded with them.
 type heldRef struct {
 	FileSHA256 string `json:"file_sha256"`
@@ -63,7 +63,24 @@ func (h *Held) valid() bool {
 	return ok
 }
 
-func (c *Cache) heldPath() string { return filepath.Join(c.Home, "state", "compiled", "held.json") }
+// heldPath is the staged file of a recorded SHA-256. The digest is part of the name, so writing a new stage never
+// touches the file the index still names: replacing the index is the one step that switches stages.
+func (c *Cache) heldPath(sum string) string {
+	return filepath.Join(c.Home, "state", "compiled", "held-"+strings.TrimPrefix(sum, "sha256:")+".json")
+}
+
+// removeStale deletes the staged files that ref does not name: the previous stage, one left by an interrupted
+// sync, and held.json, the fixed name of earlier versions. A file that stays is never read, so an error is ignored.
+func (c *Cache) removeStale(ref *heldRef) {
+	dir := filepath.Join(c.Home, "state", "compiled")
+	files, _ := os.ReadDir(dir)
+	for _, file := range files {
+		path := filepath.Join(dir, file.Name())
+		if strings.HasPrefix(file.Name(), "held") && (ref == nil || path != c.heldPath(ref.FileSHA256)) {
+			_ = os.Remove(path)
+		}
+	}
+}
 
 // heldRecorded returns the reference of the index, or ErrPolicyInvalid when the index has none although the
 // device holds a bundle: the organisation layer was not recorded by a sync (or the index was rebuilt), and the
@@ -78,13 +95,17 @@ func (c *Cache) heldRecorded(idx cacheIndex) (*heldRef, error) {
 	return nil, nil
 }
 
-// readHeld returns the Held that ref names: the content of held.json, only when its SHA-256 is the one the
-// index recorded. Anything else is ErrPolicyInvalid; the caller then has no policy.
+// readHeld returns the Held that ref names: the content of its staged file, only when its SHA-256 is the one the
+// index recorded. A stage recorded by an earlier version is in held.json until the next sync. Anything else is
+// ErrPolicyInvalid; the caller then has no policy.
 func (c *Cache) readHeld(ctx context.Context, ref *heldRef) (*Held, error) {
 	if ref == nil {
 		return nil, nil
 	}
-	data, present, err := readBounded(ctx, c.heldPath(), maxHeld)
+	data, present, err := readBounded(ctx, c.heldPath(ref.FileSHA256), maxHeld)
+	if err == nil && !present {
+		data, present, err = readBounded(ctx, filepath.Join(c.Home, "state", "compiled", "held.json"), maxHeld)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -137,14 +158,15 @@ func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 		if err != nil || len(data) > maxHeld {
 			return ErrInput
 		}
-		if err := atomicWrite(ctx, c.heldPath(), data); err != nil {
+		idx.Held = &heldRef{FileSHA256: policy.Digest(data), Bundle: held.Bundle, Membership: held.Membership}
+		if err := atomicWrite(ctx, c.heldPath(idx.Held.FileSHA256), data); err != nil {
 			return err
 		}
-		idx.Held = &heldRef{FileSHA256: policy.Digest(data), Bundle: held.Bundle, Membership: held.Membership}
 	}
 	if err := c.saveIndex(ctx, idx); err != nil {
 		return err
 	}
+	c.removeStale(idx.Held)
 	trusted := map[contextRef]string{}
 	if c.TrustedRoots != nil {
 		for _, root := range c.TrustedRoots(ctx) {

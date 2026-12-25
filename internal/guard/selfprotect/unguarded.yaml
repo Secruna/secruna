@@ -7,16 +7,18 @@
 # name in the npm registry, given to a package runner (npx, npm exec, pnpm dlx, bunx, …) or run
 # as a script below node_modules/<package>. A client without packages is not published there.
 # One rule covers the union: a flag of one client blocks the other clients' programs as well
-# (fail closed).
+# (fail closed). The hook runs the operand pass on every shell action, so both forms are matched
+# there; the variables are matched in the POSIX shell dialect only.
 #
 # Review: at every release, against the weekly client compatibility run (SDL,
 # release checklist item 7). Raise revision when an entry changes; set last_review to the date
-# of the review even when nothing changed. basis says whether the variable is documented by the
-# vendor as the flag's equivalent, or inferred by us from a documented effect.
+# of the review even when nothing changed, and name in reviewed_against what was compared:
+# until a weekly run has been compared, it says "documents only". basis says whether the variable
+# is documented by the vendor as the flag's equivalent, or inferred by us from a documented effect.
 schema: secruna.unguarded-agent/v1
-revision: 2
-last_review: "2026-11-29"
-reviewed_against: "weekly client compatibility run; flags from guard-runtime.md §10.2, variables from integrations/claude-code.md §3.7 and integrations/README.md finding 7"
+revision: 3
+last_review: "2026-12-05"
+reviewed_against: "documents only, not yet the weekly client compatibility run: flags from guard-runtime.md §10.2 and guard-classification.md (the unguarded entries of the classification table), variables from integrations/claude-code.md §3.7 and integrations/README.md finding 7"
 clients:
   - client: claude-code
     programs: [claude]
@@ -29,9 +31,9 @@ clients:
       - flags: ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
         env_note: "no environment equivalent is documented (integrations/claude-code.md §3.7, CLI reference S10)"
         source: "guard-runtime.md §10.2"
-      - flags: ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions"]
+      - flags: ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions", "--permission-mode dontAsk", "--permission-mode=dontAsk"]
         env_note: "no environment equivalent is documented; permissions.defaultMode in a relocated configuration is covered by CLAUDE_CONFIG_DIR below"
-        source: "guard-runtime.md §10.2"
+        source: "guard-runtime.md §10.2; guard-classification.md claude.unguarded (dontAsk)"
       - flags: ["--settings", "--settings=*"]
         env: [CLAUDE_CONFIG_DIR]
         basis: inferred
@@ -50,12 +52,24 @@ clients:
         env: [CODEX_HOME]
         basis: inferred
         source: "guard-runtime.md §10.2; integrations/README.md finding 7: CODEX_HOME relocates config.toml and hooks.json, so the installed hooks are not loaded"
+      - flags: ["--sandbox danger-full-access", "--sandbox=danger-full-access", "-s danger-full-access", "-c sandbox_mode=danger-full-access", "--config sandbox_mode=danger-full-access", "--config=sandbox_mode=danger-full-access"]
+        env_note: "no environment equivalent is documented (integrations/codex.md, X2 environment variables)"
+        source: "guard-classification.md codex.unguarded"
+      - flags: ["-a never", "--ask-for-approval never", "--ask-for-approval=never", "-c approval_policy=never", "--config approval_policy=never", "--config=approval_policy=never"]
+        env_note: "no environment equivalent is documented (integrations/codex.md, X2 environment variables)"
+        source: "guard-classification.md codex.unguarded"
   - client: cursor
     programs: [cursor-agent, agent]
     entries:
-      - flags: ["--force", "--yolo"]
+      - flags: ["--force", "-f", "--yolo"]
         env_note: "no environment equivalent is documented (integrations/cursor.md)"
-        source: "guard-runtime.md §10.2; integrations/github-actions.md (--force, --yolo)"
+        source: "guard-runtime.md §10.2; integrations/github-actions.md (--force, --yolo); guard-classification.md cursor-agent.unguarded (-f)"
+      - flags: ["--approve-mcps"]
+        env_note: "no environment equivalent is documented (integrations/cursor.md)"
+        source: "guard-classification.md cursor-agent.unguarded"
+      - flags: ["--sandbox disabled", "--sandbox=disabled"]
+        env_note: "no environment equivalent is documented (integrations/cursor.md)"
+        source: "guard-classification.md cursor-agent.unguarded"
       - flags: []
         env: [CURSOR_CONFIG_DIR]
         basis: inferred

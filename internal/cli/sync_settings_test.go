@@ -21,6 +21,9 @@ import (
 	"github.com/secruna/secruna/internal/controlclient"
 )
 
+// stateAnswer is the complete answer of Control to a device-state report.
+const stateAnswer = `{"received_at":"2026-12-14T10:00:00.000Z","min_guard_version":"0.1.0","outdated":false,"revoked":false,"server_time":"2026-12-14T10:00:00.000Z"}`
+
 // membershipControl answers the membership with body (304 when nil) and the bundle with 304, and keeps the
 // device-state reports.
 type membershipControl struct {
@@ -53,7 +56,7 @@ func (c *membershipControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		c.mu.Lock()
 		c.reports = append(c.reports, report)
 		c.mu.Unlock()
-		return respond(200, []byte(`{}`))
+		return respond(200, []byte(stateAnswer))
 	case "/v1/device/events":
 		return respond(200, []byte(`{"accepted":0}`))
 	}

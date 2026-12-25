@@ -378,7 +378,7 @@ Counts: 78 rules — claude-code 9, cursor 3, codex 4, copilot 4, mcp 13, gha 9,
 
 #### SCN-513 — MCP server changed since it was pinned
 
-| Remediation | "Review what changed (`secruna scan --verify-lock --verbose`), then update the pin with `secruna lock update`." |
+| Remediation | "Review what changed (`secruna scan --verify-lock`), then update the pin with `secruna scan --write-lock`. Add `--mcp-introspect` to both when tool descriptions changed." |
 
 #### SCN-710 — Scan configuration changed in this pull request
 

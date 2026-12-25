@@ -7,28 +7,34 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"flag"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/internal/guard/apply"
 )
 
 // TestGuardQuickstartApplyChild is guard apply as the child process of
 // TestGuardQuickstartSteps: a copy of this test binary named secruna, so that the hook it
 // registers names a binary called secruna, as an installed one does. The caller check sees a
 // person at a terminal who types the code back (typist). In the test binary under its own
-// name it does nothing.
+// name it does nothing. Arguments after "--" are passed on to guard apply.
 func TestGuardQuickstartApplyChild(t *testing.T) {
 	if self, err := os.Executable(); err != nil || filepath.Base(self) != "secruna" {
 		return
 	}
-	code := cli.Run(cli.WithCaller(t.Context(), typist(&codeTerm{}), false), []string{"guard", "apply"}, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
+	args := append([]string{"guard", "apply"}, flag.Args()...)
+	code := cli.Run(cli.WithCaller(t.Context(), typist(&codeTerm{}), false), args, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
 	os.Exit(code)
 }
 
@@ -106,6 +112,137 @@ func TestGuardQuickstartSteps(t *testing.T) {
 	applied, err := os.ReadFile(filepath.Join(user, ".secruna", "state", "applied.json"))
 	if err != nil || !bytes.Contains(applied, []byte(`"mode":"enforce"`)) && !bytes.Contains(applied, []byte(`"mode": "enforce"`)) {
 		t.Fatalf("after the quick start the manifest does not record enforce (%v):\n%s", err, applied)
+	}
+}
+
+// TestGuardQuickstartApplyAccount backs what step 4 of the quick start says about guard apply: a
+// file it changes has a byte-exact backup that the manifest names, a file it creates has none, and
+// when a later write fails the files already changed are put back, no manifest is written and the
+// command exits 2.
+func TestGuardQuickstartApplyAccount(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "guard", "quickstart.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(page)), " ")
+	for _, want := range []string{
+		"keeps a byte-exact backup of every existing file it changes",
+		"If a write fails, it restores the files it had already changed, removes the files it had created and exits 2",
+		"If a file cannot be restored, the error names the file and its backup",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("quickstart.md lacks %q", want)
+		}
+	}
+	bin := copyTestBinary(t)
+	run := func(t *testing.T) (int, string) {
+		cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestGuardQuickstartApplyChild$", "--", "--client", "claude-code,cursor")
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatal(err)
+		}
+		return cmd.ProcessState.ExitCode(), string(out)
+	}
+	setup := func(t *testing.T) (settings, hooks, state string, original []byte) {
+		dir, settings := guardHome(t, "observe", "2.1.330")
+		original, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		programs := t.TempDir()
+		script(t, filepath.Join(programs, "claude"), "echo '2.1.330 (Claude Code)'\n")
+		script(t, filepath.Join(programs, "cursor"), "echo 3.21.18\n")
+		t.Setenv("PATH", programs)
+		return settings, filepath.Join(dir, "home", ".cursor", "hooks.json"), filepath.Join(dir, "home", ".secruna", "state"), original
+	}
+	t.Run("backup", func(t *testing.T) {
+		settings, hooks, state, original := setup(t)
+		if code, out := run(t); code != cli.ExitOK {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		data, err := os.ReadFile(filepath.Join(state, "applied.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest struct {
+			Installs []struct {
+				Files []struct {
+					Path       string `json:"path"`
+					BackupPath string `json:"backup_path"`
+				} `json:"files"`
+			} `json:"installs"`
+		}
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		backups := map[string]string{}
+		for _, in := range manifest.Installs {
+			for _, f := range in.Files {
+				backups[f.Path] = f.BackupPath
+			}
+		}
+		if got, err := os.ReadFile(backups[settings]); err != nil || !bytes.Equal(got, original) {
+			t.Errorf("backup of the changed file (%v):\n%s\nwant:\n%s", err, got, original)
+		}
+		if b, ok := backups[hooks]; !ok || b != "" {
+			t.Errorf("created file %s: in the manifest %t, backup %q; want an entry without a backup", hooks, ok, b)
+		}
+	})
+	t.Run("failed write", func(t *testing.T) {
+		settings, hooks, state, original := setup(t)
+		// Claude Code is written first; the directory of Cursor's file then refuses the write.
+		cursor := filepath.Dir(hooks)
+		if err := os.Mkdir(cursor, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(cursor, 0o700) })
+		code, out := run(t)
+		if code != cli.ExitUsage || !strings.Contains(out, apply.ErrRolledBack.Error()) {
+			t.Fatalf("exit %d, output %q; want exit 2 and the restore message", code, out)
+		}
+		if got, err := os.ReadFile(settings); err != nil || !bytes.Equal(got, original) {
+			t.Errorf("settings not restored (%v):\n%s", err, got)
+		}
+		// The backup shows that the write of the first file had begun before the failure.
+		if found, err := filepath.Glob(filepath.Join(state, "backups", "*", "*.orig")); err != nil || len(found) != 1 {
+			t.Errorf("backups %v (%v), want the one of settings.json", found, err)
+		}
+		for _, p := range []string{hooks, filepath.Join(state, "applied.json")} {
+			if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s exists after a failed apply (%v)", p, err)
+			}
+		}
+	})
+}
+
+// notOffered matches a sentence of the guide about something this build lacks.
+var notOffered = regexp.MustCompile(`[^.]*\b(?:not\s+yet|does\s+not)\s+(?:be\s+)?(?:offer(?:ed)?|list)\b[^.]*`)
+
+// TestGuardGuideCommandsNotOffered: a guard command that a page of the guide or the README calls
+// not yet offered is one that the command line does not have.
+func TestGuardGuideCommandsNotOffered(t *testing.T) {
+	pages, err := filepath.Glob(filepath.Join("..", "..", "docs", "guard", "*.md"))
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("no pages found (%v)", err)
+	}
+	for _, p := range append(pages, filepath.Join("..", "..", "README.md")) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sentence := range notOffered.FindAllString(string(data), -1) {
+			for _, name := range []string{"init", "validate", "log", "approve", "except", "pause", "trust", "remove"} {
+				if !regexp.MustCompile("`(?:secruna )?(?:guard )?" + name + "`").MatchString(sentence) {
+					continue
+				}
+				var out bytes.Buffer
+				cli.Run(t.Context(), []string{"guard", name, "--help"}, &out, &out, cli.Build{Version: "0.1.0"})
+				if strings.Contains(out.String(), "secruna guard "+name) {
+					t.Errorf("%s says that guard %s is not offered or listed, but this build has it", filepath.Base(p), name)
+				}
+			}
+		}
 	}
 }
 

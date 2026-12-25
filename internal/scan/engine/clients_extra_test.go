@@ -19,6 +19,7 @@ import (
 
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/engine/enginetest"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 )
@@ -31,7 +32,7 @@ const clientsExtraSecret = "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLM
 
 // probeFS records every file-system call of the user unit.
 type probeFS struct {
-	inner driveFS
+	inner enginetest.DriveFS
 	mu    sync.Mutex
 	calls []string
 }
@@ -151,11 +152,11 @@ func TestClientsExtraGolden(t *testing.T) {
 		home + "/.openclaw/openclaw.json":                   {Data: []byte("{}")},
 		home + "/Library/Application Support/Claude/x.json": {Data: []byte("{}")},
 	}
-	probe := &probeFS{inner: driveFS{user}}
+	probe := &probeFS{inner: enginetest.DriveFS{FS: user}}
 	res, err := engine.Scan(t.Context(), engine.Options{
 		Paths: []string{repo}, Scope: "all", Rules: set, Home: "/" + home,
 		User: &engine.UserEnv{
-			Env: paths.Env{OS: "darwin", Home: "/" + home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: probe.inner.isDir},
+			Env: paths.Env{OS: "darwin", Home: "/" + home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: probe.inner.IsDir},
 			FS:  probe,
 		},
 	})
@@ -233,14 +234,14 @@ func TestGeminiSystemSettingsModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fsys := driveFS{fstest.MapFS{
+	fsys := enginetest.DriveFS{FS: fstest.MapFS{
 		home: {Mode: fs.ModeDir | 0o755},
 		path: {Data: extraFixture(t, "gemini-project-settings.json")},
 	}}
 	res, err := engine.Scan(t.Context(), engine.Options{
 		Scope: "user", Rules: set, Home: "/" + home,
 		User: &engine.UserEnv{
-			Env: paths.Env{OS: "darwin", Home: "/" + home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: fsys.isDir},
+			Env: paths.Env{OS: "darwin", Home: "/" + home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: fsys.IsDir},
 			FS:  fsys,
 		},
 	})

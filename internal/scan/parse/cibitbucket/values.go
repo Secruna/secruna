@@ -9,12 +9,11 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
-	"github.com/secruna/secruna/pkg/secrets"
 )
 
-// maxTextBytes bounds the text of the file that one parse passes to the
-// secret detector. Aliases let a file inside every YAML limit repeat a
-// string of 1 MiB a thousand times, and each use becomes its own value.
+// maxTextBytes bounds the text that the values of one parse hold. Aliases
+// let a file inside every YAML limit repeat a string of 1 MiB a thousand
+// times, and each use becomes its own value.
 const maxTextBytes = 2 * parse.MaxFileBytes
 
 // member returns the value of a key of a mapping, nil when v is no mapping
@@ -60,22 +59,34 @@ func (b *builder) charge(n int, at model.Loc) bool {
 }
 
 // newString converts text of the file into a string value, redacted when it holds
-// a credential. Its length is charged before the detector runs.
+// a credential. Its length is charged for every use, and the detector, which
+// can take seconds for a megabyte, runs once for all the uses of an aliased
+// string and not after the context has ended.
 func (b *builder) newString(s, key string, at model.Loc) model.Value {
 	if !b.charge(len(s), at) {
 		return model.NewUnknown(reasonUnparsed, at)
 	}
-	return model.NewString(s, key, at)
+	k := textKey{s: s, key: key, at: at}
+	v, seen := b.texts[k]
+	if !seen {
+		if !b.ok(parse.YAMLPos{Line: at.Line, Column: at.Col}) {
+			return model.NewUnknown(reasonUnparsed, at)
+		}
+		v = b.convert(s, key, at)
+		b.texts[k] = v
+	}
+	return v
 }
 
 // key is a name of the file used as a map key: <secret:pattern> when it
 // holds a credential, as producer rule 4 asks for values.
 func (b *builder) key(s string, at model.Loc) string {
-	if !b.charge(len(s), at) {
-		return ""
+	v := b.newString(s, "", at)
+	if p, ok := v.Secret(); ok {
+		return p.String()
 	}
-	if ms := secrets.Detect(s, ""); len(ms) > 0 {
-		return "<secret:" + ms[0].Pattern + ">"
+	if v.IsUnknown() {
+		return ""
 	}
 	return s
 }

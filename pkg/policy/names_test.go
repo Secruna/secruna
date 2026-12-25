@@ -608,9 +608,10 @@ func withTemplateNames(data []byte) ([]byte, int) {
 	return idLine.ReplaceAll(data, []byte("$1- id: $2\n$1  title: \"Name of $2\"\n$1  description: \"Why $2 exists.\"\n")), n
 }
 
-// TestTemplatesValidateWithNames: the three templates validate as they are, and with a title
-// and a description on each of their twenty rules they validate with the same messages and
-// the same embedded test results (A.3.3).
+// TestTemplatesValidateWithNames: the three templates validate as they are shipped, with their
+// catalogue names; without those names they validate too, and with a generated title and
+// description on each of their twenty rules they validate with the same messages and the
+// same embedded test results as the shipped text (A.3.3).
 func TestTemplatesValidateWithNames(t *testing.T) {
 	builtin := doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))
 	total := 0
@@ -618,23 +619,36 @@ func TestTemplatesValidateWithNames(t *testing.T) {
 	for _, file := range templateFiles() {
 		name := filepath.Base(file)
 		t.Run(name, func(t *testing.T) {
+			shipped := Validate([]Input{templateInput(name, readFile(t, file))}, CheckOptions{Builtin: builtin})
+			if !shipped.Valid || shipped.Errors != 0 || shipped.ExitCode != 0 || shipped.TestsFailed != 0 {
+				t.Fatalf("the shipped template does not validate: %v", shipped.Diagnostics)
+			}
+
 			data := unnamedTemplate(t, file)
 			plain := Validate([]Input{templateInput(name, data)}, CheckOptions{Builtin: builtin})
 
-			if !plain.Valid || plain.Errors != 0 || plain.ExitCode != 0 {
-				t.Fatalf("the template does not validate: %v", plain.Diagnostics)
-			}
+			equal(t, "counts without names", countsOf(plain), countsOf(shipped))
+			equal(t, "codes without names", codesOf(plain), codesOf(shipped))
 
 			named, n := withTemplateNames(data)
 			total += n
 			got := Validate([]Input{templateInput(name, named)}, CheckOptions{Builtin: builtin})
 
-			equal(t, "counts with names", countsOf(got), countsOf(plain))
-			equal(t, "codes with names", codesOf(got), codesOf(plain))
+			equal(t, "counts with names", countsOf(got), countsOf(shipped))
+			equal(t, "codes with names", codesOf(got), codesOf(shipped))
 		})
 	}
 
 	equal(t, "rules named", total, 20)
+}
+
+// TestTemplateFilesAreKnown: every policy file of the policies directory is one of the three
+// templates that compiled.golden pins or the add-on that the policies package tests, so a new
+// policy file there cannot stay outside both.
+func TestTemplateFilesAreKnown(t *testing.T) {
+	want := append(templateFiles(), templatesDir+"/protected-branches.yaml")
+	slices.Sort(want)
+	equal(t, "policy files", glob(t, templatesDir+"/*.yaml"), want)
 }
 
 // nameTexts are titles and descriptions the property draws from: decision words, ids, empty

@@ -57,6 +57,16 @@ func TestHiddenChars(t *testing.T) {
 		{"emoji family sequence", "\U0001F468\u200d\U0001F469\u200d\U0001F467", nil},
 		{"emoji with variation selector", "\u2764\ufe0f\u200d\U0001F525", nil},
 		{"emoji with skin tone", "\U0001F469\U0001F3FD\u200d\U0001F4BB", nil},
+		{"emoji with a direction arrow", "\U0001F642\u200d\u2194\ufe0f", nil},
+		{"rainbow flag", "\U0001F3F3\ufe0f\u200d\U0001F308", nil},
+		{"emoji with skin tone and sign", "\U0001F575\U0001F3FD\u200d\u2642\ufe0f", nil},
+		{"variation selector after a letter", "a\ufe0f\u200d\U0001F525", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"joiner before a bare variation selector", "\U0001F468\u200d\ufe0fx", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"joiner before a bare skin tone", "\U0001F468\u200d\U0001F3FD", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"skin tone after a letter", "a\U0001F3FD\u200d\U0001F4BB", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"joiner between technical symbols", "\u2300\u200d\u2300", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"joiner between regional indicators", "\U0001F1E6\u200d\U0001F1E7", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
+		{"two joiners between emoji", "\U0001F468\u200d\u200d\U0001F469", []hiddenChar{{"zero_width", 1, 2, "U+200D"}}},
 		{"joiner after emoji before a letter", "\U0001F468\u200dx", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
 		{"joiner at the end after emoji", "\U0001F468\u200d", []hiddenChar{{"zero_width", 1, 1, "U+200D"}}},
 		{"zero width space between emoji", "\U0001F468\u200b\U0001F469", []hiddenChar{{"zero_width", 1, 1, "U+200B"}}},
@@ -111,6 +121,48 @@ func TestHiddenCharsTagSecretAcrossLines(t *testing.T) {
 				t.Fatal("previews differ (not printed: they may hold the token)")
 			}
 		})
+	}
+}
+
+// TestHiddenCharsCapped: past maxHiddenLines lines of one class, one last
+// entry counts the rest of the file, so that a file of hidden characters
+// cannot grow the model without bound, no character goes uncounted and the
+// other classes keep their own entries.
+func TestHiddenCharsCapped(t *testing.T) {
+	got := hiddenChars(strings.Repeat("\u200b\n", maxHiddenLines+50) + "\u200c\u202e\n")
+	if len(got) != maxHiddenLines+2 {
+		t.Fatalf("%d entries, want %d", len(got), maxHiddenLines+2)
+	}
+	want := []hiddenChar{
+		{"zero_width", maxHiddenLines, 1, "U+200B"},
+		{"zero_width", maxHiddenLines + 1, 51, "U+200B U+200C"},
+		{"bidi", maxHiddenLines + 51, 1, "U+202E"},
+	}
+	if diff := cmp.Diff(want, got[maxHiddenLines-1:], cmp.AllowUnexported(hiddenChar{})); diff != "" {
+		t.Errorf("last entries (-want +got):\n%s", diff)
+	}
+	if got := hiddenChars(strings.Repeat("\u200b\n", maxHiddenLines)); len(got) != maxHiddenLines {
+		t.Errorf("at the cap: %d entries, want %d", len(got), maxHiddenLines)
+	}
+}
+
+// TestHiddenCharsCappedTagSecret: a token split over the last line with an
+// entry of its own and the lines counted together is redacted in both.
+func TestHiddenCharsCappedTagSecret(t *testing.T) {
+	tok := syntheticToken()
+	h := len(tok) / 2
+	p := "<secret:" + secretPattern(t, tok) + ">"
+	text := strings.Repeat(tagged(" ")+"\n", maxHiddenLines-1) + tagged(tok[:h]) + "\n" + tagged(tok[h:]) + "\n" + tagged(" end")
+	want := []hiddenChar{
+		{"tag", maxHiddenLines, h, p},
+		{"tag", maxHiddenLines + 1, len(tok) - h + 4, p + " end"},
+	}
+	got := hiddenChars(text)
+	if len(got) != maxHiddenLines+1 {
+		t.Fatalf("%d entries, want %d", len(got), maxHiddenLines+1)
+	}
+	if !cmp.Equal(want, got[maxHiddenLines-1:], cmp.AllowUnexported(hiddenChar{})) {
+		t.Fatal("previews differ (not printed: they may hold the token)")
 	}
 }
 

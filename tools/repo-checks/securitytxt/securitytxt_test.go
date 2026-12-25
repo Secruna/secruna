@@ -177,6 +177,12 @@ func TestFieldProblems(t *testing.T) {
 		{"Canonical over http", drop("Canonical") + "Canonical: http://example.com/.well-known/security.txt\n", "line 5: Canonical must be an https: URI"},
 		{"Policy not SECURITY.md", drop("Policy") + "Policy: https://example.com/policy.html\n", "line 5: Policy must be an https: URI of SECURITY.md"},
 		{"empty language", drop("Preferred-Languages") + "Preferred-Languages: en, ,de\n", "line 5: Preferred-Languages must be a comma-separated list of language tags"},
+		{"one-letter language", drop("Preferred-Languages") + "Preferred-Languages: e\n", "line 5: Preferred-Languages must be"},
+		{"language with a malformed subtag", drop("Preferred-Languages") + "Preferred-Languages: en-x1\n", "line 5: Preferred-Languages must be"},
+		{"Encryption over http", valid + "Encryption: http://example.com/key.txt\n", "line 6: Encryption must be an https:, dns: or openpgp4fpr: URI"},
+		{"Acknowledgments over http", valid + "Acknowledgments: http://example.com/thanks\n", "line 6: Acknowledgments must be an https: URI"},
+		{"empty Hiring", valid + "hiring:\n", "line 6: Hiring must be an https: URI"},
+		{"CSAF not the provider metadata", valid + "CSAF: https://example.com/csaf\n", "line 6: CSAF must be an https: URI of provider-metadata.json"},
 		{"not a field", valid + "just some text\n", "line 6: not a field line"},
 		{"bad field name", valid + "Con tact: mailto:a@example.com\n", "line 6: not a field line"},
 		{"empty file", "", "Contact is missing"},
@@ -193,6 +199,34 @@ func TestFieldProblems(t *testing.T) {
 
 		if !found {
 			t.Errorf("%s: Check = %q, want a problem containing %q", tc.name, problems, tc.want)
+		}
+	}
+}
+
+// Well-formed optional fields, extension fields and language tags pass.
+func TestOptionalFieldsAndLanguagesPass(t *testing.T) {
+	t.Parallel()
+
+	valid := withExpires("2027-06-01T00:00:00Z")
+
+	for _, line := range []string{
+		"Encryption: https://example.com/key.txt",
+		"Encryption: dns:abc._openpgpkey.example.com?type=OPENPGPKEY",
+		"Encryption: openpgp4fpr:0123456789abcdef0123456789abcdef01234567",
+		"Acknowledgments: https://example.com/thanks",
+		"Hiring: https://example.com/jobs",
+		"CSAF: https://example.com/.well-known/csaf/provider-metadata.json",
+		"X-Extension: anything",
+	} {
+		if problems := securitytxt.Check([]byte(valid+line+"\n"), now()); len(problems) != 0 {
+			t.Errorf("%s: Check = %q, want no problem", line, problems)
+		}
+	}
+
+	for _, tags := range []string{"en", "de-CH, fil", "zh-Hant-TW", "zh-yue", "es-419", "de-DE-1996", "sl-rozaj"} {
+		content := strings.Replace(valid, "Languages: en", "Languages: "+tags, 1)
+		if problems := securitytxt.Check([]byte(content), now()); len(problems) != 0 {
+			t.Errorf("Preferred-Languages %s: Check = %q, want no problem", tags, problems)
 		}
 	}
 }
@@ -235,6 +269,13 @@ func TestMainExitCodes(t *testing.T) {
 	}{
 		{"valid", []string{committed}, committedEnv, kit.ExitClean, "valid; Expires is 60 days ahead"},
 		{"10 days", []string{filepath.Join("testdata", "expires-in-10-days.txt")}, env, kit.ExitViolation, "Expires is 10 days ahead"},
+		{"media type", []string{"-content-type", "text/plain; charset=utf-8", committed}, committedEnv, kit.ExitClean, "valid;"},
+		{"media type in capitals", []string{"-content-type", "Text/Plain;charset=UTF-8", committed}, committedEnv, kit.ExitClean, "valid;"},
+		{"HTML", []string{"-content-type", "text/html; charset=utf-8", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"other charset", []string{"-content-type", "text/plain; charset=iso-8859-1", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"no charset", []string{"-content-type", "text/plain", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"empty media type", []string{"-content-type", "", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"unknown flag", []string{"-type", "text/plain", committed}, committedEnv, kit.ExitCannotRun, "usage"},
 		{"missing file", []string{filepath.Join("testdata", "absent.txt")}, env, kit.ExitCannotRun, "cannot read"},
 		{"no argument", nil, env, kit.ExitCannotRun, "usage"},
 		{"two arguments", []string{committed, committed}, env, kit.ExitCannotRun, "usage"},

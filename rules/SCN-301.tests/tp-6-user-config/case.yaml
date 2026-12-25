@@ -1,0 +1,3 @@
+description: the combination in the user configuration ~/.codex/config.toml, without requirements.toml, is high and is not repeated by SCN-302
+scope: user
+rules: [SCN-302]

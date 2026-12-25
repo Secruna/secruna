@@ -24,8 +24,10 @@ For each installation, `doctor` checks:
 9. every registration carries `--home` with Guard's state directory;
 10. the hook's maintenance runs: the check for changed registrations every ten minutes and the daily log retention.
     This check only warns.
+11. on an enrolled device only, the connection to Control: whether it answers, whether it accepts a signed request
+    of this device, and whether the two clocks differ by at most 30 seconds.
 
-This build does not check the connection to Control. It prints one line per check with `ok`, `warn` or `fail` and, for each line that is not `ok`, the remedy. It exits 1
+It prints one line per check with `ok`, `warn` or `fail` and, for each line that is not `ok`, the remedy. It exits 1
 when a check fails.
 
 ## Common findings

@@ -5,7 +5,8 @@ locally: `auto` (the call runs), `ask` (a person confirms first) or `blocked`. I
 
 > **Status: early access.** In this build `secruna guard apply` installs into Claude Code, Cursor and Codex at user
 > scope (`--client`, default `claude-code`), and only into Claude Code at system scope (`--scope system`). See the
-> [capability matrix](capabilities.md) for what each client version enforces.
+> [capability matrix](capabilities.md) for what each client version enforces. `remove` is not yet offered on the
+> command line.
 
 Read [What Guard cannot do](limits.md) first. Guard evaluates arguments, not traffic: it decides on the arguments
 a client passes to its hook and does not see what a program does after it starts.

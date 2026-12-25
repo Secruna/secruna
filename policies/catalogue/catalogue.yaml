@@ -1,7 +1,8 @@
-# The policy catalogue: Secruna's ready policies. Each file below is also what
-# `secruna guard init --template` writes; this manifest itself is not a template.
-# Raise `version` with every change of a policy file and record its hash with
-# `go test ./policies -run TestCatalogueVersions -update`; a recorded version never changes.
+# The policy catalogue: Secruna's ready policies. `secruna guard init --template` writes the
+# files of baseline, strict and unattended; this manifest itself is not a template.
+# Raise `version` with every change of a policy file, comments included, and record it as
+# policies/README.md describes; a recorded version never changes. A shipped
+# version stays listed: its file moves to catalogue/archive/<id>.<version>.yaml.
 schema: secruna.catalogue/v1
 policies:
   - id: baseline
@@ -26,5 +27,29 @@ policies:
     name: "Protected branches"
     description: "A push to main or to a release branch asks before it leaves the machine."
     kind: add-on
-    version: 1
+    version: 2
     file: protected-branches.yaml
+  - id: protected-branches
+    name: "Protected branches"
+    description: "A push to main or to a release branch asks before it leaves the machine."
+    kind: add-on
+    version: 1
+    file: catalogue/archive/protected-branches.1.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 3
+    file: catalogue/archive/baseline.3.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 2
+    file: catalogue/archive/baseline.2.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 1
+    file: catalogue/archive/baseline.1.yaml
