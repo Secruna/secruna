@@ -16,7 +16,9 @@ import (
 // TestGuardInitProjectInertUntilTrusted: the policy that guard init --scope project writes has no
 // trust entry and takes no part in a decision; after the person trusts that file it does.
 func TestGuardInitProjectInertUntilTrusted(t *testing.T) {
-	f := newExplainFixture(t, baselineTemplate(t))
+	// The user layer is not the baseline template: two layers that both define the scope
+	// temp_items of the tuned baseline are refused (POL-E024).
+	f := newExplainFixture(t, currentPolicy(t))
 	var stdout, stderr bytes.Buffer
 	opts := guardInitOptions{Template: "baseline", Scope: "project", Home: f.dev.Home, Dir: f.repo, Now: f.dev.Now}
 	if code := guardInit(t.Context(), opts, &stdout, &stderr); code != ExitOK || !strings.Contains(stdout.String(), "secruna guard trust ") {
