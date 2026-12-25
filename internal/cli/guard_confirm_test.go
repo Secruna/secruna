@@ -118,6 +118,44 @@ func TestApplyRemoveUnattendedRoot(t *testing.T) {
 	}
 }
 
+// TestApplyRemoveRootAtTerminal: root with --yes at an interactive terminal is asked for the
+// code like everyone else, because only standard input that is not a terminal makes a run
+// unattended (§10.2). A blind "y" changes nothing; typing the code shown completes the command.
+func TestApplyRemoveRootAtTerminal(t *testing.T) {
+	dir, settings := guardHome(t, "observe", "2.1.327")
+	original, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := []string{"--client", "claude-code", "--yes"}
+	remove := []string{"--yes", "--client", "claude-code", "--scope", "user"}
+	if code, _, errs := guardApplyAs(t, person("y\n"), true, apply...); code != cli.ExitUsage {
+		t.Errorf("root apply answered y: exit %d, stderr %q; want 2", code, errs)
+	}
+	if got, _ := os.ReadFile(settings); !bytes.Equal(got, original) || applied(t, dir) {
+		t.Fatal("root apply answered y changed the settings")
+	}
+	if code, _, errs := guardApplyAs(t, typist(&codeTerm{}), true, apply...); code != cli.ExitOK {
+		t.Fatalf("root apply typing the code: exit %d; stderr:\n%s", code, errs)
+	}
+	installed, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := guardRemoveAs(t, person("y\n"), true, remove...); code != cli.ExitUsage {
+		t.Errorf("root remove answered y: exit %d, stderr %q; want 2", code, errs)
+	}
+	if got, _ := os.ReadFile(settings); !bytes.Equal(got, installed) || !applied(t, dir) {
+		t.Fatal("root remove answered y changed the settings")
+	}
+	if code, _, errs := guardRemoveAs(t, typist(&codeTerm{}), true, remove...); code != cli.ExitOK {
+		t.Fatalf("root remove typing the code: exit %d; stderr:\n%s", code, errs)
+	}
+	if got, _ := os.ReadFile(settings); !bytes.Equal(got, original) {
+		t.Fatal("settings not restored")
+	}
+}
+
 // TestStateChangingCommandsWithoutTerminal is acceptance criterion 3 (SEC-26 (b)): with
 // standard input not a terminal, each state-changing command that this build has exits 2 and
 // writes nothing below $SECRUNA_HOME. guard apply and guard remove are
