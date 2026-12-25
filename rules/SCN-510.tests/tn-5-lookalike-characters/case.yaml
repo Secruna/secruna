@@ -1,0 +1,2 @@
+description: "A soft hyphen, a no-break space and an Arabic letter just below the byte-order mark are no finding"
+flags: [mcp_introspect]

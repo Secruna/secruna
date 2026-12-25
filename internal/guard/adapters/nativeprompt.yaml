@@ -1,8 +1,10 @@
 # Verified native-prompt capability per client (guard-runtime §4.4, decision W5-38).
-# Seeded on 2026-11-24 from observed client runs (observed-behaviour); updated only by the
-# weekly compatibility workflow. A native ask is allowed only for a row of native_prompt; every client,
-# version, event or mode not listed there resolves Ask to the out-of-band grant. The sections observed_not_listed and
-# not_observed are records for people and for the compatibility workflow; native_ask() never reads them.
+# Seeded on 2026-11-24 from observed client runs (observed-behaviour) and edited by hand. A native ask is allowed only
+# for a row of native_prompt; every client, version, event or mode not listed there resolves Ask to the out-of-band
+# grant. The binary does not read this file: DefaultNativePrompt (internal/guard/hook/ask.go) repeats native_prompt and
+# DefaultCofiring (internal/guard/adapters/cursor/answer.go) repeats cursor_cofiring; TestNativePromptTableMatchesData
+# and TestCofiringTableMatchesData fail when a copy differs. The sections observed_not_listed and not_observed are
+# records for people and have no copy in the code.
 # Every row of every section has the shape of guard-runtime §4.4: event is one event name; versions is "any" (the
 # row holds for every version) or comma-separated comparisons in the loader's grammar (">=a, <=b"; a bare version
 # means exactly that version); build carries a client build suffix the grammar cannot hold. TestNativePromptFileShape
@@ -34,7 +36,8 @@ cursor_cofiring: []
 
 # Observed but excluded from native_prompt by design. The cli rows showed a prompt but are excluded because edits may
 # be approved automatically (acceptEdits) or the mode is unattended by session-mode signal 3 (dontAsk,
-# bypassPermissions). The print row showed no prompt at all: ask was reported as a denial.
+# bypassPermissions). The print and exec rows showed no prompt at all: Claude Code reported ask as a denial, Codex ran
+# the call.
 observed_not_listed:
   - client: claude-code
     surface: cli
@@ -59,6 +62,13 @@ observed_not_listed:
     permission_modes: [default, acceptEdits, dontAsk, bypassPermissions]
     note: "no prompt in -p: ask is reported as a permission denial and the call does not run"
     evidence: "observed runs b-ask-default, b-ask-acceptEdits, b-ask-dontAsk, b-ask-bypassPermissions"
+  - client: codex
+    surface: exec
+    versions: "0.172.0"
+    event: PreToolUse
+    permission_modes: [bypassPermissions]
+    note: "no prompt in codex exec: ask lets the call run; every exec run reported bypassPermissions"
+    evidence: "observed runs b-x3, x8"
 
 not_observed:
   - client: claude-code
@@ -105,7 +115,12 @@ not_observed:
     reason: "no hook from the project .cursor/hooks.json was spawned (cu2, cu3, cu4); co-firing and native ask unknown"
   # Imported Claude Code PreToolUse fires as preToolUse only and does not enforce ask (cu6): not a native row.
   - client: codex
-    surface: any
+    surface: cli
     versions: "0.172.0"
     event: PreToolUse
-    reason: "no native ask from hooks: ask lets the call run (b-x3, x8)"
+    reason: "no interactive run answered ask: the hooks of x13 answered none, and x14 did not render"
+  - client: codex
+    surface: ide
+    versions: any
+    event: PreToolUse
+    reason: "the IDE extension was not run"

@@ -32,7 +32,7 @@ func ModelMCPServers(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Co
 	}
 	launches := mcpLaunches(ctx, u, f, ids)
 	for i := range p.Nodes {
-		var l *mcpid.Launch
+		var l mcpLaunch
 		if len(launches) == len(p.Nodes) {
 			l = launches[i]
 		}
@@ -41,11 +41,18 @@ func ModelMCPServers(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Co
 	return p
 }
 
+// mcpLaunch is the launch of an entry, nil when it has none, and the machine
+// context it was computed with.
+type mcpLaunch struct {
+	*mcpid.Launch
+	ids mcpid.Context
+}
+
 // mcpLaunches returns the launch of every entry of f in the order of the
-// nodes of ModelMCPFile, nil for an entry without one. ModelMCPFile keeps
-// only the id of a launch, so the file is parsed a second time here
-// (known follow-up: one pass once model_mcp.go may change).
-func mcpLaunches(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Context) []*mcpid.Launch {
+// nodes of ModelMCPFile. ModelMCPFile keeps only the id of a launch, so the
+// file is parsed a second time here (known follow-up: one pass once
+// model_mcp.go may change).
+func mcpLaunches(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Context) []mcpLaunch {
 	restricted := f.Client == ClientClaudeCode && path.Base(f.Path) == ".claude.json"
 	root, _ := mcpRoot(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data}, f.Format, restricted)
 	if root == nil || root.Kind != KindObject {
@@ -56,13 +63,13 @@ func mcpLaunches(ctx context.Context, u UnitInput, f FileInput, ids mcpid.Contex
 		return nil
 	}
 	d := dialectOf(f.Client)
-	var out []*mcpid.Launch
+	var out []mcpLaunch
 	for _, g := range groups {
 		for _, m := range objectMembers(g.servers) {
 			if m.Value.Kind != KindObject {
 				return nil
 			}
-			out = append(out, entryLaunch(m.Value, d, g.ids))
+			out = append(out, mcpLaunch{entryLaunch(m.Value, d, g.ids), g.ids})
 		}
 	}
 	return out
@@ -108,18 +115,18 @@ func entryLaunch(e *Node, d mcpDialect, ids mcpid.Context) *mcpid.Launch {
 // withIdentity returns the fields of n with package replaced and
 // launch_canonical, entry_sha256, repo_local and feed_matches appended. They
 // are Unknown unless l is the launch whose id the node already holds.
-func withIdentity(n model.Node, l *mcpid.Launch) []model.Member {
+func withIdentity(n model.Node, l mcpLaunch) []model.Member {
 	none := model.Loc{}
 	unknown := model.NewUnknown(reasonUnparsed, none)
 	canonical, sum, repoLocal, feed, pkg := unknown, unknown, unknown, unknown, unknown
 	root := n.Root()
 	id, _ := root.Get("launch_id")
 	name, _ := root.Get("name")
-	if s, ok := id.Str(); ok && l != nil && s == l.ID {
+	if s, ok := id.Str(); ok && l.Launch != nil && s == l.ID {
 		if obj, hash, ok := entryHash(name, l.Canonical); ok {
 			canonical, sum = jsonValue(obj), model.NewString(hash, "", none)
-			repoLocal = model.NewBool(isRepoScope(n.Scope) && repoLocalLaunch(obj), none)
-			feed, pkg = model.NewList(nil, none), packageValue(l)
+			repoLocal = model.NewBool(isRepoScope(n.Scope) && repoLocalLaunch(obj, l.ids), none)
+			feed, pkg = model.NewList(nil, none), packageValue(l.Launch)
 		}
 	}
 	fields := slices.Clone(n.Fields)
@@ -260,18 +267,17 @@ func jsonValue(x any) model.Value {
 }
 
 // repoLocalLaunch reports whether a canonical stdio launch starts code of
-// the repository (scan-rules-catalogue SCN-505): the command directory, an
-// argument or a local npm package is under <workspace> or relative.
-func repoLocalLaunch(obj map[string]any) bool {
+// the repository (scan-rules-catalogue SCN-505): the command directory, the
+// working directory, an argument or a local package is relative or under the
+// workspace of ids.
+func repoLocalLaunch(obj map[string]any, ids mcpid.Context) bool {
 	if obj["t"] != "stdio" {
 		return false
 	}
 	dir, _ := obj["cmd_dir"].(string)
 	cwd, _ := obj["cwd"].(string)
-	local := inRepo(dir) || inRepo(cwd)
-	if pkg, ok := obj["pkg"].(string); ok && strings.HasPrefix(pkg, "npm-file:") {
-		local = local || inRepo(strings.TrimPrefix(strings.TrimPrefix(pkg, "npm-file:"), "file:"))
-	}
+	pkg, _ := obj["pkg"].(string)
+	local := repoPath(dir, ids) || repoPath(cwd, ids) || repoPackage(pkg, ids)
 	for _, key := range []string{"args", "launcher_args"} {
 		args, _ := obj[key].([]any)
 		for _, a := range args {
@@ -280,23 +286,79 @@ func repoLocalLaunch(obj map[string]any) bool {
 				_, s, _ = strings.Cut(s, "=")
 			}
 			// Bare words can be subcommands or values; require path syntax
-			// in arguments. cmd_dir, cwd and npm-file are known path fields.
-			local = local || (inRepo(s) && strings.ContainsAny(s, `/\.`))
-			local = local || s == "<workspace>"
+			// in arguments. cmd_dir, cwd and packages are known path fields.
+			local = local || (repoPath(s, ids) && (s == "<workspace>" || strings.ContainsAny(s, `/\.`)))
 		}
 	}
 	return local
 }
 
-// inRepo reports whether a path is workspace-rooted or relative, without
-// consulting the filesystem. Other references, URLs and absolute paths are
-// not evidence of repository code.
-func inRepo(p string) bool {
+// repoPackage reports whether a canonical coordinate names a package of the
+// repository: npm-file:<path>, pypi:<path>, pypi:<name>@<path> or a git
+// repository at a file: URL. A relative path without a leading dot is not
+// told from a name, except after file:.
+func repoPackage(coord string, ids mcpid.Context) bool {
+	prefix, spec, _ := strings.Cut(coord, ":")
+	switch prefix {
+	case "npm-file":
+		return repoPath(spec, ids)
+	case "npm-git", "pypi-git":
+		spec, _, _ = strings.Cut(strings.TrimPrefix(spec, "git+"), "#")
+		if at := strings.LastIndex(spec, "@"); at > strings.LastIndex(spec, "/") {
+			spec = spec[:at]
+		}
+		return strings.HasPrefix(spec, "file:") && repoPath(spec, ids)
+	case "pypi":
+		if p, ok := strings.CutPrefix(spec, "file@:"); ok {
+			return repoPath("file:"+p, ids) // pkg/mcpid reads file:<path> as a name and a version
+		}
+		if name, ref, ok := strings.Cut(spec, "@"); ok && !strings.ContainsAny(name, `/\`) {
+			spec = ref
+		}
+		return slices.ContainsFunc([]string{"file:", ".", "/", "<workspace>", "<home>"}, func(p string) bool {
+			return strings.HasPrefix(spec, p)
+		}) && repoPath(spec, ids)
+	}
+	return false
+}
+
+// repoPath reports whether a path or a file: reference is relative or under
+// the workspace, without consulting the filesystem. Other references, URLs
+// and absolute paths elsewhere are not evidence of repository code.
+func repoPath(p string, ids mcpid.Context) bool {
 	p = strings.ReplaceAll(p, `\`, "/")
+	if ref, ok := strings.CutPrefix(p, "file:"); ok {
+		p = ref
+		if ref, ok = strings.CutPrefix(ref, "//"); ok {
+			if !strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "<") {
+				return false // a file on another host
+			}
+			p = ref
+		}
+	}
 	if p == "<workspace>" || strings.HasPrefix(p, "<workspace>/") {
 		return true
 	}
+	if rest, ok := strings.CutPrefix(p, "<home>/"); ok && ids.Home != "" {
+		p = ids.Home + "/" + rest
+	}
+	if abs, root := cleanRoot(p), cleanRoot(ids.Workspace); root != "." && root != "/" && (abs == root || strings.HasPrefix(abs, root+"/")) {
+		return true
+	}
 	return p != "" && !strings.ContainsAny(p[:1], "/<$~-") && !strings.Contains(p, ":")
+}
+
+// cleanRoot returns p with forward slashes, a lower-case drive letter
+// without the slash a file URL has before it, and no . or .. element.
+func cleanRoot(p string) string {
+	p = strings.ReplaceAll(p, `\`, "/")
+	if len(p) > 2 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	if len(p) > 1 && p[1] == ':' {
+		p = strings.ToLower(p[:1]) + p[1:]
+	}
+	return path.Clean(p)
 }
 
 // packageValue splits the canonical coordinate of l (scan-engine §8.2

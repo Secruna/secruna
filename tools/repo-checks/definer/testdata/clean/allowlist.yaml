@@ -1,5 +1,5 @@
-# Reviewed SECURITY DEFINER functions of the fixture.
+# Listed SECURITY DEFINER functions of the fixture.
 functions:
   - name: auth.device_lookup
-    note: Maps one device key hash to its organisation; objects resolve through the pinned search_path.
-    sha256: [9f94a84f5218a914c8b38ee1ebe4515be956552d956823ce483cfde24c0240d4]
+    note: Maps one device key hash to its organisation; bound by TestDeviceLookup.
+    sha256: [8ffbac2a928fdf27913a0ff8972efea7994946b264324e48b21f5a8de89ec23e]

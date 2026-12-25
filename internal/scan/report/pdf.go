@@ -156,7 +156,7 @@ func pdfData(res schema.Result, opts PDFOptions) ([]byte, int64, error) {
 	if start, end := dateOf(run.StartedAt), dateOf(run.FinishedAt); start != "" && end != "" {
 		period = start + " to " + end
 	}
-	rules := text(d.tool.RulesVersion) + " (" + strconv.Itoa(d.tool.RulesCount) + " rules)"
+	rules := pdfRulesVersion(d, " (", " rules)")
 	owasp, asi := pdfASI(d.coverage, d.tool.Version)
 	v := obj{
 		"meta": obj{
@@ -457,28 +457,57 @@ func pdfLimits() []string {
 	return out
 }
 
-// pdfRules lists the rules the coverage names or that reported a finding, with their versions.
+// pdfRulesVersion is the rules version with its number of rules between before and after. A merged
+// result whose inputs used different rules versions keeps only the first in tool and all of them in
+// run.flags (scan-engine §6.6): every version is named, without a number of rules, which is not
+// recorded per version.
+func pdfRulesVersion(d tableData, before, after string) string {
+	versions := []string{d.tool.RulesVersion}
+	for _, f := range d.run.Flags {
+		if merged, ok := strings.CutPrefix(f, "merged_rules_versions="); ok {
+			versions = append(versions, strings.Split(merged, ",")...)
+		}
+	}
+	slices.Sort(versions)
+	if versions = slices.Compact(versions); len(versions) > 1 {
+		return texts(versions) + " (the merged results used different rules versions)"
+	}
+
+	return text(d.tool.RulesVersion) + before + strconv.Itoa(d.tool.RulesCount) + after
+}
+
+// pdfRules lists the rules the coverage names or that reported a finding, with every version that a
+// finding records: the inputs of a merged result can have run different versions of one rule.
 func pdfRules(d tableData, res schema.Result) obj {
-	versions := map[string]string{}
+	versions := map[string][]int{}
+	add := func(f schema.Finding) {
+		if !slices.Contains(versions[f.RuleID], f.RuleVersion) {
+			versions[f.RuleID] = append(versions[f.RuleID], f.RuleVersion)
+		}
+	}
 	for _, f := range res.Findings {
-		versions[f.RuleID] = strconv.Itoa(f.RuleVersion)
+		add(f)
 	}
 	for _, s := range res.Suppressed {
-		versions[s.Finding.RuleID] = cmp.Or(versions[s.Finding.RuleID], strconv.Itoa(s.Finding.RuleVersion))
+		add(s.Finding)
 	}
 	for _, e := range d.coverage {
 		for _, r := range e.Rules {
-			versions[r] = cmp.Or(versions[r], "not recorded")
+			versions[r] = append([]int{}, versions[r]...) // listed, also without a finding
 		}
 	}
 	rows := [][]string{}
 	for _, id := range slices.Sorted(mapKeys(versions)) {
-		rows = append(rows, []string{text(id), versions[id]})
+		slices.Sort(versions[id])
+		vs := []string{}
+		for _, v := range versions[id] {
+			vs = append(vs, strconv.Itoa(v))
+		}
+		rows = append(rows, []string{text(id), cmp.Or(strings.Join(vs, ", "), "not recorded")})
 	}
 
-	return obj{"rows": rows, "note": "Rules version " + text(d.tool.RulesVersion) + " with " + strconv.Itoa(d.tool.RulesCount) +
-		" rules. The table lists the rules that the coverage of the result names or that reported a finding; a rule version " +
-		"is recorded only with a finding."}
+	return obj{"rows": rows, "note": "Rules version " + pdfRulesVersion(d, " with ", " rules") + ". The table lists the " +
+		"rules that the coverage of the result names or that reported a finding; a rule version is recorded only with a finding."}
 }
 
 func pdfSuppressed(res schema.Result, baselined int) obj {

@@ -4,44 +4,20 @@
 package engine_test
 
 import (
-	"io"
+	"errors"
 	"io/fs"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/engine/enginetest"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
-
-// driveFS serves absolute Windows paths ("C:\Profiles\…") from an fs.FS whose
-// top directory is the drive letter ("C/Profiles/…"). It is read-only.
-type driveFS struct{ fsys fs.FS }
-
-func (d driveFS) key(name string) string {
-	return strings.TrimPrefix(strings.ReplaceAll(strings.Replace(name, ":", "", 1), `\`, "/"), "/")
-}
-
-func (d driveFS) ReadDir(name string, _ int) ([]fs.DirEntry, error) {
-	return fs.ReadDir(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) Lstat(name string) (fs.FileInfo, error) {
-	return fs.Stat(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) Open(name string) (io.ReadCloser, error) {
-	return d.fsys.Open(d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) isDir(name string) bool {
-	fi, err := fs.Stat(d.fsys, d.key(name))
-	return err == nil && fi.IsDir()
-}
 
 // TestScanInjectedWindowsUser scans a Windows user unit on any runner through
 // the injected operating system, environment and file system (scan-engine
@@ -55,7 +31,7 @@ func TestScanInjectedWindowsUser(t *testing.T) {
 	}
 	set = slices.DeleteFunc(set, func(r *rules.Rule) bool { return r.ID != "SCN-401" })
 
-	fsys := driveFS{fstest.MapFS{
+	fsys := enginetest.DriveFS{FS: fstest.MapFS{
 		"C/Profiles/alice/AppData/Roaming/Code/User/settings.json": {Data: []byte("{\n  \"chat.tools.global.autoApprove\": true\n}\n")},
 	}}
 	res, err := engine.Scan(t.Context(), engine.Options{
@@ -64,7 +40,7 @@ func TestScanInjectedWindowsUser(t *testing.T) {
 			Env: paths.Env{
 				OS: "windows", Home: `C:\Profiles\alice`,
 				LookupEnv: func(string) (string, bool) { return "", false },
-				Exists:    fsys.isDir,
+				Exists:    fsys.IsDir,
 			},
 			FS: fsys,
 		},
@@ -87,4 +63,70 @@ func TestScanInjectedWindowsUser(t *testing.T) {
 
 func findingKey(f schema.Finding) string {
 	return f.RuleID + " " + f.Severity + " " + f.Unit + " " + f.Location.Path + ":" + strconv.Itoa(f.Location.StartLine)
+}
+
+// crowdedFS is a user file system in which the directory dir holds more
+// entries than any bound a listing asks for: its first entry, repeated.
+type crowdedFS struct {
+	enginetest.DriveFS
+
+	dir string
+}
+
+func (c crowdedFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	if name != c.dir {
+		return c.DriveFS.ReadDir(name, n) //nolint:wrapcheck // the walker classifies fs errors
+	}
+	if n <= 0 {
+		return nil, errors.New("unbounded listing of a crowded directory")
+	}
+	ents, err := c.DriveFS.ReadDir(name, 1)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+	return slices.Repeat(ents, n), nil
+}
+
+// TestScanInjectedUserEntryLimit: a user directory with more entries than
+// the walk may visit makes the run incomplete and leaves a diagnostic; it
+// never reads as a clean user unit. The same tree without the crowd is
+// complete, so the limit alone makes the difference.
+func TestScanInjectedUserEntryLimit(t *testing.T) {
+	fsys := enginetest.DriveFS{FS: fstest.MapFS{
+		// The crowd repeats a name that no row matches, so that a walk without
+		// the limit ends soon, and complete.
+		"C/Profiles/alice/.claude/agents/a.txt":       {},
+		"C/Profiles/alice/.claude/agents/reviewer.md": {Data: []byte("---\nname: reviewer\ndescription: reviews\n---\nReview.\n")},
+	}}
+	scan := func(user discover.UserFS) engine.Result {
+		t.Helper()
+		res, err := engine.Scan(t.Context(), engine.Options{
+			Scope: "user",
+			User: &engine.UserEnv{
+				Env: paths.Env{
+					OS: "windows", Home: `C:\Profiles\alice`,
+					LookupEnv: func(string) (string, bool) { return "", false },
+					Exists:    fsys.IsDir,
+				},
+				FS: user,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	if res := scan(fsys); !res.Complete {
+		t.Fatalf("the uncrowded tree is incomplete: %s", res.IncompleteReason)
+	}
+	res := scan(crowdedFS{DriveFS: fsys, dir: `C:\Profiles\alice\.claude\agents`})
+	if res.Complete || res.IncompleteReason != discover.IncompleteWalkLimit {
+		t.Errorf("complete = %v, reason %q; want incomplete with %q", res.Complete, res.IncompleteReason, discover.IncompleteWalkLimit)
+	}
+	if !slices.ContainsFunc(res.Diagnostics, func(d schema.Diagnostic) bool {
+		return d.Code == discover.DiagWalkLimitReached && d.Path == "~/.claude/agents"
+	}) {
+		t.Errorf("diagnostics = %+v, want %s on ~/.claude/agents", res.Diagnostics, discover.DiagWalkLimitReached)
+	}
 }

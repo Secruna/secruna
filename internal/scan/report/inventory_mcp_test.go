@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,9 +17,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 const discoveryDir = "../../../testdata/fixtures/discovery"
@@ -208,6 +213,147 @@ func TestMCPInventoryValidates(t *testing.T) {
 		if err := render(bad); err == nil {
 			t.Errorf("a record with a wrong %s validates", name)
 		}
+	}
+}
+
+// recordSchema compiles #/$defs/mcp_server_record alone and returns it with
+// the member names it defines. The compiler loads no URL.
+func recordSchema(t *testing.T) (*jsonschema.Schema, []string) {
+	t.Helper()
+	src, ok := schema.Source(schema.ScanV1)
+	if !ok {
+		t.Fatalf("embedded schema %s not found", schema.ScanV1)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	c.UseLoader(jsonschema.SchemeURLLoader{})
+	const url = "embedded:///scan-v1.schema.json"
+	if err := c.AddResource(url, doc); err != nil {
+		t.Fatal(err)
+	}
+	sch, err := c.Compile(url + "#/$defs/mcp_server_record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sch, slices.Collect(maps.Keys(sch.Properties))
+}
+
+// recordProblem returns why r is not a record of the definition: it does not
+// validate, or it has a member the definition does not name (the definition
+// allows further members, so validation alone would accept one).
+func recordProblem(t *testing.T, sch *jsonschema.Schema, members []string, r any) string {
+	t.Helper()
+	v, err := jsonschema.UnmarshalJSON(strings.NewReader(recordJSON(t, r)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sch.Validate(v); err != nil {
+		return err.Error()
+	}
+	obj, _ := v.(map[string]any)
+	for k := range obj {
+		if !slices.Contains(members, k) {
+			return "member " + k + " is not defined"
+		}
+	}
+	return ""
+}
+
+// TestMCPInventoryRecordDefinition: every record of the fixture set validates
+// against #/$defs/mcp_server_record on its own and has no member outside it
+// (criterion 3); a record without a required member, with a wrong type or
+// with an args member does not.
+func TestMCPInventoryRecordDefinition(t *testing.T) {
+	t.Parallel()
+	sch, members := recordSchema(t)
+	recs, _ := MCPInventory(allFixtureNodes(t))
+	for _, r := range recs {
+		if msg := recordProblem(t, sch, members, r); msg != "" {
+			t.Errorf("%s in %s: %s", r.Name, r.ConfigPath, msg)
+		}
+	}
+	for name, breakIt := range map[string]func(map[string]any){
+		"no entry_sha256":  func(m map[string]any) { delete(m, "entry_sha256") },
+		"unknown client":   func(m map[string]any) { m["client"] = "acme" },
+		"enabled a string": func(m map[string]any) { m["enabled"] = "true" },
+		"an args member":   func(m map[string]any) { m["args"] = []any{"--root"} },
+	} {
+		var bad map[string]any
+		if err := json.Unmarshal([]byte(recordJSON(t, recs[0])), &bad); err != nil {
+			t.Fatal(err)
+		}
+		breakIt(bad)
+		if recordProblem(t, sch, members, bad) == "" {
+			t.Errorf("a record with %s is accepted", name)
+		}
+	}
+}
+
+// TestMCPInventoryProperties: over generated entries, every node gives one
+// record or one skipped entry, every record matches the definition, and no
+// record holds a secret, an option or an environment value. The generator is
+// seeded, so a failure repeats.
+func TestMCPInventoryProperties(t *testing.T) {
+	t.Parallel()
+	sch, members := recordSchema(t)
+	rng := rand.New(rand.NewPCG(43, 2)) //nolint:gosec // G404: deterministic test input, not a secret
+	commands := []any{"npx", "uvx", "docker", "node", "./bin/srv", inventorySecret, 1, nil}
+	args := []any{
+		"-y", "run", "--from", "--acme-option", "--api-key", inventorySecret, "@acme/x@1.2.3", "./srv", "file:pkg", "ghcr.io/acme/x:1",
+		"git+https://example.com/x@v1", "https://alice:acme-password-value@example.com/x.tgz", "https://example.com/x.tgz?token=" + inventorySecret, 1,
+	}
+	urls := []any{"https://mcp.example.com/mcp?token=" + inventorySecret, "https://alice:acme-password-value@mcp.example.com", "::", 1}
+	records, dropped := 0, 0
+	for range 500 {
+		entry := map[string]any{"env": map[string]any{"ACME_KEY": "acme-env-value"}}
+		if rng.IntN(4) == 0 {
+			entry["url"] = urls[rng.IntN(len(urls))]
+		} else {
+			list := make([]any, rng.IntN(5))
+			for i := range list {
+				list[i] = args[rng.IntN(len(args))]
+			}
+			entry["command"], entry["args"] = commands[rng.IntN(len(commands))], list
+		}
+		data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"s": entry}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := parse.ModelMCPServers(t.Context(), parse.UnitInput{ID: acmeUnit, Kind: "repository"},
+			parse.FileInput{Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Data: data, Size: int64(len(data))},
+			mcpid.Context{Workspace: "/work/acme"})
+		recs, skipped := MCPInventory(p.Nodes)
+		if len(p.Nodes) != 1 || len(recs)+len(skipped) != 1 {
+			t.Fatalf("%s: %d nodes, %d records, %d skipped", data, len(p.Nodes), len(recs), len(skipped))
+		}
+		records, dropped = records+len(recs), dropped+len(skipped)
+		for _, r := range recs {
+			if msg := recordProblem(t, sch, members, r); msg != "" {
+				t.Fatalf("%s: %s", data, msg)
+			}
+		}
+		all := recordJSON(t, recs)
+		for i := range recs {
+			recs[i].Package = nil // an option after --from is the package spec
+		}
+		rest := recordJSON(t, recs)
+		for _, leak := range []string{inventorySecret, "acme-password-value", "acme-env-value"} {
+			if strings.Contains(all, leak) {
+				t.Fatalf("%s: the inventory contains %q", data, leak)
+			}
+		}
+		for _, option := range []string{"--acme-option", "--api-key"} {
+			if strings.Contains(rest, option) {
+				t.Fatalf("%s: a member other than package contains %q", data, option)
+			}
+		}
+	}
+	if records < 50 || dropped < 50 {
+		t.Errorf("%d records and %d skipped: the generator proves too little", records, dropped)
 	}
 }
 

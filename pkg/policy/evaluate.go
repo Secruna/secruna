@@ -112,9 +112,20 @@ func Evaluate(s Subject, p *Policy) schema.Decision {
 		}
 	}
 
-	if p == nil || p.Effective == nil || len(p.matchers) != len(p.Effective.Layers) {
+	if p != nil {
+		rec.PolicyHash = p.Hash
+	}
+
+	compiled := p != nil && p.Effective != nil && len(p.matchers) == len(p.Effective.Layers)
+	if a == nil || a.Kind == "" || !compiled {
 		decide(&rec, outcome{then: Then{Decision: DecisionBlocked}, rule: "default/other", reason: defaultReason("other"), defaultUsed: "other"})
 		rec.Mode, rec.Enforced = string(ModeEnforce), true
+
+		// Without an action no rule applies, and the blocked default keeps the mode of a
+		// compiled policy: an observing policy never blocks (FR-3.9, ADR 0002 §3).
+		if compiled && p.mode() == ModeObserve {
+			rec.Mode, rec.Enforced = string(ModeObserve), false
+		}
 
 		return rec
 	}
@@ -132,7 +143,7 @@ func Evaluate(s Subject, p *Policy) schema.Decision {
 		result, result.mode = hard, ModeEnforce
 
 		if strictness(would.then) > strictness(hard.then) {
-			rec.Would = &schema.Would{Decision: string(word(would.then)), Route: route(would.then), RuleID: would.rule, Reason: would.reason}
+			rec.Would = &schema.Would{Decision: string(word(would.then)), Route: route(would.then), RuleID: would.rule, Reason: recordReason(would.reason)}
 		}
 
 		// The statuses are those of the hard pass; an element in observe mode took no part.
@@ -145,7 +156,10 @@ func Evaluate(s Subject, p *Policy) schema.Decision {
 	}
 
 	decide(&rec, result)
-	rec.MatchedRules = matched(elements)
+
+	var omitted []string
+
+	rec.MatchedRules, omitted = capMatched(matched(elements), result.rule, would.rule)
 	rec.Mode = string(ModeObserve)
 	if result.mode == ModeEnforce {
 		rec.Mode = string(ModeEnforce)
@@ -155,11 +169,10 @@ func Evaluate(s Subject, p *Policy) schema.Decision {
 	// including auto decisions in observe mode. This differs from the broader
 	// "any other action" wording in A.5.3's explanatory prose.
 	rec.Enforced = result.mode == ModeEnforce || rec.Decision == string(DecisionAuto)
-	rec.PolicyHash = p.Hash
-	rec.CompileNotes = slices.Concat(fallback.Notes, p.Notes[result.rule])
+	rec.CompileNotes = capNotes(slices.Concat(omitted, fallback.Notes, p.Notes[result.rule]))
 
-	if p.BundleVersion > 0 {
-		rec.BundleVersion = &p.BundleVersion
+	if version := p.BundleVersion; version > 0 { // a copy, so that the record does not alias the policy
+		rec.BundleVersion = &version
 	}
 
 	if rec.SessionMode == "unattended" {

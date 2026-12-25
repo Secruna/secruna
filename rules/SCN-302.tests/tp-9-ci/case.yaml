@@ -1,0 +1,4 @@
+description: a weakened sandbox on a CI runner keeps its severity; only SCN-301 is lowered there
+rules: [SCN-301]
+env:
+  CI: "true"

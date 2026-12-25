@@ -73,6 +73,24 @@ func TestGlobDialect(t *testing.T) {
 		{"negated class", osLinux, "/a/[^abc].txt", []probe{
 			{"/a/d.txt", true}, {"/a/a.txt", false},
 		}},
+		{"escaped opening bracket before bang", osLinux, `/a/\[!x]`, []probe{
+			{"/a/[!x]", true}, {"/a/x", false},
+		}},
+		{"escaped bang in class", osLinux, `/a/[\!x]`, []probe{
+			{"/a/!", true}, {"/a/x", true}, {"/a/y", false},
+		}},
+		{"bang after first class member", osLinux, "/a/[x!]", []probe{
+			{"/a/!", true}, {"/a/x", true}, {"/a/y", false},
+		}},
+		{"opening bracket inside class", osLinux, "/a/[[!]", []probe{
+			{"/a/[", true}, {"/a/!", true}, {"/a/y", false},
+		}},
+		{"percent is literal on linux", osLinux, "/a/%NAME%", []probe{
+			{"/a/%NAME%", true}, {"/a/x", false},
+		}},
+		{"percent is literal on macOS", osDarwin, "/a/%NAME%", []probe{
+			{"/a/%name%", true}, {"/a/x", false},
+		}},
 		{"alternatives", osLinux, "/a/{x,yy}.txt", []probe{
 			{"/a/x.txt", true}, {"/a/yy.txt", true}, {"/a/y.txt", false}, {"/a/{x,yy}.txt", false},
 		}},
@@ -84,6 +102,26 @@ func TestGlobDialect(t *testing.T) {
 		}},
 		{"empty alternative", osLinux, "/a/x{,.bak}", []probe{
 			{"/a/x", true}, {"/a/x.bak", true}, {"/a/x.b", false},
+		}},
+		{"alternatives with their own root", osLinux, "{~/a,/b,**/c}/x", []probe{
+			{"/home/u/a/x", true}, {"/b/x", true}, {"/z/c/x", true}, {"/home/u/b/x", false}, {"/a/x", false},
+		}},
+		{"tilde before alternatives", osLinux, "~{,/a}", []probe{
+			{"/home/u", true}, {"/home/u/a", true}, {"/home/u/b", false},
+		}},
+		{"a tilde inside a path is a character", osLinux, "/a/{~,x}", []probe{
+			{"/a/~", true}, {"/a/x", true}, {"/a/home/u", false},
+		}},
+		{"alternatives with their own root on windows", osWindows, `{~\A,D:\B,\\Server\Share\C,\\?\E:\D}\x`, []probe{
+			{"c:/profiles/me/a/x", true},
+			{"d:/b/x", true},
+			{"//server/share/c/x", true},
+			{"e:/d/x", true},
+			{"c:/b/x", false},
+			{"//server/other/c/x", false},
+		}},
+		{"extended prefix before alternatives", osWindows, `\\?\{C:,D:}\x`, []probe{
+			{"c:/x", true}, {"d:/x", true}, {"e:/x", false},
 		}},
 		{"backslash escapes a star", osLinux, `/a/\*.txt`, []probe{
 			{"/a/*.txt", true}, {"/a/b.txt", false},
@@ -269,6 +307,11 @@ func TestGlobInvalidPatternsRejected(t *testing.T) {
 		{"relative", linux, "src/*.go"},
 		{"other user", linux, "~bob/x"},
 		{"tilde without a home", PathContext{OS: osLinux}, "~/x"},
+		{"other user in an alternative", linux, "{/a,~bob}/x"},
+		{"alternative tilde without a home", PathContext{OS: osLinux}, "{/a,~}/x"},
+		{"relative alternative", linux, "{~/a,b}/x"},
+		{"empty alternative without a root", linux, "{,/a}"},
+		{"extended relative path in an alternative", globCtx(osWindows), `{C:\a,\\?\Secret}\x`},
 		{"variable", linux, "$HOME/x"},
 		{"workspace expansion is not built in", linux, "${workspace}/x"},
 		{"drive-relative", globCtx(osWindows), `C:foo\*`},
@@ -292,6 +335,30 @@ func TestGlobInvalidPatternsRejected(t *testing.T) {
 				t.Errorf("compileGlob(%q) = %v, %v; want nil and ErrBadGlob", tc.pattern, g, err)
 			}
 		})
+	}
+}
+
+func TestGlobUnsupportedSyntaxRejected(t *testing.T) {
+	t.Parallel()
+
+	for _, osName := range []string{osLinux, osDarwin, osWindows} {
+		patterns := []string{"**/[!x]", "**/[!.]*.key", "**/{safe,[!x]}", "**/{x,[}!a]", "/a/[!x]/../b"}
+		if osName == osWindows {
+			patterns = append(patterns, "**/%APPDATA%/x", "c:/%USERPROFILE%/x", `~\%TEMP%\x`,
+				`%USERPROFILE%\x`, `C:\%NAME%\x`, "//server/%TMP%/x", "c:/100%/x")
+		}
+
+		for _, pattern := range patterns {
+			t.Run(osName+"/"+pattern, func(t *testing.T) {
+				g, err := compileGlob(pattern, globCtx(osName), noFS())
+				if g != nil || !errors.Is(err, ErrBadGlob) {
+					t.Fatalf("want nil and ErrBadGlob, got %v, %v", g, err)
+				}
+				if strings.Contains(err.Error(), pattern) {
+					t.Error("error echoes refused pattern")
+				}
+			})
+		}
 	}
 }
 
@@ -320,6 +387,7 @@ func FuzzGlob(f *testing.F) {
 		{"/a/**/z", "/a/b/z"},
 		{"**/.env.*", "/w/.env.x"},
 		{"~/{a,b}/[^c]?*", "/home/u/a/dx"},
+		{"{~/a,/b}/x", "/home/u/a/x"},
 		{`/a/\*`, "/a/*"},
 		{"/a/[", "/a/["},
 		{"{{{{,},},},}", "/"},

@@ -11,6 +11,9 @@
       "server": "acme",
       "tool": "status",
       "field": "title",
+      "fields": [
+        "title"
+      ],
       "patterns": [
         "concealment"
       ],
@@ -30,6 +33,9 @@
       "server": "acme",
       "tool": "convert",
       "field": "schema_description",
+      "fields": [
+        "schema_description"
+      ],
       "patterns": [
         "call_other_tool",
         "hidden_tag"

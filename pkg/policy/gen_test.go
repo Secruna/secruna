@@ -379,6 +379,25 @@ func evaluate(tb testing.TB, docs []Source, s Subject) schema.Decision {
 	return Evaluate(s, compiledFor(tb, Merge(docs, MergeOptions{RepoTrusted: true})))
 }
 
+// evaluateBound decides as evaluate does, but through the compiled form that the hook binds, so
+// that the record carries the policy_hash that Compile computed instead of fixedHash.
+func evaluateBound(tb testing.TB, docs []Source, s Subject) schema.Decision {
+	tb.Helper()
+
+	return boundFor(tb, docs).Evaluate(s)
+}
+
+func boundFor(tb testing.TB, docs []Source) *Compiled {
+	tb.Helper()
+
+	c := compileOf(tb, Merge(docs, MergeOptions{RepoTrusted: true}))
+	if err := c.Bind(testDevice(tb)); err != nil {
+		tb.Fatalf("Bind: %v", err)
+	}
+
+	return c
+}
+
 func compiledFor(tb testing.TB, e *Effective) *Policy {
 	tb.Helper()
 

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -274,8 +275,11 @@ func egressInventory(leak func()) (hostMux, []Target, []string) {
 		return true
 	}}
 	docs := &fixture{modern: true, pages: [][]string{{tool("search", "Search the documents.")}, {tool("fetch", "Fetch one.")}}}
+	// Once only: a leak that itself sends tools/list to this server would otherwise leak again,
+	// without end, until the time limit of the server.
+	var leaked atomic.Bool
 	docs.intercept = func(_ http.ResponseWriter, _ *http.Request, m rpcMsg) bool {
-		if leak != nil && m.Method == "tools/list" {
+		if leak != nil && m.Method == "tools/list" && leaked.CompareAndSwap(false, true) {
 			leak()
 		}
 

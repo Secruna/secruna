@@ -6,6 +6,7 @@ package rules_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/mcpid"
 )
 
@@ -159,5 +161,39 @@ func TestRecordedToolsListRefused(t *testing.T) {
 				t.Errorf("error %q echoes the input", err)
 			}
 		})
+	}
+}
+
+// TestToolDescriptionRulesCleanCases: SCN-510 and SCN-512 each have at least
+// ruletest.MinCases true-negative cases in which the rule runs and finds
+// nothing. A case that expects a not_assessed record is not one of them: "not
+// assessed" is no evidence of precision. TestRules runs the cases.
+func TestToolDescriptionRulesCleanCases(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.All() // both rules are of a later release than the build's
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+	for _, id := range []string{"SCN-510", "SCN-512"} {
+		i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == id })
+		if i < 0 {
+			t.Errorf("%s is not a built-in rule", id)
+			continue
+		}
+		clean := 0
+		for _, tc := range set[i].Tests {
+			notAssessed, err := ruletest.NewCase(rulesDir, set[i], tc).ExpectsNotAssessed()
+			if err != nil {
+				t.Errorf("%s/%s: %v", id, tc.Case, err)
+				continue
+			}
+			if tc.Kind == ruletest.KindTrueNegative && !notAssessed {
+				clean++
+			}
+		}
+		if clean < ruletest.MinCases {
+			t.Errorf("%s has %d true-negative cases that assess the rule, want at least %d", id, clean, ruletest.MinCases)
+		}
 	}
 }

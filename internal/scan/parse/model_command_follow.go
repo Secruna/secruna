@@ -32,17 +32,22 @@ const reasonUnresolvedPath = "script_path_unresolved"
 // program token (scan-engine §3.4).
 var scriptInterpreters = []string{"sh", "bash", "node", "python", "python3", "deno", "bun"} //nolint:gochecknoglobals // immutable data list
 
-// rootPrefixes are expansions that name the unit root in hook and workflow
-// commands; a token that starts with one is resolved from the root.
-var rootPrefixes = []string{ //nolint:gochecknoglobals // immutable data list
-	"$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/",
+// rootDirs are the expansions that name the unit root in hook, workflow and
+// MCP commands and directories; a path below one is resolved from the root.
+var rootDirs = []string{ //nolint:gochecknoglobals // immutable data list
+	"$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}", "$GITHUB_WORKSPACE", "${GITHUB_WORKSPACE}",
+	"${{ github.workspace }}", "${{github.workspace}}", "${workspaceFolder}",
 }
 
 // programToken returns the program token of producer rule 2: the first
-// argument that is not an option after a skipped interpreter (none when an
-// option makes it run inline code), else the program itself when it is a
-// path. "" means the command runs no script file.
+// argument that is not an option, or the value of one, after a skipped
+// interpreter (none when an option makes it run inline code or standard
+// input), the file that source or . reads, else the program itself when it is
+// a path. "" means the command runs no script file.
 func programToken(seg classify.Segment) string {
+	if seg.Program == "source" || seg.Program == "." {
+		return sourcedFile(seg.Args)
+	}
 	base := programBase(seg.Program)
 	if !slices.Contains(scriptInterpreters, base) {
 		if strings.Contains(seg.Program, "/") {
@@ -50,12 +55,23 @@ func programToken(seg classify.Segment) string {
 		}
 		return ""
 	}
-	for i, a := range seg.Args {
+	shell := base == "sh" || base == "bash"
+	for i := 0; i < len(seg.Args); i++ {
+		a := seg.Args[i]
 		switch {
-		case interpreterInline(base, a):
+		case a == "--" || a == "-" && shell:
+			return firstWord(seg.Args[i+1:])
+		case a == "-":
+			return "" // the program is read from standard input
+		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") && shell:
+			inline, values := interpreterOption(base, a)
+			if inline {
+				return ""
+			}
+			i += values
+		case base == "deno" && a == "eval":
 			return ""
-		case strings.HasPrefix(a, "-"):
-		case i == 0 && a == "run" && (base == "deno" || base == "bun"):
+		case a == "run" && (base == "deno" || base == "bun") && !slices.Contains(seg.Args[:i], "run"):
 		default:
 			return a
 		}
@@ -63,30 +79,86 @@ func programToken(seg classify.Segment) string {
 	return ""
 }
 
-// interpreterInline distinguishes interpreter-specific code/module options
-// from file options: shell -e, -m and -p still permit a script operand.
-func interpreterInline(base, arg string) bool {
+// sourcedFile is the file operand of source or .; an option other than --
+// gives none, since it can change where the file is looked up.
+func sourcedFile(args []string) string {
+	first := firstWord(args)
+	switch {
+	case first == "--":
+		return firstWord(args[1:])
+	case strings.HasPrefix(first, "-"):
+		return ""
+	}
+	return first
+}
+
+// firstWord is the first of words, "" when there is none.
+func firstWord(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	return words[0]
+}
+
+// interpreterOption reads one option word of an interpreter: inline is true
+// when the interpreter then runs code, a module or standard input instead of
+// a file, and values is the number of following words the option takes. An
+// option that is not listed takes none.
+func interpreterOption(base, arg string) (inline bool, values int) {
+	name, _, attached := strings.Cut(arg, "=")
+	takes := func(names ...string) int {
+		if !attached && slices.Contains(names, name) {
+			return 1
+		}
+		return 0
+	}
 	switch base {
 	case "sh", "bash":
-		// Shell short options may be grouped, e.g. -ec.
-		return strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "c")
+		if strings.HasPrefix(arg, "--") {
+			return false, takes("--rcfile", "--init-file")
+		}
+		// Short options may be grouped, e.g. -ec or -euo pipefail; each o and
+		// O takes a word.
+		return arg[0] == '-' && strings.ContainsAny(arg, "cs"), strings.Count(arg, "o") + strings.Count(arg, "O")
 	case "python", "python3":
-		return arg == "-c" || arg == "-m"
-	case "node", "bun":
-		return arg == "-e" || arg == "-p" || arg == "--eval" || arg == "--print"
+		if strings.HasPrefix(arg, "--") {
+			return false, takes("--check-hash-based-pycs")
+		}
+		// Short options may be grouped, e.g. -uc; W and X take the rest of
+		// the word or the next one.
+		if i := strings.IndexAny(arg, "cmWX"); i > 0 {
+			if arg[i] == 'c' || arg[i] == 'm' {
+				return true, 0
+			}
+			if i == len(arg)-1 {
+				return false, 1
+			}
+		}
+		return false, 0
 	case "deno":
-		return arg == "eval"
+		return false, takes("-c", "--config", "--import-map", "--cert", "--location", "--seed", "--ext", "-L",
+			"--log-level", "--preload")
 	}
-	return false
+	// node and bun.
+	if slices.Contains([]string{"-e", "-p", "-pe", "--eval", "--print"}, name) {
+		return true, 0
+	}
+	values = takes("-r", "--require", "--import", "--env-file")
+	if base == "bun" {
+		return false, values + takes("--preload", "-d", "--define", "-l", "--loader", "--tsconfig-override")
+	}
+	return false, values + takes("--loader", "--experimental-loader", "-C", "--conditions", "--env-file-if-exists",
+		"--input-type", "--title", "--disable-warning", "--unhandled-rejections", "--dns-result-order",
+		"--icu-data-dir", "--openssl-config", "--redirect-warnings", "--watch-path")
 }
 
 // runsTrackedScript applies producer rule 2 to a command: it returns
 // runs_tracked_script and the unit-relative script path ("" when the command
 // runs no script inside the unit root). The path resolves from s.dir; an
 // absolute or home path, or one that leaves the root, is outside (false).
-// Unknown when the command does not parse, the path holds an unresolved
-// expansion, or the index is unknown (no index, a user unit, an index that
-// cannot answer).
+// Unknown when the command does not parse, the path or the directory it
+// resolves from holds an unresolved expansion, or the index is unknown (no
+// index, a user unit, an index that cannot answer).
 func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 	l := model.Loc{Line: s.line}
 	no := model.NewBool(false, l)
@@ -101,8 +173,8 @@ func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 	if tok == "" {
 		return no, ""
 	}
-	for _, pre := range rootPrefixes {
-		if rest, ok := strings.CutPrefix(tok, pre); ok {
+	for _, root := range rootDirs {
+		if rest, ok := strings.CutPrefix(tok, root+"/"); ok {
 			tok, dir = rest, ""
 			break
 		}
@@ -112,9 +184,11 @@ func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 		return model.NewUnknown(reasonUnresolvedPath, l), ""
 	case path.IsAbs(tok) || strings.HasPrefix(tok, "~") || strings.Contains(tok, `\`):
 		return no, ""
+	case dir == unknownDir:
+		return model.NewUnknown(reasonUnresolvedPath, l), ""
 	}
-	p := path.Clean(path.Join(dir, tok))
-	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+	p := path.Join(dir, tok)
+	if p == "." || p == ".." || path.IsAbs(p) || strings.HasPrefix(p, "../") {
 		return no, ""
 	}
 	for _, f := range u.Files {
@@ -141,14 +215,19 @@ func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 // A script that cannot be read or is larger than MaxFollowBytes yields no
 // node and an Unparsed record naming command. A script is followed once per
 // unit, linked to its first invoker; later invokers name it by script_path.
-// Past MaxFollowScripts distinct scripts, a script is not read and is
-// recorded unparsed.
+// Past MaxFollowScripts distinct scripts, or when the parse budget has ended,
+// a script is not read and is recorded unparsed.
 func (p *commandProducer) follow(inv model.Node, s cmdSource, script string) {
 	if p.followed[script] {
 		return
 	}
 	p.followed[script] = true
 	if p.in.ReadFile == nil || len(p.followed) > MaxFollowScripts {
+		p.unparsed(script)
+		return
+	}
+	if p.ctx.Err() != nil {
+		p.out.Diagnostics = append(p.out.Diagnostics, lineTimeout(Location{Unit: p.u.ID, Path: script}))
 		p.unparsed(script)
 		return
 	}
@@ -177,7 +256,7 @@ func (p *commandProducer) follow(inv model.Node, s cmdSource, script string) {
 		Kind: KindCommand, Unit: p.u.ID, File: script, Scope: inv.Scope, Client: inv.Client,
 		GitTracked: model.NewBool(true, none),
 	}
-	p.emitShell(common, doc, cmdFollowed, "", by)
+	p.emitShell(common, doc, cmdFollowed, s.dir, by)
 }
 
 // firstLines returns the first n lines of text.

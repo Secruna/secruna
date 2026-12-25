@@ -53,7 +53,7 @@ func (c *strictControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		c.mu.Lock()
 		c.reports = append(c.reports, report)
 		c.mu.Unlock()
-		return respond(200, []byte(`{}`))
+		return respond(200, []byte(stateAnswer))
 	case "/v1/device/events":
 	default:
 		return respond(404, []byte(`{"code":"not_found"}`))

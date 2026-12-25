@@ -37,6 +37,3 @@ secruna guard pause --end
 - Any layer can forbid pausing with `settings.allow_pause: false`. With `settings.pause_cooldown: true`, a new pause
   is refused within 10 minutes of the end of the last one.
 - On an enrolled device, Control receives the pause at once and notifies the organisation's administrators.
-
-This build does not yet offer `secruna guard except` or `secruna guard pause` on the command line. Exceptions
-written by hand in a policy document are evaluated.

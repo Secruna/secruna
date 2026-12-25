@@ -49,3 +49,44 @@ rules:
 		})
 	}
 }
+
+// TestUnguardedEnvironmentWired: SEC-38. The hook itself, not only the conformance vectors, blocks an agent client
+// started with the environment equivalent of an unguarded flag, in each form an assignment takes. The same clients
+// without the variable are not matched by the rule, so it is the assignment that blocks.
+func TestUnguardedEnvironmentWired(t *testing.T) {
+	f := reuseCaseInstall(t, "enforce")
+	f.write("policy.yaml", []byte(`version: 1
+name: acme
+mode: enforce
+rules:
+  - {id: allow-shell, when: {kind: shell}, then: auto, reason: "Local shell"}
+`))
+	const rule = "builtin/unguarded-agent"
+	for _, tc := range []struct {
+		command string
+		blocked bool
+	}{
+		{"CLAUDE_CODE_SIMPLE=1 claude -p x", true},
+		{"env CODEX_HOME=/tmp/c codex exec x", true},
+		{"export CURSOR_CONFIG_DIR=/tmp/c; cursor-agent -p x", true},
+		{"claude -p x", false},
+		{"codex exec x", false},
+		{"cursor-agent -p x", false},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			before := len(f.records("guard.decision"))
+			out := f.run("", f.payload(tc.command))
+			if tc.blocked {
+				denyReason(t, out)
+			}
+			records := f.records("guard.decision")
+			if len(records) != before+1 {
+				t.Fatalf("got %d decisions, want %d", len(records), before+1)
+			}
+			got := records[before]
+			if hit := got["decision"] == "blocked" && got["rule_id"] == rule; hit != tc.blocked {
+				t.Errorf("decision=%v rule=%v, want blocked by %s: %v", got["decision"], got["rule_id"], rule, tc.blocked)
+			}
+		})
+	}
+}

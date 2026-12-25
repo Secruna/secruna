@@ -11,6 +11,9 @@
       "server": "acme",
       "tool": "add",
       "field": "description",
+      "fields": [
+        "description"
+      ],
       "patterns": [
         "concealment",
         "credential_path",

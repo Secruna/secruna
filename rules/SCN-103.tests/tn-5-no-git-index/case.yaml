@@ -1,0 +1,2 @@
+description: no readable git index (no tree.git-index.yaml), so whether settings.local.json is tracked is unknown
+expected_not_assessed: ["SCN-103 .claude/settings.local.json: rule_skipped"]

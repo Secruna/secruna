@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"go.yaml.in/yaml/v3"
 )
 
 // Rule R3 and the no-network rule for the Guard packages (NFR-3.2; the import rules and the Guard
@@ -23,6 +26,9 @@ import (
 // workTree is the root of the work tree, seen from this package.
 const workTree = "../.."
 
+// modulePath is the module of the work tree and of the fixtures.
+const modulePath = "github.com/secruna/secruna"
+
 // guardPackages are the Guard packages (pkg/policy, action, classify, chain, event, sign) and the three of the
 // Guard classification (action, classify, secrets).
 func guardPackages() []string {
@@ -31,10 +37,16 @@ func guardPackages() []string {
 
 // lintBase is a clean module: every Guard package and an internal package, with what the rules must not flag.
 // pkg/policy imports net/url, which does not import net; pkg/classify has a method named init; internal/ reads the
-// clock, which only pkg/* may not.
+// clock, which only pkg/* may not; a test file of pkg/sign imports net and net/http, which only non-test files may not.
+// The module golang.org/x/net is a local stand-in under xnet/, so that the fixture resolves it offline.
 func lintBase() map[string]string {
 	files := map[string]string{
-		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n",
+		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n\nrequire golang.org/x/net v0.0.0\n\n" +
+			"replace golang.org/x/net => ./xnet\n",
+		"xnet/go.mod":      "module golang.org/x/net\n\ngo 1.27.0\n",
+		"xnet/html/doc.go": "// Package html is a fixture.\npackage html\n",
+		"pkg/sign/net_test.go": "package sign\n\nimport (\n\t_ \"net\"      // fixture: allowed in a test file\n" +
+			"\t_ \"net/http\" // fixture: allowed in a test file\n)\n",
 		"internal/platform/paths/paths.go": "// Package paths is a fixture.\npackage paths\n\nimport \"time\"\n\n" +
 			"// Stamp returns the current time.\nfunc Stamp() int64 { return time.Now().Unix() }\n",
 		"pkg/policy/host.go": "package policy\n\nimport \"net/url\"\n\n// Host returns the host of u.\n" +
@@ -67,6 +79,7 @@ func violations() []violation {
 		r3      = "is not allowed from list 'r3-pkg-is-pure': R3: pkg/* imports no "
 		network = "is not allowed from list 'r3-guard-packages-no-network': R3 (NFR-3.2): the Guard packages import no network package"
 		inits   = "don't use `init` function (gochecknoinits)"
+		globals = "work is a global variable (gochecknoglobals)"
 		clock   = "use of `time.Now` forbidden because \"pkg: time is passed in, never read from the clock\" (forbidigo)"
 	)
 
@@ -84,21 +97,49 @@ func violations() []violation {
 		{"pkg/classify/rpc.go", blankImport("classify", "net/rpc/jsonrpc"), []string{"import 'net/rpc/jsonrpc' " + network}},
 		{"pkg/action/mail.go", blankImport("action", "net/mail"), []string{"import 'net/mail' " + network}},
 		{"pkg/policy/syslog.go", blankImport("policy", "log/syslog"), []string{"import 'log/syslog' " + network}},
+		{"pkg/chain/textproto.go", blankImport("chain", "net/textproto"), []string{"import 'net/textproto' " + network}},
+		{"pkg/event/expvar.go", blankImport("event", "expvar"), []string{"import 'expvar' " + network}},
+		{"pkg/secrets/multipart.go", blankImport("secrets", "mime/multipart"), []string{"import 'mime/multipart' " + network}},
+		{"pkg/classify/html.go", blankImport("classify", "golang.org/x/net/html"), []string{"import 'golang.org/x/net/html' " + network}},
 		{
 			"pkg/policy/clock.go", "package policy\n\nimport \"time\"\n\n// Now reads the clock.\nfunc Now() time.Time { return time.Now() }\n",
 			[]string{clock},
 		},
+		{"pkg/classify/init_test.go", "package classify_test\n\nfunc init() {}\n", []string{inits}},
 	}
 
 	for _, p := range guardPackages() {
 		vs = append(vs, violation{"pkg/" + p + "/net.go", blankImport(p, "net"), []string{"import 'net' " + network}})
 	}
 
-	for _, p := range []string{"action", "classify", "secrets"} { // Guard classification rule 2: no init
-		vs = append(vs, violation{"pkg/" + p + "/init.go", "package " + p + "\n\nfunc init() {}\n", []string{inits}})
+	for _, p := range []string{"action", "classify", "secrets"} { // Guard classification rule 2: no work at start-up
+		vs = append(vs,
+			violation{"pkg/" + p + "/init.go", "package " + p + "\n\nfunc init() {}\n", []string{inits}},
+			violation{
+				"pkg/" + p + "/global.go",
+				"package " + p + "\n\nvar work = compute()\n\nfunc compute() int { return len(\"fixture\") }\n\n" +
+					"// Work is a fixture.\nfunc Work() int { return work }\n",
+				[]string{globals},
+			})
 	}
 
 	return vs
+}
+
+// writeTree writes the files into a new directory and returns it.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte(files[name]), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
 }
 
 // lint writes the files and the configuration into a new directory and runs the pinned golangci-lint there, offline;
@@ -113,16 +154,9 @@ func lint(t *testing.T, config string, files map[string]string) (int, string) {
 		t.Fatal(err)
 	}
 
-	dir := t.TempDir()
 	files = maps.Clone(files)
 	files[".golangci.yaml"] = config
-
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte(files[name]), 0o600)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := writeTree(t, files)
 
 	var out bytes.Buffer
 
@@ -192,7 +226,7 @@ func TestLintBaseIsClean(t *testing.T) {
 
 // TestLintRejectsGuardPackagesThatImportNetworkOrDeclareInit rejects an import
 // of net/http, os/exec, database/sql or internal/* into pkg/* (R3), of a network package into a Guard package, an
-// init function in pkg/action, pkg/classify or pkg/secrets, and a call of time.Now in pkg/*, each named with its file.
+// init function or a computed package-level variable in pkg/action, pkg/classify or pkg/secrets, and a call of time.Now in pkg/*, each named with its file.
 func TestLintRejectsGuardPackagesThatImportNetworkOrDeclareInit(t *testing.T) {
 	t.Parallel()
 
@@ -212,13 +246,14 @@ func TestLintRejectsGuardPackagesThatImportNetworkOrDeclareInit(t *testing.T) {
 	}
 }
 
-// broken returns the configuration with depguard and gochecknoinits switched off and the time.Now ban renamed.
+// broken returns the configuration with depguard, gochecknoinits and gochecknoglobals switched off and the time.Now ban renamed.
 func broken(t *testing.T, config string) string {
 	t.Helper()
 
 	for _, edit := range [][2]string{
 		{"\n    - depguard\n", "\n"},
 		{"\n    - gochecknoinits\n", "\n"},
+		{"\n    - gochecknoglobals\n", "\n"},
 		{"pattern: ^time\\.Now$", "pattern: ^time\\.Never$"},
 	} {
 		if !strings.Contains(config, edit[0]) {
@@ -231,7 +266,7 @@ func broken(t *testing.T, config string) string {
 	return config
 }
 
-// TestLintNegativeControlBrokenConfigCatchesNothing is the test of the test: with the three rules switched off, the
+// TestLintNegativeControlBrokenConfigCatchesNothing is the test of the test: with the four rules switched off, the
 // same tree yields none of the findings, so each one comes from its rule and not from another linter.
 func TestLintNegativeControlBrokenConfigCatchesNothing(t *testing.T) {
 	t.Parallel()
@@ -246,5 +281,218 @@ func TestLintNegativeControlBrokenConfigCatchesNothing(t *testing.T) {
 
 	if strings.Contains(out, "typecheck") {
 		t.Errorf("the fixture does not compile, so no linter saw it:\n%s", out)
+	}
+}
+
+// guardRule is the depguard rule of .golangci.yaml that bans network packages from the Guard packages.
+const guardRule = "r3-guard-packages-no-network"
+
+// depguardRule is the part of a depguard rule that the tests read.
+type depguardRule struct {
+	Files []string `yaml:"files"`
+	Deny  []struct {
+		Pkg string `yaml:"pkg"`
+	} `yaml:"deny"`
+}
+
+// depguardRules returns the depguard rules of a configuration by name.
+func depguardRules(t *testing.T, config string) map[string]depguardRule {
+	t.Helper()
+
+	var parsed struct {
+		Linters struct {
+			Settings struct {
+				Depguard struct {
+					Rules map[string]depguardRule `yaml:"rules"`
+				} `yaml:"depguard"`
+			} `yaml:"settings"`
+		} `yaml:"linters"`
+	}
+
+	if err := yaml.Unmarshal([]byte(config), &parsed); err != nil {
+		t.Fatalf(".golangci.yaml: %v", err)
+	}
+
+	return parsed.Linters.Settings.Depguard.Rules
+}
+
+// TestGuardRuleNamesEveryGuardPackage compares the files entries of the no-network rule with the Guard packages.
+// TestGuardPackagesReachNoNetworkPackage proves that those packages exist, so a renamed package fails one of the two.
+func TestGuardRuleNamesEveryGuardPackage(t *testing.T) {
+	t.Parallel()
+
+	want := []string{"!$test"}
+	for _, p := range guardPackages() {
+		want = append(want, "**/pkg/"+p+"/**")
+	}
+
+	diff := func(config string) string {
+		return cmp.Diff(want, slices.Sorted(slices.Values(depguardRules(t, config)[guardRule].Files)))
+	}
+
+	if d := diff(config(t)); d != "" {
+		t.Errorf("files of %s (-want +got):\n%s", guardRule, d)
+	}
+
+	if diff(strings.Replace(config(t), "**/pkg/classify/**", "**/pkg/classifier/**", 1)) == "" {
+		t.Error("negative control: a renamed entry is not noticed")
+	}
+}
+
+// platforms are the operating systems whose import graphs the tests load.
+func platforms() []string { return []string{"darwin", "linux", "windows"} }
+
+// dependencies returns, for each package that matches pattern in dir and has a non-test Go file, every package it
+// reaches. It runs offline; a go list that fails or lists nothing fails the test.
+func dependencies(t *testing.T, dir, goos, pattern string) map[string][]string {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-f",
+		"{{if .GoFiles}}{{.ImportPath}}{{range .Deps}} {{.}}{{end}}{{end}}", pattern)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off",
+		"GOFLAGS=-mod=readonly")
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list %s on %s: %v\n%s", pattern, goos, err, stderr.String())
+	}
+
+	deps := map[string][]string{}
+
+	for line := range strings.Lines(stdout.String()) {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			deps[fields[0]] = fields[1:]
+		}
+	}
+
+	if len(deps) == 0 {
+		t.Fatalf("go list %s on %s lists no package", pattern, goos)
+	}
+
+	return deps
+}
+
+// guardProblems names each Guard package that is missing from the module in dir, and each package at or below one
+// that reaches net or golang.org/x/net, directly or through any other package.
+func guardProblems(t *testing.T, dir, goos string) []string {
+	t.Helper()
+
+	var problems []string
+
+	deps := dependencies(t, dir, goos, "./pkg/...")
+
+	for _, p := range guardPackages() {
+		base := modulePath + "/pkg/" + p
+		if _, ok := deps[base]; !ok {
+			problems = append(problems, "pkg/"+p+" is missing")
+		}
+
+		for _, id := range slices.Sorted(maps.Keys(deps)) {
+			if id != base && !strings.HasPrefix(id, base+"/") {
+				continue
+			}
+
+			for _, dep := range deps[id] {
+				if dep == "net" || strings.HasPrefix(dep+"/", "golang.org/x/net/") {
+					problems = append(problems, strings.TrimPrefix(id, modulePath+"/")+" reaches "+dep)
+				}
+			}
+		}
+	}
+
+	return problems
+}
+
+// TestGuardPackagesReachNoNetworkPackage closes what depguard, which sees direct imports only, leaves open: no Guard
+// package of the work tree reaches a network package through another package, and every Guard package exists.
+func TestGuardPackagesReachNoNetworkPackage(t *testing.T) {
+	t.Parallel()
+
+	for _, goos := range platforms() {
+		if problems := guardProblems(t, workTree, goos); len(problems) > 0 {
+			t.Errorf("on %s:\n%s", goos, strings.Join(problems, "\n"))
+		}
+	}
+}
+
+// TestGuardProblemsNegativeControl is the test of the test: a route through pkg/canon, a route in a subpackage and a
+// renamed Guard package are each reported, and the clean base is not.
+func TestGuardProblemsNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	files := lintBase()
+	if problems := guardProblems(t, writeTree(t, files), "linux"); len(problems) > 0 {
+		t.Errorf("the clean base has problems: %q", problems)
+	}
+
+	files["pkg/canon/canon.go"] = blankImport("canon", "net")
+	files["pkg/action/route.go"] = blankImport("action", modulePath+"/pkg/canon")
+	files["pkg/sign/keysets/keysets.go"] = blankImport("keysets", "golang.org/x/net/html")
+	files["pkg/chainlink/doc.go"] = "// Package chainlink is a fixture.\npackage chainlink\n"
+	delete(files, "pkg/chain/doc.go")
+
+	want := []string{
+		"pkg/action reaches net",
+		"pkg/chain is missing",
+		"pkg/sign/keysets reaches golang.org/x/net/html",
+	}
+	if diff := cmp.Diff(want, guardProblems(t, writeTree(t, files), "linux")); diff != "" {
+		t.Errorf("problems (-want +got):\n%s", diff)
+	}
+}
+
+// undenied returns the packages of the standard library that reach net on goos and that no entry of deny matches. An
+// entry matches as in depguard: a prefix, or the whole path if it ends in "$". Internal and vendored packages, which
+// no other module can import, are left out.
+func undenied(t *testing.T, goos string, deny []string) []string {
+	t.Helper()
+
+	var open []string
+
+	for id, deps := range dependencies(t, workTree, goos, "std") {
+		if id != "net" && !slices.Contains(deps, "net") || strings.HasPrefix(id, "vendor/") ||
+			slices.Contains(strings.Split(id, "/"), "internal") {
+			continue
+		}
+
+		if !slices.ContainsFunc(deny, func(entry string) bool {
+			exact, whole := strings.CutSuffix(entry, "$")
+
+			return whole && id == exact || !whole && strings.HasPrefix(id, entry)
+		}) {
+			open = append(open, id)
+		}
+	}
+
+	slices.Sort(open)
+
+	return open
+}
+
+// TestGuardRuleDeniesEveryStandardNetworkPackage recomputes the list of the configuration from the toolchain in use,
+// so that a package that a later Go release adds, or that starts to import net, fails here.
+func TestGuardRuleDeniesEveryStandardNetworkPackage(t *testing.T) {
+	t.Parallel()
+
+	var deny []string
+
+	rules := depguardRules(t, config(t))
+	for _, name := range []string{"r3-pkg-is-pure", guardRule} {
+		for _, d := range rules[name].Deny {
+			deny = append(deny, d.Pkg)
+		}
+	}
+
+	for _, goos := range platforms() {
+		if open := undenied(t, goos, deny); len(open) > 0 {
+			t.Errorf("on %s the configuration does not deny %q", goos, open)
+		}
+	}
+
+	without := slices.DeleteFunc(slices.Clone(deny), func(entry string) bool { return entry == "expvar$" })
+	if diff := cmp.Diff([]string{"expvar"}, undenied(t, "linux", without)); diff != "" {
+		t.Errorf("negative control: the list without expvar (-want +got):\n%s", diff)
 	}
 }

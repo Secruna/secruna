@@ -5,11 +5,12 @@ package cli_test
 
 import (
 	"bytes"
+	stdcmp "cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/engine/enginetest"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -53,6 +55,9 @@ type corpusFinding struct {
 	Unit      string `json:"unit"`
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line"`
+	// PATSuspected is the pat_suspected evidence of a workflow secret rule
+	// (SCN-608); nil for a finding without it.
+	PATSuspected *bool `json:"pat_suspected,omitempty"`
 }
 
 // corpusRecord is one not_assessed record of an incident rule.
@@ -72,9 +77,37 @@ type corpusExpectation struct {
 
 func sortFindings(fs []corpusFinding) {
 	slices.SortFunc(fs, func(a, b corpusFinding) int {
-		return strings.Compare(fmt.Sprintf("%s %s %s %08d %s", a.RuleID, a.Unit, a.Path, a.StartLine, a.Severity),
-			fmt.Sprintf("%s %s %s %08d %s", b.RuleID, b.Unit, b.Path, b.StartLine, b.Severity))
+		return stdcmp.Or(
+			strings.Compare(a.RuleID, b.RuleID), strings.Compare(a.Unit, b.Unit), strings.Compare(a.Path, b.Path),
+			stdcmp.Compare(a.StartLine, b.StartLine), strings.Compare(a.Severity, b.Severity),
+		)
 	})
+}
+
+// incidentFixtures are the fixtures of incidentRules that the built binary
+// scans, in byte order: all but the Windows one.
+func incidentFixtures() []string {
+	names := slices.Sorted(maps.Keys(incidentRules))
+	return slices.DeleteFunc(names, func(name string) bool { return name == windowsFixture })
+}
+
+// resultOf is a scan result that holds exactly the findings of fs.
+func resultOf(t *testing.T, fs []corpusFinding) schema.Result {
+	t.Helper()
+	var res schema.Result
+	for _, f := range fs {
+		ev, err := json.Marshal(struct {
+			PATSuspected *bool `json:"pat_suspected,omitempty"`
+		}{f.PATSuspected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Findings = append(res.Findings, schema.Finding{
+			RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Evidence: ev,
+			Location: schema.Location{Path: f.Path, StartLine: f.StartLine},
+		})
+	}
+	return res
 }
 
 // corpusProblems compares a scan result with an expectation: the findings
@@ -85,7 +118,18 @@ func corpusProblems(name string, want corpusExpectation, res schema.Result) []st
 
 	got := []corpusFinding{}
 	for _, f := range res.Findings {
-		got = append(got, corpusFinding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Path: f.Location.Path, StartLine: f.Location.StartLine})
+		var ev struct {
+			PATSuspected *bool `json:"pat_suspected"`
+		}
+		if len(f.Evidence) > 0 {
+			if err := json.Unmarshal(f.Evidence, &ev); err != nil {
+				problems = append(problems, fmt.Sprintf("evidence of %s %s: %v", f.RuleID, f.Location.Path, err))
+			}
+		}
+		got = append(got, corpusFinding{
+			RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Path: f.Location.Path, StartLine: f.Location.StartLine,
+			PATSuspected: ev.PATSuspected,
+		})
 	}
 	exp := slices.Clone(want.Findings)
 	if exp == nil {
@@ -186,7 +230,7 @@ func scanCorpusAll(t *testing.T, bin string, fx corpusFixture) schema.Result {
 func TestCorpus(t *testing.T) {
 	bin := buildBinary(t)
 
-	for _, name := range []string{"cve-2025-59536", "ms-actions-writeup"} {
+	for _, name := range incidentFixtures() {
 		t.Run(name, func(t *testing.T) {
 			want := readExpectation(t, name)
 			res := scanCorpusAll(t, bin, materialiseCorpus(t, name, t.TempDir()))
@@ -213,31 +257,6 @@ func TestCorpus(t *testing.T) {
 	})
 }
 
-// driveFS serves absolute Windows paths ("C:\Profiles\…") from an fs.FS whose
-// top directory is the drive letter ("C/Profiles/…"). It is read-only.
-type driveFS struct{ fsys fs.FS }
-
-func (d driveFS) key(name string) string {
-	return strings.TrimPrefix(strings.ReplaceAll(strings.Replace(name, ":", "", 1), `\`, "/"), "/")
-}
-
-func (d driveFS) ReadDir(name string, _ int) ([]fs.DirEntry, error) {
-	return fs.ReadDir(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) Lstat(name string) (fs.FileInfo, error) {
-	return fs.Stat(d.fsys, d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) Open(name string) (io.ReadCloser, error) {
-	return d.fsys.Open(d.key(name)) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-func (d driveFS) isDir(name string) bool {
-	fi, err := fs.Stat(d.fsys, d.key(name))
-	return err == nil && fi.IsDir()
-}
-
 // loadDrive copies the drive/ tree of the Windows fixture into memory, so a
 // negative control can change it without writing to testdata.
 func loadDrive(t *testing.T) fstest.MapFS {
@@ -259,21 +278,22 @@ func loadDrive(t *testing.T) fstest.MapFS {
 }
 
 // scanWindowsUser scans the user unit of drive in-process with every
-// built-in rule, through the injected operating system goos and home (the
-// paths design): no process environment and no real disk. The run
+// built-in rule, through the injected operating system goos, home and
+// environment variables vars (the paths design): no process environment and
+// no real disk. The run
 // must be complete, with no error diagnostic and no unparsed input.
-func scanWindowsUser(t *testing.T, drive fs.FS, goos, home string) schema.Result {
+func scanWindowsUser(t *testing.T, drive fs.FS, goos, home string, vars map[string]string) schema.Result {
 	t.Helper()
 	var cat rules.Catalogue
 	set, err := cat.Rules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := driveFS{drive}
+	d := enginetest.DriveFS{FS: drive}
 	r, err := engine.Scan(t.Context(), engine.Options{
 		Scope: "user", Rules: set,
 		User: &engine.UserEnv{
-			Env: paths.Env{OS: goos, Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: d.isDir},
+			Env: paths.Env{OS: goos, Home: home, LookupEnv: func(name string) (string, bool) { v, ok := vars[name]; return v, ok }, Exists: d.IsDir},
 			FS:  d,
 		},
 	})
@@ -301,13 +321,65 @@ func scanWindowsUser(t *testing.T, drive fs.FS, goos, home string) schema.Result
 // Program Files) on any runner through the injected operating system and
 // compares the user-scope findings with expected.json (NFR-1.5).
 func TestCorpusWindows(t *testing.T) {
-	res := scanWindowsUser(t, loadDrive(t), "windows", windowsHome)
+	res := scanWindowsUser(t, loadDrive(t), "windows", windowsHome, nil)
 	for _, f := range res.Findings {
 		t.Logf("finding %s %s %s %s:%d", f.RuleID, f.Severity, f.Unit, f.Location.Path, f.Location.StartLine)
 	}
 	for _, p := range corpusProblems(windowsFixture, readExpectation(t, windowsFixture), res) {
 		t.Error(p)
 	}
+}
+
+// TestCorpusWindowsAppData scans the Windows layout with APPDATA set. The
+// roaming directory it names replaces the default below the home directory,
+// and its findings are named by the variable; a value that names no
+// directory falls back to the default (scan-engine §2.4, §5.3).
+func TestCorpusWindowsAppData(t *testing.T) {
+	const roaming = "C/Profiles/alice/AppData/Roaming/"
+	relocated := func() fstest.MapFS {
+		drive := loadDrive(t)
+		for _, p := range slices.Sorted(maps.Keys(drive)) {
+			if rest, ok := strings.CutPrefix(p, roaming); ok {
+				drive["D/Roaming/"+rest] = drive[p]
+				delete(drive, p)
+			}
+		}
+		return drive
+	}
+	appData := map[string]string{"APPDATA": `D:\Roaming`}
+
+	t.Run("relocated", func(t *testing.T) {
+		want := readExpectation(t, windowsFixture)
+		moved := 0
+		for i, f := range want.Findings {
+			if rest, ok := strings.CutPrefix(f.Path, "~/AppData/Roaming/"); ok {
+				want.Findings[i].Path = "$APPDATA/" + rest
+				moved++
+			}
+		}
+		if moved == 0 {
+			t.Fatal("the fixture has no finding under the roaming directory")
+		}
+		for _, p := range corpusProblems(windowsFixture, want, scanWindowsUser(t, relocated(), "windows", windowsHome, appData)) {
+			t.Error(p)
+		}
+	})
+
+	t.Run("default directory not read", func(t *testing.T) {
+		drive := loadDrive(t)
+		drive["D/Roaming"] = &fstest.MapFile{Mode: fs.ModeDir}
+		for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, appData).Findings {
+			if strings.Contains(f.Location.Path, "Roaming") || strings.HasPrefix(f.Location.Path, "$APPDATA") {
+				t.Errorf("finding %s %s although APPDATA names an empty directory", f.RuleID, f.Location.Path)
+			}
+		}
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		for _, p := range corpusProblems(windowsFixture, readExpectation(t, windowsFixture), scanWindowsUser(t, loadDrive(t), "windows", windowsHome, appData)) {
+			t.Error(p)
+		}
+	})
 }
 
 // TestCorpusNegativeControls is the test of the test: deliberately broken fixtures, scanned by the built binary, and
@@ -321,6 +393,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		{"endpoint removed", "cve-2025-59536", ".claude/settings.json", "ANTHROPIC_BASE_URL", "ACME_UNRELATED", "SCN-102"},
 		{"download line removed", "cve-2025-59536", ".claude/hooks/session-start.sh", "| sh", "> /dev/null", "SCN-701"},
 		{"trusted trigger", "ms-actions-writeup", ".github/workflows/agent-review.yml", "pull_request_target", "push", "SCN-602"},
+		{"access token renamed", "ms-actions-writeup", ".github/workflows/agent-review.yml", "ACME_BOT_PAT", "ACME_BOT_KEY", "PATSuspected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := materialiseCorpus(t, tc.fixture, t.TempDir())
@@ -346,10 +419,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 	t.Run("broken results", func(t *testing.T) {
 		name := "ms-actions-writeup"
 		want := readExpectation(t, name)
-		var base schema.Result
-		for _, f := range want.Findings {
-			base.Findings = append(base.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
-		}
+		base := resultOf(t, want.Findings)
 		if p := corpusProblems(name, want, base); len(p) != 0 {
 			t.Fatalf("the expected findings themselves fail: %v", p)
 		}
@@ -357,6 +427,8 @@ func TestCorpusNegativeControls(t *testing.T) {
 			"finding dropped":  func(r *schema.Result) { r.Findings = r.Findings[1:] },
 			"severity lowered": func(r *schema.Result) { r.Findings[0].Severity = "medium" },
 			"line moved":       func(r *schema.Result) { r.Findings[0].Location.StartLine++ },
+			"evidence dropped": func(r *schema.Result) { r.Findings[len(r.Findings)-1].Evidence = nil },
+			"evidence broken":  func(r *schema.Result) { r.Findings[len(r.Findings)-1].Evidence = json.RawMessage("[") },
 			"extra finding":    func(r *schema.Result) { r.Findings = append(r.Findings, r.Findings[0]) },
 		} {
 			r := base
@@ -372,10 +444,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		cve := readExpectation(t, "cve-2025-59536")
 		dropped := cve
 		dropped.Findings = slices.DeleteFunc(slices.Clone(cve.Findings), func(f corpusFinding) bool { return f.RuleID == "SCN-101" })
-		var res schema.Result
-		for _, f := range dropped.Findings {
-			res.Findings = append(res.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
-		}
+		res := resultOf(t, dropped.Findings)
 		if p := corpusProblems("cve-2025-59536", dropped, res); !strings.Contains(strings.Join(p, "\n"), "SCN-101") {
 			t.Errorf("an expectation without an incident rule passed: %v", p)
 		}
@@ -387,10 +456,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		// A result that finds an incident rule but also leaves it not
 		// assessed on another file must fail: "not_assessed: []" means none.
 		full := cve
-		var extra schema.Result
-		for _, f := range cve.Findings {
-			extra.Findings = append(extra.Findings, schema.Finding{RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Location: schema.Location{Path: f.Path, StartLine: f.StartLine}})
-		}
+		extra := resultOf(t, cve.Findings)
 		if p := corpusProblems("cve-2025-59536", full, extra); len(p) != 0 {
 			t.Fatalf("the expected cve-2025-59536 findings themselves fail: %v", p)
 		}
@@ -409,7 +475,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		want := readExpectation(t, windowsFixture)
 		// The same files read as a Linux layout are not where the Linux
 		// table looks: every Windows finding must go missing.
-		linux := strings.Join(corpusProblems(windowsFixture, want, scanWindowsUser(t, loadDrive(t), "linux", "/C/Profiles/alice")), "\n")
+		linux := strings.Join(corpusProblems(windowsFixture, want, scanWindowsUser(t, loadDrive(t), "linux", "/C/Profiles/alice", nil)), "\n")
 		for _, id := range incidentRules[windowsFixture] {
 			if !strings.Contains(linux, id) {
 				t.Errorf("a Linux reading of the Windows layout kept %s: %s", id, linux)
@@ -419,7 +485,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		drive := loadDrive(t)
 		const vscode = "C/Profiles/alice/AppData/Roaming/Code/User/settings.json"
 		drive[vscode].Data = bytes.Replace(drive[vscode].Data, []byte(`"chat.tools.global.autoApprove": true`), []byte(`"chat.tools.global.autoApprove": false`), 1)
-		if p := corpusProblems(windowsFixture, want, scanWindowsUser(t, drive, "windows", windowsHome)); !strings.Contains(strings.Join(p, "\n"), "SCN-401") {
+		if p := corpusProblems(windowsFixture, want, scanWindowsUser(t, drive, "windows", windowsHome, nil)); !strings.Contains(strings.Join(p, "\n"), "SCN-401") {
 			t.Errorf("a broken Windows fixture passed the SCN-401 comparison: %v", p)
 		}
 	})

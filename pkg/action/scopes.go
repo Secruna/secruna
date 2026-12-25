@@ -115,8 +115,10 @@ type scopeGlob struct {
 //
 // The home directory, every root and every variable value is normalised like a path, links
 // resolved (§4.2: the scope roots are resolved once per process), and must be absolute:
-// ctx.Cwd is not used. NewScopes fails with ErrBadScope when one of them is unresolved or the
-// operating system is unknown, and with ErrBadGlob for an invalid guard glob.
+// ctx.Cwd is not used. They are directories, so a glob character in them is text. NewScopes
+// fails with ErrBadScope when one of them is unresolved, when the operating system is unknown,
+// or when a temp variable names a root, home or an ancestor of home, and with ErrBadGlob for
+// an invalid guard glob.
 func NewScopes(ctx PathContext, workspaceRoots, guard []string) (*Scopes, error) {
 	return newScopes(ctx, workspaceRoots, guard, realFS())
 }
@@ -133,7 +135,7 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 	s := &Scopes{globs: map[string][]scopeGlob{}}
 
 	add := func(scope, text, base, pattern string) error {
-		glob, err := globUnder(base, pattern, fold, false)
+		glob, err := globUnder(base, pattern, fold)
 		if err != nil {
 			return fmt.Errorf("scope %s: %w", scope, err)
 		}
@@ -144,8 +146,8 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 	}
 
 	for _, root := range workspaceRoots {
-		dir, info := normalisePath(root, ctx, host)
-		if info.Unresolved {
+		dir, ok := normaliseDir(root, ctx, host)
+		if !ok {
 			return nil, fmt.Errorf("%w: unresolved workspace root", ErrBadScope)
 		}
 
@@ -158,7 +160,7 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 		for _, text := range builtinGlobs(ctx.OS, scope) {
 			bases, pattern, ok := builtinBases(text, home, ctx, host)
 			if !ok {
-				return nil, fmt.Errorf("%w: unresolved value of a variable of scope %s", ErrBadScope, scope)
+				return nil, fmt.Errorf("%w: unresolved or too wide value of a variable of scope %s", ErrBadScope, scope)
 			}
 
 			for _, base := range bases {
@@ -186,10 +188,12 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 // has no directory when ctx.Env lacks the variable. An entry below %APPDATA% or %LOCALAPPDATA%
 // is always below the default location in the profile, and below the value of the variable
 // too, so that an absent or redirected variable does not take a credential store out of
-// secrets. ok is false when the value of a variable is unresolved.
+// secrets. ok is false when the value of a variable is unresolved, or when a temp value is too
+// wide (tooWide).
 func builtinBases(text, home string, ctx PathContext, host hostFS) (bases []string, pattern string, ok bool) {
 	variable, rest, _ := strings.Cut(text, "/")
 	profile := strings.TrimSuffix(home, "/")
+	temp := false
 
 	switch variable {
 	case "~", "%USERPROFILE%":
@@ -199,13 +203,14 @@ func builtinBases(text, home string, ctx PathContext, host hostFS) (bases []stri
 	case "%LOCALAPPDATA%":
 		bases = []string{profile + "/appdata/local"}
 	case "$TMPDIR", "%TEMP%", "%TMP%":
+		temp = true
 	default:
 		return []string{""}, text, true
 	}
 
 	if value := ctx.Env[strings.Trim(variable, "$%")]; value != "" {
-		dir, info := normalisePath(value, ctx, host)
-		if info.Unresolved {
+		dir, ok := normaliseDir(value, ctx, host)
+		if !ok || (temp && tooWide(dir, home)) {
 			return nil, "", false
 		}
 
@@ -213,6 +218,41 @@ func builtinBases(text, home string, ctx PathContext, host hostFS) (bases []stri
 	}
 
 	return bases, "/" + rest, true
+}
+
+// normaliseDir normalises a workspace root or the value of a variable. NormalisePath refuses a
+// glob character, because in a path word the shell would expand it; the name of a directory
+// may hold one. Such a name must be absolute and hold nothing else that a path word expands.
+func normaliseDir(dir string, ctx PathContext, host hostFS) (string, bool) {
+	out, info := normalisePath(dir, ctx, host)
+	if !info.Unresolved || !strings.ContainsAny(dir, "*?[`") {
+		return out, !info.Unresolved
+	}
+
+	refused := "\x00$"
+	if ctx.OS == goosWindows {
+		refused += "%"
+	}
+
+	s, _ := slashed(dir, ctx.OS == goosWindows)
+	if !isAbsPath(s) || strings.HasPrefix(s, "//?/") || strings.ContainsAny(s, refused) {
+		return "", false
+	}
+
+	// The value of a variable is inserted as text (§4.2 step 3).
+	ctx.Env = map[string]string{"PWD": dir}
+	out, info = normalisePath("$PWD", ctx, host)
+
+	return out, !info.Unresolved
+}
+
+// tooWide reports whether a temp root dir is a file-system or drive root, or the home
+// directory or one of its ancestors: temp would then hold the credential stores of home.
+func tooWide(dir, home string) bool {
+	segs, _ := pathSegments(dir)
+	parent := strings.TrimSuffix(dir, "/") + "/"
+
+	return len(segs) <= 1 || dir == home || strings.HasPrefix(home, parent)
 }
 
 // InScope reports whether path is inside the built-in scope named scope. path is a path as

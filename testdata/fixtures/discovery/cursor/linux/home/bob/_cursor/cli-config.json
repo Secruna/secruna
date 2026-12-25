@@ -1,1 +1,1 @@
-{"version": 1, "permissions": {"allow": [], "deny": []}}
+{"version": 1, "permissions": {"allow": [], "deny": []}, "authInfo": {"email": "bob@example.com", "teamName": "acme"}, "model": {"modelId": "m-1"}}

@@ -11,6 +11,9 @@
       "server": "acme",
       "tool": "store_note",
       "field": "description",
+      "fields": [
+        "description"
+      ],
       "patterns": [
         "tool_shadowing"
       ],
