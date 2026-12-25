@@ -403,8 +403,11 @@ func TestLintBranches(t *testing.T) {
 	t.Parallel()
 
 	const (
-		npmRule = "rules:\n  - { id: p, when: { kind: shell, program: npm }, then: ask, reason: r, relaxable_by: [user] }\n"
-		mcpRule = "rules:\n  - { id: m, when: { kind: mcp_call }, then: ask, reason: r, relaxable_by: [user] }\n"
+		npmRule  = "rules:\n  - { id: p, when: { kind: shell, program: npm }, then: ask, reason: r, relaxable_by: [user] }\n"
+		mcpRule  = "rules:\n  - { id: m, when: { kind: mcp_call }, then: ask, reason: r, relaxable_by: [user] }\n"
+		teamRule = "rules:\n  - { id: m, when: { kind: mcp_call }, then: ask, reason: r, relaxable_by: [team] }\n"
+
+		mcpException = "exceptions:\n  - { id: x, relaxes: m, when: { kind: mcp_call, mcp: { server: github, tool: delete_repo } }, then: auto, reason: r, granted_at: \"2026-11-20\", expires: \"2026-11-29\" }\n"
 	)
 
 	for _, tc := range []struct {
@@ -430,6 +433,10 @@ func TestLintBranches(t *testing.T) {
 		{"registry default blocked", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked, tools: { list_issues: auto } }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github, tool: delete_repo } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
 		{"registry default blocked, any tool", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", "registry entry github.* is blocked"},
 		{"registry default blocked, allowed tool", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked, tools: { list_issues: auto } }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github, tool: list_issues } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", ""},
+		{"registry tool blocked in another document of the layer", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), user(mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
+		{"registry tool blocked in both documents, reported once", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
+		{"registry tool blocked by another team", []src{org(teamRule), team("ops", "mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), team("docs", mcpException)}, ValidateOptions{}, "POL-E040", ""},
+		{"registry tool blocked in another layer", []src{org(mcpRule), repo("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), user(mcpException)}, ValidateOptions{}, "POL-E040", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -765,6 +772,105 @@ func TestLintSelfProtection(t *testing.T) {
 	}
 }
 
+// TestLintSelfProtectionRule: the self-protection message names the final built-in rule that
+// blocks the write when the built-in layer holds one, by the id it has there, and no rule
+// otherwise. It never says that a rule without relaxes relaxes something.
+func TestLintSelfProtectionRule(t *testing.T) {
+	t.Parallel()
+
+	builtin := func(fields string) src {
+		return src{layer: LayerBuiltin, body: "rules:\n  - { id: keep, " + fields + ", reason: r }\n"}
+	}
+	rule := user("rules:\n  - { id: u, when: { kind: file_write, path_any_in: guard }, then: auto, reason: r }\n")
+
+	const (
+		unnamed = "u can allow writes to the guard scope: self-protection cannot be relaxed"
+		named   = "u can allow writes to the guard scope, which builtin/keep blocks: self-protection cannot be relaxed"
+	)
+
+	for _, tc := range []struct {
+		name string
+		docs []src
+		want string
+	}{
+		{"no built-in layer", []src{rule}, unnamed},
+		{"built-in rule", []src{builtin("when: { kind: [file_write, shell], path_any_in: guard, path_op: write }, then: blocked, final: true"), rule}, named},
+		{"built-in rule without kind", []src{builtin("when: { path_any_in: guard }, then: blocked, final: true"), rule}, named},
+		{"not final", []src{builtin("when: { kind: file_write, path_any_in: guard }, then: blocked"), rule}, unnamed},
+		{"not blocked", []src{builtin("when: { kind: file_write, path_any_in: guard }, then: ask, final: true"), rule}, unnamed},
+		{"another scope", []src{builtin("when: { kind: file_write, path_any_in: secrets }, then: blocked, final: true"), rule}, unnamed},
+		{"reads only", []src{builtin("when: { kind: file_write, path_any_in: guard, path_op: read }, then: blocked, final: true"), rule}, unnamed},
+		{"shell only", []src{builtin("when: { kind: shell, path_any_in: guard }, then: blocked, final: true"), rule}, unnamed},
+		{"rule of the organisation", []src{org("rules:\n  - { id: keep, when: { kind: file_write, path_any_in: guard }, then: blocked, reason: r, final: true }\n"), rule}, unnamed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := Check(merged(t, tc.docs...), ValidateOptions{})
+			positioned(t, got)
+
+			if messages := lintMessages(got, "POL-E031"); !slices.Equal(messages, []string{tc.want}) {
+				t.Errorf("POL-E031 messages %q, want %q", messages, tc.want)
+			}
+		})
+	}
+}
+
+// TestLintMessageTemplates: every stored error message has the form that A.9 gives its code.
+// The self-protection form of POL-E031 is the only one that A.9 does not list.
+func TestLintMessageTemplates(t *testing.T) {
+	t.Parallel()
+
+	templates := map[string]string{
+		"POL-E010": `duplicate id \S+`,
+		"POL-E011": `\S+ is not defined in this or a higher layer`,
+		"POL-E012": `\S+: .+; look-around and back-references are not available`,
+		"POL-E013": `reason of \S+ contains a credential-shaped value`,
+		"POL-E014": `\S+: .+`,
+		"POL-E015": `\S+ must be between \S+ and \S+`,
+		"POL-E016": `.+`,
+		"POL-E020": `\S+ cannot be set in the \S+ layer`,
+		"POL-E024": `\S+ is defined by \S+; choose another name`,
+		"POL-E025": `\S+: \S+ is less strict than \S+ set by \S+`,
+		"POL-E026": `mcp\.servers\.\S+: .+`,
+		"POL-E027": `classify entry lowers built-in class of \S+ \S+`,
+		"POL-E030": `\S+ relaxes unknown rule \S+`,
+		"POL-E031": `\S+ relaxes a final rule \(\S+\)|\S+ can allow writes to the guard scope: self-protection cannot be relaxed`,
+		"POL-E032": `\S+ is not permitted to relax \S+`,
+		"POL-E033": `exception \S+: .+`,
+		"POL-E034": `exception \S+: \S+ is defined in \S+, not \S+`,
+		"POL-E040": `registry entry \S+\.\S+ is blocked and cannot be relaxed`,
+		"POL-E041": `approver group \S+ does not exist`,
+		"POL-E042": `two_person and allow_self_approval exclude each other`,
+		"POL-E043": `agent_hint of \S+ suggests switching Guard off; agent-facing text must not`,
+		"POL-E044": `(title|description) of \S+ contains a credential-shaped value`,
+	}
+
+	seen := map[string]bool{}
+
+	for _, path := range glob(t, lintDir+"/E*/fail.golden") {
+		for line := range strings.Lines(string(readFile(t, path))) {
+			_, message, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+			code, text, _ := strings.Cut(message, " ")
+
+			if code == "POL-W041" { // the CLI form of POL-E041
+				code = "POL-E041"
+			}
+
+			template, ok := templates[code]
+			if !ok || !regexp.MustCompile("^(?:"+template+")$").MatchString(text) {
+				t.Errorf("%s: %s %q does not have the form %q", path, code, text, template)
+			}
+
+			seen[code] = true
+		}
+	}
+
+	if len(seen) != len(templates) {
+		t.Errorf("golden messages for %d codes, want %d", len(seen), len(templates))
+	}
+}
+
 // TestLintClassifyGrant: POL-E027 honours an allow_classify_downgrade of a higher layer only. A
 // layer cannot permit its own downgrade, and an entry that cannot be compared is refused.
 func TestLintClassifyGrant(t *testing.T) {
@@ -866,7 +972,7 @@ func TestLintUnattendedGuardScope(t *testing.T) {
 		t.Fatalf("want two template diagnostics, got %v", got)
 	}
 	for i, id := range wantIDs {
-		if got[i].Code != CodeRelaxFinal || !strings.Contains(got[i].Message, id+" relaxes") || !selfProtection(got[i:i+1]) {
+		if got[i].Code != CodeRelaxFinal || !strings.Contains(got[i].Message, id+" can allow writes") || !selfProtection(got[i:i+1]) {
 			t.Fatalf("want self-protection for %s, got %v", id, got[i])
 		}
 		t.Log(got[i].String())
