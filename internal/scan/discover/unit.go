@@ -306,10 +306,13 @@ func openGitDirectory(path string) (*os.Root, error) {
 
 // readLimited reads a regular file of at most limit bytes; a larger file is
 // an error, never truncated silently. Directory components and the file must
-// not be symbolic links (FR-1.20). The open is confined to the checked parent
-// directory; the file must be regular and match the pre-open identity before
-// any bytes are read. A concurrent replacement by a FIFO can still block in
-// Open; preventing that requires a platform non-blocking open helper.
+// not be symbolic links (FR-1.20). The parent directory is untrusted: a gitdir:
+// line or a commondir file can name any absolute directory, also outside the
+// work tree, as linked work trees need. The open is confined to that checked
+// parent directory, not to the work tree; the file must be regular and match
+// the pre-open identity before any bytes are read. A concurrent replacement by
+// a FIFO can still block in Open; preventing that requires a platform
+// non-blocking open helper.
 func readLimited(path string, limit int64) ([]byte, error) {
 	dir, err := openGitDirectory(filepath.Dir(path))
 	if err != nil {
