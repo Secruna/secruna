@@ -171,6 +171,14 @@ func TestScanHomeFixtureLogicalPaths(t *testing.T) {
 	if diff := cmp.Diff(map[string]any{"github.com/acme/paths": "repository", "user": "user"}, kinds); diff != "" {
 		t.Errorf("unit kinds (-want +got):\n%s", diff)
 	}
+	// run.roots and units[].root are the host roots themselves (scan-engine
+	// §5.3); every other member is checked.
+	if run, ok := doc["run"].(map[string]any); ok {
+		delete(run, "roots")
+	}
+	for _, u := range doc["units"].([]any) {
+		delete(u.(map[string]any), "root")
+	}
 	if leaks := hostRootLeaks(doc, work); len(leaks) != 0 {
 		t.Errorf("host paths in the result:\n%s", strings.Join(leaks, "\n"))
 	}

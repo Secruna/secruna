@@ -4,7 +4,10 @@
 package action
 
 import (
+	"fmt"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/schema"
@@ -34,16 +37,33 @@ func genText(r *rand.Rand) string {
 	return string(rs)
 }
 
+// genDigest returns a random input_sha256.
+func genDigest(r *rand.Rand) string {
+	return fmt.Sprintf("sha256:%016x%016x%016x%016x", r.Uint64(), r.Uint64(), r.Uint64(), r.Uint64())
+}
+
+// clients and kinds return the enumerations of the schema action-v1.
+func clients() []string { return []string{"claude-code", "cursor", "codex"} }
+
+func kinds() []string {
+	return []string{"shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "other"}
+}
+
+// next returns the value after v in values, and the first after the last.
+func next(values []string, v string) string {
+	return values[(slices.Index(values, v)+1)%len(values)]
+}
+
 // genAction returns an action whose fingerprint members and some members outside the
 // fingerprint are random. It is not a schema-valid action: Fingerprint reads seven members.
 func genAction(r *rand.Rand) Action {
 	return Action{
-		Client:      pick(r, "claude-code", "cursor", "codex"),
-		Kind:        pick(r, "shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "other"),
+		Client:      pick(r, clients()...),
+		Kind:        pick(r, kinds()...),
 		NativeEvent: pick(r, "PreToolUse", "beforeShellExecution"),
-		NativeTool:  genText(r),
+		NativeTool:  "T" + genText(r),
 		ToolUseID:   genText(r),
-		InputSHA256: "sha256:" + genText(r),
+		InputSHA256: genDigest(r),
 		CWD:         "/" + genText(r),
 		Repo:        schema.Repo{Remote: pick(r, "<local>", "<none>", "example.com/"+genText(r)), Root: "/" + genText(r)},
 		Session:     schema.Session{ID: genText(r), Mode: pick(r, interactive, unattended), ModeSource: "default"},
@@ -78,10 +98,13 @@ func TestEveryFingerprintMemberIsSignificant(t *testing.T) {
 		name   string
 		change func(*Action)
 	}{
-		{"client", func(a *Action) { a.Client += "x" }},
-		{"kind", func(a *Action) { a.Kind += "x" }},
+		{"client", func(a *Action) { a.Client = next(clients(), a.Client) }},
+		{"kind", func(a *Action) { a.Kind = next(kinds(), a.Kind) }},
 		{"native_tool", func(a *Action) { a.NativeTool += "x" }},
-		{"input_sha256", func(a *Action) { a.InputSHA256 += "0" }},
+		{"input_sha256", func(a *Action) {
+			last := len(a.InputSHA256) - 1
+			a.InputSHA256 = a.InputSHA256[:last] + next(strings.Split("0123456789abcdef", ""), a.InputSHA256[last:])
+		}},
 		{"cwd", func(a *Action) { a.CWD += "/x" }},
 		{"repo_remote", func(a *Action) { a.Repo.Remote += "/x" }},
 		{"session_mode", func(a *Action) { a.Session.Mode = otherMode(a.Session.Mode) }},
@@ -153,6 +176,22 @@ func TestMembersOutsideTheFingerprintAreNotSignificant(t *testing.T) {
 		{"time", func(a *Action) { a.Time = &schema.ActionTime{Local: "2026-11-22T14:31:05", Weekday: "sun"} }},
 		{"fingerprint", func(a *Action) { a.Fingerprint += "x" }},
 		{"fingerprint_v2", func(a *Action) { a.FingerprintV2 += "x" }},
+		// The content-bearing and derived members: the raw input enters only as input_sha256.
+		{"shell.command", func(a *Action) { a.Shell = &schema.ActionShell{Command: "rm -rf /x", Dialect: "posix", Class: "write"} }},
+		{"mcp.args", func(a *Action) {
+			a.MCP = &schema.ActionMCP{Server: "linear", Tool: "create_issue", ArgKeys: []string{"title"}, Args: []byte(`{"title":"x"}`)}
+		}},
+		{"fetch", func(a *Action) { a.Fetch = &schema.Fetch{URL: "https://example.com/x"} }},
+		{"subagent", func(a *Action) { a.Subagent = &schema.Subagent{Type: "Explore"} }},
+		{"paths", func(a *Action) {
+			a.Paths = append(a.Paths, schema.PathRef{Path: "/x", Op: "read", Source: "tool_input"})
+		}},
+		{"hosts", func(a *Action) { a.Hosts = append(a.Hosts, schema.HostRef{Host: "example.com"}) }},
+		{"secrets", func(a *Action) {
+			a.Secrets = append(a.Secrets, schema.Secret{Pattern: "bearer_literal", Where: "command", Fingerprint: "sha256:x"})
+		}},
+		{"identity", func(a *Action) { a.Identity = &schema.Identity{UserID: "alice"} }},
+		{"bindings", func(a *Action) { a.Bindings = &schema.Bindings{GitHead: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"} }},
 	}
 
 	for _, m := range members {

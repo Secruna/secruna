@@ -5,4 +5,4 @@ package hook
 
 import "os/exec"
 
-func groupAttr(*exec.Cmd, bool) {}
+func groupAttr(*exec.Cmd, int) {}

@@ -26,6 +26,13 @@ const (
 	FailureStateUnreadable      FailureKind = "state_unreadable"
 )
 
+// The rule a record names when Guard could not decide a call. The catalogue of rule names
+// (policy.RuleTexts) describes it.
+const (
+	internalErrorRuleID = "builtin/internal-error"
+	internalErrorReason = "Internal error."
+)
+
 // failureRule is the failure rule of guard-runtime §9.1, from inputs that do not depend on
 // the failing component. The zero value (nothing known) fails closed.
 type failureRule struct {
@@ -74,7 +81,8 @@ func (r failureRule) open() bool { return r.observe || r.interactive && r.onErro
 
 // failureRecordBudget limits how long the watchdog permits a record to start after writing
 // its answer. Closing the gate then cancels lock waits and refuses later writes, but still
-// waits for an append in progress; this is not a hard limit on process exit.
+// waits for an append in progress; this is not a hard limit on process exit. A record that the
+// budget drops is counted in state/log-failures.json before the exit.
 const failureRecordBudget = 250 * time.Millisecond
 
 // failureRecorder records a failure that the failure rule answered, when the rule says to
@@ -177,6 +185,13 @@ func (f *failures) render(_ FailureKind) answer {
 		}
 	}
 	return failClosedAnswer()
+}
+
+// observedUnattended reports whether the published rule lets a failure through because the
+// policy observes in an unattended session, which §9.1 wants recorded.
+func (f *failures) observedUnattended() bool {
+	s := f.snapshot.Load()
+	return s != nil && s.rule.observe && !s.rule.interactive
 }
 
 // logNotWritable is the row log_not_writable: the failure is counted, the computed answer is

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,9 +23,10 @@ import (
 	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
-// helperMain lets the test binary stand in for the two processes of the spawn tests: "hook-helper <args>" is one
-// hook process (Main with the given command line and the payload on standard input), and "sync <args>" is the
-// spawned secruna sync. Both end the process; for an ordinary test run it returns.
+// helperMain lets the test binary stand in for the processes of the spawn tests: "hook-helper <args>" is one hook
+// process (Main with the given command line and the payload on standard input), "sync <args>" is the spawned secruna
+// sync, and "client-helper" is a client that lives until its standard input closes. Each ends the process; for an
+// ordinary test run it returns.
 func helperMain() {
 	if len(os.Args) < 2 {
 		return
@@ -34,6 +36,9 @@ func helperMain() {
 		Main(os.Args[2:], func(string) string { return "" }, "0.0.0-test") // does not return
 	case "sync":
 		fakeSync(os.Args[2:])
+		os.Exit(0)
+	case "client-helper":
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	}
 }
@@ -228,14 +233,15 @@ func TestSpawnFailureLoggedOncePerHour(t *testing.T) {
 	}
 }
 
-// startHook runs one hook process of the test binary for a Claude Code SessionStart against home.
-func startHook(t *testing.T, home string, setpgid bool) *exec.Cmd {
+// startHook runs one hook process of the test binary for a Claude Code SessionStart against home, in the process
+// group pgid (0: the group of the test).
+func startHook(t *testing.T, home string, pgid int) *exec.Cmd {
 	t.Helper()
 	payload := `{"session_id":"4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b1d37","transcript_path":"/tmp/t.jsonl","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}`
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "hook-helper", "--client", "claude-code", "--event", "SessionStart", "--home", home) //nolint:gosec // G702: the test binary itself, re-run as a hook process.
 	cmd.Env = append(cmd.Environ(), "SECRUNA_HOME="+home)
 	cmd.Stdin = bytes.NewReader([]byte(payload))
-	groupAttr(cmd, setpgid)
+	groupAttr(cmd, pgid)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +270,7 @@ func TestSpawnRaceParallelHooks(t *testing.T) {
 	home := enrolledHome(t, bin)
 	var wg sync.WaitGroup
 	for range 16 {
-		cmd := startHook(t, home, false)
+		cmd := startHook(t, home, 0)
 		wg.Go(func() {
 			if err := cmd.Wait(); err != nil {
 				t.Errorf("hook: %v", err)

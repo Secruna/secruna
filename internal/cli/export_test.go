@@ -28,5 +28,10 @@ func FeedUpdate(ctx context.Context, update func(context.Context) (feed.UpdateRe
 	return feedUpdate(ctx, update, stdout, stderr)
 }
 
+// ReadMergeInputs exposes readMergeInputs with the limit of the total size as a parameter.
+func ReadMergeInputs(paths []string, total int) ([][]byte, error) {
+	return readMergeInputs(paths, total)
+}
+
 // RulesFeed exposes rulesFeed, the selected feed as the detectors read it.
 func RulesFeed(snap feed.Snapshot) *rules.Feed { return rulesFeed(snap) }

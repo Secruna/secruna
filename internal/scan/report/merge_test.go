@@ -513,6 +513,211 @@ func withRunMember(t *testing.T, data []byte, key string, value any) []byte {
 	return out
 }
 
+// withNotAssessed returns the result data with its not_assessed member set
+// to entries.
+func withNotAssessed(t *testing.T, data []byte, entries ...schema.NotAssessed) []byte {
+	t.Helper()
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal(append([]schema.NotAssessed{}, entries...))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc["not_assessed"] = raw
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// TestMergeScopesRunWideNotAssessed: an entry without a unit speaks for the
+// whole run of its input, not for the other inputs of the merge. It is
+// attributed to the units of its input, so a rule that one device did not
+// assess is partially assessed in the merged report, and not assessed only
+// when every device lacks it.
+func TestMergeScopesRunWideNotAssessed(t *testing.T) {
+	t.Parallel()
+
+	runWide := schema.NotAssessed{RuleID: "SCN-801", Reason: "rule_skipped"}
+	file := schema.NotAssessed{Path: "/home/alice/.codex/config.toml", Reason: "input_unparsed"}
+
+	alice := userResult(t, userFixture{host: "alice-laptop"})
+	bob := userResult(t, userFixture{host: "bob-laptop"})
+
+	repos, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	in := func(na schema.NotAssessed, unit string) schema.NotAssessed {
+		na.Unit = unit
+		return na
+	}
+
+	cases := []struct {
+		name   string
+		inputs [][]byte
+		want   []schema.NotAssessed
+		status string // of ASI04, the category of SCN-801
+	}{
+		{
+			"one of two devices",
+			[][]byte{withNotAssessed(t, alice, runWide, file), withNotAssessed(t, bob)},
+			[]schema.NotAssessed{in(file, "user:alice-laptop"), in(runWide, "user:alice-laptop")},
+			"partially_assessed",
+		},
+		{
+			"every device",
+			[][]byte{withNotAssessed(t, alice, runWide), withNotAssessed(t, bob, runWide)},
+			[]schema.NotAssessed{in(runWide, "user:alice-laptop"), in(runWide, "user:bob-laptop")},
+			"not_assessed",
+		},
+		{
+			// A file without a unit cannot be attributed to one of several.
+			"several units in one result",
+			[][]byte{withNotAssessed(t, repos, runWide, file), withNotAssessed(t, bob)},
+			[]schema.NotAssessed{
+				file, in(runWide, "github.com/acme/api"), in(runWide, "github.com/acme/app"),
+				in(runWide, "github.com/acme/docs"), in(runWide, "github.com/acme/web"),
+			},
+			"partially_assessed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			res := mustMerge(t, tc.inputs...)
+			if diff := cmp.Diff(tc.want, res.NotAssessed); diff != "" {
+				t.Errorf("not assessed (-want +got):\n%s", diff)
+			}
+
+			cov := decodeMember[map[string]CoverageEntry](t, res.Coverage)["ASI04"]
+			if cov.Status != tc.status || !slices.Contains(cov.RulesNotAssessed, "SCN-801") {
+				t.Errorf("ASI04 is %s with rules not assessed %v, want %s with SCN-801", cov.Status, cov.RulesNotAssessed, tc.status)
+			}
+		})
+	}
+}
+
+// TestMergeRuleAbsentFromOtherResult: a result whose rule set lacks a rule
+// is no evidence that the rule was assessed. When every unit that has the
+// rule did not assess it, its category is not assessed in the merged report,
+// whether the entry names the rule, its category or neither, with or without
+// a unit; when one unit did assess it, the category is partially assessed.
+func TestMergeRuleAbsentFromOtherResult(t *testing.T) {
+	t.Parallel()
+
+	alice := userResult(t, userFixture{host: "alice-laptop"})
+	carol := withNotAssessed(t, userResult(t, userFixture{host: "carol-laptop"}))
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(withNotAssessed(t, userResult(t, userFixture{host: "bob-laptop"})), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	cov := decodeMember[map[string]CoverageEntry](t, doc["coverage"])
+	e := cov["ASI04"]
+	e.Rules, e.RulesNotAssessed = []string{}, []string{}
+	cov["ASI04"] = e
+
+	var err error
+	if doc["coverage"], err = json.Marshal(cov); err != nil {
+		t.Fatal(err)
+	}
+
+	bob, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, na := range map[string]schema.NotAssessed{
+		"rule":          {RuleID: "SCN-801", Reason: "rule_skipped"},
+		"rule and unit": {RuleID: "SCN-801", Unit: "user", Reason: "rule_skipped"},
+		"category":      {ASI: "ASI04", Reason: "rule_skipped"},
+		"whole run":     {Reason: "rule_skipped"},
+	} {
+		status := func(inputs ...[]byte) string {
+			return decodeMember[map[string]CoverageEntry](t, mustMerge(t, inputs...).Coverage)["ASI04"].Status
+		}
+
+		skipped := withNotAssessed(t, alice, na)
+		if got := status(skipped, bob); got != "not_assessed" {
+			t.Errorf("%s: ASI04 is %s although no unit assessed its rule, want not_assessed", name, got)
+		}
+
+		if got := status(skipped, bob, carol); got != "partially_assessed" {
+			t.Errorf("%s: ASI04 is %s although one unit assessed its rule, want partially_assessed", name, got)
+		}
+	}
+}
+
+// TestScopeNotAssessedLimit: attributing a run-wide entry to units never
+// adds more entries than the limit; an entry past it stays run-wide, which
+// reports less coverage, never more. A result without units keeps it too.
+func TestScopeNotAssessedLimit(t *testing.T) {
+	t.Parallel()
+
+	na := schema.NotAssessed{RuleID: "SCN-801", Reason: "rule_skipped"}
+	units := []unitJSON{{ID: "a"}, {ID: "user"}}
+	names := map[string]string{"user": "user:1"}
+
+	of := func(unit string) schema.NotAssessed {
+		n := na
+		n.Unit = unit
+
+		return n
+	}
+
+	cases := []struct {
+		name  string
+		units []unitJSON
+		room  int // entries that may be added
+		want  []schema.NotAssessed
+	}{
+		{"at the limit", units, 1, []schema.NotAssessed{of("a"), of("user:1")}},
+		{"past the limit", units, 0, []schema.NotAssessed{na}},
+		{"one unit adds none", units[1:], 0, []schema.NotAssessed{of("user:1")}},
+		{"no units", nil, 1, []schema.NotAssessed{na}},
+	}
+	for _, tc := range cases {
+		if diff := cmp.Diff(tc.want, scopeNotAssessed(na, tc.units, names, tc.room)); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tc.name, diff)
+		}
+	}
+}
+
+// TestMergeToolVersions: different binary versions are recorded in run.flags
+// as merged_tool_versions, in sorted order; equal versions add no flag.
+func TestMergeToolVersions(t *testing.T) {
+	t.Parallel()
+
+	a, b := userResult(t, userFixture{host: "a"}), userResult(t, userFixture{host: "b"})
+	newer := bytes.Replace(a, []byte(`"version": "0.1.0"`), []byte(`"version": "0.2.0"`), 1)
+
+	if bytes.Equal(a, newer) {
+		t.Fatal("fixture: the tool version was not replaced")
+	}
+
+	got := decodeMember[runJSON](t, mustMerge(t, newer, b).Run).Flags
+	if !slices.Contains(got, "merged_tool_versions=0.1.0,0.2.0") {
+		t.Errorf("flags %q lack merged_tool_versions=0.1.0,0.2.0", got)
+	}
+
+	got = decodeMember[runJSON](t, mustMerge(t, a, b).Run).Flags
+	if slices.ContainsFunc(got, func(f string) bool { return strings.HasPrefix(f, "merged_tool_versions") }) {
+		t.Errorf("flags %q record tool versions that do not differ", got)
+	}
+}
+
 // FuzzMerge: no pair of inputs makes Merge panic, and whatever it accepts
 // validates against secruna.scan/v1.
 func FuzzMerge(f *testing.F) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,6 +46,9 @@ type Envelope struct {
 	LogDetail, MaxUploadDetail Level
 	// Secrets is the pattern set of the redaction; nil is the built-in set.
 	Secrets *secrets.Set
+	// UserHome is the home directory of the user, absolute: NewTamperDetected writes a finding
+	// path under it with "~" (§8.4). "" leaves the paths as they are given.
+	UserHome string
 }
 
 const timeLayout = "2006-01-02T15:04:05.000Z"
@@ -244,8 +248,8 @@ func (e Envelope) exception(typ Type, x Exception) (Record, error) {
 	return rec, nil
 }
 
-// NewTamperDetected returns a guard.tamper.detected record. Finding paths are in the path form
-// of §8.4.
+// NewTamperDetected returns a guard.tamper.detected record. Finding paths are written in the path
+// form of §8.4: one under env.UserHome with "~".
 func NewTamperDetected(env Envelope, t schema.Tamper) (Record, error) {
 	if len(t.Findings) == 0 {
 		return Record{}, fmt.Errorf("%w: %s needs tamper.findings", ErrInvalid, TypeTamperDetected)
@@ -254,6 +258,11 @@ func NewTamperDetected(env Envelope, t schema.Tamper) (Record, error) {
 	rec, _, err := env.begin(TypeTamperDetected)
 	if err != nil {
 		return Record{}, err
+	}
+
+	t.Findings = slices.Clone(t.Findings)
+	for i := range t.Findings {
+		t.Findings[i].Path = PathForm(env.UserHome, "", t.Findings[i].Path)
 	}
 
 	rec.Tamper = &t

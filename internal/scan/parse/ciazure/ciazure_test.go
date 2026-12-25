@@ -775,9 +775,59 @@ func TestGolden(t *testing.T) {
 	}
 }
 
+// badValues reports a broken promise of the reachable_variables of a job or
+// of the webhook names of a trigger list, "" for none: every named variable
+// has a value entry, every other entry is a conditional one with no known
+// value, and a value is text, null or Unknown.
+func badValues(n model.Node) string {
+	root := model.NewMap(n.Fields, model.Loc{})
+	triggers, _ := root.Get("triggers")
+	for _, tr := range triggers.Items() {
+		hooks, st := tr.Get("webhooks")
+		if st == model.StatusAbsent {
+			continue
+		}
+		if name, _ := tr.Get("name"); name.String() != `"ResourceTrigger"` || hooks.Len() == 0 {
+			return "webhooks " + hooks.String() + " on trigger " + name.String()
+		}
+		for _, h := range hooks.Items() {
+			if s, ok := h.Str(); !ok || s == "" {
+				return "webhook name " + h.String()
+			}
+		}
+	}
+	if n.Kind != model.KindCIJob {
+		return ""
+	}
+	reach, _ := root.Get("reachable_variables")
+	env, _ := reach.Get("env")
+	vars, _ := reach.Get("vars")
+	if env.Kind() != model.KindMap || vars.Kind() != model.KindList {
+		return "reachable_variables " + reach.String()
+	}
+	named := map[string]bool{}
+	for _, v := range vars.Items() {
+		name, _ := v.Str()
+		named[name] = true
+		if _, st := env.Get(name); st == model.StatusAbsent {
+			return fmt.Sprintf("variable %q has no value entry", name)
+		}
+	}
+	for _, m := range env.Members() {
+		_, text := m.Value.Str()
+		if !text && m.Value.Kind() != model.KindNull && !m.Value.IsUnknown() {
+			return fmt.Sprintf("value of %q is %s", m.Key, m.Value.String())
+		}
+		if !named[m.Key] && (!strings.HasPrefix(m.Key, "${{") || !m.Value.IsUnknown()) {
+			return fmt.Sprintf("entry %q is not a named variable", m.Key)
+		}
+	}
+	return ""
+}
+
 // FuzzAzureCI: any pipeline file with any template yields nodes or an
-// Unparsed record, never a panic; no path outside the unit is opened and the
-// node limit holds.
+// Unparsed record, never a panic; no path outside the unit is opened, the
+// node limit holds and the variable values and webhook names keep their shape.
 func FuzzAzureCI(f *testing.F) {
 	entries, err := os.ReadDir("testdata")
 	if err != nil {
@@ -792,6 +842,8 @@ func FuzzAzureCI(f *testing.F) {
 	f.Add([]byte("extends: {template: t.yml}\njobs:\n- job: a\n  condition: and(eq(variables['Build.Reason'], 'x'), ne(1, 2))\n"), []byte("jobs: [{job: b, container: {image: a:b}}]\n"))
 	f.Add([]byte(aliasBomb()), []byte("steps: [\n"))
 	f.Add([]byte("steps:\n- template: ..\\escape.yml\n- template: C:/escape.yml\n- template: steps.yml:stream\n"), []byte("steps: []\n"))
+	f.Add([]byte("resources: {webhooks: [{webhook: hook}]}\nvariables:\n- {name: A, value: $(Build.QueuedBy)}\n- ${{ if eq(1, 1) }}: [{name: B, value: x}]\n- template: t.yml\n- text\nsteps:\n- script: x\n"),
+		[]byte("variables: {A: [x], B: null, ${{ if eq(1, 1) }}: {C: y}}\n"))
 	f.Fuzz(func(t *testing.T, root, tpl []byte) {
 		m := &memFiles{files: map[string]string{"t.yml": string(tpl), "a/t.yml": string(root)}}
 		p := run(string(root), m)
@@ -807,6 +859,9 @@ func FuzzAzureCI(f *testing.F) {
 		for _, n := range p.Nodes {
 			if n.File != rootPath || n.Unit != "unit" {
 				t.Fatalf("node of %q in unit %q", n.File, n.Unit)
+			}
+			if msg := badValues(n); msg != "" {
+				t.Fatalf("%s node: %s", n.Kind, msg)
 			}
 		}
 	})

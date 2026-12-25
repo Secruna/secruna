@@ -365,6 +365,9 @@ func System(ctx context.Context, sys SystemOptions, opt Options, plans []Install
 		return res, fmt.Errorf("the files were applied, but the system manifest %s was not written: %w", manifest, err)
 	}
 	res.Output += "System manifest: " + filepath.ToSlash(filepath.Join(systemDir(sys.Identity.GOOS), "applied.json")) + " (mode 0644)\n"
+	if opt.Log == nil {
+		res.Output += "note: guard.applied is not logged for a system install\n"
+	}
 	// Post-write (B.10 step "verify"): a registration the client does not read, or a drop-in that managed
 	// precedence now discards, leaves the install ineffective and fails the apply; other gaps are warnings.
 	var failed []string

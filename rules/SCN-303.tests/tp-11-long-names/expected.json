@@ -1,0 +1,26 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 2
+    },
+    "evidence": {
+      "kind": "mcp-server",
+      "key": "doc.mcp_servers.docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs"
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 8
+    },
+    "evidence": {
+      "kind": "hook",
+      "event": "EventEventEventEventEventEventEventEventEventEventEventEventEven"
+    }
+  }
+]

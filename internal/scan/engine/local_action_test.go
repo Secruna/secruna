@@ -66,6 +66,11 @@ func TestLocalActionProduction(t *testing.T) {
 					wantNA = append(wantNA, schema.NotAssessed{RuleID: id, Unit: unit, Path: ".github/workflows/audit.yml", Reason: "input_unparsed", Detail: "local_action_unread"})
 					wantDiag = append(wantDiag, schema.Diagnostic{Code: "parse_error", Class: "error", Unit: unit, RuleID: id, Path: ".github/workflows/audit.yml", Message: "local action definition could not be parsed"})
 				}
+				action := schema.Diagnostic{Code: "parse_error", Class: "error", Unit: unit, Path: "dist/action-mirror/action.yml", Message: "local action or workflow file could not be read"}
+				if state == "malformed" {
+					action.Line, action.Message = 1, "did not find expected node content"
+				}
+				wantDiag = append(wantDiag, action)
 			}
 			if diff := cmp.Diff(wantNA, res.NotAssessed); diff != "" {
 				t.Errorf("not assessed (-want +got): %s", diff)

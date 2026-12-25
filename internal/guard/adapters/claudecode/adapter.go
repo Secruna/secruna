@@ -110,7 +110,7 @@ type Payload struct {
 	Source         string // SessionStart: how the session started; ConfigChange: the settings source
 	FilePath       string // ConfigChange: the settings file that changed
 	Result         string // post-execution events: ResultSuccess, ResultFailure or ResultInterrupted
-	DurationMS     int64  // post-execution events
+	DurationMS     int64  // post-execution events: whole milliseconds; 0 when absent, negative or not below 2^53
 
 	doc []byte // the members pkg/action reads, for the events that carry a tool input
 }
@@ -122,8 +122,7 @@ type Output struct {
 	ExitCode int
 }
 
-// members holds every member the adapter reads, for all events. Its encoding is the document
-// handed to pkg/action, so no other member of a payload reaches the Action.
+// members holds every member the adapter reads, for all events.
 type members struct {
 	SessionID      string          `json:"session_id,omitempty"`
 	CWD            string          `json:"cwd,omitempty"`
@@ -207,7 +206,7 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 		}
 	}
 	var m members
-	if doc, err := json.Marshal(kept); err != nil || json.Unmarshal(doc, &m) != nil {
+	if json.Unmarshal(document(keys, kept), &m) != nil {
 		return Payload{}, fmt.Errorf("%w: a member has an unexpected type", ErrPayload)
 	}
 
@@ -240,12 +239,37 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	case m.ToolName == "" || len(m.ToolInput) == 0 || m.ToolInput[0] != '{':
 		return Payload{}, fmt.Errorf("%w: no tool name or no tool input object", ErrPayload)
 	}
-	doc, err := json.Marshal(m)
-	if err != nil {
-		return Payload{}, fmt.Errorf("%w: the members have no encoding", ErrPayload)
+	delete(kept, "mcp_server")
+	if m.MCPServer != nil {
+		server, err := json.Marshal(m.MCPServer) // name and source only
+		if err != nil {
+			return Payload{}, fmt.Errorf("%w: the members have no encoding", ErrPayload)
+		}
+		kept["mcp_server"] = server
 	}
-	p.doc = doc
+	p.doc = document(keys, kept)
 	return p, nil
+}
+
+// document joins the members of kept that keys names, in that order, to one JSON object. The
+// values are copied as they are: json.Marshal would escape "<", ">", "&", U+2028 and U+2029, and
+// a tool input below action.MaxInputSize could grow over it.
+func document(keys []string, kept map[string]json.RawMessage) []byte {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for _, name := range keys {
+		value, ok := kept[name]
+		if !ok {
+			continue
+		}
+		if buf.Len() > 1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteString(`"` + name + `":`)
+		buf.Write(value)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
 }
 
 // configChange reads a ConfigChange payload for the tamper check, which runs whatever it holds.

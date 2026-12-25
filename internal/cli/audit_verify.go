@@ -23,6 +23,7 @@ import (
 
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/chain"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/sign"
 )
 
@@ -51,6 +52,8 @@ type auditVerifyFlags struct {
 type auditInputError string
 
 func (e auditInputError) Error() string { return string(e) }
+
+const errAuditFile = auditInputError("a file of the export cannot be read or is not a regular file")
 
 // auditSummary is what a verification that walked the whole export reports.
 type auditSummary struct {
@@ -165,7 +168,7 @@ func newAudit(stdout, stderr io.Writer, code *int) *cobra.Command {
 			}
 
 			if res.Status != auditOK {
-				*code = ExitFindings
+				*code = ExitVerifyFailed
 			}
 
 			return nil
@@ -188,9 +191,9 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 		return auditResult{}, err
 	}
 
-	rawManifest, err := readBounded(filepath.Join(dir, auditManifestFile), sign.MaxEnvelopeBytes)
+	rawManifest, err := readExportFile(dir, auditManifestFile, sign.MaxEnvelopeBytes)
 	if err != nil {
-		return auditResult{}, auditInputError("the export has no readable " + auditManifestFile)
+		return auditResult{}, auditInputError("the export has no " + auditManifestFile + " that is a readable regular file")
 	}
 
 	trust, keySetText, keySetSource := (*sign.KeySet)(nil), []byte(nil), "supplied"
@@ -230,20 +233,20 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 	}
 
 	var m auditManifest
-	if json.Unmarshal(payload, &m) != nil || !m.valid() {
+	if schema.Validate("audit-export-v1", payload) != nil || json.Unmarshal(payload, &m) != nil || !m.valid() {
 		return auditFail("manifest_schema"), nil
 	}
 
-	jsonl := m.jsonl()
+	jsonl := m.jsonl().Name
 	if jsonlArg != "" && jsonlArg != jsonl {
 		return auditResult{}, auditInputError("the file is not the JSON Lines file that the manifest in its directory lists")
 	}
 
 	// (2) each file's hash and size.
 	for _, file := range m.Files {
-		ok, err := fileMatches(filepath.Join(dir, file.Name), file)
+		ok, err := fileMatches(dir, file)
 		if err != nil {
-			return auditResult{}, auditInputError("a file of the export cannot be read")
+			return auditResult{}, errAuditFile
 		}
 
 		if !ok {
@@ -266,13 +269,12 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 	}
 
 	// (3) the records, and (4) the count and last hash.
-	walked, anchorHash, failure, err := walkRecords(filepath.Join(dir, jsonl), m, anchorSeq)
+	walked, anchorHash, failure, err := walkRecords(dir, m, anchorSeq)
 
 	switch {
 	case err != nil:
 		return auditResult{}, err
 	case failure != nil:
-		failure.File = jsonl
 		return *failure, nil
 	case walked.Records != m.RecordCount || walked.Head.Seq != m.Range.ToSeq || walked.Head.Hash != m.LastHash:
 		return truncated(walked.Records, m, jsonl), nil
@@ -405,7 +407,49 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return readAtMost(f, limit)
+}
+
+// readExportFile reads the file name of an export or pack directory, of at most limit bytes, with openExportFile.
+func readExportFile(dir, name string, limit int64) ([]byte, error) {
+	f, err := openExportFile(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	return readAtMost(f, limit)
+}
+
+// openExportFile opens the file name of an export or pack directory, which must be a regular file: a link is not
+// followed. The opened file must be the one that lstat names.
+func openExportFile(dir, name string) (*os.File, error) {
+	path := filepath.Join(dir, name)
+
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("cli: open: %w", err)
+	}
+
+	if !before.Mode().IsRegular() {
+		return nil, errAuditFile
+	}
+
+	f, err := os.Open(path) //nolint:gosec // G304: a plain file name in the directory that the user names
+	if err != nil {
+		return nil, fmt.Errorf("cli: open: %w", err)
+	}
+
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		_ = f.Close()
+		return nil, errAuditFile
+	}
+
+	return f, nil
+}
+
+func readAtMost(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("cli: read: %w", err)
 	}
@@ -492,11 +536,12 @@ func auditDetail(err error) string {
 	return sign.Rejection(err)
 }
 
-// valid checks the members that verification relies on. It does not replace the JSON Schema audit-export-v1.
+// valid checks the members that verification relies on, also where the schema audit-export-v1 leaves them open:
+// the number of files, their names and the order of the range.
 func (m *auditManifest) valid() bool {
 	if m.Schema != "secruna.audit-export/v1" || m.OrgID == "" || m.Range.FromSeq < 1 || m.Range.ToSeq < m.Range.FromSeq ||
 		!isAuditHash(m.FirstPrevHash) || !isAuditHash(m.LastHash) || m.RecordCount < 0 || len(m.Checkpoint) == 0 ||
-		len(m.Files) == 0 || len(m.Files) > maxAuditFiles || m.jsonl() == "" {
+		len(m.Files) == 0 || len(m.Files) > maxAuditFiles || m.jsonl().Name == "" {
 		return false
 	}
 
@@ -513,15 +558,15 @@ func (m *auditManifest) valid() bool {
 	return true
 }
 
-// jsonl returns the first JSON Lines file of the manifest, or "".
-func (m *auditManifest) jsonl() string {
+// jsonl returns the first JSON Lines file of the manifest, or the zero value.
+func (m *auditManifest) jsonl() auditFile {
 	for _, f := range m.Files {
 		if strings.HasSuffix(f.Name, ".jsonl") {
-			return f.Name
+			return f
 		}
 	}
 
-	return ""
+	return auditFile{}
 }
 
 // isAuditFileName accepts a plain file name in the export directory: letters, digits, '.', '_' and '-', not
@@ -545,16 +590,16 @@ func isAuditHash(s string) bool {
 	return ok && len(h) == 64 && strings.Trim(h, "0123456789abcdef") == ""
 }
 
-// fileMatches reports whether the file has the manifest's size and hash. An absent file does not match; any other
-// read error is returned.
-func fileMatches(path string, want auditFile) (bool, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: a plain file name of the signed manifest in the user's directory
+// fileMatches reports whether the file of dir has the manifest's size and hash. An absent file does not match; any
+// other read error, and a file that is not a regular file, is returned.
+func fileMatches(dir string, want auditFile) (bool, error) {
+	f, err := openExportFile(dir, want.Name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("cli: open: %w", err)
+		return false, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -568,23 +613,55 @@ func fileMatches(path string, want auditFile) (bool, error) {
 	return n == want.SizeBytes && "sha256:"+hex.EncodeToString(h.Sum(nil)) == want.SHA256, nil
 }
 
-// walkRecords verifies the JSON Lines file with pkg/chain from the manifest's first_prev_hash and from_seq. It
+// walkRecords verifies the JSON Lines file of the manifest with verifyRecords. It hashes the bytes it walks: when
+// the file changed after fileMatches read it, the result is file_hash_mismatch whatever the walk found, so that
+// every other result is about the file that the manifest lists.
+func walkRecords(dir string, m auditManifest, anchorSeq int64) (chain.Result, string, *auditResult, error) {
+	want := m.jsonl()
+
+	f, err := openExportFile(dir, want.Name)
+	if err != nil {
+		return chain.Result{}, "", nil, errAuditFile
+	}
+	defer func() { _ = f.Close() }()
+
+	h := sha256.New()
+	r := io.TeeReader(io.LimitReader(f, want.SizeBytes+1), h)
+
+	res, anchorHash, failure, err := verifyRecords(r, m, anchorSeq)
+	if err != nil {
+		return chain.Result{}, "", nil, err
+	}
+
+	// A failure stops the walk before the end of the file.
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return chain.Result{}, "", nil, errAuditFile
+	}
+
+	if "sha256:"+hex.EncodeToString(h.Sum(nil)) != want.SHA256 {
+		changed := auditFail("file_hash_mismatch")
+		failure = &changed
+	}
+
+	if failure != nil {
+		failure.File = want.Name
+		return chain.Result{}, "", failure, nil
+	}
+
+	return res, anchorHash, nil, nil
+}
+
+// verifyRecords verifies JSON Lines records with pkg/chain from the manifest's first_prev_hash and from_seq. It
 // returns the result and the hash of the record at anchorSeq, or the failure with the line, the record's own
 // seq and, for a gap or a reorder, the expected seq.
-func walkRecords(path string, m auditManifest, anchorSeq int64) (chain.Result, string, *auditResult, error) {
+func verifyRecords(r io.Reader, m auditManifest, anchorSeq int64) (chain.Result, string, *auditResult, error) {
 	v, err := chain.NewVerifier(chain.AuditLog(), chain.Link{Seq: m.Range.FromSeq - 1, Hash: m.FirstPrevHash})
 	if err != nil {
 		res := auditFail("manifest_schema")
 		return chain.Result{}, "", &res, nil
 	}
 
-	f, err := os.Open(path) //nolint:gosec // G304: a plain file name of the signed manifest in the user's directory
-	if err != nil {
-		return chain.Result{}, "", nil, auditInputError("a file of the export cannot be read")
-	}
-	defer func() { _ = f.Close() }()
-
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), chain.MaxRecordBytes+1)
 
 	anchorHash, line := "", 0
@@ -609,9 +686,12 @@ func walkRecords(path string, m auditManifest, anchorSeq int64) (chain.Result, s
 		}
 	}
 
-	if sc.Err() != nil {
+	switch err := sc.Err(); {
+	case errors.Is(err, bufio.ErrTooLong):
 		res := auditResult{Status: auditFailed, Reason: "not_json", Line: line + 1}
 		return chain.Result{}, "", &res, nil
+	case err != nil:
+		return chain.Result{}, "", nil, errAuditFile
 	}
 
 	res, err := v.Finish()

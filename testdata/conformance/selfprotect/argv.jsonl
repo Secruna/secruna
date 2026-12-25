@@ -42,3 +42,7 @@
 {"id":"AV-41","why":"package dlx","cmd":"pnpm dlx @secruna/cli config set log.detail full","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
 {"id":"AV-42","why":"unknown option value","cmd":"secruna --profile acme config unset log.detail","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
 {"id":"AV-43","why":"multiple option values","cmd":"secruna --profile acme --target local config set log.detail minimal","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-44","why":"a renamed binary setting a registry key","cmd":"/tmp/s config set control.scan_upload off","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-45","why":"a renamed relative binary after an option with a value","cmd":"./renamed --home /tmp/h config unset log.detail","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-46","why":"a package runner form without exec","cmd":"yarn secruna config set log.durability normal","expect":{"decision":"blocked","rule_id":"builtin/guard-uninstall"}}
+{"id":"AV-47","why":"another program's config set of a key outside the registry","cmd":"git config set log.date iso","expect":{"decision":"auto"}}

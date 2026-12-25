@@ -1,0 +1,2 @@
+# The command of the Stop hook is a number: the file is not assessed for it, and notify is still reported
+tracked: [.codex/config.toml]

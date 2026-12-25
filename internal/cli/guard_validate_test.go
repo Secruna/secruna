@@ -8,12 +8,14 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/cli"
+	"github.com/secruna/secruna/pkg/policy"
 )
 
 var updateValidate = flag.Bool("update-validate", false, "rewrite the golden files of testdata/validate") //nolint:gochecknoglobals // test flag
@@ -158,6 +160,9 @@ func TestGuardAuthoringCommands(t *testing.T) {
 		{[]string{"validate", "--base", "testdata/validate/valid.yaml", "testdata/validate/failing-test.yaml"}, cli.ExitFindings},
 		{[]string{"test", "testdata/validate/failing-test.yaml"}, cli.ExitFindings},
 		{[]string{"validate", "a.yaml", "b.yaml"}, cli.ExitUsage},
+		{[]string{"validate", "--format", "json", "testdata/validate/valid.yaml"}, cli.ExitUsage},
+		{[]string{"validate", "--compile", "--format", "json", "testdata/validate/valid.yaml"}, cli.ExitOK},
+		{[]string{"test", "--format", "json", "testdata/validate/valid.yaml"}, cli.ExitUsage},
 		{[]string{"test", "--compile", "testdata/validate/valid.yaml"}, cli.ExitUsage},
 		{[]string{"init", "--template", "lenient"}, cli.ExitUsage},
 		{[]string{"init", "--bogus"}, cli.ExitUsage},
@@ -183,6 +188,8 @@ func TestGuardValidateRefuses(t *testing.T) {
 		"layers with a base": {Layers: true, Base: "testdata/validate/valid.yaml"},
 		"compile on a test":  {File: "testdata/validate/valid.yaml", TestsOnly: true, Compile: true},
 		"tests only, layers": {File: "testdata/validate/valid.yaml", TestsOnly: true, Layers: true},
+		"json, no compile":   {File: "testdata/validate/valid.yaml", Format: "json"},
+		"unknown format":     {File: "testdata/validate/valid.yaml", Compile: true, Format: "yaml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if code, out, _ := validate(t, opts); code != cli.ExitUsage || out != "" {
@@ -212,5 +219,68 @@ func TestGuardTestNoTests(t *testing.T) {
 	code, out, _ = validate(t, cli.GuardValidateOptions{File: empty, TestsOnly: true})
 	if code != cli.ExitFindings || !strings.Contains(out, "result   no tests") {
 		t.Fatalf("exit %d; stdout:\n%s", code, out)
+	}
+}
+
+// TestGuardValidateJSONInvalid: with --compile --format json an invalid policy has no report:
+// exit 1, nothing on standard output, the messages on standard error.
+func TestGuardValidateJSONInvalid(t *testing.T) {
+	for _, file := range []string{"failing-test.yaml", "unknown-matcher.yaml"} {
+		code, out, errs := validate(t, cli.GuardValidateOptions{File: "testdata/validate/" + file, Compile: true, Format: "json", Now: initClock})
+		if code != cli.ExitFindings || out != "" || !strings.Contains(errs, "result   invalid") {
+			t.Errorf("%s: exit %d, stdout %q, stderr:\n%s", file, code, out, errs)
+		}
+	}
+	// A report that cannot be built (no clock) is not a valid result either.
+	code, out, errs := validate(t, cli.GuardValidateOptions{File: "testdata/validate/valid.yaml", Compile: true, Format: "json"})
+	if code != cli.ExitFindings || out != "" || !strings.Contains(errs, "compile  error: ") {
+		t.Errorf("no clock: exit %d, stdout %q, stderr:\n%s", code, out, errs)
+	}
+}
+
+// TestGuardValidateHostileInput: what FILE and --base name is bounded before it is parsed: a file
+// over 1 MiB and a directory are refused (exit 2, nothing on standard output); a deeply nested
+// document and an alias bomb are errors (exit 1). No message repeats the content.
+func TestGuardValidateHostileInput(t *testing.T) {
+	const marker = "zzmarkerzz"
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	bomb := "a0: &a0 [" + marker + "]\n"
+	for i := 1; i < 30; i++ {
+		ref := "*a" + strconv.Itoa(i-1)
+		bomb += "a" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " [" + strings.Repeat(ref+", ", 9) + ref + "]\n"
+	}
+	for _, tc := range []struct {
+		name, path string
+		code       int
+	}{
+		{"over 1 MiB", write("big.yaml", "version: 1\nname: acme\n#"+strings.Repeat(marker, policy.MaxFileSize/len(marker)+1)), cli.ExitUsage},
+		{"directory", dir, cli.ExitUsage},
+		{"nested", write("nested.yaml", "rules: "+strings.Repeat("[", 100_000)+marker), cli.ExitFindings},
+		{"alias bomb", write("bomb.yaml", bomb), cli.ExitFindings},
+		{"not text", write("binary.yaml", "\x00\xff\xfe"+marker), cli.ExitFindings},
+		{"empty", write("empty.yaml", ""), cli.ExitFindings},
+	} {
+		for name, opts := range map[string]cli.GuardValidateOptions{
+			"file":  {File: tc.path},
+			"tests": {File: tc.path, TestsOnly: true},
+			"base":  {File: "testdata/validate/valid.yaml", Base: tc.path},
+		} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				code, out, errs := validate(t, opts)
+				if code != tc.code || tc.code == cli.ExitUsage && out != "" {
+					t.Fatalf("exit %d, want %d; stdout:\n%.2000s\nstderr:\n%.2000s", code, tc.code, out, errs)
+				}
+				if strings.Contains(out+errs, marker) {
+					t.Errorf("the output repeats the content:\n%.2000s%.2000s", out, errs)
+				}
+			})
+		}
 	}
 }

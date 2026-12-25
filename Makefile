@@ -172,6 +172,7 @@ test-go:
 # Scan core checkpoint: the corpus test, the rule test runner and
 # the bomb set by name, then every fuzz target of the scan core for FUZZTIME each. Fewer targets than
 # SCAN_CORE_FUZZ_MIN fails (a gate that cannot run fails); lowering it is a visible Makefile change.
+# The output of each target stays in .cache/scan-core-fuzz-<package>-<target>.log (/ in the package is _).
 # The scan core is the packages that read scanned text; pkg/classify is one, because the scan model
 # classifies its command and hook nodes. The other fuzz targets run in fuzz-nightly.yml.
 # FUZZTIME is fixed: neither the environment nor the command line shortens the smoke.
@@ -193,6 +194,7 @@ scan-core: ## S1A checkpoint: corpus test, rule runner, bomb set, fuzz smoke (30
 	@$(SCAN_CORE_RUN); run bombs 'TestBombs TestBombsNegativeControl TestBombsGuard TestBombsModelLimit TestBombsEngine TestYAMLParseBombsGolden TestParseBombGoldens' -run 'Bomb' ./internal/scan/parse ./internal/scan/discover
 	@echo "== scan-core: fuzz smoke, $(FUZZTIME) per target"
 	@$(GO) list $(SCAN_CORE_FUZZ_PKGS) >.cache/scan-core-packages.txt 2>.cache/scan-core-list.log || { cat .cache/scan-core-list.log; exit 1; }
+	@rm -f .cache/scan-core-fuzz-*.log
 	@: >.cache/scan-core-fuzz.txt; \
 		while read -r pkg; do \
 			$(GO) test -list '^Fuzz' "$$pkg" >.cache/scan-core-list.log 2>&1 || { cat .cache/scan-core-list.log; exit 1; }; \
@@ -202,10 +204,10 @@ scan-core: ## S1A checkpoint: corpus test, rule runner, bomb set, fuzz smoke (30
 		if [ "$$n" -lt $(SCAN_CORE_FUZZ_MIN) ]; then echo "scan-core: $$n fuzz targets, fewer than $(SCAN_CORE_FUZZ_MIN)"; cat .cache/scan-core-fuzz.txt; exit 2; fi; \
 		echo "scan-core: $$n fuzz targets (at least $(SCAN_CORE_FUZZ_MIN))"; \
 		while read -r pkg targets; do for t in $$targets; do \
-			echo "-- fuzz $$pkg $$t"; \
-			$(GO) test -run '^$$' -fuzz "^$$t\$$" -fuzztime $(FUZZTIME) "$$pkg" >.cache/scan-core-fuzz.log 2>&1 || { cat .cache/scan-core-fuzz.log; exit 1; }; \
-			if grep -q 'no fuzz tests to fuzz' .cache/scan-core-fuzz.log || ! grep -q '^fuzz: elapsed:' .cache/scan-core-fuzz.log || ! grep -q '^PASS$$' .cache/scan-core-fuzz.log; then cat .cache/scan-core-fuzz.log; exit 2; fi; \
-			tail -n 1 .cache/scan-core-fuzz.log; \
+			echo "-- fuzz $$pkg $$t"; log=".cache/scan-core-fuzz-$$(echo "$$pkg" | tr / _)-$$t.log"; \
+			$(GO) test -run '^$$' -fuzz "^$$t\$$" -fuzztime $(FUZZTIME) "$$pkg" >"$$log" 2>&1 || { cat "$$log"; exit 1; }; \
+			if grep -q 'no fuzz tests to fuzz' "$$log" || ! grep -q '^fuzz: elapsed:' "$$log" || ! grep -q '^PASS$$' "$$log"; then cat "$$log"; exit 2; fi; \
+			tail -n 1 "$$log"; \
 		done; done <.cache/scan-core-fuzz.txt
 	@echo "scan-core: corpus, rule runner, bombs and fuzz smoke passed"
 

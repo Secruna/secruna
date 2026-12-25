@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -79,7 +80,7 @@ func (k Key) Valid(v string) bool {
 // Keys returns the registry, sorted by name.
 func Keys() []Key {
 	return []Key{
-		{Name: "control.scan_upload", Default: "on", Values: []string{"on", "off"}, Help: "Stored preference; not yet applied to automatic scan uploads"},
+		{Name: "control.scan_upload", Default: "on", Values: []string{"on", "off"}, Help: "Automatic upload of scan results from an enrolled device"},
 		{Name: "log.detail", Default: "standard", Values: []string{"minimal", "standard", "full"}, Help: "Stored preference; not yet applied to event log detail"},
 		{Name: "log.durability", Default: "normal", Values: []string{"normal", "strict"}, Help: "Stored preference; not yet applied to event log durability"},
 		{Name: "log.retention_days", Default: "30", Min: 1, Max: 365, Help: "Stored preference; not yet applied to event log retention"},
@@ -236,11 +237,19 @@ func (s Store) read(ctx context.Context) (map[string]string, error) {
 }
 
 // parse is the strict reading of read: a mapping of table names to mappings of key names to
-// plain or quoted scalars, without aliases, duplicates, unknown keys or invalid values.
+// plain or quoted scalars in one document, without aliases, duplicates, unknown keys or invalid
+// values.
 func parse(data []byte) (map[string]string, error) {
 	out := map[string]string{}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	var doc, second yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return out, nil // empty or comments only
+	} else if err != nil {
+		return nil, ErrInvalidFile
+	}
+	// A further document would be ignored on reading and lost on writing.
+	if err := dec.Decode(&second); !errors.Is(err, io.EOF) {
 		return nil, ErrInvalidFile
 	}
 	if doc.Kind == 0 || doc.Kind == yaml.DocumentNode && len(doc.Content) == 0 {

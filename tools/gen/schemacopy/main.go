@@ -10,11 +10,12 @@ import (
 	"path/filepath"
 )
 
-// files returns the schemas that pkg/schema embeds. Keep the list in step
-// with the names in pkg/schema.
+// files returns the file names of the schemas that pkg/schema embeds, sorted. A
+// test keeps the list equal to the embedded names.
 func files() []string {
 	return []string{
 		"action-v1.schema.json",
+		"applied-v1.schema.json",
 		"audit-export-v1.schema.json",
 		"audit-v1.schema.json",
 		"baseline-v1.schema.json",

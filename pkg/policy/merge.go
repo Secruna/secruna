@@ -201,23 +201,30 @@ func Merge(sources []Source, opt MergeOptions) *Effective {
 }
 
 // sortLayers orders the layers by rank, qualifier and file name; the JSON content of the
-// document breaks a tie (a marshal error, which the model's types do not produce, gives its text).
+// document breaks a tie (a marshal error, which the model's types do not produce, gives its
+// text). Only documents that tie are encoded, because that costs more than the merge itself.
 func sortLayers(layers []EffectiveLayer) {
-	content := make(map[*Document]string, len(layers))
-	for _, l := range layers {
-		b, err := json.Marshal(l.Doc)
-		if err != nil {
-			content[l.Doc] = err.Error()
+	encoded := map[*Document]string{}
+	content := func(d *Document) string {
+		if _, done := encoded[d]; !done {
+			b, err := json.Marshal(d)
+			if err != nil {
+				b = []byte(err.Error())
+			}
 
-			continue
+			encoded[d] = string(b)
 		}
 
-		content[l.Doc] = string(b)
+		return encoded[d]
 	}
 
 	slices.SortStableFunc(layers, func(a, b EffectiveLayer) int {
-		return cmp.Or(cmp.Compare(rank(a.Layer), rank(b.Layer)), cmp.Compare(a.Qualifier, b.Qualifier),
-			cmp.Compare(a.Doc.File, b.Doc.File), cmp.Compare(content[a.Doc], content[b.Doc]))
+		if c := cmp.Or(cmp.Compare(rank(a.Layer), rank(b.Layer)), cmp.Compare(a.Qualifier, b.Qualifier),
+			cmp.Compare(a.Doc.File, b.Doc.File)); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(content(a.Doc), content(b.Doc))
 	})
 }
 
@@ -241,7 +248,9 @@ func (m *merger) by(i int) string {
 func pointer(key string) string { return "/" + strings.ReplaceAll(key, ".", "/") }
 
 // token escapes a name of the document for a JSON pointer.
-func token(name string) string { return strings.NewReplacer("~", "~0", "/", "~1").Replace(name) }
+func token(name string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1")
+}
 
 // restrict replaces the document of layer i by a copy without the keys that the "Sets" column
 // of A.2.1 does not give to its layer, and reports each as POL-E020. skip_native_prompt is

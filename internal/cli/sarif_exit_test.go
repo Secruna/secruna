@@ -15,7 +15,8 @@ import (
 // TestSARIFExit maps the errors of sarif.Files to the exit codes of
 // scan-engine §5.8 and §6.1: too many runs is a usage error (2) naming
 // --sarif-split; a file over 10 MB after gzip is a write error (3), not an
-// internal one, and suggests --sarif-split; any other error is internal (3).
+// internal one, and suggests --sarif-split, or a narrower scan when the file
+// is already a split one; any other error is internal (3).
 // render calls it before any output is written, so nothing reaches stdout.
 func TestSARIFExit(t *testing.T) {
 	t.Parallel()
@@ -30,6 +31,7 @@ func TestSARIFExit(t *testing.T) {
 		{"too many runs", sarif.ErrTooManyRuns, ExitUsage, []string{"--sarif-split"}, "internal error"},
 		{"too large", sarif.ErrTooLarge, ExitInternal, []string{"cannot be written", "10 MB", "--sarif-split"}, "internal error"},
 		{"wrapped too large", errors.Join(errors.New("x"), sarif.ErrTooLarge), ExitInternal, []string{"--sarif-split"}, "internal error"},
+		{"split file too large", sarif.ErrUnitTooLarge, ExitInternal, []string{"cannot be written", "10 MB", "one unit", "--min-severity"}, "--sarif-split"},
 		{"other", sarif.ErrPath, ExitInternal, []string{"internal error"}, "--sarif-split"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/platform/keychain"
 )
@@ -41,6 +43,57 @@ func TestLogoutRefusesUnsafeApprovalID(t *testing.T) {
 			}}
 			if err := logoutWith(t.Context(), home, loginDeviceFixture(t), ops); err == nil {
 				t.Fatal("unsafe approval identifier accepted")
+			}
+		})
+	}
+}
+
+// The system Control pin decides on the origin given with --control-url: another origin is refused before any
+// request, and neither an enrolment nor a pending key is left behind.
+func TestLoginControlURLSystemPin(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin string
+		code         int
+	}{
+		{"pinned", "https://control.example.com", ExitOK},
+		{"other", "https://app.secruna.com", ExitInternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			pin := filepath.Join(t.TempDir(), "control.yaml")
+			if err := os.WriteFile(pin, []byte("url: https://control.example.com\norg_id: org_01jcz8p4m2n6q8r0s2t4v6w8x0\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ops := fx.ops(t)
+			enrol := ops.login
+			ops.login = func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
+				cfg.SystemFile = pin
+				return enrol(ctx, cfg)
+			}
+			var out, errOut bytes.Buffer
+			ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+			code := -1
+			c := newLogin(ctx, &out, &errOut, Build{Version: "0.1.0"}, &code)
+			c.RunE = func(c *cobra.Command, _ []string) error {
+				origin, err := c.Flags().GetString("control-url")
+				code = runLoginWith(ctx, loginFlags{origin: origin, label: "laptop", guard: "skip", noTimer: true, yes: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+				return err
+			}
+			c.SetArgs([]string{"--control-url", tc.origin})
+			if err := c.Execute(); err != nil || code != tc.code {
+				t.Fatalf("exit=%d want=%d err=%v: %s", code, tc.code, err, errOut.String())
+			}
+			if accepted := tc.code == ExitOK; (len(fx.requests) > 0) != accepted {
+				t.Fatalf("requests=%v", fx.requests)
+			}
+			if tc.code == ExitOK {
+				return
+			}
+			if _, err := os.Stat(filepath.Join(fx.home, "control/device.json")); !os.IsNotExist(err) {
+				t.Fatal("refused login left an enrolment")
+			}
+			if _, _, err := keychain.Load(t.Context(), keychain.PurposeSync, keychain.Options{Home: fx.home, Account: keychain.AccountPending}); err == nil {
+				t.Fatal("refused login left its key")
 			}
 		})
 	}

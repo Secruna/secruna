@@ -1,0 +1,2 @@
+# The Stop hook runs a committed script and is lowered; notify in the same file runs the same script and is not
+tracked: [.codex/config.toml, .codex/hooks/format.sh]

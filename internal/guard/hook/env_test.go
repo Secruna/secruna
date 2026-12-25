@@ -497,7 +497,7 @@ func TestTamperDetectsDroppedHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := map[string]any{"installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{
+	manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": []any{map[string]any{
 		"path": settings, "written_size": info.Size(), "written_mtime_ns": info.ModTime().UnixNano(), "written_sha256": policy.Digest([]byte(registered)),
 	}}}}}
 	raw, err := json.Marshal(manifest)

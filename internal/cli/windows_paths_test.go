@@ -122,6 +122,8 @@ func TestWindowsPathsFixture(t *testing.T) {
 // finding: discovery reads it for the inventory, or no rule reports its values.
 func inventoryOnly(p string) bool {
 	return slices.Contains([]string{
+		// The manifest names its components only by their default places.
+		"~/.claude/plugins/cache/acme/lint/1.0.0/.claude-plugin/plugin.json",
 		"~/.claude/remote-settings.json",
 		"~/.codex/managed_config.toml",
 		"~/.codex/rules/default.rules",

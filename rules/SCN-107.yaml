@@ -37,7 +37,8 @@ description:
     of everyone who opens it.
   false_positives: >-
     A harmless status line script committed for the team: the finding is lowered to medium when the
-    command runs a script tracked in the repository and matches no dangerous pattern. Data list
+    command runs a script tracked in the repository and matches no dangerous pattern. A further command
+    on the same line keeps the finding high only when it matches a dangerous pattern. Data list
     claude_helper_keys version 1: which of these keys each Claude Code version honours from project or
     local scope is TBC-INT (catalogue SCN-107), so a finding for a key that a given version ignores
     shows intent rather than a running command.
@@ -87,3 +88,5 @@ tests:
   - { case: tn-3-user-and-managed-settings, kind: true_negative, description: "Scope user: the same helpers in ~/.claude/settings.json and in managed settings" }
   - { case: tp-6-tracked-script-dangerous, kind: true_positive, description: "Tracked script with download execution remains high" }
   - { case: tp-7-interpreter-tracked-script-dangerous, kind: true_positive, description: "Interpreter running a tracked script followed by download execution remains high" }
+  - { case: tp-8-command-with-secret, kind: true_positive, description: "Helper command that carries a token: high, the evidence shows the redacted form only" }
+  - { case: tn-4-value-not-a-string, kind: true_negative, description: "Helper values that are not strings: not assessed, never no finding" }

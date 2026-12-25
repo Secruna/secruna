@@ -56,7 +56,11 @@ func TestScanClientVersionAdvisory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	feed := &rules.Feed{Version: 3, PublishedAt: "2026-11-20T08:00:00.000Z", ClientAdvisories: []rules.ClientAdvisory{{
+	// The entry makes SCN-503 assessed: a feed without entries compares nothing.
+	feed := &rules.Feed{Version: 3, PublishedAt: "2026-11-20T08:00:00.000Z", Entries: []rules.FeedEntry{{
+		ID: "SKB-2025-0001", Kind: "malicious", Status: "active", SourceURLs: []string{"https://advisories.example.com/x"},
+		Match: []rules.FeedCondition{{Type: "url_host", Host: "mcp.evil.example"}},
+	}}, ClientAdvisories: []rules.ClientAdvisory{{
 		Client: "claude-code", AdvisoryID: "GHSA-aaaa-bbbb-cccc", FixedIn: "1.0.111", Severity: "high", SourceURL: "https://advisories.example.com/a",
 	}}}
 

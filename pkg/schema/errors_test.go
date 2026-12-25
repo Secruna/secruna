@@ -102,6 +102,52 @@ func TestValidateFailsClosed(t *testing.T) {
 	}
 }
 
+// TestErrorBoundsMemberNames checks that a member name, which is content of the
+// document, reaches the error text cut and without control characters, while
+// Problem.Pointer keeps the exact pointer for callers that look it up.
+func TestErrorBoundsMemberNames(t *testing.T) {
+	t.Parallel()
+
+	scanConfig := readFile(t, "testdata/scan.json")
+
+	atLimit := strings.Repeat("k", maxTokenRunes)
+
+	tests := []struct {
+		name string
+		key  string
+		want string // the pointer as the error text prints it
+	}{
+		{"short", "x_unknown", "/x_unknown"},
+		{"at the limit", atLimit, "/" + atLimit},
+		{"over the limit", atLimit + marker, "/" + atLimit + "..."},
+		{"multi-byte runes", strings.Repeat("é", maxTokenRunes+1), "/" + strings.Repeat("é", maxTokenRunes) + "..."},
+		{"control characters", "a\x1b[2J\r\nb", "/a?[2J??b"},
+		{"separator in the name", "a/b~c", "/a~1b~0c"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := Validate(ScanConfigV1, withMember(t, scanConfig, tt.key, true))
+
+			var verr *ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("Validate = %v, want a *ValidationError", err)
+			}
+
+			want := "schema: document does not match " + ScanConfigV1 + ": " + tt.want + " (additionalProperties)"
+			if got := err.Error(); got != want {
+				t.Errorf("Error() = %q, want %q", got, want)
+			}
+
+			if len(verr.Problems) != 1 || verr.Problems[0].Pointer != "/"+escape(tt.key) {
+				t.Errorf("Problems = %+q, want the exact pointer of %q", verr.Problems, tt.key)
+			}
+		})
+	}
+}
+
 // FuzzValidate checks that Validate never panics and that the marker reaches
 // an error text only as part of a pointer (a member name, which criterion 3
 // requires), never as a value (S2, SEC-4).

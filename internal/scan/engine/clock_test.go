@@ -111,7 +111,8 @@ func TestExpiredIsInclusive(t *testing.T) {
 
 // TestSingleClockAccess is a structure test:
 // in the non-test Go files of internal/scan the clock is read in exactly one
-// place, engine/clock.go (see clockReads for what counts as a read).
+// place, engine/clock.go (see clockReads for what counts as a read); a file
+// time is read only where the expected list gives the reason.
 func TestSingleClockAccess(t *testing.T) {
 	t.Parallel()
 
@@ -139,7 +140,13 @@ func TestSingleClockAccess(t *testing.T) {
 		t.Fatalf("walk internal/scan: %v", err)
 	}
 
-	if diff := cmp.Diff([]string{"../engine/clock.go: time.Now"}, found); diff != "" {
+	want := []string{
+		"../engine/clock.go: time.Now",
+		// The age of a leftover temporary file, measured against the caller's clock reading, decides
+		// only whether feed update removes the file; no result or feed date depends on it.
+		"../feed/update.go: ModTime",
+	}
+	if diff := cmp.Diff(want, found); diff != "" {
 		t.Errorf("clock accesses in internal/scan (-want +got):\n%s", diff)
 	}
 }

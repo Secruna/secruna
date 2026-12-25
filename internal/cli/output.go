@@ -416,13 +416,14 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 			IncompleteReason: sc.res.IncompleteReason, FailOn: sf.failOn, ExitCode: exit, Flags: runFlags(sf),
 			Executed: executed(sc.res, sf.deterministic),
 		},
+		Paths:       sc.host.pathMap(),
+		ConfigRoots: sc.host.configRoots(),
 		Findings:    sc.res.Findings,
 		Diagnostics: sc.res.Diagnostics,
 		NotAssessed: sc.res.NotAssessed,
 		Hidden:      sc.hidden,
 		Suppressed:  sc.suppressed,
 	}
-	in.Paths, in.ConfigRoots = hostRoots(sf.scope, sc.roots)
 
 	// Coverage and JUnit use the same per-unit rule selections, including
 	// rules that produced no findings. Coverage sorts and deduplicates them.
@@ -457,12 +458,18 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 		in.Run.OS = runtime.GOOS
 	}
 
+	in.Run.Roots = sc.host.args
+	if host, err := os.Hostname(); err == nil {
+		in.Run.Host = host
+	}
+
 	for _, u := range sc.res.Units {
-		kind := "repository"
+		unit := report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined, Root: sc.host.unitRoot(u.ID)}
 		if u.ID == engine.UserUnit || strings.HasPrefix(u.ID, engine.UserUnit+":") {
-			kind = "user"
+			unit.Kind, unit.Root = "user", sc.host.home
 		}
-		in.Units = append(in.Units, report.Unit{ID: u.ID, Kind: kind, FilesExamined: u.FilesExamined})
+
+		in.Units = append(in.Units, unit)
 		in.Run.FilesExamined += u.FilesExamined
 	}
 
@@ -497,12 +504,7 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	}
 
 	if sf.report == "assessment" {
-		units := make([]string, 0, len(sc.res.Units))
-		for _, u := range sc.res.Units {
-			units = append(units, u.ID)
-		}
-
-		if res.Assessment, err = assessment(res.Findings, units); err != nil {
+		if res.Assessment, err = report.Assessment(res); err != nil {
 			return schema.Result{}, err
 		}
 	}
@@ -510,48 +512,76 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 	return res, nil
 }
 
-// hostRoots returns the host roots of this process for logical paths
-// (scan-engine §5.3) and, when user files are scanned, the configuration
-// roots for the inventory. A repository in the home directory is left to
-// "~", so that a user file that names it still tells which one it is.
-func hostRoots(scope string, units []report.UnitRoot) (report.PathMap, []report.ConfigRoot) {
-	pm := report.PathMap{System: systemPaths(runtime.GOOS), KeepProject: true}
+// scanHost are the absolute directories of the run, from which the result
+// makes logical paths (scan-engine §5.3).
+type scanHost struct {
+	home  string
+	args  []string          // the PATH arguments, absolute
+	units []report.UnitRoot // the repository units; two roots when a PATH reaches one through a link
+	user  []paths.Root      // the configuration roots; nil when the scope has no user unit
+}
 
-	r, err := paths.FromProcess()
-	if err != nil {
-		// Without a home directory the engine reads no user file.
-		pm.Units = units
-		return pm, nil
+// addUnit records the unit at root that the PATH argument p names.
+func (h *scanHost) addUnit(id, root, p string) {
+	h.units = append(h.units, report.UnitRoot{ID: id, Root: root})
+
+	abs, err := filepath.Abs(p)
+	if err != nil || abs == root {
+		return
 	}
 
-	pm.Home = filepath.ToSlash(r.Home())
-	for _, u := range units {
-		if !strings.HasPrefix(u.Root+"/", pm.Home+"/") {
-			pm.Units = append(pm.Units, u)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved == root {
+		h.units = append(h.units, report.UnitRoot{ID: id, Root: abs})
+	}
+}
+
+// unitRoot is the root of the repository unit id; "" when it has none.
+func (h scanHost) unitRoot(id string) string {
+	for _, u := range h.units {
+		if u.ID == id {
+			return u.Root
 		}
 	}
 
+	return ""
+}
+
+// pathMap holds the host roots of the run and the system locations that the
+// discovery table reads on this operating system.
+func (h scanHost) pathMap() report.PathMap {
+	pm := report.PathMap{Home: h.home, Units: h.units}
+
+	for _, r := range h.user {
+		dir := r.Dir
+		// These two variables name the parent of the client's directory.
+		if r.Var == "XDG_CONFIG_HOME" || r.Var == "APPDATA" {
+			dir = filepath.Dir(dir)
+		}
+
+		if r.Var != "" && dir != h.home {
+			pm.Vars = append(pm.Vars, report.VarRoot{Var: r.Var, Root: dir})
+		}
+	}
+
+	pm.System = systemPaths(runtime.GOOS)
+
+	return pm
+}
+
+// configRoots is inventory.config_roots (scan-engine §2.4). The shell roots
+// belong to no single client.
+func (h scanHost) configRoots() []report.ConfigRoot {
 	clients := map[paths.RootName]string{
 		paths.RootClaude: "claude-code", paths.RootCodex: "codex", paths.RootCopilot: "copilot",
 		paths.RootCursorCLI: "cursor", paths.RootVSCodeUser: "vscode",
 	}
 
-	var roots []report.ConfigRoot
-
-	for _, root := range r.Roots() {
-		logical := r.Logical(root.Dir)
-		if root.Var != "" {
-			// The variable may name a parent of the root ($XDG_CONFIG_HOME/fish).
-			below := strings.TrimPrefix(logical, "$"+root.Var)
-			pm.Vars = append(pm.Vars, report.VarRoot{Var: root.Var, Root: strings.TrimSuffix(filepath.ToSlash(root.Dir), below)})
-		}
-
-		if id := clients[root.Name]; id != "" && scope != "repo" {
-			roots = append(roots, report.ConfigRoot{Client: id, Root: logical, Variable: root.Var, Active: root.Active})
-		}
+	var out []report.ConfigRoot
+	for _, r := range h.user {
+		out = append(out, report.ConfigRoot{Client: cmp.Or(clients[r.Name], "generic"), Root: r.Dir, Variable: r.Var, Active: r.Active})
 	}
 
-	return pm, roots
+	return out
 }
 
 // systemPaths returns the directories of the managed files that discovery
@@ -610,104 +640,6 @@ func setBaselined(res *schema.Result, s baseline.Summary) error {
 	return nil
 }
 
-// assessment is the roll-up of --report assessment (scan-engine §6.4),
-// from the reported findings: units, findings by severity, the top five
-// rules with the units they affect, and the counts by severity per unit.
-// The inventory parts of §6.4 (clients, MCP servers, workflows) are not
-// built yet.
-func assessment(findings []schema.Finding, units []string) (json.RawMessage, error) {
-	type topRule struct {
-		RuleID string `json:"rule_id"`
-		Count  int    `json:"count"`
-		Units  int    `json:"units"`
-	}
-
-	type perUnit struct {
-		Unit       string          `json:"unit"`
-		BySeverity baseline.Counts `json:"by_severity"`
-	}
-
-	var org baseline.Counts
-
-	byUnit := map[string]*baseline.Counts{}
-	for _, u := range units {
-		byUnit[u] = &baseline.Counts{}
-	}
-
-	rules := map[string]*topRule{}
-	ruleUnits := map[string]map[string]bool{}
-
-	for _, f := range findings {
-		if byUnit[f.Unit] == nil {
-			byUnit[f.Unit] = &baseline.Counts{}
-		}
-
-		for _, c := range []*baseline.Counts{&org, byUnit[f.Unit]} {
-			if err := addSeverity(c, f.Severity); err != nil {
-				return nil, err
-			}
-		}
-
-		if rules[f.RuleID] == nil {
-			rules[f.RuleID], ruleUnits[f.RuleID] = &topRule{RuleID: f.RuleID}, map[string]bool{}
-		}
-
-		rules[f.RuleID].Count++
-		ruleUnits[f.RuleID][f.Unit] = true
-	}
-
-	top := make([]topRule, 0, len(rules))
-	for id, r := range rules {
-		r.Units = len(ruleUnits[id])
-		top = append(top, *r)
-	}
-
-	slices.SortFunc(top, func(a, b topRule) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.RuleID, b.RuleID))
-	})
-	top = top[:min(len(top), 5)]
-
-	per := make([]perUnit, 0, len(byUnit))
-	for u, c := range byUnit {
-		per = append(per, perUnit{Unit: u, BySeverity: *c})
-	}
-
-	slices.SortFunc(per, func(a, b perUnit) int {
-		x, y := a.BySeverity, b.BySeverity
-		return cmp.Or(cmp.Compare(y.Critical, x.Critical), cmp.Compare(y.High, x.High), cmp.Compare(y.Medium, x.Medium),
-			cmp.Compare(y.Low, x.Low), strings.Compare(a.Unit, b.Unit))
-	})
-
-	raw, err := json.Marshal(map[string]any{
-		"organisation": map[string]any{"units": len(byUnit), "by_severity": org, "top_rules": top},
-		"per_unit":     per,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("cli: encode assessment: %w", err)
-	}
-
-	return raw, nil
-}
-
-func addSeverity(c *baseline.Counts, severity string) error {
-	switch severity {
-	case "critical":
-		c.Critical++
-	case "high":
-		c.High++
-	case "medium":
-		c.Medium++
-	case "low":
-		c.Low++
-	case "info":
-		c.Info++
-	default:
-		return errors.New("cli: a finding has an unknown severity")
-	}
-
-	return nil
-}
-
 // tableView is what the table shows: the result of the run, or with
 // --verbose the same result with its info findings.
 type tableView struct {
@@ -747,7 +679,7 @@ func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, table tableVi
 		case "html":
 			data, err = report.RenderHTML(*res)
 		case "md":
-			data, err = report.RenderMarkdown(*res, report.MarkdownOptions{GeneratedAt: start.At})
+			data, err = report.RenderMarkdownWithAssessment(*res, report.MarkdownOptions{GeneratedAt: start.At})
 			if err == nil {
 				data, err = report.AddComparison(data, *res, compareDetail(sc.comparison))
 			}
@@ -827,6 +759,9 @@ func sarifExit(stderr io.Writer, err error) int {
 		return ExitUsage
 	case errors.Is(err, sarif.ErrTooLarge):
 		_, _ = fmt.Fprintln(stderr, "secruna scan: the SARIF output cannot be written: the file is over 10 MB after gzip; use --sarif-split DIR to write one file per unit")
+		return ExitInternal
+	case errors.Is(err, sarif.ErrUnitTooLarge):
+		_, _ = fmt.Fprintln(stderr, "secruna scan: the SARIF output cannot be written: the file of one unit is over 10 MB after gzip; use --min-severity or --skip-rule to report fewer findings")
 		return ExitInternal
 	default:
 		return internalError(stderr, "the SARIF output is invalid")

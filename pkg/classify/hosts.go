@@ -316,8 +316,27 @@ func hostPort(s string) HostRef {
 }
 
 // sshHost reads "[user@]host[:path]" of ssh, sftp, scp, rsync and git, or
-// a URL. ok is false when word has no host part: scp needs the colon.
+// a URL. For the programs of SourceSSHTarget a URL may also be sftp:// or
+// scp://, which are ssh, or rsync://. port is the one to use when a word or
+// such a URL gives none. ok is false when word has no host part: scp needs
+// the colon.
 func sshHost(word, source string, needColon bool, port int) (HostRef, bool) {
+	if scheme, rest, found := strings.Cut(word, "://"); found && source == SourceSSHTarget {
+		scheme = strings.ToLower(scheme)
+		if scheme == "sftp" || scheme == "scp" || scheme == "rsync" {
+			u, _ := parseURL("ftp://"+rest, source) // a scheme without a default port: 0 is "none given"
+			if u.ref.Host == HostUnknown {
+				return u.ref, true
+			}
+			if u.ref.Scheme = "ssh"; scheme == "rsync" {
+				u.ref.Scheme = scheme
+			}
+			if u.ref.Port == 0 {
+				u.ref.Port = port
+			}
+			return u.ref, true
+		}
+	}
 	if u, isURL := parseURL(word, source); isURL || strings.Contains(word, "://") {
 		u.ref.Host = cmpOr(u.ref.Host, HostUnknown) // a URL of another scheme has no host this rule can name
 		return u.ref, true
@@ -330,7 +349,7 @@ func sshHost(word, source string, needColon bool, port int) (HostRef, bool) {
 	case strings.HasPrefix(host, "["), needColon && (!strings.Contains(head, ":") || strings.IndexByte(host, ':') < 2):
 		return HostRef{}, false // a local path, or one letter before the colon: a Windows drive
 	default:
-		if _, err := netip.ParseAddr(host); err != nil {
+		if _, err := netip.ParseAddr(host); needColon || err != nil { // scp and rsync end the host at the first colon
 			host, _, _ = strings.Cut(host, ":")
 		}
 	}
@@ -342,13 +361,16 @@ func sshHost(word, source string, needColon bool, port int) (HostRef, bool) {
 }
 
 // optionValues returns the values of the options (alternatives separated by
-// "|") in args, in order: the next word, or the text after "=". A missing
+// "|") in args, in order: the next word, the text after "=", or an attached
+// short-option value (-p2222, -iURL). A missing
 // value is retained as empty so a caller cannot mistake it for an absent option.
 func optionValues(args []string, names string) (values []string) {
 	for i, w := range args {
 		for name := range strings.SplitSeq(names, "|") {
 			if v, ok := strings.CutPrefix(w, name+"="); ok && name != "" {
 				values = append(values, v)
+			} else if len(name) == 2 && name[0] == '-' && strings.HasPrefix(w, name) && len(w) > 2 {
+				values = append(values, w[2:])
 			} else if w == name {
 				value := ""
 				if i+1 < len(args) {
@@ -370,9 +392,97 @@ func lastOptionValue(args []string, names string) (value string, found bool) {
 	return "", false
 }
 
+// Options that take a value, of programs for which the table declares none.
+const (
+	gitRemoteValued = "-o|--push-option|--server-option|--receive-pack|--exec|--upload-pack|--repo|--depth|--deepen|-j|--jobs|" +
+		"--refmap|--negotiation-tip|--shallow-since|--shallow-exclude|--filter|-s|--strategy|-X|--strategy-option|--cleanup|--sort"
+	scpValued   = "-c|-D|-F|-i|-J|-l|-o|-P|-S|-X"
+	sftpValued  = "-B|-b|-c|-D|-F|-i|-J|-l|-o|-P|-R|-S|-s|-X"
+	rsyncValued = "-e|--rsh|--port"
+	imageValued = "-t|--tag|-f|--file|--format|--builder|--platform|--annotation|--metadata-file|--progress|" +
+		"--creds|--authfile|--cert-dir|--digestfile|--arch|--os|--variant"
+)
+
+// readWords splits words into options and operands. valued names the options
+// that take a value, separated by "|": such a value is not an operand.
+func readWords(words []string, valued string) (opts []option, operands []string) {
+	names := strings.Split(valued, "|")
+	takes := func(name string) bool { return slices.Contains(names, name) }
+	for len(words) > 0 {
+		w := words[0]
+		switch {
+		case w == "--":
+			return opts, append(operands, words[1:]...)
+		case len(w) < 2 || w[0] != '-':
+			operands, words = append(operands, w), words[1:]
+		default:
+			o, used := splitOption(words, takes)
+			opts, words = append(opts, o), words[used:]
+		}
+	}
+	return opts, operands
+}
+
+// lastOption returns the value of the last of opts with one of names; a
+// missing value is empty.
+func lastOption(opts []option, names ...string) (value string, found bool) {
+	for _, o := range opts {
+		if slices.Contains(names, o.name) {
+			value, found = o.value, true
+		}
+	}
+	return value, found
+}
+
+// optionPort is the port that the last option name gives, or port without
+// one. ok is false when the value is missing or is not a port.
+func optionPort(opts []option, name string, port int) (p int, ok bool) {
+	v, found := lastOption(opts, name)
+	if !found {
+		return port, true
+	}
+	p, err := strconv.Atoi(v)
+	return p, err == nil && p > 0 && p <= 65535
+}
+
+// rsyncHosts reads the remote operands of rsync. "host::module" and rsync://
+// name a daemon, on --port or 873. With -e the remote shell carries both
+// "host:path" and "host::module", on a port that is not known.
+func rsyncHosts(args, operands []string) (refs []HostRef) {
+	opts, _ := readWords(args, rsyncValued)
+	_, shell := lastOption(opts, "-e", "--rsh")
+	daemonPort, portOK := optionPort(opts, "--port", 873)
+	for _, w := range operands {
+		at := strings.IndexByte(w, ':')
+		if i := strings.Index(w, "]:"); i >= 0 {
+			at = i + 1
+		}
+		isURL := strings.Contains(w, "://")
+		daemon := isURL || at >= 0 && strings.HasPrefix(w[at:], "::") && !shell
+		port := 22
+		switch {
+		case daemon:
+			port = daemonPort
+		case shell:
+			port = 0
+		}
+		r, ok := sshHost(w, SourceSSHTarget, true, port)
+		switch {
+		case !ok:
+			continue
+		case daemon && !portOK:
+			r = HostRef{Host: HostUnknown}
+		case daemon && !isURL && r.Host != HostUnknown:
+			r.Scheme = "rsync"
+		}
+		refs = append(refs, r)
+	}
+	return refs
+}
+
 // segmentHosts applies the hosts rule of entry e (§7.2) to the words of a
 // segment. args are all words after the program; p is their parsed view.
-func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo) (refs []HostRef) {
+func segmentHosts(e *entryRow, p *parsed, args []string, program, cwd string, git GitInfo) (refs []HostRef) {
 	add := func(r HostRef) {
 		if !slices.Contains(refs, r) {
 			refs = append(refs, r)
@@ -387,6 +497,16 @@ func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo
 		for _, u := range urlWords(p.rest) {
 			add(u.ref)
 		}
+		for _, w := range p.args {
+			if _, isURL := parseURL(w, SourceURL); isURL {
+				continue
+			}
+			if r, ok := sshHost(w, SourceGitRemote, true, 22); ok && program == "git" { // git clone [user@]host:path
+				add(r)
+			} else if strings.ContainsAny(w, "$`") { // a destination the shell fills in is not visible (PR-21)
+				add(HostRef{Host: HostUnknown})
+			}
+		}
 	case rule == "git_remote":
 		push := slices.Contains(p.sub, "push")
 		all := slices.ContainsFunc(p.opts, func(o option) bool { return o.name == "--all" || o.name == "--multiple" })
@@ -399,9 +519,20 @@ func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo
 			}
 		case all && !push: // fetch --all: every remote, so no single host
 		default:
-			for _, r := range gitRemoteHosts(first, push, cwd, git) {
+			opts, operands := readWords(p.rest, gitRemoteValued)
+			remote := word0(operands)
+			if remote == "" && push {
+				remote, _ = lastOption(opts, "--repo")
+			}
+			for _, r := range gitRemoteHosts(remote, push, cwd, git) {
 				add(r)
 			}
+		}
+	case rule == "ssh_target" && program == "sftp": // the port is -P; -p keeps file times
+		opts, operands := readWords(args, sftpValued)
+		port, portOK := optionPort(opts, "-P", 22)
+		if r, ok := sshHost(word0(operands), SourceSSHTarget, false, port); ok && portOK && len(operands) > 0 {
+			add(r)
 		}
 	case rule == "ssh_target":
 		port := 22
@@ -411,16 +542,30 @@ func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo
 		if r, ok := sshHost(first, SourceSSHTarget, false, port); ok && first != "" && port > 0 && port <= 65535 {
 			add(r)
 		}
+	case rule == "scp_targets" && program == "rsync":
+		for _, r := range rsyncHosts(args, p.args) {
+			add(r)
+		}
 	case rule == "scp_targets":
+		opts, _ := readWords(args, scpValued)
+		port, portOK := optionPort(opts, "-P", 22)
 		for _, w := range p.args {
-			if r, ok := sshHost(w, SourceSSHTarget, true, 22); ok {
+			if r, ok := sshHost(w, SourceSSHTarget, true, port); ok && portOK {
 				add(r)
 			}
 		}
 	case rule == "first_host_arg":
 		add(firstHostArg(p.args))
 	case rule == "image_registry":
-		add(imageRegistry(first))
+		opts, images := readWords(p.rest, imageValued)
+		for _, o := range opts {
+			if o.name == "-t" || o.name == "--tag" { // buildx imagetools create: the image it pushes
+				add(imageRegistry(o.value))
+			}
+		}
+		for _, image := range images {
+			add(imageRegistry(image))
+		}
 	case strings.HasPrefix(rule, "option:"):
 		for _, v := range optionValues(args, strings.TrimPrefix(rule, "option:")) {
 			add(hostPort(v))
@@ -430,8 +575,15 @@ func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo
 		if host == "" && len(p.sub) > 0 {
 			host = p.sub[0] + str("suffix") // service_from_word: the first sub-command word
 		}
-		// The two options that point a service CLI at another host.
-		given := optionValues(args, "--hostname|--endpoint-url")
+		// Overrides belong to particular commands: for example, an az VM's
+		// --hostname names the VM, not the API destination.
+		var given []string
+		switch {
+		case program == "gh" && word0(p.sub) == "api":
+			given = optionValues(args, "--hostname")
+		case program == "aws":
+			given = optionValues(args, "--endpoint-url")
+		}
 		for _, v := range given {
 			add(hostPort(v))
 		}
@@ -445,6 +597,64 @@ func segmentHosts(e *entryRow, p *parsed, args []string, cwd string, git GitInfo
 		}
 		if h, ok := NormaliseHost(str("registry")); ok && len(given) == 0 {
 			add(HostRef{Host: h, Source: SourceRegistryDefault})
+		}
+	}
+	return refs
+}
+
+// envOverrides returns the environment variables that point program at
+// another registry or host than its default. A name with EXTRA adds an
+// index; the others replace the default.
+func envOverrides(program string) []string {
+	switch program {
+	case "npm", "pnpm":
+		return []string{"NPM_CONFIG_REGISTRY", "npm_config_registry"}
+	case "yarn":
+		return []string{"NPM_CONFIG_REGISTRY", "npm_config_registry", "YARN_REGISTRY", "YARN_NPM_REGISTRY_SERVER"}
+	case "pip", "pip3":
+		return []string{"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"}
+	case "uv":
+		return []string{"UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_EXTRA_INDEX_URL"}
+	case "gh":
+		return []string{"GH_HOST"}
+	case "aws":
+		return []string{"AWS_ENDPOINT_URL"}
+	}
+	return nil
+}
+
+// envHosts applies the envOverrides of e's program: a NAME=value prefix of
+// the segment, or a NAME=value word of a wrapper before the program (env),
+// replaces the registry_default or tool host of refs. A host given by an
+// option already replaced the default and takes precedence, as it does for
+// these programs. A value that is not a host is HostUnknown.
+func envHosts(refs []HostRef, e *Effective) []HostRef {
+	names := envOverrides(e.Program)
+	isDefault := func(r HostRef) bool { return r.Source == SourceRegistryDefault || r.Source == SourceTool }
+	if len(names) == 0 || !slices.ContainsFunc(refs, isDefault) {
+		return refs
+	}
+	words := make([]string, 0, len(e.Source.Assigns))
+	for _, as := range e.Source.Assigns {
+		words = append(words, as.Name+"="+as.Value)
+	}
+	if n := len(e.Source.Args) - len(e.Args); n > 0 && e.Source.Program != e.Program {
+		words = append(words, e.Source.Args[:n]...)
+	}
+	var given []HostRef
+	replace := false
+	for _, w := range words {
+		if name, value, ok := strings.Cut(w, "="); ok && slices.Contains(names, name) {
+			given = append(given, hostPort(value))
+			replace = replace || !strings.Contains(name, "EXTRA")
+		}
+	}
+	if replace {
+		refs = slices.DeleteFunc(slices.Clone(refs), isDefault)
+	}
+	for _, r := range given {
+		if !slices.Contains(refs, r) {
+			refs = append(refs, r)
 		}
 	}
 	return refs
@@ -494,8 +704,8 @@ func gitRemoteHosts(word string, push bool, cwd string, git GitInfo) []HostRef {
 	if strings.Contains(word, ":") { // a URL or [user@]host:path
 		return []HostRef{remoteURLHost(word)}
 	}
-	if strings.ContainsAny(word, "/.$`") || cwd != "" || git.Config == "" || len(git.Config) > maxGitConfig {
-		return unknown // a local path, an expansion, or no config to resolve the name
+	if strings.ContainsAny(word, "$`") || cwd != "" || git.Config == "" || len(git.Config) > maxGitConfig {
+		return unknown // an expansion, or no config to resolve the name
 	}
 	values, rewrites, includes := readGitConfig(git.Config)
 	if includes {
@@ -519,7 +729,7 @@ func gitRemoteHosts(word string, push bool, cwd string, git GitInfo) []HostRef {
 	} else if !push && len(raws) > 1 {
 		raws = raws[:1]
 	}
-	if len(raws) == 0 {
+	if len(raws) == 0 { // no such remote, or a local path
 		return unknown
 	}
 	refs := make([]HostRef, 0, len(raws))

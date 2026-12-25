@@ -64,22 +64,23 @@ type Merged struct {
 
 // MergeJSON merges the elements into a JSON or JSON-with-comments file by the
 // rules of policy-language B.4: it removes every Guard-owned element (hook
-// groups by the ownership marker, other array elements by the value_sha256 of
-// a prior owned record), appends the new ones as the last elements, skips an
-// element the user already has, writes scalars only when absent and reports a
-// weaker existing value as a conflict. Every byte outside the inserted and
-// removed ranges is unchanged. name labels the file in errors; the content is
-// never echoed. A refused file returns ErrRefused and no data.
+// entries by the ownership marker, other array elements by the value_sha256 of
+// a prior owned record, one element per record), appends the new ones as the
+// last elements, skips an element the user already has, writes scalars only
+// when absent and reports a weaker existing value as a conflict. Every byte
+// outside the inserted and removed ranges is unchanged. name labels the file in
+// errors; the content is never echoed. A refused file returns ErrRefused and no
+// data.
 func MergeJSON(ctx context.Context, name string, data []byte, elems []Element, prior []Owned) (Merged, error) {
 	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
-	m := &merger{ctx: ctx, name: name, body: bytes.Clone(body), prior: prior}
+	m := &merger{ctx: ctx, name: name, body: bytes.Clone(body), prior: slices.Clone(prior)}
 	if bytes.HasPrefix(body, []byte(bom)) {
 		return Merged{}, m.refuse("second byte order mark")
 	}
 	if err := m.reparse(); err != nil {
 		return Merged{}, err
 	}
-	m.nl, m.unit = detectStyle(m.body)
+	m.unit = detectUnit(m.body)
 	m.keep(prior)
 	for _, e := range elems {
 		if err := m.element(e); err != nil {
@@ -123,15 +124,15 @@ func parseDocument(ctx context.Context, body []byte) (*parse.Node, error) {
 }
 
 type merger struct {
-	ctx      context.Context
-	name     string
-	body     []byte // the document without its BOM
-	root     *parse.Node
-	nl, unit string
-	prior    []Owned
-	created  []int // indexes into res.Owned of containers Guard created
-	kept     map[string]bool
-	res      Merged
+	ctx     context.Context
+	name    string
+	body    []byte // the document without its BOM
+	root    *parse.Node
+	unit    string
+	prior   []Owned // removeOwned drops the array_element records it has used
+	created []int   // indexes into res.Owned of containers Guard created
+	kept    map[string]bool
+	res     Merged
 }
 
 func (m *merger) refuse(why string) error {
@@ -215,12 +216,32 @@ func (m *merger) element(e Element) error {
 	return nil
 }
 
-// removeOwned removes every Guard-owned element of the array at ptr.
+// removeOwned removes every Guard-owned element of the array at ptr. A prior
+// record stands for one element: when the user added an exact copy since, the
+// first one goes (Guard's was there before) and the copy stays the user's.
 func (m *merger) removeOwned(ptr string) error {
-	return m.removeWhere(ptr, func(n *parse.Node) bool { return m.owned(ptr, n) })
+	return m.removeWhere(ptr, func(n *parse.Node) bool {
+		std, jcs, err := m.canonical(n)
+		if err != nil {
+			return false
+		}
+		if isHookEvent(ptr) && markedEntry(std) {
+			return true
+		}
+		sum := sha256Hex(jcs)
+		i := slices.IndexFunc(m.prior, func(o Owned) bool {
+			return o.Kind == "array_element" && o.Pointer == ptr && o.ValueSHA256 == sum
+		})
+		if i < 0 {
+			return false
+		}
+		m.prior = slices.Delete(m.prior, i, i+1)
+		return true
+	})
 }
 
-// removeWhere removes every element of the array at ptr that owned reports.
+// removeWhere removes every element of the array at ptr that owned reports; an
+// element is removed as soon as owned reports it.
 // An element goes with the separator before it (after it when it is first,
 // the whole interior when it is alone), which undoes insert. When that range
 // holds a comment, only the element, the blanks before it on its line and one
@@ -321,25 +342,16 @@ func (m *merger) guardHandler(n *parse.Node) bool {
 	return err == nil && GuardHandler(std)
 }
 
-// owned reports whether an element of the array at ptr is Guard's: a hook
-// group carrying the ownership marker, or an element a prior record names.
-func (m *merger) owned(ptr string, n *parse.Node) bool {
-	std, jcs, err := m.canonical(n)
-	if err != nil {
-		return false
+// markedEntry reports whether an entry of a hook event (standard JSON) is
+// Guard's by the marker: a matcher group whose every handler is Guard's (B.4:
+// whose only handler; a Guard handler next to a user's leaves by guardHandler),
+// or a Cursor entry, which has no handlers of its own.
+func markedEntry(std []byte) bool {
+	hs, ok := groupHandlers(std)
+	if !ok {
+		return OwnedCursorEntry(std)
 	}
-	if isHookEvent(ptr) {
-		// A group whose every handler is Guard's (B.4: whose only handler) is
-		// Guard's; a Guard handler next to a user's leaves by guardHandler.
-		hs, ok := groupHandlers(std)
-		if ok && len(hs) > 0 && !slices.ContainsFunc(hs, func(h json.RawMessage) bool { return !GuardHandler(h) }) {
-			return true
-		}
-	}
-	sum := sha256Hex(jcs)
-	return slices.ContainsFunc(m.prior, func(o Owned) bool {
-		return o.Kind == "array_element" && o.Pointer == ptr && o.ValueSHA256 == sum
-	})
+	return len(hs) > 0 && !slices.ContainsFunc(hs, func(h json.RawMessage) bool { return !GuardHandler(h) })
 }
 
 func (m *merger) appendItem(ptr string, item json.RawMessage, prior string) error {
@@ -382,7 +394,7 @@ func (m *merger) scalar(parent *parse.Node, name, ptr string, value json.RawMess
 	switch {
 	case err == nil && bytes.Equal(have, want):
 	case guards:
-		v, err := m.format(value, lineIndent(m.body, cur.StartOffset))
+		v, err := m.format(value, lineIndent(m.body, cur.StartOffset), lineEnding(m.body, cur.StartOffset))
 		if err != nil {
 			return err
 		}
@@ -415,7 +427,8 @@ func isVersion(value []byte) bool {
 
 // atLeastAsStrict reports whether an existing canonical value is at least as
 // strict as the required one. Only version floors have an order; any other
-// difference is weaker.
+// difference is weaker, because no client documents a stricter value of the
+// other scalars ("disable" is the only one of disableBypassPermissionsMode).
 func atLeastAsStrict(have, want []byte) bool {
 	if !isVersion(have) || !isVersion(want) {
 		return false
@@ -482,8 +495,8 @@ func (m *merger) markCreated(ptr string) {
 
 // insert adds value as the last child of container c: a member named name
 // in an object, an element in an array. It is formatted with the
-// indentation of c's children (B.4 rule 6) and placed directly after the last
-// child, so that no other byte moves.
+// indentation of c's children (B.4 rule 6) and the line ending in use there,
+// and placed directly after the last child, so that no other byte moves.
 func (m *merger) insert(c *parse.Node, name string, value []byte) error {
 	parent := lineIndent(m.body, c.StartOffset)
 	first, last := -1, -1
@@ -500,7 +513,15 @@ func (m *merger) insert(c *parse.Node, name string, value []byte) error {
 	if !ok {
 		child = parent + m.unit
 	}
-	v, err := m.format(value, child)
+	// An empty container may hold comments: the value goes after them, so that
+	// removeOwned takes exactly what insert added.
+	at := last
+	if last < 0 {
+		at = c.StartOffset + 1
+		at += len(bytes.TrimRight(m.body[at:c.EndOffset-1], " \t\r\n"))
+	}
+	nl := lineEnding(m.body, at)
+	v, err := m.format(value, child, nl)
 	if err != nil {
 		return err
 	}
@@ -513,17 +534,13 @@ func (m *merger) insert(c *parse.Node, name string, value []byte) error {
 		text = child + string(key) + ": " + v
 	}
 	if last >= 0 {
-		return m.splice(last, last, ","+m.nl+text)
+		return m.splice(at, at, ","+nl+text)
 	}
-	// An empty container may hold comments: the value goes after them, so that
-	// removeOwned takes exactly what insert added.
-	at := c.StartOffset + 1
-	at += len(bytes.TrimRight(m.body[at:c.EndOffset-1], " \t\r\n"))
 	tail := ""
 	if !bytes.ContainsRune(m.body[at:c.EndOffset-1], '\n') {
-		tail = m.nl + parent
+		tail = nl + parent
 	}
-	return m.splice(at, at, m.nl+text+tail)
+	return m.splice(at, at, nl+text+tail)
 }
 
 func cmpFirst(first, off int) int {
@@ -533,13 +550,14 @@ func cmpFirst(first, off int) int {
 	return first
 }
 
-// format indents a compact JSON value for a line that starts with indent.
-func (m *merger) format(value []byte, indent string) (string, error) {
+// format indents a compact JSON value for a line that starts with indent, with
+// the line ending nl.
+func (m *merger) format(value []byte, indent, nl string) (string, error) {
 	var b bytes.Buffer
 	if err := json.Indent(&b, value, indent, m.unit); err != nil {
 		return "", m.refuse("value is not valid JSON")
 	}
-	return strings.ReplaceAll(b.String(), "\n", m.nl), nil
+	return strings.ReplaceAll(b.String(), "\n", nl), nil
 }
 
 // canonical returns the standard JSON text and the JCS form of a node.
@@ -600,25 +618,33 @@ func writeNode(b *bytes.Buffer, n *parse.Node) error {
 	return nil
 }
 
-// detectStyle returns the line ending (CRLF when the file uses it) and the
-// indentation unit: the leading white space of the first indented line, or
-// two spaces when no line is indented.
-func detectStyle(body []byte) (nl, unit string) {
-	nl = "\n"
-	if bytes.Contains(body, []byte("\r\n")) {
-		nl = "\r\n"
+// lineEnding returns the line ending in use at off: that of the nearest line
+// break before it, else of the first one after it, else LF.
+func lineEnding(body []byte, off int) string {
+	i := bytes.LastIndexByte(body[:off], '\n')
+	if i < 0 {
+		i = bytes.IndexByte(body, '\n')
 	}
+	if i > 0 && body[i-1] == '\r' {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+// detectUnit returns the indentation unit: the leading white space of the first
+// indented line, or two spaces when no line is indented.
+func detectUnit(body []byte) string {
 	for _, line := range bytes.Split(body, []byte("\n"))[1:] {
 		rest := bytes.TrimLeft(line, " \t")
 		if len(rest) == len(line) || len(bytes.TrimSpace(rest)) == 0 {
 			continue
 		}
 		if line[0] == '\t' {
-			return nl, "\t"
+			return "\t"
 		}
-		return nl, strings.Repeat(" ", len(line)-len(bytes.TrimLeft(line, " ")))
+		return strings.Repeat(" ", len(line)-len(bytes.TrimLeft(line, " ")))
 	}
-	return nl, "  "
+	return "  "
 }
 
 // lineIndent returns the leading white space of the line containing off.

@@ -222,6 +222,23 @@ func pdfCreationDate(t *testing.T, path string) int64 {
 	return 0
 }
 
+// corpusPDFDir is where the PDFs of the corpus are written: the directory that SECRUNA_PDF_DIR names, so
+// that the job pdf validates the same files with veraPDF after the test, or else a temporary one.
+func corpusPDFDir(t *testing.T) string {
+	t.Helper()
+
+	dir := os.Getenv("SECRUNA_PDF_DIR") //nolint:forbidigo // the CI job passes the output directory of this test
+	if dir == "" {
+		return t.TempDir()
+	}
+
+	if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:gosec // G703: the CI job that runs the test names the directory
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
 // TestPDFVerifyRedactionCorpus is FR-1.8 for the PDF (scan-engine §13.5 and §6.5 item 6): for every
 // corpus fixture that plants a templated secret, and for the merged multi-repository result, the
 // text of the PDF holds no planted secret and no run of 8 or more of its characters outside the
@@ -230,10 +247,10 @@ func TestPDFVerifyRedactionCorpus(t *testing.T) {
 	render := pdfCommand(t)
 	cases, spans := pdfCorpus(t), publicSpans(t)
 	merged, all := mergedCorpus(t, cases)
-	dir, planted := t.TempDir(), 0
+	dir, planted := corpusPDFDir(t), 0
 
-	for i, c := range append(cases, pdfCase{name: "merged", fx: uploadFixture{secrets: all}, res: merged}) {
-		out := filepath.Join(dir, "r"+string(rune('a'+i))+".pdf")
+	for _, c := range append(cases, pdfCase{name: "merged", fx: uploadFixture{secrets: all}, res: merged}) {
+		out := filepath.Join(dir, "corpus-"+strings.ReplaceAll(c.name, "/", "-")+".pdf")
 		if err := render(c.res, out, pdfOptions()); err != nil {
 			t.Fatalf("%s: render: %v", c.name, err)
 		}

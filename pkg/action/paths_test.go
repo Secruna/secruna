@@ -125,8 +125,8 @@ func vectorEnv(v pathVector) map[string]string {
 // listed in the log, and at least one fixture vector must have run.
 //
 // Import inventory (§9.3): WIN-01 and WIN-03 through WIN-07 retain their source ids.
-// The source WIN-02 input, c:~, is PTH-063; the paths.jsonl WIN-02 id already names a
-// separate case-folding example. WIN-07 stays on Linux, with PTH-032 and PTH-033 as
+// The source WIN-02 input, c:~, is PTH-063; paths.jsonl has no WIN-02 (its case-folding
+// example, once under that id, is PTH-064). WIN-07 stays on Linux, with PTH-032 and PTH-033 as
 // its macOS and Windows folding counterparts. Check this mapping when auditing coverage;
 // matching ids alone does not establish that every source input was imported.
 func TestPathsConformance(t *testing.T) {

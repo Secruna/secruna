@@ -12,12 +12,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Exit codes of scan-engine §5.8.
+// Exit codes of scan-engine §5.8. ExitVerifyFailed is the code 1 of audit verify and evidence verify: verification
+// failed or the signer is not verified.
 const (
-	ExitOK       = 0
-	ExitFindings = 1
-	ExitUsage    = 2
-	ExitInternal = 3
+	ExitOK           = 0
+	ExitFindings     = 1
+	ExitVerifyFailed = 1
+	ExitUsage        = 2
+	ExitInternal     = 3
 )
 
 // errUsage marks a usage error (exit 2). Its texts are fixed: they name the

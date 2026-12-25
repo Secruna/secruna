@@ -1,13 +1,4 @@
 {
   "name": "lint",
-  "version": "1.0.0",
-  "mcpServers": {
-    "acme-lint": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@acme/lint-server@2.0.0"
-      ]
-    }
-  }
+  "version": "1.0.0"
 }

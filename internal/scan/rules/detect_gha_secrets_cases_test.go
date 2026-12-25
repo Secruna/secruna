@@ -102,7 +102,8 @@ jobs:
 		"called.yml:4 /jobs/review/env job|job_token|false|high",
 		"called.yml:9 /jobs/review/steps/1/env step|step_token|false|high",
 		"called.yml:10 /jobs/review/steps/1/with step|gh|false|high",
-		"caller.yml:4 /jobs/call/steps/1/env step|NPM_TOKEN|false|high",
+		// The step also sees the env of the called job, so DEPLOY_KEY reaches it.
+		"caller.yml:4 /jobs/call/steps/1/env step|DEPLOY_KEY,NPM_TOKEN|false|high",
 		"caller.yml:4 /jobs/call/steps/1/with/github_token step|BOT_PAT|true|low",
 	}
 	if diff := cmp.Diff(want, got); diff != "" {

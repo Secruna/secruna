@@ -469,3 +469,83 @@ func TestDisplayFormatCharacters(t *testing.T) {
 		}
 	}
 }
+
+// TestWouldDecisions: a stricter decision that an observed rule would have made counts as a
+// would-ask or would-block beside the decision itself, under the rule that would have made it; one
+// that is not stricter than the decision (the record of an internal error) counts once.
+func TestWouldDecisions(t *testing.T) {
+	t.Parallel()
+	with := func(e schema.Event, dec, rule string) schema.Event {
+		e = shell(e, "local", "make", "deploy", "make deploy")
+		e.Would = &schema.Would{Decision: dec, RuleID: rule, Reason: "Observed."}
+		return e
+	}
+	at := start().Add(9 * time.Hour)
+	events := []schema.Event{
+		with(decision(at, "codex", "ask", "hard-ask", "enforce", true), "blocked", "observed-block"),
+		with(decision(at, "codex", "auto", "default/local", "enforce", true), "ask", "observed-ask"),
+		with(decision(at, "codex", "blocked", "builtin/internal-error", "observe", false), "blocked", "builtin/internal-error"),
+		with(decision(at, "codex", "blocked", "hard-block", "enforce", true), "ask", "observed-ask"),
+	}
+	r := Build(events, 0, Options{Since: start(), Until: end(), Rules: []string{"observed-ask", "observed-block", "quiet"}})
+	want := []Count{{"auto", 1}, {"ask", 1}, {"would ask", 1}, {"blocked", 1}, {"would block", 2}}
+	if diff := cmp.Diff(want, r.Decisions); diff != "" {
+		t.Errorf("Decisions (-want +got):\n%s", diff)
+	}
+	if r.Total != 4 || r.MaxAsks != 2 {
+		t.Errorf("Total, MaxAsks = %d, %d; want 4, 2", r.Total, r.MaxAsks)
+	}
+	if len(r.TopAsk) != 1 || r.TopAsk[0].N != 2 || len(r.TopBlocked) != 1 || r.TopBlocked[0].N != 3 {
+		t.Errorf("TopAsk, TopBlocked = %+v, %+v; want 2 asks and 3 blocks of one action", r.TopAsk, r.TopBlocked)
+	}
+	if diff := cmp.Diff([]string{"quiet"}, r.NeverFired); diff != "" {
+		t.Errorf("NeverFired (-want +got):\n%s", diff)
+	}
+	for _, rec := range Build(events[:1], 0, Options{Since: start(), Until: end()}).Recommendations {
+		if rec.Rule == ruleNoReadBlock {
+			t.Error("rule 4 fired although a local command would have been blocked")
+		}
+	}
+}
+
+// TestMarkdownEscapes: text of the log or the policy cannot add markup to the Markdown report.
+func TestMarkdownEscapes(t *testing.T) {
+	t.Parallel()
+	const markup = "[x](https://example.com)<img src=a>*b*_c_~d~`e`|f\\"
+	const escaped = "\\[x\\](https://example.com)\\<img src=a\\>\\*b\\*\\_c\\_\\~d\\~\\`e\\`\\|f\\\\"
+	action := decision(start(), "codex", "ask", markup, "observe", false)
+	action.Summary = "a`b\\|c"
+	r := Build([]schema.Event{action}, 0, Options{Since: start(), Until: end(), Policy: markup, Rules: []string{markup + "2"}})
+	got := string(must(r.Render("md")))
+	for _, w := range []string{
+		"policy " + escaped + " (observe)", "- By rule: " + escaped + " 1\n", "- Never fired: " + escaped + "2\n",
+		"| a\\`b\\\\\\|c | 1 | " + escaped + " |\n", "- Rule " + escaped + "2 never fired",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("the report lacks %q", w)
+		}
+	}
+	if strings.Contains(got, "[x](") || strings.Contains(got, "<img") && !strings.Contains(got, `\<img`) {
+		t.Errorf("markup is not escaped:\n%s", got)
+	}
+}
+
+// TestLoadFileLimit refuses a daily file over MaxFile instead of reporting a part of it.
+func TestLoadFileLimit(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	path := filepath.Join(home, "events", "2026-11-08.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := append(must(json.Marshal(decision(start().Add(time.Hour), "codex", "ask", "r", "observe", false))), '\n')
+	if err := os.WriteFile(path, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, MaxFile+1); err != nil { // a sparse file
+		t.Fatal(err)
+	}
+	if events, _, err := Load(t.Context(), home, start(), end()); err == nil || len(events) != 0 {
+		t.Errorf("Load = %d events, %v; want an error and no events", len(events), err)
+	}
+}
