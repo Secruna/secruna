@@ -9,7 +9,7 @@ CREATE OR REPLACE FUNCTION auth.device_lookup(p_hash bytea)
 DECLARE
   v_org uuid;
 BEGIN
-  SELECT d.org_id INTO v_org FROM devices d WHERE d.key_hash = p_hash; -- a semicolon inside the body
+  SELECT d.org_id INTO v_org FROM public.devices d WHERE d.key_hash = p_hash; -- a semicolon inside the body
   RETURN v_org;
 END
 $body$;

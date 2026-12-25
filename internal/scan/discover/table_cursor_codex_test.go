@@ -5,13 +5,17 @@ package discover
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 )
 
 // The fixture trees (testdata/fixtures/discovery/cursor, …/codex).
@@ -417,6 +421,227 @@ func TestCursorConfigDirRelocatesOnlyCLIConfig(t *testing.T) {
 		}
 	}
 	eq(t, "cli-config.json rows and keys", keys, [][]string{{"version", "permissions", "approvalMode", "sandbox"}})
+}
+
+// walkUserFiles walks the user scope of an in-memory goos image that holds
+// files ("home/bob/x" for "/home/bob/x") and returns the counting file system.
+func walkUserFiles(t *testing.T, goos string, files []string, vars map[string]string, rows []Row) (UserResult, *countingFS) {
+	t.Helper()
+	fsys := memUserFS{fstest.MapFS{}}
+	for _, p := range files {
+		fsys.m[p] = &fstest.MapFile{Data: []byte("{}")}
+	}
+	r, err := paths.New(paths.Env{
+		OS:        goos,
+		Home:      fixtureHome(goos),
+		LookupEnv: func(n string) (string, bool) { v, ok := vars[n]; return v, ok },
+		Exists:    fsys.isDir,
+	})
+	if err != nil {
+		t.Fatalf("paths.New: %v", err)
+	}
+	c := &countingFS{inner: fsys, denied: map[string]bool{}}
+	res, err := walkUser(context.Background(), c, r, goos, rows)
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	return res, c
+}
+
+// CURSOR_CONFIG_DIR may name ~/.cursor itself: the two candidates of
+// $CURSOR_CLI are then one directory, and cli-config.json is read once.
+func TestCursorConfigDirNamingDefaultReadsOnce(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			dir := fixtureHome(goos) + map[bool]string{true: `\`, false: "/"}[goos == "windows"] + ".cursor"
+			res, c := walkUserFixture(t, cursorFixtures, goos, map[string]string{"CURSOR_CONFIG_DIR": dir}, rowsOf("cursor"))
+			want := cursorUserWant(goos)
+			for i := range want {
+				// Paths under a directory that a variable names are reported
+				// with the variable (scan-engine §5.3).
+				want[i].Path = strings.Replace(want[i].Path, "~/.cursor/", "$CURSOR_CONFIG_DIR/", 1)
+			}
+			eq(t, "files", summarise(res.Files), want)
+			opened := slices.DeleteFunc(c.ops("open"), func(p string) bool { return !strings.HasSuffix(p, "cli-config.json") })
+			if len(opened) != 1 {
+				t.Errorf("cli-config.json opened %d times, want once: %v", len(opened), opened)
+			}
+		})
+	}
+}
+
+// XDG_CONFIG_HOME relocates cli-config.json to $XDG_CONFIG_HOME/cursor on
+// macOS and Linux, after CURSOR_CONFIG_DIR and before ~/.cursor; Windows
+// ignores it (§2.4). No other Cursor file is looked up there.
+func TestCursorXDGConfigHomeRelocatesOnlyCLIConfig(t *testing.T) {
+	t.Parallel()
+	const (
+		viaDir  = "$CURSOR_CONFIG_DIR/cli-config.json"
+		viaXDG  = "$XDG_CONFIG_HOME/cursor/cli-config.json"
+		viaHome = "~/.cursor/cli-config.json"
+	)
+	for _, goos := range allOS() {
+		home := fixtureHome(goos)
+		sep := map[bool]string{true: `\`, false: "/"}[goos == "windows"]
+		image := memUserFS{}.key(home)
+		files := []string{
+			image + "/.cursor/hooks.json", image + "/.cursor/cli-config.json",
+			image + "/xdg/cursor/hooks.json", image + "/xdg/cursor/mcp.json", image + "/xdg/cursor/cli-config.json",
+			image + "/alt/cli-config.json",
+		}
+		xdg := map[string]string{"XDG_CONFIG_HOME": home + sep + "xdg"}
+		both := map[string]string{"XDG_CONFIG_HOME": home + sep + "xdg", "CURSOR_CONFIG_DIR": home + sep + "alt"}
+		wantXDG, wantBoth := []string{viaXDG, viaHome}, []string{viaDir, viaXDG, viaHome}
+		if goos == "windows" {
+			wantXDG, wantBoth = []string{viaHome}, []string{viaDir, viaHome}
+		}
+		for _, tc := range []struct {
+			name string
+			vars map[string]string
+			want []string
+		}{
+			{"xdg", xdg, wantXDG},
+			{"xdg and config dir", both, wantBoth},
+		} {
+			t.Run(goos+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				res, c := walkUserFiles(t, goos, files, tc.vars, rowsOf("cursor"))
+				eq(t, "files", filePaths(res.WalkResult), append([]string{"~/.cursor/hooks.json"}, tc.want...))
+				eq(t, "complete", res.Complete, true)
+				for _, call := range c.calls {
+					p := strings.ReplaceAll(call, `\`, "/")
+					if strings.Contains(p, "/xdg/") && !strings.HasSuffix(p, "/xdg/cursor/cli-config.json") {
+						t.Errorf("$XDG_CONFIG_HOME touched beyond cli-config.json: %s", call)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A machine without Codex has no $CODEX: that is no error and no gap, and the
+// system files are still read. A CODEX_HOME that names no directory falls
+// back to ~/.codex (§2.4).
+func TestCodexMissingHome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files []string
+		vars  map[string]string
+		want  []string
+	}{
+		{"no directory", nil, nil, nil},
+		{"CODEX_HOME names no directory", []string{"home/bob/.codex/work.config.toml"}, map[string]string{"CODEX_HOME": "/srv/gone"}, []string{"~/.codex/work.config.toml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, _ := walkUserFiles(t, "linux", append([]string{"home/bob/marker", "etc/codex/config.toml"}, tc.files...), tc.vars, rowsOf("codex"))
+			eq(t, "files", filePaths(res.WalkResult), append(slices.Clone(tc.want), "/etc/codex/config.toml"))
+			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
+			eq(t, "complete", res.Complete, true)
+		})
+	}
+}
+
+// A $CODEX that cannot be listed may hide profile files, so the result is
+// incomplete and never clean; the files named by the table are still read.
+func TestCodexDeniedHomeIsIncomplete(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			fsys := fixtureFS{root: filepath.Join(codexFixtures, goos), goos: goos}
+			dir := fixtureHome(goos) + map[bool]string{true: `\`, false: "/"}[goos == "windows"] + ".codex"
+			c := &countingFS{inner: fsys, denied: map[string]bool{filepath.ToSlash(dir): true}}
+			res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, nil), goos, rowsOf("codex"))
+			if err != nil {
+				t.Fatalf("walkUser: %v", err)
+			}
+			eq(t, "files", summarise(res.Files), slices.DeleteFunc(codexUserWant(goos), func(f found) bool {
+				return f.Path == "~/.codex/work.config.toml"
+			}))
+			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{{Code: DiagPermissionDenied, Path: "~/.codex"}})
+			eq(t, "outcome", []any{res.Complete, res.IncompleteReason, res.NotAssessed},
+				[]any{false, DiagPermissionDenied, NotAssessedTreeTruncated})
+		})
+	}
+}
+
+// Any other error of a $CODEX listing fails the user unit. It names the
+// logical path, never the absolute home path, and keeps its cause.
+func TestCodexListingErrorFailsTheUnit(t *testing.T) {
+	t.Parallel()
+	injected := errors.New("injected I/O failure")
+	for _, tc := range []struct {
+		name, dir, logical string
+		vars               map[string]string
+	}{
+		{"home", "/home/bob/.codex", "~/.codex", nil},
+		{"rules", "/home/bob/.codex/rules", "~/.codex/rules", nil},
+		{"relocated home", "/home/bob/codex-relocated", "$CODEX_HOME", map[string]string{"CODEX_HOME": "/home/bob/codex-relocated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fsys := fixtureFS{root: filepath.Join(codexFixtures, "linux"), goos: "linux"}
+			faulty := faultFS{walkFS: fsys, readDir: map[string]error{tc.dir: injected}}
+			res, err := walkUser(context.Background(), faulty, fixtureResolver(t, fsys, tc.vars), "linux", rowsOf("codex"))
+			if !errors.Is(err, injected) {
+				t.Fatalf("want the wrapped injected error, got %v", err)
+			}
+			eq(t, "files of a failed unit", len(res.Files), 0)
+			if msg := err.Error(); strings.Contains(msg, "/home/bob") || !strings.Contains(msg, tc.logical+":") {
+				t.Errorf("error %q: want the logical path %s and no absolute home path", msg, tc.logical)
+			}
+		})
+	}
+}
+
+// The allow-list of the cli-config.json row is enforced, not only declared:
+// the model built from the row holds the allowed keys of both candidates and
+// none of the identity keys that the files contain (§2.2.2, §2.9).
+func TestCursorCLIConfigIdentityKeysDiscarded(t *testing.T) {
+	t.Parallel()
+	rows := slices.DeleteFunc(rowsOf("cursor"), func(r Row) bool { return r.Base != BaseCursorCLI })
+	if len(rows) != 1 {
+		t.Fatalf("want one $CURSOR_CLI row, got %d", len(rows))
+	}
+	row := rows[0]
+	res, _ := walkUserFixture(t, cursorFixtures, "linux",
+		map[string]string{"CURSOR_CONFIG_DIR": "/home/bob/cursor-relocated"}, rows)
+	in := parse.UnitInput{ID: "user", Kind: "user", OS: "linux", Mode: "local"}
+	for _, f := range res.Files {
+		for _, key := range []string{"authInfo", "model"} {
+			if !strings.Contains(string(f.Content), `"`+key+`"`) {
+				t.Fatalf("fixture %s must contain the key %s", f.Path, key)
+			}
+		}
+		in.Files = append(in.Files, parse.FileInput{
+			Path: f.Path, Client: row.Client, Scope: model.Scope(row.Scope), Format: row.Format, Size: f.Size,
+			Settings: slices.Contains(row.Nodes, parse.KindSettings), Keys: row.Keys, Data: f.Content,
+		})
+	}
+	got := map[string][]string{}
+	for _, n := range parse.ModelUnit(context.Background(), in).Nodes {
+		if n.Kind != parse.KindSettings {
+			continue
+		}
+		if !n.PrivacyRestricted {
+			t.Errorf("%s: settings node is not privacy_restricted", n.File)
+		}
+		doc, status := n.Root().Get("doc")
+		if status != model.StatusFound {
+			t.Fatalf("%s: no doc", n.File)
+		}
+		for _, m := range doc.Members() {
+			got[n.File] = append(got[n.File], m.Key)
+		}
+	}
+	eq(t, "modelled keys", got, map[string][]string{
+		"$CURSOR_CONFIG_DIR/cli-config.json": {"version", "approvalMode"},
+		"~/.cursor/cli-config.json":          {"version", "permissions"},
+	})
 }
 
 // The rows marked not read in §2.2.2 and §2.2.3 are in the table as data;

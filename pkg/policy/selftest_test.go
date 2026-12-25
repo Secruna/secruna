@@ -5,6 +5,7 @@ package policy
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -377,6 +378,8 @@ tests:
   - {action: {shell: "git status"}, expect: {decision: auto, rule: default/shell.read, enforced: true}}
   - {name: "auto skips no prompt", action: {shell: "git status"}, expect: {auto: {skip_native_prompt: true}}}
   - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: leads, timeout: 5m}}}
+  - {action: {fetch: "https://example.com"}, expect: {ask: {approvers: leads, two_person: false}}}
+  - {action: {tool: "Task"}, expect: {ask: {approvers: leads, two_person: false}}}
 `
 	results := RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, text)}, builtinOptions(t))
 
@@ -385,7 +388,7 @@ tests:
 		passed = append(passed, r.Failure == nil)
 	}
 
-	equal(t, "passed", passed, []bool{true, true, true, false, true, false, false, true, true, false, false, true, true, false, false})
+	equal(t, "passed", passed, []bool{true, true, true, false, true, false, false, true, true, false, false, true, true, false, false, false, false})
 	equal(t, "failures", failures(results), []string{
 		"t.yaml:12:5: POL-E050 test 4 (fetch: https://example.com): expected ask approvers:other, got ask approvers:leads decided by org/fetch-leads",
 		"t.yaml:14:5: POL-E050 test 6 (fetch: https://example.com): expected ask, enforced true, got ask, enforced false decided by org/fetch-leads",
@@ -395,6 +398,8 @@ tests:
 		// A member the self-test does not compare is never a pass.
 		"t.yaml:22:5: POL-E050 test 14 (auto skips no prompt): cannot be evaluated: the expectation has a member that is not compared",
 		"t.yaml:23:5: POL-E050 test 15 (fetch: https://example.com): cannot be evaluated: the expectation has a member that is not compared",
+		"t.yaml:24:5: POL-E050 test 16 (fetch: https://example.com): expected ask approvers:leads, not two_person, got ask approvers:leads, two_person decided by org/fetch-leads",
+		"t.yaml:25:5: POL-E050 test 17 (tool: Task): expected ask approvers:leads, not two_person, got blocked, not two_person decided by org/tool-blocked",
 	})
 }
 
@@ -411,6 +416,10 @@ func TestExpectAgainstWould(t *testing.T) {
 		{"ask word accepts any route", "{ask: {approvers: leads, two_person: true}}", "ask", true},
 		{"approvers", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: leads, two_person: true}}", true},
 		{"wrong approvers", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: other}}", false},
+		{"two-person rule without two_person in the expectation", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: leads}}", true},
+		{"two-person rule, two_person false", "{ask: {approvers: leads, two_person: true}}", "{ask: {approvers: leads, two_person: false}}", false},
+		{"one-person rule, two_person false", "{ask: {approvers: leads}}", "{ask: {approvers: leads, two_person: false}}", true},
+		{"one-person rule, two_person true", "{ask: {approvers: leads}}", "{ask: {approvers: leads, two_person: true}}", false},
 		{"record", "blocked", "{decision: blocked, rule: org/watch, enforced: true}", true},
 		{"route and rule", "{ask: {approvers: leads, two_person: true}}", "{decision: ask, route: 'approvers:leads', rule: org/watch, enforced: true}", true},
 		{"actual rule rejected", "blocked", "{decision: blocked, rule: default/shell.publish}", false},
@@ -558,6 +567,17 @@ func TestSelfTestFailsClosed(t *testing.T) {
 		"t.yaml:5:5: POL-E050 test 2 (tool: Task): cannot be evaluated: no expectation",
 	})
 
+	// Values that only a typed document can hold: each failure names its own reason.
+	typed := *ok
+	typed.Tests = []Test{
+		{Repo: "\xff", Action: TestAction{Tool: "Task"}, Expect: Expect{Decision: DecisionAsk}},
+		{Action: TestAction{MCP: "s.t", Args: map[string]any{"n": math.Inf(1)}}, Expect: Expect{Decision: DecisionAsk}},
+	}
+	equal(t, "no canonical form", failures(RunTests(Source{Doc: &typed}, builtinOptions(t))), []string{
+		"t.yaml:4:5: POL-E050 test 1 (tool: Task): cannot be evaluated: the action has no canonical form for its fingerprint",
+		"t.yaml:5:5: POL-E050 test 2 (mcp: s.t): cannot be evaluated: the arguments cannot be written as JSON",
+	})
+
 	zone := doc(t, "t.yaml", LayerOrg, head+"time: {zone: No/Such_Zone}\ntests:\n  - {action: {tool: Task}, expect: ask}\n")
 	equal(t, "unknown zone", failures(RunTests(Source{Doc: zone}, builtinOptions(t))), []string{
 		"t.yaml:5:5: POL-E050 test 1 (tool: Task): cannot be evaluated: the time zone of the document is not known",
@@ -636,13 +656,13 @@ func TestExpectationText(t *testing.T) {
 		{Decision: DecisionAsk, Route: "approvers:first\nsecond"},
 		{Then: &Then{Decision: DecisionAsk, Ask: AskOptions{Approvers: "first\nsecond"}}},
 	} {
-		got := compare(x, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/actual"})
+		got := compare(x, nil, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/actual"})
 		if strings.ContainsAny(got, "\n\r") || !strings.Contains(got, "first?second") {
 			t.Error("expectation diagnostics must escape control characters")
 		}
 	}
 	// Sanitation must not change the equality check.
-	if compare(Expect{Decision: DecisionAsk, Rule: "org/a\nb"}, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/a?b"}) == "" {
+	if compare(Expect{Decision: DecisionAsk, Rule: "org/a\nb"}, nil, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/a?b"}) == "" {
 		t.Error("sanitized lookalikes must not compare equal")
 	}
 }
@@ -706,4 +726,51 @@ func TestShellStdinRefusesUnalignedBodies(t *testing.T) {
 			t.Error("unparsed or over-limit body must leave the test unevaluated")
 		}
 	}
+}
+
+// TestShellHosts: a shell test has the hosts of guard-classification §7.2, not only those of its
+// URL words. The remote origin is the repository of the test; what cannot be resolved without
+// reading the device is <unknown>.
+func TestShellHosts(t *testing.T) {
+	const repo, unknown = "github.com/acme/api", "://<unknown>:0"
+
+	for _, tc := range []struct {
+		cmd, repo string
+		want      []string
+	}{
+		{"git push", repo, []string{"https://github.com:443"}},
+		{"git push origin main", repo, []string{"https://github.com:443"}},
+		{"git push", "", []string{unknown}},
+		{"git push", "<local>", []string{unknown}},
+		{"git push", "github.com/acme\n[remote \"other\"]", []string{unknown}},
+		{"git push upstream main", repo, []string{unknown}},
+		{"git -C ../other push", repo, []string{unknown}},
+		{"git push git@git.example.com:acme/api.git", repo, []string{"ssh://git.example.com:22"}},
+		{"ssh dev@build.example.com uptime", "", []string{"ssh://build.example.com:22"}},
+		{`ssh "$H"`, "", []string{unknown}},
+		{"npm publish", "", []string{"://registry.npmjs.org:0"}},
+		{"npm publish --registry https://npm.example.com", "", []string{"https://npm.example.com:443"}},
+		{"curl https://example.com/a https://example.com/b", "", []string{"https://example.com:443"}},
+		{"bash <<< 'ssh build.example.com'; git push", repo, []string{"ssh://build.example.com:22", "https://github.com:443"}},
+		{"git status", repo, nil},
+	} {
+		t.Run(tc.cmd+" in "+tc.repo, func(t *testing.T) {
+			s, err := synthetic(Test{Repo: tc.repo, Action: TestAction{Shell: tc.cmd}}, Merge(nil, MergeOptions{}), time.UTC)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			equal(t, "hosts", project(s).Hosts, tc.want)
+		})
+	}
+
+	text := head + enforce + `hosts: {code: [github.com]}
+rules:
+  - {id: elsewhere, when: {kind: shell, class: publish, host_not_in: code}, then: blocked, reason: "R."}
+tests:
+  - {repo: "github.com/acme/api", action: {shell: "git push"}, expect: ask}
+  - {repo: "git.example.com/acme/api", action: {shell: "git push"}, expect: blocked}
+  - {action: {shell: "git push"}, expect: blocked}
+`
+	equal(t, "failures", failures(RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, text)}, builtinOptions(t))), []string{})
 }

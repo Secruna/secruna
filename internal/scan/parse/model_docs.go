@@ -117,15 +117,18 @@ func agentDocNode(u UnitInput, f FileInput, kind string, doc *FrontMatterDoc, di
 		}
 	}
 	text := strings.TrimPrefix(string(f.Data), "\xEF\xBB\xBF")
-	if _, off, _, _, closed := splitFrontMatter(text); closed {
-		text = text[off:]
+	_, off, _, opened, closed := splitFrontMatter(text)
+	bodyLines := model.NewInt(int64(countLines(text[off:])), model.Loc{})
+	if opened && !closed {
+		// Where the body starts is not known.
+		bodyLines = model.NewUnknown(reasonUnparsed, model.Loc{Line: 1})
 	}
 	n := commonNode(u, f, KindAgentDoc)
 	n.Fields = []model.Member{
 		{Key: "doc_kind", Value: str(kind)},
 		{Key: "front_matter", Value: front},
 		{Key: "inline_shell_count", Value: model.NewInt(int64(inlineShellCount(doc.Body)), model.Loc{})},
-		{Key: "body_lines", Value: model.NewInt(int64(countLines(text)), model.Loc{})},
+		{Key: "body_lines", Value: bodyLines},
 	}
 	return n
 }
@@ -135,14 +138,23 @@ func agentDocNode(u UnitInput, f FileInput, kind string, doc *FrontMatterDoc, di
 // <secret:pattern>, or <secret:pattern>#n with the smallest n ≥ 2 that no
 // other key of the map uses, so that no member merges into another and is
 // lost. String values are already probes (model.NewString).
-func redactKeys(v model.Value) model.Value {
+func redactKeys(v model.Value) model.Value { return redactKeysOf(v, "") }
+
+// redactKeysOf is redactKeys for the value of keyName. A key without a value,
+// as in password: {word}, is checked as the value of keyName; a key with a
+// value is a field name and has no such hint.
+func redactKeysOf(v model.Value, keyName string) model.Value {
 	switch v.Kind() {
 	case model.KindMap:
 		members := v.Members()
 		flagged := make([]string, len(members))
 		used := make(map[string]bool, len(members))
 		for i, m := range members {
-			if ms := secrets.Detect(m.Key, ""); len(ms) > 0 {
+			hint := ""
+			if m.Value.Kind() == model.KindNull {
+				hint = keyName
+			}
+			if ms := secrets.Detect(m.Key, hint); len(ms) > 0 {
 				flagged[i] = "<secret:" + ms[0].Pattern + ">"
 			} else {
 				used[m.Key] = true
@@ -156,13 +168,13 @@ func redactKeys(v model.Value) model.Value {
 				used[k] = true
 				members[i].Key = k
 			}
-			members[i].Value = redactKeys(m.Value)
+			members[i].Value = redactKeysOf(m.Value, m.Key)
 		}
 		return model.NewMap(members, v.Loc())
 	case model.KindList:
 		items := v.Items()
 		for i, it := range items {
-			items[i] = redactKeys(it)
+			items[i] = redactKeysOf(it, keyName)
 		}
 		return model.NewList(items, v.Loc())
 	case model.KindUnknown, model.KindNull, model.KindBool, model.KindInt, model.KindString:

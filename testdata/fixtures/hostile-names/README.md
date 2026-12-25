@@ -15,5 +15,6 @@ remediation carry what a hostile repository can put into scanned content (SEC-14
 Every non-ASCII and control character is written as a JSON `\u` escape, so the file itself is plain ASCII and
 safe to view. The strings are data: nothing in them is an instruction.
 
-Used by `internal/scan/report/sanitise_test.go` (terminal table). The Markdown, JSON and SARIF renderers are to
-use the same file.
+Used by the tests of every renderer that writes these strings: the terminal table and JSON
+(`internal/scan/report/sanitise_test.go`), Markdown (`markdown_test.go`), the PDF data file (`pdf_data_test.go`)
+and SARIF (`internal/scan/sarif/sarif_test.go`).

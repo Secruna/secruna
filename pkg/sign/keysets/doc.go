@@ -6,8 +6,8 @@
 // only after its envelope verifies under the root key set.
 //
 // The build tag decides what is embedded, and nothing else does: no function of this package takes an argument
-// or reads a file or the environment. A build without the tag testkeys embeds no key set: the release keys do
-// not exist yet (README.md). A build with the tag embeds the two files under testkeys/, whose keys are derived
+// or reads a file or the environment. A build without the tag testkeys embeds the release key set, feed-root.json
+// and feed.dsse.json. A build with the tag embeds the two files under testkeys/ instead, whose keys are derived
 // from public seeds and whose key ids carry the marker "test"; the structure check of tools/repo-checks fails a
 // release build that embeds such a key (SEC-7).
 //

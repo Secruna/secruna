@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/parse/ciazure"
@@ -129,6 +130,100 @@ func TestAzureOutputTemplateIsolation(t *testing.T) {
 	in.Nodes = model.NewIndex(p.Nodes...)
 	if out := dettest.Run(t, d, in); len(out.Hits) != 0 || len(out.Unassessed) != 0 {
 		t.Fatalf("template job isolation: %+v", out)
+	}
+}
+
+// One agent-step template expanded in two stages gives hits with the same file,
+// line and evidence; each expansion keeps its own finding.
+func TestAzureOutputRepeatedTemplateIdentity(t *testing.T) {
+	plan := circleAgentPlan(t, rID639)
+	files := azureOutputFiles{"steps.yml": {Data: []byte("steps:\n- bash: claude -p review\n  env: {DEPLOY_TOKEN: '$(deployToken)'}\n")}}
+	stage := func(name string) string {
+		return "- stage: " + name + "\n  jobs:\n  - job: review\n    steps:\n    - template: steps.yml\n"
+	}
+	build := func(stages string) []engine.Finding {
+		t.Helper()
+		p := ciazure.Model(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{
+			Path: "azure-pipelines.yml", Data: []byte("stages:\n" + stages), Scope: model.ScopeProject,
+		}, files)
+		res := plan.EvaluateContext(t.Context(), rules.Unit{ID: "local/acme-app", Nodes: p.Nodes}, rules.Env{})
+		var raws []engine.Raw
+		for _, h := range res.Hits {
+			raws = append(raws, engine.Raw{Hit: h.Hit})
+		}
+		found, err := engine.Build(plan.Rule, raws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	one, two := build(stage("build")), build(stage("build")+stage("inspect"))
+	if len(one) != 1 || len(two) != 2 {
+		t.Fatalf("findings: %d for one stage, %d for two", len(one), len(two))
+	}
+	if two[0].Fingerprint == two[1].Fingerprint || two[0].ID == two[1].ID {
+		t.Fatalf("expansions share an identity: %s", two[0].ID)
+	}
+	if one[0].Fingerprint != two[0].Fingerprint {
+		t.Fatal("a second expansion changes the identity of the first")
+	}
+	for _, f := range two {
+		if f.Location.Path != "steps.yml" || f.Location.StartLine != 2 {
+			t.Fatalf("location: %+v", f.Location)
+		}
+	}
+}
+
+// Variable names are case-insensitive, and a declared variable may stand for
+// the job token.
+func TestAzureOutputTokenReferences(t *testing.T) {
+	d, ok := rules.BuiltinDetectors().Lookup("azure_logging_commands")
+	if !ok {
+		t.Fatal("missing detector")
+	}
+	const agent = "steps:\n- bash: claude -p '$(tok)'\n"
+	for _, tc := range []struct {
+		name, file          string
+		hit, unknown, token bool
+		names               []string
+	}{
+		{name: "script case", file: "steps:\n- bash: claude -p '$(system.accesstoken)'\n", hit: true, token: true},
+		{name: "env case", file: "steps:\n- bash: claude -p review\n  env: {SYSTEM_ACCESSTOKEN: '$(SYSTEM.ACCESSTOKEN)'}\n", hit: true, token: true},
+		{name: "other env name", file: "steps:\n- bash: claude -p review\n  env: {GH_TOKEN: '$(System.AccessToken)'}\n", hit: true, token: true, names: []string{"GH_TOKEN"}},
+		{name: "embedded in env", file: "steps:\n- bash: claude -p review\n  env: {HEADER: 'bearer $(System.AccessToken)'}\n", hit: true, token: true, names: []string{"HEADER"}},
+		{name: "model key name", file: "steps:\n- bash: claude -p review\n  env: {OPENAI_API_KEY: '$(System.AccessToken)'}\n", hit: true, token: true},
+		{name: "alias map", file: "variables: {tok: '$(System.AccessToken)'}\n" + agent, hit: true, token: true},
+		{name: "alias list", file: "variables:\n- name: TOK\n  value: $(System.AccessToken)\n" + agent, hit: true, token: true},
+		{name: "alias chain", file: "variables: {tok: '$(inner)', inner: '$(System.AccessToken)'}\n" + agent, hit: true, token: true},
+		{name: "alias runtime expression", file: "variables: {tok: \"$[variables['System.AccessToken']]\"}\n" + agent, hit: true, token: true},
+		{name: "alias in env", file: "variables: {tok: '$(System.AccessToken)'}\nsteps:\n- bash: claude -p review\n  env: {OPENAI_API_KEY: '$(tok)'}\n", hit: true, token: true},
+		{name: "alias cycle", file: "variables: {tok: '$(inner)', inner: '$(tok)'}\n" + agent},
+		{name: "literal variable", file: "variables: {tok: review}\n" + agent},
+		{name: "job overrides alias", file: "variables: {tok: '$(System.AccessToken)'}\njobs:\n- job: review\n  variables: {TOK: review}\n  steps:\n  - bash: claude -p '$(tok)'\n"},
+		{name: "alias of another job", file: "jobs:\n- job: publish\n  variables: {tok: '$(System.AccessToken)'}\n  steps:\n  - bash: echo publish\n- job: review\n  steps:\n  - bash: claude -p '$(tok)'\n"},
+		{name: "similar name", file: "steps:\n- bash: claude -p '$(MySystem.AccessToken)'\n"},
+		{name: "unreadable variables", file: "variables: acme\n" + agent, unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, d, azureOutputInput(t, tc.file))
+			if (len(out.Hits) == 1) != tc.hit || len(out.Hits) > 1 || (len(out.Unassessed) > 0) != tc.unknown {
+				t.Fatalf("output: %+v", out)
+			}
+			if !tc.hit {
+				return
+			}
+			if token, _ := out.Hits[0].Evidence["token_to_agent"].Bool(); token != tc.token {
+				t.Fatalf("token = %v", token)
+			}
+			var names []string
+			for _, v := range out.Hits[0].Evidence["env_secrets"].Items() {
+				s, _ := v.Str()
+				names = append(names, s)
+			}
+			if diff := cmp.Diff(tc.names, names); diff != "" {
+				t.Fatal(diff)
+			}
+		})
 	}
 }
 

@@ -29,9 +29,12 @@ of `secruna scan --scope all`, keyed by rule and location, and any not_assessed 
   repository (SCN-101, 102, 103, 701).
 - `ms-actions-writeup/`: `pull_request_target`, checkout of the pull-request head, the agent action with a
   personal-access-token-like secret and a job-level secret (SCN-601, 602, 604, 608).
+  `expected.json` also pins the `pat_suspected` evidence of each SCN-608 finding.
 
 `windows-paths/` has no `tree/` or `home/`: `drive/C/` is a Windows drive (home `C:\Profiles\alice`, with Claude
 Desktop and VS Code under `AppData\Roaming` and Claude Code managed settings under `Program Files`).
 `TestCorpusWindows` scans its user unit in-process through `engine.Options.User` (an injected operating system,
 environment and read-only file system), so it runs on any runner; `expected.json` holds every user-scope finding.
+`TestCorpusWindowsAppData` scans the same files with `APPDATA` set to another drive, to an empty directory and to a
+missing one.
 The built-binary corpus tests leave it out.

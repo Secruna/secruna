@@ -110,11 +110,12 @@ func TestApplyPatchPaths(t *testing.T) {
 		{"no path", "*** Begin Patch\n@@\n-x\n+y\n*** End Patch\n", nil, true},
 		{"empty path", "*** Begin Patch\n*** Add File: \n*** End Patch\n", nil, true},
 		// A marker the parser cannot read next to one it can: the read path stays, and the
-		// Action says that a path is missing.
+		// Action says that a path is missing. Behind leading spaces or tabs pkg/action reads the
+		// path as well; the Action stays unresolved, because the grammar is not verified.
 		{
 			"leading white space next to a readable path",
 			"*** Begin Patch\n*** Add File: src/ok.rs\n+x\n  *** Update File: /home/alice/.codex/config.toml\n*** End Patch",
-			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}},
+			[]pathOp{{"/home/alice/src/acme-app/src/ok.rs", "write"}, {"/home/alice/.codex/config.toml", "write"}},
 			true,
 		},
 		{
@@ -405,7 +406,8 @@ func TestRender(t *testing.T) {
 }
 
 // TestUnreadMarkerMember: the patch text is the member "command", spelled exactly as
-// pkg/action reads it; a member in another case does not replace it.
+// pkg/action reads it; a member in another case does not replace it. The path behind the
+// leading space is read, and the Action is unresolved all the same.
 func TestUnreadMarkerMember(t *testing.T) {
 	t.Parallel()
 
@@ -419,8 +421,11 @@ func TestUnreadMarkerMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Paths) != 1 || !a.PathsUnresolved {
-		t.Fatalf("%d paths, unresolved %v, want 1 and true", len(a.Paths), a.PathsUnresolved)
+	if d := cmp.Diff([]pathOp{{"/w/a", "write"}, {"/etc/x", "write"}}, pathOps(a)); d != "" {
+		t.Errorf("paths (-want +got):\n%s", d)
+	}
+	if !a.PathsUnresolved {
+		t.Error("paths_unresolved = false, want true")
 	}
 }
 

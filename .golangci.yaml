@@ -102,8 +102,10 @@ linters:
               desc: "R3: pkg/* imports no database driver"
             - pkg: github.com/jackc/pgx
               desc: "R3: pkg/* imports no database driver"
-        # The Guard packages of guard-classification.md §1 rule 1 and §10 (NFR-3.2): net and every
-        # standard-library package that imports net (net/http is banned for all of pkg/* above).
+        # The Guard packages of guard-classification.md §1 rule 1 and §10 (NFR-3.2): net and every exported
+        # standard-library package that reaches net (net/http is banned for all of pkg/* above), and golang.org/x/net.
+        # depguard sees direct imports only; tools/repo-checks/structure_test.go covers indirect ones, and compares
+        # this rule with the packages under pkg/ and with the standard library of the toolchain in use.
         r3-guard-packages-no-network:
           files:
             - "**/pkg/action/**"
@@ -130,6 +132,10 @@ linters:
             - pkg: crypto/x509
               desc: *guard-net
             - pkg: log/syslog
+              desc: *guard-net
+            - pkg: expvar$
+              desc: *guard-net
+            - pkg: mime/multipart
               desc: *guard-net
             - pkg: golang.org/x/net
               desc: *guard-net

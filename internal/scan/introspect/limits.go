@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -75,15 +76,15 @@ type guard struct {
 	ctx     context.Context // carries the time limit of the server; every request ends with it
 	connect time.Duration   // the connect limit of every request
 	host    string
-	headers map[string]string // sent with every request except the unauthenticated GET probe
-	version atomic.Value      // string: Mcp-Protocol-Version after an initialize handshake
+	headers http.Header  // sent with every request except the unauthenticated GET probe
+	version atomic.Value // string: Mcp-Protocol-Version after an initialize handshake
 
 	left atomic.Int64 // bytes of response bodies still allowed
 
 	contacted, answered, over, foreign, unauthorized, challenge atomic.Bool
 }
 
-func newGuard(ctx context.Context, base http.RoundTripper, u *url.URL, headers map[string]string, lim Limits) *guard {
+func newGuard(ctx context.Context, base http.RoundTripper, u *url.URL, headers http.Header, lim Limits) *guard {
 	g := &guard{base: base, ctx: ctx, connect: lim.Connect, host: u.Host, headers: headers}
 	g.left.Store(lim.Bytes)
 
@@ -137,9 +138,7 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	req = req.Clone(ctx)
 	if req.Method != http.MethodGet {
-		for name, value := range g.headers {
-			req.Header.Set(name, value)
-		}
+		maps.Copy(req.Header, g.headers)
 	}
 	if v, _ := g.version.Load().(string); v != "" && req.Header.Get("Mcp-Protocol-Version") == "" {
 		req.Header.Set("Mcp-Protocol-Version", v)

@@ -41,7 +41,7 @@ func (d *dryControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 	}
 	d.add(r.Method, r.URL.Path, body)
-	answer := []byte(`{}`)
+	var answer []byte
 	switch r.URL.Path {
 	case "/v1/device/events":
 		var b struct {
@@ -52,6 +52,7 @@ func (d *dryControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		answer, _ = json.Marshal(map[string]any{"acknowledged_through_seq": b.LastSeq, "acknowledged_through_hash": ""})
 	case "/v1/device/state":
+		answer = []byte(`{"revoked":false}`)
 	default:
 		return nil, errors.New("controlclient: unexpected dry-run request")
 	}

@@ -633,3 +633,78 @@ func TestPolicyCannotLowerDynamicProgram(t *testing.T) {
 		t.Errorf("literal git push lost its publish floor: %+v", m)
 	}
 }
+
+// TestAllowDowngradeOfARaisedClass: a permission for the built-in entry also
+// covers the class a detector raised that entry to, for its layer only; the
+// raise rules that follow the entry still apply (§6.6, §6.8 rule 2).
+func TestAllowDowngradeOfARaisedClass(t *testing.T) {
+	t.Parallel()
+	const (
+		comment = "gh api -X POST repos/acme/app/issues/1/comments"
+		thread  = "az devops invoke --http-method POST --resource threads"
+		item    = "az devops invoke --http-method POST --resource items"
+		upload  = "curl -X POST https://example.com/upload"
+	)
+	const applied, rejected = "policy:user/1", "rejected_classify:policy:user/1"
+	for _, c := range []struct {
+		command, entry, by string
+		plain, matched     Class // the built-in class, and that of MatchPolicy
+		class              Class // the class of Classify
+		rule               string
+	}{
+		{comment, "gh.api", "user", ClassOutbound, ClassLocal, ClassLocal, applied},
+		{thread, "az.devops-invoke", "user", ClassOutbound, ClassLocal, ClassLocal, applied},
+		{item, "az.devops-invoke", "user", ClassPublish, ClassLocal, ClassLocal, applied},
+		// another layer, and another entry
+		{comment, "gh.api", "repo", ClassOutbound, ClassOutbound, ClassOutbound, rejected},
+		{comment, "az.devops-invoke", "user", ClassOutbound, ClassOutbound, ClassOutbound, rejected},
+		{thread, "gh.api", "user", ClassOutbound, ClassOutbound, ClassOutbound, rejected},
+		// the write marker of an http client is a raise rule, which no permission removes
+		{upload, "curl.any", "user", ClassPublish, ClassLocal, ClassPublish, applied},
+	} {
+		tab := extendable(t)
+		extend(t, tab, "user", PolicyEntry{Program: []string{"*"}, Class: ClassLocal})
+		if err := tab.AllowDowngrade("org", c.entry, c.by); err != nil {
+			t.Fatalf("AllowDowngrade(%s, %s): %v", c.entry, c.by, err)
+		}
+		if plain := Classify(c.command, Scope{}, nil); plain.Class != c.plain {
+			t.Fatalf("built-in %q = %s, want %s", c.command, plain.Class, c.plain)
+		}
+		if m := policyFirst(t, tab, c.command); m.Class != c.matched || m.Rule != c.rule {
+			t.Errorf("%s for %s: MatchPolicy(%q) = %s, rule %s; want %s, rule %s", c.entry, c.by, c.command, m.Class, m.Rule, c.matched, c.rule)
+		}
+		if got := Classify(c.command, Scope{}, tab); got.Class != c.class || len(got.Segments) != 1 || got.Segments[0].Rule != c.rule {
+			t.Errorf("%s for %s: Classify(%q) = %s %+v; want %s, rule %s", c.entry, c.by, c.command, got.Class, got.Segments, c.class, c.rule)
+		}
+	}
+}
+
+// TestRaiseRuleLiftsAPolicyClass: the raise rules of the scope apply after a
+// policy entry and may lift the class it sets; the segment keeps the rule of
+// the entry (§6.6, §6.8).
+func TestRaiseRuleLiftsAPolicyClass(t *testing.T) {
+	t.Parallel()
+	tab := extendable(t)
+	extend(t, tab, "repo",
+		PolicyEntry{Program: []string{"mytool"}, Class: ClassRead},
+		PolicyEntry{Program: []string{"make"}, Subcommand: []string{"fmt"}, Class: ClassLocal},
+		PolicyEntry{Program: []string{"make"}, Subcommand: []string{"ship"}, Class: ClassPublish})
+	sc := Scope{Roots: []string{"/work/repo"}, Home: "/home/dev", Cwd: "/work/repo"}
+	for _, c := range []struct {
+		command string
+		class   Class
+		rule    string
+	}{
+		{"mytool a", ClassRead, "policy:repo/1"},
+		{"mytool a > out.txt", ClassLocal, "policy:repo/1"},
+		{"mytool a > /etc/motd", ClassUnknown, "policy:repo/1"},
+		{"mytool /etc/hosts", ClassUnknown, "policy:repo/1"},
+		{"make fmt > out.txt", ClassLocal, "policy:repo/2"},
+		{"make fmt > /etc/motd", ClassUnknown, "policy:repo/2"},
+		{"make ship > /etc/motd", ClassPublish, "policy:repo/3"}, // a raise never lowers
+	} {
+		if got := Classify(c.command, sc, tab); got.Class != c.class || len(got.Segments) != 1 || got.Segments[0].Rule != c.rule {
+			t.Errorf("Classify(%q) = %s %+v; want %s, rule %s", c.command, got.Class, got.Segments, c.class, c.rule)
+		}
+	}
+}

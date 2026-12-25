@@ -9,6 +9,14 @@ version below; the job does not run the Cursor IDE, so Cursor always reports it.
 
 Codex uses recorded payloads in clients and selfprotect; native checks only execpolicy. Its installed version is not credited as tested, and the compatibility run remains failed.
 
+## Windows
+
+The client-process signal of session detection is not implemented on Windows: Guard does not read the
+command line of the client there. A Claude Code or Cursor CLI run with `-p` or `--print`, or a `codex exec` run,
+counts as unattended on Windows only when another signal of [Unattended mode](guard/unattended.md) says so;
+otherwise it is treated as interactive. Enrolment, policy fetch and approvals against Control are tier 2 on
+Windows: no run of them on a Windows runner is recorded.
+
 Last passing run: none
 
 ## Tested versions

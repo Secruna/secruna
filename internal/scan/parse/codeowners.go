@@ -6,6 +6,7 @@ package parse
 import (
 	"path"
 	"strings"
+	"unicode"
 )
 
 // MaxCodeownersBytes is GitHub's size limit of a CODEOWNERS file: a larger
@@ -52,7 +53,7 @@ func ReadCodeowners(data []byte) (*Codeowners, bool) {
 	c := &Codeowners{}
 	total := 0
 	for _, line := range strings.Split(string(data), "\n") {
-		if r, ok := codeownersLine(strings.TrimSpace(line)); ok {
+		if r, ok := codeownersLine(strings.TrimLeftFunc(line, unicode.IsSpace)); ok {
 			if total += len(r.segs); total > MaxCodeownersSegments {
 				return nil, false
 			}
@@ -77,12 +78,27 @@ func validOwner(o string) bool {
 	return local != "" && domain != "" && !strings.Contains(o, "/")
 }
 
+// patternEnd returns the end of the pattern at the start of line: the first
+// white space that no backslash escapes. The backslashes stay in the pattern,
+// where path.Match reads them.
+func patternEnd(line string) int {
+	escaped := false
+	for i, r := range line {
+		if !escaped && unicode.IsSpace(r) {
+			return i
+		}
+		escaped = !escaped && r == '\\'
+	}
+	return len(line)
+}
+
+// codeownersLine parses one line without its leading white space.
 func codeownersLine(line string) (coRule, bool) {
 	if line == "" || strings.HasPrefix(line, "#") {
 		return coRule{}, false
 	}
-	fields := strings.Fields(line)
-	pat, owners := fields[0], fields[1:]
+	end := patternEnd(line)
+	pat, owners := line[:end], strings.Fields(line[end:])
 	for i, o := range owners {
 		if strings.HasPrefix(o, "#") {
 			owners = owners[:i]

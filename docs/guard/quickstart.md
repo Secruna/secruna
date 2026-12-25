@@ -79,9 +79,12 @@ $ secruna guard apply
 
 `guard apply` must be run by a person at an interactive terminal. It prints a summary and a code of six
 characters; type the code back to confirm. It then merges Guard's hook registrations and native settings into the
-client's configuration, keeps a byte-exact backup of every file it changes, and records the installation in
-`~/.secruna/state/applied.json`. If a write fails, every file is restored and the command exits 2. This build does
-not yet offer `secruna guard remove` on the command line; the backups are listed in the manifest.
+client's configuration, keeps a byte-exact backup of every existing file it changes, and records the installation
+and the path of each backup in the manifest `~/.secruna/state/applied.json`.
+
+If a write fails, it restores the files it had already changed, removes the files it had created and exits 2. If a
+file cannot be restored, the error names the file and its backup, and the command also exits 2. This build does not
+yet offer `secruna guard remove` on the command line.
 
 Start a new Claude Code session so that it loads the hooks. From now on each tool call goes through Guard.
 

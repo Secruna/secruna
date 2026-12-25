@@ -1,0 +1,3 @@
+description: a weakened sandbox in a container keeps its severity; only SCN-301 is lowered there
+rules: [SCN-301]
+container: true

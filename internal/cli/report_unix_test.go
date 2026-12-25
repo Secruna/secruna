@@ -41,3 +41,29 @@ func TestReportPDFStartsTypst(t *testing.T) {
 		t.Errorf("PDF %q, %v; want the stand-in that the fake typst wrote", b, err)
 	}
 }
+
+// TestReportPDFMerged: the file that report merge writes is accepted by report --format pdf.
+func TestReportPDFMerged(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "typst"), []byte(fakeTypst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin)
+
+	merged, out := filepath.Join(dir, "merged.json"), filepath.Join(dir, "r.pdf")
+	a, b := writeUserResult(t, dir, "alice-laptop"), writeUserResult(t, dir, "bob-laptop")
+
+	for _, args := range [][]string{
+		{"report", "merge", a, b, "-o", merged},
+		{"report", "--format", "pdf", merged, "-o", out},
+	} {
+		if _, stderr, code := runCLI(t, args...); code != 0 {
+			t.Fatalf("%q: exit %d, stderr %q; want 0", args[1], code, stderr)
+		}
+	}
+
+	if _, err := os.Stat(out); err != nil {
+		t.Errorf("no PDF was written: %v", err)
+	}
+}

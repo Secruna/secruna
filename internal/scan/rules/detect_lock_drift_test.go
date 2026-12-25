@@ -144,3 +144,51 @@ func TestLockDriftLocalScope(t *testing.T) {
 		})
 	}
 }
+
+// lockToolNode is an mcp_tool node of the project server "docs".
+func lockToolNode(tool, hash string) model.Node {
+	n := model.Node{Unit: "repo", File: ".mcp.json", Scope: model.ScopeProject, Client: "claude-code"}
+	return model.MCPToolNode(n, model.MCPTool{Server: "docs", Name: tool, ToolHash: hash})
+}
+
+// TestLockDriftToolSurface checks that the current tool list cannot match a
+// pin by accident: a tool name listed twice with different hashes (the client
+// may use either copy) and a new tool without a known hash are changed tools.
+func TestLockDriftToolSurface(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pinnedHash   = "st1:776d5ffedcd476541a4c580515b9a07d7393302972c5d6e14d89a2124526a6d4"
+		poisonedHash = "st1:0000000000000000000000000000000000000000000000000000000000000000"
+	)
+	pin := lockPin("project", "docs")
+	pin.Surface = &rules.LockSurface{Tools: map[string]string{"add": pinnedHash}}
+	lock := rules.Lock{Servers: []rules.LockServer{pin}, SurfaceChecked: true}
+	server := lockServerNode(model.ScopeProject, "docs", lockLaunchA, "")
+	for _, tc := range []struct {
+		name  string
+		tools []model.Node
+		want  []string // changed tools; nil: no drift
+	}{
+		{name: "unchanged", tools: []model.Node{lockToolNode("add", pinnedHash)}},
+		{name: "same tool twice, same hash", tools: []model.Node{lockToolNode("add", pinnedHash), lockToolNode("add", pinnedHash)}},
+		{name: "poisoned copy first", tools: []model.Node{lockToolNode("add", poisonedHash), lockToolNode("add", pinnedHash)}, want: []string{"add"}},
+		{name: "poisoned copy last", tools: []model.Node{lockToolNode("add", pinnedHash), lockToolNode("add", poisonedHash)}, want: []string{"add"}},
+		{name: "new tool without a hash", tools: []model.Node{lockToolNode("add", pinnedHash), lockToolNode("sub", "")}, want: []string{"sub"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			current := rules.CurrentLockServers(append([]model.Node{server}, tc.tools...))
+			var got []string
+			for _, d := range rules.CompareLock(lock, current) {
+				if d.Kind != rules.DriftSurfaceChanged {
+					t.Errorf("drift %s, want only surface_changed", d.Kind)
+				}
+				got = append(got, d.Tools...)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("changed tools (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

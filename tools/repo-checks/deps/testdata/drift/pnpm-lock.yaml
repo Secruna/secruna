@@ -50,6 +50,12 @@ packages:
   '@types/react@19.3.0':
     resolution: {integrity: sha512-EEEE}
 
+  '@typescript/typescript6@6.0.2':
+    resolution: {integrity: sha512-FFFF}
+
+  node@runtime:24.22.3:
+    resolution: {integrity: sha512-GGGG}
+
 snapshots:
 
   react@19.3.1:
@@ -59,3 +65,7 @@ snapshots:
   scheduler@0.28.0: {}
 
   '@types/react@19.3.0': {}
+
+  '@typescript/typescript6@6.0.2': {}
+
+  node@runtime:24.22.3: {}

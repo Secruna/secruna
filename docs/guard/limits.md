@@ -77,5 +77,5 @@ claude-code --scope user`, without editing settings files. It is weaker than `gu
    `guard status` reports the client with `fail_closed: false` and the gap `hook_failure_does_not_block`.
 3. Under the managed setting `allowManagedHooksOnly`, plugin hooks do not run unless the organisation force-enables
    the plugin in the managed `enabledPlugins` ([plugin reference](../../integrations/claude-plugin-guard/README.md)).
-   The other path is an installation at system scope (`guard apply --scope system`), which this build does not
-   offer yet.
+   The other path is an installation at system scope (`guard apply --scope system`), which needs
+   administrator rights.

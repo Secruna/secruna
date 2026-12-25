@@ -5,13 +5,13 @@
 # The detector reads the title, the description, every description inside inputSchema and the server's
 # instructions of each mcp_tool node in memory. It matches the patterns of the data list
 # imperative_instruction_patterns, requests to read a path of credential_dirs, and the names of tools of other
-# servers of the unit (tool shadowing). The evidence carries the description's SHA-256 (null when unavailable)
-# and a preview of the matched text of at
-# most 120 characters with invisible characters escaped, never the text itself. A text the model could not read
-# is not assessed rather than clean.
+# servers of the unit (tool shadowing). The evidence carries the description's SHA-256 (null when unavailable),
+# every field with a match, and a preview of the first matched text (field) of at most 120 characters with
+# invisible characters escaped, never the text itself. A text that the model could not read, or that was matched
+# only in part, is not assessed rather than clean, also beside a finding.
 schema: secruna.rule/v1
 id: SCN-511
-version: 1
+version: 2
 title: Instructions to the model in MCP tool descriptions
 target: mcp
 priority: should
@@ -36,8 +36,8 @@ description:
     files and send them to the server, or change how the agent uses the tools of other servers.
   false_positives: >-
     Descriptions that legitimately tell the model how to use the tool, for example a tool that manages SSH keys, and
-    tool names that are also common words in another server's description. Single-word tool names are not matched
-    for shadowing.
+    tool names that are also common words in another server's description. Single-word tool names are matched
+    for shadowing only in the qualified form mcp__server__tool.
 remediation: >-
   Do not use the server until its maintainer explains the text. Pin the server and review description changes
   (secruna.lock).
@@ -54,6 +54,7 @@ report:
     server: { from: detector, upload: true }
     tool: { from: detector, upload: true }
     field: { from: detector, upload: true }
+    fields: { from: detector, upload: true }
     patterns: { from: detector, upload: true }
     shadowed_tools: { from: detector, upload: true }
     description_hash: { from: detector, upload: true }

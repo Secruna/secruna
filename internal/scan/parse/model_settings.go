@@ -25,13 +25,14 @@ type settingsResult struct {
 // modelSettings builds the settings node of a settings file (scan-engine
 // §3.4): doc is the whole parsed document as a map, or only the kept keys
 // when f.Keys is set (§2.9, producer rule 5); profile is the Codex profile
-// name or null. A file that does not parse, or whose root is not a table or
-// object, yields no node.
+// name or null. A file that does not parse, whose format is not toml, json or
+// jsonc, or whose root is not a table or object, yields no node.
 func modelSettings(ctx context.Context, u UnitInput, f FileInput) settingsResult {
 	in := Input{Unit: u.ID, Path: f.Path, Data: f.Data}
 	var doc model.Value
 	var diags []Diagnostic
-	if f.Format == "toml" {
+	switch f.Format {
+	case "toml":
 		var t *TOMLDoc
 		if t, diags = TOML(ctx, in); t == nil {
 			return settingsResult{diags: diags}
@@ -49,7 +50,7 @@ func modelSettings(ctx context.Context, u UnitInput, f FileInput) settingsResult
 			root = filtered
 		}
 		doc = tomlValue(root, "")
-	} else {
+	case "json", "jsonc":
 		var tree *Tree
 		if len(f.Keys) > 0 {
 			var r *Restricted
@@ -67,6 +68,8 @@ func modelSettings(ctx context.Context, u UnitInput, f FileInput) settingsResult
 			return settingsResult{diags: append(diags, NewDiagnostic(CodeParseError, l, "root is not an object"))}
 		}
 		doc = object(tree.Root)
+	default:
+		return settingsResult{diags: []Diagnostic{NewDiagnostic(CodeParseError, Location{Unit: u.ID, Path: f.Path}, "settings format has no parser")}}
 	}
 	profile := model.NewNull(model.Loc{})
 	if name, ok := strings.CutSuffix(path.Base(f.Path), codexProfileSuffix); f.Client == "codex" && ok && name != "" {

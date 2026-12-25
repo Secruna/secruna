@@ -179,6 +179,36 @@ func TestAppendRefusesSeqOverflow(t *testing.T) {
 	}
 }
 
+// TestAppendKeepsStringsAsGiven: Append does not normalise to NFC, so the two spellings of one
+// text are two records with two hashes; normalising is the producer's.
+func TestAppendKeepsStringsAsGiven(t *testing.T) {
+	t.Parallel()
+
+	hashes := map[string]bool{}
+
+	for _, text := range []string{"\u00e9", "e\u0301"} {
+		a, err := NewAppender(EventLog(), GenesisLink())
+		if err != nil {
+			t.Fatalf("NewAppender: %v", err)
+		}
+
+		line, err := a.Append(map[string]any{"text": text})
+		if err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+
+		if !bytes.Contains(line, []byte(`"text":"`+text+`"`)) {
+			t.Errorf("stored line %s does not hold %+q as given", line, text)
+		}
+
+		hashes[a.Head().Hash] = true
+	}
+
+	if len(hashes) != 2 {
+		t.Errorf("%d hashes for two spellings, want 2", len(hashes))
+	}
+}
+
 // TestInvalidStartOrSpecIsRefused: a start link or a spec that cannot describe a chain is an
 // error, never a verifier that passes.
 func TestInvalidStartOrSpecIsRefused(t *testing.T) {
@@ -196,6 +226,7 @@ func TestInvalidStartOrSpecIsRefused(t *testing.T) {
 		{"upper-case hash", EventLog(), Link{Seq: 3, Hash: strings.ToUpper(good)}},
 		{"short hash", EventLog(), Link{Seq: 3, Hash: good[:20]}},
 		{"seq 0 that is not genesis", EventLog(), Link{Seq: 0, Hash: good}},
+		{"seq that no record can follow", EventLog(), Link{Seq: math.MaxInt64, Hash: good}},
 		{"detached member without digest", Spec{Detached: "payload"}, GenesisLink()},
 		{"digest without detached member", Spec{Digest: "payload_sha256"}, GenesisLink()},
 		{"excluded seq", Spec{Excluded: []string{"seq"}}, GenesisLink()},
@@ -293,6 +324,194 @@ func TestVerifyFailsClosed(t *testing.T) {
 	}
 }
 
+// TestFailureLocatesTheRecord: a Failure carries the number of the record among those given to the
+// verifier and the record's own seq, next to the position where the chain broke.
+func TestFailureLocatesTheRecord(t *testing.T) {
+	t.Parallel()
+
+	from := Link{Seq: 1000, Hash: "sha256:" + strings.Repeat("ab", 32)}
+	lines := auditLines(t, from, 3)
+
+	for _, tc := range []struct {
+		name  string
+		lines [][]byte
+		want  Failure
+	}{
+		{"removed", [][]byte{lines[0], lines[2]}, Failure{Seq: 1002, Reason: ReasonSeqGap, Record: 2, Got: 1003}},
+		{"repeated", [][]byte{lines[0], lines[1], lines[0]}, Failure{Seq: 1003, Reason: ReasonSeqRepeat, Record: 3, Got: 1001}},
+		{
+			"modified",
+			[][]byte{lines[0], bytes.Replace(lines[1], []byte("x.y"), []byte("x.z"), 1)},
+			Failure{Seq: 1002, Reason: ReasonHashMismatch, Record: 2, Got: 1002},
+		},
+		{"no hash", [][]byte{[]byte(`{"seq":1007}`)}, Failure{Seq: 1001, Reason: ReasonParseError, Record: 1, Got: 1007}},
+		{"no seq", [][]byte{lines[0], []byte(`{}`)}, Failure{Seq: 1002, Reason: ReasonParseError, Record: 2}},
+		{"seq above int64", [][]byte{[]byte(`{"seq":1e20}`)}, Failure{Seq: 1001, Reason: ReasonParseError, Record: 1}},
+		{"not JSON", [][]byte{[]byte(`{"seq":1001`)}, Failure{Seq: 1001, Reason: ReasonParseError, Record: 1}},
+	} {
+		_, err := verifyAll(AuditLog(), from, tc.lines)
+
+		var f *Failure
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error = %v, want a *Failure", tc.name, err)
+
+			continue
+		}
+
+		if *f != tc.want {
+			t.Errorf("%s: failure at record %d with seq %d: %v; want %+v", tc.name, f.Record, f.Got, f, tc.want)
+		}
+	}
+}
+
+// TestOnlyPrevHashShowsARelinkedRemoval: when the record after a removed one takes its seq and a
+// matching hash, prev_hash is the only member that shows the removal. The same record verifies
+// after a link that carries its prev_hash.
+func TestOnlyPrevHashShowsARelinkedRemoval(t *testing.T) {
+	t.Parallel()
+
+	from := Link{Seq: 1000, Hash: "sha256:" + strings.Repeat("ab", 32)}
+
+	rec := decode(t, auditLines(t, from, 2)[1])
+	rec["seq"] = from.Seq + 1
+	rehash(t, AuditLog(), rec)
+	line := [][]byte{encode(t, rec)}
+
+	_, err := verifyAll(AuditLog(), from, line)
+
+	var f *Failure
+	if !errors.As(err, &f) || f.Seq != 1001 || f.Reason != ReasonPrevHashMismatch {
+		t.Errorf("Verify after the removal = %v, want prev_hash_mismatch at seq 1001", err)
+	}
+
+	prev, ok := rec["prev_hash"].(string)
+	if !ok {
+		t.Fatal("record has no prev_hash")
+	}
+
+	if _, err := verifyAll(AuditLog(), Link{Seq: from.Seq, Hash: prev}, line); err != nil {
+		t.Errorf("Verify after its own prev_hash = %v, want no failure", err)
+	}
+}
+
+// TestVerifyRefusesSeqOverflow injects the head that no record can follow: every record fails,
+// and the reported seq does not wrap around.
+func TestVerifyRefusesSeqOverflow(t *testing.T) {
+	t.Parallel()
+
+	line := auditLines(t, GenesisLink(), 1)[0]
+	v := &Verifier{spec: AuditLog(), res: Result{Head: Link{Seq: math.MaxInt64, Hash: GenesisHash}}}
+
+	for range 2 {
+		var f *Failure
+		if _, err := v.Verify(line); !errors.As(err, &f) || f.Seq != math.MaxInt64 || f.Reason != ReasonParseError {
+			t.Errorf("Verify at the last seq = %v, want parse_error at seq %d", err, int64(math.MaxInt64))
+		}
+	}
+}
+
+// TestMalformedHashStringsFail: a hash, prev_hash or digest that is not "sha256:" and 64
+// lower-case hex digits never verifies. Where a value to compare it with exists it is a mismatch;
+// the digest of an erased member has none and is a parse_error.
+func TestMalformedHashStringsFail(t *testing.T) {
+	t.Parallel()
+
+	line := auditLines(t, GenesisLink(), 1)[0]
+
+	for _, bad := range []string{"", "x", strings.Repeat("0", 64), "sha256:" + strings.Repeat("AB", 32), GenesisHash + "0"} {
+		for _, tc := range []struct {
+			name string
+			edit func(rec map[string]any)
+			want Reason
+		}{
+			{"hash", func(rec map[string]any) { rec["hash"] = bad }, ReasonHashMismatch},
+			{"prev_hash", func(rec map[string]any) {
+				rec["prev_hash"] = bad
+				rehash(t, AuditLog(), rec)
+			}, ReasonPrevHashMismatch},
+			{"digest of a present payload", func(rec map[string]any) {
+				rec["payload_sha256"] = bad
+				rehash(t, AuditLog(), rec)
+			}, ReasonPayloadMismatch},
+			{"digest of an erased payload", func(rec map[string]any) {
+				rec["payload_sha256"] = bad
+				delete(rec, "payload")
+				rehash(t, AuditLog(), rec)
+			}, ReasonParseError},
+		} {
+			rec := decode(t, line)
+			tc.edit(rec)
+
+			_, err := verifyAll(AuditLog(), GenesisLink(), [][]byte{encode(t, rec)})
+
+			var f *Failure
+			if !errors.As(err, &f) || f.Reason != tc.want {
+				t.Errorf("%s %q: Verify = %v, want %s", tc.name, bad, err, tc.want)
+			}
+		}
+	}
+}
+
+// auditLines appends n audit records after from and returns their lines.
+func auditLines(tb testing.TB, from Link, n int) [][]byte {
+	tb.Helper()
+
+	a, err := NewAppender(AuditLog(), from)
+	if err != nil {
+		tb.Fatalf("NewAppender: %v", err)
+	}
+
+	lines := make([][]byte, 0, n)
+
+	for i := range n {
+		line, err := a.Append(map[string]any{"type": "x.y", "payload": map[string]any{"i": i, "text": "ä€😀"}})
+		if err != nil {
+			tb.Fatalf("Append: %v", err)
+		}
+
+		lines = append(lines, line)
+	}
+
+	return lines
+}
+
+// BenchmarkAppend is the cost of one audit record on the writing side.
+func BenchmarkAppend(b *testing.B) {
+	a, err := NewAppender(AuditLog(), GenesisLink())
+	if err != nil {
+		b.Fatalf("NewAppender: %v", err)
+	}
+
+	rec := map[string]any{"type": "x.y", "payload": map[string]any{"text": strings.Repeat("a", 512)}}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := a.Append(rec); err != nil {
+			b.Fatalf("Append: %v", err)
+		}
+	}
+}
+
+// BenchmarkVerify is the cost of a chain of 1000 audit records on the verifying side.
+func BenchmarkVerify(b *testing.B) {
+	lines := auditLines(b, GenesisLink(), 1000)
+
+	size := 0
+	for _, line := range lines {
+		size += len(line)
+	}
+
+	b.SetBytes(int64(size))
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := verifyAll(AuditLog(), GenesisLink(), lines); err != nil {
+			b.Fatalf("Verify: %v", err)
+		}
+	}
+}
+
 // FuzzVerify: arbitrary lines never panic, and a chain that verifies has a head whose seq counts
 // its records.
 func FuzzVerify(f *testing.F) {
@@ -310,6 +529,16 @@ func FuzzVerify(f *testing.F) {
 	f.Add(append(append(line, '\n'), line...))
 	f.Add([]byte(`{"seq":1,"prev_hash":"` + GenesisHash + `","hash":"x","local":{},"payload_sha256":"y"}`))
 	f.Add([]byte(`{"seq":1e400}`))
+	f.Add([]byte(`{"seq":1e20}`))
+	f.Add([]byte(`{"seq":1,"seq":1}`))
+
+	chained := auditLines(f, GenesisLink(), 3)
+	f.Add(bytes.Join(chained, []byte("\n")))
+	f.Add(bytes.Join(chained, []byte("\r\n")))
+	f.Add(bytes.Join([][]byte{chained[0], chained[2], chained[1]}, []byte("\n")))
+	// An erased payload, and one whose digest is not a digest.
+	f.Add(bytes.Replace(chained[0], []byte(`"payload":{"i":0,"text":"ä€😀"},`), nil, 1))
+	f.Add([]byte(`{"hash":"` + GenesisHash + `","payload_sha256":"x","prev_hash":"` + GenesisHash + `","seq":1}`))
 	f.Add([]byte("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["))
 
 	f.Fuzz(func(t *testing.T, data []byte) {

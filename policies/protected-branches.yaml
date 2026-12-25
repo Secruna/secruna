@@ -1,9 +1,11 @@
 # Switch to enforce after reading `secruna guard report`.
 # Protected branches: an add-on to a foundation (baseline or strict). It sets no defaults.
-# The rule asks the developer (route self); an organisation that uses Control routes it
-# to its approvers by changing the rule's decision, for example
+# The rules ask the developer (route self); an organisation that uses Control routes them
+# to its approvers by changing the decision of both, for example
 # then: { ask: { approvers: leads } }.
-# A refspec such as HEAD:main is one word, hence the "*:" patterns.
+# A refspec such as +HEAD:refs/heads/main is one word, hence the patterns with "*", "+" and
+# "heads/". --all, --mirror, --branches (git accepts a shortened form), ":" and a refspec
+# with a "*" push a protected branch without naming it.
 version: 1
 name: protected-branches
 mode: observe
@@ -12,11 +14,19 @@ rules:
   - id: push-protected-branch
     title: "Push to a protected branch"
     description: "Pushing commits to main or to a release branch goes to the approvers of the team, not to the developer alone."
-    when: { kind: shell, program: git, subcommand: "push*", args_match: ["main", "release/*", "*:main", "*:release/*"] }
+    when: { kind: shell, program: git, subcommand: "push*", args_match: ["main", "release/*", "*:main", "*:release/*", "+main", "+release/*", "*heads/main", "*heads/release/*", "--al*", "--m*", "--b*", ":", "+:", "*\\**"] }
     then: ask
     reason: "Push to a protected branch."
+  # A push that names no branch sends the one that is checked out. The words of a command do
+  # not tell a remote from a branch, so every push from a protected branch asks.
+  - id: push-from-protected-branch
+    title: "Push from a protected branch"
+    description: "Any push while main or a release branch is checked out goes to the approvers of the team, because a push that names no branch sends the current one."
+    when: { kind: shell, program: git, subcommand: "push*", branch: ["main", "release/**"] }
+    then: ask
+    reason: "Push while a protected branch is checked out."
 
-# The rule id is qualified with user/: the tests run the file as a user policy.
+# A rule id is qualified with user/: the tests run the file as a user policy.
 tests:
   - name: push-to-main
     action: { shell: "git push origin main" }
@@ -30,6 +40,23 @@ tests:
   - name: refspec-to-main
     action: { shell: "git push origin HEAD:main" }
     expect: { decision: ask, rule: user/push-protected-branch }
+  - name: forced-refspec-to-main
+    action: { shell: "git push origin +main" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: full-ref-of-main
+    action: { shell: "git push origin refs/heads/main" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: mirror-push
+    action: { shell: "git push --mirror origin" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: bare-push-on-main
+    branch: main
+    action: { shell: "git push" }
+    expect: { decision: ask, rule: user/push-from-protected-branch }
+  - name: bare-push-on-feature-branch
+    branch: feature/x
+    action: { shell: "git push" }
+    expect: { decision: ask, rule: default/shell.publish }
   - name: push-to-feature-branch
     action: { shell: "git push origin feature/x" }
     expect: { decision: ask, rule: default/shell.publish }

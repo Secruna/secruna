@@ -368,10 +368,12 @@ func exampleBuiltinFinality(builtin *Document) []string {
 // change a document.
 type docCache map[string]*Document
 
+func (l exampleLayer) key() string { return fmt.Sprintf("%+v", l) }
+
 func (c docCache) get(t *testing.T, l exampleLayer) (*Document, error) {
 	t.Helper()
 
-	key := fmt.Sprintf("%+v", l)
+	key := l.key()
 	if d, ok := c[key]; ok {
 		return d, nil
 	}

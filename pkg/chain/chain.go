@@ -168,6 +168,7 @@ func NewAppender(spec Spec, head Link) (*Appender, error) {
 // returns the stored record as one line of canonical JSON, without the newline. The members seq,
 // prev_hash, hash and the digest member of record are overwritten. A record without its
 // detached member, or one that has no canonical form, is refused and the head does not move.
+// Strings are hashed as given: the caller normalises them to NFC first (conventions §4).
 func (a *Appender) Append(record map[string]any) ([]byte, error) {
 	if a.head.Seq == math.MaxInt64 {
 		return nil, fmt.Errorf("%w: sequence exhausted", ErrSpec)
