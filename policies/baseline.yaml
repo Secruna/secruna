@@ -134,7 +134,10 @@ tests:
   - { action: { write: "~/notes/todo.txt" }, expect: { decision: ask, rule: default/file_write.elsewhere } }
   - { action: { fetch: "https://example.com/" }, expect: { decision: ask, rule: default/net_fetch } }
 
-  # Routine work that classify, temp_items and the last three rules let through, and its limits.
+  # Routine work that classify and temp_items let through, and the limits of the last three rules.
+  # Those rules loosen a default, which has no effect below an organisation, system, team or
+  # trusted repository policy. No test here expects auto from them, so that such a policy does
+  # not fail the tests of this file by being there.
   - { action: { shell: "golangci-lint run ./..." }, expect: auto }
   - { action: { shell: "golangci-lint run && git push" }, expect: ask }
   - { action: { shell: "gofumpt -w ~/other/x.go" }, expect: ask }
@@ -142,8 +145,6 @@ tests:
   - { action: { shell: "go tool cover -html=c.out -o ~/other/x.html" }, expect: ask }
   - { action: { shell: "rm -rf /tmp/build-1" }, expect: auto }
   - { action: { shell: "rm -rf /tmp" }, expect: blocked }
-  - { action: { write: "/tmp/notes.md" }, expect: auto }
   - { action: { write: "/tmp/notes.md" }, session: unattended, expect: blocked }
-  - { action: { tool: ToolSearch }, expect: auto }
   - { action: { tool: ToolSearch }, session: unattended, expect: blocked }
   - { action: { tool: Monitor }, expect: ask }

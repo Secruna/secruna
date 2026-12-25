@@ -80,7 +80,7 @@ func TestCatalogueManifest(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s v%d %s", p.ID, p.Kind, p.Version, p.File))
 	}
 	want := []string{
-		"baseline foundation v3 baseline.yaml",
+		"baseline foundation v4 baseline.yaml",
 		"strict foundation v1 strict.yaml",
 		"unattended add-on v1 unattended.yaml",
 		"protected-branches add-on v1 protected-branches.yaml",

@@ -194,6 +194,42 @@ func TestBaselineRoutineWork(t *testing.T) {
 	}
 }
 
+// TestBaselineBelowAnotherPolicy: the embedded tests of baseline pass as a user policy below an
+// organisation, a system or a trusted repository policy, as guard doctor and guard validate
+// --layers run them. The user layer is then not the top layer, so its rules cannot loosen a
+// default: temporary files and harness tools ask, and what classify lets through does not.
+func TestBaselineBelowAnotherPolicy(t *testing.T) {
+	doc, raw := parseEmbedded(t, "baseline.yaml")
+	upper := []byte("version: 1\nname: acme\nrules:\n  - {id: no-terraform, when: {kind: shell, program: [terraform]}, then: blocked, reason: No terraform here.}\n")
+	for _, layer := range []policy.Layer{policy.LayerOrg, policy.LayerSystem, policy.LayerRepo} {
+		t.Run(string(layer), func(t *testing.T) {
+			res := policy.Validate([]policy.Input{
+				{Data: upper, File: "upper.yaml", Layer: layer},
+				{Data: raw, File: "baseline.yaml", Layer: policy.LayerUser},
+			}, policy.CheckOptions{Builtin: loadBuiltin(t), Merge: policy.MergeOptions{RepoTrusted: true}})
+			if !res.Valid || res.TestsPassed != len(doc.Tests) {
+				t.Errorf("valid %v, %d of %d tests passed: %v", res.Valid, res.TestsPassed, len(doc.Tests), res.Diagnostics)
+			}
+
+			upperDoc, err := policy.Parse(upper, policy.Options{File: "upper.yaml", Layer: layer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := *doc
+			probe.Tests = []policy.Test{
+				{Action: policy.TestAction{Write: "/tmp/notes.md"}, Expect: policy.Expect{Decision: policy.DecisionAsk, Rule: "default/file_write.elsewhere"}},
+				{Action: policy.TestAction{Tool: "ToolSearch"}, Expect: policy.Expect{Decision: policy.DecisionAsk, Rule: "default/other"}},
+				{Action: policy.TestAction{Shell: "golangci-lint run ./..."}, Expect: policy.Expect{Decision: policy.DecisionAuto, Rule: "default/shell.local"}},
+			}
+			for _, r := range policy.RunTests(policy.Source{Doc: &probe}, policy.TestOptions{Builtin: loadBuiltin(t), Base: []policy.Source{{Doc: upperDoc}}}) {
+				if r.Failure != nil {
+					t.Error(r.Failure.String())
+				}
+			}
+		})
+	}
+}
+
 // TestBaselineTempFilesEveryPath: temp-files decides on a file tool call with several paths
 // only when every path is in the temporary directory; one path outside it, or one that cannot
 // be resolved, keeps the decision of the defaults.
