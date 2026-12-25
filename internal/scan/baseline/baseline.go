@@ -32,7 +32,12 @@ const maxUnitMap = 1000
 // entry but is now more severe than recorded; it is reported, not baselined.
 const NoteSeverityIncreased = "severity increased since baseline"
 
-// codeBaselineInvalid is the diagnostic code of a refused baseline file.
+// codeBaselineInvalid is the diagnostic code of a refused baseline file. It
+// has the meaning for --baseline that config_invalid has for the scan
+// configuration: class error, exit code 2, refused at load. It is a code of
+// its own so that the code says which input to repair. It is printed on
+// standard error and never written into a result, because a refused baseline
+// ends the run before the result is written; so parse.Codes does not list it.
 const codeBaselineInvalid = "baseline_invalid"
 
 // ErrTooLarge is returned by Encode for a baseline that Read would refuse

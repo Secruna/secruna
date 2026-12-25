@@ -576,6 +576,11 @@ func checkRefused(t *testing.T, read func() error, marker string) {
 		t.Errorf("exit %d code %q, want 2 baseline_invalid", fe.ExitCode(), fe.Code())
 	}
 
+	// Users see only the text on standard error, so it carries the code.
+	if !strings.HasPrefix(err.Error(), "baseline_invalid: ") {
+		t.Errorf("error does not start with its code: %v", err)
+	}
+
 	if strings.Contains(err.Error(), marker) {
 		t.Errorf("error quotes the input: %v", err)
 	}
