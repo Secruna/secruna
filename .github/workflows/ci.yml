@@ -785,9 +785,9 @@ jobs:
       contents: read
     env:
       TYPST_VERSION: 0.15.1
-      TYPST_SHA256: "" # SHA-256 of typst-x86_64-unknown-linux-musl.tar.xz of the release TYPST_VERSION
+      TYPST_SHA256: "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c" # SHA-256 of typst-x86_64-unknown-linux-musl.tar.xz of v0.15.1 (release asset digest, checked by download)
       VERAPDF_IMAGE: docker.io/verapdf/cli
-      VERAPDF_DIGEST: "" # sha256:<64 hex>, the image manifest digest of a veraPDF release with the ua1 flavour
+      VERAPDF_DIGEST: "sha256:d74b7026c18a0f171e73c153b617fe6520e1511feb24ca98a348b2bb897669fb" # veraPDF 1.30.3 (2026-10-27), image index digest; 1.30.4 is younger than 7 days
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
