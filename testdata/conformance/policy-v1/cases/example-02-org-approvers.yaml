@@ -1,0 +1,45 @@
+# Example 2 - organisation baseline with approver-routed publishing (organisation layer, Control).
+version: 1
+name: acme-org
+mode: enforce
+
+scopes:
+  infra: ["${workspace}/infra/**", "${workspace}/**/*.tf", "${workspace}/**/k8s/**"]
+
+rules:
+  - id: protect-secrets
+    when: { kind: [file_read, file_write, shell], path_any_in: secrets }
+    then: blocked
+    reason: "Credential files are off limits to agents."
+    final: true
+
+  - id: no-bypass-mode
+    when: { session: { client_permission_mode: [bypassPermissions] }, kind: shell, class: [publish, unknown] }
+    then: blocked
+    reason: "Publishing commands are not allowed from sessions that skip permission prompts."
+    final: true
+
+  - id: push-protected-branch
+    when: { kind: shell, program: git, subcommand: "push*", args_match: ["main", "master", "release/*", "*:main", "*:master", "*:release/*"] }
+    then: { ask: { approvers: leads, timeout: 30m, context: redacted } }
+    reason: "Push to a protected branch."
+
+  - id: infra-apply
+    when: { kind: shell, program: [terraform, tofu, kubectl, helm, pulumi], class: publish }
+    then: { ask: { approvers: platform, timeout: 30m, two_person: false } }
+    reason: "Infrastructure change."
+
+  - id: publish-default
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "This command changes shared or remote state."
+    relaxable_by: [team]
+
+tests:
+  - { action: { shell: "git push origin main" },          expect: { ask: { approvers: leads } } }
+  - { action: { shell: "terraform apply -auto-approve" }, expect: { ask: { approvers: platform } } }
+  - { action: { shell: "git push origin feature/x" },     expect: ask }
+  - { action: { shell: "terraform plan" },                expect: auto }
+  - { action: { shell: "npm publish" }, permission_mode: bypassPermissions, session: unattended, expect: { decision: blocked, rule: org/no-bypass-mode } }
+  - { action: { shell: "git push origin feature/x" }, session: unattended, expect: blocked }
+  - { action: { shell: "git push origin main" },      session: unattended, expect: { decision: ask, route: "approvers:leads" } }

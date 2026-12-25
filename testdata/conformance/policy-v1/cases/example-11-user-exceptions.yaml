@@ -1,0 +1,17 @@
+# Example 11 - the user-layer exceptions file exactly as `secruna guard except add` writes it
+# ($SECRUNA_HOME/exceptions.yaml; guard-runtime.md §12.3, decision W5-34). The document name and each entry id are
+# generated (`exc-` + 8 hex); `relaxes` is the unqualified rule id and `relaxes_layer` its layer. Validate with
+# `secruna guard validate --base <organisation policy>`: the relaxed rule must be relaxable_by: [user].
+version: 1
+name: exc-5d1e9a07
+exceptions:
+  - id: exc-8c41f2b3
+    relaxes: publish-default
+    relaxes_layer: org
+    when: { kind: shell, program: npm, subcommand: "publish", args_match: ["--dry-run"] }
+    then: auto
+    reason: "Release rehearsal for the 4.2 package."
+    ticket: "REL-88"
+    granted_by: "dev"
+    granted_at: "2026-11-22"
+    expires: "2026-11-29"

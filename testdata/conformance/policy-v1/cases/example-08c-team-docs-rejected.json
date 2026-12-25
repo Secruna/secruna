@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/08c-team-docs-rejected.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E031"
+  ],
+  "decisions": {}
+}

@@ -31,7 +31,7 @@ func TestUnknownChecksFailClosed(t *testing.T) {
 			t.Errorf("run(%q) = %d, want %d", args, code, kit.ExitCannotRun)
 		}
 
-		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, frameworks, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
+		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, frameworks, fuzzlist, headers, langfreeze, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
 			t.Errorf("run(%q) stderr = %q, want the sorted list of checks", args, stderr.String())
 		}
 	}
@@ -99,6 +99,19 @@ func TestDispatcherKnowsBoundary(t *testing.T) {
 	}
 }
 
+// The dispatcher knows "langfreeze": the answer comes from the check itself,
+// which refuses an argument.
+func TestDispatcherKnowsLangfreeze(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"langfreeze", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "langfreeze: usage: langfreeze [-root DIR] [-record]\n" {
+		t.Errorf("run(langfreeze x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
 // recipe returns the prerequisites and the recipe lines of one Makefile target.
 func recipe(t *testing.T, makefile, target string) (prerequisites string, lines []string) {
 	t.Helper()
@@ -148,6 +161,7 @@ func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
 
 	for _, want := range []struct{ deps, target, run, echo string }{
 		{lint, "lint-repo", `"$(CHECKS)" structure`, "structure"},
+		{lint, "lint-repo", `"$(CHECKS)" langfreeze`, "policy language"},
 		{check, "claims", `"$(CHECKS)" claims`, `@echo "== claims"`},
 		{check, "names", `"$(CHECKS)" names -commits`, `@echo "== names"`},
 	} {
