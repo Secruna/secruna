@@ -941,7 +941,8 @@ func TestBombsEngine(t *testing.T) {
 			continue
 		}
 		if r.Match.Detector != "" && r.Requires != nil && slices.Contains(r.Requires.Inputs, "feed") {
-			want++ // No feed is given: a whole-rule rule_skipped record (SCN-503), beside the unparsed file.
+			want++ // No feed is given: the rule is not run and is one whole-rule rule_skipped record (SCN-503).
+			continue
 		}
 		// A rule not run in the unit (user scope only, or git_index absent) is one whole-rule record.
 		if userScopeOnly(builtin, r.ID) || requiresGitIndex(builtin, r.ID) || !excludesMCPJSON(t, r) {
@@ -1009,6 +1010,9 @@ func TestBombsEngine(t *testing.T) {
 						t.Errorf("not_assessed = %+v, want the whole rule with scope_not_scanned", na)
 					}
 					continue
+				}
+				if na.RuleID == "SCN-503" && (na.Path != "" || na.Reason != "rule_skipped") {
+					t.Errorf("not_assessed = %+v, want the whole rule with rule_skipped: no feed is given", na)
 				}
 				if na.RuleID == "SCN-507" {
 					shadowRecords[na.Path+":"+na.Reason]++

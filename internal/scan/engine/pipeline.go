@@ -406,6 +406,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	}
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
+	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	// git_index only for a read index: missing or unreadable stays
 	// git_state_unknown (scan-engine §2.7, §4.15(b)).
 	if idx.State == gitindex.StateRead {
@@ -505,6 +506,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	}
 
 	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
+	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	applyVersions(ru.Nodes, opts.detected)
 
 	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers)

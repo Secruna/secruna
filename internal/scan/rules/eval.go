@@ -133,14 +133,10 @@ func Evaluate(r *Rule, u Unit) Result {
 func EvaluateContext(ctx context.Context, r *Rule, u Unit) Result {
 	var res Result
 	if r != nil && r.Match.Detector != "" {
-		// A detector rule without its required flag is requires_flag and is
-		// not run (scan-engine §4.2; SCN-707). Scopes and inputs are left
-		// to the detector here: the engine's facts do not list
-		// local_filesystem yet.
-		if r.Requires != nil {
-			if reason := u.Facts.unmet(&Requires{Flags: r.Requires.Flags}); reason != "" {
-				return Result{Outcome: OutcomeNotAssessed, NotAssessed: []NotAssessed{{Reason: reason}}}
-			}
+		// A detector rule without a required scope, flag or input is one
+		// record and is not run (scan-engine §4.2).
+		if reason := u.Facts.unmetDetector(r.Requires); reason != "" {
+			return Result{Outcome: OutcomeNotAssessed, NotAssessed: []NotAssessed{{Reason: reason}}}
 		}
 		p := (&Plan{Rule: r}).EvaluateContext(ctx, u, Env{Scan: u.Scan})
 		res.Outcome, res.NotAssessed = p.Outcome, p.NotAssessed

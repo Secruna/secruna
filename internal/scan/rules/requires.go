@@ -31,6 +31,19 @@ func inputReason(input string) string {
 	return reasonUnsupported
 }
 
+// unmetDetector is unmet for a detector rule, except that a missing
+// local_filesystem does not stop it: the detectors that name this input read
+// followed files through the unit's model, which organisation mode fills from
+// the repository tree, and report what they could not read themselves.
+func (f Facts) unmetDetector(req *Requires) string {
+	if req == nil {
+		return ""
+	}
+	r := *req
+	r.Inputs = slices.DeleteFunc(slices.Clone(r.Inputs), func(s string) bool { return s == "local_filesystem" })
+	return f.unmet(&r)
+}
+
 // unmet returns the not_assessed reason of the requirements that the facts
 // do not meet; "" when every requirement is met. Of several reasons the
 // first of reasons() wins, as in records. A rule with an unmet requirement is
