@@ -78,9 +78,9 @@ func renderMessage(tmpl string, fields map[string]any) (string, error) {
 	return cut(redactMessage(b.String()), MaxMessageLength), nil
 }
 
-// redactMessage is secrets.Redact for message text that keeps every
+// redactMessage is redact for message text that keeps every
 // <secret:pattern> marker whose pattern is a built-in one: the text between
-// the markers is redacted part by part. secrets.Redact alone would take a
+// the markers is redacted part by part. redact alone would take a
 // marker for an assignment and replace the pattern name. A marker of any
 // other name is redacted like the rest of the text.
 func redactMessage(s string) string {
@@ -96,15 +96,15 @@ func redactMessage(s string) string {
 		}
 		end += start + 1
 		if !isPatternName(s[start+len("<secret:") : end-1]) {
-			b.WriteString(secrets.Redact(s[:start+1]))
+			b.WriteString(redact(s[:start+1]))
 			s = s[start+1:]
 			continue
 		}
-		b.WriteString(secrets.Redact(s[:start]))
+		b.WriteString(redact(s[:start]))
 		b.WriteString(s[start:end])
 		s = s[end:]
 	}
-	b.WriteString(secrets.Redact(s))
+	b.WriteString(redact(s))
 	return b.String()
 }
 

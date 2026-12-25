@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/model"
@@ -40,15 +42,17 @@ const (
 //
 // The result holds only JSON values: nil, bool, int64, string, []any,
 // map[string]any and, for fn secret_summary, secrets.Summary. Every text
-// taken from a source, map keys included, went through secrets.Redact and
-// was cut to max_length afterwards, in that order, so that a cut cannot
-// leave an undetected part of a secret; a sha256 digest and a summary are
-// not cut. A secret probe shows its summary only under fn secret_summary and
-// is <secret:pattern> or null under every other fn.
+// taken from a source, map keys included, went through redact and was cut to
+// max_length afterwards, in that order, so that a cut cannot leave an
+// undetected part of a secret; a sha256 digest and a summary are not cut. A
+// secret that pkg/secrets has no pattern for is not recognised and is output
+// as text. A secret probe shows its summary only under fn secret_summary; fn
+// count gives its length, fn bool gives true, fn sha256 and fn keys give
+// null, and every other fn gives <secret:pattern>.
 //
-// Fields is total: a fn that does not apply to a value, an Unknown value and
-// an fn that does not exist give null, never the raw value and never an
-// error.
+// Fields is total: an fn that does not apply to a value and an Unknown value
+// give null, never the raw value and never an error. An fn that does not
+// exist gives null too, but Compile refuses a rule file that names one.
 func (p *Plan) Fields(g Group, detector map[string]model.Value) map[string]any {
 	out := map[string]any{}
 	if p == nil || p.Rule == nil {
@@ -108,10 +112,54 @@ func (p *Plan) UploadFields() []string {
 	return out
 }
 
-// clip makes a text fit for output: secrets.Redact first, then the first
+// clip makes a text fit for output: redact first, then the first
 // limit characters (scan-engine §5.4 step 3). The order matters: a secret
 // that the cut went through would be too short to be detected afterwards.
-func clip(s string, limit int) string { return cut(secrets.Redact(s), limit) }
+func clip(s string, limit int) string { return cut(redact(s), limit) }
+
+// gluedTokens returns, for every pattern of pkg/secrets that finds a token by
+// its form alone and wants a separator before it, the expression of the token
+// without its surroundings.
+var gluedTokens = sync.OnceValues(func() ([]*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	var out []*regexp.Regexp
+	for _, p := range secrets.Patterns() {
+		_, token, ok := strings.Cut(p.Expr, "(?P<s>")
+		if !ok || !strings.HasPrefix(p.Expr, "(?:^|[^") || len(p.KeyHints) > 0 || p.Profile == secrets.ProfileRedact {
+			continue
+		}
+		token, _, _ = strings.Cut(token, "(?:$|")
+		re, err := regexp.Compile("(" + token)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, re)
+	}
+	return out, nil
+})
+
+// redact is secrets.Redact that also replaces a token directly after a
+// letter, a digit, an underscore, a hyphen or a percent escape, as in
+// "?next=%2F<token>", where secrets.Redact wants a separator. A token that
+// starts with sk- or xapp- counts there only when it has a digit and an
+// upper-case letter, because words such as task- and linuxapp- end that way.
+// When an expression does not compile, the whole text is replaced.
+func redact(s string) string {
+	s = secrets.Redact(s)
+	tokens, err := gluedTokens()
+	if err != nil {
+		return "[REDACTED:" + secrets.InvalidTable + "]"
+	}
+	for _, re := range tokens {
+		s = re.ReplaceAllStringFunc(s, func(token string) string {
+			word := strings.HasPrefix(token, "sk-") || strings.HasPrefix(token, "xapp-")
+			if word && (!strings.ContainsAny(token, "0123456789") || strings.ToLower(token) == token) {
+				return token
+			}
+			return secrets.Redact(token) // alone, it has the separators; the post-filters apply
+		})
+	}
+	return s
+}
 
 // cut returns the first limit characters of s.
 func cut(s string, limit int) string {
@@ -132,7 +180,7 @@ func safePointer(v model.Value) model.Value {
 	}
 	parts := strings.Split(s, "/")
 	for i, part := range parts {
-		part = secrets.Redact(unescape(part))
+		part = redact(unescape(part))
 		parts[i] = strings.ReplaceAll(strings.ReplaceAll(part, "~", "~0"), "/", "~1")
 	}
 	return model.NewString(strings.Join(parts, "/"), "", v.Loc())
@@ -207,7 +255,10 @@ func stringFn(fn, s string, text bool, limit int) any {
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return nil
 		}
-		s = strings.ToLower(u.Hostname())
+		// Lower case would hide an upper-case token from clip.
+		if s = u.Hostname(); redact(s) == s {
+			s = strings.ToLower(s)
+		}
 	case fn == "basename":
 		s = s[strings.LastIndexAny(s, `/\`)+1:]
 	case strings.HasPrefix(s, "/"): // dotted: /env/API_KEY is env.API_KEY
