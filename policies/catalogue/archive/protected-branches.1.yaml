@@ -1,0 +1,39 @@
+# Switch to enforce after reading `secruna guard report`.
+# Protected branches: an add-on to a foundation (baseline or strict). It sets no defaults.
+# The rule asks the developer (route self); an organisation that uses Control routes it
+# to its approvers by changing the rule's decision, for example
+# then: { ask: { approvers: leads } }.
+# A refspec such as HEAD:main is one word, hence the "*:" patterns.
+version: 1
+name: protected-branches
+mode: observe
+
+rules:
+  - id: push-protected-branch
+    title: "Push to a protected branch"
+    description: "Pushing commits to main or to a release branch goes to the approvers of the team, not to the developer alone."
+    when: { kind: shell, program: git, subcommand: "push*", args_match: ["main", "release/*", "*:main", "*:release/*"] }
+    then: ask
+    reason: "Push to a protected branch."
+
+# The rule id is qualified with user/: the tests run the file as a user policy.
+tests:
+  - name: push-to-main
+    action: { shell: "git push origin main" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: push-to-release
+    action: { shell: "git push origin release/1.2" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: force-push-to-main
+    action: { shell: "git push --force origin main" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: refspec-to-main
+    action: { shell: "git push origin HEAD:main" }
+    expect: { decision: ask, rule: user/push-protected-branch }
+  - name: push-to-feature-branch
+    action: { shell: "git push origin feature/x" }
+    expect: { decision: ask, rule: default/shell.publish }
+  - name: unattended-push-to-main
+    session: unattended
+    action: { shell: "git push origin main" }
+    expect: blocked

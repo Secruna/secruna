@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
 - `secruna scan`: the unit id follows the git syntax of the `origin` url in `.git/config`: escapes, partly quoted values, continued lines, a key on the header line and a byte-order mark. Before, such a remote gave `local/<directory>` or the url of a continued line of another key.
 - `secruna scan --write-baseline` refuses to write a baseline larger than 4 MiB; before, it wrote a file that `--baseline` then refused.
 - `secruna scan` applies `walk.max_file_bytes` of the scan configuration; the CLI ignored it. A larger candidate is reported as `file_too_large` and its rules as not assessed. A `walk.exclude_paths` list over 256 entries or with a glob over 1024 bytes is reported as such, not as a malformed glob.
