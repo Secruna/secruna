@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
 // TestClassifyPolicyThroughBinary: guard explain, guard apply and the hook of the built binary
@@ -33,7 +35,7 @@ func TestClassifyPolicyThroughBinary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRedactionRun(t, "unused", "enforce")
-			writeAll(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(head + tc.classify)})
+			guardtest.WriteFiles(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(head + tc.classify)})
 
 			payload, err := json.Marshal(map[string]any{
 				"session_id": "s-1", "transcript_path": filepath.Join(r.user, "t.jsonl"), "cwd": r.repo, "permission_mode": "default",
@@ -98,7 +100,7 @@ func TestClassifyPolicyDecides(t *testing.T) {
 	for _, text := range []string{plain, entries} {
 		t.Run(names[text], func(t *testing.T) {
 			r := newRedactionRun(t, "unused", "enforce")
-			writeAll(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(text)})
+			guardtest.WriteFiles(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(text)})
 			for i, w := range policies[text] {
 				payload, err := json.Marshal(map[string]any{
 					"session_id": "s-1", "transcript_path": filepath.Join(r.user, "t.jsonl"), "cwd": r.repo, "permission_mode": "default",
@@ -159,7 +161,7 @@ func TestClassifyScopeDecides(t *testing.T) {
 			if tc.scope != "" {
 				text += "classify_scope: " + strings.ReplaceAll(tc.scope, "REPO", filepath.ToSlash(r.repo)) + "\n"
 			}
-			writeAll(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(text)})
+			guardtest.WriteFiles(t, map[string][]byte{filepath.Join(r.home, "policy.yaml"): []byte(text)})
 			payload, err := json.Marshal(map[string]any{
 				"session_id": "s-1", "transcript_path": filepath.Join(r.user, "t.jsonl"), "cwd": r.repo, "permission_mode": "default",
 				"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": map[string]any{"command": tc.command},
