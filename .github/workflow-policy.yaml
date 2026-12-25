@@ -45,3 +45,8 @@ platform_paths:
   - "**/*_darwin.go"
   - "**/*_unix.go"
   - ".gitattributes"
+  # Windows behaviour chosen at run time (runtime.GOOS), and the Windows smoke test.
+  - "internal/cli/windows_smoke_test.go"
+  - "internal/cli/guard_pause*.go"
+  - "internal/cli/guard_trust*.go"
+  - "internal/cli/guard_remove*.go"
