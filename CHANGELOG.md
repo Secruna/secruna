@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan --compare` warns on stderr when the previous result has another rules version, `--scope` or set of units; before, new and missing findings caused by that difference had no hint. A previous result over 16 MiB is refused as too large; before, one of up to 64 MiB was refused as not matching `secruna.scan/v1`.
 - `secruna scan`: the terminal table lists every suppressed finding with its location, expiry and reason; before, it showed only their number, and "No agent configuration found." when the only finding of a run was suppressed and the inventory was empty.
 - `secruna login` keeps the device key stored at every step while it moves from the temporary to the final keychain entry. When this machine cannot store the key or the device record, login withdraws the enrolment in Control, or names the device an Admin has to revoke; before, the device stayed enrolled in Control without a key.
 - `secruna login` on Windows sends the version of the operating system; before, it sent `unknown`. `PRIVACY.md` now says that login sends the operating-system version and the installed agent clients with their versions.

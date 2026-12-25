@@ -333,6 +333,8 @@ func checkNoToken(t *testing.T, outputs ...string) {
 // one SCN-501 finding, exit codes 0, 1, 2 and 3, no token in any output, and the scanned tree unchanged (FR-1.1, FR-1.8, FR-1.10,
 // FR-1.20).
 func TestScanSkeletonEndToEnd(t *testing.T) {
+	t.Parallel()
+
 	bin := buildBinary(t)
 	work := t.TempDir()
 	repo := filepath.Join(work, "repo")
@@ -594,6 +596,8 @@ type sarifLog struct {
 // per unit, and --sarif-category sets the automationDetails.id prefix
 // (FR-1.9, scan-engine §6.1).
 func TestScanSARIF(t *testing.T) {
+	t.Parallel()
+
 	bin := buildBinary(t)
 	work := t.TempDir()
 	repo := filepath.Join(work, "repo")
@@ -740,6 +744,8 @@ func TestScanSARIF(t *testing.T) {
 // that report merge refuses a result of another major schema version with exit 2 and writes no
 // merged file, and that report --format pdf without Typst on PATH exits 2 and writes no file.
 func TestScanExitCodes(t *testing.T) {
+	t.Parallel()
+
 	bin := buildBinary(t)
 	tr := makeFlagTrees(t)
 	missing := filepath.Join(tr.work, "missing", "x.json")
@@ -892,6 +898,8 @@ func checkReportRefusals(t *testing.T, bin, work string) {
 // exits 2 with --strict and 0 or 1 without it (FR-1.4). The file is a
 // malformed .mcp.json.
 func TestScanStrict(t *testing.T) {
+	t.Parallel()
+
 	bin := buildBinary(t)
 	tr := makeFlagTrees(t)
 
@@ -999,6 +1007,7 @@ type compareRun struct {
 	last, today   string   // the previous result and today's own result
 	fresh, gone   string   // fingerprints of the new and the fixed finding
 	invalid, work string
+	mismatched    string // today's own result with another rules version, scope and unit set
 }
 
 func makeCompareRun(t *testing.T) compareRun {
@@ -1067,6 +1076,18 @@ func makeCompareRun(t *testing.T) compareRun {
 	writeFile(t, cr.last, string(last))
 	writeFile(t, cr.invalid, `{"schema": "secruna.baseline/v1", "entries": []}`)
 
+	res["tool"].(map[string]any)["rules_version"] = "2020.01"
+	res["run"].(map[string]any)["scope"] = "all"
+	res["units"] = append(res["units"].([]any), map[string]any{"id": "github.com/acme/elsewhere", "kind": "repository"})
+
+	other, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cr.mismatched = filepath.Join(work, "mismatched.json")
+	writeFile(t, cr.mismatched, string(other))
+
 	return cr
 }
 
@@ -1075,8 +1096,8 @@ func makeCompareRun(t *testing.T) compareRun {
 // fixed, changed and unchanged counts right after Summary; JSON carries a
 // comparison member valid against secruna.scan/v1, with changed from and to;
 // the terminal table ends with the same counts and lines; --compare alone
-// keeps the exit code. One scan writes every format, because
-// each scan is slow under -race.
+// keeps the exit code; a previous result of other coverage is warned about.
+// One scan writes every format, because each scan is slow under -race.
 func TestScanCompare(t *testing.T) {
 	t.Parallel()
 
@@ -1089,6 +1110,12 @@ func TestScanCompare(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", code, stderr)
 	}
+
+	if strings.Contains(stderr, "the previous result has another") {
+		t.Errorf("a matching previous result is warned about:\n%s", stderr)
+	}
+
+	t.Run("mismatched previous result warns", func(t *testing.T) { checkCompareMismatch(t, cr) })
 
 	t.Run("markdown section after Summary", func(t *testing.T) {
 		data, err := os.ReadFile(md)
@@ -1119,6 +1146,30 @@ func TestScanCompare(t *testing.T) {
 	t.Run("json comparison validates", func(t *testing.T) { checkCompareJSON(t, cr, out) })
 
 	t.Run("exit codes", func(t *testing.T) { checkScanCompareExit(t, cr) })
+}
+
+// checkCompareMismatch: a previous result of another rules version, scope and
+// unit set gives one warning each on stderr, none with --quiet, and the exit
+// code stays that of the scan.
+func checkCompareMismatch(t *testing.T, cr compareRun) {
+	t.Helper()
+
+	args := append(slices.Clone(cr.scan), "--output", "json", "--compare", cr.mismatched)
+
+	_, stderr, code := runCLI(t, args...)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr:\n%s", code, stderr)
+	}
+
+	for _, want := range []string{"another rules version", "another --scope", "another set of units: 1 of its units not scanned now, 0 scanned now"} {
+		if strings.Count(stderr, "secruna scan: warning: the previous result has "+want) != 1 {
+			t.Errorf("stderr lacks one warning %q:\n%s", want, stderr)
+		}
+	}
+
+	if _, stderr, _ := runCLI(t, append(args, "--quiet")...); strings.Contains(stderr, "the previous result has") {
+		t.Errorf("--quiet keeps the warnings:\n%s", stderr)
+	}
 }
 
 func checkCompareMarkdown(t *testing.T, out string) {

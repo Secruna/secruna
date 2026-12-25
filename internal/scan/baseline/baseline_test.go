@@ -529,9 +529,12 @@ func TestUnitMapCollision(t *testing.T) {
 }
 
 // FuzzRead: Read never panics, and every refusal is a *FileError with exit
-// code 2; an accepted file has no duplicate (unit, fingerprint).
+// code 2; an accepted file has no duplicate (unit, fingerprint). The other
+// readers of the package, of the lock and of a previous result, take the same
+// input.
 func FuzzRead(f *testing.F) {
 	addLockSeeds(f)
+	addPreviousSeeds(f)
 	if data, err := os.ReadFile(exampleFile); err == nil {
 		f.Add(data)
 	}
@@ -541,6 +544,8 @@ func FuzzRead(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		checkLockInput(t, data)
+		checkPreviousInput(t, data)
+
 		got, err := baseline.Read(bytes.NewReader(data))
 		if err != nil {
 			var fe *baseline.FileError

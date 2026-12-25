@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -310,6 +311,13 @@ type scanned struct {
 	feed          feed.Snapshot     // the known-bad feed in use (scan-engine §8.8)
 }
 
+// builtinRules parses the built-in rules once per process: secruna mcp serve
+// and the tests scan many times, and parsing is most of the time of a small
+// scan. A scan reads the rules and never changes them.
+var builtinRules = sync.OnceValues(func() ([]*rules.Rule, error) { //nolint:gochecknoglobals // immutable, parsed once
+	return new(rules.Catalogue).Rules()
+})
+
 func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Build) int {
 	if sf.prBaseDir != "" {
 		base, err := config.LoadPRBase(ctx, sf.prBaseDir)
@@ -330,9 +338,7 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 		return internalError(stderr, "the run date cannot be read")
 	}
 
-	var cat rules.Catalogue
-
-	all, err := cat.Rules()
+	all, err := builtinRules()
 	if err != nil {
 		return internalError(stderr, "the built-in rules do not load")
 	}
@@ -371,6 +377,10 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	if prev != nil {
 		c := compareWith(sf, &sc, *prev)
 		sc.comparison = &c
+
+		for _, text := range baseline.Mismatches(*prev, coverageOf(sf, &sc)) {
+			warn(sf, stderr, text)
+		}
 	}
 
 	if !sc.res.Complete {
@@ -1001,6 +1011,17 @@ func compareWith(sf *scanFlags, sc *scanned, prev schema.Result) baseline.Compar
 		Reported: sc.res.Findings, Present: present, Complete: sc.res.Complete, Rules: ran,
 		NotAssessed: sc.res.NotAssessed, Diagnostics: sc.res.Diagnostics,
 	})
+}
+
+// coverageOf is what the run covered, for the warnings about a previous
+// result of another coverage.
+func coverageOf(sf *scanFlags, sc *scanned) baseline.Coverage {
+	c := baseline.Coverage{RulesVersion: rulesVersion, Scope: sf.scope}
+	for _, u := range sc.res.Units {
+		c.Units = append(c.Units, u.ID)
+	}
+
+	return c
 }
 
 // failOnNew is the exit code under --fail-on-new (scan-engine §7.3): only
