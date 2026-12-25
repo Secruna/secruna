@@ -4,6 +4,7 @@
 package parse
 
 import (
+	"cmp"
 	"context"
 	"path"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 	scanrules "github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // KindCommand is the node kind of one executable string (scan-engine §3.4).
@@ -70,8 +72,7 @@ type cmdSource struct {
 	// from; "" is the unit root.
 	dir string
 	// lineText is the whole profile line of an alias, whose text is only
-	// the alias body; it anchors the finding (scan-engine §5.5). Empty
-	// for every other kind.
+	// the alias body. Empty for every other kind, whose line is text.
 	lineText string
 }
 
@@ -174,8 +175,14 @@ func (p *commandProducer) fromFile(f FileInput) {
 		p.shellFile(f, cmdProfile, "")
 	case isRepoScope(f.Scope) && isScriptFile(base):
 		dir := ""
-		if !isShellScript(base) && path.Dir(f.Path) != "." {
+		if !isShellScript(base) {
 			dir = path.Dir(f.Path) // package.json and recipes run in their directory
+			if base == devcontainerFile {
+				dir = path.Dir(dir) // the workspace folder, which holds .devcontainer
+			}
+			if dir == "." {
+				dir = ""
+			}
 		}
 		p.shellFile(f, cmdScript, dir)
 	}
@@ -190,7 +197,7 @@ func isShellScript(base string) bool {
 // parser reads (extractScripts).
 func isScriptFile(base string) bool {
 	lower := strings.ToLower(base)
-	return isShellScript(base) || base == "package.json" || lower == "makefile" || base == "GNUmakefile" ||
+	return isShellScript(base) || base == "package.json" || base == devcontainerFile || isComposeFile(lower) || lower == "makefile" || base == "GNUmakefile" ||
 		strings.HasSuffix(lower, ".mk") || lower == "justfile" || lower == ".justfile" ||
 		strings.HasSuffix(lower, ".just") || lower == "taskfile.yml" || lower == "taskfile.yaml" ||
 		lower == "dockerfile" || lower == "containerfile" || strings.HasPrefix(lower, "dockerfile.") ||
@@ -463,9 +470,9 @@ func (p *commandProducer) emit(common model.Node, s cmdSource, by model.Value) {
 	n.Kind, n.AlsoReadBy = KindCommand, slices.Clone(common.AlsoReadBy)
 	fields, follow := commandFields(p.u, s)
 	n.Fields = append(fields, model.Member{Key: "invoked_by", Value: by})
-	if s.kind == cmdAlias {
-		l := model.Loc{Line: s.line, Col: s.column}
-		n.Fields = append(n.Fields, model.Member{Key: "source_line", Value: model.NewString(s.lineText, "command_line", l)})
+	switch s.kind {
+	case cmdFollowed, cmdScript, cmdProfile, cmdAlias:
+		n.Fields = append(n.Fields, model.Member{Key: "source_line", Value: sourceLine(s)})
 	}
 	if s.kind == cmdGHA {
 		for _, key := range []string{"workflow", "job", "index", "workflow_triggers", "job_permissions_effective", "job_reachable_secrets", "job_secrets_inherit"} {
@@ -480,6 +487,25 @@ func (p *commandProducer) emit(common model.Node, s cmdSource, by model.Value) {
 	if follow != "" && s.kind != cmdFollowed {
 		p.follow(n, s, follow)
 	}
+}
+
+// sourceLine is the line that anchors a finding on s (scan-engine §5.5), each
+// secret replaced by <secret>: the rest of the line tells two lines with a
+// secret apart, and a rotated secret changes nothing. When the replaced text
+// is itself taken for a secret, the value is a probe like any other.
+func sourceLine(s cmdSource) model.Value {
+	l := model.Loc{Line: s.line, Col: s.column}
+	if !s.known {
+		return model.NewUnknown(reasonUnparsed, l)
+	}
+	text := cmp.Or(s.lineText, s.text)
+	var b strings.Builder
+	end := 0
+	for _, m := range secrets.Detect(text, "") {
+		b.WriteString(text[end:m.Start] + "<secret>")
+		end = m.End
+	}
+	return model.NewString(b.String()+text[end:], "command_line", l)
 }
 
 // commandFields maps a source to the command fields, in a fixed order, and

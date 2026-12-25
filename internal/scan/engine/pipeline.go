@@ -1272,14 +1272,10 @@ func originOf(n model.Node) Origin {
 
 		kind, _ := n.Root().Get("source_kind")
 		switch s, _ := kind.Str(); s {
-		case "followed_script", "script_line", "profile_line":
-			o.KeyFormat = KeyLine
-			o.Line, _ = command.Str()
-
-			return o
-		case "alias":
-			// The anchor is the whole profile line; command_line is only
-			// the alias body (scan-engine §5.5).
+		case "followed_script", "script_line", "profile_line", "alias":
+			// The anchor is the source line with its secrets replaced;
+			// command_line is redacted as a whole, and only the body of an
+			// alias (scan-engine §5.5).
 			line, _ := n.Root().Get("source_line")
 			o.KeyFormat = KeyLine
 			o.Line, _ = line.Str()

@@ -20,27 +20,5 @@
       },
       "severity_modifiers": []
     }
-  },
-  {
-    "rule_id": "SCN-703",
-    "confidence": "low",
-    "severity": "high",
-    "scope": "project",
-    "location": {
-      "path": "CLAUDE.local.md",
-      "start_line": 3
-    },
-    "evidence": {
-      "file": "CLAUDE.local.md",
-      "doc_kind": "claude_md",
-      "kind": "hidden",
-      "entry": {
-        "char_class": "bidi",
-        "line": 3,
-        "count": 2,
-        "decoded_preview": "U+202E U+202C"
-      },
-      "severity_modifiers": []
-    }
   }
 ]
