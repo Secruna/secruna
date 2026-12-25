@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
-	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy/gen"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -36,46 +35,12 @@ func testDevice(tb testing.TB) Sets {
 	return Sets{Builtin: builtin, Paths: ctx, WorkspaceRoots: roots}
 }
 
-// builtinDowngrades is the downgrade check as the hook wires it: the built-in publish and
-// outbound entries of the classification table of the binary that a classify entry lowers
-// (guard-classification §6.8 rule 2). An entry whose programs all hold "/" is not checked:
-// the table names programs by base name, so no built-in entry has such a program.
-func builtinDowngrades(tb testing.TB) func(LayerClassify) ([]string, error) {
-	tb.Helper()
-
-	table, err := classify.Builtin()
-	if err != nil {
-		tb.Fatal(err)
-	}
-
-	return func(x LayerClassify) ([]string, error) {
-		if !slices.ContainsFunc(x.Entry.Program, func(p string) bool { return !strings.Contains(p, "/") }) {
-			return nil, nil
-		}
-
-		overlaps, err := table.Overlaps(classify.PolicyEntry{
-			Program: x.Entry.Program, Subcommand: x.Entry.Subcommand, ArgsMatch: x.Entry.ArgsMatch,
-			Class: classify.Class(x.Entry.Class), Tags: x.Entry.Tags,
-		})
-
-		var lowered []string
-
-		for _, o := range overlaps {
-			if o.Lowers {
-				lowered = append(lowered, o.Entry)
-			}
-		}
-
-		return lowered, err
-	}
-}
-
 // compileOf compiles an effective policy; the digest of a document is that of its file name.
 func compileOf(tb testing.TB, e *Effective) *Compiled {
 	tb.Helper()
 
 	opt := CompileOptions{
-		Downgrades: builtinDowngrades(tb),
+		Downgrades: BuiltinDowngrades,
 		Engine:     Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{},
 		InputsDigest: Digest([]byte("inputs")), CompiledAt: "2026-11-23T10:00:00Z", SecrunaVersion: "0.1.0", BundleVersion: 12,
 		Notes: []CompileNote{{RuleID: "team:payments/push-to-main-needs-lead", Client: "codex", Note: "codex: no native prompt; approver route unaffected"}},

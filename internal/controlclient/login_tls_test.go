@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/cryptotest"
 	"time"
@@ -43,6 +44,20 @@ func TestLoginRefusesHTTPVerificationURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closeSignalConn is the connection below a tls.Conn. tls.Conn.Close closes it last, after the
+// close alert is written, so closed tells that the TLS client is finished.
+type closeSignalConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeSignalConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
 }
 
 // TestLoginTLS uses TLS over in-memory pipes: certificate and hostname checks
@@ -79,9 +94,10 @@ func TestLoginTLS(t *testing.T) {
 				roots.AddCert(certificate)
 			}
 			transport := &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				client, server := net.Pipe()
+				pipe, server := net.Pipe()
+				client := &closeSignalConn{Conn: pipe, closed: make(chan struct{})}
 				done := make(chan struct{})
-				stop := context.AfterFunc(ctx, func() { _ = client.Close(); _ = server.Close() })
+				stop := context.AfterFunc(ctx, func() { _ = pipe.Close(); _ = server.Close() })
 				go func() {
 					defer close(done)
 					defer stop()
@@ -99,7 +115,9 @@ func TestLoginTLS(t *testing.T) {
 					defer func() { _ = response.Body.Close() }()
 					_ = response.Write(conn)
 				}()
-				t.Cleanup(func() { _ = client.Close(); _ = server.Close(); <-done })
+				// The transport closes its connection after Login has returned, and that close reads
+				// the global random source, which must not be restored before.
+				t.Cleanup(func() { _ = server.Close(); <-client.closed; <-done })
 				conn := tls.Client(client, &tls.Config{MinVersion: tls.VersionTLS12, Time: clock, RootCAs: roots, ServerName: tc.hostname})
 				if err := conn.HandshakeContext(ctx); err != nil {
 					_ = client.Close()

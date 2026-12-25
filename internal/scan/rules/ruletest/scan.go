@@ -516,8 +516,9 @@ var builtinRunnerLoads atomic.Int64 //nolint:gochecknoglobals // process-wide lo
 // builtinRunner loads the runner of the built-in rules once per process, as
 // builtinPlans does: loading it for each case compiled every rule again and
 // grew with each rule past the test timeout under -race. A runner only reads
-// its plans and already shares them between units run in parallel, so the
-// cases can share it. A load error is kept and returned to every case.
+// its plans and already shares them between units run in parallel, and Run
+// keeps its context, unit state and results local, so concurrent cases can
+// share it. A load error is kept and returned to every case.
 var builtinRunner = sync.OnceValues(func() (*rules.Runner, error) { //nolint:gochecknoglobals // embedded rules, loaded once, read-only
 	builtinRunnerLoads.Add(1)
 	return rules.NewRunner(nil, rules.BuiltinRegistry())

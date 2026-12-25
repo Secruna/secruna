@@ -264,6 +264,18 @@ func TestResolveOutcomes(t *testing.T) {
 			d.UnattendedTransform = &yes
 			return request(d)
 		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnattendedBlocked, Message: msgUnattended}},
+		{name: "unattended transform on an interactive session is a plain block", req: func() Request {
+			d := decision("blocked", "", "enforce", "interactive")
+			yes := true
+			d.UnattendedTransform = &yes
+			return request(d)
+		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionNone, Message: msgBlocked}},
+		{name: "unattended transform on an unknown session is unattended", req: func() Request {
+			d := decision("blocked", "", "enforce", "")
+			yes := true
+			d.UnattendedTransform = &yes
+			return request(d)
+		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnattendedBlocked, Message: msgUnattended}},
 		{
 			name: "approvers, not enrolled, interactive", req: enforce("ask", "approvers:security", "interactive"),
 			grants: &fakeGrants{dID: testDID}, native: claudeNative(), created: 1,
@@ -378,6 +390,82 @@ func TestResolveOutcomes(t *testing.T) {
 				t.Errorf("pending decisions created = %d, want %d", len(c.grants.created), c.created)
 			}
 		})
+	}
+}
+
+// TestMalformedDecisionFollowsOnError pins the failure rule of §9.1 for a decision the resolution
+// cannot read: it is an internal error like any other, so it fails closed unless on_error is
+// allow and the session is interactive.
+func TestMalformedDecisionFollowsOnError(t *testing.T) {
+	closed := Result{Outcome: FailClosed, Enforced: true, Resolution: ResolutionInternalError, Message: msgFail}
+	open := Result{Outcome: FailOpen, Enforced: false, Resolution: ResolutionInternalError}
+	tcs := []struct {
+		name   string
+		mutate func(*Request)
+	}{
+		{"empty decision word", func(r *Request) { r.Decision = "" }},
+		{"unknown decision word", func(r *Request) { r.Decision = "bogus" }},
+		{"empty route", func(r *Request) { r.Route = "" }},
+		{"unknown route", func(r *Request) { r.Route = "everyone" }},
+		{"no fingerprint", func(r *Request) { r.ActionFingerprint = "" }},
+		{"no rule id", func(r *Request) { r.RuleID = "" }},
+	}
+	for _, c := range tcs {
+		for _, session := range []string{"interactive", "unattended", ""} {
+			for _, allow := range []bool{false, true} {
+				req := request(decision("ask", "self", "enforce", session))
+				req.OnErrorAllow = allow
+				c.mutate(&req)
+				want := closed
+				if allow && session == "interactive" {
+					want = open
+				}
+				// An unattended Ask(self) is denied before its fingerprint and rule id are read.
+				if session != "interactive" && (req.ActionFingerprint == "" || req.RuleID == "") {
+					want.Outcome, want.Resolution = Deny, ResolutionUnattendedBlocked
+					want.Message = strings.Replace(msgUnattended, testRule, req.RuleID, 1)
+				}
+				if got := (Resolver{Grants: withGrant()}).Resolve(t.Context(), req); got != want {
+					t.Errorf("%s, session %q, on_error allow %v:\n got  %+v\n want %+v", c.name, session, allow, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestPauseNeedsAQualifiedRule covers §12.4: a pause lifts the decision of a rule or default that
+// a policy layer wrote, never one of a builtin rule, and a rule id that names no known layer
+// cannot show which of the two it is, so it fails closed.
+func TestPauseNeedsAQualifiedRule(t *testing.T) {
+	tcs := []struct {
+		rule string
+		want Outcome
+	}{
+		{"org/push-main", NoObjection},
+		{"system/push-main", NoObjection},
+		{"team:web/push-main", NoObjection},
+		{"repo/push-main", NoObjection},
+		{"user/push-main", NoObjection},
+		{"org/registry.github.get_*", NoObjection},
+		{"default/shell.publish", NoObjection},
+		{"builtin/guard-files-write", Deny},
+		{"", FailClosed},
+		{"push-main", FailClosed},
+		{"builtin", FailClosed},
+		{"Builtin/guard-files-write", FailClosed},
+		{" builtin/guard-files-write", FailClosed},
+		{"/push-main", FailClosed},
+		{"org/", FailClosed},
+		{"team:/push-main", FailClosed},
+		{"team/push-main", FailClosed},
+		{"other/push-main", FailClosed},
+	}
+	for _, c := range tcs {
+		req := request(decision("blocked", "", "enforce", "interactive"))
+		req.RuleID, req.Paused = c.rule, true
+		if got := (Resolver{}).Resolve(t.Context(), req); got.Outcome != c.want {
+			t.Errorf("paused, rule %q: %s, want %s", c.rule, got.Outcome, c.want)
+		}
 	}
 }
 
@@ -545,6 +633,12 @@ func TestMessageRedaction(t *testing.T) {
 		if withReason[s] && !strings.Contains(got, wantReason) {
 			t.Errorf("%s: the reason is not rendered redacted: %q", s, got)
 		}
+		if want := "Hint GITHUB_TOKEN=" + markerRedacted; s == SituationBlocked && !strings.HasSuffix(got, " "+want) {
+			t.Errorf("%s: the hint is not rendered redacted: %q", s, got)
+		}
+		if want := `"Comment GITHUB_TOKEN=` + markerRedacted + `"`; s == SituationApproverDenied && !strings.Contains(got, want) {
+			t.Errorf("%s: the comment is not rendered redacted: %q", s, got)
+		}
 	}
 	// End to end: the reason of the decision record is redacted on every path that renders it.
 	paths := []struct {
@@ -563,6 +657,9 @@ func TestMessageRedaction(t *testing.T) {
 		got := p.r.Resolve(t.Context(), p.req)
 		if strings.Contains(got.Message, markerRaw) || !strings.Contains(got.Message, wantReason) {
 			t.Errorf("%s: message %q", p.name, got.Message)
+		}
+		if want := "Hint GITHUB_TOKEN=" + markerRedacted; p.name == "blocked" && !strings.HasSuffix(got.Message, " "+want) {
+			t.Errorf("%s: the hint is not rendered redacted: %q", p.name, got.Message)
 		}
 	}
 }

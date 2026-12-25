@@ -27,8 +27,10 @@ import (
 // hand the certified test keys (pkg/sign/keysets/testkeys, public halves only) and the generated test feed
 // (version 4 of 2026-11-26, one entry) to the command, in place of what the build embeds. The tests of the build's
 // own feed are TestFeedOfTheBuild*: with the tag testkeys that is the same test feed; without it, the
-// development fallback (version 1 of 2026-11-01, no entries, staleness not assessed). HOME is set per test, so
-// these tests do not run in parallel; the updated feed is read from $HOME/.secruna/feed/feed.dsse.json.
+// release feed, or the development fallback (version 1 of 2026-11-01, no entries, staleness not assessed) while
+// the build embeds no release key set. HOME is set per test, so
+// these tests do not run in parallel; the updated feed is read from $HOME/.secruna/feed/feed.dsse.json unless a
+// test sets SECRUNA_HOME.
 
 const (
 	testFeedFile = "../scan/feed/embedded/feed.gen.dsse.json"
@@ -140,12 +142,18 @@ func feedHome(t *testing.T, local string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("SECRUNA_HOME", "")
 
-	if local == "" {
-		return
+	if local != "" {
+		putFeed(t, filepath.Join(home, ".secruna"), local)
 	}
+}
 
-	dir := filepath.Join(home, ".secruna", "feed")
+// putFeed writes local as the updated feed of the SECRUNA_HOME home.
+func putFeed(t *testing.T, home, local string) {
+	t.Helper()
+
+	dir := filepath.Join(home, "feed")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +210,48 @@ func TestFeedStatus(t *testing.T) {
 
 	if _, _, code := runTestFeed(t, "feed", "status", "--today", "tomorrow"); code != cli.ExitUsage {
 		t.Errorf("feed status --today tomorrow: exit %d, want %d", code, cli.ExitUsage)
+	}
+}
+
+// TestFeedReadsSecrunaHome: with SECRUNA_HOME set, the updated feed of feed status and of the scan is
+// $SECRUNA_HOME/feed/feed.dsse.json and never the one below ~/.secruna. The variable only names the directory: an
+// unsigned or wrongly signed feed there is feed_invalid and the embedded feed stays in use.
+func TestFeedReadsSecrunaHome(t *testing.T) {
+	const embedded = "source   embedded\nversion  4\n"
+
+	for _, tc := range []struct {
+		name, local, want, feed string
+		invalid                 bool
+	}{
+		{"signed", resign(t, 5, "2026-11-27T00:00:00.000Z"), "source   updated\nversion  5\n", `"feed_version":5,`, false},
+		{"absent", "", embedded, `"feed_version":4,`, false},
+		{"unsigned", `{"payloadType":"application/vnd.secruna.feed.v1+json","payload":"e30=","signatures":[]}`, embedded, `"feed_version":4,`, true},
+		{
+			"wrongly signed", strings.Replace(resign(t, 9, "2026-11-27T00:00:00.000Z"), `"sig":"`, `"sig":"AAAA`, 1),
+			embedded, `"feed_version":4,`, true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feedHome(t, resign(t, 6, "2026-11-27T00:00:00.000Z")) // a valid, newer feed in the default place
+
+			home := t.TempDir()
+			t.Setenv("SECRUNA_HOME", home)
+
+			if tc.local != "" {
+				putFeed(t, home, tc.local)
+			}
+
+			stdout, stderr, code := runTestFeed(t, "feed", "status", "--today", "2026-11-27")
+			if code != 0 || !strings.HasPrefix(stdout, tc.want) || strings.Contains(stderr, "feed_invalid") != tc.invalid {
+				t.Errorf("feed status: exit %d, stdout\n%s\nwant exit 0, the prefix\n%s\nand feed_invalid %v; stderr: %s",
+					code, stdout, tc.want, tc.invalid, stderr)
+			}
+
+			o := scanWithFeed(t, runTestFeed, "2026-11-27")
+			if !strings.Contains(o.feed, tc.feed) || strings.Contains(o.stderr, "feed_invalid") != tc.invalid {
+				t.Errorf("scan: tool.feed %s, want %s and feed_invalid %v; stderr: %s", o.feed, tc.feed, tc.invalid, o.stderr)
+			}
+		})
 	}
 }
 
@@ -316,7 +366,18 @@ func TestScanReportsTheFeed(t *testing.T) {
 				t.Errorf("tool.feed %s, feed_stale %v; want %s, %v", o.feed, o.staleDiag, tc.feed, tc.stale)
 			}
 
+			// The diagnostic and the warning line say the same; only the diagnostic names the scan date.
+			line := "the known-bad feed was published on " + tc.date + ", more than 30 days before the scan date%s; " +
+				"it is still applied, but servers listed since then are not matched."
+			if got := strings.Contains(o.stderr, "feed_stale: "+fmt.Sprintf(line, " "+tc.today)); got != tc.stale {
+				t.Errorf("feed_stale text on stderr %v, want %v:\n%s", got, tc.stale, o.stderr)
+			}
+
 			for name, text := range map[string]string{"table": o.table, "markdown": o.md} {
+				if got := strings.Contains(strings.Join(strings.Fields(text), " "), fmt.Sprintf(line, "")); got != tc.stale {
+					t.Errorf("%s: warning text %v, want %v:\n%s", name, got, tc.stale, text[:min(len(text), 500)])
+				}
+
 				header := "known-bad feed " + tc.date
 				if warned := strings.Contains(text, "more than 30 days"); warned != tc.stale || !strings.Contains(text, header) {
 					t.Errorf("%s: warning %v (want %v), header %q present %v:\n%s",

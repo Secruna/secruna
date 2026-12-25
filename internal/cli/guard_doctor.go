@@ -258,6 +258,7 @@ func checkDoctorPolicy(ctx context.Context, home, version, systemPath, cwd strin
 	}
 	compiled, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{RepoTrusted: true}), policy.CompileOptions{
 		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+		Downgrades: policy.BuiltinDowngrades,
 	})
 	if err != nil {
 		return doctor.Result{Status: doctor.StatusFail, Detail: "the policy does not compile or its embedded tests fail", Remedy: invalidRemedy}

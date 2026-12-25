@@ -51,3 +51,10 @@ func scanExit(findings []schema.Finding, diags []schema.Diagnostic, complete, st
 
 	return code
 }
+
+// lateExit is the exit code after the outputs were rendered and written:
+// diags are the diagnostics that only those steps report, too late for the
+// result. With --strict one of class error raises the code to 2.
+func lateExit(exit int, diags []schema.Diagnostic, strict bool) int {
+	return max(exit, scanExit(nil, diags, true, strict, "none"))
+}

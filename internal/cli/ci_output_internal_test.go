@@ -37,7 +37,7 @@ func ciRun(t *testing.T, loc schema.Location) (int, map[string]string, string) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := writeOutputs(t.Context(), &sf, &sc, engine.Start{At: time.Unix(0, 0).UTC()}, ExitFindings, 1, &stdout, &stderr, Build{Version: "0.1.0"})
+	code, _ := writeOutputs(t.Context(), &sf, &sc, engine.Start{At: time.Unix(0, 0).UTC()}, ExitFindings, 1, &stdout, &stderr, Build{Version: "0.1.0"})
 
 	files := map[string]string{}
 	ents, err := os.ReadDir(dir)

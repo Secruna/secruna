@@ -20,8 +20,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/secruna/secruna/internal/guard/report"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -110,17 +112,31 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 	if err != nil {
 		return "", explainRefusal{ExitInternal, "the event log cannot be read."}
 	}
+	policies := [2]*policy.Compiled{current, next}
+	var tables [2]*classify.Table
+	var extras [2]policy.ClassifyScope
+	for i, c := range policies {
+		if tables[i], err = c.ClassifyTable(); err != nil {
+			return "", refuse("the classify entries of a policy cannot be applied. Run secruna guard validate.")
+		}
+		if extras[i], err = c.ClassifyScope.ForDevice(action.PathContext{OS: dev.OS, Home: dev.UserHome}); err != nil {
+			return "", refuse("the classify_scope of a policy cannot be applied. Run secruna guard validate.")
+		}
+	}
 	argRules := usesArgValues(current) || usesArgValues(next)
 	redacted := regexp.MustCompile(`\[REDACTED:[^\]\s]*\]`)
 	r := report.Replay(events, unreadable, report.ReplayOptions{
 		Since: from, Until: now, Basis: replayBasis,
 		Evaluate: func(e schema.Event, s report.Standard) (report.Outcome, report.Outcome, bool, error) {
-			subject, sets, placeholder, err := replaySubject(e, s, dev, redacted)
-			if err != nil {
-				return report.Outcome{}, report.Outcome{}, false, err
-			}
 			var out [2]report.Outcome
-			for i, c := range []*policy.Compiled{current, next} {
+			placeholder := false
+			for i, c := range policies {
+				// Classified once per policy: its classify entries and classify_scope give the class.
+				subject, sets, approximate, err := replaySubject(e, s, dev, tables[i], extras[i], redacted)
+				if err != nil {
+					return report.Outcome{}, report.Outcome{}, false, err
+				}
+				placeholder = approximate
 				if err := c.Bind(sets); err != nil {
 					return report.Outcome{}, report.Outcome{}, false, fmt.Errorf("replay: bind: %w", err)
 				}
@@ -156,7 +172,8 @@ func replayNewPolicy(path string, dev explainDevice, at time.Time) (*policy.Comp
 		}
 	}
 	c, err := policy.Compile(e, policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy": policy.Digest(data)},
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy": policy.Digest(data)},
 		CompiledAt: at.UTC().Format("2006-01-02T15:04:05Z"), SecrunaVersion: dev.Version,
 	})
 	if err != nil {
@@ -187,11 +204,12 @@ func usesArgValues(c *policy.Compiled) bool {
 }
 
 // replaySubject reconstructs the Action of a decision record from the members of §13.4 step 2,
-// re-classifies a shell command from its redacted summary, and returns the subject at the
-// record's time with the device sets to bind the policies to. A record with only the hashed,
+// re-classifies a shell command from its redacted summary with table and extra, the classification
+// table and the resolved classify_scope of the policy to evaluate, and returns the subject at the
+// record's time with the device sets to bind the policy to. A record with only the hashed,
 // root-relative forms (no local.paths_abs) is placed under a placeholder repository root, and
-// placeholder is true: its evaluation is approximate.
-func replaySubject(e schema.Event, s report.Standard, dev explainDevice, redacted *regexp.Regexp) (policy.Subject, policy.Sets, bool, error) {
+// placeholder is true: its evaluation is approximate. redacted matches the redaction marks of a summary.
+func replaySubject(e schema.Event, s report.Standard, dev explainDevice, table *classify.Table, extra policy.ClassifyScope, redacted *regexp.Regexp) (policy.Subject, policy.Sets, bool, error) {
 	ts, err := time.Parse(time.RFC3339Nano, e.TS)
 	root, cwd, placeholder := s.RepoRoot, s.CWD, false
 	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
@@ -247,7 +265,8 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, redacte
 	if err != nil {
 		return policy.Subject{}, policy.Sets{}, false, fmt.Errorf("replay: scopes: %w", err)
 	}
-	subject := explainClassify(&a, paths, scopes)
+	subject := explainClassify(&a, paths, scopes, table, extra)
+	selfprotect.MarkOperands(&subject, paths, scopes) // as the hook and guard explain do
 	subject.Now = ts
 	return subject, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}, placeholder, nil
 }

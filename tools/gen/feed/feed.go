@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,13 @@ import (
 const (
 	publishedAt = "2026-11-26T00:00:00.000Z"
 	feedVersion = 4
+)
+
+// The generated files, below outputDir.
+const (
+	outputDir    = "internal/scan/feed/embedded"
+	payloadFile  = "feed.gen.json"
+	envelopeFile = "feed.gen.dsse.json"
 )
 
 func main() {
@@ -51,18 +59,50 @@ func generate(ctx context.Context, stdout io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("feed: cancelled: %w", err)
 	}
-	for _, output := range []struct {
-		name string
-		data []byte
-	}{
-		{"feed.gen.json", payload}, {"feed.gen.dsse.json", envelope},
-	} {
-		if err := os.WriteFile("internal/scan/feed/embedded/"+output.name, output.data, 0o600); err != nil {
-			return fmt.Errorf("feed: write generated output: %w", err)
-		}
+	if err := writeOutputs(outputDir, payload, envelope); err != nil {
+		return err
 	}
 	_, _ = fmt.Fprintln(stdout, "feed: schema validated; test-key signature verified; generated payload and envelope")
 	return nil
+}
+
+// writeOutputs replaces the generated pair. Both files are complete on disk before the first one is replaced;
+// when the envelope cannot be replaced, the new payload is removed, so that a failed run leaves the old pair or
+// a visibly incomplete one, never a new payload beside an old envelope.
+func writeOutputs(dir string, payload, envelope []byte) error {
+	stagedPayload, err := stage(dir, payload)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(stagedPayload) }() // no file is left there after the rename
+	stagedEnvelope, err := stage(dir, envelope)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(stagedEnvelope) }()
+
+	target := filepath.Join(dir, payloadFile)
+	if err := os.Rename(stagedPayload, target); err != nil {
+		return fmt.Errorf("feed: replace generated payload: %w", err)
+	}
+	if err := os.Rename(stagedEnvelope, filepath.Join(dir, envelopeFile)); err != nil {
+		return errors.Join(fmt.Errorf("feed: replace generated envelope: %w", err), os.Remove(target))
+	}
+	return nil
+}
+
+// stage writes data to a temporary file in dir and returns its path.
+func stage(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".feed-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("feed: write generated output: %w", err)
+	}
+	_, werr := f.Write(data)
+	merr := f.Chmod(0o644) // committed, non-secret files; CreateTemp makes them 0600
+	if err := errors.Join(werr, merr, f.Close()); err != nil {
+		return "", errors.Join(fmt.Errorf("feed: write generated output: %w", err), os.Remove(f.Name()))
+	}
+	return f.Name(), nil
 }
 
 func assemble(ctx context.Context, files fs.FS) ([]byte, error) {
