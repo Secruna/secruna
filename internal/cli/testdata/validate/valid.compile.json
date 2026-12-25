@@ -21,7 +21,6 @@
     {
       "client": "claude-code",
       "surface": "any",
-      "version": "",
       "scope": "user",
       "fail_closed": false,
       "files": [

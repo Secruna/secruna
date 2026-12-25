@@ -9,7 +9,7 @@ result   valid
 Compile report — policy acme-valid (sha256:e0bd62a963f8…), mode observe, Linux, scope user
 
 rule                                     Claude Code
-------------------------------------------------------------------------------------------------------
+---------------------------------------------------------
 builtin/secrets-read                     hook
 builtin/guard-files-write                hook
 builtin/guard-files-read-state           hook
