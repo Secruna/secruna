@@ -3,8 +3,9 @@
 Guard turns one YAML policy into each agent client's native settings and hooks, and decides each tool call
 locally: `auto` (the call runs), `ask` (a person confirms first) or `blocked`. It is part of the `secruna` binary.
 
-> **Status: pre-alpha.** Guard is not ready for use. In this build `secruna guard apply` installs into Claude Code,
-> Cursor and Codex at user scope and only into Claude Code at system scope, and `remove` is not yet offered on the
+> **Status: early access.** In this build `secruna guard apply` installs into Claude Code, Cursor and Codex at user
+> scope (`--client`, default `claude-code`), and only into Claude Code at system scope (`--scope system`). See the
+> [capability matrix](capabilities.md) for what each client version enforces. `remove` is not yet offered on the
 > command line.
 
 Read [What Guard cannot do](limits.md) first. Guard evaluates arguments, not traffic: it decides on the arguments
