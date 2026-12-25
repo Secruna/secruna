@@ -26,11 +26,15 @@ import (
 // from a generator seeded with i, so a failure names the check that reproduces it.
 const checksFlag = "rapid.checks"
 
+// updateFlag rewrites the golden file of TestCorpusActions.
+const updateFlag = "update"
+
 func TestMain(m *testing.M) {
 	helperMain() // the test binary as a hook or sync process of the spawn tests (spawn_test.go)
 	// 100 by default keeps the -race run of make test short; every run covers every payload of
 	// the corpus, and -rapid.checks=2000 draws a policy for each payload many times over.
 	flag.Int(checksFlag, 100, "number of generated cases per property")
+	flag.Bool(updateFlag, false, "rewrite the expected actions of the payload corpus")
 	m.Run()
 }
 

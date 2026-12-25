@@ -1,0 +1,15 @@
+{
+  "conversation_id": "c0nv-0202",
+  "generation_id": "gen-202",
+  "model": "claude-opus-4-7",
+  "cursor_version": "3.21.18",
+  "workspace_roots": [
+    "C:\\Users\\alice\\src\\acme-app"
+  ],
+  "user_email": null,
+  "transcript_path": null,
+  "hook_event_name": "beforeShellExecution",
+  "command": "pwsh -Command \"Invoke-WebRequest -Uri https://api.example.com/v1\"",
+  "cwd": "C:\\Users\\alice\\src\\acme-app",
+  "sandbox": false
+}

@@ -108,7 +108,7 @@ func pipelineRecords(t *testing.T, home string) []map[string]any {
 func TestPipelineCorpus(t *testing.T) {
 	bin := pipelineBinary(t, "")
 	files, err := filepath.Glob("../../../testdata/fixtures/hook-payloads/claude-code/PreToolUse/*.json")
-	if err != nil || len(files) != 53 {
+	if err != nil || len(files) != 60 {
 		t.Fatalf("corpus: %d files: %v", len(files), err)
 	}
 	for i, file := range files {
@@ -129,8 +129,9 @@ func TestPipelineCorpus(t *testing.T) {
 			}
 			// With only cwd remapped, absolute file operands remain outside the
 			// workspace. All Ask decisions become blocked in this unattended run.
+			// Payload 60 reads a relative path, which stays inside it on every platform.
 			want := "blocked"
-			if slices.Contains([]int{1, 4, 17, 19, 32, 33}, i+1) {
+			if slices.Contains([]int{1, 4, 17, 19, 32, 33, 60}, i+1) {
 				want = "auto"
 			}
 			if recs[0]["decision"] != want || recs[0]["mode"] != "enforce" || recs[0]["enforced"] != true {
