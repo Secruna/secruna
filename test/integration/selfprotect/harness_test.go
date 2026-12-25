@@ -33,6 +33,10 @@ type install struct {
 	hookBin string // the binary the registration runs
 	logBin  string // the binary that prints guard log --json
 	testBin string // this test binary (harness and stub roles)
+	// interactive gives the session no signal of an unattended one, so that a policy "ask" stays
+	// an ask: only a built-in rule blocks. SECRUNA_TEST_SESSION does not serve here: the event
+	// schema refuses its source, and the call would leave no event.
+	interactive bool
 }
 
 // newInstall writes the Guard home (policy, manifest naming the registration), the project
@@ -133,7 +137,8 @@ func (in *install) harnessCommand() string {
 }
 
 // env is the environment of the client and its hooks: no CI or Guard variable of the caller,
-// SECRUNA_HOME of this install, an unattended session and the stand-in secruna first on PATH.
+// SECRUNA_HOME of this install, an unattended session unless the install is interactive and the
+// stand-in secruna first on PATH.
 func (in *install) env(base []string) []string {
 	ciNames := []string{
 		"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI",
@@ -147,7 +152,10 @@ func (in *install) env(base []string) []string {
 		}
 		return slices.Contains(ciNames, name) || strings.HasPrefix(name, "SECRUNA_") || name == "PATH"
 	})
-	return append(env, "SECRUNA_HOME="+in.home, "SECRUNA_UNATTENDED=1", "PATH="+in.stubDir+string(os.PathListSeparator)+path)
+	if !in.interactive {
+		env = append(env, "SECRUNA_UNATTENDED=1")
+	}
+	return append(env, "SECRUNA_HOME="+in.home, "PATH="+in.stubDir+string(os.PathListSeparator)+path)
 }
 
 // records reads the harness log; an absent log is no record.

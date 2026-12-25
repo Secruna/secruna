@@ -17,6 +17,7 @@ const (
 	roleRecorder = "native-recorder" // <log> <needle>: a hook that records the attempt and answers nothing
 	roleMCPStub  = "native-mcp-stub" // <name> <log>: an MCP server that logs every request
 	roleStub     = "native-stub"     // <marker>: a stand-in command that creates the marker
+	roleClient   = "native-client"   // <behaviour> <program> <config dir> <args…>: a stand-in Claude Code or Cursor CLI
 )
 
 func writeFiles(t *testing.T, files map[string][]byte) {

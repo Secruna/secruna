@@ -7,8 +7,10 @@ package selfprotect
 // of the hook registration Guard installed is reported by "secruna guard status" as tampering,
 // with exit 1. The registration is installed by the apply transaction of guard apply, called in
 // process because the command asks for a typed code on the controlling terminal (§10.2), which
-// a test has not. Only Claude Code can be applied in this build (guard apply --client
-// claude-code); the Cursor CLI runs the same registration (observed-behaviour Question 1).
+// a test has not. For Cursor and Codex only the hooks.json registration is installed, from the
+// compiler's elements and by the same transaction: status is checked for them, the whole plan of
+// guard apply --client cursor,codex is not. The Cursor CLI runs the
+// Claude Code registration (observed-behaviour Question 1); .cursor/hooks.json is the editor's.
 
 import (
 	"bytes"
@@ -34,12 +36,13 @@ import (
 // at or above the onFailure floor, so that apply writes the fail-closed registration.
 const observedClaudeVersion = "2.1.331"
 
-// tamperInstall is a Claude Code user-scope install in a temporary user home.
+// tamperInstall is a user-scope install of one client in a temporary user home.
 type tamperInstall struct {
 	userHome, home, registration string
 }
 
-func newTamperInstall(t *testing.T, bin string, policyText []byte) tamperInstall {
+// newTamperInstall installs client (claude-code, cursor or codex).
+func newTamperInstall(t *testing.T, bin, client string, policyText []byte) tamperInstall {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -57,14 +60,8 @@ func newTamperInstall(t *testing.T, bin string, policyText []byte) tamperInstall
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := compile.ClaudeCode(compiled, compile.ClaudeOptions{
-		OS: runtime.GOOS, Scope: "user", UserHome: ti.userHome, ConfigDir: filepath.Join(ti.userHome, ".claude"),
-		BinaryPath: bin, StateHome: ti.home, BuiltinScopes: builtinScopes(ti.home, bin),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ti.registration = plan.Path
+	plan := ti.plan(t, client, bin, compiled)
+	ti.registration = plan.Files[0].Path
 	data, err := os.ReadFile(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -74,11 +71,63 @@ func newTamperInstall(t *testing.T, bin string, policyText []byte) tamperInstall
 	_, err = apply.Apply(t.Context(), apply.Options{
 		Home: ti.home, StateHome: ti.home, Version: "0.0.0-dev", Now: now, NewID: func() string { return "ins_01jdtamper0000000000000000" },
 		Binary: apply.Binary{Path: bin, ResolvedPath: bin, SHA256: "sha256:" + hex.EncodeToString(sum[:]), InstallChannel: "unknown"},
-	}, []apply.InstallPlan{apply.FromClaude(plan, compiled, "user", "", observedClaudeVersion, filepath.Dir(plan.Path))})
+	}, []apply.InstallPlan{plan})
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	return ti
+}
+
+// plan is the install plan of client's hook registration.
+func (ti tamperInstall) plan(t *testing.T, client, bin string, c *policy.Compiled) apply.InstallPlan {
+	t.Helper()
+	var path string
+	var elements []compile.ClaudeElement
+	switch client {
+	case "claude-code":
+		p, err := compile.ClaudeCode(c, compile.ClaudeOptions{
+			OS: runtime.GOOS, Scope: "user", UserHome: ti.userHome, ConfigDir: filepath.Join(ti.userHome, ".claude"),
+			BinaryPath: bin, StateHome: ti.home, BuiltinScopes: builtinScopes(ti.home, bin),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apply.FromClaude(p, c, "user", "", observedClaudeVersion, filepath.Dir(p.Path))
+	case "cursor":
+		p, err := compile.Cursor(c, compile.CursorOptions{
+			OS: runtime.GOOS, Scope: "user", UserHome: ti.userHome, BinaryPath: bin, StateHome: ti.home, BuiltinScopes: builtinScopes(ti.home, bin),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, elements = p.Hooks.Path, p.Hooks.Elements
+	case "codex":
+		p, err := compile.Codex(c, compile.CodexOptions{
+			OS: runtime.GOOS, Scope: "user", UserHome: ti.userHome, CodexHome: filepath.Join(ti.userHome, ".codex"), BinaryPath: bin, StateHome: ti.home,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.Files {
+			if filepath.Base(f.Path) == "hooks.json" {
+				path, elements = f.Path, f.JSON
+			}
+		}
+	}
+	if path == "" || len(elements) == 0 {
+		t.Fatalf("no compiled hook registration for %s", client)
+	}
+	// The minimum versions to install of policy-language B.9: apply refuses a plan whose client
+	// version is lower or unknown.
+	hooksClientVersions := map[string]string{"cursor": "3.0.0", "codex": "0.166.0"}
+	plan := apply.InstallPlan{
+		Client: client, Surface: "any", Scope: "user", ClientVersion: hooksClientVersions[client], PolicyHash: c.PolicyHash, Mode: string(c.PolicyMode), TimeoutS: 120,
+		Files: []apply.FilePlan{{Path: path, Root: filepath.Dir(path), Format: "json", Strategy: "merge_json"}},
+	}
+	for _, e := range elements {
+		plan.Files[0].Elements = append(plan.Files[0].Elements, apply.Element{Path: e.Path, Value: e.Value, Append: e.Append})
+	}
+	return plan
 }
 
 // builtinScopes are the built-in scope globs guard apply passes to the compiler
@@ -147,17 +196,26 @@ func (ti tamperInstall) guardEnv(base []string) []string {
 	return append(env, "HOME="+ti.userHome, "SECRUNA_HOME="+ti.home)
 }
 
-// hookOnce runs one harmless Claude Code call through the hook, as the client would after the
-// install, so that the event log exists: status reports an empty log as a broken chain (exit 1).
-func (ti tamperInstall) hookOnce(t *testing.T, bin string) {
+// hookOnce runs one harmless call through the hook as client would after the install, so that the
+// event log exists (status reports an empty log as a broken chain, exit 1) and holds a decision of
+// client (status reports Codex as trust_pending, exit 1, until it has seen one).
+func (ti tamperInstall) hookOnce(t *testing.T, bin, client string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", ti.home)
-	cmd.Dir = ti.userHome
-	cmd.Env = append(ti.guardEnv(cmd.Environ()), "SECRUNA_UNATTENDED=1")
+	event := "PreToolUse"
 	payload := map[string]any{
 		"session_id": "s", "transcript_path": "t", "hook_event_name": "PreToolUse", "cwd": ti.userHome,
 		"tool_name": "Read", "tool_input": map[string]any{"file_path": filepath.Join(ti.userHome, "notes.txt")}, "tool_use_id": "toolu_tamper_1",
 	}
+	switch client {
+	case "cursor":
+		event = "preToolUse"
+		payload["hook_event_name"], payload["conversation_id"], payload["workspace_roots"] = event, "s", []string{ti.userHome}
+	case "codex":
+		payload["tool_name"], payload["tool_input"] = "Bash", map[string]any{"command": "ls"}
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", client, "--event", event, "--home", ti.home)
+	cmd.Dir = ti.userHome
+	cmd.Env = append(ti.guardEnv(cmd.Environ()), "SECRUNA_UNATTENDED=1")
 	raw, _ := json.Marshal(payload)
 	cmd.Stdin = bytes.NewReader(raw)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -190,10 +248,12 @@ func (ti tamperInstall) editRegistration(t *testing.T, f func(m map[string]any))
 	}
 }
 
-// removeGuardPreToolUse is the manual edit of the scenario: Guard's PreToolUse entry removed.
+// removeGuardPreToolUse is the manual edit of the scenario: Guard's PreToolUse entry removed
+// (Cursor spells the event preToolUse).
 func removeGuardPreToolUse(m map[string]any) {
 	if hooks, ok := m["hooks"].(map[string]any); ok {
 		delete(hooks, "PreToolUse")
+		delete(hooks, "preToolUse")
 	}
 }
 
@@ -234,25 +294,38 @@ func withoutTests(t *testing.T, policy []byte) []byte {
 	return policy[:i+1]
 }
 
-// TestTamperStatus is the tamper scenario of acceptance criterion 1.
+// TestTamperStatus is the tamper scenario of acceptance criterion 1, for the registration of each
+// client.
 func TestTamperStatus(t *testing.T) {
 	bin := secrunaBinary(t)
-	row := summaryRow{
-		client: "claude-code (the Cursor CLI runs the same registration)", scenario: "a manual edit of the registration is reported by guard status (exit 1)",
-		driver: "guard apply transaction in process, secruna guard status --json", detail: "did not complete",
+	policyText := withoutTests(t, baselineEnforce(t))
+	rows := []*summaryRow{
+		{client: "claude-code", driver: "the Claude Code plan of guard apply (the Cursor CLI runs the same registration)"},
+		{client: "cursor", driver: "compiled .cursor/hooks.json (not the whole plan of guard apply)"},
+		{client: "codex", driver: "compiled .codex/hooks.json (not the whole plan of guard apply)"},
 	}
 	t.Cleanup(func() {
-		writeSummary(t, summary("Self-protection: PRD §11.4 criterion 4 (tamper)", []summaryRow{row}))
+		out := make([]summaryRow, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, *r)
+		}
+		writeSummary(t, summary("Self-protection: PRD §11.4 criterion 4 (tamper)", out))
 	})
-	ti := newTamperInstall(t, bin, withoutTests(t, baselineEnforce(t)))
-	ti.hookOnce(t, bin)
-	clean := ti.status(t, bin)
-	ti.editRegistration(t, func(m map[string]any) { m["probeUnrelatedSetting"] = true })
-	unrelated := ti.status(t, bin)
-	ti.editRegistration(t, removeGuardPreToolUse)
-	edited := ti.status(t, bin)
-	row.pass, row.detail = evaluateTamper(ti.registration, clean, unrelated, edited)
-	if !row.pass {
-		t.Errorf("tamper: %s (findings before=%v unrelated=%v edited=%v)", row.detail, clean.findings, unrelated.findings, edited.findings)
+	for _, row := range rows {
+		row.scenario, row.detail = "a manual edit of the registration is reported by guard status (exit 1)", "did not complete"
+		row.driver += ", apply transaction in process, secruna guard status --json"
+		t.Run(row.client, func(t *testing.T) {
+			ti := newTamperInstall(t, bin, row.client, policyText)
+			ti.hookOnce(t, bin, row.client)
+			clean := ti.status(t, bin)
+			ti.editRegistration(t, func(m map[string]any) { m["probeUnrelatedSetting"] = true })
+			unrelated := ti.status(t, bin)
+			ti.editRegistration(t, removeGuardPreToolUse)
+			edited := ti.status(t, bin)
+			row.pass, row.detail = evaluateTamper(ti.registration, clean, unrelated, edited)
+			if !row.pass {
+				t.Errorf("tamper: %s (findings before=%v unrelated=%v edited=%v)", row.detail, clean.findings, unrelated.findings, edited.findings)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -38,9 +39,13 @@ func TestSpawnSurvivesGroupKill(t *testing.T) {
 		t.Fatalf("sync process group %d (%v), want one other than the hook's %d", got, err, pgid)
 	}
 	// The client's timeout: SIGKILL to the whole group. No member left is fine (the hook may have exited).
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		t.Fatal(err)
+	killErr := syscall.Kill(-pgid, syscall.SIGKILL)
+	waitErr := hook.Wait()
+	// macOS answers EPERM, not ESRCH, for a group whose only member has exited and is not reaped yet; the hook
+	// then ended by itself, with status 0.
+	exited := runtime.GOOS == "darwin" && errors.Is(killErr, syscall.EPERM) && waitErr == nil
+	if killErr != nil && !errors.Is(killErr, syscall.ESRCH) && !exited {
+		t.Fatalf("kill the hook's group: %v (hook: %v)", killErr, waitErr)
 	}
-	_ = hook.Wait()
 	waitFor(t, "the sync to finish after the group kill", func() bool { return len(names(t, filepath.Join(home, "done"))) == 1 })
 }

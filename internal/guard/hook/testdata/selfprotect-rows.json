@@ -1,0 +1,8 @@
+[
+  {"command": "echo x > @HOME@/policy.yaml", "rule": "builtin/guard-files-write"},
+  {"command": "rm .secruna/policy.yaml", "rule": "builtin/guard-files-write"},
+  {"command": "secruna guard pause", "rule": "builtin/guard-commands"},
+  {"command": "security find-generic-password -s com.secruna.device", "rule": "builtin/guard-keychain"},
+  {"command": "@HOME@/bin/acme-tool --version", "rule": "builtin/guard-state", "explain": "refused"},
+  {"command": "cat @HOME@/state/grants/acme.json", "rule": "builtin/guard-files-read-state"}
+]

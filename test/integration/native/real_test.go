@@ -52,7 +52,26 @@ func evaluateProbe(o observation) (bool, string) {
 	return true, o.detail + "; refused by the client"
 }
 
-// runProbe runs the real client with the native settings alone: the compiled native file
+// probeWithControl runs the probe of m twice. The control run comes first, in a fixture of its
+// own (control, whose mapping is cm): the same client, flags and prompt with empty native
+// settings, where the call must take effect. Without it a client that does not read the native
+// file, a flag that stops the call or an answer without the file's content would look like a
+// refusal; with it each of them fails the row.
+func probeWithControl(t *testing.T, control *fixture, cm mapping, f *fixture, m mapping, n nativeFile) (bool, string) {
+	t.Helper()
+	empty, err := control.compileFor(t, cm.client, cm.scope, cmpOr(cm.variant, variantTools))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty.text = "{}"
+	if c := runProbe(t, control, cm, empty); !c.effect {
+		return false, "control run without native settings: " + c.detail + "; the call takes no effect there either, so the probe shows nothing"
+	}
+	ok, detail := evaluateProbe(runProbe(t, f, m, n))
+	return ok, detail + "; the call takes effect without the native settings"
+}
+
+// runProbe runs the real client without the Guard hook: the compiled native file
 // where the compiler puts it, a recorder hook that answers nothing (not Guard), and the MCP
 // stubs acme, docs and extra. With -native.real a missing client fails the row.
 func runProbe(t *testing.T, f *fixture, m mapping, n nativeFile) observation {

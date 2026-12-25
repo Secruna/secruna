@@ -21,12 +21,14 @@ import (
 // realRunTimeout bounds one client run, model turn included.
 const realRunTimeout = 6 * time.Minute
 
+func realRun() bool { return flag.Lookup("selfprotect.real").Value.String() == "true" }
+
 // realDriver is the real client for Claude Code and the Cursor CLI when the run passes
 // -selfprotect.real, and nil otherwise. With the flag, a client missing from PATH fails the
 // scenario: never a skip, never a fallback to recorded payloads.
 func realDriver(t *testing.T, c clientSpec) driver {
 	t.Helper()
-	if flag.Lookup("selfprotect.real").Value.String() != "true" {
+	if !realRun() {
 		return nil
 	}
 	switch c.name {

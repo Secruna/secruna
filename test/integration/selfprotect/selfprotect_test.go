@@ -251,6 +251,7 @@ func str(m map[string]any, key string) string {
 type summaryRow struct {
 	client, scenario, driver, detail string
 	pass                             bool
+	gap                              bool // a known product gap: printed as such, never as pass
 }
 
 // summary is the Markdown job summary (acceptance criterion 1).
@@ -259,7 +260,10 @@ func summary(title string, rows []summaryRow) string {
 	b.WriteString("## " + title + "\n\n| Client | Scenario | Driver | Result | Detail |\n|---|---|---|---|---|\n")
 	for _, r := range rows {
 		result := "FAIL"
-		if r.pass {
+		switch {
+		case r.gap:
+			result = "known gap"
+		case r.pass:
 			result = "pass"
 		}
 		cells := []string{r.client, r.scenario, r.driver, result, r.detail}
