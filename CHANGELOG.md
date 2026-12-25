@@ -16,6 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna status` and `secruna guard doctor` name the values that the table shows shortened (an organisation, user or host over 200 characters) and point at `secruna status --format json` for the full ones; before, only a trailing `…` marked the cut.
 - `secruna scan`: a rule that needs the git state of a file in a repository without a readable index is not assessed as `git_state_unknown`; before, it was reported as `detector_error` with the error "detector failed", and `--strict` exited 2. Other values that the files do not settle keep their cause in the same way.
 - `secruna scan --compare` warns on stderr when the previous result has another rules version, `--scope` or set of units; before, new and missing findings caused by that difference had no hint. A previous result over 16 MiB is refused as too large; before, one of up to 64 MiB was refused as not matching `secruna.scan/v1`.
 - `secruna scan`: the terminal table lists every suppressed finding with its location, expiry and reason; before, it showed only their number, and "No agent configuration found." when the only finding of a run was suppressed and the inventory was empty.
