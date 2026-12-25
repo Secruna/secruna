@@ -167,7 +167,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -175,7 +175,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"
@@ -453,7 +453,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -461,7 +461,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"
@@ -659,12 +659,12 @@ jobs:
         run: |
           set -eu
           go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
       - name: "Linux: user and all scope again in another directory"
         if: needs.plan.outputs.run == 'true'
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"

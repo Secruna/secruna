@@ -179,8 +179,36 @@ func fixtures(root string) (scans map[string]fixture, names, skipped []string, e
 	if len(scans) != expected {
 		return nil, nil, nil, errors.New("fixture names collide with .user or .all scope outputs")
 	}
+	if err := coversRules(root, scans); err != nil {
+		return nil, nil, nil, err
+	}
 	names = slices.SortedFunc(maps.Keys(scans), func(a, b string) int { return strings.Compare(a+".json", b+".json") })
 	return scans, names, skipped, nil
+}
+
+// coversRules returns an error that names every rule file rules/<id>.yaml
+// without a scanned case in rules/<id>.tests. Unlike the floor of -min it
+// follows the catalogue: a new rule needs no change of the workflows.
+func coversRules(root string, scans map[string]fixture) error {
+	files, err := filepath.Glob(filepath.Join(root, "rules", "*.yaml"))
+	if err != nil {
+		return err
+	}
+	covered := map[string]bool{}
+	for _, fx := range scans {
+		covered[path.Dir(fx.name)] = true
+	}
+	var missing []string
+	for _, file := range files {
+		id := strings.TrimSuffix(filepath.Base(file), ".yaml")
+		if !covered["rules/"+id+".tests"] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("rules without a scanned case: %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func fixtureInput(dir, input string) (bool, error) {
