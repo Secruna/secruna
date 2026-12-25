@@ -8,7 +8,12 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // KindMCPTool is the node kind of one introspected MCP tool. Its text fields live in memory
@@ -43,7 +48,8 @@ type MCPTool struct {
 // the title, the description, the schema descriptions or the instructions), input_schema,
 // annotations, annotations_trust and tool_hash. An unparsable inputSchema makes input_schema,
 // schema_descriptions, description_length and hidden_chars Unknown; unparsable annotations
-// make annotations Unknown.
+// make annotations Unknown. In the title, the description, the schema descriptions and the
+// instructions a detected secret is replaced and the rest of the text is kept (textValue).
 func MCPToolNode(source Node, t MCPTool) Node {
 	var none Loc
 	schema, schemaOK := decodeJSON(t.InputSchema)
@@ -61,7 +67,7 @@ func MCPToolNode(source Node, t MCPTool) Node {
 	descValues := make([]Value, len(schemaDescs))
 	for i, d := range schemaDescs {
 		length += utf8.RuneCountInString(d)
-		descValues[i] = NewString(d, "description", none)
+		descValues[i] = textValue(d)
 		texts = append(texts, &schemaDescs[i])
 	}
 
@@ -82,10 +88,10 @@ func MCPToolNode(source Node, t MCPTool) Node {
 	source.Fields = append(slices.Clone(source.Fields),
 		Member{Key: "server", Value: NewString(t.Server, "server", none)},
 		Member{Key: "name", Value: NewString(t.Name, "name", none)},
-		Member{Key: "title", Value: optString(t.Title, "title")},
-		Member{Key: "description", Value: optString(t.Description, "description")},
+		Member{Key: "title", Value: optText(t.Title)},
+		Member{Key: "description", Value: optText(t.Description)},
 		Member{Key: "schema_descriptions", Value: descList},
-		Member{Key: "instructions", Value: optString(t.Instructions, "instructions")},
+		Member{Key: "instructions", Value: optText(t.Instructions)},
 		Member{Key: "description_length", Value: lengthValue},
 		Member{Key: "hidden_chars", Value: hidden},
 		Member{Key: "input_schema", Value: schemaValue},
@@ -96,15 +102,20 @@ func MCPToolNode(source Node, t MCPTool) Node {
 	return source
 }
 
-// decodeJSON decodes raw with numbers kept as json.Number. Empty raw is absent (nil, true).
+// decodeJSON decodes raw with numbers kept as json.Number. Empty raw is absent (nil, true). Raw
+// without a canonical form is refused, as in the tool hash: of a repeated member encoding/json
+// would keep the last value only, and a description in the others would be lost.
 func decodeJSON(raw json.RawMessage) (any, bool) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, true
 	}
+	if _, err := canon.Transform(raw); err != nil {
+		return nil, false
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
-	if err := dec.Decode(&v); err != nil || dec.More() {
+	if err := dec.Decode(&v); err != nil {
 		return nil, false
 	}
 	return v, true
@@ -188,11 +199,30 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-func optString(s *string, key string) Value {
+func optText(s *string) Value {
 	if s == nil {
 		return NewNull(Loc{})
 	}
-	return NewString(*s, key, Loc{})
+	return textValue(*s)
+}
+
+// textValue returns a text of the tool for the description rules. NewString would put a secret
+// probe in place of the whole text, and one secret-shaped word would hide an instruction next to
+// it; here only the secret is replaced, by <secret:pattern>. A span with white space (a PEM
+// block) or a path separator ("token: ~/.ssh/id_rsa") may be what the rules look for, so such
+// a text is Unknown.
+func textValue(s string) Value {
+	var b strings.Builder
+	last := 0
+	for _, m := range secrets.Detect(s, "") {
+		if span := s[m.Start:m.End]; strings.ContainsAny(span, `/\`) || strings.IndexFunc(span, unicode.IsSpace) >= 0 {
+			return NewUnknown("input_unparsed", Loc{})
+		}
+		b.WriteString(s[last:m.Start] + "<secret:" + m.Pattern + ">")
+		last = m.End
+	}
+	b.WriteString(s[last:])
+	return Value{kind: KindString, s: b.String()}
 }
 
 // hiddenClasses returns the sorted, distinct SCN-703 classes of the hidden characters in texts.
