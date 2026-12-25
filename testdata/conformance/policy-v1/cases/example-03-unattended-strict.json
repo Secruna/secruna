@@ -94,6 +94,9 @@
     "E10-R07": "ask self by default/shell.publish",
     "E10-R07+1": "ask self by default/shell.publish",
     "E10-R07+2": "ask self by default/shell.publish",
-    "E10-R08": "ask self by default/shell.publish"
+    "E10-R08": "ask self by default/shell.publish",
+    "E11-R01": "ask self by default/shell.publish",
+    "E11-R02": "ask self by default/shell.publish",
+    "E11-R03": "ask self by default/shell.publish"
   }
 }

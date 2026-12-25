@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -25,6 +26,9 @@ const (
 	frozen    = "schemas/frozen/policy-v1.schema.json"
 	cases     = "testdata/conformance/policy-v1/cases/"
 	approvers = cases + "example-02-org-approvers.json"
+	actions   = "testdata/conformance/policy-examples.jsonl"
+	further   = "testdata/conformance/policy-v1/actions.jsonl"
+	digests   = "testdata/conformance/policy-v1/frozen.json"
 )
 
 // tree copies the files that the check reads into memory, so that a test can change them.
@@ -35,7 +39,7 @@ func tree(t *testing.T) fstest.MapFS {
 
 	for _, pattern := range []string{
 		schema, embedded, frozen, "policies/*.yaml", "docs/examples/policy/*.yaml", "docs/examples/policy/rejected/*.yaml",
-		"testdata/conformance/policy-example*", "testdata/conformance/policy-v1/*/*",
+		"testdata/conformance/policy-example*", "testdata/conformance/policy-v1/*.json*", "testdata/conformance/policy-v1/*/*",
 	} {
 		names, err := fs.Glob(root, pattern)
 		if err != nil || len(names) == 0 {
@@ -56,7 +60,8 @@ func tree(t *testing.T) fstest.MapFS {
 }
 
 // smallTree is the tree with a few documents and their cases and with the actions of the first
-// two examples, for the tests that run the check many times.
+// two examples, for the tests that run the check many times. The check has no finding on it
+// (TestSmallTreeIsClean), so that a finding comes from the change of the test.
 func smallTree(t *testing.T) fstest.MapFS {
 	t.Helper()
 
@@ -72,16 +77,54 @@ func smallTree(t *testing.T) fstest.MapFS {
 		}
 	}
 
-	const actions = "testdata/conformance/policy-examples.jsonl"
+	cut := func(name, from string) {
+		head, _, found := strings.Cut(string(out[name].Data), from)
+		if !found {
+			t.Fatalf("%s does not contain %q", name, from)
+		}
 
-	head, _, found := strings.Cut(string(out[actions].Data), `{"id": "E03-R01"`)
-	if !found {
-		t.Fatal("no vector E03-R01")
+		out[name] = &fstest.MapFile{Data: []byte(head)}
+	}
+	cut(actions, `{"id": "E03-R01"`)
+	cut("testdata/conformance/policy-example-rows.md", "### Example 3 ")
+
+	// The records keep the lines of what is left: the files, and the actions of the examples 1, 2
+	// and 11.
+	member := regexp.MustCompile(`(?m)^ +"([^"]+)": ".*\n`)
+	dropped := regexp.MustCompile(`^E(0[3-9]|10)-`)
+	lastComma := regexp.MustCompile(`,(\n *})`)
+
+	for name, f := range out {
+		if name != digests && (!strings.HasPrefix(name, cases) || !strings.HasSuffix(name, ".json")) {
+			continue
+		}
+
+		data := member.ReplaceAllFunc(f.Data, func(line []byte) []byte {
+			key := string(member.FindSubmatch(line)[1])
+			if dropped.MatchString(key) || strings.HasSuffix(key, ".yaml") && out["testdata/conformance/policy-v1/"+key] == nil {
+				return nil
+			}
+
+			return line
+		})
+		out[name] = &fstest.MapFile{Data: lastComma.ReplaceAll(data, []byte("$1"))}
 	}
 
-	out[actions] = &fstest.MapFile{Data: []byte(head)}
-
 	return out
+}
+
+// TestSmallTreeIsClean: the negative controls start from a tree without a finding.
+func TestSmallTreeIsClean(t *testing.T) {
+	t.Parallel()
+
+	report, err := langfreeze.Check(smallTree(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(report.Findings) != 0 || report.Cases != 6 {
+		t.Errorf("%d cases, findings:\n%s", report.Cases, strings.Join(report.Findings, "\n"))
+	}
 }
 
 // replace changes the first occurrence of old in one file of the tree.
@@ -117,16 +160,19 @@ func TestPolicyLanguageIsFrozen(t *testing.T) {
 }
 
 // TestCorpusRecordsTheIntendedResults: only the malformed examples and the rejected overlay are
-// not valid, every other case has decisions, and a decision of the corpus is the one that the
-// conformance vector of the same action expects of the same document.
+// not valid, and every other case has decisions. Where a conformance vector evaluates its first
+// action with the documents of a case, the corpus records the decision, the exception, the second
+// approver and the enforcement that the vector expects. Not compared are the further actions of a
+// vector, and a vector that needs unreachable approvers, an untrusted repository document or a
+// document that no case holds.
 func TestCorpusRecordsTheIntendedResults(t *testing.T) {
 	t.Parallel()
 
 	type golden struct {
-		Source    string
-		Valid     bool
-		Codes     []string
-		Decisions map[string]string
+		Source              string
+		Valid               bool
+		Codes               []string
+		Decisions, Enforced map[string]string
 	}
 
 	files, bySource := tree(t), map[string]golden{}
@@ -146,16 +192,23 @@ func TestCorpusRecordsTheIntendedResults(t *testing.T) {
 			t.Errorf("%s: valid %t, %d decisions, codes %v", name, g.Valid, len(g.Decisions), g.Codes)
 		}
 
+		if g.Enforced == nil { // the document enforces already
+			g.Enforced = g.Decisions
+		}
+
 		bySource[g.Source] = g
 	}
 
-	compared := 0
+	compared := map[string]int{}
 
-	for _, line := range strings.Split(strings.TrimSpace(string(files["testdata/conformance/policy-examples.jsonl"].Data)), "\n")[1:] {
+	for _, line := range strings.Split(strings.TrimSpace(string(files[actions].Data)), "\n")[1:] {
 		var v struct {
-			ID, Check, Decision, Route, Rule string
-			Unreachable                      bool `json:"control_unreachable"`
-			Layers                           []struct {
+			ID, Check, Decision, Route, Rule, Record, Exception string
+
+			Enforced, Untrusted bool
+			Unreachable         bool `json:"control_unreachable"`
+			TwoPerson           bool `json:"two_person"`
+			Layers              []struct {
 				File    string
 				Replace [][2]string
 			}
@@ -164,20 +217,91 @@ func TestCorpusRecordsTheIntendedResults(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if v.Check != "decide" || v.Unreachable || len(v.Layers) != 1 || len(v.Layers[0].Replace) != 0 {
-			continue // evaluated with another policy than the document of the case
+		// base/org.yaml already has the wider relaxable_by, and every case has its decisions in
+		// enforce mode; any other replacement makes a document that no case holds.
+		held, switched := true, false
+
+		for _, l := range v.Layers {
+			for _, edit := range l.Replace {
+				switch edit {
+				case [2]string{"mode: observe", "mode: enforce"}:
+					switched = true
+				case [2]string{"relaxable_by: [team]", "relaxable_by: [team, repo]"}:
+				default:
+					held = false
+				}
+			}
 		}
 
-		compared++
+		if v.Check != "decide" || v.Unreachable || v.Untrusted || !held || len(v.Layers) == 0 {
+			continue
+		}
+
+		source := v.Layers[len(v.Layers)-1].File
+		compared[source]++
+
+		// A vector states the decision with every rule enforced, unless it asks for the actual
+		// record; enforced is always that of the actual record.
+		g := bySource["docs/examples/policy/"+source]
+
+		actual, got := g.Decisions[v.ID], g.Enforced[v.ID]
+		if switched {
+			actual = got
+		}
+
+		if v.Record == "actual" {
+			got = actual
+		}
 
 		want := strings.TrimSpace(v.Decision+" "+v.Route) + " by " + v.Rule
-		if got := bySource["docs/examples/policy/"+v.Layers[0].File].Decisions[v.ID]; got != want && !strings.HasPrefix(got, want+",") {
+		if got != want && !strings.HasPrefix(got, want+",") {
 			t.Errorf("%s: the corpus records %q, the vector expects %q", v.ID, got, want)
+		}
+
+		if _, after, _ := strings.Cut(got, ", exception "); after != v.Exception {
+			t.Errorf("%s: the corpus records %q, the vector expects the exception %q", v.ID, got, v.Exception)
+		}
+
+		if strings.Contains(got, `"two_person":true`) != v.TwoPerson {
+			t.Errorf("%s: the corpus records %q, the vector expects two_person %t", v.ID, got, v.TwoPerson)
+		}
+
+		if actual == "" || strings.Contains(actual, ", observed") == v.Enforced {
+			t.Errorf("%s: the corpus records %q, the vector expects enforced %t", v.ID, actual, v.Enforced)
 		}
 	}
 
-	if compared < 40 {
-		t.Errorf("compared %d vectors only", compared)
+	for _, source := range []string{"01-baseline", "02-org-approvers", "08a-team-payments", "08b-team-docs", "09-repo-exception", "10-observe-rollout"} {
+		if compared[source+".yaml"] < 3 {
+			t.Errorf("compared %d vectors of %s only", compared[source+".yaml"], source)
+		}
+	}
+}
+
+// TestCorpusReachesTheOverlays: the relaxation and the second approver of a team rule and the
+// exception of a user document each decide a recorded action, so that a regression in one of
+// them changes a recorded result.
+func TestCorpusReachesTheOverlays(t *testing.T) {
+	t.Parallel()
+
+	files := tree(t)
+
+	for _, tc := range []struct{ name, id, want string }{
+		{"example-08a-team-payments", "E08-R01", "ask approvers:payments-leads by team:payments/pay-prod-two-person, "},
+		{"example-08b-team-docs", "E08-R04", "auto by team:docs/docs-push-feature-auto"},
+		{"example-08b-team-docs", "E08-R08", "ask self by org/publish-default"},
+		{"example-11-user-exceptions", "E11-R01", "auto by user/exc-8c41f2b3, exception exc-8c41f2b3"},
+		{"example-11-user-exceptions", "E11-R02", "ask self by org/publish-default"},
+		{"example-11-user-exceptions", "E11-R03", "ask self by org/publish-default"},
+	} {
+		var g struct{ Enforced map[string]string }
+		if err := json.Unmarshal(files[cases+tc.name+".json"].Data, &g); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := g.Enforced[tc.id]; !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: %s in enforce mode is %q, want %q", tc.name, tc.id, got, tc.want)
+		}
 	}
 }
 
@@ -313,8 +437,36 @@ func TestCheckNegativeControls(t *testing.T) {
 			replace(t, f, approvers, `"E02-R04": `, `"E99-R04": `)
 		}, []string{approvers, "E02-R04", "no recorded decision"}},
 		"removed action": {func(t *testing.T, f fstest.MapFS) {
-			replace(t, f, "testdata/conformance/policy-examples.jsonl", `"id": "E02-R04"`, `"id": "E02-R94"`)
+			replace(t, f, actions, `"id": "E02-R04"`, `"id": "E02-R94"`)
 		}, []string{approvers, "E02-R04", "no recorded action"}},
+		"enforced decision": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, cases+"example-01-baseline.json", `"E01-R03": "ask self by default/shell.publish"`, `"E01-R03": "auto by default/shell.publish"`)
+		}, []string{cases + "example-01-baseline.json", "with mode enforce", "E01-R03", `"auto by`, `"ask self by`}},
+		"changed action": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, actions, `{"shell": "git status"}`, `{"shell": "git log"}`)
+		}, []string{digests, "E01-R01", "changed"}},
+		"changed further action": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, further, `2026-11-30T10:00`, `2026-11-30T11:00`)
+		}, []string{digests, "E11-R03", "changed"}},
+		"new action": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, digests, `"E02-R04": `, `"E99-R04": `)
+		}, []string{digests, "E02-R04", "no recorded digest"}},
+		"built-in layer": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, "testdata/conformance/policy-v1/base/builtin.yaml", `reason: "Credential`, `reason: "The credential`)
+		}, []string{digests, "base/builtin.yaml", "changed"}},
+		"organisation layer": {func(t *testing.T, f fstest.MapFS) {
+			replace(t, f, "testdata/conformance/policy-v1/base/org.yaml", `reason: "Infrastructure`, `reason: "An infrastructure`)
+		}, []string{digests, "base/org.yaml", "changed"}},
+		"case and source document": {func(t *testing.T, f fstest.MapFS) {
+			for _, name := range []string{"policies/strict.yaml", cases + "template-strict.yaml"} {
+				replace(t, f, name, `version: 1`, `version: 1 # one`)
+			}
+		}, []string{digests, "cases/template-strict.yaml", "changed"}},
+		"removed case and source": {func(_ *testing.T, f fstest.MapFS) {
+			for _, name := range []string{"policies/strict.yaml", cases + "template-strict.yaml", cases + "template-strict.json"} {
+				delete(f, name)
+			}
+		}, []string{digests, "cases/template-strict.yaml", "missing"}},
 		"recorded codes": {func(t *testing.T, f fstest.MapFS) {
 			replace(t, f, cases+"example-08c-team-docs-rejected.json", `POL-E031`, `POL-E030`)
 		}, []string{"example-08c-team-docs-rejected.json", "POL-E030", "POL-E031"}},
@@ -336,7 +488,7 @@ func TestCheckNegativeControls(t *testing.T) {
 		}, []string{cases + "template-strict.json"}},
 		"unreadable result": {func(_ *testing.T, f fstest.MapFS) {
 			f[approvers] = &fstest.MapFile{Data: []byte(`{}`)}
-		}, []string{approvers}},
+		}, []string{approvers, "no readable recorded result"}},
 		"new template": {func(_ *testing.T, f fstest.MapFS) {
 			f["policies/new.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nname: new\n")}
 		}, []string{"policies/new.yaml", "no case"}},
@@ -379,7 +531,7 @@ func TestCheckCannotRun(t *testing.T) {
 	t.Parallel()
 
 	for _, prefix := range []string{
-		schema, embedded, frozen, "policies/", "docs/examples/policy/", "docs/examples/policy/rejected/", "testdata/conformance/policy-examples.jsonl",
+		schema, embedded, frozen, "policies/", "docs/examples/policy/", "docs/examples/policy/rejected/", actions, further, digests,
 		"testdata/conformance/policy-example-rows.md", "testdata/conformance/policy-v1/base/", cases,
 	} {
 		files := smallTree(t)
@@ -415,16 +567,18 @@ func writeTree(t *testing.T, files fstest.MapFS) string {
 }
 
 // TestRecordAddsAndNeverChanges: -record restores a missing case byte for byte, gives a changed
-// document a second case beside the first, and leaves a recorded decision that differs.
+// document a second case beside the first, and leaves a recorded decision and a recorded digest
+// that differ.
 func TestRecordAddsAndNeverChanges(t *testing.T) {
 	t.Parallel()
 
-	files := tree(t)
+	files := smallTree(t)
 	strict := files[cases+"template-strict.json"].Data
 	delete(files, cases+"template-strict.yaml")
 	delete(files, cases+"template-strict.json")
 	replace(t, files, approvers, `"E02-R04": "auto `, `"E02-R04": "blocked `)
 	replace(t, files, "docs/examples/policy/01-baseline.yaml", `mode: observe`, `mode: enforce`)
+	replace(t, files, actions, `"at": "2026-11-24T10:00"`, `"at": "2026-11-24T11:00"`) // E01-R01
 	dir := writeTree(t, files)
 
 	added, err := langfreeze.Record(dir)
@@ -432,7 +586,7 @@ func TestRecordAddsAndNeverChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := cases + "example-01-baseline-2.json " + cases + "template-strict.json"; strings.Join(added, " ") != want {
+	if want := cases + "example-01-baseline-2.json " + cases + "template-strict.json " + digests; strings.Join(added, " ") != want {
 		t.Errorf("added %q, want %q", added, want)
 	}
 
@@ -447,8 +601,8 @@ func TestRecordAddsAndNeverChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(report.Findings) != 1 || !strings.Contains(report.Findings[0], "E02-R04") {
-		t.Errorf("findings after -record: %q, want the changed decision only", report.Findings)
+	if len(report.Findings) != 2 || !strings.Contains(report.Findings[0], "E01-R01") || !strings.Contains(report.Findings[1], "E02-R04") {
+		t.Errorf("findings after -record: %q, want the changed action and the changed decision only", report.Findings)
 	}
 }
 
@@ -466,7 +620,7 @@ func TestMainExitCodes(t *testing.T) {
 		output string
 	}{
 		"clean":     {[]string{"-root", repoRoot}, kit.ExitClean, "langfreeze: ok: 2 schemas, "},
-		"violation": {[]string{"-root", violation}, kit.ExitViolation, "example 02-org-approvers"},
+		"violation": {[]string{"-root", violation}, kit.ExitViolation, "(example 02-org-approvers): the decision for E02-R04 was "},
 		"no tree":   {[]string{"-root", t.TempDir()}, kit.ExitCannotRun, "langfreeze: the check did not run: "},
 		"argument":  {[]string{"x"}, kit.ExitCannotRun, "langfreeze: usage: "},
 		"flag":      {[]string{"-x"}, kit.ExitCannotRun, "langfreeze: usage: "},

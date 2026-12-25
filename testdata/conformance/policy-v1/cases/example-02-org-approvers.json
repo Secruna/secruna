@@ -97,6 +97,9 @@
     "E10-R07": "ask approvers:leads by org/push-protected-branch, {\"timeout_s\":1800,\"hold_s\":90,\"two_person\":false,\"allow_self_approval\":false,\"on_unreachable\":\"deny\",\"context\":\"redacted\",\"include_diff\":false}",
     "E10-R07+1": "ask approvers:leads by org/push-protected-branch, {\"timeout_s\":1800,\"hold_s\":90,\"two_person\":false,\"allow_self_approval\":false,\"on_unreachable\":\"deny\",\"context\":\"redacted\",\"include_diff\":false}",
     "E10-R07+2": "ask approvers:platform by org/infra-apply, {\"timeout_s\":1800,\"hold_s\":90,\"two_person\":false,\"allow_self_approval\":false,\"on_unreachable\":\"deny\",\"context\":\"redacted\",\"include_diff\":false}",
-    "E10-R08": "ask approvers:leads by org/push-protected-branch, {\"timeout_s\":1800,\"hold_s\":90,\"two_person\":false,\"allow_self_approval\":false,\"on_unreachable\":\"deny\",\"context\":\"redacted\",\"include_diff\":false}"
+    "E10-R08": "ask approvers:leads by org/push-protected-branch, {\"timeout_s\":1800,\"hold_s\":90,\"two_person\":false,\"allow_self_approval\":false,\"on_unreachable\":\"deny\",\"context\":\"redacted\",\"include_diff\":false}",
+    "E11-R01": "ask self by org/publish-default",
+    "E11-R02": "ask self by org/publish-default",
+    "E11-R03": "ask self by org/publish-default"
   }
 }

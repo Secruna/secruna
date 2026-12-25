@@ -9,6 +9,8 @@
 //
 // It also validates and evaluates every case of testdata/conformance/policy-v1 again and
 // fails on a result that differs from the recorded one, and on an example policy or a policy
-// template that has no case. The option -record adds the missing cases and decisions; it never
-// changes a recorded result.
+// template that has no case. A document whose mode is not enforce is evaluated a second time in
+// enforce mode. The digests in frozen.json pin the documents and the actions behind the results.
+// The option -record adds the missing cases, decisions and digests; it never changes a recorded
+// one.
 package langfreeze
