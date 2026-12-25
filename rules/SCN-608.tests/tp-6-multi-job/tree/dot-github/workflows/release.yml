@@ -1,0 +1,6 @@
+on: push
+jobs:
+  notes:
+    env: {SIGN: "${{ secrets.SIGNING_KEY }}"}
+    steps:
+      - run: codex exec "write the release notes"

@@ -1,0 +1,2 @@
+description: "The unterminated expression is not assessed; the readable reference beside it is a finding"
+expected_not_assessed: ["SCN-608 .github/workflows/ci.yml: input_unparsed"]
