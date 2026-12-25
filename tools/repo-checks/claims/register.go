@@ -6,7 +6,11 @@ package claims
 import (
 	"errors"
 	"fmt"
-	"os"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -105,15 +109,32 @@ func parseRegister(file, content string) (*register, error) {
 	return reg, nil
 }
 
+// splitRow returns the trimmed cells of a Markdown table row. A pipe after a
+// backslash belongs to its cell and is returned as the pipe it renders.
 func splitRow(line string) []string {
-	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "|") {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "|")
+	if !ok {
 		return nil
 	}
 
-	cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|"), "|")
+	var cells []string
+
+	start := 0
+
+	for i := range len(rest) {
+		if rest[i] == '|' && (i == 0 || rest[i-1] != '\\') {
+			cells = append(cells, rest[start:i])
+			start = i + 1
+		}
+	}
+
+	// The closing pipe of a row is optional.
+	if start < len(rest) || len(cells) == 0 {
+		cells = append(cells, rest[start:])
+	}
+
 	for i := range cells {
-		cells[i] = strings.TrimSpace(cells[i])
+		cells[i] = strings.TrimSpace(strings.ReplaceAll(cells[i], `\|`, "|"))
 	}
 
 	return cells
@@ -212,29 +233,82 @@ func backed(root, backing string) bool {
 	}
 }
 
+// testExists reports whether a _test.go file of dir that a required-tests run
+// compiles declares the test, and the test holds no call of Skip, Skipf or
+// SkipNow. A skip inside a helper function is not seen here; the required-tests
+// gate fails on a test that skipped.
 func testExists(root, dir, name string) bool {
-	if !regexp.MustCompile(`^Test[A-Za-z0-9_]*$`).MatchString(name) || !isLocal(dir) {
+	if !regexp.MustCompile(`^Test[A-Za-z0-9_]*$`).MatchString(name) {
 		return false
 	}
 
-	entries, err := os.ReadDir(join(root, dir))
-	if err != nil {
-		return false
-	}
-
-	declaration := regexp.MustCompile(`(?m)^func ` + name + `\(`)
-
-	for _, entry := range entries {
+	for _, entry := range readDir(root, dir) {
 		if !strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
 
-		if content, err := readFile(root, path.Join(dir, entry.Name())); err == nil && declaration.MatchString(content) {
+		content, err := readFile(root, path.Join(dir, entry.Name()))
+		if err == nil && compiled(entry.Name(), content) && declares(content, name) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// compiled reports whether the file name and the build constraints select the
+// file on the CI platform, linux/amd64, in one of the two builds a
+// required-tests run uses: without build tags, or with the tag "integration".
+// A test the run of its repository does not compile is still caught: a backing
+// must be in the manifest, and that gate fails on a listed test that did not run.
+func compiled(name, content string) bool {
+	for _, tags := range [][]string{nil, {"integration"}} {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = "linux", "amd64", true, tags
+		ctx.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil }
+
+		if match, err := ctx.MatchFile(".", name); err == nil && match {
+			return true
+		}
+	}
+
+	return false
+}
+
+// declares reports whether the Go source declares the test function name and
+// the function never skips.
+func declares(content, name string) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
+	if err != nil {
+		return false
+	}
+
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == name {
+			return !skips(fn)
+		}
+	}
+
+	return false
+}
+
+func skips(fn *ast.FuncDecl) bool {
+	found := false
+
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				switch sel.Sel.Name {
+				case "Skip", "Skipf", "SkipNow":
+					found = true
+				}
+			}
+		}
+
+		return !found
+	})
+
+	return found
 }
 
 // requiredTestsPath is the required-tests manifest (gate G15).
@@ -316,12 +390,7 @@ func slug(heading string) string {
 }
 
 func jobExists(root, workflow, job string) bool {
-	entries, err := os.ReadDir(join(root, ".github/workflows"))
-	if err != nil {
-		return false
-	}
-
-	for _, entry := range entries {
+	for _, entry := range readDir(root, ".github/workflows") {
 		if !strings.HasSuffix(entry.Name(), ".yml") && !strings.HasSuffix(entry.Name(), ".yaml") {
 			continue
 		}

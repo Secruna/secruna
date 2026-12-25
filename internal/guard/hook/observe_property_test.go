@@ -35,7 +35,12 @@ func TestMain(m *testing.M) {
 	// the corpus, and -rapid.checks=2000 draws a policy for each payload many times over.
 	flag.Int(checksFlag, 100, "number of generated cases per property")
 	flag.Bool(updateFlag, false, "rewrite the expected actions of the payload corpus")
-	m.Run()
+	code := m.Run()
+	if err := removeBinaries(); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the built binaries:", err)
+		code = max(code, 1)
+	}
+	os.Exit(code)
 }
 
 func checks(t *testing.T) int {

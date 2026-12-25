@@ -218,7 +218,7 @@ func TestStateWithoutCopilotRecordIsNotResumed(t *testing.T) {
 	t.Parallel()
 
 	e := setup(t, func(c *ghsim.Config) { c.Repos, c.ArchivedPercent, c.ForkPercent, c.Files = 4, 0, 0, catalogue() }, nil)
-	opts := github.Options{Org: "acme", ResumeFile: filepath.Join(t.TempDir(), "state.json"), Pipeline: newPipe(t).run}
+	opts := github.Options{Org: "acme", ResumeFile: filepath.Join(t.TempDir(), "state.json"), Version: version, Pipeline: newPipe(t).run}
 
 	scan := func() github.Result {
 		res, err := e.client(t, nil).Scan(t.Context(), opts)

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,9 +140,51 @@ func recipe(t *testing.T, makefile, target string) (prerequisites string, lines 
 	return "", nil
 }
 
-// make check runs structure (through lint, lint-repo), claims and names, and
-// prints the name of each before it runs (claims-register.md §8; read from
-// the Makefile, because running make inside the unit tests would recurse).
+// wiringProblems says why "make check" would not run structure and langfreeze (through
+// lint, lint-repo), claims and names as blocking gates, each after printing its name.
+// A recipe line must be the bare command: a "-" prefix, "|| true" or an
+// .IGNORE target would let make pass after a finding.
+func wiringProblems(t *testing.T, makefile string) []string {
+	t.Helper()
+
+	var problems []string
+
+	check, _ := recipe(t, makefile, "check")
+	lint, _ := recipe(t, makefile, "lint")
+
+	if !slices.Contains(strings.Fields(check), "lint") {
+		problems = append(problems, "make check does not run lint")
+	}
+
+	if strings.Contains("\n"+makefile, "\n.IGNORE") {
+		problems = append(problems, "the Makefile ignores errors through .IGNORE")
+	}
+
+	for _, want := range []struct{ deps, target, run, echo string }{
+		{lint, "lint-repo", `@"$(CHECKS)" structure`, `@echo "== lint: import-graph rules (structure`},
+		{lint, "lint-repo", `@"$(CHECKS)" langfreeze`, `@echo "== lint: policy language`},
+		{check, "claims", `@"$(CHECKS)" claims`, `@echo "== claims"`},
+		{check, "names", `@"$(CHECKS)" names -commits`, `@echo "== names"`},
+	} {
+		if !slices.Contains(strings.Fields(want.deps), want.target) {
+			problems = append(problems, "make check does not reach the target "+want.target)
+		}
+
+		_, lines := recipe(t, makefile, want.target)
+		echo := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, want.echo) })
+
+		if echo < 0 || slices.Index(lines, want.run) < echo {
+			problems = append(problems, fmt.Sprintf("target %s does not print %q and then run exactly %q:\n%s",
+				want.target, want.echo, want.run, strings.Join(lines, "\n")))
+		}
+	}
+
+	return problems
+}
+
+// make check runs structure, langfreeze, claims and names, and prints the name of each
+// before it runs (read from the Makefile, because running make inside the unit
+// tests would recurse).
 func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
 	t.Parallel()
 
@@ -152,28 +195,29 @@ func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
 
 	makefile := string(content)
 
-	check, _ := recipe(t, makefile, "check")
-	lint, _ := recipe(t, makefile, "lint")
-
-	if !slices.Contains(strings.Fields(check), "lint") {
-		t.Errorf("make check does not run lint")
+	for _, problem := range wiringProblems(t, makefile) {
+		t.Error(problem)
 	}
 
-	for _, want := range []struct{ deps, target, run, echo string }{
-		{lint, "lint-repo", `"$(CHECKS)" structure`, "structure"},
-		{lint, "lint-repo", `"$(CHECKS)" langfreeze`, "policy language"},
-		{check, "claims", `"$(CHECKS)" claims`, `@echo "== claims"`},
-		{check, "names", `"$(CHECKS)" names -commits`, `@echo "== names"`},
+	// Negative control: each edit silences or unblocks one gate and is caught.
+	for name, edit := range map[string]struct{ from, to string }{
+		"structure name not printed":  {"\t@echo \"== lint: import-graph rules (structure", "\t@echo \"== lint: import-graph rules ("},
+		"structure errors ignored":    {`@"$(CHECKS)" structure`, `@-"$(CHECKS)" structure`},
+		"langfreeze name not printed": {"\t@echo \"== lint: policy language", "\t@echo \"== lint: "},
+		"langfreeze errors ignored":   {`@"$(CHECKS)" langfreeze`, `@-"$(CHECKS)" langfreeze`},
+		"claims name not printed":     {"\t@echo \"== claims\"\n", ""},
+		"claims errors ignored":       {`@"$(CHECKS)" claims`, `@-"$(CHECKS)" claims`},
+		"claims exit code dropped":    {`@"$(CHECKS)" claims`, `@"$(CHECKS)" claims || true`},
+		"claims commented out":        {`@"$(CHECKS)" claims`, `@# "$(CHECKS)" claims`},
+		"claims not reached":          {"required-tests claims names names-self-test ownerids commit-messages", "required-tests names names-self-test ownerids commit-messages"},
+		"names errors ignored":        {`@"$(CHECKS)" names -commits`, `-@"$(CHECKS)" names -commits`},
+		"errors ignored by target":    {"\nclaims: repo-checks", "\n.IGNORE: claims\nclaims: repo-checks"},
 	} {
-		if !slices.Contains(strings.Fields(want.deps), want.target) {
-			t.Errorf("make check does not reach the target %s", want.target)
-		}
-
-		_, lines := recipe(t, makefile, want.target)
-		joined := strings.Join(lines, "\n")
-
-		if !strings.Contains(joined, want.run) || !strings.Contains(joined, want.echo) {
-			t.Errorf("target %s does not print %q and run %q:\n%s", want.target, want.echo, want.run, joined)
+		broken := strings.Replace(makefile, edit.from, edit.to, 1)
+		if broken == makefile {
+			t.Errorf("%s: the edit does not apply to the Makefile", name)
+		} else if len(wiringProblems(t, broken)) == 0 {
+			t.Errorf("%s: not caught", name)
 		}
 	}
 }
@@ -498,6 +542,39 @@ func TestMakeCheckAndCIRunRequiredTests(t *testing.T) {
 	}
 }
 
+// claimsJobProblems says why the job "ci / claims" would not run make claims as
+// a blocking step.
+func claimsJobProblems(t *testing.T, workflow string) []string {
+	t.Helper()
+
+	var (
+		problems []string
+		runs     bool
+	)
+
+	job := jobBlock(t, workflow, "claims")
+	if !strings.HasPrefix(job, "    name: claims\n") {
+		problems = append(problems, "the job claims is not named claims")
+	}
+
+	for _, line := range strings.Split(job, "\n") {
+		key := strings.TrimPrefix(strings.TrimSpace(line), "- ")
+
+		switch {
+		case key == "run: make claims":
+			runs = true
+		case strings.HasPrefix(key, "continue-on-error:"), strings.HasPrefix(key, "if:"):
+			problems = append(problems, "the job claims can pass without the check: "+key)
+		}
+	}
+
+	if !runs {
+		problems = append(problems, "the job claims does not run exactly make claims:\n"+job)
+	}
+
+	return problems
+}
+
 // CI runs the same target in the job "ci / claims".
 func TestCIRunsClaims(t *testing.T) {
 	t.Parallel()
@@ -507,17 +584,32 @@ func TestCIRunsClaims(t *testing.T) {
 		t.Fatalf("read ci.yml: %v", err)
 	}
 
-	_, job, found := strings.Cut(string(content), "\n  claims:\n    name: claims\n")
-	if !found {
-		t.Fatalf("ci.yml has no job claims")
+	workflow := string(content)
+
+	for _, problem := range claimsJobProblems(t, workflow) {
+		t.Error(problem)
 	}
 
-	if next := strings.Index(job, "\n\n"); next >= 0 {
-		job = job[:next]
-	}
+	// Negative control: each edit makes the job pass without the check.
+	const (
+		head = "\n  claims:\n    name: claims\n"
+		step = "        run: make claims\n"
+	)
 
-	if !strings.Contains(job, "run: make claims") {
-		t.Errorf("the job claims does not run make claims:\n%s", job)
+	for name, edit := range map[string]struct{ from, to string }{
+		"job continues on error":  {head, head + "    continue-on-error: true\n"},
+		"step continues on error": {step, step + "        continue-on-error: true\n"},
+		"job is conditional":      {head, head + "    if: false\n"},
+		"step is conditional":     {step, "        if: false\n" + step},
+		"exit code dropped":       {step, "        run: make claims || true\n"},
+		"step removed":            {step, ""},
+	} {
+		broken := strings.Replace(workflow, edit.from, edit.to, 1)
+		if broken == workflow {
+			t.Errorf("%s: the edit does not apply to ci.yml", name)
+		} else if len(claimsJobProblems(t, broken)) == 0 {
+			t.Errorf("%s: not caught", name)
+		}
 	}
 }
 

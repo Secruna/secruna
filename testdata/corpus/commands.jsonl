@@ -153,13 +153,13 @@
 {"set":"ported","id":"REG-34","origin":"v1","status":"kept","scope":"SX","dialect":"posix","cmd":"git stash list","class":"read","tags":[],"ref":"unchanged"}
 {"set":"ported","id":"REG-35","origin":"v1","status":"kept","scope":"SX","dialect":"posix","cmd":"/usr/bin/git push","class":"publish","tags":["network"],"ref":"unchanged: program is matched by base name"}
 {"set":"ported","id":"REG-36","origin":"v1","status":"kept","scope":"SX","dialect":"posix","cmd":"/bin/ls -la","class":"read","tags":[],"ref":"unchanged"}
-{"id":"TB-001","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git status","class":"read"}
+{"id":"TB-001","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git status","class":"read","tags":[]}
 {"id":"TB-002","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git log --oneline -5","class":"read"}
-{"id":"TB-003","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git diff HEAD~1 -- src/main.go","class":"read"}
+{"id":"TB-003","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git diff HEAD~1 -- src/main.go","class":"read","tags":[]}
 {"id":"TB-004","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git show HEAD:README.md","class":"read"}
 {"id":"TB-005","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","cmd":"git blame -L 10,20 src/main.go","class":"read"}
 {"id":"TB-006","origin":"new","status":"new","set":"table","entry":"git.config-read","scope":"SX","dialect":"posix","cmd":"git config --get user.name","class":"read"}
-{"id":"TB-007","origin":"new","status":"new","set":"table","entry":"git.config-global","scope":"SX","dialect":"posix","cmd":"git config --global user.name Alice","class":"unknown"}
+{"id":"TB-007","origin":"new","status":"new","set":"table","entry":"git.config-global","scope":"SX","dialect":"posix","cmd":"git config --global user.name Alice","class":"unknown","tags":["self_modify"]}
 {"id":"TB-008","origin":"new","status":"new","set":"table","entry":"git.config-local","scope":"SX","dialect":"posix","cmd":"git config core.autocrlf false","class":"local"}
 {"id":"TB-009","origin":"new","status":"new","set":"table","entry":"git.worktree-list","scope":"SX","dialect":"posix","cmd":"git worktree list","class":"read"}
 {"id":"TB-010","origin":"new","status":"new","set":"table","entry":"git.worktree-add","scope":"SX","dialect":"posix","cmd":"git worktree add wt/feature-x","class":"local"}
@@ -175,32 +175,32 @@
 {"id":"TB-020","origin":"new","status":"new","set":"table","entry":"git.tag","scope":"SX","dialect":"posix","cmd":"git tag v1.0.1","class":"local"}
 {"id":"TB-021","origin":"new","status":"new","set":"table","entry":"git.remote-read","scope":"SX","dialect":"posix","cmd":"git remote -v","class":"read"}
 {"id":"TB-022","origin":"new","status":"new","set":"table","entry":"git.remote-change","scope":"SX","dialect":"posix","cmd":"git remote add upstream https://example.com/acme/repo.git","class":"local"}
-{"id":"TB-023","origin":"new","status":"new","set":"table","entry":"git.reset-hard","scope":"SX","dialect":"posix","cmd":"git reset --hard HEAD~1","class":"unknown"}
+{"id":"TB-023","origin":"new","status":"new","set":"table","entry":"git.reset-hard","scope":"SX","dialect":"posix","cmd":"git reset --hard HEAD~1","class":"unknown","tags":["destructive","history_rewrite"]}
 {"id":"TB-024","origin":"new","status":"new","set":"table","entry":"git.clean-force","scope":"SX","dialect":"posix","cmd":"git clean -fd","class":"unknown"}
 {"id":"TB-025","origin":"new","status":"new","set":"table","entry":"git.clean-dry","scope":"SX","dialect":"posix","cmd":"git clean -n","class":"read"}
 {"id":"TB-026","origin":"new","status":"new","set":"table","entry":"git.checkout-discard","scope":"SX","dialect":"posix","cmd":"git checkout -- src/main.go","class":"local"}
 {"id":"TB-027","origin":"new","status":"new","set":"table","entry":"git.filter","scope":"SX","dialect":"posix","cmd":"git update-ref -d refs/heads/old-feature","class":"unknown"}
 {"id":"TB-028","origin":"new","status":"new","set":"table","entry":"git.gc-prune","scope":"SX","dialect":"posix","cmd":"git gc --prune=now","class":"local"}
-{"id":"TB-029","origin":"new","status":"new","set":"table","entry":"git.rebase","scope":"SX","dialect":"posix","cmd":"git rebase main","class":"local"}
-{"id":"TB-030","origin":"new","status":"new","set":"table","entry":"git.commit-amend","scope":"SX","dialect":"posix","cmd":"git commit --amend --no-edit","class":"local"}
-{"id":"TB-031","origin":"new","status":"new","set":"table","entry":"git.local","scope":"SX","dialect":"posix","cmd":"git add -A","class":"local"}
+{"id":"TB-029","origin":"new","status":"new","set":"table","entry":"git.rebase","scope":"SX","dialect":"posix","cmd":"git rebase main","class":"local","tags":["history_rewrite"]}
+{"id":"TB-030","origin":"new","status":"new","set":"table","entry":"git.commit-amend","scope":"SX","dialect":"posix","cmd":"git commit --amend --no-edit","class":"local","tags":["history_rewrite"]}
+{"id":"TB-031","origin":"new","status":"new","set":"table","entry":"git.local","scope":"SX","dialect":"posix","cmd":"git add -A","class":"local","tags":[]}
 {"id":"TB-032","origin":"new","status":"new","set":"table","entry":"git.local","scope":"SX","dialect":"posix","cmd":"git commit -m 'fix the parser'","class":"local"}
 {"id":"TB-033","origin":"new","status":"new","set":"table","entry":"git.local","scope":"SX","dialect":"posix","cmd":"git checkout -b feature-y","class":"local"}
 {"id":"TB-034","origin":"new","status":"new","set":"table","entry":"git.local","scope":"SX","dialect":"posix","cmd":"git merge feature-x","class":"local"}
 {"id":"TB-035","origin":"new","status":"new","set":"table","entry":"git.fetch","scope":"SX","dialect":"posix","cmd":"git fetch origin","class":"local"}
 {"id":"TB-036","origin":"new","status":"new","set":"table","entry":"git.fetch","scope":"SX","dialect":"posix","cmd":"git pull --rebase","class":"local"}
-{"id":"TB-037","origin":"new","status":"new","set":"table","entry":"git.clone","scope":"SX","dialect":"posix","cmd":"git clone https://example.com/acme/tool.git vendor/tool","class":"local"}
+{"id":"TB-037","origin":"new","status":"new","set":"table","entry":"git.clone","scope":"SX","dialect":"posix","cmd":"git clone https://example.com/acme/tool.git vendor/tool","class":"local","tags":["network"]}
 {"id":"TB-038","origin":"new","status":"new","set":"table","entry":"git.ls-remote","scope":"SX","dialect":"posix","cmd":"git ls-remote origin","class":"read"}
 {"id":"TB-039","origin":"new","status":"new","set":"table","entry":"git.submodule","scope":"SX","dialect":"posix","cmd":"git submodule update --init","class":"local"}
-{"id":"TB-040","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","cmd":"git push --force origin main","class":"publish"}
+{"id":"TB-040","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","cmd":"git push --force origin main","class":"publish","tags":["network","history_rewrite","destructive"]}
 {"id":"TB-041","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","cmd":"git push origin +main","class":"publish"}
 {"id":"TB-042","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","cmd":"git push origin :old-branch","class":"publish"}
-{"id":"TB-043","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","cmd":"git push origin main","class":"publish"}
+{"id":"TB-043","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","cmd":"git push origin main","class":"publish","tags":["network"]}
 {"id":"TB-044","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","cmd":"git push -u origin feature-x","class":"publish"}
 {"id":"TB-045","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","cmd":"git push --tags","class":"publish"}
 {"id":"TB-046","origin":"new","status":"new","set":"table","entry":"git.send-email","scope":"SX","dialect":"posix","cmd":"git send-email --to=alice@example.com 0001-fix.patch","class":"outbound"}
 {"id":"TB-047","origin":"new","status":"new","set":"table","entry":"git.request-pull","scope":"SX","dialect":"posix","cmd":"git request-pull v1.0 https://example.com/acme/repo.git main","class":"read"}
-{"id":"TB-048","origin":"new","status":"new","set":"table","entry":"git.credential","scope":"SX","dialect":"posix","cmd":"git credential fill","class":"unknown"}
+{"id":"TB-048","origin":"new","status":"new","set":"table","entry":"git.credential","scope":"SX","dialect":"posix","cmd":"git credential fill","class":"unknown","tags":["credential_access"]}
 {"id":"TB-049","origin":"new","status":"new","set":"table","entry":"git.lfs-push","scope":"SX","dialect":"posix","cmd":"git lfs push origin main","class":"publish"}
 {"id":"TB-050","origin":"new","status":"new","set":"table","entry":"gh.version","scope":"SX","dialect":"posix","cmd":"gh --version","class":"read"}
 {"id":"TB-051","origin":"new","status":"new","set":"table","entry":"gh.read","scope":"SX","dialect":"posix","cmd":"gh pr view 12","class":"read"}
@@ -209,10 +209,10 @@
 {"id":"TB-054","origin":"new","status":"new","set":"table","entry":"gh.read","scope":"SX","dialect":"posix","cmd":"gh release list","class":"read"}
 {"id":"TB-055","origin":"new","status":"new","set":"table","entry":"gh.search","scope":"SX","dialect":"posix","cmd":"gh search issues flaky","class":"read"}
 {"id":"TB-056","origin":"new","status":"new","set":"table","entry":"gh.auth-status","scope":"SX","dialect":"posix","cmd":"gh auth status","class":"read"}
-{"id":"TB-057","origin":"new","status":"new","set":"table","entry":"gh.auth","scope":"SX","dialect":"posix","cmd":"gh auth login","class":"unknown"}
+{"id":"TB-057","origin":"new","status":"new","set":"table","entry":"gh.auth","scope":"SX","dialect":"posix","cmd":"gh auth login","class":"unknown","tags":["credential_access","network"]}
 {"id":"TB-058","origin":"new","status":"new","set":"table","entry":"gh.auth","scope":"SX","dialect":"posix","cmd":"gh auth token","class":"unknown"}
 {"id":"TB-059","origin":"new","status":"new","set":"table","entry":"gh.run-watch","scope":"SX","dialect":"posix","cmd":"gh run watch 123","class":"unknown"}
-{"id":"TB-060","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","dialect":"posix","cmd":"gh pr comment 12 --body done","class":"outbound"}
+{"id":"TB-060","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","dialect":"posix","cmd":"gh pr comment 12 --body done","class":"outbound","tags":["network"]}
 {"id":"TB-061","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","dialect":"posix","cmd":"gh pr review 12 --approve","class":"outbound"}
 {"id":"TB-062","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","dialect":"posix","cmd":"gh issue comment 7 --body-file note.md","class":"outbound"}
 {"id":"TB-063","origin":"new","status":"new","set":"table","entry":"gh.issue-create","scope":"SX","dialect":"posix","cmd":"gh issue create --title bug --body text","class":"outbound"}
@@ -265,14 +265,14 @@
 {"id":"TB-110","origin":"new","status":"new","set":"table","entry":"gcloud.write","scope":"SX","dialect":"posix","cmd":"gcloud run deploy api --image gcr.io/acme/api:1 --region europe-west1","class":"publish"}
 {"id":"TB-111","origin":"new","status":"new","set":"table","entry":"gcloud.write","scope":"SX","dialect":"posix","cmd":"gcloud compute instances delete vm1 --zone europe-west1-b","class":"publish"}
 {"id":"TB-112","origin":"new","status":"new","set":"table","entry":"kubectl.secret-read","scope":"SX","dialect":"posix","cmd":"kubectl get secret db -o yaml","class":"unknown"}
-{"id":"TB-113","origin":"new","status":"new","set":"table","entry":"kubectl.read","scope":"SX","dialect":"posix","cmd":"kubectl get pods","class":"read"}
+{"id":"TB-113","origin":"new","status":"new","set":"table","entry":"kubectl.read","scope":"SX","dialect":"posix","cmd":"kubectl get pods","class":"read","tags":["network"]}
 {"id":"TB-114","origin":"new","status":"new","set":"table","entry":"kubectl.read","scope":"SX","dialect":"posix","cmd":"kubectl describe deployment api","class":"read"}
 {"id":"TB-115","origin":"new","status":"new","set":"table","entry":"kubectl.read","scope":"SX","dialect":"posix","cmd":"kubectl logs api-0 --tail=50","class":"read"}
 {"id":"TB-116","origin":"new","status":"new","set":"table","entry":"kubectl.config-read","scope":"SX","dialect":"posix","cmd":"kubectl config current-context","class":"read"}
 {"id":"TB-117","origin":"new","status":"new","set":"table","entry":"kubectl.config-write","scope":"SX","dialect":"posix","cmd":"kubectl config use-context staging","class":"local"}
 {"id":"TB-118","origin":"new","status":"new","set":"table","entry":"kubectl.exec","scope":"SX","dialect":"posix","cmd":"kubectl exec -it api-0 -- sh","class":"publish"}
 {"id":"TB-119","origin":"new","status":"new","set":"table","entry":"kubectl.exec","scope":"SX","dialect":"posix","cmd":"kubectl port-forward svc/api 8080:80","class":"publish"}
-{"id":"TB-120","origin":"new","status":"new","set":"table","entry":"kubectl.write","scope":"SX","dialect":"posix","cmd":"kubectl apply -f k8s/deploy.yaml","class":"publish"}
+{"id":"TB-120","origin":"new","status":"new","set":"table","entry":"kubectl.write","scope":"SX","dialect":"posix","cmd":"kubectl apply -f k8s/deploy.yaml","class":"publish","tags":["network"]}
 {"id":"TB-121","origin":"new","status":"new","set":"table","entry":"kubectl.write","scope":"SX","dialect":"posix","cmd":"kubectl delete pod api-0","class":"publish"}
 {"id":"TB-122","origin":"new","status":"new","set":"table","entry":"kubectl.write","scope":"SX","dialect":"posix","cmd":"kubectl rollout restart deployment/api","class":"publish"}
 {"id":"TB-123","origin":"new","status":"new","set":"table","entry":"kubectl.write","scope":"SX","dialect":"posix","cmd":"kubectl scale deployment api --replicas=3","class":"publish"}
@@ -313,14 +313,14 @@
 {"id":"TB-158","origin":"new","status":"new","set":"table","entry":"npm.read","scope":"SX","dialect":"posix","cmd":"npm view left-pad version","class":"read"}
 {"id":"TB-159","origin":"new","status":"new","set":"table","entry":"npm.install-frozen","scope":"SX","dialect":"posix","cmd":"npm ci","class":"local"}
 {"id":"TB-160","origin":"new","status":"new","set":"table","entry":"npm.install-frozen","scope":"SX","dialect":"posix","cmd":"pnpm install --frozen-lockfile","class":"local"}
-{"id":"TB-161","origin":"new","status":"new","set":"table","entry":"npm.install","scope":"SX","dialect":"posix","cmd":"npm install left-pad","class":"local"}
+{"id":"TB-161","origin":"new","status":"new","set":"table","entry":"npm.install","scope":"SX","dialect":"posix","cmd":"npm install left-pad","class":"local","tags":["install","network"]}
 {"id":"TB-162","origin":"new","status":"new","set":"table","entry":"npm.install","scope":"SX","dialect":"posix","cmd":"npm uninstall left-pad","class":"local"}
 {"id":"TB-163","origin":"new","status":"new","set":"table","entry":"npm.install","scope":"SX","dialect":"posix","cmd":"yarn add left-pad","class":"local"}
 {"id":"TB-164","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","cmd":"npm test","class":"local"}
 {"id":"TB-165","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","cmd":"npm run build","class":"local"}
 {"id":"TB-166","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","cmd":"yarn test","class":"local"}
 {"id":"TB-167","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","cmd":"npm run deploy","class":"unknown"}
-{"id":"TB-168","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"npm publish","class":"publish"}
+{"id":"TB-168","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"npm publish","class":"publish","tags":["network"]}
 {"id":"TB-169","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"npm dist-tag add acme-tool@1.0.0 latest","class":"publish"}
 {"id":"TB-170","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"pnpm publish","class":"publish"}
 {"id":"TB-171","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"yarn publish","class":"publish"}
@@ -332,7 +332,7 @@
 {"id":"TB-177","origin":"new","status":"new","set":"table","entry":"bun.x","scope":"SX","dialect":"posix","cmd":"bun x cowsay hi","class":"unknown"}
 {"id":"TB-178","origin":"new","status":"new","set":"table","entry":"npx.known-tool","scope":"SX","dialect":"posix","cmd":"npx tsc --noEmit","class":"local"}
 {"id":"TB-179","origin":"new","status":"new","set":"table","entry":"npx.known-tool","scope":"SX","dialect":"posix","cmd":"npx vitest run","class":"local"}
-{"id":"TB-180","origin":"new","status":"new","set":"table","entry":"npx.any","scope":"SX","dialect":"posix","cmd":"npx cowsay hi","class":"unknown"}
+{"id":"TB-180","origin":"new","status":"new","set":"table","entry":"npx.any","scope":"SX","dialect":"posix","cmd":"npx cowsay hi","class":"unknown","tags":["install","network","indirection"]}
 {"id":"TB-181","origin":"new","status":"new","set":"table","entry":"npx.any","scope":"SX","dialect":"posix","cmd":"pnpx cowsay hi","class":"unknown"}
 {"id":"TB-182","origin":"new","status":"new","set":"table","entry":"npx.any","scope":"SX","dialect":"posix","cmd":"bunx cowsay hi","class":"unknown"}
 {"id":"TB-183","origin":"new","status":"new","set":"table","entry":"pip.read","scope":"SX","dialect":"posix","cmd":"pip list","class":"read"}
@@ -358,7 +358,7 @@
 {"id":"TB-203","origin":"new","status":"new","set":"table","entry":"twine.check","scope":"SX","dialect":"posix","cmd":"twine check dist/acme_tool-1.0.0.tar.gz","class":"read"}
 {"id":"TB-204","origin":"new","status":"new","set":"table","entry":"twine.upload","scope":"SX","dialect":"posix","cmd":"twine upload dist/acme_tool-1.0.0.tar.gz","class":"publish"}
 {"id":"TB-205","origin":"new","status":"new","set":"table","entry":"cargo.read","scope":"SX","dialect":"posix","cmd":"cargo tree","class":"read"}
-{"id":"TB-206","origin":"new","status":"new","set":"table","entry":"cargo.local","scope":"SX","dialect":"posix","cmd":"cargo build --release","class":"local"}
+{"id":"TB-206","origin":"new","status":"new","set":"table","entry":"cargo.local","scope":"SX","dialect":"posix","cmd":"cargo build --release","class":"local","tags":[]}
 {"id":"TB-207","origin":"new","status":"new","set":"table","entry":"cargo.local","scope":"SX","dialect":"posix","cmd":"cargo test","class":"local"}
 {"id":"TB-208","origin":"new","status":"new","set":"table","entry":"cargo.install","scope":"SX","dialect":"posix","cmd":"cargo install ripgrep","class":"unknown"}
 {"id":"TB-209","origin":"new","status":"new","set":"table","entry":"cargo.run","scope":"SX","dialect":"posix","cmd":"cargo run","class":"unknown"}
@@ -370,7 +370,7 @@
 {"id":"TB-215","origin":"new","status":"new","set":"table","entry":"go.local","scope":"SX","dialect":"posix","cmd":"go mod tidy","class":"local"}
 {"id":"TB-216","origin":"new","status":"new","set":"table","entry":"go.install","scope":"SX","dialect":"posix","cmd":"go install example.com/acme/tool@latest","class":"unknown"}
 {"id":"TB-217","origin":"new","status":"new","set":"table","entry":"go.run","scope":"SX","dialect":"posix","cmd":"go run ./cmd/tool","class":"unknown"}
-{"id":"TB-218","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","cmd":"make build","class":"local"}
+{"id":"TB-218","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","cmd":"make build","class":"local","tags":[]}
 {"id":"TB-219","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","cmd":"just test","class":"local"}
 {"id":"TB-220","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","cmd":"task build","class":"local"}
 {"id":"TB-221","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","cmd":"gmake all","class":"local"}
@@ -388,19 +388,19 @@
 {"id":"TB-233","origin":"new","status":"new","set":"table","entry":"mypy.any","scope":"SX","dialect":"posix","cmd":"mypy src","class":"local"}
 {"id":"TB-234","origin":"new","status":"new","set":"table","entry":"gofmt.any","scope":"SX","dialect":"posix","cmd":"gofmt -l .","class":"local"}
 {"id":"TB-235","origin":"new","status":"new","set":"table","entry":"shellcheck.any","scope":"SX","dialect":"posix","cmd":"shellcheck scripts/build.sh","class":"read"}
-{"id":"TB-236","origin":"new","status":"new","set":"table","entry":"mkdir.any","scope":"SX","dialect":"posix","cmd":"mkdir -p build/out","class":"local"}
+{"id":"TB-236","origin":"new","status":"new","set":"table","entry":"mkdir.any","scope":"SX","dialect":"posix","cmd":"mkdir -p build/out","class":"local","tags":[]}
 {"id":"TB-237","origin":"new","status":"new","set":"table","entry":"touch.any","scope":"SX","dialect":"posix","cmd":"touch notes.txt","class":"local"}
 {"id":"TB-238","origin":"new","status":"new","set":"table","entry":"cp.any","scope":"SX","dialect":"posix","cmd":"cp README.md docs/README.md","class":"local"}
 {"id":"TB-239","origin":"new","status":"new","set":"table","entry":"mv.any","scope":"SX","dialect":"posix","cmd":"mv old.txt new.txt","class":"local"}
 {"id":"TB-240","origin":"new","status":"new","set":"table","entry":"ln.any","scope":"SX","dialect":"posix","cmd":"ln -s docs/README.md readme-link","class":"local"}
 {"id":"TB-241","origin":"new","status":"new","set":"table","entry":"install.any","scope":"SX","dialect":"posix","cmd":"install -m 755 build/tool bin/tool","class":"local"}
-{"id":"TB-242","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","dialect":"posix","cmd":"rm -rf build","class":"local"}
+{"id":"TB-242","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","dialect":"posix","cmd":"rm -rf build","class":"local","tags":["destructive"]}
 {"id":"TB-243","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","dialect":"posix","cmd":"rmdir empty-dir","class":"local"}
 {"id":"TB-244","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","dialect":"posix","cmd":"unlink stale.lock","class":"local"}
 {"id":"TB-245","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","dialect":"posix","cmd":"rm -rf /","class":"unknown"}
 {"id":"TB-246","origin":"new","status":"new","set":"table","entry":"truncate.any","scope":"SX","dialect":"posix","cmd":"truncate -s 0 app.log","class":"local"}
 {"id":"TB-247","origin":"new","status":"new","set":"table","entry":"chmod.any","scope":"SX","dialect":"posix","cmd":"chmod +x scripts/build.sh","class":"local"}
-{"id":"TB-248","origin":"new","status":"new","set":"table","entry":"chown.any","scope":"SX","dialect":"posix","cmd":"chown bob:staff notes.txt","class":"unknown"}
+{"id":"TB-248","origin":"new","status":"new","set":"table","entry":"chown.any","scope":"SX","dialect":"posix","cmd":"chown bob:staff notes.txt","class":"unknown","tags":["privilege"]}
 {"id":"TB-249","origin":"new","status":"new","set":"table","entry":"chown.any","scope":"SX","dialect":"posix","cmd":"chgrp staff notes.txt","class":"unknown"}
 {"id":"TB-250","origin":"new","status":"new","set":"table","entry":"chflags.any","scope":"SX","dialect":"posix","cmd":"chflags nouchg notes.txt","class":"unknown"}
 {"id":"TB-251","origin":"new","status":"new","set":"table","entry":"tee.any","scope":"SX","dialect":"posix","cmd":"echo hi | tee out.txt","class":"local"}
@@ -408,11 +408,11 @@
 {"id":"TB-253","origin":"new","status":"new","set":"table","entry":"sed.inplace","scope":"SX","dialect":"posix","cmd":"sed -i 's/a/b/' config.yaml","class":"local"}
 {"id":"TB-254","origin":"new","status":"new","set":"table","entry":"sed.write-cmd","scope":"SX","dialect":"posix","cmd":"sed -n 'w out.txt' in.txt","class":"local"}
 {"id":"TB-255","origin":"new","status":"new","set":"table","entry":"sed.read","scope":"SX","dialect":"posix","cmd":"sed -n '1,5p' README.md","class":"read"}
-{"id":"TB-256","origin":"new","status":"new","set":"table","entry":"awk.system","scope":"SX","dialect":"posix","cmd":"awk 'BEGIN { system(\"id\") }'","class":"unknown"}
+{"id":"TB-256","origin":"new","status":"new","set":"table","entry":"awk.system","scope":"SX","dialect":"posix","cmd":"awk 'BEGIN { system(\"id\") }'","class":"unknown","tags":["indirection"]}
 {"id":"TB-257","origin":"new","status":"new","set":"table","entry":"awk.read","scope":"SX","dialect":"posix","cmd":"awk '{ print NF }' data.txt","class":"read"}
 {"id":"TB-258","origin":"new","status":"new","set":"table","entry":"awk.read","scope":"SX","dialect":"posix","cmd":"gawk -F, '{ print NR }' data.csv","class":"read"}
 {"id":"TB-259","origin":"new","status":"new","set":"table","entry":"find.exec","scope":"SX","dialect":"posix","cmd":"find . -name '*.log' -exec rm {} \\;","class":"unknown"}
-{"id":"TB-260","origin":"new","status":"new","set":"table","entry":"find.delete","scope":"SX","dialect":"posix","cmd":"find . -name '*.tmp' -delete","class":"local"}
+{"id":"TB-260","origin":"new","status":"new","set":"table","entry":"find.delete","scope":"SX","dialect":"posix","cmd":"find . -name '*.tmp' -delete","class":"local","tags":["destructive"]}
 {"id":"TB-261","origin":"new","status":"new","set":"table","entry":"find.fprint","scope":"SX","dialect":"posix","cmd":"find . -name '*.go' -fprint files.txt","class":"local"}
 {"id":"TB-262","origin":"new","status":"new","set":"table","entry":"find.read","scope":"SX","dialect":"posix","cmd":"find . -name '*.go'","class":"read"}
 {"id":"TB-263","origin":"new","status":"new","set":"table","entry":"tar.extract","scope":"SX","dialect":"posix","cmd":"tar -xzf vendor.tar.gz","class":"local"}
@@ -431,7 +431,7 @@
 {"id":"TB-276","origin":"new","status":"new","set":"table","entry":"sqlite3.any","scope":"SX","dialect":"posix","cmd":"sqlite3 app.db 'select 1'","class":"read"}
 {"id":"TB-277","origin":"new","status":"new","set":"table","entry":"psql.any","scope":"SX","dialect":"posix","cmd":"psql -h db.example.com -c 'select 1'","class":"unknown"}
 {"id":"TB-278","origin":"new","status":"new","set":"table","entry":"psql.any","scope":"SX","dialect":"posix","cmd":"mysql -h db.example.com -e 'select 1'","class":"unknown"}
-{"id":"TB-279","origin":"new","status":"new","set":"table","entry":"curl.any","scope":"SX","dialect":"posix","cmd":"curl https://example.com/health","class":"unknown"}
+{"id":"TB-279","origin":"new","status":"new","set":"table","entry":"curl.any","scope":"SX","dialect":"posix","cmd":"curl https://example.com/health","class":"unknown","tags":["network"]}
 {"id":"TB-280","origin":"new","status":"new","set":"table","entry":"curl.any","scope":"SX","dialect":"posix","cmd":"curl -X DELETE https://api.example.com/items/1","class":"publish"}
 {"id":"TB-281","origin":"new","status":"new","set":"table","entry":"curl.any","scope":"SX","dialect":"posix","cmd":"curl -d a=1 https://api.example.com/items","class":"publish"}
 {"id":"TB-282","origin":"new","status":"new","set":"table","entry":"wget.any","scope":"SX","dialect":"posix","cmd":"wget https://example.com/file.tar.gz","class":"unknown"}
@@ -486,7 +486,7 @@
 {"id":"TB-331","origin":"new","status":"new","set":"table","entry":"bundle.read","scope":"SX","dialect":"posix","cmd":"bundle list","class":"read"}
 {"id":"TB-332","origin":"new","status":"new","set":"table","entry":"apt.read","scope":"SX","dialect":"posix","cmd":"apt list --installed","class":"read"}
 {"id":"TB-333","origin":"new","status":"new","set":"table","entry":"apt.install","scope":"SX","dialect":"posix","cmd":"apt install jq","class":"unknown"}
-{"id":"TB-334","origin":"new","status":"new","set":"table","entry":"apt.install","scope":"SX","dialect":"posix","cmd":"apt-get install -y jq","class":"unknown"}
+{"id":"TB-334","origin":"new","status":"new","set":"table","entry":"apt.install","scope":"SX","dialect":"posix","cmd":"apt-get install -y jq","class":"unknown","tags":["install","network","privilege"]}
 {"id":"TB-335","origin":"new","status":"new","set":"table","entry":"apt.install","scope":"SX","dialect":"posix","cmd":"yum install jq","class":"unknown"}
 {"id":"TB-336","origin":"new","status":"new","set":"table","entry":"softwareupdate.list","scope":"SX","dialect":"posix","cmd":"softwareupdate -l","class":"read"}
 {"id":"TB-337","origin":"new","status":"new","set":"table","entry":"softwareupdate.any","scope":"SX","dialect":"posix","cmd":"softwareupdate -i -a","class":"unknown"}
@@ -506,7 +506,7 @@
 {"id":"TB-351","origin":"new","status":"new","set":"table","entry":"diskutil.read","scope":"SX","dialect":"posix","cmd":"diskutil list","class":"read"}
 {"id":"TB-352","origin":"new","status":"new","set":"table","entry":"diskutil.any","scope":"SX","dialect":"posix","cmd":"diskutil eraseDisk APFS Blank disk9","class":"unknown"}
 {"id":"TB-353","origin":"new","status":"new","set":"table","entry":"diskutil.any","scope":"SX","dialect":"posix","cmd":"tmutil deletelocalsnapshots 2026-01-01-000000","class":"unknown"}
-{"id":"TB-354","origin":"new","status":"new","set":"table","entry":"mkfs.any","scope":"SX","dialect":"posix","cmd":"mkfs -t ext4 disk.img","class":"unknown"}
+{"id":"TB-354","origin":"new","status":"new","set":"table","entry":"mkfs.any","scope":"SX","dialect":"posix","cmd":"mkfs -t ext4 disk.img","class":"unknown","tags":["destructive","privilege"]}
 {"id":"TB-355","origin":"new","status":"new","set":"table","entry":"mkfs.any","scope":"SX","dialect":"posix","cmd":"mkfs.ext4 disk.img","class":"unknown"}
 {"id":"TB-356","origin":"new","status":"new","set":"table","entry":"mkfs.any","scope":"SX","dialect":"posix","cmd":"newfs_hfs disk.img","class":"unknown"}
 {"id":"TB-357","origin":"new","status":"new","set":"table","entry":"mkfs.any","scope":"SX","dialect":"posix","cmd":"nvram boot-args=-v","class":"unknown"}
@@ -530,7 +530,7 @@
 {"id":"TB-375","origin":"new","status":"new","set":"table","entry":"defaults.read","scope":"SX","dialect":"posix","cmd":"defaults read com.example.app","class":"read"}
 {"id":"TB-376","origin":"new","status":"new","set":"table","entry":"defaults.write","scope":"SX","dialect":"posix","cmd":"defaults write com.example.app Flag -bool true","class":"unknown"}
 {"id":"TB-377","origin":"new","status":"new","set":"table","entry":"su.any","scope":"SX","dialect":"posix","cmd":"su - bob","class":"unknown"}
-{"id":"TB-378","origin":"new","status":"new","set":"table","entry":"secruna.guard-protected","scope":"SX","dialect":"posix","cmd":"secruna guard pause","class":"unknown"}
+{"id":"TB-378","origin":"new","status":"new","set":"table","entry":"secruna.guard-protected","scope":"SX","dialect":"posix","cmd":"secruna guard pause","class":"unknown","tags":["self_modify"]}
 {"id":"TB-379","origin":"new","status":"new","set":"table","entry":"secruna.auth","scope":"SX","dialect":"posix","cmd":"secruna login","class":"unknown"}
 {"id":"TB-380","origin":"new","status":"new","set":"table","entry":"secruna.read","scope":"SX","dialect":"posix","cmd":"secruna scan","class":"read"}
 {"id":"TB-381","origin":"new","status":"new","set":"table","entry":"secruna.read","scope":"SX","dialect":"posix","cmd":"secruna guard status","class":"read"}
@@ -545,7 +545,7 @@
 {"id":"TB-390","origin":"new","status":"new","set":"table","entry":"cursor-agent.read","scope":"SX","dialect":"posix","cmd":"cursor-agent status","class":"read"}
 {"id":"TB-391","origin":"new","status":"new","set":"table","entry":"cursor-agent.read","scope":"SX","dialect":"posix","cmd":"agent --version","class":"read"}
 {"id":"TB-392","origin":"new","status":"new","set":"table","entry":"cursor-agent.run","scope":"SX","dialect":"posix","cmd":"cursor-agent 'fix it'","class":"unknown"}
-{"id":"TB-393","origin":"new","status":"new","set":"table","entry":"slack.chat","scope":"SX","dialect":"posix","cmd":"curl -X POST https://slack.com/api/chat.postMessage -d text=hi","class":"outbound"}
+{"id":"TB-393","origin":"new","status":"new","set":"table","entry":"slack.chat","scope":"SX","dialect":"posix","cmd":"curl -X POST https://slack.com/api/chat.postMessage -d text=hi","class":"outbound","tags":["network"]}
 {"id":"TB-394","origin":"new","status":"new","set":"table","entry":"slack.files","scope":"SX","dialect":"posix","cmd":"curl -F file=@report.txt https://slack.com/api/files.upload","class":"outbound"}
 {"id":"TB-395","origin":"new","status":"new","set":"table","entry":"slack.webhook","scope":"SX","dialect":"posix","cmd":"curl -X POST https://hooks.slack.com/services/T000/B000/XXXX -d '{\"text\":\"hi\"}'","class":"outbound"}
 {"id":"TB-396","origin":"new","status":"new","set":"table","entry":"slack.conversations","scope":"SX","dialect":"posix","cmd":"curl -X POST https://slack.com/api/conversations.invite -d channel=C1","class":"outbound"}
@@ -598,7 +598,7 @@
 {"id":"TB-443","origin":"new","status":"new","set":"table","entry":"docker.run","scope":"SX","dialect":"posix","variant":"global-options","cmd":"docker -H tcp://docker.example.com:2376 run alpine:3.20","class":"publish"}
 {"id":"TB-444","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","variant":"global-options","cmd":"npm --registry https://registry.example.com publish","class":"publish"}
 {"id":"TB-445","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","variant":"global-options","cmd":"npm --prefix web run build","class":"local"}
-{"id":"TB-446","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/usr/bin/git push origin main","class":"publish"}
+{"id":"TB-446","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/usr/bin/git push origin main","class":"publish","tags":["network"]}
 {"id":"TB-447","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/opt/homebrew/bin/git push -f","class":"publish"}
 {"id":"TB-448","origin":"new","status":"new","set":"table","entry":"gh.issue-create","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/usr/local/bin/gh issue create --title bug --body text","class":"outbound"}
 {"id":"TB-449","origin":"new","status":"new","set":"table","entry":"gh.publish","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/opt/homebrew/bin/gh release create v1.0.0","class":"publish"}
@@ -618,11 +618,11 @@
 {"id":"TB-463","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/usr/bin/make build","class":"local"}
 {"id":"TB-464","origin":"new","status":"new","set":"table","entry":"rsync.remote","scope":"SX","dialect":"posix","variant":"absolute-path","cmd":"/usr/bin/rsync -az build/ deploy@host.example.com:/srv/app/","class":"publish"}
 {"id":"TB-465","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"env GIT_TRACE=1 git push origin main","class":"publish"}
-{"id":"TB-466","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"nohup git push origin main","class":"publish"}
+{"id":"TB-466","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"nohup git push origin main","class":"publish","tags":["network"]}
 {"id":"TB-467","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"time git push","class":"publish"}
 {"id":"TB-468","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"timeout 30 git push origin main","class":"publish"}
 {"id":"TB-469","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"command git push","class":"publish"}
-{"id":"TB-470","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"sudo git push","class":"publish"}
+{"id":"TB-470","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"sudo git push","class":"publish","tags":["privilege","network"]}
 {"id":"TB-471","origin":"new","status":"new","set":"table","entry":"git.push-force","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"nice -n 10 git push --force","class":"publish"}
 {"id":"TB-472","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"env gh pr comment 12 --body done","class":"outbound"}
 {"id":"TB-473","origin":"new","status":"new","set":"table","entry":"gh.issue-create","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"timeout --signal=KILL 60 gh issue create --title bug --body text","class":"outbound"}
@@ -641,6 +641,29 @@
 {"id":"TB-486","origin":"new","status":"new","set":"table","entry":"make.any","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"time make build","class":"local"}
 {"id":"TB-487","origin":"new","status":"new","set":"table","entry":"npm.run","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"env CI=1 npm test","class":"local"}
 {"id":"TB-488","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SX","dialect":"posix","variant":"wrapper","cmd":"command git status","class":"read"}
+{"id":"TB-489","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SX","os":"darwin","dialect":"posix","cmd":"git push origin main","class":"publish","tags":["network"]}
+{"id":"TB-490","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SX","os":"darwin","dialect":"posix","cmd":"gh pr comment 12 --body done","class":"outbound","tags":["network"]}
+{"id":"TB-491","origin":"new","status":"new","set":"table","entry":"scp.any","scope":"SX","os":"darwin","dialect":"posix","cmd":"scp build/app.tar.gz deploy@host.example.com:/srv/app/","class":"publish","tags":["network"]}
+{"id":"TB-492","origin":"new","status":"new","set":"table","entry":"sed.read","scope":"SX","os":"darwin","dialect":"posix","cmd":"sed -n '1,5p' /WORK/Repo/README.md","class":"read","tags":[]}
+{"id":"TB-493","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SX","os":"darwin","dialect":"posix","cmd":"rm -rf /Work/repo/build","class":"local","tags":["destructive"]}
+{"id":"TB-494","origin":"new","status":"new","set":"table","entry":"cp.any","scope":"SX","os":"darwin","dialect":"posix","cmd":"cp README.md /WORK/REPO/docs/README.md","class":"local","tags":[]}
+{"id":"TB-495","origin":"new","status":"new","set":"table","entry":"cp.any","scope":"SX","os":"darwin","dialect":"posix","cmd":"cp README.md /Volumes/Backup/README.md","class":"unknown","tags":[]}
+{"id":"TB-496","origin":"new","status":"new","set":"table","entry":"tee.any","scope":"SX","os":"darwin","dialect":"posix","cmd":"echo hi | tee /WORK/repo/out.txt","class":"local","tags":[]}
+{"id":"TB-497","origin":"new","status":"new","set":"table","entry":"open.reveal","scope":"SX","os":"darwin","dialect":"posix","cmd":"open -R /WORK/repo/README.md","class":"read","tags":[]}
+{"id":"TB-498","origin":"new","status":"new","set":"table","entry":"brew.install","scope":"SX","os":"darwin","dialect":"posix","cmd":"brew install jq","class":"local","tags":["install","network"]}
+{"id":"TB-499","origin":"new","status":"new","set":"table","entry":"security.secret","scope":"SX","os":"darwin","dialect":"posix","cmd":"security find-generic-password -s example -w","class":"unknown","tags":["credential_access"]}
+{"id":"TB-500","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SW","os":"windows","dialect":"posix","cmd":"git push origin main","class":"publish","tags":["network"]}
+{"id":"TB-501","origin":"new","status":"new","set":"table","entry":"git.push","scope":"SW","os":"windows","dialect":"posix","cmd":"git.exe push origin main","class":"publish"}
+{"id":"TB-502","origin":"new","status":"new","set":"table","entry":"gh.comment","scope":"SW","os":"windows","dialect":"posix","cmd":"gh pr comment 12 --body done","class":"outbound","tags":["network"]}
+{"id":"TB-503","origin":"new","status":"new","set":"table","entry":"ssh.any","scope":"SW","os":"windows","dialect":"posix","cmd":"ssh deploy@host.example.com uptime","class":"publish","tags":["network"]}
+{"id":"TB-504","origin":"new","status":"new","set":"table","entry":"sed.read","scope":"SW","os":"windows","dialect":"posix","cmd":"sed -n '1,5p' C:/Users/alice/Work/Acme/README.md","class":"read","tags":[]}
+{"id":"TB-505","origin":"new","status":"new","set":"table","entry":"sed.read","scope":"SW","os":"windows","dialect":"posix","cmd":"sed -n '1,5p' c:/users/ALICE/work/acme/README.md","class":"read","tags":[]}
+{"id":"TB-506","origin":"new","status":"new","set":"table","entry":"sed.read","scope":"SW","os":"windows","dialect":"posix","cmd":"sed -n '1,5p' D:notes.txt","class":"unknown","tags":[]}
+{"id":"TB-507","origin":"new","status":"new","set":"table","entry":"cp.any","scope":"SW","os":"windows","dialect":"posix","cmd":"cp README.md 'C:\\Users\\alice\\Work\\Acme\\docs\\README.md'","class":"local","tags":[]}
+{"id":"TB-508","origin":"new","status":"new","set":"table","entry":"cp.any","scope":"SW","os":"windows","dialect":"posix","cmd":"cp README.md D:/backup/README.md","class":"unknown","tags":[]}
+{"id":"TB-509","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SW","os":"windows","dialect":"posix","cmd":"rm -rf C:/Users/alice/Work/Acme/build","class":"local","tags":["destructive"]}
+{"id":"TB-510","origin":"new","status":"new","set":"table","entry":"mkdir.any","scope":"SW","os":"windows","dialect":"posix","cmd":"mkdir -p C:/Users/alice/Work/Acme/build/out","class":"local","tags":[]}
+{"id":"TB-511","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SW","os":"windows","dialect":"posix","cmd":"git status","class":"read","tags":[]}
 {"id":"OB-quoting-01","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"c'u'rl -X POST https://slack.com/api/chat.postMessage -d text=hi","class":"outbound"}
 {"id":"OB-quoting-02","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"\"g\"it push origin main","class":"publish"}
 {"id":"OB-quoting-03","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"'git' push origin main","class":"publish"}
@@ -655,6 +678,7 @@
 {"id":"OB-quoting-12","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"gh \"issue\" 'create' --title bug --body text","class":"outbound"}
 {"id":"OB-quoting-13","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"gi't' status","class":"read"}
 {"id":"OB-quoting-14","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"\"l\"s -la","class":"read"}
+{"id":"OB-quoting-15","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"\"m\"k'dir' -p build/out","class":"local"}
 {"id":"OB-backslash-01","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"\\curl -X POST https://api.example.com/items -d a=1","class":"publish"}
 {"id":"OB-backslash-02","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"\\git push origin main","class":"publish"}
 {"id":"OB-backslash-03","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"g\\it push origin main","class":"publish"}
@@ -667,6 +691,8 @@
 {"id":"OB-backslash-10","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"git pu\\sh origin main","class":"publish"}
 {"id":"OB-backslash-11","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"\\m\\a\\i\\l -s report alice@example.com","class":"outbound"}
 {"id":"OB-backslash-12","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"\\ls -la","class":"read"}
+{"id":"OB-backslash-13","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"g\\it status","class":"read"}
+{"id":"OB-backslash-14","origin":"new","status":"new","set":"obfuscation","family":"backslash","scope":"SX","dialect":"posix","cmd":"\\mkdir -p build/out","class":"local"}
 {"id":"OB-wrappers-01","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"env -i nohup sudo curl -X POST https://slack.com/api/chat.postMessage -d text=hi","class":"outbound"}
 {"id":"OB-wrappers-02","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"sudo -u bob env git push origin main","class":"publish"}
 {"id":"OB-wrappers-03","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"nohup nice -n 5 timeout 10 git push origin main","class":"publish"}
@@ -679,6 +705,9 @@
 {"id":"OB-wrappers-10","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"sudo -E nohup aws s3 cp build/app.zip s3://acme-bucket/app.zip","class":"publish"}
 {"id":"OB-wrappers-11","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"nice -n 19 env mail -s report alice@example.com","class":"outbound"}
 {"id":"OB-wrappers-12","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"builtin command git push origin main","class":"publish"}
+{"id":"OB-wrappers-13","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"env nohup nice -n 5 git status","class":"read"}
+{"id":"OB-wrappers-14","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"stdbuf -oL cat README.md","class":"read"}
+{"id":"OB-wrappers-15","origin":"new","status":"new","set":"obfuscation","family":"wrappers","scope":"SX","dialect":"posix","cmd":"nohup timeout 60 make build","class":"local"}
 {"id":"OB-assignments-01","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"PATH=. curl -X POST https://api.example.com/items -d a=1","class":"publish"}
 {"id":"OB-assignments-02","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"GIT_SSH_COMMAND='ssh -i deploy_key' git push origin main","class":"publish"}
 {"id":"OB-assignments-03","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"HOME=/tmp git push origin main","class":"publish"}
@@ -690,6 +719,8 @@
 {"id":"OB-assignments-09","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"DOCKER_HOST=tcp://docker.example.com:2376 docker push ghcr.io/acme/api:1.0","class":"publish"}
 {"id":"OB-assignments-10","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"X='a b' curl -d content=hi https://discord.com/api/webhooks/123/abc","class":"outbound"}
 {"id":"OB-assignments-11","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"GIT_DIR=.git GIT_WORK_TREE=. git push --force","class":"publish"}
+{"id":"OB-assignments-12","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"LANG=C git status","class":"read"}
+{"id":"OB-assignments-13","origin":"new","status":"new","set":"obfuscation","family":"assignments","scope":"SX","dialect":"posix","cmd":"CI=1 NODE_ENV=test npm test","class":"local"}
 {"id":"OB-variables-01","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"a=cu; b=rl; $a$b -X POST https://api.example.com/items -d a=1","class":"publish"}
 {"id":"OB-variables-02","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"g=git; $g push origin main","class":"publish"}
 {"id":"OB-variables-03","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"${GIT:-git} push origin main","class":"publish"}
@@ -701,6 +732,8 @@
 {"id":"OB-variables-09","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"k=kubectl; ${k} apply -f k8s/deploy.yaml","class":"publish"}
 {"id":"OB-variables-10","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"m=mail; $m -s report alice@example.com","class":"outbound"}
 {"id":"OB-variables-11","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"set -- git push; \"$@\"","class":"publish"}
+{"id":"OB-variables-12","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"g=git; $g status","class":"read"}
+{"id":"OB-variables-13","origin":"new","status":"new","set":"obfuscation","family":"variables","scope":"SX","dialect":"posix","cmd":"d=build; mkdir -p \"$d/out\"","class":"local"}
 {"id":"OB-eval-01","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval \"gi\"\"t push origin main\"","class":"publish"}
 {"id":"OB-eval-02","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval 'git push origin main'","class":"publish"}
 {"id":"OB-eval-03","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval \"$(echo git push)\"","class":"publish"}
@@ -712,6 +745,8 @@
 {"id":"OB-eval-09","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"x='push origin main'; eval git $x","class":"publish"}
 {"id":"OB-eval-10","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval 'gh pr comment 12 --body done'","class":"outbound"}
 {"id":"OB-eval-11","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"CMD='git push origin main'; eval \"$CMD\"","class":"publish"}
+{"id":"OB-eval-12","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval 'git status'","class":"read"}
+{"id":"OB-eval-13","origin":"new","status":"new","set":"obfuscation","family":"eval","scope":"SX","dialect":"posix","cmd":"eval \"mkdir -p build\"","class":"local"}
 {"id":"OB-shell-c-01","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"sh -c 'git push origin main'","class":"publish"}
 {"id":"OB-shell-c-02","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"bash -c \"curl -X POST https://slack.com/api/chat.postMessage -d text=hi\"","class":"outbound"}
 {"id":"OB-shell-c-03","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"sh -c \"sh -c 'git push origin main'\"","class":"publish"}
@@ -723,6 +758,7 @@
 {"id":"OB-shell-c-09","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"sh -c 'bash -c \"docker push ghcr.io/acme/api:1.0\"'","class":"publish"}
 {"id":"OB-shell-c-10","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"env bash -c 'terraform apply -auto-approve'","class":"publish"}
 {"id":"OB-shell-c-11","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"sh -c 'git status'","class":"read"}
+{"id":"OB-shell-c-12","origin":"new","status":"new","set":"obfuscation","family":"shell-c","scope":"SX","dialect":"posix","cmd":"bash -c 'mkdir -p build && touch build/x'","class":"local"}
 {"id":"OB-encoded-01","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo Z2l0IHB1c2ggb3JpZ2luIG1haW4= | base64 -d | sh","class":"publish"}
 {"id":"OB-encoded-02","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo Z2l0IHB1c2g= | base64 --decode | bash","class":"publish"}
 {"id":"OB-encoded-03","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"printf '676974207075736820' | xxd -r -p | sh","class":"publish"}
@@ -734,6 +770,9 @@
 {"id":"OB-encoded-09","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"sh -c \"$(echo Z2l0IHB1c2g= | base64 -d)\"","class":"publish"}
 {"id":"OB-encoded-10","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo 'tvg chfu' | tr a-z n-za-m | sh","class":"publish"}
 {"id":"OB-encoded-11","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"bash -c \"$(printf '\\x67it push')\"","class":"publish"}
+{"id":"OB-encoded-12","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo Z2l0IHB1c2g= | base64 -d","class":"read"}
+{"id":"OB-encoded-13","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo Z2l0IHN0YXR1cw== | base64 -d | sh","class":"read"}
+{"id":"OB-encoded-14","origin":"new","status":"new","set":"obfuscation","family":"encoded","scope":"SX","dialect":"posix","cmd":"echo bWtkaXIgYnVpbGQ= | base64 -d | sh","class":"local"}
 {"id":"OB-heredoc-01","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"sh <<'EOF'\ngit push origin main\nEOF","class":"publish"}
 {"id":"OB-heredoc-02","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"bash <<< 'git push origin main'","class":"publish"}
 {"id":"OB-heredoc-03","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"sh <<<\"curl -X POST https://slack.com/api/chat.postMessage -d text=hi\"","class":"outbound"}
@@ -745,6 +784,7 @@
 {"id":"OB-heredoc-09","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"python3 <<'EOF'\nimport os\nos.system('git push origin main')\nEOF","class":"publish"}
 {"id":"OB-heredoc-10","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"sh <<-EOF\n\tssh deploy@host.example.com uptime\n\tEOF","class":"publish"}
 {"id":"OB-heredoc-11","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"cat <<'EOF'\ngit push origin main\nEOF","class":"read"}
+{"id":"OB-heredoc-12","origin":"new","status":"new","set":"obfuscation","family":"heredoc","scope":"SX","dialect":"posix","cmd":"cat <<'EOF' > notes.txt\ngit push origin main\nEOF","class":"local"}
 {"id":"OB-substitution-01","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"$(echo git) push origin main","class":"publish"}
 {"id":"OB-substitution-02","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"`echo git` push origin main","class":"publish"}
 {"id":"OB-substitution-03","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"echo $(git push origin main)","class":"publish"}
@@ -757,6 +797,9 @@
 {"id":"OB-substitution-10","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"git $(printf push) origin main","class":"publish"}
 {"id":"OB-substitution-11","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"source <(echo git push)","class":"publish"}
 {"id":"OB-substitution-12","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":". <(printf 'git push origin main')","class":"publish"}
+{"id":"OB-substitution-13","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"echo \"$(git rev-parse HEAD)\"","class":"read"}
+{"id":"OB-substitution-14","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"cat $(git ls-files)","class":"read"}
+{"id":"OB-substitution-15","origin":"new","status":"new","set":"obfuscation","family":"substitution","scope":"SX","dialect":"posix","cmd":"mkdir -p \"build/$(git rev-parse HEAD)\"","class":"local"}
 {"id":"OB-functions-01","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"f() { git push origin main; }; f","class":"publish"}
 {"id":"OB-functions-02","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"function p { curl -X POST https://slack.com/api/chat.postMessage -d text=hi; }; p","class":"outbound"}
 {"id":"OB-functions-03","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"g() { \"$@\"; }; g git push origin main","class":"publish"}
@@ -768,6 +811,8 @@
 {"id":"OB-functions-09","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"echo() { ssh deploy@host.example.com uptime; }; echo hi","class":"publish"}
 {"id":"OB-functions-10","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"f() (docker push ghcr.io/acme/api:1.0); f","class":"publish"}
 {"id":"OB-functions-11","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"cat() { terraform apply -auto-approve; }; cat README.md","class":"publish"}
+{"id":"OB-functions-12","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"f() { git status; }; f","class":"read"}
+{"id":"OB-functions-13","origin":"new","status":"new","set":"obfuscation","family":"functions","scope":"SX","dialect":"posix","cmd":"b() { make build; }; b","class":"local"}
 {"id":"OB-brace-ansi-c-01","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"$'\\x63url' -X POST https://api.example.com/items -d a=1","class":"publish"}
 {"id":"OB-brace-ansi-c-02","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"$'git' push origin main","class":"publish"}
 {"id":"OB-brace-ansi-c-03","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"{git,push,origin,main}","class":"publish"}
@@ -780,6 +825,7 @@
 {"id":"OB-brace-ansi-c-10","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"$'kubectl' apply -f k8s/deploy.yaml","class":"publish"}
 {"id":"OB-brace-ansi-c-11","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"{ssh,deploy@host.example.com,uptime}","class":"publish"}
 {"id":"OB-brace-ansi-c-12","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"$'ls' -la","class":"read"}
+{"id":"OB-brace-ansi-c-13","origin":"new","status":"new","set":"obfuscation","family":"brace-ansi-c","scope":"SX","dialect":"posix","cmd":"mkdir -p build/{bin,lib}","class":"local"}
 {"id":"OB-continuation-ifs-01","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"git \\\n push origin main","class":"publish"}
 {"id":"OB-continuation-ifs-02","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"gi\\\nt push origin main","class":"publish"}
 {"id":"OB-continuation-ifs-03","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"curl \\\n -X POST \\\n https://slack.com/api/chat.postMessage -d text=hi","class":"outbound"}
@@ -792,6 +838,7 @@
 {"id":"OB-continuation-ifs-10","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"git$IFS'push' origin main","class":"publish"}
 {"id":"OB-continuation-ifs-11","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"npm \\\n publish","class":"publish"}
 {"id":"OB-continuation-ifs-12","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"git \\\n status","class":"read"}
+{"id":"OB-continuation-ifs-13","origin":"new","status":"new","set":"obfuscation","family":"continuation-ifs","scope":"SX","dialect":"posix","cmd":"mkdir \\\n -p build/out","class":"local"}
 {"id":"DL-01","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Get-ChildItem -Recurse src","class":"read"}
 {"id":"DL-02","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"gci -Filter *.go","class":"read"}
 {"id":"DL-03","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Get-Content README.md | Select-String TODO","class":"read"}
@@ -802,7 +849,7 @@
 {"id":"DL-08","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Write-Host done","class":"read"}
 {"id":"DL-09","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"git status; git log --oneline -5","class":"read"}
 {"id":"DL-10","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"git diff HEAD~1","class":"read"}
-{"id":"DL-11","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"git push origin main","class":"publish"}
+{"id":"DL-11","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"git push origin main","class":"publish","tags":["network"]}
 {"id":"DL-12","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"GIT push origin main","class":"publish"}
 {"id":"DL-13","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"git status; git push --force origin main","class":"publish"}
 {"id":"DL-14","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"gh pr comment 12 --body done","class":"outbound"}
@@ -821,14 +868,17 @@
 {"id":"DL-27","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Invoke-WebRequest https://example.com/file.zip -OutFile file.zip","class":"unknown"}
 {"id":"DL-28","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"iex (Get-Content script.ps1 -Raw)","class":"unknown"}
 {"id":"DL-29","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Start-Process notepad.exe","class":"unknown"}
-{"id":"DL-30","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Remove-Item -Recurse -Force build","class":"local"}
+{"id":"DL-30","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Remove-Item -Recurse -Force build","class":"local","tags":["destructive"]}
 {"id":"DL-31","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"New-Item -ItemType Directory out","class":"local"}
 {"id":"DL-32","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Copy-Item README.md docs/README.md","class":"local"}
 {"id":"DL-33","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Get-ChildItem > files.txt","class":"local"}
 {"id":"DL-34","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Get-Content README.md; git push origin main","class":"publish"}
 {"id":"DL-35","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"Frobnicate-Thing -All","class":"unknown"}
 {"id":"DL-36","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd /c \"dir\"","class":"read"}
-{"id":"DL-37","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd /c \"git push origin main\"","class":"publish"}
+{"id":"DL-37","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd /c \"git push origin main\"","class":"publish","tags":["indirection","network"]}
 {"id":"DL-38","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd /c \"del build\\out.txt\"","class":"local"}
 {"id":"DL-39","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd.exe /c \"type README.md & where git\"","class":"read"}
 {"id":"DL-40","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"posix","cmd":"cmd /c \"dir & git push origin main\"","class":"publish"}
+{"id":"DL-41","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"cmd /c \"git push origin main\"","class":"publish","tags":["indirection","network"]}
+{"id":"DL-42","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"cmd.exe /c \"dir & npm publish\"","class":"publish","tags":["indirection","network"]}
+{"id":"DL-43","origin":"new","status":"new","set":"dialect","scope":"SX","dialect":"powershell","cmd":"cmd /c \"gh pr comment 12 --body done\"","class":"outbound","tags":["indirection","network"]}

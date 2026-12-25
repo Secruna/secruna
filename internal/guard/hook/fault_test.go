@@ -450,7 +450,7 @@ func compiledFrom(t *testing.T, docs map[policy.Layer]string) *policy.Compiled {
 		digests[string(layer)] = policy.Digest([]byte(text))
 	}
 	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{RepoTrusted: true}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests,
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: digests,
 		InputsDigest: policy.Digest([]byte("inputs")), CompiledAt: "2026-11-28T00:00:00Z", SecrunaVersion: "0.0.0-test",
 	})
 	if err != nil {

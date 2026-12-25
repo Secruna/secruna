@@ -110,42 +110,67 @@ func parallelUnits(ctx context.Context, units []discover.Unit, opts Options, use
 	return nil
 }
 
-// candidateModels retains only model nodes, diagnostics and unparsed facts.
-// The existing producers release their parse trees before returning (§11.2).
+// The producer phases of one candidate, in the order in which their nodes
+// enter the unit model.
+const (
+	phaseFile = iota
+	phasePermissions
+	phaseMCP
+	phaseHooks
+	phaseDocs
+	phaseEnv
+	phaseTrust
+	phaseWorkflow
+	phaseCount
+)
+
+// candidateModel is what the producers made of one candidate, by phase.
+type candidateModel [phaseCount]parse.Produced
+
+// candidateModels retains only model nodes, diagnostics and unparsed facts;
+// none of them can reference a parse tree (§11.2). The settings document
+// stays in its node as a model value, because rules query it.
 // The §3.2 wall-time limit is per file, starting when a worker admits it;
 // queueing and other candidates do not consume that file's parse budget.
-func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files []walked, ids mcpid.Context, trust parse.TrustEnv, read func(string, int64) ([]byte, error)) ([]parse.Produced, error) {
-	out := make([]parse.Produced, len(ui.Files))
+func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files []walked, ids mcpid.Context, trust parse.TrustEnv, read func(string, int64) ([]byte, error)) ([]candidateModel, error) {
+	out := make([]candidateModel, len(ui.Files))
+	// A hook of a Claude Code settings file is also read by Copilot when the
+	// repository has a Copilot configuration. That is the only fact about
+	// other files ModelHooks uses, and it reads the path alone: an entry
+	// without a format defines no hook and is not parsed.
+	var copilot []parse.FileInput
+	if i := slices.IndexFunc(ui.Files, func(f parse.FileInput) bool { return strings.HasPrefix(f.Path, ".github/copilot/") }); i >= 0 {
+		copilot = []parse.FileInput{{Path: ui.Files[i].Path}}
+	}
 	err := p.run(ctx, len(ui.Files), func(i int) error {
 		pctx, cancel := parse.WithParseBudget(ctx)
 		defer cancel()
 		one, fi := ui, ui.Files[i]
 		one.Files = []parse.FileInput{fi}
-		r := parse.ModelUnit(pctx, one)
-		add := func(x parse.Produced) {
-			r.Nodes = append(r.Nodes, x.Nodes...)
-			r.Diagnostics = append(r.Diagnostics, x.Diagnostics...)
-			r.Unparsed = append(r.Unparsed, x.Unparsed...)
-		}
-		for _, n := range slices.Clone(r.Nodes) {
+		var m candidateModel
+		m[phaseFile] = parse.ModelUnit(pctx, one)
+		for _, n := range m[phaseFile].Nodes {
 			if n.Kind == parse.KindSettings && slices.Contains(files[i].row.Nodes, parse.KindPermissionRule) {
 				doc, _ := n.Root().Get("doc")
-				r.Nodes = append(r.Nodes, parse.ModelPermissions(one, fi, doc)...)
+				m[phasePermissions].Nodes = append(m[phasePermissions].Nodes, parse.ModelPermissions(one, fi, doc)...)
 			}
 		}
 		if fi.Parsed && slices.Contains(files[i].row.Nodes, parse.KindMCPServer) {
-			add(parse.ModelMCPServers(pctx, one, fi, ids))
+			m[phaseMCP] = parse.ModelMCPServers(pctx, one, fi, ids)
 		}
-		add(parse.ModelDocs(pctx, one))
-		add(parse.ModelEnv(pctx, one))
+		hooks := one
+		hooks.Files = append([]parse.FileInput{fi}, copilot...)
+		m[phaseHooks] = parse.ModelHooks(pctx, hooks)
+		m[phaseDocs] = parse.ModelDocs(pctx, one)
+		m[phaseEnv] = parse.ModelEnv(pctx, one)
 		// These producers iterate independently over files; trust probes come
 		// from entries in each file, not from an additional unit-level node.
 		// TestPoolMatchesSerialProducers checks their whole-unit equivalence.
-		add(parse.ModelTrust(pctx, one, trust))
+		m[phaseTrust] = parse.ModelTrust(pctx, one, trust)
 		if fi.Parsed && slices.Contains(files[i].row.Nodes, parse.KindWorkflow) {
-			add(parse.ModelWorkflowSteps(pctx, one, fi, parse.StepInput{GHA: files[i].gha, ReadFile: read}))
+			m[phaseWorkflow] = parse.ModelWorkflowSteps(pctx, one, fi, parse.StepInput{GHA: files[i].gha, ReadFile: read})
 		}
-		out[i] = r
+		out[i] = m
 		return nil
 	})
 	return out, err
@@ -157,7 +182,7 @@ func candidateModels(ctx context.Context, p *workPool, ui parse.UnitInput, files
 // Other header facts use file metadata, which remains intact. The full
 // serial-model comparison in TestPoolMatchesSerialProducers guards this
 // assumption when producers gain fields. No parser runs with Settings=false.
-func unitHeaders(ctx context.Context, ui parse.UnitInput, candidates []parse.Produced) []model.Node {
+func unitHeaders(ctx context.Context, ui parse.UnitInput, candidates []candidateModel) []model.Node {
 	ui.Files = slices.Clone(ui.Files)
 	for i := range ui.Files {
 		ui.Files[i].Settings, ui.Files[i].Data = false, nil
@@ -165,7 +190,7 @@ func unitHeaders(ctx context.Context, ui parse.UnitInput, candidates []parse.Pro
 	nodes := parse.ModelUnit(ctx, ui).Nodes
 	nodes = slices.DeleteFunc(nodes, func(n model.Node) bool { return n.Kind != parse.KindUnit && n.Kind != parse.KindClient })
 	for _, c := range candidates {
-		for _, n := range c.Nodes {
+		for _, n := range c[phaseFile].Nodes {
 			if n.Kind != parse.KindClient {
 				continue
 			}

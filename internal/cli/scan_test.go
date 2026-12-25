@@ -673,7 +673,7 @@ func TestScanSARIF(t *testing.T) {
 		}
 	})
 
-	t.Run("write failure after split removes the split files", func(t *testing.T) {
+	t.Run("write failure after split removes the split files and directory", func(t *testing.T) {
 		dir := filepath.Join(work, "split-fail")
 
 		got := runBinary(t, bin, work, "scan", repo, "--output", "sarif", "--sarif-split", dir,
@@ -682,9 +682,8 @@ func TestScanSARIF(t *testing.T) {
 			t.Fatalf("exit code = %d, stdout %q; want 3 and nothing on stdout; stderr:\n%s", got.code, got.stdout, got.stderr)
 		}
 
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("split dir after a failed run: %d entries, err %v; want an empty directory", len(entries), err)
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("split dir after a failed run: err %v; want no directory, as before the run", err)
 		}
 	})
 
@@ -761,24 +760,29 @@ func TestScanExitCodes(t *testing.T) {
 		args   []string
 		code   int
 		result bool
+		stderr string // the reason on stderr
 	}{
-		{"0 completed, no finding counts", []string{"scan", tr.clean, "--output", "json"}, 0, true},
-		{"0 finding below fail-on", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "critical"}, 0, true},
-		{"0 fail-on none", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "none"}, 0, true},
-		{"1 finding counts for fail-on", []string{"scan", tr.skeleton, "--output", "json"}, 1, true},
-		{"2 usage error", []string{"scan", tr.skeleton, "--scope", "galaxy"}, 2, false},
-		{"2 invalid scan configuration", []string{"scan", tr.skeleton, "--output", "json", "--config", filepath.Join(tr.work, "bad.yaml")}, 2, false},
-		{"2 invalid repository configuration", []string{"scan", tr.badConfig, "--output", "json"}, 2, false},
-		{"2 unreadable baseline", []string{"scan", tr.skeleton, "--output", "json", "--baseline", filepath.Join(tr.work, "absent.json")}, 2, false},
-		{"2 strict with an error diagnostic", []string{"scan", tr.broken, "--output", "json", "--strict"}, 2, true},
-		{"3 output write failure", []string{"scan", tr.clean, "--output", "json=" + missing}, 3, false},
-		{"highest wins: 2 over 1 (strict, finding, error diagnostic)", []string{"scan", tr.skeleton, tr.broken, "--output", "json", "--strict"}, 2, true},
-		{"highest wins: 2 over 1 (strict, finding, error diagnostic in the user unit)", []string{"scan", tr.skeleton, "--scope", "all", "--output", "json", "--strict"}, 2, true},
-		{"highest wins: 3 over 2 and 1", []string{"scan", tr.skeleton, tr.broken, "--strict", "--output", "json=" + missing}, 3, false},
+		{"0 completed, no finding counts", []string{"scan", tr.clean, "--output", "json"}, 0, true, ""},
+		{"0 finding below fail-on", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "critical"}, 0, true, ""},
+		{"0 fail-on none", []string{"scan", tr.skeleton, "--output", "json", "--fail-on", "none"}, 0, true, ""},
+		{"1 finding counts for fail-on", []string{"scan", tr.skeleton, "--output", "json"}, 1, true, ""},
+		{"2 usage error", []string{"scan", tr.skeleton, "--scope", "galaxy"}, 2, false, "--scope takes"},
+		{"2 invalid scan configuration", []string{"scan", tr.skeleton, "--output", "json", "--config", filepath.Join(tr.work, "bad.yaml")}, 2, false, "invalid scan configuration"},
+		{"2 invalid repository configuration", []string{"scan", tr.badConfig, "--output", "json"}, 2, false, "invalid scan configuration"},
+		{"2 unreadable baseline", []string{"scan", tr.skeleton, "--output", "json", "--baseline", filepath.Join(tr.work, "absent.json")}, 2, false, "baseline_invalid: the baseline file cannot be read"},
+		{"2 strict with an error diagnostic", []string{"scan", tr.broken, "--output", "json", "--strict"}, 2, true, ""},
+		{"3 output write failure", []string{"scan", tr.clean, "--output", "json=" + missing}, 3, false, "an output cannot be written"},
+		{"highest wins: 2 over 1 (strict, finding, error diagnostic)", []string{"scan", tr.skeleton, tr.broken, "--output", "json", "--strict"}, 2, true, ""},
+		{"highest wins: 2 over 1 (strict, finding, error diagnostic in the user unit)", []string{"scan", tr.skeleton, "--scope", "all", "--output", "json", "--strict"}, 2, true, ""},
+		{"highest wins: 3 over 2 and 1", []string{"scan", tr.skeleton, tr.broken, "--strict", "--output", "json=" + missing}, 3, false, "an output cannot be written"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := runBinary(t, bin, tr.work, tc.args...)
 			wantCode(t, got, tc.code)
+
+			if !strings.Contains(got.stderr, tc.stderr) {
+				t.Errorf("stderr = %q, want the reason %q", got.stderr, tc.stderr)
+			}
 
 			if !tc.result {
 				if got.stdout != "" {

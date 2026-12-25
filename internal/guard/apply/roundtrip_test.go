@@ -40,7 +40,7 @@ func baselineCompiled(t *testing.T, mode policy.Mode) *policy.Compiled {
 	}
 	doc.Mode = mode
 	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"baseline": policy.Digest(data)},
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: map[string]string{"baseline": policy.Digest(data)},
 	})
 	if err != nil {
 		t.Fatal(err)

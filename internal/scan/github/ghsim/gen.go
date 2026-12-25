@@ -5,6 +5,7 @@ package ghsim
 
 import (
 	"bytes"
+	"crypto/sha1" //nolint:gosec // G505: SHA-1 is the git object-name format, not a security primitive.
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -58,12 +59,12 @@ func sha40(seed uint64, labels ...string) string {
 	return hex.EncodeToString(d[:20])
 }
 
-// blobSHA is a content address in the form of a git object id. It uses
-// SHA-256 cut to 20 bytes, not git's SHA-1; clients treat it as opaque.
+// blobSHA is the git object id of a blob, as GitHub lists it in a tree:
+// clients check fetched content against it.
 func blobSHA(content []byte) string {
-	d := sha256.Sum256(append([]byte("blob "+strconv.Itoa(len(content))+"\x00"), content...))
+	d := sha1.Sum(append([]byte("blob "+strconv.Itoa(len(content))+"\x00"), content...)) //nolint:gosec // G401: git object names are SHA-1; this is no security primitive.
 
-	return hex.EncodeToString(d[:20])
+	return hex.EncodeToString(d[:])
 }
 
 // pick returns the set of k of the n indices with the smallest hash.

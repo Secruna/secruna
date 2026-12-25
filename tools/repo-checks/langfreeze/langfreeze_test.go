@@ -68,7 +68,7 @@ func smallTree(t *testing.T) fstest.MapFS {
 	out := tree(t)
 	for name := range out {
 		keep := !strings.HasSuffix(name, ".yaml") && !strings.HasPrefix(name, cases) || strings.Contains(name, "/base/")
-		for _, stem := range []string{"01-baseline", "02-org-approvers", "08c-team-docs-rejected", "r1-unknown-top-level-key", "/baseline", "/strict", "template-baseline", "template-strict"} {
+		for _, stem := range []string{"01-baseline", "02-org-approvers", "08c-team-docs-rejected", "r1-unknown-top-level-key", "/baseline", "/strict", "template-baseline", "template-baseline-2", "template-strict"} {
 			keep = keep || strings.Contains(name, stem+".")
 		}
 
@@ -122,7 +122,7 @@ func TestSmallTreeIsClean(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(report.Findings) != 0 || report.Cases != 6 {
+	if len(report.Findings) != 0 || report.Cases != 7 {
 		t.Errorf("%d cases, findings:\n%s", report.Cases, strings.Join(report.Findings, "\n"))
 	}
 }

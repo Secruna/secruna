@@ -155,7 +155,7 @@ func (f *fixture) compiled(t *testing.T, variant string) *policy.Compiled {
 		t.Fatalf("probe policy: %v", err)
 	}
 	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy.yaml": policy.Digest(text)},
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Downgrades: policy.BuiltinDowngrades, Digests: map[string]string{"policy.yaml": policy.Digest(text)},
 	})
 	if err != nil {
 		t.Fatalf("probe policy: %v", err)
