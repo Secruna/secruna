@@ -42,26 +42,39 @@ type reviewEntry struct {
 }
 
 // summaryOf is the redacted summary of a payload, in the form of the decision record's summary
-// (guard-runtime §8.4): the command line, "write <path>" or "<tool> {<keys>}", redacted with
-// the log form of the built-in secret set and cut to 512 characters. The hook does not record a
-// summary yet, so replay derives it from the payload.
+// (guard-runtime §8.4): the command line, "write <path>", "read <path>" or "<tool> {<keys>}",
+// redacted with the log form of the built-in secret set and cut to 512 characters. The hook does
+// not record a summary yet, so replay derives it from the payload.
 func summaryOf(payload []byte) string {
 	var p struct {
-		Command string         `json:"command"`
-		Tool    string         `json:"tool_name"`
-		Input   map[string]any `json:"tool_input"`
+		Command string          `json:"command"`
+		Path    string          `json:"file_path"` // Cursor beforeReadFile
+		Tool    string          `json:"tool_name"`
+		Raw     json.RawMessage `json:"tool_input"`
 	}
 	if json.Unmarshal(payload, &p) != nil {
 		return ""
 	}
 
+	var (
+		input map[string]any
+		inner string // Cursor beforeMCPExecution: the arguments as the text of an object
+	)
+	if json.Unmarshal(p.Raw, &inner) == nil {
+		p.Raw = json.RawMessage(inner)
+	}
+
+	_ = json.Unmarshal(p.Raw, &input) // not an object: no keys
+
 	text := p.Command
-	if c, ok := p.Input["command"].(string); ok && text == "" {
+	if c, ok := input["command"].(string); ok && text == "" {
 		text = c
-	} else if f, ok := p.Input["file_path"].(string); ok && text == "" {
+	} else if f, ok := input["file_path"].(string); ok && text == "" {
 		text = strings.ToLower(p.Tool) + " " + f
+	} else if text == "" && p.Path != "" {
+		text = "read " + p.Path
 	} else if text == "" {
-		text = p.Tool + " {" + strings.Join(slices.Sorted(maps.Keys(p.Input)), ",") + "}"
+		text = p.Tool + " {" + strings.Join(slices.Sorted(maps.Keys(input)), ",") + "}"
 	}
 
 	s, _ := event.Summary(secrets.Default(), text)
