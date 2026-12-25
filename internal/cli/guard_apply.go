@@ -79,7 +79,9 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 		newGuardExcept(ctx, os.Stdin, stdout, stderr, b, code))
 	approve := newGuardApprove(ctx, os.Stdin, stdout, stderr, b, code)
 	approve.Hidden = true // runnable, not yet in help: PRIVACY.md lists every command help shows
-	g.AddCommand(approve)
+	replay := newGuardReplay(ctx, stdout, stderr, b, code)
+	replay.Hidden = true // as approve
+	g.AddCommand(approve, replay)
 	return g
 }
 
@@ -296,7 +298,8 @@ func compilePolicy(path string) (*policy.Compiled, error) {
 		return nil, errors.New("the policy does not parse")
 	}
 	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy.yaml": policy.Digest(data)},
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy.yaml": policy.Digest(data)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the policy cannot be compiled: %w", err)

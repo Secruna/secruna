@@ -6,11 +6,14 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,6 +306,125 @@ func TestGitHubFindingsEqualALocalScan(t *testing.T) {
 	t.Logf("%d repositories: %d findings of %d rules, each list equal to that of the local scan of the checkout", len(res.Repos), total, len(perRule))
 }
 
+// listing returns every entry below root, root-relative with / separators.
+func listing(t *testing.T, root string) []string {
+	t.Helper()
+
+	var out []string
+
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return err
+		}
+
+		rel, err := filepath.Rel(root, p)
+		out = append(out, filepath.ToSlash(rel))
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list %s: %v", root, err)
+	}
+
+	return out
+}
+
+// TestGitHubScanWritesNoContentToDisk: organisation mode with the scan
+// stages of the engine, without a cache directory, leaves one new file in a
+// directory that holds its home and its temporary directory: the state
+// file, below state/github. The state file holds findings whose evidence
+// carries values of the scanned files, and no file content (NFR-2.2).
+func TestGitHubScanWritesNoContentToDisk(t *testing.T) {
+	root := t.TempDir()
+	home, tmp := filepath.Join(root, "home"), filepath.Join(root, "tmp")
+
+	for _, d := range []string{home, tmp} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := ruleFixtures(t)
+	c := simulated(t, ghsim.Config{Seed: 11, Repos: 2, MinEntries: 30, MaxEntries: 90, Files: files})
+	opts := github.Options{Org: "acme", Version: "0.0.0-test", Pipeline: settled(Options{Rules: all})}
+
+	if opts.ResumeFile, err = github.ResumePath(home, "acme", c.FlagSet(opts)); err != nil {
+		t.Fatalf("ResumePath: %v", err)
+	}
+
+	before := listing(t, root)
+
+	res, err := c.Scan(t.Context(), opts)
+	if err != nil || !res.Complete {
+		t.Fatalf("Scan: complete %v, error %v", res.Complete, err)
+	}
+
+	rel, err := filepath.Rel(root, opts.ResumeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := slices.Concat(before, []string{"home/state", "home/state/github", filepath.ToSlash(rel)})
+	slices.Sort(want)
+
+	if diff := cmp.Diff(want, listing(t, root)); diff != "" {
+		t.Errorf("entries of the directory after the run (-want +got):\n%s", diff)
+	}
+
+	data, err := os.ReadFile(opts.ResumeFile)
+	if err != nil {
+		t.Fatalf("read the state file: %v", err)
+	}
+
+	// A file of more than one line is content; a value on one line may be
+	// evidence. Evidence that is more than "{}" shows that the check met it.
+	checked := 0
+
+	for _, f := range files {
+		content := bytes.TrimSpace(f.Content)
+		if !bytes.Contains(content, []byte("\n")) {
+			continue
+		}
+
+		checked++
+
+		// As written, as a JSON string (the form of the state file), or base64.
+		quoted, err := json.Marshal(string(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if bytes.Contains(data, content) || bytes.Contains(data, bytes.Trim(quoted, `"`)) ||
+			bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(f.Content))) {
+			t.Errorf("the state file holds the content of %s", f.Path)
+		}
+	}
+
+	evidence := 0
+
+	for _, o := range res.Repos {
+		for _, f := range o.Result.Findings {
+			if len(f.Evidence) > 2 && bytes.Contains(data, f.Evidence) {
+				evidence++
+			}
+		}
+	}
+
+	if checked < 20 || evidence == 0 {
+		t.Errorf("%d multi-line files checked, %d findings with evidence in the state file: the test proves nothing", checked, evidence)
+	}
+
+	t.Logf("new entries: home/state, home/state/github, %s (%d bytes, %d findings with evidence, %d files checked)", rel, len(data), evidence, checked)
+}
+
 // TestGitHubWorkflowPermissionsFeedHasWrite: the default workflow
 // permission of the repository settings decides has_write of a job that
 // declares no permissions. "write" gives the finding with the permissions
@@ -402,6 +524,9 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 		{"listed", []discover.MemFile{hooks, script}, false, `"runs_tracked_script":true`},
 		{"not listed", []discover.MemFile{hooks}, false, `"runs_tracked_script":false`},
 		{"not listed, truncated", []discover.MemFile{hooks}, true, `"runs_tracked_script":null`},
+		// A symbolic link that the tree lists is tracked (the unit's tracked
+		// state says so), but its content is not fetched: unknown, not false.
+		{"listed as a link", []discover.MemFile{hooks}, false, `"runs_tracked_script":null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -411,7 +536,18 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := settled(Options{Rules: selected})(t.Context(), github.Unit{ID: "github.com/acme/app", Source: src, Truncated: tc.truncated})
+			u := github.Unit{ID: "github.com/acme/app", Source: src, Truncated: tc.truncated}
+			if tc.name == "listed as a link" {
+				u.Tracked = func(name string) gitindex.Tracked {
+					if name == script.Path || name == hooks.Path {
+						return gitindex.TrackedTrue
+					}
+
+					return gitindex.TrackedFalse
+				}
+			}
+
+			got, err := settled(Options{Rules: selected})(t.Context(), u)
 			if err != nil || len(got.Findings) != 1 {
 				t.Fatalf("pipeline: %d findings, error %v (not assessed %+v)", len(got.Findings), err, got.NotAssessed)
 			}
@@ -420,5 +556,161 @@ func TestGitHubTrackedStateComesFromTheTree(t *testing.T) {
 				t.Errorf("evidence %s, git_tracked %v; want %s and git_tracked true", f.Evidence, f.GitTracked, tc.want)
 			}
 		})
+	}
+}
+
+// auditWorkflow has a job without a permissions block that runs an agent on
+// untrusted input: SCN-601 needs the default permission of the repository.
+const auditWorkflow = "on: issue_comment\njobs:\n  audit:\n    steps:\n      - run: claude -p audit\n"
+
+// only returns the built-in rule id as the rules of a scan.
+func only(t *testing.T, id string) []*rules.Rule {
+	t.Helper()
+
+	return []*rules.Rule{builtinRule(t, id)}
+}
+
+// TestGitHubSettingsReachTheFindings: with the settings option the value that
+// the API answers for a repository decides its finding, from the request to
+// the evidence: "write" gives it, "read" gives none. When the token may not
+// read the settings, or the option is off, the finding stays with the
+// permissions marked unknown; only the denied run names the missing permission.
+func TestGitHubSettingsReachTheFindings(t *testing.T) {
+	t.Parallel()
+
+	const file = ".github/workflows/audit.yml"
+
+	for _, tc := range []struct {
+		name           string
+		settings, deny bool
+	}{{"allowed", true, false}, {"denied", true, true}, {"off", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := simulated(t, ghsim.Config{
+				Seed: 11, Repos: 24, MinEntries: 14, MaxEntries: 30, DenyAdministration: tc.deny,
+				Files: []ghsim.File{{Path: file, Content: []byte(auditWorkflow)}},
+			})
+			scan := settled(Options{Rules: only(t, "SCN-601")})
+			setting, planted := map[string]string{}, map[string]bool{}
+
+			res, err := c.Scan(t.Context(), github.Options{Org: "acme", Settings: tc.settings, Pipeline: func(ctx context.Context, u github.Unit) (github.RepoResult, error) {
+				_, err := u.Source.Lstat(file)
+				setting[u.ID], planted[u.ID] = u.WorkflowPermissions, err == nil
+
+				return scan(ctx, u)
+			}})
+			if err != nil || !res.Complete {
+				t.Fatalf("Scan: complete %v, error %v", res.Complete, err)
+			}
+
+			seen := map[string]int{}
+
+			for _, o := range res.Repos {
+				if missing := slices.ContainsFunc(o.Result.Diagnostics, func(d schema.Diagnostic) bool { return d.Code == "github_permission_missing" }); missing != tc.deny {
+					t.Errorf("%s: github_permission_missing %v, want %v", o.Unit, missing, tc.deny)
+				}
+
+				if !planted[o.Unit] {
+					continue
+				}
+
+				value := setting[o.Unit]
+				seen[value]++
+
+				if value == "read" {
+					if len(o.Result.Findings) != 0 {
+						t.Errorf("%s: %d findings with the default read, want none", o.Unit, len(o.Result.Findings))
+					}
+
+					continue
+				}
+
+				if len(o.Result.Findings) != 1 {
+					t.Errorf("%s: %d findings with the default %q, want 1", o.Unit, len(o.Result.Findings), value)
+
+					continue
+				}
+
+				f, confidence := o.Result.Findings[0], "high"
+				if value == "" {
+					confidence = "medium"
+				}
+
+				if f.Confidence != confidence || strings.Contains(string(f.Evidence), "unknown (repository default)") != (value == "") {
+					t.Errorf("%s: default %q gives confidence %q, evidence %s; want confidence %q", o.Unit, value, f.Confidence, f.Evidence, confidence)
+				}
+			}
+
+			known := tc.settings && !tc.deny
+			if (seen["read"] > 0) != known || (seen["write"] > 0) != known || (seen[""] > 0) == known {
+				t.Errorf("repositories with the workflow by default permission: %v; the test proves too little", seen)
+			}
+		})
+	}
+}
+
+// TestGitHubPipelineKeepsFindingsOfALimitedWalk: a walk that a limit cuts
+// gives the findings of the files it reached, with the reason; the part it
+// did not reach is not assessed.
+func TestGitHubPipelineKeepsFindingsOfALimitedWalk(t *testing.T) {
+	t.Parallel()
+
+	src, err := discover.NewMemSource([]discover.MemFile{
+		{Path: ".github/workflows/audit.yml", Content: []byte(auditWorkflow)},
+		{Path: strings.Repeat("z/", discover.MaxWalkDepth+1) + "AGENTS.md", Content: []byte("# Agents\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u := github.Unit{ID: "github.com/acme/app", Source: src, WorkflowPermissions: "write"}
+
+	got, err := settled(Options{Rules: only(t, "SCN-601")})(t.Context(), u)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+
+	if len(got.Findings) != 1 || got.IncompleteReason == "" {
+		t.Errorf("%d findings, incomplete reason %q; want the finding of the part that was walked, and a reason", len(got.Findings), got.IncompleteReason)
+	}
+
+	if !slices.Contains(got.NotAssessed, schema.NotAssessed{Unit: u.ID, Reason: "tree_truncated"}) {
+		t.Errorf("not assessed %+v; want a tree_truncated record of the unit", got.NotAssessed)
+	}
+}
+
+// TestCompileRuleOncePerBuiltinRule: a built-in rule is compiled once and
+// every unit uses that plan, from several goroutines too. A rule that has the
+// id of a built-in one and differs from it gets a plan of its own.
+func TestCompileRuleOncePerBuiltinRule(t *testing.T) {
+	t.Parallel()
+
+	r := builtinRule(t, "SCN-601")
+	plans := make([]*rules.Plan, 8)
+
+	var wg sync.WaitGroup
+	for i := range plans {
+		wg.Go(func() { plans[i], _ = compileRule(r) })
+	}
+
+	wg.Wait()
+
+	for i, p := range plans {
+		if p == nil || p != plans[0] {
+			t.Fatalf("plan %d is %p, the first one %p; want one plan for the rule", i, p, plans[0])
+		}
+	}
+
+	changed := *r
+	changed.Title += " (changed)"
+
+	p, err := compileRule(&changed)
+	if err != nil || p == plans[0] || p.Rule.Title != changed.Title {
+		t.Errorf("a changed rule: error %v, plan of the built-in rule %v; want its own plan", err, p == plans[0])
+	}
+
+	if p, err := compileRule(r); err != nil || p != plans[0] {
+		t.Errorf("the built-in rule after a changed one: error %v, same plan %v", err, p == plans[0])
 	}
 }

@@ -295,7 +295,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	cache := runtimecache.Cache{
-		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now,
+		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades,
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
 			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
 			if err != nil {
@@ -366,6 +366,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err := loaded.Policy.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}); err != nil {
 		return failure("policy_invalid")
 	}
+	// The classify entries and the classify_scope of the policy take part in the classification
+	// (guard-classification §6.8, §6.2).
+	table, err := loaded.Policy.ClassifyTable()
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
+	extra, err := loaded.Policy.ClassifyScope.ForDevice(paths)
+	if err != nil {
+		return failure(FailurePolicyInvalid)
+	}
 	// Membership and fetch-state reads belong to policy loading, outside the evaluation budget.
 	staleHours := 0
 	if p.handling != handleLog {
@@ -375,11 +385,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	steps.mark(6)
 	if first != nil {
-		s := classifyAction(first, paths, scopes)
+		s := classifyAction(first, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		_ = loaded.Policy.Evaluate(s) // the self-test answers for the second action
 	}
-	subject := classifyAction(&a, paths, scopes)
+	subject := classifyAction(&a, paths, scopes, table, extra)
 	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
 	subject.Now = stamp
 	steps.mark(7)
@@ -570,19 +580,21 @@ func decidingHint(compiled *policy.Compiled, ruleID string) string {
 // chainID is the chain identifier of a home, the one every writer of its log uses (eventlog.HomeChainID).
 func chainID(home string) string { return eventlog.HomeChainID(home) }
 
-func classifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
+// classifyAction classifies a POSIX shell command with table and extra, the classification table
+// and the resolved classify_scope of the effective policy, and returns the subject to evaluate.
+func classifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra policy.ClassifyScope) policy.Subject {
 	s := policy.Subject{Action: a}
 	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
 		return s
 	}
-	c := classify.Classify(a.Shell.Command, classify.Scope{
+	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
 		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
 		Normalise: func(word, cwd string) (string, bool, bool) {
 			paths.Cwd = cwd
 			p, info := action.NormalisePath(word, paths)
 			return p, info.Exists, !info.Unresolved
 		},
-	}, nil)
+	}), table)
 	sh := a.Shell
 	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
 	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""

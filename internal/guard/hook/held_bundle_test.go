@@ -71,13 +71,19 @@ func heldBundleHome(t *testing.T) (h *hookIOHome, run func() (hookIOAnswer, *gol
 // document blocks shred. With tamper, one character of the payload is changed after signing.
 func writeHeldBundle(t *testing.T, h *hookIOHome, tamper bool) *runtimecache.Held {
 	t.Helper()
+	return writeHeldDocument(t, h, heldOrgPolicy, tamper)
+}
+
+// writeHeldDocument is writeHeldBundle with another organisation document.
+func writeHeldDocument(t *testing.T, h *hookIOHome, org string, tamper bool) *runtimecache.Held {
+	t.Helper()
 	signer, err := sign.NewEd25519Signer("acme-bundle-1", heldKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	payload, err := json.Marshal(&bundle.Bundle{
 		Schema: bundle.BundleSchema, OrgID: heldOrg, BundleVersion: 7, CreatedAt: "2026-11-20T10:00:00.000Z", PolicyLanguage: 1,
-		Documents: []bundle.Document{{ID: "doc-org", PolicyID: "pol-org", Kind: "org", Version: 1, SHA256: policy.Digest([]byte(heldOrgPolicy)), Content: heldOrgPolicy}},
+		Documents: []bundle.Document{{ID: "doc-org", PolicyID: "pol-org", Kind: "org", Version: 1, SHA256: policy.Digest([]byte(org)), Content: org}},
 		Rollout:   []bundle.Stage{{Teams: bundle.Teams{All: true}, OrgPolicy: "doc-org", Overlays: map[string]string{}, Mode: "enforce"}},
 	})
 	if err != nil {
@@ -97,7 +103,7 @@ func writeHeldBundle(t *testing.T, h *hookIOHome, tamper bool) *runtimecache.Hel
 	}
 	return &runtimecache.Held{
 		Bundle: policy.Digest(payload), Version: 7, Mode: policy.ModeEnforce,
-		Docs: []policy.Input{{Data: []byte(heldOrgPolicy), File: "doc-org", Layer: policy.LayerOrg}},
+		Docs: []policy.Input{{Data: []byte(org), File: "doc-org", Layer: policy.LayerOrg}},
 	}
 }
 
@@ -160,6 +166,76 @@ func TestHeldBundleCompileFailureRefusesLocalFallback(t *testing.T) {
 	}
 }
 
+// compiledEntries is the number of compiled policies in the runtime cache of the home.
+func compiledEntries(t *testing.T, h *hookIOHome) int {
+	t.Helper()
+	var idx struct {
+		Entries []json.RawMessage `json:"entries"`
+	}
+	raw, err := os.ReadFile(filepath.Join(h.home, "state", "compiled", "index.json"))
+	if err != nil || json.Unmarshal(raw, &idx) != nil {
+		t.Fatalf("index: %v", err)
+	}
+	return len(idx.Entries)
+}
+
+// TestHeldBundleClassifyEntries: Precompile compiles classify entries of the organisation document and
+// of the user policy, and the entry of the organisation decides in the hook call that follows. A
+// policy that Precompile cannot compile gives no error there, only no entry in the cache.
+func TestHeldBundleClassifyEntries(t *testing.T) {
+	h, run := heldBundleHome(t)
+	h.write(h.home, "policy.yaml", hookIOPolicy("enforce")+"classify:\n  - {program: acme-lint, class: local}\n")
+	if got, _ := run(); strings.Contains(got.Stdout, "default/shell.publish") {
+		t.Fatalf("negative control: shred is publish without the organisation's entry: %+v", got)
+	}
+	held := writeHeldDocument(t, h, "version: 1\nname: acme\nmode: observe\nclassify:\n  - {program: shred, class: publish}\n", false)
+	if err := Precompile(t.Context(), h.home, "0.1.0", func(string) string { return "" }, goldenStart, held); err != nil {
+		t.Fatal(err)
+	}
+	if got := compiledEntries(t, h); got != 2 {
+		t.Errorf("%d compiled policies after Precompile, want that of the first call and that of the bundle", got)
+	}
+	if got, _ := run(); got.Code != 0 || !strings.Contains(got.Stdout, "default/shell.publish") {
+		t.Errorf("held classify entry: %+v, want an answer by default/shell.publish", got)
+	}
+}
+
+// TestClassifyTableFailureFailsClosed: policies that compile but whose classify entries the table
+// cannot hold, more than 256 in one layer as two overlays of the team layer can give, block the
+// call; the hook never decides with the built-in table instead.
+func TestClassifyTableFailureFailsClosed(t *testing.T) {
+	overlay := func(team string, entries int) policy.Input {
+		text := "version: 1\nname: " + team + "\nclassify:\n"
+		for i := range entries {
+			text += fmt.Sprintf("  - {program: %s-tool-%d, class: publish}\n", team, i)
+		}
+		return policy.Input{Data: []byte(text), File: "doc-" + team, Layer: policy.LayerTeam, Team: team}
+	}
+	for _, tc := range []struct {
+		second  int
+		invalid bool
+	}{{56, false}, {57, true}} {
+		t.Run(fmt.Sprintf("%d entries", 200+tc.second), func(t *testing.T) {
+			h, run := heldBundleHome(t)
+			held := writeHeldBundle(t, h, false)
+			held.Docs = append(held.Docs, overlay("acme-one", 200), overlay("acme-two", tc.second))
+			if err := Precompile(t.Context(), h.home, "0.1.0", func(string) string { return "" }, goldenStart, held); err != nil {
+				t.Fatal(err)
+			}
+			got, control := run()
+			if !tc.invalid {
+				if got.Code != 0 || !strings.Contains(got.Stdout, "(rule org/no-shred)") {
+					t.Errorf("answer %+v, want a decision by org/no-shred", got)
+				}
+				return
+			}
+			if got.Code != exitFailClosed || got.Stdout != "" || !strings.Contains(got.Stderr, "failing closed") || control.calls != 0 {
+				t.Errorf("answer %+v with %d Control calls, want the hook to fail closed", got, control.calls)
+			}
+		})
+	}
+}
+
 // TestPrecompileMatchesTheHook: Precompile builds the cache entry that the hook then looks up. After one hook
 // call without a bundle, a bundle is written and Precompile adds exactly one entry for that repository context;
 // the next hook call is decided by the organisation rule and compiles nothing more. Negative control: without
@@ -167,17 +243,7 @@ func TestHeldBundleCompileFailureRefusesLocalFallback(t *testing.T) {
 func TestPrecompileMatchesTheHook(t *testing.T) {
 	for _, precompile := range []bool{true, false} {
 		h, run := heldBundleHome(t)
-		entries := func() int {
-			t.Helper()
-			var idx struct {
-				Entries []json.RawMessage `json:"entries"`
-			}
-			raw, err := os.ReadFile(filepath.Join(h.home, "state", "compiled", "index.json"))
-			if err != nil || json.Unmarshal(raw, &idx) != nil {
-				t.Fatalf("index: %v", err)
-			}
-			return len(idx.Entries)
-		}
+		entries := func() int { return compiledEntries(t, h) }
 		run()
 		if got := entries(); got != 1 {
 			t.Fatalf("entries after the first hook call: %d", got)

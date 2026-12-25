@@ -13,7 +13,8 @@ The entry starts the stdio server with `npx @secruna/cli mcp serve`, which scans
 default. The registry ties the npm package to the entry through the `mcpName` field of
 `integrations/npm/cli/package.json`, so the entry is published only after a release that carries the field.
 `TestRegistryEntry` (`internal/mcpserver`) validates the entry against the published registry schema and checks the
-package version and `mcpName`.
+package version and `mcpName`. The version must be that of the newest release section of `CHANGELOG.md`, so the commit
+that cuts a section also updates `server.json`.
 
 The namespace is the GitHub organisation as GitHub spells it: the registry grants `io.github.Secruna/*` and
 compares names case-sensitively, so a lowercase `io.github.secruna/...` entry is refused.

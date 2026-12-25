@@ -200,6 +200,7 @@ func TestGuardDoctorPolicyCheck(t *testing.T) {
 			SystemPath: systemPath,
 			Version:    "0.0.0-test",
 			Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
+			Downgrades: policy.BuiltinDowngrades,
 			Builtin:    &builtin,
 			Now:        fixedNow,
 			Emit:       func(context.Context, runtimecache.ErrorEvent) error { return nil },

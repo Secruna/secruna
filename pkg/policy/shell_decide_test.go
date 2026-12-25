@@ -214,7 +214,7 @@ func newSDOracle(t *testing.T) sdOracle {
 	for _, name := range []string{"baseline", "strict", "unattended"} {
 		o.docs[name] = parse("../../policies/"+name+".yaml", LayerUser)
 	}
-	// (c) holds only while baseline's policy body is Example 1's policy.
+	// (c) holds only while baseline's policy body is Example 1's policy and the tuning below.
 	body := func(d Document) []byte {
 		d.Name, d.Description, d.Mode, d.Tests = "", "", "", nil
 		d.Rules = slices.Clone(d.Rules)
@@ -227,7 +227,27 @@ func newSDOracle(t *testing.T) sdOracle {
 		}
 		return raw
 	}
-	if !bytes.Equal(body(*parse(examplesDir+"/01-baseline.yaml", LayerUser)), body(*o.docs["baseline"])) {
+	// The template adds to Example 1 only what lets routine work through: the scope temp_items
+	// beside workspace in the first rule, classify entries that lower no built-in publish or
+	// outbound class, and after Example 1's rules the ask rule that limits the classified tools
+	// to the repository, and auto rules that are not for the shell. No row reaches them.
+	limit := func(r Rule) bool {
+		return r.ID == "routine-tools-outside-repository" && r.Then.Decision == DecisionAsk &&
+			slices.Equal(r.When.Kind, []string{"shell"}) && slices.Equal(r.When.PathNotIn, []string{"workspace", "temp"}) && len(r.When.Program) != 0
+	}
+	example, tuned := parse(examplesDir+"/01-baseline.yaml", LayerUser), *o.docs["baseline"]
+	if n := len(example.Rules); len(tuned.Rules) > n && slices.Equal(tuned.Rules[0].When.PathNotIn, []string{"workspace", "temp_items"}) &&
+		!slices.ContainsFunc(tuned.Classify, func(x ClassifyEntry) bool {
+			ids, err := BuiltinDowngrades(LayerClassify{Layer: LayerUser, Entry: x})
+			return err != nil || len(ids) != 0
+		}) &&
+		!slices.ContainsFunc(tuned.Rules[n:], func(r Rule) bool {
+			return !limit(r) && (r.Then.Decision != DecisionAuto || slices.Contains(r.When.Kind, "shell"))
+		}) {
+		tuned.Rules, tuned.Scopes, tuned.Classify = slices.Clone(tuned.Rules[:n]), nil, nil
+		tuned.Rules[0].When.PathNotIn = OneOrMore{"workspace"}
+	}
+	if !bytes.Equal(body(*example), body(tuned)) {
 		t.Fatal("baseline.yaml no longer has Example 1's policy body")
 	}
 	for _, e := range readExampleVectors(t) {
@@ -671,7 +691,7 @@ func compileShellDecide(t *testing.T, v shellDecideVector) shellDecideCompiled {
 	// Compile and Bind as the device does, so every record carries its policy_hash
 	// (FR-3.8). The overridden mode is part of the hash input through HashLayer (C.6).
 	digests := map[string]string{"builtin": Digest(builtinText), doc.File: Digest(text)}
-	c, err := Compile(e, CompileOptions{Engine: Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: "2026-11-26T12:00:00Z"})
+	c, err := Compile(e, CompileOptions{Downgrades: BuiltinDowngrades, Engine: Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: "2026-11-26T12:00:00Z"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +699,7 @@ func compileShellDecide(t *testing.T, v shellDecideVector) shellDecideCompiled {
 		t.Fatal(err)
 	}
 	p := c.policy
-	table, err := classifyTable(e)
+	table, err := c.ClassifyTable()
 	if err != nil {
 		t.Fatal(err)
 	}

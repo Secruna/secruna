@@ -67,9 +67,9 @@ func newRoot(stderr io.Writer) func(context.Context, []string, io.Writer, io.Wri
 // run dispatches the command line of the slow path. main hands "guard hook"
 // to the hook (tech-stack §4, fast path) before it calls run; a caller
 // that passes it here all the same gets a usage error and never reaches the
-// command tree (fail closed). "version" prints the build identity; everything
-// else goes to the cobra command tree of internal/cli, which is built only
-// on that path.
+// command tree (fail closed). Everything else, "version" and "--version"
+// included, goes to the cobra command tree of internal/cli, which is built
+// only on that path.
 func run(args []string, stdout, stderr io.Writer) int {
 	if isHookFastPath(args) {
 		if _, err := fmt.Fprintf(stderr, "%s: pre-alpha placeholder: guard hook is not implemented yet\n", binaryName); err != nil {

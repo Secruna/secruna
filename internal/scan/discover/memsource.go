@@ -66,13 +66,19 @@ type memFile struct {
 func (f memFile) Close() error               { return nil }
 func (f memFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 
-// NewMemSource builds the tree of files. A path that is not a clean
-// relative path (fs.ValidPath) or holds a backslash, a path given twice and
-// a file that is also a directory of another file are refused.
+// UsableMemPath reports whether a file of an in-memory tree may be at p: a
+// clean relative path (fs.ValidPath) without a backslash.
+func UsableMemPath(p string) bool {
+	return fs.ValidPath(p) && p != "." && !strings.Contains(p, `\`)
+}
+
+// NewMemSource builds the tree of files. A path that is not usable
+// (UsableMemPath), a path given twice and a file that is also a directory of
+// another file are refused.
 func NewMemSource(files []MemFile) (*MemSource, error) {
 	m := &MemSource{files: make(map[string]MemFile, len(files)), dirs: map[string][]fs.DirEntry{".": nil}}
 	for _, f := range files {
-		if !fs.ValidPath(f.Path) || f.Path == "." || strings.Contains(f.Path, `\`) {
+		if !UsableMemPath(f.Path) {
 			return nil, ErrMemPath
 		}
 		_, isFile := m.files[f.Path]

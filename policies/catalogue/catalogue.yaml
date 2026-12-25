@@ -9,7 +9,7 @@ policies:
     name: "Baseline"
     description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
     kind: foundation
-    version: 1
+    version: 4
     file: baseline.yaml
   - id: strict
     name: "Strict"
@@ -35,3 +35,21 @@ policies:
     kind: add-on
     version: 1
     file: catalogue/archive/protected-branches.1.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 3
+    file: catalogue/archive/baseline.3.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 2
+    file: catalogue/archive/baseline.2.yaml
+  - id: baseline
+    name: "Baseline"
+    description: "Routine work runs; publishing and unknown commands ask; sending data out is blocked."
+    kind: foundation
+    version: 1
+    file: catalogue/archive/baseline.1.yaml

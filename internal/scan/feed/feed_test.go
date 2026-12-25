@@ -490,8 +490,8 @@ func TestNoVerifiedFeed(t *testing.T) {
 }
 
 // TestLoadUsesTheBuild: Load takes the keys and the feed that the build embeds. With the tag testkeys that is the
-// example feed; without it there is none, and a validly test-signed local file still never becomes the active
-// feed (a test in the default build).
+// generated development feed; without it that is the release feed, or none before its keys are provisioned, and a
+// validly test-signed local file still never becomes the active feed (a test in the default build).
 func TestLoadUsesTheBuild(t *testing.T) {
 	t.Parallel()
 

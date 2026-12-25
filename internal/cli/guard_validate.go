@@ -20,6 +20,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 )
 
@@ -114,6 +115,11 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 	check := policy.CheckOptions{Builtin: builtin, Merge: policy.MergeOptions{RepoTrusted: true}}
 	res := policy.Validate(inputs, check)
 	report := ""
+	if !opts.TestsOnly && res.Valid {
+		if err := validateScope(inputs); err != nil {
+			report, res.Valid = "scope    error: "+oneLine(err.Error())+"\n", false
+		}
+	}
 	if opts.Compile && res.Valid {
 		r, notes, err := validateCompile(inputs, opts)
 		if err != nil {
@@ -127,6 +133,27 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 	out, code := renderValidate(inputs, res, opts.TestsOnly)
 	_, _ = io.WriteString(stdout, out+report)
 	return code
+}
+
+// validateScope refuses a classify_scope that this device cannot apply: the hook would fail closed.
+func validateScope(inputs []policy.Input) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return errors.New("the user's home directory is unknown")
+	}
+	for _, in := range inputs {
+		doc, err := policy.Parse(in.Data, policy.Options{File: in.File, Layer: in.Layer})
+		if err != nil {
+			return errors.New("the policy does not parse")
+		}
+		if doc.ClassifyScope == nil {
+			continue
+		}
+		if _, err := doc.ClassifyScope.ForDevice(action.PathContext{OS: runtime.GOOS, Home: home}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // validateInputs reads the documents to validate: FILE (default $SECRUNA_HOME/policy.yaml) on
@@ -312,7 +339,8 @@ func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile
 	now := opts.Now().UTC().Format(time.RFC3339)
 	version := cmp.Or(opts.Version, "0.0.0-dev")
 	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{RepoTrusted: true}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("the policy cannot be compiled: %w", err)

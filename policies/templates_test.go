@@ -183,7 +183,11 @@ func TestTemplates(t *testing.T) {
 				for _, rule := range doc.Rules {
 					ids = append(ids, rule.ID)
 				}
-				if diff := cmp.Diff([]string{"no-destructive-outside-workspace", "installs-ask"}, ids); diff != "" {
+				want := []string{"no-destructive-outside-workspace", "installs-ask"}
+				if name == "baseline" {
+					want = append(want, tunedRules()...)
+				}
+				if diff := cmp.Diff(want, ids); diff != "" {
 					t.Fatalf("template rules (-want +got):\n%s", diff)
 				}
 				probe := *doc
@@ -227,8 +231,9 @@ type exampleRow struct {
 	baseline, strict policy.Decision
 }
 
-// TestTemplatesStrictDelta: strict.yaml is baseline.yaml with exactly the three stricter
-// settings of guard-runtime §11.4 (shell.local, file_write.in_workspace, mcp.unlisted).
+// TestTemplatesStrictDelta: strict.yaml is baseline.yaml without its tuning for routine work
+// (untuned) and with exactly the three stricter settings of guard-runtime §11.4 (shell.local,
+// file_write.in_workspace, mcp.unlisted).
 func TestTemplatesStrictDelta(t *testing.T) {
 	parse := func(file string) *policy.Document {
 		data, err := Files.ReadFile(file)
@@ -242,7 +247,7 @@ func TestTemplatesStrictDelta(t *testing.T) {
 		doc.Tests = nil
 		return doc
 	}
-	baseline, strict := parse("baseline.yaml"), parse("strict.yaml")
+	baseline, strict := untuned(t, *parse("baseline.yaml")), parse("strict.yaml")
 	if baseline.Defaults == nil || baseline.Defaults.Shell == nil || baseline.Defaults.FileWrite == nil || baseline.MCP == nil {
 		t.Fatal("baseline lacks a default the strict delta changes")
 	}

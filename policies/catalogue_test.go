@@ -80,11 +80,14 @@ func TestCatalogueManifest(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s v%d %s", p.ID, p.Kind, p.Version, p.File))
 	}
 	want := []string{
-		"baseline foundation v1 baseline.yaml",
+		"baseline foundation v4 baseline.yaml",
 		"strict foundation v1 strict.yaml",
 		"unattended add-on v1 unattended.yaml",
 		"protected-branches add-on v2 protected-branches.yaml",
 		"protected-branches add-on v1 catalogue/archive/protected-branches.1.yaml",
+		"baseline foundation v3 catalogue/archive/baseline.3.yaml",
+		"baseline foundation v2 catalogue/archive/baseline.2.yaml",
+		"baseline foundation v1 catalogue/archive/baseline.1.yaml",
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("catalogue (-want +got):\n%s", diff)
@@ -304,8 +307,8 @@ func TestParseCatalogueRefuses(t *testing.T) {
 		"earlier version, current file":  head + newest + branches("add-on", "1", "protected-branches.yaml"),
 		"newest version, archived file":  head + earlier,
 		"archived file of other version": head + branches("add-on", "3", "protected-branches.yaml") + branches("add-on", "2", archive),
-		"archived file not embedded": head + entry("baseline", "B", "D", "foundation", "2", "baseline.yaml") +
-			entry("baseline", "B", "D", "foundation", "1", "catalogue/archive/baseline.1.yaml"),
+		"archived file not embedded": head + entry("strict", "B", "D", "foundation", "2", "strict.yaml") +
+			entry("strict", "B", "D", "foundation", "1", "catalogue/archive/strict.1.yaml"),
 		"kind differs between versions": head + newest + branches("foundation", "1", archive),
 		"too large":                     head + valid + "# " + strings.Repeat("x", maxCatalogue) + "\n",
 		"not YAML":                      "schema: [",
@@ -417,13 +420,14 @@ func TestCatalogueVersionBumpNegative(t *testing.T) {
 	bumped := Catalogue{Schema: cat.Schema, Policies: slices.Clone(cat.Policies)}
 	bumped.Policies[0].Version++
 	errs = versionErrors(bumped, changed, sums)
-	if len(errs) != 1 || !strings.Contains(errs[0], "baseline: version 2 has no recorded hash") {
+	next := strconv.Itoa(bumped.Policies[0].Version)
+	if len(errs) != 1 || !strings.Contains(errs[0], "baseline: version "+next+" has no recorded hash") {
 		t.Fatalf("bumped, not recorded: %v", errs)
 	}
 	data, _ := changed("baseline.yaml")
 	sum := sha256.Sum256(data)
 	recorded := maps.Clone(sums)
-	recorded["baseline 2"] = hex.EncodeToString(sum[:])
+	recorded["baseline "+next] = hex.EncodeToString(sum[:])
 	if errs := versionErrors(bumped, changed, recorded); len(errs) != 0 {
 		t.Fatalf("bumped and recorded: %v", errs)
 	}
