@@ -449,21 +449,25 @@ func TestWorkedExampleSCN506(t *testing.T) {
 	server := func(pinned bool, transport string) model.Node {
 		return scoped("mcp_server", "claude-code", "id", "github", "server", "github", "pinned", pinned, "transport", transport)
 	}
+	readonly := func(servers ...any) Env {
+		return Env{Config: val(fields("readonly_servers", servers))}
+	}
 	for _, tc := range []struct {
 		name     string
 		unit     Unit
 		hits     []string
 		unpinned Tri // the severity case "unpinned" on the first hit
 		remote   Tri
+		listed   Tri // the severity case "declared-readonly" with github in readonly_servers
 	}{
-		{"tp-1-claude-server-wildcard", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github")), []string{"claude-allow:mcp__github"}, False, False},
-		{"tp-2-cursor-all", unitOf(allow("cursor", "Mcp", "*", "*", "Mcp(*:*)")), []string{"cursor-allow:Mcp(*:*)"}, False, False},
-		{"tp-3-codex-auto", unitOf(codex("auto")), []string{"codex-mode:codex github"}, False, False},
-		{"tp-4-unpinned-high", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github"), server(false, "stdio")), []string{"claude-allow:mcp__github"}, True, False},
-		{"pinned remote server", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github"), server(true, "http")), []string{"claude-allow:mcp__github"}, False, True},
-		{"tn-1-single-tool", unitOf(allow("claude-code", "mcp", "github", "get_issue", "mcp__github__get_issue")), []string{}, 0, 0},
-		{"tn-2-codex-writes", unitOf(codex("writes")), []string{}, 0, 0},
-		{"tn-3-deny-list", unitOf(deny), []string{}, 0, 0},
+		{"tp-1-claude-server-wildcard", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github")), []string{"claude-allow:mcp__github"}, False, False, True},
+		{"tp-2-cursor-all", unitOf(allow("cursor", "Mcp", "*", "*", "Mcp(*:*)")), []string{"cursor-allow:Mcp(*:*)"}, False, False, False},
+		{"tp-3-codex-auto", unitOf(codex("auto")), []string{"codex-mode:codex github"}, False, False, True},
+		{"tp-4-unpinned-high", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github"), server(false, "stdio")), []string{"claude-allow:mcp__github"}, True, False, True},
+		{"pinned remote server", unitOf(allow("claude-code", "mcp", "github", nil, "mcp__github"), server(true, "http")), []string{"claude-allow:mcp__github"}, False, True, True},
+		{"tn-1-single-tool", unitOf(allow("claude-code", "mcp", "github", "get_issue", "mcp__github__get_issue")), []string{}, 0, 0, 0},
+		{"tn-2-codex-writes", unitOf(codex("writes")), []string{}, 0, 0, 0},
+		{"tn-3-deny-list", unitOf(deny), []string{}, 0, 0, 0},
 	} {
 		res := p.Evaluate(tc.unit, Env{})
 		outcome := OutcomeNoMatch
@@ -482,10 +486,22 @@ func TestWorkedExampleSCN506(t *testing.T) {
 			t.Errorf("%s: case %s = %v, want %v", tc.name, cases[2].ID, got, tc.remote)
 		}
 		// tn-4-readonly-configured is a hit whose severity case
-		// declared-readonly needs the operator in_config of a later task:
-		// until then the case is not assessed, never "does not hold".
-		if got := res.Hits[0].When(&cases[0].When, tc.unit, Env{}); got == False {
-			t.Errorf("%s: case %s = F without the operator in_config", tc.name, cases[0].ID)
+		// declared-readonly asks for the server in readonly_servers. A
+		// configuration that was not provided is not assessed, never "does
+		// not hold".
+		for _, c := range []struct {
+			name string
+			env  Env
+			want Tri
+		}{
+			{"no configuration", Env{}, Unknown},
+			{"github is listed", readonly("github"), tc.listed},
+			{"another server is listed", readonly("docs"), False},
+			{"no list in the configuration", Env{Config: val(fields())}, False},
+		} {
+			if got := res.Hits[0].When(&cases[0].When, tc.unit, c.env); cases[0].ID != "declared-readonly" || got != c.want {
+				t.Errorf("%s, %s: case %s = %s, want %s", tc.name, c.name, cases[0].ID, got, c.want)
+			}
 		}
 	}
 }
