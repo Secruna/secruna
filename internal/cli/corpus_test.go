@@ -451,9 +451,9 @@ const (
 // fixture was reduced from.
 var realworldSource = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+@[0-9a-f]{40}$`)
 
-// realworldLicence is the SPDX identifier of the source's licence
-// (test-strategy §6.2 Provenance).
-var realworldLicence = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*$`)
+// realworldLicence is the form of the source's licence (test-strategy §6.2
+// Provenance): an SPDX identifier or an expression of them without parentheses.
+var realworldLicence = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]*(?: (?:AND|OR|WITH) [A-Za-z0-9][A-Za-z0-9.+-]*)*$`)
 
 // realworldCase is the case.yaml of a real-world fixture.
 type realworldCase struct {
@@ -529,7 +529,7 @@ func realworldInventory(dir string) ([]string, []string) {
 		case !realworldSource.MatchString(c.DerivedFrom):
 			problems = append(problems, e.Name()+": derived_from is not <owner>/<repo>@<40-hex commit>")
 		case !realworldLicence.MatchString(c.Licence):
-			problems = append(problems, e.Name()+": licence is not an SPDX identifier")
+			problems = append(problems, e.Name()+": licence is not an SPDX identifier or expression")
 		default:
 			perFamily[c.Family]++
 		}
@@ -627,6 +627,14 @@ func TestCorpusRealWorldNegativeControls(t *testing.T) {
 		t.Fatalf("a full corpus fails: %v", p)
 	}
 
+	// A source under a licence expression is as valid as a single licence.
+	dual := t.TempDir()
+	writeRealworldCorpus(t, dual, realworldMin, realworldFamilies)
+	writeRealworldCase(t, dual, "zz-dual", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\nlicence: MIT OR Apache-2.0\n", true)
+	if _, p := realworldInventory(dual); len(p) != 0 {
+		t.Errorf("a licence expression fails: %v", p)
+	}
+
 	for _, tc := range []struct {
 		name, caseYAML string
 		expected       bool
@@ -638,6 +646,7 @@ func TestCorpusRealWorldNegativeControls(t *testing.T) {
 		{"source without commit", "family: cursor\nderived_from: acme/app\nlicence: MIT\n", true, "derived_from"},
 		{"no licence", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\n", true, "licence"},
 		{"licence in words", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\nlicence: the MIT one\n", true, "licence"},
+		{"licence expression cut short", "family: cursor\nderived_from: acme/app@1111111111111111111111111111111111111111\nlicence: MIT OR\n", true, "licence"},
 		{"unknown key", "family: cursor\n" + realworldSourceLine + "origin: x\n", true, "case.yaml"},
 		{"no expected.json", "family: cursor\n" + realworldSourceLine, false, "expected.json"},
 	} {
