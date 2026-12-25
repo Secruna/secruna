@@ -1036,6 +1036,72 @@ func TestBombsEngine(t *testing.T) {
 	}
 }
 
+// TestBombsEngineGitIndex runs the git index bomb through engine.Scan with the
+// built-in rule on the git state (SCN-106). The probe rule of TestBombs is given
+// its reason by the test; here the reason is the engine's own. The control is
+// the same unit with a readable index: the rule reports the tracked file, so
+// the bomb hides a real finding and must not read as "no finding".
+// Diagnostics are not checked: the engine does not report git_index_unreadable
+// yet, which only the pipeline of TestBombs does.
+func TestBombsEngineGitIndex(t *testing.T) {
+	t.Parallel()
+
+	const id, path = "SCN-106", ".claude/settings.local.json"
+
+	var cat rules.Catalogue
+
+	builtin, err := cat.Rules()
+	if err != nil {
+		t.Fatalf("built-in rules: %v", err)
+	}
+
+	only := slices.DeleteFunc(slices.Clone(builtin), func(r *rules.Rule) bool { return r.ID != id })
+	if len(only) != 1 {
+		t.Fatalf("%d built-in rules %s, want 1", len(only), id)
+	}
+
+	readable, err := gitindex.Synthesize(gitindex.Spec{Tracked: []string{path}})
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		index        func(t *testing.T) []byte
+		wantFindings int
+		want         []notAssessed
+	}{
+		{"bomb", generated(bombs.GitIndex), 0, []notAssessed{{Reason: "git_state_unknown"}}},
+		{"control: readable index", literal(string(readable.Index)), 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := one(path, "json", literal("{}\n"))
+			b.files[".git/HEAD"] = literal("ref: refs/heads/main\n")
+			b.files[".git/index"] = tc.index
+
+			res, err := engine.Scan(context.Background(), engine.Options{Paths: []string{build(t, b)}, Rules: only})
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+
+			var got []notAssessed
+			for _, na := range res.NotAssessed {
+				got = append(got, notAssessed{Path: na.Path, Reason: na.Reason})
+			}
+
+			if d := cmp.Diff(tc.want, got); d != "" {
+				t.Errorf("not_assessed (-want +got):\n%s", d)
+			}
+
+			if len(res.Findings) != tc.wantFindings {
+				t.Errorf("%d findings, want %d", len(res.Findings), tc.wantFindings)
+			}
+		})
+	}
+}
+
 // userScopeOnly reports whether the built-in rule id requires the user scope
 // and not the repository scope, so that a repository-only scan does not run it.
 func userScopeOnly(builtin []*rules.Rule, id string) bool {
