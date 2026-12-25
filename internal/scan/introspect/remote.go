@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -78,6 +79,9 @@ const (
 // configuration file controls (server name and version, tool name, header name).
 const maxRecordedText = 128
 
+// parallelServers is the number of servers that Run introspects at the same time.
+const parallelServers = 8
+
 // Target is one MCP server of the inventory.
 type Target struct {
 	Name      string
@@ -96,7 +100,8 @@ type Options struct {
 	WithConfigHeaders bool     // --introspect-with-config-headers
 	AllowHeaderHosts  []string // --allow-header-host HOST
 	Servers           []Target // the inventory
-	// Env resolves ${VAR} in configured header values; nil resolves nothing.
+	// Env resolves the variable references in configured header values (see ApplyConfigHeaders);
+	// nil resolves nothing. It is called for several servers at the same time.
 	Env func(name string) (value string, ok bool)
 	// Transport is the HTTP transport; nil is the default one: TLS 1.2 or later, system
 	// roots, the proxy of the environment. Limits.Connect applies to any transport.
@@ -178,13 +183,13 @@ func (s ServerRecord) Format(f fmt.State, verb rune) {
 	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), p)
 }
 
-// Run introspects the selected servers of the inventory, one after the other, and returns one
-// record per selected server in inventory order. It does nothing unless o.Enabled. A remote
-// server gets the handshake and tools/list and no other method; besides, the SDK transport
-// ends a session the server opened with an HTTP DELETE, and after a 401 without a challenge
-// up to two GETs ask the same host for its protected-resource document. A server that is not
-// contacted is recorded with the reason. Run returns no text that a server sent, except the bounded
-// server name, server version and tool names.
+// Run introspects the selected servers of the inventory, up to parallelServers at the same
+// time, and returns one record per selected server in inventory order. It does nothing unless
+// o.Enabled. A remote server gets the handshake and tools/list and no other method; besides,
+// the SDK transport ends a session the server opened with an HTTP DELETE, and after a 401
+// without a challenge up to two GETs ask the same host for its protected-resource document. A
+// server that is not contacted is recorded with the reason. Run returns no text that a server
+// sent, except the bounded server name, server version and tool names.
 func Run(ctx context.Context, o Options) Result {
 	res := Result{Servers: []ServerRecord{}, NetworkHosts: []string{}, Diagnostics: []Diagnostic{}}
 	if !o.Enabled {
@@ -199,6 +204,7 @@ func Run(ctx context.Context, o Options) Result {
 	}
 
 	matched := make([]bool, len(o.Select))
+	var picked []Target
 	for _, t := range o.Servers {
 		pick := len(o.Select) == 0
 		for i, sel := range o.Select {
@@ -206,14 +212,33 @@ func Run(ctx context.Context, o Options) Result {
 				matched[i], pick = true, true
 			}
 		}
-		if !pick {
-			continue
+		if pick {
+			picked = append(picked, t)
 		}
-		s, host, diags := introspectOne(ctx, t, o, lim)
-		res.Servers = append(res.Servers, s)
-		res.Diagnostics = append(res.Diagnostics, diags...)
-		if host != "" && !slices.Contains(res.NetworkHosts, host) {
-			res.NetworkHosts = append(res.NetworkHosts, host)
+	}
+
+	type outcome struct {
+		server ServerRecord
+		host   string
+		diags  []Diagnostic
+	}
+	outcomes := make([]outcome, len(picked))
+	slots := make(chan struct{}, parallelServers)
+	var wg sync.WaitGroup
+	for i, t := range picked {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			s, host, diags := introspectOne(ctx, t, o, lim)
+			outcomes[i] = outcome{s, host, diags}
+		})
+	}
+	wg.Wait()
+	for _, out := range outcomes {
+		res.Servers = append(res.Servers, out.server)
+		res.Diagnostics = append(res.Diagnostics, out.diags...)
+		if out.host != "" && !slices.Contains(res.NetworkHosts, out.host) {
+			res.NetworkHosts = append(res.NetworkHosts, out.host)
 		}
 	}
 	for _, m := range matched {
@@ -252,28 +277,13 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 		return end(StatusNotIntrospected, CodeRefused, DetailNeedsHTTPS)
 	}
 
-	// A value with a variable reference is resolved from the environment only for a
-	// definition of user or managed scope, or for a host the user named: a repository must
-	// not direct a credential of the user's environment to a server of its choosing.
-	send := map[string]string{}
-	trusted := t.Scope == "user" || t.Scope == "managed" ||
-		slices.ContainsFunc(o.AllowHeaderHosts, func(h string) bool { return strings.EqualFold(h, u.Hostname()) })
-	for _, name := range sortedKeys(t.Headers) {
-		if !o.WithConfigHeaders {
-			break
-		}
-		value, ok := t.Headers[name], true
-		if strings.Contains(value, "${") {
-			if value, ok = expand(value, o.Env); !trusted {
-				ok = false
-			}
-		}
-		if !ok {
-			diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: s.Name, Header: clip(name), Detail: DetailHeaderWithheld})
-
-			continue
-		}
-		send[name] = value
+	// ApplyConfigHeaders decides which configured headers are sent; the guard adds them to the
+	// requests. The code and the detail of a withheld header are those of scan-engine §8.6.
+	configured := &http.Request{URL: u, Header: http.Header{}}
+	for _, d := range ApplyConfigHeaders(configured, Server{Name: t.Name, Scope: t.Scope, Headers: t.Headers}, HeaderOptions{
+		WithConfigHeaders: o.WithConfigHeaders, AllowHeaderHosts: o.AllowHeaderHosts, LookupEnv: o.Env,
+	}) {
+		diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: label, Header: clip(d.Header), Detail: DetailHeaderWithheld})
 	}
 
 	// Credentials in the URL are never sent: the HTTP client would send them as Basic
@@ -282,7 +292,7 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 
 	ctx, cancel := context.WithTimeout(ctx, lim.Total)
 	defer cancel()
-	g := newGuard(ctx, o.Transport, u, send, lim)
+	g := newGuard(ctx, o.Transport, u, configured.Header, lim)
 	client := &http.Client{Transport: g}
 
 	l, err := list(ctx, g, client, u.String(), lim, o.ClientVersion)
@@ -323,38 +333,6 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 	s.Status = StatusIntrospected
 
 	return s, host, diags
-}
-
-// expand resolves every ${VAR} and ${VAR:-default} of v from env. ok is false when a
-// reference is not closed or names a variable that is not set and has no default.
-func expand(v string, env func(string) (string, bool)) (string, bool) {
-	var b strings.Builder
-	for {
-		i := strings.Index(v, "${")
-		if i < 0 {
-			b.WriteString(v)
-
-			return b.String(), true
-		}
-		j := strings.IndexByte(v[i:], '}')
-		if j < 0 {
-			return "", false
-		}
-		name, fallback, hasFallback := strings.Cut(v[i+2:i+j], ":-")
-		value, ok := "", false
-		if env != nil {
-			value, ok = env(name)
-		}
-		if !ok && !hasFallback {
-			return "", false
-		}
-		if !ok {
-			value = fallback
-		}
-		b.WriteString(v[:i])
-		b.WriteString(value)
-		v = v[i+j+1:]
-	}
 }
 
 // protectedResource reports whether the server's host publishes an OAuth protected-resource
@@ -663,14 +641,4 @@ func invisible(r rune) bool {
 	}
 
 	return unicode.Is(unicode.Variation_Selector, r)
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	return keys
 }

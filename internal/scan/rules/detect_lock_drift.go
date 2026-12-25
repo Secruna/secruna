@@ -135,9 +135,9 @@ func CompareLock(lock Lock, current []LockServer) []LockDrift {
 }
 
 // surfaceDiff returns the sorted names of the tools whose hash differs
-// between the pinned and the current surface, and whether the surface
-// changed: a tool difference, or two known surface hashes that differ. A
-// current surface that is missing has no tools.
+// between the pinned and the current surface, or that only one of them has,
+// and whether the surface changed: a tool difference, or two known surface
+// hashes that differ. A current surface that is missing has no tools.
 func surfaceDiff(pinned, current *LockSurface) ([]string, bool) {
 	var cur LockSurface
 	if current != nil {
@@ -145,12 +145,12 @@ func surfaceDiff(pinned, current *LockSurface) ([]string, bool) {
 	}
 	names := map[string]bool{}
 	for n, h := range pinned.Tools {
-		if cur.Tools[n] != h {
+		if c, ok := cur.Tools[n]; !ok || c != h {
 			names[n] = true
 		}
 	}
 	for n, h := range cur.Tools {
-		if pinned.Tools[n] != h {
+		if p, ok := pinned.Tools[n]; !ok || p != h {
 			names[n] = true
 		}
 	}
@@ -159,10 +159,28 @@ func surfaceDiff(pinned, current *LockSurface) ([]string, bool) {
 	return tools, len(tools) > 0 || hashChanged
 }
 
+// toolConflict is the current tool hash of a tool name that a server lists
+// twice with different hashes. It matches no pinned hash (st1:...), since a
+// client may use either definition.
+const toolConflict = "conflict"
+
+// ociDigest returns the digest in the coordinate of a container image that is
+// pinned by it, "" for every other package (scan-engine §8.7: an artifact
+// digest is recorded only when it is known offline).
+func ociDigest(coordinate string, pinned *bool) string {
+	if pinned == nil || !*pinned || !strings.HasPrefix(coordinate, "oci:") {
+		return ""
+	}
+	_, digest, _ := strings.Cut(coordinate, "@")
+	return digest
+}
+
 // CurrentLockServers returns the project and local mcp_server nodes of
 // nodes as lock entries in node order, each with the tool hashes of its
-// mcp_tool nodes when there are any. An unknown launch_id is "" and an
-// unknown pinned is nil. The surface hash is not known from the nodes.
+// mcp_tool nodes when there are any; a tool name given twice with different
+// hashes has the hash toolConflict. An unknown launch_id is "" and an
+// unknown pinned is nil. The artifact digest is known for a container image
+// pinned by digest only. The surface hash is not known from the nodes.
 func CurrentLockServers(nodes []model.Node) []LockServer {
 	str := func(v model.Value, k string) string { x, _ := v.Get(k); s, _ := x.Str(); return s }
 	tools := map[string]map[string]string{}
@@ -174,7 +192,11 @@ func CurrentLockServers(nodes []model.Node) []LockServer {
 		if tools[k] == nil {
 			tools[k] = map[string]string{}
 		}
-		tools[k][str(n.Root(), "name")] = str(n.Root(), "tool_hash")
+		name, h := str(n.Root(), "name"), str(n.Root(), "tool_hash")
+		if prev, ok := tools[k][name]; ok && prev != h {
+			h = toolConflict
+		}
+		tools[k][name] = h
 	}
 	var out []LockServer
 	for _, n := range nodes {
@@ -191,6 +213,7 @@ func CurrentLockServers(nodes []model.Node) []LockServer {
 			b, _ := v.Bool()
 			s.Pinned = &b
 		}
+		s.ArtifactDigest = ociDigest(s.Package, s.Pinned)
 		if t, ok := tools[lockKey(s)]; ok {
 			s.Surface = &LockSurface{Tools: t}
 		}

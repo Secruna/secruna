@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -23,11 +25,13 @@ type Fact string
 const (
 	// FactDownloadIntoInterpreter: a downloader (curl, wget, iwr,
 	// Invoke-WebRequest) in an earlier stage of the same pipeline feeds this
-	// shell or interpreter, which reads standard input (download_exec).
+	// shell or interpreter, which reads standard input (download_exec). A
+	// segment of a shell body reads the input of its shell unless an inner
+	// pipeline feeds it.
 	FactDownloadIntoInterpreter Fact = "download_into_interpreter"
-	// FactDecodeExec: a decoder (base64 -d, xxd -r, openssl enc -d) in an
-	// earlier stage feeds this shell or interpreter, or the segment is
-	// PowerShell -EncodedCommand (decode_exec).
+	// FactDecodeExec: a decoder (base64 or base32 -d, uudecode, xxd -r,
+	// openssl enc -d) in an earlier stage feeds this shell or interpreter, or
+	// the segment is PowerShell -EncodedCommand (decode_exec).
 	FactDecodeExec Fact = "decode_and_execute"
 	// FactInlineInterpreter: the segment runs inline code: sh -c, eval, or an
 	// interpreter with inline code such as python -c (inline_interpreter).
@@ -48,7 +52,9 @@ type SegmentFacts struct {
 	Args     []string // words after the effective program; nil when none
 	Wrappers []string // removed wrappers, outermost first
 	// Flags are the words of Args that start with '-', up to "--", with the
-	// value of --name=value removed; sorted and unique.
+	// value of --name=value removed; sorted and unique. For nc/ncat, known
+	// short option clusters also expose their individual flags; option values
+	// are not split. Other programs retain their option words.
 	Flags  []string
 	Redirs []Redir
 	Depth  int
@@ -105,7 +111,14 @@ type factsBuilder struct {
 // level adds the facts of effs, the effective segments of command, and of
 // their inner bodies.
 func (b *factsBuilder) level(command string, effs []Effective) error {
-	pos, err := b.positions(command)
+	return b.levelAt(command, effs, 0, nil)
+}
+
+// levelAt is level at nesting depth; stdin are the facts of what feeds the
+// standard input of command, which a segment outside a pipeline and the
+// first stage of a pipeline inherit: curl x | bash -c sh.
+func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdin []Fact) error {
+	pos, err := b.positions(command, depth)
 	if err != nil {
 		return err
 	}
@@ -114,6 +127,9 @@ func (b *factsBuilder) level(command string, effs []Effective) error {
 	}
 	segs := make([]SegmentFacts, len(effs))
 	for i, e := range effs {
+		if !sameSource(pos[i].source, e.Source) {
+			return errAlignment
+		}
 		if isPowerShell(e.Program) && !isLocalPath(e.Word) {
 			e = powerShellFacts(e)
 			effs[i] = e
@@ -123,30 +139,35 @@ func (b *factsBuilder) level(command string, effs []Effective) error {
 			args = nil
 		}
 		segs[i] = SegmentFacts{
-			Program: e.Program, Args: args, Wrappers: e.Wrappers, Flags: flagsOf(e.Args),
+			Program: e.Program, Args: args, Wrappers: e.Wrappers, Flags: commandFlags(e),
 			Redirs: e.Source.Redirs, Depth: e.Depth, Pipeline: pos[i].pipe, Stage: pos[i].stage,
 		}
 	}
+	feeds := make([][]Fact, len(effs))
 	for i, e := range effs {
 		var facts []Fact
+		if segs[i].Pipeline == 0 || segs[i].Stage == 0 {
+			feeds[i] = slices.Clone(stdin)
+		}
+		for j := range effs {
+			if segs[i].Pipeline == 0 || segs[j].Pipeline != segs[i].Pipeline || segs[j].Stage >= segs[i].Stage {
+				continue
+			}
+			if isDownloader(effs[j].Program) {
+				feeds[i] = append(feeds[i], FactDownloadIntoInterpreter)
+			}
+			if isDecoder(effs[j]) {
+				feeds[i] = append(feeds[i], FactDecodeExec)
+			}
+		}
+		if readsCodeFromStdin(e) {
+			facts = append(facts, feeds[i]...)
+		}
 		if isInline(e) {
 			facts = append(facts, FactInlineInterpreter)
 		}
 		if e.Form == FormInline && slices.Contains([]string{"-EncodedCommand", "-enc", "-e"}, e.Inline.Option) && isPowerShell(e.Program) {
 			facts = append(facts, FactDecodeExec)
-		}
-		if segs[i].Pipeline != 0 && (e.Form == FormShellStdin || e.Form == FormStdin) {
-			for j := range effs {
-				if segs[j].Pipeline != segs[i].Pipeline || segs[j].Stage >= segs[i].Stage {
-					continue
-				}
-				if isDownloader(effs[j].Program) {
-					facts = append(facts, FactDownloadIntoInterpreter)
-				}
-				if isDecoder(effs[j]) {
-					facts = append(facts, FactDecodeExec)
-				}
-			}
 		}
 		slices.Sort(facts)
 		segs[i].Facts = slices.Compact(facts)
@@ -164,11 +185,31 @@ func (b *factsBuilder) level(command string, effs []Effective) error {
 			return errBody
 		}
 		b.out[len(b.out)-1].InlineCode = body
-		if err := b.level(body, e.Inner); err != nil {
+		if err := b.levelAt(body, e.Inner, e.Depth+1, feeds[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sameSource checks identity as well as count before assigning pipeline facts.
+func sameSource(a, b Segment) bool {
+	return a.Program == b.Program && a.Depth == b.Depth && slices.Equal(a.Args, b.Args) &&
+		slices.Equal(a.Assigns, b.Assigns) && slices.Equal(a.Redirs, b.Redirs)
+}
+
+func readsCodeFromStdin(e Effective) bool {
+	if e.Form == FormShellStdin || e.Form == FormStdin {
+		return true
+	}
+	if isLocalPath(e.Word) {
+		return false
+	}
+	if isShell(e.Program) && e.Form == FormShellFile {
+		form, _ := shellForm(e.Args)
+		return form == FormShellStdin
+	}
+	return len(e.Args) == 0 && (strings.EqualFold(e.Program, "iex") || strings.EqualFold(e.Program, "Invoke-Expression"))
 }
 
 func isInline(e Effective) bool {
@@ -194,11 +235,18 @@ func powerShellFacts(e Effective) Effective {
 			if i+1 == len(e.Args) || e.Args[i+1] == "" {
 				return e
 			}
+			if command && e.Args[i+1] == "-" {
+				e.Form = FormStdin
+				return e
+			}
 			option := "-Command"
 			if encoded {
 				option = "-EncodedCommand"
 			}
 			e.Form, e.Inline = FormInline, &Inline{Option: option, Code: e.Args[i+1]}
+			return e
+		case opt == "-" || ((opt == "-file" || opt == "-f") && i+1 < len(e.Args) && e.Args[i+1] == "-"):
+			e.Form = FormStdin // - reads the script from standard input
 			return e
 		case opt == "-file" || opt == "-f" || !strings.HasPrefix(opt, "-"):
 			e.Form = FormFile
@@ -228,22 +276,68 @@ func isDownloader(p string) bool {
 	return p == "curl" || p == "curl.exe" || p == "wget" || p == "wget.exe" || p == "iwr" || p == "invoke-webrequest"
 }
 
-// isDecoder reports base64 -d/-D/--decode, xxd -r and openssl enc -d or
-// openssl base64 -d.
+// isDecoder recognises decoder options, including short clusters and GNU
+// decode abbreviations. OpenSSL supports enc, base64 and common cipher aliases.
 func isDecoder(e Effective) bool {
 	flags := flagsOf(e.Args)
 	short := func(c string) bool {
 		return slices.ContainsFunc(flags, func(f string) bool { return f[1] != '-' && strings.ContainsAny(f[1:], c) })
 	}
 	switch e.Program {
-	case "base64":
-		return slices.Contains(flags, "--decode") || short("dD")
+	case "uudecode": // decodes with any options
+		return true
+	case "base64", "base32":
+		return slices.ContainsFunc(flags, func(f string) bool {
+			return len(f) >= 3 && strings.HasPrefix("--decode", f)
+		}) || short("dD")
 	case "xxd":
-		return slices.ContainsFunc(flags, func(f string) bool { return strings.HasPrefix(f, "-r") })
+		return short("r")
 	case "openssl":
-		return len(e.Args) > 0 && (e.Args[0] == "enc" || e.Args[0] == "base64") && slices.Contains(flags, "-d")
+		return len(e.Args) > 0 && (e.Args[0] == "enc" || e.Args[0] == "base64" || cipherAlias(e.Args[0])) && slices.Contains(flags, "-d")
 	}
 	return false
+}
+
+func cipherAlias(cmd string) bool {
+	parts := strings.Split(cmd, "-")
+	if len(parts) == 3 && (parts[0] == "aes" || parts[0] == "camellia") &&
+		slices.Contains([]string{"128", "192", "256"}, parts[1]) {
+		return slices.Contains([]string{"cbc", "cfb", "cfb1", "cfb8", "ctr", "ecb", "ofb"}, parts[2])
+	}
+	return slices.Contains([]string{"aes128", "aes192", "aes256", "des", "des3", "chacha20"}, cmd)
+}
+
+// commandFlags expands the nc/ncat clusters needed by reverse_shell. Stop at
+// a value-taking option: -e/bin/sh contains one option, not flags from the path.
+func commandFlags(e Effective) []string {
+	out := flagsOf(e.Args)
+	if e.Program != "nc" && e.Program != "ncat" {
+		return out
+	}
+	for i := 0; i < len(e.Args); i++ {
+		a := e.Args[i]
+		if a == "--" {
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			c := a[j]
+			if strings.ContainsRune("ecipswq", rune(c)) {
+				out = append(out, "-"+string(c))
+				if j == len(a)-1 {
+					i++ // the next argument is this option's value
+				}
+				break
+			}
+			if !strings.ContainsRune("46DdhklnrtUuvz", rune(c)) {
+				break
+			}
+			out = append(out, "-"+string(c))
+		}
+	}
+	return sortedSet(out)
 }
 
 // flagsOf returns the option words of args up to "--", sorted and unique.
@@ -280,6 +374,11 @@ func bodyTree(e Effective) (string, *syntax.File, bool) {
 // stagePos is the pipeline position of one segment.
 type stagePos struct{ pipe, stage int }
 
+type positionedSegment struct {
+	stagePos
+	source Segment
+}
+
 // stager walks the syntax tree in the order of Parse's walker and records
 // the pipeline position of every segment Parse produces.
 type stager struct {
@@ -289,18 +388,23 @@ type stager struct {
 	ctx       stagePos // position of the enclosing compound stage
 	inherit   bool     // inside a compound command with redirections
 	inherited int
-	out       []stagePos
+	out       []positionedSegment
+	w         walker
+	depth     int
 }
 
 // positions returns the pipeline position of each segment of Parse(command).
-func (b *factsBuilder) positions(command string) ([]stagePos, error) {
+func (b *factsBuilder) positions(command string, depth int) ([]positionedSegment, error) {
 	f, err := parseShell(command, syntax.LangBash)
 	if err != nil {
 		if f, err = parseShell(command, syntax.LangPOSIX); err != nil {
 			return nil, err
 		}
 	}
-	s := stager{b: b, stages: map[*syntax.Stmt]stagePos{}, flat: map[*syntax.BinaryCmd]bool{}}
+	s := stager{
+		b: b, stages: map[*syntax.Stmt]stagePos{}, flat: map[*syntax.BinaryCmd]bool{},
+		w: walker{printer: syntax.NewPrinter(), src: command}, depth: depth,
+	}
 	s.visit(f)
 	return s.out, nil
 }
@@ -386,7 +490,11 @@ func (s *stager) stmt(st *syntax.Stmt, pos stagePos) {
 	if s.inherit {
 		s.inherited++
 	}
-	s.out = append(s.out, pos)
+	s.w.segs = s.w.segs[:0]
+	s.w.stmt(st, s.depth)
+	for _, seg := range s.w.segs {
+		s.out = append(s.out, positionedSegment{pos, seg})
+	}
 }
 
 // compound mirrors walker.compound, including its <none> segment.
@@ -395,22 +503,33 @@ func (s *stager) compound(st *syntax.Stmt) {
 		s.visit(r)
 	}
 	saved, before := s.inherit, s.inherited
+	savedRedirs := s.w.inherit
+	s.w.inherit = append(slices.Clip(savedRedirs), s.w.redirs(st.Redirs)...)
 	s.inherit = true
 	s.visit(st.Cmd)
 	if s.inherited == before {
-		s.out = append(s.out, s.ctx)
+		s.out = append(s.out, positionedSegment{s.ctx, Segment{
+			Program: ProgramNone, Depth: s.depth, Redirs: slices.Clone(s.w.inherit),
+		}})
 	}
-	s.inherit = saved
+	s.inherit, s.w.inherit = saved, savedRedirs
 }
 
 // nested mirrors walker.nested.
 func (s *stager) nested(stmts []*syntax.Stmt, inherit bool, ctx stagePos) {
 	savedInh, savedCtx := s.inherit, s.ctx
+	savedRedirs := s.w.inherit
+	if !inherit {
+		s.w.inherit = nil
+	}
+	s.depth++
 	s.inherit, s.ctx = inherit, ctx
 	for _, st := range stmts {
 		s.visit(st)
 	}
 	s.inherit, s.ctx = savedInh, savedCtx
+	s.w.inherit = savedRedirs
+	s.depth--
 }
 
 // ParseVector is one line of testdata/conformance/classify/parse.jsonl
@@ -451,25 +570,24 @@ type provenance struct {
 
 // ParseVectors decodes parse vectors in JSON Lines form, for the tests of
 // this module and of the platform repository. Line 1 is the provenance header of ADR 0020 decision 2.
-// It fails closed: a missing or incomplete header, an empty file or line, an
-// unknown field, a missing id, origin or why, a duplicate id, a vector with
-// both or neither of segments and error, and a pipeline without a stage are
-// errors. No error echoes the content of a line.
+// It fails closed: a missing or incomplete header, a header date that is not
+// YYYY-MM-DD, an empty file or line, more than one JSON value on a line, an
+// unknown field in the header or a vector, a missing id, origin or why, a
+// duplicate id, a vector with both or neither of segments and error, and a
+// pipeline without a stage are errors. No error echoes the content of a line.
 func ParseVectors(data []byte) ([]ParseVector, error) {
 	var out []ParseVector
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(nil, 2*MaxInputBytes)
 	var h provenance
-	if !sc.Scan() || json.Unmarshal(sc.Bytes(), &h) != nil || h.Provenance == nil || h.Provenance.Origin == "" ||
-		h.Provenance.Date == "" || !h.Provenance.ClientNames || !h.Provenance.Confidential {
+	if !sc.Scan() || !decodeLine(sc.Bytes(), &h) || h.Provenance == nil || strings.TrimSpace(h.Provenance.Origin) == "" ||
+		!isDate(h.Provenance.Date) || !h.Provenance.ClientNames || !h.Provenance.Confidential {
 		return nil, errors.New("parse vectors: line 1 is not a complete provenance header")
 	}
 	for n := 2; sc.Scan(); n++ {
-		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
-		dec.DisallowUnknownFields()
 		var v ParseVector
-		if err := dec.Decode(&v); err != nil {
+		if !decodeLine(sc.Bytes(), &v) {
 			return nil, fmt.Errorf("line %d: not a parse vector", n)
 		}
 		if err := v.check(); err != nil {
@@ -488,6 +606,23 @@ func ParseVectors(data []byte) ([]ParseVector, error) {
 		return nil, errors.New("parse vectors: no vector")
 	}
 	return out, nil
+}
+
+// decodeLine decodes line, which must be exactly one JSON value without
+// unknown fields, into dst.
+func decodeLine(line []byte, dst any) bool {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dst) != nil {
+		return false
+	}
+	_, err := dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
+func isDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
 }
 
 func (v ParseVector) check() error {

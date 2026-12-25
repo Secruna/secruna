@@ -63,6 +63,15 @@ func TestCodeownersOwned(t *testing.T) {
 		{"team owner", "/docs/ @acme/devs\n", "docs/a.md", true},
 		{"bracket line is skipped", "* @alice\n/doc[s]/\n", "docs/a.md", true},
 		{"crlf line ends", "* @alice\r\n", "a.go", true},
+		{"escaped space in a directory", "/my\\ docs/ @alice\n", "my docs/a.md", true},
+		{"escaped space matches a space only", "/my\\ docs/ @alice\n", "my/docs/a.md", false},
+		// Without the escape this line would be skipped and the path would
+		// keep the owner of the first line.
+		{"escaped space without an owner", "* @acme/devs\n/my\\ docs/\n", "my docs/a.md", false},
+		{"escaped space at the pattern end", "* @acme/devs\n/docs\\ \n", "docs ", false},
+		{"escaped tab", "/a\\\tb @alice\n", "a\tb", true},
+		{"escaped backslash ends the pattern at the space", "/a\\\\ @alice\n", "a\\", true},
+		{"tab between pattern and owner", "/docs/\t@alice\n", "docs/a.md", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

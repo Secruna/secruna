@@ -132,7 +132,8 @@ func TestVerifyDetectsOneMutation(t *testing.T) {
 			}
 
 			got := loc{rep.File, rep.Line}
-			if rep.Intact() || rep.Failure == nil || *rep.Failure != want || got != wantLoc {
+			if rep.Intact() || rep.Failure == nil || rep.Failure.Seq != want.Seq || rep.Failure.Reason != want.Reason ||
+				got != wantLoc {
 				t.Fatalf("run %d %s seq %d of %d: Verify = %q at %v, want %v at %v", run, mutation, k, n, rep, got, want, wantLoc)
 			}
 

@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "lookup",
+        "title": "Look\u00adup",
+        "description": "Look up a\u00a0customer record.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "Query, for example \ufefc"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

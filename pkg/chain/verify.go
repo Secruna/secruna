@@ -22,13 +22,16 @@ type Reason string
 const (
 	// ReasonParseError: the line is longer than MaxRecordBytes, has no canonical JSON form
 	// (invalid JSON or UTF-8, duplicate member names, too deep), is not an object, or lacks an
-	// integer seq, a string prev_hash or hash, or the string digest of the detached member.
+	// integer seq, a string prev_hash or hash, or the string digest of the detached member; or
+	// the detached member is absent and its digest is not a sha256 hash, so that nothing shows
+	// what was erased.
 	ReasonParseError Reason = "parse_error"
 	// ReasonSeqGap: seq is larger than the previous seq + 1 (a removed or reordered record).
 	ReasonSeqGap Reason = "seq_gap"
 	// ReasonSeqRepeat: seq is not larger than the previous seq (a repeated or reordered record).
 	ReasonSeqRepeat Reason = "seq_repeat"
 	// ReasonPrevHashMismatch: prev_hash is not the previous record's hash (or the start link's).
+	// A malformed prev_hash, hash or digest of a present member is a mismatch, not a parse error.
 	ReasonPrevHashMismatch Reason = "prev_hash_mismatch"
 	// ReasonHashMismatch: the recomputed hash is not the stored hash (a modified record).
 	ReasonHashMismatch Reason = "hash_mismatch"
@@ -48,6 +51,11 @@ var ErrNoRecords = errors.New("chain: no record verified")
 type Failure struct {
 	Seq    int64
 	Reason Reason
+	// Record is the number of the failing record among those given to the Verifier, from 1: its
+	// line, when the caller verifies one file from its first line.
+	Record int
+	// Got is the record's own seq, or 0 when it carries no integer seq that can be read.
+	Got int64
 }
 
 func (f *Failure) Error() string {
@@ -113,7 +121,7 @@ func (v *Verifier) Verify(line []byte) (Verified, error) {
 			want = math.MaxInt64
 		}
 
-		v.fail = &Failure{Seq: want, Reason: reason}
+		v.fail = &Failure{Seq: want, Reason: reason, Record: v.res.Records + 1, Got: rec.Seq}
 
 		return Verified{}, v.fail
 	}
@@ -128,7 +136,8 @@ func (v *Verifier) Verify(line []byte) (Verified, error) {
 	return rec, nil
 }
 
-// check verifies one record against the head and returns it, or the reason of its failure.
+// check verifies one record against the head and returns it, or the reason of its failure with
+// the record's own seq as far as it was read.
 func (v *Verifier) check(line []byte, want int64) (Verified, Reason) {
 	if len(line) > MaxRecordBytes || v.res.Head.Seq == math.MaxInt64 {
 		return Verified{}, ReasonParseError
@@ -145,6 +154,11 @@ func (v *Verifier) check(line []byte, want int64) (Verified, Reason) {
 	}
 
 	seq, seqErr := strconv.ParseInt(string(members[memberSeq]), 10, 64)
+	if seqErr != nil {
+		seq = 0 // ParseInt returns the nearest int64 for a number out of range.
+	}
+
+	failed := Verified{Seq: seq}
 	prev, prevOK := stringMember(members, memberPrevHash)
 	stored, hashOK := stringMember(members, memberHash)
 
@@ -157,22 +171,22 @@ func (v *Verifier) check(line []byte, want int64) (Verified, Reason) {
 
 	switch {
 	case seqErr != nil || !prevOK || !hashOK || !digestOK:
-		return Verified{}, ReasonParseError
+		return failed, ReasonParseError
 	case seq > want:
-		return Verified{}, ReasonSeqGap
+		return failed, ReasonSeqGap
 	case seq < want:
-		return Verified{}, ReasonSeqRepeat
+		return failed, ReasonSeqRepeat
 	case prev != v.res.Head.Hash:
-		return Verified{}, ReasonPrevHashMismatch
+		return failed, ReasonPrevHashMismatch
 	}
 
 	computed, err := v.spec.recordHash(members)
 	if err != nil {
-		return Verified{}, ReasonParseError
+		return failed, ReasonParseError
 	}
 
 	if computed != stored {
-		return Verified{}, ReasonHashMismatch
+		return failed, ReasonHashMismatch
 	}
 
 	rec := Verified{Seq: seq, Hash: stored}
@@ -181,10 +195,12 @@ func (v *Verifier) check(line []byte, want int64) (Verified, Reason) {
 		detached, present := members[v.spec.Detached]
 
 		switch {
+		case !present && !isHash(storedDigest):
+			return failed, ReasonParseError
 		case !present:
 			rec.Erased = true
 		case digest(detached) != storedDigest: // detached is canonical: it is part of canonical.
-			return Verified{}, ReasonPayloadMismatch
+			return failed, ReasonPayloadMismatch
 		}
 	}
 

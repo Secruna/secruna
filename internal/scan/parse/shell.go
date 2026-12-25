@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,8 +34,9 @@ type ShellCommand struct {
 	// Text is the source text of one statement (a simple command, a
 	// pipeline, an && or || list, a declaration) without its terminator and
 	// without the bodies of its here-documents. Statements inside functions,
-	// loops, conditions, blocks and subshells are commands of their own, as
-	// are substitutions in compound headers. Compound redirections are
+	// loops, conditions, blocks and subshells are commands of their own, also
+	// when time or coproc runs the compound command, as are substitutions in
+	// compound headers. Compound redirections are
 	// separate records. For a fallback command Text is one line of the script.
 	Text string
 	// Fallback is set when the script did not parse and the command is a
@@ -66,6 +68,9 @@ type Script struct {
 	Lines []int
 	// POSIX selects the POSIX dialect; an sh shebang selects it too.
 	POSIX bool
+	// raw marks text that is not parsed because it is not known to be the
+	// shell text that runs; its lines are fallback commands.
+	raw bool
 }
 
 // NewScript returns the script of shell text taken from a value of another
@@ -144,8 +149,11 @@ func ShellScripts(ctx context.Context, in Input, scripts []Script) (*ShellDoc, [
 			}
 			where := at
 			where.Line = s.line(errLine)
-			diags = append(diags, NewDiagnostic(CodeShellParseFallback, where,
-				"shell syntax error; the lines of the script are used instead"))
+			msg := "shell syntax error; the lines of the script are used instead"
+			if s.raw {
+				msg = "not known to be shell text; the lines of the script are used instead"
+			}
+			diags = append(diags, NewDiagnostic(CodeShellParseFallback, where, msg))
 			diags = append(diags, fd...)
 			doc.Fallback = true
 		}
@@ -186,11 +194,30 @@ func shShebang(text string) bool {
 	if !strings.HasPrefix(first, "#!") {
 		return false
 	}
-	f := strings.Fields(first[2:])
-	if len(f) > 1 && programBase(f[0]) == "env" {
-		f = f[1:]
+	p := runProgram(strings.Fields(first[2:]))
+	return p == "sh" || p == "dash"
+}
+
+// runProgram returns the base name of the program that the words run, or "".
+func runProgram(words []string) string {
+	words = words[envWords(words):]
+	if len(words) == 0 {
+		return ""
 	}
-	return len(f) > 0 && (programBase(f[0]) == "sh" || programBase(f[0]) == "dash")
+	return programBase(words[0])
+}
+
+// envWords counts the leading words that are env, its options and its
+// variable assignments.
+func envWords(words []string) int {
+	if len(words) < 2 || programBase(words[0]) != "env" {
+		return 0
+	}
+	n := 1
+	for n < len(words) && (strings.HasPrefix(words[n], "-") || strings.Contains(words[n], "=")) {
+		n++
+	}
+	return n
 }
 
 func programBase(p string) string { return p[strings.LastIndexByte(p, '/')+1:] }
@@ -202,7 +229,7 @@ func parseScript(ctx context.Context, s Script) (cmds []ShellCommand, errLine in
 	if s.POSIX || shShebang(s.Text) {
 		lang = syntax.LangPOSIX
 	}
-	if bracketsDeeperThan(s.Text, MaxDepth) {
+	if s.raw || bracketsDeeperThan(s.Text, MaxDepth) {
 		return nil, 1, false
 	}
 	// Parser.StmtsSeq would let the budget be checked between statements,
@@ -227,9 +254,18 @@ func parseScript(ctx context.Context, s Script) (cmds []ShellCommand, errLine in
 	return w.cmds, 0, true
 }
 
-// shellReader observes cancellation while the library parses a single
-// statement. Checks occur at most 4 KiB of input apart. This is cooperative:
-// CPU work on already buffered input still cannot be interrupted here.
+// shellMaxStack is the call depth at which a parse is given up. The library
+// parses keywords, operators and quoted brackets by recursion without a limit,
+// and a stack overflow is a fatal error that no recover can catch. MaxDepth
+// nested compound commands stay well below it.
+const shellMaxStack = 32 * MaxDepth
+
+var errShellNesting = errors.New("shell nesting is too deep")
+
+// shellReader observes cancellation and the call depth while the library
+// parses a single statement. Checks occur at most 4 KiB of input apart. This
+// is cooperative: CPU work on already buffered input still cannot be
+// interrupted here.
 type shellReader struct {
 	ctx  context.Context
 	text *strings.Reader
@@ -238,6 +274,11 @@ type shellReader struct {
 func (r *shellReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
+	}
+	// The library reads on the stack of its recursion.
+	var pc [1]uintptr
+	if runtime.Callers(shellMaxStack, pc[:]) > 0 {
+		return 0, errShellNesting
 	}
 	return r.text.Read(p[:min(len(p), 4096)])
 }
@@ -434,10 +475,14 @@ func stmtEnd(st *syntax.Stmt) uint {
 // compoundCommand reports whether the command's contents are emitted
 // separately. Pipelines and lists remain single command records.
 func compoundCommand(cmd syntax.Command) bool {
-	switch cmd.(type) {
+	switch c := cmd.(type) {
 	case *syntax.Block, *syntax.Subshell, *syntax.IfClause, *syntax.WhileClause,
 		*syntax.ForClause, *syntax.CaseClause, *syntax.FuncDecl:
 		return true
+	case *syntax.TimeClause:
+		return c.Stmt != nil && compoundCommand(c.Stmt.Cmd)
+	case *syntax.CoprocClause:
+		return c.Stmt != nil && compoundCommand(c.Stmt.Cmd)
 	default:
 		return false
 	}

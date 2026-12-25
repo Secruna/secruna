@@ -102,7 +102,7 @@ func TestModelDocsGolden(t *testing.T) {
 			`instruction_file CLAUDE.md {"doc_kind":"claude_md","hidden":[` +
 				`{"char_class":"bom_inside","count":1,"decoded_preview":"U+FEFF","line":2}],"long_html_comments":[]}`,
 		}},
-		{"emoji joiner sequence", docFile("GEMINI.md", "gemini", "Team: \U0001F468\u200d\U0001F469\u200d\U0001F467\n"), []string{
+		{"emoji joiner sequence", docFile("GEMINI.md", "gemini-cli", "Team: \U0001F468\u200d\U0001F469\u200d\U0001F467\n"), []string{
 			`instruction_file GEMINI.md {"doc_kind":"gemini_md",` + noFindings + `}`,
 		}},
 		{"skill with two executed fences", docFile(".claude/skills/deploy/SKILL.md", "claude-code", skillFixture), []string{
@@ -164,6 +164,26 @@ func TestModelDocsGolden(t *testing.T) {
 	}
 }
 
+// TestModelDocsRawCharacters: the AGENTS.md fixture holds the raw UTF-8 bytes
+// of the hidden characters, and its node holds none of them.
+func TestModelDocsRawCharacters(t *testing.T) {
+	data := agentsMDFixture()
+	for _, raw := range []string{"\xe2\x80\x8d", "\xe2\x80\xae", "\xf3\xa0\x81\xa3"} {
+		if !strings.Contains(data, raw) {
+			t.Errorf("fixture without the bytes % x", raw)
+		}
+	}
+	out := modelDocs(t, docFile("AGENTS.md", "codex", data))
+	if len(out.Nodes) != 1 {
+		t.Fatalf("nodes %v", out.Nodes)
+	}
+	for _, r := range docView(t, out.Nodes[0]) {
+		if hiddenClass(r) != "" {
+			t.Errorf("node holds %U", r)
+		}
+	}
+}
+
 // TestModelDocsFrontMatterUnknown: front matter that is unterminated or that
 // the yaml parser rejects is Unknown, not an empty map, and the file still
 // yields its instruction_file node.
@@ -180,6 +200,22 @@ func TestModelDocsFrontMatterUnknown(t *testing.T) {
 		if len(out.Diagnostics) == 0 {
 			t.Errorf("%q: no diagnostic", data)
 		}
+	}
+}
+
+// TestModelDocsBodyLinesUnterminated: without a closing delimiter the start
+// of the body is not known, so body_lines is Unknown and not the line count of
+// the file; inline shell is still counted over every line.
+func TestModelDocsBodyLinesUnterminated(t *testing.T) {
+	out := modelDocs(t, docFile(".claude/commands/a.md", "claude-code", "---\nname: x\nRun !`git status`\n"))
+	if len(out.Nodes) != 2 {
+		t.Fatalf("nodes %v", out.Nodes)
+	}
+	if v, st := out.Nodes[0].Root().Get("body_lines"); st != model.StatusUnknown || v.UnknownReason() != reasonUnparsed {
+		t.Errorf("body_lines %v, want Unknown %s", v, reasonUnparsed)
+	}
+	if got := docView(t, out.Nodes[0]); !strings.Contains(got, `"inline_shell_count":1`) {
+		t.Errorf("inline shell not counted: %s", got)
 	}
 }
 
@@ -231,6 +267,27 @@ func TestModelDocsFrontMatterRedacted(t *testing.T) {
 		`"env":{"API_KEY":"` + p + `"},"name":"deploy"},"inline_shell_count":0}`
 	if got != want {
 		t.Errorf("agent_doc\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestModelDocsBareKeyRedacted: a key without a value is checked as the value
+// of the key above it (password: {word}), also below a list; a key that has a
+// value is a field name and stays readable. The words are built at runtime.
+func TestModelDocsBareKeyRedacted(t *testing.T) {
+	word := strings.Repeat("ab1", 4)
+	data := "---\npassword: {" + word + "}\n" +
+		"api_key: [{" + word + "}]\n" +
+		"token: {description: x}\n" +
+		"other: {" + word + "}\n---\n"
+	out := modelDocs(t, docFile(".claude/agents/a.md", "claude-code", data))
+	if len(out.Nodes) != 2 {
+		t.Fatalf("nodes %v", out.Nodes)
+	}
+	want := `agent_doc .claude/agents/a.md {"body_lines":0,"doc_kind":"agent","front_matter":{` +
+		`"api_key":[{"<secret:password_pair>":null}],"other":{"` + word + `":null},` +
+		`"password":{"<secret:password_pair>":null},"token":{"description":"x"}},"inline_shell_count":0}`
+	if diff := cmp.Diff(want, docView(t, out.Nodes[0])); diff != "" {
+		t.Errorf("agent_doc (-want +got):\n%s", diff)
 	}
 }
 

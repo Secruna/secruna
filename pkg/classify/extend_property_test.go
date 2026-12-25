@@ -6,6 +6,7 @@ package classify
 import (
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -173,5 +174,72 @@ func TestPropertyPolicyRaisedBuiltinsNeverDecrease(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestPropertyPathPatterns checks the program patterns of policy entries on
+// programs written as a path: a pattern with "/" is compared with the word as
+// written, any other with the base name, the first matching entry decides, and
+// neither form lowers a built-in publish or outbound class (§6.8 rule 2).
+func TestPropertyPathPatterns(t *testing.T) {
+	t.Parallel()
+	dirs := []string{"", "./", "./bin/", "bin/", "../bin/", "/usr/bin/", "/work/repo/ops/"}
+	commands := [][]string{{"git", "push"}, {"git", "status"}, {"npm", "publish"}, {"make", "ship"}, {"deploy", "prod"}, {"ls"}}
+	patterns := []string{"git", "g*", "npm", "make", "deploy", "de*", "*", "bin", "usr*"}
+	for _, dir := range dirs[1:] {
+		patterns = append(patterns, dir+"*", dir+"git", dir+"g*", dir+"npm", dir+"make", dir+"deploy")
+	}
+	classes := []Class{ClassRead, ClassLocal, ClassUnknown, ClassPublish, ClassOutbound}
+	r := rand.New(rand.NewPCG(208, 32)) //nolint:gosec // G404: deterministic test generator, not a secret
+
+	var byPath, byBase, missed, rejected, kept int
+	for i := range 400 {
+		entries := make([]PolicyEntry, 1+r.IntN(4))
+		for j := range entries {
+			entries[j] = PolicyEntry{Program: []string{patterns[r.IntN(len(patterns))]}, Class: classes[r.IntN(len(classes))]}
+		}
+		tab := extendable(t)
+		extend(t, tab, "repo", entries...)
+
+		for _, words := range commands {
+			for _, dir := range dirs {
+				word := dir + words[0]
+				want := builtinTable(t).MatchEntry(words[0], words[1:])
+				first := slices.IndexFunc(entries, func(e PolicyEntry) bool {
+					target := words[0]
+					if strings.Contains(e.Program[0], "/") {
+						target = word
+					}
+					prefix, star := strings.CutSuffix(e.Program[0], "*")
+					return target == e.Program[0] || star && strings.HasPrefix(target, prefix)
+				})
+				for _, e := range entries[:max(first, 0)] {
+					if strings.Contains(e.Program[0], "/") && strings.HasSuffix(e.Program[0], "/"+words[0]) {
+						missed++ // the same base name under another path
+					}
+				}
+				switch {
+				case first < 0:
+					kept++
+				case classRank(want.Class) >= classRank(ClassPublish) && classRank(entries[first].Class) < classRank(want.Class):
+					want.Rule = "rejected_classify:policy:repo/" + strconv.Itoa(first+1)
+					rejected++
+				default:
+					want.Class, want.Rule = entries[first].Class, "policy:repo/"+strconv.Itoa(first+1)
+					if strings.Contains(entries[first].Program[0], "/") {
+						byPath++
+					} else {
+						byBase++
+					}
+				}
+				if got := tab.MatchPolicy(word, words[1:]); got.Class != want.Class || got.Rule != want.Rule {
+					t.Fatalf("table %d %+v: %s %v = %s, rule %s; want %s, rule %s", i, entries, word, words[1:], got.Class, got.Rule, want.Class, want.Rule)
+				}
+			}
+		}
+	}
+	// Every branch of the rule was exercised.
+	if byPath < 100 || byBase < 100 || missed < 100 || rejected < 100 || kept < 100 {
+		t.Fatalf("the generator is one-sided: %d by path, %d by base name, %d under another path, %d rejected, %d built-in", byPath, byBase, missed, rejected, kept)
 	}
 }

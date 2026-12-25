@@ -182,6 +182,85 @@ func TestTableEmptyCLI(t *testing.T) {
 	}
 }
 
+// TestTableEmptyCheckedByScope: the Checked line names what the scope of the
+// run covers: repository paths, the settings of the user and the machine, or
+// both. An unknown scope claims nothing.
+func TestTableEmptyCheckedByScope(t *testing.T) {
+	t.Parallel()
+
+	const (
+		repoPaths = "Checked  .claude/  .cursor/  .codex/  .mcp.json"
+		userText  = "settings of this user and machine for Claude Code, Cursor, Codex, GitHub Copilot, VS Code"
+		tip       = "Tip      --scope user"
+	)
+
+	for _, tc := range []struct {
+		scope      string
+		want, lack []string
+	}{
+		{"repo", []string{repoPaths, tip}, []string{userText}},
+		{"user", []string{"Checked  " + userText}, []string{".mcp.json", tip}},
+		{"all", []string{repoPaths, "\n         " + userText}, []string{tip}},
+		{"unknown", nil, []string{"Checked", tip}},
+	} {
+		res, err := Assemble(Input{
+			Tool: Tool{Version: "0.1.0", RulesVersion: "2026.11", RulesCount: 45},
+			Run:  Run{Scope: tc.scope, Mode: "local", Complete: true, FailOn: "high"},
+		})
+		if err != nil {
+			t.Fatalf("Assemble: %v", err)
+		}
+
+		got := renderTable(t, res, TableOptions{Width: 200})
+		for _, w := range append(tc.want, "No agent configuration found.") {
+			if !strings.Contains(got, w) {
+				t.Errorf("scope %s: output lacks %q:\n%s", tc.scope, w, got)
+			}
+		}
+
+		for _, l := range tc.lack {
+			if strings.Contains(got, l) {
+				t.Errorf("scope %s: output has %q:\n%s", tc.scope, l, got)
+			}
+		}
+	}
+}
+
+// TestTableDuration: the Scanned line ends with the duration of the run in
+// seconds, rounded to a tenth. A run without one, as with --deterministic,
+// or with a negative one shows none.
+func TestTableDuration(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, member, want string }{
+		{"rounded", `"duration_ms":849,`, "(1 repository, 3 files, 0.8 s)\n"},
+		{"rounded up to a second", `"duration_ms":950,`, "(1 repository, 3 files, 1.0 s)\n"},
+		{"zero", `"duration_ms":0,`, "(1 repository, 3 files, 0.0 s)\n"},
+		{"over a minute", `"duration_ms":75240,`, "(1 repository, 3 files, 75.2 s)\n"},
+		{"none", "", "(1 repository, 3 files)\n"},
+		{"negative", `"duration_ms":-1,`, "(1 repository, 3 files)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			res, err := Assemble(Input{
+				Tool:  Tool{Version: "0.1.0", RulesVersion: "2026.11", RulesCount: 45},
+				Run:   Run{Scope: "repo", Mode: "local", Complete: true, FilesExamined: 3, FailOn: "high"},
+				Units: []Unit{{ID: "github.com/acme/app", Kind: "repository", FilesExamined: 3}},
+			})
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+
+			res.Run = json.RawMessage("{" + tc.member + strings.TrimPrefix(string(res.Run), "{"))
+
+			if got := renderTable(t, res, TableOptions{}); !strings.Contains(got, tc.want) {
+				t.Errorf("output lacks %q:\n%s", tc.want, got)
+			}
+		})
+	}
+}
+
 // TestTableEmptyIsNotCleanWhenIncomplete: an incomplete run or a file that
 // could not be read is said, also when nothing was found (fail closed).
 func TestTableEmptyIsNotCleanWhenIncomplete(t *testing.T) {

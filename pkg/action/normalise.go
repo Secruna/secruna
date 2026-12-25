@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -86,7 +88,7 @@ type Env struct {
 	MCPServers map[string]MCPServer
 
 	host *hostFS                         // the file system of path resolution; tests replace it
-	repo func(cwd string) (Repo, string) // the repository and its raw remote URL; tests replace it
+	repo func(cwd string) (Repo, string) // the repository and the text of its config; tests replace it
 }
 
 // hookPayload holds the members of a hook payload that Normalise reads, by the names the
@@ -139,14 +141,14 @@ func (p hookPayload) input(row clientRow) []byte {
 
 // builder assembles one Action.
 type builder struct {
-	a      *Action
-	p      hookPayload
-	row    clientRow
-	env    Env
-	ctx    PathContext
-	host   hostFS
-	input  map[string]any
-	remote string // the raw URL of the repository's remote, for git push
+	a         *Action
+	p         hookPayload
+	row       clientRow
+	env       Env
+	ctx       PathContext
+	host      hostFS
+	input     map[string]any
+	gitConfig string // the text of the repository's config, for the hosts of git commands
 }
 
 // Normalise maps the payload of a hook event of a client to the normalised Action
@@ -157,7 +159,9 @@ type builder struct {
 //
 // It returns the zero Action and an error wrapping ErrPayload, ErrInput, ErrEnv or
 // ErrClientMap for what it cannot read, and for a result that the schema action-v1 cannot
-// hold; the caller then fails closed. Its only I/O is that of NormalisePath and RepoIdentity.
+// hold; the caller then fails closed. Its only I/O is reading: that of NormalisePath and
+// RepoIdentity, and the read of <repository root>/.git/config for the remotes of git commands
+// (diskRepo, §1 rule 1).
 func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 	sources := []string{"env_explicit", "env_ci", "client_permission_mode", "client_process", "client_session_start", "default"}
 	switch {
@@ -230,6 +234,7 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 	if err != nil {
 		return Action{}, err
 	}
+	a.Paths = uniquePaths(a.Paths)
 
 	b.secrets()
 	if a.Fingerprint, err = Fingerprint(a); err != nil {
@@ -272,6 +277,20 @@ func (b *builder) withinLimits() bool {
 	return ok
 }
 
+// uniquePaths keeps the first reference of each (path, op), as paths[] of action-v1 requires.
+func uniquePaths(paths []schema.PathRef) []schema.PathRef {
+	if len(paths) < 2 {
+		return paths
+	}
+	seen, out := map[[2]string]bool{}, make([]schema.PathRef, 0, len(paths))
+	for _, p := range paths {
+		if key := [2]string{p.Path, p.Op}; !seen[key] {
+			seen[key], out = true, append(out, p)
+		}
+	}
+	return out
+}
+
 // place sets cwd, repo and workspace_roots (§2.1, §4.4, §5).
 func (b *builder) place() error {
 	raw := b.p.CWD
@@ -288,7 +307,7 @@ func (b *builder) place() error {
 		repoOf = diskRepo
 	}
 	b.a.CWD = cwd
-	b.a.Repo, b.remote = repoOf(cwd)
+	b.a.Repo, b.gitConfig = repoOf(cwd)
 	b.a.WorkspaceRoots = []string{cmp.Or(b.a.Repo.Root, cwd)}
 	for _, r := range slices.Concat(b.p.Roots, b.env.WorkspaceRoots) {
 		root, info := b.resolve(r, "")
@@ -300,20 +319,30 @@ func (b *builder) place() error {
 	return nil
 }
 
-// diskRepo is the repository of cwd and the raw URL of its remote, which RepoIdentity does
-// not keep. The URL is read from <root>/.git/config only: a linked work tree has none here.
+// diskRepo is the repository of cwd and the text of its config, which RepoIdentity does not
+// keep. It is read from <root>/.git/config only: a linked work tree has none here, and its
+// named remotes are then "<unknown>".
 func diskRepo(cwd string) (Repo, string) {
 	repo := RepoIdentity(cwd)
 	if repo.Root == "" {
 		return repo, ""
 	}
 	data, _ := readCapped(filepath.Join(filepath.FromSlash(repo.Root), ".git", "config"), maxGitConfigBytes)
-	return repo, parseGitConfig(data).remoteURL()
+	return repo, string(data)
 }
 
+// resolve normalises p against the tracked directory cwd, which is also the value of $PWD in
+// p (§4.2 step 3). Without a tracked directory both are unresolved.
 func (b *builder) resolve(p, cwd string) (string, PathInfo) {
 	ctx := b.ctx
 	ctx.Cwd = cwd
+	if strings.Contains(p, "PWD") {
+		ctx.Env = maps.Clone(ctx.Env)
+		if ctx.Env == nil {
+			ctx.Env = map[string]string{}
+		}
+		ctx.Env["PWD"] = cwd
+	}
 	return normalisePath(p, ctx, b.host)
 }
 
@@ -339,7 +368,9 @@ func (b *builder) file(op string) {
 	if text, ok := b.input[b.row.Patch].(string); ok && b.row.Patch != "" {
 		for line := range strings.Lines(text) {
 			for _, marker := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
-				if rest, ok := strings.CutPrefix(line, marker); ok && len(words) <= maxToolPaths {
+				// Leading white space is tolerated: the grammar is not verified (CA1), and a marker
+				// that is skipped would hide a path.
+				if rest, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), marker); ok && len(words) <= maxToolPaths {
 					words = append(words, strings.TrimSpace(rest))
 				}
 			}
@@ -378,18 +409,18 @@ func (b *builder) fetch() error {
 }
 
 // urlHost returns the host reference of an absolute URL of a network scheme, normalised by
-// §7.1 without the IDNA step: a host that is not already in ASCII form is "<unknown>". The
-// port is the one of the URL, or with defaultPort the default of the scheme.
+// §7.1: a host that has no A-label is "<unknown>". The port is the one of the URL, or with
+// defaultPort the default of the scheme.
 func urlHost(raw, source string, defaultPort bool) (schema.HostRef, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return schema.HostRef{}, false
 	}
-	standard, known := map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ssh": 22, "git": 9418}[u.Scheme]
-	if !known {
+	standard := standardPort(u.Scheme)
+	if standard == 0 {
 		return schema.HostRef{}, false
 	}
-	host, ok := cleanHost(u.Hostname())
+	host, ok := classify.NormaliseHost(u.Hostname())
 	if !ok {
 		return schema.HostRef{Host: unknownName}, true
 	}
@@ -403,15 +434,9 @@ func urlHost(raw, source string, defaultPort bool) (schema.HostRef, bool) {
 	return ref, true
 }
 
-// cleanHost lower-cases a host, removes a trailing dot and brackets an IPv6 address. It
-// reports false for a host that hosts[].host of action-v1 cannot hold.
-func cleanHost(host string) (string, bool) {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	allowed := "abcdefghijklmnopqrstuvwxyz0123456789.-"
-	if strings.Contains(host, ":") {
-		host, allowed = "["+host+"]", "0123456789abcdef:.[]"
-	}
-	return host, host != "" && len(host) <= 253 && strings.Trim(host, allowed) == ""
+// standardPort returns the port of a network scheme of a URL, 0 for another scheme.
+func standardPort(scheme string) int {
+	return map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ssh": 22, "git": 9418}[scheme]
 }
 
 func addHost(hosts []schema.HostRef, h schema.HostRef) []schema.HostRef {
@@ -445,10 +470,15 @@ func (b *builder) mcp(input []byte) {
 	// The identity: the configured definition of that name, accepted only when the payload's
 	// mcp_server.source (when present) is its source, and for a Cursor payload only when its URL
 	// or launch command is the one of the payload; else the payload alone; else none.
+	// The payload's launch command is compared argv for argv, split by the word rules of §6.1.
 	payloadURL := cmp.Or(b.p.URL, b.p.ServerURL)
 	def, configured := b.env.MCPServers[server]
-	launch := strings.TrimSpace(strings.Join(append([]string{def.Entry.Command}, def.Entry.Args...), " "))
-	sameURL, sameCommand := payloadURL != "" && payloadURL == def.Entry.URL, b.p.Command != "" && b.p.Command == launch
+	var argv []string
+	if parsed, err := classify.Parse(b.p.Command); b.p.Command != "" && err == nil && len(parsed.Segments) == 1 {
+		argv = append([]string{parsed.Segments[0].Program}, parsed.Segments[0].Args...)
+	}
+	sameURL := payloadURL != "" && payloadURL == def.Entry.URL
+	sameCommand := argv != nil && def.Entry.Command != "" && argv[0] == def.Entry.Command && slices.Equal(argv[1:], def.Entry.Args)
 	if b.a.Client == "cursor" {
 		configured = configured && (sameURL || sameCommand)
 	} else {
@@ -464,18 +494,14 @@ func (b *builder) mcp(input []byte) {
 		}
 	case payloadURL != "":
 		entry, m.IdentitySource = mcpid.Entry{Transport: "http", URL: payloadURL}, "payload_url"
-	case b.p.Command != "":
-		if parsed, err := classify.Parse(b.p.Command); err == nil && len(parsed.Segments) == 1 {
-			entry = mcpid.Entry{Command: parsed.Segments[0].Program, Args: parsed.Segments[0].Args}
-			m.IdentitySource = "payload_command"
-		}
+	case argv != nil:
+		entry, m.IdentitySource = mcpid.Entry{Command: argv[0], Args: argv[1:]}, "payload_command"
 	}
 	if id, err := mcpid.LaunchID(entry, ctx); err == nil {
 		m.ServerIdentity = id.ID
 	} else {
 		m.IdentitySource = "unavailable"
 	}
-
 	if host, ok := urlHost(payloadURL, "tool", true); ok {
 		b.a.Hosts = append(b.a.Hosts, host)
 	}
@@ -547,11 +573,12 @@ func cut(s string, limit int) string {
 	return s
 }
 
-// shell sets the shell member. INTERIM: pkg/classify has no Classify function and no
-// classification table yet, only the parsing and unwrapping core. Until it has, the segments
-// come from classify.Unwrap and the class from the few rules of segment below; every segment
-// they do not know is class unknown, never read or local. A command that does not parse, that
-// is longer than 64 KiB or that is not POSIX shell is class unknown with an unresolved path.
+// shell sets the shell member and the hosts of the command. The segments come from
+// classify.Unwrap, and their hosts, network tags and API destinations from the classification
+// table (NetworkCommand). INTERIM: classify.Classify needs the scopes of the policy, so the hook
+// calls it on the result and replaces class, tags, segments and paths, but not hosts. Until then
+// a segment that the table calls read or local is class unknown. A command that does not parse,
+// that is longer than 64 KiB or that is not POSIX shell is class unknown with an unresolved path.
 func (b *builder) shell() error {
 	cmd, ok := b.input[b.row.Command].(string)
 	if !ok {
@@ -560,29 +587,59 @@ func (b *builder) shell() error {
 	sh := &schema.ActionShell{Command: cmd, Dialect: cmp.Or(b.row.Dialect, dialectPosix), Class: classUnknown}
 	b.a.Shell = sh
 
-	effs, err := classify.Unwrap(cmd)
+	// The length and the dialect are tested before the command is parsed.
+	var effs []classify.Effective
 	var limit *classify.LimitError
 	switch {
 	case len(cmd) > maxCommandBytes:
 		sh.Command, sh.Truncated, sh.Tags = cut(cmd, maxCommandBytes), new(true), []string{classify.TagIndirection}
 	case sh.Dialect != dialectPosix:
 		sh.ParseError = "dialect"
-	case errors.As(err, &limit):
-		sh.ParseError = "limit"
-	case err != nil:
-		sh.ParseError = "syntax"
+	default:
+		var err error
+		if effs, err = classify.Unwrap(cmd); errors.As(err, &limit) {
+			sh.ParseError = "limit"
+		} else if err != nil {
+			sh.ParseError = "syntax"
+		}
 	}
 	if sh.Truncated != nil || sh.ParseError != "" {
 		b.a.PathsUnresolved = true
 		return nil
 	}
 
+	// A named remote is that of the repository's config. A segment that runs outside the
+	// repository, or in a directory that is not known, has another config: its remotes are unknown.
+	table, err := classify.Builtin()
+	if err != nil {
+		return fmt.Errorf("%w: the classification table: %w", ErrPayload, err)
+	}
+	here, err := table.NetworkCommand(cmd, classify.GitInfo{Config: b.gitConfig, Branch: b.a.Repo.Branch})
+	if err != nil {
+		return fmt.Errorf("%w: the hosts of the command: %w", ErrPayload, err)
+	}
+	var outside []classify.NetMatch // computed when the first segment needs it
+
 	rank := map[string]int{classRead: 0, "local": 1, classUnknown: 2, classPublish: 3, "outbound": 4}
 	dir := tracked{cwd: b.a.CWD}
 	var walk func(effs []classify.Effective)
 	walk = func(effs []classify.Effective) {
 		for _, e := range effs {
-			seg := b.segment(e, &dir)
+			base, i := dir.base(e.Depth), len(sh.Segments)
+			if err != nil || i >= len(here) {
+				return
+			}
+			net := here[i]
+			if len(net.Hosts) > 0 && (otherGitConfig(e) || !b.inRepo(base)) {
+				if outside == nil {
+					outside, err = table.NetworkCommand(cmd, classify.GitInfo{})
+				}
+				if err != nil || i >= len(outside) {
+					return
+				}
+				net = outside[i]
+			}
+			seg := b.segment(e, net, &dir, base)
 			if len(sh.Segments) == 0 || rank[seg.Class] > rank[sh.Class] {
 				sh.Class = seg.Class
 			}
@@ -597,6 +654,9 @@ func (b *builder) shell() error {
 		}
 	}
 	walk(effs)
+	if err != nil || len(sh.Segments) != len(here) {
+		return fmt.Errorf("%w: the hosts of the command", ErrPayload)
+	}
 	sh.Tags = slices.Compact(slices.Sorted(slices.Values(sh.Tags)))
 	return nil
 }
@@ -609,27 +669,59 @@ type tracked struct {
 	lost, deepLost bool
 }
 
-// segment maps one unwrapped segment and applies the interim rules: cd (tracked, and class
-// unknown when it leaves the workspace roots; pushd and popd lose the directory), git push
-// (publish), curl (publish with a write marker), and the redirection paths of §4.1.
-func (b *builder) segment(e classify.Effective, dir *tracked) schema.Segment {
+// base is the directory of a segment at depth; "" when it is not known.
+func (d *tracked) base(depth int) string {
+	if (depth == 0 && d.lost) || (depth > 0 && d.deepLost) {
+		return ""
+	}
+	return d.cwd
+}
+
+// inRepo reports whether dir is in the work tree of the action's repository and in no
+// repository nested below it, which would have its own config.
+func (b *builder) inRepo(dir string) bool {
+	root := b.a.Repo.Root
+	for ; root != "" && strings.HasPrefix(dir, root+"/"); dir = path.Dir(dir) {
+		if _, err := b.host.lstat(dir + "/.git"); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return root != "" && dir == root
+}
+
+// otherGitConfig reports whether a git command reads more or another config than that of its
+// directory: -c, --git-dir, --config-env, or a GIT_ variable (GIT_DIR, GIT_CONFIG_COUNT).
+func otherGitConfig(e classify.Effective) bool {
+	return e.Program == "git" && (slices.ContainsFunc(e.Args, func(w string) bool {
+		option, _, _ := strings.Cut(w, "=")
+		return slices.Contains([]string{"-c", "--git-dir", "--config-env"}, option)
+	}) || slices.ContainsFunc(e.Source.Assigns, func(a classify.Assign) bool { return strings.HasPrefix(a.Name, "GIT_") }) ||
+		slices.ContainsFunc(e.Source.Args, func(w string) bool { return strings.HasPrefix(w, "GIT_") && strings.Contains(w, "=") }))
+}
+
+// segment maps one unwrapped segment: the verdict of the table when the segment uses the
+// network, cd (tracked, and class unknown when it leaves the workspace roots; pushd and popd
+// lose the directory), and the redirection paths of §4.1. Every other segment is class unknown.
+func (b *builder) segment(e classify.Effective, net classify.NetMatch, dir *tracked, base string) schema.Segment {
 	depth := e.Depth
 	seg := schema.Segment{
 		Program: e.Program, Class: classUnknown, Tags: slices.Clone(e.Tags), CWD: dir.cwd, Wrappers: e.Wrappers,
 		Depth: &depth, Paths: []schema.PathRef{}, Hosts: []schema.HostRef{},
 	}
-	base := dir.cwd
-	if (depth == 0 && dir.lost) || (depth > 0 && dir.deepLost) {
-		base = ""
+	if slices.Contains(net.Tags, classify.TagNetwork) {
+		seg.Subcommand, seg.Rule, seg.Tags = net.Subcommand, net.Rule, append(seg.Tags, net.Tags...)
+		if net.Class == classify.ClassPublish || net.Class == classify.ClassOutbound {
+			seg.Class = string(net.Class)
+		}
+		for _, h := range net.Hosts {
+			if h.Source == classify.SourceGitRemote && h.Port == standardPort(h.Scheme) {
+				h.Port = 0 // a remote has a port in the Action only when it is not that of its scheme
+			}
+			seg.Hosts = append(seg.Hosts, schema.HostRef{Host: h.Host, Scheme: h.Scheme, Port: h.Port, Source: h.Source})
+		}
 	}
-
-	switch e.Program {
-	case "cd", "pushd", "popd":
+	if slices.Contains([]string{"cd", "pushd", "popd"}, e.Program) {
 		b.cd(e, &seg, dir, base)
-	case "git":
-		b.gitPush(e.Args, &seg)
-	case "curl":
-		curl(e.Args, &seg)
 	}
 
 	for _, r := range e.Source.Redirs {
@@ -670,73 +762,6 @@ func (b *builder) cd(e classify.Effective, seg *schema.Segment, dir *tracked, ba
 	for _, root := range b.a.WorkspaceRoots {
 		if ref.Path == root || strings.HasPrefix(ref.Path, root+"/") {
 			seg.Class, seg.Rule = classRead, "builtin.cd"
-		}
-	}
-}
-
-// gitPush applies the table rows git.push-force and git.push; every other git command stays
-// unknown. The host is that of a URL or scp-form argument, of the repository's remote when
-// the remote word is origin or absent, and "<unknown>" otherwise (§7.2 git_remote).
-func (b *builder) gitPush(args []string, seg *schema.Segment) {
-	sub := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
-	if sub < 0 || args[sub] != "push" {
-		return
-	}
-	seg.Subcommand, seg.Class, seg.Rule = "push", classPublish, "git.push"
-	seg.Tags = append(seg.Tags, classify.TagNetwork)
-
-	remote, named, force := b.remote, false, false
-	for _, w := range args[sub+1:] {
-		option, _, _ := strings.Cut(w, "=")
-		switch {
-		case slices.Contains([]string{"-f", "--force", "--force-with-lease", "--force-if-includes", "--mirror", "-d", "--delete", "--prune"}, option):
-			force = true
-		case strings.HasPrefix(w, "-"):
-		case !named:
-			if named = true; w != "origin" {
-				remote = w
-			}
-		case strings.HasPrefix(w, "+") || strings.HasPrefix(w, ":"):
-			force = true
-		}
-	}
-	if force {
-		seg.Rule = "git.push-force"
-		seg.Tags = append(seg.Tags, "history_rewrite", "destructive")
-	}
-
-	if host, ok := urlHost(remote, "git_remote", false); ok {
-		seg.Hosts = append(seg.Hosts, host)
-	} else if at, _, ok := strings.Cut(remote, ":"); ok && !strings.Contains(remote, "://") && !strings.Contains(at, "/") {
-		if host, ok := cleanHost(at[strings.LastIndex(at, "@")+1:]); ok && len(host) > 1 {
-			seg.Hosts = append(seg.Hosts, schema.HostRef{Host: host, Scheme: "ssh", Source: "git_remote"})
-		}
-	}
-}
-
-// curl applies the table row curl.any with the http-client rule of §6.6: unknown, and publish
-// with a write marker (a method other than GET and HEAD, a body or an upload).
-func curl(args []string, seg *schema.Segment) {
-	seg.Rule = "curl.any"
-	seg.Tags = append(seg.Tags, classify.TagNetwork)
-	for i, w := range args {
-		if host, ok := urlHost(w, "url", true); ok {
-			seg.Hosts = addHost(seg.Hosts, host)
-			continue
-		}
-
-		method, isMethod := strings.CutPrefix(w, "--request=")
-		switch {
-		case (w == "-X" || w == "--request") && i+1 < len(args):
-			method, isMethod = args[i+1], true
-		case !isMethod && strings.HasPrefix(w, "-X") && len(w) > 2:
-			method, isMethod = w[2:], true
-		}
-		body := strings.HasPrefix(w, "--data") || strings.HasPrefix(w, "--form") || strings.HasPrefix(w, "--json") ||
-			strings.HasPrefix(w, "--upload-file") || (!strings.HasPrefix(w, "--") &&
-			(strings.HasPrefix(w, "-d") || strings.HasPrefix(w, "-F") || strings.HasPrefix(w, "-T")))
-		if body || (isMethod && !strings.EqualFold(method, "GET") && !strings.EqualFold(method, "HEAD")) {
-			seg.Class = classPublish
 		}
 	}
 }

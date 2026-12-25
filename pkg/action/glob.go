@@ -63,9 +63,10 @@ func (s globSeg) matches(name string) bool {
 // 5, 6, 7 and 9, so that it can be matched against the output of NormalisePath for the same
 // ctx.OS: backslashes become slashes on Windows (where a glob therefore has no escape), a
 // leading "~" is the home directory of ctx, a drive letter is lowered, the segments are
-// cleaned, and the glob is case-folded on macOS and Windows. The glob must be absolute or
-// begin with "**". Nothing else is expanded: a glob holding "$" is refused. The home
-// directory is resolved like a path and inserted as text, never as a pattern.
+// cleaned, and the glob is case-folded on macOS and Windows. The glob, and each alternative
+// of one that begins with "{", must be absolute or begin with "~" or "**". Nothing else is
+// expanded: "$" is refused, as is "%" on Windows. The home directory is resolved like a path
+// and inserted as text, never as a pattern.
 func CompileGlob(pattern string, ctx PathContext) (*Glob, error) {
 	return compileGlob(pattern, ctx, realFS())
 }
@@ -83,37 +84,87 @@ func compileGlob(pattern string, ctx PathContext, host hostFS) (*Glob, error) {
 	if pattern == "" {
 		return nil, badGlob("empty")
 	}
+	if windows && strings.Contains(pattern, "%") {
+		return nil, badGlob("percent variable syntax on Windows")
+	}
 
-	// Step 1, then step 2.
+	// Step 1, on the whole glob: it takes the escapes away.
 	pattern, unc := slashed(pattern, windows)
-	// Step 5: remove the extended prefix before its question mark becomes a pattern.
-	if unc && strings.HasPrefix(pattern, "//?/") {
-		pattern, unc = pattern[4:], false
+
+	alts, err := globAlternatives(pattern, ctx.OS != goosLinux)
+	if err != nil {
+		return nil, err
+	}
+
+	g := &Glob{alts: make([][]globSeg, 0, len(alts))}
+
+	for _, alt := range alts {
+		segs, err := rootedSegments(alt, windows || unc, ctx, host)
+		if err != nil {
+			return nil, err
+		}
+
+		g.alts = append(g.alts, segs)
+	}
+
+	return g, nil
+}
+
+// rootedSegments compiles one alternative that carries its own root: the extended prefix of
+// step 5 and the tilde of step 2 are those of the alternative. unc says that "//" begins a
+// network path.
+func rootedSegments(alt string, unc bool, ctx PathContext, host hostFS) ([]globSeg, error) {
+	unc = unc && strings.HasPrefix(alt, "//")
+
+	// The extended prefix is removed before its question mark becomes a pattern.
+	if unc && strings.HasPrefix(alt, "//?/") {
+		alt, unc = alt[4:], false
+
 		switch {
-		case len(pattern) > 4 && strings.EqualFold(pattern[:4], "UNC/"):
-			pattern, unc = "//"+pattern[4:], true
-		case !hasDrive(pattern) || (len(pattern) > 2 && pattern[2] != '/'):
+		case len(alt) > 4 && strings.EqualFold(alt[:4], "UNC/"):
+			alt, unc = "//"+alt[4:], true
+		case !hasDrive(alt) || (len(alt) > 2 && alt[2] != '/'):
 			return nil, badGlob("invalid extended path")
 		}
 	}
 
-	base := ""
-
-	if pattern[0] == '~' {
-		home, info := normalisePath("~", ctx, host)
-		if info.Unresolved || (len(pattern) > 1 && pattern[1] != '/') {
-			return nil, badGlob("a tilde that is not the known home directory")
-		}
-
-		base, pattern = home, pattern[1:]
+	rest, tilde := strings.CutPrefix(alt, "~")
+	if !tilde {
+		return globSegments("", alt, unc)
 	}
 
-	return globUnder(base, pattern, ctx.OS != goosLinux, unc)
+	home, info := normalisePath("~", ctx, host)
+	if info.Unresolved || (rest != "" && rest[0] != '/') {
+		return nil, badGlob("a tilde that is not the known home directory")
+	}
+
+	return globSegments(home, rest, false)
 }
 
 // globUnder compiles pattern below base, a normalised path that is taken as text ("" for a
-// glob that carries its own root). fold is step 9; unc says that "//" begins a network path.
-func globUnder(base, pattern string, fold, unc bool) (*Glob, error) {
+// glob that carries its own root). fold is step 9.
+func globUnder(base, pattern string, fold bool) (*Glob, error) {
+	alts, err := globAlternatives(pattern, fold)
+	if err != nil {
+		return nil, err
+	}
+
+	g := &Glob{alts: make([][]globSeg, 0, len(alts))}
+
+	for _, alt := range alts {
+		segs, err := globSegments(base, alt, false)
+		if err != nil {
+			return nil, err
+		}
+
+		g.alts = append(g.alts, segs)
+	}
+
+	return g, nil
+}
+
+// globAlternatives applies steps 7 and 9 to a glob and multiplies out its alternatives.
+func globAlternatives(pattern string, fold bool) ([]string, error) {
 	// Step 7: like a path, a glob that NFC could change is refused.
 	if len(pattern) > MaxGlobBytes || strings.ContainsAny(pattern, "\x00$") || !nfcInert(pattern) {
 		return nil, badGlob("too long, holding NUL or a variable, or not known to be in NFC")
@@ -123,23 +174,7 @@ func globUnder(base, pattern string, fold, unc bool) (*Glob, error) {
 		pattern = strings.ToLower(pattern)
 	}
 
-	alts, err := expandBraces(pattern)
-	if err != nil {
-		return nil, err
-	}
-
-	g := &Glob{alts: make([][]globSeg, 0, len(alts))}
-
-	for _, alt := range alts {
-		segs, err := globSegments(base, alt, unc)
-		if err != nil {
-			return nil, err
-		}
-
-		g.alts = append(g.alts, segs)
-	}
-
-	return g, nil
+	return expandBraces(pattern)
 }
 
 // expandBraces multiplies out the "{a,b}" groups of a glob, nested ones too. An escaped brace
@@ -262,6 +297,20 @@ func globSegments(base, alt string, unc bool) ([]globSeg, error) {
 		case "**":
 			segs = append(segs, globSeg{any: true})
 		default:
+			// path.Match treats a leading ! as literal; doublestar treats it as
+			// negation. Refuse that spelling until the engine swap (§4.5).
+			for i := 0; i < len(seg); i++ {
+				switch seg[i] {
+				case '\\':
+					i++
+				case '[':
+					if i+1 < len(seg) && seg[i+1] == '!' {
+						return nil, badGlob("unsupported class negation")
+					}
+					i = max(i, classEnd(seg, i))
+				}
+			}
+
 			if _, err := path.Match(seg, ""); err != nil {
 				return nil, badGlob("malformed pattern")
 			}

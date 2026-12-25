@@ -1,0 +1,3 @@
+description: the user configuration ~/.codex/config.toml is medium for each setting; allowed_domains of a profile file lowers only that file
+scope: user
+rules: [SCN-301]

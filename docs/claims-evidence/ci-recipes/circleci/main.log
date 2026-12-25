@@ -1,0 +1,189 @@
+### step: Spin up environment (status success, exit None)
+Using the v2 container runtime. For more details see: https://discuss.circleci.com/t/docker-executor-infrastructure-upgrade/52282
+docker-agent version: 1.0.148299-54260c5
+task-agent version 1.0.364040-322aba7d
+Downloading task-agent: success after 564.508796ms.
+System information:
+ Server Version: 5.8.8
+ Storage Driver: overlay
+  Backing Filesystem: xfs
+ Cgroup Driver: systemd
+ Cgroup Version: 2
+ Kernel Version: 7.0.0-1021-aws
+ Operating System: ubuntu
+ OSType: linux
+ Architecture: amd64
+
+Starting container public.ecr.aws/eks-distro/kubernetes/pause:3.6
+  image is cached as public.ecr.aws/eks-distro/kubernetes/pause:3.6, but refreshing...
+
+8389103237f2: Already exists
+
+23d07b917726: Already exists
+
+3c69a9ca2c95: Pulling fs layer
+
+3c69a9ca2c95: Download complete
+
+3c69a9ca2c95: Download complete
+Starting container ghcr.io/secruna/secruna-ci@sha256:be96e12c88af10dd205bbd817ad81a16a8168afbc44eed24fd6a9efd6a3da8fb
+  image cache not found on this host, downloading ghcr.io/secruna/secruna-ci@sha256:be96e12c88af10dd205bbd817ad81a16a8168afbc44eed24fd6a9efd6a3da8fb
+
+f0be6780dc18: Already exists
+
+c2acb1a7e244: Already exists
+
+4f4fb700ef54: Already exists
+
+b47c2ca8ce76: Pulling fs layer
+
+b47c2ca8ce76: Download complete
+
+c085b3d45ad0: Pulling fs layer
+
+c085b3d45ad0: Download complete
+
+998672641feb: Pulling fs layer
+
+cef8354eac68: Pulling fs layer
+
+cef8354eac68: Download complete
+
+998672641feb: Downloading [========================================>          ]  41.15MB/50.59MB
+
+998672641feb: Download complete
+
+ff1f67a7a62b: Pulling fs layer
+
+ff1f67a7a62b: Download complete
+
+ff1f67a7a62b: Download complete
+ghcr.io/secruna/secruna-ci@sha256:be96e12c88af10dd205bbd817ad81a16a8168afbc44eed24fd6a9efd6a3da8fb:
+  pull stats: download 9.009MiB in 563ms (15.98MiB/s)
+  time to create container: 38ms
+Time to upload agent: 350.842262ms
+Time to start containers: 345.911417ms
+### step: Preparing environment variables (status success, exit None)
+Using build environment variables:
+  BASH_ENV=/tmp/.bash_env-bbc0d302-3f9a-4fad-aca2-251456ad6f14-0-build
+  CI=true
+  CIRCLECI=true
+  CIRCLE_BRANCH=main
+  CIRCLE_BUILD_NUM=1
+  CIRCLE_BUILD_URL=https://app.circleci.com/jobs/circleci/3af22ed9-3aca-4faf-9fa6-74a00594375d/fc67d4ad-0db8-40ee-baad-c9027826db44/1
+  CIRCLE_JOB=secruna
+  CIRCLE_NODE_INDEX=0
+  CIRCLE_NODE_TOTAL=1
+  CIRCLE_ORGANIZATION_ID=3af22ed9-3aca-4faf-9fa6-74a00594375d
+  CIRCLE_PIPELINE_ID=b32123b7-355f-47eb-8193-1c5a603699fa
+  CIRCLE_PROJECT_ID=fc67d4ad-0db8-40ee-baad-c9027826db44
+  CIRCLE_PROJECT_REPONAME=Secruna
+  CIRCLE_PROJECT_USERNAME=Secruna
+  CIRCLE_REPOSITORY_URL=
+  CIRCLE_SHA1=cb2fd06c60f80b468b3a32b2cc30aae8bfaa8e58
+  CIRCLE_SHELL_ENV=/tmp/.bash_env-bbc0d302-3f9a-4fad-aca2-251456ad6f14-0-build
+  CIRCLE_USERNAME=majest
+  CIRCLE_WORKFLOW_ID=3990f9b0-37cc-4649-921f-465509e925d0
+  CIRCLE_WORKFLOW_JOB_ID=bbc0d302-3f9a-4fad-aca2-251456ad6f14
+  CIRCLE_WORKFLOW_WORKSPACE_ID=3990f9b0-37cc-4649-921f-465509e925d0
+  CIRCLE_WORKING_DIRECTORY=/tmp/project
+
+Using environment variables from project settings and/or contexts:
+  CIRCLE_OIDC_TOKEN=**REDACTED**
+  CIRCLE_OIDC_TOKEN_V2=**REDACTED**
+  CIRCLE_OIDC_TOKEN_V3=**REDACTED**
+
+The redacted variables listed above will be masked in run step output.
+### step: Checkout code (status success, exit None)
+Using subcommand credential helper for git operations
+error disabling git GC: chdir /tmp/project: no such file or directory
+Cloning git repository - https://github.com/Secruna/scan-ci-trial-circleci.git
+Creating a blobless clone
+Cloning into '.'...
+remote: Enumerating objects: 7, done.
+remote: Counting objects:  14% (1/7)
+remote: Counting objects:  28% (2/7)
+remote: Counting objects:  42% (3/7)
+remote: Counting objects:  57% (4/7)
+remote: Counting objects:  71% (5/7)
+remote: Counting objects:  85% (6/7)
+remote: Counting objects: 100% (7/7)
+remote: Counting objects: 100% (7/7), done.
+remote: Compressing objects:  25% (1/4)
+remote: Compressing objects:  50% (2/4)
+remote: Compressing objects:  75% (3/4)
+remote: Compressing objects: 100% (4/4)
+remote: Compressing objects: 100% (4/4), done.
+remote: Total 7 (delta 0), reused 7 (delta 0), pack-reused 0 (from 0)
+Receiving objects:  14% (1/7)
+Receiving objects:  28% (2/7)
+Receiving objects:  42% (3/7)
+Receiving objects:  57% (4/7)
+Receiving objects:  71% (5/7)
+Receiving objects:  85% (6/7)
+Receiving objects: 100% (7/7)
+Receiving objects: 100% (7/7), done.
+Checking out branch
+Reset branch 'main'
+Your branch is up to date with 'origin/main'.
+HEAD is now at cb2fd06 Add the rendered Scan recipe from release 0.1.7
+### step: Scan (status success, exit 0)
+### step: Report rule ids (trial diagnostic) (status success, exit 0)
+      1 SCN-101
+      2 SCN-102
+      2 SCN-103
+      2 SCN-104
+      1 SCN-105
+      1 SCN-106
+      1 SCN-107
+      2 SCN-108
+      1 SCN-109
+      1 SCN-201
+      1 SCN-202
+      1 SCN-203
+      1 SCN-301
+      1 SCN-302
+      1 SCN-303
+      3 SCN-304
+      2 SCN-401
+      1 SCN-402
+      2 SCN-403
+      1 SCN-404
+      1 SCN-501
+      1 SCN-502
+      1 SCN-503
+      1 SCN-504
+      1 SCN-505
+      1 SCN-506
+      5 SCN-507
+      2 SCN-508
+      1 SCN-509
+      2 SCN-601
+      2 SCN-602
+      1 SCN-603
+      1 SCN-604
+      1 SCN-605
+      1 SCN-606
+      1 SCN-607
+      1 SCN-608
+      1 SCN-609
+      1 SCN-701
+      1 SCN-702
+      2 SCN-703
+      3 SCN-704
+      1 SCN-705
+      1 SCN-706
+      3 SCN-707
+      1 SCN-710
+### step: Uploading artifacts (status success, exit None)
+Uploading /tmp/project/secruna-reports/scan.md to secruna-reports/scan.md
+Uploading /tmp/project/secruna-reports/scan.md (2.8 kB): DONE
+Total size uploaded: 2.8 KiB
+### step: Uploading artifacts (status success, exit None)
+Uploading /tmp/project/secruna-reports/scan.json to secruna-reports/scan.json
+Uploading /tmp/project/secruna-reports/scan.json (4.8 kB): DONE
+Total size uploaded: 4.7 KiB
+### step: Uploading artifacts (status success, exit None)
+Uploading /tmp/project/secruna-reports/scan.sarif to secruna-reports/scan.sarif
+Uploading /tmp/project/secruna-reports/scan.sarif (2.3 kB): DONE
+Total size uploaded: 2.2 KiB

@@ -4,11 +4,16 @@
 package report
 
 import (
+	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // TestSanitiseTerminal: the terminal rule of scan-engine §6.7 on single
@@ -116,6 +121,214 @@ func TestHostileNamesTable(t *testing.T) {
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("output lacks %q", want)
+		}
+	}
+}
+
+// fill sets every exported field below v: strings to "x", numbers to 1,
+// booleans to b, and pointers, slices and maps to one element, so that a
+// field added to a type is filled without a change here.
+func fill(v reflect.Value, b bool) {
+	switch kind := v.Kind().String(); kind {
+	case "string":
+		v.SetString("x")
+	case "int":
+		v.SetInt(1)
+	case "bool":
+		v.SetBool(b)
+	case "ptr":
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(v.Elem(), b)
+	case "slice":
+		if v.Type() == reflect.TypeFor[json.RawMessage]() {
+			v.SetBytes([]byte(`{"x":"x"}`))
+
+			return
+		}
+
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(v.Index(0), b)
+	case "map":
+		e := reflect.New(v.Type().Elem()).Elem()
+		fill(e, b)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(reflect.ValueOf("ASI01"), e)
+	case "struct":
+		for i := range v.NumField() {
+			fill(v.Field(i), b)
+		}
+	default:
+		panic("fill: no value for a field of kind " + kind)
+	}
+}
+
+// filledResult is a result with every field of the result types set, and
+// the values that select what a renderer writes set to known ones.
+func filledResult(t *testing.T, b bool) schema.Result {
+	t.Helper()
+
+	var (
+		res schema.Result
+		m   members
+		cmp mdComparison
+	)
+
+	fill(reflect.ValueOf(&res).Elem(), b)
+
+	for _, v := range []any{&m.tool, &m.run, &m.units, &m.inventory, &m.coverage, &m.summary, &cmp} {
+		fill(reflect.ValueOf(v).Elem(), b)
+	}
+
+	m.tool.Feed.PublishedAt = "2026-11-01T00:00:00.000Z"
+
+	if err := m.encode(&res); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal(cmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Comparison = raw
+	res.Baselined = json.RawMessage(emptyBaselined)
+	res.Findings[0].Severity = "high"
+	res.Diagnostics[0].Class = "error"
+
+	return res
+}
+
+// TestEveryStringNeutralised is the structure test of scan-engine §6.7: it
+// walks the result and puts hostile characters into one string at a time;
+// none of them reaches the table, the comparison block of the table or the
+// Markdown report. The result is filled by reflection, so a new field that
+// a renderer writes unwrapped fails here.
+func TestEveryStringNeutralised(t *testing.T) {
+	t.Parallel()
+
+	const hostile = "2026-11-01\x1b[31m\n\u202e\u200b\u0085\x07\U000E0041"
+
+	detail := func(res schema.Result) CompareDetail { return CompareDetail{New: res.Findings} }
+	renderers := map[string]func(schema.Result) ([]byte, error){
+		"table": func(res schema.Result) ([]byte, error) { return RenderTable(res, TableOptions{ShowInfo: true}) },
+		"table comparison": func(res schema.Result) ([]byte, error) {
+			return AddComparisonTable(nil, res, detail(res), TableOptions{})
+		},
+		"md": func(res schema.Result) ([]byte, error) {
+			doc, err := RenderMarkdown(res, MarkdownOptions{})
+			if err != nil {
+				return nil, err
+			}
+
+			return AddComparison(doc, res, detail(res))
+		},
+	}
+
+	reached := map[string]int{}
+
+	for _, b := range []bool{true, false} {
+		res := filledResult(t, b)
+
+		for name, renderer := range renderers {
+			if _, err := renderer(res); err != nil {
+				t.Fatalf("%s: the filled result does not render: %v", name, err)
+			}
+		}
+
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i := range leaves(decoded(t, raw)) {
+			v := decoded(t, raw)
+			leaves(v)[i](hostile)
+
+			tainted, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var in schema.Result
+			if err := json.Unmarshal(tainted, &in); err != nil {
+				t.Fatal(err)
+			}
+
+			for name, renderer := range renderers {
+				out, err := renderer(in)
+				if errors.Is(err, ErrInvalid) {
+					continue // a value outside its fixed set is refused: no output
+				}
+
+				if err != nil {
+					t.Fatalf("%s, string %d: %v", name, i, err)
+				}
+
+				if at := strings.IndexFunc(string(out), forbiddenRune); at >= 0 {
+					t.Errorf("%s, string %d of the result reaches the output unwrapped: %q", name, i, out[max(0, at-40):at+1])
+				}
+
+				if strings.Contains(string(out), "202E") {
+					reached[name]++
+				}
+			}
+		}
+	}
+
+	for name := range renderers {
+		if reached[name] == 0 {
+			t.Errorf("%s: no hostile string reached the output: the test proves nothing", name)
+		}
+	}
+
+	t.Logf("hostile strings that reached an output, all neutralised: %v", reached)
+}
+
+// TestHostileNamesJSON: SEC-14 for JSON. The names of the hostile-names
+// fixture are JSON-encoded only: no raw C0 character is written and every
+// location, key and message decodes to the value it had. The fixture also has
+// hostile values in members that the schema limits to a fixed set, which
+// RenderJSON refuses, so its findings and units are put into a valid result.
+// The length of a value is not checked: RenderJSON does not cut one.
+func TestHostileNamesJSON(t *testing.T) {
+	t.Parallel()
+
+	hostile := loadResult(t, hostileResult)
+
+	if out, err := RenderJSON(hostile); !errors.Is(err, ErrInvalid) || out != nil {
+		t.Errorf("a hostile client, scope and rule id: RenderJSON = %d bytes, %v; want nil, ErrInvalid", len(out), err)
+	}
+
+	res, err := Assemble(skeletonInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Findings, res.Units = hostile.Findings, hostile.Units
+	res.Findings[3].RuleID = "SCN-704"
+
+	out, err := RenderJSON(res)
+	if err != nil {
+		t.Fatalf("RenderJSON: %v", err)
+	}
+
+	if strings.ContainsFunc(string(out), func(r rune) bool { return r < 0x20 && r != '\n' }) {
+		t.Error("raw C0 control character in the output")
+	}
+
+	var got schema.Result
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, want := range res.Findings {
+		if utf8.RuneCountInString(want.Location.Path) > maxValueChars {
+			continue
+		}
+
+		g := got.Findings[i]
+		if g.Location != want.Location || g.Message != want.Message || g.Title != want.Title || g.Remediation != want.Remediation {
+			t.Errorf("finding %d is not the value of the fixture: %q", i+1, g.Location.Path)
 		}
 	}
 }

@@ -21,7 +21,7 @@
     "E02-R03": "ask self by default/shell.publish",
     "E02-R04": "auto by default/shell.read",
     "E02-R05": "ask self by default/shell.publish",
-    "E02-R06": "blocked by org/un-no-network-programs",
+    "E02-R06": "blocked by default/shell.publish",
     "E02-R07": "blocked by org/un-no-network-programs",
     "E02-R08": "blocked by org/un-no-network-programs",
     "E03-R01": "auto by default/shell.local",

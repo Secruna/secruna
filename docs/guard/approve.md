@@ -35,5 +35,4 @@ never applies to an unattended session, because the session mode is part of the 
 
 A grant relies on you reading the summary before you confirm ([What Guard cannot do](limits.md), item 6).
 
-This build does not yet offer `secruna guard approve` on the command line; on a client without a native prompt an
-`ask` decision in enforce mode therefore stays blocked.
+The help text of `secruna guard` leaves this command out; `secruna guard approve --help` describes it.

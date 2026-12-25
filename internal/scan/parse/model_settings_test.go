@@ -6,6 +6,8 @@ package parse
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +18,8 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/model"
 )
+
+var update = flag.Bool("update", false, "rewrite the golden files of testdata/model_settings") //nolint:gochecknoglobals // test flag
 
 // modelGoldenDir holds one expected-model file per fixture of this test.
 const modelGoldenDir = "testdata/model_settings"
@@ -120,7 +124,19 @@ func TestModelUnitGolden(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := renderProduced(t, ModelUnit(context.Background(), tc.in(t)))
-			want, err := os.ReadFile(filepath.Join(modelGoldenDir, tc.name+".json"))
+			file := filepath.Join(modelGoldenDir, tc.name+".json")
+			if *update {
+				var out bytes.Buffer
+				if err := json.Indent(&out, got, "", "  "); err != nil {
+					t.Fatalf("indent model: %v", err)
+				}
+				out.WriteByte('\n')
+				if err := os.WriteFile(file, out.Bytes(), 0o600); err != nil {
+					t.Fatalf("write golden: %v", err)
+				}
+				return
+			}
+			want, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatalf("read expected: %v", err)
 			}
@@ -425,6 +441,48 @@ func TestModelSettingsUnparsed(t *testing.T) {
 	}
 	if v := field(t, claude, "managed_disable_present"); !v.IsUnknown() {
 		t.Errorf("managed_disable_present = %v, want Unknown", v)
+	}
+}
+
+// TestModelSettingsFormat: only the json, jsonc and toml formats have a
+// settings parser. A settings file of any other format is not guessed to be
+// JSON: it yields no settings node, parsed false, a parse_error and an
+// Unparsed record, with and without an allow-list.
+func TestModelSettingsFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		format, data string
+		keys         []string
+		parsed       bool
+	}{
+		{"json", `{"version": 1}`, nil, true},
+		{"jsonc", `{"version": 1}`, nil, true},
+		{"toml", "version = 1\n", nil, true},
+		{"yaml", `{"version": 1}`, nil, false},
+		{"yaml", `{"version": 1}`, []string{"version"}, false},
+		{"TOML", "version = 1\n", nil, false},
+		{"", `{"version": 1}`, nil, false},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			t.Parallel()
+			f := FileInput{Path: "settings", Client: "codex", Format: tc.format, Settings: true, Keys: tc.keys, Data: []byte(tc.data)}
+			p := ModelUnit(context.Background(), UnitInput{ID: "user", Kind: "user", Files: []FileInput{f}})
+			if got := len(nodesOfKind(p, KindSettings)) == 1; got != tc.parsed {
+				t.Errorf("settings node produced = %v, want %v", got, tc.parsed)
+			}
+			if got, _ := resolveOne(t, nodeFor(t, p, KindFile, f.Path), "/parsed").Bool(); got != tc.parsed {
+				t.Errorf("parsed = %v, want %v", got, tc.parsed)
+			}
+			if tc.parsed {
+				return
+			}
+			if diff := cmp.Diff([]Unparsed{{Unit: "user", Path: f.Path, Kinds: []string{KindSettings}}}, p.Unparsed); diff != "" {
+				t.Errorf("unparsed mismatch (-want +got):\n%s", diff)
+			}
+			if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeParseError {
+				t.Errorf("diagnostics = %v, want one parse_error", p.Diagnostics)
+			}
+		})
 	}
 }
 

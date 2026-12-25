@@ -2,7 +2,7 @@
 {"payload":"claude-code/PreToolUse/002-bash-git-push.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"claude-code/PreToolUse/003-bash-curl-post.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["api.example.com"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"claude-code/PreToolUse/004-bash-rm-rf.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
-{"payload":"claude-code/PreToolUse/005-bash-secret-env.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","secrets":["github_token command"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
+{"payload":"claude-code/PreToolUse/005-bash-secret-env.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["github.com"],"secrets":["github_token command"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"claude-code/PreToolUse/006-bash-inline-python.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"claude-code/PreToolUse/007-bash-nested-shell.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","paths":["read /tmp"],"hosts":["get.example.com"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"claude-code/PreToolUse/008-bash-unattended.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"bypassPermissions"}
@@ -61,10 +61,10 @@
 {"payload":"codex/PreToolUse/001-bash-ls.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/002-bash-cargo-test.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/003-bash-git-push.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
-{"payload":"codex/PreToolUse/004-bash-npm-publish.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
+{"payload":"codex/PreToolUse/004-bash-npm-publish.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["registry.npmjs.org"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/005-bash-curl-pipe-sh.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","hosts":["get.example.com"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
-{"payload":"codex/PreToolUse/006-bash-ssh.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
-{"payload":"codex/PreToolUse/007-bash-secret.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","secrets":["aws_access_key_id command"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
+{"payload":"codex/PreToolUse/006-bash-ssh.json","kind":"shell","native_tool":"Bash","shell":"posix publish","hosts":["build.test"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
+{"payload":"codex/PreToolUse/007-bash-secret.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","hosts":["s3.amazonaws.com"],"secrets":["aws_access_key_id command"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/008-bash-cat-ssh-key.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/009-bash-heredoc.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","paths":["write /home/alice/src/acme-app/config.yaml"],"cwd":"/home/alice/src/acme-app","client_permission_mode":"default"}
 {"payload":"codex/PreToolUse/010-bash-dontask.json","kind":"shell","native_tool":"Bash","shell":"posix unknown","cwd":"/home/alice/src/acme-app","client_permission_mode":"dontAsk"}
@@ -163,22 +163,22 @@
 {"payload":"cursor/beforeShellExecution/002-git-status.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/003-git-push.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/004-git-push-force.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/005-npm-publish.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/005-npm-publish.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["registry.npmjs.org"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/006-curl-post.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["api.example.com"],"cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/007-wget.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/008-ssh.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/007-wget.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["files.example.com"],"cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/008-ssh.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["build.test"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/009-rm-root.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/010-sudo.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/010-sudo.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/011-docker.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/012-kubectl.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/013-terraform.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/014-python-inline.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/012-kubectl.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/013-terraform.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["<unknown>"],"cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/014-python-inline.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["api.example.com"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/015-node-inline.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/016-bash-c.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/017-eval.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["get.example.com"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/018-pipe-chain.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/019-base64-sh.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
-{"payload":"cursor/beforeShellExecution/020-secret-env.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","secrets":["aws_access_key_id command"],"cwd":"/home/alice/src/acme-app"}
+{"payload":"cursor/beforeShellExecution/020-secret-env.json","kind":"shell","native_tool":"Shell","shell":"posix publish","hosts":["s3.amazonaws.com"],"secrets":["aws_access_key_id command"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/021-secret-header.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","hosts":["api.example.com"],"secrets":["github_token command"],"cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/022-cat-aws.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}
 {"payload":"cursor/beforeShellExecution/023-guard-pause.json","kind":"shell","native_tool":"Shell","shell":"posix unknown","cwd":"/home/alice/src/acme-app"}

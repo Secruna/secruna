@@ -23,11 +23,11 @@
     "E02-R03": "ask self by org/net-other",
     "E02-R04": "auto by default/shell.read",
     "E02-R05": "ask self by org/net-other",
-    "E02-R06": "blocked by org/net-other",
+    "E02-R06": "auto by org/net-registries",
     "E02-R07": "blocked by org/net-other",
     "E02-R08": "blocked by org/net-other",
     "E03-R01": "auto by default/shell.local",
-    "E03-R02": "blocked by org/net-other",
+    "E03-R02": "auto by org/net-registries",
     "E03-R03": "auto by default/shell.local",
     "E03-R04": "blocked by org/net-other",
     "E03-R05": "blocked by org/net-other",
@@ -97,8 +97,8 @@
     "E10-R07+1": "ask self by org/net-other",
     "E10-R07+2": "ask self by org/net-other",
     "E10-R08": "ask self by org/net-other",
-    "E11-R01": "ask self by org/net-other",
-    "E11-R02": "ask self by org/net-other",
-    "E11-R03": "ask self by org/net-other"
+    "E11-R01": "auto by org/net-registries",
+    "E11-R02": "auto by org/net-registries",
+    "E11-R03": "auto by org/net-registries"
   }
 }

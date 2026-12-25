@@ -28,8 +28,11 @@ const (
 	maxMigration = 4 << 20 // bytes of one migration file
 	maxAllowlist = 1 << 20 // bytes of the allow-list
 	maxEntries   = 1000
-	minNote      = 20 // a reviewer note says what the function maps and why it is safe
+	minNote      = 20 // a note says what bounds the function and names the test that proves it
 	maxNote      = 500
+
+	// openMark stands beside the hashes of an entry with "unqualified: true": an open finding, not an approval.
+	openMark = "unqualified"
 )
 
 const ident = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
@@ -38,6 +41,8 @@ const ident = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`
 type patterns struct {
 	create, alter, definer, alterRisk, path, anyPath, relation, comment, entry, schema *regexp.Regexp
 	security, invoker, quotedDefiner, quotedPath, digest                               *regexp.Regexp
+	cte, columns, dynamic, dynamicObject, rowType, test, literal                       *regexp.Regexp
+	rowLock, cursor, fromCall, fromWord                                                *regexp.Regexp
 }
 
 func compile() patterns {
@@ -57,11 +62,27 @@ func compile() patterns {
 		path: regexp.MustCompile(`(?is)\bSET\s+search_path\s*(?:=|\bTO\b)\s*(.*?)\s*(?:\$\$|\bSET\b|\bAS\b|\bLANGUAGE\b|` +
 			`\bRETURNS\b|\bSECURITY\b|\bIMMUTABLE\b|\bSTABLE\b|\bVOLATILE\b|\bSTRICT\b|\bCALLED\b|\bPARALLEL\b|\bCOST\b|\bROWS\b|` +
 			`\bLEAKPROOF\b|\bNOT\b|\bEXTERNAL\b|\bWINDOW\b|\bSUPPORT\b|\bTRANSFORM\b|$)`),
-		relation: regexp.MustCompile(`(?i)\b(DISTINCT\s+)?(?:FROM|JOIN|UPDATE|INSERT\s+INTO)\s+(?:ONLY\s+)?(` + ident + `)(\s*[.(])?`),
+		relation: regexp.MustCompile(`(?i)\b(DISTINCT\s+)?(?:FROM|JOIN|UPDATE|INSERT\s+INTO|LOCK\s+TABLE)\s+(?:(?:ONLY|LATERAL)\s+)?(` + ident + `)(\s*[.(])?`),
 		comment:  regexp.MustCompile(`--[^\n]*`),
 		entry:    regexp.MustCompile(`^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$`),
 		schema:   regexp.MustCompile(`^[a-z_][a-z0-9_]*$`),
 		digest:   regexp.MustCompile(`^[0-9a-f]{64}$`),
+		test:     regexp.MustCompile(`\bTest[A-Z]\w*`),
+		// In a body: names that stand for a query, literals that hold a statement (dynamic SQL) and the objects such
+		// a statement names, with %I and %s as names, and row types.
+		cte:           regexp.MustCompile(`(?i)(?:\bWITH\s+(?:RECURSIVE\s+)?|\)\s*,\s*)(` + ident + `)\s+AS\s*\(`),
+		columns:       regexp.MustCompile(`(?i)(\b(?:INTO|TABLE)\s+` + ident + `)\s*\(`),
+		literal:       regexp.MustCompile(`'(?:[^']|'')*'`),
+		dynamic:       regexp.MustCompile(`(?i)^'\s*(?:SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|LOCK|COPY)\b`),
+		dynamicObject: regexp.MustCompile(`(?i)\b(?:TABLE|OF|ON|FROM|JOIN|INTO|UPDATE)\s+(?:ONLY\s+)?(` + ident + `|%[Is])(\s*[.(])?`),
+		rowType:       regexp.MustCompile(`(?i)(\.\s*)?(` + ident + `)%ROWTYPE`),
+		// Where UPDATE and FROM introduce no relation: a row lock (OF names aliases), a FETCH or MOVE statement
+		// (a column may have that name) and the functions whose arguments FROM separates.
+		rowLock: regexp.MustCompile(`(?i)\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b(?:\s+OF\s+` + ident + `(?:\s*,\s*` + ident + `)*)?(?:\s+(?:NOWAIT|SKIP\s+LOCKED)\b)?`),
+		cursor: regexp.MustCompile(`(?i)(^\s*|;\s*|\b(?:BEGIN|THEN|ELSE|LOOP)\s+)(?:FETCH|MOVE)\s+(?:(?:NEXT|PRIOR|FIRST|LAST|(?:ABSOLUTE|RELATIVE)\s+[-+]?\w+|(?:FORWARD|BACKWARD)(?:\s+\w+)?)\s+)?` +
+			`FROM\s+` + ident),
+		fromCall: regexp.MustCompile(`(?i)\b(?:EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*\(`),
+		fromWord: regexp.MustCompile(`(?i)^FROM\b`),
 	}
 }
 
@@ -147,7 +168,7 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 		return kit.ExitCannotRun
 	}
 
-	used := map[string]bool{}
+	seen := &inventory{allowed: allowed, used: map[string]map[string]bool{}, live: map[string]map[string]definition{}}
 	files, functions := 0, 0
 
 	for _, path := range paths {
@@ -167,9 +188,10 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 		}
 
 		files++
+		down := downLine(string(data))
 
 		for _, s := range statements {
-			found, texts := p.inspect(s, allowed, used)
+			found, texts := p.inspect(s, seen, definition{file: name, line: s.line, down: s.line > down})
 			functions += found
 
 			for _, text := range texts {
@@ -177,6 +199,8 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 			}
 		}
 	}
+
+	problems = append(problems, seen.unqualified()...)
 
 	if files == 0 {
 		errOut.Printf("definer: no *.sql migration in %s: the check did not run\n", filepath.ToSlash(dir))
@@ -195,8 +219,20 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 	stale := make([]string, 0, len(allowed))
 
 	for fn := range allowed {
-		if !used[fn] {
-			stale = append(stale, fn)
+		if seen.used[fn] == nil {
+			stale = append(stale, fn+" names no SECURITY DEFINER function")
+
+			continue
+		}
+
+		for digest := range allowed[fn] {
+			switch {
+			case seen.used[fn][digest]:
+			case digest == openMark:
+				stale = append(stale, fn+" is marked unqualified, but the definition in force names every schema")
+			default:
+				stale = append(stale, fn+" lists sha256 "+digest+", which is no definition in the migrations")
+			}
 		}
 	}
 
@@ -210,11 +246,12 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 		}
 	}
 
-	for _, fn := range stale {
-		out.Printf("%s: allow-list entry %s names no SECURITY DEFINER function (SEC-52)\n", filepath.ToSlash(list), fn)
+	for _, text := range stale {
+		out.Printf("%s: allow-list entry %s (SEC-52)\n", filepath.ToSlash(list), text)
 	}
 
-	out.Printf("definer: %d migrations, %d SECURITY DEFINER functions, %d problems\n", files, functions, len(problems)+len(stale))
+	out.Printf("definer: %d migrations, %d SECURITY DEFINER functions, %d problems, %d marked unqualified\n",
+		files, functions, len(problems)+len(stale), seen.open)
 
 	switch {
 	case out.Err() != nil || errOut.Err() != nil:
@@ -226,8 +263,81 @@ func check(dir, list string, allowed map[string]map[string]bool, stdout, stderr 
 	}
 }
 
-// inspect returns whether s creates a SECURITY DEFINER function and the problems of s.
-func (p patterns) inspect(s statement, allowed map[string]map[string]bool, used map[string]bool) (int, []string) {
+// definition is one CREATE FUNCTION statement: where it is, whether in a Down section, and what its body lacks.
+type definition struct {
+	file string
+	line int
+	down bool
+	text string // the problem to report when the definition is in force, or ""
+	bare bool   // the problem is an object without its schema, which an entry may record as open
+}
+
+// inventory is what the migrations define: the hashes seen per allow-listed or other function name, and per name
+// and argument list the definition that the Up sections leave in force.
+type inventory struct {
+	allowed, used map[string]map[string]bool
+	live          map[string]map[string]definition
+	open          int // definitions in force whose entry is marked unqualified
+}
+
+// unqualified returns the problems of the definitions in force.
+func (v *inventory) unqualified() []problem {
+	var out []problem
+
+	for name, overloads := range v.live {
+		for _, d := range overloads {
+			switch {
+			case d.bare && v.allowed[name][openMark]:
+				v.used[name][openMark] = true
+				v.open++
+			case d.text != "":
+				out = append(out, problem{d.file, d.line, name + ": " + d.text})
+			}
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].text < out[j].text })
+
+	return out
+}
+
+// downLine returns the line of the goose Down marker, or a line after the last one.
+func downLine(src string) int {
+	line := 0
+
+	for text := range strings.SplitSeq(src, "\n") {
+		line++
+
+		if strings.HasPrefix(strings.TrimSpace(text), "-- +goose Down") {
+			return line
+		}
+	}
+
+	return line + 1
+}
+
+// arguments returns the argument list after a function's name, folded to one spelling, to tell overloads apart. Two
+// spellings it does not fold count as two functions, which are then both checked.
+func arguments(rest string) string {
+	depth := 0
+
+	for i, c := range rest {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(rest[:i], ",", " , ")), " "))
+			}
+		}
+	}
+
+	return rest
+}
+
+// inspect returns whether s creates a SECURITY DEFINER function and the problems of s, and records its definition.
+func (p patterns) inspect(s statement, seen *inventory, at definition) (int, []string) {
 	var texts []string
 
 	var definerText, pathText bool
@@ -247,6 +357,10 @@ func (p patterns) inspect(s statement, allowed map[string]map[string]bool, used 
 	}
 
 	m := p.create.FindStringSubmatch(s.bare)
+	if m != nil && !at.down {
+		// A replacement without SECURITY DEFINER takes the earlier definition out of force as well.
+		delete(seen.live[normalise(m[1])], arguments(s.bare[len(m[0]):]))
+	}
 
 	switch {
 	case m == nil && p.alter.MatchString(s.bare):
@@ -266,7 +380,6 @@ func (p patterns) inspect(s statement, allowed map[string]map[string]bool, used 
 	}
 
 	name := normalise(m[1])
-	used[name] = true
 
 	// The last SET of a parameter wins, so exactly one SET search_path clause is accepted, in the plain form.
 	// Matched on the text without literals, so that a SET clause inside a string-literal body does not count.
@@ -278,12 +391,35 @@ func (p patterns) inspect(s statement, allowed map[string]map[string]bool, used 
 	// A listed name is reviewed per definition: a new body, signature or result needs its own hash in the entry.
 	sum := sha256.Sum256([]byte(strings.TrimSpace(s.text)))
 	digest := hex.EncodeToString(sum[:])
-	hashes, listed := allowed[name]
+	hashes, listed := seen.allowed[name]
+
+	if seen.used[name] == nil {
+		seen.used[name] = map[string]bool{}
+	}
+
+	seen.used[name][digest] = true
+
+	objects := p.unqualified(s.bodies)
+
+	switch {
+	case len(s.bodies) == 0:
+		at.text = "the body is not dollar-quoted, so its objects cannot be checked"
+	case len(objects) > 0 && listed:
+		at.bare, at.text = true, "the definition in force names objects without a schema: "+strings.Join(objects, ", ")
+	}
+
+	if !at.down {
+		if seen.live[name] == nil {
+			seen.live[name] = map[string]definition{}
+		}
+
+		seen.live[name][arguments(s.bare[len(m[0]):])] = at
+	}
 
 	switch {
 	case !listed:
-		text := name + ": SECURITY DEFINER function is not in the allow-list; add it with a reviewer note and sha256 " + digest
-		if objects := p.unqualified(s.bodies); len(objects) > 0 {
+		text := name + ": SECURITY DEFINER function is not in the allow-list; add it with a note that names its test and sha256 " + digest
+		if len(objects) > 0 {
 			text += "; unqualified: " + strings.Join(objects, ", ")
 		}
 
@@ -317,15 +453,47 @@ func (p patterns) pinned(value string) bool {
 	return len(parts) >= 2
 }
 
-// unqualified lists, sorted, the relations a body names without a schema (a heuristic for the reviewer).
+// unqualified lists, sorted, the relations a body names without a schema, in its statements, in its dynamic SQL and
+// as row types. It is a pattern match, not a parser: a relation after a comma in FROM and an unqualified function
+// call are not seen. The three pg_ relations are always found in pg_catalog, which PostgreSQL searches first.
 func (p patterns) unqualified(bodies []string) []string {
 	seen := map[string]bool{}
 
 	for _, body := range bodies {
-		for _, m := range p.relation.FindAllStringSubmatch(p.comment.ReplaceAllString(body, ""), -1) {
-			// IS DISTINCT FROM compares values; UPDATE SET is ON CONFLICT DO UPDATE SET.
-			if name := normalise(m[2]); m[1] == "" && m[3] == "" && name != "set" {
+		// The parenthesis of a column list is taken out, so that it does not read as a function call.
+		body = p.columns.ReplaceAllString(p.comment.ReplaceAllString(body, ""), "$1 ")
+		// A set-returning function in FROM, a name of a WITH query and the words around UPDATE are no relations:
+		// IS DISTINCT FROM compares values, UPDATE SET is ON CONFLICT DO UPDATE SET.
+		local := map[string]bool{"set": true, "pg_class": true, "pg_inherits": true, "pg_namespace": true}
+
+		for _, m := range p.cte.FindAllStringSubmatch(body, -1) {
+			local[normalise(m[1])] = true
+		}
+
+		for _, literal := range p.literal.FindAllString(body, -1) {
+			if !p.dynamic.MatchString(literal) {
+				continue
+			}
+
+			for _, m := range p.dynamicObject.FindAllStringSubmatch(literal, -1) {
+				if name := m[1]; m[2] == "" && !local[normalise(name)] {
+					seen[name] = true
+				}
+			}
+		}
+
+		body = p.literal.ReplaceAllString(body, "''")
+		body = p.cursor.ReplaceAllString(p.rowLock.ReplaceAllString(p.separators(body), " "), "$1 ")
+
+		for _, m := range p.relation.FindAllStringSubmatch(body, -1) {
+			if name := normalise(m[2]); m[1] == "" && m[3] == "" && !local[name] {
 				seen[name] = true
+			}
+		}
+
+		for _, m := range p.rowType.FindAllStringSubmatch(body, -1) {
+			if m[1] == "" {
+				seen[normalise(m[2])] = true
 			}
 		}
 	}
@@ -338,6 +506,32 @@ func (p patterns) unqualified(bodies []string) []string {
 	sort.Strings(out)
 
 	return out
+}
+
+// separators returns body without the FROM that separates the arguments of extract, substring, trim and overlay. A FROM
+// in deeper parentheses, which is that of a query, stays.
+func (p patterns) separators(body string) string {
+	out := []byte(body)
+
+	for _, call := range p.fromCall.FindAllStringIndex(body, -1) {
+		quoted := false
+
+		for i, depth := call[1], 1; i < len(body) && depth > 0; i++ {
+			switch {
+			case body[i] == '"':
+				quoted = !quoted
+			case quoted:
+			case body[i] == '(':
+				depth++
+			case body[i] == ')':
+				depth--
+			case depth == 1 && (body[i-1] == ' ' || body[i-1] == '\n' || body[i-1] == '\t' || body[i-1] == ')') && p.fromWord.MatchString(body[i:]):
+				copy(out[i:], "    ")
+			}
+		}
+	}
+
+	return string(out)
 }
 
 // normalise folds unquoted identifiers to lower case and keeps quoted ones as written, as PostgreSQL does.
@@ -380,6 +574,7 @@ func readAllowlist(file string, p patterns) (map[string]map[string]bool, error) 
 			Name   string   `yaml:"name"`
 			Note   string   `yaml:"note"`
 			SHA256 []string `yaml:"sha256"`
+			Open   bool     `yaml:"unqualified"`
 		} `yaml:"functions"`
 	}
 
@@ -405,9 +600,14 @@ func readAllowlist(file string, p patterns) (map[string]map[string]bool, error) 
 			return nil, fmt.Errorf("entry %d: duplicate name", i+1)
 		case len(note) < minNote || len(note) > maxNote || strings.ContainsFunc(note, isControl):
 			return nil, fmt.Errorf("entry %d: reviewer note missing, shorter than %d or longer than %d characters", i+1, minNote, maxNote)
+		case !p.test.MatchString(note):
+			return nil, fmt.Errorf("entry %d: the note names no test that proves what bounds the function", i+1)
 		}
 
 		out[f.Name] = map[string]bool{}
+		if f.Open {
+			out[f.Name][openMark] = true
+		}
 
 		for _, h := range f.SHA256 {
 			if !p.digest.MatchString(h) {

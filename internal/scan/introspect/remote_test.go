@@ -170,12 +170,22 @@ func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
 	client, srv := net.Pipe()
 	select {
 	case l.conns <- srv:
-		return client, nil
+		return clientEnd{client}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-l.done:
 		return nil, net.ErrClosed
 	}
+}
+
+// clientEnd is the client's end of a net.Pipe. crypto/tls allows 5 s for the notification it
+// writes when it closes a connection, and sets a write deadline only for that. When a body is
+// cut at the byte limit the server is still writing and does not read, and a pipe, unlike a
+// socket, has no buffer: the close would wait the 5 s. Here the notification gets no time.
+type clientEnd struct{ net.Conn }
+
+func (c clientEnd) SetWriteDeadline(time.Time) error {
+	return c.Conn.SetWriteDeadline(time.Unix(1, 0))
 }
 
 // serve starts handler behind TLS on an in-memory listener and returns the transport that
@@ -419,7 +429,7 @@ func TestToolLimit(t *testing.T) {
 			for p := range c.pages {
 				var page []string
 				for i := range c.tools {
-					page = append(page, tool(fmt.Sprintf("tool-%d-%d", p, i), "x"))
+					page = append(page, fmt.Sprintf(`{"name":"tool-%d-%d"}`, p, i))
 				}
 				f.pages = append(f.pages, page)
 			}
@@ -661,6 +671,155 @@ func TestConfigHeaders(t *testing.T) {
 	}
 }
 
+// TestConfigHeaderReferences: Run resolves the references that ApplyConfigHeaders resolves and
+// no other: a header with a nested default or an unknown reference is withheld also at user
+// scope, and the environment is not read for a definition of project scope.
+func TestConfigHeaderReferences(t *testing.T) {
+	t.Parallel()
+
+	headers := map[string]string{
+		"X-Env": "${env:TOKEN}", "X-Default": "${UNSET:-eu}", "X-Nested": "${UNSET:-${TOKEN}}", "X-Input": "${input:key}", "X-Open": "${TOKEN",
+	}
+	names := []string{"X-Default", "X-Env", "X-Input", "X-Nested", "X-Open"}
+	cases := []struct {
+		name         string
+		scope        string
+		allow        []string
+		want         map[string]string
+		wantWithheld []string
+	}{
+		{"user scope", ScopeUser, nil, map[string]string{"X-Default": "eu", "X-Env": "resolved-token"}, []string{"X-Input", "X-Nested", "X-Open"}},
+		{"project scope", ScopeProject, nil, map[string]string{}, names},
+		{
+			"project scope, host allowed with a trailing dot", ScopeProject,
+			[]string{"mcp.example.com."},
+			map[string]string{"X-Default": "eu", "X-Env": "resolved-token"},
+			[]string{"X-Input", "X-Nested", "X-Open"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			var reads atomic.Int32
+			env := func(name string) (string, bool) {
+				reads.Add(1)
+
+				return "resolved-token", name == "TOKEN"
+			}
+			f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+			target := remote(headers)
+			target.Scope = c.scope
+			res, got := run(t, f, Options{Servers: []Target{target}, WithConfigHeaders: true, AllowHeaderHosts: c.allow, Env: env})
+
+			if got.Status != StatusIntrospected {
+				t.Fatalf("server = %+v, diagnostics %v", got, details(res))
+			}
+			for _, r := range f.requests() {
+				sent := map[string]string{}
+				for _, name := range names {
+					if v := r.Header.Get(name); v != "" {
+						sent[name] = v
+					}
+				}
+				if diff := cmp.Diff(c.want, sent); diff != "" {
+					t.Errorf("%s: headers (-want +got):\n%s", r.Method, diff)
+				}
+			}
+			var withheld []string
+			for _, d := range res.Diagnostics {
+				if d.Code != CodeHeaderNotSent {
+					t.Errorf("diagnostic = %+v", d)
+				}
+				withheld = append(withheld, d.Header)
+			}
+			if diff := cmp.Diff(c.wantWithheld, withheld); diff != "" {
+				t.Errorf("withheld (-want +got):\n%s", diff)
+			}
+			if len(c.want) == 0 && reads.Load() != 0 {
+				t.Errorf("the environment was read %d times", reads.Load())
+			}
+			assertNoMarker(t, res)
+		})
+	}
+}
+
+// TestServersRunTogether: servers are introspected at the same time, at most parallelServers
+// of them, and the records and diagnostics keep the inventory order whatever server ends first.
+func TestServersRunTogether(t *testing.T) {
+	t.Parallel()
+
+	const servers = parallelServers + 3
+	var (
+		mu            sync.Mutex
+		active, peak  int
+		once          sync.Once
+		full          = make(chan struct{})
+		targets       []Target
+		wantNames     []string
+		wantDiagnosed []string
+	)
+	f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+	f.intercept = func(w http.ResponseWriter, r *http.Request, m rpcMsg) bool {
+		if m.Method == "server/discover" {
+			mu.Lock()
+			active++
+			peak = max(peak, active)
+			if active == parallelServers {
+				once.Do(func() { close(full) })
+			}
+			mu.Unlock()
+			// The first servers are answered only when parallelServers of them wait.
+			select {
+			case <-full:
+			case <-r.Context().Done():
+			}
+
+			return false
+		}
+		mu.Lock()
+		active--
+		mu.Unlock()
+		if r.URL.Path == "/odd" {
+			rpcError(w, m.ID, -32000, "refused")
+
+			return true
+		}
+
+		return false
+	}
+	for i := range servers {
+		target := remote(nil)
+		target.Name = fmt.Sprintf("server-%02d", i)
+		if i%2 == 1 {
+			target.URL = "https://mcp.example.com/odd"
+			wantDiagnosed = append(wantDiagnosed, target.Name)
+		}
+		targets, wantNames = append(targets, target), append(wantNames, target.Name)
+	}
+	res := Run(t.Context(), Options{Enabled: true, Servers: targets, Transport: serve(t, f), Limits: Limits{Total: 10 * time.Second}})
+
+	var gotNames, gotDiagnosed []string
+	for i, s := range res.Servers {
+		gotNames = append(gotNames, s.Name)
+		if want := []Status{StatusIntrospected, StatusFailed}[i%2]; s.Status != want {
+			t.Errorf("%s: %s, want %s", s.Name, s.Listing(), want)
+		}
+	}
+	for _, d := range res.Diagnostics {
+		gotDiagnosed = append(gotDiagnosed, d.Server)
+	}
+	if diff := cmp.Diff(wantNames, gotNames); diff != "" {
+		t.Errorf("servers (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantDiagnosed, gotDiagnosed); diff != "" {
+		t.Errorf("diagnosed servers (-want +got):\n%s", diff)
+	}
+	if peak != parallelServers {
+		t.Errorf("servers at the same time = %d, want %d", peak, parallelServers)
+	}
+}
+
 // TestAuthPosture: the posture is oauth for a Bearer challenge with resource_metadata or a
 // protected-resource document, static_header for a configured header, none for an
 // unauthenticated success and unknown otherwise. No OAuth flow is run.
@@ -808,6 +967,8 @@ func TestFailsClosed(t *testing.T) {
 	}{
 		{"tool is not an object", `{"tools":["search"]}`, DetailInvalidTool},
 		{"tool name is not a string", `{"tools":[{"name":7}]}`, DetailInvalidTool},
+		{"tool title is not a string", `{"tools":[{"name":"a"},{"name":"b","title":["x"]}]}`, DetailInvalidTool},
+		{"tool description is not a string", `{"tools":[{"name":"a"},{"name":"b","description":{"text":"x"}}]}`, DetailInvalidTool},
 		{"no tools member", `{"resultType":"input_required"}`, DetailProtocol},
 		{"cursor is not a string", `{"tools":[],"nextCursor":7}`, DetailProtocol},
 	}

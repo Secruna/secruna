@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -739,6 +740,11 @@ func TestWalkThroughOSRootAndContext(t *testing.T) {
 	got := filePaths(res)
 	sort.Strings(got)
 	eq(t, "scoped walk", got, []string{"sub/.mcp.json"})
+	// Unit.Path is a directory; a file there fails the unit, it is no empty,
+	// complete result.
+	if res, err := w2.Walk(context.Background(), Unit{Root: dir, Path: "sub/.mcp.json"}); err == nil {
+		t.Errorf("walk of a file as Unit.Path succeeded: files %v, complete %v", filePaths(res), res.Complete)
+	}
 }
 
 // Brace alternatives expand as in doublestar, for candidate rows
@@ -890,5 +896,88 @@ func TestWalkUnreadableUnitRootFailsTheUnit(t *testing.T) {
 	res, _, err := walkFaulty(t, WalkConfig{Patterns: testPatterns()}, dir, func(c *countingFS) { c.denied["."] = true })
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("walk of an unreadable root: err %v, complete %v; want a permission error", err, res.Complete)
+	}
+}
+
+// pathErrFS fails one operation the way the os package does: with the path in
+// a *fs.PathError.
+type pathErrFS struct {
+	*MemSource
+
+	op, name string
+}
+
+var errInjected = errors.New("input/output error")
+
+func (f pathErrFS) fail(op, name string) error {
+	if op == f.op && name == f.name {
+		return &fs.PathError{Op: op, Path: name, Err: errInjected}
+	}
+	return nil
+}
+
+func (f pathErrFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	if err := f.fail("readdir", name); err != nil {
+		return nil, err
+	}
+	return f.MemSource.ReadDir(name, n)
+}
+
+func (f pathErrFS) Lstat(name string) (fs.FileInfo, error) {
+	if err := f.fail("lstat", name); err != nil {
+		return nil, err
+	}
+	if f.op == "irregular" && name == f.name {
+		return f.MemSource.Lstat(path.Dir(name))
+	}
+	return f.MemSource.Lstat(name)
+}
+
+func (f pathErrFS) Open(name string) (io.ReadCloser, error) {
+	if err := f.fail("open", name); err != nil {
+		return nil, err
+	}
+	return f.MemSource.Open(name)
+}
+
+// An error that fails the unit names the scanned path once and quoted: the
+// repository chooses the name, which may hold terminal control sequences.
+func TestWalkErrorsQuoteScannedPaths(t *testing.T) {
+	t.Parallel()
+	const (
+		dir  = "a\x1b[31m\n\u202eb"
+		file = dir + "/.mcp.json"
+	)
+	for _, tc := range []struct {
+		op, name string
+		want     error
+	}{
+		{"readdir", dir, errInjected},
+		{"lstat", file, errInjected},
+		{"open", file, errInjected},
+		{"irregular", file, errChanged},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			t.Parallel()
+			src, err := NewMemSource([]MemFile{{Path: file, Content: []byte("{}")}})
+			if err != nil {
+				t.Fatalf("NewMemSource: %v", err)
+			}
+			w, err := NewWalker(WalkConfig{Patterns: testPatterns()})
+			if err != nil {
+				t.Fatalf("NewWalker: %v", err)
+			}
+			_, err = w.walk(context.Background(), pathErrFS{MemSource: src, op: tc.op, name: tc.name}, Unit{})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			text := err.Error()
+			if strings.ContainsAny(text, "\x1b\n\u202e") {
+				t.Errorf("error holds a raw control character: %q", text)
+			}
+			if n := strings.Count(text, strconv.Quote(tc.name)); n != 1 {
+				t.Errorf("error names the quoted path %d times, want once: %q", n, text)
+			}
+		})
 	}
 }

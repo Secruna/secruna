@@ -22,6 +22,9 @@ const (
 // CatalogueSchema is the schema of the manifest catalogue/catalogue.yaml.
 const CatalogueSchema = "secruna.catalogue/v1"
 
+// archiveDir holds the earlier versions of the catalogue policies, <id>.<version>.yaml.
+const archiveDir = "catalogue/archive"
+
 // maxCatalogue bounds the manifest that ReadCatalogue decodes.
 const maxCatalogue = 64 << 10
 
@@ -32,14 +35,14 @@ type Catalogue struct {
 	Policies []Entry `yaml:"policies"`
 }
 
-// Entry is one catalogue policy of the manifest.
+// Entry is one version of a catalogue policy of the manifest.
 type Entry struct {
-	ID          string `yaml:"id"`          // equals the file's name
+	ID          string `yaml:"id"`          // equals the file's name; one entry per version
 	Name        string `yaml:"name"`        // 1-60 characters, one line
 	Description string `yaml:"description"` // 1-400 characters, one line
-	Kind        string `yaml:"kind"`        // KindFoundation or KindAddOn
+	Kind        string `yaml:"kind"`        // KindFoundation or KindAddOn, the same in every version
 	Version     int    `yaml:"version"`     // ≥ 1, raised by every change of the file
-	File        string `yaml:"file"`        // <id>.yaml, relative to this package
+	File        string `yaml:"file"`        // <id>.yaml, an earlier version catalogue/archive/<id>.<version>.yaml
 }
 
 // validID reports whether id matches ^[a-z][a-z0-9-]{0,31}$. A function, not a package-level
@@ -57,7 +60,8 @@ func validID(id string) bool {
 }
 
 // ReadCatalogue decodes and checks the embedded manifest. Any unknown key, missing member,
-// value out of range, duplicate id or file that is not embedded is an error.
+// value out of range, duplicate (id, version), kind that differs between the versions of one id
+// or file that is not embedded is an error.
 func ReadCatalogue() (Catalogue, error) {
 	data, err := Files.ReadFile("catalogue/catalogue.yaml")
 	if err != nil {
@@ -79,27 +83,41 @@ func parseCatalogue(data []byte) (Catalogue, error) {
 	if c.Schema != CatalogueSchema || len(c.Policies) == 0 {
 		return Catalogue{}, errors.New("catalogue: schema is not " + CatalogueSchema + " or no policy is listed")
 	}
-	seen := map[string]bool{}
+	newest, kinds := map[string]int{}, map[string]string{}
+	for _, p := range c.Policies {
+		newest[p.ID] = max(newest[p.ID], p.Version)
+	}
+	type version struct {
+		id string
+		n  int
+	}
+	seen := map[version]bool{}
 	for i, p := range c.Policies {
+		file := p.ID + ".yaml"
+		if p.Version < newest[p.ID] {
+			file = fmt.Sprintf("%s/%s.%d.yaml", archiveDir, p.ID, p.Version)
+		}
 		line := func(s string, n int) bool {
 			return s != "" && utf8.RuneCountInString(s) <= n && !strings.ContainsAny(s, "\r\n")
 		}
 		switch {
-		case !validID(p.ID) || seen[p.ID]:
-			return Catalogue{}, fmt.Errorf("catalogue: policy %d: invalid or duplicate id", i+1)
+		case !validID(p.ID) || seen[version{p.ID, p.Version}]:
+			return Catalogue{}, fmt.Errorf("catalogue: policy %d: invalid id or duplicate version", i+1)
 		case !line(p.Name, 60) || !line(p.Description, 400):
 			return Catalogue{}, fmt.Errorf("catalogue: %s: name or description missing, too long or not one line", p.ID)
 		case p.Kind != KindFoundation && p.Kind != KindAddOn:
 			return Catalogue{}, fmt.Errorf("catalogue: %s: kind is not %s or %s", p.ID, KindFoundation, KindAddOn)
+		case kinds[p.ID] != "" && kinds[p.ID] != p.Kind:
+			return Catalogue{}, fmt.Errorf("catalogue: %s: kind differs between versions", p.ID)
 		case p.Version < 1:
 			return Catalogue{}, fmt.Errorf("catalogue: %s: version is below 1", p.ID)
-		case p.File != p.ID+".yaml":
-			return Catalogue{}, fmt.Errorf("catalogue: %s: file is not %s.yaml", p.ID, p.ID)
+		case p.File != file:
+			return Catalogue{}, fmt.Errorf("catalogue: %s: file is not %s", p.ID, file)
 		}
 		if _, err := Files.ReadFile(p.File); err != nil {
 			return Catalogue{}, fmt.Errorf("catalogue: %s: file is not embedded", p.ID)
 		}
-		seen[p.ID] = true
+		seen[version{p.ID, p.Version}], kinds[p.ID] = true, p.Kind
 	}
 	return c, nil
 }

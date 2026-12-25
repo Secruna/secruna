@@ -77,7 +77,8 @@ func runProperty(tb testing.TB, n int, eval evaluator, draw func(*drawer) propCa
 		c := draw(newGen(i))
 		cov.cases++
 
-		switch msg := prop(tb, eval, c); msg {
+		msg := prop(tb, eval, c)
+		switch msg {
 		case "":
 			continue
 		case vacuous:
@@ -103,20 +104,25 @@ func runProperty(tb testing.TB, n int, eval evaluator, draw func(*drawer) propCa
 			return violated(prop(tb, eval, d))
 		})
 
-		return fmt.Sprintf("check %d: %s\nshrunk counter-example: %s\n%s", i, prop(tb, eval, c), describeSubject(c.s), c.pol), cov
+		// A violation that does not occur on every run may hold here: report the first one then.
+		if again := prop(tb, eval, c); violated(again) {
+			msg = again
+		}
+
+		return fmt.Sprintf("check %d: %s\nshrunk counter-example: %s\n%s", i, msg, describeSubject(c.s), c.pol), cov
 	}
 
 	return "", cov
 }
 
-// checkProperty runs the property with Evaluate for -rapid.checks cases. At least minPercent of
+// checkProperty runs the property with the evaluator for -rapid.checks cases. At least minPercent of
 // the cases must assert something, and with relaxations set at least one case in a hundred
 // must hold while a permitted relaxation fired, so that a generator that stops producing the
 // interesting cases fails instead of passing vacuously. The counts are logged (-v).
-func checkProperty(t *testing.T, draw func(*drawer) propCase, prop property, minPercent int, relaxations bool) {
+func checkProperty(t *testing.T, eval evaluator, draw func(*drawer) propCase, prop property, minPercent int, relaxations bool) {
 	t.Helper()
 
-	msg, cov := runProperty(t, checks(t), evaluate, draw, prop)
+	msg, cov := runProperty(t, checks(t), eval, draw, prop)
 	if msg != "" {
 		t.Error(msg)
 
@@ -171,6 +177,17 @@ func thenRank(t Then) int {
 	}
 
 	return strictnessOf(string(t.Decision), r, &schema.AskOptions{TwoPerson: t.Ask.TwoPerson})
+}
+
+// TestStrictnessIgnoresSkipNativePrompt pins the reading of A.3.1 that the order of the
+// properties relies on, in the test and in the code: skip_native_prompt is no level of its own.
+// Setting it is reported instead, by POL-I001 and by the weakening summary.
+func TestStrictnessIgnoresSkipNativePrompt(t *testing.T) {
+	t.Parallel()
+
+	plain, skip := Then{Decision: DecisionAuto}, Then{Decision: DecisionAuto, SkipNativePrompt: true}
+	equal(t, "order of the properties", []int{thenRank(plain), thenRank(skip)}, []int{0, 0})
+	equal(t, "order of the evaluation", []int{strictness(plain), strictness(skip)}, []int{0, 0})
 }
 
 // describedRank is the strictness of the decision member of matched_rules (A.7).
@@ -677,7 +694,7 @@ func orderIndependence(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyOrderIndependence: policy-language A.14, order independence.
 func TestPropertyOrderIndependence(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawCase, orderIndependence, 100, false)
+	checkProperty(t, evaluate, drawCase, orderIndependence, 100, false)
 }
 
 // added is the id of the rule that the monotonicity property adds.
@@ -862,7 +879,7 @@ func holdsWith(fired []relaxation, enforced, whole int) string {
 // TestPropertyMonotonicity: policy-language A.14, monotonicity.
 func TestPropertyMonotonicity(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawAdded, monotonicity, minAssertedMonotonicity, true)
+	checkProperty(t, evaluate, drawAdded, monotonicity, minAssertedMonotonicity, true)
 }
 
 // drawLower draws a case whose last document is of a layer below every other document of the
@@ -921,7 +938,7 @@ func layerSafety(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyLayerSafety: policy-language A.14, layer safety.
 func TestPropertyLayerSafety(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawLower, layerSafety, minAssertedLayerSafety, true)
+	checkProperty(t, evaluate, drawLower, layerSafety, minAssertedLayerSafety, true)
 }
 
 // observing is p with every document and every rule in observe mode: a rule states observe
@@ -969,7 +986,7 @@ func observeNeverEnforces(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyObserveNeverEnforces: policy-language A.14, observe never enforces.
 func TestPropertyObserveNeverEnforces(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawCase, observeNeverEnforces, minAssertedObserve, false)
+	checkProperty(t, evaluate, drawCase, observeNeverEnforces, minAssertedObserve, false)
 }
 
 // drawUnattended draws a case whose session is not interactive.
@@ -1002,27 +1019,33 @@ func unattended(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyUnattendedNeverAsksSelf: policy-language A.14, unattended.
 func TestPropertyUnattendedNeverAsksSelf(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawUnattended, unattended, 100, false)
+	checkProperty(t, evaluate, drawUnattended, unattended, 100, false)
 }
 
 // determinism: two evaluations, and evaluations of one compiled policy from several goroutines
 // at once, give byte-identical records in canonical JSON (NFR-0.10). The concurrent calls
 // expose state shared between calls (with -race, also unsynchronised state); a dependence on
 // the wall clock, which two calls a microsecond apart cannot expose, is excluded by
-// TestEvaluateReadsNoClock.
+// TestEvaluateReadsNoClock. policy_hash is part of the record, so the evaluator must merge and
+// compile the documents anew for each call and leave the computed hash in place (evaluateBound).
 func determinism(tb testing.TB, eval evaluator, c propCase) string {
-	first, second := jcs(tb, eval(tb, c.pol.sources(), c.s)), jcs(tb, eval(tb, c.pol.sources(), c.s))
+	d := eval(tb, c.pol.sources(), c.s)
+	if !isDigest(d.PolicyHash) || d.PolicyHash == fixedHash {
+		return fmt.Sprintf("the record carries no computed policy_hash: %q", d.PolicyHash)
+	}
+
+	first, second := jcs(tb, d), jcs(tb, eval(tb, c.pol.sources(), c.s))
 	if !bytes.Equal(first, second) {
 		return fmt.Sprintf("two evaluations differ:\n  %s\n  %s", first, second)
 	}
 
-	p := compiledFor(tb, Merge(c.pol.sources(), MergeOptions{RepoTrusted: true}))
-	want := jcs(tb, Evaluate(c.s, p))
+	p := boundFor(tb, c.pol.sources())
+	want := jcs(tb, p.Evaluate(c.s))
 	records := make([][]byte, 4)
 
 	var wg sync.WaitGroup
 	for i := range records {
-		wg.Go(func() { records[i], _ = canon.Marshal(Evaluate(c.s, p)) })
+		wg.Go(func() { records[i], _ = canon.Marshal(p.Evaluate(c.s)) })
 	}
 
 	wg.Wait()
@@ -1039,7 +1062,7 @@ func determinism(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyDeterminism: NFR-0.10, two evaluations give byte-identical JCS records.
 func TestPropertyDeterminism(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawCase, determinism, 100, false)
+	checkProperty(t, evaluateBound, drawCase, determinism, 100, false)
 }
 
 // clockReads lists the reads of the wall clock, of a random source and the goroutine starts in
@@ -1163,7 +1186,7 @@ func exceptionExpiry(tb testing.TB, eval evaluator, c propCase) string {
 // TestPropertyExpiredExceptionChangesNothing: policy-language A.14, exceptions.
 func TestPropertyExpiredExceptionChangesNothing(t *testing.T) {
 	t.Parallel()
-	checkProperty(t, drawCase, exceptionExpiry, minAssertedExpiry, false)
+	checkProperty(t, evaluate, drawCase, exceptionExpiry, minAssertedExpiry, false)
 }
 
 // TestExceptionValidityInDocumentZone: an exception is valid from granted_at to expires
@@ -1308,7 +1331,7 @@ func TestNegativeControlsOfTheProperties(t *testing.T) {
 			return d
 		}},
 		{"a record that varies between calls", drawCase, determinism, func(tb testing.TB, docs []Source, s Subject) schema.Decision {
-			d := evaluate(tb, docs, s)
+			d := evaluateBound(tb, docs, s)
 			if calls++; calls%2 == 0 {
 				slices.Reverse(d.MatchedRules)
 				d.MatchedRules = append(d.MatchedRules, schema.MatchedRule{RuleID: "org/varies", Status: statusShadowed})
@@ -1316,6 +1339,18 @@ func TestNegativeControlsOfTheProperties(t *testing.T) {
 
 			return d
 		}},
+		{"a policy_hash over an unordered list", drawCase, determinism, func(tb testing.TB, docs []Source, s Subject) schema.Decision {
+			d := evaluateBound(tb, docs, s) // the names of the windows in the order of a map
+			names := []string{"night", "office"}
+			if calls++; calls%2 == 0 {
+				slices.Reverse(names)
+			}
+
+			d.PolicyHash = Digest([]byte(d.PolicyHash + strings.Join(names, ",")))
+
+			return d
+		}},
+		{"a constant policy_hash", drawCase, determinism, evaluate},
 		{"expiry ignored", drawCase, exceptionExpiry, func(tb testing.TB, docs []Source, s Subject) schema.Decision {
 			for i, src := range docs {
 				doc := *src.Doc

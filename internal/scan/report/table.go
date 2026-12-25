@@ -35,6 +35,7 @@ const (
 	findingIndent     = "          " // ten columns, under the rule id
 	labelIndent       = "         "  // nine columns, under the value of Scanned, Found, Checked
 	checkedPaths      = ".claude/  .cursor/  .codex/  .mcp.json  .vscode/mcp.json  .github/workflows/  AGENTS.md  CLAUDE.md"
+	checkedUser       = "settings of this user and machine for Claude Code, Cursor, Codex, GitHub Copilot, VS Code"
 )
 
 // TableOptions selects how the table is rendered.
@@ -115,10 +116,16 @@ func ForStdout(stdout interface{ Stat() (fs.FileInfo, error) }, s StdoutSettings
 type tableData struct {
 	tool      toolJSON
 	run       runJSON
+	timing    timingJSON
 	units     []unitJSON
 	inventory inventoryJSON
 	coverage  map[string]CoverageEntry
 	summary   summaryJSON
+}
+
+// timingJSON is the duration of the run; --deterministic omits it.
+type timingJSON struct {
+	DurationMS *int64 `json:"duration_ms"`
 }
 
 func decodeTableData(res schema.Result) (tableData, error) {
@@ -131,6 +138,7 @@ func decodeTableData(res schema.Result) (tableData, error) {
 	}{
 		{"tool", res.Tool, &d.tool},
 		{"run", res.Run, &d.run},
+		{"run", res.Run, &d.timing},
 		{"units", res.Units, &d.units},
 		{"inventory", res.Inventory, &d.inventory},
 		{"coverage", res.Coverage, &d.coverage},
@@ -181,7 +189,7 @@ func RenderTable(res schema.Result, opts TableOptions) ([]byte, error) {
 	if len(res.Findings) == 0 && len(res.Suppressed) == 0 && len(inv.Clients) == 0 && len(inv.MCPServers) == 0 && len(inv.Workflows) == 0 {
 		t.scanned(d, res.Diagnostics)
 		t.add("No agent configuration found.", "")
-		t.add("Checked  "+checkedPaths, labelIndent)
+		t.checked(d.run.Scope)
 
 		if d.run.Scope == "repo" {
 			t.add("Tip      --scope user also checks this machine's agent settings.", labelIndent)
@@ -238,6 +246,20 @@ func (t *table) bytes() []byte {
 	return []byte(strings.Join(t.lines, "\n") + "\n")
 }
 
+// checked names what a run of the scope looks at; an unknown scope claims
+// nothing.
+func (t *table) checked(scope string) {
+	switch scope {
+	case "repo":
+		t.add("Checked  "+checkedPaths, labelIndent)
+	case "user":
+		t.add("Checked  "+checkedUser, labelIndent)
+	case "all":
+		t.add("Checked  "+checkedPaths, labelIndent)
+		t.add(labelIndent+checkedUser, labelIndent)
+	}
+}
+
 func (t *table) scanned(d tableData, diags []schema.Diagnostic) {
 	ids := make([]string, 0, len(d.units))
 	repos, users, others := 0, 0, 0
@@ -269,6 +291,11 @@ func (t *table) scanned(d tableData, diags []schema.Diagnostic) {
 	}
 
 	kinds = append(kinds, plural(d.run.FilesExamined, "file", "files"))
+	if ms := d.timing.DurationMS; ms != nil && *ms >= 0 {
+		tenths := *ms/100 + *ms%100/50 // rounded half up, without a float
+		kinds = append(kinds, fmt.Sprintf("%d.%d s", tenths/10, tenths%10))
+	}
+
 	t.add("Scanned  "+strings.Join(ids, "  ")+"  ("+strings.Join(kinds, ", ")+")", labelIndent)
 
 	if !d.run.Complete {

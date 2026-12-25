@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-639
-version: 1
+version: 2
 title: Agent output can issue logging commands
 target: azure-pipelines
 priority: should
@@ -17,8 +17,9 @@ description:
   checks: >-
     An agent step without restricted logging commands in a job that hands the agent a token or maps a
     variable other than its model credential. UNVERIFIED: Azure Pipelines interprets logging commands
-    printed by a step. Log visibility is not assessed. The vendor reference requires revalidation before
-    user enablement or external release.
+    printed by a step. Log visibility is not assessed. Variables declared in the pipeline are followed to
+    the job token; variable groups, variables set outside the file and step conditions are not evaluated.
+    The vendor reference requires revalidation before user enablement or external release.
   rationale: >-
     UNVERIFIED: artifact.upload and task.uploadsummary can attach files to the run, and task.setvariable
     can change variables for later steps. Contributor text may influence what an agent prints.
