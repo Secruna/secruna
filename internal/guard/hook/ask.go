@@ -127,14 +127,14 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 	}
 
 	// Step 1: observe, or paused and not decided by a builtin rule (qualified id builtin/<id>,
-	// policy-language A.7). A paused decision without a rule id or with an unknown word cannot
-	// show that no builtin rule decided it, so it is an internal error, not a pause.
+	// policy-language A.7). A paused decision with an unqualified rule id or an unknown word
+	// cannot show that no builtin rule decided it, so it is an internal error, not a pause.
 	if req.Mode == "observe" {
 		return Result{Outcome: NoObjection, Enforced: OutcomeEnforced(NoObjection, req.Decision), Resolution: ResolutionNone}
 	}
 
 	if req.Paused {
-		if req.RuleID == "" || !slices.Contains([]string{"auto", "ask", "blocked"}, req.Decision) {
+		if !qualified(req.RuleID) || !slices.Contains([]string{"auto", "ask", "blocked"}, req.Decision) {
 			return internalError(session, req.OnErrorAllow)
 		}
 
@@ -154,7 +154,9 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 
 		return Result{Outcome: NoObjection, Enforced: true, Resolution: ResolutionNone}
 	case "blocked":
-		if req.UnattendedTransform != nil && *req.UnattendedTransform {
+		// Evaluation applies the transform in unattended sessions only (PR-5). With a person present
+		// the decision still blocks, but the text about an unattended run would be false.
+		if req.UnattendedTransform != nil && *req.UnattendedTransform && session == string(ModeUnattended) {
 			return r.unattended(msg)
 		}
 
@@ -165,6 +167,12 @@ func (r Resolver) Resolve(ctx context.Context, req Request) Result {
 	}
 
 	return internalError(session, req.OnErrorAllow)
+}
+
+// qualified reports whether id has the form <qualifier>/<rule> of a qualified rule id.
+func qualified(id string) bool {
+	qualifier, rule, _ := strings.Cut(id, "/")
+	return qualifier != "" && rule != ""
 }
 
 // ask is steps 2 and 3.1 of the algorithm of §4.4.

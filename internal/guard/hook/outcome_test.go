@@ -264,6 +264,18 @@ func TestResolveOutcomes(t *testing.T) {
 			d.UnattendedTransform = &yes
 			return request(d)
 		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnattendedBlocked, Message: msgUnattended}},
+		{name: "blocked by the unattended transform, unknown session is unattended", req: func() Request {
+			d := decision("blocked", "", "enforce", "")
+			yes := true
+			d.UnattendedTransform = &yes
+			return request(d)
+		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionUnattendedBlocked, Message: msgUnattended}},
+		{name: "blocked with the unattended transform in an interactive session", req: func() Request {
+			d := decision("blocked", "", "enforce", "interactive")
+			yes := true
+			d.UnattendedTransform = &yes
+			return request(d)
+		}, want: Result{Outcome: Deny, Enforced: true, Resolution: ResolutionNone, Message: msgBlocked}},
 		{
 			name: "approvers, not enrolled, interactive", req: enforce("ask", "approvers:security", "interactive"),
 			grants: &fakeGrants{dID: testDID}, native: claudeNative(), created: 1,
@@ -378,6 +390,72 @@ func TestResolveOutcomes(t *testing.T) {
 				t.Errorf("pending decisions created = %d, want %d", len(c.grants.created), c.created)
 			}
 		})
+	}
+}
+
+// TestPausedMalformedRuleID proves a pause lifts no decision whose rule id does not name a layer
+// and a rule: such an id cannot show that no builtin rule decided.
+func TestPausedMalformedRuleID(t *testing.T) {
+	want := Result{Outcome: FailClosed, Enforced: true, Resolution: ResolutionInternalError, Message: msgFail}
+	for _, id := range []string{"", "builtin", "push-main", "/", "/push-main", "org/"} {
+		for _, word := range []string{"auto", "ask", "blocked"} {
+			req := request(decision(word, "self", "enforce", "interactive"))
+			req.RuleID, req.Paused = id, true
+			g := withGrant()
+			if got := (Resolver{Grants: g, NativePrompt: claudeNative()}).Resolve(t.Context(), req); got != want {
+				t.Errorf("rule id %q, %s:\n got  %+v\n want %+v", id, word, got, want)
+			}
+			if len(g.consumed)+len(g.created) != 0 {
+				t.Errorf("rule id %q, %s: the grant store was touched", id, word)
+			}
+		}
+	}
+	for _, id := range []string{"org/push-main", "team:payments/push-main", "default/shell"} {
+		req := request(decision("blocked", "", "enforce", "interactive"))
+		req.RuleID, req.Paused = id, true
+		if got := (Resolver{}).Resolve(t.Context(), req); got.Outcome != NoObjection {
+			t.Errorf("rule id %q: %+v, want no_objection", id, got)
+		}
+	}
+}
+
+// TestInternalErrorFollowsFailureRule applies the table of guard-runtime §9.1 to every cause of
+// an internal error in the resolution, a malformed decision as well as an I/O failure: it fails
+// open only when on_error is allow and the session is interactive.
+func TestInternalErrorFollowsFailureRule(t *testing.T) {
+	ask := func(change func(*Request)) Request {
+		r := request(decision("ask", "self", "enforce", "interactive"))
+		change(&r)
+		return r
+	}
+	causes := []struct {
+		name   string
+		req    Request
+		grants GrantStore
+	}{
+		{"unknown decision word", ask(func(r *Request) { r.Decision = "bogus" }), withGrant()},
+		{"empty decision word", ask(func(r *Request) { r.Decision = "" }), withGrant()},
+		{"unknown route", ask(func(r *Request) { r.Route = "everyone" }), withGrant()},
+		{"empty route", ask(func(r *Request) { r.Route = "" }), withGrant()},
+		{"no fingerprint", ask(func(r *Request) { r.ActionFingerprint = "" }), withGrant()},
+		{"no rule id", ask(func(r *Request) { r.RuleID = "" }), withGrant()},
+		{"paused, malformed rule id", ask(func(r *Request) { r.RuleID, r.Paused = "push-main", true }), withGrant()},
+		{"no grant store", ask(func(*Request) {}), nil},
+		{"pending decision cannot be written", ask(func(*Request) {}), &fakeGrants{createErr: errors.New("disk full")}},
+	}
+	closed := Result{Outcome: FailClosed, Enforced: true, Resolution: ResolutionInternalError, Message: msgFail}
+	for _, c := range causes {
+		if got := (Resolver{Grants: c.grants}).Resolve(t.Context(), c.req); got != closed {
+			t.Errorf("%s, on_error block: %+v, want fail_closed", c.name, got)
+		}
+		c.req.OnErrorAllow = true
+		if got, want := (Resolver{Grants: c.grants}).Resolve(t.Context(), c.req), (Result{Outcome: FailOpen, Resolution: ResolutionInternalError}); got != want {
+			t.Errorf("%s, on_error allow: %+v, want fail_open", c.name, got)
+		}
+		c.req.SessionMode = "unattended"
+		if got := (Resolver{Grants: c.grants}).Resolve(t.Context(), c.req); got.Outcome != FailClosed && got.Outcome != Deny {
+			t.Errorf("%s, on_error allow, unattended: %+v, want a blocking outcome", c.name, got)
+		}
 	}
 }
 
@@ -525,13 +603,19 @@ func allSituations() []Situation {
 	}
 }
 
-// TestMessageRedaction is acceptance criterion 4: a reason (and every other substituted value)
-// that contains the SEC-006 marker is rendered as [REDACTED:github_token] in every message.
+// TestMessageRedaction is acceptance criterion 4: a reason, an agent hint or an approver comment
+// that contains the SEC-006 marker is rendered as [REDACTED:github_token] in every message that
+// carries it, and the marker survives in none.
 func TestMessageRedaction(t *testing.T) {
 	reason := "Pushes with " + markerSecret + " in the command"
 	wantReason := "Pushes with GITHUB_TOKEN=" + markerRedacted + " in the command"
 	withReason := map[Situation]bool{
 		SituationBlocked: true, SituationAskNative: true, SituationGrantNeeded: true, SituationUnattended: true,
+	}
+	// The other free texts, each with the only situation that renders it.
+	wantOther := map[Situation]string{
+		SituationBlocked:        "Do not retry. Hint GITHUB_TOKEN=" + markerRedacted,
+		SituationApproverDenied: `: "Comment GITHUB_TOKEN=` + markerRedacted + `".`,
 	}
 	for _, s := range allSituations() {
 		in := MessageInput{
@@ -545,24 +629,35 @@ func TestMessageRedaction(t *testing.T) {
 		if withReason[s] && !strings.Contains(got, wantReason) {
 			t.Errorf("%s: the reason is not rendered redacted: %q", s, got)
 		}
+		if want := wantOther[s]; !strings.Contains(got, want) {
+			t.Errorf("%s: %q is missing: %q", s, want, got)
+		}
 	}
-	// End to end: the reason of the decision record is redacted on every path that renders it.
+	// End to end: the free texts are redacted on every path that renders them.
+	enrolled := request(decision("ask", "approvers:security", "enforce", "interactive"))
+	enrolled.Enrolled = true
+	denied := func(context.Context, ApprovalQuery) ApprovalAnswer {
+		return ApprovalAnswer{State: ApprovalDenied, RequestID: "r_1", Comment: "Comment " + markerSecret}
+	}
 	paths := []struct {
 		name string
 		req  Request
 		r    Resolver
+		want string
 	}{
-		{"blocked", request(decision("blocked", "", "enforce", "interactive")), Resolver{}},
-		{"ask_native", request(decision("ask", "self", "enforce", "interactive")), Resolver{Grants: &fakeGrants{dID: testDID}, NativePrompt: claudeNative()}},
-		{"deny_grant_needed", request(decision("ask", "self", "enforce", "interactive")), Resolver{Grants: &fakeGrants{dID: testDID}}},
-		{"unattended", request(decision("ask", "approvers:security", "enforce", "unattended")), Resolver{}},
+		{"blocked", request(decision("blocked", "", "enforce", "interactive")), Resolver{}, wantReason},
+		{"blocked, hint", request(decision("blocked", "", "enforce", "interactive")), Resolver{}, wantOther[SituationBlocked]},
+		{"approver denied, comment", enrolled, Resolver{Approvals: denied}, wantOther[SituationApproverDenied]},
+		{"ask_native", request(decision("ask", "self", "enforce", "interactive")), Resolver{Grants: &fakeGrants{dID: testDID}, NativePrompt: claudeNative()}, wantReason},
+		{"deny_grant_needed", request(decision("ask", "self", "enforce", "interactive")), Resolver{Grants: &fakeGrants{dID: testDID}}, wantReason},
+		{"unattended", request(decision("ask", "approvers:security", "enforce", "unattended")), Resolver{}, wantReason},
 	}
 	for _, p := range paths {
 		p.req.Reason = reason
 		p.req.AgentHint = "Hint " + markerSecret
 		got := p.r.Resolve(t.Context(), p.req)
-		if strings.Contains(got.Message, markerRaw) || !strings.Contains(got.Message, wantReason) {
-			t.Errorf("%s: message %q", p.name, got.Message)
+		if strings.Contains(got.Message, markerRaw) || !strings.Contains(got.Message, p.want) {
+			t.Errorf("%s: message %q, want %q in it", p.name, got.Message, p.want)
 		}
 	}
 }
