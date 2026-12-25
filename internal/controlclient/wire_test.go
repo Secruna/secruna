@@ -259,16 +259,60 @@ func TestSyncTimerAndProjection(t *testing.T) {
 	}
 }
 
+// constructedSecrets passes found through the decision constructor and returns
+// what the record holds.
+func constructedSecrets(t *testing.T, found []schema.Secret) []schema.Secret {
+	t.Helper()
+	call := event.Call{Client: "claude-code", NativeEvent: "PreToolUse", NativeTool: "Bash", Kind: "shell", SessionModeSource: "default", Summary: "git status", Secrets: found}
+	d := schema.Decision{Decision: "auto", Mode: "enforce", RuleID: "default/shell.read", Reason: "Reads local state only.", PolicyHash: "sha256:" + strings.Repeat("7", 64), SessionMode: "interactive", ActionFingerprint: "sha256:" + strings.Repeat("0", 64)}
+	env := event.Envelope{ID: "evt_00000000000000000000000001", TS: epoch(), Version: "0.1.0"}
+	rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Secrets
+}
+
+// A secret found with a fingerprint reaches the upload as pattern and location
+// only, so the record is not withheld; a record that does carry a fingerprint is
+// refused.
+func TestSecretFingerprintIsNotUploaded(t *testing.T) {
+	found := []schema.Secret{{Pattern: "slack_token", Where: "command", Fingerprint: "sha256:" + strings.Repeat("f", 64)}}
+	for _, tc := range []struct {
+		name    string
+		secrets []schema.Secret
+		ok      bool
+	}{
+		{"constructed", constructedSecrets(t, found), true},
+		{"fingerprint kept", found, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(event.Record{Schema: "secruna.event/v1", Detail: "standard", Secrets: tc.secrets})
+			if err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectEvent(raw)
+			if (err == nil) != tc.ok {
+				t.Fatalf("ProjectEvent: %v, want accepted = %v", err, tc.ok)
+			}
+			if !tc.ok {
+				return
+			}
+			if projected.Secrets == nil || len(*projected.Secrets) != 1 || (*projected.Secrets)[0].Pattern != "slack_token" || (*projected.Secrets)[0].Where != "command" {
+				t.Fatalf("secrets = %+v, want the pattern and location", projected.Secrets)
+			}
+		})
+	}
+}
+
 func TestWireFromInternalRecord(t *testing.T) {
 	var rec event.Record
 	populated(reflect.ValueOf(&rec).Elem())
 	rec.Detail = "standard"
 	// Seal refuses export-only identities; populate every device-writable field.
 	rec.DeviceID, rec.UserID = "", ""
-	// Fingerprint belongs to an action, never an event; constructors remove it.
-	for i := range rec.Secrets {
-		rec.Secrets[i].Fingerprint = ""
-	}
+	// No constructor writes the fingerprint of a secret: take the member from one.
+	rec.Secrets = constructedSecrets(t, rec.Secrets)
 	rec.Local.ArgsRedacted = "local-marker"
 	original, err := json.Marshal(rec)
 	if err != nil {
