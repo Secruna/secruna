@@ -1125,15 +1125,24 @@ func notAssessedReason(reason string) (string, string) {
 		// The default comes only from gha.default_workflow_permissions or
 		// --github-settings (scan-engine §7 item 3).
 		return "requires_flag", reason
-	case "permissions_unparsed", "local_action_unread", "triggers_unparsed":
+	case "git_index_unavailable", "not_in_repository":
+		return "git_state_unknown", reason
+	case "permissions_unparsed", "local_action_unread", "triggers_unparsed", "ci_image_unparsed",
+		"ci_task_version_unparsed", "non_integer_number":
 		return "input_unparsed", reason
-	case "composite_depth", "expansion_limit":
+	case "composite_depth", "expansion_limit", "input_too_deep", "value_truncated":
 		// A local action nested in a composite, or one beyond the step cap of
-		// a workflow, is not expanded.
+		// a workflow, is not expanded; a value over a size or depth limit is
+		// not kept whole.
 		return "rule_limit_exceeded", reason
-	case "runner_unknown":
-		// A custom label, a runner group or an expression: it parsed, but no
-		// static answer exists.
+	case "runner_unknown", "script_path_unresolved", "symlink_unknown", "not_detected", "codeowners_unavailable",
+		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved",
+		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_secrets_not_in_file",
+		"ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
+		"ci_trigger_trust_unknown", "ci_value_set_at_start":
+		// The input parsed, but the files give no static answer: a custom
+		// runner label, an expression, a setting kept by the CI service or a
+		// reference that is not followed.
 		return "rule_skipped", reason
 	default:
 		return "detector_error", reason
