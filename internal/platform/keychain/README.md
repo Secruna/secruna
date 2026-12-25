@@ -21,3 +21,6 @@ a CI runner; it writes into the login keychain of the user who runs it.
 Linux protocol tests (`backend_linux_test.go`) use an in-process fake session bus on a Unix socket and a fake
 Secret Service; they need no `dbus-daemon`. The library has no cancellation API: the caller waits at most
 30 seconds, but an OS prompt may finish later. A timeout does not select the file fallback.
+
+On macOS a locked keychain shows a dialog, and one run of `/usr/bin/security` ends after at most 30 seconds. A caller
+with an earlier deadline ends it sooner: the hook creates an approval request within 5 seconds, key load included.
