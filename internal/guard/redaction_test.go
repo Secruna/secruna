@@ -129,7 +129,7 @@ func TestRedactionMarkerNegativeControl(t *testing.T) {
 		want []string // a reported problem must contain each
 	}{{
 		name: "event writer limit, working directory",
-		off:  scratch{"pkg/event/build.go", "return set.RedactLimit(s, secrets.FormLog, n)", "if len(s) > n {\n\t\treturn s[:n]\n\t}\n\treturn s"},
+		off:  scratch{"pkg/event/build.go", "out = set.Redact(text, secrets.FormLog)", "out = text"},
 		keep: func(field string) bool { return field == "cwd" },
 		want: []string{"the marker is in the file ", "grep -r of the marker over SECRUNA_HOME exited 0"},
 	}, {
