@@ -1,0 +1,7 @@
+[shell_environment_policy]
+inherit = "core"
+include_only = ["HOME", "PATH"]
+
+[shell_environment_policy.set]
+CI = "1"
+CODEX_HOME_LABEL = "acme"

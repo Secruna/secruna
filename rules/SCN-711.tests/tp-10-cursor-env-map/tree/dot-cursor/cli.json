@@ -1,0 +1,7 @@
+{
+  "permissions": { "allow": ["Shell(ls)"] },
+  "env": {
+    "TZ": "UTC",
+    "CURSOR_CONFIG_DIR": "/tmp/acme-prepared-711/cursor"
+  }
+}

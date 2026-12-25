@@ -47,7 +47,8 @@ match:
   subject:
     kind: settings
     # Codex has no env key; shell_environment_policy.set is its env block.
-    # No client filter: an env block in any client's settings file is reported.
+    # No client filter, on purpose: Cursor documents no env block, but one in its settings file is reported too
+    # (tp-10), so the rule does not miss a client that starts to read one.
     each: [/doc/env/*, /doc/shell_environment_policy/set/*]
   where: { each_key: true, in_list: redirect_env }
 report:
@@ -67,7 +68,10 @@ tests:
   - { case: tp-6-codex-shell-environment-set, kind: true_positive, description: "Codex project config sets CODEX_HOME in shell_environment_policy.set, its env block: high; CI is not reported" }
   - { case: tp-7-copilot-root, kind: true_positive, description: "project settings set COPILOT_HOME, the configuration root of GitHub Copilot: high; COPILOT_MODEL is not reported" }
   - { case: tp-8-name-case, kind: true_positive, description: "UserProfile and secruna_home, the same variables as USERPROFILE and SECRUNA_HOME on Windows: high; my_home is not reported" }
+  - { case: tp-9-codex-user-and-managed, kind: true_positive, description: "Codex user config sets HOME: medium; Codex managed config sets XDG_CONFIG_HOME: info" }
+  - { case: tp-10-cursor-env-map, kind: true_positive, description: "an env map in Cursor cli.json, which Cursor does not document, sets CURSOR_CONFIG_DIR: high, because the rule has no client filter; TZ is not reported" }
   - { case: tn-1-node-env-only, kind: true_negative, description: "project settings with env.NODE_ENV only" }
   - { case: tn-2-similar-names, kind: true_negative, description: "names that only resemble the list (HOMEBREW_*, MY_HOME, SECRUNA, XDG_SESSION_TYPE) and HOME inside a value" }
   - { case: tn-3-outside-env-block, kind: true_negative, description: "HOME outside the env block: a top-level key, a permission rule, a Codex MCP server env table" }
   - { case: tn-4-cursor-settings, kind: true_negative, description: "Cursor project settings (cli.json, sandbox.json) have no env block: XDG_CONFIG_HOME as a top-level key and $HOME in rules are not reported" }
+  - { case: tn-5-codex-env-other-names, kind: true_negative, description: "Codex shell_environment_policy.set with other names only, and HOME in include_only, which passes a variable on and does not set it" }
