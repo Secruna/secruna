@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // NetMatch is the table's verdict for one segment with its hosts (§7.2) and
@@ -34,10 +35,11 @@ func (t *Table) NetworkCommand(command string, git GitInfo) ([]NetMatch, error) 
 		return nil, err
 	}
 	var out []NetMatch
+	exprs := exprCache{}
 	var walk func(es []Effective)
 	walk = func(es []Effective) {
 		for i := range es {
-			out = append(out, t.matchNetwork(&es[i], git))
+			out = append(out, t.matchNetwork(&es[i], git, exprs))
 			walk(es[i].Inner)
 		}
 	}
@@ -46,18 +48,21 @@ func (t *Table) NetworkCommand(command string, git GitInfo) ([]NetMatch, error) 
 }
 
 // matchNetwork is the verdict for one effective segment.
-func (t *Table) matchNetwork(e *Effective, git GitInfo) NetMatch {
+func (t *Table) matchNetwork(e *Effective, git GitInfo, exprs exprCache) NetMatch {
 	m := NetMatch{EntryMatch: t.MatchEntry(e.Program, e.Args)}
 	row, entry, p := t.entryOf(m.Rule, e.Program, e.Args)
 	if class, dns := t.dnsClass(e.Program); m.Rule == "" && dns {
 		m.Rule, m.Class, m.Tags = ruleDNS, class, []string{TagNetwork}
 		entry = &entryRow{Hosts: t.DNSPrograms["hosts"]}
-		p.args = slices.DeleteFunc(slices.Clone(e.Args), func(w string) bool { return strings.HasPrefix(w, "-") })
+		// There is no DNS option schema here. Keep option words so an
+		// option's value cannot be mistaken for the destination. An option
+		// before the host conservatively yields unknown via firstHostArg.
+		p.args = e.Args
 	}
 	var urls []urlArg
 	detector := ""
 	if entry != nil {
-		m.Hosts = segmentHosts(entry, &p, e.Args, m.Cwd, git)
+		m.Hosts = envHosts(segmentHosts(entry, &p, e.Args, e.Program, m.Cwd, git), e)
 		if entry.Hosts != nil { // §7.3: a URL argument of any program with a hosts rule (D4)
 			urls = urlWords(e.Args)
 		}
@@ -66,8 +71,22 @@ func (t *Table) matchNetwork(e *Effective, git GitInfo) NetMatch {
 			detector = cmpOr(detector, row.Detector, row.base.Detector)
 		}
 	}
+	write := t.attachedWriteMarker(e.Args)
+	destWrite := write
 	if e.Inline != nil && slices.Contains(e.Inline.Tags, TagNetwork) { // §6.5: the hosts of URL literals
 		m.Tags = withNetwork(m.Tags)
+		// §7.3 on the URL literals of the code: a method name in the code
+		// (requests.post, method: "PUT") is its write marker.
+		if re, err := inlineURL(); err != nil {
+			m.Hosts = append(m.Hosts, HostRef{Host: HostUnknown}) // fail closed: the literals are not read
+		} else {
+			for _, w := range re.FindAllString(e.Inline.Code, -1) {
+				if u, ok := parseURL(w, SourceURL); ok {
+					urls = append(urls, u)
+				}
+			}
+		}
+		destWrite = destWrite || slices.ContainsFunc(strings.FieldsFunc(e.Inline.Code, notAlnum), t.isMethod)
 		for _, h := range e.Inline.Hosts {
 			ref := HostRef{Host: HostUnknown}
 			if host, ok := NormaliseHost(h); ok {
@@ -78,9 +97,8 @@ func (t *Table) matchNetwork(e *Effective, git GitInfo) NetMatch {
 			}
 		}
 	}
-	write := t.attachedWriteMarker(e.Args)
 	applyDetector(detector, &m, &p, e.Args, write, t.methods(e.Args))
-	if id := t.destination(urls, e.Args, write); id != "" {
+	if id := t.destination(urls, e.Args, destWrite, exprs); id != "" {
 		m.Class, m.Destination = ClassOutbound, id
 	} else if id := t.wordDestination(e.Program, e.Args, slices.Contains(m.Tags, TagNetwork), write); id != "" {
 		m.Class, m.Destination, m.Tags = ClassOutbound, id, withNetwork(m.Tags)
@@ -89,6 +107,20 @@ func (t *Table) matchNetwork(e *Effective, git GitInfo) NetMatch {
 		m.Hosts = []HostRef{{Host: HostUnknown}} // PR-21
 	}
 	return m
+}
+
+// inlineURL finds the URL literals of inline code: a url_args scheme and
+// the characters up to a quote, a space or a bracket. It is compiled on
+// first use, not at package initialisation (guard-runtime §2.1 rule 3).
+//
+//nolint:gochecknoglobals // immutable compiled expression, built once on first use
+var inlineURL = sync.OnceValues(func() (*regexp.Regexp, error) {
+	return regexp.Compile(`(?i)\b(https?|wss?|ftp)://[^\s"'\x60<>()\[\]{}\\,;]+`)
+})
+
+// notAlnum reports whether r is neither an ASCII letter nor a digit.
+func notAlnum(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
 }
 
 // ruleDNS is the Rule of a segment that the dns_programs row decided.
@@ -231,7 +263,7 @@ func clusterMarker(a string, opts []string) bool {
 // host (an expansion, a name idnaMap does not hold) may be the row's host,
 // so it matches a row whose path is not empty on that path alone; and an
 // expression that does not compile matches.
-func (t *Table) destination(urls []urlArg, args []string, write bool) string {
+func (t *Table) destination(urls []urlArg, args []string, write bool, exprs exprCache) string {
 	for _, row := range t.APIDestinations {
 		host, _ := row["host"].(string)
 		if needs, _ := row["needs_write"].(bool); host == "" || needs && !write {
@@ -240,7 +272,7 @@ func (t *Table) destination(urls []urlArg, args []string, write bool) string {
 		expr, _ := row["path"].(string)
 		for _, u := range urls {
 			hostOK := hostGlob(host, u.ref.Host) || u.ref.Host == HostUnknown && expr != ""
-			if hostOK && matchesAny(expr, []string{u.path}) && matchesAny(row["body_matches"], args) {
+			if hostOK && exprs.matchesAny(expr, []string{u.path}) && exprs.matchesAny(row["body_matches"], args) {
 				id, _ := row["id"].(string)
 				return id
 			}
@@ -277,13 +309,22 @@ func hostGlob(pattern, host string) bool {
 	return ok && err == nil && host != HostUnknown
 }
 
+// exprCache holds the expressions of api_destinations that one command
+// needed, so that its segments compile each once; nil for an expression that
+// does not compile. It lives for one NetworkCommand call.
+type exprCache map[string]*regexp.Regexp
+
 // matchesAny reports whether the RE2 expression expr matches one of texts.
 // No expression matches everything, and so does one that does not compile.
-func matchesAny(expr any, texts []string) bool {
+func (c exprCache) matchesAny(expr any, texts []string) bool {
 	s, _ := expr.(string)
 	if s == "" {
 		return true
 	}
-	re, err := regexp.Compile(s)
-	return err != nil || slices.ContainsFunc(texts, re.MatchString)
+	re, seen := c[s]
+	if !seen {
+		re, _ = regexp.Compile(s) // nil when it does not compile
+		c[s] = re
+	}
+	return re == nil || slices.ContainsFunc(texts, re.MatchString)
 }

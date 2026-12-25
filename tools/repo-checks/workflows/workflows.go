@@ -237,7 +237,12 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 
 	checkRunners(lines, base, report)
 
-	signer := signingWorkflow(lines, runs, onLines, inBlock)
+	environments, err := jobEnvironments(content)
+	if err != nil {
+		report(1, RuleEnvironment, "the workflow is not valid YAML: the environments of its jobs cannot be checked")
+	}
+
+	signer := signingWorkflow(lines, runs, onLines, environments)
 
 	if base == "release.yml" || signer {
 		checkRelease(lines, runs, signer, report)
@@ -259,7 +264,7 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 
 	// Only in the tree of Secruna/release-workflows may the workflow that signs name the
 	// environment release; in the product repository a called workflow that names it is refused.
-	checkEnvironment(lines, inBlock, onLines, base, signingTree && signer, report)
+	checkEnvironment(lines, environments, onLines, base, signingTree && signer, report)
 
 	if !hasPermissions {
 		report(1, RulePermissions, "the workflow must declare 'permissions: {}' at top level")
@@ -325,20 +330,15 @@ func calledOnly(lines []string, onLines map[int]bool) bool {
 // release: it starts only when it is called, and it names the environment
 // release or runs a signing or publishing command. Such a workflow lives in
 // the tree of Secruna/release-workflows, outside the tagged commit (sdl.md §5.2).
-func signingWorkflow(lines []string, runs []script, onLines, inBlock map[int]bool) bool {
+func signingWorkflow(lines []string, runs []script, onLines map[int]bool, environments []jobEnvironment) bool {
 	if !calledOnly(lines, onLines) {
 		return false
 	}
 
-	for index, raw := range lines {
-		match := environmentKey.FindStringSubmatch(strings.TrimRight(stripComment(raw), " \t"))
-		if match == nil || inBlock[index+1] {
-			continue
-		}
-
-		if name := environmentName.FindStringSubmatch(match[2]); name != nil && strings.EqualFold(name[1], "release") {
-			return true
-		}
+	if slices.ContainsFunc(environments, func(environment jobEnvironment) bool {
+		return strings.EqualFold(environment.name, "release")
+	}) {
+		return true
 	}
 
 	return slices.ContainsFunc(runs, func(run script) bool {
@@ -1148,58 +1148,111 @@ func parseNeeds(value string) ([]string, bool) {
 }
 
 var (
-	environmentKey  = regexp.MustCompile(`(^|[\s{,])["']?environment["']?\s*:(.*)$`)
-	environmentName = regexp.MustCompile(`^\s*["']?([A-Za-z0-9_-]+)["']?\s*$`)
+	environmentName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	onBlockForm     = regexp.MustCompile(`^(on|"on"|'on'|true)\s*:$`)
 	releaseTrigger  = regexp.MustCompile(`^  (push|workflow_dispatch):$`)
-	explicitKey     = regexp.MustCompile(`^\s*(-\s+)*\?(\s|$)`)
-	escapedKey      = regexp.MustCompile(`(^|[\s{,?-])"[^"]*\\[^"]*"\s*:(\s|$)`)
 	// A job-level uses:, or in any spelling and indentation one that names a workflow file.
 	remoteJobUses = regexp.MustCompile(`^    uses:\s*["']?[^\s"'.]|(^|[\s{,])["']?uses["']?\s*:\s*["']?[^\s"'.]\S*/\.github/workflows/`)
 )
 
+// jobEnvironment is the environment: key of one job. The name is empty when
+// the value is anything but one literal name.
+type jobEnvironment struct {
+	line int
+	name string
+}
+
+// jobEnvironments reads the environment: key of every job from the parsed
+// workflow, so that no way to write the key hides it and the same text
+// elsewhere (an action input, a variable, a command) is not taken for it.
+// Every document and every repeated key of the file is read.
+func jobEnvironments(content string) ([]jobEnvironment, error) {
+	var environments []jobEnvironment
+
+	for decoder := yaml.NewDecoder(strings.NewReader(content)); ; {
+		var document yaml.Node
+
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			return environments, nil
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("parse the workflow: %w", err)
+		}
+
+		for _, root := range document.Content {
+			eachPair(root, func(key, jobs *yaml.Node) {
+				if !strings.EqualFold(key.Value, "jobs") {
+					return
+				}
+
+				eachPair(jobs, func(_, job *yaml.Node) {
+					eachPair(job, func(key, value *yaml.Node) {
+						if !strings.EqualFold(key.Value, "environment") {
+							return
+						}
+
+						environment := jobEnvironment{line: key.Line}
+						if value.Kind == yaml.ScalarNode && environmentName.MatchString(value.Value) {
+							environment.name = value.Value
+						}
+
+						environments = append(environments, environment)
+					})
+				})
+			})
+		}
+	}
+}
+
+// eachPair calls visit for every key and value of a mapping, repeated keys
+// included.
+func eachPair(node *yaml.Node, visit func(key, value *yaml.Node)) {
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		visit(node.Content[index], node.Content[index+1])
+	}
+}
+
 // checkEnvironment applies rule W12 (sdl.md §2.3 "Secrets" and
 // §5.4): no job that a pull request starts can read a secret of the
-// environment release. In every workflow an environment: key carries one
-// literal name on its line, so that the check can read it; the name release
+// environment release. In every workflow the environment: key of a job carries
+// one literal name, so that the check can read it; the name release
 // (in any letter case) appears only in release.yml and, in the tree of
 // Secruna/release-workflows only (signer), in the workflow that signs, which
 // starts only when it is called; and release.yml starts
 // only on a push limited to tags and on workflow_dispatch, written as a block
-// mapping indented by two spaces. Keys the line check cannot read (explicit
-// "? " keys, double-quoted keys with an escape) and, outside release.yml, a
-// job that calls a reusable workflow of another repository (whose
-// environment: would resolve in this repository) are refused as well; the one
+// mapping indented by two spaces. Outside release.yml, a job that calls a
+// reusable workflow of another repository (whose environment: would resolve
+// in this repository) is refused as well; the one
 // exception is the call of the rehearsal signer at a commit in RehearsalFile,
 // which rule W16 confines. Anything else is a violation. checkDispatch
 // confines a dispatch to the channel jobs.
-func checkEnvironment(lines []string, inBlock, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
+func checkEnvironment(lines []string, environments []jobEnvironment, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
+	for _, environment := range environments {
+		switch {
+		case environment.name == "":
+			report(environment.line, RuleEnvironment, "environment: takes one literal name; a mapping or an expression is not permitted")
+		case strings.EqualFold(environment.name, "release") && base != "release.yml" && !signer:
+			report(environment.line, RuleEnvironment, "the environment release is named only in release.yml and in the signing workflow, which starts only when it is called: no job that a pull request starts may read its secrets")
+		}
+	}
+
 	section, pushLine, tags := "", 0, false
 
 	for index, raw := range lines {
 		number := index + 1
 		line := strings.TrimRight(stripComment(raw), " \t")
 
-		if !inBlock[number] && (explicitKey.MatchString(line) || escapedKey.MatchString(line)) {
-			report(number, RuleEnvironment, "explicit '? ' keys and double-quoted keys with an escape cannot be read line by line: write the key plainly")
-		}
-
 		call := jobCall.FindStringSubmatch(line)
 		rehearsal := base == RehearsalFile && call != nil && rehearsalTarget.MatchString(call[1])
 
 		if base != "release.yml" && !rehearsal && remoteJobUses.MatchString(line) {
 			report(number, RuleEnvironment, "a reusable workflow of another repository may name the environment release, which resolves here: call only ./.github/workflows/ files")
-		}
-
-		if match := environmentKey.FindStringSubmatch(line); match != nil && !inBlock[number] {
-			name := environmentName.FindStringSubmatch(match[2])
-
-			switch {
-			case name == nil:
-				report(number, RuleEnvironment, "environment: takes one literal name on its line; a mapping or an expression cannot be checked")
-			case strings.EqualFold(name[1], "release") && base != "release.yml" && !signer:
-				report(number, RuleEnvironment, "the environment release is named only in release.yml and in the signing workflow, which starts only when it is called: no job that a pull request starts may read its secrets")
-			}
 		}
 
 		if base != "release.yml" || !onLines[number] || line == "" {

@@ -71,11 +71,36 @@ func buildSecruna(t *testing.T) string {
 	return bin
 }
 
-// traceReportPDF runs secruna report --format pdf on reportInput under strace -f, with only typstDir,
-// /usr/bin and /bin on PATH, and returns the network trace (empty when none was taken) and the error of
-// the trace: nil when the command wrote a PDF, Typst compile ran under the trace, and no process
-// attempted a connection or a DNS lookup.
-func traceReportPDF(t *testing.T, bin, typstDir string) (string, error) {
+// reportRun is one traced invocation of secruna report --format pdf: its name and the flags it adds.
+type reportRun struct {
+	name  string
+	flags []string
+}
+
+// reportPolicy is the policy file of the options run, written beside the scan result.
+const reportPolicy = "version: 1\nname: own-policy\nmode: observe\n"
+
+// reportRuns are the traced invocations: the plain command first, then one with every option.
+func reportRuns() []reportRun {
+	return []reportRun{
+		{name: "plain"},
+		{name: "every option", flags: []string{
+			"--title", "Quarterly review", "--client-name", "Acme", "--assessor", "Alice", "--policy", "policy.yaml",
+		}},
+	}
+}
+
+// reportArgs is the command line of run, which reads scan and writes pdf.
+func reportArgs(run reportRun, pdf, scan string) []string {
+	return append(append([]string{"report", "--format", "pdf", "--output", pdf}, run.flags...), scan)
+}
+
+// traceReportPDF runs secruna report --format pdf on reportInput with the flags of run under strace -f,
+// with only typstDir, /usr/bin and /bin on PATH and the policy file of the options run in the working
+// directory. It returns the network trace (empty when none was taken) and the error of the trace: nil
+// when the command wrote a PDF, Typst compile ran under the trace, and no process attempted a connection
+// or a DNS lookup.
+func traceReportPDF(t *testing.T, bin, typstDir string, run reportRun) (string, error) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -96,8 +121,10 @@ func traceReportPDF(t *testing.T, bin, typstDir string) (string, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	if err := root.WriteFile("scan.json", input, 0o600); err != nil {
-		t.Fatal(err)
+	for name, data := range map[string][]byte{"scan.json": input, "policy.yaml": []byte(reportPolicy)} {
+		if err := root.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	scan, pdf, trace := filepath.Join(dir, "scan.json"), filepath.Join(dir, "report.pdf"), filepath.Join(dir, "trace")
@@ -105,10 +132,7 @@ func traceReportPDF(t *testing.T, bin, typstDir string) (string, error) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 
-	argv := []string{
-		"-f", "-q", "-s", "256", "-o", trace, "-e", reportTraceSyscalls, "--",
-		bin, "report", "--format", "pdf", "-o", pdf, scan,
-	}
+	argv := append([]string{"-f", "-q", "-s", "256", "-o", trace, "-e", reportTraceSyscalls, "--", bin}, reportArgs(run, pdf, scan)...)
 	cmd := exec.CommandContext(ctx, "strace", argv...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + typstDir + ":/usr/bin:/bin", "HOME=" + filepath.Join(dir, "home"), "TMPDIR=" + filepath.Join(dir, "tmp"), "LC_ALL=C", "GODEBUG=netdns=go"}
@@ -162,11 +186,50 @@ func TestReportPDFOffline(t *testing.T) {
 		t.Fatalf("typst is required on PATH: %v", err)
 	}
 
-	if _, err := traceReportPDF(t, buildSecruna(t), filepath.Dir(typstBin)); err != nil {
+	bin := buildSecruna(t)
+
+	for _, run := range reportRuns() {
+		if _, err := traceReportPDF(t, bin, filepath.Dir(typstBin), run); err != nil {
+			t.Errorf("%s: %v", run.name, err)
+			continue
+		}
+
+		t.Logf("secruna report --format pdf (%s): 0 connections, 0 DNS lookups (typst compile traced)", run.name)
+	}
+}
+
+// TestReportPDFOfflineFlags: the traced runs use every flag that the help of secruna report lists, so a
+// flag added later is not left out of the offline proof.
+func TestReportPDFOfflineFlags(t *testing.T) {
+	t.Parallel()
+
+	help, err := exec.CommandContext(t.Context(), buildSecruna(t), "report", "--help").Output()
+	if err != nil {
+		t.Fatalf("secruna report --help: %v", err)
+	}
+
+	_, flags, err := parseHelp(string(help))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Log("secruna report --format pdf: 0 connections, 0 DNS lookups (typst compile traced)")
+	if !slices.Contains(flags, "--policy") {
+		t.Fatalf("the help lists no --policy: %v", flags)
+	}
+
+	var runs [][]string
+	for _, run := range reportRuns() {
+		runs = append(runs, reportArgs(run, "r.pdf", "scan.json"))
+	}
+
+	if err := coveredFlags(flags, runs); err != nil {
+		t.Error(err)
+	}
+
+	// Negative control: without the options run the check names a flag that is not traced.
+	if err := coveredFlags(flags, runs[:1]); err == nil {
+		t.Error("a trace of the plain run alone passes for every flag")
+	}
 }
 
 // attempts returns, in trace order, the address named by every connection or DNS attempt of a network
@@ -204,7 +267,7 @@ func TestReportPDFOfflineNegativeControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	network, err := traceReportPDF(t, buildSecruna(t), leaky)
+	network, err := traceReportPDF(t, buildSecruna(t), leaky, reportRuns()[0])
 	if err == nil {
 		t.Fatal("a connection of the Typst subprocess was not detected")
 	}
@@ -273,6 +336,8 @@ func TestReportPDFOfflineTraceAnalysis(t *testing.T) {
 			`1002 sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.3")}, msg_namelen=16, msg_iov=[{iov_base="\x4d\x2d", iov_len=2}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=0}], 1, MSG_NOSIGNAL) = -1 ENETUNREACH (Network is unreachable)`,
 		), "unparsed trace", true},
 		{"unknown trace line", traced(`1002 sendfile(3, 4, NULL, 4096) = 4096`), "unparsed trace", true},
+		// A process that a signal ends (strace writes no exit code) leaves a trace that is refused.
+		{"killed process", strings.Join([]string{launch, version, compile, "1002 +++ killed by SIGKILL +++", "1000 +++ exited with 3 +++"}, "\n"), "unparsed trace", true},
 		{"no compile", strings.Join([]string{launch, version, "1000 +++ exited with 0 +++"}, "\n"), "", false},
 	}
 	for _, tc := range cases {

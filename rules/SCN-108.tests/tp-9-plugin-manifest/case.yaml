@@ -1,1 +1,2 @@
 scope: user
+expected_not_assessed: ["SCN-108 ~/.claude/plugins/cache/acme/lint/1.0.0/.claude-plugin/plugin.json: input_unparsed"]

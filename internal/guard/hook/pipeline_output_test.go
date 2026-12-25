@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,3 +81,73 @@ func TestPipelineExitWaitsForMaintenanceWrite(t *testing.T) {
 		t.Fatal("gate still open after exit")
 	}
 }
+
+// shortWriter accepts one byte less than it is given and reports no error.
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return max(0, len(p)-1), nil }
+
+// Whatever the maintenance work does, the process exits once: with the code of the answer when
+// the answer went out, and with the fail-closed code, without starting the work, when it did not.
+func TestPipelineExitWhateverMaintenanceDoes(t *testing.T) {
+	panics := func(*writeGate, chan struct{}) { panic("maintenance") }
+	refused := func(g *writeGate, _ chan struct{}) {
+		g.close() // the deadline fell between two writes
+		if g.write(func(context.Context) error { return nil }) == nil {
+			t.Error("a write ran after the gate closed")
+		}
+	}
+	// waits is a lock wait: it ends when closing the gate cancels its context.
+	waits := func(g *writeGate, entered chan struct{}) {
+		_ = g.write(func(ctx context.Context) error { close(entered); <-ctx.Done(); return ctx.Err() })
+	}
+	waitsAndPanics := func(g *writeGate, entered chan struct{}) { waits(g, entered); panic("maintenance") }
+	for _, tc := range []struct {
+		name    string
+		after   func(*writeGate, chan struct{})
+		stdout  io.Writer
+		timeout bool
+		ran     bool
+		code    int
+	}{
+		{name: "panic", after: panics, stdout: &bytes.Buffer{}, ran: true},
+		{name: "write refused", after: refused, stdout: &bytes.Buffer{}, ran: true},
+		{name: "timeout during a wait", after: waits, stdout: &bytes.Buffer{}, timeout: true, ran: true},
+		{name: "timeout, then panic", after: waitsAndPanics, stdout: &bytes.Buffer{}, timeout: true, ran: true},
+		{name: "short write", after: panics, stdout: shortWriter{}, code: exitFailClosed},
+		{name: "short write of a flushed stream", after: panics, stdout: struct {
+			shortWriter
+			*flushOnly
+		}{}, code: exitFailClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate, entered, deadline := newWriteGate(t.Context()), make(chan struct{}), make(chan time.Time)
+			var ran atomic.Bool
+			exits := make(chan int, 2)
+			out := &output{stdout: tc.stdout, stderr: &bytes.Buffer{}, exit: func(c int) { exits <- c }, maintenanceDeadline: deadline}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				out.deliver(answer{stdout: "answer", gate: gate, after: func() { ran.Store(true); tc.after(gate, entered) }})
+			}()
+			if tc.timeout {
+				<-entered
+				deadline <- time.Time{}
+			}
+			<-done
+			if code := <-exits; code != tc.code || len(exits) != 0 {
+				t.Errorf("exit code %d and %d further exits, want %d once", code, len(exits), tc.code)
+			}
+			if ran.Load() != tc.ran {
+				t.Errorf("maintenance ran = %v, want %v", ran.Load(), tc.ran)
+			}
+			if tc.timeout && gate.write(func(context.Context) error { return nil }) == nil {
+				t.Error("the gate is open after the deadline")
+			}
+		})
+	}
+}
+
+type flushOnly struct{}
+
+func (*flushOnly) Flush() error { return nil }

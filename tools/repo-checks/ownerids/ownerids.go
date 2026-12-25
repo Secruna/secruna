@@ -105,6 +105,13 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	return opts, nil
 }
 
+// Load returns the entries of the owner's list for a tool that matches text
+// before it writes it. It reads the list as the check does without -list:
+// every failure is ErrListMissing, and the tool must then refuse to run.
+func Load(env names.Env) ([]names.Term, error) {
+	return load("", env)
+}
+
 // load finds and parses the list. Order: the -list flag; the environment
 // variable when it is set; the file in the home directory. Every failure is
 // ErrListMissing.

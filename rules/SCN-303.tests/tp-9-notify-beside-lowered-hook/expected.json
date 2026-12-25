@@ -1,0 +1,55 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "kind": "notify",
+      "key": "doc.notify",
+      "command_redacted": [
+        "bash",
+        ".codex/hooks/format.sh"
+      ],
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "medium",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 7
+    },
+    "evidence": {
+      "kind": "hook",
+      "event": "Stop",
+      "command_redacted": "bash .codex/hooks/format.sh",
+      "severity_modifiers": [
+        {
+          "modifier": "case:tracked-script-after-tool",
+          "from": "medium",
+          "to": "low",
+          "note": "The handler runs a tracked script of this repository after the tool call; the git_tracked modifier raises it to medium."
+        },
+        {
+          "modifier": "git_tracked",
+          "from": "low",
+          "to": "medium"
+        }
+      ]
+    }
+  }
+]

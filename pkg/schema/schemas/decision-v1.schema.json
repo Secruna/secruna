@@ -110,6 +110,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
+      "pattern": "^[^\\r\\n]*$",
       "description": "The deciding rule's agent_hint, appended to the BLOCKED message."
     },
     "would": {

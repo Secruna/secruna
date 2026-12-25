@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "medium",
+    "unit": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/skills/fmt/SKILL.md"
+    },
+    "evidence": {
+      "key": "allowed-tools",
+      "value": "Read, Bash",
+      "kind": "skill"
+    },
+    "message": "Claude Code agent or plugin configuration grants elevated access (allowed-tools)."
+  },
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "location": {
+      "path": "~/.claude/plugins/cache/acme/lint/1.0.0/skills/fmt/SKILL.md"
+    },
+    "evidence": {
+      "key": "hooks",
+      "kind": "skill"
+    }
+  }
+]

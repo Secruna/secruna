@@ -39,6 +39,7 @@ const (
 type guardTrustOptions struct {
 	Path       string // the repository root
 	SystemPath string // the system policy, a base layer of the validation; empty is none
+	Version    string // this binary, for the identity the held Control bundle is verified with
 	Revoke     bool
 }
 
@@ -72,6 +73,7 @@ func newGuardTrust(ctx context.Context, stdin *os.File, stdout, stderr io.Writer
 			if runtime.GOOS == "windows" {
 				opts.SystemPath = `C:\ProgramData\Secruna\policy.yaml`
 			}
+			opts.Version = b.Version
 			store := state.TrustStore{Home: home, Now: time.Now, Log: trustEvents(home, b.Version, time.Now)}
 			*code = guardTrust(ctx, opts, caller, store, stdout, stderr)
 			return nil
@@ -142,12 +144,23 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 	}
 
 	// The other layers of this device, under the logical names of the hook's policy cache: the
-	// built-in layer, the system policy, and the user documents of the Guard home.
+	// built-in layer, the organisation and team documents of the held Control bundle, the system
+	// policy, and the user documents of the Guard home.
 	builtin := mustBuiltin()
 	if builtin == nil {
 		return ExitInternal
 	}
+	held, err := explainHeld(ctx, explainDevice{Home: store.Home, Version: opts.Version})
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the held Control bundle cannot be verified. Run secruna sync.")
+		return ExitInternal
+	}
+	merge := policy.MergeOptions{RepoTrusted: true}
 	inputs := []policy.Input{{Data: []byte(builtinLayer), File: "builtin", Layer: policy.LayerBuiltin}}
+	if held != nil {
+		merge.StageMode = held.Mode
+		inputs = append(inputs, held.Docs...)
+	}
 	for _, l := range []struct {
 		path, name string
 		layer      policy.Layer
@@ -170,9 +183,15 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 	}
 	inputs = append(inputs, policy.Input{Data: data, File: "repo", Layer: policy.LayerRepo})
 	res := policy.Validate(inputs, policy.CheckOptions{
-		Checks:  policy.ValidateOptions{Today: store.Now().UTC().Format("2006-01-02")},
-		Merge:   policy.MergeOptions{RepoTrusted: true},
-		Builtin: builtin,
+		Checks:   policy.ValidateOptions{Today: store.Now().UTC().Format("2006-01-02")},
+		Merge:    merge,
+		Builtin:  builtin,
+		Enrolled: held != nil,
+	})
+	// A failing test refuses its own document (policy-language A.8). The tests of a lower layer
+	// run on top of this policy, so a rule that tightens can fail them; the hook runs no tests.
+	res.Valid = res.SchemaOK && res.Errors == 0 && !slices.ContainsFunc(res.Diagnostics, func(d policy.Diagnostic) bool {
+		return d.Code == policy.CodeTest && d.File == "repo"
 	})
 
 	var b strings.Builder
@@ -180,6 +199,9 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 	fmt.Fprintf(&b, "Lint: %d errors, %d warnings; tests: %d passed, %d failed\n", res.Errors, res.Warnings, res.TestsPassed, res.TestsFailed)
 	for _, d := range res.Diagnostics {
 		b.WriteString("  " + printable(d.String()) + "\n")
+	}
+	if res.Valid && res.TestsFailed > 0 {
+		b.WriteString("The failed tests belong to other policies of this device; they do not prevent trust.\n")
 	}
 	describeRules(&b, data, res)
 	if found {

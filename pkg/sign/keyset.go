@@ -26,10 +26,9 @@ var ErrTestKey = errors.New("sign: key set lists test keys, which a release buil
 
 // LoadKeySet parses and validates a secruna.keyset/v1 document (conventions §5.1, policy-language C.4):
 // what ParseKeySet checks, the JSON Schema keyset-v1 (at most 16 keys, the kid pattern, the purposes bundle,
-// audit, feed, feed-root and licence, org_id, issued_at and note), and for ecdsa-p256-sha256 a
-// SubjectPublicKeyInfo DER of a P-256 key. On failure it returns no key set and an error that wraps ErrKeySet, names
-// the JSON pointer and keyword of a failed schema rule, and carries no value of the input. Like ParseKeySet it does
-// not decide whether the key set is trusted.
+// audit, feed, feed-root and licence, org_id, issued_at and note). On failure it returns no key set and an error that
+// wraps ErrKeySet, names the JSON pointer and keyword of a failed schema rule, and carries no value of the input. Like
+// ParseKeySet it does not decide whether the key set is trusted.
 func LoadKeySet(data []byte) (*KeySet, error) {
 	ks, err := ParseKeySet(data)
 	if err != nil {
@@ -41,11 +40,6 @@ func LoadKeySet(data []byte) (*KeySet, error) {
 	if err := schema.Validate("keyset-v1", data); err != nil {
 		// The text is JSON pointers and keywords; ParseKeySet has refused every member name that is not in the schema.
 		return nil, fmt.Errorf("%w: %w", ErrKeySet, err)
-	}
-	for i, k := range ks.keys {
-		if k.alg == algP256 && !isP256PublicKey(k.public) {
-			return nil, fmt.Errorf("%w: key %d: public_key is not the SubjectPublicKeyInfo of a P-256 key", ErrKeySet, i)
-		}
 	}
 	return ks, nil
 }
@@ -161,8 +155,8 @@ var (
 	ErrNotCertified = errors.New("sign: key set is not certified by a feed-root key")
 	// ErrSignedByRoot: a signature of a rejected feed names a feed-root key. That key signs key sets only.
 	ErrSignedByRoot = errors.New("sign: feed is signed by a feed-root key, which signs key sets only")
-	// ErrAlgorithmNotAvailable: the key of a signature is parsed, but its algorithm (ecdsa-p256-sha256) is not
-	// verified before part G1A. An error that wraps it wraps ErrUnsupportedAlgorithm as well.
+	// ErrAlgorithmNotAvailable: the key of a signature has an algorithm that this package does not verify. An error
+	// that wraps it wraps ErrUnsupportedAlgorithm as well; ed25519 and ecdsa-p256-sha256 never lead here.
 	ErrAlgorithmNotAvailable = errors.New("sign: algorithm not available in this release")
 	// ErrNoEmbeddedKeys: this build embeds no key set (pkg/sign/keysets), so it verifies no feed.
 	ErrNoEmbeddedKeys = errors.New("sign: this build embeds no key set")

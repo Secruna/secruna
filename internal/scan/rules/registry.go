@@ -7,19 +7,26 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
+	"sync/atomic"
 )
 
 // Detectors is a static table of detectors by name (scan-engine §4.8):
 // it is built once from a fixed list and never changes; there are no
 // plug-ins. The zero Detectors has no detector.
-type Detectors struct{ byName map[string]Detector }
+type Detectors struct {
+	byName map[string]Detector
+	// abandoned counts, per detector, the calls that passed their deadline
+	// and have not returned; every copy of the table shares the counters.
+	abandoned map[string]*atomic.Int32
+}
 
 var errDetectorTable = errors.New("rules: a detector is nil, unnamed or registered twice")
 
 // NewDetectors builds the table. A nil detector, an empty name or a name
 // given twice is an error and no table.
 func NewDetectors(ds ...Detector) (Detectors, error) {
-	set := Detectors{byName: map[string]Detector{}}
+	set := Detectors{byName: map[string]Detector{}, abandoned: map[string]*atomic.Int32{}}
 	for _, d := range ds {
 		if d == nil || d.Name() == "" {
 			return Detectors{}, errDetectorTable
@@ -28,13 +35,21 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 			return Detectors{}, errDetectorTable
 		}
 		set.byName[d.Name()] = d
+		set.abandoned[d.Name()] = &atomic.Int32{}
 	}
 	return set, nil
 }
 
-// BuiltinDetectors returns the static detectors of this binary (§4.9).
+// BuiltinDetectors returns the static detectors of this binary (§4.9). Every
+// call returns the same table, so that the abandoned calls of a detector are
+// counted for the whole process.
 func BuiltinDetectors() Detectors {
-	return Detectors{byName: map[string]Detector{
+	byName, abandoned := builtinDetectors()
+	return Detectors{byName: byName, abandoned: abandoned}
+}
+
+var builtinDetectors = sync.OnceValues(func() (map[string]Detector, map[string]*atomic.Int32) { //nolint:gochecknoglobals // static table, built once; a hung goroutine belongs to the process, so its counter does too
+	byName := map[string]Detector{
 		"azure_agent_exposure":        AzureAgentExposure{},
 		"azure_job_token":             AzureJobToken{},
 		"azure_logging_commands":      azureLogging{},
@@ -72,8 +87,13 @@ func BuiltinDetectors() Detectors {
 		"lock_drift":                  LockDriftDetector{},
 		"mcp_shadowing":               MCPShadowing{},
 		"mcp_tool_text":               MCPToolText{},
-	}}
-}
+	}
+	abandoned := map[string]*atomic.Int32{}
+	for name := range byName {
+		abandoned[name] = &atomic.Int32{}
+	}
+	return byName, abandoned
+})
 
 // BuiltinLists returns the embedded data lists as detectors read them
 // (scan-engine §4.11); none when they do not load (TestDataLists).

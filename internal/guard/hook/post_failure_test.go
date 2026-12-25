@@ -61,6 +61,11 @@ func TestPostPolicyFailureIsSilent(t *testing.T) {
 				if !found {
 					t.Fatalf("policy failure %q was not recorded", want)
 				}
+				// The tool ran: its outcome is recorded under the rule that says Guard could not decide.
+				outcomes := recordsOfType(pipelineRecords(t, home), "guard.outcome")
+				if len(outcomes) != 1 || outcomes[0]["rule_id"] != "builtin/internal-error" || outcomes[0]["decision_event_id"] != nil {
+					t.Fatalf("outcomes of a call without a usable policy: %v", outcomes)
+				}
 			})
 		}
 	}

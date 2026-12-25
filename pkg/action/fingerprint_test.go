@@ -5,7 +5,10 @@ package action
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -93,6 +96,108 @@ func TestFingerprintGolden(t *testing.T) {
 	}
 }
 
+// TestGoldenAgreesWithPublishedValues ties the Python reference to the numbers the design
+// publishes, not only to this package: the golden cases built from the tool inputs of two
+// design examples carry the input_sha256 those examples publish.
+func TestGoldenAgreesWithPublishedValues(t *testing.T) {
+	t.Parallel()
+
+	published := map[string]string{
+		"example-cursor-mcp-linear":      "cursor-mcp-linear-create-issue.json",
+		"example-claude-code-mcp-github": "claude-code-mcp-github-create-pr.json",
+	}
+
+	seen := 0
+
+	for _, c := range readGolden(t) {
+		file, ok := published[c.ID]
+		if !ok {
+			continue
+		}
+
+		seen++
+
+		var ex Action
+		if err := json.Unmarshal(readFile(t, examplesDir+"/"+file), &ex); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+
+		if c.InputSHA256 != ex.InputSHA256 || !bytes.Equal(mustCanon(t, c.ToolInput), mustCanon(t, ex.MCP.Args)) {
+			t.Errorf("%s: golden input_sha256 %s over %s; the design publishes %s over %s",
+				c.ID, c.InputSHA256, c.ToolInput, ex.InputSHA256, ex.MCP.Args)
+		}
+	}
+
+	if seen != len(published) {
+		t.Fatalf("found %d of the %d golden cases built from design examples", seen, len(published))
+	}
+}
+
+// TestWorkedExampleIsNotReproducible records why the worked example of conventions.md §4.2
+// (version 1, sha256:48b7…aed8) is not a golden case: the design publishes it with the
+// working directory written as "~" and with an input_sha256 that is not the digest of the
+// tool input of the matching hook example, so its inputs are not published. This test fails
+// when the design publishes inputs that reproduce the value; that case then becomes a golden
+// case and this test goes.
+func TestWorkedExampleIsNotReproducible(t *testing.T) {
+	t.Parallel()
+
+	const worked = "sha256:48b7381294aeadf314f47ddc3e7c402a99a833965d4bb3697e01e0517422aed8"
+
+	var ex Action
+	if err := json.Unmarshal(readFile(t, examplesDir+"/claude-code-bash-git-push.json"), &ex); err != nil {
+		t.Fatalf("decode the example: %v", err)
+	}
+
+	var hook struct {
+		Stdin struct {
+			ToolInput json.RawMessage `json:"tool_input"`
+		} `json:"stdin"`
+	}
+	if err := json.Unmarshal(readFile(t, hookExample), &hook); err != nil {
+		t.Fatalf("decode the hook example: %v", err)
+	}
+
+	digest, err := InputSHA256(hook.Stdin.ToolInput)
+	if err != nil {
+		t.Fatalf("InputSHA256(hook tool_input) = %v", err)
+	}
+
+	fp, err := Fingerprint(ex)
+	if err != nil {
+		t.Fatalf("Fingerprint(example) = %v", err)
+	}
+
+	if ex.Fingerprint != worked || ex.CWD != "~" || digest == ex.InputSHA256 || fp == worked {
+		t.Errorf("the published worked example changed (fingerprint %s, cwd %q, hook digest %s, example input_sha256 %s, "+
+			"recomputed %s): make it a golden case", ex.Fingerprint, ex.CWD, digest, ex.InputSHA256, fp)
+	}
+}
+
+const hookExample = "../../docs/examples/guard/hook-io/claude-code-PreToolUse-ask_native.json"
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+
+	doc, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	return doc
+}
+
+func mustCanon(t *testing.T, doc []byte) []byte {
+	t.Helper()
+
+	out, err := canon.Transform(doc)
+	if err != nil {
+		t.Fatalf("canon: %v", err)
+	}
+
+	return out
+}
+
 // TestInputSHA256IsOverTheCanonicalForm: white space, member order and escapes of the raw
 // input do not change the digest; a different value does.
 func TestInputSHA256IsOverTheCanonicalForm(t *testing.T) {
@@ -117,6 +222,36 @@ func TestInputSHA256IsOverTheCanonicalForm(t *testing.T) {
 		if got, err := InputSHA256([]byte(other)); err != nil || got == want {
 			t.Errorf("InputSHA256(%s) = %q, %v; want another digest", other, got, err)
 		}
+	}
+}
+
+// TestInputSHA256OfNumbers: numbers are digested in the ECMAScript form of RFC 8785. The
+// canonical forms are written out here, because the Python reference has no floating point; the
+// first case is the numbers of the sample in RFC 8785 §3.2.2.
+func TestInputSHA256OfNumbers(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ name, input, canonical string }{
+		{
+			"RFC 8785 sample", `{"numbers":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001]}`,
+			`{"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27]}`,
+		},
+		{"integral value", `{"timeout":5.0}`, `{"timeout":5}`},
+		{"negative zero", `{"offset":-0.0}`, `{"offset":0}`},
+		{"exponent bounds", `{"n":[1e20,1e21,0.000001,0.0000001]}`, `{"n":[100000000000000000000,1e+21,0.000001,1e-7]}`},
+		// A stated limit: integers beyond 2^53 share the digest of the double they round to.
+		{"integer beyond a double", `{"id":9007199254740993}`, `{"id":9007199254740992}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sum := sha256.Sum256([]byte(tt.canonical))
+			want := "sha256:" + hex.EncodeToString(sum[:])
+
+			if got, err := InputSHA256([]byte(tt.input)); err != nil || got != want {
+				t.Errorf("InputSHA256(%s) = %q, %v; want %q, the digest of %s", tt.input, got, err, want, tt.canonical)
+			}
+		})
 	}
 }
 
@@ -183,14 +318,64 @@ func FuzzInputSHA256(f *testing.F) {
 	})
 }
 
-// TestFingerprintFailsClosed: a member that has no canonical form gives no fingerprint.
+// TestFingerprintFailsClosed: a member that is absent, outside its enumeration, not a digest or
+// without a canonical form gives no fingerprint, and the error does not echo the member.
 func TestFingerprintFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	a := Action{Client: "claude-code", Kind: "shell", NativeTool: "Bash", CWD: "/work/\xff"}
+	const marker = "CONTENTMARKER"
 
-	got, err := Fingerprint(a)
-	if err == nil || got != "" {
-		t.Errorf("Fingerprint = %q, %v; want no fingerprint and an error", got, err)
+	for _, tt := range []struct {
+		name   string
+		change func(*Action)
+	}{
+		{"zero action", func(a *Action) { *a = Action{} }},
+		{"client absent", func(a *Action) { a.Client = "" }},
+		{"client unknown", func(a *Action) { a.Client = marker }},
+		{"kind absent", func(a *Action) { a.Kind = "" }},
+		{"kind unknown", func(a *Action) { a.Kind = marker }},
+		{"native_tool absent", func(a *Action) { a.NativeTool = "" }},
+		{"input_sha256 without its prefix", func(a *Action) { a.InputSHA256 = strings.Repeat("0", 71) }},
+		{"input_sha256 short", func(a *Action) { a.InputSHA256 = a.InputSHA256[:70] }},
+		{"input_sha256 upper case", func(a *Action) { a.InputSHA256 = "sha256:" + strings.Repeat("A", 64) }},
+		{"cwd absent", func(a *Action) { a.CWD = "" }},
+		{"cwd invalid UTF-8", func(a *Action) { a.CWD = "/work/" + marker + "\xff" }},
+		{"repo_remote absent", func(a *Action) { a.Repo.Remote = "" }},
+		{"session_mode absent", func(a *Action) { a.Session.Mode = "" }},
+		{"session_mode unknown", func(a *Action) { a.Session.Mode = marker }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := minimal()
+			tt.change(&a)
+
+			got, err := Fingerprint(a)
+			if !errors.Is(err, ErrMember) || got != "" {
+				t.Fatalf("Fingerprint = %q, %v; want no fingerprint and ErrMember", got, err)
+			}
+
+			if strings.Contains(err.Error(), marker) {
+				t.Errorf("the error echoes the member: %v", err)
+			}
+		})
+	}
+}
+
+// TestFingerprintWithoutInputDigest: an action without input_sha256, such as the synthetic
+// action of a policy test, has a fingerprint of its own, and Validate refuses the action.
+func TestFingerprintWithoutInputDigest(t *testing.T) {
+	t.Parallel()
+
+	a := minimal()
+	with := mustFingerprint(t, a)
+
+	a.InputSHA256 = ""
+	if without := mustFingerprint(t, a); without == with {
+		t.Errorf("the fingerprint %s does not depend on input_sha256", with)
+	}
+
+	if err := Validate(a); err == nil {
+		t.Error("Validate = nil, want an error for an absent input_sha256")
 	}
 }

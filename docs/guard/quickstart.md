@@ -112,7 +112,8 @@ $ secruna guard report
 
 `guard report` summarises the event log for the last seven days by default (`--since`, `--until`, `--format
 table|md|json`): decisions per outcome, the rules that matched most often, and the calls that would have been
-blocked or would have asked in enforce mode. Use it to adjust the policy before you switch to enforce. For single
+blocked or would have asked in enforce mode. In enforce mode, a call that a rule still in observe mode would have
+decided more strictly counts under both decisions. Use it to adjust the policy before you switch to enforce. For single
 events, use `secruna guard log` ([The event log](event-log.md)).
 
 ## 7. Switch to enforce

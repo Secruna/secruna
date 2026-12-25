@@ -25,11 +25,15 @@ const UpdateURL = "https://github.com/secruna/feed/releases/latest/download/feed
 // UpdateTimeout is the total timeout of the download, redirects and body included (scan-engine §8.8).
 const UpdateTimeout = 30 * time.Second
 
-// maxRedirects bounds the redirect chain; GitHub uses two.
+// maxRedirects is the number of redirects that are followed; GitHub uses two.
 const maxRedirects = 5
 
 // maxFuture is how far published_at may lie after the time of the update.
 const maxFuture = 24 * time.Hour
+
+// leftoverAge is the age from which a temporary file in the feed directory is taken to be left by a killed update.
+// It is far above UpdateTimeout, so that the file of an update that is still running is not touched.
+const leftoverAge = time.Hour
 
 // Errors of Update. Every error means that nothing was written.
 var (
@@ -76,7 +80,8 @@ func UpdateFromBuild(ctx context.Context, home string, now time.Time) (UpdateRes
 // allowed hosts, at most 5 MiB, total timeout), verify the envelope and the payload as Select does, refuse a
 // published_at more than one day after Now and a feed_version lower than the current one (the highest verified
 // of the embedded and the updated feed), report an equal one as up to date, and only then write the file
-// atomically with mode 0600 in a directory 0700. Nothing is written before the feed is verified.
+// atomically with mode 0600 in a directory 0700. Nothing is written before the feed is verified. Without a home
+// directory nothing is requested, because the feed could not be written.
 func Update(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
 	data, err := download(ctx, o)
 	if err != nil {
@@ -102,7 +107,7 @@ func Update(ctx context.Context, o UpdateOptions) (UpdateResult, error) {
 		return res, nil
 	}
 
-	if err := writeAtomic(o.Home, data); err != nil {
+	if err := writeAtomic(o.Home, data, o.Now); err != nil {
 		return UpdateResult{}, err
 	}
 
@@ -124,7 +129,12 @@ func checkPublished(publishedAt string, now time.Time) error {
 	return nil
 }
 
+// download requests the feed or the key set for an installation below o.Home; "" is refused before the request.
 func download(ctx context.Context, o UpdateOptions) ([]byte, error) {
+	if o.Home == "" {
+		return nil, errNoHome()
+	}
+
 	transport := o.Transport
 	if transport == nil {
 		def, ok := http.DefaultTransport.(*http.Transport)
@@ -183,7 +193,7 @@ func download(ctx context.Context, o UpdateOptions) ([]byte, error) {
 // release-assets.githubusercontent.com, without user information or a port other than 443. The error names the
 // refused host (quoted, so that control characters from the response are escaped).
 func checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= maxRedirects {
+	if len(via) > maxRedirects { // via holds the first request too
 		return fmt.Errorf("%w: more than %d redirects", ErrRedirect, maxRedirects)
 	}
 
@@ -238,17 +248,36 @@ func restrictDir(dir string) error {
 	return cerr
 }
 
+func errNoHome() error { return fmt.Errorf("%w: no home directory", ErrWrite) }
+
+// removeLeftovers removes the temporary files of the feed and of the key set (writeAtomic, writeFileAtomic) that a
+// killed update left in dir. They are never read, so one that cannot be removed does not stop the update.
+func removeLeftovers(dir string, now time.Time) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		isFeed, _ := filepath.Match(".feed-*.tmp", e.Name())
+		isState, _ := filepath.Match(".state-*.tmp", e.Name())
+
+		if fi, err := e.Info(); err == nil && (isFeed || isState) && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > leftoverAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // writeAtomic writes data to a temporary file in the feed directory and renames it onto LocalFile, so that the
-// target is either the old or the new feed, never a partial one. The errors carry no path.
-func writeAtomic(home string, data []byte) error {
+// target is either the old or the new feed, never a partial one. It first removes the leftovers of killed updates.
+// The errors carry no path.
+func writeAtomic(home string, data []byte, now time.Time) error {
 	if home == "" {
-		return fmt.Errorf("%w: no home directory", ErrWrite)
+		return errNoHome()
 	}
 
 	dir := filepath.Join(home, filepath.Dir(filepath.FromSlash(LocalFile)))
 	if os.MkdirAll(dir, 0o700) != nil || restrictDir(dir) != nil {
 		return fmt.Errorf("%w: the feed directory cannot be created", ErrWrite)
 	}
+
+	removeLeftovers(dir, now)
 
 	tmp, err := os.CreateTemp(dir, ".feed-*.tmp") // mode 0600
 	if err != nil {

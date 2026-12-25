@@ -468,3 +468,225 @@ func TestReportSystemScopeUnverified(t *testing.T) {
 		}
 	}
 }
+
+// compiledRule is a user rule in enforce with the matcher when.
+func compiledRule(id, when string, decision policy.Decision) policy.CompiledRule {
+	return policy.CompiledRule{ID: id, When: json.RawMessage(when), Then: policy.CompiledThen{Decision: decision}, Mode: policy.ModeEnforce}
+}
+
+// reportWithRules builds the baseline report with rules added to the user layer and returns its
+// rows by rule id.
+func reportWithRules(t *testing.T, scopes map[string][]string, rules ...policy.CompiledRule) map[string]ReportRule {
+	t.Helper()
+	r, err := BuildReport(reportInput(t, func(c *policy.Compiled) {
+		for name, globs := range scopes {
+			c.Scopes[name] = globs
+		}
+		last := &c.Layers[len(c.Layers)-1]
+		last.Rules = append(last.Rules, rules...)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]ReportRule{}
+	for _, rr := range r.Rules {
+		rows[rr.RuleID] = rr
+	}
+	return rows
+}
+
+// TestCompileReportUnknownVersions: a report for clients of unknown version omits the version and
+// validates against the schema.
+func TestCompileReportUnknownVersions(t *testing.T) {
+	in := baselineInput(t)
+	in.Versions = ClientVersions{}
+	r, err := BuildReport(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateReport(compileReportSchema(t), b); err != nil {
+		t.Errorf("report with unknown client versions: %v", err)
+	}
+	if bytes.Contains(b, []byte(`"version": ""`)) {
+		t.Error("an unknown version is written as an empty string")
+	}
+}
+
+// TestCompileReportCodexBlockedGaps: Codex sends no hook event for file reads and hosted web
+// search, so a block of these is not enforceable there, like ask; the other clients enforce it.
+func TestCompileReportCodexBlockedGaps(t *testing.T) {
+	r, err := BuildReport(reportInput(t, func(c *policy.Compiled) {
+		d := c.Defaults[len(c.Defaults)-1]
+		for _, key := range []string{"file_read.elsewhere", "file_write.elsewhere", "net_fetch"} {
+			d[key] = policy.DecisionBlocked
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"default/file_read.elsewhere": "not enforceable", "default/net_fetch": "not enforceable", "default/file_write.elsewhere": "hook",
+	}
+	for _, rr := range r.Rules {
+		codex, ok := want[rr.RuleID]
+		if !ok {
+			continue
+		}
+		delete(want, rr.RuleID)
+		if e := rr.PerClient.Codex; e.Enforcement != codex || (codex == "not enforceable") != (len(e.Notes) > 0) {
+			t.Errorf("%s on codex: %+v, want %s with its reason", rr.RuleID, *e, codex)
+		}
+		if e := rr.PerClient.ClaudeCode; e.Enforcement != "hook" {
+			t.Errorf("%s on claude-code: %+v, want hook", rr.RuleID, *e)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("rows absent from the report: %v", want)
+	}
+}
+
+// TestCompileReportRuleKinds: the notes of a user rule follow every kind its matcher can match,
+// and a rule is not enforceable on Codex only when all of them are.
+func TestCompileReportRuleKinds(t *testing.T) {
+	const (
+		hookOnly = "no native setting is written for this rule; the hook alone enforces it"
+		shell    = "needs shell classification and path scopes; no native equivalent"
+	)
+	codexRead, codexFetch := askEnforcement(TargetCodex, "file_read").Notes[0], askEnforcement(TargetCodex, "net_fetch").Notes[0]
+	rows := reportWithRules(
+		t, nil,
+		compiledRule("user/ask-files", `{"kind":["file_read","file_write"],"path_in":["workspace"]}`, policy.DecisionAsk),
+		compiledRule("user/ask-any", `{"branch":["main"]}`, policy.DecisionAsk),
+		compiledRule("user/ask-program", `{"program":["terraform"]}`, policy.DecisionAsk),
+		compiledRule("user/ask-tool", `{"mcp":{"server":["docs"]}}`, policy.DecisionAsk),
+		compiledRule("user/block-tool", `{"kind":["mcp_call"],"mcp":{"server":["docs"]}}`, policy.DecisionBlocked),
+		compiledRule("user/block-read-fetch", `{"kind":["file_read","net_fetch"]}`, policy.DecisionBlocked),
+		compiledRule("user/block-read-shell", `{"kind":["file_read","shell"],"path_not_in":["workspace"]}`, policy.DecisionBlocked),
+	)
+	for _, tc := range []struct {
+		id, target, enforcement string
+		notes                   []string
+	}{
+		{"user/ask-files", TargetClaudeCode, "hook", []string{askClaude}},
+		{"user/ask-files", TargetCursorIDE, "hook", []string{askCursorRead, askCursorOther}},
+		{"user/ask-files", TargetCodex, "hook", []string{codexRead, askCodex}},
+		{"user/ask-any", TargetCursorCLI, "hook", []string{askCursorShell, askCursorRead, askCursorOther, askCursorMCP}},
+		{"user/ask-any", TargetCodex, "hook", []string{askCodex, codexRead, codexFetch}},
+		{"user/ask-program", TargetCursorIDE, "hook", []string{askCursorShell}},
+		{"user/ask-tool", TargetCursorIDE, "hook", []string{askCursorMCP}},
+		{"user/block-tool", TargetClaudeCode, "hook", []string{hookOnly}},
+		{"user/block-tool", TargetCodex, "hook", []string{hookOnly}},
+		{"user/block-read-fetch", TargetCursorIDE, "hook", []string{hookOnly}},
+		{"user/block-read-fetch", TargetCodex, "not enforceable", []string{codexRead, codexFetch}},
+		{"user/block-read-shell", TargetCodex, "hook", []string{codexRead, hookOnly}},
+		{"user/no-destructive-outside-workspace", TargetCodex, "hook", []string{shell}},
+	} {
+		rr, ok := rows[tc.id]
+		if !ok {
+			t.Fatalf("%s absent from the report", tc.id)
+		}
+		if diff := cmp.Diff(&Enforcement{Enforcement: tc.enforcement, Notes: tc.notes}, *rr.PerClient.at(tc.target)); diff != "" {
+			t.Errorf("%s on %s (-want +got):\n%s", tc.id, tc.target, diff)
+		}
+	}
+}
+
+// TestCompileReportNativeOwner: a native entry is counted for the rule that wrote it: not for a
+// rule with further conditions, which writes none, and not for a built-in rule whose files or
+// words the entry or the reason resembles.
+func TestCompileReportNativeOwner(t *testing.T) {
+	quoting := compiledRule("user/no-push", `{"kind":["shell"],"program":["git"],"subcommand":["push"]}`, policy.DecisionBlocked)
+	quoting.Reason = `Same as "Secruna Guard: blocked by rule builtin/guard-uninstall." and blocked by rule builtin/guard-commands.`
+	base := reportWithRules(t, nil)
+	rows := reportWithRules(
+		t, map[string][]string{"editor": {"~/editor/settings.json"}},
+		compiledRule("user/no-force-push", `{"kind":["shell"],"program":["git"],"subcommand":["push"],"args_match":["--force"]}`, policy.DecisionBlocked),
+		quoting,
+		compiledRule("user/editor", `{"kind":["file_read","file_write"],"path_in":["editor"]}`, policy.DecisionBlocked),
+	)
+	for _, b := range builtinRules() {
+		if diff := cmp.Diff(base[b.id].PerClient, rows[b.id].PerClient); diff != "" {
+			t.Errorf("%s changed by user rules (-baseline +with user rules):\n%s", b.id, diff)
+		}
+	}
+	for _, tc := range []struct {
+		id, target string
+		count      int
+	}{
+		{"user/no-force-push", TargetClaudeCode, 0},
+		{"user/no-force-push", TargetCursorCLI, 0},
+		{"user/no-force-push", TargetCodex, 0},
+		{"user/no-push", TargetClaudeCode, 2},
+		{"user/no-push", TargetCursorCLI, 1},
+		{"user/no-push", TargetCodex, 1},
+		{"user/editor", TargetClaudeCode, 2},
+		{"user/editor", TargetCursorCLI, 2},
+		{"user/editor", TargetCodex, 0},
+	} {
+		rr := rows[tc.id]
+		n := 0
+		for _, native := range (*rr.PerClient.at(tc.target)).Native {
+			n += native.Count
+		}
+		if n != tc.count {
+			t.Errorf("%s on %s: %d native entries, want %d", tc.id, tc.target, n, tc.count)
+		}
+	}
+}
+
+// TestCompileReportCodexSystem: at system scope the exec-policy rules of requirements.toml are
+// counted per rule like those of rules/secruna.rules at user scope.
+func TestCompileReportCodexSystem(t *testing.T) {
+	in := reportInput(t, func(c *policy.Compiled) {
+		last := &c.Layers[len(c.Layers)-1]
+		last.Rules = append(last.Rules, compiledRule("user/no-push", `{"kind":["shell"],"program":["git"],"subcommand":["push"]}`, policy.DecisionBlocked))
+	})
+	user, err := BuildReport(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Codex(in.Policy, CodexOptions{OS: "darwin", Scope: "system", UserHome: reportHome, StateHome: "/var/db/secruna", BinaryPath: in.Host.Binary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Scope, in.Claude, in.Cursor, in.Codex = "system", nil, nil, &plan
+	system, err := BuildReport(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := 0
+	for i, rr := range system.Rules {
+		want := *user.Rules[i].PerClient.Codex
+		want.Native = slices.Clone(want.Native)
+		for j := range want.Native {
+			want.Native[j].File, want.Native[j].Pointer = "/etc/codex/requirements.toml", "rules.prefix_rules"
+			native += want.Native[j].Count
+		}
+		if diff := cmp.Diff(want, *rr.PerClient.Codex); diff != "" {
+			t.Errorf("%s (-user scope +system scope):\n%s", rr.RuleID, diff)
+		}
+	}
+	if native != 8 {
+		t.Errorf("%d native rules at system scope, want 7 built-in and 1 user rule", native)
+	}
+	if text := system.Text(); !strings.Contains(text, "8 prefix_rule (forbidden)") || strings.Contains(text, "permissions.deny") {
+		t.Errorf("text form does not name the exec-policy rules of requirements.toml:\n%s", text)
+	}
+}
+
+// TestCompileReportTextWidth: the separator is as wide as the columns of the selected clients.
+func TestCompileReportTextWidth(t *testing.T) {
+	in := baselineInput(t)
+	in.Claude, in.Cursor = nil, nil
+	r, err := BuildReport(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Text(), "\n"+strings.Repeat("-", 57)+"\n") {
+		t.Errorf("separator of a one-client report is not 57 dashes:\n%s", r.Text())
+	}
+}

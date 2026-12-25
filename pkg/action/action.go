@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/schema"
@@ -22,15 +23,17 @@ type Action = schema.Action
 var ErrPresence = errors.New("action: a member is present or absent against the rules")
 
 // ContentMembers names the members of an Action that hold content of the tool call
-// (guard-classification §2.2). They exist in memory and in `explain` output only: every
-// projection of an Action, such as the event record, is built from WithoutContent.
+// (guard-classification §2.2). They are meant for memory and `explain` output only. This list
+// and WithoutContent are a convention: nothing in this package makes a projection use them, so
+// each projection must call WithoutContent itself.
 func ContentMembers() []string {
 	return []string{"mcp.args", "shell.command", "secrets[].fingerprint"}
 }
 
 // WithoutContent returns a copy of a with the members of ContentMembers emptied; a itself is
 // not changed. The result is the input of a projection. shell.command stays in its encoding as
-// the empty string, because the schema requires the member.
+// the empty string, because the schema requires the member, so a stripped command reads the
+// same as an empty one. mcp.args and secrets[].fingerprint are omitted.
 func WithoutContent(a Action) Action {
 	if a.Shell != nil {
 		shell := *a.Shell
@@ -58,7 +61,11 @@ func WithoutContent(a Action) Action {
 }
 
 // Validate reports whether a is a valid secruna.action/v1: its encoding matches the schema
-// action-v1 and it keeps the presence and absence rules of guard-classification §2.1.
+// action-v1 and it keeps the presence and absence rules of guard-classification §2.1 that a
+// alone can show. The rules that depend on the state of the device are the caller's: identity
+// is absent when the device is not enrolled, bindings and fingerprint_v2 are absent outside the
+// approver route, and client_version, tool_use_id and session.id are absent when their source
+// has none.
 func Validate(a Action) error {
 	_, err := Encode(a)
 
@@ -67,15 +74,22 @@ func Validate(a Action) error {
 
 // Encode returns the JSON form of a. An absent member is omitted and never null; a slice that
 // is always present is written as [] when it is nil. Encode returns no bytes and an error for
-// an action that Validate refuses.
+// an action that Validate refuses, including one with a string that has no canonical form
+// (invalid UTF-8), which encoding/json would otherwise rewrite to U+FFFD.
 func Encode(a Action) ([]byte, error) {
-	doc, err := json.Marshal(present(a))
+	p := present(a)
+
+	if _, err := canon.Marshal(p); err != nil {
+		return nil, fmt.Errorf("action: encode: %w", err)
+	}
+
+	doc, err := json.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("action: encode: %w", err)
 	}
 
 	if err := schema.Validate(schema.ActionV1, doc); err != nil {
-		return nil, fmt.Errorf("action: %w", err)
+		return nil, fmt.Errorf("action: %w", contentFree(err))
 	}
 
 	if err := checkPresence(a); err != nil {
@@ -101,7 +115,7 @@ func Decode(doc []byte) (Action, error) {
 	}
 
 	if err := schema.Validate(schema.ActionV1, doc); err != nil {
-		return Action{}, fmt.Errorf("action: %w", err)
+		return Action{}, fmt.Errorf("action: %w", contentFree(err))
 	}
 
 	var a Action
@@ -181,3 +195,34 @@ func nonNil[T any](s []T) []T {
 
 	return s
 }
+
+// schemaError is a schema refusal whose text names the failed keywords and the number of
+// problems only. The pointers of a *schema.ValidationError can carry member names of the input
+// (for additionalProperties, the unknown name itself); errors.As still reaches them.
+type schemaError struct{ err *schema.ValidationError }
+
+func contentFree(err error) error {
+	var ve *schema.ValidationError
+	if !errors.As(err, &ve) {
+		return err
+	}
+
+	return &schemaError{ve}
+}
+
+func (e *schemaError) Error() string {
+	keywords := make([]string, 0, len(e.err.Problems))
+	seen := map[string]bool{}
+
+	for _, p := range e.err.Problems {
+		if !seen[p.Keyword] {
+			seen[p.Keyword] = true
+			keywords = append(keywords, p.Keyword)
+		}
+	}
+
+	return fmt.Sprintf("schema: document does not match %s: %d problem(s) (%s)",
+		e.err.Schema, len(e.err.Problems)+e.err.Omitted, strings.Join(keywords, ", "))
+}
+
+func (e *schemaError) Unwrap() error { return e.err }

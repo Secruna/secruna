@@ -69,7 +69,9 @@ func applyLink(ctx context.Context, split rawIndex, format ObjectFormat, shared 
 }
 
 // merge applies the bitmaps. A replaced entry keeps its shared path;
-// an entry marked both deleted and replaced makes the link malformed.
+// an entry marked both deleted and replaced makes the link malformed, and so
+// does a replaced sparse directory: git never writes a split index with one,
+// and a file entry in its place would make the paths below it untracked.
 func merge(base, split []Entry, del, replace []bool) ([]Entry, error) {
 	out := make([]Entry, 0, len(base)+len(split))
 	next := 0
@@ -78,7 +80,7 @@ func merge(base, split []Entry, del, replace []bool) ([]Entry, error) {
 		case del[i] && replace[i]:
 			return nil, errLink
 		case replace[i]:
-			if next >= len(split) || split[next].Path != "" {
+			if next >= len(split) || split[next].Path != "" || e.Mode&modeTypeMask == modeTypeDir {
 				return nil, errLink
 			}
 			e.ObjectID, e.Mode = split[next].ObjectID, split[next].Mode

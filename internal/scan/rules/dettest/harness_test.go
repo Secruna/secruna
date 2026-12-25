@@ -203,6 +203,60 @@ func (d mutatingDetector) Detect(_ context.Context, in rules.DetectInput) (rules
 	return rules.DetectOutput{}, nil // stable output must not hide input mutation
 }
 
+// callDetector runs a function as its Detect.
+type callDetector struct {
+	fileDetector
+	run func(rules.DetectInput)
+}
+
+func (d callDetector) Detect(_ context.Context, in rules.DetectInput) (rules.DetectOutput, error) {
+	d.run(in)
+	return rules.DetectOutput{}, nil
+}
+
+// TestCheckRejectsInputMutation: a change to the params, at any depth, or to
+// the changed paths fails the harness and does not reach the caller's input.
+func TestCheckRejectsInputMutation(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(rules.DetectInput)
+	}{
+		{"param added", func(in rules.DetectInput) { in.Params["extra"] = true }},
+		{"param removed", func(in rules.DetectInput) { delete(in.Params, "triggers") }},
+		{"param nested", func(in rules.DetectInput) {
+			if triggers, ok := in.Params["triggers"].([]any); ok {
+				triggers[0] = "changed"
+			}
+		}},
+		{"changed paths", func(in rules.DetectInput) { in.ConfigChanged[0] = "changed" }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := input(1)
+			in.Params = map[string]any{"triggers": []any{"push"}}
+			in.ConfigChanged = []string{"a.json"}
+			err := Check(context.Background(), callDetector{run: c.mutate}, in)
+			if err == nil || !strings.Contains(err.Error(), "mutated") {
+				t.Errorf("Check = %v; want an input mutation error", err)
+			}
+			triggers, _ := in.Params["triggers"].([]any)
+			if len(in.Params) != 1 || len(triggers) != 1 || triggers[0] != "push" || in.ConfigChanged[0] != "a.json" {
+				t.Errorf("Check changed the caller's input: %v %v", in.Params, in.ConfigChanged)
+			}
+		})
+	}
+}
+
+// TestCheckReportsPanic: a panicking detector is an error that names the run
+// and not the panic value, which may hold input content.
+func TestCheckReportsPanic(t *testing.T) {
+	d := callDetector{run: func(rules.DetectInput) { panic("input content") }}
+	err := Check(context.Background(), d, input(1))
+	if err == nil || !strings.Contains(err.Error(), "run 1: detector panicked") || strings.Contains(err.Error(), "content") {
+		t.Errorf("Check = %v; want a panic in run 1 without its value", err)
+	}
+}
+
 func TestCheckRejectsNodeMutation(t *testing.T) {
 	for _, user := range []bool{false, true} {
 		for _, mutation := range []string{"add", "fields", "clients"} {

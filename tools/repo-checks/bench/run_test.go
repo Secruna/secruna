@@ -121,3 +121,95 @@ func TestRunScriptFixtureDirectory(t *testing.T) {
 		})
 	}
 }
+
+// TestAffectedScript: bench-scan is left out only for a change whose every path
+// is documentation or a client integration, which the measured binary never
+// reads. Anything else measures, a path that the script does not know and an
+// empty diff included; a base that git cannot read is an error, not an answer.
+func TestAffectedScript(t *testing.T) {
+	t.Parallel()
+
+	script, err := filepath.Abs("affected.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change []string // shell commands in the repository
+		want   string
+	}{
+		{"documentation", []string{"echo b >docs/a.md", "echo b >README.md", "echo b >integrations/a.sh"}, "run=false\n"},
+		{"scan", []string{"echo b >internal/a.go"}, "run=true\n"},
+		{"scan and documentation", []string{"echo b >internal/a.go", "echo b >docs/a.md"}, "run=true\n"},
+		{"unknown path", []string{"mkdir new", "echo b >new/a"}, "run=true\n"},
+		{"a name that only starts like documentation", []string{"mkdir docsx", "echo b >docsx/a.md"}, "run=true\n"},
+		{"nested Markdown outside docs", []string{"echo b >internal/a.md"}, "run=true\n"},
+		{"moved out of the scan", []string{"git mv internal/a.go docs/a.go"}, "run=true\n"},
+		{"deleted from the scan", []string{"git rm -q internal/a.go"}, "run=true\n"},
+		{"a path that git quotes", []string{"echo b >'docs/\u00fc.md'"}, "run=false\n"},
+		{"no change", nil, "run=true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			sh := func(command string) (string, error) {
+				cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
+				cmd.Dir = dir
+				cmd.Env = []string{
+					"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1",
+					"GIT_AUTHOR_NAME=Alice", "GIT_AUTHOR_EMAIL=alice@example.com",
+					"GIT_COMMITTER_NAME=Alice", "GIT_COMMITTER_EMAIL=alice@example.com",
+				}
+				out, err := cmd.Output()
+				return string(out), err
+			}
+			setup := append([]string{
+				"git init -q", "mkdir docs internal integrations",
+				"for f in docs/a.md README.md integrations/a.sh internal/a.go; do echo a >$f; done",
+				"git add -A", "git commit -q -m base", "git tag base",
+			}, tc.change...)
+			for _, command := range append(setup, "git add -A", "git commit -q --allow-empty -m change") {
+				if _, err := sh(command); err != nil {
+					t.Fatalf("%s: %v", command, err)
+				}
+			}
+			if got, err := sh("sh '" + script + "' base"); err != nil || got != tc.want {
+				t.Errorf("affected.sh = %q, %v; want %q", got, err, tc.want)
+			}
+			for _, args := range []string{"no-such-base", "", "--help"} {
+				if got, err := sh("sh '" + script + "' " + args); err == nil || got != "" {
+					t.Errorf("affected.sh %q = %q, %v; want an error and no answer", args, got, err)
+				}
+			}
+		})
+	}
+}
+
+// TestBenchScanSteps: the measurement and the negative control of the job
+// bench-scan run unless affected.sh answered false. The step has no answer on a
+// release tag, and the label check does not depend on it.
+func TestBenchScanSteps(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../../.github/workflows/bench.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, job, ok := strings.Cut(string(raw), "\n  bench-scan:\n")
+	if job, _, _ = strings.Cut(job, "\n  bench-org-300:\n"); !ok || job == "" {
+		t.Fatal("bench.yml has no job bench-scan before bench-org-300")
+	}
+	for _, want := range []string{
+		"id: affected\n        if: ${{ github.event_name == 'pull_request' }}\n",
+		"run: tools/repo-checks/bench/affected.sh \"$BASE_SHA\" >> \"$GITHUB_OUTPUT\"\n",
+		"if: ${{ steps.affected.outputs.run != 'false' }}\n        run: tools/repo-checks/bench/run.sh ci \"$RUNNER_TEMP/bench\"\n",
+		"if: ${{ !cancelled() && steps.affected.outputs.run != 'false' }}\n        run: tools/repo-checks/bench/run.sh negctl \"$RUNNER_TEMP/bench\"\n",
+	} {
+		if strings.Count(job, want) != 1 {
+			t.Errorf("the job bench-scan lacks %q", want)
+		}
+	}
+	if n := strings.Count(job, "steps.affected"); n != 2 {
+		t.Errorf("%d steps depend on affected.sh, want 2", n)
+	}
+}

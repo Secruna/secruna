@@ -28,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/feed"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
@@ -311,9 +312,9 @@ type scanned struct {
 	suppressed    []schema.Suppressed  // findings hidden by a suppression (scan-engine §7.1)
 	current       []schema.Finding     // findings before baseline and --min-severity, for --write-baseline
 	hidden        int
-	table         *scanned          // what the table shows instead under --verbose; nil: the same findings
-	roots         []report.UnitRoot // repository units, for logical paths
-	feed          feed.Snapshot     // the known-bad feed in use (scan-engine §8.8)
+	host          scanHost
+	table         *scanned      // what the table shows instead under --verbose; nil: the same findings
+	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
 }
 
 func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Build) int {
@@ -412,8 +413,13 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 }
 
 // rulesFeed is the selected feed as the feed_match and client_version_advisory
-// detectors read it.
+// detectors read it. The development fallback is not a feed: it gives nil, so
+// that the rules that need a feed are not assessed. Only its staleness is never
+// evaluated.
 func rulesFeed(snap feed.Snapshot) *rules.Feed {
+	if !snap.StaleEvaluated() {
+		return nil
+	}
 	out := &rules.Feed{Version: snap.Version(), PublishedAt: snap.PublishedAt()}
 	for _, e := range snap.Entries() {
 		re := rules.FeedEntry{ID: e.ID, Kind: e.Kind, Status: e.Status, SourceURLs: e.SourceURLs}
@@ -446,7 +452,16 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		home = ""
 	}
 
-	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}}
+	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}, host: scanHost{home: home}}
+
+	if sf.scope != "repo" {
+		r, err := paths.FromProcess()
+		if err != nil {
+			// The step that engine.Scan names for the same failure (engine.FailedStep).
+			return sc, internalError(stderr, "the scan did not complete (step: resolve the user roots)")
+		}
+		sc.host.home, sc.host.user = r.Home(), r.Roots()
+	}
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
@@ -500,10 +515,18 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		sc.res.Complete, sc.res.IncompleteReason = false, reason
 	}
 
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return sc, internalError(stderr, "a PATH could not be resolved")
+		}
+		sc.host.args = append(sc.host.args, abs)
+	}
+
 	roots := slices.Clone(paths)
-	for _, u := range units {
+	for i, u := range units {
 		roots = append(roots, u.Root)
-		sc.roots = append(sc.roots, report.UnitRoot{ID: u.ID, Root: filepath.ToSlash(u.Root)})
+		sc.host.addUnit(u.ID, u.Root, scanPaths[i])
 	}
 
 	det := engine.NewDetector(roots...)
@@ -932,7 +955,13 @@ func readScanConfig(ctx context.Context, name string) ([]byte, error) {
 // maxScanConfig is the largest scan configuration read (internal/scan/config).
 const maxScanConfig = 256 << 10
 
+// merge adds the result of one engine run to the run. --scope all scans the
+// user unit with every PATH, each time with the rules and suppressions of
+// that repository: what an earlier PATH recorded for it is not added again,
+// and a finding that any PATH reports is reported, not suppressed.
 func merge(sc *scanned, r engine.Result) {
+	dropRepeated(&sc.res, &r)
+
 	sc.res.Units = append(sc.res.Units, r.Units...)
 	sc.res.Findings = append(sc.res.Findings, r.Findings...)
 	sc.res.Diagnostics = append(sc.res.Diagnostics, r.Diagnostics...)
@@ -946,6 +975,55 @@ func merge(sc *scanned, r engine.Result) {
 	if !r.Complete && sc.res.Complete {
 		sc.res.Complete, sc.res.IncompleteReason = false, r.IncompleteReason
 	}
+
+	reported := make(map[string]bool, len(sc.res.Findings)+len(sc.suppressed))
+	for _, f := range sc.res.Findings {
+		reported[f.ID] = true
+	}
+
+	sc.suppressed = slices.DeleteFunc(sc.suppressed, func(s schema.Suppressed) bool {
+		drop := reported[s.Finding.ID]
+		reported[s.Finding.ID] = true
+
+		return drop
+	})
+}
+
+// dropRepeated removes from r the records of a unit that res already holds.
+// The nodes and configuration files of such a unit do not depend on the
+// PATH; its findings, diagnostics and not_assessed records may, so only
+// those res holds are removed.
+func dropRepeated(res, r *engine.Result) {
+	held := make(map[string]bool, len(res.Units))
+	for _, u := range res.Units {
+		held[u.ID] = true
+	}
+
+	if !slices.ContainsFunc(r.Units, func(u engine.UnitResult) bool { return held[u.ID] }) {
+		return
+	}
+
+	findings := make(map[string]bool, len(res.Findings))
+	for _, f := range res.Findings {
+		findings[f.ID] = true
+	}
+
+	diagnostics := make(map[schema.Diagnostic]bool, len(res.Diagnostics))
+	for _, d := range res.Diagnostics {
+		diagnostics[d] = true
+	}
+
+	notAssessed := make(map[schema.NotAssessed]bool, len(res.NotAssessed))
+	for _, n := range res.NotAssessed {
+		notAssessed[n] = true
+	}
+
+	r.Units = slices.DeleteFunc(r.Units, func(u engine.UnitResult) bool { return held[u.ID] })
+	r.Findings = slices.DeleteFunc(r.Findings, func(f schema.Finding) bool { return held[f.Unit] && findings[f.ID] })
+	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(d schema.Diagnostic) bool { return held[d.Unit] && diagnostics[d] })
+	r.NotAssessed = slices.DeleteFunc(r.NotAssessed, func(n schema.NotAssessed) bool { return held[n.Unit] && notAssessed[n] })
+	r.Nodes = slices.DeleteFunc(r.Nodes, func(n model.Node) bool { return held[n.Unit] })
+	r.ConfigFiles = slices.DeleteFunc(r.ConfigFiles, func(f engine.ConfigFile) bool { return held[f.Unit] })
 }
 
 // applyBaseline keeps the current findings for --write-baseline and moves

@@ -95,11 +95,18 @@ func newManagedFixture(t *testing.T) *managedFixture {
 	return &managedFixture{home: home, key: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))}
 }
 
+// managedResult is the success body of the fake Control.
+func managedResult() string {
+	pins := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	return `{"device_id":"dev_01jd3m9x7k2q4w8e6r5t1y0v9z","org_id":"org_01jcz8p4m2n6q8r0s2t4v6w8x0","org_name":"acme",` +
+		`"control_url":"https://control.example.com","server_time":"2026-11-22T15:00:00Z","keyset":{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519",` +
+		`"purpose":"bundle","public_key":"` + base64.StdEncoding.EncodeToString(pins) + `","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}}`
+}
+
 func (fx *managedFixture) control() http.Handler {
 	if fx.response != nil {
 		return fx.response
 	}
-	pins := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fx.requests = append(fx.requests, r.Method+" "+r.Host+r.URL.Path)
 		var body map[string]any
@@ -118,25 +125,43 @@ func (fx *managedFixture) control() http.Handler {
 			_, _ = io.WriteString(w, `{"code":"device_auth.token_invalid"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"device_id":"dev_01jd3m9x7k2q4w8e6r5t1y0v9z","org_id":"org_01jcz8p4m2n6q8r0s2t4v6w8x0","org_name":"acme",`+
-			`"control_url":"https://control.example.com","server_time":"2026-11-22T15:00:00Z","keyset":{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519",`+
-			`"purpose":"bundle","public_key":"`+base64.StdEncoding.EncodeToString(pins)+`","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}}`)
+		_, _ = io.WriteString(w, managedResult())
 	})
 }
 
+// TestManagedLoginRefusesControlFailures: a refusal, an answer that does not parse and a well-formed answer with one
+// wrong member leave the device not enrolled, and standard error names the kind of failure with a fixed text.
 func TestManagedLoginRefusesControlFailures(t *testing.T) {
+	wrong := func(old, replacement string) string {
+		body := strings.Replace(managedResult(), old, replacement, 1)
+		if body == managedResult() {
+			t.Fatalf("the result has no %q", old)
+		}
+		return body
+	}
+	const result = "invalid enrolment result"
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
+		say    string
 	}{
-		{"unauthorized", 401, `{"code":"device_auth.token_invalid"}`},
-		{"seat limit", 402, `{"code":"billing.seat_limit"}`},
-		{"rate limited", 429, `{"code":"rate.limited"}`},
-		{"malformed JSON", 200, `{`},
-		{"missing identity", 200, `{}`},
-		{"trailing data", 200, `{} {}`},
-		{"oversized response", 200, `{"x":"` + strings.Repeat("a", 64<<10) + `"}`},
+		{"unauthorized", 401, `{"code":"device_auth.token_invalid"}`, "did not accept the enrolment token"},
+		{"seat limit", 402, `{"code":"billing.seat_limit"}`, "no free seat"},
+		{"rate limited", 429, `{"code":"rate.limited"}`, "try again later"},
+		{"server error", 500, `{"code":"internal"}`, "enrolment refused"},
+		{"malformed JSON", 200, `{`, "did not complete"},
+		{"missing identity", 200, `{}`, result},
+		{"trailing data", 200, managedResult() + ` {}`, result},
+		{"oversized response", 200, `{"x":"` + strings.Repeat("a", 64<<10) + `"}`, "did not complete"},
+		{"unknown member", 200, wrong(`"org_name"`, `"extra":1,"org_name"`), result},
+		{"other Control", 200, wrong("https://control.example.com", "https://other.example.com"), result},
+		{"malformed device id", 200, wrong("dev_0", "dev_"), result},
+		{"malformed organisation id", 200, wrong("org_0", "usr_0"), result},
+		{"empty organisation name", 200, wrong(`"acme"`, `""`), result},
+		{"control character in the organisation name", 200, wrong(`"acme"`, `"ac\u001bme"`), result},
+		{"no pinned keys", 200, wrong(`"purpose":"bundle"`, `"purpose":"other"`), "invalid key set"},
+		{"malformed time", 200, wrong("2026-11-22T15:00:00Z", "yesterday"), "invalid enrolment time"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newManagedFixture(t)
@@ -152,6 +177,9 @@ func TestManagedLoginRefusesControlFailures(t *testing.T) {
 			}
 			if strings.Contains(out+errOut, managedToken) || strings.Contains(out+errOut, tc.body) {
 				t.Fatal("output echoed the token or Control response")
+			}
+			if !strings.Contains(errOut, tc.say) {
+				t.Errorf("stderr does not say %q:\n%s", tc.say, errOut)
 			}
 		})
 	}
@@ -418,6 +446,43 @@ func TestManagedConfigCommandWiring(t *testing.T) {
 				}
 			} else if code != ExitOK || !strings.Contains(string(after), "off") {
 				t.Fatalf("unlocked: exit %d, stderr %q, config %q", code, errOut.String(), after)
+			}
+		})
+	}
+}
+
+// TestManagedLockRefusesLoginOptOuts: with lock_settings an interactive login refuses --no-timer and --no-scan-upload
+// before it asks for a terminal; without the lock, or from an untrusted source, it goes on to the terminal check.
+func TestManagedLockRefusesLoginOptOuts(t *testing.T) {
+	locked := managedDoc(`,"lock_settings":true`)
+	for _, tc := range []struct {
+		name string
+		src  managedFS
+		args []string
+		say  string
+	}{
+		{"timer locked", rootOwned(locked), []string{"--no-timer"}, "IT department"},
+		{"uploads locked", rootOwned(locked), []string{"--no-scan-upload"}, "IT department"},
+		{"locked without an opt-out", rootOwned(locked), nil, "interactive terminal"},
+		{"not locked", rootOwned(managedDoc("")), []string{"--no-timer", "--no-scan-upload"}, "interactive terminal"},
+		{"untrusted lock", managedFS{content: locked, owner: 501, mode: 0o644}, []string{"--no-timer"}, "interactive terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("SECRUNA_HOME", home)
+			ctx := withCaller(managedCommandContext(t, tc.src), scriptedPerson(&scriptTerm{}, false), false)
+			var out, errOut bytes.Buffer
+			var code int
+			cmd := newLogin(ctx, &out, &errOut, Build{Version: "0.1.0"}, &code)
+			cmd.SetArgs(append([]string{"--control-url", "https://control.example.com"}, tc.args...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if code != ExitUsage || !strings.Contains(errOut.String(), tc.say) {
+				t.Fatalf("exit %d, stderr %q, want %q", code, errOut.String(), tc.say)
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+				t.Errorf("home changed: %v %v", entries, err)
 			}
 		})
 	}

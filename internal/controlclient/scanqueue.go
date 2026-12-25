@@ -14,9 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 // Limits of the automatic scan upload of an enrolled device (ADR 0033 item 2, FR-4.19).
@@ -45,17 +48,19 @@ func ScanTransport() http.RoundTripper {
 // ScanQueue is $SECRUNA_HOME/state/scan-queue/: scan upload requests that could not be sent, one gzip file
 // <client_scan_id>.json.gz each, sent by the next secruna sync (guard-runtime §14.8). It holds at most 20 items
 // and 25 MiB after Put or Drain trims it. Those operations also remove items older than 7 days;
-// an idle queue can retain them longer. Oldest items leave first, with notes in dropped.jsonl
-// that are reset at 64 KiB.
+// an idle queue can retain them longer. Oldest items leave first, with notes in dropped.jsonl,
+// which becomes dropped.1.jsonl at 64 KiB. Changes other than the removal of a sent item hold
+// state/scan-queue.lock, never during a request, so a scan does not wait for a sync's network.
 type ScanQueue struct {
 	Home string
 	Now  func() time.Time
 }
 
 type queuedScan struct {
-	id   string
-	size int64
-	at   time.Time
+	id    string
+	size  int64
+	at    time.Time // the time in the id
+	mtime time.Time
 }
 
 func (q ScanQueue) dir() string { return filepath.Join(q.Home, "state", "scan-queue") }
@@ -69,6 +74,15 @@ func scanIDTime(id string) (time.Time, bool) {
 	return time.UnixMilli(ms).UTC(), err == nil
 }
 
+// locked runs f with the lock of the queue; the state directory must exist.
+func (q ScanQueue) locked(ctx context.Context, f func() error) error {
+	lock, err := fslock.Acquire(ctx, q.dir()+".lock", fslock.Options{})
+	if err != nil {
+		return errors.New("controlclient: scan queue lock unavailable")
+	}
+	return errors.Join(f(), lock.Release())
+}
+
 // Put queues one request, then applies the limits. It returns the client scan ids it dropped, oldest first.
 func (q ScanQueue) Put(ctx context.Context, s ScanUpload) ([]string, error) {
 	if _, ok := scanIDTime(s.ClientScanID); !ok || len(s.Gzip) < 2 || !bytes.HasPrefix(s.Gzip, []byte{0x1f, 0x8b}) || len(s.Gzip) > scanItemBytes {
@@ -80,15 +94,32 @@ func (q ScanQueue) Put(ctx context.Context, s ScanUpload) ([]string, error) {
 	if err := os.MkdirAll(q.dir(), 0o700); err != nil {
 		return nil, errors.New("controlclient: scan queue unavailable")
 	}
-	name := filepath.Join(q.dir(), s.ClientScanID+".json.gz")
-	if err := os.WriteFile(name+".tmp", s.Gzip, 0o600); err != nil {
-		return nil, errors.New("controlclient: scan queue write failed")
+	var dropped []string
+	err := q.locked(ctx, func() (err error) {
+		if err := q.write(s); err != nil {
+			return err
+		}
+		dropped, err = q.trim(ctx)
+		return err
+	})
+	return dropped, err
+}
+
+// write stores one item under its final name in one step; the caller holds the lock.
+func (q ScanQueue) write(s ScanUpload) error {
+	name, now := filepath.Join(q.dir(), s.ClientScanID+".json.gz"), q.Now()
+	err := os.WriteFile(name+".tmp", s.Gzip, 0o600)
+	if err == nil {
+		err = os.Chtimes(name+".tmp", now, now) // the queueing time, see queuedAt
 	}
-	if err := os.Rename(name+".tmp", name); err != nil {
+	if err == nil {
+		err = os.Rename(name+".tmp", name)
+	}
+	if err != nil {
 		_ = os.Remove(name + ".tmp")
-		return nil, errors.New("controlclient: scan queue write failed")
+		return errors.New("controlclient: scan queue write failed")
 	}
-	return q.trim(ctx)
+	return nil
 }
 
 // Items returns the client scan ids in the queue, oldest first.
@@ -121,22 +152,58 @@ func (q ScanQueue) list(ctx context.Context) ([]queuedScan, error) {
 		if !ok || !valid || err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		out = append(out, queuedScan{id: id, size: info.Size(), at: at})
+		out = append(out, queuedScan{id: id, size: info.Size(), at: at, mtime: info.ModTime()})
 	}
 	return out, nil
 }
 
+// queuedAt is the time the limits count from: the time in the id, unless the clock was ahead when the item was
+// queued. An id from the future counts from the file time, which is set to now when it lies in the future too.
+func (q ScanQueue) queuedAt(it queuedScan, now time.Time) time.Time {
+	if !it.at.After(now) {
+		return it.at
+	}
+	if !it.mtime.After(now) {
+		return it.mtime
+	}
+	// Without the new file time the item stays bound by the count and the size only.
+	_ = os.Chtimes(filepath.Join(q.dir(), it.id+".json.gz"), now, now)
+	return now
+}
+
+// removeInterrupted removes the temporary files of writes that were cut off; the caller holds the lock, so no
+// write is under way.
+func (q ScanQueue) removeInterrupted() error {
+	entries, err := os.ReadDir(q.dir())
+	if err != nil {
+		return errors.New("controlclient: scan queue unreadable")
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json.gz.tmp") {
+			_ = os.Remove(filepath.Join(q.dir(), e.Name()))
+		}
+	}
+	return nil
+}
+
 // trim drops the oldest items until none is older than 7 days, at most 20 remain and they hold at most 25 MiB.
+// The caller holds the lock.
 func (q ScanQueue) trim(ctx context.Context) ([]string, error) {
+	if err := q.removeInterrupted(); err != nil {
+		return nil, err
+	}
 	items, err := q.list(ctx)
 	if err != nil {
 		return nil, err
 	}
+	now := q.Now()
 	var total int64
-	for _, it := range items {
+	for k, it := range items {
 		total += it.size
+		items[k].at = q.queuedAt(it, now)
 	}
-	cutoff := q.Now().Add(-scanQueueAge)
+	slices.SortStableFunc(items, func(a, b queuedScan) int { return a.at.Compare(b.at) })
+	cutoff := now.Add(-scanQueueAge)
 	var dropped []string
 	for k, it := range items {
 		reason := ""
@@ -159,10 +226,15 @@ func (q ScanQueue) trim(ctx context.Context) ([]string, error) {
 	return dropped, nil
 }
 
-// drop removes one item and records the note {at, client_scan_id, reason}. The notes file is started anew when
-// it would exceed 64 KiB.
+// drop removes one item and records the note {at, client_scan_id, reason}; an item that is gone was sent
+// by a drain meanwhile and gets no note. When the notes file would exceed 64 KiB it replaces dropped.1.jsonl
+// and a new one starts. The caller holds the lock.
 func (q ScanQueue) drop(id, reason string) error {
-	if err := os.Remove(filepath.Join(q.dir(), id+".json.gz")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	err := os.Remove(filepath.Join(q.dir(), id+".json.gz"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return errors.New("controlclient: scan queue item cannot be removed")
 	}
 	line, _ := json.Marshal(struct {
@@ -171,11 +243,12 @@ func (q ScanQueue) drop(id, reason string) error {
 		Reason       string `json:"reason"`
 	}{q.Now().UTC().Format(time.RFC3339), id, reason})
 	notes := filepath.Join(q.dir(), "dropped.jsonl")
-	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	if info, err := os.Stat(notes); err == nil && info.Size()+int64(len(line)) >= scanNotesBytes {
-		flags |= os.O_TRUNC
+		if err := os.Rename(notes, filepath.Join(q.dir(), "dropped.1.jsonl")); err != nil {
+			return errors.New("controlclient: scan queue notes cannot be rotated")
+		}
 	}
-	f, err := os.OpenFile(notes, flags, 0o600) //nolint:gosec // G304: the fixed notes file of the queue.
+	f, err := os.OpenFile(notes, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // G304: the fixed notes file of the queue.
 	if err != nil {
 		return errors.New("controlclient: scan queue note cannot be written")
 	}
@@ -190,12 +263,18 @@ func (q ScanQueue) drop(id, reason string) error {
 // stored (201, 200) or refused for good (400, 409, 413) leaves the queue; any other failure stops the drain,
 // keeps the rest and is returned. It returns the number of requests stored.
 func (q ScanQueue) Drain(ctx context.Context, send func(context.Context, ScanUpload) (ScanReceipt, error)) (int, error) {
-	if _, err := q.trim(ctx); err != nil {
+	items, err := q.list(ctx)
+	if err != nil || len(items) == 0 {
 		return 0, err
 	}
-	items, err := q.list(ctx)
-	if err != nil {
+	if err := q.locked(ctx, func() error { _, err := q.trim(ctx); return err }); err != nil {
 		return 0, err
+	}
+	if items, err = q.list(ctx); err != nil {
+		return 0, err
+	}
+	drop := func(id, reason string) error {
+		return q.locked(ctx, func() error { return q.drop(id, reason) })
 	}
 	sent := 0
 	for _, it := range items {
@@ -204,7 +283,7 @@ func (q ScanQueue) Drain(ctx context.Context, send func(context.Context, ScanUpl
 			continue // dropped by a concurrent Put
 		}
 		if err != nil {
-			if derr := q.drop(it.id, "unreadable"); derr != nil {
+			if derr := drop(it.id, "unreadable"); derr != nil {
 				return sent, derr
 			}
 			continue
@@ -217,7 +296,7 @@ func (q ScanQueue) Drain(ctx context.Context, send func(context.Context, ScanUpl
 			}
 			sent++
 		case errors.Is(err, ErrScanRejected), errors.Is(err, ErrScanConflict), errors.Is(err, ErrScanTooLarge):
-			if err := q.drop(it.id, "rejected"); err != nil {
+			if err := drop(it.id, "rejected"); err != nil {
 				return sent, err
 			}
 		default:

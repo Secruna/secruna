@@ -11,15 +11,20 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-// Limits of one conformance file. A longer line or a larger file fails the
-// load.
+// Limits of one conformance file. A longer line, a larger file or a deeper
+// nesting fails the load.
 const (
 	MaxLineBytes = 1 << 20
 	MaxFileBytes = 32 << 20
+	// MaxDepth is the deepest nesting of objects and lists in one line.
+	MaxDepth = 32
 )
 
 // Errors of the loader. Every error names the file and, where there is one,
@@ -45,7 +50,8 @@ type Header struct {
 
 // Placeholders are the values substituted for {HOME}, {W} and {FS}; {home}
 // is Home case-folded. A placeholder that a vector uses and that has no value
-// fails the load.
+// fails the load, and so does {home} when Home holds a backslash: write a
+// Windows home with forward slashes.
 type Placeholders struct {
 	Home      string
 	Workspace string
@@ -86,8 +92,8 @@ type File struct {
 
 // LoadAll loads every *.jsonl file at the root of fsys (one file per area,
 // guard-classification §9.1), in lexical order. Subdirectories are not read:
-// they hold other vector sets in their own formats, without the header yet
-// (an open follow-up). A root without such a file is an error.
+// they hold other vector sets in their own formats, some without the header.
+// A root without such a file is an error.
 func LoadAll(fsys fs.FS, p Placeholders) ([]File, error) {
 	names, err := fs.Glob(fsys, "*.jsonl")
 	if err != nil {
@@ -189,10 +195,14 @@ func parseHeader(line []byte) (Header, error) {
 		Provenance *Header `json:"provenance"`
 	}
 
+	if _, err := decodeLine(line); err != nil {
+		return Header{}, ErrNoHeader
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 
-	if dec.Decode(&rec) != nil || !atEOF(dec) || rec.Provenance == nil {
+	if dec.Decode(&rec) != nil || rec.Provenance == nil {
 		return Header{}, ErrNoHeader
 	}
 
@@ -206,12 +216,9 @@ func parseHeader(line []byte) (Header, error) {
 }
 
 func parseVector(line []byte, p Placeholders) (Vector, error) {
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.UseNumber()
-
-	var parsed any
-	if dec.Decode(&parsed) != nil || !atEOF(dec) {
-		return Vector{}, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+	parsed, err := decodeLine(line)
+	if err != nil {
+		return Vector{}, err
 	}
 
 	walked, err := substitute(parsed, p)
@@ -311,15 +318,23 @@ func substitute(v any, p Placeholders) (any, error) {
 	case string:
 		return substituteString(t, p)
 	case map[string]any:
+		// Sorted keys, so that the first error is the same on every run (NFR-0.10).
+		keys := slices.Sorted(maps.Keys(t))
 		out := make(map[string]any, len(t))
 
-		for k, item := range t {
+		for _, k := range keys {
 			key, err := substituteString(k, p)
 			if err != nil {
 				return nil, err
 			}
 
-			s, err := substitute(item, p)
+			// Two keys equal after substitution: which value survives would be
+			// arbitrary, so the vector is refused.
+			if _, dup := out[key]; dup {
+				return nil, fmt.Errorf("%w: two object keys are equal after substitution", ErrInvalid)
+			}
+
+			s, err := substitute(t[k], p)
 			if err != nil {
 				return nil, err
 			}
@@ -345,7 +360,11 @@ func substitute(v any, p Placeholders) (any, error) {
 }
 
 func substituteString(s string, p Placeholders) (string, error) {
-	// {home} folds with strings.ToLower until NormalisePath's fold exists (doc.go).
+	if strings.Contains(p.Home, `\`) && strings.Contains(s, "{home}") {
+		return "", fmt.Errorf("%w: placeholder {home} needs a Home without backslashes", ErrInvalid)
+	}
+
+	// {home} folds with strings.ToLower, as step 9 of NormalisePath does (doc.go).
 	placeholders := []struct{ token, value string }{
 		{"{HOME}", p.Home}, {"{home}", strings.ToLower(p.Home)}, {"{W}", p.Workspace}, {"{FS}", p.FS},
 	}
@@ -363,8 +382,77 @@ func substituteString(s string, p Placeholders) (string, error) {
 	return strings.NewReplacer(pairs...).Replace(s), nil
 }
 
-func atEOF(dec *json.Decoder) bool {
-	_, err := dec.Token()
+// decodeLine decodes the one JSON value of a line. It refuses what
+// encoding/json would change without an error: a member name that occurs twice
+// in one object (the last value wins) and invalid UTF-8 (replaced).
+func decodeLine(line []byte) (any, error) {
+	if !utf8.Valid(line) {
+		return nil, fmt.Errorf("%w: not UTF-8", ErrInvalid)
+	}
 
-	return errors.Is(err, io.EOF)
+	if !json.Valid(line) {
+		return nil, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+
+	return decodeValue(dec, 0)
+}
+
+// decodeValue reads the next value of dec, which lies inside depth objects and
+// lists.
+func decodeValue(dec *json.Decoder, depth int) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+	}
+
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+
+	if depth == MaxDepth {
+		return nil, fmt.Errorf("%w: nested deeper than %d levels", ErrInvalid, MaxDepth)
+	}
+
+	obj, list := map[string]any{}, []any{}
+
+	for dec.More() {
+		if delim == '[' {
+			item, err := decodeValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+
+			list = append(list, item)
+
+			continue
+		}
+
+		name, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+		}
+
+		key, _ := name.(string)
+		if _, dup := obj[key]; dup {
+			return nil, fmt.Errorf("%w: a member name occurs twice in one object", ErrInvalid)
+		}
+
+		if obj[key], err = decodeValue(dec, depth+1); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := dec.Token(); err != nil { // the closing delimiter
+		return nil, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+	}
+
+	if delim == '[' {
+		return list, nil
+	}
+
+	return obj, nil
 }

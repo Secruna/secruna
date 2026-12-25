@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -49,8 +50,9 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	home := fs.String("home", "", "the bench-user home")
 	benchPath := fs.String("bench", "", "go test -bench output of BenchmarkScan10k")
 	basePath := fs.String("baseline", "", "the stored baseline of this platform")
+	bombYAML := fs.String("bomb-yaml", bombYAMLDir, "the committed YAML parser bombs")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *binary == "" || *repo == "" || *home == "" || *benchPath == "" || *basePath == "" {
-		_, _ = fmt.Fprintln(stderr, "usage: bench --profile ci|m1 --binary FILE --repo DIR --home DIR --bench FILE --baseline FILE")
+		_, _ = fmt.Fprintln(stderr, "usage: bench --profile ci|m1 --binary FILE --repo DIR --home DIR --bench FILE --baseline FILE [--bomb-yaml DIR]")
 		return 2
 	}
 	p, ok := profiles()[*prof]
@@ -82,6 +84,18 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	bombDir, err := os.MkdirTemp("", "secruna-bench-bomb-")
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "bench-scan: FAIL: no temporary directory for the parser bombs")
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(bombDir) }()
+	tree, err := writeBombs(bombDir, *bombYAML)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "bench-scan: FAIL: %v\n", err)
+		return 1
+	}
+
 	// The scans see only the fixture home: no host configuration is read.
 	env := []string{"HOME=" + *home}
 	var m measured
@@ -101,9 +115,14 @@ func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			[]string{*binary, "scan", *repo, "--scope", "repo", "--format", "json", "--fail-on", "none", "--quiet"},
 			func(b []byte) error { return checkReport(b, len(all), benchRepoFiles) },
 		},
+		{
+			&m.bomb,
+			[]string{*binary, "scan", bombDir, "--scope", "repo", "--format", "json", "--fail-on", "none", "--quiet"},
+			func(b []byte) error { return checkBombReport(b, len(all), tree) },
+		},
 	} {
 		if *c.dst, err = measureRuns(ctx, c.argv, env, runCount, c.check); err != nil {
-			_, _ = fmt.Fprintf(stderr, "bench-scan: FAIL: %s %s: %v\n", c.argv[0], c.argv[1], err)
+			_, _ = fmt.Fprintf(stderr, "bench-scan: FAIL: %s: %v\n", strings.Join(c.argv, " "), err)
 			return 1
 		}
 	}

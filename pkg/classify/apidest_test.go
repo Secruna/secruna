@@ -4,9 +4,32 @@
 package classify
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
+
+// TestExpressionsCompiledOncePerCommand: the segments of one command share
+// the compiled expressions of api_destinations, and an expression that does
+// not compile still matches when it comes from the cache (fail closed).
+func TestExpressionsCompiledOncePerCommand(t *testing.T) {
+	t.Parallel()
+	tab := builtinTable(t)
+	urls := []urlArg{{ref: HostRef{Host: "chat.example.com"}, path: "/api/v4/posts"}}
+	exprs := exprCache{}
+	if id := tab.destination(urls, nil, true, exprs); id != "mattermost.posts" || len(exprs) != 2 {
+		t.Fatalf("destination = %q with %d expressions; want mattermost.posts with those of the two any-host rows", id, len(exprs))
+	}
+	before := maps.Clone(exprs)
+	if id := tab.destination(urls, nil, true, exprs); id != "mattermost.posts" || !maps.Equal(before, exprs) {
+		t.Errorf("second segment: destination = %q; want mattermost.posts from the same compiled expressions", id)
+	}
+	for range 2 {
+		if !exprs.matchesAny("[", []string{"x"}) {
+			t.Error("an expression that does not compile must match")
+		}
+	}
+}
 
 // commandClass is the class of a command: the maximum over its segments
 // (guard-classification §6.6 rule 1), and the Destination of the segment
@@ -237,6 +260,62 @@ func TestDestinationHostGlob(t *testing.T) {
 	} {
 		if class, _ := commandClass(t, tt.cmd); (class == ClassOutbound) != tt.want {
 			t.Errorf("%s: class %q, want outbound %v", tt.cmd, class, tt.want)
+		}
+	}
+}
+
+func TestInvalidDestinationExpressionsFailClosed(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"path", "body_matches"} {
+		t.Run(field, func(t *testing.T) {
+			tab := *builtinTable(t) // replace the slice on a copy, not the shared table
+			tab.APIDestinations = []map[string]any{{
+				"id": "invalid.expression", "host": "example.com", field: "[",
+			}}
+			ms, err := tab.NetworkCommand("curl https://example.com/x", GitInfo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ms) != 1 || ms[0].Class != ClassOutbound || ms[0].Destination != "invalid.expression" {
+				t.Errorf("invalid %s expression: %+v; want outbound", field, ms)
+			}
+		})
+	}
+}
+
+func TestNetworkDetectorsNeverLowerClass(t *testing.T) {
+	t.Parallel()
+	for _, class := range []Class{ClassRead, ClassLocal, ClassUnknown, ClassPublish, ClassOutbound} {
+		for _, detector := range []string{"gh_api", "az_devops_invoke", "http_client"} {
+			for _, write := range []bool{false, true} {
+				m := NetMatch{EntryMatch: EntryMatch{Class: class}}
+				applyDetector(detector, &m, &parsed{args: []string{"repos/x/y/issues/1/comments"}},
+					[]string{"--resource", "threads", "--http-method", "POST"}, write, []string{"POST"})
+				if rank(m.Class) < rank(class) {
+					t.Errorf("%s write=%v: %s lowered to %s", detector, write, class, m.Class)
+				}
+			}
+		}
+	}
+}
+
+// TestInlineURLDestinations: a URL literal in inline code is matched against
+// api_destinations like a URL argument (§7.3); a row that needs a write
+// marker applies when the code names a write method.
+func TestInlineURLDestinations(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		cmd  string
+		want string // the destination id; empty for not outbound
+	}{
+		{`node -e 'fetch("https://hooks.slack.com/services/T0/B0/x",{body:"x"})'`, "slack.webhook"},
+		{`python3 -c 'import requests; requests.post("https://api.github.com/repos/x/y/issues/1/comments", json={})'`, "github.comments"},
+		{`python3 -c 'import requests; requests.get("https://api.github.com/repos/x/y/issues/1/comments")'`, ""},
+		{`node -e 'fetch("https://slack.com/api/conversations.list")'`, ""},
+	} {
+		class, dest := commandClass(t, tt.cmd)
+		if got := map[bool]string{true: dest, false: ""}[class == ClassOutbound]; got != tt.want {
+			t.Errorf("%s: class %q by %q, want outbound by %q", tt.cmd, class, dest, tt.want)
 		}
 	}
 }

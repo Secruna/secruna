@@ -1,0 +1,49 @@
+policy   testdata/validate/valid.yaml   (acme-valid, version 1, sha256:b8eeb2aecff1…)
+schema   ok
+lint     1 warning, 1 info
+           testdata/validate/valid.yaml:7:5: POL-I002 push-needs-lead: claude-code: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny wi...
+           testdata/validate/valid.yaml:9:20: POL-W022 push-needs-lead: no Control enrolment; falls back to local approval
+tests    2 passed, 0 failed
+result   valid
+
+Compile report — policy acme-valid (sha256:e0bd62a963f8…), mode observe, Linux, scope user
+
+rule                                     Claude Code
+---------------------------------------------------------
+builtin/secrets-read                     hook
+builtin/guard-files-write                hook
+builtin/guard-files-read-state           hook
+builtin/guard-state                      hook
+builtin/guard-commands                   hook
+builtin/guard-introspect                 hook
+builtin/guard-uninstall                  hook
+builtin/unguarded-agent                  hook
+builtin/secrets-in-args                  hook
+builtin/policy-stale                     hook
+user/push-needs-lead                     hook
+default/shell.publish                    hook
+default/shell.outbound                   hook
+default/shell.unknown                    hook
+default/file_read.elsewhere              hook
+default/file_write.elsewhere             hook
+default/net_fetch                        hook
+default/mcp.unlisted                     hook
+
+Notes:
+  claude-code  builtin/guard-state: every operand is resolved by the classifier; no native equivalent (the write denies of builtin/guard-files-write cover direct writes only)
+  claude-code  builtin/guard-commands: Bash(...) entries match the plain program name only; renamed binaries, absolute paths and wrappers are matched by the hook (argument shape)
+  claude-code  builtin/guard-introspect: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  builtin/secrets-in-args: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  builtin/policy-stale: active only on an enrolled device whose membership sets policy.max_age_hours; not active here
+  claude-code  user/push-needs-lead: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/shell.publish: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/shell.unknown: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/file_read.elsewhere: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/file_write.elsewhere: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/net_fetch: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+  claude-code  default/mcp.unlisted: native prompt only where nativeprompt.yaml lists this client version and permission mode; otherwise delivered as deny with the out-of-band grant (secruna guard approve)
+
+Native settings written:
+
+Warnings:
+  claude-code: ask uses the native prompt only where nativeprompt.yaml lists this version and permission mode

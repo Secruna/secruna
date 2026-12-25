@@ -31,10 +31,8 @@ var ErrRolledBack = errors.New("apply failed; every changed file was restored")
 var ErrNotConfirmed = errors.New("apply not confirmed")
 
 const (
-	// ClaudeFailClosedFloor is the lowest Claude Code version that honours onFailure: block (guard-runtime §11.1 step 4).
-	ClaudeFailClosedFloor = "2.1.295"
-	maxFileSize           = 4 << 20 // bound of a client file or the manifest
-	retries               = 3       // re-plans when the original changed during the write (§11.1 step 7.5)
+	maxFileSize = 4 << 20 // bound of a client file or the manifest
+	retries     = 3       // re-plans when the original changed during the write (§11.1 step 7.5)
 	// The write steps of §11.1 step 7 that the fault seam names.
 	stepBackup, stepRecheck, stepTemp, stepRename, stepValidate = "backup", "recheck", "temp", "rename", "validate"
 	// stepManifest follows the manifest's rename; stepRestore reports where rollback took a file's bytes from.
@@ -240,7 +238,7 @@ func checkFloor(p InstallPlan, allow, dryRun bool) error {
 	if m, ok := unknownVersion(p, target); ok && dryRun {
 		if p.Mode == string(policy.ModeEnforce) && m.Enforce != "" && !allow {
 			return fmt.Errorf("%w: %s of unknown version cannot fail closed (enforce needs %s or later); upgrade it, or re-run with --allow-fail-open to accept that a failed hook lets the call run",
-				ErrRefused, p.Client, m.Enforce)
+				ErrRefused, compile.TargetName(target), m.Enforce)
 		}
 		return nil
 	}
@@ -276,8 +274,10 @@ func unknownVersion(p InstallPlan, target string) (compile.Minimum, bool) {
 func unknownNote(plans []InstallPlan) string {
 	var out strings.Builder
 	for _, p := range plans {
-		if m, ok := unknownVersion(p, targetOf(p)); ok && m.Install != "" {
-			fmt.Fprintf(&out, "note: %s version unknown; secruna guard apply refuses it until %s %s or later is installed\n", p.Client, p.Client, m.Install)
+		target := targetOf(p)
+		if m, ok := unknownVersion(p, target); ok && m.Install != "" {
+			name := compile.TargetName(target)
+			fmt.Fprintf(&out, "note: %s version unknown; secruna guard apply refuses it until %s %s or later is installed\n", name, name, m.Install)
 		}
 	}
 	return out.String()

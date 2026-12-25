@@ -232,6 +232,11 @@ func TestSizeEstimate(t *testing.T) {
 		t.Errorf("Files under a 64-byte limit: err = %v, want ErrTooLarge", err)
 	}
 
+	// A split file cannot be split further, so the error does not advise it.
+	if _, _, err := Files(oneResult(oneFinding()), Options{Split: true, gzipLimit: 64}); !errors.Is(err, ErrUnitTooLarge) || strings.Contains(err.Error(), "--sarif-split") {
+		t.Errorf("split file under a 64-byte limit: err = %v, want ErrUnitTooLarge without --sarif-split", err)
+	}
+
 	if _, _, err := Files(oneResult(oneFinding()), Options{}); err != nil {
 		t.Errorf("Files under the 10 MB limit: %v", err)
 	}
@@ -304,6 +309,83 @@ func TestUserScopeRun(t *testing.T) {
 		if _, err := Render(oneResult(project, bad), Options{IncludeUser: true}); !errors.Is(err, ErrPath) {
 			t.Errorf("user path %q: err = %v, want ErrPath", p, err)
 		}
+	}
+}
+
+// TestLabelledUserUnit: units named user:<label>, one or several, are user
+// units: with IncludeUser every finding in them, whatever its scope, goes to
+// the logical run of its own unit; without it they are left out.
+func TestLabelledUserUnit(t *testing.T) {
+	t.Parallel()
+
+	fs := []schema.Finding{oneFinding()}
+
+	for i, tc := range []struct{ unit, scope, path string }{
+		{"user:laptop", "user", "~/.claude/settings.json"},
+		{"user:laptop", "local", "~/.claude.json"},
+		{"user:desktop", "managed", "/etc/claude-code/managed-mcp.json"},
+	} {
+		f := oneFinding()
+		f.Unit, f.Scope, f.Location.Path, f.Fingerprint = tc.unit, tc.scope, tc.path, fp(i)
+		fs = append(fs, f)
+	}
+
+	res := withUnits([]string{"github.com/acme/app", "user:desktop", "user:laptop"}, fs...)
+	res.Diagnostics = []schema.Diagnostic{{Code: "parse_error", Class: "error", Unit: "user:laptop", Path: "~/.claude.json", Message: "m"}}
+
+	for _, tc := range []struct {
+		include bool
+		want    map[string]int
+	}{
+		{false, map[string]int{"secruna-scan/github.com/acme/app/": 1, "secruna-scan/user:desktop/": 0, "secruna-scan/user:laptop/": 0}},
+		{true, map[string]int{"secruna-scan/github.com/acme/app/": 1, "secruna-scan/user:desktop/": 1, "secruna-scan/user:laptop/": 2}},
+	} {
+		out, err := Render(res, Options{IncludeUser: tc.include})
+		if err != nil {
+			t.Fatalf("include %v: %v", tc.include, err)
+		}
+
+		if err := validateOASIS(t, out); err != nil {
+			t.Fatalf("include %v: validate: %v", tc.include, err)
+		}
+
+		got := map[string]int{}
+
+		for _, r := range decodeLog(t, out).Runs {
+			id := r.AutomationDetails.ID
+			got[id] = len(r.Results)
+
+			if tc.include && strings.Contains(id, "/user:") && len(r.OriginalURIBaseIDs) != 0 {
+				t.Errorf("run %s has a base URI", id)
+			}
+
+			if n := len(r.Invocations[0].Notifications); strings.HasSuffix(id, "user:laptop/") != (n == 1) {
+				t.Errorf("include %v: run %s has %d notifications", tc.include, id, n)
+			}
+		}
+
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("include %v: results per run = %v, want %v", tc.include, got, tc.want)
+		}
+	}
+
+	// The ':' before the label is not a file-name character on every system.
+	files, _, err := Files(res, Options{Split: true, IncludeUser: true})
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+
+	if want := []string{"github.com_acme_app.sarif", "user_desktop.sarif", "user_laptop.sarif"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("names = %q, want %q", names, want)
+	}
+
+	if _, _, err := Files(withUnits([]string{"user/laptop", "user:laptop"}), Options{Split: true}); !errors.Is(err, ErrSplitName) {
+		t.Errorf("two units with one file name: err = %v, want ErrSplitName", err)
 	}
 }
 

@@ -1,0 +1,2 @@
+# The script is committed, but the hook runs before the tool call, so the lowering does not apply: high
+tracked: [.codex/hooks.json, .codex/hooks/format.sh]

@@ -6,8 +6,10 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -142,6 +144,86 @@ func TestReportMerge(t *testing.T) {
 		if code := cli.Run(t.Context(), args, &out, &errs, cli.Build{}); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args[1:], code)
 		}
+	}
+}
+
+// failingWriter refuses every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// TestReportWriteFailure: an output that cannot be written is exit 3, to a
+// file and to standard output, for the merge and the Markdown and HTML
+// reports; the message does not name the path.
+func TestReportWriteFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	in := writeUserResult(t, dir, "alice-laptop")
+
+	for name, args := range map[string][]string{
+		"merge": {"report", "merge", in},
+		"md":    {"report", "--format", "md", in},
+		"html":  {"report", "--format", "html", in},
+	} {
+		var out, errs bytes.Buffer
+
+		toFile := append(slices.Clone(args), "-o", filepath.Join(dir, "absent", "out"))
+
+		code := cli.Run(t.Context(), toFile, &out, &errs, cli.Build{})
+		if code != cli.ExitInternal || out.Len() != 0 || !strings.Contains(errs.String(), "write the report") || strings.Contains(errs.String(), dir) {
+			t.Errorf("%s to a file: exit %d, stdout %q, stderr %q; want 3 and a message without the path", name, code, out.String(), errs.String())
+		}
+
+		errs.Reset()
+
+		code = cli.Run(t.Context(), args, failingWriter{}, &errs, cli.Build{})
+		if code != cli.ExitInternal || !strings.Contains(errs.String(), "write the report") {
+			t.Errorf("%s to standard output: exit %d, stderr %q; want 3", name, code, errs.String())
+		}
+	}
+}
+
+// TestReadMergeInputsLimits: the inputs of one merge are read up to a total
+// size, and more inputs than a merge takes are refused before any is read.
+func TestReadMergeInputsLimits(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	absent := filepath.Join(dir, "absent")
+
+	var paths []string
+
+	for _, name := range []string{"a", "b"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("12345"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		paths = append(paths, p)
+	}
+
+	got, err := cli.ReadMergeInputs(paths, 10)
+	if err != nil || len(got) != 2 || string(got[1]) != "12345" {
+		t.Errorf("at the limit: %q, %v; want both inputs", got, err)
+	}
+
+	if got, err := cli.ReadMergeInputs(paths, 9); got != nil || err == nil || !strings.Contains(err.Error(), "together") {
+		t.Errorf("past the limit: %q, %v; want a refusal of the total size", got, err)
+	}
+
+	// An input that cannot be read keeps its own message.
+	if _, err := cli.ReadMergeInputs([]string{absent}, 10); err == nil || strings.Contains(err.Error(), "together") {
+		t.Errorf("absent input: %v, want the refusal of an unreadable result", err)
+	}
+
+	args := []string{"report", "merge"}
+	for range report.MaxMergeInputs + 1 {
+		args = append(args, absent)
+	}
+
+	if _, stderr, code := runCLI(t, args...); code != cli.ExitUsage || !strings.Contains(stderr, "at most 10000") {
+		t.Errorf("%d inputs: exit %d, stderr %q; want 2 naming the limit", len(args)-2, code, stderr)
 	}
 }
 

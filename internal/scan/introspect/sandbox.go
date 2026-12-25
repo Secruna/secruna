@@ -178,7 +178,7 @@ func plan(canonical []byte, images map[string]string, bridge bool) (image string
 	}
 	registry := eco == "npm" || eco == "pypi" || eco == "nuget"
 	switch {
-	case eco == "npm-file":
+	case eco == "npm-file" || registry && hostPath(spec, false):
 		return "", nil, "", DetailLocal
 	case !registry || spec == "" || strings.HasPrefix(spec, "-") || o.Bin != "" || len(o.LauncherArgs) > 0:
 		return "", nil, "", DetailUnsupported
@@ -189,16 +189,22 @@ func plan(canonical []byte, images map[string]string, bridge bool) (image string
 	}
 	if name, version, ok := strings.Cut(spec, "@"); eco == "pypi" && ok {
 		switch { // the coordinate name@version, written as a requirement again
-		case version == "latest":
+		case version == "" || version == "latest":
 			spec = name
-		case version != "" && version[0] >= '0' && version[0] <= '9':
+		case version[0] >= '0' && version[0] <= '9':
 			spec = name + "==" + version
-		default:
+		case strings.ContainsRune("<>=!~", rune(version[0])):
 			spec = name + version
+		default: // a URL or a word: joined to the name it would be another package
+			return "", nil, "", DetailUnsupported
 		}
 	}
+	run = append(run, spec)
+	if o.Cmd == "dnx" && len(o.Args) > 0 {
+		run = append(run, "--") // dnx reads its own options after the package too
+	}
 
-	return images[o.Cmd], append(append(run, spec), o.Args...), "bridge", ""
+	return images[o.Cmd], append(run, o.Args...), "bridge", ""
 }
 
 // hostPath reports whether an argument, its value after "=", or the value after ":" of an

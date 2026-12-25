@@ -86,3 +86,23 @@ func TestWebhookNames(t *testing.T) {
 	p = run("resources:\n  pipelines:\n  - pipeline: up\n    source: up\n    trigger: true\nsteps:\n- script: x\n", nil)
 	diff(t, "no webhooks", at(first(t, p, model.KindCIPipeline), "triggers", "2", "webhooks"), "<missing>")
 }
+
+// A conditional entry of a list-form variables: value hides the entries it
+// holds: the job's values carry it as Unknown, as in the mapping form, and a
+// list element of no known shape marks the pipeline unparsed; neither is
+// dropped silently. vars and groups stay as before.
+func TestReachableVariableValuesListConditional(t *testing.T) {
+	t.Parallel()
+	p := run("variables:\n- name: MODE\n  value: fast\n- ${{ if eq(1, 1) }}:\n  - name: TEXT\n    value: $(Build.SourceVersionMessage)\nsteps:\n- script: x\n", nil)
+	job := first(t, p, model.KindCIJob)
+	diff(t, "env", at(job, "reachable_variables", "env", "${{ if eq(1, 1) }}"), "<unknown:input_unparsed>")
+	diff(t, "env MODE", at(job, "reachable_variables", "env", "MODE"), `"fast"`)
+	diff(t, "vars", at(job, "reachable_variables", "vars"), `["MODE"]`)
+	if len(p.Unparsed) != 0 {
+		t.Errorf("unparsed %v, want none", p.Unparsed)
+	}
+	p = run("variables:\n- name: MODE\n  value: fast\n- just text\nsteps:\n- script: x\n", nil)
+	if len(p.Unparsed) != 1 {
+		t.Errorf("unparsed %v, want the pipeline marked incomplete", p.Unparsed)
+	}
+}

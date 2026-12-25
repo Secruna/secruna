@@ -10,6 +10,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -29,7 +30,8 @@ const (
 // The details of the detector's unassessed records (fixed text, SEC-4).
 const (
 	detailAzureScript = "a script of the job cannot be read"
-	detailAzureVars   = "a variable value or step env of the agent job cannot be read"
+	detailAzureVars   = "a variable value of the agent job cannot be read"
+	detailAzureEnv    = "a step env of the agent job cannot be read"
 )
 
 // azureContributorValues are the predefined variables whose value a pull
@@ -124,7 +126,7 @@ func (AzureUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOut
 func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) {
 	r := j.resolver()
 	s := &textStep{job: j.root, files: map[string]string{}}
-	unknownVars := r.unknown
+	unknownEnv := "" // the reason of the first step env that cannot be read
 	for _, i := range j.steps {
 		n := nodes[i]
 		root := n.Root()
@@ -142,16 +144,19 @@ func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) 
 		case env.Kind() == model.KindMap:
 			for _, m := range env.Members() {
 				v, known := m.Value.Str()
-				unknownVars = unknownVars || (!known && m.Value.Kind() != model.KindNull)
+				if !known && m.Value.Kind() != model.KindNull {
+					unknownEnv = cmp.Or(unknownEnv, unjudged(m.Value))
+				}
 				stepEnv[m.Key] = r.inText(v, 0)
 			}
 		case env.Kind() != model.KindNull:
-			unknownVars = true
+			unknownEnv = cmp.Or(unknownEnv, unjudged(env))
 		}
-		text, restore, literal := r.markers(raw)
-		s.vars = map[string]string{}
+		m := r.markers(raw)
+		s.vars, s.fixed, s.compound = map[string]string{}, map[string]bool{}, false
 		s.p = textPlatform{
-			literal: literal,
+			literal: m.literal,
+			blank:   m.blank,
 			named: func(name string) string {
 				if src, ok := stepEnv[name]; ok {
 					return azureSource(syntaxEnv, src)
@@ -160,18 +165,24 @@ func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) 
 			},
 			unquoted: true,
 			hit: func(_ *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
-				return j.hit(n, i, sink, src, restore(seg))
+				return j.hit(n, i, sink, src, m.restore(seg))
 			},
 		}
 		start := len(s.hits)
-		s.walkText(n, i, text, clis, 0)
+		s.walkText(n, i, m.text, clis, 0)
 		// A macro or template expression is code wherever it stands in the
-		// script: one script hit when no other sink reported it.
-		if !slices.ContainsFunc(s.hits[start:], func(h DetectHit) bool { v, _ := h.Evidence["syntax"].Str(); return v != syntaxEnv }) {
-			for _, line := range strings.Split(text, "\n") {
-				if src := literal(line); src != "" {
-					s.hits = append(s.hits, j.hit(n, i, sinkScript, src, restore(strings.TrimSpace(line))))
-					break
+		// script: one script hit for each value that no other sink reported.
+		reported := map[string]bool{}
+		for _, h := range s.hits[start:] {
+			syntax, _ := h.Evidence["syntax"].Str()
+			value, _ := h.Evidence["value"].Str()
+			reported[azureSource(syntax, value)] = true
+		}
+		for _, line := range strings.Split(m.text, "\n") {
+			for _, src := range m.sources(line) {
+				if !reported[src] {
+					reported[src] = true
+					s.hits = append(s.hits, j.hit(n, i, sinkScript, src, m.restore(strings.TrimSpace(line))))
 				}
 			}
 		}
@@ -181,8 +192,11 @@ func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) 
 	}
 	if s.agent {
 		out.Hits = append(out.Hits, s.hits...)
-		if unknownVars {
-			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: reasonUnsupported, Detail: detailAzureVars})
+		if r.unknown != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: r.unknown, Detail: detailAzureVars})
+		}
+		if unknownEnv != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: unknownEnv, Detail: detailAzureEnv})
 		}
 	}
 }
@@ -211,19 +225,21 @@ func (j *azureJob) hit(n model.Node, i int, sink, src, seg string) DetectHit {
 type azureResolver struct {
 	vars        map[string]string // lower-case name -> value
 	webhooks    []string
-	branchBuild bool // the run name holds the source branch name
-	unknown     bool // a variable value is not held by the model
+	branchBuild bool   // the run name holds the source branch name
+	unknown     string // the reason of the first variable value the model does not hold
 }
 
 func (j *azureJob) resolver() *azureResolver {
 	r := &azureResolver{vars: map[string]string{}}
 	env := ghaField(ghaField(j.root, "reachable_variables"), "env")
 	if env.Kind() != model.KindMap {
-		r.unknown = true
+		r.unknown = unjudged(env)
 	}
 	for _, m := range env.Members() {
 		v, ok := m.Value.Str()
-		r.unknown = r.unknown || (!ok && m.Value.Kind() != model.KindNull)
+		if !ok && m.Value.Kind() != model.KindNull {
+			r.unknown = cmp.Or(r.unknown, unjudged(m.Value))
+		}
 		r.vars[strings.ToLower(m.Key)] = v
 	}
 	r.branchBuild = strings.Contains(strings.ToLower(stringAt(j.pipe, "name")), "build.sourcebranchname")
@@ -330,20 +346,27 @@ func azureExpressions(text string) []string {
 	}
 }
 
-// markers replaces each macro and template expression that pastes a
-// contributor value, and every template expression, with a marker the
-// shell walker reads as one word. literal names the source of the first
-// marker of a text; restore puts the original text back for evidence.
-func (r *azureResolver) markers(text string) (string, func(string) string, func(string) string) {
-	prefix := "SECRUNA_AZ_VALUE_"
-	for strings.Contains(text, prefix) {
-		prefix += "_"
+// azureMarked is a script whose macros and template expressions are markers:
+// the prefix, the position in srcs and a closing underscore.
+type azureMarked struct {
+	text, prefix string
+	srcs         []string // the source of each marker; "" for none
+	restore      func(string) string
+}
+
+// markers replaces each macro that pastes a contributor value, and every
+// template expression, with a marker the shell walker reads as one word;
+// restore puts the original text back for evidence.
+func (r *azureResolver) markers(text string) azureMarked {
+	out := azureMarked{prefix: "SECRUNA_AZ_VALUE_"}
+	for strings.Contains(text, out.prefix) {
+		out.prefix += "_"
 	}
-	var pairs, marks, srcs []string
+	var pairs []string
 	mark := func(raw, src string) string {
-		m := fmt.Sprintf("%s%d_", prefix, len(marks))
+		m := fmt.Sprintf("%s%d_", out.prefix, len(out.srcs))
 		pairs = append(pairs, m, raw)
-		marks, srcs = append(marks, m), append(srcs, src)
+		out.srcs = append(out.srcs, src)
 		return m
 	}
 	var b strings.Builder
@@ -363,20 +386,67 @@ func (r *azureResolver) markers(text string) (string, func(string) string, func(
 		rest = rest[start+end+2:]
 	}
 	macro, _ := azurePatterns()
-	text = macro.ReplaceAllStringFunc(b.String(), func(raw string) string {
+	out.text = macro.ReplaceAllStringFunc(b.String(), func(raw string) string {
 		if v := r.variable(raw[2:len(raw)-1], 0); v != "" {
 			return mark(raw, azureSource(syntaxMacro, v))
 		}
 		return raw
 	})
-	restore := strings.NewReplacer(pairs...).Replace
-	literal := func(text string) string {
-		for k, m := range marks {
-			if srcs[k] != "" && strings.Contains(text, m) {
-				return srcs[k]
-			}
+	out.restore = strings.NewReplacer(pairs...).Replace
+	return out
+}
+
+// each calls fn with the bounds and source of each marker of text, in text
+// order, until fn returns false.
+func (m azureMarked) each(text string, fn func(start, end int, src string) bool) {
+	for pos := 0; ; {
+		start := strings.Index(text[pos:], m.prefix)
+		if start < 0 {
+			return
 		}
-		return ""
+		start += pos
+		pos = start + len(m.prefix)
+		digits, _, closed := strings.Cut(text[pos:], "_")
+		k, err := strconv.Atoi(digits)
+		if !closed || err != nil || k < 0 || k >= len(m.srcs) {
+			continue
+		}
+		pos += len(digits) + 1
+		if !fn(start, pos, m.srcs[k]) {
+			return
+		}
 	}
-	return text, restore, literal
+}
+
+// sources lists the contributor sources that the markers of text paste.
+func (m azureMarked) sources(text string) []string {
+	var out []string
+	m.each(text, func(_, _ int, src string) bool {
+		if src != "" {
+			out = append(out, src)
+		}
+		return true
+	})
+	return out
+}
+
+// literal is the first of sources, or "".
+func (m azureMarked) literal(text string) string {
+	first := ""
+	m.each(text, func(_, _ int, src string) bool {
+		first = src
+		return src == ""
+	})
+	return first
+}
+
+// blank is blankSingle that keeps the markers: Azure pastes the value before
+// the shell reads the quotes.
+func (m azureMarked) blank(text string) string {
+	b := []byte(blankSingle(text))
+	m.each(text, func(start, end int, _ string) bool {
+		copy(b[start:end], text[start:end])
+		return true
+	})
+	return string(b)
 }

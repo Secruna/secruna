@@ -11,6 +11,7 @@
       "start_line": 2
     },
     "evidence": {
+      "kind": "notify",
       "key": "doc.notify",
       "event": null,
       "handler_type": null,

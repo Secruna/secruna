@@ -29,14 +29,18 @@
 # 300 MB, bench-user exceeds 2 s, --version exceeds 100 ms, a stage exceeds twice its M1 budget of §11.2,
 # a stage is more than 20 % slower than bench/scan-linux-amd64.txt, engine.Scan timed over the same tree
 # is more than 1.25 x the stages walk to rules + 0.1 s (a step outside every stage), or a scan report is
-# incomplete, lacks a built-in rule or (bench-10k) did not examine 10,000 files. Its negative control (run.sh
+# incomplete, lacks a built-in rule or (bench-10k) did not examine 10,000 files. A repository of parser bombs
+# (SEC-12) is scanned the same way: it fails above 10 s, at 300 MB or when a bomb left no diagnostic or no
+# not_assessed record. Its negative control (run.sh
 # negctl, also when the gate failed) measures again on the runner, independent of the stored baseline:
 # a 2 s sleep inside the walk must fail stage walk on its budget, and a baseline derived from the run,
 # 25 % faster in every stage, must fail every stage for regression. A change to a bench/scan-*.txt
 # baseline fails unless the pull request carries the label gate-change-reviewed. The label check reads
 # the event payload, and a re-run of a run reuses its payload: adding or removing a label starts a new
 # run (pull_request types labeled and unlabeled), a re-run of the old one does not see the label.
-# The workflow runs on every pull request (a superset of those touching internal/scan, pkg or rules);
+# The workflow runs on every pull request. bench-scan measures all of them but those that change only docs/,
+# integrations/ or root Markdown files (tools/repo-checks/bench/affected.sh): a superset of those touching
+# internal/scan, pkg or rules. The job itself always runs, so that a required check never stays pending;
 # a release tag runs bench-scan and bench-org-300 only (the other jobs skip push events).
 #
 # The job bench-org-300 (scan-engine.md §11.3, NFR-2.1) runs BenchmarkOrg300 once: organisation mode scans
@@ -147,10 +151,17 @@ jobs:
             printf 'bench-scan: a scan baseline changed without the label gate-change-reviewed:\n%s\n' "$changed"
             exit 1
           fi
+      - name: Does the change reach what is measured (an error fails the job)
+        id: affected
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: tools/repo-checks/bench/affected.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
       - name: Wall time, RSS, per-stage budgets and the 20 % regression gate (bench/scan-linux-amd64.txt)
+        if: ${{ steps.affected.outputs.run != 'false' }}
         run: tools/repo-checks/bench/run.sh ci "$RUNNER_TEMP/bench"
       - name: Negative control on this runner (2 s sleep in the walk fails stage walk; a 25 % regression fails)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.affected.outputs.run != 'false' }}
         run: tools/repo-checks/bench/run.sh negctl "$RUNNER_TEMP/bench"
 
   bench-org-300:

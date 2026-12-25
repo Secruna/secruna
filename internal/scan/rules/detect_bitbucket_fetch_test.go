@@ -255,6 +255,228 @@ func TestBitbucketFetchCases(t *testing.T) {
 `,
 			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "a script line before the agent cannot be judged"}},
 		},
+		{
+			name: "variable exported before the fetch",
+			file: custom + `            - export REF="$BRANCH"
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":11 fetch@10 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$REF\" ref=$REF"},
+		},
+		{
+			name: "two variables set in one command",
+			file: custom + `            - MODE=fast REF="$BRANCH"
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":11 fetch@10 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$REF\" ref=$REF"},
+		},
+		{
+			name: "variable replaced with plain text",
+			file: custom + `            - REF="$BRANCH"
+            - export REF=main
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+		},
+		{
+			name: "fetch in a subshell",
+			file: custom + `            - (git fetch origin "$BRANCH" && git checkout FETCH_HEAD)
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "subshell in another directory does not move the step",
+			file: custom + `            - (cd pr && git fetch origin "$BRANCH")
+            - claude -p "review"
+`,
+		},
+		{
+			name: "agent in the subshell of the fetch",
+			file: custom + `            - (cd pr && git fetch origin "$BRANCH" && claude -p "review") > review.txt
+`,
+			want: []string{bbPath + ":9 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "fetch in a conditional",
+			file: custom + `            - if [ -n "$BRANCH" ]; then git fetch origin "$BRANCH"; fi
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "fetch in a case branch",
+			file: custom + `            - case "$MODE" in pr) git fetch origin "$BRANCH" ;; esac
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "fetch in a loop over the variable",
+			file: custom + `            - for r in $BRANCH; do git fetch origin "$r"; done
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$r\" ref=$r"},
+		},
+		{
+			name: "pushd and popd around the fetch",
+			file: custom + `            - pushd pr && git fetch origin "$BRANCH" && popd
+            - claude -p "review"
+`,
+		},
+		{
+			name: "agent after pushd into the clone",
+			file: custom + `            - git clone -b "$BRANCH" https://bitbucket.example.com/acme/app.git work
+            - pushd work
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":11 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git clone -b \"$BRANCH\" https://bitbucket.example.com/acme/app.git work ref=$BRANCH"},
+		},
+		{
+			name: "popd without pushd",
+			file: custom + `            - git fetch origin "$BRANCH"
+            - popd
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "the agent's directory after an untrusted fetch cannot be judged"}},
+		},
+		{
+			name: "fetch and agent under a time limit",
+			file: custom + `            - timeout 60 git fetch origin "$BRANCH"
+            - timeout --foreground 600 claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=timeout 60 git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "agent started by a package runner",
+			file: custom + `            - git fetch origin "$BRANCH"
+            - npx -y @anthropic-ai/claude-code@1.0.0 -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "fetch under an unknown wrapper",
+			file: custom + `            - retry 3 git fetch origin "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a git command with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "agent under an unknown wrapper",
+			file: custom + `            - git fetch origin "$BRANCH"
+            - retry 3 claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a command after an untrusted fetch may run an agent"}},
+		},
+		{
+			name: "agent under an unknown wrapper outside the fetched directory",
+			file: custom + `            - git -C pr fetch origin "$BRANCH"
+            - retry 3 claude -p "review"
+`,
+		},
+		{
+			name: "pull-request API answer read from a file",
+			file: push + `            - curl -s -o pr.json https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7
+            - REF=$(jq -r .source.branch.name pr.json)
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=branches/main step=review agent=claude source=pr_api dir=null cmd=git fetch origin \"$REF\" ref=$REF"},
+		},
+		{
+			name: "pull-request API answer piped into a file",
+			file: push + `            - curl -s https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7 | jq -r .source.commit.hash > ref.txt
+            - git checkout "$(cat ref.txt)"
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":9 fetch@8 pipeline=branches/main step=review agent=claude source=pr_api dir=null cmd=git checkout \"$(cat ref.txt)\" ref=$(cat ref.txt)"},
+		},
+		{
+			name: "pull-request API answer piped into read",
+			file: push + `            - curl -s https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7 | jq -r .source.branch.name | while read -r REF; do git fetch origin "$REF"; done
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":8 fetch@7 pipeline=branches/main step=review agent=claude source=pr_api dir=null cmd=git fetch origin \"$REF\" ref=$REF"},
+		},
+		{
+			name: "function called with the variable",
+			file: custom + `            - fetch_pr() { git fetch origin "$1"; }
+            - fetch_pr "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script or function called with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "function keyword",
+			file: custom + `            - function fetch_pr { git fetch origin "$1"; }
+            - fetch_pr "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script or function called with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "function with a space before its parentheses",
+			file: custom + `            - fetch_pr () { git fetch origin "$1"; }
+            - fetch_pr "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script or function called with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "file name inside another word",
+			file: custom + `            - echo "$BRANCH" > ref
+            - git checkout "$(cat refs.txt)"
+            - claude -p "review"
+`,
+		},
+		{
+			name: "repository script called with the variable",
+			file: custom + `            - ./scripts/checkout.sh "$BRANCH"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script or function called with an untrusted value cannot be judged"}},
+		},
+		{
+			name: "shell script called with the variable, no agent",
+			file: custom + `            - bash scripts/notify.sh "$BRANCH"
+            - make test
+`,
+		},
+		{
+			name: "variable of script used in after-script",
+			file: custom + `            - REF="$BRANCH"
+          after-script:
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a git command with a variable of an earlier phase cannot be judged"}},
+		},
+		{
+			name: "variable of script set again in after-script",
+			file: custom + `            - REF="$BRANCH"
+          after-script:
+            - REF=main
+            - git fetch origin "$REF"
+            - claude -p "review"
+`,
+		},
+		{
+			name: "directory of script unknown in after-script",
+			file: custom + `            - git clone -b "$BRANCH" https://bitbucket.example.com/acme/app.git work
+            - cd work
+          after-script:
+            - claude -p "review"
+`,
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "the agent's directory after an untrusted fetch cannot be judged"}},
+		},
+		{
+			name: "comment that names a fetch",
+			file: custom + `            - |
+              # retry git fetch origin "$BRANCH"
+              claude -p "review"
+`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

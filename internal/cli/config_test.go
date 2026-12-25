@@ -120,6 +120,12 @@ func TestConfigHelpDescribesStoredPreferences(t *testing.T) {
 			t.Errorf("help promises runtime behavior: %s", claim)
 		}
 	}
+	// scan reads control.scan_upload; only the log keys are stored without an effect yet.
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "control.") && strings.Contains(l, "not yet applied") {
+			t.Errorf("help calls an applied setting unapplied: %s", l)
+		}
+	}
 }
 
 func TestConfigLockedCommands(t *testing.T) {

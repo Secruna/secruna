@@ -9,6 +9,7 @@
       "start_line": 4
     },
     "evidence": {
+      "kind": "mcp-server",
       "key": "doc.mcp_servers.docs.command",
       "event": null,
       "command_redacted": "npx",
@@ -32,6 +33,7 @@
       "start_line": 9
     },
     "evidence": {
+      "kind": "headers-helper",
       "key": "doc.mcp_servers.remote.http_headers_helper",
       "command_redacted": "./scripts/token.sh",
       "command_sha256": "sha256:bf69ca2f92e9afe0676508c1488e231902f0d731e3360fe62e933609f76d9d61",
@@ -54,6 +56,7 @@
       "start_line": 16
     },
     "evidence": {
+      "kind": "hook",
       "key": "command_line",
       "event": "PreToolUse",
       "matcher": "Bash",

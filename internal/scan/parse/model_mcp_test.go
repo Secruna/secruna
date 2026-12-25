@@ -281,7 +281,11 @@ func TestModelMCPFailClosed(t *testing.T) {
 			}
 		})
 	}
-	p := ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": {}}}`)}, testIDContext())
+	p := ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": 1, "b": {"command": "x"}}}`)}, testIDContext())
+	if len(p.Nodes) != 1 || len(p.Diagnostics) != 1 || len(p.Unparsed) != 1 {
+		t.Errorf("a bad entry beside a good one: nodes %d, diagnostics %v, unparsed %v, want one of each", len(p.Nodes), p.Diagnostics, p.Unparsed)
+	}
+	p = ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{"mcpServers": {"a": {}}}`)}, testIDContext())
 	if len(p.Nodes) != 1 {
 		t.Fatalf("nodes %d, want 1", len(p.Nodes))
 	}
@@ -487,15 +491,20 @@ func TestModelMCPBombs(t *testing.T) {
 	}
 }
 
-// checkMCPProduced fails unless p holds nodes or an Unparsed record, never
-// both, the record exactly when no tree was read, and only sl1 or Unknown
-// launch identities.
+// checkMCPProduced fails unless p holds an Unparsed record exactly when a
+// tree or an entry was not read, nodes beside that record only when every
+// failure is an entry that is not an object, and only sl1 or Unknown launch
+// identities.
 func checkMCPProduced(t *testing.T, what string, p Produced) {
 	t.Helper()
-	failed := slices.ContainsFunc(p.Diagnostics, func(d Diagnostic) bool {
-		return d.Class == ClassError || d.Code == CodeInvalidUTF8
-	})
-	if failed != (len(p.Unparsed) == 1) || (failed && len(p.Nodes) > 0) {
+	failed, unread := false, false // unread: more than single entries failed
+	for _, d := range p.Diagnostics {
+		if d.Class == ClassError || d.Code == CodeInvalidUTF8 {
+			failed = true
+			unread = unread || !strings.HasSuffix(d.Message, " entry is not an object")
+		}
+	}
+	if failed != (len(p.Unparsed) == 1) || (unread && len(p.Nodes) > 0) {
 		t.Fatalf("%s: %d nodes, unparsed %v, diagnostics %v", what, len(p.Nodes), p.Unparsed, codes(p.Diagnostics))
 	}
 	for _, n := range p.Nodes {

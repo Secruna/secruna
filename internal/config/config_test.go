@@ -189,18 +189,20 @@ func TestInvalidFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for name, text := range map[string]string{
-		"not yaml":      "control: [\n",
-		"unknown key":   "control:\n  nope: \"1\"\n",
-		"unknown table": "acme:\n  x: \"1\"\n",
-		"invalid value": "control:\n  scan_upload: \"maybe\"\n",
-		"bool value":    "control:\n  scan_upload: false\n",
-		"null value":    "control:\n  scan_upload:\n",
-		"alias":         "a: &x\n  scan_upload: \"off\"\ncontrol: *x\n",
-		"duplicate":     "control:\n  scan_upload: \"off\"\n  scan_upload: \"on\"\n",
-		"dup table":     "control:\n  scan_upload: \"off\"\ncontrol:\n  scan_upload: \"on\"\n",
-		"list":          "- a\n",
-		"scalar table":  "control: \"off\"\n",
-		"too large":     "# " + strings.Repeat("x", 70<<10) + "\n",
+		"not yaml":        "control: [\n",
+		"unknown key":     "control:\n  nope: \"1\"\n",
+		"unknown table":   "acme:\n  x: \"1\"\n",
+		"invalid value":   "control:\n  scan_upload: \"maybe\"\n",
+		"bool value":      "control:\n  scan_upload: false\n",
+		"null value":      "control:\n  scan_upload:\n",
+		"alias":           "a: &x\n  scan_upload: \"off\"\ncontrol: *x\n",
+		"duplicate":       "control:\n  scan_upload: \"off\"\n  scan_upload: \"on\"\n",
+		"dup table":       "control:\n  scan_upload: \"off\"\ncontrol:\n  scan_upload: \"on\"\n",
+		"list":            "- a\n",
+		"second document": "control:\n  scan_upload: \"on\"\n---\ncontrol:\n  scan_upload: \"off\"\n",
+		"second broken":   "control:\n  scan_upload: \"on\"\n---\n[\n",
+		"scalar table":    "control: \"off\"\n",
+		"too large":       "# " + strings.Repeat("x", 70<<10) + "\n",
 	} {
 		s := store(t)
 		write(t, s.Path, text)
@@ -221,6 +223,10 @@ func TestInvalidFile(t *testing.T) {
 	write(t, s.Path, "# only a comment\n")
 	if v, err := s.Get(ctx, "log.detail"); err != nil || v.String() != "standard (default)" {
 		t.Errorf("comment-only file: %v %v", v, err)
+	}
+	write(t, s.Path, "")
+	if v, err := s.Get(ctx, "log.detail"); err != nil || v.String() != "standard (default)" {
+		t.Errorf("empty file: %v %v", v, err)
 	}
 	write(t, s.Path, "control:\n  scan_upload: off\nlog:\n  retention_days: 7\n")
 	if v, err := s.Get(ctx, "log.retention_days"); err != nil || v.String() != "7 (user)" {

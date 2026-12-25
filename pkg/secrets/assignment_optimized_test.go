@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+// severalWindows is the length of a text that spans more than two scan windows. The 2 MiB input
+// of TestDetectorOptimizationEquivalent covers the size; these cases cover the traversal.
+const severalWindows = 2*scanWindow + scanWindow/2
+
 // TestAssignmentPrefilters bounds unnecessary regex work without timing the
 // machine: a nil regex traps any search that the necessary conditions exclude.
 // Differential tests below separately prove that possible matches still run.
@@ -26,7 +30,7 @@ func TestAssignmentPrefilters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := "content=" + strings.Repeat("x", 2<<20)
+			text := "content=" + strings.Repeat("x", severalWindows)
 			if p.ID == "custom:run" {
 				text = "acme=" + strings.Repeat("12 ", 1024)
 			}
@@ -68,8 +72,8 @@ func TestAssignmentOptimizationEquivalent(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, text, key string }{
 		{"empty", "", ""},
-		{"large-no-hint", strings.Repeat("x", 2<<20), "content"},
-		{"tail", strings.Repeat("x ", 1<<20) + "password=" + strings.Repeat("0", 8), "content"},
+		{"large-no-hint", strings.Repeat("x", severalWindows), "content"},
+		{"tail", strings.Repeat("x ", severalWindows/2) + "password=" + strings.Repeat("0", 8), "content"},
 		{"consumed-hint", "password=password =" + strings.Repeat("0", 8), "password"},
 		{"folded-hint", "api_Key=" + strings.Repeat("0", 8), ""},
 		{"key-prefix", strings.Repeat("0", 8), "api_Key"},

@@ -785,3 +785,320 @@ jobs:
 		t.Errorf("sandbox of a mapping = %s, want no string", v)
 	}
 }
+
+// TestStepCLIForms: an agent CLI is found behind wrappers, package runners
+// and a nested shell, and its marker in a short option cluster or after an
+// option with a value; a word after "--" is no marker.
+func TestStepCLIForms(t *testing.T) {
+	for _, tc := range []struct{ run, want string }{
+		{`claude -pv "hi"`, "claude"},
+		{`claude -vp "hi"`, "claude"},
+		{`claude --print=hi`, "claude"},
+		{`"$HOME/.local/bin/claude" -p hi`, "claude"},
+		{`./node_modules/.bin/claude -p hi`, "claude"},
+		{`sudo -E claude -p hi`, "claude"},
+		{`env CI=1 claude -p hi`, "claude"},
+		{`timeout 600 claude -p hi`, "claude"},
+		{`bash -c 'cd app && claude -p hi'`, "claude"},
+		{`npx @anthropic-ai/claude-code -p hi`, "claude"},
+		{`npx --yes @anthropic-ai/claude-code@1.2.3 --print hi`, "claude"},
+		{`npx -p @anthropic-ai/claude-code claude -p hi`, "claude"},
+		{`sudo bunx @google/gemini-cli --prompt hi`, "gemini"},
+		{`pnpm dlx @openai/codex exec hi`, "codex"},
+		{`uvx --from aider-chat aider -m hi`, "aider"},
+		{`codex -m o3 exec hi`, "codex"},
+		{`codex --search --cd app exec hi`, "codex"},
+		{`x=$(npx @anthropic-ai/claude-code -p "hi"`, "unknown"},
+		{`sudo --no-such-option claude -p hi`, "unknown"},
+		{`claude -v`, ""},
+		{`claude -- -p`, ""},
+		{`claude --permission-mode plan`, ""},
+		{`codex -- exec`, ""},
+		{`codex login exec`, ""},
+		{`codex --full-auto fix`, ""},
+		{`npx @anthropic-ai/claude-code --version`, ""},
+		{`npx @acme/claude -p hi`, ""},
+		{`npx -p @anthropic-ai/claude-code tsc`, ""},
+		{`npm install -g @anthropic-ai/claude-code`, ""},
+	} {
+		t.Run(tc.run, func(t *testing.T) {
+			wf := "on: push\njobs:\n  a:\n    steps:\n      - run: " + strconv.Quote(tc.run) + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d steps, want 1", len(steps))
+			}
+			want := "null"
+			switch tc.want {
+			case "":
+			case "unknown":
+				want = "unknown"
+			default:
+				want = `{"id":"` + tc.want + `","kind":"cli"}`
+			}
+			if d := cmp.Diff(want, shown(steps[0], "agent")); d != "" {
+				t.Errorf("agent (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepLocalFileDiagnostics: a local action or reusable workflow that
+// cannot be read or parsed is named by one diagnostic, however many steps
+// use it. A workflow or action under .github that does not parse is scanned
+// by itself and reports its own error.
+func TestStepLocalFileDiagnostics(t *testing.T) {
+	const wf = `on: push
+jobs:
+  a:
+    steps:
+      - uses: ./missing
+      - uses: ./missing
+      - uses: ./broken
+      - uses: ./scalar
+      - uses: ./.github/actions/broken
+      - uses: ./yaml
+  gone:
+    uses: ./.github/workflows/gone.yml
+  bad:
+    uses: ./.github/workflows/bad.yml
+`
+	p := stepNodes(t, workflowPath, wf, map[string]string{
+		"broken/action.yml":                 "name: x\nruns: [\n",
+		"broken/action.yaml":                compositeAction,
+		"scalar/action.yml":                 "hello\n",
+		".github/actions/broken/action.yml": "runs: [\n",
+		".github/workflows/bad.yml":         "jobs: [\n",
+		"yaml/action.yaml":                  compositeAction,
+	})
+	var got []string
+	for _, d := range p.Diagnostics {
+		if d.Unit != "local/acme" || d.Message == "" {
+			t.Errorf("diagnostic without unit or message: %+v", d)
+		}
+		got = append(got, string(d.Code)+" "+d.Path)
+	}
+	want := []string{
+		"parse_error missing/action.yml",
+		"parse_error broken/action.yml",
+		"parse_error scalar/action.yml",
+		"parse_error .github/workflows/gone.yml",
+	}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", d)
+	}
+	var expanded []string
+	for _, n := range nodesOf(p, KindStep) {
+		if shown(n, "composite") == "null" {
+			expanded = append(expanded, shown(n, "composite_expanded"))
+		}
+	}
+	if d := cmp.Diff([]string{"unknown", "unknown", "unknown", "unknown", "unknown", "true"}, expanded); d != "" {
+		t.Errorf("composite_expanded (-want +got):\n%s", d)
+	}
+}
+
+// TestStepReusablePermissions: the permissions of a called job, else of the
+// called workflow, reduce the caller's and never extend them.
+func TestStepReusablePermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name, caller, workflow, job string
+		want                        string // contents, issues, id-token
+	}{
+		{"caller only", "{contents: write, issues: write}", "", "", `"write" "write" "none"`},
+		{"job reduces", "{contents: write, issues: write}", "", "{contents: read}", `"read" "none" "none"`},
+		{"workflow reduces", "{contents: write, issues: write}", "{issues: read}", "", `"none" "read" "none"`},
+		{"job before workflow", "{contents: write, issues: write}", "{}", "{issues: write}", `"none" "write" "none"`},
+		{"never extends", "{contents: read}", "", "write-all", `"read" "none" "none"`},
+		{"empty", "write-all", "", "{}", `"none" "none" "none"`},
+		{"caller unknown", "", "", "{contents: read}", `unknown "none" "none"`},
+		{"called unknown", "{contents: write}", "", "broken", `unknown "none" "none"`},
+		{"level unknown", "write-all", "", "{contents: admin, issues: read}", `unknown "read" "none"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			perms := func(indent, v string) string {
+				if v == "" {
+					return ""
+				}
+				return indent + "permissions: " + v + "\n"
+			}
+			caller := "on: push\njobs:\n  call:\n    uses: ./.github/workflows/agent.yml\n" + perms("    ", tc.caller)
+			called := "on: workflow_call\n" + perms("", tc.workflow) + "jobs:\n  run:\n" + perms("    ", tc.job) + "    steps:\n      - run: claude -p hi\n"
+			p := stepNodes(t, workflowPath, caller, map[string]string{".github/workflows/agent.yml": called})
+			steps := nodesOf(p, KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d steps, want 1", len(steps))
+			}
+			eff := nodeField(steps[0], "job_permissions_effective")
+			var got []string
+			for _, scope := range []string{"contents", "issues", "id-token"} {
+				v, _ := eff.Get(scope)
+				got = append(got, show(v))
+			}
+			if d := cmp.Diff(tc.want, strings.Join(got, " ")); d != "" {
+				t.Errorf("contents, issues, id-token (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepInputBinding: inputs are bound in every form of reference, inside
+// larger expressions too, and a value never becomes expression syntax.
+func TestStepInputBinding(t *testing.T) {
+	const body = "${{ github.event.comment.body }}"
+	for _, tc := range []struct{ name, value, run, want string }{
+		{"index", body, "echo ${{ inputs['p'] }}", "echo " + body},
+		{"case", body, "echo ${{ Inputs.P }}", "echo " + body},
+		{"operator", body, "echo ${{ inputs.p || 'none' }}", "echo ${{ github.event.comment.body || 'none' }}"},
+		{"function", body, "echo ${{ format('a {0}', inputs.p) }}", "echo ${{ format('a {0}', github.event.comment.body) }}"},
+		{"literal", "it's", "echo ${{ inputs.p || 'none' }}", "echo ${{ 'it''s' || 'none' }}"},
+		{"mixed", "'{x} " + body + "'", "echo ${{ inputs.p || 'none' }}", "echo ${{ format('{{x}} {0}', github.event.comment.body) || 'none' }}"},
+		{"operator in value", "${{ github.actor || 'x' }}", "echo ${{ inputs.p == 'x' }}", "echo ${{ format('{0}', github.actor || 'x') == 'x' }}"},
+		{"other property", body, "echo ${{ steps.inputs.p }} ${{ inputs.p.q }}", "echo ${{ steps.inputs.p }} ${{ inputs.p.q }}"},
+		{"unbound", body, "echo ${{ inputs.other  ||  1 }}", "echo ${{ inputs.other  ||  1 }}"},
+		{"in a string", body, "echo ${{ 'inputs.p' }}", "echo ${{ 'inputs.p' }}"},
+		{"action path", body, "${{ github.action_path }}/run.sh", "${{ github.workspace }}/act/run.sh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := tc.value
+			if !strings.HasPrefix(value, "'") {
+				value = strconv.Quote(value)
+			}
+			wf := "on: issue_comment\njobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          p: " + value + "\n"
+			action := "inputs: {p: {}}\nruns:\n  using: composite\n  steps:\n    - run: " + strconv.Quote(tc.run) + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, map[string]string{"act/action.yml": action}), KindStep)
+			if len(steps) != 2 {
+				t.Fatalf("got %d steps, want 2", len(steps))
+			}
+			got, _ := nodeField(steps[1], "run").Str()
+			if d := cmp.Diff(tc.want, got); d != "" {
+				t.Errorf("run (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepInputBindingUnparsed: a value that does not lex keeps the
+// expression untrusted.
+func TestStepInputBindingUnparsed(t *testing.T) {
+	const wf = "on: issue_comment\njobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          p: '${{ \"x\" }}'\n"
+	const action = "runs:\n  using: composite\n  steps:\n    - run: echo ${{ inputs.p || 'none' }}\n"
+	steps := nodesOf(stepNodes(t, workflowPath, wf, map[string]string{"act/action.yml": action}), KindStep)
+	if len(steps) != 2 {
+		t.Fatalf("got %d steps, want 2", len(steps))
+	}
+	if g := shown(steps[1], "expressions"); !strings.Contains(g, `"untrusted":true`) {
+		t.Errorf("expressions = %s, want an untrusted one", g)
+	}
+}
+
+// TestStepInputBindingGate: an input reaches a condition as a value. A text
+// that reads like a gate, or a comparison made into a non-empty string, is
+// no gate; the association itself is.
+func TestStepInputBindingGate(t *testing.T) {
+	for _, tc := range []struct{ name, value, cond, want string }{
+		{"association", "${{ github.event.comment.author_association }}", "inputs.p == 'MEMBER'", "workflow_if"},
+		{"association wrapped", "${{ github.event.comment.author_association }}", "${{ inputs.p == 'MEMBER' }}", "workflow_if"},
+		{"text", "github.actor == 'Alice'", "${{ inputs.p }}", "none"},
+		{"bare text", "github.actor == 'Alice'", "inputs.p", "none"},
+		{"comparison", "${{ github.actor == 'Alice' }}", "inputs.p", "none"},
+		{"unparsed", "${{ github.actor == 'Alice' }} ${{ \" }}", "inputs.p", "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := "      - run: claude -p hi\n        if: " + strconv.Quote(tc.cond) + "\n"
+			const with = "        with:\n          p: "
+			action := "runs:\n  using: composite\n  steps:\n" + step
+			called := "on: workflow_call\njobs:\n  run:\n    if: " + strconv.Quote(tc.cond) + "\n    steps:\n      - run: claude -p hi\n"
+			wf := "on: issue_comment\njobs:\n  a:\n    steps:\n      - uses: ./act\n" + with + strconv.Quote(tc.value) +
+				"\n  b:\n    uses: ./.github/workflows/agent.yml\n    with:\n      p: " + strconv.Quote(tc.value) + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, map[string]string{"act/action.yml": action, ".github/workflows/agent.yml": called}), KindStep)
+			if len(steps) != 3 {
+				t.Fatalf("got %d steps, want 3", len(steps))
+			}
+			for i, n := range steps[1:] {
+				if d := cmp.Diff(strconv.Quote(tc.want), shown(n, "access_gate")); d != "" {
+					t.Errorf("step %d access_gate (-want +got):\n%s", i, d)
+				}
+			}
+		})
+	}
+}
+
+// TestStepInputBindingCapped: input values that multiply beyond the file
+// size limit leave the caller Unknown.
+func TestStepInputBindingCapped(t *testing.T) {
+	value := strings.Repeat("a", MaxFileBytes/8)
+	wf := "on: push\njobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          p: " + value +
+		"\n  b:\n    uses: ./.github/workflows/agent.yml\n    with:\n      p: " + value + "\n"
+	run := "- run: echo" + strings.Repeat(" ${{ inputs.p }}", 9) + "\n"
+	p := stepNodes(t, workflowPath, wf, map[string]string{
+		"act/action.yml":              "runs:\n  using: composite\n  steps:\n    " + run,
+		".github/workflows/agent.yml": "on: workflow_call\njobs:\n  run:\n    steps:\n      " + run,
+	})
+	steps := nodesOf(p, KindStep)
+	if len(steps) != 1 {
+		t.Fatalf("got %d steps, want the caller only", len(steps))
+	}
+	if v := nodeField(steps[0], "composite_expanded"); v.UnknownReason() != "expansion_limit" {
+		t.Errorf("composite_expanded = %s (%s), want unknown expansion_limit", show(v), v.UnknownReason())
+	}
+	for _, n := range nodesOf(p, KindJob) {
+		if g := shown(n, "agent_steps"); g != "unknown" {
+			t.Errorf("job %s agent_steps = %s, want unknown", shown(n, "id"), g)
+		}
+	}
+}
+
+// TestStepExpandedEnv: a step of a composite action has the calling step's
+// env and a step of a reusable workflow that of its workflow and job; its
+// own variables win.
+func TestStepExpandedEnv(t *testing.T) {
+	const wf = `on: issue_comment
+jobs:
+  a:
+    steps:
+      - uses: ./act
+        env:
+          BODY: ${{ github.event.comment.body }}
+          MODE: outer
+      - uses: ./act
+        env: ${{ fromJSON(github.event.comment.body) }}
+  b:
+    uses: ./.github/workflows/agent.yml
+    with:
+      body: ${{ github.event.comment.body }}
+`
+	const action = `runs:
+  using: composite
+  steps:
+    - run: claude -p "$BODY"
+      env:
+        MODE: inner
+`
+	const called = `on: workflow_call
+env:
+  A: workflow
+  B: workflow
+jobs:
+  run:
+    env:
+      B: job
+      BODY: ${{ inputs.body }}
+    steps:
+      - run: claude -p "$BODY"
+`
+	p := stepNodes(t, workflowPath, wf, map[string]string{"act/action.yml": action, ".github/workflows/agent.yml": called})
+	var got []string
+	for _, n := range nodesOf(p, KindStep) {
+		if shown(n, "is_agent") == "true" {
+			got = append(got, shown(n, "env"))
+		}
+	}
+	want := []string{
+		`{"BODY":"${{ github.event.comment.body }}","MODE":"inner"}`,
+		`unknown`,
+		`{"A":"workflow","B":"job","BODY":"${{ github.event.comment.body }}"}`,
+	}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("env of the agent steps (-want +got):\n%s", d)
+	}
+}

@@ -65,6 +65,7 @@ func TestScanCoreGate(t *testing.T) {
 				if err != nil || !strings.Contains(string(out), "fuzz smoke passed") {
 					t.Fatalf("valid driver rejected: %v\n%s", err, out)
 				}
+				checkFuzzLogs(t, dir)
 			} else if err == nil {
 				t.Fatalf("broken driver %s accepted\n%s", scenario, out)
 			} else if scenario == "missing-fuzz-package" && !strings.Contains(string(out), "fuzz packages lack ./pkg/classify") {
@@ -73,6 +74,23 @@ func TestScanCoreGate(t *testing.T) {
 				t.Fatalf("too few fuzz targets refused for another reason\n%s", out)
 			}
 		})
+	}
+}
+
+// checkFuzzLogs checks that the detail log of every fuzz target is kept, also
+// for two targets with one name in different packages.
+func checkFuzzLogs(t *testing.T, dir string) {
+	t.Helper()
+	for _, pkg := range []string{"parse", "secrets"} {
+		name := "scan-core-fuzz-example.test_" + pkg + "-FuzzParse.log"
+		data, err := os.ReadFile(filepath.Join(dir, ".cache", name))
+		if err != nil {
+			t.Errorf("the log of a fuzz target is not kept: %v", err)
+			continue
+		}
+		if want := "fuzzing example.test/" + pkg + "\n"; !strings.Contains(string(data), want) {
+			t.Errorf("%s does not hold %q:\n%s", name, want, data)
+		}
 	}
 }
 
@@ -104,6 +122,8 @@ case " $* " in
     exit 0 ;;
   *" -fuzz "*)
     [ "$mode" != fuzz-failed ] || exit 1
+    for pkg in "$@"; do :; done
+    echo "fuzzing $pkg"
     case " $* " in *" -fuzztime 30s "*) ;; *) echo "fuzztime is not 30s: $*"; exit 3 ;; esac
     if [ "$mode" = no-fuzz-match ]; then
       echo 'testing: warning: no fuzz tests to fuzz'

@@ -36,7 +36,8 @@ type mcpClientCase struct {
 	files []mcpClientFile
 }
 
-// mcpClientCases are the six client rows of §8.1 (acceptance criterion 1).
+// mcpClientCases are the client rows of §8.1; the plugin .mcp.json of the
+// Claude Code row is a case of its own.
 func mcpClientCases() []mcpClientCase {
 	return []mcpClientCase{
 		{"claude-code", []mcpClientFile{
@@ -44,6 +45,9 @@ func mcpClientCases() []mcpClientCase {
 			{"dot-claude.json", "~/.claude.json", "claude-code", "json", model.ScopeUser},
 			{"managed-mcp.json", "/etc/claude-code/managed-mcp.json", "claude-code", "json", model.ScopeManaged},
 			{"plugin-mcp.json", "~/.claude/plugins/acme-tools/.mcp.json", "claude-code", "json", model.ScopeUser},
+		}},
+		{"claude-code-plugin", []mcpClientFile{
+			{"plugin-mcp.json", "~/.claude/plugins/cache/acme/tools/1.0.0/.mcp.json", "claude-code", "json", model.ScopeUser},
 		}},
 		{"cursor", []mcpClientFile{
 			{"project-mcp.json", ".cursor/mcp.json", "cursor", "json", model.ScopeProject},
@@ -522,6 +526,131 @@ func TestModelMCPFileFailClosed(t *testing.T) {
 				t.Errorf("unparsed = %v", p.Unparsed)
 			}
 		})
+	}
+}
+
+// TestModelMCPBadEntryKeepsOthers: an entry that is not an object yields no
+// node, one parse_error and one unparsed record for the file, and the other
+// entries keep their nodes and their launch identity. A repeated name whose
+// last value is not an object does not fall back to the earlier one.
+func TestModelMCPBadEntryKeepsOthers(t *testing.T) {
+	t.Parallel()
+	codex := mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}
+	claude := mcpClientFile{path: "~/.claude.json", client: "claude-code", format: "json", scope: model.ScopeUser}
+	vscode := mcpClientFile{path: ".vscode/mcp.json", client: "vscode", format: "jsonc", scope: model.ScopeProject}
+	for _, c := range []struct {
+		name, src string
+		f         mcpClientFile
+		want      []string
+		diags     int
+	}{
+		{"between two", `{"mcpServers": {"a": {"command": "x"}, "b": 1, "c": {"command": "y"}}}`, projectMCP(), []string{"a", "c"}, 1},
+		{"two bad", `{"mcpServers": {"a": [], "b": null, "c": {"command": "y"}}}`, projectMCP(), []string{"c"}, 2},
+		{"repeated name", `{"mcpServers": {"a": {"command": "x"}, "a": 1, "c": {"command": "y"}}}`, projectMCP(), []string{"c"}, 1},
+		{"codex", "[mcp_servers]\na = 1\n[mcp_servers.c]\ncommand = \"y\"", codex, []string{"c"}, 1},
+		{"vscode", `{"servers": {"a": "x", "c": {"command": "y"}}}`, vscode, []string{"c"}, 1},
+		{"claude.json", `{"mcpServers": {"a": {"command": "x"}}, "projects": {"/w": {"mcpServers": {"b": 1, "c": {"command": "y"}}}}}`, claude, []string{"a", "c"}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			for producer, p := range map[string]Produced{"ModelMCPFile": produceMCPFile(c.f, []byte(c.src)), "ModelMCPServers": produceServers(c.f, c.src)} {
+				var got []string
+				for _, n := range p.Nodes {
+					got = append(got, strAt(t, n, "/name"))
+					if id := strAt(t, n, "/launch_id"); !strings.HasPrefix(id, "sl1:") {
+						t.Errorf("%s: launch_id = %q, want an sl1: id", producer, id)
+					}
+				}
+				if diff := cmp.Diff(c.want, got); diff != "" {
+					t.Errorf("%s: nodes (-want +got):\n%s", producer, diff)
+				}
+				diags := slices.DeleteFunc(slices.Clone(p.Diagnostics), func(d Diagnostic) bool { return d.Code == CodeDuplicateKey })
+				if len(diags) != c.diags {
+					t.Errorf("%s: diagnostics %v, want %d", producer, diags, c.diags)
+				}
+				for _, d := range diags {
+					if d.Code != CodeParseError || d.Line == 0 || (c.f.path == claude.path && d.Key != "") {
+						t.Errorf("%s: diagnostic %+v, want a parse_error with a line and, for ~/.claude.json, no key", producer, d)
+					}
+				}
+				if len(p.Unparsed) != 1 || !reflect.DeepEqual(p.Unparsed[0].Kinds, []string{KindMCPServer}) {
+					t.Errorf("%s: unparsed = %v, want one mcp_server record", producer, p.Unparsed)
+				}
+			}
+		})
+	}
+}
+
+// TestModelMCPReferenceDefault: a literal default of ${VAR:-default} is
+// checked as a value of its own: a secret default is a probe, and any other
+// default stays readable in the reference.
+func TestModelMCPReferenceDefault(t *testing.T) {
+	t.Parallel()
+	copilot := mcpClientFile{path: ".github/mcp.json", client: "copilot", format: "json", scope: model.ScopeProject}
+	for _, c := range []struct {
+		name, value string
+		secret      bool
+	}{
+		{"no default", "${TOKEN}", false},
+		{"plain default", "${TOKEN:-none}", false},
+		{"secret default", "${TOKEN:-" + syntheticSecret + "}", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			n := oneServer(t, copilot, "s", `{"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "`+c.value+`"}}`)
+			v := resolveOne(t, n, "/headers/Authorization")
+			if _, ok := v.Secret(); ok != c.secret {
+				t.Fatalf("secret probe %v, want %v", ok, c.secret)
+			}
+			if s, _ := v.Str(); !c.secret && s != c.value {
+				t.Errorf("value = %q, want %q", s, c.value)
+			}
+			if b, err := n.Root().MarshalJSON(); err != nil || bytes.Contains(b, []byte(syntheticSecret)) {
+				t.Errorf("rendered node holds the secret default (error %v)", err)
+			}
+		})
+	}
+}
+
+// addMCPClientSeeds adds the client fixtures and two malformed files to the corpus
+// of FuzzModelHooks, which also runs checkMCPProducers.
+func addMCPClientSeeds(f *testing.F) {
+	f.Helper()
+	for _, c := range mcpClientCases() {
+		for _, cf := range c.files {
+			data, err := os.ReadFile(filepath.Join(mcpClientsDir, c.name, cf.src))
+			if err != nil {
+				f.Fatalf("read fixture: %v", err)
+			}
+			f.Add(expandSecretTemplates(f, data))
+		}
+	}
+	f.Add([]byte(`{"mcpServers": {"a": 1, "a": {"command": "x"}, "b": {"command": 1, "args": {}}}}`))
+	f.Add([]byte("mcp_servers = { a = 1, b = { command = \"x\", env_vars = [1] } }"))
+}
+
+// checkMCPProducers: any content, read as each client format, does not panic;
+// a parse_error always comes with an Unparsed record, so that a rule cannot
+// report no match on what was not read; and ModelMCPServers yields the same
+// number of nodes as ModelMCPFile.
+func checkMCPProducers(t *testing.T, data []byte) {
+	t.Helper()
+	for _, cf := range []mcpClientFile{
+		{path: ".mcp.json", client: "claude-code", format: "json", scope: model.ScopeProject},
+		{path: "~/.claude.json", client: "claude-code", format: "json", scope: model.ScopeUser},
+		{path: ".cursor/mcp.json", client: "cursor", format: "json", scope: model.ScopeProject},
+		{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser},
+		{path: ".github/mcp.json", client: "copilot", format: "json", scope: model.ScopeProject},
+		{path: ".vscode/mcp.json", client: "vscode", format: "jsonc", scope: model.ScopeProject},
+	} {
+		p := produceMCPFile(cf, data)
+		failed := slices.ContainsFunc(p.Diagnostics, func(d Diagnostic) bool { return d.Code == CodeParseError })
+		if failed && len(p.Unparsed) != 1 {
+			t.Fatalf("%s: a parse_error with %d unparsed records", cf.path, len(p.Unparsed))
+		}
+		if s := produceServers(cf, string(data)); len(s.Nodes) != len(p.Nodes) {
+			t.Fatalf("%s: ModelMCPServers yields %d nodes, ModelMCPFile %d", cf.path, len(s.Nodes), len(p.Nodes))
+		}
 	}
 }
 

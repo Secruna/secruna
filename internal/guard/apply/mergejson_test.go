@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -266,6 +267,9 @@ func TestMergeWeakerScalarConflict(t *testing.T) {
 func TestMergeScalarRules(t *testing.T) {
 	t.Parallel()
 	version := []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}}
+	// "disable" is the only documented value of the bypass lock, so any other
+	// value, however strict it reads, is a conflict.
+	bypass := []Element{{Path: []string{"permissions", "disableBypassPermissionsMode"}, Value: json.RawMessage(`"disable"`)}}
 	tests := []struct {
 		name      string
 		in        string
@@ -279,6 +283,11 @@ func TestMergeScalarRules(t *testing.T) {
 		{"older is weaker", `{"requiredMinimumVersion": "2.0.9"}`, version, 0, 1},
 		{"unparsable is a conflict", `{"requiredMinimumVersion": "latest"}`, version, 0, 1},
 		{"wrong type is a conflict", `{"requiredMinimumVersion": 3}`, version, 0, 1},
+		{"bypass lock equal is left", `{"permissions": {"disableBypassPermissionsMode": "disable"}}`, bypass, 0, 0},
+		{"bypass lock in another case is a conflict", `{"permissions": {"disableBypassPermissionsMode": "DISABLE"}}`, bypass, 0, 1},
+		{"bypass lock with an unknown word is a conflict", `{"permissions": {"disableBypassPermissionsMode": "always"}}`, bypass, 0, 1},
+		{"bypass lock as a boolean is a conflict", `{"permissions": {"disableBypassPermissionsMode": true}}`, bypass, 0, 1},
+		{"bypass lock null is a conflict", `{"permissions": {"disableBypassPermissionsMode": null}}`, bypass, 0, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -567,6 +576,131 @@ func TestMergeReapplyLeavesUserAdditionsUnclaimed(t *testing.T) {
 	}
 	if guardGroups(t, second.Data, "PreToolUse") != 1 || bytes.Contains(second.Data, []byte(binA)) {
 		t.Errorf("registration not replaced:\n%s", second.Data)
+	}
+}
+
+// TestMergeKeepsUserCopyOfOwnedElement re-applies and removes after the user
+// added an exact copy of a string Guard owns: one record covers one element, so
+// Guard's goes and the copy stays the user's.
+func TestMergeKeepsUserCopyOfOwnedElement(t *testing.T) {
+	t.Parallel()
+	deny := []Element{{Path: []string{"permissions", "deny"}, Value: json.RawMessage(`["Read(./a)","Read(./b)"]`), Append: true}}
+	first, err := MergeJSON(t.Context(), userSettings, []byte(`{"permissions": {"deny": ["Bash(rm:*)"]}}`), deny, nil)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	edited := bytes.Replace(first.Data, []byte(`"Read(./b)"`), []byte("\"Read(./b)\",\n    // mine\n    \"Read(./a)\""), 1)
+	if bytes.Equal(edited, first.Data) {
+		t.Fatal("the edit did not apply")
+	}
+	prior := slices.Clone(first.Owned)
+	second, err := MergeJSON(t.Context(), userSettings, edited, deny, prior)
+	if err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	if diff := cmp.Diff(first.Owned, prior); diff != "" {
+		t.Errorf("the caller's records changed (-want +got):\n%s", diff)
+	}
+	want := []Owned{{Pointer: "/permissions/deny", Kind: "array_element", ValueSHA256: hexSum(t, `"Read(./b)"`), Prior: "present"}}
+	if diff := cmp.Diff(want, second.Owned); diff != "" {
+		t.Errorf("owned (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]Report{{Pointer: "/permissions/deny", Value: json.RawMessage(`"Read(./a)"`)}}, second.Present); diff != "" {
+		t.Errorf("present (-want +got):\n%s", diff)
+	}
+	for name, f := range map[string]struct {
+		data  []byte
+		owned []Owned
+	}{"after the edit": {edited, first.Owned}, "after the re-apply": {second.Data, second.Owned}} {
+		left, err := stripOwned(t.Context(), File{Path: userSettings, Strategy: "merge_json", Owned: f.owned}, f.data)
+		if err != nil {
+			t.Fatalf("remove %s: %v", name, err)
+		}
+		if got, want := string(standardJSON(t, left)), `{"permissions":{"deny":["Bash(rm:*)","Read(./a)"]}}`; got != want {
+			t.Errorf("remove %s left %s, want %s", name, got, want)
+		}
+		if !bytes.Contains(left, []byte("// mine\n    \"Read(./a)\"")) {
+			t.Errorf("remove %s took the user's copy:\n%s", name, left)
+		}
+	}
+}
+
+// TestMergeReplacesCursorEntries recognises a Cursor registration by the
+// marker, without a prior record: it is replaced and the user's entry stays.
+func TestMergeReplacesCursorEntries(t *testing.T) {
+	t.Parallel()
+	const user = `{"command": "./hooks/audit.sh", "timeout": 5}`
+	plan := func(bin string) []Element {
+		return []Element{{Path: []string{"hooks", "preToolUse"}, Append: true, Value: json.RawMessage(
+			`[{"command":"` + bin + ` guard hook --client cursor --event preToolUse","timeout":120,"failClosed":true}]`)}}
+	}
+	in := []byte(`{"version": 1, "hooks": {"preToolUse": [` + user + `]}}` + "\n")
+	first, err := MergeJSON(t.Context(), "hooks.json", in, plan(binA), nil)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	second, err := MergeJSON(t.Context(), "hooks.json", first.Data, plan(binB), nil)
+	if err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	fresh, err := MergeJSON(t.Context(), "hooks.json", in, plan(binB), nil)
+	if err != nil {
+		t.Fatalf("fresh apply: %v", err)
+	}
+	if diff := cmp.Diff(string(fresh.Data), string(second.Data)); diff != "" {
+		t.Errorf("re-apply differs from a fresh apply (-want +got):\n%s", diff)
+	}
+	if !bytes.Contains(second.Data, []byte(user)) {
+		t.Errorf("the user's entry changed:\n%s", second.Data)
+	}
+}
+
+// TestMergeMixedLineEndings inserts with the line ending used where the value
+// goes, not with one that occurs elsewhere in the file.
+func TestMergeMixedLineEndings(t *testing.T) {
+	t.Parallel()
+	deny := []Element{{Path: []string{"deny"}, Value: json.RawMessage(`["b"]`), Append: true}}
+	for _, tt := range []struct{ name, in, want string }{
+		{"LF around, CRLF later", "{\n  \"deny\": [\n    \"a\"\n  ],\n  \"x\": 1\r\n}\r\n", "{\n  \"deny\": [\n    \"a\",\n    \"b\"\n  ],\n  \"x\": 1\r\n}\r\n"},
+		{"CRLF around, LF earlier", "{\n  \"x\": 1,\r\n  \"deny\": [\r\n    \"a\"\r\n  ]\n}\n", "{\n  \"x\": 1,\r\n  \"deny\": [\r\n    \"a\",\r\n    \"b\"\r\n  ]\n}\n"},
+		{"first line, CRLF follows", "{\"deny\": [\"a\"]}\r\n", "{\"deny\": [\"a\",\r\n  \"b\"]}\r\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := MergeJSON(t.Context(), userSettings, []byte(tt.in), deny, nil)
+			if err != nil {
+				t.Fatalf("MergeJSON: %v", err)
+			}
+			if string(got.Data) != tt.want {
+				t.Errorf("got %q, want %q", got.Data, tt.want)
+			}
+		})
+	}
+}
+
+// BenchmarkMergeJSON re-applies 100 deny strings to a settings file of about
+// 64 KiB: every edit parses the file again.
+func BenchmarkMergeJSON(b *testing.B) {
+	var in, deny []string
+	for i := range 1500 {
+		in = append(in, fmt.Sprintf(`"Bash(tool-%04d --with --some --arguments:*)"`, i))
+	}
+	for i := range 100 {
+		deny = append(deny, fmt.Sprintf(`"Read(./guard-%03d/**)"`, i))
+	}
+	elems := append(testPlan(b, binA), Element{
+		Path: []string{"permissions", "ask"}, Value: json.RawMessage("[" + strings.Join(deny, ",") + "]"), Append: true,
+	})
+	data := []byte("{\n  \"permissions\": {\n    \"allow\": [\n      " + strings.Join(in, ",\n      ") + "\n    ]\n  }\n}\n")
+	first, err := MergeJSON(b.Context(), userSettings, data, elems, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(first.Data)))
+	for b.Loop() {
+		if _, err := MergeJSON(b.Context(), userSettings, first.Data, elems, first.Owned); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
