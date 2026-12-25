@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/secruna/secruna/internal/cli"
@@ -115,8 +116,11 @@ func TestGuardPauseInteractive(t *testing.T) {
 	if len(shown) == 0 || strings.Contains(stdout+stderr, shown[len(shown)-1]) {
 		t.Fatalf("the typed code was not printed to the terminal only: terminal %q, stdout %q", term.out.String(), stdout)
 	}
-	if !strings.Contains(stdout, "2026-11-20T09:15:00Z") {
-		t.Fatalf("stdout does not name the end of the pause:\n%s", stdout)
+	// TestPipelineFollowsPauseStore backs both parts of the second sentence through the hook.
+	const message = "Guard is paused for interactive sessions until 2026-11-20T09:15:00Z. " +
+		"Built-in rules stay enforced; unattended sessions ignore the pause.\n"
+	if stdout != message {
+		t.Fatalf("stdout = %q, want %q", stdout, message)
 	}
 	log := events(t, f.store.Home)
 	if !strings.Contains(log, `"type":"guard.paused"`) || !strings.Contains(log, `"reason":"bootstrap script"`) {
@@ -220,6 +224,56 @@ func TestGuardCommandsWithoutTerminal(t *testing.T) {
 	var out bytes.Buffer
 	if code := cli.RunGuardCommand(t.Context(), nil, []string{"pause", "--forever"}, &out, &out); code != cli.ExitUsage {
 		t.Fatalf("unknown flag: exit %d", code)
+	}
+}
+
+// silentTerm is a controlling terminal on which nobody types: Read ends when it is closed.
+type silentTerm struct{ closed chan struct{} }
+
+func (s *silentTerm) Write(p []byte) (int, error) { return len(p), nil }
+func (s *silentTerm) Read([]byte) (int, error)    { <-s.closed; return 0, io.EOF }
+func (s *silentTerm) Close() error                { close(s.closed); return nil }
+
+// TestGuardPauseCodeTimeout: a code that is not typed within 60 seconds refuses the pause
+// (guard-runtime §10.2); the bubble's clock measures the wait.
+func TestGuardPauseCodeTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newPauseFixture(t, "")
+		in := person("")
+		in.Open = func() (io.ReadWriteCloser, error) { return &silentTerm{closed: make(chan struct{})}, nil }
+		start := time.Now()
+		code, _, stderr := f.run(t, in)
+		if code != cli.ExitUsage || !strings.Contains(stderr, "within 60 seconds") {
+			t.Fatalf("exit %d, stderr %q; want 2 and the time limit", code, stderr)
+		}
+		if waited := time.Since(start); waited != 60*time.Second {
+			t.Fatalf("waited %s for the code, want 60s", waited)
+		}
+		if f.paused(t) {
+			t.Fatal("paused without the typed code")
+		}
+	})
+}
+
+// TestGuardPauseEndUnrecorded: when --end ends the pause but cannot record its end, the command
+// fails and says that the pause is over.
+func TestGuardPauseEndUnrecorded(t *testing.T) {
+	t.Parallel()
+	f := newPauseFixture(t, "")
+	if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK {
+		t.Fatalf("pause: exit %d %s", code, stderr)
+	}
+	if err := os.MkdirAll(filepath.Join(f.store.Home, "state", "pause-ended.json", "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.opts = cli.GuardPauseOptions{End: true, SystemPath: f.opts.SystemPath}
+	code, _, stderr := f.run(t, typist(&codeTerm{}))
+	if code != cli.ExitInternal || !strings.Contains(stderr, "the pause ended, but") {
+		t.Fatalf("--end: exit %d, stderr %q; want an internal error that names the end", code, stderr)
+	}
+	if f.paused(t) {
+		t.Fatal("still paused")
 	}
 }
 

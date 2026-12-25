@@ -82,6 +82,8 @@ func guardPause(ctx context.Context, opts guardPauseOptions, caller tty.Inputs, 
 	if opts.End {
 		ended, err := store.End(ctx)
 		switch {
+		case err != nil && ended:
+			return say(stderr, ExitInternal, "secruna guard pause: the pause ended, but its end could not be fully recorded.")
 		case err != nil:
 			return say(stderr, ExitInternal, "secruna guard pause: the pause state could not be updated.")
 		case !ended:
@@ -109,7 +111,7 @@ func guardPause(ctx context.Context, opts guardPauseOptions, caller tty.Inputs, 
 		return say(stderr, ExitUsage, "Pausing is not allowed by policy (allow_pause: false).")
 	}
 	if !confirmCode(ctx, term, opts.Rand) {
-		return say(stderr, ExitUsage, "Not paused: the typed code does not match.")
+		return say(stderr, ExitUsage, "Not paused: the code was not typed correctly within 60 seconds.")
 	}
 	p, err := store.Start(ctx, d, opts.Reason, set)
 	switch {

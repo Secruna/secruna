@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -416,7 +417,108 @@ func TestPauseLoggedBeforeWritten(t *testing.T) {
 	}
 }
 
-// TestPauseStateFilesProtected: state/pause-ended.json, on which pause_cooldown depends, and
+// TestPauseStartExcludesConcurrentStart: a Start that runs while another one is between its
+// checks and its write is refused and logs nothing, so two concurrent pauses never both succeed.
+// The bubble's clock carries the back-off of the lock.
+func TestPauseStartExcludesConcurrentStart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, _, events := newPauseStore(t)
+		second := first
+		record := first.Log
+		var secondErr error
+		first.Log = func(ctx context.Context, typ string, p state.Pause, endedBy string) error {
+			_, secondErr = second.Start(ctx, 30*time.Minute, "second", allowed())
+			return record(ctx, typ, p, endedBy)
+		}
+		if _, err := first.Start(t.Context(), 15*time.Minute, "first", allowed()); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(secondErr, state.ErrPauseStore) {
+			t.Fatalf("concurrent Start = %v, want ErrPauseStore", secondErr)
+		}
+		if diff := cmp.Diff([]pauseEvent{{state.EventPaused, ""}}, *events); diff != "" {
+			t.Fatalf("events (-want +got):\n%s", diff)
+		}
+		p, ok, err := second.Active(t.Context())
+		if err != nil || !ok || p.Reason != "first" {
+			t.Fatalf("pause in force = %+v, %v, %v; want the first", p, ok, err)
+		}
+	})
+}
+
+// blockEnded makes state/pause-ended.json unwritable and returns the function that undoes it.
+func blockEnded(t *testing.T, home string) func() {
+	t.Helper()
+	dir := filepath.Join(home, "state", "pause-ended.json")
+	if err := os.MkdirAll(filepath.Join(dir, "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestPauseExpiryKeepsCooldownRecord: when the end of an expired pause cannot be recorded, the
+// pause is not in force and its file stays, so that a later process records the end, logs
+// guard.resumed once and the cooldown holds.
+func TestPauseExpiryKeepsCooldownRecord(t *testing.T) {
+	t.Parallel()
+	cool := state.PauseSettings{AllowPause: true, PauseCooldown: true}
+	s, c, events := newPauseStore(t)
+	if _, err := s.Start(t.Context(), 15*time.Minute, "one", cool); err != nil {
+		t.Fatal(err)
+	}
+	unblock := blockEnded(t, s.Home)
+	c.now = pauseAt(16 * time.Minute)
+	if _, ok, err := s.Active(t.Context()); ok || !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("Active = %v, %v; want no pause and ErrPauseStore", ok, err)
+	}
+	if _, err := s.Start(t.Context(), time.Minute, "two", allowed()); !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("Start over an unrecorded end = %v, want ErrPauseStore", err)
+	}
+	unblock()
+	if _, err := s.Start(t.Context(), time.Minute, "two", cool); !errors.Is(err, state.ErrPauseCooldown) {
+		t.Fatalf("Start in the cooldown = %v, want ErrPauseCooldown", err)
+	}
+	if active(t, s) {
+		t.Fatal("expired pause active")
+	}
+	if diff := cmp.Diff([]pauseEvent{{state.EventPaused, ""}, {state.EventResumed, state.EndedByExpiry}}, *events); diff != "" {
+		t.Fatalf("events (-want +got):\n%s", diff)
+	}
+}
+
+// TestPauseEndWithoutCooldownRecord: End restores enforcement and logs guard.resumed even when
+// the cooldown record cannot be written; it reports the error, and while the record stays
+// unreadable pause_cooldown refuses a new pause.
+func TestPauseEndWithoutCooldownRecord(t *testing.T) {
+	t.Parallel()
+	cool := state.PauseSettings{AllowPause: true, PauseCooldown: true}
+	s, c, events := newPauseStore(t)
+	if _, err := s.Start(t.Context(), 15*time.Minute, "one", cool); err != nil {
+		t.Fatal(err)
+	}
+	blockEnded(t, s.Home)
+	c.now = pauseAt(5 * time.Minute)
+	if ended, err := s.End(t.Context()); !ended || !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("End = %v, %v; want true and ErrPauseStore", ended, err)
+	}
+	if active(t, s) {
+		t.Fatal("still paused after End")
+	}
+	if diff := cmp.Diff([]pauseEvent{{state.EventPaused, ""}, {state.EventResumed, state.EndedByCommand}}, *events); diff != "" {
+		t.Fatalf("events (-want +got):\n%s", diff)
+	}
+	if _, err := s.Start(t.Context(), time.Minute, "two", cool); !errors.Is(err, state.ErrPauseStore) {
+		t.Fatalf("Start with an unreadable cooldown record = %v, want ErrPauseStore", err)
+	}
+}
+
+// TestPauseStateFilesProtected:state/pause-ended.json, on which pause_cooldown depends, and
 // state/exceptions.lock lie inside the Guard home, which the protected set of the built-in rule
 // guard-files-write covers as a whole, so an agent cannot delete them to skip the cooldown.
 func TestPauseStateFilesProtected(t *testing.T) {
