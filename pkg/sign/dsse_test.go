@@ -897,7 +897,8 @@ func TestEnvelopeFormat(t *testing.T) {
 }
 
 // FuzzEnvelope: ParseEnvelope and Verify do not panic, an error comes with no envelope and no payload, and an
-// accepted envelope names a key of the key set.
+// accepted envelope names the feed key. The time is after revoked_at of the revoked key, whose signature the seeds
+// hold, so a Verify that ignores the revocation fails on the seeds.
 func FuzzEnvelope(f *testing.F) {
 	for _, v := range buildVectorsForFuzz(f) {
 		f.Add([]byte(v))
@@ -922,7 +923,7 @@ func FuzzEnvelope(f *testing.F) {
 		if err != nil && (payload != nil || keyID != "") {
 			t.Fatal("Verify returned a payload or a key id with an error")
 		}
-		if err == nil && keyID != feedKeyID && keyID != revokedKeyID {
+		if err == nil && keyID != feedKeyID {
 			t.Fatalf("Verify accepted a signature under key id %q", keyID)
 		}
 	})

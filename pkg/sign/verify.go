@@ -206,6 +206,10 @@ func (ks *KeySet) find(id string) *key {
 // In every other case Verify returns no payload, no key id and an error that wraps the reason of every
 // signature. The time is the caller's: the package never reads the clock. Verify compares the payload
 // type against the key purpose and does not parse the payload.
+//
+// Revocation is judged at that time too. When the time comes from the payload, the signer chose it, and the holder
+// of a revoked key can backdate a document to before revoked_at. A caller for which a revocation ends all trust in
+// the key must refuse its signatures whatever the time, as FeedKeys.Verify and VerifyRotation do.
 func Verify(env *Envelope, ks *KeySet, purpose Purpose, at time.Time) (payload []byte, keyID string, err error) {
 	if env == nil || len(env.signatures) == 0 {
 		return nil, "", ErrNoSignatures
