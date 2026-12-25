@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -110,7 +109,7 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 			case evidenceUnverifiable:
 				*code = ExitInternal // exit code 3: the anchor could not be compared
 			default: // failed, self-consistent and every status added later
-				*code = ExitFindings
+				*code = ExitVerifyFailed
 			}
 
 			return nil
@@ -141,9 +140,9 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 		return evidenceResult{}, auditInputError("the pack directory cannot be read")
 	}
 
-	rawManifest, err := readBounded(filepath.Join(dir, auditManifestFile), sign.MaxEnvelopeBytes)
+	rawManifest, err := readExportFile(dir, auditManifestFile, sign.MaxEnvelopeBytes)
 	if err != nil {
-		return evidenceResult{}, auditInputError("the pack has no readable " + auditManifestFile)
+		return evidenceResult{}, auditInputError("the pack has no " + auditManifestFile + " that is a readable regular file")
 	}
 
 	var rawAnchor []byte
@@ -178,9 +177,9 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 	res := evidenceResult{status: auditOK, state: m.State, headSeq: m.Chain.HeadSeq, headHash: m.Chain.HeadHash, keyID: keyID, keySetSource: source}
 
 	for _, file := range m.Files {
-		ok, err := fileMatches(filepath.Join(dir, file.Name), file)
+		ok, err := fileMatches(dir, file)
 		if err != nil {
-			return evidenceResult{}, auditInputError("a file of the pack cannot be read")
+			return evidenceResult{}, auditInputError("a file of the pack cannot be read or is not a regular file")
 		}
 
 		if !ok {

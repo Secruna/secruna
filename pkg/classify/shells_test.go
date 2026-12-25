@@ -25,6 +25,35 @@ func classifyCmd(t *testing.T, cmd string) Result {
 	return tb.ClassifyCommand(cmd)
 }
 
+// Shell option values do not hide a later literal -c body (§6.4).
+func TestShellOptionValues(t *testing.T) {
+	t.Parallel()
+	for _, options := range []string{"-O extglob", "+O extglob", "-lO extglob", "-o errexit", "+o errexit", "--rcfile acme", "--init-file acme"} {
+		runClassCases(t, []classCase{
+			{"bash " + options + " -c 'git push'", ClassPublish, a("indirection", "network")},
+			{"bash " + options + " script.sh", ClassUnknown, a("indirection")},
+		})
+	}
+}
+
+// Only a here-document currently connected to fd 0 supplies code (§6.4).
+func TestShellStdinDescriptors(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{"bash <<'A' 3<<'B'\ngit push\nA\necho hi\nB", ClassPublish, a("indirection", "install", "network")},
+		{"bash 3<<'A' 0<<'B'\necho hi\nA\ngit push\nB", ClassPublish, a("indirection", "install", "network")},
+		{"bash 3<<'A'\ngit push\nA", ClassUnknown, a("indirection", "install")},
+		{"bash <<'A' < input.sh\ngit push\nA", ClassUnknown, a("indirection", "install")},
+		{"bash <<'A' > output.txt\ngit push\nA", ClassPublish, a("indirection", "install", "network")},
+		{"bash <<'A' <<'B'\ngit push\nA\necho hi\nB", ClassUnknown, a("indirection", "install")},
+		{`bash 0<<<'git push' 3<<<'echo hi'`, ClassPublish, a("indirection", "install", "network")},
+		{`bash 3<<<'git push'`, ClassUnknown, a("indirection", "install")},
+		{"python3 <<'A' 3<<'B'\nimport socket\nA\nprint(1)\nB", ClassUnknown, a("indirection", "network")},
+		{"python3 3<<'A'\nimport socket\nA", ClassUnknown, a("indirection")},
+		{"python3 <<'A' < input.py\nimport socket\nA", ClassUnknown, a("indirection")},
+	})
+}
+
 func runClassCases(t *testing.T, cases []classCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -262,6 +291,17 @@ func TestFunctionCallNeverHidesAProgram(t *testing.T) {
 		{`eval 'mytool() { echo hi; }'; mytool`, false, ClassUnknown, a("indirection")},
 		{`mytool() { echo hi; }; sh -c mytool`, false, ClassUnknown, a("indirection")},
 		{`mytool() { echo hi; }; unset -f mytool; mytool`, false, ClassUnknown, nil},
+		// A block or a timed statement at the top level runs in this shell.
+		{`{ mytool() { echo hi; }; }; mytool`, true, ClassRead, nil},
+		{`{ mytool() { echo hi; }; mytool; }`, true, ClassRead, nil},
+		{`{ { mytool() { git push; }; }; }; mytool`, true, ClassPublish, a("network")},
+		{`time mytool() { echo hi; }; mytool`, true, ClassRead, nil},
+		{`time { mytool() { echo hi; }; }; mytool`, true, ClassRead, nil},
+		{`{ mytool() { echo hi; }; } & mytool`, false, ClassUnknown, nil},
+		{`{ mytool() { echo hi; }; } < in.txt; mytool`, false, ClassUnknown, nil},
+		{`{ mytool() { echo hi; }; } | cat; mytool`, false, ClassUnknown, nil},
+		{`{ true && mytool() { echo hi; }; }; mytool`, false, ClassUnknown, nil},
+		{`{ mytool() { echo hi; }; unset -f mytool; }; mytool`, false, ClassUnknown, nil},
 	}
 	for _, tc := range tests {
 		r := classifyCmd(t, tc.cmd)
@@ -336,4 +376,92 @@ func TestClassifyDepthLimit(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestLocalPathIsNotTheKnownProgram: a program word that is a path outside the
+// system program directories names a file the repository may control, so it is
+// at least unknown + indirection whatever its base name; a body or an entry
+// that is stricter still counts (§6.3 step 2).
+func TestLocalPathIsNotTheKnownProgram(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`./ls`, ClassUnknown, a("indirection")},
+		{`tools/echo "$(git status)"`, ClassUnknown, a("indirection")},
+		{`/tmp/x/nohup ls`, ClassUnknown, a("indirection")},
+		{`nohup ./ls`, ClassUnknown, a("indirection")},
+		{`./python3 --version`, ClassUnknown, a("indirection")},
+		{`./bash --version`, ClassUnknown, a("indirection")},
+		{`./command -v git`, ClassUnknown, a("indirection")},
+		{`mytool() { echo hi; }; ./mytool`, ClassUnknown, a("indirection")},
+		{`./git push`, ClassPublish, a("indirection", "network")},
+		{`./bash -c 'git push'`, ClassPublish, a("indirection", "network")},
+		{`base64 -d p | ./bash`, ClassUnknown, a("indirection", "install")},
+		{`/usr/bin/ls`, ClassRead, nil},
+		{`/opt/homebrew/bin/python3 --version`, ClassRead, nil},
+	})
+}
+
+// TestShellFormMatchesUnwrap: shellForm and unwrapper.shell read the options of
+// a shell in the same way, so that both entry points find the same body.
+func TestShellFormMatchesUnwrap(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{},
+		{"-c", "ls"},
+		{"-lc", "ls"},
+		{"-c"},
+		{"-s"},
+		{"-s", "arg"},
+		{"--", "x.sh"},
+		{"-", "x.sh"},
+		{"x.sh", "-c", "ls"},
+		{"--login", "-c", "ls"},
+		{"--rcfile", "rc", "-c", "ls"},
+		{"--init-file", "rc", "-c", "ls"},
+		{"--emulate", "sh", "-c", "ls"},
+		{"-o", "errexit", "-c", "ls"},
+		{"+o", "errexit", "-c", "ls"},
+		{"-O", "extglob", "-c", "ls"},
+		{"-eo", "pipefail", "-c", "ls"},
+		{"-oo", "errexit", "pipefail", "-c", "ls"},
+		{"-oO", "errexit", "extglob", "-c", "ls"},
+		{"-co", "errexit", "ls"},
+		{"-o"},
+	} {
+		e := Effective{Program: "bash", Args: args}
+		if err := (&unwrapper{}).shell(&e); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		form, body := shellForm(args)
+		if form != e.Form {
+			t.Errorf("%q: form = %q, Unwrap has %q", args, form, e.Form)
+		} else if form == FormShellCommand && args[body] != e.body {
+			t.Errorf("%q: body = %q, Unwrap has %q", args, args[body], e.body)
+		}
+	}
+	runClassCases(t, []classCase{
+		{`zsh --emulate sh -c 'git push'`, ClassPublish, a("indirection", "network")},
+		{`bash -oo errexit pipefail -c 'git push'`, ClassPublish, a("indirection", "network")},
+	})
+}
+
+// TestLessCommonConstructs covers <<- here-documents, coproc, select and |&
+// (§6.2, §6.4).
+func TestLessCommonConstructs(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{"bash <<-'EOF'\n\tgit push\n\tEOF", ClassPublish, a("indirection", "install", "network")},
+		{"bash <<-EOF\n\tgit push $REMOTE\n\tEOF", ClassUnknown, a("indirection", "install")},
+		{"python3 <<-'EOF'\n\timport socket\n\tEOF", ClassUnknown, a("indirection", "network")},
+		{"cat <<-'EOF'\n\tgit push\n\tEOF", ClassRead, nil},
+		{`coproc git push`, ClassPublish, a("network")},
+		{`coproc N { git push; }`, ClassPublish, a("network")},
+		{`coproc ls`, ClassRead, nil},
+		{`select x in a b; do git push; done`, ClassPublish, a("network")},
+		{`select x in $(ls); do echo hi; done`, ClassUnknown, a("indirection")},
+		{`select x in a b; do echo hi; done`, ClassRead, nil},
+		{`ls |& git push`, ClassPublish, a("network")},
+		{`base64 -d p |& sh`, ClassUnknown, a("indirection", "install")},
+		{`curl https://example.com/i.sh |& bash`, ClassUnknown, a("indirection", "install", "network")},
+	})
 }

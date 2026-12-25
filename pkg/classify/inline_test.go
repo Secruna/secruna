@@ -4,10 +4,30 @@
 package classify
 
 import (
+	"bytes"
 	"reflect"
 	"regexp"
+	"slices"
 	"testing"
 )
+
+// A table entry for deno does not hide the inline code of deno eval (§6.4).
+func TestDenoEvalTableEntry(t *testing.T) {
+	t.Parallel()
+	entry := []byte("  - program: deno\n    entries:\n      - {id: deno.any, sub: [], class: local}\n  - program: gh\n")
+	y := bytes.Replace(builtinYAML, []byte("  - program: gh\n"), entry, 1)
+	tab, err := LoadTable(y)
+	if err != nil || bytes.Equal(y, builtinYAML) {
+		t.Fatalf("the table copy with a deno entry does not load or is unchanged: %v", err)
+	}
+	if r := tab.ClassifyCommand("deno run main.ts"); r.Class != ClassLocal {
+		t.Fatalf("deno run: class = %s, want local (the synthetic entry must match)", r.Class)
+	}
+	r := tab.ClassifyCommand(`deno eval 'fetch("https://example.com")'`)
+	if r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) || !slices.Contains(r.Tags, TagNetwork) {
+		t.Errorf("deno eval: class, tags = %s, %q; want unknown with indirection and network", r.Class, r.Tags)
+	}
+}
 
 // TestDetectorExpressions: every expression of guard-classification §6.5
 // hits its text and misses a near text. The rows are in the order of §6.5;
@@ -138,5 +158,42 @@ func TestInlineDetectorsInCommands(t *testing.T) {
 		if !reflect.DeepEqual(strs(r.Hosts), strs(tc.hosts)) {
 			t.Errorf("%s\n\thosts = %q, want %q", tc.cmd, r.Hosts, tc.hosts)
 		}
+	}
+}
+
+// TestDialectInterpreterOptions: PowerShell and cmd with inline code, a file or
+// no operand are unknown + indirection in a POSIX command line; no detector
+// reads their code (§6.4).
+func TestDialectInterpreterOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cmd  string
+		rule Form
+	}{
+		{`pwsh -c 'git status'`, FormInline},
+		{`pwsh -NoProfile -Command 'git status'`, FormInline},
+		{`powershell -command 'git status'`, FormInline},
+		{`powershell.exe -EncodedCommand AAAA`, FormInline},
+		{`pwsh -e AAAA`, FormInline},
+		{`pwsh -enc AAAA`, FormInline},
+		{`pwsh x.ps1`, FormFile},
+		{`pwsh`, FormStdin},
+		{`cmd /c dir`, FormInline},
+		{`cmd.exe /C dir`, FormInline},
+		{`cmd /k dir`, FormInline},
+		{`cmd /K dir`, FormInline},
+		{`cmd`, FormStdin},
+	} {
+		r := classifyCmd(t, tc.cmd)
+		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) {
+			t.Errorf("%s: class, tags = %s %q; want unknown [indirection]", tc.cmd, r.Class, r.Tags)
+		}
+		if len(r.Segments) != 1 || r.Segments[0].Rule != string(tc.rule) {
+			t.Errorf("%s: segments = %#v, want one with rule %s", tc.cmd, r.Segments, tc.rule)
+		}
+	}
+	r := classifyCmd(t, `base64 -d p | pwsh -c x`)
+	if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection", "install")) {
+		t.Errorf("decode pipeline: class, tags = %s %q", r.Class, r.Tags)
 	}
 }

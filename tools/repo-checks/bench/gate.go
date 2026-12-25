@@ -53,6 +53,7 @@ func m1Stages() []stageBudget {
 type profile struct {
 	name                string
 	repo, user, version time.Duration // median wall-time limits
+	bomb                time.Duration // the same for the parser-bomb set (§13.4)
 	rssBytes            int64         // a repository scan fails at this peak RSS
 	stageFactor         float64       // multiplier of the M1 stage budgets
 }
@@ -61,8 +62,8 @@ type profile struct {
 // figure) and the M1 developer machine.
 func profiles() map[string]profile {
 	return map[string]profile{
-		"ci": {name: "ci", repo: 10 * time.Second, user: 2 * time.Second, version: 100 * time.Millisecond, rssBytes: 300e6, stageFactor: 2},
-		"m1": {name: "m1", repo: 5 * time.Second, user: 2 * time.Second, version: 100 * time.Millisecond, rssBytes: 300e6, stageFactor: 1},
+		"ci": {name: "ci", repo: 10 * time.Second, user: 2 * time.Second, version: 100 * time.Millisecond, bomb: 10 * time.Second, rssBytes: 300e6, stageFactor: 2},
+		"m1": {name: "m1", repo: 5 * time.Second, user: 2 * time.Second, version: 100 * time.Millisecond, bomb: 10 * time.Second, rssBytes: 300e6, stageFactor: 1},
 	}
 }
 
@@ -72,8 +73,8 @@ type run struct {
 	rss  int64 // peak resident set size in bytes
 }
 
-// measured holds the runs of the three end-to-end cases.
-type measured struct{ repo, user, version []run }
+// measured holds the runs of the four end-to-end cases.
+type measured struct{ repo, user, version, bomb []run }
 
 // benchFile is a parsed go test -bench output or stored baseline.
 type benchFile struct {
@@ -196,7 +197,7 @@ func evaluate(w io.Writer, p profile, platform string, m measured, cur, base ben
 		runs  []run
 		limit time.Duration
 		rss   bool
-	}{{"bench-10k", m.repo, p.repo, true}, {"bench-user", m.user, p.user, false}, {"--version", m.version, p.version, false}} {
+	}{{"bench-10k", m.repo, p.repo, true}, {"bench-user", m.user, p.user, false}, {"--version", m.version, p.version, false}, {"bench-bomb", m.bomb, p.bomb, true}} {
 		if len(c.runs) == 0 {
 			fail("%s: no runs", c.name)
 			continue

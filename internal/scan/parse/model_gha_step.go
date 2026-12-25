@@ -112,11 +112,13 @@ type stepEntry struct {
 }
 
 // stepGroup is the steps of one job analysed together: root is the
-// workflow (for its env), job the job (env), ifs the job-level conditions.
+// workflow (for its env), job the job (env), ifs the job-level conditions,
+// perms the permissions a called workflow declares for the job, or nil.
 type stepGroup struct {
 	root, job *YAMLValue
 	ifs       []*YAMLValue
 	entries   []stepEntry
+	perms     *YAMLValue
 }
 
 type stepProducer struct {
@@ -126,9 +128,13 @@ type stepProducer struct {
 	in       StepInput
 	triggers model.Value
 	// reads caches readYAML by path; expanded counts the composite steps
-	// expanded so far (maxExpandedSteps).
-	reads    map[string]*YAMLValue
+	// expanded so far (maxExpandedSteps) and bound the bytes of the input
+	// values bound in them (maxBoundBytes).
+	reads    map[string]localFile
 	expanded int
+	bound    int
+	// diags are the diagnostics of the local files.
+	diags []Diagnostic
 }
 
 // ModelWorkflowSteps builds the nodes of ModelWorkflow, adds agent_steps
@@ -138,7 +144,8 @@ type stepProducer struct {
 // caller's with; the steps of a local reusable workflow are steps of the
 // calling job, analysed with the caller's triggers. Remote actions and
 // workflows are not fetched. A local file that cannot be read makes the
-// calling step's is_agent and the job's agent_steps Unknown.
+// calling step's is_agent and the job's agent_steps Unknown, and a diagnostic
+// names it.
 func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepInput) (out Produced) {
 	out = modelWorkflow(ctx, u, f, in.GHA)
 	for i := range out.Unparsed {
@@ -210,6 +217,7 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 		out.Unparsed = append(out.Unparsed, Unparsed{Unit: u.ID, Path: f.Path, Kinds: []string{KindStep}})
 	}
 	out.Nodes = append(out.Nodes, steps...)
+	out.Diagnostics = append(out.Diagnostics, sp.diags...)
 	return out
 }
 
@@ -313,7 +321,7 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 		{Key: "access_gate", Value: gate},
 		{Key: "expressions", Value: expressionList(e.exprs, l)},
 		{Key: "secrets_referenced", Value: secretNames(e.exprs)},
-		{Key: "job_permissions_effective", Value: nodeField(job, "permissions_effective")},
+		{Key: "job_permissions_effective", Value: calledPermissions(nodeField(job, "permissions_effective"), g.perms)},
 		{Key: "workflow_triggers", Value: sp.triggers},
 		{Key: "job_reachable_secrets", Value: nodeField(job, "reachable_secrets")},
 		{Key: "job_secrets_inherit", Value: nodeField(job, "secrets_inherit")},
@@ -545,17 +553,32 @@ func gateFunction(name string, args []gateValue) gateValue {
 	return gateValue{}
 }
 
+// agentPackages maps the package that a runner such as npx starts to the
+// program it installs.
+var agentPackages = map[string]string{ //nolint:gochecknoglobals // immutable data list
+	"@anthropic-ai/claude-code": "claude",
+	"@github/copilot":           "copilot",
+	"@google/gemini-cli":        "gemini",
+	"@openai/codex":             "codex",
+	"@sourcegraph/amp":          "amp",
+	"aider-chat":                "aider",
+	"opencode-ai":               "opencode",
+}
+
 // cliAgent returns the agent CLI that a run script invokes with its
 // non-interactive marker, or "". Expressions are replaced by a word before
-// the shell parse; a script that does not parse is split into lines and
-// words, and known is false when that finds no agent CLI but the script
-// names one of the list's programs (the parse cannot rule it out).
+// the shell parse, and wrappers (sudo, env, sh -c) are removed; a script that
+// does not parse is split into lines and words. known is false when no agent
+// CLI is found but the script names one where it could not be read.
 func cliAgent(run string) (id string, known bool) {
 	text := ghaExpression.ReplaceAllString(run, "GHA_EXPR")
 	clis := agentCLIs()
-	var segs [][]string
-	parsed, err := classify.Parse(text)
+	effective, err := classify.Unwrap(text)
 	if err == nil {
+		return effectiveAgent(clis, effective)
+	}
+	var segs [][]string
+	if parsed, err := classify.Parse(text); err == nil {
 		for _, s := range parsed.Segments {
 			segs = append(segs, append([]string{s.Program}, s.Args...))
 		}
@@ -567,22 +590,86 @@ func cliAgent(run string) (id string, known bool) {
 		}
 	}
 	for _, s := range segs {
-		for _, c := range clis {
-			if programBase(s[0]) == c.program && c.marked(s[1:]) {
-				return c.program, true
-			}
+		if id := invokedAgent(clis, s); id != "" {
+			return id, true
 		}
 	}
-	if err == nil {
-		return "", true
+	return "", !namesAgent(clis, text)
+}
+
+// effectiveAgent is cliAgent for unwrapped commands. A wrapper whose options
+// are not understood hides its command.
+func effectiveAgent(clis []ghaAgentCLI, cmds []classify.Effective) (id string, known bool) {
+	known = true
+	for _, c := range cmds {
+		if id := invokedAgent(clis, append([]string{c.Word}, c.Args...)); id != "" {
+			return id, true
+		}
+		id, k := effectiveAgent(clis, c.Inner)
+		if id != "" {
+			return id, true
+		}
+		known = known && k && (c.Form != classify.FormAlone || !namesAgent(clis, strings.Join(c.Args, " ")))
+	}
+	return "", known
+}
+
+// invokedAgent returns the agent CLI that the command words run with its
+// marker, directly or through a package runner, or "".
+func invokedAgent(clis []ghaAgentCLI, words []string) string {
+	program, args := programBase(words[0]), words[1:]
+	for _, r := range scanrules.BuiltinListValues("package_runners") {
+		rw := strings.Fields(r)
+		if program == rw[0] && len(words) >= len(rw) && slices.Equal(words[1:len(rw)], rw[1:]) {
+			program, args = runnerProgram(words[len(rw):])
+			break
+		}
+	}
+	for _, c := range clis {
+		if program == c.program && c.marked(args) {
+			return c.program
+		}
+	}
+	return ""
+}
+
+// runnerProgram returns the program that a package runner starts and its
+// arguments, given the words after the runner.
+func runnerProgram(words []string) (string, []string) {
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if slices.Contains([]string{"-p", "--package", "--from", "--with", "--spec", "--python"}, w) {
+			i++ // the option's value
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			continue
+		}
+		if at := strings.LastIndexByte(w, '@'); at > 0 {
+			w = w[:at]
+		}
+		if p, ok := agentPackages[strings.ToLower(w)]; ok {
+			w = p
+		}
+		return w, words[i+1:]
+	}
+	return "", nil
+}
+
+// namesAgent reports whether text has the name of an agent CLI or of its
+// package as a word.
+func namesAgent(clis []ghaAgentCLI, text string) bool {
+	for p := range agentPackages {
+		if strings.Contains(text, p) {
+			return true
+		}
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
 	})
-	named := slices.ContainsFunc(words, func(w string) bool {
+	return slices.ContainsFunc(words, func(w string) bool {
 		return slices.ContainsFunc(clis, func(c ghaAgentCLI) bool { return w == c.program })
 	})
-	return "", !named
 }
 
 // sourceFile is source_file: the file a step taken from a local composite
@@ -594,20 +681,39 @@ func sourceFile(source string) model.Value {
 	return str(source)
 }
 
-// marked reports whether args carry the CLI's non-interactive marker.
+// marked reports whether args carry the CLI's non-interactive marker before
+// any "--". A word after an option may be the option's value, so the search
+// for the subcommand goes on behind it.
 func (c ghaAgentCLI) marked(args []string) bool {
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[:i]
+	}
 	if c.sub != "" {
-		for _, a := range args {
-			if !strings.HasPrefix(a, "-") {
-				return a == c.sub
+		for i, a := range args {
+			if a == c.sub {
+				return true
+			}
+			if !strings.HasPrefix(a, "-") && (i == 0 || !strings.HasPrefix(args[i-1], "-") || strings.Contains(args[i-1], "=")) {
+				return false
 			}
 		}
 		return false
 	}
 	return slices.ContainsFunc(args, func(a string) bool {
 		return slices.ContainsFunc(c.flags, func(f string) bool {
-			return a == f || (strings.HasPrefix(f, "--") && strings.HasPrefix(a, f+"="))
+			if strings.HasPrefix(f, "--") {
+				return a == f || strings.HasPrefix(a, f+"=")
+			}
+			return strings.HasPrefix(a, f) || shortCluster(a) && strings.Contains(a, f[1:])
 		})
+	})
+}
+
+// shortCluster reports whether a is one or more short options in one word (-pv).
+func shortCluster(a string) bool {
+	letters, ok := strings.CutPrefix(a, "-")
+	return ok && letters != "" && !strings.ContainsFunc(letters, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
 	})
 }
 

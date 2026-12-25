@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
@@ -63,7 +64,7 @@ type KnownBadFeed struct{}
 func (KnownBadFeed) Name() string { return "feed_match" }
 
 // Version implements Detector.
-func (KnownBadFeed) Version() int { return 1 }
+func (KnownBadFeed) Version() int { return 2 }
 
 // Kinds implements Detector.
 func (KnownBadFeed) Kinds() []string { return []string{"mcp_server"} }
@@ -119,6 +120,11 @@ func (KnownBadFeed) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 	var out DetectOutput
 	if in.Feed == nil {
 		out.Unassessed = []Unassessed{{Reason: reasonUnsupported, Detail: "feed"}}
+		return out, nil
+	}
+	if len(in.Feed.Entries) == 0 {
+		// Nothing was compared: "no finding" would claim more than that.
+		out.Unassessed = []Unassessed{{Reason: reasonUnsupported, Detail: "feed without entries"}}
 		return out, nil
 	}
 	var nodes []model.Node
@@ -216,14 +222,71 @@ func (c FeedCondition) judge(s feedServer) feedVerdict {
 		if !v.match || c.PathPrefix == "" {
 			return v
 		}
-		raw, ok := s.url.Str()
-		path, parsed := escapedURLPath(raw)
-		if !ok || !parsed {
+		prefix, ok := normalPath(c.PathPrefix, true)
+		if !ok {
+			return feedVerdict{unassessed: "path prefix not comparable"}
+		}
+		raw, isStr := s.url.Str()
+		escaped, parsed := escapedURLPath(raw)
+		path, ok := normalPath(cmp.Or(escaped, "/"), false)
+		if !isStr || !parsed || !ok {
 			return feedVerdict{unassessed: "url unknown"}
 		}
-		return feedVerdict{match: strings.HasPrefix(cmp.Or(path, "/"), c.PathPrefix)}
+		return feedVerdict{match: strings.HasPrefix(path, prefix)}
 	}
 	return feedVerdict{} // unknown condition type: the condition is inert
+}
+
+// normalPath brings an escaped URL path to one spelling, so that another
+// spelling of a listed path still matches: percent escapes are decoded, except
+// those of "/" and "%", which are data and not a separator or an escape; then
+// "." and ".." segments are removed (RFC 3986 §5.2.4). Case is kept: paths are
+// case-sensitive. In a prefix the last segment is partial ("/." begins
+// "/.well-known"), so it is never a dot segment. ok is false for a path that
+// does not begin with "/" or has an invalid escape.
+func normalPath(p string, prefix bool) (path string, ok bool) {
+	if !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	var b strings.Builder
+	for i := 1; i < len(p); i++ {
+		if p[i] != '%' {
+			b.WriteByte(p[i])
+			continue
+		}
+		if i+2 >= len(p) {
+			return "", false
+		}
+		n, err := strconv.ParseUint(p[i+1:i+3], 16, 8)
+		if err != nil {
+			return "", false
+		}
+		switch n {
+		case '/':
+			b.WriteString("%2F")
+		case '%':
+			b.WriteString("%25")
+		default:
+			b.WriteByte(byte(n))
+		}
+		i += 2
+	}
+	segments := strings.Split(b.String(), "/")
+	var out []string
+	for i, seg := range segments {
+		last := i == len(segments)-1
+		if (seg != "." && seg != "..") || (last && prefix) {
+			out = append(out, seg)
+			continue
+		}
+		if seg == ".." && len(out) > 0 {
+			out = out[:len(out)-1]
+		}
+		if last {
+			out = append(out, "")
+		}
+	}
+	return "/" + strings.Join(out, "/"), true
 }
 
 // exact matches a string field; null never matches, Unknown is not judged.
@@ -271,7 +334,7 @@ func (c FeedCondition) judgePackage(s feedServer) feedVerdict {
 			return feedVerdict{}
 		}
 		// OCI has digests only; no other ecosystem has an ordering.
-		return feedVerdict{unassessed: "version not comparable"}
+		return feedVerdict{unassessed: "ecosystem has no version ordering"}
 	}
 	// Exact versions by the ecosystem's equality (SemVer build metadata
 	// ignored, PEP 440 and NuGet normalised), then ranges. A match wins;

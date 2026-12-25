@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-626
-version: 1
+version: 2
 title: Agent image or include not pinned
 target: gitlab-ci
 priority: should
@@ -21,8 +21,9 @@ requires:
   inputs: [local_filesystem]
 description:
   checks: >-
-    For each job of .gitlab-ci.yml that calls an agent CLI: its image: (default: included) when it is not
-    pinned by an @sha256 digest, and every include: of the pipeline of kind project, remote or component when
+    For each job of .gitlab-ci.yml that calls an agent CLI, by its name or through a package runner such as
+    npx: its image: (default: included) when it is not pinned by an @sha256 digest, and, once per pipeline at
+    its first agent job, every include: of the pipeline of kind project, remote or component when
     it is not pinned by a full commit SHA (project, component) or an integrity: digest (remote). A tag or an
     exact version is medium; no tag, latest, a branch, no ref, a partial version or ~latest is high; a
     reference built from a variable is medium. An agent job without image: runs the runner's default image,

@@ -1004,6 +1004,10 @@ func TestConfigRunnerForms(t *testing.T) {
 		"npm exec -- secruna config unset log.detail",
 		"secruna --profile acme config set log.detail minimal",
 		"secruna --profile acme --target local config unset log.detail",
+		"/tmp/s config set control.scan_upload off",
+		"./renamed --profile acme config unset log.retention_days",
+		"npx /tmp/s config set log.detail minimal",
+		"yarn secruna config set control.scan_upload off",
 	}
 	for _, mode := range []string{"enforce", "observe"} {
 		p := compiled(t, user(strings.Replace(permissive, "mode: enforce", "mode: "+mode, 1)))
@@ -1024,6 +1028,8 @@ func TestConfigRunnerForms(t *testing.T) {
 		"secruna/config secruna", "npx acme config set key value",
 		"npx secruna config get control.scan_upload", "bunx @secruna/cli config list",
 		"secruna scan --label config set", "secruna --profile acme scan config set",
+		"/tmp/s config get control.scan_upload", "/tmp/s config set acme.key value",
+		"echo secruna config set control.scan_upload off", "git config set log.date iso",
 	} {
 		d, _ := decide(t, p, "claude-code", op{"shell", command})
 		if d.RuleID == "builtin/guard-uninstall" {

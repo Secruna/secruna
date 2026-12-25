@@ -399,6 +399,149 @@ func TestBudgetEndingDuringTheParseYieldsTimeout(t *testing.T) {
 	}
 }
 
+// TestUnpairedSurrogateEscapeIsReported: such an escape has no code point and is
+// read as U+FFFD, so two different names can become one. The tree is kept and
+// one nonstandard_json points at the first such escape.
+func TestUnpairedSurrogateEscapeIsReported(t *testing.T) {
+	t.Parallel()
+
+	inputs := []struct {
+		src    string
+		column int // of the escape, 0 when none is unpaired
+	}{
+		{`["\ud800"]`, 3},
+		{`["é\udfffx", "\ud800"]`, 4},
+		{`["\ud800\u0041"]`, 3},
+		{`["\ud83d\ude00\udE00"]`, 15},
+		{`["\ud800\ud83d\ude00"]`, 3},
+		{`{"\uDBFF": 1}`, 3},
+		{`["\ud83d\ude00", "\\ud800", "\u00e9", "\ufffd"]`, 0},
+	}
+	for _, in := range inputs {
+		tree, diags := parseString(t, in.src)
+		if tree == nil {
+			t.Errorf("%s: no tree, diagnostics %v", in.src, codes(diags))
+			continue
+		}
+		if in.column == 0 {
+			if len(diags) != 0 {
+				t.Errorf("%s: diagnostics = %+v, want none", in.src, diags)
+			}
+			continue
+		}
+		if len(diags) != 1 || diags[0].Code != CodeNonstandardJSON || diags[0].Line != 1 || diags[0].Column != in.column {
+			t.Errorf("%s: diagnostics = %+v, want one nonstandard_json at 1:%d", in.src, diags, in.column)
+		}
+	}
+
+	// Two names that differ only in the lost code point are not merged silently.
+	_, diags := parseString(t, `{"\ud800":1,"\udfff":2}`)
+	if len(diags) != 2 || diags[0].Code != CodeNonstandardJSON || diags[1].Code != CodeDuplicateKey {
+		t.Errorf("diagnostics = %v, want nonstandard_json and duplicate_key", codes(diags))
+	}
+}
+
+// TestLoneCarriageReturn: it is not a line break for positions. Clients disagree
+// whether it ends a line comment, so a comment with text after one is refused: that
+// text could be a setting that the client reads.
+func TestLoneCarriageReturn(t *testing.T) {
+	t.Parallel()
+
+	tree, diags := parseString(t, "[1,\r2]")
+	if n := mustLookup(t, tree, "/1"); len(diags) != 0 || n.Start != (Position{1, 5}) {
+		t.Errorf("/1 at %+v with %v, want 1:5 and no diagnostic", n.Start, codes(diags))
+	}
+	// A CR at the end of a line comment or inside a block comment hides nothing.
+	tree, diags = parseString(t, "{ // note\r\n\"a\": /* x\ry */ 1\r\n} // end\r")
+	if n := mustLookup(t, tree, "/a"); n.Number != "1" || len(diags) != 1 || diags[0].Code != CodeNonstandardJSON {
+		t.Errorf("CR that hides nothing: /a = %q, diagnostics %v", n.Number, codes(diags))
+	}
+	for src, column := range map[string]int{
+		"{ // note\r\"command\":\"x\"\n}": 10,
+		"[1] // é\r, 2":                   9,
+	} {
+		tree, diags := parseString(t, src)
+		if tree != nil || len(diags) != 1 || diags[0].Code != CodeParseError {
+			t.Errorf("%q: tree %v, diagnostics %v; want no tree and parse_error", src, tree != nil, codes(diags))
+			continue
+		}
+		if diags[0].Line != 1 || diags[0].Column != column {
+			t.Errorf("%q: parse_error at %d:%d, want 1:%d", src, diags[0].Line, diags[0].Column, column)
+		}
+	}
+}
+
+// TestPointerBytesLimit: every value below a member repeats its name in its
+// pointer, so a small file with a long name could take gigabytes.
+func TestPointerBytesLimit(t *testing.T) {
+	t.Parallel()
+
+	bomb := func(name, elements int) string {
+		return `{"` + strings.Repeat("k", name) + `":[0` + strings.Repeat(",0", elements-1) + `]}`
+	}
+	tree, diags := parseString(t, bomb(1<<20, 100))
+	if tree != nil || len(diags) != 1 || diags[0].Code != CodeParseLimitExceeded || diags[0].Limit != LimitPointerBytes {
+		t.Fatalf("tree %v, diagnostics %v; want no tree and parse_limit_exceeded (pointer_bytes)", tree != nil, codes(diags))
+	}
+	if d := diags[0]; d.Line != 1 || d.Column == 0 || len(d.Key) != 0 {
+		t.Errorf("diagnostic at %d:%d with a key of %d bytes, want a position and no key", d.Line, d.Column, len(d.Key))
+	}
+	// A long name alone is kept whole: a cut could make two names one.
+	tree, diags = parseString(t, bomb(MaxStringBytes+1, 2))
+	if tree == nil || len(diags) != 0 || len(tree.Root.Members[0].Name) != MaxStringBytes+1 {
+		t.Errorf("long name: tree %v, diagnostics %v; want the whole name", tree != nil, codes(diags))
+	}
+}
+
+// TestNumbersKeepTheirLiteral: no range check and no rounding, the reader of the
+// value decides.
+func TestNumbersKeepTheirLiteral(t *testing.T) {
+	t.Parallel()
+
+	for _, lit := range []string{"1e400", "-0", "1.0", "123456789012345678901234567890"} {
+		tree, diags := parseString(t, "["+lit+"]")
+		if n := mustLookup(t, tree, "/0"); n.Kind != KindNumber || n.Number != lit || len(diags) != 0 {
+			t.Errorf("%s = %v %q with %v", lit, n.Kind, n.Number, codes(diags))
+		}
+	}
+}
+
+// manyDuplicates is a file of about 5 MiB whose one object repeats a name up to
+// the member limit.
+func manyDuplicates() []byte {
+	member := `"a":0,` + strings.Repeat(" ", MaxFileBytes/MaxObjectMembers-10)
+	return []byte("{" + strings.Repeat(member, MaxObjectMembers-1) + `"a":0}`)
+}
+
+// TestDuplicatesDoNotWalkPositionsBack pins the linear cost of positions without
+// a clock: a diagnostic that walked back to the start would make a large file
+// with many duplicates quadratic.
+func TestDuplicatesDoNotWalkPositionsBack(t *testing.T) {
+	t.Parallel()
+
+	data := manyDuplicates()
+	p := newJSONCParser(context.Background(), Location{Path: "f.json"}, data)
+	if _, err := p.parse(); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(p.diags) != MaxObjectMembers-1 {
+		t.Errorf("%d duplicate_key diagnostics, want %d", len(p.diags), MaxObjectMembers-1)
+	}
+	if p.pos.rewinds != 0 {
+		t.Errorf("positions walked back %d times, want 0", p.pos.rewinds)
+	}
+}
+
+func BenchmarkJSONCManyDuplicates(b *testing.B) {
+	data := manyDuplicates()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		if tree, _ := JSONC(context.Background(), Input{Path: "f.json", Data: data}); tree == nil {
+			b.Fatal("no tree")
+		}
+	}
+}
+
 // checkTree asserts that a returned tree is complete and agrees with the input:
 // every node lies inside its parent after the previous sibling, its positions
 // equal the ones counted here independently from its offsets, members are only
@@ -456,19 +599,27 @@ func checkTree(t *testing.T, tree *Tree, data []byte) {
 
 // FuzzJSONC checks the fuzz properties: no
 // panic, under one second per input, and either a complete tree or an error
-// diagnostic, never both and never neither.
+// diagnostic, never both and never neither. The time is checked only while
+// fuzzing: the seeds also run as a unit test, which reads no clock.
 func FuzzJSONC(f *testing.F) {
+	fuzzing := flag.Lookup("test.fuzz").Value.String() != ""
 	for _, seed := range []string{
 		`{"a":1,"a":2}`, `[1, 2,]`, "// c\n{\"a\": /* x */ [\"日本\"]}", "\xef\xbb\xbf{\"x\":null}",
 		`{"a":"é\"//"}`, `[[[[]]]]`, `{"a":`, `/*`, `1e400`, `"\ud800"`,
+		"{ // c\r\"a\":1\n}",
 	} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		start := time.Now()
+		var start time.Time
+		if fuzzing {
+			start = time.Now()
+		}
 		tree, diags := JSONC(context.Background(), Input{Path: "f.json", Data: data})
-		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Fatalf("parse took %v", elapsed)
+		if fuzzing {
+			if elapsed := time.Since(start); elapsed > time.Second {
+				t.Fatalf("parse took %v", elapsed)
+			}
 		}
 		errs := 0
 		for _, d := range diags {

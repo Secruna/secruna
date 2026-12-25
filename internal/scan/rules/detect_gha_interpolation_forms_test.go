@@ -159,7 +159,10 @@ func TestGHAInterpolationScope(t *testing.T) {
 		{"composite inherits calling step env", composite, []string{"on: issues\njobs:\n" + job("a", "", ask+"        "+envDef)}, []interpolationHit{via}, 0},
 		{"calling step overrides", composite, []string{"on: issues\n" + envDef + "jobs:\n" + job("a", "", ask+"        env: {BODY: fixed}\n")}, nil, 0},
 		{"called workflow has no caller env", map[string]string{called: "on: workflow_call\njobs:\n" + job("x", "", agent)}, []string{strings.Replace(call, "jobs:", envDef+"jobs:", 1)}, nil, 0},
-		{"called workflow env is not modelled", map[string]string{called: "on: workflow_call\n" + envDef + "jobs:\n" + job("x", "", "      - run: claude -p \"${{ env.BODY }}\"\n")}, []string{call}, nil, 1},
+		{"called workflow env", map[string]string{called: "on: workflow_call\n" + envDef + "jobs:\n" + job("x", "", "      - run: claude -p \"${{ env.BODY }}\"\n")}, []string{call}, []interpolationHit{via}, 0},
+		{"called workflow job env", map[string]string{called: "on: workflow_call\njobs:\n" + job("x", "    "+envDef, agent)}, []string{call}, []interpolationHit{via}, 0},
+		{"called workflow does not define the name", map[string]string{called: "on: workflow_call\njobs:\n" + job("x", "", "      - run: claude -p \"${{ env.BODY }}\"\n")}, []string{call}, nil, 0},
+		{"called workflow env is no mapping", map[string]string{called: "on: workflow_call\nenv: '${{ inputs.env }}'\njobs:\n" + job("x", "", agent)}, []string{call}, nil, 1},
 		{"called workflow step env", map[string]string{called: "on: workflow_call\njobs:\n" + job("x", "", agent+"        "+envDef)}, []string{call}, []interpolationHit{via}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

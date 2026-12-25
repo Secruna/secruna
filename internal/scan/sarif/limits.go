@@ -29,6 +29,10 @@ const CodeTruncated = "sarif_truncated"
 // write error (exit 3).
 var ErrTooLarge = errors.New("sarif: file over 10 MB after gzip; use --sarif-split DIR")
 
+// ErrUnitTooLarge is returned instead of ErrTooLarge when the file already
+// holds one run only because of Split, so splitting cannot make it smaller.
+var ErrUnitTooLarge = errors.New("sarif: file of one unit over 10 MB after gzip")
+
 // severityOrder ranks the severities, most severe first.
 var severityOrder = []string{"critical", "high", "medium", "low", "info"} //nolint:gochecknoglobals // read-only table of scan-engine §6.1
 
@@ -40,14 +44,12 @@ func truncate(items []item) ([]item, int) {
 		return items, 0
 	}
 
-	idx := make([]int, len(items))
-	for i := range idx {
-		idx[i] = i
+	idx, rank := make([]int, len(items)), make([]int, len(items))
+	for i, it := range items {
+		idx[i], rank[i] = i, slices.Index(severityOrder, it.f.Severity)
 	}
 
-	slices.SortStableFunc(idx, func(a, b int) int {
-		return cmp.Compare(slices.Index(severityOrder, items[a].f.Severity), slices.Index(severityOrder, items[b].f.Severity))
-	})
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(rank[a], rank[b]) })
 
 	keep := make([]bool, len(items))
 	for _, i := range idx[:maxResults] {

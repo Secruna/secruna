@@ -85,6 +85,21 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestRepositoryWorkflowsPassAndNamesUsesTheForkDesign
     requirements: [SEC-127, SEC-131]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestEnvironmentRuleAcceptsTheTagWorkflow
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestEnvironmentRuleReportsEachDefect
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestRepositoryNamesTheReleaseEnvironmentOnlyInTheTagWorkflow
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseJobRefusesToStartWithoutItsSecrets
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseJobStopsOnAnAbsentOrEmptySecret
+    requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/tagverify
     test: TestVerifyRefusesEveryTagThatIsNotSignedByAnAllowedKeyOnMain
     requirements: [SEC-129, NFR-0.6]

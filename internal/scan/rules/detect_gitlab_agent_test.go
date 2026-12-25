@@ -16,6 +16,13 @@ var glNotAssessed = []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", De
 // glDigest is a well-formed image digest.
 const glDigest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// glOpenArgument is the record of an agent call with an argument from a
+// variable or a substitution that the file does not resolve.
+var glOpenArgument = []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "an argument of an agent call is not resolved in the file"}} //nolint:gochecknoglobals // read-only test oracle
+
+// glBlock is a multi-line script block that starts two agents.
+const glBlock = "cursor-agent -p \"x\" --force\nclaude -p \"y\" --dangerously-skip-permissions\nclaude -p \"z\" --dangerously-skip-permissions\n"
+
 // TestGitLabBypassCases: a script line of a GitLab job that starts an agent
 // CLI with a bypass flag of the GitHub rule's list, or claude with bare Bash
 // allowed, is a hit at that line with exactly the catalogue's evidence; the
@@ -74,14 +81,106 @@ b:
 			},
 		},
 		{
-			name: "one hit per line in a multi-line block",
+			name: "one hit per agent in a multi-line block",
 			file: `a:
   script:
     - |
       cursor-agent -p "x" --force
       claude -p "y" --dangerously-skip-permissions
+      claude -p "z" --dangerously-skip-permissions
 `,
-			want: []string{glPath + ":3 file=.gitlab-ci.yml job=a agent=cursor-agent flag_or_input=cursor-agent -p \"x\" --force\nclaude -p \"y\" --dangerously-skip-permissions\n sources=not_assessed"},
+			want: []string{
+				glPath + ":3 file=.gitlab-ci.yml job=a agent=claude flag_or_input=" + glBlock + " sources=not_assessed",
+				glPath + ":3 file=.gitlab-ci.yml job=a agent=cursor-agent flag_or_input=" + glBlock + " sources=not_assessed",
+			},
+		},
+		{
+			name: "package runners start the CLI of the package",
+			file: `a:
+  script:
+    - npx -y @anthropic-ai/claude-code@1.0.0 -p "x" --dangerously-skip-permissions
+b:
+  script:
+    - npx --package=@openai/codex -- codex exec --yolo "x"
+c:
+  script:
+    - pnpm dlx @anthropic-ai/claude-code -p "x" --allowedTools Bash
+d:
+  script:
+    - npx --yes @acme/tool --dangerously-skip-permissions
+    - npx
+    - npx @anthropic-ai/claude-code -p "x" --permission-mode acceptEdits
+`,
+			want: []string{
+				glPath + `:3 file=.gitlab-ci.yml job=a agent=claude flag_or_input=npx -y @anthropic-ai/claude-code@1.0.0 -p "x" --dangerously-skip-permissions sources=not_assessed`,
+				glPath + `:6 file=.gitlab-ci.yml job=b agent=codex flag_or_input=npx --package=@openai/codex -- codex exec --yolo "x" sources=not_assessed`,
+				glPath + `:9 file=.gitlab-ci.yml job=c agent=claude flag_or_input=pnpm dlx @anthropic-ai/claude-code -p "x" --allowedTools Bash sources=not_assessed`,
+			},
+		},
+		{
+			name: "flags in the variables of the file",
+			file: `variables:
+  FLAGS: --verbose --dangerously-skip-permissions
+  MODE: acceptEdits
+  TOOLS: Read,Bash
+a:
+  script:
+    - claude -p "x" $FLAGS
+b:
+  variables: {MODE: bypassPermissions}
+  script:
+    - claude -p "x" --permission-mode "$MODE"
+c:
+  script:
+    - claude -p "x" --permission-mode=${MODE}
+d:
+  script:
+    - claude -p "x" --allowedTools "$TOOLS"
+e:
+  variables: {FLAGS: --verbose}
+  script:
+    - claude -p "x" $FLAGS
+`,
+			want: []string{
+				glPath + `:7 file=.gitlab-ci.yml job=a agent=claude flag_or_input=claude -p "x" $FLAGS sources=not_assessed`,
+				glPath + `:11 file=.gitlab-ci.yml job=b agent=claude flag_or_input=claude -p "x" --permission-mode "$MODE" sources=not_assessed`,
+				glPath + `:17 file=.gitlab-ci.yml job=d agent=claude flag_or_input=claude -p "x" --allowedTools "$TOOLS" sources=not_assessed`,
+			},
+		},
+		{
+			name: "a quoted prompt variable is one word, not flags",
+			file: `a:
+  variables: {PROMPT: explain --dangerously-skip-permissions}
+  script:
+    - claude -p "$PROMPT"
+    - codex exec "$TASK" --cd $CI_PROJECT_DIR
+    - echo $FLAGS
+`,
+		},
+		{
+			name:       "an unquoted variable that is not in the file",
+			file:       "a:\n  script:\n    - claude -p \"x\" $FLAGS\n",
+			unassessed: glOpenArgument,
+		},
+		{
+			name:       "an unquoted command substitution",
+			file:       "a:\n  script:\n    - claude -p \"x\" $(cat flags)\n",
+			unassessed: glOpenArgument,
+		},
+		{
+			name:       "the value of a permission option is not in the file",
+			file:       "a:\n  script:\n    - claude -p \"x\" --permission-mode \"$MODE\"\n",
+			unassessed: glOpenArgument,
+		},
+		{
+			name:       "a variable that the job assigns again",
+			file:       "a:\n  variables: {FLAGS: --verbose}\n  script:\n    - export FLAGS=\"--yolo\"\n    - codex exec $FLAGS \"x\"\n",
+			unassessed: glOpenArgument,
+		},
+		{
+			name:       "a variable whose value names another variable",
+			file:       "a:\n  variables: {FLAGS: $MORE}\n  script:\n    - codex exec $FLAGS \"x\"\n",
+			unassessed: glOpenArgument,
 		},
 		{
 			name: "narrow tools, accept edits, constrained sandbox, flag in an echo",
@@ -180,6 +279,36 @@ review:
 				glPath + `:17 file=.gitlab-ci.yml job=review kind=remote reference=https://ci.example.com/b.yml ref=null pin=none`,
 			},
 			unassessed: glNotAssessed,
+		},
+		{
+			name: "an include is reported once per pipeline, an image per job",
+			file: `include:
+  - project: acme/branch
+    ref: main
+    file: /a.yml
+default: {image: node}
+a:
+  script: [claude -p "x"]
+b:
+  script: [claude -p "x"]
+`,
+			want: []string{
+				glPath + `:6 file=.gitlab-ci.yml job=a kind=image reference=node ref=null pin=none`,
+				glPath + `:6 file=.gitlab-ci.yml job=a kind=project reference=acme/branch ref=main pin=none`,
+				glPath + `:8 file=.gitlab-ci.yml job=b kind=image reference=node ref=null pin=none`,
+			},
+			unassessed: glNotAssessed,
+		},
+		{
+			name: "an agent started by a package runner",
+			file: `a:
+  image: node:20
+  script: [npx -y @anthropic-ai/claude-code@1.0.0 -p "x"]
+b:
+  image: node:20
+  script: [npx -y @anthropic-ai/claude-code@1.0.0 --version]
+`,
+			want: []string{glPath + `:1 file=.gitlab-ci.yml job=a kind=image reference=node:20 ref=null pin=exact_version`},
 		},
 		{
 			name: "digest image, and a mutable image on a job without an agent",

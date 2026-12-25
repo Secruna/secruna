@@ -42,7 +42,8 @@ var profileNames = []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", "
 // CommandInput is what the command producer reads besides the unit's files.
 type CommandInput struct {
 	// Nodes are the unit's nodes; the hook and mcp_server nodes among them
-	// are the hook, mcp_server and helper sources.
+	// are the hook, mcp_server and MCP helper sources; the helpers of
+	// Claude Code settings are read from the files.
 	Nodes []model.Node
 	// ReadFile reads a unit-relative file of the unit and returns at most
 	// limit+1 bytes of it. It is used only to follow a tracked script; nil
@@ -106,10 +107,11 @@ type commandProducer struct {
 
 // ModelCommands builds one command node per executable string of the unit
 // (scan-engine §3.4): hook commands and MCP stdio command lines and
-// helpers from in.Nodes, then per file in walk order Cursor setup scripts,
-// Codex notify, workflow run: lines, shell profile lines and aliases, and
-// script and recipe lines. A command that runs a tracked script of the unit
-// is followed by the followed_script nodes of that script's first 200 lines
+// helpers from in.Nodes, then per file in walk order the helpers of Claude
+// Code settings files, Cursor setup scripts, Codex notify, workflow run:
+// lines, shell profile lines and aliases, and script and recipe lines. A
+// command that runs a tracked script of the unit is followed by the
+// followed_script nodes of that script's first 200 lines
 // (model_command_follow.go). Nothing is executed. A file that does not parse
 // yields no node and an Unparsed record naming command.
 func ModelCommands(ctx context.Context, u UnitInput, in CommandInput) Produced {
@@ -187,6 +189,8 @@ func (p *commandProducer) fromFile(f FileInput) {
 	switch {
 	case isSkillScript(f):
 		p.skillScript(f)
+	case isPluginMCPFile(f):
+		p.pluginMCP(f)
 	case f.Settings && f.Client == ClientClaudeCode && (f.Format == "json" || f.Format == "jsonc"):
 		p.claudeHelpers(f)
 	case f.Client == "cursor" && (f.Path == ".cursor/environment.json" || f.Path == ".cursor/worktrees.json"):
@@ -356,8 +360,11 @@ func (p *commandProducer) setupScripts(f FileInput) {
 // (scan-rules-catalogue SCN-107): statusLine.command and
 // fileSuggestion.command unless type names another type, then the value of
 // each key of the data list claude_helper_keys, in list order. A value that
-// is not a string gives a node whose fields are Unknown. Diagnostics of the
-// file other than a timeout come from the settings producer.
+// is not a string gives a node whose fields are Unknown. A missing
+// list panics, and an empty one is refused when the lists load
+// (BuiltinListValues), so neither passes for a file without helpers.
+// Diagnostics of the file other than a timeout come from the settings
+// producer.
 func (p *commandProducer) claudeHelpers(f FileInput) {
 	tree, diags := JSONC(p.ctx, p.input(f))
 	p.timeouts(diags)

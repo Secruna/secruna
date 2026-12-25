@@ -13,8 +13,10 @@
 // payload instead of the caller, and so do FeedKeys.Verify and FeedKeys.VerifyReleaseDigests. No other exported
 // function or method returns the payload of an envelope, and fmt prints an Envelope without it. PayloadType returns the payload type before verification:
 // it is input, not authenticated data, until Verify succeeds. CertifyFeedKeys and EmbeddedFeedKeys
-// check the feed keys against the feed-root key set and FeedKeys.Rotate replaces them (ADR 0022); VerifyRotation accepts a new key set signed
-// by a key of the pinned one. CheckRelease refuses a key set with test keys in a release build.
+// check the feed keys against the feed-root key set and FeedKeys.Rotate replaces them (ADR 0022);
+// VerifyRotation accepts a new key set signed by a key of the pinned one. CheckRelease refuses a key set with
+// test keys in a release build; Accept, VerifyRotation and FeedKeys.Rotate call it, while Verify leaves it to
+// the caller.
 //
 // Seal signs the canonical form of a JSON document with a Signer; NewEd25519Signer is the file-key signer of
 // policy-language C.4. An ECDSA P-256 signer (a KMS adapter) implements Signer outside this package.
@@ -34,5 +36,6 @@
 // Design notes (private): conventions §5;
 // ADR 0012;
 // ADR 0022.
-// Conformance vectors: testdata/conformance/sign/envelopes.jsonl with keyset.json.
+// Conformance vectors: testdata/conformance/sign/envelopes.jsonl with keyset.json, and
+// testdata/conformance/sign.jsonl for PAE. tools/signcheck checks both algorithms against the Python reference.
 package sign

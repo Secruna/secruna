@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 1
+    },
+    "evidence": {
+      "kind": "notify",
+      "key": "doc.notify",
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  }
+]

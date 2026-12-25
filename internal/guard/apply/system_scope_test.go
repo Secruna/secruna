@@ -210,6 +210,9 @@ func TestSystemScopeRootInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(res.Output, "note: guard.applied is not logged for a system install\n") {
+		t.Errorf("output does not say that the event log has no record of the install:\n%s", res.Output)
+	}
 	manifest := filepath.Join(s.root, "etc", "secruna", "applied.json")
 	info, err := os.Stat(manifest)
 	if err != nil {

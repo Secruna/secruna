@@ -312,6 +312,35 @@ func TestInvalidLocalFeedNeverBecomesActive(t *testing.T) {
 	}
 }
 
+// TestFeedHostPattern: selection refuses a signed feed whose url_host is not a host name, optionally after "*.".
+// Such a condition never matches, so a loaded feed would hide that the entry covers nothing.
+func TestFeedHostPattern(t *testing.T) {
+	t.Parallel()
+
+	for host, valid := range map[string]bool{
+		"evil.example": true, "*.evil.example": true, "*evil.example": false, "a.*.example": false,
+		"*": false, "*.": false, "": false, "evil.example.": false, "EVIL.example": false,
+	} {
+		local := envelope(t, sign.FeedPayloadType, payload(t, func(doc map[string]any) {
+			version(99, "2026-11-20T10:00:00.000Z")(doc)
+
+			entries, _ := doc["entries"].([]any)
+			first, _ := entries[0].(map[string]any)
+			first["match"] = []any{map[string]any{"type": "url_host", "host": host}}
+		}), feedKey(), feedKeyID)
+
+		want := embeddedState("feed_invalid")
+		if valid {
+			want = state{Source: feed.SourceUpdated, PublishedAt: "2026-11-20T10:00:00.000Z", Version: 99, Entries: 1}
+		}
+
+		got := selectFeed(t, feed.Options{Keys: testKeys(t), Embedded: embedded(t), Home: withLocal(t, local), Today: today})
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("host %q (-want +got):\n%s", host, diff)
+		}
+	}
+}
+
 // TestFeedSignerPurposeAndValidity covers SEC-18 at selection: certified keys must have purpose feed and be
 // valid at published_at, including both endpoints. Rejected candidates leave the embedded feed active.
 func TestFeedSignerPurposeAndValidity(t *testing.T) {

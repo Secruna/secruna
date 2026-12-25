@@ -132,8 +132,10 @@ tests:
   - { case: tn-4-references, kind: true_negative, description: "MCP server references by name, empty hooks and empty mcpServers" }
   - { case: tp-8-plugin-hook, kind: true_positive, description: "Installed plugin hooks.json PreToolUse command handler is high, with source_kind plugin" }
   - { case: tp-9-plugin-manifest, kind: true_positive, description: Plugin manifest with inline hooks and inline mcpServers is high }
+  - { case: tp-10-plugin-skill, kind: true_positive, description: "Plugin skill hooks are high; broad Bash approval is medium" }
   - { case: tn-5-plugin-prompt-hook, kind: true_negative, description: Plugin prompt hook runs no program }
-  - { case: tn-6-plugin-manifest-paths, kind: true_negative, description: Plugin manifest names component files by path only }
+  - { case: tn-6-plugin-manifest-paths, kind: true_negative, description: "Plugin manifest names component files by path only; the unread components are not assessed" }
+  - { case: tn-7-plugin-skill-narrow, kind: true_negative, description: Plugin skill with specific git approvals }
   - { case: tp-10-user-scope, kind: true_positive, description: User agent in bypass mode is high and a user skill with Bash is medium }
   - { case: tp-11-write-outside, kind: true_positive, description: Bare Write and Edit beside settings that add a directory outside the repository are medium }
   - { case: tp-12-secret-value, kind: true_positive, description: A token in a hook command is not shown in the evidence }

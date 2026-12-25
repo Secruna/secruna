@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "formatter": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/format-mcp",
+      "args": ["--stdio"],
+      "env": { "ACME_TOKEN": "${ACME_TOKEN}" }
+    },
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/plugin",
+      "headers": { "Authorization": "Bearer ${ACME_TOKEN}" }
+    }
+  }
+}

@@ -219,7 +219,7 @@ func (d *interpolationDetect) triggers(wf model.Node) bool {
 // env returns the variables a step sees: a later scope overrides the exact
 // same name only. The step of a local composite action also sees the env of
 // the step that calls the action. A called workflow does not see the env of
-// its caller, and its own workflow and job env are not in the model.
+// its caller; its steps carry its own workflow and job env.
 func (d *interpolationDetect) env(wf, job model.Node, step interpolationStep, group []interpolationStep) []model.Member {
 	root := step.Root()
 	var scopes []model.Node
@@ -271,7 +271,6 @@ func (d *interpolationDetect) step(ctx context.Context, wf, job model.Node, step
 			}
 		}
 	}
-	called := interpolationField(root, "reusable").Kind() == model.KindMap
 	for _, f := range targets {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -336,9 +335,6 @@ func (d *interpolationDetect) step(ctx context.Context, wf, job model.Node, step
 		slices.SortFunc(uses, compareUses)
 		for _, u := range slices.Compact(uses) {
 			sources := interpolationLookup(env, u)
-			if called && u.expr != "" && len(sources) == 0 {
-				d.unknown(step.File) // defined, if at all, by the called workflow
-			}
 			carrier := u
 			if u.expr != "" {
 				carrier = interpolationUse{expr: u.expr}

@@ -8,7 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 func TestRunCopiesByteForByte(t *testing.T) {
@@ -46,6 +49,21 @@ func TestRunCopiesByteForByte(t *testing.T) {
 				t.Errorf("%s/%s = %q, want %q", dir, name, got, want)
 			}
 		}
+	}
+}
+
+// TestFilesAreTheEmbeddedSchemas: a schema that is embedded but not in the list
+// would keep its old bytes when the design copy changes.
+func TestFilesAreTheEmbeddedSchemas(t *testing.T) {
+	t.Parallel()
+
+	var want []string
+	for _, name := range schema.Names() {
+		want = append(want, name+".schema.json")
+	}
+
+	if got := files(); !slices.Equal(got, want) {
+		t.Errorf("files() = %q, want the embedded schemas %q", got, want)
 	}
 }
 

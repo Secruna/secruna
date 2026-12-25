@@ -771,9 +771,10 @@ jobs:
   # result are byte-identical (NFR-2.4); the text of the PDF of every corpus fixture with a templated secret holds
   # none of it (FR-1.8), and the PDF of a scratch unredacted result holds every one (negative control);
   # secruna report --format pdf and its Typst processes make no connection and no DNS lookup in a network
-  # namespace, and a Typst that connects is caught (negative control); veraPDF passes the report for PDF/UA-1 and
-  # fails a copy without its structure tree (negative control). Typst and the veraPDF image are pinned here, in
-  # the job env (tech-stack TQ4), so that a pin changes only by a reviewed commit, never by a repository variable.
+  # namespace, and a Typst that connects is caught (negative control); veraPDF passes the report and every PDF
+  # of the corpus for PDF/UA-1 and fails a copy without its structure tree (negative control). Typst and the
+  # veraPDF image are pinned here, in the job env (tech-stack TQ4), so that a pin changes only by a reviewed
+  # commit, never by a repository variable.
   # A pin that is empty or malformed fails the job; the values are recorded by the first commit made with access
   # to the release assets.
   pdf:
@@ -801,14 +802,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Install pdftotext and pdfseparate, and the pinned Typst
+      - name: Install pdftotext, pdfinfo and strace, and the pinned Typst
         run: |
           set -eu
           [ "$(printf '%s' "$TYPST_VERSION" | grep -Ec '^[0-9]+\.[0-9]+\.[0-9]+$')" -eq 1 ]
           [ "$(printf '%s' "$TYPST_SHA256" | grep -Ec '^[0-9a-f]{64}$')" -eq 1 ]
-          command -v unshare strace ip # on the runner image, as in the job egress
           sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends poppler-utils
+          sudo apt-get install -q -y --no-install-recommends poppler-utils strace
+          for tool in pdftotext pdfinfo strace unshare ip; do command -v "$tool"; done
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
             --max-time 120 --max-filesize 67108864 --output "$RUNNER_TEMP/typst.tar.xz" \
             "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-unknown-linux-musl.tar.xz"
@@ -823,7 +824,7 @@ jobs:
       - name: PDF determinism and secret absence over the redaction corpus, without a network
         run: |
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
-            env "PATH=$PATH" "HOME=$HOME" sh -eu -c '
+            env "PATH=$PATH" "HOME=$HOME" "SECRUNA_PDF_DIR=$RUNNER_TEMP/ua1" sh -eu -c '
               test "$(ip -o link show | wc -l)" -eq 1
               test -z "$(ip -o link show up)"
               tools/go test -tags integration -count=1 -v -run "^(TestPDFVerify|TestRenderPDFTypst)" ./internal/scan/report
@@ -839,28 +840,42 @@ jobs:
             exec setpriv --reuid="$1" --regid="$2" --init-groups -- env "PATH=$3" "HOME=$4" \
               tools/go test -tags integration -count=1 -v -run "^TestReportPDFOffline" ./tools/repo-checks/egress
           ' pdf-offline "$(id -u)" "$(id -g)" "$PATH" "$HOME"
-      - name: veraPDF passes the report for PDF/UA-1 and fails a copy without its structure tree
+      - name: veraPDF passes every PDF for PDF/UA-1 and fails a copy without its structure tree
         run: |
           set -eu
           [ "$VERAPDF_IMAGE" = docker.io/verapdf/cli ]
           [ "$(printf '%s' "$VERAPDF_DIGEST" | grep -Ec '^sha256:[0-9a-f]{64}$')" -eq 1 ]
           image="$VERAPDF_IMAGE@$VERAPDF_DIGEST"
-          out="$RUNNER_TEMP/ua1"
-          mkdir -p "$out"
-          tools/go build -o "$out/secruna" ./cmd/secruna
-          "$out/secruna" report --format pdf -o "$out/report.pdf" internal/scan/report/testdata/multi-client-result.json
-          pdfseparate -f 1 -l 1 "$out/report.pdf" "$out/untagged.pdf"
+          out="$RUNNER_TEMP/ua1" # holds the PDFs that the redaction test rendered
+          [ -s "$out/corpus-redaction.pdf" ]
+          [ -s "$out/corpus-merged.pdf" ]
+          tools/go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
+          "$RUNNER_TEMP/secruna" report --format pdf -o "$out/report.pdf" internal/scan/report/testdata/multi-client-result.json
+          chmod a+rx "$out" # the user of the container is not the runner user
+          chmod a+r "$out"/*.pdf
           docker pull --quiet "$image"
-          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/report.pdf > "$out/report.xml"
-          cat "$out/report.xml"
-          grep -Fq 'PDF/UA-1' "$out/report.xml"
-          grep -Fq 'isCompliant="true"' "$out/report.xml"
-          if grep -Fq 'isCompliant="false"' "$out/report.xml"; then echo 'veraPDF: the report is not PDF/UA-1'; exit 1; fi
+          # the image runs the veraPDF CLI without a command name: the arguments below rely on it
+          docker run --rm --network none "$image" --version > "$RUNNER_TEMP/verapdf-version.txt"
+          grep -F 'veraPDF' "$RUNNER_TEMP/verapdf-version.txt"
+          for pdf in "$out"/*.pdf; do
+            name="$(basename "$pdf" .pdf)"
+            status=0
+            docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr "/data/$name.pdf" > "$out/$name.xml" || status=$?
+            cat "$out/$name.xml"
+            grep -Fq 'PDF/UA-1' "$out/$name.xml"
+            grep -Fq 'isCompliant="true"' "$out/$name.xml"
+            if grep -Fq 'isCompliant="false"' "$out/$name.xml"; then echo "veraPDF: $name is not PDF/UA-1"; exit 1; fi
+            if grep -A4 'status="failed"' "$out/$name.xml" | grep -Fq 'StructTreeRoot'; then echo "veraPDF: $name has no structure tree"; exit 1; fi
+            if [ "$status" -ne 0 ]; then echo "veraPDF: exit status $status on $name"; exit 1; fi
+          done
+          # the same length, so that every offset of the file stays valid
+          LC_ALL=C sed 's|/StructTreeRoot|/StructTreeNone|g' "$out/report.pdf" > "$out/untagged.pdf"
+          if cmp -s "$out/report.pdf" "$out/untagged.pdf"; then echo 'the report shows no /StructTreeRoot to remove'; exit 1; fi
+          chmod a+r "$out/untagged.pdf"
           status=0
-          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf > "$out/untagged.xml" || status=$?
+          docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf > "$out/untagged.xml" || status=$?
           cat "$out/untagged.xml"
           echo "veraPDF exit status on the copy without structure tree: $status"
           grep -Fq 'isCompliant="false"' "$out/untagged.xml"
           # the copy must fail for its missing structure tree, not only for another rule
           grep -A4 'status="failed"' "$out/untagged.xml" | grep -Fq 'StructTreeRoot'
-          if grep -A4 'status="failed"' "$out/report.xml" | grep -Fq 'StructTreeRoot'; then echo 'veraPDF: no structure tree'; exit 1; fi

@@ -22,9 +22,11 @@
 // read .claude-plugin/plugin.json, hooks/hooks.json, .mcp.json,
 // skills/*/SKILL.md, agents/*.md and commands/*.md, each optional. Shell
 // scripts (*.sh, *.bash) bundled with a skill are read up to two levels below
-// $CLAUDE/skills/<skill>/ and <repo>/.claude/skills/<skill>/. A missing
-// plugins or skills directory is an empty result, not an error. Nothing that
-// is read is executed.
+// $CLAUDE/skills/<skill>/ and <repo>/.claude/skills/<skill>/, and up to one
+// level below skills/<skill>/ of a plugin. A missing plugins or skills
+// directory is an empty result, not an error. Which plugins are installed or
+// enabled is not read, so a plugin present below both marketplaces/ and cache/
+// is reported at each path. Nothing that is read is executed.
 //
 // More clients (clients_extra.go). Each path is opened by exact path only and
 // was taken from the vendor page on its line (SourceOf returns the same URL):

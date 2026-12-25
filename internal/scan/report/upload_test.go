@@ -7,16 +7,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
@@ -449,13 +452,63 @@ func jsonForm(t *testing.T, s string) string {
 	return string(data[1 : len(data)-1])
 }
 
-// corpusResult scans a fixture with every built-in rule and assembles the
-// result with absolute roots, a host name and an absolute program path, as
-// a non-deterministic run on a real machine would.
+// homeFS is the file system of the user unit of a fixture: the files below home, and nothing else of
+// the machine that runs the test (its own home, managed settings in system directories).
+type homeFS struct{ home string }
+
+func (h homeFS) check(op, name string) error {
+	if rel, err := filepath.Rel(h.home, name); err != nil || !filepath.IsLocal(rel) {
+		return &fs.PathError{Op: op, Path: name, Err: fs.ErrNotExist}
+	}
+
+	return nil
+}
+
+func (h homeFS) ReadDir(name string, _ int) ([]fs.DirEntry, error) {
+	if err := h.check("readdir", name); err != nil {
+		return nil, err
+	}
+
+	return os.ReadDir(name) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (h homeFS) Lstat(name string) (fs.FileInfo, error) {
+	if err := h.check("lstat", name); err != nil {
+		return nil, err
+	}
+
+	return os.Stat(name) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (h homeFS) Open(name string) (io.ReadCloser, error) {
+	if err := h.check("open", name); err != nil {
+		return nil, err
+	}
+
+	return os.Open(name) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (h homeFS) isDir(name string) bool {
+	fi, err := h.Lstat(name)
+
+	return err == nil && fi.IsDir()
+}
+
+// corpusResult scans a fixture, its repository and its home, with every built-in rule and assembles
+// the result with absolute roots, a host name and an absolute program path, as a non-deterministic
+// run on a real machine would. Neither the environment nor the home of the test process is read.
 func corpusResult(t *testing.T, fx uploadFixture, all []*rules.Rule) schema.Result {
 	t.Helper()
 
-	r, err := engine.Scan(t.Context(), engine.Options{Paths: []string{fx.repo}, Home: fx.home, Rules: all, Scope: "all"})
+	home := homeFS{fx.home}
+
+	r, err := engine.Scan(t.Context(), engine.Options{
+		Paths: []string{fx.repo}, Home: fx.home, Rules: all, Scope: "all",
+		User: &engine.UserEnv{
+			Env: paths.Env{OS: runtime.GOOS, Home: fx.home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: home.isDir},
+			FS:  home,
+		},
+	})
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -471,7 +524,12 @@ func corpusResult(t *testing.T, fx uploadFixture, all []*rules.Rule) schema.Resu
 	}
 
 	for _, u := range r.Units {
-		in.Units = append(in.Units, report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined, Root: fx.repo})
+		unit := report.Unit{ID: u.ID, Kind: "repository", FilesExamined: u.FilesExamined, Root: fx.repo}
+		if u.ID == engine.UserUnit {
+			unit.Kind, unit.Root = "user", fx.home
+		}
+
+		in.Units = append(in.Units, unit)
 	}
 
 	known := []string{"claude-code", "claude-desktop", "codex", "copilot", "cursor", "gemini-cli", "generic", "github-actions", "vscode", "windsurf"}
@@ -493,6 +551,58 @@ func corpusResult(t *testing.T, fx uploadFixture, all []*rules.Rule) schema.Resu
 	}
 
 	return res
+}
+
+// TestCorpusResultHome: the user unit of a corpus result is the home of the fixture. The configuration
+// in the home of the test process, or in the directory a client's variable names, changes nothing.
+func TestCorpusResultHome(t *testing.T) {
+	var cat rules.Catalogue
+
+	all, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fx := materialise(t, filepath.Join(uploadCorpusDir, "multi-client"))
+
+	foreign := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(foreign, ".cursor"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	mcp := []byte(`{"mcpServers":{"foreign-home":{"command":"npx","args":["-y","example-files-server"]}}}`)
+	for _, name := range []string{".claude.json", ".cursor/mcp.json"} {
+		if err := os.WriteFile(filepath.Join(foreign, filepath.FromSlash(name)), mcp, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	render := func(home, claude string) []byte {
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", claude)
+
+		data, err := report.RenderJSON(corpusResult(t, fx, all))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data
+	}
+
+	got := render(foreign, foreign)
+	if bytes.Contains(got, []byte("foreign-home")) {
+		t.Error("the result holds an MCP server of the home of the test process")
+	}
+
+	if diff := cmp.Diff(string(render(fx.home, "")), string(got)); diff != "" {
+		t.Errorf("the result depends on the home of the test process (-fixture home +foreign home):\n%s", diff)
+	}
+
+	// The fixture home itself is read: its Codex configuration is in the result.
+	if !bytes.Contains(got, []byte(`"~/.codex/config.toml"`)) {
+		t.Error("the result lacks the user configuration of the fixture home")
+	}
 }
 
 // publicSpans are the prefix and suffix that every value of a secret

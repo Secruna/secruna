@@ -72,13 +72,6 @@ func pdfCorpus(t *testing.T) []pdfCase {
 			return fs.SkipDir
 		}
 
-		// The user unit is read from the fixture home only, never from the home of the test process.
-		t.Setenv("HOME", fx.home)
-
-		for _, v := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "ZDOTDIR", "APPDATA"} {
-			t.Setenv(v, "")
-		}
-
 		name, err := filepath.Rel(uploadCorpusDir, filepath.Dir(p))
 		if err != nil {
 			return err
@@ -536,7 +529,7 @@ func repositoryUnits(t *testing.T, res schema.Result) int {
 // TestPDFVerifyJob: the tests that need Typst run only in the job pdf of ci.yml. The job exists, cannot
 // be skipped or ignored, and runs the determinism and redaction tests of this package, the offline test
 // of the egress gate inside a network namespace with only loopback up, and veraPDF with the PDF/UA-1
-// profile on the report and on its copy without structure tree.
+// profile on the report, on every PDF of the corpus and on a copy without structure tree.
 func TestPDFVerifyJob(t *testing.T) {
 	t.Parallel()
 
@@ -562,19 +555,30 @@ func TestPDFVerifyJob(t *testing.T) {
 		`image="$VERAPDF_IMAGE@$VERAPDF_DIGEST"`,
 		"sha256sum --check --strict",
 		`go test -tags integration -count=1 -v -run "^(TestPDFVerify|TestRenderPDFTypst)" ./internal/scan/report`,
+		"apt-get install -q -y --no-install-recommends poppler-utils strace",
 		`test -z "$(ip -o link show up)"`,
+		`"SECRUNA_PDF_DIR=$RUNNER_TEMP/ua1"`,
 		"sudo unshare --net -- sh -eu -c '",
 		"ip link set lo up",
 		`go test -tags integration -count=1 -v -run "^TestReportPDFOffline" ./tools/repo-checks/egress`,
-		`docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/report.pdf`,
-		`grep -Fq 'PDF/UA-1' "$out/report.xml"`,
-		`grep -Fq 'isCompliant="true"' "$out/report.xml"`,
-		`if grep -Fq 'isCompliant="false"' "$out/report.xml"; then echo 'veraPDF: the report is not PDF/UA-1'; exit 1; fi`,
-		"pdfseparate -f 1 -l 1",
-		`docker run --rm --network none --user "$(id -u):$(id -g)" -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf`,
+		`docker run --rm --network none "$image" --version`,
+		`grep -F 'veraPDF' "$RUNNER_TEMP/verapdf-version.txt"`,
+		// every PDF of the corpus test, the merged report included, and the report of the CLI
+		`[ -s "$out/corpus-redaction.pdf" ]`,
+		`[ -s "$out/corpus-merged.pdf" ]`,
+		`-o "$out/report.pdf" internal/scan/report/testdata/multi-client-result.json`,
+		`for pdf in "$out"/*.pdf; do`,
+		`docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr "/data/$name.pdf"`,
+		`grep -Fq 'PDF/UA-1' "$out/$name.xml"`,
+		`grep -Fq 'isCompliant="true"' "$out/$name.xml"`,
+		`if grep -Fq 'isCompliant="false"' "$out/$name.xml"; then echo "veraPDF: $name is not PDF/UA-1"; exit 1; fi`,
+		`if grep -A4 'status="failed"' "$out/$name.xml" | grep -Fq 'StructTreeRoot'; then`,
+		// the copy without structure tree differs from the report in that key only
+		`LC_ALL=C sed 's|/StructTreeRoot|/StructTreeNone|g' "$out/report.pdf" > "$out/untagged.pdf"`,
+		`if cmp -s "$out/report.pdf" "$out/untagged.pdf"; then`,
+		`docker run --rm --network none -v "$out:/data:ro" "$image" --flavour ua1 --format mrr /data/untagged.pdf`,
 		`grep -Fq 'isCompliant="false"' "$out/untagged.xml"`,
 		`grep -A4 'status="failed"' "$out/untagged.xml" | grep -Fq 'StructTreeRoot'`,
-		`if grep -A4 'status="failed"' "$out/report.xml" | grep -Fq 'StructTreeRoot'; then`,
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("job pdf does not run %q", want)

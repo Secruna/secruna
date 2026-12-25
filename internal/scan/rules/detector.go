@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/secruna/secruna/internal/scan/model"
@@ -197,11 +198,20 @@ type DetectorRunner struct {
 var (
 	errDetectorPanic   = errors.New("rules: detector panicked")
 	errDetectorTimeout = errors.New("rules: detector exceeded its deadline")
+	errDetectorHung    = errors.New("rules: too many calls of the detector have not returned")
 	errDetectorOutput  = errors.New("rules: detector output breaks the contract")
 )
 
-// maxRelated is the most related locations one hit may carry (§4.8).
-const maxRelated = 10
+const (
+	// maxRelated is the most related locations one hit may carry (§4.8).
+	maxRelated = 10
+	// maxEvidenceBytes bounds the evidence JSON kept from one Detect call;
+	// MaxContexts bounds its hits.
+	maxEvidenceBytes = 8 << 20
+	// maxAbandoned is the number of calls of one detector that may still run
+	// after their deadline; Go cannot stop them.
+	maxAbandoned = 4
+)
 
 // validHits checks the §4.8 contract of a detector's hits: the subject is a
 // position in Nodes followed by UserNodes (subjects in all), at most
@@ -221,6 +231,20 @@ func validHits(hits []DetectHit, subjects int, ruleConfidence string) bool {
 	return true
 }
 
+// limitHits returns the hits, which are in CompareHits order, up to the
+// first that exceeds MaxContexts hits or maxEvidenceBytes of evidence JSON;
+// limited reports that some were cut.
+func limitHits(hits []DetectHit) (kept []DetectHit, limited bool) {
+	size := 0
+	for i, h := range hits {
+		size += len(evidenceJSON(h.Evidence))
+		if i >= MaxContexts || size > maxEvidenceBytes {
+			return hits[:i], true
+		}
+	}
+	return hits, false
+}
+
 // indexLen is the number of nodes of ix; 0 for nil.
 func indexLen(ix *model.Index) int {
 	if ix == nil {
@@ -233,9 +257,11 @@ func indexLen(ix *model.Index) int {
 // rule-id order; plans without a detector are not its business. A timeout,
 // an error, a panic or output that fails validHits is DiagDetectorError and a not_assessed
 // record for that rule and unit, its output is dropped, and the next rule
-// runs. A cancelled context makes the rules not yet run rule_skipped. A file
-// of a kind the detector reads that failed to parse is input_unparsed beside
-// the hits.
+// runs; the same holds for a detector with maxAbandoned hung calls, which is
+// not called. Hits beyond limitHits are dropped and the rule is also
+// rule_limit_exceeded. A cancelled context makes the rules not yet run
+// rule_skipped. A file of a kind the detector reads that failed to parse is
+// input_unparsed beside the hits.
 func (x DetectorRunner) RunUnit(ctx context.Context, plans []*Plan, u DetectUnit) DetectorOutput {
 	var out DetectorOutput
 	sorted := slices.Clone(plans)
@@ -280,10 +306,14 @@ func (x DetectorRunner) RunUnit(ctx context.Context, plans []*Plan, u DetectUnit
 			continue
 		}
 		slices.SortStableFunc(res.Hits, CompareHits)
-		for _, h := range res.Hits {
+		hits, limited := limitHits(res.Hits)
+		for _, h := range hits {
 			out.Hits = append(out.Hits, DetectorHit{Rule: id, Unit: u.ID, DetectHit: h})
 		}
 		var nas []NotAssessed
+		if limited {
+			nas = append(nas, NotAssessed{Reason: reasonLimit})
+		}
 		for _, f := range u.Unparsed {
 			if slices.ContainsFunc(f.Kinds, func(k string) bool { return slices.Contains(d.Kinds(), k) }) {
 				nas = append(nas, NotAssessed{Path: f.Path, Reason: reasonUnparsed})
@@ -314,11 +344,16 @@ func copyDetectorIndex(ix *model.Index) *model.Index {
 // detect decodes the rule's params afresh and calls d.Detect under the
 // deadline, recovering a panic. A detector that does not return in time is
 // abandoned: its goroutine ends when it returns, and its output is dropped.
+// While maxAbandoned calls of one detector are abandoned, it is not called.
 func (x DetectorRunner) detect(ctx context.Context, d Detector, params Raw, in DetectInput) (DetectOutput, error) {
 	if len(bytes.TrimSpace(params)) > 0 {
 		if err := json.Unmarshal(params, &in.Params); err != nil {
 			return DetectOutput{}, err
 		}
+	}
+	abandoned := x.Detectors.abandoned[d.Name()]
+	if abandoned.Load() >= maxAbandoned {
+		return DetectOutput{}, errDetectorHung
 	}
 	timeout := cmp.Or(x.Timeout, DetectTimeout)
 	var fired <-chan time.Time
@@ -332,10 +367,16 @@ func (x DetectorRunner) detect(ctx context.Context, d Detector, params Raw, in D
 		err error
 	}
 	done := make(chan result, 1)
+	// settled is set by whichever comes first, the call returning or the
+	// runner giving up; the second takes the call off the abandoned count.
+	var settled atomic.Bool
 	go func() {
 		defer func() {
 			if recover() != nil {
 				done <- result{err: errDetectorPanic}
+			}
+			if settled.Swap(true) {
+				abandoned.Add(-1)
 			}
 		}()
 		out, err := d.Detect(dctx, in)
@@ -349,6 +390,10 @@ func (x DetectorRunner) detect(ctx context.Context, d Detector, params Raw, in D
 		return r.out, r.err
 	case <-dctx.Done():
 	case <-fired:
+	}
+	abandoned.Add(1)
+	if settled.Swap(true) { // it returned at the deadline
+		abandoned.Add(-1)
 	}
 	return DetectOutput{}, errDetectorTimeout
 }

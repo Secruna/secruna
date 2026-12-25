@@ -508,8 +508,8 @@ var scanFlagsV01 = []string{ //nolint:gochecknoglobals // test table
 }
 
 // TestScanHelp checks that --help lists every Scan v0.1 flag, the
-// upload flags (scan-engine §10.5), the compare flags (§7.3) and no other
-// flag of Scan v0.2.
+// upload flags (scan-engine §10.5), the compare flags (§7.3), the SARIF flags
+// (§6.1) and no other flag of Scan v0.2.
 func TestScanHelp(t *testing.T) {
 	bin := buildBinary(t)
 
@@ -522,7 +522,10 @@ func TestScanHelp(t *testing.T) {
 		}
 	}
 
-	for _, f := range []string{"--upload ", "--upload-required ", "--compare ", "--fail-on-new "} {
+	for _, f := range []string{
+		"--upload ", "--upload-required ", "--compare ", "--fail-on-new ",
+		"--sarif-split ", "--sarif-include-user ", "--sarif-category ",
+	} {
 		if !strings.Contains(got.stdout, f) {
 			t.Errorf("scan --help does not list %s", f)
 		}
@@ -946,5 +949,246 @@ func TestScanUnitLabel(t *testing.T) {
 				t.Errorf("no finding on %s", want)
 			}
 		})
+	}
+}
+
+// scanDoc runs the scan in process with a JSON output and returns the decoded
+// result; the scan must exit 0.
+func scanDoc(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+
+	out := filepath.Join(t.TempDir(), "out.json")
+	args = append([]string{"scan", "--deterministic", "--today", "2026-11-20", "--fail-on", "none", "--output", "json=" + out}, args...)
+
+	if stdout, stderr, code := runCLI(t, args...); code != 0 {
+		t.Fatalf("%v: exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", args, code, stdout, stderr)
+	}
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read %s: %v", out, err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+
+	return doc
+}
+
+// userRecords returns the records of the user unit in doc, as sorted JSON lines
+// with the member they are in: its units entry, findings, suppressed
+// findings, diagnostics, not_assessed records and inventory entries.
+func userRecords(t *testing.T, doc map[string]any) []string {
+	t.Helper()
+
+	var out []string
+
+	add := func(member string, list any) {
+		records, _ := list.([]any)
+		for _, r := range records {
+			m, _ := r.(map[string]any)
+			of := m["unit"]
+
+			switch member {
+			case "units":
+				of = m["id"]
+			case "suppressed":
+				f, _ := m["finding"].(map[string]any)
+				of = f["unit"]
+			}
+
+			if of != "user" {
+				continue
+			}
+
+			line, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out = append(out, member+" "+string(line))
+		}
+	}
+
+	for _, member := range []string{"units", "findings", "suppressed", "diagnostics", "not_assessed"} {
+		add(member, doc[member])
+	}
+
+	inventory, _ := doc["inventory"].(map[string]any)
+	for member, list := range inventory {
+		add("inventory."+member, list)
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// TestScanAllSeveralPaths checks that --scope all with several PATHs reports
+// the user unit once: with a second repository every record of the user unit
+// is that of a scan of one PATH. A suppression in the configuration of one
+// repository does not hide a user finding that the scan with another
+// repository reports, in either order of the PATHs.
+func TestScanAllSeveralPaths(t *testing.T) {
+	for _, v := range relocationVars {
+		t.Setenv(v, "")
+	}
+
+	work := t.TempDir()
+	fx := materialiseCorpus(t, "multi-client", work)
+	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
+
+	second, suppressing, excluding := filepath.Join(work, "second"), filepath.Join(work, "suppressing"), filepath.Join(work, "excluding")
+	gitRepo(t, second, "second")
+	gitRepo(t, suppressing, "suppressing")
+	gitRepo(t, excluding, "excluding")
+
+	want := userRecords(t, scanDoc(t, "--scope", "all", fx.repo))
+
+	var finding struct {
+		RuleID string `json:"rule_id"`
+	}
+
+	for _, r := range want {
+		if data, ok := strings.CutPrefix(r, "findings "); ok {
+			if err := json.Unmarshal([]byte(data), &finding); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if finding.RuleID == "" {
+		t.Fatalf("the fixture has no finding on the user unit: %v", want)
+	}
+
+	writeFile(t, filepath.Join(suppressing, ".secruna", "scan.yaml"),
+		"schema: secruna.scan-config/v1\nsuppress:\n  - rule: "+finding.RuleID+"\n    reason: accepted for this repository\n")
+	writeFile(t, filepath.Join(excluding, ".secruna", "scan.yaml"),
+		"schema: secruna.scan-config/v1\nrules:\n  exclude: ["+finding.RuleID+"]\n")
+
+	of := func(records []string, member string) []string {
+		var out []string
+		for _, r := range records {
+			if strings.HasPrefix(r, member+" ") {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+
+	t.Run("two and three paths", func(t *testing.T) {
+		for _, paths := range [][]string{{fx.repo, second}, {second, fx.repo}, {second, fx.repo, suppressing}} {
+			doc := scanDoc(t, append([]string{"--scope", "all"}, paths...)...)
+			if got := userRecords(t, doc); !slices.Equal(got, want) {
+				t.Errorf("%v: records of the user unit:\n%s\nwant those of one PATH:\n%s", paths, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if units, _ := doc["units"].([]any); len(units) != len(paths)+1 {
+				t.Errorf("%v: %d units, want one per PATH and the user unit", paths, len(units))
+			}
+		}
+	})
+
+	t.Run("a suppression or exclusion in one repository", func(t *testing.T) {
+		for _, paths := range [][]string{{suppressing, second}, {second, suppressing}, {excluding, second}, {second, excluding}} {
+			got := userRecords(t, scanDoc(t, append([]string{"--scope", "all"}, paths...)...))
+			if !slices.Equal(of(got, "findings"), of(want, "findings")) {
+				t.Errorf("%v: a user finding is hidden:\n%s", paths, strings.Join(of(got, "findings"), "\n"))
+			}
+			if s := of(got, "suppressed"); len(s) != 0 {
+				t.Errorf("%v: a reported finding is also suppressed: %v", paths, s)
+			}
+		}
+	})
+
+	// A repository's own scan.yaml never reaches the user unit (scan-engine
+	// §7.1), so the suppression of a user finding comes from --config, which
+	// applies to every unit: it is reported once, whatever the PATH count.
+	t.Run("suppressed with every path", func(t *testing.T) {
+		again := filepath.Join(work, "again")
+		gitRepo(t, again, "again")
+		config := filepath.Join(work, "suppress-all.yaml")
+		writeFile(t, config,
+			"schema: secruna.scan-config/v1\nsuppress:\n  - rule: "+finding.RuleID+"\n    reason: accepted on this machine\n")
+
+		one := of(userRecords(t, scanDoc(t, "--scope", "all", "--config", config, suppressing)), "suppressed")
+		both := of(userRecords(t, scanDoc(t, "--scope", "all", "--config", config, suppressing, again)), "suppressed")
+
+		if len(one) == 0 || !slices.Equal(both, one) {
+			t.Errorf("suppressed records:\n%s\nwant those of the first PATH:\n%s", strings.Join(both, "\n"), strings.Join(one, "\n"))
+		}
+	})
+}
+
+// TestScanAssessmentInventory checks that --report assessment holds the
+// inventory parts of the roll-up (scan-engine §6.4), and that the Markdown
+// output shows its two sections only with the flag.
+func TestScanAssessmentInventory(t *testing.T) {
+	for _, v := range relocationVars {
+		t.Setenv(v, "")
+	}
+
+	fx := materialiseCorpus(t, "multi-client", t.TempDir())
+	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
+
+	doc := scanDoc(t, "--scope", "all", "--report", "assessment", fx.repo)
+
+	raw, err := json.Marshal(doc["assessment"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Organisation struct {
+			Units   int `json:"units"`
+			Clients []struct {
+				Client string `json:"client"`
+				Units  int    `json:"units"`
+			} `json:"clients"`
+			MCPServers []struct {
+				LaunchID string `json:"launch_id"`
+				Units    int    `json:"units"`
+			} `json:"mcp_servers_by_frequency"`
+		} `json:"organisation"`
+		PerUnit []struct {
+			Unit       string   `json:"unit"`
+			Clients    []string `json:"clients"`
+			MCPServers int      `json:"mcp_servers"`
+			Workflows  *int     `json:"workflows_with_agents"`
+		} `json:"per_unit"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Organisation.Units != 2 || len(got.PerUnit) != 2 {
+		t.Fatalf("assessment = %s, want the repository and the user unit", raw)
+	}
+
+	if len(got.Organisation.Clients) == 0 || len(got.Organisation.MCPServers) == 0 {
+		t.Errorf("organisation = %+v, want clients and MCP servers", got.Organisation)
+	}
+
+	for _, u := range got.PerUnit {
+		if len(u.Clients) == 0 || u.MCPServers == 0 || u.Workflows == nil {
+			t.Errorf("per_unit row %+v, want its clients, MCP servers and workflow count", u)
+		}
+	}
+
+	sections := []string{"## Organisation summary", "## Per-repository table"}
+	for _, args := range [][]string{{"--report", "assessment"}, nil} {
+		stdout, stderr, code := runCLI(t, append([]string{"scan", "--scope", "all", "--fail-on", "none", "--output", "md", fx.repo}, args...)...)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+		}
+
+		for _, s := range sections {
+			if strings.Contains(stdout, s) != (args != nil) {
+				t.Errorf("args %v: Markdown holds %q = %v, want %v", args, s, args == nil, args != nil)
+			}
+		}
 	}
 }

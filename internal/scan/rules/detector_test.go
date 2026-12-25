@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -302,7 +303,8 @@ func forbiddenImports() []string {
 
 // forbiddenUses returns what one detector source file uses that scan-engine
 // §4.8 forbids: a forbidden import, the clock (time.Now, Since, Until, Sleep,
-// After, Tick, NewTimer, NewTicker, AfterFunc) and a go statement.
+// After, Tick, NewTimer, NewTicker, AfterFunc) and a goroutine
+// (startsGoroutine).
 func forbiddenUses(name string, src []byte) ([]string, error) {
 	f, err := parser.ParseFile(gotoken.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
@@ -327,10 +329,10 @@ func forbiddenUses(name string, src []byte) ([]string, error) {
 	}
 	clock := []string{"Now", "Since", "Until", "Sleep", "After", "Tick", "NewTimer", "NewTicker", "AfterFunc", "LoadLocation", "Local"}
 	ast.Inspect(f, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.GoStmt:
-			got = append(got, "go statement")
-		case *ast.SelectorExpr:
+		if what := startsGoroutine(n); what != "" {
+			got = append(got, what)
+		}
+		if n, ok := n.(*ast.SelectorExpr); ok {
 			if id, ok := n.X.(*ast.Ident); ok && timeName != "" && id.Name == timeName && slices.Contains(clock, n.Sel.Name) {
 				got = append(got, "time."+n.Sel.Name)
 			}
@@ -338,6 +340,57 @@ func forbiddenUses(name string, src []byte) ([]string, error) {
 		return true
 	})
 	return got, nil
+}
+
+// startsGoroutine names how n starts a goroutine, "" if it does not: a go
+// statement, a method or function named Go (sync.WaitGroup, errgroup) or
+// context.AfterFunc. The clock rule reports time.AfterFunc.
+func startsGoroutine(n ast.Node) string {
+	switch n := n.(type) {
+	case *ast.GoStmt:
+		return "go statement"
+	case *ast.SelectorExpr:
+		if id, ok := n.X.(*ast.Ident); n.Sel.Name == "Go" || (n.Sel.Name == "AfterFunc" && ok && id.Name == "context") {
+			return "goroutine by " + n.Sel.Name
+		}
+	}
+	return ""
+}
+
+// TestPackageGoroutines: a detector can call any file of this package, and a
+// panic in a goroutine it starts would end the process, because the runner
+// can recover only its own. So only the files that load or run rules may
+// start one.
+func TestPackageGoroutines(t *testing.T) {
+	for _, expr := range []string{"wg.Go(f)", "s.group.Go(f)", "context.AfterFunc(ctx, f)"} {
+		got, err := forbiddenUses("detect_bad.go", []byte("package rules\nfunc g() { "+expr+" }"))
+		if err != nil || len(got) != 1 {
+			t.Errorf("forbiddenUses(%s) = %v, %v; want one goroutine", expr, got, err)
+		}
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(gotoken.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if startsGoroutine(n) != "" && !slices.Contains(got, name) {
+				got = append(got, name)
+			}
+			return true
+		})
+	}
+	if d := diff([]string{"detector.go", "load.go", "runner.go"}, got); d != "" {
+		t.Errorf("files that start a goroutine (want, got):\n%s", d)
+	}
 }
 
 // TestDetectFilesForbidUses is the structural rule for detector sources:
@@ -514,6 +567,124 @@ func TestForbiddenUsesIndirectAccess(t *testing.T) {
 	}
 	if got, err := forbiddenUses("detect_bad.go", []byte("package rules\nimport . \"time\"\nvar x = Now")); err != nil || len(got) == 0 {
 		t.Errorf("dot import: %v, %v; want rejection", got, err)
+	}
+}
+
+// TestDetectorAbandonedCap: calls of a detector that never returns are
+// abandoned at the deadline, at most maxAbandoned at a time. Beyond that the
+// detector is not called and its rule is still detector_error and
+// not_assessed; other detectors run, and the detector runs again once its
+// abandoned calls have returned.
+func TestDetectorAbandonedCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		d := callbackDetector{run: func(ctx context.Context, in DetectInput) (DetectOutput, error) {
+			calls.Add(1)
+			<-release // ignores ctx
+			return echoDetector{}.Detect(ctx, in)
+		}}
+		set := detectors(t, d, echoDetector{})
+		plans := detectorPlans(t, set, "SCN-501", "match: {detector: callback}", "SCN-502", "match: {detector: echo}")
+		run := func() DetectorOutput {
+			return DetectorRunner{Detectors: set}.RunUnit(context.Background(), plans, detectUnit(mcpNode("a.json", "a")))
+		}
+		for i := range maxAbandoned + 2 {
+			start := time.Now() // synctest's simulated clock, never wall time
+			out := run()
+			wantElapsed := DetectTimeout
+			if i >= maxAbandoned {
+				wantElapsed = 0
+			}
+			if elapsed := time.Since(start); elapsed != wantElapsed {
+				t.Errorf("run %d: elapsed = %v; want %v", i, elapsed, wantElapsed)
+			}
+			if d := diff([]Diagnostic{{Code: DiagDetectorError, Rule: "SCN-501", Unit: "u1"}}, out.Diagnostics); d != "" {
+				t.Errorf("run %d: diagnostics (want, got):\n%s", i, d)
+			}
+			if d := diff([]Record{{Rule: "SCN-501", Unit: "u1", Reason: DiagDetectorError}}, out.NotAssessed); d != "" {
+				t.Errorf("run %d: not_assessed (want, got):\n%s", i, d)
+			}
+			if d := diff([]string{"SCN-502 a.json"}, hitRules(out)); d != "" {
+				t.Errorf("run %d: hits (want, got):\n%s", i, d)
+			}
+		}
+		if got := calls.Load(); got != maxAbandoned {
+			t.Errorf("Detect called %d times; want %d", got, maxAbandoned)
+		}
+		close(release)
+		synctest.Wait()
+		if d := diff([]string{"SCN-501 a.json", "SCN-502 a.json"}, hitRules(run())); d != "" {
+			t.Errorf("after the abandoned calls returned: hits (want, got):\n%s", d)
+		}
+	})
+}
+
+// TestBuiltinDetectorsShared: the rules and units of a process count the
+// abandoned calls of a built-in detector in one place.
+func TestBuiltinDetectorsShared(t *testing.T) {
+	a, b := BuiltinDetectors(), BuiltinDetectors()
+	for _, name := range a.Names() {
+		if a.abandoned[name] == nil || a.abandoned[name] != b.abandoned[name] {
+			t.Errorf("%s: abandoned calls are not counted in one place", name)
+		}
+	}
+}
+
+// TestDetectorOutputLimits: a detector's output beyond the hit or the
+// evidence limit is cut in CompareHits order and the rule is also
+// rule_limit_exceeded, so the findings within the limit are kept and the
+// missing rest is not silent. Output at the limit is complete.
+func TestDetectorOutputLimits(t *testing.T) {
+	const kib = 1 << 10
+	item := model.NewString(strings.Repeat("x", kib-3), "text", model.Loc{}) // 1 KiB of JSON with quotes and comma
+	cases := []struct {
+		name     string
+		hits     int
+		evidence int // KiB per hit
+		want     int
+		limited  bool
+	}{
+		{"hits at limit", MaxContexts, 0, MaxContexts, false},
+		{"hits over limit", MaxContexts + 1, 0, MaxContexts, true},
+		{"evidence under limit", 3, maxEvidenceBytes / 4 / kib, 3, false},
+		{"evidence over limit", 5, maxEvidenceBytes / 4 / kib, 3, true}, // the JSON around the list makes the fourth too much
+		{"one hit over limit", 1, maxEvidenceBytes / kib, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text := model.NewList(slices.Repeat([]model.Value{item}, c.evidence), model.Loc{})
+			d := callbackDetector{run: func(context.Context, DetectInput) (DetectOutput, error) {
+				var out DetectOutput
+				for i := range c.hits {
+					h := DetectHit{Location: Location{Path: "a.json", Line: c.hits - i}}
+					if c.evidence > 0 {
+						h.Evidence = map[string]model.Value{"text": text}
+					}
+					out.Hits = append(out.Hits, h)
+				}
+				return out, nil
+			}}
+			set := detectors(t, d)
+			plans := detectorPlans(t, set, "SCN-501", "match: {detector: callback}")
+			// The deadline is not under test and must not depend on the machine's load.
+			out := DetectorRunner{Detectors: set, Timeout: time.Hour}.RunUnit(context.Background(), plans, detectUnit(mcpNode("a.json", "a")))
+			if len(out.Hits) != c.want {
+				t.Fatalf("%d hits; want %d", len(out.Hits), c.want)
+			}
+			for i, h := range out.Hits {
+				if h.Location.Line != i+1 {
+					t.Fatalf("hit %d is at line %d; want the first hits in order", i, h.Location.Line)
+				}
+			}
+			var want []Record
+			if c.limited {
+				want = []Record{{Rule: "SCN-501", Unit: "u1", Reason: "rule_limit_exceeded"}}
+			}
+			if !slices.Equal(want, out.NotAssessed) {
+				t.Errorf("not_assessed = %+v; want %+v", out.NotAssessed, want)
+			}
+		})
 	}
 }
 

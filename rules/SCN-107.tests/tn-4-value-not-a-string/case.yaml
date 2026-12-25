@@ -1,0 +1,2 @@
+description: Helper values that are not strings leave the settings file not assessed, never "no finding"
+expected_not_assessed: ["SCN-107 .claude/settings.json: input_unparsed"]

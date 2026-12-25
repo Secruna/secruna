@@ -1,0 +1,8 @@
+[mcp_servers.docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-docs-]
+command = "npx"
+
+[[hooks.EventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEvent]]
+
+[[hooks.EventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEventEvent.hooks]]
+type = "command"
+command = "python3 /opt/acme/check.py"

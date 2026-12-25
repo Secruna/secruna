@@ -3,9 +3,10 @@
 
 // Package schema embeds the published JSON Schemas of schemas/ (copied into
 // pkg/schema/schemas/ by tools/gen/schemacopy), validates documents against
-// them with Validate (draft 2020-12, offline: only the embedded schemas and the
-// built-in metaschemas resolve), and holds the hand-written Go types of the
-// scan result secruna.scan/v1 (Result, Finding, Diagnostic, NotAssessed).
+// them with Validate, or with a Validator for many documents (draft 2020-12,
+// offline: only the embedded schemas and the built-in metaschemas resolve), and
+// holds the hand-written Go types of the scan result secruna.scan/v1 (Result,
+// Finding, Diagnostic, NotAssessed).
 //
 // Validation errors name the JSON pointer and the keyword of each failing
 // value and never the value itself (SEC-4). Configuration documents

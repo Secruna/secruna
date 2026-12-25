@@ -3,7 +3,8 @@
 
 // Package workflows is the workflow hardening check for .github/workflows.
 //
-// Most rules read workflow files as lines of text; W13 decodes YAML jobs and steps. It is strict on
+// Most rules read workflow files as lines of text; W12 reads the environments of the jobs, and
+// W13 the jobs and steps, from the decoded YAML. It is strict on
 // purpose: a construct it does not recognise is a violation. A workflow that
 // needs more than the rules allow needs a change to this check first.
 //

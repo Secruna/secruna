@@ -27,9 +27,19 @@ import (
 // maxReportInput is the largest saved result that report reads.
 const maxReportInput = 64 << 20
 
+// maxMergeTotal is the largest total size of the results that one merge
+// reads: they are all held in memory.
+const maxMergeTotal = 1 << 30
+
 // errReportInput marks an input that cannot be read (exit 2). Its text
 // never names the path.
 var errReportInput = errors.New("a result cannot be read or is larger than 64 MiB")
+
+// Refusals of the inputs of one merge (exit 2).
+var (
+	errMergeCount = errors.New("merge takes at most 10000 result files")
+	errMergeTotal = errors.New("the results are together larger than 1 GiB")
+)
 
 // errPolicyInput marks a --policy file that cannot be read (exit 2).
 var errPolicyInput = errors.New("the policy file cannot be read or is larger than 1 MiB")
@@ -47,6 +57,32 @@ func readLimited(path string, limit int64, errIn error) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+// readMergeInputs reads the results of one merge: at most
+// report.MaxMergeInputs files of at most total bytes together. It stops at
+// the first file past the total, so at most one more file is in memory.
+func readMergeInputs(paths []string, total int) ([][]byte, error) {
+	if len(paths) > report.MaxMergeInputs {
+		return nil, errMergeCount
+	}
+
+	inputs := make([][]byte, 0, len(paths))
+
+	for _, p := range paths {
+		data, err := readResultFile(p)
+		if err != nil {
+			return nil, err
+		}
+
+		if total -= len(data); total < 0 {
+			return nil, errMergeTotal
+		}
+
+		inputs = append(inputs, data)
+	}
+
+	return inputs, nil
 }
 
 // pdfFlags are the cover and policy flags of --format pdf.
@@ -162,20 +198,16 @@ func newReportMerge(ctx context.Context, stdout, stderr io.Writer, code *int) *c
 		Long: "Merge scan results into one secruna.scan/v1 result with an assessment roll-up. A unit \"user\" is " +
 			"renamed user:<run.host>, or user:<n> by argument position when the result has no host; collect with " +
 			"--unit-label to choose the name. Unit ids must be unique, and results of another major schema version, " +
-			"mode or --fail-on are refused (exit 2).",
+			"mode or --fail-on are refused (exit 2). So are more than 10000 files, a file larger than 64 MiB and " +
+			"files that are together larger than 1 GiB.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return usage("merge takes at least one result file")
 			}
 
-			inputs := make([][]byte, 0, len(args))
-			for _, a := range args {
-				data, err := readResultFile(a)
-				if err != nil {
-					return usage(err.Error())
-				}
-
-				inputs = append(inputs, data)
+			inputs, err := readMergeInputs(args, maxMergeTotal)
+			if err != nil {
+				return usage(err.Error())
 			}
 
 			res, err := report.Merge(inputs)

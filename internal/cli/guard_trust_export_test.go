@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"testing"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/state"
@@ -21,6 +22,14 @@ func TrustEvents(home string, now func() time.Time) state.TrustEventFunc {
 		ids++
 		return fmt.Sprintf("evt_%026d", ids)
 	})
+}
+
+// HeldDevice exposes the Guard home and the version of heldExplainFixture: an enrolled device that
+// holds the signed bundle vector bundleID.
+func HeldDevice(t *testing.T, bundleID string) (home, version string) {
+	t.Helper()
+	dev := heldExplainFixture(t, bundleID).dev
+	return dev.Home, dev.Version
 }
 
 // GuardTrustOptions exposes the options of guardTrust to the external tests.

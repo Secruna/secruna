@@ -34,7 +34,7 @@ const (
 	DetailNoImage      = "no pinned image for the launcher"
 	DetailNeedsNetwork = "requires --sandbox-network bridge"
 	DetailUnsupported  = "launch definition not supported"
-	DetailStartLimit   = "container start time limit exceeded"
+	DetailStartLimit   = "container start time limit exceeded (an image download counts)"
 	DetailRuntime      = "container runtime failed"
 	DetailCanceled     = "introspection canceled by the caller"
 	DetailKillFailed   = "container kill failed or timed out"

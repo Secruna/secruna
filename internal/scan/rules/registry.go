@@ -7,19 +7,26 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
+	"sync/atomic"
 )
 
 // Detectors is a static table of detectors by name (scan-engine §4.8):
 // it is built once from a fixed list and never changes; there are no
 // plug-ins. The zero Detectors has no detector.
-type Detectors struct{ byName map[string]Detector }
+type Detectors struct {
+	byName map[string]Detector
+	// abandoned counts, per detector, the calls that passed their deadline
+	// and have not returned; every copy of the table shares the counters.
+	abandoned map[string]*atomic.Int32
+}
 
 var errDetectorTable = errors.New("rules: a detector is nil, unnamed or registered twice")
 
 // NewDetectors builds the table. A nil detector, an empty name or a name
 // given twice is an error and no table.
 func NewDetectors(ds ...Detector) (Detectors, error) {
-	set := Detectors{byName: map[string]Detector{}}
+	set := Detectors{byName: map[string]Detector{}, abandoned: map[string]*atomic.Int32{}}
 	for _, d := range ds {
 		if d == nil || d.Name() == "" {
 			return Detectors{}, errDetectorTable
@@ -28,6 +35,7 @@ func NewDetectors(ds ...Detector) (Detectors, error) {
 			return Detectors{}, errDetectorTable
 		}
 		set.byName[d.Name()] = d
+		set.abandoned[d.Name()] = &atomic.Int32{}
 	}
 	return set, nil
 }
@@ -76,15 +84,21 @@ func builtinDetectors() []Detector {
 }
 
 // BuiltinDetectors returns the table of the static detectors of this binary
-// (§4.9). A list that NewDetectors refuses gives the zero Detectors, so every
-// detector rule fails its load-time check (TestDetectorRegistry).
+// (§4.9). Every call returns the same table, so that the abandoned calls of a
+// detector are counted for the whole process. A list that NewDetectors refuses
+// gives the zero Detectors, so every detector rule fails its load-time check
+// (TestDetectorRegistry).
 func BuiltinDetectors() Detectors {
-	set, err := NewDetectors(builtinDetectors()...)
+	set, err := builtinTable()
 	if err != nil {
 		return Detectors{}
 	}
 	return set
 }
+
+var builtinTable = sync.OnceValues(func() (Detectors, error) { //nolint:gochecknoglobals // static table, built once; a hung goroutine belongs to the process, so its counter does too
+	return NewDetectors(builtinDetectors()...)
+})
 
 // BuiltinLists returns the embedded data lists as detectors read them
 // (scan-engine §4.11); none when they do not load (TestDataLists).

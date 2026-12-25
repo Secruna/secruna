@@ -144,10 +144,10 @@ func TestGuardPauseInteractive(t *testing.T) {
 	if got := resolve("org/no-fetch", "blocked", "interactive"); got != hook.Deny {
 		t.Fatalf("after expiry: %s", got)
 	}
-	// The expired pause is ended by the first hook call (TestHookEndsExpiredPause); the command
-	// and this test's reads leave it to the hook.
-	if log := events(t, f.store.Home); strings.Contains(log, `"type":"guard.resumed"`) {
-		t.Fatalf("a reader without a log ended the pause:\n%s", log)
+	// The expired pause is ended by the first hook call (TestHookEndsExpiredPause). A reader
+	// without a log must leave the file: once it is gone, no hook can log guard.resumed.
+	if _, err := os.Stat(filepath.Join(f.store.Home, "state", "pause.json")); err != nil {
+		t.Fatalf("a reader without a log removed the expired pause: %v", err)
 	}
 }
 

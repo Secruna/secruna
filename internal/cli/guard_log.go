@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -107,7 +108,7 @@ func parseWhen(s string, now time.Time) (time.Time, error) {
 	}
 	if n, ok := strings.CutSuffix(s, "d"); ok {
 		if d, err := strconv.Atoi(n); err == nil && d >= 0 && d <= 3650 {
-			return now.AddDate(0, 0, -d), nil
+			return now.UTC().AddDate(0, 0, -d), nil // UTC days of 24 hours, as the log and the report count them
 		}
 	}
 	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
@@ -212,16 +213,30 @@ func reportUnreadable(stderr io.Writer, n int) int {
 	return ExitFindings
 }
 
+// displayStrings replaces every string of v with its display form (redaction point R7).
+func displayStrings(v reflect.Value) {
+	switch k := v.Kind(); {
+	case k == reflect.String:
+		v.SetString(report.Display(v.String()))
+	case k == reflect.Pointer && !v.IsNil():
+		displayStrings(v.Elem())
+	case k == reflect.Struct:
+		for i := range v.NumField() {
+			displayStrings(v.Field(i))
+		}
+	case k == reflect.Slice:
+		for i := range v.Len() {
+			displayStrings(v.Index(i))
+		}
+	}
+}
+
 // printEvent prints one decision; every value that may come from tool input is in the display
 // form of redaction point R7, and --json leaves out the local-only members.
 func printEvent(w io.Writer, e schema.Event, asJSON bool) {
 	if asJSON {
-		e.Local, e.Summary, e.Reason, e.CWD = nil, report.Display(e.Summary), report.Display(e.Reason), report.Display(e.CWD)
-		for _, list := range [][]string{e.Paths, e.Hosts} {
-			for i := range list {
-				list[i] = report.Display(list[i])
-			}
-		}
+		e.Local = nil
+		displayStrings(reflect.ValueOf(&e))
 		b, _ := json.Marshal(e)
 		_, _ = fmt.Fprintf(w, "%s\n", b)
 		return

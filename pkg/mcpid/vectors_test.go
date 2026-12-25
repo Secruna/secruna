@@ -5,6 +5,7 @@ package mcpid
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -206,14 +207,8 @@ func TestVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SurfaceHash: %v", err)
 			}
-			if string(got.Canonical) != v.Canonical {
-				t.Errorf("canonical\n got %s\nwant %s", got.Canonical, v.Canonical)
-			}
-			if got.Hash != v.SurfaceHash {
-				t.Errorf("surface_hash = %s, want %s", got.Hash, v.SurfaceHash)
-			}
-			if !maps.Equal(v.ToolHashes, got.ToolHashes) {
-				t.Errorf("tool_hashes\n got %v\nwant %v", got.ToolHashes, v.ToolHashes)
+			for _, m := range surfaceMismatches(got, v) {
+				t.Error(m)
 			}
 			if len(got.DuplicateNames) != 0 {
 				t.Errorf("duplicate names %q in a vector without duplicates", got.DuplicateNames)
@@ -345,6 +340,22 @@ func vectorMismatches(got Launch, v launchVector) []string {
 	}
 	if pinnedString(got.Pinned) != pinnedString(v.Pinned) {
 		out = append(out, "pinned = "+pinnedString(got.Pinned)+", want "+pinnedString(v.Pinned))
+	}
+	return out
+}
+
+// surfaceMismatches compares one computed surface with its vector: the exact canonical bytes,
+// the surface_hash and every tool_hash. An empty result means the two agree.
+func surfaceMismatches(got Surface, v surfaceVector) []string {
+	var out []string
+	if string(got.Canonical) != v.Canonical {
+		out = append(out, "canonical\n got "+string(got.Canonical)+"\nwant "+v.Canonical)
+	}
+	if got.Hash != v.SurfaceHash {
+		out = append(out, "surface_hash = "+got.Hash+", want "+v.SurfaceHash)
+	}
+	if !maps.Equal(v.ToolHashes, got.ToolHashes) {
+		out = append(out, fmt.Sprintf("tool_hashes\n got %v\nwant %v", got.ToolHashes, v.ToolHashes))
 	}
 	return out
 }

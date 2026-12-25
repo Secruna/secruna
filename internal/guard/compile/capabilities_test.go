@@ -191,3 +191,23 @@ func TestParseClientVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestParseClientVersionHostileOutput: any --version output gives a bounded version that compares, or none.
+// The parser underneath, versions.Parse, has its own fuzz target.
+func TestParseClientVersionHostileOutput(t *testing.T) {
+	for _, out := range []string{
+		"2.1.327 (Claude Code)\n", "codex-cli 0.171.0\n", "2026.11.12-a41c09e\n", "", "1.2.3.4.5",
+		"99999999999999999999.1", "99999999999999999999.1.1 (Claude Code)\n", "1.0\x00\n2.0", "\xff\xfe2.1.327",
+		"-1.2.3", "2.1.327-" + strings.Repeat("a", 5000), strings.Repeat("1.", 5000), strings.Repeat("9", 5000) + ".1.1",
+	} {
+		for _, target := range allTargets() {
+			v, err := ParseClientVersion(target, []byte(out))
+			if (err == nil) != (v != "") || len(v) > 64 {
+				t.Errorf("ParseClientVersion(%s, %.80q) = %.80q, %v", target, out, v, err)
+			}
+			if _, ok := parseVersion(v); !ok && CheckApply(TargetClaudeCode, v, policy.ModeObserve, true) == nil {
+				t.Errorf("version %.80q does not parse and is not refused", v)
+			}
+		}
+	}
+}

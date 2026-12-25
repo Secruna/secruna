@@ -79,10 +79,11 @@ type item struct {
 
 // Render maps a scan result to one SARIF 2.1.0 log: one run per unit, the
 // user units last (scan-engine §6.1). The run of a user unit has its findings
-// only with IncludeUser. It refuses input it cannot map faithfully: an unknown severity, a
-// malformed fingerprint, a path that is not unit-relative (logical in the
-// user run), a finding of an unlisted unit, no units or more than 20 runs.
-// The limits of limits.go apply; Files also returns their warnings.
+// only with IncludeUser. It refuses input it cannot map faithfully: an
+// unknown severity, a malformed fingerprint, a path that is not
+// unit-relative (logical in the user run), a finding of an unlisted unit, no
+// units or more than 20 runs. The limits of limits.go apply; Files also
+// returns their warnings.
 func Render(res *schema.Result, opts Options) ([]byte, error) {
 	opts.Split = false
 
@@ -94,8 +95,8 @@ func Render(res *schema.Result, opts Options) ([]byte, error) {
 	return files[0].Data, nil
 }
 
-// unitRun is the run of one unit, or of the user scope, with the id that
-// names its split file.
+// unitRun is the run of one unit, or of the user scope, with its unit id,
+// which names its split file (fileName).
 type unitRun struct {
 	unit string
 	run  Run
@@ -120,14 +121,15 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 
 	byUnit := map[string][]item{}
 
-	var user []item
+	var user []item // user-scope findings of no listed user unit
 
 	add := func(f schema.Finding, sup *schema.Suppression) error {
-		if f.Scope != "user" && !slices.Contains(units, f.Unit) {
+		listed := slices.Contains(units, f.Unit)
+		if f.Scope != "user" && !listed {
 			return ErrUnit
 		}
 
-		listedUser := isUserUnit(f.Unit) && slices.Contains(units, f.Unit)
+		listedUser := listed && isUserUnit(f.Unit)
 
 		switch {
 		case (f.Scope == "user" || listedUser) && !opts.IncludeUser: // also local/managed configuration in the user unit (§6.1)
@@ -179,12 +181,7 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 			}
 		}
 
-		name := unit
-		if label, ok := strings.CutPrefix(unit, userUnit+":"); ok {
-			name = userUnit + "_" + label // a : is not safe in a file name
-		}
-
-		runs = append(runs, unitRun{name, run})
+		runs = append(runs, unitRun{unit, run})
 
 		return nil
 	}
@@ -192,7 +189,8 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	repos := slices.DeleteFunc(slices.Clone(units), isUserUnit)
 	users := slices.DeleteFunc(slices.Clone(units), func(u string) bool { return !isUserUnit(u) })
 
-	// User-scope findings of no listed user unit go to the run user.
+	// User-scope findings of no listed user unit go to the run "user", which
+	// is also there, empty, when the result lists no user unit.
 	if opts.IncludeUser && !slices.Contains(users, userUnit) && (len(users) == 0 || len(user) > 0) {
 		users = append(users, userUnit)
 	}

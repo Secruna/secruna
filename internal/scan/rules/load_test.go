@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -690,6 +691,50 @@ func TestSchemaDefaults(t *testing.T) {
 
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("defaults (-schema +accessors):\n%s", diff)
+	}
+}
+
+// listVersionMention is "<data list> version <n>" in a rule's text.
+var listVersionMention = regexp.MustCompile(`\b([a-z][a-z0-9_]*) version ([0-9]+)\b`)
+
+// TestRuleTextListVersions: a built-in rule whose description names the
+// version of a data list names the version the embedded list has, so
+// bumping the list without the rule text fails here. SCN-107 must name the
+// version of claude_helper_keys.
+func TestRuleTextListVersions(t *testing.T) {
+	t.Parallel()
+	lists, err := BuiltinDataLists()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := fs.Glob(builtin.Files, "SCN-*.yaml")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("embedded rules: %v, %d files", err, len(names))
+	}
+	mentioned := map[string][]string{}
+	for _, name := range names {
+		in, err := fs.ReadFile(builtin.Files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(in)
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", name, err)
+		}
+		d := r.Description
+		for _, m := range listVersionMention.FindAllStringSubmatch(d.Checks+"\n"+d.Rationale+"\n"+d.FalsePositives, -1) {
+			l := lists[m[1]]
+			if l == nil {
+				continue
+			}
+			mentioned[r.ID] = append(mentioned[r.ID], m[1])
+			if want := fmt.Sprint(l.Version); m[2] != want {
+				t.Errorf("%s: description names %s version %s, the embedded list is version %s", r.ID, m[1], m[2], want)
+			}
+		}
+	}
+	if !slices.Contains(mentioned["SCN-107"], "claude_helper_keys") {
+		t.Errorf("SCN-107 description names no claude_helper_keys version (mentions: %v)", mentioned["SCN-107"])
 	}
 }
 

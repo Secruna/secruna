@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -404,6 +405,60 @@ func TestLoginWizardFlagValues(t *testing.T) {
 	}
 }
 
+// TestLoginWizardAsksControlAgain: a typed Control URL that is not an HTTPS origin is asked again, at most
+// three times in all; then login exits 2 and nothing was enrolled or sent.
+func TestLoginWizardAsksControlAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []string
+		code    int
+	}{
+		{"corrected", []string{"{code}", "http://control.example.com", "https://control.example.com"}, ExitOK},
+		{"enter after a refusal", []string{"{code}", "control example", "https://control.example.com/x", ""}, ExitOK},
+		{"three refusals", []string{"{code}", "a", "b", "c", "https://control.example.com"}, ExitUsage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, tc.answers...)
+			code, _, errOut := fx.run(t, loginFlags{label: "laptop-a", guard: "skip", noTimer: true, noScanUpload: true})
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d; stderr %q", code, tc.code, errOut)
+			}
+			if tc.code == ExitOK {
+				fx.device(t)
+				return
+			}
+			if len(fx.term.prompts) != 4 || len(fx.requests) != 0 || !strings.Contains(errOut, "HTTPS origin") {
+				t.Errorf("%d reads, requests %q, stderr %q", len(fx.term.prompts), fx.requests, errOut)
+			}
+			if _, err := os.Stat(filepath.Join(fx.home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("device.json: %v", err)
+			}
+		})
+	}
+}
+
+// TestLoginWizardHostileAnswers: whatever is typed, step 1 yields an HTTPS origin or an error, and a yes/no
+// question accepts nothing but Enter, y and yes.
+func TestLoginWizardHostileAnswers(t *testing.T) {
+	for _, answer := range []string{
+		"\x00", "\x1b[A", "yes please", "yy", "\u202ey", "\xff\xfe", "https://", "https://a b", "https://alice@control.example.com",
+		"https://control.example.com?", "https://control.example.com#x", "https://control.example.com//", "https://contr\u043el.example.com",
+		"javascript:alert(1)", strings.Repeat("y", 66), "https://" + strings.Repeat("a", 2050), strings.Repeat("\x00", 4096),
+	} {
+		term := struct {
+			io.Reader
+			io.Writer
+		}{strings.NewReader(answer + "\n"), io.Discard}
+		if got, err := askControl(term); err == nil {
+			t.Errorf("askControl(%.40q) accepted %.40q", answer, got)
+		}
+		term.Reader = strings.NewReader(answer + "\n")
+		if askYes(term, "Send?") {
+			t.Errorf("askYes accepted %.40q", answer)
+		}
+	}
+}
+
 // TestLoginWizardWithoutTerminal is criterion 4: with standard input not a terminal, login exits
 // 2 with the refusal and writes nothing, whatever the flags.
 func TestLoginWizardWithoutTerminal(t *testing.T) {
@@ -520,6 +575,140 @@ func TestLoginWizardAppliesThroughPackage(t *testing.T) {
 	}
 	if !applies {
 		t.Error("login_wizard.go does not call apply.Apply")
+	}
+}
+
+// TestLoginWizardEveryClient: Claude Code, Cursor and Codex on PATH are detected, offered in one question and get
+// Guard's hooks through the product's apply step; --guard-clients narrows the installation to the named client.
+// The Cursor hook must name a binary called secruna, as an installed one is, so the test runs in a copy of this test
+// binary under that name.
+func TestLoginWizardEveryClient(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(self) != "secruna" {
+		data, err := os.ReadFile(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(t.TempDir(), "secruna")
+		if err := os.WriteFile(bin, data, 0o700); err != nil { //nolint:gosec // G306: an executable under t.TempDir
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(t.Context(), bin, "-test.v", "-test.run=^TestLoginWizardEveryClient$").CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestLoginWizardEveryClient/codex_only")) {
+			t.Fatalf("as secruna: %v\n%s", err, out)
+		}
+		return
+	}
+	all := []string{"claude-code", "codex", "cursor"}
+	for _, tc := range []struct {
+		name  string
+		flags loginFlags
+		want  []string
+	}{
+		{"detected", loginFlags{}, all},
+		{"cursor only", loginFlags{guardClients: []string{"cursor"}}, []string{"cursor"}},
+		{"codex only", loginFlags{guardClients: []string{"codex"}}, []string{"codex"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}", "")
+			dir := filepath.Dir(fx.home)
+			// statusHome names these directories in the environment, and apply requires a named one to exist.
+			for _, d := range []string{".codex", ".config"} {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, version := range map[string]string{"cursor": "3.21.18", "codex": "codex-cli 0.171.0"} {
+				path := filepath.Join(dir, "bin", name)
+				statusWrite(t, path, []byte("#!/bin/sh\necho '"+version+"'\n"))
+				if err := os.Chmod(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.flags.origin, tc.flags.label, tc.flags.noTimer, tc.flags.noScanUpload = hostedControl, "laptop-a", true, true
+			code, _, errOut := fx.run(t, tc.flags)
+			if code != ExitOK || len(fx.term.prompts) != 2 {
+				t.Fatalf("exit %d after %d reads\nstderr:\n%s\nterminal:\n%s", code, len(fx.term.prompts), errOut, fx.term.written())
+			}
+			_, choices := fx.device(t)
+			slices.Sort(choices.GuardClients)
+			if diff := cmp.Diff(loginChoices{Guard: "applied", GuardClients: tc.want, ScanUpload: "off"}, choices); diff != "" {
+				t.Errorf("choices (-want +got):\n%s\nstderr:\n%s", diff, errOut)
+			}
+			for client, path := range map[string]string{"claude-code": fx.settings, "cursor": filepath.Join(dir, ".cursor", "hooks.json"), "codex": filepath.Join(dir, ".codex", "hooks.json")} {
+				if !strings.Contains(fx.term.prompts[1], client) && slices.Contains(tc.want, client) {
+					t.Errorf("%s is not offered: %q", client, fx.term.prompts[1])
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if got := bytes.Contains(raw, []byte("--client")); got != slices.Contains(tc.want, client) {
+					t.Errorf("%s has Guard's hook: %t\n%s", client, got, raw)
+				}
+			}
+		})
+	}
+}
+
+// TestLoginRefreshKeepsChoices: login --refresh-keys replaces the pinned key set and keeps the wizard's answers; a
+// record written before the wizard stays without them.
+func TestLoginRefreshKeepsChoices(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		t.Run(strconv.FormatBool(recorded), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv(keychain.EnvStorage, "file")
+			device := loginDeviceFixture(t)
+			want := loginChoices{Guard: "applied", GuardClients: []string{"cursor"}, ScanUpload: "off"}
+			err := controlclient.SaveDevice(t.Context(), home, device)
+			if err == nil && recorded {
+				err = saveDeviceChoices(device, home, want)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+			if _, err := keychain.Store(t.Context(), keychain.Options{Home: home, Account: device.DeviceID}, key); err != nil {
+				t.Fatal(err)
+			}
+			rotated := json.RawMessage(strings.Replace(string(device.Keyset), "acme-bundle-1", "acme-bundle-2", 1))
+			ops := loginOperations{
+				facts: func(context.Context) (string, []controlclient.LoginClient) { return "unknown", nil },
+				login: func(_ context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
+					d := *cfg.Existing
+					d.Keyset = rotated
+					return d, nil
+				},
+				sync:   func(context.Context, []string, io.Writer, io.Writer, Build) int { return ExitOK },
+				policy: func(context.Context) string { return "" },
+			}
+			if code := loginWith(t.Context(), loginFlags{refresh: true}, home, &bytes.Buffer{}, io.Discard, io.Discard, Build{Version: "0.1.0"}, ops); code != ExitOK {
+				t.Fatalf("exit %d", code)
+			}
+			raw, err := os.ReadFile(filepath.Join(home, "control", "device.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Keyset  json.RawMessage `json:"keyset"`
+				Choices *loginChoices   `json:"choices"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || !bytes.Contains(got.Keyset, []byte("acme-bundle-2")) {
+				t.Fatalf("key set not replaced: %v\n%s", err, raw)
+			}
+			if !recorded {
+				if got.Choices != nil {
+					t.Errorf("choices invented: %+v", got.Choices)
+				}
+				return
+			}
+			if diff := cmp.Diff(&want, got.Choices); diff != "" {
+				t.Errorf("choices (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

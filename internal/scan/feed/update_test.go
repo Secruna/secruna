@@ -282,6 +282,93 @@ func TestUpdateRefusesAnUnlistedRedirect(t *testing.T) {
 	}
 }
 
+// TestUpdateRedirectLimit: a chain of five redirects between allowed hosts is followed; a sixth is refused and
+// nothing is written.
+func TestUpdateRedirectLimit(t *testing.T) {
+	newer := signedFeed(t, 4, "2026-11-24T10:00:00.000Z")
+
+	for redirects, want := range map[int]error{5: nil, 6: feed.ErrRedirect} {
+		sent := 0
+		o, rec := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if sent < redirects {
+				sent++
+				http.Redirect(w, r, fmt.Sprintf("https://github.com/hop/%d", sent), http.StatusFound)
+
+				return
+			}
+
+			_, _ = w.Write(newer)
+		})
+
+		if _, err := feed.Update(t.Context(), o); !errors.Is(err, want) {
+			t.Errorf("%d redirects: error %v; want %v", redirects, err, want)
+		}
+
+		if got := len(rec.seen()); got != 6 {
+			t.Errorf("%d redirects: %d requests, want 6", redirects, got)
+		}
+
+		if names := files(t, o.Home); (names == nil) != (want != nil) {
+			t.Errorf("%d redirects: files %v", redirects, names)
+		}
+	}
+}
+
+// TestUpdateRedirectAuthority: a redirect to an allowed host is refused when its URL carries user information or
+// a port other than 443. The error names the host but not the user information, which may be a credential.
+func TestUpdateRedirectAuthority(t *testing.T) {
+	const host = "objects.githubusercontent.com"
+
+	for authority, want := range map[string]error{
+		host + ":443":            nil,
+		host + ":8443":           feed.ErrRedirect,
+		host + ":80":             feed.ErrRedirect,
+		"alice@" + host:          feed.ErrRedirect,
+		"alice:hunter2@" + host:  feed.ErrRedirect,
+		"github.com@" + host:     feed.ErrRedirect,
+		host + "@evil.test":      feed.ErrRedirect,
+		host + ":443@evil.test":  feed.ErrRedirect,
+		"alice@" + host + ":443": feed.ErrRedirect,
+	} {
+		o, rec := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Host == "github.com" {
+				w.Header().Set("Location", "https://"+authority+"/feed.dsse.json")
+				w.WriteHeader(http.StatusFound)
+
+				return
+			}
+
+			_, _ = w.Write(signedFeed(t, 4, "2026-11-24T10:00:00.000Z"))
+		})
+
+		_, err := feed.Update(t.Context(), o)
+		if !errors.Is(err, want) {
+			t.Errorf("redirect to %s: error %v; want %v", authority, err, want)
+		}
+
+		if want == nil {
+			continue
+		}
+
+		target := authority[strings.LastIndex(authority, "@")+1:]
+		if name, _, _ := strings.Cut(target, ":"); err != nil && !strings.Contains(err.Error(), strconv.Quote(name)) {
+			t.Errorf("redirect to %s: error %q does not name the host %s", authority, err, name)
+		}
+
+		if err != nil && (strings.Contains(err.Error(), "alice") || strings.Contains(err.Error(), "hunter2")) {
+			t.Errorf("redirect to %s: error %q repeats the user information", authority, err)
+		}
+
+		if diff := cmp.Diff([]string{"github.com"}, rec.seen()); diff != "" {
+			t.Errorf("redirect to %s: hosts contacted (-want +got):\n%s", authority, diff)
+		}
+
+		if names := files(t, o.Home); names != nil {
+			t.Errorf("redirect to %s: files written %v; want none", authority, names)
+		}
+	}
+}
+
 // TestUpdateSizeLimit: a body above 5 MiB aborts, with and without a Content-Length. The server that declares
 // the length sends no body byte, so only the check of the declared length can give ErrTooLarge.
 func TestUpdateSizeLimit(t *testing.T) {
@@ -679,6 +766,70 @@ func TestUpdateWritesAtomically(t *testing.T) {
 			t.Errorf("the target was replaced (err %v)", err)
 		}
 	})
+}
+
+// TestUpdateRemovesLeftoverTemporaryFiles: an update that installs a feed removes the temporary files that a
+// killed update left in the feed directory. A recent one may belong to an update that is still running and
+// stays, as does everything that is not a temporary file of the update.
+func TestUpdateRemovesLeftoverTemporaryFiles(t *testing.T) {
+	o, _ := serve(t, body(signedFeed(t, 4, "2026-11-24T10:00:00.000Z")))
+	putLocal(t, o.Home, signedFeed(t, 3, "2026-11-20T10:00:00.000Z"))
+
+	dir := filepath.Join(o.Home, "feed")
+	put := func(name string, age time.Duration) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chtimes(path, o.Now.Add(-age), o.Now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put(".feed-1.tmp", 2*time.Hour)
+	put(".state-1.tmp", 2*time.Hour)
+	put(".feed-2.tmp", time.Minute)
+	put(".state-2.tmp", time.Minute)
+	put("state.json", 2*time.Hour)
+	put("notes.tmp", 2*time.Hour)
+
+	if err := os.Mkdir(filepath.Join(dir, ".feed-3.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chtimes(filepath.Join(dir, ".feed-3.tmp"), o.Now.Add(-2*time.Hour), o.Now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := feed.Update(t.Context(), o); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	want := []string{".feed-2.tmp", ".feed-3.tmp", ".state-2.tmp", "feed.dsse.json", "notes.tmp", "state.json"}
+	if diff := cmp.Diff(want, files(t, o.Home)); diff != "" {
+		t.Errorf("files (-want +got):\n%s", diff)
+	}
+}
+
+// TestUpdateWithoutHomeRequestsNothing: without a home directory the result could not be written, so neither the
+// key set nor the feed is requested.
+func TestUpdateWithoutHomeRequestsNothing(t *testing.T) {
+	for name, update := range map[string]func(feed.UpdateOptions) error{
+		"feed": func(o feed.UpdateOptions) error { _, err := feed.Update(t.Context(), o); return err },
+		"keys": func(o feed.UpdateOptions) error { _, err := feed.RotateKeys(t.Context(), o); return err },
+	} {
+		o, rec := serve(t, body(signedFeed(t, 4, "2026-11-24T10:00:00.000Z")))
+		o.Home = ""
+
+		if err := update(o); !errors.Is(err, feed.ErrWrite) {
+			t.Errorf("%s: error %v; want ErrWrite", name, err)
+		}
+
+		if hosts := rec.seen(); len(hosts) != 0 {
+			t.Errorf("%s: hosts contacted %v; want none", name, hosts)
+		}
+	}
 }
 
 // TestUpdateWithoutKeysFailsClosed: a build without certified feed keys verifies nothing and writes nothing.

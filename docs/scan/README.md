@@ -62,7 +62,7 @@ the report; the user scope is one more unit.
 | `--unit-label LABEL` | With `--scope user` or `all`: name the user unit `user:LABEL` |
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
-| `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR` |
+| `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR`, named after the unit id with `/` (and the `:` of `user:LABEL`) replaced by `_` |
 | `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed, for a CI system that lists the changed files itself |
 | `--pr-base-dir DIR` | For a pull request in CI: take the scan configuration, its suppressions and the baseline from the base-commit copies in `DIR` instead of the checked-out files, run no custom rules, and report SCN-710 for each scan configuration, baseline or custom rule file that differs from its copy. The helper `secruna-pr-base` writes `DIR` ([pull-request base extraction](../../integrations/ci/README.md#pull-request-base-extraction)); the GitHub Action uses it. Not with `--config`, `--baseline`, `--detect-versions` or `--scope user` |
 | `--quiet` | No warnings on standard error |

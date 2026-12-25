@@ -76,8 +76,8 @@ func sortedFound(files []File) []found {
 }
 
 // The plugin files of an installed plugin (manifest, hooks/hooks.json,
-// .mcp.json, skills, agents, commands) and the shell scripts bundled with a
-// user skill are discovered with scope user, a plugin without a manifest
+// .mcp.json, skills and their shell scripts, agents, commands) and the shell
+// scripts bundled with a user skill are discovered with scope user, a plugin without a manifest
 // too; files outside the layout, other script languages and plugin files
 // deeper than the bound are not.
 func TestPluginRowsDiscoverPluginFiles(t *testing.T) {
@@ -88,6 +88,10 @@ func TestPluginRowsDiscoverPluginFiles(t *testing.T) {
 		plugin+"hooks/hooks.json",
 		plugin+".mcp.json",
 		plugin+"skills/fmt/SKILL.md",
+		plugin+"skills/fmt/run.sh",
+		plugin+"skills/fmt/scripts/setup.bash",
+		plugin+"skills/fmt/scripts/tool.py",
+		plugin+"skills/fmt/scripts/lib/deep.sh",
 		plugin+"agents/reviewer.md",
 		plugin+"commands/check.md",
 		plugin+"README.md",
@@ -107,6 +111,8 @@ func TestPluginRowsDiscoverPluginFiles(t *testing.T) {
 		u(plugin+"commands/check.md", "markdown"),
 		u(plugin+"hooks/hooks.json", "json"),
 		u(plugin+"skills/fmt/SKILL.md", "markdown"),
+		u(plugin+"skills/fmt/run.sh", "line"),
+		u(plugin+"skills/fmt/scripts/setup.bash", "line"),
 		u(".claude/plugins/marketplaces/acme/plugins/solo/hooks/hooks.json", "json"),
 		u(".claude/skills/acme/SKILL.md", "markdown"),
 		u(".claude/skills/acme/scripts/install.bash", "line"),
@@ -146,9 +152,9 @@ func TestPluginRowsMissingLayoutTolerated(t *testing.T) {
 	}
 }
 
-// The plugin content that no row reads (bin/, monitors/, .lsp.json, scripts
-// of plugin skills, component files at custom manifest paths, a flat
-// .mcp.json) is listed as not read, so the limits page names it.
+// The plugin content that no row reads (bin/, monitors/, .lsp.json, deeper
+// skill scripts, components at custom manifest paths or inline in the
+// manifest, a flat .mcp.json) is listed as not read, so the limits page names it.
 func TestPluginRowsUnreadPartsListed(t *testing.T) {
 	t.Parallel()
 	var gaps []Row
@@ -160,7 +166,7 @@ func TestPluginRowsUnreadPartsListed(t *testing.T) {
 	if len(gaps) != 1 {
 		t.Fatalf("not-read plugin rows = %+v, want one", gaps)
 	}
-	for _, part := range []string{"bin/", "monitors/", ".lsp.json", "skill scripts", "custom manifest paths", "flat .mcp.json"} {
+	for _, part := range []string{"bin/", "monitors/", ".lsp.json", "skill scripts below", "custom manifest paths", "inline", "flat .mcp.json", "not assessed"} {
 		if !strings.Contains(gaps[0].Path.Linux+" "+gaps[0].NotRead, part) {
 			t.Errorf("not-read plugin row %q (%s) does not name %q", gaps[0].Path.Linux, gaps[0].NotRead, part)
 		}

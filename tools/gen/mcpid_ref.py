@@ -3,12 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Repository driver for the Secruna pkg/mcpid reference (launch_id sl1, surface_hash ss1, tool_hash st1).
 
-The algorithm is not duplicated here: it is loaded unchanged from the one normative reference,
-docs/examples/mcpid/mcpid_ref.py (scan-engine section 8), so this file and the
-architecture reference cannot drift apart. This file holds only the repository vector inputs, which
-follow the fixture rules (testdata/README.md): the synthetic home is /home/alice, and a
-secret-shaped value is written as the {{secret:<pattern>:<n>}} template in the file and assembled
-from parts when the identity is computed.
+The algorithm is not duplicated here: it is loaded, and its module-level code executed, from the
+one normative reference, docs/examples/mcpid/mcpid_ref.py (scan-engine section 8). The vector
+inputs are not shared: this file holds the repository inputs, and section 9 of the reference holds
+its own list. The Go tests of pkg/mcpid compare the expected outputs of the two vector files.
+
+The repository inputs follow the fixture rules (testdata/README.md): the synthetic home is
+/home/alice, and the GitHub tokens are written as the {{secret:github_token:1}} and
+{{secret:github_token:2}} templates and expanded only when the identity is computed. Two other
+synthetic secret-shaped values (LINEAR_KEY_1, LINEAR_KEY_ROTATED) are not templated: the committed
+vectors.json holds them literally, and this file assembles them from parts.
 
 Usage (from the repository root):
     python3 tools/gen/mcpid_ref.py                 # write testdata/conformance/mcpid/vectors.json
@@ -50,8 +54,8 @@ SECRET_TEMPLATES = {"{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdef
                     "{{secret:github_token:2}}": "gh" + "p_" + "Z" * 36}
 GH_TOKEN_1 = "{{secret:github_token:1}}"
 GH_TOKEN_ROTATED = "{{secret:github_token:2}}"
-# Synthetic values that the committed file holds literally, assembled here so that no
-# secret-shaped literal is stored in source.
+# Synthetic values that the committed file holds literally (not templated; see the module
+# docstring), assembled here from parts.
 LINEAR_KEY_1 = "lin_" + "api_" + "0123456789abcdefghij" + "ABCDEFGHIJ"
 LINEAR_KEY_ROTATED = "lin_" + "api_" + "Z" * 30
 

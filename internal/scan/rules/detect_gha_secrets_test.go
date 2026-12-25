@@ -430,6 +430,7 @@ func TestGHASecretExposureComposite(t *testing.T) {
 	}{
 		{"caller env", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", agent, []string{"step|NPM_TOKEN|false|high"}, 0},
 		{"two agent steps", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", agent + agent, []string{"step|NPM_TOKEN|false|high"}, 0},
+		{"env of both", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", agent + "      env: {A: '${{ secrets.INNER }}'}\n", []string{"step|INNER|false|high", "step|NPM_TOKEN|false|high"}, 0},
 		{"no agent step", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", "    - run: echo acme\n", nil, 0},
 		{"unknown caller env", "'${{ inputs.env }}'", agent, nil, 1},
 		{"nested local action", "{TOKEN: '${{ secrets.NPM_TOKEN }}'}", "    - uses: ./deeper\n", nil, 1},
@@ -506,8 +507,9 @@ func ghaCallerInput(t *testing.T) rules.DetectInput {
 }
 
 // TestGHASecretExposureReusable: the workflow and job env of a local reusable
-// workflow are reported in its own file, inheritance at the calling job (the
-// model has no line for it).
+// workflow are reported in its own file, and at the calling job as part of the
+// env of the step, which carries them there; inheritance is reported at the
+// calling job (the model has no line for it).
 func TestGHASecretExposureReusable(t *testing.T) {
 	out := dettest.Run(t, rules.GHASecretExposure{}, ghaCallerInput(t))
 	var got []string
@@ -521,7 +523,7 @@ func TestGHASecretExposureReusable(t *testing.T) {
 		"called.yml:8 step|ACME_TOKEN|false|high",
 		"called.yml:9 step|BOT_PAT|true|low",
 		"caller.yml:0 inherit|*|false|high",
-		"caller.yml:4 step|ACME_TOKEN|false|high",
+		"caller.yml:4 step|ACME_TOKEN,DEPLOY_KEY,NPM_TOKEN|false|high",
 		"caller.yml:4 step|BOT_PAT|true|low",
 	}
 	if diff := cmp.Diff(want, got); diff != "" {

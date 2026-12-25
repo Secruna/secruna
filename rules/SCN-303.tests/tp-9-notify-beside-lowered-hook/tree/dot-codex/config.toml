@@ -1,0 +1,7 @@
+notify = ["bash", ".codex/hooks/format.sh"]
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "bash .codex/hooks/format.sh"

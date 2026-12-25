@@ -13,7 +13,8 @@
       "key": "gcpAuthRefresh",
       "command_sha256": "sha256:9c9f67ea39848293d3f485f64c08e9767854fef9054f6736d9f2835c266d37ca",
       "runs_tracked_script": false,
-      "dangerous_patterns": []
+      "dangerous_patterns": [],
+      "command_redacted": "gcloud auth login"
     }
   }
 ]

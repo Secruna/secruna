@@ -4,6 +4,10 @@
 package cli_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -11,11 +15,13 @@ import (
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/scan/feed"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/sign"
 )
 
 // TestRulesFeedClientAdvisories: the client_advisories of a verified feed reach the detectors' feed (SCN-707)
 // field by field and in the order of the feed. Every field has a distinct value, so that a dropped or swapped
-// field (fixed_in for introduced_in) fails; a feed without advisories gives none.
+// field (fixed_in for introduced_in) fails.
 func TestRulesFeedClientAdvisories(t *testing.T) {
 	t.Parallel()
 
@@ -48,8 +54,49 @@ func TestRulesFeedClientAdvisories(t *testing.T) {
 	if diff := cmp.Diff(want, cli.RulesFeed(snap).ClientAdvisories); diff != "" {
 		t.Errorf("client advisories (-want +got):\n%s", diff)
 	}
+}
 
-	if got := cli.RulesFeed(feed.DevelopmentFallback()).ClientAdvisories; got != nil {
-		t.Errorf("the fallback gives advisories %+v, want none", got)
+// TestScanWithoutVerifiedFeed: when no feed verifies, the selection is the development fallback, which has no
+// entries. The detectors then get no feed at all, so SCN-503 is recorded as not assessed, never "no finding".
+func TestScanWithoutVerifiedFeed(t *testing.T) {
+	if got := cli.RulesFeed(feed.DevelopmentFallback()); got != nil {
+		t.Errorf("the fallback gives the detectors the feed %+v, want none", got)
+	}
+
+	feedHome(t, "")
+
+	repo := filepath.Join(t.TempDir(), "repo")
+	materialise(t, repo)
+
+	keys, embedded := testFeed(t)
+
+	for _, tc := range []struct {
+		name     string
+		keys     *sign.FeedKeys
+		embedded []byte
+		skipped  bool
+	}{
+		{"no feed", nil, nil, true},
+		{"embedded feed does not verify", keys, []byte("{}"), true},
+		{"verified feed", keys, embedded, false},
+	} {
+		var out, errs bytes.Buffer
+
+		args := []string{"scan", "--today", "2026-11-27", "--fail-on", "none", "--format", "json", repo}
+		if code := cli.RunWithFeed(t.Context(), args, &out, &errs, cli.Build{Version: "0.1.0"}, tc.keys, tc.embedded); code != cli.ExitOK {
+			t.Fatalf("%s: exit %d\n%s", tc.name, code, errs.String())
+		}
+
+		var res schema.Result
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		got := slices.ContainsFunc(res.NotAssessed, func(n schema.NotAssessed) bool {
+			return n.RuleID == "SCN-503" && n.Reason == "rule_skipped" && n.Path == ""
+		})
+		if got != tc.skipped {
+			t.Errorf("%s: SCN-503 not assessed: %v, want %v (%+v)", tc.name, got, tc.skipped, res.NotAssessed)
+		}
 	}
 }

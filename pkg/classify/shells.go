@@ -31,7 +31,8 @@ type Result struct {
 	// its first MaxInputBytes bytes were classified (§6.1 (1)).
 	Truncated bool
 	// Limits names the limits the command exceeded (LimitInputBytes,
-	// LimitDepth, LimitSegments, LimitWords, LimitNesting); sorted and unique.
+	// LimitDepth, LimitSegments, LimitWords, LimitNesting, LimitWrappers);
+	// sorted and unique.
 	Limits []string
 }
 
@@ -53,8 +54,9 @@ type ClassifiedSegment struct {
 // (§6.2), wrappers and functions (§6.3), shells, eval, interpreters and
 // decode pipelines (§6.4), the inline detectors (§6.5) and the limits of §6.1
 // and §6.9. A segment's class is the class of its table entry (MatchEntry) or
-// of the read_programs list. It never executes anything and never fails: what
-// cannot be parsed or exceeds a limit is unknown + indirection.
+// of the read_programs list. It never executes anything. Parse failure gives
+// unknown + indirection. Unmatched input beyond a limit is at least unknown;
+// limits other than the word limit also add indirection (§6.9).
 //
 // Not applied yet: the raise rules of §6.6 rule 2 (destinations, write
 // markers, scope, redirection writes, deploy words, self_modify), the host
@@ -132,6 +134,9 @@ func (c *classifier) command(text string, depth int) (verdict, error) {
 	}
 	f, err := parseShell(text, syntax.LangBash)
 	if err != nil {
+		if pipeAtEnd(text) { // the POSIX parse fails too: skip it
+			return failClosed(), err
+		}
 		var posixErr error
 		if f, posixErr = parseShell(text, syntax.LangPOSIX); posixErr != nil {
 			return failClosed(), err
@@ -147,19 +152,40 @@ func (c *classifier) command(text string, depth int) (verdict, error) {
 	// see the functions around it and its own do not outlive it.
 	outer := c.funcs
 	c.funcs = map[string]verdict{}
+	v := c.list(f.Stmts, depth)
+	c.funcs = outer
+	return v, nil
+}
+
+// list classifies statements that run one after the other in the current
+// shell and records the functions they define. §6.3 step 5: only a
+// definition that is a statement of its own (not conditional, not in a
+// subshell, not in the background) certainly holds for the calls after it. A
+// block or a timed statement runs in the current shell too, unless it has a
+// redirection, which can fail and skip it.
+func (c *classifier) list(stmts []*syntax.Stmt, depth int) verdict {
 	var v verdict
-	for _, st := range f.Stmts {
+	for _, st := range stmts {
+		here := !st.Background && !st.Coprocess
+		switch cmd := st.Cmd.(type) {
+		case *syntax.Block:
+			if here && len(st.Redirs) == 0 {
+				v.merge(c.list(cmd.Stmts, depth))
+				continue
+			}
+		case *syntax.TimeClause:
+			if here && len(st.Redirs) == 0 && cmd.Stmt != nil {
+				v.merge(c.list([]*syntax.Stmt{cmd.Stmt}, depth))
+				continue
+			}
+		}
 		body := c.visit(st, depth)
-		// §6.3 step 5: only a definition that is a statement of its own (not
-		// conditional, not in a subshell, not in the background) certainly
-		// holds for the calls after it.
-		if fn, ok := st.Cmd.(*syntax.FuncDecl); ok && fn.Name != nil && !st.Background && !st.Coprocess {
+		if fn, ok := st.Cmd.(*syntax.FuncDecl); ok && fn.Name != nil && here {
 			c.funcs[fn.Name.Value] = verdict{body.orRead(), body.tags}
 		}
 		v.merge(body)
 	}
-	c.funcs = outer
-	return v, nil
+	return v
 }
 
 // visit classifies every segment below node, in source order (§6.2).
@@ -303,7 +329,7 @@ func (c *classifier) substitutions(s *syntax.Stmt, depth int) (inner verdict, su
 // effective unwraps seg (§6.3) and applies the forms of §6.4 to the
 // effective program. rule names the table entry or the form that decided.
 func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effective, v verdict, rule, sub string) {
-	e, words, tooMany := unwrapShallow(seg)
+	e, words, local, tooMany := unwrapShallow(seg)
 	spec, interp := interpreterFor(e.Program)
 	if interp && c.t.MatchEntry(e.Program, e.Args).Rule != "" {
 		interp = spec.inlineIn(e.Args) // a table entry decides (bun install), inline code excepted
@@ -340,6 +366,9 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 	}
 	if floor := c.t.wrapperFloor(e.Wrappers); floor != ClassRead {
 		v.raise(floor) // table wrappers: inner_class_floor
+	}
+	if local {
+		v.merge(failClosed()) // a repository file, not the program of its base name
 	}
 	if c.decoded && (isShell(e.Program) || interp) {
 		v.raise(ClassUnknown, TagIndirection, TagInstall) // §6.4: a decode pipeline
@@ -412,15 +441,14 @@ options:
 			break
 		}
 		switch {
-		case w == "--rcfile" || w == "--init-file":
+		case w == "--rcfile" || w == "--init-file" || w == "--emulate":
 			i++
 		case strings.HasPrefix(w, "--"):
 		case len(w) > 1 && (w[0] == '-' || w[0] == '+'):
 			cmd = cmd || (w[0] == '-' && strings.ContainsRune(w[1:], 'c'))
 			stdin = stdin || strings.ContainsRune(w[1:], 's')
-			if strings.ContainsRune(w[1:], 'o') { // -o option-name
-				i++
-			}
+			// -o/+o option-name, -O/+O shopt-name: each takes the next word.
+			i += strings.Count(w[1:], "o") + strings.Count(w[1:], "O")
 		default:
 			break options
 		}
@@ -517,56 +545,60 @@ func isLiteral(wd *syntax.Word) bool {
 	return true
 }
 
-// stdinText returns the last here-document or here-string of s on standard
-// input; one on another descriptor is not what the shell runs. A literal
-// here-document is returned as written: the shell that reads it removes the
-// quoting.
+// stdinText returns the last here-document or here-string directed to stdin,
+// unless a later redirect replaces stdin. A literal here-document is returned
+// as written: the shell that reads it removes the quoting.
 func (c *classifier) stdinText(s *syntax.Stmt) (text string, literal, ok bool) {
 	for _, r := range s.Redirs {
-		if r.N != nil && r.N.Value != "0" {
-			continue
+		if r.N != nil {
+			if strings.TrimLeft(r.N.Value, "0") != "" {
+				continue
+			}
+		} else if !strings.HasPrefix(r.Op.String(), "<") {
+			continue // output redirections default to fd 1
 		}
-		if t, l, found := c.w.stdin(r); found {
-			text, literal, ok = t, l, true
-		}
+		text, literal, ok = c.w.stdin(r)
 	}
 	return text, literal, ok
 }
 
 // unwrapShallow applies §6.3 to seg like unwrapper.segment, without parsing
 // a body: for a wrapper that hands its words to sh -c (watch), body holds
-// those words and e.Form is FormShellCommand. tooMany reports more than
-// MaxWrappers wrapper levels.
-func unwrapShallow(seg Segment) (e Effective, body []string, tooMany bool) {
+// those words and e.Form is FormShellCommand. local reports that a program
+// word was a path to a file of the repository (isLocalPath); unlike
+// unwrapper.segment it goes on with the base name, whose verdict can only
+// raise the result. tooMany reports more than MaxWrappers wrapper levels.
+func unwrapShallow(seg Segment) (e Effective, body []string, local, tooMany bool) {
 	e = Effective{Program: seg.Program, Depth: seg.Depth, Source: seg}
 	for _, as := range seg.Assigns {
 		e.sensitiveAssign(as.Name)
 	}
 	if seg.Program == ProgramNone {
-		return e, nil, false
+		return e, nil, local, false
 	}
 	words := append([]string{seg.Program}, seg.Args...)
 	for {
 		prog := programName(words[0])
 		e.Program, e.Args = prog, words[1:]
+		local = local || isLocalPath(words[0])
 		if prog == ProgramDynamic {
 			e.Tags = append(e.Tags, TagIndirection)
-			return e, nil, false
+			return e, nil, local, false
 		}
 		spec, ok := wrapperSpecFor(prog)
 		if !ok {
-			return e, nil, false
+			return e, nil, local, false
 		}
 		rest, viaShell, done := e.wrapper(prog, spec)
 		switch {
 		case done:
-			return e, nil, false
+			return e, nil, local, false
 		case len(e.Wrappers) > MaxWrappers:
-			return e, nil, true
+			return e, nil, local, true
 		case viaShell:
 			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
 			e.Form = FormShellCommand
-			return e, rest, false
+			return e, rest, local, false
 		}
 		words = rest
 	}

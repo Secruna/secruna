@@ -164,7 +164,7 @@ func TestHostExtraction(t *testing.T) {
 		{name: "ssh no target", cmd: "ssh -V", want: unknownHost},
 		{name: "sftp target with path", cmd: "sftp user@files.example.com:/pub", want: []HostRef{{"files.example.com", "ssh", 22, SourceSSHTarget}}},
 		{name: "ssh ipv6", cmd: "ssh 2001:db8::1", want: []HostRef{{"[2001:db8::1]", "ssh", 22, SourceSSHTarget}}},
-		{name: "sftp url of another scheme", cmd: "sftp sftp://user@files.example.com/pub", want: unknownHost},
+		{name: "sftp url of another scheme", cmd: "sftp gopher://user@files.example.com/pub", want: unknownHost},
 
 		// scp_targets
 		{name: "scp targets", cmd: "scp a.txt user@a.example.com:/tmp/ b.example.com:x", want: []HostRef{
@@ -360,5 +360,147 @@ func TestHostLengthBoundary(t *testing.T) {
 	host := strings.Repeat("a", 63) + ".example"
 	if got, ok := NormaliseHost(host); !ok || got != host {
 		t.Errorf("63-byte label = %q, %v; want unchanged, true", got, ok)
+	}
+}
+
+// TestDestinationOptionDebt covers attached values and options that do not
+// identify a service destination (guard-classification.md §7.2).
+func TestDestinationOptionDebt(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		cmd  string
+		want HostRef
+	}{
+		{"ssh -p2222 host.example.com", HostRef{"host.example.com", "ssh", 2222, SourceSSHTarget}},
+		{"ssh -p65536 host.example.com", HostRef{Host: HostUnknown}},
+		{`ssh -p"$PORT" host.example.com`, HostRef{Host: HostUnknown}},
+		{"pip install -ihttps://pypi.example.com/simple requests", HostRef{"pypi.example.com", "https", 443, SourceArgument}},
+		{`pip install -i"$INDEX" requests`, HostRef{Host: HostUnknown}},
+		{"az vm create --hostname vm.example.com", HostRef{"management.azure.com", "", 0, SourceTool}},
+		{"az group list --endpoint-url https://other.example.com", HostRef{"management.azure.com", "", 0, SourceTool}},
+		{"aws ec2 describe-instances --hostname vm.example.com", HostRef{"ec2.amazonaws.com", "", 0, SourceTool}},
+		{"gh api user --endpoint-url https://other.example.com", HostRef{"api.github.com", "", 0, SourceTool}},
+		{"dig -t TXT example.com", HostRef{Host: HostUnknown}},
+		{"host -t MX example.com", HostRef{Host: HostUnknown}},
+		{"dig example.com", HostRef{"example.com", "", 0, SourceArgument}},
+	} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			if got := network(t, tt.cmd, GitInfo{})[0].Hosts; !reflect.DeepEqual(got, []HostRef{tt.want}) {
+				t.Errorf("hosts = %+v; want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestVisibleDestinationDebt: an unreadable destination word next to a
+// readable one is <unknown>, and an environment prefix that points a CLI at
+// another registry or host replaces the default (guard-classification.md §7.2).
+func TestVisibleDestinationDebt(t *testing.T) {
+	t.Parallel()
+	a := HostRef{"a.example.com", "https", 443, SourceURL}
+	unknown := HostRef{Host: HostUnknown}
+	for _, tt := range []struct {
+		cmd  string
+		want []HostRef
+	}{
+		{"curl --url=https://a.example.com/x", []HostRef{a}},
+		{`curl https://a.example.com "$URL"`, []HostRef{a, unknown}},
+		{"curl https://a.example.com `cat url`", []HostRef{a, unknown}},
+		{`curl -o "$OUT" https://a.example.com`, []HostRef{a}},
+		{"NPM_CONFIG_REGISTRY=https://r.example.com npm install x", []HostRef{{"r.example.com", "https", 443, SourceArgument}}},
+		{"npm_config_registry=https://r.example.com npm install x", []HostRef{{"r.example.com", "https", 443, SourceArgument}}},
+		{"NPM_CONFIG_REGISTRY=https://r.example.com npm install --registry https://o.example.com x", []HostRef{{"o.example.com", "https", 443, SourceArgument}}},
+		{"env PIP_INDEX_URL=https://p.example.com/simple pip install x", []HostRef{{"p.example.com", "https", 443, SourceArgument}}},
+		{"GH_HOST=ghe.example.com gh pr view 1", []HostRef{{"ghe.example.com", "", 0, SourceArgument}}},
+		{`GH_HOST="$H" gh api user`, []HostRef{unknown}},
+		{"AWS_ENDPOINT_URL=http://localhost:4566 aws ec2 describe-instances", []HostRef{{"localhost", "http", 4566, SourceArgument}}},
+		{"FOO=https://r.example.com npm install x", []HostRef{{"registry.npmjs.org", "", 0, SourceRegistryDefault}}},
+	} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			if got := network(t, tt.cmd, GitInfo{})[0].Hosts; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("hosts = %+v; want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRemoteOperands: the operand that names the destination is found behind
+// options that take a value, and the ports and schemes of scp, sftp and rsync
+// are those of the program (guard-classification.md §7.1, §7.2).
+func TestRemoteOperands(t *testing.T) {
+	t.Parallel()
+	const config = "[remote \"origin\"]\n\turl = git@git.example.com:x.git\n" +
+		"[remote \"team/fork.v2\"]\n\turl = git@fork.example.com:x.git\n"
+	unknown := HostRef{Host: HostUnknown}
+	origin := HostRef{"git.example.com", "ssh", 22, SourceGitRemote}
+	fork := HostRef{"fork.example.com", "ssh", 22, SourceGitRemote}
+	ssh := func(host string, port int) HostRef { return HostRef{host, "ssh", port, SourceSSHTarget} }
+	rsync := func(host string, port int) HostRef { return HostRef{host, "rsync", port, SourceSSHTarget} }
+	hub := HostRef{"registry-1.docker.io", "", 0, SourceRegistryDefault}
+	ghcr := HostRef{"ghcr.io", "", 0, SourceArgument}
+	for _, tt := range []struct {
+		cmd  string
+		want []HostRef
+	}{
+		// git clone: the scp form, as git push reads it
+		{"git clone git@git.example.com:acme/x.git", []HostRef{origin}},
+		{"git clone -b main git.example.com:acme/x.git dir", []HostRef{origin}},
+		{`git clone "git@git.example.com:acme/$REPO"`, []HostRef{origin}},
+		{`git clone "git@$H:acme/x.git"`, []HostRef{unknown}},
+		{"git clone ./a:b dir", []HostRef{unknown}},
+		{"git clone file:///srv/x.git", []HostRef{unknown}},
+
+		// git_remote: remote names with "." or "/", options with a value
+		{"git push team/fork.v2 main", []HostRef{fork}},
+		{"git push team/other main", []HostRef{unknown}},
+		{"git push ../fork.v2 main", []HostRef{unknown}},
+		{`git push "team/$R"`, []HostRef{unknown}},
+		{"git push -o ci.skip origin main", []HostRef{origin}},
+		{"git push -uo ci.skip team/fork.v2", []HostRef{fork}},
+		{"git push --push-option ci.skip origin", []HostRef{origin}},
+		{"git push --repo team/fork.v2", []HostRef{fork}},
+		{"git push --repo=team/fork.v2 origin", []HostRef{origin}},
+		{"git fetch --depth 1 team/fork.v2 main", []HostRef{fork}},
+		{"git pull -s recursive -X ours team/fork.v2 main", []HostRef{fork}},
+		{"git remote update", []HostRef{unknown}},
+
+		// scp and sftp: -P is the port, -p is not; URL forms
+		{"scp -P 2222 a.txt host.example.com:/tmp", []HostRef{ssh("host.example.com", 2222)}},
+		{"scp -rP2222 a host.example.com:/tmp", []HostRef{ssh("host.example.com", 2222)}},
+		{`scp -P "$PORT" a.txt host.example.com:/tmp`, []HostRef{unknown}},
+		{"scp -P 65536 a.txt host.example.com:/tmp", []HostRef{unknown}},
+		{"scp -P", []HostRef{unknown}},
+		{"scp a.txt scp://user@host.example.com:2022//tmp/a", []HostRef{ssh("host.example.com", 2022)}},
+		{"scp -P 2222 a.txt scp://host.example.com/a", []HostRef{ssh("host.example.com", 2222)}},
+		{"sftp -P 2222 host.example.com", []HostRef{ssh("host.example.com", 2222)}},
+		{"sftp -p -i key host.example.com", []HostRef{ssh("host.example.com", 22)}},
+		{"sftp sftp://user@host.example.com/pub", []HostRef{ssh("host.example.com", 22)}},
+		{`sftp "sftp://$H/pub"`, []HostRef{unknown}},
+		{"git push sftp://host.example.com/x.git", []HostRef{unknown}}, // not a git transport
+
+		// rsync: a daemon target is not ssh; -e may change the ssh port
+		{"rsync -a . host.example.com::module/x", []HostRef{rsync("host.example.com", 873)}},
+		{"rsync -a . user@[2001:db8::1]::module", []HostRef{rsync("[2001:db8::1]", 873)}},
+		{"rsync -a . ab::cd", []HostRef{rsync("ab", 873)}},
+		{"rsync -a --port 8730 . host.example.com::module", []HostRef{rsync("host.example.com", 8730)}},
+		{"rsync -a rsync://host.example.com/module .", []HostRef{rsync("host.example.com", 873)}},
+		{"rsync -a rsync://host.example.com:8730/module .", []HostRef{rsync("host.example.com", 8730)}},
+		{"rsync -avze 'ssh -p 2222' . host.example.com:/srv", []HostRef{ssh("host.example.com", 0)}},
+		{"rsync -a --rsh=ssh . host.example.com::module", []HostRef{ssh("host.example.com", 0)}},
+		{"rsync -aP . host.example.com:/srv", []HostRef{ssh("host.example.com", 22)}}, // -P is not a port here
+
+		// image_registry: the tags and sources of imagetools create, options with a value
+		{"docker buildx imagetools create acme/app:1 -t ghcr.io/acme/app:1", []HostRef{ghcr, hub}},
+		{"docker buildx imagetools create --tag=ghcr.io/acme/app:1 ghcr.io/acme/app:2", []HostRef{ghcr}},
+		{`docker buildx imagetools create -t "$TAG" ghcr.io/acme/app:2`, []HostRef{unknown, ghcr}},
+		{"docker buildx imagetools create ghcr.io/acme/app:2 -t", []HostRef{unknown, ghcr}},
+		{"docker pull --platform linux/amd64 ghcr.io/acme/app:1", []HostRef{ghcr}},
+	} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			t.Parallel()
+			if got := network(t, tt.cmd, GitInfo{Config: config})[0].Hosts; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("hosts = %+v; want %+v", got, tt.want)
+			}
+		})
 	}
 }

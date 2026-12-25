@@ -44,8 +44,23 @@ only the Claude Code user and managed locations, the `~/…` locations of every 
 `$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
 profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
 
+`feed` in `case.yaml` is the known-bad feed of the case and makes the input `feed` available in every unit. Without
+the key, a rule with `requires.inputs: [feed]` is not run and is recorded as `rule_skipped`. The key holds the
+members of the feed payload ([feed-v1.schema.json](../../../../docs/schemas/feed-v1.schema.json)) that the detectors
+read; it is neither signed nor checked against that schema:
+
+| Member | Content |
+|---|---|
+| `feed_version`, `published_at` | Copied to the evidence as `feed_version` and `feed_date` |
+| `entries` | `id`, `kind`, `status`, `source_urls` and `match`, a list of conditions: `type` (`package`, `launch_id`, `artifact_digest`, `url_host`) and the members of that type. A feed without entries makes SCN-503 `rule_skipped` |
+| `client_advisories` | `client`, `advisory_id`, `fixed_in`, `introduced_in`, `severity`, `source_url` (SCN-707) |
+
+`rules/SCN-503.tests/tn-2-withdrawn/case.yaml` is a small example.
+
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
 instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.
+Every command and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list, or
+Unknown (so not assessed) when the command was not read as text. The engine sets the field on command nodes only.
 The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
 logical `~`) is probed there (`home/src/app-a/dot-git/HEAD` makes `~/src/app-a` a work tree); any other path is
 never listed on the host and its `work_trees_found` is Unknown.

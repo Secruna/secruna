@@ -177,25 +177,33 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				continue
 			}
 			ptr := prefix + "/steps/" + strconv.FormatInt(index, 10)
-			d.scan(si, st, "step", ptr+"/env", fieldValue(st, "env"), ownCredentialEnv(st))
 			d.scan(si, st, "step", ptr+"/with", fieldValue(st, "with"), nil)
-			// A step of a local composite action has the index of the step that
-			// calls the action, whose env it also sees. As at job level, that env
-			// reaches every step of the action, so no credential is left out.
-			if fieldValue(st, "composite").Kind() != model.KindMap || callers[index] {
+			env, own := fieldValue(st, "env"), ownCredentialEnv(st)
+			if fieldValue(st, "composite").Kind() != model.KindMap {
+				d.scan(si, st, "step", ptr+"/env", env, own)
 				continue
 			}
-			callers[index] = true
+			// A step of a local composite action has the index of the step that
+			// calls the action and carries its env, which is reported once, at
+			// the calling step.
 			ci := slices.IndexFunc(steps[job.File+"\x00"+id], func(i int) bool {
 				at, ok := fieldValue(nodes[i], "index").Int()
 				return ok && at == index && fieldValue(nodes[i], "composite").Kind() != model.KindMap
 			})
 			if ci < 0 {
+				d.scan(si, st, "step", ptr+"/env", env, own)
 				d.unknown(st.File)
 				continue
 			}
 			ci = steps[job.File+"\x00"+id][ci]
-			d.scan(ci, nodes[ci], "step", ptr+"/env", fieldValue(nodes[ci], "env"), nil)
+			// As at job level, the env of the calling step reaches every step
+			// of the action, so no credential is left out of it.
+			outer := fieldValue(nodes[ci], "env")
+			d.scan(si, st, "step", ptr+"/env", ownEnv(env, outer), own)
+			if !callers[index] {
+				callers[index] = true
+				d.scan(ci, nodes[ci], "step", ptr+"/env", outer, nil)
+			}
 		}
 	}
 	// A step whose job matches no job node cannot be placed; unless it is
@@ -214,6 +222,19 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 	slices.SortFunc(d.out.Unassessed, func(a, b Unassessed) int { return strings.Compare(a.Path, b.Path) })
 	d.out.Unassessed = slices.Compact(d.out.Unassessed)
 	return d.out, nil
+}
+
+// ownEnv is the env of a composite step without the variables it has from
+// outer, the env of the calling step: those have the same name and position.
+func ownEnv(env, outer model.Value) model.Value {
+	if env.Kind() != model.KindMap {
+		return env
+	}
+	own := slices.DeleteFunc(slices.Clone(env.Members()), func(m model.Member) bool {
+		v, st := outer.Get(m.Key)
+		return st != model.StatusAbsent && v.Loc() == m.Value.Loc()
+	})
+	return model.NewMap(own, env.Loc())
 }
 
 func fieldValue(n model.Node, key string) model.Value { v, _ := n.Root().Get(key); return v }

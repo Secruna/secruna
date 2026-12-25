@@ -74,6 +74,9 @@ type textPlatform struct {
 	// and command output without changing other platforms' source lists.
 	literal       func(string) string
 	commandSource func(string) string
+	// blank blanks the single-quoted text that the shell does not expand;
+	// nil is blankSingle.
+	blank func(string) string
 	// named is the source of the contributor text that a variable of the
 	// platform holds; "" when none.
 	named func(name string) string
@@ -98,6 +101,8 @@ type textStep struct {
 	job      model.Value
 	vars     map[string]string // shell variable -> source
 	files    map[string]string // file written from contributor text -> source
+	fixed    map[string]bool   // platform variables a line replaced with plain text; nil: not tracked
+	compound bool              // a compound command was seen: a later line may not run
 	phase    string
 	agent    bool   // the step calls an agent CLI
 	pipe     bool   // the step runs a pipe
@@ -241,13 +246,14 @@ func (s *textStep) walkText(n model.Node, i int, text string, clis []agentCLI, d
 				stdin = cmp.Or(s.taintOf(body), stdin)
 			}
 			prev = s.command(n, i, c.text, stdin, isDoc, clis)
+			s.override(c)
 			if body != "" && shellDocumentCode(c.text) {
 				// Child assignments cannot overwrite the parent's variables;
 				// file writes and detection state remain shared.
-				parent := s.vars
-				s.vars = maps.Clone(parent)
+				parent, fixed, compound := s.vars, s.fixed, s.compound
+				s.vars, s.fixed = maps.Clone(parent), maps.Clone(fixed)
 				s.walkText(n, i, body, clis, depth+1)
-				s.vars = parent
+				s.vars, s.fixed, s.compound = parent, fixed, compound
 			}
 		}
 		text = rest
@@ -285,22 +291,24 @@ func shellDocumentCode(seg string) bool {
 // ("" when trusted); it records a hit when contributor text reaches a sink,
 // and returns the source of the command's output.
 func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool, clis []agentCLI) string {
+	blank := blankSingle
+	if s.p.blank != nil {
+		blank = s.p.blank
+	}
 	cmd := afterKeywords(seg)
-	words := shellWords(blankSingle(cmd))
-	if len(words) == 1 || (len(words) == 2 && words[0] == "export") {
-		if m := shell().assign.FindStringSubmatch(cmd); m != nil {
-			if src := s.source(m[2]); src != "" {
-				s.vars[m[1]], s.saw = src, true
-			} else {
-				delete(s.vars, m[1])
-			}
-			if s.p.unquoted {
-				if src := s.unquoted(m[1]+"="+m[2], 0); src != "" {
-					s.hits = append(s.hits, s.p.hit(s, n, i, sinkUnquoted, src, seg))
-				}
-			}
-			return ""
+	words := shellWords(blank(cmd))
+	if m := assignment(words, cmd); m != nil {
+		if src := s.source(m[2]); src != "" {
+			s.vars[m[1]], s.saw = src, true
+		} else {
+			delete(s.vars, m[1])
 		}
+		if s.p.unquoted {
+			if src := s.unquoted(m[1]+"="+m[2], 0); src != "" {
+				s.hits = append(s.hits, s.p.hit(s, n, i, sinkUnquoted, src, seg))
+			}
+		}
+		return ""
 	}
 	for len(words) > 0 && shell().assign.MatchString(words[0]) {
 		words = words[1:]
@@ -368,6 +376,47 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 	return out
 }
 
+// assignment is the match of a command that only assigns one variable (the
+// name, then the value), or nil.
+func assignment(words []string, seg string) []string {
+	if len(words) == 1 || (len(words) == 2 && words[0] == "export") {
+		return shell().assign.FindStringSubmatch(seg)
+	}
+	return nil
+}
+
+// override records in fixed a platform variable that c, a line that always
+// runs in this shell, replaces with plain text. Any other command that names
+// the variable without expanding it may set it again.
+func (s *textStep) override(c shellCommand) {
+	if s.fixed == nil {
+		return
+	}
+	words := shellWords(blankSingle(c.text))
+	s.compound = s.compound || strings.Contains(c.text, "()") || slices.ContainsFunc(words, opensCompound)
+	if m := assignment(words, c.text); m != nil && !strings.ContainsAny(m[2], "$`") && s.source(m[2]) == "" {
+		if !s.compound && !c.chained && s.p.named(m[1]) != "" {
+			s.fixed[m[1]] = true
+		}
+		return
+	}
+	if len(s.fixed) == 0 {
+		return
+	}
+	rest := shell().varRef.ReplaceAllString(c.text, "")
+	maps.DeleteFunc(s.fixed, func(name string, _ bool) bool { return strings.Contains(rest, name) })
+}
+
+// opensCompound reports whether the word w opens a compound command, whose
+// lines may not run or run in another shell.
+func opensCompound(w string) bool {
+	switch w {
+	case "if", "for", "while", "until", "case", "select", "function", "{":
+		return true
+	}
+	return strings.HasPrefix(w, "(")
+}
+
 // source is the source of the contributor text that text expands, outside
 // single quotes; "" when none.
 func (s *textStep) source(text string) string {
@@ -389,7 +438,7 @@ func (s *textStep) taintOf(text string) string {
 	}
 	for _, m := range shell().varRef.FindAllStringSubmatch(text, -1) {
 		name := cmp.Or(m[1], m[2])
-		if src := s.p.named(name); src != "" {
+		if src := s.p.named(name); src != "" && !s.fixed[name] {
 			return src
 		}
 		if src := s.vars[name]; src != "" {
@@ -585,21 +634,16 @@ func splitWords(words []string) (split, whole []string) {
 	return slices.Clone(words[k:]), words[:k]
 }
 
-// shellKeyword reports whether a command may follow word directly.
-func shellKeyword(word string) bool {
-	switch word {
-	case "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time":
-		return true
-	}
-	return false
-}
+// beforeCommand reports whether a command may follow word directly: a shell
+// keyword or time.
+func beforeCommand(word string) bool { return word == "time" || shellKeyword(word) }
 
 // afterKeywords is the simple command seg without the shell keywords before
 // it.
 func afterKeywords(seg string) string {
 	for {
 		k := strings.IndexAny(seg, " \t")
-		if k < 0 || !shellKeyword(seg[:k]) {
+		if k < 0 || !beforeCommand(seg[:k]) {
 			return seg
 		}
 		seg = strings.TrimLeft(seg[k:], " \t")
