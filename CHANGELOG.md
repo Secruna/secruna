@@ -16,6 +16,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna login` keeps the device key stored at every step while it moves from the temporary to the final keychain entry. When this machine cannot store the key or the device record, login withdraws the enrolment in Control, or names the device an Admin has to revoke; before, the device stayed enrolled in Control without a key.
+- `secruna login` on Windows sends the version of the operating system; before, it sent `unknown`. `PRIVACY.md` now says that login sends the operating-system version and the installed agent clients with their versions.
+- The help of `secruna guard status` and `secruna guard doctor` says that both ask `launchctl`, `systemctl` or `schtasks` for the scheduled sync job of an enrolled device.
 - `secruna scan`: the unit id follows the git syntax of the `origin` url in `.git/config`: escapes, partly quoted values, continued lines, a key on the header line and a byte-order mark. Before, such a remote gave `local/<directory>` or the url of a continued line of another key.
 - `secruna scan --write-baseline` refuses to write a baseline larger than 4 MiB; before, it wrote a file that `--baseline` then refused.
 - `secruna scan` applies `walk.max_file_bytes` of the scan configuration; the CLI ignored it. A larger candidate is reported as `file_too_large` and its rules as not assessed. A `walk.exclude_paths` list over 256 entries or with a glob over 1024 bytes is reported as such, not as a malformed glob.

@@ -108,11 +108,41 @@ func TestHostOSVersion(t *testing.T) {
 		{"darwin", "<plist><dict><key>ProductName</key><string>macOS</string><key>ProductVersion</key>\n\t<string>14.5</string></dict></plist>", "14.5"},
 		{"darwin", "<plist><dict><key>ProductVersion</key><string></string></dict></plist>", "unknown"},
 		{"darwin", "", "unknown"},
+		{"windows", "10.0.22631", "10.0.22631"},
+		{"windows", "10.0 & acme", "unknown"},
 		{"windows", "", "unknown"},
 		{"plan9", "VERSION_ID=1\n", "unknown"},
 	} {
 		if got := parseOSVersion(tc.goos, []byte(tc.raw)); got != tc.want {
 			t.Errorf("%s %q: %q, want %q", tc.goos, tc.raw, got, tc.want)
+		}
+	}
+}
+
+// Every timer value, also those a scheduler query yields, is valid in secruna.guard-status/v1; another one is not.
+func TestDeviceStatusJSONSchemaTimers(t *testing.T) {
+	statusHome(t)
+	_, status := executeGuardStatus(t, "--json")
+	for _, timer := range []string{"installed", "missing", "declined", "unavailable", "not_enrolled", "acme"} {
+		raw, err := deviceStatusJSON([]byte(status), timer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = validateGuardStatus(raw); (err != nil) != (timer == "acme") {
+			t.Errorf("timer %s: %v", timer, err)
+		}
+	}
+}
+
+// The help names the scheduler query that status and doctor make for an enrolled device.
+func TestGuardHelpNamesSchedulerQuery(t *testing.T) {
+	code := ExitOK
+	for name, long := range map[string]string{
+		"status": guardStatusCommand(t.Context(), io.Discard, io.Discard, Build{}, &code, logNow).Long,
+		"doctor": newGuardDoctor(t.Context(), io.Discard, io.Discard, Build{}, &code).Long,
+	} {
+		if !strings.Contains(long, "launchctl, systemctl or schtasks") {
+			t.Errorf("guard %s help does not name the scheduler query:\n%s", name, long)
 		}
 	}
 }
