@@ -526,7 +526,7 @@ func TestScanDeliversWhatALocalWalkReads(t *testing.T) {
 
 		want := []schema.NotAssessed{
 			{RuleID: "SCN-304", Unit: o.Unit, Reason: "unsupported_in_mode"},
-			{RuleID: "SCN-404", Unit: o.Unit, Reason: "unsupported_in_mode", Detail: "MCP configuration of the Copilot cloud agent in the repository settings"},
+			copilotRecord(o.Unit),
 			{RuleID: "SCN-702", Unit: o.Unit, Reason: "unsupported_in_mode", Detail: "user-scope part"},
 			{RuleID: "SCN-707", Unit: o.Unit, Reason: "unsupported_in_mode"},
 		}

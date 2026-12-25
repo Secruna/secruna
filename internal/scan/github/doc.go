@@ -29,6 +29,11 @@
 // (copilot.go). When the vendor documents such an endpoint, it is recorded
 // here before the client calls it.
 //
+// The firewall settings of the same agent are not read either: the
+// references name no read endpoint for them. No rule checks them, so no
+// record of a result names them, and a result says nothing about that
+// firewall.
+//
 // Design notes (private): scan-engine §2.10;
 // github-actions notes §5, §6.
 package github
