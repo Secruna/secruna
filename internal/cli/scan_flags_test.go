@@ -4,6 +4,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,6 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/cli"
 )
 
 // flagResult is the part of a secruna.scan/v1 result that the flag tests read.
@@ -155,8 +160,9 @@ func TestScanOutputs(t *testing.T) {
 		}
 
 		var l sarifLog
-		if data, err := os.ReadFile(sar); err != nil || json.Unmarshal(data, &l) != nil || len(l.Runs) != 1 {
-			t.Errorf("out.sarif: %v\n%s", err, data)
+		if data, err := os.ReadFile(sar); err != nil || json.Unmarshal(data, &l) != nil || len(l.Runs) != 1 ||
+			len(l.Runs[0].Results) != 1 || l.Runs[0].Results[0].RuleID != wantRule {
+			t.Errorf("out.sarif: %v, want one run with one %s result\n%s", err, wantRule, data)
 		}
 
 		checkNoToken(t, got.stdout, got.stderr, string(mdData))
@@ -234,6 +240,202 @@ func TestScanOutputs(t *testing.T) {
 			t.Errorf("stdout = %q, want the Markdown report", got.stdout)
 		}
 	})
+}
+
+// brokenStdout is a standard output whose reader has gone away.
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// scanBrokenStdout runs secruna scan in this process with a standard output
+// that fails, which is the last write of a run.
+func scanBrokenStdout(t *testing.T, args ...string) {
+	t.Helper()
+
+	var stderr bytes.Buffer
+	if code := cli.Run(t.Context(), append([]string{"scan"}, args...), brokenStdout{}, &stderr, cli.Build{Version: "0.1.0"}); code != 3 {
+		t.Fatalf("exit code = %d, want 3; stderr:\n%s", code, stderr.String())
+	}
+}
+
+// wantEntries fails unless dir holds exactly the files of want, by name and
+// content; a directory has the content "dir".
+func wantEntries(t *testing.T, dir string, want map[string]string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+
+	got := map[string]string{}
+	for _, e := range entries {
+		if e.IsDir() {
+			got[e.Name()] = "dir"
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		got[e.Name()] = string(data)
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("%s (-want +got):\n%s", dir, diff)
+	}
+}
+
+// TestScanFailedWriteRestores checks that a run that exits 3 on a failed
+// write leaves every named path as it was: an earlier file is back with its
+// content and mode, a new file and a new directory are gone, and no
+// temporary entry stays (FR-1.10, scan-engine §5.8).
+func TestScanFailedWriteRestores(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, v := range relocationVars {
+		t.Setenv(v, "")
+	}
+
+	tr := makeFlagTrees(t)
+	missing := "json=" + filepath.Join(tr.work, "missing", "x.json")
+
+	t.Run("earlier files", func(t *testing.T) {
+		dir := t.TempDir()
+		md, base := filepath.Join(dir, "report.md"), filepath.Join(dir, "base.json")
+		outputs := []string{tr.skeleton, "--output", "md=" + md, "--output", "sarif=" + filepath.Join(dir, "new.sarif"), "--write-baseline", base}
+		before := map[string]string{"report.md": "earlier report\n", "base.json": "earlier baseline\n"}
+
+		for name, content := range before {
+			writeFile(t, filepath.Join(dir, name), content)
+		}
+		if err := os.Chmod(md, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mode, err := os.Stat(md)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		scanBrokenStdout(t, append(outputs, "--output", "json")...)
+		wantEntries(t, dir, before)
+
+		if _, stderr, code := runCLI(t, append([]string{"scan"}, append(outputs, "--output", missing)...)...); code != 3 {
+			t.Fatalf("exit code = %d, want 3; stderr:\n%s", code, stderr)
+		}
+		wantEntries(t, dir, before)
+
+		if fi, err := os.Stat(md); err != nil || fi.Mode() != mode.Mode() {
+			t.Errorf("report.md: %v, mode changed from %v", err, mode.Mode())
+		}
+
+		// The same outputs replace the earlier files when every write succeeds.
+		if _, stderr, code := runCLI(t, append([]string{"scan"}, outputs...)...); code != 1 {
+			t.Fatalf("exit code = %d, want 1; stderr:\n%s", code, stderr)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 3 {
+			t.Errorf("entries after a successful run = %v, %v; want the three outputs", entries, err)
+		}
+		if data, err := os.ReadFile(md); err != nil || !strings.Contains(string(data), wantRule) {
+			t.Errorf("report.md was not replaced: %v\n%s", err, data)
+		}
+	})
+
+	t.Run("symbolic link", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "report.md")
+		writeFile(t, filepath.Join(dir, "target.md"), "earlier report\n")
+		if err := os.Symlink("target.md", link); err != nil {
+			t.Logf("no symbolic links here: %v", err)
+			return
+		}
+
+		scanBrokenStdout(t, tr.skeleton, "--output", "md="+link, "--output", "json")
+		wantEntries(t, dir, map[string]string{"report.md": "earlier report\n", "target.md": "earlier report\n"})
+		if to, err := os.Readlink(link); err != nil || to != "target.md" {
+			t.Errorf("report.md links to %q, %v; want target.md", to, err)
+		}
+	})
+
+	t.Run("directory at an output path", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "report.md", "keep.txt"), "keep\n")
+
+		if _, stderr, code := runCLI(t, "scan", tr.skeleton, "--output", "md="+filepath.Join(dir, "report.md")); code != 3 {
+			t.Fatalf("exit code = %d, want 3; stderr:\n%s", code, stderr)
+		}
+		wantEntries(t, dir, map[string]string{"report.md": "dir"})
+		wantEntries(t, filepath.Join(dir, "report.md"), map[string]string{"keep.txt": "keep\n"})
+	})
+
+	t.Run("split directory", func(t *testing.T) {
+		dir := t.TempDir()
+		split := []string{"scan", tr.skeleton, "--output", "sarif", "--output", missing, "--sarif-split"}
+
+		if _, stderr, code := runCLI(t, append(split, filepath.Join(dir, "new", "deep"))...); code != 3 {
+			t.Fatalf("exit code = %d, want 3; stderr:\n%s", code, stderr)
+		}
+		wantEntries(t, dir, map[string]string{})
+
+		writeFile(t, filepath.Join(dir, "old", "keep.txt"), "keep\n")
+		if _, stderr, code := runCLI(t, append(split, filepath.Join(dir, "old"))...); code != 3 {
+			t.Fatalf("exit code = %d, want 3; stderr:\n%s", code, stderr)
+		}
+		wantEntries(t, filepath.Join(dir, "old"), map[string]string{"keep.txt": "keep\n"})
+	})
+}
+
+// TestScanOneFilePerOutput checks that two outputs of one run never name one
+// file: the run exits 2 and writes nothing (FR-1.9).
+func TestScanOneFilePerOutput(t *testing.T) {
+	bin := buildBinary(t)
+	tr := makeFlagTrees(t)
+	splitFile := strings.ReplaceAll(wantUnit, "/", "_") + ".sarif"
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"same path", []string{"--output", "json=a", "--output", "md=a"}},
+		{"same path, other spelling", []string{"--output", "json=a", "--output", "md=./sub/../a"}},
+		{"through a linked directory", []string{"--output", "json=sub/a", "--output", "md=link/a"}},
+		{"output and --write-baseline", []string{"--output", "json=a", "--write-baseline", "a"}},
+		{"--baseline and --write-baseline", []string{"--baseline", "base.json", "--write-baseline", "./base.json"}},
+		{"split file and output", []string{"--output", "sarif", "--sarif-split", "sub", "--output", "json=sub/" + splitFile}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(dir, "base.json")
+			wantCode(t, runBinary(t, bin, dir, "scan", tr.skeleton, "--write-baseline", base), 1)
+			data, err := os.ReadFile(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "sub"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"base.json": string(data), "sub": "dir"}
+			if strings.Contains(tc.name, "linked") {
+				if err := os.Symlink("sub", filepath.Join(dir, "link")); err != nil {
+					t.Logf("no symbolic links here: %v", err)
+					return
+				}
+			}
+
+			got := runBinary(t, bin, dir, append([]string{"scan", tr.skeleton}, tc.args...)...)
+			wantCode(t, got, 2)
+			if got.stdout != "" || !strings.Contains(got.stderr, "one file") {
+				t.Errorf("stdout %q, stderr %q; want nothing and the reason", got.stdout, got.stderr)
+			}
+
+			_ = os.Remove(filepath.Join(dir, "link"))
+			wantEntries(t, dir, want)
+			wantEntries(t, filepath.Join(dir, "sub"), map[string]string{})
+		})
+	}
 }
 
 // TestScanHiddenFindingsStillFail keeps the display threshold independent
@@ -469,6 +671,14 @@ func TestScanEveryFlag(t *testing.T) {
 			t.Errorf("run = %+v, want deterministic and --today in flags", r.Run)
 		}
 
+		const generated = "Generated 20"
+		if got := runBinary(t, bin, tr.work, "scan", sk, "--output", "md"); !strings.Contains(got.stdout, generated) {
+			t.Errorf("Markdown names no generation time:\n%s", got.stdout)
+		}
+		if got := runBinary(t, bin, tr.work, "scan", sk, "--output", "md", "--deterministic"); got.stdout == "" || strings.Contains(got.stdout, generated) {
+			t.Errorf("deterministic Markdown is empty or names a generation time:\n%s", got.stdout)
+		}
+
 		scan(t, 2, "--today", "2026-13-01")
 	})
 
@@ -546,8 +756,33 @@ func TestScanEveryFlag(t *testing.T) {
 			}
 			return false
 		}
-		if hasInfo(normal) || !hasInfo(verbose) || hasInfo(explicit) || normal.Summary.Hidden != 1 || verbose.Summary.Hidden != 0 {
-			t.Errorf("info visibility: normal %+v, verbose %+v, explicit %+v", normal.Findings, verbose.Findings, explicit.Findings)
+		_, info := scan(t, 1, "--min-severity", "info")
+		if hasInfo(normal) || hasInfo(verbose) || hasInfo(explicit) || !hasInfo(info) ||
+			normal.Summary.Hidden != 1 || verbose.Summary.Hidden != 1 || info.Summary.Hidden != 0 {
+			t.Errorf("info visibility in JSON: normal %+v, verbose %+v, explicit %+v, info %+v",
+				normal.Findings, verbose.Findings, explicit.Findings, info.Findings)
+		}
+
+		// --verbose adds info findings to the table and to no other output.
+		dir := t.TempDir()
+		args := []string{"scan", sk, "--verbose", "--output", "table"}
+		for _, f := range []string{"md", "sarif", "json"} {
+			args = append(args, "--output", f+"="+filepath.Join(dir, f))
+		}
+		all := runBinary(t, bin, tr.work, args...)
+		wantCode(t, all, 1)
+		if !strings.Contains(all.stdout, "SCN-203") || strings.Contains(all.stdout, "hidden") {
+			t.Errorf("--verbose table shows no info finding or counts one as hidden:\n%s", all.stdout)
+		}
+		for _, f := range []string{"md", "sarif", "json"} {
+			data, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil || !strings.Contains(string(data), wantRule) || strings.Contains(string(data), `"severity": "info"`) ||
+				strings.Contains(string(data), `"ruleId": "SCN-203"`) || strings.Contains(string(data), "npm ci") {
+				t.Errorf("--verbose %s output: %v; want %s and no info finding\n%s", f, err, wantRule, data)
+			}
+		}
+		if got := runBinary(t, bin, tr.work, "scan", sk, "--verbose", "--min-severity", "low", "--output", "table"); strings.Contains(got.stdout, "SCN-203") {
+			t.Errorf("--verbose overrides an explicit --min-severity:\n%s", got.stdout)
 		}
 		scan(t, 2, "--quiet", "--verbose")
 	})

@@ -67,11 +67,11 @@ type Range struct {
 	Introduced, Fixed, LastAffected string
 }
 
-// DevelopmentFallback is the snapshot of a build that verifies no feed: a development build without the tag
-// testkeys, which embeds neither a feed nor feed keys. It keeps the tool.feed values that the scan wrote before
-// this package existed (scan-v1 requires a feed), has no entries, and its staleness is never evaluated
-// (project decision). The embedded release feed and the release feed keys remove it; TestEmbeddedFeedVerifies
-// and a release check prove that no release binary reaches it.
+// DevelopmentFallback is the snapshot of a run in which no candidate verifies: a development build that embeds no
+// feed keys, or a build whose embedded and local feeds are both invalid under the keys in use, for example after a
+// revocation. It has fixed tool.feed values (scan-v1 requires a feed) and no entries, and its staleness is never
+// evaluated. TestEmbeddedFeedVerifies checks that the embedded release feed verifies under the embedded keys, so a
+// release build reaches the fallback only when a kept key set no longer accepts that feed.
 func DevelopmentFallback() Snapshot {
 	return Snapshot{version: 1, publishedAt: "2026-11-01T00:00:00.000Z", source: SourceEmbedded}
 }

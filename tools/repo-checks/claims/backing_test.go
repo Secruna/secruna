@@ -220,8 +220,9 @@ func goListGraph(t *testing.T, dir, pkg string) string {
 	return string(out)
 }
 
-// TestSecrunaVersionContactsNoHost backs the PRIVACY.md row of
-// "secruna version" (docs/claims.md). secruna links net/http for
+// TestSecrunaVersionContactsNoHost is the static companion of the job
+// ci / egress, which backs the PRIVACY.md row of "secruna version"
+// (docs/claims.md). secruna links net/http for
 // "secruna feed update" and "secruna mcp serve", and os/exec for
 // "--detect-versions", guard commands, and login/logout (which also links
 // Control HTTPS), so the check is per command: the build graph reaches a network or execution
@@ -231,7 +232,7 @@ func goListGraph(t *testing.T, dir, pkg string) string {
 // "secruna --version" in internal/cli reaches any of them (secrunaVersionPath);
 // and in the non-test files of cmd/secruna and internal/cli only the "update"
 // command built by newFeed refers to a function of internal/scan/feed that
-// downloads. The runtime version proof is the SEC-10 egress test in a network namespace.
+// downloads.
 func TestSecrunaVersionContactsNoHost(t *testing.T) {
 	t.Parallel()
 

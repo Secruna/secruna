@@ -7,7 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -81,6 +86,56 @@ func TestSchemaAndDeterminism(t *testing.T) {
 	}
 }
 
+// reversed lists every directory in reverse order, so that only the sort of the generator orders the payload.
+type reversed struct{ fstest.MapFS }
+
+func (r reversed) ReadDir(name string) ([]fs.DirEntry, error) {
+	list, err := r.MapFS.ReadDir(name)
+	slices.Reverse(list)
+	return list, err
+}
+
+func TestSortIgnoresDirectoryOrder(t *testing.T) {
+	f := inputs(entry, advisory)
+	f["entries/SKB-2025-0002.yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(entry, "SKB-2026-0001", "SKB-2025-0002"))}
+	f["advisories/cursor/CVE-2025-12344.yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(advisory, "12345", "12344"))}
+	f["advisories/claude-code/CVE-2025-12346.yaml"] = &fstest.MapFile{
+		Data: []byte(strings.NewReplacer("cursor", "claude-code", "12345", "12346").Replace(advisory)),
+	}
+	payload, err := assemble(t.Context(), reversed{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries    []struct{ ID string }
+		Advisories []struct {
+			Client string
+			ID     string `json:"advisory_id"`
+		} `json:"client_advisories"`
+	}
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range doc.Entries {
+		got = append(got, e.ID)
+	}
+	for _, a := range doc.Advisories {
+		got = append(got, a.Client+"/"+a.ID)
+	}
+	want := []string{
+		"SKB-2025-0002", "SKB-2026-0001",
+		"claude-code/CVE-2025-12346", "cursor/CVE-2025-12344", "cursor/CVE-2025-12345",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
+	}
+	ordered, err := assemble(t.Context(), f)
+	if err != nil || !bytes.Equal(ordered, payload) {
+		t.Fatalf("the payload depends on the directory order: %v", err)
+	}
+}
+
 func TestRejectInvalidInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -131,6 +186,7 @@ func TestSeedEnvelope(t *testing.T) {
 	if err != nil || !bytes.Equal(payload, generated) {
 		t.Fatalf("generated payload differs: %v", err)
 	}
+	verifyCommittedEnvelope(t, payload)
 	if !keysets.TestKeys {
 		if raw, err := seal(payload); err == nil || raw != nil {
 			t.Fatal("signing without testkeys must refuse")
@@ -159,6 +215,129 @@ func TestSeedEnvelope(t *testing.T) {
 	generated, err = os.ReadFile("../../../internal/scan/feed/embedded/feed.gen.dsse.json")
 	if err != nil || !bytes.Equal(raw, generated) {
 		t.Fatalf("generated envelope differs: %v", err)
+	}
+}
+
+// verifyCommittedEnvelope checks the committed envelope in every build: the public test keys are read from
+// their files, because only a build with the tag testkeys embeds them.
+func verifyCommittedEnvelope(t *testing.T, payload []byte) {
+	t.Helper()
+	read := func(name string) []byte {
+		data, err := os.ReadFile("../../../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	root, err := sign.ParseKeySet(read("pkg/sign/keysets/testkeys/feed-root.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySet, err := sign.ParseEnvelope(read("pkg/sign/keysets/testkeys/feed.dsse.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := sign.CertifyFeedKeys(root, keySet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := sign.ParseEnvelope(read("internal/scan/feed/embedded/feed.gen.dsse.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := keys.Verify(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(payload), string(got)); diff != "" {
+		t.Fatalf("committed envelope is out of date, run make gen-feed:\n%s", diff)
+	}
+}
+
+// TestGeneratedTargetComparesTheFeed: "make generated" regenerates the feed and compares both committed files.
+func TestGeneratedTargetComparesTheFeed(t *testing.T) {
+	data, err := os.ReadFile("../../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	// rule returns the prerequisites and the recipe of the only rule for target.
+	rule := func(target string) (prerequisites, recipe []string) {
+		at := -1
+		for i, line := range lines {
+			if !strings.HasPrefix(line, target+":") {
+				continue
+			}
+			if at >= 0 {
+				t.Fatalf("more than one rule for %s", target)
+			}
+			at = i
+		}
+		if at < 0 {
+			t.Fatalf("no rule for %s", target)
+		}
+		head, _, _ := strings.Cut(strings.TrimPrefix(lines[at], target+":"), "#")
+		for _, line := range lines[at+1:] {
+			if !strings.HasPrefix(line, "\t") {
+				break
+			}
+			recipe = append(recipe, strings.TrimSpace(line))
+		}
+		return strings.Fields(head), recipe
+	}
+	if prerequisites, _ := rule("generated"); !slices.Contains(prerequisites, "generated-feed") {
+		t.Errorf("generated depends on %q, want generated-feed among them", prerequisites)
+	}
+	prerequisites, recipe := rule("generated-feed")
+	if !slices.Contains(prerequisites, "gen-feed") {
+		t.Errorf("generated-feed depends on %q, want gen-feed among them", prerequisites)
+	}
+	want := []string{"@git diff --exit-code -- internal/scan/feed/embedded/feed.gen.json internal/scan/feed/embedded/feed.gen.dsse.json"}
+	if diff := cmp.Diff(want, recipe); diff != "" {
+		t.Error(diff)
+	}
+}
+
+// TestSeedSourcesAreListed: the README lists every seed with the source it was taken from, and nothing else.
+func TestSeedSourcesAreListed(t *testing.T) {
+	payload, err := assemble(t.Context(), os.DirFS("../../../feed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			ID      string
+			Sources []string `json:"source_urls"`
+		}
+		Advisories []struct {
+			ID     string `json:"advisory_id"`
+			Source string `json:"source_url"`
+		} `json:"client_advisories"`
+	}
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, e := range doc.Entries {
+		for _, source := range e.Sources {
+			want = append(want, "| "+e.ID+" | <"+source+"> |")
+		}
+	}
+	for _, a := range doc.Advisories {
+		want = append(want, "| "+a.ID+" | <"+a.Source+"> |")
+	}
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(readme)) {
+		if strings.HasPrefix(line, "| ") && strings.Contains(line, "<https://") {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
 	}
 }
 
@@ -239,5 +418,127 @@ func TestRejectUnexpectedFiles(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// limited counts the files that the generator opens and cancels the run when it opens the second one.
+type limited struct {
+	fstest.MapFS
+	opened *int
+	cancel context.CancelFunc
+}
+
+func (l limited) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, ".yaml") {
+		if *l.opened++; *l.opened == 2 {
+			l.cancel()
+		}
+	}
+	return l.MapFS.Open(name)
+}
+
+func TestCancelledDuringTheWalk(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := inputs(entry, advisory)
+	f["entries/SKB-2026-0002.yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(entry, "SKB-2026-0001", "SKB-2026-0002"))}
+	opened := 0
+	payload, err := assemble(ctx, limited{f, &opened, cancel})
+	if !errors.Is(err, context.Canceled) || payload != nil {
+		t.Fatalf("got %d bytes and error %v, want a cancellation", len(payload), err)
+	}
+	if opened != 2 {
+		t.Fatalf("opened %d files, want the walk to stop after 2", opened)
+	}
+}
+
+func TestInputLimits(t *testing.T) {
+	many := fstest.MapFS{}
+	for i := range 1001 {
+		id := fmt.Sprintf("SKB-2026-%04d", i)
+		many["entries/"+id+".yaml"] = &fstest.MapFile{Data: []byte(strings.ReplaceAll(entry, "SKB-2026-0001", id))}
+	}
+	directories := inputs(entry, advisory)
+	for i := range 4096 {
+		directories[fmt.Sprintf("entries/%04d", i)] = &fstest.MapFile{Mode: fs.ModeDir}
+	}
+	link := inputs(entry, advisory)
+	link["entries/SKB-2026-0002.yaml"] = &fstest.MapFile{Data: []byte("SKB-2026-0001.yaml"), Mode: fs.ModeSymlink}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		want  string
+	}{
+		{"entries", many, "feed: too many entries"},
+		{"directories", directories, "feed: directory limit or non-regular input"},
+		{"symbolic link", link, "feed: directory limit or non-regular input"},
+		{"no entries", fstest.MapFS{}, "feed: no entries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := assemble(t.Context(), tc.files)
+			if err == nil || payload != nil {
+				t.Fatal("input beyond a limit produced a payload")
+			}
+			if diff := cmp.Diff(tc.want, err.Error()); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+// names lists a directory, so that a test sees temporary files that were left behind.
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range list {
+		got = append(got, e.Name())
+	}
+	return got
+}
+
+func TestWriteOutputsReplacesBoth(t *testing.T) {
+	dir := t.TempDir()
+	for _, version := range []string{"old", "new"} {
+		if err := writeOutputs(dir, []byte(version+" payload"), []byte(version+" envelope")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if diff := cmp.Diff([]string{envelopeFile, payloadFile}, names(t, dir)); diff != "" {
+		t.Fatal(diff)
+	}
+	for name, want := range map[string]string{payloadFile: "new payload", envelopeFile: "new envelope"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
+		}
+	}
+}
+
+// TestWriteOutputsLeavesNoMismatchedPair: the envelope cannot be replaced, so the new payload must not stay
+// beside the old envelope.
+func TestWriteOutputsLeavesNoMismatchedPair(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, payloadFile), []byte("old payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A directory in the place of the envelope makes its replacement fail for every user.
+	if err := os.MkdirAll(filepath.Join(dir, envelopeFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOutputs(dir, []byte("new payload"), []byte("new envelope")); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if diff := cmp.Diff([]string{envelopeFile}, names(t, dir)); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestWriteOutputsReportsAMissingDirectory(t *testing.T) {
+	if err := writeOutputs(filepath.Join(t.TempDir(), "absent"), []byte("p"), []byte("e")); err == nil {
+		t.Fatal("a failed write was not reported")
 	}
 }

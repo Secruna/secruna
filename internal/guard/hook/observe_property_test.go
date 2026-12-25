@@ -31,7 +31,12 @@ func TestMain(m *testing.M) {
 	// 100 by default keeps the -race run of make test short; every run covers every payload of
 	// the corpus, and -rapid.checks=2000 draws a policy for each payload many times over.
 	flag.Int(checksFlag, 100, "number of generated cases per property")
-	m.Run()
+	code := m.Run()
+	if err := removeBinaries(); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the built binaries:", err)
+		code = max(code, 1)
+	}
+	os.Exit(code)
 }
 
 func checks(t *testing.T) int {

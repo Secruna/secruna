@@ -24,6 +24,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -106,14 +107,18 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 	}
 	here := filepath.FromSlash(cmp.Or(action.RepoIdentity(dev.Cwd).Root, filepath.ToSlash(dev.Cwd)))
 	currentOf := replayCurrent(ctx, dev, now)
-	if _, err := currentOf(here); err != nil {
+	_, currentErr := currentOf(here)
+	if currentErr != nil && !errors.Is(currentErr, errReplayClassify) {
 		return "", refuse("the current policy cannot be compiled, so there is nothing to compare with. Run secruna guard validate.")
 	}
 	compiled, err := replayNewPolicy(o.Policy, dev, now)
 	if err != nil {
 		return "", refuse("--policy cannot be read or is not a valid policy. Run secruna guard validate --policy on it.")
 	}
-	next := replayPolicy{compiled, replayProbes(compiled)}
+	next, err := newReplayPolicy(compiled, dev)
+	if currentErr != nil || err != nil {
+		return "", refuse("the classify entries or the classify_scope of a policy cannot be applied. Run secruna guard validate.")
+	}
 	events, unreadable, err := report.Load(ctx, dev.Home, from, now)
 	if err != nil {
 		return "", explainRefusal{ExitInternal, "the event log cannot be read."}
@@ -122,36 +127,64 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 	r := report.Replay(events, unreadable, report.ReplayOptions{
 		Since: from, Until: now, Basis: replayBasis,
 		Evaluate: func(e schema.Event, s report.Standard) (report.Outcome, report.Outcome, bool, error) {
-			subject, sets, placeholder, err := replaySubject(e, s, dev, guardSet, redacted)
+			// The record is classified once per policy: its classify entries and classify_scope give
+			// the class. The repository of the record selects the current policy, as the hook loads it.
+			nextSubject, nextSets, placeholder, err := replaySubject(e, s, dev, guardSet, next.table, next.extra, redacted)
 			if err != nil {
 				return report.Outcome{}, report.Outcome{}, false, err
 			}
 			root := here // the repository of a record under the placeholder root is not known
 			if !placeholder {
-				root = filepath.FromSlash(cmp.Or(subject.Action.Repo.Root, subject.Action.CWD))
+				root = filepath.FromSlash(cmp.Or(nextSubject.Action.Repo.Root, nextSubject.Action.CWD))
 			}
 			current, err := currentOf(root)
 			if err != nil {
 				return report.Outcome{}, report.Outcome{}, false, err
 			}
+			curSubject, curSets, _, err := replaySubject(e, s, dev, guardSet, current.table, current.extra, redacted)
+			if err != nil {
+				return report.Outcome{}, report.Outcome{}, false, err
+			}
+			subjects := [2]policy.Subject{curSubject, nextSubject}
+			sets := [2]policy.Sets{curSets, nextSets}
 			var out [2]report.Outcome
 			for i, p := range []replayPolicy{current, next} {
-				if err := p.Bind(sets); err != nil {
+				if err := p.Bind(sets[i]); err != nil {
 					return report.Outcome{}, report.Outcome{}, false, fmt.Errorf("replay: bind: %w", err)
 				}
-				out[i] = replayOutcome(p.Evaluate(subject))
+				out[i] = replayOutcome(p.Evaluate(subjects[i]))
 			}
-			unlogged := replayUnlogged(slices.Concat(current.probes, next.probes), subject, sets)
+			unlogged := replayUnlogged(current.probes, subjects[0], sets[0]) || replayUnlogged(next.probes, subjects[1], sets[1])
 			return out[0], out[1], placeholder || s.Truncated || unlogged, nil
 		},
 	})
 	return r.Text(), nil
 }
 
-// replayPolicy is a compiled policy with the probes of its rules (replayProbes).
+// replayPolicy is a compiled policy with the probes of its rules (replayProbes), its
+// classification table and its classify_scope resolved for the device.
 type replayPolicy struct {
 	*policy.Compiled
 	probes []policy.When
+	table  *classify.Table
+	extra  policy.ClassifyScope
+}
+
+// errReplayClassify marks a policy whose classify entries or classify_scope cannot be applied.
+var errReplayClassify = errors.New("replay: the classify entries of a policy cannot be applied")
+
+// newReplayPolicy returns c with its probes, classification table and classify_scope. A table
+// or a classify_scope that cannot be applied is errReplayClassify.
+func newReplayPolicy(c *policy.Compiled, dev explainDevice) (replayPolicy, error) {
+	table, err := c.ClassifyTable()
+	if err != nil {
+		return replayPolicy{}, fmt.Errorf("%w: %w", errReplayClassify, err)
+	}
+	extra, err := c.ClassifyScope.ForDevice(action.PathContext{OS: dev.OS, Home: dev.UserHome})
+	if err != nil {
+		return replayPolicy{}, fmt.Errorf("%w: %w", errReplayClassify, err)
+	}
+	return replayPolicy{c, replayProbes(c), table, extra}, nil
 }
 
 // replayCurrent returns the current policy of a repository root, as the hook loads it there: with
@@ -167,7 +200,7 @@ func replayCurrent(ctx context.Context, dev explainDevice, now time.Time) func(r
 		if !ok {
 			c, err := explainPolicy(ctx, guardExplainOptions{}, dev, root, now)
 			if l.err = err; err == nil {
-				l.p = replayPolicy{c, replayProbes(c)}
+				l.p, l.err = newReplayPolicy(c, dev)
 			}
 			byRoot[root] = l
 		}
@@ -214,7 +247,8 @@ func replayNewPolicy(path string, dev explainDevice, at time.Time) (*policy.Comp
 		}
 	}
 	c, err := policy.Compile(e, policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy": policy.Digest(data)},
+		Downgrades: policy.BuiltinDowngrades,
+		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"policy": policy.Digest(data)},
 		CompiledAt: at.UTC().Format("2006-01-02T15:04:05Z"), SecrunaVersion: dev.Version,
 	})
 	if err != nil {
@@ -271,13 +305,15 @@ func replayUnlogged(probes []policy.When, s policy.Subject, sets policy.Sets) bo
 }
 
 // replaySubject reconstructs the Action of a decision record from the members of §13.4 step 2,
-// re-classifies a shell command from its redacted summary, and returns the subject at the
-// record's time with the device sets to bind the policies to. A command in another dialect than
+// re-classifies a shell command from its redacted summary with table and extra, the classification
+// table and the resolved classify_scope of the policy to evaluate, and returns the subject at the
+// record's time with the device sets to bind the policy to. A command in another dialect than
 // POSIX keeps its logged class and tags, as the hook does not classify it either. Time conditions
 // read the record's instant in the zone of the policy, never in that of the device. A record with
 // only the hashed, root-relative forms (no local.paths_abs) is placed under a placeholder
-// repository root, and placeholder is true: its evaluation is approximate.
-func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSet []string, redacted *regexp.Regexp) (policy.Subject, policy.Sets, bool, error) {
+// repository root, and placeholder is true: its evaluation is approximate. redacted matches the
+// redaction marks of a summary.
+func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSet []string, table *classify.Table, extra policy.ClassifyScope, redacted *regexp.Regexp) (policy.Subject, policy.Sets, bool, error) {
 	ts, err := time.Parse(time.RFC3339Nano, e.TS)
 	root, cwd, placeholder := s.RepoRoot, s.CWD, false
 	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
@@ -333,8 +369,8 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSe
 	if err != nil {
 		return policy.Subject{}, policy.Sets{}, false, fmt.Errorf("replay: scopes: %w", err)
 	}
-	subject := explainClassify(&a, paths, scopes)
-	selfprotect.MarkOperands(&subject, paths, scopes)
+	subject := explainClassify(&a, paths, scopes, table, extra)
+	selfprotect.MarkOperands(&subject, paths, scopes) // as the hook and guard explain do
 	subject.Now = ts
 	return subject, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}, placeholder, nil
 }

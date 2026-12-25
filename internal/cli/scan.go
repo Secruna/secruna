@@ -40,7 +40,8 @@ directory).
 Exit codes: 0 no finding at or above --fail-on, 1 at least one such finding
 (with --compare and --fail-on-new: at least one such new finding),
 2 usage, configuration or (with --strict) parse error or incomplete run,
-3 internal error or output write failure (nothing is written then).
+3 internal error, output write failure (the output files are then left as
+they were before the run) or, with --upload-required, a failed upload.
 When several apply, the highest code wins.`
 
 // rulesVersion is the value of tool.rules_version that this slice has no
@@ -205,7 +206,7 @@ func newScan(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 	f.StringVar(&sf.format, "format", "", "stdout format: table, md or json")
 	f.BoolVar(&sf.noColor, "no-color", false, "no colour in the table")
 	f.BoolVar(&sf.quiet, "quiet", false, "no warnings on stderr")
-	f.BoolVar(&sf.verbose, "verbose", false, "show info findings (implies --min-severity info when it is not given)")
+	f.BoolVar(&sf.verbose, "verbose", false, "show info findings in the table when --min-severity is not given")
 	f.BoolVar(&sf.detectVersions, "detect-versions", false,
 		"run claude, cursor, cursor-agent, codex, copilot and code with --version to record client versions (2 s each)")
 	f.StringArrayVar(&sf.configChanged, "config-changed", nil,
@@ -269,6 +270,10 @@ func checkScanFlags(sf *scanFlags) error {
 		return err
 	}
 
+	if err := checkOutputFiles(sf); err != nil {
+		return err
+	}
+
 	return checkSARIFFlags(sf)
 }
 
@@ -308,6 +313,7 @@ type scanned struct {
 	current       []schema.Finding     // findings before baseline and --min-severity, for --write-baseline
 	hidden        int
 	host          scanHost
+	table         *scanned      // what the table shows instead under --verbose; nil: the same findings
 	feed          feed.Snapshot // the known-bad feed in use (scan-engine §8.8)
 }
 
@@ -340,7 +346,7 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 
 	snap, feedDiags, err := loadFeed(ctx, start.Today)
 	if err != nil {
-		return internalError(stderr, "the known-bad feed cannot be selected")
+		return internalError(stderr, feedFailure(err))
 	}
 
 	sc, code := scanUnits(ctx, sf, all, rulesFeed(snap), start.Today, stderr)
@@ -367,19 +373,23 @@ func runScan(ctx context.Context, sf *scanFlags, stdout, stderr io.Writer, b Bui
 	}
 
 	sc.junitFindings = slices.Clone(sc.res.Findings)
-	sc.res.Findings = hideBelowMin(sc.res.Findings, sc.minSev, &sc.hidden)
 
-	if prev != nil {
-		c := compareWith(sf, &sc, *prev)
-		sc.comparison = &c
+	// --verbose implies --min-severity info for the table only (§4.12).
+	if sf.verbose && sf.minSeverity == "" {
+		table := sc
+		compareReported(sf, &table, prev)
+		sc.table = &table
 	}
+
+	sc.res.Findings = hideBelowMin(sc.res.Findings, sc.minSev, &sc.hidden)
+	compareReported(sf, &sc, prev)
 
 	if !sc.res.Complete {
 		warn(sf, stderr, "the run is incomplete: "+sc.res.IncompleteReason)
 	}
 
-	code = writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
-	if code != exit || !sf.command {
+	code, written := writeOutputs(ctx, sf, &sc, start, exit, len(all), stdout, stderr, b)
+	if !written || !sf.command {
 		return code // an output failed (the upload comes only after every output is written), or secruna mcp serve
 	}
 
@@ -442,11 +452,6 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		home = ""
 	}
 
-	minSev := sf.minSeverity
-	if minSev == "" && sf.verbose {
-		minSev = "info"
-	}
-
 	sc := scanned{res: engine.Result{Complete: true}, minSev: map[string]string{}, junitRules: map[string][]report.RuleInfo{}, host: scanHost{home: home}}
 
 	if sf.scope != "repo" {
@@ -459,7 +464,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
-		sel, _, code := selectRules(ctx, sf, all, "", minSev, stderr)
+		sel, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -544,7 +549,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, walk, code := selectRules(ctx, sf, all, u.Root, minSev, stderr)
+		sel, walk, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -1078,6 +1083,17 @@ func compareWith(sf *scanFlags, sc *scanned, prev schema.Result) baseline.Compar
 		Reported: sc.res.Findings, Present: present, Complete: sc.res.Complete, Rules: ran,
 		NotAssessed: sc.res.NotAssessed, Diagnostics: sc.res.Diagnostics,
 	})
+}
+
+// compareReported sets the comparison of sc with the previous result; none
+// without --compare (prev nil).
+func compareReported(sf *scanFlags, sc *scanned, prev *schema.Result) {
+	if prev == nil {
+		return
+	}
+
+	c := compareWith(sf, sc, *prev)
+	sc.comparison = &c
 }
 
 // failOnNew is the exit code under --fail-on-new (scan-engine §7.3): only

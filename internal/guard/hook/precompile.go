@@ -40,7 +40,7 @@ func Precompile(ctx context.Context, home, version string, env func(string) stri
 	}
 	trust := state.TrustStore{Home: home, Now: now}
 	cache := runtimecache.Cache{
-		Home: home, Version: version, Builtin: builtin, Engine: engine(), Now: now,
+		Home: home, Version: version, Builtin: builtin, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades,
 		Trusted: func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
 			e, ok, err := trust.Lookup(ctx, r.Root)
 			return err == nil && ok && e.PolicySHA256 == sum, nil

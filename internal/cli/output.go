@@ -62,6 +62,63 @@ func parseOutputs(sf *scanFlags) error {
 	return nil
 }
 
+// oneFileEach is the reason of a usage error for two outputs at one path.
+const oneFileEach = "two outputs name one file; every --output and --write-baseline needs a FILE of its own"
+
+// checkOutputFiles refuses two outputs at one path, where the later write
+// would replace the earlier one, and a --write-baseline over the --baseline
+// of the run, which would record findings that this run still reports as new.
+func checkOutputFiles(sf *scanFlags) error {
+	paths := []string{sf.writeBaseline}
+	for _, o := range sf.outputs {
+		paths = append(paths, o.file)
+	}
+
+	if sharePath(paths) {
+		return usage(oneFileEach)
+	}
+
+	if sf.baseline != "" && sf.writeBaseline != "" {
+		read, rerr := os.Stat(sf.baseline)
+		write, werr := os.Stat(sf.writeBaseline)
+
+		if sharePath([]string{sf.baseline, sf.writeBaseline}) || (rerr == nil && werr == nil && os.SameFile(read, write)) {
+			return usage("--baseline and --write-baseline name one file; write the new baseline to another FILE")
+		}
+	}
+
+	return nil
+}
+
+// sharePath reports whether two of the paths name one directory entry; ""
+// (stdout, or a flag not given) is no path. Symbolic links are resolved in
+// the directory only, because a write replaces a link and not its target.
+func sharePath(paths []string) bool {
+	seen := map[string]bool{}
+
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			p = filepath.Join(dir, filepath.Base(p))
+		}
+
+		if seen[p] {
+			return true
+		}
+
+		seen[p] = true
+	}
+
+	return false
+}
+
 // outputSpecs returns the outputs of the run and the table options of
 // stdout. Without --output, stdout gets --format or the default of
 // scan-engine §6.3 (table on a terminal, md otherwise); with file
@@ -95,16 +152,23 @@ type pending struct {
 
 // writeOutputs assembles the result, renders every output, and only then
 // writes: the files one by one, each atomically through report.SafeWriter,
-// stdout last. On a failed write the files this run has already written
-// (the split files of --sarif-split included) are removed and stdout gets
-// nothing, so exit 3 leaves no partial result (scan-engine §5.8); a file
-// that existed at one of those paths before the run is removed too, and a
-// directory created for --sarif-split stays. Outputs go only to the paths
-// the user named.
-func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount int, stdout, stderr io.Writer, b Build) int {
+// stdout last. On a failed write every path is put back as it was before the
+// run (replaced), so exit 3 leaves no partial result (scan-engine §5.8).
+// Outputs go only to the paths the user named. It returns the exit code of
+// the run and whether every output was written.
+func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount int, stdout, stderr io.Writer, b Build) (int, bool) {
 	res, err := assemble(sf, sc, start, exit, rulesCount, b)
 	if err != nil {
-		return internalError(stderr, "the result is invalid")
+		return internalError(stderr, "the result is invalid"), false
+	}
+
+	table := tableView{res: res, sc: sc}
+	if sc.table != nil {
+		if table.res, err = assemble(sf, sc.table, start, exit, rulesCount, b); err != nil {
+			return internalError(stderr, "the result is invalid"), false
+		}
+
+		table.sc = sc.table
 	}
 
 	// JUnit failures follow --fail-on, not --min-severity: its result is
@@ -115,13 +179,13 @@ func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.
 		unfiltered.res.Findings, unfiltered.hidden = sc.junitFindings, 0
 
 		if junit, err = assemble(sf, &unfiltered, start, exit, rulesCount, b); err != nil {
-			return internalError(stderr, "the result is invalid")
+			return internalError(stderr, "the result is invalid"), false
 		}
 	}
 
-	plan, diags, code := render(sf, &res, &junit, sc, start, stdout, stderr)
+	plan, diags, code := render(sf, &res, &junit, sc, table, start, stdout, stderr)
 	if code != ExitOK {
-		return code
+		return code, false
 	}
 
 	if sf.writeBaseline != "" {
@@ -132,10 +196,21 @@ func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.
 
 		data, err := baseline.Encode(sc.current, meta)
 		if err != nil {
-			return internalError(stderr, "the baseline is invalid")
+			return internalError(stderr, "the baseline is invalid"), false
 		}
 
 		plan = append(plan, pending{path: sf.writeBaseline, out: report.Output{Format: "baseline", Data: data}})
+	}
+
+	// The names of the --sarif-split files are known only now.
+	paths := make([]string, 0, len(plan))
+	for _, p := range plan {
+		paths = append(paths, p.path)
+	}
+
+	if sharePath(paths) {
+		_, _ = fmt.Fprintln(stderr, "secruna scan: "+oneFileEach)
+		return ExitUsage, false
 	}
 
 	// Files first, stdout last: stdout cannot be taken back.
@@ -143,46 +218,161 @@ func writeOutputs(ctx context.Context, sf *scanFlags, sc *scanned, start engine.
 
 	w := report.SafeWriter{Stdout: stdout, Stderr: stderr}
 
-	var written []string
+	var files replaced
 
 	for _, p := range plan {
-		late, err := writeOne(ctx, w, sf, p)
+		late, err := writeOne(ctx, w, sf, p, &files)
 		if err != nil {
-			for _, f := range written {
-				_ = os.Remove(f)
+			if !files.restore() {
+				return internalError(stderr, "an output cannot be written, and an earlier file could not be put back; "+
+					"look for it in a "+keptPrefix+"* directory beside the output"), false
 			}
 
-			return internalError(stderr, "an output cannot be written; no output was kept")
-		}
-
-		if p.path != "" {
-			written = append(written, p.path)
+			return internalError(stderr, "an output cannot be written; no output was kept"), false
 		}
 
 		diags = append(diags, late...)
 	}
 
+	files.discard()
+
 	for _, d := range diags {
 		warn(sf, stderr, d.Code+": "+d.Message)
 	}
 
-	return exit
+	return lateExit(exit, diags, sf.strict), true
 }
 
 // writeOne writes one pending output; the --sarif-split directory is
-// created first.
-func writeOne(ctx context.Context, w report.SafeWriter, sf *scanFlags, p pending) ([]schema.Diagnostic, error) {
+// created first. What it replaces or creates is recorded in files.
+func writeOne(ctx context.Context, w report.SafeWriter, sf *scanFlags, p pending, files *replaced) ([]schema.Diagnostic, error) {
 	if p.path == "" {
 		return w.ToStdout(ctx, p.out)
 	}
 
 	if sf.sarif.split != "" && filepath.Dir(p.path) == filepath.Clean(sf.sarif.split) {
-		if err := os.MkdirAll(sf.sarif.split, 0o750); err != nil {
-			return nil, fmt.Errorf("cli: create the --sarif-split directory: %w", err)
+		if err := files.mkdir(sf.sarif.split); err != nil {
+			return nil, err
 		}
 	}
 
+	if err := files.keep(p.path); err != nil {
+		return nil, err
+	}
+
 	return w.ToFile(ctx, p.path, p.out)
+}
+
+// keptPrefix begins the name of the directory, beside an output, that holds
+// the earlier file of that path until the run has written every output.
+const keptPrefix = ".secruna-old-"
+
+// replaced records what the writes of a run replace or create, so that a
+// later failure can undo them.
+type replaced struct {
+	files []replacedFile
+	dirs  []string // created directories, innermost first
+}
+
+// replacedFile is one output path; old is where its earlier file is kept, ""
+// when there was none.
+type replacedFile struct{ path, old string }
+
+// keep records path before it is written. An earlier file stays in place
+// under a second name until the write replaces it; a symbolic link, or a file
+// on a file system without hard links, is moved aside instead. A directory or
+// a device is refused.
+func (r *replaced) keep(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		r.files = append(r.files, replacedFile{path: path})
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("cli: read an output path: %w", err)
+	}
+
+	if !fi.Mode().IsRegular() && fi.Mode().Type() != fs.ModeSymlink {
+		return errors.New("cli: an output path is neither a file nor a symbolic link")
+	}
+
+	dir, err := os.MkdirTemp(filepath.Dir(path), keptPrefix+"*")
+	if err != nil {
+		return fmt.Errorf("cli: keep an earlier output: %w", err)
+	}
+
+	old := filepath.Join(dir, "file")
+	if !fi.Mode().IsRegular() || os.Link(path, old) != nil {
+		if err := os.Rename(path, old); err != nil {
+			_ = os.Remove(dir)
+			return fmt.Errorf("cli: keep an earlier output: %w", err)
+		}
+	}
+
+	r.files = append(r.files, replacedFile{path: path, old: old})
+
+	return nil
+}
+
+// mkdir creates dir and records the directories that did not exist.
+func (r *replaced) mkdir(dir string) error {
+	var missing []string
+
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+
+		missing = append(missing, d)
+	}
+
+	r.dirs = append(r.dirs, missing...)
+
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("cli: create the --sarif-split directory: %w", err)
+	}
+
+	return nil
+}
+
+// restore puts every recorded path back and removes the created directories.
+// It reports whether every path is back; an earlier file that is not stays in
+// its keptPrefix directory.
+func (r *replaced) restore() bool {
+	ok := true
+
+	for _, f := range r.files {
+		if f.old == "" {
+			if err := os.Remove(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				ok = false
+			}
+
+			continue
+		}
+
+		if err := os.Rename(f.old, f.path); err != nil {
+			ok = false
+			continue
+		}
+
+		_ = os.RemoveAll(filepath.Dir(f.old))
+	}
+
+	for _, d := range r.dirs {
+		_ = os.Remove(d)
+	}
+
+	return ok
+}
+
+// discard removes the earlier files after every output was written.
+func (r *replaced) discard() {
+	for _, f := range r.files {
+		if f.old != "" {
+			_ = os.RemoveAll(filepath.Dir(f.old))
+		}
+	}
 }
 
 func boolInt(b bool) int {
@@ -450,12 +640,20 @@ func setBaselined(res *schema.Result, s baseline.Summary) error {
 	return nil
 }
 
+// tableView is what the table shows: the result of the run, or with
+// --verbose the same result with its info findings.
+type tableView struct {
+	res schema.Result
+	sc  *scanned
+}
+
 // render renders every output of the run into memory. It returns the
 // pending writes and the diagnostics of the SARIF renderer, or an exit
 // code: 2 for more SARIF runs than fit in one file, 3 for any other error.
+//
 // junit is the result with the findings that --min-severity hides; only
 // the junit format reads it.
-func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
+func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, table tableView, start engine.Start, stdout, stderr io.Writer) ([]pending, []schema.Diagnostic, int) {
 	specs, topts := outputSpecs(sf, stdout)
 
 	var (
@@ -465,11 +663,10 @@ func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, start engine.
 
 	for _, o := range specs {
 		var (
-			data []byte
-			err  error
+			data     []byte
+			err      error
+			findings = res.Findings
 		)
-
-		findings := res.Findings
 
 		switch o.format {
 		case "codequality":
@@ -492,9 +689,11 @@ func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, start engine.
 				opts = report.TableOptions{ShowInfo: topts.ShowInfo}
 			}
 
-			data, err = report.RenderTable(*res, opts)
+			findings = table.res.Findings
+
+			data, err = report.RenderTable(table.res, opts)
 			if err == nil {
-				data, err = report.AddComparisonTable(data, *res, compareDetail(sc.comparison), opts)
+				data, err = report.AddComparisonTable(data, table.res, compareDetail(table.sc.comparison), opts)
 			}
 		case "sarif":
 			files, d, code := renderSARIF(sf, res, stderr)
@@ -526,8 +725,6 @@ func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, start engine.
 	return plan, diags, ExitOK
 }
 
-// renderSARIF renders res as SARIF files (scan-engine §6.1): one file,
-// or one per unit with --sarif-split.
 // compareDetail is what the Markdown comparison section needs beyond the
 // comparison member; empty without --compare.
 func compareDetail(c *baseline.Comparison) report.CompareDetail {
@@ -538,6 +735,8 @@ func compareDetail(c *baseline.Comparison) report.CompareDetail {
 	return report.CompareDetail{New: c.NewFindings, NotAssessed: len(c.NotAssessed)}
 }
 
+// renderSARIF renders res as SARIF files (scan-engine §6.1): one file,
+// or one per unit with --sarif-split.
 func renderSARIF(sf *scanFlags, res *schema.Result, stderr io.Writer) ([]sarif.File, []schema.Diagnostic, int) {
 	files, diags, err := sarif.Files(res, sarif.Options{
 		Category: sf.sarif.category, IncludeUser: sf.sarif.includeUser, Split: sf.sarif.split != "",

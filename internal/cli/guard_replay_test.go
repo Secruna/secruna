@@ -396,6 +396,60 @@ func TestGuardReplayApproximate(t *testing.T) {
 	}
 }
 
+// TestGuardReplayClassifyEntries: replay classifies a logged command once for each policy, with
+// the classify entries of that policy (guard-classification §6.8), whatever class was logged. The
+// commands that the entries name change in opposite directions, against the same entries nothing
+// changes, and a policy that lowers git push is refused.
+func TestGuardReplayClassifyEntries(t *testing.T) {
+	plain := string(currentPolicy(t))
+	entries := plain + "classify:\n  - {program: acme-lint, class: local}\n  - {program: make, subcommand: ship, class: publish}\n"
+	const summary = "Totals: 56 replayed · %d changed · %d unchanged"
+	for _, tc := range []struct {
+		name, current, next string
+		want                []string
+	}{
+		{"entries in the new policy", plain, entries, []string{
+			"  ask → auto                     14   default/shell.local", "  auto → ask                     14   default/shell.publish", fmt.Sprintf(summary, 28, 28),
+		}},
+		{"entries in the current policy", entries, plain, []string{
+			"  auto → ask                     14   default/shell.unknown", "  ask → auto                     14   default/shell.local", fmt.Sprintf(summary, 28, 28),
+		}},
+		{"entries in both", entries, entries, []string{fmt.Sprintf(summary, 0, 56)}},
+		{"git push lowered", plain, plain + "classify:\n  - {program: git, subcommand: push, class: local}\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExplainFixture(t, []byte(tc.current))
+			replayLogWith(t, f, func(e *schema.Event) {
+				switch {
+				case strings.HasPrefix(e.Summary, "git push origin main"):
+					e.Summary = "make ship"
+				case strings.HasPrefix(e.Summary, "git push origin feature"):
+					e.Summary = "acme-lint run"
+				}
+			})
+			next := filepath.Join(t.TempDir(), "next.yaml")
+			if err := os.WriteFile(next, []byte(tc.next), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errOut := replay(t, f, "--policy", next)
+			if tc.want == nil {
+				if code != ExitUsage || out != "" || !strings.Contains(errOut, "not a valid policy") {
+					t.Errorf("exit %d, stdout %q, stderr %q; want 2, nothing and a refusal", code, out, errOut)
+				}
+				return
+			}
+			if code != ExitOK || errOut != "" {
+				t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
 // TestGuardReplayTimeZone: a time window is read at the record's instant in the zone of the policy;
 // the zone of the device, now or then, has no part in it.
 func TestGuardReplayTimeZone(t *testing.T) {
@@ -431,6 +485,54 @@ func TestGuardReplayMissingMembers(t *testing.T) {
 				}
 			})
 			replayWants(t, f, replayDraft(t, ""), "replayed 42 ", "not evaluated 14")
+		})
+	}
+}
+
+// TestGuardReplayDecidesAsExplain: replay decides a logged command as guard explain, and so the
+// hook, does: the operand pass blocks a command whose unresolved target may be a file of Guard, and the
+// classify_scope of each policy takes part in the class of the command.
+func TestGuardReplayDecidesAsExplain(t *testing.T) {
+	plain := string(currentPolicy(t))
+	for _, tc := range []struct {
+		name, command, next string
+		current, replayed   string // the decision under each policy
+	}{
+		{
+			"an unresolved operand", `rm -r "$TARGET"/policy.yaml`,
+			plain + "rules:\n  - {id: no-rm, when: {kind: shell, program: rm}, then: blocked, reason: \"Test.\"}\n", "blocked", "blocked",
+		},
+		{"a read root", "cat /srv/acme/a.txt", plain + "classify_scope: {read_roots: [/srv/acme]}\n", "ask", "auto"},
+		{"a read-only directory", "touch generated/a.txt", plain + "classify_scope: {read_only: [~/payments-api/generated]}\n", "auto", "ask"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newExplainFixture(t, []byte(plain))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if strings.HasPrefix(e.Summary, "git push origin feature") {
+					e.Summary = tc.command
+				}
+			})
+			next := filepath.Join(t.TempDir(), "next.yaml")
+			if err := os.WriteFile(next, []byte(tc.next), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for policy, want := range map[string]string{"": tc.current, next: tc.replayed} {
+				out, err := guardExplain(t.Context(), guardExplainOptions{Shell: tc.command, Client: "claude-code", Mode: "interactive", Format: "json", Policy: policy}, f.dev)
+				if err != nil || !strings.Contains(strings.ReplaceAll(out, " ", ""), `"decision":"`+want+`"`) {
+					t.Errorf("explain with policy %q: %v, %s; want %s", policy, err, out, want)
+				}
+			}
+			code, out, errOut := replay(t, f, "--policy", next)
+			if code != ExitOK || errOut != "" {
+				t.Fatalf("exit %d, stderr %q, want 0 and nothing", code, errOut)
+			}
+			want := "Totals: 56 replayed · 0 changed · 56 unchanged"
+			if tc.current != tc.replayed {
+				want = "  " + tc.current + " → " + tc.replayed
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
 		})
 	}
 }
@@ -485,7 +587,7 @@ rules:
 	}
 }
 
-// TestNewGuardReplay: the subcommand the guard command will register is named replay.
+// TestNewGuardReplay: the subcommand that the guard command registers is named replay.
 func TestNewGuardReplay(t *testing.T) {
 	var out bytes.Buffer
 	code := ExitOK

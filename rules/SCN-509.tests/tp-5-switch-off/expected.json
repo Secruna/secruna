@@ -1,0 +1,7 @@
+[
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"docker-env-false","readonly":false}},
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"docker-own-flag","readonly":false}},
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"env-zero","readonly":false}},
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"flag-false","readonly":false}},
+  {"rule_id":"SCN-509","severity":"medium","location":{"path":".mcp.json"},"evidence":{"server":"header-false","readonly":false}}
+]
