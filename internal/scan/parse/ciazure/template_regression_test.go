@@ -61,6 +61,34 @@ func TestExtendsVariablesReachJobs(t *testing.T) {
 	}
 }
 
+// The values and group declarations at the root of an extended template reach
+// its jobs with the file that declares them. Its root-level container belongs
+// to the implicit job of root-level steps.
+func TestExtendsRootSettingsReachJobs(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ body, image string }{
+		"steps":  {"container: ubuntu:22.04\nsteps: [{script: x}]\n", `"ubuntu:22.04"`},
+		"jobs":   {"jobs: [{job: build, steps: [{script: x}]}]\n", "null"},
+		"stages": {"stages: [{stage: build, jobs: [{job: build, steps: [{script: x}]}]}]\n", "null"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := &memFiles{files: map[string]string{
+				"base.yml": "variables: [{name: TITLE, value: $(Build.SourceVersionMessage)}, {group: base-group}]\n" + tc.body,
+			}}
+			p := run("variables: [{name: MODE, value: fast}]\nextends: {template: base.yml}\n", files)
+			job := first(t, p, model.KindCIJob)
+			diff(t, "values", at(job, "reachable_variables", "env"), `{"MODE":"fast","TITLE":"$(Build.SourceVersionMessage)"}`)
+			diff(t, "group", at(job, "variable_groups", "0", "name"), `"base-group"`)
+			diff(t, "group level", at(job, "variable_groups", "0", "level"), `"pipeline"`)
+			diff(t, "group file", at(job, "variable_groups", "0", "source_file"), `"base.yml"`)
+			diff(t, "image", at(job, "image"), tc.image)
+			diff(t, "diagnostics", codes(p), []string{})
+			diff(t, "unparsed", p.Unparsed, []parse.Unparsed(nil))
+		})
+	}
+}
+
 func TestMappingInsertionsLeaveKindsUnparsed(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string]string{
