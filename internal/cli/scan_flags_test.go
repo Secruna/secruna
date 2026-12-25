@@ -868,14 +868,18 @@ func TestScanAllSeveralPaths(t *testing.T) {
 		}
 	})
 
+	// A repository's own scan.yaml never reaches the user unit (scan-engine
+	// §7.1), so the suppression of a user finding comes from --config, which
+	// applies to every unit: it is reported once, whatever the PATH count.
 	t.Run("suppressed with every path", func(t *testing.T) {
 		again := filepath.Join(work, "again")
 		gitRepo(t, again, "again")
-		writeFile(t, filepath.Join(again, ".secruna", "scan.yaml"),
-			"schema: secruna.scan-config/v1\nsuppress:\n  - rule: "+finding.RuleID+"\n    reason: accepted here as well\n")
+		config := filepath.Join(work, "suppress-all.yaml")
+		writeFile(t, config,
+			"schema: secruna.scan-config/v1\nsuppress:\n  - rule: "+finding.RuleID+"\n    reason: accepted on this machine\n")
 
-		one := of(userRecords(t, scanDoc(t, "--scope", "all", suppressing)), "suppressed")
-		both := of(userRecords(t, scanDoc(t, "--scope", "all", suppressing, again)), "suppressed")
+		one := of(userRecords(t, scanDoc(t, "--scope", "all", "--config", config, suppressing)), "suppressed")
+		both := of(userRecords(t, scanDoc(t, "--scope", "all", "--config", config, suppressing, again)), "suppressed")
 
 		if len(one) == 0 || !slices.Equal(both, one) {
 			t.Errorf("suppressed records:\n%s\nwant those of the first PATH:\n%s", strings.Join(both, "\n"), strings.Join(one, "\n"))
