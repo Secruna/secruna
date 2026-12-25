@@ -27,12 +27,14 @@ const IssueJob = "report"
 // runner is chosen by any of its labels or by its group, so looking for the
 // word self-hosted alone would let the labels of ADR 0026 item 1 through.
 //
-// The rules read lines, not YAML: in ci.yml they look for a macOS or Windows
-// image label anywhere, and for the word macOS or Windows in the value of a
-// runs-on, runner or os key, on its line or on the lines that continue it. A
-// runner chosen by an expression (vars, inputs) is not resolved there.
+// Two readings complement each other. The line rules look in ci.yml for a macOS
+// or Windows image label anywhere, and for the word macOS or Windows in the
+// value of a runs-on, runner or os key, on its line or on the lines that
+// continue it. checkResolved reads both files as YAML and resolves the runner
+// of every job through aliases and the matrix; what it cannot resolve is a
+// problem.
 func CheckRunners(ci, platforms string) []string {
-	problems := checkCI(ci)
+	problems := slices.Concat(checkCI(ci), checkResolved("ci.yml", ci, linuxOnly), checkResolved("platforms.yml", platforms, hostedOnly))
 	job := ""
 	gate := []string{}
 
