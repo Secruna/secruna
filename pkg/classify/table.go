@@ -9,7 +9,9 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -108,9 +110,12 @@ var (
 //     option name and every other word is listed), only_words (the first
 //     word that is not an option, or "" when there is none, is listed and
 //     every option name is), no_option, no_word, no_args (no word follows),
-//     all_options_in (every option name is listed), require_option_or_sub
+//     all_options_in (every option name is listed and no positional operands
+//     remain), require_option_or_sub
 //     (the first sub-command word or an option name is listed there or in
 //     the program's frozen_options).
+//   - cwd_option: the last value wins, except Git -C composes relative paths,
+//     resets on an absolute path and ignores an empty value.
 //   - alias_of: the program uses the target's global_options, cwd_option,
 //     entries and default; its own extra_entries are tried first.
 type Table struct {
@@ -125,8 +130,8 @@ type Table struct {
 		MethodOptions    []string `json:"method_options"`
 		ArgumentPrefixes []string `json:"argument_prefixes"`
 	} `json:"write_markers"`
-	// The members that no code reads yet are kept as decoded: their rows are
-	// not checked by LoadTable (the schema test checks the built-in table).
+	// These members keep their map representation for downstream consumers;
+	// checkRows validates their rows before LoadTable returns them.
 	Wrappers            []map[string]any `json:"wrappers"`
 	Shells              map[string]any   `json:"shells"`
 	Interpreters        []map[string]any `json:"interpreters"`
@@ -269,9 +274,10 @@ func Builtin() (*Table, error) { return loadBuiltin() }
 // and no table: anchors, aliases, tags, block scalars, single quotes, null,
 // tabs, repeated keys, a second document, unknown members, members of the
 // wrong type, unknown classes, repeated program names or entry ids, and an
-// alias_of that names no program, an alias, or stands beside entries. Two
-// things are not checked here: the rows of the members that Table keeps as
-// decoded, and the regular expressions, which Validate compiles.
+// alias_of that names no program, an alias, or stands beside entries. The
+// rows of the members Table keeps as maps are checked against typed shapes.
+// A partial table is accepted. Regular expressions stay lazy; Validate
+// compiles them all.
 func LoadTable(yaml []byte) (*Table, error) {
 	text, err := yamlToJSON(yaml)
 	if err != nil {
@@ -282,6 +288,9 @@ func LoadTable(yaml []byte) (*Table, error) {
 		return nil, errTableMember
 	}
 	if err := t.index(); err != nil {
+		return nil, err
+	}
+	if err := t.checkRows(); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -329,6 +338,9 @@ func (t *Table) index() error {
 // first that is not RE2 (guard-classification §1 rule 3). The error names
 // the position, never the expression.
 func (t *Table) Validate() error {
+	if err := t.checkRows(); err != nil {
+		return err
+	}
 	for i, p := range t.Programs {
 		for _, list := range [2][]*entryRow{p.ExtraEntries, p.Entries} {
 			for j, e := range list {
@@ -344,6 +356,205 @@ func (t *Table) Validate() error {
 			if _, err := regexp.Compile(x); err != nil {
 				return fmt.Errorf("classify: table api destination %d: an expression does not compile", i)
 			}
+		}
+	}
+	return nil
+}
+
+// Typed shapes check the map-backed members without changing the map values
+// (notably []any and string classes) used by existing consumers.
+type wrapperShape struct {
+	Program         string    `json:"program"`
+	SkipAssignments bool      `json:"skip_assignments"`
+	ValueOptions    []string  `json:"value_options"`
+	FlagOptions     []string  `json:"flag_options"`
+	QueryOptions    []string  `json:"query_options"`
+	QueryClass      Class     `json:"query_class"`
+	TagsIfAlone     tableTags `json:"tags_if_alone"`
+	AloneClass      Class     `json:"alone_class"`
+	PositionalSkip  uint      `json:"positional_skip"`
+	Tags            tableTags `json:"tags"`
+	InnerClassFloor Class     `json:"inner_class_floor"`
+	DefaultInner    string    `json:"default_inner"`
+}
+
+type shellShape struct {
+	Programs        []string  `json:"programs"`
+	CommandOption   string    `json:"command_option"`
+	LoginFlags      []string  `json:"login_flags"`
+	InnerClassFloor Class     `json:"inner_class_floor"`
+	Tags            tableTags `json:"tags"`
+	StdinClass      Class     `json:"stdin_class"`
+	StdinTags       tableTags `json:"stdin_tags"`
+	FileClass       Class     `json:"file_class"`
+	FileTags        tableTags `json:"file_tags"`
+}
+
+type interpreterShape struct {
+	Programs       []string  `json:"programs"`
+	InlineOptions  []string  `json:"inline_options"`
+	ModuleOption   string    `json:"module_option"`
+	VersionOptions []string  `json:"version_options"`
+	Detector       string    `json:"detector"`
+	Class          Class     `json:"class"`
+	Tags           tableTags `json:"tags"`
+}
+
+type indirectionShape struct {
+	Program           string    `json:"program"`
+	Class             Class     `json:"class"`
+	Tags              tableTags `json:"tags"`
+	When              *when     `json:"when"`
+	PipeIntoShellTags tableTags `json:"pipe_into_shell_tags"`
+}
+
+type dnsShape struct {
+	Programs []string  `json:"programs"`
+	Class    Class     `json:"class"`
+	Tags     tableTags `json:"tags"`
+	Hosts    string    `json:"hosts"`
+}
+
+type destinationShape struct {
+	ID           tableID  `json:"id"`
+	Host         string   `json:"host"`
+	Path         string   `json:"path"`
+	NeedsWrite   bool     `json:"needs_write"`
+	BodyMatches  string   `json:"body_matches"`
+	Word         string   `json:"word"`
+	ProgramsOnly []string `json:"programs_only"`
+}
+
+type tableID string
+
+// validTableID checks the schema's stable identifier syntax.
+func validTableID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, c := range s {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || i > 0 && strings.ContainsRune("._-", c) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type tableTags []string
+
+// checkRow validates decoded values against a typed shape without another
+// JSON round trip. A shape field must use one of the types checked below;
+// an unsupported type is rejected rather than silently left unchecked.
+func checkRow[T any](row map[string]any, required ...string) error {
+	for _, key := range required {
+		if row[key] == nil {
+			return errTableMember
+		}
+	}
+	shape, found := reflect.TypeFor[T](), 0
+	for i := range shape.NumField() {
+		f := shape.Field(i)
+		v, present := row[f.Tag.Get("json")]
+		if !present {
+			continue
+		}
+		if !matchesRowType(v, f.Type) {
+			return errTableMember
+		}
+		found++
+	}
+	if found != len(row) {
+		return errTableMember
+	}
+	return nil
+}
+
+func matchesRowType(v any, typ reflect.Type) bool {
+	switch typ {
+	case reflect.TypeFor[Class]():
+		s, ok := v.(string)
+		return ok && slices.Contains([]string{"read", "local", "unknown", "publish", "outbound"}, s)
+	case reflect.TypeFor[tableID]():
+		s, ok := v.(string)
+		return ok && validTableID(s)
+	case reflect.TypeFor[*when]():
+		// Conditions have their own strict decoder, including all value types.
+		if _, ok := v.(map[string]any); !ok {
+			return false
+		}
+		data, err := json.Marshal(v)
+		var w when
+		return err == nil && json.Unmarshal(data, &w, json.RejectUnknownMembers(true)) == nil
+	case reflect.TypeFor[[]string](), reflect.TypeFor[tableTags]():
+		list, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		seen := make(map[string]bool)
+		for _, item := range list {
+			s, ok := item.(string)
+			if !ok {
+				return false
+			}
+			if typ == reflect.TypeFor[tableTags]() {
+				if s == "" || seen[s] {
+					return false
+				}
+				seen[s] = true
+				for _, c := range s {
+					if c != '_' && (c < 'a' || c > 'z') {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	case reflect.TypeFor[string]():
+		_, ok := v.(string)
+		return ok
+	case reflect.TypeFor[bool]():
+		_, ok := v.(bool)
+		return ok
+	case reflect.TypeFor[uint]():
+		f, ok := v.(float64)
+		return ok && f >= 0 && f == float64(int64(f))
+	}
+	return false
+}
+
+func (t *Table) checkRows() error {
+	for _, row := range t.Wrappers {
+		if err := checkRow[wrapperShape](row, "program"); err != nil {
+			return err
+		}
+	}
+	if t.Shells != nil {
+		if err := checkRow[shellShape](t.Shells, "programs", "command_option"); err != nil {
+			return err
+		}
+	}
+	for _, row := range t.Interpreters {
+		if err := checkRow[interpreterShape](row, "programs", "inline_options"); err != nil {
+			return err
+		}
+	}
+	for _, row := range t.IndirectionPrograms {
+		if err := checkRow[indirectionShape](row, "program", "class"); err != nil {
+			return err
+		}
+	}
+	if t.DNSPrograms != nil {
+		if err := checkRow[dnsShape](t.DNSPrograms, "programs", "class"); err != nil {
+			return err
+		}
+	}
+	for _, row := range t.APIDestinations {
+		if err := checkRow[destinationShape](row, "id", "needs_write"); err != nil {
+			return err
+		}
+		if row["host"] == nil && row["word"] == nil {
+			return errTableMember
 		}
 	}
 	return nil
