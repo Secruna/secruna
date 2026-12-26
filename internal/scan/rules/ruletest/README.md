@@ -53,7 +53,10 @@ read; it is neither signed nor checked against that schema:
 `rules/SCN-503.tests/tn-2-withdrawn/case.yaml` is a small example.
 
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
-instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.
+instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed), env entry and trust
+entry, and the workflow and pipeline producers named below. A file whose discovery row names a kind that none of them
+reads from it is recorded as unparsed for that kind, so a rule over the kind is not assessed and its case fails
+instead of passing without a finding.
 Every command and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list, or
 Unknown (so not assessed) when the command was not read as text. The engine sets the field on command nodes only.
 The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
