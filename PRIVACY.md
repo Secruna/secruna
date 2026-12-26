@@ -125,7 +125,8 @@ device (`$SECRUNA_HOME/control/device.json` present). The host table above lists
 is not enrolled. For an enrolled device `TestEnrolledDeviceRequests` runs the device client of these three
 commands in process, not the commands themselves, on an injected transport, and fails on a request, a header or an
 approval field that this section does not list, and on a listed one that is not sent. `ci / egress-enrolled` traces
-the connections of `secruna scan` on an enrolled device. `TestControlRequestRecording` covers `login`, key refresh,
+the connections of `secruna scan` and of two `secruna guard hook` calls, one decided locally and one routed to
+approvers, on an enrolled device. `TestControlRequestRecording` covers `login`, key refresh,
 `logout` and `sync`.
 
 The signed requests of these commands carry the headers `Signature`, `Signature-Input` (device id and creation

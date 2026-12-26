@@ -42,6 +42,9 @@ func verifyLog(ctx context.Context, privacy, path string) error {
 			if err := verifyHookLog(lines); err != nil {
 				return err
 			}
+			if err := verifyHookRoute(lines); err != nil {
+				return err
+			}
 			continue
 		}
 		commands, err := cases(key)

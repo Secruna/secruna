@@ -45,10 +45,15 @@ accepted; a home without a compiled cache afterwards fails. The `hookleak`
 fixture (tag `hookleak`, imports `internal/guard/hook`) queries 192.0.2.53
 only from a hook called with `--client`; CI requires the failure to name
 `secruna guard hook --client` and that address. `-verify-log` requires one
-`hook:` line per payload and policy and the `hook corpus:` summary.
+`hook:` line per payload and policy, the `hook corpus:` summary and one
+`hook approver route` line: a separate call whose Ask a rule routes to approvers,
+on a device that is not enrolled, must end in a local grant request.
 `TestR4NetHTTPReachableFromTheHookFailsTheStructureCheck` is the static half:
 `net/http` added to the package the hook reaches deepest fails rule R4 of the
-structure check on a copy of the packages the hook reaches. The separate `ci / offline` job runs
+structure check on a copy of the packages the hook reaches. R4 judges packages;
+`TestOnlyTheApproverRouteReachesTheApprovalsClient` lists the functions that may
+name the approvals client and fails on any other one. It matches identifiers and
+does not follow data flow. The separate `ci / offline` job runs
 `go test ./internal/guard/... ./pkg/...` in a namespace with no interface up.
 
 Control destinations: the driver also reads the table under "Control destinations
@@ -62,7 +67,9 @@ lists no host and, except for the hook, a scripted case with its flags
 table in process on an injected transport and requires exactly the requests, the
 headers and the approval fields that PRIVACY.md lists. It does not run the
 commands; the CI job `egress-enrolled` traces the connections of an enrolled
-`scan`, and no traced run covers `guard hook` or `guard doctor` on such a device.
+`scan` and of two `guard hook` calls, one decided locally (none) and one routed to
+approvers (the Control origin, where nothing answers). No traced run covers an
+answered approval, the sync that a hook call starts, or `guard doctor` on such a device.
 
 The local proxy records CONNECT authorities and returns 502 without forwarding.
 It keeps the first 32; one more fails the run. This exercises feed update's

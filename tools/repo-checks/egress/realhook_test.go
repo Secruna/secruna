@@ -100,6 +100,20 @@ func TestRealBinaryCorpusRun(t *testing.T) {
 		}
 	})
 
+	// The approver-routed call: the real hook takes the route and answers it locally on a device that is not enrolled.
+	// Negative control: a connection in its trace fails and writes no line.
+	t.Run("approver route", func(t *testing.T) {
+		d, out := run(t, clean, true)
+		if err := d.hookRouted(context.Background()); err != nil || !strings.Contains(out.String(), hookRouteLine+"\n") {
+			t.Fatalf("err %v, log %q", err, out.String())
+		}
+		leak := `1 connect(3, {sa_family=AF_INET, sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 ECONNREFUSED`
+		d, out = run(t, standInTracer(t, leak), true)
+		if err := d.hookRouted(context.Background()); err == nil || !strings.Contains(err.Error(), "connection or DNS attempt: 127.0.0.1") || out.Len() != 0 {
+			t.Fatalf("with a connection: err %v, log %q", err, out.String())
+		}
+	})
+
 	// Why the dry run case takes --allow-fail-open: without it the enforce policy is refused for the Claude Code of
 	// unknown version (none is installed in the fixture) before any plan is printed.
 	t.Run("dry run without --allow-fail-open", func(t *testing.T) {
