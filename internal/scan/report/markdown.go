@@ -531,11 +531,17 @@ func mdFindings(in []schema.Finding) ([]mdFinding, error) {
 			where += " (field " + md(f.Location.Key) + ")"
 		}
 
+		// secruna rules show knows the built-in rules only.
+		why := "the rationale of " + md(f.RuleID) + " is shown by secruna rules show " + md(f.RuleID)
+		if f.Custom {
+			why = "the rationale of " + md(f.RuleID) + " is in the custom rule file that defines it"
+		}
+
 		out = append(out, mdFinding{
 			Heading:  strings.ToUpper(f.Severity) + " · " + md(f.RuleID) + " · " + md(f.Title),
 			Where:    where + " · unit " + cell(f.Unit),
 			Evidence: cmp.Or(md(f.Message), "none recorded"),
-			Why:      "the rationale of " + md(f.RuleID) + " is shown by secruna rules show " + md(f.RuleID),
+			Why:      why,
 			Incident: cmp.Or(mdList(f.References), "none recorded"),
 			Fix:      cmp.Or(md(f.Remediation), "none given"),
 			OWASP:    cmp.Or(mdList(f.ASI), "none"),
