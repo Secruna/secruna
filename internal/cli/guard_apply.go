@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -24,11 +25,17 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/selfprotect"
+	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/internal/scan/versions"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 )
 
@@ -191,7 +198,7 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
 		clientVersions[v.Client] = v.Version
 	}
-	t := applyTarget{goos: goos, stateHome: stateHome, exe: exe, system: sys != nil}
+	t := applyTarget{goos: goos, stateHome: stateHome, exe: exe, resolved: resolved, system: sys != nil}
 	if sys != nil {
 		t.root = sys.Root
 	}
@@ -210,15 +217,59 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		res, err = apply.System(ctx, *sys, opt, plans)
 	} else {
 		res, err = apply.Apply(ctx, opt, plans)
+		if err == nil && !f.dryRun && precompile(ctx, home, version) != nil {
+			res.Output += "warning: the policy could not be compiled into the cache; the hook compiles it at the next call\n"
+		}
 	}
 	return res.Output, err
 }
 
-// applyTarget is where the plans install: the target OS, the state directory, the binary the hooks run and, for
-// --scope system, the path prefix of the test seam.
+// precompile compiles the effective policy of the working directory's repository into the hook's cache (§11.1 step
+// 9, §2.3 step 4), with the inputs of the hook: the manifest just written is part of the protected set that the
+// policy embeds. The repository layer takes part only while the trust store holds its hash.
+func precompile(ctx context.Context, home, version string) error {
+	account, err := user.Current()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, home, tty.System(nil, nil).Getenv)
+	if err != nil {
+		return err
+	}
+	builtin, err := selfprotect.Embedded(host)
+	if err != nil {
+		return err
+	}
+	cache := runtimecache.Cache{
+		Home: home, Version: version, Builtin: builtin, Now: time.Now, Downgrades: policy.BuiltinDowngrades,
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
+		Trusted: func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
+			e, ok, err := (state.TrustStore{Home: home}).Lookup(ctx, r.Root)
+			return err == nil && ok && e.PolicySHA256 == sum, nil
+		},
+		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
+			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
+				return event.NewError(env, schema.EventError{Code: e.Code})
+			})
+		},
+	}
+	id := action.RepoIdentity(cwd)
+	res, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(id.Root, cwd), Remote: id.Remote})
+	if err == nil && res.LastGood {
+		err = errors.New("the effective policy does not compile")
+	}
+	return err
+}
+
+// applyTarget is where the plans install: the target OS, the state directory, the binary the hooks run, the file it
+// resolves to and, for --scope system, the path prefix of the test seam.
 type applyTarget struct {
-	goos, stateHome, exe, root string
-	system                     bool
+	goos, stateHome, exe, resolved, root string
+	system                               bool
 }
 
 // compileApplyPlans compiles each selected client once, using the discovered configuration roots.
@@ -242,6 +293,18 @@ func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Re
 			return nil, fmt.Errorf("%s could not be resolved", d.Key)
 		}
 	}
+	// The guard scope names the default places; a linked binary or a moved configuration directory lies outside them.
+	protect := []string{t.resolved}
+	add := func(client, dir string, files ...string) {
+		if dir != "" && !t.system && slices.Contains(f.clients, client) {
+			for _, name := range files {
+				protect = append(protect, filepath.Join(dir, name))
+			}
+		}
+	}
+	add("claude-code", roots[paths.RootClaude].Dir, "settings.json", "settings.local.json")
+	add("codex", roots[paths.RootCodex].Dir, "config.toml", "hooks.json", "rules/secruna.rules")
+	add("cursor", xdgHome, "cursor/cli-config.json")
 	clients := slices.Clone(f.clients)
 	slices.Sort(clients)
 	var plans []apply.InstallPlan
@@ -250,13 +313,9 @@ func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Re
 		var err error
 		switch client {
 		case "claude-code":
-			o := compile.ClaudeOptions{OS: t.goos, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopesFor(t.goos, home, exe)}
+			o := compile.ClaudeOptions{OS: t.goos, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopesFor(t.goos, home, exe, protect...)}
 			if !t.system {
 				o.ConfigDir = roots[paths.RootClaude].Dir // CLAUDE_CONFIG_DIR or ~/.claude
-			}
-			if o.ConfigDir != "" { // CLAUDE_CONFIG_DIR may lie outside every **/.claude/ glob of the guard scope
-				root := filepath.ToSlash(o.ConfigDir)
-				o.BuiltinScopes["guard"] = append(o.BuiltinScopes["guard"], root+"/settings.json", root+"/settings.local.json")
 			}
 			var p compile.ClaudePlan
 			p, err = compile.ClaudeCode(c, o)
@@ -265,7 +324,7 @@ func compileApplyPlans(f guardApplyFlags, c *policy.Compiled, resolver *paths.Re
 			}
 			plan = apply.FromClaude(p, c, f.scope, "", versions[client], filepath.Dir(p.Path))
 		case "cursor":
-			o := compile.CursorOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopes(home, exe), ConfigDir: cursorDir, XDGConfigHome: xdgHome}
+			o := compile.CursorOptions{OS: runtime.GOOS, Scope: f.scope, UserHome: resolver.Home(), BinaryPath: exe, StateHome: home, BuiltinScopes: builtinScopesFor(runtime.GOOS, home, exe, protect...), ConfigDir: cursorDir, XDGConfigHome: xdgHome}
 			var p compile.CursorPlan
 			p, err = compile.Cursor(c, o)
 			plan = apply.FromCursor(p, c, f.scope, "", versions[client], filepath.Dir(p.Hooks.Path))
@@ -307,14 +366,12 @@ func compilePolicy(path string) (*policy.Compiled, error) {
 	return c, nil
 }
 
-// builtinScopes are the built-in scope globs of the native deny list. secrets mirrors pkg/action's unexported list
-// for this operating system (§4.4, row secrets; Windows keeps the ~ form).
-func builtinScopes(home, exe string) map[string][]string {
-	return builtinScopesFor(runtime.GOOS, home, exe)
-}
-
-// builtinScopesFor is builtinScopes for the operating system goos.
-func builtinScopesFor(goos, home, exe string) map[string][]string {
+// builtinScopesFor are the built-in scope globs of the native deny list for the operating system goos. secrets
+// mirrors pkg/action's unexported list (§4.4, row secrets; Windows keeps the ~ form). guard is the protected set of
+// guard-runtime §10.1 for the Guard home, the binary exe and the files protect. What the manifest adds to that set for
+// the hook is left out, so that a second apply compiles the same list. A path that is not absolute leaves guard
+// empty, which the compilers refuse.
+func builtinScopesFor(goos, home, exe string, protect ...string) map[string][]string {
 	h := filepath.ToSlash(home)
 	secrets := strings.Fields(`~/.ssh/** ~/.aws/** ~/.azure/** ~/.config/gcloud/** ~/.kube/config ~/.kube/*.yaml
 		~/.gnupg/** ~/.netrc ~/.npmrc ~/.yarnrc.yml ~/.pypirc ~/.docker/config.json ~/.git-credentials
@@ -332,9 +389,31 @@ func builtinScopesFor(goos, home, exe string) map[string][]string {
 	}
 	secrets = append(secrets, strings.Fields(`**/.env **/.env.* **/.envrc **/*.pem **/*.key **/*.p12 **/*.pfx **/id_rsa
 		**/id_rsa.* **/id_ed25519 **/id_ed25519.* **/id_ecdsa **/id_ecdsa.* **/.secrets/**`)...)
+	account := "/~" // stands for the home directory, which the native forms write as ~
+	if goos == "windows" {
+		account = "C:/~"
+	}
+	guard, err := selfprotect.Protected(selfprotect.Host{OS: goos, Home: account, GuardHome: h, Binary: []string{exe}, Files: protect})
+	if err == nil {
+		guard = append(guard, "**/.codex/rules/secruna.rules")
+	}
+	for _, g := range guard {
+		if goos == "darwin" && strings.HasPrefix(g, "/etc/") {
+			guard = append(guard, "/private"+g) // where the link /etc leads on macOS
+		}
+	}
+	for i, g := range guard {
+		if goos != "windows" { // the compilers read a backslash as a separator, not as an escape
+			g = strings.NewReplacer(`\\`, `\`, `\*`, `*`, `\?`, `?`, `\[`, `[`, `\]`, `]`, `\{`, `{`, `\}`, `}`).Replace(g)
+		}
+		if rest, ok := strings.CutPrefix(g, account+"/"); ok {
+			g = "~/" + rest
+		}
+		guard[i] = g
+	}
 	return map[string][]string{
 		"secrets":     secrets,
-		"guard":       {h + "/**", filepath.ToSlash(exe), "**/.claude/settings.json", "**/.claude/settings.local.json"},
+		"guard":       guard,
 		"guard-state": {h + "/control/**", h + "/state/grants/**"},
 	}
 }

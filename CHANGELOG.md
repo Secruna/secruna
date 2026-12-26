@@ -26,6 +26,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard apply` at user scope compiles the policy for the current repository into the cache that the hook reads, so the policy check of `secruna guard doctor` passes right after an apply; before, it failed until the first tool call.
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
 - `secruna status` and `secruna guard doctor` name the values that the table shows shortened (an organisation, user or host over 200 characters) and point at `secruna status --format json` for the full ones; before, only a trailing `…` marked the cut.
 - `secruna scan`: a rule that needs the git state of a file in a repository without a readable index is not assessed as `git_state_unknown`; before, it was reported as `detector_error` with the error "detector failed", and `--strict` exited 2. Other values that the files do not settle keep their cause in the same way.
@@ -72,6 +73,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna guard apply`: the native deny list that it writes for Claude Code and the Cursor CLI also covers the file that a linked `secruna` resolves to, the package directories, the managed settings of every client, the repository policy, and the Cursor and Codex files that can switch the hooks off, also below a moved configuration directory of a client it installs into. Before, only the hook protected them. Run `secruna guard apply` again to get the new entries.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
 - `secruna guard doctor`: a hook registration whose arguments the hook refuses, such as `--home=<dir>` beside `--home <dir>` or an extra word, fails the check `registration_home`; before, it passed when `--home` appeared once as a separate word.
 - Guard hooks: an `env_redirect` finding is left out as already recorded only when the event log holds it; before, a file created under `state/env-redirect` was enough to silence it. A value is recorded again after retention removed its record, and once after the update.

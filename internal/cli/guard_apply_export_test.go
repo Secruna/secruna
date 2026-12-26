@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/apply"
+	"github.com/secruna/secruna/internal/guard/doctor"
 )
 
 // WithSystem returns ctx carrying the identity and the file-system root prefix that guard apply --scope system uses
@@ -24,4 +25,9 @@ func WithSystem(ctx context.Context, id apply.Identity, root string) context.Con
 		return nil
 	}
 	return context.WithValue(ctx, systemKey{}, s)
+}
+
+// DoctorPolicy is check 5 of guard doctor for the working directory cwd, without a system policy.
+func DoctorPolicy(ctx context.Context, home, version, cwd string) doctor.Result {
+	return checkDoctorPolicy(ctx, home, version, "", cwd)
 }
