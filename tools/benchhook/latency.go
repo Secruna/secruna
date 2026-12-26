@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -530,7 +529,7 @@ func timeCommand(ctx context.Context, timeout time.Duration, build func(context.
 		return sample{}, errors.New("the process did not start")
 	}
 
-	werr := cmd.Wait()
+	rss, werr := waitMeasured(cmd)
 	elapsed := time.Since(start)
 
 	if ctx.Err() != nil {
@@ -544,7 +543,7 @@ func timeCommand(ctx context.Context, timeout time.Duration, build func(context.
 
 	return sample{
 		MS:     float64(elapsed) / float64(time.Millisecond),
-		RSSKiB: maxRSSKiB(cmd.ProcessState),
+		RSSKiB: rss,
 		Exit:   cmd.ProcessState.ExitCode(),
 		Stderr: errBuf.Bytes(),
 	}, nil
@@ -557,26 +556,6 @@ func rssKiB(goos string, maxrss int64) int64 {
 	}
 
 	return maxrss
-}
-
-// maxRSSKiB reads ru_maxrss from the platform's rusage without a build tag, in KiB; 0 (not
-// measured) where the field does not exist (Windows).
-func maxRSSKiB(ps *os.ProcessState) int64 {
-	v := reflect.ValueOf(ps.SysUsage())
-	if v.Kind() == reflect.Pointer && !v.IsNil() {
-		v = v.Elem()
-	}
-
-	if v.Kind() != reflect.Struct {
-		return 0
-	}
-
-	f := v.FieldByName("Maxrss")
-	if !f.IsValid() || !f.CanInt() {
-		return 0
-	}
-
-	return rssKiB(runtime.GOOS, f.Int())
 }
 
 // loadCorpus reads <dir>/<client>/<event>/*.json in name order.

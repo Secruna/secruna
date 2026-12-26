@@ -11,7 +11,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -579,8 +581,12 @@ const pathMarker = "zq7marker"
 // declared by its hash, and logged as a gap. No body contains the marker.
 func TestUploadPathsCarryNoHomeOrUserName(t *testing.T) {
 	user := "alice-" + pathMarker
-	home := "/home/" + user
-	repo := home + "/src/acme-app"
+	home, elsewhere := "/home/"+user, "/srv/build"
+	if runtime.GOOS == "windows" {
+		home, elsewhere = `C:\Users\`+user, `D:\build`
+	}
+	repo := filepath.Join(home, "src", "acme-app")
+	cmd, notes, legacy := filepath.Join(repo, "cmd"), filepath.Join(home, "notes"), filepath.Join(home, "legacy")
 	h := newUploadHome(t, "")
 	h.configure = func(cfg *SyncConfig) { cfg.UserHome, cfg.UserName = home, user }
 	now := epoch().Add(time.Hour)
@@ -595,11 +601,11 @@ func TestUploadPathsCarryNoHomeOrUserName(t *testing.T) {
 		h.appendRecord(rec)
 	}
 	// 1-3: the path form the hook writes: inside the repository, under home, elsewhere.
-	write(event.PathForm(home, repo, repo+"/cmd"), event.PathForm(home, repo, repo), &schema.PathsAbs{CWD: repo + "/cmd", RepoRoot: repo})
-	write(event.PathForm(home, "", home+"/notes"), "", &schema.PathsAbs{CWD: home + "/notes"})
-	write(event.PathForm(home, "", "/srv/build"), "", nil)
+	write(event.PathForm(home, repo, cmd), event.PathForm(home, repo, repo), &schema.PathsAbs{CWD: cmd, RepoRoot: repo})
+	write(event.PathForm(home, "", notes), "", &schema.PathsAbs{CWD: notes})
+	write(event.PathForm(home, "", elsewhere), "", nil)
 	// 4-5: a record written before the path form, and one naming the user outside home.
-	write(home+"/legacy", home+"/legacy", nil)
+	write(legacy, legacy, nil)
 	write("/tmp/"+strings.ToUpper(user)+"/x", "", nil)
 	if err := h.run("timer", now); err != nil {
 		t.Fatalf("Sync: %v", err)

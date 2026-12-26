@@ -40,6 +40,9 @@ func SaveDevice(ctx context.Context, home string, d Device) error {
 	if err = os.MkdirAll(filepath.Join(home, "control"), 0o700); err != nil {
 		return errors.New("controlclient: control directory unavailable")
 	}
+	if err = restrictHome(home); err != nil {
+		return errors.New("controlclient: state directory access list unavailable")
+	}
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return errors.New("controlclient: state root unavailable")

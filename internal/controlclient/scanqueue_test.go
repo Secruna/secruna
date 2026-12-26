@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -94,7 +95,8 @@ func TestScanQueueLimits(t *testing.T) {
 	}
 	path := filepath.Join(home, "state", "scan-queue", ids[1]+".json.gz")
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	// Windows has no permission bits; the access list of the home directory protects the queue there.
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("queued file %v, mode %v", err, info)
 	}
 	data, _ := os.ReadFile(path)

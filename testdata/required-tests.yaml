@@ -754,6 +754,12 @@ tests:
   - package: github.com/secruna/secruna/tools/benchhook
     test: TestWindowsReleaseGate
     requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/tools/benchhook
+    test: TestWindowsTier1Candidates
+    requirements: [FR-5.17, NFR-0.3, NFR-3.7]
+  - package: github.com/secruna/secruna/internal/platform/schedule
+    test: TestWindowsDrivePaths
+    requirements: [FR-5.17, NFR-3.7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyIntact
     requirements: [FR-6.10, SEC-109]

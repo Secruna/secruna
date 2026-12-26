@@ -52,6 +52,8 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan`: the "Scanned" line of the terminal table ends with the duration of the run in seconds, for example `0.8 s`; with `--deterministic` there is none.
 - Two `secruna sync` runs that overlap no longer leave the hook with the older policy bundle: each run reads the held bundle again when it is its turn to hand it to the hook.
 - A `secruna sync` interrupted while it hands a new bundle to the hook leaves the previous one in use; before, the hook could refuse calls until the next sync.
+- On Windows, the scheduled sync accepts a path with a drive letter, written with `\` or `/`; before, some spellings were refused with `schedule: invalid path`.
+- On Windows, the typed confirmation of `secruna login` opens the console for reading and for writing separately, so the code is shown and the answer is read.
 - On Linux, a key store operation that times out or is cancelled ends its request to the Secret Service, and `secruna` no longer crashes when the session bus closes during an unlock prompt.
 - Scan reads the shell scripts bundled with the skills of an installed Claude Code plugin (in the skill directory and one directory below), so SCN-701 reports a script there that downloads and runs code. A plugin manifest that defines hooks, MCP servers, commands, agents or skills inline or outside the default layout, and a plugin `.mcp.json` without `mcpServers`, are listed as not assessed for the rules on those parts; before, they looked like a plugin without them.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
@@ -73,6 +75,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- On Windows, enrolment restricts the Secruna state directory (`%USERPROFILE%\.secruna`) to the current user before it writes the device record, and refuses to enrol when it cannot.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
 - `secruna guard doctor`: a hook registration whose arguments the hook refuses, such as `--home=<dir>` beside `--home <dir>` or an extra word, fails the check `registration_home`; before, it passed when `--home` appeared once as a separate word.
 - Guard hooks: an `env_redirect` finding is left out as already recorded only when the event log holds it; before, a file created under `state/env-redirect` was enough to silence it. A value is recorded again after retention removed its record, and once after the update.
