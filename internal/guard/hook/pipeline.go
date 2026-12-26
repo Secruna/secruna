@@ -49,9 +49,9 @@ type pipelineInputs struct {
 	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
-	resolving   func(Request) // tests only: sees each request before it is resolved; nil in a release
-	parentPID   int           // the parent of the hook process, read with processes
-	processes   ProcessTree   // tests only: nil in a release, so signal 5 of §5 is not evaluated
+	resolving   func(schema.Decision, Request) // tests only: sees each decision and its request before it is resolved; nil in a release
+	parentPID   int                            // the parent of the hook process, read with processes
+	processes   ProcessTree                    // tests only: nil in a release, so signal 5 of §5 is not evaluated
 }
 
 // recordedSource is the session_mode_source that the action and event schemas know for a
@@ -320,6 +320,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if a.CWD != "" || a.Repo.Root != "" {
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
 	}
+	slot := newDecisionSlot()
 	// The record of a failure that observe answered in an unattended session (§9.1, observe
 	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
 	policyHash := "" // of the loaded policy; written before the watchdog can see the recorder
@@ -338,9 +339,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(ResolutionInternalError), Failure: &schema.Failure{Kind: string(kind)}})
 		if err == nil {
-			err = appendRecord(ctx, rec)
+			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errDecisionLogged) {
 			// The record budget of the watchdog may have cancelled ctx: the drop is counted all the same.
 			countLogFailure(context.WithoutCancel(ctx), inv.Home, stamp)
 		}
@@ -518,7 +519,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			req.Bind = Binder(a, in.env)
 		}
 		if in.resolving != nil {
-			in.resolving(req)
+			in.resolving(d, req)
 		}
 		res := staleResult(r.Secrets, d, r.Resolve(ctx, req), staleHours)
 		steps.mark(9)
@@ -528,7 +529,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		d.Enforced = res.Enforced
 		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
-			err = appendRecord(ctx, rec)
+			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
 		}
 		return rec, err
 	}

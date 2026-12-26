@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // The Cursor versions that the preconditions of the golden files name. No shipped capability row
@@ -25,7 +26,7 @@ func cursorPromptRequest(t *testing.T, name string) (hookIOFile, *hookIOHome, Re
 	in := pipelineInputs{
 		env: func(string) string { return "" }, version: "0.1.0", now: goldenStart,
 		newID:     func() string { return fmt.Sprintf("evt_%026d", 1) },
-		resolving: func(r Request) { requests = append(requests, r) },
+		resolving: func(_ schema.Decision, r Request) { requests = append(requests, r) },
 	}
 	runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, c.stdin)), in)
 	if len(requests) != 1 {
