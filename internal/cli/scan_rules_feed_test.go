@@ -56,6 +56,83 @@ func TestRulesFeedClientAdvisories(t *testing.T) {
 	}
 }
 
+// TestRulesFeedEntries: the version, the date and the entries of a verified feed reach the detectors' feed (SCN-503)
+// field by field and in the order of the feed. Every field has a distinct value, so that a dropped or swapped field
+// (last_affected for fixed) fails; a withdrawn entry keeps its status, which is what stops it from matching.
+func TestRulesFeedEntries(t *testing.T) {
+	t.Parallel()
+
+	const (
+		launch = "sl1:0123456789abcdefghjkmnpqrs"
+		digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	)
+
+	entry := func(id, kind, status string, urls []any, match ...any) map[string]any {
+		return map[string]any{
+			"id": id, "kind": kind, "status": status, "severity": "high", "summary": "test entry", "added": "2026-11-18",
+			"source_urls": urls, "match": match,
+		}
+	}
+
+	keys, _ := testFeed(t)
+	signed := resignWith(t, func(doc map[string]any) {
+		doc["feed_version"], doc["published_at"] = 41, "2026-11-20T08:00:00.000Z"
+		doc["entries"] = []any{
+			entry(
+				"SKB-2026-0002", "vulnerable", "active", []any{"https://advisories.example.com/b", "https://advisories.example.com/a"},
+				map[string]any{
+					"type": "package", "ecosystem": "pypi", "name": "acme-tool", "versions": []any{"3.1", "3.0"},
+					"affected": []any{
+						map[string]any{"introduced": "1.0", "fixed": "1.5"}, map[string]any{"introduced": "2.0", "last_affected": "2.7"},
+					},
+				},
+				map[string]any{"type": "launch_id", "launch_id": launch},
+				map[string]any{"type": "artifact_digest", "digest": digest},
+				map[string]any{"type": "url_host", "host": "*.evil.example", "path_prefix": "/bad"},
+			),
+			entry(
+				"SKB-2026-0001", "malicious", "withdrawn", []any{"https://advisories.example.com/c"},
+				map[string]any{"type": "package", "ecosystem": "npm", "name": "acme-mcp"},
+			),
+		}
+	})
+
+	snap, diags, err := feed.Select(t.Context(), feed.Options{Keys: keys, Embedded: []byte(signed), Today: "2026-11-27"})
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Select: %v, diagnostics %+v", err, diags)
+	}
+
+	want := &rules.Feed{Version: 41, PublishedAt: "2026-11-20T08:00:00.000Z", Entries: []rules.FeedEntry{
+		{
+			ID: "SKB-2026-0002", Kind: "vulnerable", Status: "active",
+			SourceURLs: []string{"https://advisories.example.com/b", "https://advisories.example.com/a"},
+			Match: []rules.FeedCondition{
+				{
+					Type: "package", Ecosystem: "pypi", Name: "acme-tool", Versions: []string{"3.1", "3.0"},
+					Affected: []rules.FeedRange{{Introduced: "1.0", Fixed: "1.5"}, {Introduced: "2.0", LastAffected: "2.7"}},
+				},
+				{Type: "launch_id", LaunchID: launch},
+				{Type: "artifact_digest", Digest: digest},
+				{Type: "url_host", Host: "*.evil.example", PathPrefix: "/bad"},
+			},
+		},
+		{
+			ID: "SKB-2026-0001", Kind: "malicious", Status: "withdrawn", SourceURLs: []string{"https://advisories.example.com/c"},
+			Match: []rules.FeedCondition{{Type: "package", Ecosystem: "npm", Name: "acme-mcp"}},
+		},
+	}}
+
+	got := cli.RulesFeed(snap)
+	if got == nil {
+		t.Fatal("a verified feed gives the detectors no feed")
+	}
+
+	got.ClientAdvisories = nil // TestRulesFeedClientAdvisories
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("feed (-want +got):\n%s", diff)
+	}
+}
+
 // TestScanWithoutVerifiedFeed: when no feed verifies, the selection is the development fallback, which has no
 // entries. The detectors then get no feed at all, so SCN-503 is recorded as not assessed, never "no finding".
 func TestScanWithoutVerifiedFeed(t *testing.T) {

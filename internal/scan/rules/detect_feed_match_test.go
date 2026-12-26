@@ -476,6 +476,89 @@ func TestFeedMatchUnparsableRange(t *testing.T) {
 	}
 }
 
+// launched is the mcp_server node that the parser makes of one server entry.
+func launched(t *testing.T, server string) model.Node {
+	t.Helper()
+	data := []byte(`{"mcpServers": {"s": ` + server + `}}`)
+	p := parse.ModelMCPServers(t.Context(), parse.UnitInput{ID: "u1", Kind: "repository"}, parse.FileInput{
+		Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Size: int64(len(data)), Data: data,
+	}, mcpid.Context{})
+	if len(p.Nodes) != 1 {
+		t.Fatalf("%d nodes, diagnostics %v", len(p.Nodes), p.Diagnostics)
+	}
+	return p.Nodes[0]
+}
+
+// TestFeedMatchNpmSpellings: npm installs 1.0.16 for "v1.0.16", "=1.0.16" and
+// "v=1.0.16" too, so each spelling in a launch command is the listed version;
+// a version that is pinned but not SemVer is not assessed.
+func TestFeedMatchNpmSpellings(t *testing.T) {
+	hit := []feedHit{{0, "SKB-2026-0023", ""}}
+	cases := []struct {
+		version string
+		want    []feedHit
+		wantNA  []string
+	}{
+		{"1.0.16", hit, nil},
+		{"v1.0.16", hit, nil},
+		{"=1.0.16", hit, nil},
+		{"v=1.0.16", hit, nil},
+		{"v1.0.15", nil, nil},
+		{"01.0.16", nil, []string{"input_unparsed version not comparable"}},
+	}
+	conditions := map[string]rules.FeedCondition{
+		"range":    npmPkg("postmark-mcp", postmarkRange()),
+		"versions": npmPkg("postmark-mcp", nil, "1.0.16"),
+	}
+	for form, cond := range conditions {
+		for _, tc := range cases {
+			t.Run(form+"/"+tc.version, func(t *testing.T) {
+				in := feedInput(feedOf(entry("SKB-2026-0023", cond)))
+				in.Nodes.Add(launched(t, `{"command": "npx", "args": ["-y", "postmark-mcp@`+tc.version+`"]}`))
+				hits, na := feedRun(t, in)
+				if diff := cmp.Diff(tc.want, hits); diff != "" {
+					t.Errorf("hits (-want +got):\n%s", diff)
+				}
+				if diff := cmp.Diff(tc.wantNA, na); diff != "" {
+					t.Errorf("unassessed (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
+// TestFeedMatchOCIVersions: an image is pinned by digest only, so a listed
+// digest is compared exactly, and a listed tag says nothing about the pinned
+// image: not assessed, never "no finding".
+func TestFeedMatchOCIVersions(t *testing.T) {
+	const otherDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	cases := []struct {
+		name     string
+		versions []string
+		want     []feedHit
+		wantNA   []string
+	}{
+		{"digest", []string{feedDigest}, []feedHit{{0, "SKB-2026-0024", ""}}, nil},
+		{"other-digest", []string{otherDigest}, nil, nil},
+		{"tag", []string{"1.2.0"}, nil, []string{"input_unparsed version not comparable"}},
+		{"tag-and-other-digest", []string{otherDigest, "1.2.0"}, nil, []string{"input_unparsed version not comparable"}},
+		{"tag-and-digest", []string{"1.2.0", feedDigest}, []feedHit{{0, "SKB-2026-0024", ""}}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cond := rules.FeedCondition{Type: "package", Ecosystem: "oci", Name: "ghcr.io/acme/mcp", Versions: tc.versions}
+			hits, na := feedRun(t, feedInput(feedOf(entry("SKB-2026-0024", cond)),
+				server{name: "s", manager: "oci", pkg: "ghcr.io/acme/mcp", version: feedDigest, pinned: true}))
+			if diff := cmp.Diff(tc.want, hits); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantNA, na); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestFeedMatchPyPIExtras: a listed PyPI package matches an entry that starts
 // it with extras, by its version when pinned and by its name when not.
 func TestFeedMatchPyPIExtras(t *testing.T) {
@@ -491,15 +574,8 @@ func TestFeedMatchPyPIExtras(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			data := []byte(`{"mcpServers": {"s": {"command": "uvx", "args": ["--from", "` + tc.spec + `", "acme-tool"]}}}`)
-			p := parse.ModelMCPServers(t.Context(), parse.UnitInput{ID: "u1", Kind: "repository"}, parse.FileInput{
-				Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Size: int64(len(data)), Data: data,
-			}, mcpid.Context{})
-			if len(p.Nodes) != 1 {
-				t.Fatalf("%d nodes, diagnostics %v", len(p.Nodes), p.Diagnostics)
-			}
 			in := feedInput(feed)
-			in.Nodes.Add(p.Nodes[0])
+			in.Nodes.Add(launched(t, `{"command": "uvx", "args": ["--from", "`+tc.spec+`", "acme-tool"]}`))
 			hits, na := feedRun(t, in)
 			if diff := cmp.Diff(tc.want, hits); diff != "" || na != nil {
 				t.Errorf("hits (-want +got):\n%s\nunassessed: %v", diff, na)
