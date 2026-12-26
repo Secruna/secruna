@@ -6,6 +6,7 @@ package compile_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -324,6 +325,52 @@ func TestCursorBlockedServerNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCursorRelaxableNote: a block that a relaxation or a higher rule may lift
+// stays in the hook, and the plan names it instead of dropping it silently.
+func TestCursorRelaxableNote(t *testing.T) {
+	const note = "block may be relaxed or overridden; native deny omitted"
+	blockedRule := func(when string) policy.CompiledRule {
+		return policy.CompiledRule{ID: "user/deny", When: json.RawMessage(when), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce}
+	}
+	for _, when := range []string{`{"kind":"shell","program":"acme"}`, `{"kind":"file_write","path_in":"acme"}`} {
+		for name, relax := range map[string]func(*policy.Compiled){
+			"none":         func(*policy.Compiled) {},
+			"relaxable_by": func(c *policy.Compiled) { c.Layers[0].Rules[0].RelaxableBy = []policy.Layer{policy.LayerUser} },
+			"exception": func(c *policy.Compiled) {
+				c.Exceptions = []policy.CompiledException{{CompiledRule: policy.CompiledRule{Relaxes: "user/deny"}}}
+			},
+			"higher final": func(c *policy.Compiled) {
+				permit := blockedRule(when)
+				permit.ID, permit.Then.Decision, permit.Final = "org/permit", policy.DecisionAuto, true
+				c.Layers = append([]policy.CompiledLayer{{Layer: policy.LayerOrg, Rules: []policy.CompiledRule{permit}}}, c.Layers...)
+			},
+		} {
+			t.Run(name+"/"+when, func(t *testing.T) {
+				c, o := cursorFixture(t, policy.ModeEnforce, "user")
+				c.Scopes = map[string][]string{"acme": {"/etc/acme/**"}}
+				c.Layers = []policy.CompiledLayer{{Layer: policy.LayerUser, Rules: []policy.CompiledRule{blockedRule(when)}}}
+				relax(c)
+				p := mustCursor(t, c, o)
+				if got := strings.Contains(strings.Join(cliDeny(t, p), "\n"), "acme"); got != (name == "none") {
+					t.Error("native deny written:", got)
+				}
+				if got := slices.Contains(cursorNotes(p, "user/deny"), note); got != (name != "none") {
+					t.Error("compile note present:", got, p.Notes)
+				}
+			})
+		}
+	}
+	t.Run("unparsable matcher refuses", func(t *testing.T) {
+		c, o := cursorFixture(t, policy.ModeEnforce, "user")
+		r := blockedRule(`{"unexpected":true}`)
+		r.RelaxableBy = []policy.Layer{policy.LayerUser}
+		c.Layers = []policy.CompiledLayer{{Layer: policy.LayerUser, Rules: []policy.CompiledRule{r}}}
+		if _, err := compile.Cursor(c, o); !errors.Is(err, compile.ErrInput) {
+			t.Fatal("unparsable matcher not refused:", err)
+		}
+	})
 }
 
 // TestCursorObserveNote: an observe plan holds no CLI file, so it cannot remove

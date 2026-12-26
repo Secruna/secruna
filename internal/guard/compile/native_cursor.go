@@ -40,9 +40,10 @@ func nativeCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string,
 	}
 	for _, layer := range c.Layers {
 		for _, r := range layer.Rules {
-			if strings.HasPrefix(r.ID, "builtin/") || !nativeBlocked(c, r) {
+			if strings.HasPrefix(r.ID, "builtin/") || r.Mode != policy.ModeEnforce || r.Then.Decision != policy.DecisionBlocked || r.Unattended {
 				continue
 			}
+			always := nativeBlocked(c, r)
 			var w policy.When
 			dec := json.NewDecoder(bytes.NewReader(r.When))
 			dec.DisallowUnknownFields()
@@ -52,6 +53,10 @@ func nativeCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string,
 			rest := w
 			rest.Kind, rest.PathIn = nil, nil
 			if len(w.PathIn) > 0 && reflect.DeepEqual(rest, policy.When{}) && len(w.Kind) > 0 && allKinds(w.Kind, "file_read", "file_write") {
+				if !always {
+					p.note("cursor-cli", r.ID, relaxableNote)
+					continue
+				}
 				for _, scope := range w.PathIn {
 					globs := c.Scopes[scope]
 					if scope == "secrets" || scope == "guard" {
@@ -74,6 +79,10 @@ func nativeCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string,
 			rest = w
 			rest.Kind, rest.Program, rest.Subcommand = nil, nil, nil
 			if len(w.Kind) == 1 && w.Kind[0] == "shell" && len(w.Program) > 0 && reflect.DeepEqual(rest, policy.When{}) {
+				if !always {
+					p.note("cursor-cli", r.ID, relaxableNote)
+					continue
+				}
 				subs := w.Subcommand
 				if len(subs) == 0 {
 					subs = []string{""}
