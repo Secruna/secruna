@@ -14,6 +14,13 @@ import (
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/canon"
+	"github.com/secruna/secruna/pkg/schema"
+)
+
+// Limits of the schema action-v1 on the paths that the adapter adds.
+const (
+	maxPaths     = 256
+	maxPathBytes = 4096
 )
 
 // Client is the value of --client for this adapter.
@@ -44,12 +51,12 @@ const (
 	SessionRecord Handling = "session_record"
 )
 
-// The values of Payload.Result (guard-runtime §8, cursor notes §2.7).
+// The values of Payload.Result: outcomes of secruna.event/v1 (guard-runtime §8.2). A call that
+// failed, timed out or was denied is a failure; the record has no member for failure_type.
 const (
-	ResultSuccess = "success"
-	ResultError   = "error"
-	ResultTimeout = "timeout"
-	ResultDenied  = "denied"
+	ResultSuccess     = "success"
+	ResultFailure     = "failure"
+	ResultInterrupted = "interrupted"
 )
 
 // ErrPayload is wrapped by every error of this package. No message carries content of the
@@ -72,7 +79,7 @@ type Payload struct {
 	IsBackgroundAgent bool   // sessionStart; a value that is not a boolean counts as true
 	ComposerMode      string // sessionStart
 	Result            string // post-execution events
-	DurationMS        int64  // postToolUse
+	DurationMS        int64  // post-execution events; 0 when absent
 
 	subject string // the command of a shell call, for CallKey
 	args    []byte // the tool input object (decoded on beforeMCPExecution), for CallKey
@@ -104,15 +111,16 @@ type members struct {
 	FilePath       string          `json:"file_path,omitempty"`
 	Attachments    []attachment    `json:"attachments,omitempty"`
 	Duration       float64         `json:"duration,omitempty"`
-	FailureType    string          `json:"failure_type,omitempty"`
+	Interrupt      json.RawMessage `json:"is_interrupt,omitempty"`
 	SessionID      string          `json:"session_id,omitempty"`
 	Background     json.RawMessage `json:"is_background_agent,omitempty"`
 	ComposerMode   string          `json:"composer_mode,omitempty"`
 }
 
 // allowList returns the members read for an event (guard-runtime §4.2), or nil for an event
-// Guard does not register. The post-execution events also read tool_input for the input check
-// of §4 general rule 7.
+// Guard does not register. The post-execution events also read tool_input and cwd: the call is
+// matched with its decision by CallKey, and the fingerprint that §4 general rule 7 compares
+// binds both. They serve that match only; the outcome record holds neither.
 func allowList(event string) []string {
 	all := []string{"conversation_id", "generation_id", "hook_event_name", "cursor_version", "workspace_roots"}
 	switch event {
@@ -127,7 +135,7 @@ func allowList(event string) []string {
 	case EventPostToolUse:
 		return append(all, "tool_name", "tool_input", "tool_use_id", "cwd", "duration")
 	case EventPostToolUseFailure:
-		return append(all, "tool_name", "tool_input", "tool_use_id", "cwd", "failure_type")
+		return append(all, "tool_name", "tool_input", "tool_use_id", "cwd", "duration", "is_interrupt")
 	case EventSessionStart:
 		return append(all, "session_id", "is_background_agent", "composer_mode")
 	}
@@ -196,9 +204,9 @@ func build(event string, m members) (Payload, error) {
 	case EventPostToolUse, EventPostToolUseFailure:
 		p.Handling, p.Result = LogOutcome, ResultSuccess
 		if event == EventPostToolUseFailure {
-			p.Result = map[string]string{"timeout": ResultTimeout, "permission_denied": ResultDenied}[m.FailureType]
-			if p.Result == "" {
-				p.Result = ResultError
+			p.Result = ResultFailure
+			if string(m.Interrupt) == "true" {
+				p.Result = ResultInterrupted
 			}
 		}
 		if m.Duration > 0 && m.Duration < 1<<53 {
@@ -268,53 +276,36 @@ func (p Payload) Action(env action.Env) (action.Action, error) {
 	if json.Unmarshal(p.doc, &m) != nil {
 		return action.Action{}, fmt.Errorf("%w: the members cannot be read again", ErrPayload)
 	}
-	_ = json.Unmarshal(m.ToolInput, &input) // only Grep reads it, and Normalise accepted it as an object
-	if input == nil {
-		input = map[string]json.RawMessage{} // a post-execution event may carry no tool_input
-	}
+	_ = json.Unmarshal(m.ToolInput, &input) // only Grep reads it; Normalise accepted it, and it may be absent after execution
 	switch {
 	case a.NativeTool == "Grep" && input["path"] == nil:
-		input["path"], _ = json.Marshal(a.CWD)
-		m.ToolInput, _ = json.Marshal(input)
-		probe, err := p.probe(m, env)
-		if err != nil {
-			return action.Action{}, err
-		}
-		a.Paths, a.PathsUnresolved = probe.Paths, probe.PathsUnresolved
+		a.Paths, a.PathsUnresolved = nil, false
+		addPath(&a, a.CWD, "tool", env)
 	case p.Event == EventBeforeReadFile:
-		if len(m.Attachments) >= 256 {
+		if len(m.Attachments) > maxPaths-1 {
 			a.PathsUnresolved = true
-			m.Attachments = m.Attachments[:255]
+			m.Attachments = m.Attachments[:maxPaths-1]
 		}
 		for _, at := range m.Attachments {
-			one := m
-			one.FilePath, one.Attachments = *at.FilePath, nil
-			probe, err := p.probe(one, env)
-			if err != nil {
-				return action.Action{}, err
-			}
-			for _, ref := range probe.Paths {
-				ref.Source = "attachment"
-				a.Paths = append(a.Paths, ref)
-			}
-			a.PathsUnresolved = a.PathsUnresolved || probe.PathsUnresolved
+			addPath(&a, *at.FilePath, "attachment", env)
 		}
 	}
 	return a, nil
 }
 
-// probe normalises a variant of the members for the paths it gives; its input hash and
-// fingerprint are discarded, so the Action stays bound to the original input.
-func (p Payload) probe(m members, env action.Env) (action.Action, error) {
-	doc, err := json.Marshal(m)
-	if err != nil {
-		return action.Action{}, fmt.Errorf("%w: the members have no encoding", ErrPayload)
+// addPath adds a path that is read, normalised as pkg/action normalises the path of a file tool.
+// A path that cannot be normalised, or that action-v1 cannot hold, marks the Action instead.
+func addPath(a *action.Action, word, source string, env action.Env) {
+	path, info := action.NormalisePath(word, action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD, Env: env.Vars})
+	if info.Unresolved || len(path) > maxPathBytes {
+		a.PathsUnresolved = true
+		return
 	}
-	a, err := action.Normalise(Client, p.Event, doc, env)
-	if err != nil {
-		return action.Action{}, fmt.Errorf("%w: %w", ErrPayload, err)
+	ref := schema.PathRef{Path: path, Op: "read", Source: source, Exists: &info.Exists}
+	if info.SymlinkResolved {
+		ref.SymlinkResolved = &info.SymlinkResolved
 	}
-	return a, nil
+	a.Paths = append(a.Paths, ref)
 }
 
 // CallKey returns the correlation key Kc of guard-runtime §4.2 rule 1: the first 32
