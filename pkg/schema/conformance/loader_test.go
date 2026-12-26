@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func TestLoadSamples(t *testing.T) {
 		"secrets.jsonl":          85,
 		"selfprotect.jsonl":      10,
 		"sign.jsonl":             4,
-		"shell-class.jsonl":      229, // 217 and SC-117 to SC-128
+		"shell-class.jsonl":      236, // 217 and SC-117 to SC-135
 		"shell-decide.jsonl":     272, // 267 and SD-KC-01 to SD-KC-05
 		"unattended.jsonl":       194, // 184 of the earlier classifier and 10 own-data vectors
 	}
@@ -590,6 +591,75 @@ func TestNestedProvenanceHeaders(t *testing.T) {
 
 	if got := headerless(t, control); !slices.Equal([]string{"a/new.jsonl"}, got) {
 		t.Errorf("negative control = %q, want a/new.jsonl", got)
+	}
+}
+
+// undocumented lists the files at the root of fsys that have no valid
+// provenance record. It leaves out the *.jsonl files, which LoadAll checks,
+// Markdown texts and generator scripts; every other file must be a JSON
+// document with the record in its member provenance.
+func undocumented(t *testing.T, fsys fs.FS) []string {
+	t.Helper()
+
+	var names []string
+
+	for _, name := range walk(t, fsys) {
+		if strings.Contains(name, "/") || slices.Contains([]string{".jsonl", ".md", ".py"}, path.Ext(name)) {
+			continue
+		}
+
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var doc struct {
+			Provenance json.RawMessage `json:"provenance"`
+		}
+
+		// The record is judged as the header line of a file with one good vector.
+		var record bytes.Buffer
+		if json.Unmarshal(raw, &doc) != nil || json.Compact(&record, doc.Provenance) != nil {
+			names = append(names, name)
+
+			continue
+		}
+
+		if _, err := parse(t, name, `{"provenance": `+record.String()+`}`, `{"id": "A", "origin": "new"}`); err != nil {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+// A JSON document beside the vector files, such as scopes.json, carries the
+// same provenance record as they do.
+func TestRootDocumentsHaveProvenance(t *testing.T) {
+	t.Parallel()
+
+	if got := undocumented(t, os.DirFS(dir)); len(got) != 0 {
+		t.Errorf("root documents without a provenance record = %q, want none", got)
+	}
+
+	if _, err := os.Stat(dir + "/scopes.json"); err != nil {
+		t.Errorf("scopes.json was not checked: %v", err)
+	}
+
+	// Negative control: every document without a valid record is reported.
+	good := strings.TrimSuffix(header, "}") + `, "scopes": {}}`
+	control := fstest.MapFS{
+		"absent.json":   {Data: []byte(`{"scopes": {}}`)},
+		"broken.json":   {Data: []byte(`{"provenance": `)},
+		"good.json":     {Data: []byte(good)},
+		"null.json":     {Data: []byte(`{"provenance": null}`)},
+		"other.yaml":    {Data: []byte("scopes: none")},
+		"reviewed.json": {Data: []byte(strings.Replace(good, "true", "false", 1))},
+	}
+	want := []string{"absent.json", "broken.json", "null.json", "other.yaml", "reviewed.json"}
+
+	if got := undocumented(t, control); !slices.Equal(want, got) {
+		t.Errorf("negative control = %q, want %q", got, want)
 	}
 }
 

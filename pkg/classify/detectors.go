@@ -22,9 +22,10 @@ import (
 //     (gh sends the fields of a GET as query) and that has a word that is a
 //     path ending in comments, reviews or replies is outbound.
 //   - az_devops_invoke: a --http-method other than GET with --resource
-//     threads or comments is outbound, and any other visible method that is
-//     not GET is publish (project decision). GET, no
-//     method and a method that is an expansion keep the class of the entry.
+//     threads or comments, or a resource that is not visible, is outbound,
+//     and any other visible method that is not GET is publish (project
+//     decision). GET, no method and a method that is an expansion keep the
+//     class of the entry.
 //   - http_client (curl, wget, http, xh; §6.6 rule 2.2): a write marker
 //     raises the class to publish; an API destination found afterwards
 //     raises it to outbound.
@@ -42,8 +43,9 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 		methods := azNonGet(args)
 		switch {
 		case len(methods) == 0: // GET, or no method: the class of the entry
-		case slices.ContainsFunc(optionValues(args, "--resource"), func(r string) bool {
-			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments")
+		case slices.ContainsFunc(azOption(args, "--resource"), func(r string) bool {
+			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments") ||
+				strings.HasPrefix(r, "@") || strings.ContainsAny(r, "$`") // read from a file or filled in at run time: it may be one of them
 		}):
 			set(ClassOutbound)
 		case rank(m.Class) < rank(ClassPublish) && slices.ContainsFunc(methods, func(v string) bool { return !strings.ContainsAny(v, "$`") }):
@@ -56,17 +58,27 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 	}
 }
 
+// azOption returns the values of every occurrence of a long option of az in
+// args. A shortened name (--http-meth) counts too: az may complete it, and a
+// value under a name az refuses can only raise the class.
+func azOption(args []string, option string) []string {
+	var names []string
+	for n := len("--") + 1; n <= len(option); n++ {
+		names = append(names, option[:n])
+	}
+	return optionValues(args, strings.Join(names, "|"))
+}
+
 // azNonGet returns the values of every --http-method of an az devops invoke
 // call that are not GET.
 func azNonGet(args []string) []string {
-	return slices.DeleteFunc(optionValues(args, "--http-method"), func(v string) bool { return strings.EqualFold(v, "GET") })
+	return slices.DeleteFunc(azOption(args, "--http-method"), func(v string) bool { return strings.EqualFold(v, "GET") })
 }
 
 // azReads reports whether an az devops invoke call only reads: no method
 // other than GET and no --in-file. Classify lowers such a call to read.
 func azReads(args []string) bool {
-	_, sends := lastOptionValue(args, "--in-file")
-	return len(azNonGet(args)) == 0 && !sends
+	return len(azNonGet(args)) == 0 && len(azOption(args, "--in-file")) == 0
 }
 
 // ghReads reports whether a gh api call without a write marker only reads:

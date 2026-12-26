@@ -216,6 +216,30 @@ func TestShellClassConformance(t *testing.T) {
 	}
 }
 
+// TestNetworkCommandKeepsWriteVectors: NetworkCommand lowers no class, so it
+// gives no POSIX vector labelled publish or outbound the class read or local
+// (NFR-3.3); the gh api calls that Classify does not read as an Actions read
+// (NOS-01, GHA-25, GHA-26, GHA-33, GHA-34) are among them.
+func TestNetworkCommandKeepsWriteVectors(t *testing.T) {
+	t.Parallel()
+	vs, _ := loadShellClass(t)
+	var checked []string
+	for _, v := range vs {
+		if v.Dialect != "" && v.Dialect != DialectPOSIX || rank(v.Class) < rank(ClassPublish) {
+			continue
+		}
+		checked = append(checked, v.ID)
+		if class, _ := commandClass(t, v.Cmd); rank(class) < rank(ClassUnknown) {
+			t.Errorf("%s: NetworkCommand class = %s, want at least unknown for a vector labelled %s", v.ID, class, v.Class)
+		}
+	}
+	for _, id := range []string{"NOS-01", "GHA-25", "GHA-26", "GHA-33", "GHA-34"} {
+		if !slices.Contains(checked, id) {
+			t.Errorf("%s was not checked: it is absent or no longer labelled publish", id)
+		}
+	}
+}
+
 // shellClassProblems returns what is wrong with the vectors: every vector
 // that does not produce its class, tag set and segments, and every deviation
 // from the import record. A problem starts with the id of its vector, or with
