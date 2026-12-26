@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -288,6 +289,75 @@ func TestEncodeRefusesInvalidFinding(t *testing.T) {
 	}
 }
 
+// TestEncodeVersions: Encode writes only versions that a scan result may
+// carry, and its error does not quote the refused value.
+func TestEncodeVersions(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../schemas/scan-v1.schema.json")
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+
+	var scan struct {
+		Properties struct {
+			Tool struct {
+				Properties map[string]struct {
+					Pattern string `json:"pattern"`
+				} `json:"properties"`
+			} `json:"tool"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &scan); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, tool, rules string
+		ok                bool
+	}{
+		{"release", "0.1.0", "2026.11", true},
+		{"pre-release and rules patch", "0.0.0-dev", "2026.11.3", true},
+		{"build between tags", "0.1.7-156-gc3627e62-dirty", "2026.11", true},
+		{"no tool version", "", "2026.11", false},
+		{"no rules version", "0.1.0", "", false},
+		{"tool version with v", "v0.1.0", "2026.11", false},
+		{"tool version is a commit", "c3627e62", "2026.11", false},
+		{"tool version with a line break", "0.1.0\n", "2026.11", false},
+		{"rules version without month", "0.1.0", "2026", false},
+		{"rules version with a suffix", "0.1.0", "2026.11-marker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tool := scan.Properties.Tool.Properties
+			inResult := regexp.MustCompile(tool["version"].Pattern).MatchString(tc.tool) &&
+				regexp.MustCompile(tool["rules_version"].Pattern).MatchString(tc.rules)
+
+			if inResult != tc.ok {
+				t.Fatalf("the scan result schema accepts the versions = %t, want %t", inResult, tc.ok)
+			}
+
+			out, err := baseline.Encode(exampleFindings(), baseline.Meta{ToolVersion: tc.tool, RulesVersion: tc.rules})
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Encode: %v", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, baseline.ErrVersion) || out != nil {
+				t.Fatalf("%d bytes, err %v; want none and ErrVersion", len(out), err)
+			}
+
+			if strings.Contains(err.Error(), "marker") {
+				t.Errorf("the error quotes the version: %v", err)
+			}
+		})
+	}
+}
+
 // TestSizeLimit: Read accepts a file of exactly MaxFileBytes and refuses one
 // byte more; Encode refuses to write a file that Read would refuse.
 func TestSizeLimit(t *testing.T) {
@@ -529,9 +599,12 @@ func TestUnitMapCollision(t *testing.T) {
 }
 
 // FuzzRead: Read never panics, and every refusal is a *FileError with exit
-// code 2; an accepted file has no duplicate (unit, fingerprint).
+// code 2; an accepted file has no duplicate (unit, fingerprint). The other
+// readers of the package, of the lock and of a previous result, take the same
+// input.
 func FuzzRead(f *testing.F) {
 	addLockSeeds(f)
+	addPreviousSeeds(f)
 	if data, err := os.ReadFile(exampleFile); err == nil {
 		f.Add(data)
 	}
@@ -541,6 +614,8 @@ func FuzzRead(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		checkLockInput(t, data)
+		checkPreviousInput(t, data)
+
 		got, err := baseline.Read(bytes.NewReader(data))
 		if err != nil {
 			var fe *baseline.FileError
@@ -574,6 +649,11 @@ func checkRefused(t *testing.T, read func() error, marker string) {
 
 	if fe.ExitCode() != 2 || fe.Code() != "baseline_invalid" {
 		t.Errorf("exit %d code %q, want 2 baseline_invalid", fe.ExitCode(), fe.Code())
+	}
+
+	// Users see only the text on standard error, so it carries the code.
+	if !strings.HasPrefix(err.Error(), "baseline_invalid: ") {
+		t.Errorf("error does not start with its code: %v", err)
 	}
 
 	if strings.Contains(err.Error(), marker) {

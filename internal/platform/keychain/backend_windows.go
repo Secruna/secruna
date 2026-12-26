@@ -42,6 +42,8 @@ type credManager struct{}
 
 func platformBackend() Backend { return credManager{} }
 
+// advapi finds a procedure of advapi32.dll. Package syscall uses this DLL itself and registers the name as a system
+// DLL, so NewLazyDLL loads it from the System32 directory only, never from the program's or the current directory.
 func advapi(name string) *syscall.LazyProc { return syscall.NewLazyDLL("advapi32.dll").NewProc(name) }
 
 func (credManager) Set(_ context.Context, service, account, value string) error {

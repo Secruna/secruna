@@ -96,8 +96,9 @@ ordinal of the list entry. Keep the file outside the repository.
 `)
 	fmt.Fprintf(&b, "- Date: %s (UTC)\n", now.UTC().Format("2006-01-02"))
 	if hist != nil {
-		fmt.Fprintf(&b, "- Revisions: %s, %s, first %s, last %s\n- HEAD: %s\n", cell(rev), plural(len(hist.commits), "commit"),
-			hist.commits[0].hash, hist.commits[len(hist.commits)-1].hash, hist.head)
+		fmt.Fprintf(&b, "- Revisions: %s, %s, the tips and all their ancestors back to the roots\n- Roots (%d): %s\n- Tips (%d): %s\n- HEAD: %s\n",
+			cell(rev), plural(len(hist.commits), "commit"), len(hist.roots), strings.Join(hist.roots, ", "),
+			len(hist.tips), strings.Join(hist.tips, ", "), hist.head)
 	}
 	fmt.Fprintf(&b, "- Result: %s in sections 1 to 6 (%d historical blobs or paths absent from HEAD, %d present in HEAD), %s not assessed, %s listed in section 7\n",
 		plural(t.findings, "finding"), t.historyOnly, t.inHead, plural(t.notAssessed, "section"), plural(t.listed, "file"))

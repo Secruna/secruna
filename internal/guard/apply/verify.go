@@ -99,18 +99,18 @@ func Gaps(checks []Check) []string {
 
 // RegistrationChecks is V11: every Guard element of every plan file is present, with the expected values, in the
 // file the client reads. A file that is absent, unreadable or unparsable, or that a re-merge would change, is
-// "modified" (tamper, guard-runtime §10.4).
+// "modified" (tamper, guard-runtime §10.4), and so is a plan that names no file to check.
 func RegistrationChecks(ctx context.Context, plans []InstallPlan) []Check {
 	var out []Check
 	for _, p := range plans {
 		gap, note := "", "every registration is present"
+		if len(p.Files) == 0 {
+			gap, note = GapModified, "the plan names no file to check"
+		}
 		for _, f := range p.Files {
 			data, err := readLimited(f.Path)
 			if err == nil {
-				var m Merged
-				if m, err = MergeJSON(ctx, f.Path, data, f.Elements, nil); err == nil && !bytes.Equal(m.Data, data) {
-					err = errors.New("a Guard registration is missing or changed")
-				}
+				err = registered(ctx, f, data)
 			}
 			if err != nil {
 				gap, note = GapModified, f.Path+": "+errText(err)
@@ -121,6 +121,43 @@ func RegistrationChecks(ctx context.Context, plans []InstallPlan) []Check {
 	}
 	sortChecks(out)
 	return out
+}
+
+// registered returns nil when data, the file of plan f as read, holds everything the plan writes there: a re-merge
+// of a JSON or TOML file changes nothing, a rules file is byte-identical. An unknown strategy is an error.
+func registered(ctx context.Context, f FilePlan, data []byte) error {
+	var want []byte
+	switch {
+	case f.Strategy == "owned_file" && f.Format == "starlark":
+		if len(f.Data) == 0 {
+			return errors.New("the plan names no rules to check")
+		}
+		want = f.Data
+	case f.Strategy == "merge_toml":
+		if len(f.TOML) == 0 {
+			return errors.New("the plan names no table to check")
+		}
+		m, err := MergeTOML(ctx, f.Path, data, f.TOML)
+		if err != nil {
+			return err
+		}
+		if len(m.Conflicts) > 0 {
+			return errors.New("a Guard setting is missing or changed")
+		}
+		want = m.Data
+	case f.Strategy == "merge_json" || f.Strategy == "owned_file":
+		m, err := MergeJSON(ctx, f.Path, data, f.Elements, nil)
+		if err != nil {
+			return err
+		}
+		want = m.Data
+	default:
+		return errors.New("unsupported file strategy")
+	}
+	if !bytes.Equal(want, data) {
+		return errors.New("a Guard registration is missing or changed")
+	}
+	return nil
 }
 
 // cursorChecks are V5 and V6: informational only, every Cursor hook runs and deny wins (cursor notes §1.2).

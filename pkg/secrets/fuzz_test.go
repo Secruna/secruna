@@ -287,7 +287,7 @@ type keyNameCase struct{ value, key string }
 
 // keyNameCases returns values whose detection depends on the key name.
 func keyNameCases() []keyNameCase {
-	run := "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X"
+	run := run33()
 	return []keyNameCase{
 		{run, "signing_key"},
 		{run, "password"},

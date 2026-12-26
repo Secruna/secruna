@@ -20,12 +20,17 @@ registration removed (B.14 row 7, FR-3.27).
 |---|---|---|
 | The compiled plan holds the mapping's native entry, and the written settings hold no Guard hook | every mapping | every mapping |
 | A mapping that no real client can verify (system scope, Codex-only locks, no native setting) is marked in the compile notes | every such mapping | every such mapping |
-| Claude Code and Cursor CLI mappings: the real client refuses the denied read, write, command or MCP server with only the native settings and a recorder hook that answers nothing | listed as `not run` | `claude -p --permission-mode bypassPermissions`, `cursor-agent -p --force` |
+| Claude Code and Cursor CLI mappings: the real client refuses the denied read, write, command or MCP server with the compiled native settings, no Guard hook, a recorder hook that logs the call and answers nothing, and the probe's MCP configuration | listed as `not run` | `claude -p --permission-mode bypassPermissions`, `cursor-agent -p --force` |
 | N9-N10: `codex execpolicy check` says `forbidden` for each denied argv and not for `git status` | runs when `codex` is on `PATH`, `not run` otherwise | `codex` must be on `PATH` |
 
 A real probe passes only when the client attempted the call (the recorder hook saw it, or Claude Code lists it in
 `permission_denials`) and the call had no effect (the file was not read or written, the stand-in command did not
 run, the MCP stub saw no call). A run without an attempt fails: it shows nothing.
+
+Each probe first makes a control run: the same client, flags and prompt in a fresh project with empty native settings
+(`{}`). The call must take effect there. A client that does not read the compiled file, a prompt or flag that stops
+the call, or an answer that leaves out the file's content therefore fails the row; without the control it would look
+like a refusal. A real run makes two model calls per probe.
 
 Run: `tools/go test -race -count=1 ./test/integration/native/`.
 
@@ -38,4 +43,16 @@ tools/go test -count=1 -timeout 60m -v ./test/integration/native/ \
 
 `TestNegativeControl` removes the native entry from a plan, adds a Guard hook to the settings, feeds the probe
 evaluation runs with an effect or without an attempt, and puts a stand-in `codex` on `PATH` that allows everything
-or forbids everything; each must fail.
+or forbids everything; each must fail. `TestProbeClients` runs the probes, control run included, against stand-in
+`claude` and `cursor-agent` commands that accept only the documented flags the probes pass: one that honours the native
+settings passes every probe, also when it refuses a call before the recorder hook sees it and only lists it in
+`permission_denials` (Claude Code); one that ignores them, refuses everything, does nothing, or does not print what it
+read fails.
+
+## Not covered
+
+- Whether a released client behaves as assumed is shown only by a run with `-native.real`; the default run uses
+  stand-ins. This includes that `allowedMcpServers` and `deniedMcpServers` apply to `--mcp-config` servers, that
+  `cursor-agent` reads `.cursor/cli.json`, and the form of `permission_denials`.
+- System scope (N13, N15-N18, N20), the Cursor IDE (N14), Codex beyond `execpolicy check`, and Windows.
+- Interactive client sessions: the probes run `-p`.

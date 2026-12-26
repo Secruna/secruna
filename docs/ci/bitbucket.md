@@ -31,6 +31,7 @@ definitions:
             mkdir -p secruna-reports
             work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
             trap 'rm -rf "$work"' 0
+            baseline=.secruna/baseline.json
             set --
             if [ "${BITBUCKET_PR_ID+x}" = x ]; then
               base=${BITBUCKET_PR_DESTINATION_COMMIT:-}
@@ -43,8 +44,10 @@ definitions:
                 { echo 'Bitbucket: PR destination commit not found' >&2; exit 2; }
               git merge-base --is-ancestor "$base" "refs/remotes/origin/$branch" ||
                 { echo 'Bitbucket: PR destination commit is not on the destination branch' >&2; exit 2; }
-              secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
+              secruna-pr-base "$base" "$work/base" "$baseline" || exit 2
               set -- --pr-base-dir "$work/base"
+            elif [ -e "$baseline" ]; then
+              set -- --baseline "$baseline"
             fi
             secruna scan . --scope repo "$@" --output md=secruna-reports/scan.md \
               --output json=secruna-reports/scan.json --output sarif=secruna-reports/scan.sarif

@@ -7,8 +7,46 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// TestCwdBoundaries: a read in an initial directory outside the roots is
+// unknown, and an indexed or optioned pushd or popd leaves the directory and
+// the stack unresolved.
+func TestCwdBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cwd, cmd string
+		class    Class
+	}{
+		{"/etc", "ls", ClassUnknown},
+		{"/etc", "grep -r foo", ClassUnknown},
+		{"/work/repo/excluded", "ls", ClassUnknown},
+		{"/work/repo", "ls", ClassRead},
+		{"/etc", "git push", ClassPublish},
+		{"/work/repo", "pushd src && pushd +1 && ls", ClassUnknown},
+		{"/work/repo", "pushd src && pushd -1 && ls", ClassUnknown},
+		{"/work/repo", "pushd src && popd +1 && ls", ClassUnknown},
+		{"/work/repo", "pushd src && popd -1 && ls", ClassUnknown},
+		{"/work/repo", "pushd src && pushd lib && popd +1 && popd && ls", ClassUnknown},
+	} {
+		t.Run(tc.cwd+"/"+tc.cmd, func(t *testing.T) {
+			sc := testScopes()["SA"]
+			sc.Cwd, sc.Exclude = tc.cwd, []string{"/work/repo/excluded"}
+			got := Classify(tc.cmd, sc, nil)
+			if got.Class != tc.class {
+				t.Errorf("class = %s; want %s", got.Class, tc.class)
+			}
+			if strings.Contains(tc.cmd, "pushd src") {
+				last := got.Segments[len(got.Segments)-1]
+				if last.Cwd != "" || last.Class != ClassUnknown {
+					t.Errorf("last segment = %+v; want unresolved cwd and unknown", last)
+				}
+			}
+		})
+	}
+}
 
 // TestCwdTracking: the working directory each segment runs in
 // (guard-classification §4.2 step 4). An empty directory is unresolved.

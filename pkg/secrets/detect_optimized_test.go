@@ -48,6 +48,9 @@ func originalScan(tab *table, text string, from int, keyed, overlap bool) []span
 				next = e
 				if !overlap || e > lastEnd {
 					ns, ne, ok := p.accept(text, s, e)
+					if !overlap && ok && ns < from && e > from && strings.Trim(text[ns:from], "=") == "" {
+						ns, ne, ok = p.accept(text, from, e) // the key name ends in a separator
+					}
 					if ok && ns >= from {
 						out = append(out, span{idx: i, start: ns, end: ne})
 					} else if ok && e > from {

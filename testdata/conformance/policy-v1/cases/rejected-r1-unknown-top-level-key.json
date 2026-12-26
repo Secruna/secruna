@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/rejected/r1-unknown-top-level-key.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E002"
+  ],
+  "decisions": {}
+}

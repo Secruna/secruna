@@ -49,7 +49,9 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 			"mode, hook state, last decision and capability gaps, exceptions, pause, tamper findings and the log line.\n" +
 			"--json prints secruna.guard-status/v1. Exits 1 when an installed client is not ok or its recorded\n" +
 			"verification failed, a tamper finding is open, or a part of the state cannot be read. A verification that\n" +
-			"did not run is shown and does not change the exit code. --limits prints Guard's stated limits and nothing else.",
+			"did not run is shown and does not change the exit code. --limits prints Guard's stated limits and nothing else.\n" +
+			"On a device enrolled with the scheduled sync, it also runs launchctl, systemctl or schtasks to ask the\n" +
+			"operating system whether the sync job is loaded; exits 1 when it is not.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if limits {

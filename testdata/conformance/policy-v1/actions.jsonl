@@ -1,0 +1,4 @@
+{"provenance": {"origin": "docs/examples/policy/11-user-exceptions.yaml: the action its exception covers, one it does not cover and one after it expired", "date": "2026-12-25", "reviewed_for_client_names": true, "reviewed_for_confidential_content": true}}
+{"id": "E11-R01", "origin": "new", "action": {"shell": "npm publish --dry-run"}, "session": "interactive", "client": "claude-code", "at": "2026-11-24T10:00", "teams": [], "repo": ""}
+{"id": "E11-R02", "origin": "new", "action": {"shell": "npm publish"}, "session": "interactive", "client": "claude-code", "at": "2026-11-24T10:00", "teams": [], "repo": ""}
+{"id": "E11-R03", "origin": "new", "action": {"shell": "npm publish --dry-run"}, "session": "interactive", "client": "claude-code", "at": "2026-11-30T10:00", "teams": [], "repo": ""}

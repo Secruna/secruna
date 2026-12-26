@@ -18,8 +18,8 @@
 //
 // Redaction (point R2, guard-runtime §7): the constructors take the description of a tool
 // call before redaction and redact it with the log form of pkg/secrets. Summary is cut to
-// MaxSummary (512) characters and Args to 4,096; paths, hosts, cwd, repo.remote and reasons are
-// redacted too.
+// MaxSummary (512) characters and Args to 4,096 bytes; paths, hosts, cwd, repo.remote and
+// reasons are redacted too.
 //
 // # Stated limits
 //

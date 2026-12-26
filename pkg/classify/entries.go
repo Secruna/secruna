@@ -21,7 +21,7 @@ type EntryMatch struct {
 	Rule   string
 	Class  Class    // the class of the entry; ClassUnknown when nothing matched
 	Tags   []string // the tags of the entry, in table order
-	Cwd    string   // the value of the program's cwd_option
+	Cwd    string   // cwd_option value; repeated Git -C values are composed
 	Writes []string // the values of the write options present
 }
 
@@ -194,7 +194,9 @@ func splitOption(ws []string, takesValue func(string) bool) (option, int) {
 }
 
 // globals consumes the global options before the sub-command. It returns
-// the number of words consumed and the value of cwd_option.
+// the number of words consumed and the effective cwd_option path. Git -C
+// composes relative values; absolute values reset it and empty values do
+// nothing. Keep dot components: cleaning them could change symlink traversal.
 func (c *cmdline) globals(args []string) (n int, cwd string) {
 	g := c.base.GlobalOptions
 	for n < len(args) && c.isOption(args[n]) {
@@ -203,7 +205,12 @@ func (c *cmdline) globals(args []string) (n int, cwd string) {
 			break
 		}
 		if o.hasValue && o.name == c.base.CwdOption {
-			cwd = o.value
+			switch {
+			case c.base.Program != "git", strings.HasPrefix(o.value, "/"), cwd == "":
+				cwd = o.value
+			case o.value != "":
+				cwd = strings.TrimSuffix(cwd, "/") + "/" + o.value
+			}
 		}
 		n += used
 	}
@@ -471,7 +478,7 @@ func (c *cmdline) holds(e *entryRow, p *parsed) bool {
 		w.OnlyWords != nil && (!allNamed(w.OnlyWords) || !slices.Contains(w.OnlyWords, word0(p.args))),
 		w.NoOption != nil && has(w.NoOption),
 		w.NoWord != nil && listed(p.rest, w.NoWord),
-		w.AllOptionsIn != nil && !allNamed(w.AllOptionsIn),
+		w.AllOptionsIn != nil && (len(p.args) > 0 || !allNamed(w.AllOptionsIn)),
 		w.RequireOptionOrSub != nil && !listed(p.sub[:min(1, len(p.sub))], slices.Concat(w.RequireOptionOrSub, c.frozen)) &&
 			!slices.ContainsFunc(p.opts, named(w.RequireOptionOrSub, c.frozen)):
 		return false

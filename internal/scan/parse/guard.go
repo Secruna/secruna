@@ -15,6 +15,10 @@ import (
 // ends in a diagnostic and an unparsed file, never in a partial model. A
 // parser panic is recovered; a stack overflow from unbounded recursion is
 // fatal and cannot be, so the parsers' own depth limits must prevent it.
+//
+// The scan engine calls SetMemoryLimit only. It does not run its parsers
+// through Guard or count nodes with UnitBudget yet: there, the wall-time limit
+// is the context deadline that the parsers check themselves.
 
 // SetMemoryLimit sets the soft memory limit of the process to
 // MemoryLimitBytes (§3.2). The scan calls it once, at its start; the setting

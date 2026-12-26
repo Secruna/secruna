@@ -46,7 +46,9 @@ func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build,
 		Short: "Check Guard's installs and run a live round trip of each registered hook",
 		Long: "Checks the registered binary, the hook registrations in each client file, the client version, managed settings,\n" +
 			"the policy and the event log, and runs each registered hook command with a self-test payload (an answer for a\n" +
-			"fixed synthetic action, nothing logged) and with an injected internal error. Exits 1 when any check fails.",
+			"fixed synthetic action, nothing logged) and with an injected internal error. Exits 1 when any check fails.\n" +
+			"On a device enrolled with the scheduled sync, it also runs launchctl, systemctl or schtasks to ask the\n" +
+			"operating system whether the sync job is loaded.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			home := secrunaHome()

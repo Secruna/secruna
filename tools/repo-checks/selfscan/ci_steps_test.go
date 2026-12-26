@@ -17,6 +17,7 @@ import (
 
 // Names of the steps of the CI job self-scan that the tests below execute.
 const (
+	stepGuard    = "The scan configuration is not widened (two exclusions, suppressions expire)"
 	stepLabel    = "A pull request that changes a suppression needs the label gate-change-reviewed"
 	stepRepo     = "Scan the repository; no finding at low or above, no SCN-6xx at all"
 	stepNegative = "Negative control, an agent step on pull_request_target must fail the scan"
@@ -205,40 +206,94 @@ func TestSelfScanStepsWithCLI(t *testing.T) {
 	}
 }
 
+// fakeGo stands in for the go command: it records its arguments, prints
+// FAKE_GO_OUT and exits with FAKE_GO_EXIT.
+const fakeGo = "#!/bin/sh\necho \"$@\" > \"$FAKE_GO_LOG\"\nprintf '%s\\n' \"$FAKE_GO_OUT\"\nexit \"$FAKE_GO_EXIT\"\n"
+
+// TestGuardStep: the step that runs TestRepositoryConfig passes only when
+// that test ran and passed. go test exits 0 when -run matches no test and
+// when the test is skipped, so the exit code alone would let the guard be
+// deleted, renamed or skipped.
+func TestGuardStep(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, goOut, goExit string
+		want                int
+	}{
+		{name: "passed", goOut: "--- PASS: TestRepositoryConfig (0.00s)", goExit: "0", want: 0},
+		{name: "failed", goOut: "--- FAIL: TestRepositoryConfig (0.00s)", goExit: "1", want: 1},
+		{name: "deleted or renamed", goOut: "testing: warning: no tests to run", goExit: "0", want: 1},
+		{name: "skipped", goOut: "--- SKIP: TestRepositoryConfig (0.00s)", goExit: "0", want: 1},
+		{name: "another test passed", goOut: "--- PASS: TestRepositoryConfigOther (0.00s)", goExit: "0", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			bin := t.TempDir()
+			log := filepath.Join(bin, "go.log")
+			writeExec(t, filepath.Join(bin, "go"), fakeGo)
+
+			out, code := runStep(t, selfScanStep(t, stepGuard), t.TempDir(),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNNER_TEMP="+bin,
+				"FAKE_GO_LOG="+log, "FAKE_GO_OUT="+tc.goOut, "FAKE_GO_EXIT="+tc.goExit)
+			if code != tc.want {
+				t.Errorf("exit %d, want %d\n%s", code, tc.want, out)
+			}
+			if !strings.Contains(out, tc.goOut) {
+				t.Errorf("the log lacks the output of go test\n%s", out)
+			}
+
+			args, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(args), "-run ^TestRepositoryConfig$ ./tools/repo-checks/selfscan") {
+				t.Errorf("guard arguments = %q", args)
+			}
+		})
+	}
+}
+
 // TestLabelStep executes the label step on a throw-away repository with two
 // commits. A fake go stands in for the parsed-file gate
 // (TestUnlabelledConfigHasNoSuppression, whose decision TestHasSuppression
 // covers): the step must run it for every change of .secruna/scan.yaml
-// without the label, whatever the YAML style, and fail when it fails.
+// without the label, whatever the YAML style, and fail when it fails or does
+// not run.
 func TestLabelStep(t *testing.T) {
 	t.Parallel()
 
 	script := selfScanStep(t, stepLabel)
+	const resultLine = "--- PASS: TestUnlabelledConfigHasNoSuppression (0.00s)"
 	const flow = "{schema: secruna.scan-config/v1, suppress: [{rule: SCN-601, path: a.yml, reason: a reason long enough, expires: 2027-01-31}]}\n"
 
 	for _, tc := range []struct {
-		name, second, labelled, goExit string
-		wantRun                        bool
-		want                           int
+		name, second, labelled, goExit, goOut string
+		wantRun                               bool
+		want                                  int
 	}{
 		{name: "unchanged", second: "", labelled: "false", goExit: "1", want: 0},
 		{name: "labelled", second: flow, labelled: "true", goExit: "1", want: 0},
 		{name: "flow-style suppression, unlabelled", second: flow, labelled: "false", goExit: "1", wantRun: true, want: 1},
 		{name: "label state unknown", second: flow, labelled: "", goExit: "1", wantRun: true, want: 1},
-		{name: "change without suppression", second: header + allowedWalk, labelled: "false", goExit: "0", wantRun: true, want: 0},
+		{name: "change without suppression", second: header + allowedWalk, labelled: "false", goExit: "0", goOut: resultLine, wantRun: true, want: 0},
+		{name: "gate deleted or renamed", second: flow, labelled: "false", goExit: "0", goOut: "testing: warning: no tests to run", wantRun: true, want: 1},
+		{name: "gate skipped", second: flow, labelled: "false", goExit: "0", goOut: "--- SKIP: TestUnlabelledConfigHasNoSuppression (0.00s)", wantRun: true, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			root, bin := t.TempDir(), t.TempDir()
 			log := filepath.Join(bin, "go.log")
-			writeExec(t, filepath.Join(bin, "go"), "#!/bin/sh\necho \"$@\" > \"$FAKE_GO_LOG\"\nexit \"$FAKE_GO_EXIT\"\n")
+			writeExec(t, filepath.Join(bin, "go"), fakeGo)
 			env := []string{
 				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + bin,
 				"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 				"GIT_AUTHOR_NAME=Alice", "GIT_AUTHOR_EMAIL=alice@example.com",
 				"GIT_COMMITTER_NAME=Alice", "GIT_COMMITTER_EMAIL=alice@example.com",
 				"LABELLED=" + tc.labelled, "FAKE_GO_LOG=" + log, "FAKE_GO_EXIT=" + tc.goExit,
+				"FAKE_GO_OUT=" + tc.goOut, "RUNNER_TEMP=" + bin,
 			}
 
 			writeIntegrationFile(t, root, ".secruna/scan.yaml", header)

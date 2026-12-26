@@ -182,6 +182,83 @@ func TestShellTaskfile(t *testing.T) {
 	})
 }
 
+// TestShellDevcontainer: the lifecycle commands of a devcontainer.json are
+// shell text as a string, as program and arguments, and as an object of
+// either; other keys are not.
+func TestShellDevcontainer(t *testing.T) {
+	t.Parallel()
+	src := "{\n" +
+		"  // comment\n" +
+		"  \"name\": \"claude --yolo\",\n" +
+		"  \"initializeCommand\": \"make env\",\n" +
+		"  \"onCreateCommand\": [\"claude\", \"-p\", \"set up\"],\n" +
+		"  \"postCreateCommand\": {\n" +
+		"    \"deps\": \"npm ci && npm run build\",\n" +
+		"    \"agent\": [\"claude\", \"--version\"]\n" +
+		"  },\n" +
+		"  \"postStartCommand\": [\"x\", 1],\n" +
+		"  \"postAttachCommand\": 7,\n" +
+		"}\n"
+	doc, diags := parseShellOK(t, ".devcontainer/devcontainer.json", src)
+	if len(diags) != 1 || diags[0].Code != CodeNonstandardJSON || doc.Fallback {
+		t.Errorf("diagnostics = %+v, fallback = %v, want one nonstandard_json", diags, doc.Fallback)
+	}
+	wantCommands(t, "devcontainer.json", doc, []ShellCommand{
+		{Line: 4, Text: "make env"},
+		{Line: 5, Text: "claude -p 'set up'"},
+		{Line: 7, Text: "npm ci && npm run build"},
+		{Line: 8, Text: "claude --version"},
+	})
+}
+
+// TestShellCompose: entrypoint and command of every service are commands, as
+// a string or as words. They are joined only when one cannot stand alone: a
+// command of flags, or an entrypoint that ends in a flag (sh -c). A line
+// break outside quotes separates words, $$ is $.
+func TestShellCompose(t *testing.T) {
+	t.Parallel()
+	src := "services:\n" +
+		"  a:\n" +
+		"    image: node:22\n" +
+		"    command: claude -p review\n" +
+		"  b:\n" +
+		"    entrypoint: [claude]\n" +
+		"    command: [\"--model\", \"opus\"]\n" +
+		"  c:\n" +
+		"    entrypoint: [\"/bin/sh\", \"-c\"]\n" +
+		"    command:\n" +
+		"      - claude -p $$TASK\n" +
+		"  d:\n" +
+		"    entrypoint: /init.sh\n" +
+		"    command: |\n" +
+		"      claude\n" +
+		"        --verbose\n" +
+		"  e:\n" +
+		"    command: |\n" +
+		"      sh -c \"npm ci\n" +
+		"      npm test\"\n" +
+		"  f:\n" +
+		"    command: [sleep, 60]\n" +
+		"  g:\n" +
+		"    command:\n" +
+		"x-note: claude --yolo\n"
+	for _, name := range []string{"compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.dev.yaml"} {
+		doc, diags := parseShellOK(t, name, src)
+		if len(diags) != 0 || doc.Fallback {
+			t.Errorf("%s: diagnostics = %+v, fallback = %v, want none", name, diags, doc.Fallback)
+		}
+		wantCommands(t, name, doc, []ShellCommand{
+			{Line: 4, Text: "claude -p review"},
+			{Line: 6, Text: "claude --model opus"},
+			{Line: 9, Text: "/bin/sh -c 'claude -p $TASK'"},
+			{Line: 13, Text: "/init.sh"},
+			{Line: 15, Text: "claude\\\n  --verbose"},
+			{Line: 19, Text: "sh -c \"npm ci\nnpm test\""},
+			{Line: 22, Text: "sleep 60"},
+		})
+	}
+}
+
 // TestShellScriptFile: commands inside functions, loops and conditions are
 // reported with their own lines; compound commands themselves are not.
 func TestShellScriptFile(t *testing.T) {
@@ -653,7 +730,7 @@ func TestShellParserBombs(t *testing.T) {
 
 // shellPaths returns the file kinds FuzzShell selects from.
 func shellPaths() []string {
-	return []string{"x.sh", ".profile", "Makefile", "justfile", "Dockerfile", "package.json", "Taskfile.yml"}
+	return []string{"x.sh", ".profile", "Makefile", "justfile", "Dockerfile", "package.json", "Taskfile.yml", "devcontainer.json", "compose.yml"}
 }
 
 // fileLines counts the lines of s as lineEnd does, after the BOM.
@@ -674,6 +751,7 @@ func FuzzShell(f *testing.F) {
 	for _, s := range []string{
 		"echo hi\n", "a:\n\techo $$x \\\n\t y\n", "RUN a \\\n # c\n b\n", "cat <<EOF\nx\nEOF\n",
 		"if x; then\n", "{\"scripts\":{\"a\":\"b | c\"}}", "tasks:\n  a:\n    cmds:\n      - |\n        x\n",
+		"{\"postCreateCommand\":{\"a\":[\"b\",\"c d\"]}}", "services:\n  a:\n    entrypoint: [sh, -c]\n    command: |\n      x 'y\n      z\n",
 		"r:\n    echo {{a}}\n", "f() { $(( 1 + (2) )); }", "\xEF\xBB\xBFx=(1)\r\ny\rz",
 		"RUN <<A <<-B\nx\nA\n\ty\n\tB\nRUN\n", "a:\nifdef X\n\tb\nendif\ndefine D\n\tc\nendef\n.RECIPEPREFIX=>\nd: ; e\n>f\n",
 		"[script]\nr:\n  if x; then\n  y\n  fi\n",

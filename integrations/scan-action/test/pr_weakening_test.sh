@@ -155,6 +155,43 @@ check "head baseline: the last step exits 1" [ "$(step 'Fail on findings')" = 1 
 check "head baseline: SCN-701 is reported" has_rule findings SCN-701
 check "head baseline: SCN-710 names the baseline" rule_at SCN-710 .secruna/baseline.json
 
+# 1d. The head adds the hook and a scan.yaml that hides it without suppress:, through the rule
+# selection or the walk. The push run is the control: there the file applies and hides the hook. On
+# the pull request it is not read: the hook is reported and SCN-710 names the file.
+weaken() { # weaken NAME YAML
+	make_repo "pr-$1"
+	base_commit
+	put "$repo/.claude/settings.json" "$hook"
+	put "$repo/.secruna/scan.yaml" "schema: secruna.scan-config/v1
+$2"
+	commit head
+	run "push-$1" push ""
+	check "head $1, push: the last step exits 0" [ "$(step 'Fail on findings')" = 0 ]
+	check "head $1, push: SCN-701 is hidden" no_rule findings SCN-701
+	run "pr-$1" pull_request "$base"
+	check "head $1: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
+	check "head $1: SCN-701 is reported" rule_at SCN-701 .claude/settings.json
+	check "head $1: SCN-101 is reported" rule_at SCN-101 .claude/settings.json
+	check "head $1: SCN-710 names .secruna/scan.yaml" rule_at SCN-710 .secruna/scan.yaml
+}
+weaken rules.exclude 'rules:
+  exclude: [SCN-701, SCN-101]'
+weaken rules.include 'rules:
+  include: [SCN-601]'
+weaken walk.exclude_paths "walk:
+  exclude_paths: ['.claude/**']"
+
+# 1e. rules.min_severity: critical in the head would hide SCN-710 (high) itself: it is not read either.
+make_repo pr-min-severity
+base_commit
+put "$repo/.secruna/scan.yaml" "schema: secruna.scan-config/v1
+rules:
+  min_severity: critical"
+commit head
+run pr-min-severity pull_request "$base"
+check "head min_severity: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
+check "head min_severity: SCN-710 names .secruna/scan.yaml" rule_at SCN-710 .secruna/scan.yaml
+
 # 2. The suppression is already on the base branch: it is honoured and listed with its reason.
 make_repo pr-base-suppression
 put "$repo/.secruna/scan.yaml" "$suppress"

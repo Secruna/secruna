@@ -415,9 +415,17 @@ func TestReadPreviousRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An unknown key is allowed, so only the depth can refuse these two.
+	bomb := strings.Repeat("[", 1<<20)
+	nested := func(value string) []byte {
+		return bytes.Replace(valid, []byte(`"findings":`), []byte(`"`+marker+`": `+value+`, "findings":`), 1)
+	}
+
 	tests := map[string][]byte{
 		"empty":           nil,
 		"not json":        []byte(marker),
+		"depth bomb":      nested(bomb + strings.Repeat("]", len(bomb))),
+		"open depth bomb": []byte(bomb),
 		"baseline file":   []byte(`{"schema":"secruna.baseline/v1","tool_version":"` + marker + `","rules_version":"2026.11","entries":[]}`),
 		"wrong schema":    bytes.Replace(valid, []byte(`"secruna.scan/v1"`), []byte(`"`+marker+`"`), 1),
 		"too large":       append(bytes.Repeat([]byte(" "), baseline.MaxPreviousBytes), valid...),
@@ -441,5 +449,126 @@ func TestReadPreviousRefuses(t *testing.T) {
 		if strings.Contains(err.Error(), marker) {
 			t.Errorf("%s: error quotes the file: %v", name, err)
 		}
+	}
+}
+
+// TestReadPreviousSize: a result of exactly MaxPreviousBytes is read, and one
+// byte more is refused as too large, not as a mismatch with the schema.
+func TestReadPreviousSize(t *testing.T) {
+	t.Parallel()
+
+	valid, err := os.ReadFile(todayFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	full := append(slices.Clone(valid), bytes.Repeat([]byte(" "), baseline.MaxPreviousBytes-len(valid))...)
+	if _, err := baseline.ReadPrevious(bytes.NewReader(full)); err != nil {
+		t.Errorf("result of MaxPreviousBytes: %v", err)
+	}
+
+	_, err = baseline.ReadPrevious(bytes.NewReader(append(full, ' ')))
+	if err == nil || err.Error() != "compare_invalid: the previous result is too large" {
+		t.Errorf("result over MaxPreviousBytes: err = %v, want too large", err)
+	}
+}
+
+// TestMismatches: a previous result of another rules version, scope or unit
+// set is named, one text each; an equal one, whatever the unit order, is not.
+// The texts never quote the previous file, and a member that does not decode
+// is a mismatch.
+func TestMismatches(t *testing.T) {
+	t.Parallel()
+
+	const (
+		rulesText = "the previous result has another rules version: findings can be new or gone because the rules changed"
+		scopeText = "the previous result has another --scope"
+	)
+
+	same := baseline.Coverage{RulesVersion: "2026.11", Scope: "repo", Units: []string{unitApp, unitOther}}
+	units := json.RawMessage(`[{"id":"` + unitOther + `","kind":"repository"},{"id":"` + unitApp + `","kind":"repository"}]`)
+
+	tests := map[string]struct {
+		tool, run string
+		units     json.RawMessage
+		cur       baseline.Coverage
+		want      []string
+	}{
+		"same":                  {`{"rules_version":"2026.11"}`, `{"scope":"repo"}`, units, same, nil},
+		"another rules version": {`{"rules_version":"2026.10"}`, `{"scope":"repo"}`, units, same, []string{rulesText}},
+		"another scope":         {`{"rules_version":"2026.11"}`, `{"scope":"all"}`, units, same, []string{scopeText}},
+		"another unit set": {
+			`{"rules_version":"2026.11"}`, `{"scope":"repo"}`, units,
+			baseline.Coverage{RulesVersion: "2026.11", Scope: "repo", Units: []string{unitApp, "github.com/acme/a", "github.com/acme/b"}},
+			[]string{"the previous result has another set of units: 1 of its units not scanned now, 2 scanned now not in it"},
+		},
+		"nothing decodes": {
+			`1`, `1`, json.RawMessage(`1`), same,
+			[]string{rulesText, scopeText, "the previous result has another set of units: 0 of its units not scanned now, 2 scanned now not in it"},
+		},
+	}
+
+	for name, tc := range tests {
+		prev := schema.Result{Tool: json.RawMessage(tc.tool), Run: json.RawMessage(tc.run), Units: tc.units}
+		if diff := cmp.Diff(tc.want, baseline.Mismatches(prev, tc.cur)); diff != "" {
+			t.Errorf("%s: mismatches (-want +got):\n%s", name, diff)
+		}
+	}
+}
+
+// addPreviousSeeds extends the scheduled FuzzRead target with previous
+// results of --compare: a valid one with a single finding, cut from the
+// fixture because a large seed slows every reader's fuzzing, and refused ones.
+func addPreviousSeeds(f *testing.F) {
+	f.Helper()
+
+	data, err := os.ReadFile(lastFile)
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	var res schema.Result
+	if err := json.Unmarshal(data, &res); err != nil {
+		f.Fatal(err)
+	}
+
+	res.Findings, res.Suppressed, res.Diagnostics, res.NotAssessed = res.Findings[:1], []schema.Suppressed{}, []schema.Diagnostic{}, []schema.NotAssessed{}
+	res.Inventory = json.RawMessage(`{"clients":[],"mcp_servers":[],"workflows":[]}`)
+
+	seed, err := json.Marshal(res)
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	if _, err := baseline.ReadPrevious(bytes.NewReader(seed)); err != nil {
+		f.Fatalf("the seed is refused: %v", err)
+	}
+
+	f.Add(seed)
+	f.Add([]byte(`{"schema":"secruna.scan/v1"}`))
+	f.Add([]byte(strings.Repeat("[", 20000)))
+}
+
+// checkPreviousInput: ReadPrevious never panics, every refusal is a
+// *PreviousError with exit code 2, and an accepted result compared with its
+// own findings has nothing new, fixed or not assessed.
+func checkPreviousInput(t *testing.T, data []byte) {
+	t.Helper()
+
+	res, err := baseline.ReadPrevious(bytes.NewReader(data))
+	if err != nil {
+		var pe *baseline.PreviousError
+		if !errors.As(err, &pe) || pe.ExitCode() != 2 {
+			t.Fatalf("err = %v, want *baseline.PreviousError with exit 2", err)
+		}
+
+		return
+	}
+
+	_ = baseline.Mismatches(res, baseline.Coverage{})
+
+	c := baseline.Compare(res, lastFile, baseline.Current{Reported: res.Findings})
+	if len(c.New) != 0 || len(c.Fixed) != 0 || len(c.NotAssessed) != 0 {
+		t.Fatalf("compared with itself: %d new, %d fixed, %d not assessed", len(c.New), len(c.Fixed), len(c.NotAssessed))
 	}
 }

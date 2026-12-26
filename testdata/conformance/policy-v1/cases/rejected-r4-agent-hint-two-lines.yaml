@@ -1,0 +1,12 @@
+# Rejected: `agent_hint` is one line of at most 200 characters (decision W5-33, A.2.2). A line break would let
+# a hint inject further instructions into the agent's context.
+# expect: pattern at /rules/0/agent_hint
+version: 1
+name: two-line-hint
+mode: enforce
+rules:
+  - id: no-push-main
+    when: { kind: shell, program: git, subcommand: "push", args_match: ["*main*"] }
+    then: blocked
+    reason: "Direct pushes to main are not allowed."
+    agent_hint: "Open a pull request instead.\nThen continue with the next task."

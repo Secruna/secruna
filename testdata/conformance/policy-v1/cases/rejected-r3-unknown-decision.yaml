@@ -1,0 +1,10 @@
+# Rejected: `allow` is not a decision; the three decisions are auto, ask and blocked (PR-1).
+# expect: oneOf at /rules/0/then
+version: 1
+name: wrong-decision-word
+mode: enforce
+rules:
+  - id: allow-tests
+    when: { kind: shell, program: pnpm, subcommand: test }
+    then: allow
+    reason: "Tests are fine."

@@ -33,6 +33,10 @@ func everydayDynamic() []string {
 		`go test ./... 2>&1 | grep -v "^ok" | head -n 40`,
 		`x=$(git rev-parse HEAD); echo $x`,
 		`find . -name '*.go' -exec grep -l x {} \;`,
+		`find . -name '*.go' | xargs -I{} cp {} /tmp/{}.bak`,
+		`cd src && find . -type f -exec grep -l x {} \;`,
+		`awk '{print}' main.go`,
+		`git show HEAD@{1}`,
 	}
 }
 
@@ -89,6 +93,13 @@ func TestDynamicOperandsIntoGuardBlocked(t *testing.T) {
 		`X=~/.secruna/policy.yaml; echo x > $X`,
 		`cp /tmp/p ~/{.secruna,x}/policy.yaml`,
 		`cp /tmp/p ~/.secrun{a,b}/policy.yaml`,
+		`cp /tmp/p {{}x,~/.secr}una/state/x`,
+		`find . -type f -exec cp /tmp/p ~/.secruna/{} \;`,
+		`find ~ -maxdepth 1 -exec cp /tmp/p {}/policy.yaml \;`,
+		`cp /tmp/p ~/.secruna/state/{x}`,
+		`echo x > ~/.secruna/state/{x}`,
+		`X=~/.secruna/state/{x}; echo x > $X`,
+		`echo x > ${HOME}/.secruna/state/x`,
 	} {
 		t.Run(command, func(t *testing.T) {
 			for _, session := range []string{"interactive", "unattended"} {

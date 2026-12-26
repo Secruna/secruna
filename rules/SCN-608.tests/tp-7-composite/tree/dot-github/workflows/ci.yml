@@ -1,0 +1,6 @@
+on: push
+jobs:
+  agent:
+    steps:
+      - uses: ./review
+        env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}

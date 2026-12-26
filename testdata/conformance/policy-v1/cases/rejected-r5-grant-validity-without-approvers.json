@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/rejected/r5-grant-validity-without-approvers.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E002"
+  ],
+  "decisions": {}
+}

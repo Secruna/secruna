@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/rejected/r4-agent-hint-two-lines.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E002"
+  ],
+  "decisions": {}
+}

@@ -24,16 +24,22 @@ import (
 // of the tree apart.
 var knownRequests = regexp.MustCompile(`^(GET /orgs/acme/repos|POST /graphql|GET /repos/acme/[^/]+/(git/trees/[^/]+|contents/(.+)|actions/permissions/workflow))$`)
 
+// copilotRecord is the record that organisation mode lists for a repository
+// unit. The tests state its text here, once, and not through the constant of
+// the package: users read it, so a change of it has to fail a test.
+func copilotRecord(unit string) schema.NotAssessed {
+	return schema.NotAssessed{
+		RuleID: "SCN-404", Unit: unit, Reason: "unsupported_in_mode",
+		Detail: "MCP configuration of the Copilot cloud agent in the repository settings",
+	}
+}
+
 // copilotRecords counts the SCN-404 records of the repository settings in a
 // result; every other not_assessed record of SCN-404 is an error.
 func copilotRecords(t *testing.T, unit string, res github.RepoResult) int {
 	t.Helper()
 
-	want := schema.NotAssessed{
-		RuleID: "SCN-404", Unit: unit, Reason: "unsupported_in_mode",
-		Detail: "MCP configuration of the Copilot cloud agent in the repository settings",
-	}
-	n := 0
+	want, n := copilotRecord(unit), 0
 
 	for _, na := range res.NotAssessed {
 		switch {

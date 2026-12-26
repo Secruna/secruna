@@ -125,7 +125,7 @@ func TestTamperControls(t *testing.T) {
 	}
 	// The plumbing: a stand-in binary that always prints an empty status with exit 1.
 	bin := secrunaBinary(t)
-	ti := newTamperInstall(t, bin, baselineEnforce(t))
+	ti := newTamperInstall(t, bin, "claude-code", baselineEnforce(t))
 	stand := filepath.Join(t.TempDir(), "secruna")
 	if err := os.WriteFile(stand, []byte("#!/bin/sh\necho '{\"tamper\":{\"status\":\"ok\",\"findings\":[]}}'\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)

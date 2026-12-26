@@ -1,0 +1,9 @@
+{
+  "source": "docs/examples/policy/rejected/r3-unknown-decision.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E002",
+    "POL-E002"
+  ],
+  "decisions": {}
+}

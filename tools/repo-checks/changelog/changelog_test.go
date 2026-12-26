@@ -73,6 +73,14 @@ func entryExamples() []struct {
 		{"entry after a link definition", "[x]: https://example.com\n- A change.", false},
 		{"entry after a label with prose", "[x]: more than one word\n- A change.", true},
 		{"label with prose between entries", "- A change.\n[x]: more than one word\n- Last change.", true},
+		{"link definition between entries", "- A change.\n[x]: https://example.com\n- Last change.", false},
+		{"fence after a link definition", "- A change.\n[x]: https://example.com\n```\nExample.\n```", false},
+		{"commented entry", "<!--\n- Draft.\n-->", false},
+		{"entry that is only a comment", "- <!-- draft -->", false},
+		{"entry that ends in a comment", "- A change. <!-- note -->", true},
+		{"comment in fence", "```\n<!--\n```\n- A change.", true},
+		{"indented heading", "- A change.\n ## [1.1.5] - 2026-12-05\n- Other change.", false},
+		{"heading with a tab", "- A change.\n##\t[1.1.5] - 2026-12-05\n- Other change.", false},
 	}
 }
 
@@ -147,6 +155,10 @@ func TestFormat(t *testing.T) {
 		"no link of a version":      {"[1.1.0]: https://github.com/acme/tool/releases/tag/v1.1.0\n", "", "link"},
 		"no link of Unreleased":     {"[Unreleased]: https://github.com/acme/tool/compare/v1.2.0...HEAD\n", "", "link"},
 		"leading zero in a version": {"## [1.1.0] - 2026-12-01", "## [1.01.0] - 2026-12-01", "YYYY-MM-DD"},
+		"text after the links":      {"/releases/tag/v1.1.0\n", "/releases/tag/v1.1.0\n\n- Lost.\n", "line 31: text after the first link definition"},
+		"links above a section":     {"## [1.1.0] - 2026-12-01", "[x]: https://example.com\n\n## [1.1.0] - 2026-12-01", "line 23: text after the first link definition"},
+		"commented section":         {"## [1.1.0] - 2026-12-01", "<!--\n## [1.1.0] - 2026-12-01", "line 21: a line starts an HTML comment"},
+		"indented heading":          {"## [1.1.0] - 2026-12-01", "   ## [1.1.0] - 2026-12-01", "line 21: a level-2 heading must start with"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

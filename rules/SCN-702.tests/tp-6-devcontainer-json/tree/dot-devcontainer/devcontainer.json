@@ -1,0 +1,10 @@
+{
+  // The agent runs inside the dev container.
+  "name": "acme-app",
+  "onCreateCommand": "npm ci",
+  // "postStartCommand": "gemini --yolo",
+  "postCreateCommand": {
+    "deps": "npm run build",
+    "agent": ["claude", "--dangerously-skip-permissions", "-p", "set up the workspace"]
+  }
+}

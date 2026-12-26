@@ -19,6 +19,31 @@ const signingWorkflow = "../../release-workflows/.github/workflows/build-sign.ym
 
 func TestReleaseNotesEntries(t *testing.T) {
 	t.Parallel()
+	for _, tc := range entryExamples() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := renderNotes(t, replace(t, "- Fix B.", tc.body))
+			if (err == nil) != tc.valid {
+				t.Fatalf("renderer: %v, %s; want valid=%v", err, out, tc.valid)
+			}
+			if tc.valid && !strings.Contains(out, tc.body) {
+				t.Fatalf("renderer lost section content: %s", out)
+			}
+		})
+	}
+}
+
+// A dated section inside an HTML comment is not a section of the release.
+func TestReleaseNotesRefuseCommentedSection(t *testing.T) {
+	t.Parallel()
+	if out, err := renderNotes(t, replace(t, "## [1.2.0]", "<!--\n## [1.2.0]")); err == nil {
+		t.Fatalf("the renderer succeeded; want a refusal:\n%s", out)
+	}
+}
+
+// renderNotes runs the release-notes step for the tag v1.2.0 and returns its output.
+func renderNotes(t *testing.T, content string) (string, error) {
+	t.Helper()
 	var script string
 	for _, s := range releaseSteps(t) {
 		if s.ID == "release-notes" {
@@ -28,29 +53,18 @@ func TestReleaseNotesEntries(t *testing.T) {
 	if script == "" {
 		t.Fatal("missing release-notes step")
 	}
-	for _, tc := range entryExamples() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "dist", "release"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			content := replace(t, "- Fix B.", tc.body)
-			if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.CommandContext(t.Context(), "bash", "-euo", "pipefail", "-c", script)
-			cmd.Dir = dir
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_REF_NAME=v1.2.0", "RELEASE_MODE=private", "LC_ALL=C"}
-			out, err := cmd.CombinedOutput()
-			if (err == nil) != tc.valid {
-				t.Fatalf("renderer: %v, %s; want valid=%v", err, out, tc.valid)
-			}
-			if tc.valid && !strings.Contains(string(out), tc.body) {
-				t.Fatalf("renderer lost section content: %s", out)
-			}
-		})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "dist", "release"), 0o700); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "-euo", "pipefail", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_REF_NAME=v1.2.0", "RELEASE_MODE=private", "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func TestReleaseRequiresChangelog(t *testing.T) {

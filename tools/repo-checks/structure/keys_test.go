@@ -20,8 +20,8 @@ import (
 )
 
 // Rule SEC-7 (requirement SEC-7 of the design notes, ADR 0012, ADR 0022): a release build embeds no test key
-// under pkg/sign, and no non-test code under pkg/sign imports os or syscall, so no environment variable changes the
-// key set. A test key is a key whose key id carries the marker "test".
+// under pkg/sign, and neither the non-test code under pkg/sign nor a package of the module that it reaches imports os
+// or syscall. A test key is a key whose key id carries the marker "test".
 
 const (
 	sign     = root + "pkg/sign"
@@ -171,6 +171,18 @@ func TestSEC7PkgSignReadsNoEnvironment(t *testing.T) {
 	out := violates(t, "sec7-environment", "SEC-7", sign+" imports os")
 	if !hasLine(out, "SEC-7: "+sign+"/keysets imports syscall") || !hasLine(out, "SEC-7: FAIL, 2 violations: ") {
 		t.Errorf("sec7-environment: want the import of syscall named as well, and 2 violations:\n%s", out)
+	}
+}
+
+// A package of the module that non-test code under pkg/sign reaches, directly or through another package, may not
+// import os or syscall either; a package that only a test of pkg/sign uses may.
+func TestSEC7PkgSignReachesNoEnvironmentReader(t *testing.T) {
+	t.Parallel()
+
+	out := violates(t, "sec7-environment-indirect", "SEC-7",
+		root+"pkg/environment, which pkg/sign reaches, imports os: an environment variable could change the key set")
+	if strings.Count(out, "an environment variable could change the key set") != 1 {
+		t.Errorf("sec7-environment-indirect: want one violation, and none for the package that only a test uses:\n%s", out)
 	}
 }
 

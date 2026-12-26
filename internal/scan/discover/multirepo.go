@@ -74,7 +74,8 @@ type UnitDiagnostic struct {
 type Discovery struct {
 	// Units are de-duplicated by root and sorted by unit id, then root. A
 	// unit with an empty GitDir is a PATH without a work tree that holds
-	// discovery files; it has no git state to read.
+	// discovery files or could not be walked in full. It has no git state to
+	// read: a caller that needs one checks GitDir first.
 	Units []Unit
 	// Diagnostics are in PATH order, then in unit order.
 	Diagnostics []UnitDiagnostic
@@ -112,8 +113,9 @@ func CheckMaxDepth(n int) error {
 // breadth-first to MaxDepth for directories holding .git, skipping the
 // directory names of §2.5 step 4 and never entering a found unit except for
 // its submodules within the depth. A PATH without a work tree that holds a
-// discovery file is one unit local/<basename>; next to work trees, files
-// outside them belong to no unit and are not reported. Units are
+// discovery file is one unit, with the id of a work tree without a remote
+// (local/<basename>, §2.1); next to work trees, files outside them belong to
+// no unit and are not reported. Units are
 // de-duplicated by the real path of the root and sorted by id, then root;
 // repeated ids get the suffixes #2, #3 with duplicate_unit_id. git is never
 // run.
@@ -157,7 +159,9 @@ func Discover(ctx context.Context, paths []string, cfg MultiConfig) (Discovery, 
 }
 
 // searchPath searches one PATH that is not inside a work tree. When it holds
-// no work tree, a discovery file directly under it makes it a unit.
+// no work tree, a discovery file in it makes it a unit, and so does a walk
+// that was stopped or has diagnostics: it cannot show that there is none. The
+// diagnostics of that walk are added to diags.
 func searchPath(ctx context.Context, p string, cfg MultiConfig, diags *[]UnitDiagnostic) ([]Unit, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -181,7 +185,7 @@ func searchPath(ctx context.Context, p string, cfg MultiConfig, diags *[]UnitDia
 			return nil, err
 		}
 	}
-	u := Unit{ID: "local/" + filepath.Base(start), Root: start}
+	u := Unit{ID: localID(start), Root: start} // no GitDir: there is no git state
 	res, err := w.Walk(ctx, u)
 	if err != nil {
 		return nil, err

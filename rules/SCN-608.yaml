@@ -39,6 +39,10 @@ tests:
   - { case: tp-3-step, kind: true_positive, description: Agent step environment }
   - { case: tp-4-pat, kind: true_positive, description: Suspected PAT in github_token }
   - { case: tp-5-inherit, kind: true_positive, description: Local reusable agent inherits secrets }
+  - { case: tp-6-multi-job, kind: true_positive, description: Several agent jobs in two workflows }
+  - { case: tp-7-composite, kind: true_positive, description: Environment of the step that calls a local composite agent action }
+  - { case: tp-8-gh-aw, kind: true_positive, description: Agent step of a gh-aw lock file }
+  - { case: tp-9-malformed, kind: true_positive, description: Readable reference beside an unterminated expression }
   - { case: tn-1-credential, kind: true_negative, description: Model credential input only }
   - { case: tn-2-token, kind: true_negative, description: Workflow token only }
   - { case: tn-3-other-step, kind: true_negative, description: Secret scoped to another step }

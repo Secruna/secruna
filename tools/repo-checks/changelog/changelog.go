@@ -31,6 +31,10 @@ var (
 	versionOnly = regexp.MustCompile(`^` + semver + `$`)
 	released    = regexp.MustCompile(`^## \[(` + semver + `)\] - ([0-9]{4}-[0-9]{2}-[0-9]{2})$`)
 	linkDef     = regexp.MustCompile(`^\[([^\]]+)\]: (\S+)$`)
+	// strayHeading is a level-2 heading in Markdown that the parser would read as text.
+	strayHeading = regexp.MustCompile(`^( {1,3}##([ \t]|$)|##(\t|$))`)
+	// comment starts an HTML comment, whose content the published notes would hide.
+	comment = regexp.MustCompile(`^ {0,3}(-[ \t]+)?<!--`)
 	// Unreleased links to a comparison with HEAD or the initial branch history.
 	unreleasedLink = regexp.MustCompile(`^(https://\S+?)/(compare/\S+\.\.\.HEAD|commits/\S+)$`)
 )
@@ -58,11 +62,24 @@ func parse(data []byte) parsed {
 	p.lines = strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	linksFrom := len(p.lines)
 	var fence string
+	textAfterLinks := false
 	for i, line := range p.lines {
-		if fencedLine(line, &fence) {
+		fenced := fencedLine(line, &fence)
+		match := linkDef.FindStringSubmatch(line)
+		if i > linksFrom && !textAfterLinks && strings.TrimSpace(line) != "" && (fenced || match == nil) {
+			textAfterLinks = true
+			p.problems = append(p.problems, fmt.Sprintf("line %d: text after the first link definition (line %d); link definitions belong at the bottom", i+1, linksFrom+1))
+		}
+		if fenced {
 			continue
 		}
-		if match := linkDef.FindStringSubmatch(line); match != nil {
+		if comment.MatchString(line) {
+			p.problems = append(p.problems, fmt.Sprintf("line %d: a line starts an HTML comment; its content would count but not be shown", i+1))
+		}
+		if strayHeading.MatchString(line) {
+			p.problems = append(p.problems, fmt.Sprintf(`line %d: a level-2 heading must start with "## " in the first column`, i+1))
+		}
+		if match != nil {
 			if linksFrom == len(p.lines) {
 				linksFrom = i
 			}

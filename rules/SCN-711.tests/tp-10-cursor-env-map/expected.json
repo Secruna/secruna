@@ -1,0 +1,17 @@
+[
+  {
+    "rule_id": "SCN-711",
+    "severity": "high",
+    "client": "cursor",
+    "scope": "project",
+    "location": {
+      "path": ".cursor/cli.json",
+      "start_line": 5
+    },
+    "evidence": {
+      "variable": "CURSOR_CONFIG_DIR",
+      "scope": "project",
+      "file": ".cursor/cli.json"
+    }
+  }
+]

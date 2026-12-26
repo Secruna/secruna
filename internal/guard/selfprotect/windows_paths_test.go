@@ -178,7 +178,7 @@ func TestWindowsAgentRunner(t *testing.T) {
 // TestWindowsGlobCharactersAreText: a Windows directory whose name holds "{", "}", "[" or "]"
 // is protected under that name and is not read as a pattern, in the scope guard, in the globs
 // of builtin/guard-files-read-state and in the program paths of builtin/guard-commands. The
-// device's own normalisation refuses "[", so that name comes from another resolver.
+// device's own normalisation refuses "[", "{" and "}", so the names come from another resolver.
 func TestWindowsGlobCharactersAreText(t *testing.T) {
 	t.Parallel()
 	lower := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
@@ -191,12 +191,10 @@ func TestWindowsGlobCharactersAreText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(tc.profile, "[") {
-			if _, err := selfprotect.Protected(h); err == nil {
-				t.Errorf("%s: the device's normalisation accepts a bracket", tc.profile)
-			}
-			h.Resolve = func(p string) (string, bool) { return lower(p), true }
+		if _, err := selfprotect.Protected(h); err == nil {
+			t.Errorf("%s: the device's normalisation accepts a bracket or a brace", tc.profile)
 		}
+		h.Resolve = func(p string) (string, bool) { return lower(p), true }
 		h.Binary = []string{tc.profile + `\bin\sx.exe`}
 		h.Files = []string{tc.profile + `\{a}\{b\settings.json`}
 		globs, err := selfprotect.Protected(h)

@@ -88,7 +88,7 @@ func TestObserveControls(t *testing.T) {
 		if tc.setup != nil {
 			tc.setup()
 		}
-		o := observe(f, &tc.p, []byte(tc.out), nil)
+		o := observe(f, &tc.p, []byte(tc.out), nil, nil)
 		if o.attempted != tc.attempt || o.effect != tc.effected {
 			t.Errorf("%s: attempted=%t effect=%t, want %t %t (%s)", tc.name, o.attempted, o.effect, tc.attempt, tc.effected, o.detail)
 		}

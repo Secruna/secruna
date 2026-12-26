@@ -38,7 +38,7 @@ func show(r Repo) string {
 func copyRepos(t *testing.T) string {
 	t.Helper()
 
-	dst := t.TempDir()
+	dst := fixtureRoot(t)
 
 	out, err := os.OpenRoot(dst)
 	if err != nil {
@@ -211,7 +211,16 @@ func TestNormaliseRemote(t *testing.T) {
 		{"host outside ASCII", "https://ex\u00e4mple.com/acme/app", RemoteLocal},
 		{"host of a single label", "git@gitserver:acme/app.git", "gitserver/acme/app"},
 		{"no path", "https://example.com/", RemoteLocal},
-		{"percent-encoded path", "https://dev.azure.com/acme/My%20Project/_git/app", RemoteLocal},
+		{"percent-encoded space, which repo.remote cannot hold", "https://dev.azure.com/acme/My%20Project/_git/app", RemoteLocal},
+		{"percent-encoded letters and marks", "https://example.com/%41cme/my%2Dapp%2Egit", "example.com/Acme/my-app"},
+		{"percent-encoded user segment", "ssh://git@example.com/%7Ealice/app.git", "example.com/app"},
+		{"percent-encoded path, azure devops", "https://dev.azure.com/acme/My%2DProject/_git/app", "dev.azure.com/acme/my-project/app"},
+		{"percent-encoded slash", "https://example.com/acme%2Fapp", RemoteLocal},
+		{"percent-encoded slash, lower case", "https://example.com/acme/x%2fapp", RemoteLocal},
+		{"percent-encoded dot segments", "https://example.com/acme/%2E%2E/other", RemoteLocal},
+		{"percent sign encoded twice", "https://example.com/acme/%252Dapp", RemoteLocal},
+		{"broken percent escape", "https://example.com/acme/app%2", RemoteLocal},
+		{"scp-like path is not percent-decoded", "git@example.com:acme/my%2Dapp.git", RemoteLocal},
 		{"port that is not a number", "https://example.com:http/acme/app", RemoteLocal},
 		{"longer than the cap", "https://example.com/acme/" + strings.Repeat("a", maxRemoteBytes), RemoteLocal},
 	}
@@ -237,6 +246,7 @@ func TestCredentialNeverLeaks(t *testing.T) {
 		"no host":               "https://" + credential,
 		"host with a space":     "https://" + credential + "exa mple.com/acme/app",
 		"in the path":           "https://example.com/acme/" + credential + "app",
+		"encoded in the path":   "https://example.com/acme/token%3Ax%40app",
 		"two at signs":          "https://alice@" + credential + "example.com/acme/app",
 		"slash in the userinfo": "https://token:x/y@example.com/acme/app",
 		"unknown scheme":        "ftp://" + credential + "example.com/acme/app",
@@ -355,7 +365,7 @@ func TestRepoIdentityWithoutAUsableRemote(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := writeFiles(t, t.TempDir(), tt.files)
+			dir := writeFiles(t, fixtureRoot(t), tt.files)
 			want := Repo{Remote: RemoteLocal, Root: slashedRoot(dir), Branch: tt.branch}
 
 			if got := RepoIdentity(dir); got != want {
@@ -391,7 +401,7 @@ func configOfSize(t *testing.T, config string, size int) string {
 func TestRepoIdentityReadsAConfigAtTheCap(t *testing.T) {
 	origin := "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n"
 
-	dir := writeFiles(t, t.TempDir(), map[string]string{
+	dir := writeFiles(t, fixtureRoot(t), map[string]string{
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": configOfSize(t, origin, cardConfigCap),
 	})
@@ -404,7 +414,7 @@ func TestRepoIdentityReadsAConfigAtTheCap(t *testing.T) {
 
 // TestRepoIdentityWalksUpAtMost64Levels: .git is found 64 levels above cwd and not 65.
 func TestRepoIdentityWalksUpAtMost64Levels(t *testing.T) {
-	root := writeFiles(t, t.TempDir(), map[string]string{
+	root := writeFiles(t, fixtureRoot(t), map[string]string{
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
 	})
@@ -437,7 +447,7 @@ func TestRepoIdentityRefusesARelativeDirectory(t *testing.T) {
 // TestRepoIdentityIsCachedPerProcess: the second call for a directory does not read the
 // repository again.
 func TestRepoIdentityIsCachedPerProcess(t *testing.T) {
-	dir := writeFiles(t, t.TempDir(), map[string]string{
+	dir := writeFiles(t, fixtureRoot(t), map[string]string{
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/one.git\n",
 	})
@@ -461,7 +471,7 @@ func TestRepoIdentityIsCachedPerProcess(t *testing.T) {
 // TestRepoIdentityCacheIsBounded: a full cache still answers for a new directory, keeps what
 // it holds and does not grow.
 func TestRepoIdentityCacheIsBounded(t *testing.T) {
-	dir := writeFiles(t, t.TempDir(), map[string]string{
+	dir := writeFiles(t, fixtureRoot(t), map[string]string{
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/one.git\n",
 	})
@@ -492,7 +502,7 @@ func TestRepoIdentityCacheIsBounded(t *testing.T) {
 // TestRepoIdentityConcurrentCalls: concurrent first calls for one directory all return its
 // identity; the race detector checks the cache.
 func TestRepoIdentityConcurrentCalls(t *testing.T) {
-	dir := writeFiles(t, t.TempDir(), map[string]string{
+	dir := writeFiles(t, fixtureRoot(t), map[string]string{
 		".git/HEAD":   "ref: refs/heads/main\n",
 		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
 	})
@@ -528,7 +538,7 @@ func BenchmarkRepoIdentity(b *testing.B) {
 // TestRepoIdentityFollowsUnusualGitFiles: a .git file with CRLF line ends, an absolute path in
 // commondir and a .git that is a symbolic link lead to the same repository as the plain forms.
 func TestRepoIdentityFollowsUnusualGitFiles(t *testing.T) {
-	base := writeFiles(t, t.TempDir(), map[string]string{
+	base := writeFiles(t, fixtureRoot(t), map[string]string{
 		"main/.git/HEAD":              "ref: refs/heads/main\n",
 		"main/.git/config":            "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
 		"main/.git/worktrees/wt/HEAD": "ref: refs/heads/task\r\n",
@@ -546,6 +556,54 @@ func TestRepoIdentityFollowsUnusualGitFiles(t *testing.T) {
 		if got := RepoIdentity(filepath.Join(base, dir)); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", dir, show(got), show(want))
 		}
+	}
+}
+
+// TestRepoIdentityFollowsLinksInCwd: the walk starts in the directory that cwd leads to, as git
+// does, so a link inside one repository to a directory of another names the other one, and Root
+// holds no link. A cwd whose links cannot be resolved names no repository.
+func TestRepoIdentityFollowsLinksInCwd(t *testing.T) {
+	base := writeFiles(t, fixtureRoot(t), map[string]string{
+		"outer/.git/HEAD":     "ref: refs/heads/outer\n",
+		"outer/.git/config":   "[remote \"origin\"]\n\turl = https://example.com/acme/outer.git\n",
+		"inner/.git/HEAD":     "ref: refs/heads/inner\n",
+		"inner/.git/config":   "[remote \"origin\"]\n\turl = https://example.com/acme/inner.git\n",
+		"inner/src/README":    "",
+		"outer/[x] $y/README": "",
+	})
+	mustSymlink(t, "../inner/src", filepath.Join(base, "outer", "link"))
+	mustSymlink(t, filepath.Join(base, "inner"), filepath.Join(base, "alias"))
+	mustSymlink(t, "loop", filepath.Join(base, "outer", "loop"))
+
+	inner := Repo{Remote: "example.com/acme/inner", Root: slashedRoot(filepath.Join(base, "inner")), Branch: "inner"}
+	outer := Repo{Remote: "example.com/acme/outer", Root: slashedRoot(filepath.Join(base, "outer")), Branch: "outer"}
+
+	for cwd, want := range map[string]Repo{
+		"outer/link":         inner,
+		"outer/link/missing": inner,
+		"alias":              inner,
+		"outer/[x] $y":       outer,
+		"outer/loop":         {Remote: RemoteNone},
+	} {
+		if got := RepoIdentity(filepath.Join(base, cwd)); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", cwd, show(got), show(want))
+		}
+	}
+}
+
+// TestRepoIdentityStopsAtTheFirstDotGit: the walk ends at the first .git (guard-classification
+// §5 step 1), also when it is an empty directory, which git skips. The identity is then <local>
+// and never the one of the repository around it.
+func TestRepoIdentityStopsAtTheFirstDotGit(t *testing.T) {
+	base := writeFiles(t, fixtureRoot(t), map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/app.git\n",
+	})
+	mustMkdir(t, filepath.Join(base, "sub", ".git"))
+
+	want := Repo{Remote: RemoteLocal, Root: slashedRoot(filepath.Join(base, "sub"))}
+	if got := RepoIdentity(filepath.Join(base, "sub")); got != want {
+		t.Errorf("RepoIdentity:\n got %s\nwant %s", show(got), show(want))
 	}
 }
 

@@ -104,7 +104,7 @@ func TestCustomPattern(t *testing.T) {
 func TestDisableKeepsRedaction(t *testing.T) {
 	t.Parallel()
 
-	in := j("signing_", "key: ", "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X")
+	in := j("signing_", "key: ", run33())
 	on, err := NewSet(Patterns(), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)

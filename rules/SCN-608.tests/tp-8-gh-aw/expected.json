@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-608","unit":"local/acme-app","severity":"high","confidence":"low","location":{"path":".github/workflows/triage.lock.yml"},"evidence":{"workflow":".github/workflows/triage.lock.yml","job":"agent","level":"step","secret_names":["DEPLOY_KEY"],"pat_suspected":false}}]

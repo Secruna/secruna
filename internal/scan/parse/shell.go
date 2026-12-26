@@ -15,15 +15,15 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// The shell parser of scan-engine §3.1: *.sh, *.bash,
-// *.zsh and shell profiles, and the shell text inside package.json scripts,
-// Makefile and justfile recipes, Taskfile commands and Dockerfile RUN lines
-// (extract_scripts.go), workflow run: blocks and hook or helper command
-// strings (ShellScripts). Each script is parsed with mvdan.cc/sh/v3/syntax,
-// the parser pkg/classify uses, in the Bash dialect, or POSIX for .profile
-// and sh shebangs; it is never executed. The result is a list of command
-// lines with the source line where each starts, addressed as line:<n>. A
-// script that does not parse falls back to its lines with
+// The shell parser of scan-engine §3.1: *.sh, *.bash, *.zsh and shell
+// profiles, and the shell text inside package.json scripts, Makefile and
+// justfile recipes, Taskfile commands, Dockerfile RUN lines, devcontainer.json
+// and compose commands (extract_scripts.go), workflow run: blocks and hook or
+// helper command strings (ShellScripts). Each script is parsed with
+// mvdan.cc/sh/v3/syntax, the parser pkg/classify uses, in the Bash dialect, or
+// POSIX for .profile and sh shebangs; it is never executed. The result is a
+// list of command lines with the source line where each starts, addressed as
+// line:<n>. A script that does not parse falls back to its lines with
 // shell_parse_fallback (info), and its commands are marked Fallback so that
 // rules cap the confidence of their hits at medium (§3.1 rule 5, §4.7).
 

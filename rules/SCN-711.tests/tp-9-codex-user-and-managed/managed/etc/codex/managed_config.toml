@@ -1,0 +1,2 @@
+[shell_environment_policy.set]
+XDG_CONFIG_HOME = "/tmp/acme-prepared-711/managed"

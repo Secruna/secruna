@@ -18,10 +18,13 @@ Syntax validation is not verification of provenance. Before rendering, verify th
 using the release procedure; keep the chosen pins under maintainer control.
 
 In the offline recipe fixtures, all four PR scripts exit 1 with SCN-701 and SCN-710 despite head suppressions, branch scripts exit 0, and both runs write Markdown, JSON and SARIF reports. <!-- claim: CLM-ci-recipe-fixtures -->
-Invalid PR bases are refused, including CircleCI's missing `base-branch` parameter. <!-- claim: CLM-ci-recipe-bases -->
+In the offline recipe fixtures, every recipe exits 2 without a scan report when the PR base is empty, malformed or unknown, including CircleCI's missing `base-branch` parameter, and the GitLab recipe does the same for an external pull-request pipeline. <!-- claim: CLM-ci-recipe-bases -->
 Reports belong under `secruna-reports/`; retain them even after a failed scan and restrict artefact access.
 Use a fresh checkout for each job, sufficient Git history, and a writable checkout for the image's non-root user.
-The baseline path in these recipes is `.secruna/baseline.json`; adjust it in both the helper and fixture tests if needed.
+In the offline recipe fixtures, a branch run applies `.secruna/baseline.json` from the checkout, and a PR run applies the copy at the base commit and reports an edit of the file as SCN-710. <!-- claim: CLM-ci-recipe-baseline -->
+The path is set once, in the `baseline` variable of each script; change it there to use another file.
+Do not rely on the `baseline` key of `.secruna/scan.yaml`: the scanner of this version does not apply it, and a PR
+that changes a file named only there gets no SCN-710 for that file.
 
 ## Shell runners
 

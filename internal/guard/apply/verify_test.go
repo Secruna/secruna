@@ -4,6 +4,7 @@
 package apply
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -358,6 +359,71 @@ func TestRegistrationsPresent(t *testing.T) {
 			}
 			want := []string{"V11 claude-code modified"}
 			if diff := cmp.Diff(want, gapLines(RegistrationChecks(ctx, []InstallPlan{plan}))); diff != "" {
+				t.Errorf("(-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestRegistrationsPresentPerFormat is V11 on the JSON, TOML and rules files of Cursor and Codex: a fresh apply has
+// no gap, and an edited, emptied or deleted file of any format is "modified".
+func TestRegistrationsPresentPerFormat(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no installed Codex parser participates in unit tests
+	for _, client := range []string{"cursor", "codex", "codex-toml"} {
+		t.Run(client, func(t *testing.T) {
+			f := newFixture(t)
+			plan := clientPlan(t, f, client)
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{plan}); err != nil {
+				t.Fatal(err)
+			}
+			if checks := RegistrationChecks(t.Context(), []InstallPlan{plan}); len(gapLines(checks)) != 0 {
+				t.Fatalf("freshly applied files report %+v", checks)
+			}
+			want := []string{"V11 " + plan.Client + " modified"}
+			for _, fp := range plan.Files {
+				data := readFile(t, fp.Path)
+				edited := bytes.Replace(data, []byte("secruna"), []byte("other"), 1)
+				if fp.Strategy == "merge_toml" {
+					edited = bytes.Replace(data, []byte(" = "), []byte(" = 0 # "), 1)
+				}
+				if bytes.Equal(edited, data) {
+					t.Fatalf("%s: the edit changes nothing", fp.Path)
+				}
+				for name, content := range map[string][]byte{"edited": edited, "emptied": {}, "deleted": nil} {
+					err := os.Remove(fp.Path)
+					if content != nil {
+						err = os.WriteFile(fp.Path, content, 0o600)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff := cmp.Diff(want, gapLines(RegistrationChecks(t.Context(), []InstallPlan{plan}))); diff != "" {
+						t.Errorf("%s %s (-want +got):\n%s", filepath.Base(fp.Path), name, diff)
+					}
+					if err := os.WriteFile(fp.Path, data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestRegistrationsNotAssessed: a plan that names nothing to check never reports its registrations as present.
+func TestRegistrationsNotAssessed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, files := range map[string][]FilePlan{
+		"no files":         nil,
+		"empty rules":      {{Path: path, Format: "starlark", Strategy: "owned_file"}},
+		"no TOML tables":   {{Path: path, Format: "toml", Strategy: "merge_toml"}},
+		"unknown strategy": {{Path: path, Format: "json", Strategy: "other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := gapLines(RegistrationChecks(t.Context(), []InstallPlan{{Client: "codex", Files: files}}))
+			if diff := cmp.Diff([]string{"V11 codex modified"}, got); diff != "" {
 				t.Errorf("(-want +got):\n%s", diff)
 			}
 		})

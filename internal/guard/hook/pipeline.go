@@ -312,7 +312,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		// Until its trusted metadata loads, the watchdog must fail closed.
 		f.snapshot.Store(nil)
 	})
-	known.prepare(ctx)
 	call := event.Call{
 		Client: a.Client, ClientVersion: a.ClientVersion, NativeEvent: a.NativeEvent, NativeTool: a.NativeTool, ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID: a.Session.ID, SessionMode: a.Session.Mode, SessionModeSource: a.Session.ModeSource, ClientPermissionMode: a.Session.ClientPermission, Secrets: a.Secrets, RepoRemote: a.Repo.Remote,
 		// The hashed record carries the path form of §8.4 (SEC-152); local.paths_abs keeps the absolute forms.
@@ -381,20 +380,34 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	// The built-in layer and the protected set of guard-runtime §10.1-§10.2 (FR-3.18), from
 	// the resolved Guard home and applied.json: a host without them fails closed.
+	// The last good policy cannot be identified then either, and the install mode must not
+	// stand in for it, so the failure rule forgets the home and knows nothing.
+	hostFailure := func() answer {
+		known.set(func(f *failures) { f.home = "" })
+		return failure(FailurePolicyInvalid)
+	}
 	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, inv.Home, in.env)
 	if err != nil {
-		return failure(FailurePolicyInvalid)
+		return hostFailure()
 	}
 	guardSet, err := selfprotect.Protected(host)
 	if err != nil {
-		return failure(FailurePolicyInvalid)
+		return hostFailure()
 	}
 	// The built-in layer carries the protected set as its scope guard, which the cache embeds in
 	// every policy it compiles and stores.
 	builtin, err := selfprotect.Embedded(host)
 	if err != nil {
-		return failure(FailurePolicyInvalid)
+		return hostFailure()
 	}
+	// The built-in layer depends on the Guard home and applied.json, which are no inputs of the
+	// cache key (guard-runtime §2.3). The protected set holds the same paths, resolved, and the
+	// cache compiles again when an entry embeds another set, so a manifest that names other
+	// files or another binary is not served a policy compiled with the older built-in layer.
+	// A new spelling of a path that resolves to the same file is not noticed. Version stays the
+	// plain one: Precompile, guard doctor and the failure rule's last-good lookup (§9.1 rule 1)
+	// use the same.
+	known.prepare(ctx)
 	cache := runtimecache.Cache{
 		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades,
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {

@@ -30,7 +30,7 @@ func TestRegistrationHomeWrapped(t *testing.T) {
 				// An intact registration must not hide an unassessable handler.
 				raw, err := json.Marshal(map[string]any{"hooks": map[string]any{
 					"PreToolUse": []any{
-						map[string]any{"command": "/opt/bin/secruna guard hook --home /h"},
+						map[string]any{"command": "/opt/bin/secruna guard hook --client " + client + " --event PreToolUse --home /h"},
 						map[string]any{"command": command},
 					},
 				}})
@@ -134,6 +134,50 @@ func TestRegistrationHomeSingleEdit(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("(-want +got):\n%s", diff)
+	}
+}
+
+// TestRegistrationHomeArguments: a registration whose arguments the hook
+// refuses (it takes --client, --event and --home once each, every flag and
+// value a separate word, and nothing else) does not pass the check.
+func TestRegistrationHomeArguments(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"as written", "--client codex --event PreToolUse --home /h", ""},
+		{"other order", "--home /h --event PreToolUse --client codex", ""},
+		{"quoted flag", "--client codex --event PreToolUse '--home' /h", ""},
+		{"joined form", "--client codex --event PreToolUse --home=/h", doctor.FindingHookWithoutHome},
+		{"joined form after", "--client codex --event PreToolUse --home /h --home=/evil", doctor.FindingHookWithoutHome},
+		{"joined form before", "--home=/evil --client codex --event PreToolUse --home /h", doctor.FindingHookWithoutHome},
+		{"quoted joined form", "--client codex --event PreToolUse --home /h '--home=/evil'", doctor.FindingHookWithoutHome},
+		{"given twice, no event", "--client codex --home /h --home /h", doctor.FindingHookWithoutHome},
+		{"given twice, other", "--client codex --event PreToolUse --home /h --home /evil", doctor.FindingHookWithoutHome},
+		{"single dash", "--client codex --event PreToolUse --home /h -home /evil", doctor.FindingHookWithoutHome},
+		{"home as a value", "--client --home --event /h --home /h", doctor.FindingHookWithoutHome},
+		{"without a value", "--client codex --event PreToolUse --home", doctor.FindingHookWithoutHome},
+		{"empty value", "--client codex --event PreToolUse --home ''", doctor.FindingHookWithoutHome},
+		{"extra word", "--client codex --event PreToolUse --home /h extra", doctor.FindingHookWithoutHome},
+		{"only home", "--home /h", doctor.FindingHookWithoutHome},
+		{"other home", "--client codex --event PreToolUse --home /evil", doctor.FindingHomeMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+				map[string]any{"command": "/opt/bin/secruna guard hook " + tc.args},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := doctor.CheckRegistrationHome("codex", raw, "/h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []doctor.HomeFinding
+			if tc.want != "" {
+				want = []doctor.HomeFinding{{Event: "PreToolUse", Finding: tc.want}}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

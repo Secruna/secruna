@@ -4,11 +4,14 @@
 package classify
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // testScopes are the scopes the tests classify in. SA is the scope of the
@@ -253,8 +256,8 @@ func TestFailClosed(t *testing.T) {
 	if got := Classify(`echo "unterminated`, testScopes()["SA"], nil); got.ParseError != "syntax" {
 		t.Errorf("ParseError = %q, want %q", got.ParseError, "syntax")
 	}
-	if got := Classify("ls", Scope{}, nil); got.Class != ClassRead {
-		t.Errorf("ls in an empty scope = %q, want read: it names no path", got.Class)
+	if got := Classify("ls", Scope{}, nil); got.Class != ClassUnknown {
+		t.Errorf("ls in an empty scope = %q, want unknown: it reads an unresolved directory", got.Class)
 	}
 	if got := Classify("cat a/b.txt", Scope{}, nil); got.Class != ClassUnknown {
 		t.Errorf("a path in an empty scope = %q, want unknown: no root holds it", got.Class)
@@ -498,5 +501,84 @@ func TestWrapperFloorInBothEntryPoints(t *testing.T) {
 	}
 	if got := tab.wrapperFloor([]string{"env", "nice"}); got != ClassRead {
 		t.Errorf("wrappers without a floor: %q, want read", got)
+	}
+}
+
+// TestInjectedFailures: a table that does not load and segments that do not
+// line up with the syntax tree give unknown with indirection, never read.
+func TestInjectedFailures(t *testing.T) {
+	t.Parallel()
+	sc := testScopes()["SA"]
+	noTable := func() (*Table, error) { return nil, errors.New("injected") }
+	misaligned := func(string, bool) ([]Effective, *syntax.File, error) {
+		effs, _, err := unwrapTree("ls", true)
+		_, tree, _ := unwrapTree("ls; ls; ls", true)
+		return effs, tree, err
+	}
+	for _, c := range []struct {
+		name, kind string
+		got        Classification
+	}{
+		{"table", "table", classifyWith("ls", sc, nil, noTable, unwrapTree)},
+		{"alignment", "alignment", classifyWith("ls", sc, nil, Builtin, misaligned)},
+	} {
+		if c.got.Class != ClassUnknown || c.got.ParseError != c.kind || !slices.Equal(c.got.Tags, []string{TagIndirection}) {
+			t.Errorf("%s: got %+v, want unknown, ParseError %q and indirection", c.name, c.got, c.kind)
+		}
+	}
+}
+
+// TestMaxClassInvalid: a value that is no class ranks as unknown on either
+// side, so a misspelt floor raises instead of being skipped.
+func TestMaxClassInvalid(t *testing.T) {
+	t.Parallel()
+	for _, p := range [][2]Class{{ClassRead, "bogus"}, {"bogus", ClassRead}, {ClassLocal, ""}} {
+		if got := maxClass(p[0], p[1]); got != ClassUnknown {
+			t.Errorf("maxClass(%q, %q) = %q, want unknown", p[0], p[1], got)
+		}
+	}
+}
+
+// TestOutboundBrokenRows: a destination row whose host glob or path
+// expression does not compile matches, so it cannot hide an outbound call.
+func TestOutboundBrokenRows(t *testing.T) {
+	t.Parallel()
+	url := []string{"https://api.example.com/v1/x"}
+	for _, row := range []map[string]any{
+		{"host": "[", "path": ".*"},
+		{"host": "other.[example", "path": ".*"}, // the literal start alone does not match the host
+		{"host": "api.example.com", "path": "("},
+	} {
+		tab := &Table{APIDestinations: []map[string]any{row}}
+		if !tab.outbound("curl", url, false) {
+			t.Errorf("row %v: outbound = false, want true", row)
+		}
+	}
+	tab := &Table{APIDestinations: []map[string]any{{"host": "other.example.com", "path": "("}}}
+	if tab.outbound("curl", url, false) {
+		t.Error("a row for another host matched")
+	}
+}
+
+// TestAttachedDataOptions: a data option with its value attached is a write
+// marker, so a needs_write destination is outbound.
+func TestAttachedDataOptions(t *testing.T) {
+	t.Parallel()
+	runRaiseCases(t, []raiseCase{
+		{name: "curl -d@file", scope: "SA", cmd: "curl -d@msg.json https://api.github.com/repos/a/b/issues/1/comments", class: ClassOutbound, has: TagNetwork},
+		{name: "curl -dtext", scope: "SA", cmd: "curl -dhello https://api.github.com/repos/a/b/issues/1/comments", class: ClassOutbound, has: TagNetwork},
+		{name: "gh api -fbody=", scope: "SA", cmd: "gh api repos/a/b/issues/1/comments -fbody=hi", class: ClassOutbound, has: TagNetwork},
+	})
+}
+
+// TestDefaultEntryPaths: a program matched only by its default still has its
+// operands extracted, so the path raises apply.
+func TestDefaultEntryPaths(t *testing.T) {
+	t.Parallel()
+	got := Classify("pipx ~/.aws/credentials", testScopes()["SA"], nil)
+	seg := got.Segments[0]
+	want := []PathRef{{Path: "/home/u/.aws/credentials", Op: OpRead, Source: SourceArg}}
+	if seg.Rule != "default:pipx" || !slices.Equal(seg.Paths, want) || !slices.Contains(got.Tags, TagCredentialAccess) {
+		t.Errorf("got rule %q paths %+v tags %q, want default:pipx, %+v and credential_access", seg.Rule, seg.Paths, got.Tags, want)
 	}
 }

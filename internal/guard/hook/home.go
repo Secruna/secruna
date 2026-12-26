@@ -4,12 +4,17 @@
 package hook
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/event"
@@ -28,6 +33,16 @@ const maxFindingPath = 4096
 // maxRedirectMarkers bounds the files under state/env-redirect: the caller
 // chooses the values, so their number is not limited by anything else.
 const maxRedirectMarkers = 64
+
+// maxMarkerSize is more than a daily file name, an offset and an event id need.
+const maxMarkerSize = 128
+
+// redirectWindow bounds the part of a daily file searched for a reported
+// finding. A stored record is at most 16 KiB; records that other hooks
+// appended at the same moment may precede the finding.
+const redirectWindow = 64 << 10
+
+const redirectState = "env_redirect"
 
 // envRedirect reports whether the SECRUNA_HOME of the hook's environment names
 // another directory than home, the --home of the registration, and returns its
@@ -67,11 +82,12 @@ func sameDirectory(value, home string) bool {
 
 // recordEnvRedirect appends guard.tamper.detected with finding env_redirect,
 // once per distinct value: a marker named by the value's digest under
-// state/env-redirect is created after the record was appended. A lock keeps
-// hooks that run at the same moment from recording one value twice; without it
-// the value is recorded all the same. The decision is not affected; the hook
-// continues with --home. A failure here records nothing more and is not a
-// failure of the hook.
+// state/env-redirect says where in the event log the record is. The marker
+// alone silences nothing, because anybody who can write there can create it:
+// the log must hold the finding. A lock keeps hooks that run at the same
+// moment from recording one value twice; without it the value is recorded all
+// the same. The decision is not affected; the hook continues with --home. A
+// failure here records nothing more and is not a failure of the hook.
 func recordEnvRedirect(ctx context.Context, env func(string) string, home string, envelope func() event.Envelope, appendRecord func(context.Context, event.Record) error) {
 	value, redirected := envRedirect(env, home)
 	if !redirected || ctx.Err() != nil {
@@ -79,41 +95,117 @@ func recordEnvRedirect(ctx context.Context, env func(string) string, home string
 	}
 	dir := filepath.Join(home, "state", "env-redirect")
 	marker := filepath.Join(dir, conversationDigest(value)[:32])
-	if reported(marker) {
+	if redirectReported(home, marker) {
 		return // do not repeat on every call
 	}
 	if os.MkdirAll(filepath.Dir(dir), 0o700) == nil {
 		if lock, err := fslock.Acquire(ctx, dir+".lock", fslock.Options{}); err == nil {
 			defer func() { _ = lock.Release() }()
-			if reported(marker) {
+			if redirectReported(home, marker) {
 				return // by the hook that held the lock
 			}
 		}
 	}
-	// Absent, unreadable or not a regular file: record. An unusable marker
+	// Absent, unreadable or not backed by the log: record. An unusable marker
 	// repeats the finding on every call rather than silencing it.
 	var set *secrets.Set
 	path := set.Redact(value, secrets.FormLog)
 	if len(path) > maxFindingPath {
 		path = redirectVar
 	}
-	rec, err := event.NewTamperDetected(envelope(), schema.Tamper{Trigger: "hook", Findings: []schema.TamperFinding{{Client: "secruna", Path: path, Key: redirectVar, State: "env_redirect"}}})
-	if err != nil || appendRecord(ctx, rec) != nil {
+	e := envelope()
+	rec, err := event.NewTamperDetected(e, schema.Tamper{Trigger: "hook", Findings: []schema.TamperFinding{{Client: "secruna", Path: path, Key: redirectVar, State: redirectState}}})
+	if err != nil {
 		return
 	}
-	if os.MkdirAll(dir, 0o700) != nil {
+	position := logPosition(home, e.TS) + " " + e.ID
+	if appendRecord(ctx, rec) != nil || os.MkdirAll(dir, 0o700) != nil {
 		return
+	}
+	if info, err := os.Lstat(marker); err == nil && !info.IsDir() {
+		_ = os.Remove(marker) // not backed by the log
 	}
 	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: a digest-named file under the registration home.
 	if err == nil {
+		_, _ = f.WriteString(position) // a partly written marker is not backed by the log
 		_ = f.Close()
 		pruneRedirectMarkers(dir, filepath.Base(marker))
 	}
 }
 
-func reported(marker string) bool {
+// logPosition is "<daily file> <offset>", the end of the daily file that takes
+// a record of time ts, before the record is appended. When the clock went back,
+// that is the newest file. A marker holds it and the id of the record.
+func logPosition(home string, ts time.Time) string {
+	events := filepath.Join(home, "events")
+	name := ts.UTC().Format(time.DateOnly) + ".jsonl"
+	if entries, err := os.ReadDir(events); err == nil {
+		for _, e := range entries {
+			if dailyFile(e.Name()) {
+				name = max(name, e.Name())
+			}
+		}
+	}
+	var size int64
+	if info, err := os.Stat(filepath.Join(events, name)); err == nil {
+		size = info.Size()
+	}
+	return name + " " + strconv.FormatInt(size, 10)
+}
+
+func dailyFile(name string) bool {
+	day, ok := strings.CutSuffix(name, ".jsonl")
+	_, err := time.Parse(time.DateOnly, day)
+	return ok && err == nil
+}
+
+// redirectReported reports whether the event log holds the env_redirect record
+// that marker names, at its position. Everything else, a marker or a log that
+// cannot be read included, is not reported.
+func redirectReported(home, marker string) bool {
 	info, err := os.Lstat(marker)
-	return err == nil && info.Mode().IsRegular()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxMarkerSize {
+		return false
+	}
+	raw, err := os.ReadFile(marker) //nolint:gosec // G304: a digest-named file under the registration home.
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 3 || !dailyFile(fields[0]) {
+		return false
+	}
+	offset, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || offset < 0 {
+		return false
+	}
+	name, id := fields[0], fields[2]
+	events, err := os.OpenRoot(filepath.Join(home, "events")) // the name is the marker's: nothing outside is opened
+	if err != nil {
+		return false
+	}
+	defer func() { _ = events.Close() }()
+	if info, err := events.Stat(name); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := events.Open(name)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	window, err := io.ReadAll(io.NewSectionReader(f, offset, redirectWindow))
+	if err != nil {
+		return false
+	}
+	for line := range bytes.Lines(window) {
+		var rec event.Record
+		if !bytes.Contains(line, []byte(id)) || json.Unmarshal(line, &rec) != nil || rec.ID != id {
+			continue
+		}
+		return rec.Type == string(event.TypeTamperDetected) && rec.Tamper != nil &&
+			slices.ContainsFunc(rec.Tamper.Findings, func(f schema.TamperFinding) bool { return f.State == redirectState })
+	}
+	return false
 }
 
 // pruneRedirectMarkers removes the oldest markers beyond maxRedirectMarkers,

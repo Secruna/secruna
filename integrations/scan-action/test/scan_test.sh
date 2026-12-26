@@ -2,7 +2,8 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 #
-# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: [SCAN_TEST_TREE=mirrored] scan_test.sh SECRUNA_BINARY.
+# Tests of scan.sh and action.yml (scan-engine §10.1, FR-1.15). Usage: scan_test.sh SECRUNA_BINARY; for a
+# mirrored tree with SCAN_TEST_TREE=mirrored SCAN_TEST_UPLOAD_COMMIT=<reviewed commit of upload-sarif>.
 # The binary scans testdata/fixtures/scan-action and the action directory; a stub `secruna` serves the
 # injection, truncation and count cases. No network. Exit 0 passed, 1 a case failed, 2 cannot run.
 set -euo pipefail
@@ -16,10 +17,17 @@ real=${1:-}
 	exit 2
 }
 real=$(CDPATH='' cd -- "$(dirname -- "$real")" && pwd)/$(basename -- "$real")
-# SCAN_TEST_TREE: source (default) expects upload-sarif at the tag v4; mirrored, at a full commit.
+# SCAN_TEST_TREE: source (default) expects upload-sarif at the tag v4; mirrored, at exactly
+# the commit SCAN_TEST_UPLOAD_COMMIT.
 case ${SCAN_TEST_TREE:-source} in
 source) upload_ref='v4' ;;
-mirrored) upload_ref='[0-9a-f]{40}' ;;
+mirrored)
+	upload_ref=${SCAN_TEST_UPLOAD_COMMIT:-}
+	[[ $upload_ref =~ ^[0-9a-f]{40}$ ]] || {
+		printf 'scan_test: SCAN_TEST_UPLOAD_COMMIT must be the full commit that the mirrored tree pins\n' >&2
+		exit 2
+	}
+	;;
 *)
 	printf 'scan_test: SCAN_TEST_TREE must be source or mirrored\n' >&2
 	exit 2
@@ -80,6 +88,8 @@ check() { # check DESCRIPTION CONDITION...
 # run_scan NAME BIN_DIR [VAR=VALUE...]: runs scan.sh as the action's Scan step does, in a clean
 # environment with the action's defaults; later VAR=VALUE arguments replace them. Sets status,
 # temp, output (GITHUB_OUTPUT), summary (GITHUB_STEP_SUMMARY), log and args (stub arguments).
+# The summary file holds the text $before when the step starts.
+before=
 run_scan() {
 	local name=$1 bin=$2
 	shift 2
@@ -90,7 +100,7 @@ run_scan() {
 	args="$work/$name/args"
 	mkdir -p "$temp"
 	: >"$output"
-	: >"$summary"
+	printf '%s' "$before" >"$summary"
 	set +e
 	(cd "$work/$name" && env -i PATH="$bin:$PATH" HOME="$work/$name" LC_ALL=C \
 		RUNNER_TEMP="$temp" GITHUB_OUTPUT="$output" GITHUB_STEP_SUMMARY="$summary" STUB_ARGS="$args" \
@@ -189,6 +199,16 @@ check "baseline: one argument" grep -qxF 'a b $(id)' "$args"
 run_scan inject-category "$work/stub" INPUT_CATEGORY='c $(id)'
 check "sarif-category: one argument" grep -qxF 'c $(id)' "$args"
 
+# path and args are split at blanks, tabs and newlines only: quotes stay in the words and a pattern is
+# not expanded, although the working directory holds files that match it.
+words=$'one\ttwo\n"three  four"\\ *'
+run_scan split-args "$work/stub" INPUT_ARGS="$words"
+check "args: split at blanks, quotes and patterns kept" \
+	[ "$(sed '/^--$/,$d' "$args" | tail -n 5)" = $'one\ntwo\n"three\nfour"\\\n*' ]
+run_scan split-path "$work/stub" INPUT_PATH="$words"
+check "path: split at blanks, quotes and patterns kept" \
+	[ "$(sed '1,/^--$/d' "$args")" = $'one\ntwo\n"three\nfour"\\\n*' ]
+
 # 5. A 2 MiB report is cut at a line boundary below 1,000,000 bytes and ends with the pointer.
 run_scan big "$work/stub" STUB_MODE=big
 md=$(out markdown-file)
@@ -214,6 +234,36 @@ for pad in '' x xx; do
 	check "truncation, multibyte, offset ${#pad}: between 990,000 and 1,000,000 bytes" [ "$size" -gt 990000 -a "$size" -lt 1000000 ]
 	check "truncation, multibyte, offset ${#pad}: whole lines, so whole characters" whole_lines "$summary" "$(out markdown-file)"
 done
+
+# 5a. A summary file that already holds content: the content stays, the report starts on its own line, and
+# both together stay below the limit.
+report=$'# Secruna Scan\n\nstub report'
+for before in $'## Before\n' '## Before'; do
+	run_scan "before-${#before}" "$work/stub"
+	check "summary with ${#before} bytes: kept, and the report follows on its own line" \
+		[ "$(cat "$summary")" = $'## Before\n'"$report" ]
+done
+before='## Before'
+run_scan before-fail3 "$work/stub" STUB_MODE=fail3
+check "summary with content, no report: the message is on its own line" \
+	sh -c '[ "$(head -n 1 "$1")" = "## Before" ] && sed -n 2p "$1" | grep -q "no report"' sh "$summary"
+kept() { printf '%s\n' "$before" | cmp -s - <(head -n "$1" "$summary"); } # kept LINES: $before is still there
+before=$(awk 'BEGIN { for (i = 0; i < 3000; i++) printf "%099d\n", i }')
+run_scan before-big "$work/stub" STUB_MODE=big
+size=$(wc -c <"$summary" | tr -d ' ')
+check "summary with 300,000 bytes: between 990,000 and 1,000,000 bytes" [ "$size" -gt 990000 -a "$size" -lt 1000000 ]
+check "summary with 300,000 bytes: the content is kept" kept 3000
+tail -n +3001 "$summary" >"$work/before-big/rest"
+check "summary with 300,000 bytes: whole lines of the report follow" whole_lines "$work/before-big/rest" "$(out markdown-file)"
+check "summary with 300,000 bytes: the last line is the pointer" sh -c 'tail -n 1 "$1" | grep -qF "$2"' sh "$summary" "$(out markdown-file)"
+# No room for one line of the report: the pointer alone follows.
+before=$(awk 'BEGIN { for (i = 0; i < 9999; i++) printf "%099d\n", i }')
+run_scan before-full "$work/stub" STUB_MODE=big
+check "full summary: the scan step exits 0" [ "$status" -eq 0 ]
+check "full summary: the content is kept" kept 9999
+check "full summary: only the pointer follows" sh -c \
+	'[ "$(tail -n +10000 "$1" | grep -c .)" -eq 1 ] && tail -n 1 "$1" | grep -qF "$2"' sh "$summary" "$(out markdown-file)"
+before=
 
 # 6. No report (internal error): exit-code 3, the summary says so.
 run_scan fail3 "$work/stub" STUB_MODE=fail3
@@ -260,7 +310,7 @@ for case in 'true json' 'true md' 'true ' 'yes sarif'; do
 done
 
 # 8. action.yml: every input reaches run: only through env, the final step is as tested here, and
-# every uses: is a full commit (upload-sarif only: the tag v4 in the source tree, a commit in the mirrored tree).
+# every uses: is a full commit (upload-sarif only: the tag v4 in the source tree, the reviewed commit in the mirrored tree).
 yml="$action/action.yml"
 # run_expressions FILE: each line of a run: value that holds an expression, whether on the run: line
 # or on a continuation line (block scalar or multi-line plain scalar, indented beyond the key).
@@ -275,10 +325,12 @@ run_expressions() {
 }
 no_run_expressions() { [[ -f $1 && -z $(run_expressions "$1") ]]; }
 check "action.yml: no expression in a run: value" no_run_expressions "$yml"
-# unpinned_uses FILE: each uses: line whose reference is not a full commit or the expected upload-sarif one.
+# unpinned_uses FILE: each uses: line whose reference is not a full commit or, for upload-sarif, not the expected one.
 unpinned_uses() {
-	grep -nE '^ *(- *)?["'\'']?uses["'\'']? *:' "$1" |
-		grep -vE "uses: ([A-Za-z0-9_./-]+@[0-9a-f]{40}|github/codeql-action/upload-sarif@$upload_ref)( +#.*)?\$" || true
+	local lines upload='github/codeql-action/upload-sarif'
+	lines=$(grep -nE '^ *(- *)?["'\'']?uses["'\'']? *:' "$1") || return 0
+	grep -F "$upload" <<<"$lines" | grep -vE "uses: $upload@$upload_ref( +#.*)?\$" || true
+	grep -vF "$upload" <<<"$lines" | grep -vE 'uses: [A-Za-z0-9_./-]+@[0-9a-f]{40}( +#.*)?$' || true
 }
 all_uses_pinned() { grep -q 'uses:' "$1" && [[ -z $(unpinned_uses "$1") ]]; }
 check "action.yml: every uses: is pinned" all_uses_pinned "$yml"
@@ -292,6 +344,24 @@ check "action.yml: the default version is a 0.X.Y release" grep -qxE '0\.[0-9]+\
 check "README: the example pins the action tag of the default version" \
 	grep -qF "uses: secruna/scan-action@<full commit SHA> # v$default" "$readme"
 check "README: the version input documents the default" grep -qF "| \`version\` | \`$default\` |" "$readme"
+# Every input and output of action.yml is documented: an input row holds its default, or the word empty.
+undocumented() { # undocumented ACTION_YML README: the inputs and outputs without their table row
+	local name text
+	while IFS=$'\t' read -r name text; do
+		if [[ -n $text ]]; then text="\`$text\`"; else text=empty; fi
+		grep -qF "| \`$name\` | $text |" "$2" || printf 'input %s\n' "$name"
+	done < <(sed -n '/^inputs:/,/^outputs:/p' "$1" | awk '
+		/^  [a-z-]+:$/ { name = $1; sub(/:$/, "", name) }
+		/^    default:/ { sub(/^    default: "/, ""); sub(/"$/, ""); print name "\t" $0 }')
+	while IFS= read -r name; do
+		grep -qE "^\| (\`[a-z-]+\`, )*\`$name\`(, \`[a-z-]+\`)* \|" "$2" || printf 'output %s\n' "$name"
+	done < <(sed -n '/^outputs:/,/^runs:/p' "$1" | sed -n 's/^  \([a-z-]*\):$/\1/p')
+}
+check "README: every input with its default and every output" [ -z "$(undocumented "$yml" "$readme")" ]
+grep -vE '^\| `(baseline|exit-code)` ' "$readme" >"$work/readme-cut.md"
+check "control: a missing input row and a missing output row are found" \
+	[ "$(undocumented "$yml" "$work/readme-cut.md" | grep -cxE 'input baseline|output exit-code')" -eq 2 ]
+check "README: the permission of the input upload" grep -qE '^\| `id-token: write` \| .*`upload: true`' "$readme"
 check "README: the status says released" grep -qE '^\| Status \| Released ' "$readme"
 check "README: no pre-release status" sh -c '! grep -qiE "pre-release|no .?secruna.? release exists" "$1"' sh "$readme"
 
@@ -357,9 +427,9 @@ run_action act-upload "$work/real" -- path="$work/fixtures/high" fail-on=critica
 	sarif-category=acme-scan version=9.9.9
 check "action upload: install got the version input" grep -qx 9.9.9 "$installed"
 check "action upload: the upload step would run" [ "$(step 'Upload SARIF')" = 'not run (uses)' ]
-# The reference is exactly @v4 in the source tree, and a full commit in the mirrored tree.
+# The reference is exactly @v4 in the source tree, and the reviewed commit in the mirrored tree.
 check "action upload: upload-sarif at $upload_ref" sh -c \
-	'head -n 1 "$1" | grep -qxE "uses=github/codeql-action/upload-sarif@$2"' sh "$uses" "$upload_ref"
+	'head -n 1 "$1" | grep -qxF "uses=github/codeql-action/upload-sarif@$2"' sh "$uses" "$upload_ref"
 check "action upload: upload-sarif with the SARIF file and category" sh -c \
 	'[ "$(tail -n +2 "$1")" = "$(printf "sarif_file=%s\ncategory=acme-scan" "$2/secruna/scan.sarif")" ]' \
 	sh "$uses" "$temp"
@@ -424,6 +494,10 @@ check "control: a wrong output mapping is caught" [ -z "$(aout findings)" ]
 
 mutant m-uses 'uses: github/codeql-action/upload-sarif@' $'uses: actions/upload-artifact@v4\n    - uses: github/codeql-action/upload-sarif@'
 check "control: a tag reference of another action is caught" [ -n "$(unpinned_uses "$work/m-uses.yml")" ]
+other=$(printf 'f%.0s' {1..40})
+mutant m-commit "upload-sarif@$upload_ref" "upload-sarif@$other"
+check "control: upload-sarif at another commit is caught" [ -n "$(unpinned_uses "$work/m-commit.yml")" ]
+check "control: upload-sarif at the expected commit is accepted" [ -z "$(upload_ref=$other && unpinned_uses "$work/m-commit.yml")" ]
 
 # 11. fixture_release.sh changes the pins in checksums.txt only on a GitHub runner. A copy is run, and
 # openssl fails there, so that no server starts even if the script goes on.

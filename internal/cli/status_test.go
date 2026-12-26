@@ -172,6 +172,47 @@ func TestStatusEnrolmentBounds(t *testing.T) {
 	}
 }
 
+// TestStatusTableNamesShortenedValues: the table, also inside doctor, says when it shows only the start of an
+// organisation, user or host, and names the output that has the full value; a value that fits adds no line.
+func TestStatusTableNamesShortenedValues(t *testing.T) {
+	const note = "shortened     organisation, user · full values: secruna status --format json"
+	home := statusDevice(t, statusHome(t))
+	d, err := controlclient.ReadDevice(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		runes int
+		want  bool
+	}{{"fits", maxField, false}, {"one too long", maxField + 1, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := strings.Repeat("é", tc.runes)
+			d.OrgName, d.User = value, value
+			if err := controlclient.SaveDevice(t.Context(), home, d); err != nil {
+				t.Fatal(err)
+			}
+			code, table, stderr := runCLI(t.Context(), t, "status")
+			if code != ExitOK {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if got := strings.HasSuffix(table, "\n"+note+"\n"); got != tc.want || strings.Contains(table, "shortened") != tc.want {
+				t.Errorf("shortened line: %t, want %t; table:\n%s", got, tc.want, table)
+			}
+			if strings.Contains(table, value) == tc.want {
+				t.Errorf("full value in the table: %t, want %t", !tc.want, tc.want)
+			}
+			res := withStatusBlock(t.Context(), home, doctor.Result{Status: doctor.StatusOK})
+			if got := res.Block[len(res.Block)-1] == note; got != tc.want {
+				t.Errorf("doctor shortened line: %t, want %t", got, tc.want)
+			}
+			if _, raw, _ := runCLI(t.Context(), t, "status", "--format", "json"); strings.Count(raw, value) != 2 {
+				t.Errorf("json does not carry both full values: %s", raw)
+			}
+		})
+	}
+}
+
 func TestStatusTableSanitisesDeviceID(t *testing.T) {
 	home := statusDevice(t, statusHome(t))
 	r, err := buildStatus(t.Context(), home, statusStore(home))

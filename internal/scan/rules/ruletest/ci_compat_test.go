@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -31,8 +32,13 @@ func TestCICompatibility(t *testing.T) {
 	// SCN-608 v4 leaves out the model credential of an agent command line and
 	// adds its fixture; the other fixtures change in rule_version only.
 	const want = "5636e8ff6ea92dc6ba3cbed008b0bb525e4c9542c462532edb4014f414fb133c"
-	digest := sha256.New()
-	count := 0
+	// Cases added since have their own hash, so that the one above still shows
+	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
+	// them in rule_version only.
+	const wantAdded = "1b98cb6646e476082c6a688b504677b5fa530418b4f74936f5a04164baf6086b"
+	added := []string{"SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
+	digest, addedDigest := sha256.New(), sha256.New()
+	count, addedCount := 0, 0
 	for _, r := range set {
 		if r.ID < "SCN-601" || r.ID > "SCN-609" {
 			continue
@@ -58,12 +64,17 @@ func TestCICompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			sum := digest
+			if slices.Contains(added, r.ID+"/"+tc.Case) {
+				sum = addedDigest
+				addedCount++
+			}
 			for _, value := range []any{r.ID, tc.Case, findings, na} {
 				data, err := json.Marshal(value)
 				if err != nil {
 					t.Fatal(err)
 				}
-				digest.Write(data)
+				sum.Write(data)
 			}
 			count++
 		}
@@ -71,6 +82,12 @@ func TestCICompatibility(t *testing.T) {
 	got := fmt.Sprintf("%x", digest.Sum(nil))
 	t.Logf("%d fixtures; full result SHA-256 %s", count, got)
 	if got != want {
-		t.Fatalf("result bytes changed: got %s, want %s", got, want)
+		t.Errorf("result bytes changed: got %s, want %s", got, want)
+	}
+	if addedCount != len(added) {
+		t.Errorf("%d added fixtures found, want %d", addedCount, len(added))
+	}
+	if got := fmt.Sprintf("%x", addedDigest.Sum(nil)); got != wantAdded {
+		t.Errorf("result bytes of the added fixtures changed: got %s, want %s", got, wantAdded)
 	}
 }

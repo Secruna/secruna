@@ -4,7 +4,8 @@
 #
 # When the two operating-system jobs run:
 #   - weekly (schedule), on demand (workflow_dispatch) and when the release workflow calls this one
-#     (workflow_call): always;
+#     (workflow_call): always. In a called run github.event_name is the event of the caller, so the
+#     input `all-platforms` (true unless the caller says otherwise) marks the call;
 #   - on a pull request: only with the label `platform-matrix`, or while the repository variable
 #     PLATFORMS_ON_EVERY_PR is `true` (set at the visibility switch, ADR 0026 item 10).
 # The job `plan` makes that decision with `tools/repo-checks platform-gate -plan`.
@@ -33,13 +34,23 @@ on:
     - cron: "17 5 * * 1"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      all-platforms:
+        description: Run and require the macOS and Windows jobs whatever event started the caller
+        type: boolean
+        default: true
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
 
+env:
+  EVENT_NAME: ${{ inputs.all-platforms && 'workflow_call' || github.event_name }} # for the jobs plan and gate
+
 concurrency:
-  group: platforms-${{ github.ref }}
+  # a called run has its own group: a caller on a pull request and the pull request's own run of this
+  # workflow share github.ref and would cancel each other
+  group: platforms-${{ github.ref }}${{ inputs.all-platforms && '-call' || '' }}
   # a newer event cancels an older run of the same pull request (its gate then fails, and the newer
   # run reports again); a weekly run is not cancelled: report opens no issue for a cancelled run
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -70,7 +81,6 @@ jobs:
       - name: Decide whether the macOS and Windows jobs run
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           EVERY_PR: ${{ vars.PLATFORMS_ON_EVERY_PR }}
         run: tools/go run ./tools/repo-checks platform-gate -plan -event "$EVENT_NAME" -labels "$LABELS" -every-pr "$EVERY_PR" >> "$GITHUB_OUTPUT"
@@ -167,7 +177,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -175,7 +185,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"
@@ -453,7 +463,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
           go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
       # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
       # against a second scan in another work directory.
@@ -461,7 +471,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"
@@ -659,12 +669,12 @@ jobs:
         run: |
           set -eu
           go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna
-          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
       - name: "Linux: user and all scope again in another directory"
         if: needs.plan.outputs.run == 'true'
         run: |
           set -eu
-          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -min 386 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
           status=0
           go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
           cat "$RUNNER_TEMP/table-b.txt"
@@ -779,7 +789,6 @@ jobs:
           test "$KEYCHAIN_WINDOWS" = success
       - name: Platform gate (G28)
         env:
-          EVENT_NAME: ${{ github.event_name }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           EVERY_PR: ${{ vars.PLATFORMS_ON_EVERY_PR }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}

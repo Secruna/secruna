@@ -660,6 +660,21 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		}
 		return tab
 	}
+	// LoadTable refuses an id outside program entries and destinations; the
+	// coverage check must still report one that is in a constructed table.
+	if _, err := LoadTable(bytes.Replace(builtinYAML, []byte("{program: env, skip_assignments:"),
+		[]byte("{id: wrapper.env, program: env, skip_assignments:"), 1)); err == nil {
+		t.Error("a table with an id outside program entries and destinations loads")
+	}
+	strayID, err := LoadTable(builtinYAML)
+	if err != nil {
+		t.Fatalf("a copy of the table does not load: %v", err)
+	}
+	env := slices.IndexFunc(strayID.Wrappers, func(w map[string]any) bool { return w["program"] == "env" })
+	if env < 0 {
+		t.Fatal("the table has no wrapper env")
+	}
+	strayID.Wrappers[env]["id"] = "wrapper.env"
 	edit := func(id string, f func(l *corpusLine)) []corpusLine {
 		out := slices.Clone(lines)
 		i := slices.IndexFunc(out, func(l corpusLine) bool { return l.ID == id })
@@ -732,10 +747,7 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		},
 		{"every command slow", "time: CLS-17: 6ms, the limit is 5ms: git push origin main", lines, builtin, slow()},
 		{"only the first command persistently slow", "time: OUT-01: 6ms, the limit is 5ms: curl -X POST", lines, builtin, firstSlow()},
-		{
-			"an id outside program entries and destinations", "coverage: wrapper.env: no command of set table names this id", lines,
-			downgraded("{program: env, skip_assignments:", "{id: wrapper.env, program: env, skip_assignments:"), noClock,
-		},
+		{"an id outside program entries and destinations", "coverage: wrapper.env: no command of set table names this id", lines, strayID, noClock},
 		{"a set that is too small", "sets: set dialect has", without(func(l corpusLine) bool { return l.Set == setDialect && l.Dialect == DialectPowerShell }), builtin, noClock},
 		{"a family that is too small", "sets: family eval has", without(func(l corpusLine) bool { return l.Family == "eval" }), builtin, noClock},
 		{"a ported vector lost", "ported: NOS-01: the shell-class vector is not in set ported", without(func(l corpusLine) bool { return l.ID == "NOS-01" }), builtin, noClock},

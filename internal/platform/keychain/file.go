@@ -114,6 +114,28 @@ func readFile(home string) (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
+// hasKeyFile reports whether something that Store or a person may have put there as the key is at the key path. A
+// directory is not: Store never writes one.
+func hasKeyFile(home string) (bool, error) {
+	_, path := keyPath(home)
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("keychain: look for the key file: %w", err)
+	}
+	return !info.IsDir(), nil
+}
+
+// removeOlderFile removes the key file after the operating-system store took a newer key.
+func removeOlderFile(home string) error {
+	if found, err := hasKeyFile(home); err != nil || !found {
+		return err
+	}
+	return removeFile(home)
+}
+
 func removeFile(home string) error {
 	_, path := keyPath(home)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {

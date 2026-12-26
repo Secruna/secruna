@@ -230,7 +230,8 @@ func uploadSetting(ctx context.Context, s devconfig.Store) statusUploadSetting {
 	return out
 }
 
-// statusLines is the table of secruna status, one line per part; the doctor Control check prints the same lines.
+// statusLines is the table of secruna status, one line per part and, if a value was cut, one that names it;
+// the doctor Control check prints the same lines.
 func statusLines(r statusReport) []string {
 	if !r.Enrolled {
 		return []string{"not enrolled · secruna login enrols it"}
@@ -253,13 +254,24 @@ func statusLines(r statusReport) []string {
 	if u.LastSent != nil {
 		last += " (last sent " + strings.TrimSpace(statusTime(&u.LastSent.At)+" "+u.LastSent.ID) + ")"
 	}
-	return []string{
+	lines := []string{
 		fmt.Sprintf("%-14s%s (%s) · enrolled in %s (%s) as %s · method %s, identity %s", "device", printable(e.DeviceLabel), printable(e.DeviceID),
 			printable(e.Organisation), printable(e.ControlHost), printable(cmp.Or(e.User, "—")), e.Method, e.Identity),
 		fmt.Sprintf("%-14stimer %s · last %s · bundle %s", "sync", s.Timer, statusTime(s.LastSyncAt), bundle),
 		fmt.Sprintf("%-14s%s · last %s · queued %s", "scan upload", u.Summary, last, queued),
 		fmt.Sprintf("%-14suploaded through seq %s", "events", events),
 	}
+	// printable cuts a value over maxField, which status/v1 allows (a label is shorter): say which were cut.
+	var cut []string
+	for _, f := range [][2]string{{"organisation", e.Organisation}, {"host", e.ControlHost}, {"user", e.User}} {
+		if utf8.RuneCountInString(printable(f[1])) > maxField {
+			cut = append(cut, f[0])
+		}
+	}
+	if len(cut) > 0 {
+		lines = append(lines, fmt.Sprintf("%-14s%s · full values: secruna status --format json", "shortened", strings.Join(cut, ", ")))
+	}
+	return lines
 }
 
 // statusTime is an RFC 3339 time as "2006-01-02 15:04 UTC"; "—" when absent, "not assessed" when invalid.

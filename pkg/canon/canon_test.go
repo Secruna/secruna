@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -335,6 +336,7 @@ func TestTransformAccepts(t *testing.T) {
 		"integer above 2^53":      {`9007199254740993`, `9007199254740992`},
 		"utf16 order non-BMP":     {"{\"\U0001F600\":1,\"\ufb33\":2}", "{\"\U0001F600\":1,\"\ufb33\":2}"},
 		"utf16 order shorter 1st": {`{"ab":1,"a":2}`, `{"a":2,"ab":1}`},
+		"objects in objects":      {`{"b":{"d":[{"f":1,"e":"x"},2],"c":{}},"a":{"h":null,"g":{"j":3,"i":4}}}`, `{"a":{"g":{"i":4,"j":3},"h":null},"b":{"c":{},"d":[{"e":"x","f":1},2]}}`},
 		"max depth":               {strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth), strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth)},
 	}
 	for name, c := range cases {
@@ -639,13 +641,42 @@ func TestMarshalErrorsDoNotEchoInput(t *testing.T) {
 	}
 }
 
-// BenchmarkTransform measures a wide document and one at the depth limit, whose inner bytes
-// are copied once per level.
+// TestTransformMemory checks that nesting does not multiply the memory that Transform
+// allocates, also when the members of every level are out of order. It is not parallel,
+// because the allocation counter covers the whole process.
+func TestTransformMemory(t *testing.T) {
+	const levels = maxDepth - 1
+	core := `"` + strings.Repeat("x", 1<<18) + `"`
+	allocated := func(in string) uint64 {
+		raw := []byte(in)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := Transform(raw)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	limit := 4 * allocated("["+core+"]")
+	for name, in := range map[string]string{
+		"arrays":            strings.Repeat("[", levels) + core + strings.Repeat("]", levels),
+		"unordered objects": strings.Repeat(`{"b":`, levels) + core + strings.Repeat(`,"a":0}`, levels),
+	} {
+		if got := allocated(in); got > limit {
+			t.Errorf("%s: %d bytes allocated for %d bytes of input, want at most %d", name, got, len(in), limit)
+		}
+	}
+}
+
+// BenchmarkTransform measures a wide document and the same one at the depth limit, in arrays
+// and in objects whose members are out of order at every level.
 func BenchmarkTransform(b *testing.B) {
 	member := `{"rule_id":"SCN-501","path":".mcp.json","anchor":"key:/a","v":1,"note":"\u00e9"}`
 	wide := "[" + strings.Repeat(member+",", 999) + member + "]"
 	deep := strings.Repeat("[", maxDepth-2) + wide + strings.Repeat("]", maxDepth-2)
-	for _, c := range []struct{ name, in string }{{"small", member}, {"wide", wide}, {"deep", deep}} {
+	unordered := strings.Repeat(`{"b":`, maxDepth-2) + wide + strings.Repeat(`,"a":0}`, maxDepth-2)
+	for _, c := range []struct{ name, in string }{{"small", member}, {"wide", wide}, {"deep", deep}, {"unordered", unordered}} {
 		b.Run(c.name, func(b *testing.B) {
 			in := []byte(c.in)
 			b.SetBytes(int64(len(in)))

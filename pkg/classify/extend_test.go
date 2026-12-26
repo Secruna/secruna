@@ -4,6 +4,7 @@
 package classify
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,200 @@ import (
 func extendable(tb testing.TB) *Table {
 	tb.Helper()
 	return builtinTable(tb).Clone()
+}
+
+// TestDowngradeGrantLimits bounds stored permissions and rejects a whole
+// call before granting anything when it exceeds the remaining capacity.
+func TestDowngradeGrantLimits(t *testing.T) {
+	t.Parallel()
+	const limit = 256
+	tab := extendable(t)
+	extend(t, tab, "user", gitPushLocal())
+	for i := range limit - 1 {
+		if err := tab.AllowDowngrade("org", fmt.Sprintf("tool.entry-%d", i), "user"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(tab.Programs)
+	if err := tab.AllowDowngrade("org", "git.push", "user", "repo"); err == nil {
+		t.Error("over-capacity call accepted")
+	}
+	if len(tab.Programs) != before || tab.DowngradeAllowed("git.push", "user") {
+		t.Error("over-capacity call partially recorded permissions")
+	}
+	if got := tab.MatchPolicy("git", []string{"push"}); got.Class != ClassPublish {
+		t.Errorf("rejected grant lowered git push: %+v", got)
+	}
+	clone := tab.Clone()
+	if err := clone.AllowDowngrade("org", "git.push", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if tab.DowngradeAllowed("git.push", "user") || !clone.DowngradeAllowed("git.push", "user") {
+		t.Error("grant changed another clone")
+	}
+	if err := clone.AllowDowngrade("org", "git.push-force", "user"); err == nil || clone.DowngradeAllowed("git.push-force", "user") {
+		t.Error("full table accepted another permission")
+	}
+	if err := clone.AllowDowngrade("system", "git.push", "user", "user"); err != nil {
+		t.Fatalf("duplicate at capacity: %v", err)
+	}
+}
+
+func TestDowngradeGrantDeduplicationAndInputLimits(t *testing.T) {
+	t.Parallel()
+	tab := extendable(t)
+	before := len(tab.Programs)
+	for range 300 {
+		if err := tab.AllowDowngrade("org", "git.push", "user", "user"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(tab.Programs) - before; got != 1 {
+		t.Errorf("duplicates stored %d rows; want 1", got)
+	}
+	for _, tc := range []struct {
+		name, from, entry string
+		by                []string
+	}{
+		{"too many layers", "org", "git.push-force", slices.Repeat([]string{"user"}, 257)},
+		{"long entry", "org", strings.Repeat("x", 513), []string{"user"}},
+		{"invalid layer after valid", "org", "git.push-force", []string{"user", "invalid"}},
+		{"not higher", "user", "git.push-force", []string{"user"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tab := tab.Clone()
+			n := len(tab.Programs)
+			if err := tab.AllowDowngrade(tc.from, tc.entry, tc.by...); err == nil {
+				t.Fatal("invalid grant accepted")
+			}
+			if len(tab.Programs) != n || tab.DowngradeAllowed(tc.entry, "user") {
+				t.Error("invalid grant mutated permissions")
+			}
+		})
+	}
+}
+
+// TestPolicyProgramRows checks file-order prefix resolution, aliases and
+// literal .exe names, including a trailing alias or prefix in a loaded table.
+func TestPolicyProgramRows(t *testing.T) {
+	t.Parallel()
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
+			rows := []string{
+				"  - {program: \"tool*\", global_options: {value: [--profile]}, default: publish}\n",
+				"  - {program: \"tool-long*\", global_options: {value: [--target]}, default: outbound}\n",
+				"  - {program: tool.exe, alias_of: \"tool*\"}\n",
+			}
+			if reverse {
+				slices.Reverse(rows)
+			}
+			tab, err := LoadTable([]byte(tableHead + "programs:\n" + strings.Join(rows, "")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := PolicyEntry{Program: []string{"tool*"}, Subcommand: []string{"send"}, Class: ClassRead}
+			want := []Overlap{
+				{Program: "tool*", Subcommand: "send", Entry: "default:tool*", Class: ClassPublish, Lowers: true},
+				{Program: "tool-long*", Subcommand: "send", Entry: "default:tool-long*", Class: ClassOutbound, Lowers: true},
+				{Program: "tool.exe", Subcommand: "send", Entry: "default:tool*", Class: ClassPublish, Lowers: true},
+			}
+			if reverse {
+				slices.Reverse(want)
+			}
+			for _, layer := range []string{"user", "org"} {
+				extend(t, tab, layer, entry)
+				got, err := tab.Overlaps(entry)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("Overlaps = %+v, %v; want %+v", got, err, want)
+				}
+			}
+			option := "--profile"
+			if reverse {
+				option = "--target"
+			}
+			for _, tc := range []struct{ program, option string }{
+				{"tool-long-version", option}, {"tool.exe", "--profile"},
+			} {
+				args := []string{tc.option, "send", "send"}
+				plain, got := tab.MatchEntry(tc.program, args), tab.MatchPolicy(tc.program, args)
+				if got.Class != plain.Class || got.Rule != "rejected_classify:policy:org/1" {
+					t.Errorf("%s: policy %+v, built-in %+v", tc.program, got, plain)
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyTruncatedGlobalOptions(t *testing.T) {
+	t.Parallel()
+	tab := extendable(t)
+	extend(t, tab, "user", gitPushLocal())
+	for _, args := range [][]string{{"-C"}, {"-c"}, {"--git-dir"}, {"-C", "acme", "--git-dir"}} {
+		if got, want := tab.MatchPolicy("git", args), tab.MatchEntry("git", args); !reflect.DeepEqual(got, want) {
+			t.Errorf("args %v: policy %+v, built-in %+v", args, got, want)
+		}
+	}
+}
+
+func TestPolicyTagStorageIsIndependent(t *testing.T) {
+	t.Parallel()
+	tab, err := LoadTable([]byte(tableHead + `programs:
+  - program: tool
+    entries:
+      - {id: tool.send, sub: [send], class: publish, tags: [network]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spare capacity exposes an append into shared storage to the race detector.
+	tags := make([]string, 1, 8)
+	tags[0] = "network"
+	tab.Programs[0].Entries[0].Tags = tags
+	for _, tag := range []string{"destructive", "install", "privilege"} {
+		t.Run(tag, func(t *testing.T) {
+			t.Parallel()
+			clone := tab.Clone()
+			extend(t, clone, "user", PolicyEntry{Program: []string{"tool"}, Class: ClassPublish, Tags: []string{tag}})
+			for range 100 {
+				got := clone.MatchPolicy("tool", []string{"send"})
+				if !slices.Equal(got.Tags, []string{"network", tag}) {
+					t.Fatalf("tags = %v", got.Tags)
+				}
+				got.Tags[0] = "indirection"
+				if plain := tab.MatchEntry("tool", []string{"send"}); !slices.Equal(plain.Tags, []string{"network"}) {
+					t.Fatalf("mutated built-in tags: %v", plain.Tags)
+				}
+			}
+		})
+	}
+}
+
+// TestPolicyRowsNeedTheirPrefix: a trailing row that is not registered by
+// name but was not appended by Extend or AllowDowngrade stays a table row:
+// Overlaps still sees it and the policy rows are only the appended ones.
+func TestPolicyRowsNeedTheirPrefix(t *testing.T) {
+	t.Parallel()
+	tab, err := LoadTable([]byte(tableHead + "programs:\n  - {program: tool, default: publish}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stray := &progRow{Program: "relay", Default: ClassOutbound}
+	stray.base = stray
+	tab.Programs = append(tab.Programs, stray)
+	if rows := tab.policyRows(); len(rows) != 0 {
+		t.Fatalf("policyRows = %d rows before Extend; want 0", len(rows))
+	}
+	extend(t, tab, "user", PolicyEntry{Program: []string{"*"}, Class: ClassRead})
+	if err := tab.AllowDowngrade("org", "default:tool", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := tab.policyRows(); len(rows) != 2 {
+		t.Fatalf("policyRows = %d rows; want 2", len(rows))
+	}
+	got, err := tab.Overlaps(PolicyEntry{Program: []string{"*"}, Class: ClassRead})
+	if err != nil || len(got) != 2 || got[1].Entry != "default:relay" {
+		t.Errorf("Overlaps = %+v, %v; want default:tool and default:relay", got, err)
+	}
 }
 
 // extend adds entries for layer and fails the test on an error.

@@ -578,21 +578,53 @@ func TestExplainFailsClosed(t *testing.T) {
 }
 
 // TestExplainBuiltinIsTheHooks: explain takes the built-in layer and the protected set from
-// internal/guard/selfprotect, as the hook does, so the self-protection rules decide
-// there too: a Guard command, the device key service, a write to Guard's home and to a
-// repository's .secruna directory are blocked by their built-in rules.
+// internal/guard/selfprotect, as the hook does. It reads the rows of the hook's
+// testdata/selfprotect-rows.json, which the hook's TestSelfProtectionWired asserts against the
+// real hook: a row without "explain" is blocked here by the same built-in rule, so explain and
+// the hook agree on it. The row marked "explain": "refused" is decided through the operand
+// pass (selfprotect.MarkOperands), whose operand role "program" is not in the action schema's
+// enum: explain refuses it today (exit 3, no decision shown), so equality is not asserted
+// there, but an explain without the operand pass decides it and fails the test. Once the
+// refusal is fixed the test fails too, and the row is then turned into an equality row. The
+// --write and --read rows check explain's Guard home and protected set on its file paths.
 func TestExplainBuiltinIsTheHooks(t *testing.T) {
 	f := newExplainFixture(t, baselineTemplate(t))
-	for _, tc := range []struct {
-		args []string
-		rule string
-	}{
-		{[]string{"--shell", "secruna guard pause"}, "builtin/guard-commands"},
-		{[]string{"--shell", "security find-generic-password -s com.secruna.device"}, "builtin/guard-keychain"},
-		{[]string{"--write", filepath.Join(f.dev.Home, "policy.yaml")}, "builtin/guard-files-write"},
-		{[]string{"--write", filepath.Join(f.repo, ".secruna", "policy.yaml")}, "builtin/guard-files-write"},
-	} {
+	raw, err := os.ReadFile(filepath.Join("..", "guard", "hook", "testdata", "selfprotect-rows.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct{ Command, Rule, Explain string }
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("the hook's selfprotect-rows.json: %v, %d rows", err, len(rows))
+	}
+	type row struct {
+		args    []string
+		rule    string
+		refused bool
+	}
+	cases := []row{
+		{[]string{"--write", filepath.Join(f.dev.Home, "policy.yaml")}, "builtin/guard-files-write", false},
+		{[]string{"--write", filepath.Join(f.repo, ".secruna", "policy.yaml")}, "builtin/guard-files-write", false},
+		{[]string{"--read", filepath.Join(f.dev.Home, "state", "grants", "acme.json")}, "builtin/guard-files-read-state", false},
+	}
+	equal := 0
+	for _, r := range rows {
+		cases = append(cases, row{[]string{"--shell", strings.ReplaceAll(r.Command, "@HOME@", f.dev.Home)}, r.Rule, r.Explain == "refused"})
+		if r.Explain == "" {
+			equal++
+		}
+	}
+	if equal == 0 {
+		t.Fatal("no row of selfprotect-rows.json is compared with explain")
+	}
+	for _, tc := range cases {
 		code, stdout, stderr := explain(t, f, append(tc.args, "--client", "claude-code", "--format", "json")...)
+		if tc.refused {
+			if code != ExitInternal || stdout != "" || !strings.Contains(stderr, "is not a valid secruna.action/v1") {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q; want the known refusal (or remove \"explain\": \"refused\" from the row)", tc.args, code, stdout, stderr)
+			}
+			continue
+		}
 		var doc struct{ Decision schema.Decision }
 		if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
 			t.Fatalf("%v: exit %d, stderr %q", tc.args, code, stderr)

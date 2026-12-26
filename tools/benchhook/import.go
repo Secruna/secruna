@@ -14,12 +14,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 )
 
 // Limits of the import (guard-runtime §20.4 item 1).
@@ -32,6 +35,7 @@ const (
 	sourceClaude    = "claude-transcripts"
 	sourceGuardLog  = "guard-log"
 	defaultPermMode = "default"
+	unknownServer   = "<unknown>" // the log's name of an MCP server that the payload did not name
 )
 
 // errTooManyFiles refuses a source with more files than its limit; its text names no path.
@@ -310,9 +314,68 @@ func guardLogFiles(home string, limit int) ([]string, error) {
 	return files, nil
 }
 
+// cursorPayload turns the generic payload p of a Cursor record into the shape of its native event,
+// with the members the Cursor adapter reads. args is the recorded action input: tool_input, or for
+// beforeShellExecution and beforeReadFile an object of the payload's own members. The log has no
+// generation_id, and no tool_use_id for the specific events: the call's identity stands in for
+// both. It has no workspace_roots either: the working directory, which beforeMCPExecution and
+// beforeReadFile take from there, is the only root. nil means that the record lacks a member its
+// event needs, or that the event is not one Guard decides.
+func cursorPayload(p map[string]any, args, server string) map[string]any {
+	var in map[string]json.RawMessage
+	cwd, _ := p["cwd"].(string)
+	if json.Unmarshal([]byte(args), &in) != nil || in == nil || cwd == "" || p["tool_use_id"] == "" {
+		return nil
+	}
+
+	str := func(key string) string {
+		var s string
+		_ = json.Unmarshal(in[key], &s) // absent or not a string: empty
+
+		return s
+	}
+
+	out := map[string]any{
+		"hook_event_name": p["hook_event_name"], "conversation_id": p["session_id"], "generation_id": p["tool_use_id"],
+		"tool_use_id": p["tool_use_id"], "workspace_roots": []string{cwd},
+	}
+
+	switch p["hook_event_name"] {
+	case cursor.EventPreToolUse:
+		maps.Copy(out, p)
+	case cursor.EventBeforeShell:
+		if out["command"], out["cwd"] = str("command"), cmp.Or(str("cwd"), cwd); out["command"] == "" {
+			return nil
+		}
+	case cursor.EventBeforeMCP:
+		tool, _ := p["tool_name"].(string)
+		if tool = strings.TrimPrefix(tool, "MCP:"); tool == "" {
+			return nil
+		}
+
+		out["tool_name"], out["tool_input"] = tool, args
+		if server != "" && server != unknownServer {
+			out["mcp_server_name"] = server
+		}
+	case cursor.EventBeforeReadFile:
+		if out["file_path"] = str("file_path"); out["file_path"] == "" {
+			return nil
+		}
+
+		if at, ok := in["attachments"]; ok {
+			out["attachments"] = at
+		}
+	default:
+		return nil
+	}
+
+	return out
+}
+
 // importGuardLog converts the observe-mode guard.decision records of $SECRUNA_HOME/events/*.jsonl
 // that carry the tool input at full detail (local.level full, local.args_redacted not truncated)
-// into hook payloads of their client and native event. Other decision records are skipped and counted.
+// into hook payloads of their client and native event (cursorPayload for Cursor). Other decision
+// records are skipped and counted.
 func importGuardLog(home string, w *corpusWriter) error {
 	files, err := guardLogFiles(home, maxImportFiles)
 	if err != nil {
@@ -324,6 +387,7 @@ func importGuardLog(home string, w *corpusWriter) error {
 	for _, name := range files {
 		err := scanLines(name, func(raw []byte) {
 			var rec struct {
+				ID             string `json:"id"`
 				Type           string `json:"type"`
 				Mode           string `json:"mode"`
 				TS             string `json:"ts"`
@@ -333,7 +397,10 @@ func importGuardLog(home string, w *corpusWriter) error {
 				ToolUseID      string `json:"tool_use_id"`
 				SessionID      string `json:"session_id"`
 				PermissionMode string `json:"client_permission_mode"`
-				Local          *struct {
+				MCP            struct {
+					Server string `json:"server"`
+				} `json:"mcp"`
+				Local *struct {
 					Level     string `json:"level"`
 					Args      string `json:"args_redacted"`
 					Truncated bool   `json:"args_truncated"`
@@ -369,7 +436,11 @@ func importGuardLog(home string, w *corpusWriter) error {
 				"tool_use_id": rec.ToolUseID,
 			}
 			if rec.Client == "cursor" {
-				p["conversation_id"], p["generation_id"] = rec.SessionID, rec.ToolUseID
+				p["tool_use_id"] = cmp.Or(rec.ToolUseID, rec.ID)
+				if p = cursorPayload(p, rec.Local.Args, rec.MCP.Server); p == nil {
+					w.skipped++
+					return
+				}
 			}
 
 			emitErr = w.emit(rec.Client, rec.NativeEvent, ts, p)

@@ -69,10 +69,14 @@ func replayHook(t *testing.T, bin string, policyFile []byte, mode string) hookRu
 	for _, r := range hookCorpus(t, mode) {
 		data := []byte(strings.ReplaceAll(string(r.data), corpusHome, filepath.ToSlash(user)))
 		var p struct {
-			CWD string `json:"cwd"`
+			CWD   string   `json:"cwd"`
+			Roots []string `json:"workspace_roots"`
 		}
 		if err := json.Unmarshal(data, &p); err != nil {
 			t.Fatalf("%s: %v", r.name, err)
+		}
+		if p.CWD == "" && len(p.Roots) > 0 {
+			p.CWD = p.Roots[0] // a Cursor event without cwd runs in the first workspace root
 		}
 		if p.CWD != "" && !filepath.IsAbs(p.CWD) {
 			out.foreign++

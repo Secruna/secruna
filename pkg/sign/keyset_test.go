@@ -1040,6 +1040,8 @@ func TestAcceptRequiresTheSchemaOfThePayloadType(t *testing.T) {
 		{"no schema", `{"created_at":"` + artefactAt + `"}`},
 		{"schema not a string", `{"created_at":"` + artefactAt + `","schema":1}`},
 		{"schema null", `{"created_at":"` + artefactAt + `","schema":null}`},
+		{"schema name in another case", `{"Schema":"secruna.bundle/v1","created_at":"` + artefactAt + `"}`},
+		{"other schema, then a name that folds to schema", `{"created_at":"` + artefactAt + `","schema":"secruna.membership/v1","ſchema":"secruna.bundle/v1"}`},
 	} {
 		env := multiSigned(t, bundleType, []byte(tc.body), signer{name: "bundle-1"})
 		payload, kid, err := Accept(env, ks)
@@ -1061,6 +1063,8 @@ func TestAcceptRejectsInvalidTimestamp(t *testing.T) {
 		{"nested", `{"nested":{"created_at":"` + artefactAt + `"}}`},
 		{"duplicate", `{"created_at":"` + artefactAt + `","created_at":"` + issuedAt + `"}`},
 		{"noncanonical", `{"created_at": "` + artefactAt + `"}`},
+		{"duplicate schema", `{"created_at":"` + artefactAt + `","schema":"secruna.bundle/v1","schema":"secruna.bundle/v1"}`},
+		{"members out of canonical order", `{"schema":"secruna.bundle/v1","created_at":"` + artefactAt + `"}`},
 		{"not JSON", `invalid`},
 		{"depth bomb", strings.Repeat("[", 513) + "0" + strings.Repeat("]", 513)},
 	} {

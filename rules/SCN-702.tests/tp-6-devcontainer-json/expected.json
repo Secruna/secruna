@@ -1,0 +1,54 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "low",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": ".devcontainer/devcontainer.json",
+      "start_line": 8
+    },
+    "evidence": {
+      "file": ".devcontainer/devcontainer.json",
+      "line": 8,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions -p 'set up the workspace'",
+      "context": "container",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:container",
+          "from": "high",
+          "to": "low",
+          "note": "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "low",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "web/.devcontainer/devcontainer.json",
+      "start_line": 2
+    },
+    "evidence": {
+      "file": "web/.devcontainer/devcontainer.json",
+      "line": 2,
+      "tool": "gemini",
+      "command_redacted": "gemini --yolo -p 'set up the web workspace'",
+      "context": "container",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:container",
+          "from": "high",
+          "to": "low",
+          "note": "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
+        }
+      ]
+    }
+  }
+]

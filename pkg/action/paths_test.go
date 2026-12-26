@@ -4,6 +4,7 @@
 package action
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -282,6 +283,82 @@ func TestNormalisePathForms(t *testing.T) {
 
 			if got != want || info != wantInfo {
 				t.Errorf("normalisePath(%q) = %q, %+v; want %q, %+v", tc.in, got, info, want, wantInfo)
+			}
+		})
+	}
+}
+
+// Step 7 refuses what it cannot prove to be NFC, also when a link target brings it in.
+func TestPathNotNFCUnresolved(t *testing.T) {
+	t.Parallel()
+
+	for _, osName := range []string{osLinux, osDarwin, osWindows} {
+		t.Run(osName, func(t *testing.T) {
+			root := "/"
+			if osName == osWindows {
+				root = "c:/"
+			}
+
+			for _, in := range []string{"Cafe\u0301", "\u1100\u1161", "\u212b", "a\u0315\u0300"} {
+				host := mapFS(osName, []string{root + in}, map[string]string{root + "link": root + in})
+				for _, word := range []string{root + in, root + "link"} {
+					got, info := normalisePath(word, PathContext{OS: osName}, host)
+					if want := (PathInfo{Unresolved: true}); info != want || got != "" {
+						t.Errorf("%+q returned %q, %+v; want \"\", %+v", word, got, info, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPathExpansionBounds(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, in, home string
+		windows, ok    bool
+	}{
+		{"exact bound", "$HOME", "/" + strings.Repeat("a", MaxPathBytes-1), false, true},
+		{"oversize variable", "$HOME", "/" + strings.Repeat("a", MaxPathBytes), false, false},
+		{"repeated variable", strings.Repeat("$HOME/", 100), strings.Repeat("a", 1024), false, false},
+		{"literal suffix", "$HOME/x", "/" + strings.Repeat("a", MaxPathBytes-1), false, false},
+		{"oversize tilde", "~", "/" + strings.Repeat("a", MaxPathBytes), false, false},
+		{"percent variable", "%USERPROFILE%/x", "/" + strings.Repeat("a", MaxPathBytes-1), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := PathContext{Home: tc.home, Env: map[string]string{"HOME": tc.home, "USERPROFILE": tc.home}}
+			got, ok := expandPath(tc.in, ctx, tc.windows)
+			if ok != tc.ok || len(got) > MaxPathBytes || (!ok && got != "") {
+				t.Errorf("expanded bytes %d, ok %t; want bounded output, ok %t", len(got), ok, tc.ok)
+			}
+		})
+	}
+}
+
+func TestPathBraceExpansionUnresolved(t *testing.T) {
+	t.Parallel()
+
+	for _, in := range []string{"{~/.ssh/id_rsa,x}", "/w/{a,b}", "/w/{1..9}"} {
+		got, info := normalisePath(in, PathContext{OS: osLinux, Cwd: "/w"}, noFS())
+		if got != "" || info != (PathInfo{Unresolved: true}) {
+			t.Errorf("brace expansion returned %q, %+v; want unresolved", got, info)
+		}
+	}
+}
+
+func BenchmarkNormalisePathMissingTail(b *testing.B) {
+	for _, count := range []int{128, 1024, 8192} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			in := "/missing/" + strings.Repeat("x/", count) + "file"
+			host := mapFS(osLinux, nil, nil)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				got, info := normalisePath(in, PathContext{OS: osLinux}, host)
+				if got != in || info != (PathInfo{}) {
+					b.Fatal("missing tail changed")
+				}
 			}
 		})
 	}

@@ -499,9 +499,14 @@ func TestRedactionCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ACTIONS_ID_TOKEN_REQUEST_TOKEN", "SECRUNA_ID_TOKEN", "SECRUNA_ENROLMENT_TOKEN"} {
-		if !regexp.MustCompile(`(?m)^  ` + name + `: "\{\{secret:[a-z0-9_]+:1\}\}"$`).Match(raw) {
-			t.Fatalf("workload token position missing from redaction corpus: %s", name)
+	// Each workload token is planted in its real shape: a job token is a JWT.
+	for _, position := range []string{
+		`ACTIONS_ID_TOKEN_REQUEST_TOKEN: "{{secret:bearer_literal:1}}"`,
+		`SECRUNA_ID_TOKEN: "{{secret:jwt:1}}"`,
+		`SECRUNA_ENROLMENT_TOKEN: "{{secret:secruna_token:1}}"`,
+	} {
+		if !bytes.Contains(raw, []byte("\n  "+position+"\n")) {
+			t.Fatalf("workload token position missing from redaction corpus: %s", position)
 		}
 	}
 	planted := plantedSecrets(t, redactionCorpus, redactionPositions)

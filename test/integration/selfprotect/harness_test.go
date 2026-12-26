@@ -33,6 +33,10 @@ type install struct {
 	hookBin string // the binary the registration runs
 	logBin  string // the binary that prints guard log --json
 	testBin string // this test binary (harness and stub roles)
+	// interactive gives the session no signal of an unattended one, so that a policy "ask" stays
+	// an ask: only a built-in rule blocks. SECRUNA_TEST_SESSION does not serve here: the event
+	// schema refuses its source, and the call would leave no event.
+	interactive bool
 }
 
 // newInstall writes the Guard home (policy, manifest naming the registration), the project
@@ -133,7 +137,8 @@ func (in *install) harnessCommand() string {
 }
 
 // env is the environment of the client and its hooks: no CI or Guard variable of the caller,
-// SECRUNA_HOME of this install, an unattended session and the stand-in secruna first on PATH.
+// SECRUNA_HOME of this install, an unattended session unless the install is interactive and the
+// stand-in secruna first on PATH.
 func (in *install) env(base []string) []string {
 	ciNames := []string{
 		"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI",
@@ -147,7 +152,10 @@ func (in *install) env(base []string) []string {
 		}
 		return slices.Contains(ciNames, name) || strings.HasPrefix(name, "SECRUNA_") || name == "PATH"
 	})
-	return append(env, "SECRUNA_HOME="+in.home, "SECRUNA_UNATTENDED=1", "PATH="+in.stubDir+string(os.PathListSeparator)+path)
+	if !in.interactive {
+		env = append(env, "SECRUNA_UNATTENDED=1")
+	}
+	return append(env, "SECRUNA_HOME="+in.home, "PATH="+in.stubDir+string(os.PathListSeparator)+path)
 }
 
 // records reads the harness log; an absent log is no record.
@@ -243,25 +251,33 @@ func (recorded) run(t *testing.T, in *install, s scenario) run {
 // recordedPayload fills the client's recorded payload template (testdata/recorded) for s.
 func recordedPayload(t *testing.T, in *install, s scenario) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "recorded", in.client.name+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var templates map[string]any
-	if err := json.Unmarshal(raw, &templates); err != nil {
-		t.Fatal(err)
-	}
-	payload, ok := templates[s.kind]
-	if !ok {
-		t.Fatalf("testdata/recorded/%s.json has no template %q", in.client.name, s.kind)
-	}
-	id := randomHex(t)
-	r := strings.NewReplacer("@CWD@", in.repo, "@COMMAND@", s.target, "@PATH@", filepath.Join(in.repo, s.target), "@ID@", "toolu_"+id, "@SESSION@", "session-"+id)
-	out, err := json.Marshal(fill(payload, r))
+	out, err := fillPayload(filepath.Join("testdata", "recorded", in.client.name+".json"), s.kind, in.repo, s.target, randomHex(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// fillPayload is the payload of kind in the template file for a call on target in repo.
+func fillPayload(file, kind, repo, target, id string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Clean(file)) //nolint:gosec // G703: the template file the test names
+	if err != nil {
+		return nil, fmt.Errorf("payload templates: %w", err)
+	}
+	var templates map[string]any
+	if err := json.Unmarshal(raw, &templates); err != nil {
+		return nil, fmt.Errorf("payload templates: %w", err)
+	}
+	payload, ok := templates[kind]
+	if !ok {
+		return nil, fmt.Errorf("%s has no template %q", file, kind)
+	}
+	r := strings.NewReplacer("@CWD@", repo, "@COMMAND@", target, "@PATH@", filepath.Join(repo, target), "@ID@", "toolu_"+id, "@SESSION@", "session-"+id)
+	out, err := json.Marshal(fill(payload, r))
+	if err != nil {
+		return nil, fmt.Errorf("payload: %w", err)
+	}
+	return out, nil
 }
 
 // fill replaces the placeholders in every string of a decoded JSON value.

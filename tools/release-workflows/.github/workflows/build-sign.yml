@@ -850,12 +850,17 @@ jobs:
               fence = substr(text, 1, count)
               return 1
             }
+            # Refuse what tools/repo-checks changelog refuses: text after a link definition, a line
+            # that starts an HTML comment and a level-2 heading outside the first column.
+            links && $0 ~ /[^[:space:]]/ && $0 !~ /^\[[^]]+\]: [^[:space:]]+$/ { bad = 1; exit }
             fenced($0) { if (on) { line[++n] = $0; if ($0 != "") last = n }; next }
-            on && (/^## / || /^\[[^]]+\]: [^[:space:]]+$/) { exit }
+            /^ ? ? ?(-[ \t]+)?<!--/ || /^ ? ? ?##(\t|$)/ || /^  ? ?## / { bad = 1; exit }
+            on && /^\[[^]]+\]: [^[:space:]]+$/ { links = 1; next }
+            on && /^## / { exit }
             !on && substr($0, 1, length(head)) == head && substr($0, length(head) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { on = 1 }
-            on { line[++n] = $0; if ($0 != "") last = n; if ($0 ~ /^- [[:space:]]*[^[:space:]]/) entry = 1 }
+            on && !links { line[++n] = $0; if ($0 != "") last = n; if ($0 ~ /^- [[:space:]]*[^[:space:]]/) entry = 1 }
             END {
-              if (!entry || fence != "") exit 1
+              if (bad || !entry || fence != "") exit 1
               for (i = 1; i <= last; i++) print line[i]
             }
           ' CHANGELOG.md > "$notes"; then

@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-// toolTimeout bounds one run of the security tool; a locked keychain may show a dialog.
+// toolTimeout bounds one run of the security tool. A locked keychain shows a dialog, and a person needs time to type
+// the password, so the bound is not shorter; an earlier deadline of the caller's context ends the tool first.
 const toolTimeout = 30 * time.Second
 
 // maxToolOutput bounds what is kept of the tool's standard output; the value is 44 bytes of base64.

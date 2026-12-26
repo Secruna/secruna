@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +69,75 @@ func loginFixture(t *testing.T) (LoginConfig, *[]time.Duration) {
 	return cfg, &waits
 }
 
+// carriesPrivateKey reports whether doc holds the seed of key as raw bytes, hexadecimal, a list of byte values or
+// base64 of either alphabet. The seed is also found inside longer encoded values (the 64-byte key, PKCS #8), where
+// it can start at any of the three base64 alignments. JSON strings are searched after unescaping too.
+func carriesPrivateKey(doc []byte, key ed25519.PrivateKey) bool {
+	seed := key.Seed()
+	numbers := make([]string, len(seed))
+	for i, b := range seed {
+		numbers[i] = strconv.Itoa(int(b))
+	}
+	forms := []string{string(seed)}
+	for offset := range 3 {
+		part := seed[offset : offset+27]
+		forms = append(forms, base64.RawStdEncoding.EncodeToString(part), base64.RawURLEncoding.EncodeToString(part))
+	}
+	found := func(text string) bool {
+		return slices.ContainsFunc(forms, func(form string) bool { return strings.Contains(text, form) }) ||
+			strings.Contains(strings.ToLower(text), hex.EncodeToString(seed)) ||
+			strings.Contains(strings.Join(strings.Fields(text), ""), strings.Join(numbers, ","))
+	}
+	if found(string(doc)) {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(doc))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if text, ok := token.(string); ok && found(text) {
+			return true
+		}
+	}
+}
+
+func TestCarriesPrivateKey(t *testing.T) {
+	// A seed of valid UTF-8 that JSON must escape: the raw form is visible only after unescaping.
+	key := ed25519.NewKeyFromSeed([]byte("0123456789abcdef\"\\\n\t<>&89ABCDEFG"))
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := make([]int, len(key))
+	for i, b := range key {
+		list[i] = int(b)
+	}
+	for name, value := range map[string]any{
+		"raw seed": string(key.Seed()), "byte list": list,
+		"hex seed": hex.EncodeToString(key.Seed()), "hex key": strings.ToUpper(hex.EncodeToString(key)),
+		"base64 seed": key.Seed(), "base64 key": []byte(key), "base64 PKCS #8": der,
+		"base64url key": base64.RawURLEncoding.EncodeToString(key), "shifted base64": append([]byte{1}, key...),
+	} {
+		doc, err := json.Marshal(map[string]any{"field": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !carriesPrivateKey(doc, key) {
+			t.Errorf("%s not recognised in %s", name, doc)
+		}
+	}
+	public := key.Public().(ed25519.PublicKey)
+	doc, err := json.Marshal(map[string]any{"base64": []byte(public), "hex": hex.EncodeToString(public), "proof": ed25519.Sign(key, []byte("acme"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if carriesPrivateKey(doc, key) {
+		t.Errorf("public material taken for the private key: %s", doc)
+	}
+}
+
 func loginResult() string {
 	return `{"device_id":"dev_00000000000000000000000001","org_id":"org_00000000000000000000000001","org_name":"acme","user":{"id":"usr_00000000000000000000000001","display":"Alice"},"control_url":"https://example.com","server_time":"2026-12-03T00:00:00Z","keyset":{"schema":"secruna.keyset/v1","keys":[{"kid":"acme-bundle-1","alg":"ed25519","purpose":"bundle","public_key":"` + base64.StdEncoding.EncodeToString(testKey().Public().(ed25519.PublicKey)) + `","not_before":"2026-01-01T00:00:00.000Z","not_after":"2027-01-01T00:00:00.000Z"}]}}`
 }
@@ -78,7 +150,7 @@ func loginServer(t *testing.T, cfg *LoginConfig, poll func(http.ResponseWriter, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(testKey().Seed()))) || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(testKey()))) {
+		if carriesPrivateKey(raw, testKey()) {
 			t.Fatal("private key in request")
 		}
 		var body map[string]any
@@ -141,7 +213,7 @@ func TestLoginPollingPinningAndRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(before, []byte(base64.StdEncoding.EncodeToString(testKey().Seed()))) {
+	if carriesPrivateKey(before, testKey()) {
 		t.Fatal("private key persisted")
 	}
 	cfg.Existing = &device
