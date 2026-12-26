@@ -257,3 +257,25 @@ func TestJUnitUnnamedRuleRefused(t *testing.T) {
 		t.Fatalf("%d bytes, error %v; want none and ErrInvalid", len(data), err)
 	}
 }
+
+// TestJUnitUnknownUnitRefused: a rule selection or a not-assessed record of a
+// unit that the result does not list is refused, not dropped: dropping the
+// record would let its rule pass.
+func TestJUnitUnknownUnitRefused(t *testing.T) {
+	for name, change := range map[string]func(*schema.Result, map[string][]RuleInfo){
+		"selection": func(_ *schema.Result, selected map[string][]RuleInfo) {
+			selected["acme/absent"] = []RuleInfo{{ID: "SCN-101"}}
+		},
+		"not assessed": func(res *schema.Result, _ map[string][]RuleInfo) {
+			res.NotAssessed[0].Unit = "acme/absent"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, selected := ciFixture(t)
+			change(&res, selected)
+			if data, err := RenderJUnit(res, selected); !errors.Is(err, ErrInvalid) || len(data) != 0 {
+				t.Fatalf("%d bytes, error %v; want none and ErrInvalid", len(data), err)
+			}
+		})
+	}
+}
