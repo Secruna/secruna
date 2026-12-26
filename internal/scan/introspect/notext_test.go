@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // Marker phrases that the fixture places in every text a server controls outside the
@@ -227,12 +228,27 @@ func TestClipEscapesInvisibleCharacters(t *testing.T) {
 		"a\u034fb":           `a\u{34F}b`,
 		"a\u17b4\u17b5b":     `a\u{17B4}\u{17B5}b`,
 		"a\uffa0b":           `a\u{FFA0}b`,
+		"a\U0001D159b":       `a\u{1D159}b`,
+		"a\U00013441b":       `a\u{13441}b`,
+		"a\U00013442b":       `a\u{13442}b`,
+		"a\U00016FE4b":       `a\u{16FE4}b`,
 		"a\u00a0b\u3000c":    `a\u{A0}b\u{3000}c`,
 		"a\u200bb\u202e\x1b": `a\u{200B}b\u{202E}\u{1B}`,
 	}
 	for in, want := range cases {
 		if got := clip(in); got != want {
 			t.Errorf("clip(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// Every character Unicode lists as ignorable by default is escaped, also after a
+	// toolchain update that brings newer tables.
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Cf) {
+			continue
+		}
+		if got, want := clip(string(r)), fmt.Sprintf(`\u{%X}`, r); got != want {
+			t.Errorf("clip(%U) = %q, want %q", r, got, want)
 		}
 	}
 }
