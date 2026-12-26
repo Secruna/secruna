@@ -3,6 +3,12 @@
 
 package classify
 
+import (
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
 // MaxWords is the number of words (programs and arguments, over all
 // segments) that ClassifyCommand matches; the rest is not matched and is
 // unknown (guard-classification §6.9).
@@ -15,7 +21,9 @@ const LimitWords = "words"
 // a *LimitError and no segment:
 //
 //   - input over MaxInputBytes: the first MaxInputBytes bytes are classified,
-//     Result.Truncated is set, and the result is at least unknown + indirection;
+//     Result.Truncated is set, and the result is at least unknown + indirection.
+//     When these bytes do not parse, the part that can be read still counts
+//     (rejected), so that padding does not hide a stricter command before it;
 //   - syntax error: the whole command is unknown + indirection with
 //     Result.ParseError and no segment; Result.Hosts has the hosts of the URL
 //     literals in the raw text;
@@ -32,6 +40,39 @@ func truncate(command string) (string, bool) {
 		return command, false
 	}
 	return command[:MaxInputBytes], true
+}
+
+// rejected is the verdict of a text that does not parse: unknown + indirection.
+// In a truncated command the syntax error can come from the cut, which leaves
+// a quote, a substitution or a block open; there the parser closes what is
+// open and the statements it can read are classified too. They can only raise
+// the verdict. A statement with another error is not matched.
+func (c *classifier) rejected(text string, depth int) verdict {
+	v := failClosed()
+	if !c.truncated {
+		return v
+	}
+	p := syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(false), syntax.RecoverErrors(MaxNesting))
+	f := &syntax.File{}
+	for s, err := range p.StmtsSeq(strings.NewReader(text)) {
+		// No break: the iterator yields the parser's error once more at the end.
+		if err == nil {
+			f.Stmts = append(f.Stmts, s)
+		}
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		// The parser drops the text of a single quote that it closes itself.
+		if q, ok := n.(*syntax.SglQuoted); ok && q.Right.IsRecovered() {
+			q.Value = strings.TrimPrefix(text[q.Left.Offset():], "$")[1:]
+		}
+		return true
+	})
+	if treeTooDeep(f) {
+		v.merge(c.limit(LimitNesting))
+		return v
+	}
+	v.merge(c.shellList(f.Stmts, depth))
+	return v
 }
 
 // failClosed is the verdict of what is not matched: unknown + indirection.

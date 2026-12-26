@@ -5,6 +5,7 @@ package classify
 
 import (
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ type interpSpec struct {
 	version  []string // --version alone
 	evalSub  string   // deno eval '<code>'
 	evalVals []string // options of evalSub that take a value
+	runVals  []string // options before a file or a package script that take a value
 	detector string
 	tags     []string // extra tags of inline code
 }
@@ -57,7 +59,10 @@ func interpreterFor(prog string) (interpSpec, bool) {
 			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m", flags: "bBdEhiIOPqRsStuvVx",
 			version: []string{"-V", "--version"}, detector: "python_inline",
 		}, true
-	case prog == "node" || prog == "nodejs" || prog == "bun":
+	case prog == "node" || prog == "nodejs":
+		return node, true
+	case prog == "bun":
+		node.runVals = []string{"--cwd", "--preload", "--env-file", "--filter", "-F", "--config", "--conditions", "--port"}
 		return node, true
 	case prog == "deno":
 		node.evalSub = "eval"
@@ -181,6 +186,39 @@ func (s interpSpec) inlineIn(args []string) bool {
 		if _, _, ok := s.inlineAt(args[i:]); ok {
 			return true
 		}
+	}
+	return false
+}
+
+// runsFile reports whether the first operand of args, or the operand after
+// run, is written as a file, a URL or standard input. Another name can be a
+// package script (bun run build), which the table entry classifies.
+func (s interpSpec) runsFile(args []string) bool {
+	run := false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		switch {
+		case w == "-":
+			return true
+		case strings.HasPrefix(w, "-"):
+			if slices.Contains(s.values, w) || slices.Contains(s.runVals, w) {
+				i++
+			}
+		case w == "run" && !run:
+			run = true
+		default:
+			return strings.Contains(w, "/") || isScriptName(w)
+		}
+	}
+	return false
+}
+
+// isScriptName reports a file name extension of a JavaScript or TypeScript,
+// Python, Perl, Ruby or PHP file.
+func isScriptName(w string) bool {
+	switch strings.ToLower(path.Ext(w)) {
+	case ".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".py", ".pl", ".rb", ".php":
+		return true
 	}
 	return false
 }

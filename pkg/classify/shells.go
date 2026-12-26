@@ -25,7 +25,8 @@ type Result struct {
 	// the URL literals in the raw text (§6.9); sorted and unique.
 	Hosts []string
 	// ParseError is set when the parser rejected the command (§6.9). It
-	// carries the position, never the input.
+	// carries the position, never the input. There are then no Segments, unless
+	// the command was truncated (see classifier.rejected).
 	ParseError string
 	// Truncated says that the command was longer than MaxInputBytes and only
 	// its first MaxInputBytes bytes were classified (§6.1 (1)).
@@ -63,13 +64,13 @@ type ClassifiedSegment struct {
 // rules of §7, policy entries (§6.8) and the dialects of §6.10. The class of
 // a command that those rules would raise is therefore too low here.
 func (t *Table) ClassifyCommand(command string) Result {
-	c := classifier{t: t, w: walker{printer: syntax.NewPrinter()}, funcs: map[string]verdict{}}
 	text, truncated := truncate(command)
+	c := newClassifier(t, truncated)
 	v, err := c.command(text, 0)
 	res := Result{Truncated: truncated}
 	if err != nil {
 		res.ParseError = err.Error()
-		c.hosts = urlHosts(text)
+		c.hosts = append(c.hosts, urlHosts(text)...)
 	}
 	if truncated {
 		c.limits = append(c.limits, LimitInputBytes)
@@ -92,12 +93,18 @@ func rank(c Class) int {
 	return slices.Index([]Class{ClassRead, ClassLocal, ClassUnknown, ClassPublish, ClassOutbound}, c)
 }
 
-// raise lifts the class to at least class and adds tags.
+// raise lifts the class to at least class and adds the tags it does not have:
+// a long pipeline merges its verdict once per stage, and repeated tags would
+// make that quadratic.
 func (v *verdict) raise(class Class, tags ...string) {
 	if rank(class) > rank(v.class) {
 		v.class = class
 	}
-	v.tags = append(v.tags, tags...)
+	for _, tag := range tags {
+		if !slices.Contains(v.tags, tag) {
+			v.tags = append(v.tags, tag)
+		}
+	}
 }
 
 func (v *verdict) merge(o verdict) { v.raise(o.class, o.tags...) }
@@ -111,15 +118,22 @@ func (v *verdict) orRead() Class {
 
 // classifier walks one command line; its counters run over all nesting levels.
 type classifier struct {
-	t       *Table
-	w       walker // renders words like Parse
-	segs    []ClassifiedSegment
-	hosts   []string
-	limits  []string
-	funcs   map[string]verdict // functions defined so far (§6.2)
-	words   int
-	inPipe  bool
-	decoded bool // a decoder ran in an earlier stage of the current pipeline
+	t         *Table
+	w         walker // renders words like Parse
+	segs      []ClassifiedSegment
+	hosts     []string
+	limits    []string
+	funcs     map[string]verdict // functions defined so far (§6.2)
+	words     int
+	inPipe    bool
+	decoded   bool // a decoder ran in an earlier stage of the current pipeline
+	truncated bool // the command was cut: a syntax error can come from the cut
+}
+
+func newClassifier(t *Table, truncated bool) *classifier {
+	return &classifier{
+		t: t, w: walker{printer: syntax.NewPrinter()}, funcs: map[string]verdict{}, truncated: truncated,
+	}
 }
 
 // command parses text, whose segments are at depth, and classifies it. A
@@ -135,11 +149,11 @@ func (c *classifier) command(text string, depth int) (verdict, error) {
 	f, err := parseShell(text, syntax.LangBash)
 	if err != nil {
 		if pipeAtEnd(text) { // the POSIX parse fails too: skip it
-			return failClosed(), err
+			return c.rejected(text, depth), err
 		}
 		var posixErr error
 		if f, posixErr = parseShell(text, syntax.LangPOSIX); posixErr != nil {
-			return failClosed(), err
+			return c.rejected(text, depth), err
 		}
 	}
 	if treeTooDeep(f) {
@@ -148,13 +162,18 @@ func (c *classifier) command(text string, depth int) (verdict, error) {
 	if len(f.Stmts) == 0 {
 		return verdict{class: ClassUnknown}, nil
 	}
-	// A body runs in another shell (eval is treated the same): it does not
-	// see the functions around it and its own do not outlive it.
+	return c.shellList(f.Stmts, depth), nil
+}
+
+// shellList is list for the statements of a whole text. A body runs in
+// another shell (eval is treated the same): it does not see the functions
+// around it and its own do not outlive it.
+func (c *classifier) shellList(stmts []*syntax.Stmt, depth int) verdict {
 	outer := c.funcs
 	c.funcs = map[string]verdict{}
-	v := c.list(f.Stmts, depth)
+	v := c.list(stmts, depth)
 	c.funcs = outer
-	return v, nil
+	return v
 }
 
 // list classifies statements that run one after the other in the current
@@ -332,7 +351,8 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 	e, words, local, tooMany := unwrapShallow(seg)
 	spec, interp := interpreterFor(e.Program)
 	if interp && c.t.MatchEntry(e.Program, e.Args).Rule != "" {
-		interp = spec.inlineIn(e.Args) // a table entry decides (bun install), inline code excepted
+		// A table entry decides (bun install), inline code and files excepted.
+		interp = spec.inlineIn(e.Args) || spec.runsFile(e.Args)
 	}
 	switch {
 	case tooMany:

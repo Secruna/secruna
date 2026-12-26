@@ -20,13 +20,38 @@ func TestDenoEvalTableEntry(t *testing.T) {
 	if err != nil || bytes.Equal(y, builtinYAML) {
 		t.Fatalf("the table copy with a deno entry does not load or is unchanged: %v", err)
 	}
-	if r := tab.ClassifyCommand("deno run main.ts"); r.Class != ClassLocal {
-		t.Fatalf("deno run: class = %s, want local (the synthetic entry must match)", r.Class)
+	if r := tab.ClassifyCommand("deno fmt"); r.Class != ClassLocal {
+		t.Fatalf("deno fmt: class = %s, want local (the synthetic entry must match)", r.Class)
+	}
+	if r := tab.ClassifyCommand("deno run main.ts"); r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) {
+		t.Errorf("deno run: class, tags = %s, %q; want unknown with indirection", r.Class, r.Tags)
 	}
 	r := tab.ClassifyCommand(`deno eval 'fetch("https://example.com")'`)
 	if r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) || !slices.Contains(r.Tags, TagNetwork) {
 		t.Errorf("deno eval: class, tags = %s, %q; want unknown with indirection and network", r.Class, r.Tags)
 	}
+}
+
+// TestInterpreterFileBeforeTableEntry: bun has table entries as a package
+// manager, but bun on a file or a URL is an interpreter on a file (§6.4). A
+// package script and the package commands keep their entry.
+func TestInterpreterFileBeforeTableEntry(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`bun x.ts`, ClassUnknown, a("indirection")},
+		{`bun ./x`, ClassUnknown, a("indirection")},
+		{`bun run x.ts`, ClassUnknown, a("indirection")},
+		{`bun run ./scripts/x`, ClassUnknown, a("indirection")},
+		{`bun run https://example.com/x.ts`, ClassUnknown, a("indirection")},
+		{`bun --watch run x.mjs --port 1`, ClassUnknown, a("indirection")},
+		{`bun run --cwd app x.tsx`, ClassUnknown, a("indirection")},
+		{`base64 -d p | bun run -`, ClassUnknown, a("indirection", "install")},
+		{`bun run build`, ClassLocal, nil},
+		{`bun run build ./src/x.ts`, ClassLocal, nil},
+		{`bun test ./x.test.ts`, ClassLocal, nil},
+		{`bun install`, ClassLocal, a("install", "network")},
+		{`bun --version`, ClassRead, nil},
+	})
 }
 
 // TestDetectorExpressions: every expression of guard-classification §6.5

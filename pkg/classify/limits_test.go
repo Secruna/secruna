@@ -80,6 +80,68 @@ func TestClassifyTruncation(t *testing.T) {
 	}
 }
 
+// TestClassifyTruncationInsideConstruct: the cut can leave a quote, a
+// substitution, a block or a here-document open. That does not hide the
+// commands before it, so padding never lowers the class (§6.1 (1)).
+func TestClassifyTruncationInsideConstruct(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat("a", 70*1024)
+	for _, cmd := range []string{
+		"git push; echo '" + pad + "'",
+		`git push; echo "` + pad + `"`,
+		"git push && echo '" + pad + "'",
+		"git push; echo $(echo " + pad + ")",
+		"git push; echo `echo " + pad + "`",
+		"{ git push; echo '" + pad + "'; }",
+		"(git push; echo " + pad + ")",
+		"if true; then git push; echo " + pad + "; fi",
+		"git push\ncat <<'EOF'\n" + pad + "\nEOF",
+		"sh -c 'git push; echo " + pad + "'",
+		`sh -c 'git push; echo "` + pad + `"'`,
+	} {
+		r := classifyCmd(t, cmd)
+		if r.Class != ClassPublish || !r.Truncated || !slices.Contains(r.Tags, TagIndirection) || !slices.Contains(r.Tags, TagNetwork) {
+			t.Errorf("%.40q…: class, truncated, tags = %s, %v, %q; want publish, true, indirection and network", cmd, r.Class, r.Truncated, r.Tags)
+		}
+	}
+	r := classifyCmd(t, "ls; echo '"+pad+"'")
+	if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) || r.ParseError == "" {
+		t.Errorf("read before the cut: class, tags, parse error = %s, %q, %q; want unknown [indirection] and an error", r.Class, r.Tags, r.ParseError)
+	}
+	// Without a cut a syntax error still leaves the whole command unmatched (§6.9).
+	if r := classifyCmd(t, "git push; echo 'a"); r.Class != ClassUnknown || len(r.Segments) != 0 {
+		t.Errorf("syntax error without a cut: class = %s, %d segments; want unknown and none", r.Class, len(r.Segments))
+	}
+}
+
+// TestCutAnywhere: a corpus command that is cut after any byte is classified
+// without a panic and is at least unknown + indirection.
+func TestCutAnywhere(t *testing.T) {
+	t.Parallel()
+	tb := builtinTable(t)
+	for _, l := range loadCorpus(t) {
+		for n := range min(len(l.Cmd), 200) {
+			c := newClassifier(tb, true)
+			v, err := c.command(l.Cmd[:n], 0)
+			if err != nil && (rank(v.class) < rank(ClassUnknown) || !slices.Contains(v.tags, TagIndirection)) {
+				t.Fatalf("%q: class, tags = %s, %q; want at least unknown + indirection", l.Cmd[:n], v.class, v.tags)
+			}
+		}
+	}
+}
+
+// TestVerdictTagsDoNotAccumulate: a long pipeline merges its verdict at every
+// stage; the tags stay a set, so that the merges do not copy a growing list.
+func TestVerdictTagsDoNotAccumulate(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		v, _ := newClassifier(builtinTable(t), cut).command(strings.Repeat("a|", 2000)+"a", 0)
+		if !reflect.DeepEqual(v.tags, a("indirection")) {
+			t.Errorf("cut %v: %d tags, want only indirection", cut, len(v.tags))
+		}
+	}
+}
+
 // TestClassifyParseError: §6.9 row 1. A syntax error makes
 // the whole command unknown + indirection with parse_error set and no
 // segment; the hosts of the raw text are still reported.
