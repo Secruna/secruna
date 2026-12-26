@@ -29,9 +29,9 @@ const FailureKind = "log_not_writable"
 // written (lock not acquired, file not read or written): the record is not in the log.
 var ErrNotWritable = errors.New("eventlog: " + FailureKind)
 
-// ErrNotDurable wraps an error of Append after the record's line is written (head not replaced,
-// strict fsync, close or unlock failed): the record is in the log, which the next append trusts
-// over the head (§8.1), so appending the record again would duplicate it.
+// ErrNotDurable wraps an error of Append after the record's line is written (file size not read,
+// head not replaced, strict fsync, close or unlock failed): the record is in the log, which the next
+// append trusts over the head (§8.1), so appending the record again would duplicate it.
 var ErrNotDurable = errors.New("eventlog: the record is written but not made durable")
 
 // Retention bounds of log.retention_days (§8.7).
@@ -86,6 +86,8 @@ type Log struct {
 	cfg Config
 	// sync is (*os.File).Sync; tests count calls.
 	sync func(*os.File) error
+	// stat is (*os.File).Stat of a daily file after its line is written; tests inject a failure.
+	stat func(*os.File) (os.FileInfo, error)
 	// sleep is time.Sleep; tests inject a recorder.
 	sleep func(time.Duration)
 	// open is os.OpenFile for the daily files, the head and its temporary file; tests probe the lock.
@@ -164,7 +166,7 @@ func Open(cfg Config) (*Log, error) {
 		}
 	}
 
-	return &Log{cfg: cfg, sync: (*os.File).Sync, sleep: time.Sleep, open: os.OpenFile, rename: os.Rename, recordHolds: benchlockBuild()}, nil
+	return &Log{cfg: cfg, sync: (*os.File).Sync, stat: (*os.File).Stat, sleep: time.Sleep, open: os.OpenFile, rename: os.Rename, recordHolds: benchlockBuild()}, nil
 }
 
 func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
@@ -410,15 +412,17 @@ func (l *Log) write(h head, p prepared, fl head, s *staged, headFailed func(stri
 		}
 	}
 
-	var info os.FileInfo
-	if err = l.writeLine(f, append(line, '\n')); err == nil {
-		info, err = f.Stat()
-	}
-
-	if err != nil {
+	if err = l.writeLine(f, append(line, '\n')); err != nil {
 		_ = f.Close()
 
 		return h, nil, notWritable("write", err)
+	}
+
+	info, err := l.stat(f)
+	if err != nil {
+		_ = f.Close()
+
+		return h, nil, headFailed("stat "+file, err)
 	}
 
 	next := head{ChainID: l.cfg.ChainID, Seq: link.Seq, Hash: link.Hash, File: file, OffsetEnd: info.Size(), TS: p.rec.TS}

@@ -643,6 +643,39 @@ func TestAppendClockWentBack(t *testing.T) {
 	verifyIntact(t, home, 2)
 }
 
+// TestAppendClockJumpedForward: after a record with a date far in the future, the records of the
+// corrected clock stay in that newest file, because verification reads the files in date order. No
+// record is lost: the chain is intact, before and after retention, and a read from the date of a
+// record still finds it.
+func TestAppendClockJumpedForward(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(28)}
+	l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+	mustAppend(t, l, clk, day(24), "test.a")
+	mustAppend(t, l, clk, day(24).AddDate(73, 0, 0), "test.b")
+	mustAppend(t, l, clk, day(28), "test.c")
+
+	if got, want := eventFiles(t, home), []string{"2026-11-24.jsonl", "2099-11-24.jsonl"}; !slices.Equal(got, want) {
+		t.Errorf("files %v, want %v", got, want)
+	}
+
+	verifyIntact(t, home, 3)
+
+	if deleted, err := l.Prune(t.Context()); err != nil || !slices.Equal(deleted, []string{"2026-11-24.jsonl"}) {
+		t.Errorf("Prune = %v, %v; want only 2026-11-24.jsonl deleted", deleted, err)
+	}
+
+	verifyIntact(t, home, 2)
+
+	recs, err := Read(t.Context(), home, 2, day(28))
+	if err != nil || len(recs) != 1 || !recs[0].TS.Equal(day(28)) {
+		t.Errorf("Read from the 28th = %v, %v; want the record of the 28th", recs, err)
+	}
+}
+
 // TestAppendConcurrentGoroutines: one Log is safe for concurrent appends in one process, the lock
 // hold times included: every record is in the chain and has one hold time (run with -race).
 func TestAppendConcurrentGoroutines(t *testing.T) {

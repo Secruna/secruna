@@ -6,6 +6,7 @@ package eventlog
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,7 +27,7 @@ func refuseHead(l *Log) {
 }
 
 // TestAppendFaults: a failure before the record's line is written is log_not_writable and leaves
-// the log as it was; a failure after it (head write, strict fsync) is ErrNotDurable, not
+// the log as it was; a failure after it (stat, head write, strict fsync) is ErrNotDurable, not
 // log_not_writable, because the record is in the log and appending it again would duplicate it.
 // In every case the next append repairs the head and the chain verifies (SEC-30, S3).
 func TestAppendFaults(t *testing.T) {
@@ -67,6 +68,9 @@ func TestAppendFaults(t *testing.T) {
 
 				return open(name, flag, perm)
 			}
+		}},
+		{name: "stat the written file", written: true, inject: func(l *Log) {
+			l.stat = func(*os.File) (os.FileInfo, error) { return nil, errInjected }
 		}},
 		{name: "overwrite the head", written: true, inject: func(l *Log) {
 			open := l.open
@@ -125,4 +129,32 @@ func TestAppendFaults(t *testing.T) {
 			verifyIntact(t, home, want+1)
 		})
 	}
+}
+
+// TestAppendDayChangeSyncFails: when the previous daily file cannot be fsynced at a day change, the
+// append is log_not_writable and opens no new daily file; the next append continues the chain.
+func TestAppendDayChangeSyncFails(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	faulty := openLog(t, home, clk, nil)
+	faulty.sync = func(*os.File) error { return errInjected }
+
+	err := faulty.Append(t.Context(), record(t, clk, day(25), "test.b"))
+	if !errors.Is(err, ErrNotWritable) || !errors.Is(err, errInjected) || errors.Is(err, ErrNotDurable) {
+		t.Errorf("Append = %v, want ErrNotWritable with the injected fault", err)
+	}
+
+	if got, want := eventFiles(t, home), []string{"2026-11-24.jsonl"}; !slices.Equal(got, want) {
+		t.Errorf("files %v, want %v", got, want)
+	}
+
+	verifyIntact(t, home, 1)
+	mustAppend(t, l, clk, day(25), "test.c")
+	verifyIntact(t, home, 2)
 }
