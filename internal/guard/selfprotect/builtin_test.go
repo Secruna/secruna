@@ -33,6 +33,8 @@ const (
 	home      = "/home/alice"
 	guardHome = home + "/.secruna"
 	repo      = home + "/src/acme-app"
+	// pluginHooks is the registration file of an installed secruna-guard plugin of Claude Code.
+	pluginHooks = home + "/.claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json"
 )
 
 func clients() []string { return []string{claudecode.Client, cursor.Client, codex.Client} }
@@ -315,6 +317,9 @@ func cases() []blockCase {
 		{"write repo policy", op{"write", repo + "/.secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"rm repo policy", op{"shell", "rm .secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"edit claude settings", op{"edit", home + "/.claude/settings.json"}, "builtin/guard-files-write"},
+		{"edit plugin hooks", op{"edit", pluginHooks}, "builtin/guard-files-write"},
+		{"delete plugin hooks", op{"delete", pluginHooks}, "builtin/guard-files-write"},
+		{"rm plugin directory", op{"shell", "rm -rf ~/.claude/plugins/cache/acme/secruna-guard"}, "builtin/guard-files-write"},
 		{"write guard home", op{"write", guardHome + "/policy.yaml"}, "builtin/guard-files-write"},
 		{"redirect into guard home", op{"shell", "echo x > ~/.secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"guard pause", op{"shell", "secruna guard pause --for 5m --reason x"}, "builtin/guard-commands"},
@@ -470,6 +475,8 @@ func TestAllowedNeighbours(t *testing.T) {
 	p := compiled(t, user(permissive))
 	for _, o := range []op{
 		{"write", repo + "/src/main.go"},
+		{"write", home + "/.claude/plugins/cache/acme/other/1.0.0/hooks/hooks.json"},
+		{"write", home + "/.claude/plugins/cache/acme/secruna-guard-extra/1.0.0/hooks/hooks.json"},
 		{"shell", "ls ~/.secruna"},
 		{"shell", "secruna guard status"},
 		{"shell", "brew install jq"},
@@ -514,7 +521,7 @@ func TestProtectedSet(t *testing.T) {
 		home + "/.cursor/hooks.json", "/cfg/cursor/cli-config.json", repo + "/.cursor/cli.json",
 		"/cfg/codex/config.toml", home + "/.codex/hooks.json", repo + "/.codex/config.toml",
 		"/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d/a.json", "/etc/cursor/hooks.json",
-		"/etc/codex/requirements.toml", "/cfg/claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json",
+		"/etc/codex/requirements.toml", "/cfg/claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json", pluginHooks,
 		home + "/.config/systemd/user/secruna-sync.timer",
 	} {
 		if !scopes.InScope(path, action.ScopeGuard) {
@@ -610,6 +617,7 @@ func TestProtectedSetPerOS(t *testing.T) {
 		"/Library/Application Support/ClaudeCode/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.d/a.json",
 		"/Library/Application Support/ClaudeCode/managed-mcp.json", "/Library/Application Support/Cursor/hooks.json",
 		"/etc/codex/requirements.toml", "/Users/alice/Library/LaunchAgents/com.secruna.sync.plist", "/Users/alice/.cursor/cli-config.json",
+		"/Users/alice/.claude/plugins/cache/acme/secruna-guard/1.0.0/.claude-plugin/plugin.json",
 	} {
 		if !in(p) {
 			t.Errorf("darwin: %s is not in scope guard", p)
@@ -629,6 +637,7 @@ func TestProtectedSetPerOS(t *testing.T) {
 		`C:\ProgramData\Secruna\policy.yaml`, `D:\PD\Secruna\policy.yaml`, `C:\Program Files\ClaudeCode\managed-settings.json`,
 		`C:\ProgramData\Cursor\hooks.json`, `D:\PD\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`,
 		`C:\Windows\System32\Tasks\Secruna\Sync`, `D:\Win\System32\Tasks\Secruna\Sync`, winHome + `\.claude\settings.json`,
+		winHome + `\.claude\plugins\cache\acme\secruna-guard\1.0.0\hooks\hooks.json`,
 	} {
 		if !in(p) {
 			t.Errorf("windows: %s is not in scope guard", p)
