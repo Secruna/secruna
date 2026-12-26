@@ -12,8 +12,21 @@ import (
 
 var errInjected = errors.New("injected fault")
 
+// refuseHead makes the head file impossible to open for writing, so that Append replaces it by a
+// rename instead of overwriting it.
+func refuseHead(l *Log) {
+	open := l.open
+	l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if strings.HasSuffix(name, headFile) {
+			return nil, errInjected
+		}
+
+		return open(name, flag, perm)
+	}
+}
+
 // TestAppendFaults: a failure before the record's line is written is log_not_writable and leaves
-// the log as it was; a failure after it (head replace, strict fsync) is ErrNotDurable, not
+// the log as it was; a failure after it (head write, strict fsync) is ErrNotDurable, not
 // log_not_writable, because the record is in the log and appending it again would duplicate it.
 // In every case the next append repairs the head and the chain verifies (SEC-30, S3).
 func TestAppendFaults(t *testing.T) {
@@ -45,6 +58,7 @@ func TestAppendFaults(t *testing.T) {
 			}
 		}},
 		{name: "create the head's temporary file", inject: func(l *Log) {
+			refuseHead(l)
 			open := l.open
 			l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
 				if strings.HasSuffix(name, ".tmp") {
@@ -54,7 +68,18 @@ func TestAppendFaults(t *testing.T) {
 				return open(name, flag, perm)
 			}
 		}},
+		{name: "overwrite the head", written: true, inject: func(l *Log) {
+			open := l.open
+			l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				if strings.HasSuffix(name, headFile) {
+					return os.Open(name) // read-only, so that the write fails
+				}
+
+				return open(name, flag, perm)
+			}
+		}},
 		{name: "rename the head", written: true, inject: func(l *Log) {
+			refuseHead(l)
 			l.rename = func(string, string) error { return errInjected }
 		}},
 		{name: "strict fsync", written: true, inject: func(l *Log) {
