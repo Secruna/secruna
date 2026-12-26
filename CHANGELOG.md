@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.8.
+
+## [0.1.8] - 2026-12-26
+
 ### Added
 
 - `secruna scan --scope user` and `--scope all` read the system settings of Gemini CLI (`/etc/gemini-cli/settings.json`, on macOS `/Library/Application Support/GeminiCli/settings.json`, on Windows `C:\ProgramData\gemini-cli\settings.json`) for MCP servers, with scope `managed`, and list the agent files of Amazon Q Developer (`~/.aws/amazonq/cli-agents/*.json`) as not assessed. Before, both were left out without a record.
@@ -318,7 +324,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/Secruna/secruna/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Secruna/secruna/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Secruna/secruna/compare/v0.1.4...v0.1.5
