@@ -1650,34 +1650,81 @@ func TestGoListErrorQuotesAtMost20LinesOfStderr(t *testing.T) {
 type makeRule struct{ prerequisites, recipe []string }
 
 // makeRules reads the explicit rules "target: prerequisites ## help" and their tab-indented recipes. It knows only
-// the forms the Makefile uses; a variable assignment ("NAME := value") is not a rule, and neither is a
-// target-specific assignment ("target: [export|override] NAME [:+?]= value", an "=" before any "##"), which
-// neither starts nor replaces the rule of its target.
+// the forms the Makefile uses, and those that would hide a rule: a continued line is one line, the body of a define
+// block is text, and the rules of a "target::" add up. A variable assignment ("NAME := value") is not a rule, and
+// neither is a target-specific assignment ("target: [export|override] NAME [:+?]= value", an "=" before any "#"),
+// which neither starts nor replaces the rule of its target. It does not evaluate conditionals or includes.
 func makeRules(text string) map[string]makeRule {
 	rules := map[string]makeRule{}
-	target := ""
+	target, defines := "", 0
 
-	for line := range strings.Lines(strings.ReplaceAll(text, "\r\n", "\n")) {
-		line = strings.TrimSuffix(line, "\n")
-		name, rest, isRule := strings.Cut(line, ":")
-
-		switch {
-		case strings.HasPrefix(line, "\t") && target != "":
+	for _, line := range makeLines(text) {
+		if strings.HasPrefix(line, "\t") && target != "" {
 			r := rules[target]
 			r.recipe = append(r.recipe, strings.TrimSpace(line))
 			rules[target] = r
-		case isRule && strings.Contains(strings.SplitN(rest, "##", 2)[0], "="):
-			target = ""
-		case isRule && name != "" && !strings.ContainsAny(name, " \t$#") && !strings.HasPrefix(rest, "="):
-			target = name
-			prerequisites, _, _ := strings.Cut(rest, "##")
-			rules[target] = makeRule{prerequisites: strings.Fields(prerequisites)}
+
+			continue
+		}
+
+		target = ""
+
+		code, _, _ := strings.Cut(line, "#")
+		words := strings.Fields(strings.NewReplacer("override ", "", "export ", "").Replace(code))
+
+		switch {
+		case len(words) > 0 && words[0] == "define":
+			defines++
+		case defines > 0:
+			if len(words) > 0 && words[0] == "endef" {
+				defines--
+			}
 		default:
-			target = ""
+			name, rest, isRule := strings.Cut(code, ":")
+			if !isRule || name == "" || strings.ContainsAny(name, " \t$") || strings.Contains(rest, "=") {
+				continue
+			}
+
+			prerequisites, isDouble := strings.CutPrefix(rest, ":")
+			r := makeRule{prerequisites: strings.Fields(prerequisites)}
+
+			if isDouble {
+				r.prerequisites = append(rules[name].prerequisites, r.prerequisites...)
+				r.recipe = rules[name].recipe
+			}
+
+			target, rules[name] = name, r
 		}
 	}
 
 	return rules
+}
+
+// makeLines returns the lines of a Makefile without their newline; a line that ends in an odd number of backslashes
+// is joined with the next one by a space, as make does outside recipes. In a recipe the shell joins them.
+func makeLines(text string) []string {
+	var lines []string
+
+	continued := false
+
+	for line := range strings.Lines(strings.ReplaceAll(text, "\r\n", "\n")) {
+		line = strings.TrimSuffix(line, "\n")
+		continues := (len(line)-len(strings.TrimRight(line, `\`)))%2 == 1
+
+		if continues {
+			line = strings.TrimRight(strings.TrimSuffix(line, `\`), " \t")
+		}
+
+		if continued {
+			lines[len(lines)-1] += " " + strings.TrimSpace(line)
+		} else {
+			lines = append(lines, line)
+		}
+
+		continued = continues
+	}
+
+	return lines
 }
 
 // reaches reports whether make target runs want: want is target or a prerequisite of it, at any depth.
@@ -1820,6 +1867,8 @@ func TestStructureRunsInMakeLintMakeCheckAndTheCIJob(t *testing.T) {
 		{"no structure in lint-repo", "Makefile", run, ""},
 		{"exit code ignored", "Makefile", run, "\t-@\"$(CHECKS)\" structure\n"},
 		{"exit code swallowed", "Makefile", run, "\t@\"$(CHECKS)\" structure || true\n"},
+		{"behind a continued line", "Makefile", run, "\t@true || \\\n" + run},
+		{"lint-repo only in a comment of lint", "Makefile", lintLine, strings.Replace(lintLine, " lint-repo", " # lint-repo", 1)},
 		{"go run instead of the binary", "Makefile", run, "\t@$(GO) run ./tools/repo-checks structure\n"},
 		{"binary not built", "Makefile", "lint-repo: repo-checks\n", "lint-repo:\n"},
 		{"lint without lint-repo", "Makefile", lintLine, strings.Replace(lintLine, " lint-repo", "", 1)},
@@ -1886,6 +1935,42 @@ func TestMakeRulesIgnoresTargetSpecificVariables(t *testing.T) {
 
 	if got := makeRules(rule)["lint-repo"]; len(got.recipe) != 2 {
 		t.Errorf("without an assignment: recipe %q, want two lines, so the control above tests something", got.recipe)
+	}
+}
+
+// The forms of make beyond a one-line rule: a continued line is one line, the body of a define block is text, the
+// recipes of a "::" target all count, and a comment names no prerequisite. Read line by line, most of these texts
+// would show a prerequisite or a recipe line that make does not run.
+func TestMakeRulesReadsContinuationsDefinesAndDoubleColons(t *testing.T) {
+	t.Parallel()
+
+	const rule = "lint: a\n\t@step\n"
+
+	step := makeRule{prerequisites: []string{"a"}, recipe: []string{"@step"}}
+
+	for _, test := range []struct {
+		name, text string
+		want       makeRule
+	}{
+		{"continued prerequisites", "lint: a \\\n\tb \\\n  c ## help\n\t@step\n", makeRule{[]string{"a", "b", "c"}, []string{"@step"}}},
+		{"continued prerequisites, CRLF", "lint: a \\\r\n\tb\r\n\t@step\r\n", makeRule{[]string{"a", "b"}, []string{"@step"}}},
+		{"continued recipe line", "lint: a\n\t@true || \\\n\t@step\n\t@next\n", makeRule{[]string{"a"}, []string{"@true || @step", "@next"}}},
+		{"an escaped backslash continues nothing", "lint: a\n\t@echo \\\\\n\t@step\n", makeRule{[]string{"a"}, []string{`@echo \\`, "@step"}}},
+		{"continued comment", rule + "# old: \\\nlint: b\n\t@other\n", step},
+		{"comment after the prerequisites", "lint: a # b\n\t@step\n", step},
+		{"continued assignment", rule + "X = 1 \\\nlint: b\n", step},
+		{"define", rule + "define TEXT\nlint: b\n\t@other\nendef\n", step},
+		{"define with a modifier, nested", rule + "override define TEXT =\ndefine INNER\nendef\nlint: b\nendef # TEXT\n", step},
+		{"define without an end", rule + "define TEXT\nlint: b\n", step},
+		{"rule after a define", "define TEXT\nlint: b\nendef\n" + rule, step},
+		{"a target named like the keyword", "define: b\n" + rule, step},
+		{"double colon", "lint:: a\n\t@step\nlint:: b ## help\n\t@next\n", makeRule{[]string{"a", "b"}, []string{"@step", "@next"}}},
+		{"double-colon assignment", rule + "lint ::= b\nlint::=b\n", step},
+	} {
+		got := makeRules(test.text)["lint"]
+		if !slices.Equal(got.prerequisites, test.want.prerequisites) || !slices.Equal(got.recipe, test.want.recipe) {
+			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
+		}
 	}
 }
 
