@@ -90,7 +90,11 @@ func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 		if errors.Is(err, io.EOF) {
 			return &YAMLDoc{}, nil
 		}
-		return nil, []Diagnostic{yamlSyntaxError(at, err)}
+		d := yamlSyntaxError(at, err)
+		if d.Line == 0 && yamlFailsOnFirstLine(data) {
+			d.Line = 1
+		}
+		return nil, []Diagnostic{d}
 	}
 	doc := &YAMLDoc{}
 	b := &yamlBuilder{ctx: ctx, at: at}
@@ -114,7 +118,8 @@ func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 }
 
 // yamlSyntaxError converts a library error ("yaml: line 3: <reason>") into a
-// parse_error at that line; the reason is cleaned by NewDiagnostic.
+// parse_error at that line; the reason is cleaned by NewDiagnostic. The
+// library keeps the column to itself, so the diagnostic has none.
 func yamlSyntaxError(at Location, err error) Diagnostic {
 	msg := err.Error()
 	if m := yamlErrorLine.FindStringSubmatch(msg); m != nil {
@@ -122,6 +127,16 @@ func yamlSyntaxError(at Location, err error) Diagnostic {
 		msg = msg[len(m[0]):]
 	}
 	return NewDiagnostic(CodeParseError, at, strings.TrimPrefix(msg, "yaml: "))
+}
+
+// yamlFailsOnFirstLine tells the two kinds of library errors without a line
+// apart: the library omits the line of an error on the first line, and it
+// knows none for others, such as an unknown anchor. Behind an empty line the
+// first kind gets a line number, the second still has none.
+func yamlFailsOnFirstLine(data []byte) bool {
+	var n yaml.Node
+	err := yaml.NewDecoder(io.MultiReader(strings.NewReader("\n"), bytes.NewReader(data))).Decode(&n)
+	return err != nil && yamlErrorLine.MatchString(err.Error())
 }
 
 // yamlBuilder converts yaml.Node trees into YAMLValue trees and counts nodes

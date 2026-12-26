@@ -218,13 +218,16 @@ func TestYAMLRefusals(t *testing.T) {
 		line int
 	}{
 		{"syntax", context.Background(), "a: [1, 2\nb: 'secret-value\n", CodeParseError, 2},
-		// Library errors that quote or follow the input; the library gives no
-		// line for an error on the first line or for an unknown anchor.
+		// Library errors that quote or follow the input. The library names no
+		// line for an unknown anchor, wherever it is.
 		{"unknown anchor", context.Background(), "a: *secret-value\n", CodeParseError, 0},
+		{"unknown anchor on line 2", context.Background(), "a: 1\nb: *secret-value\n", CodeParseError, 0},
 		{"unclosed flow", context.Background(), "[secret-value\n", CodeParseError, 1},
-		{"tag handle", context.Background(), "a: !secret-value!x y\n", CodeParseError, 0},
-		{"escape", context.Background(), "a: \"secret-value\\q\"\n", CodeParseError, 0},
-		{"block header", context.Background(), "a: |secret-value\n  x\n", CodeParseError, 0},
+		{"tag handle", context.Background(), "a: !secret-value!x y\n", CodeParseError, 1},
+		{"escape", context.Background(), "a: \"secret-value\\q\"\n", CodeParseError, 1},
+		{"escape after BOM", context.Background(), "\xEF\xBB\xBFa: \"secret-value\\q\"\n", CodeParseError, 1},
+		{"escape on line 2", context.Background(), "a: 1\nb: \"secret-value\\q\"\n", CodeParseError, 2},
+		{"block header", context.Background(), "a: |secret-value\n  x\n", CodeParseError, 1},
 		{"tab indent", context.Background(), "a:\n\tsecret-value: 1\n", CodeParseError, 2},
 		{"nested value", context.Background(), "key: secret-value\n  bad: x\n", CodeParseError, 2},
 		{"complex key", context.Background(), "? [a]\n: b\n", CodeParseError, 1},
