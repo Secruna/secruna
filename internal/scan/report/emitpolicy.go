@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -439,9 +441,13 @@ func testsText(servers []starterServer, rules []publishRule) string {
 			strconv.Quote(r.id), strconv.Quote(strings.TrimSpace(r.program+" "+r.sub)))
 	}
 
+	untested := 0
+
 	for _, s := range servers {
 		if strings.Contains(s.name, ".") {
-			// A test names the call server.tool, which cannot hold a server name with a dot.
+			// A test names the call server.tool and is cut at the first dot: a test of this
+			// server would call another one.
+			untested++
 			continue
 		}
 
@@ -459,20 +465,41 @@ func testsText(servers []starterServer, rules []publishRule) string {
 		t.WriteString(" }\n    expect: ask\n")
 	}
 
-	if t.Len() == 0 {
-		return ""
+	note := ""
+	if untested > 0 {
+		note = fmt.Sprintf("# Server defaults without a test: %d. A test cannot name a server that has a dot in its name.\n", untested)
 	}
 
-	return "tests:\n" + t.String()
+	if t.Len() == 0 {
+		return note
+	}
+
+	return note + "tests:\n" + t.String()
 }
 
-// WriteEmitPolicy writes the starter policy of EmitPolicy to path, the FILE the user named
-// with --emit-policy, atomically through the SafeWriter in strict mode: an output that
-// looks like it holds a secret is not written. Nothing is written when EmitPolicy fails.
-func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error {
+// EmitTarget is the file the starter policy is written to. A path inside a scanned unit is
+// accepted only when the user named it.
+type EmitTarget struct {
+	Path      string
+	UserNamed bool     // the user named Path (--emit-policy FILE); false for a path the program chose
+	UnitRoots []string // root directories of the scanned units; required unless UserNamed
+}
+
+// WriteEmitPolicy writes the starter policy of EmitPolicy to the target, atomically through
+// the SafeWriter in strict mode: an output that looks like it holds a secret is not written.
+// Nothing is written when EmitPolicy fails, or when the user did not name the path and it is
+// inside a scanned unit or cannot be shown to be outside.
+func WriteEmitPolicy(ctx context.Context, target EmitTarget, in EmitPolicyInput) error {
 	data, err := EmitPolicy(in)
 	if err != nil {
 		return err
+	}
+
+	path := target.Path
+	if !target.UserNamed {
+		if path, err = outsideUnits(target.Path, target.UnitRoots); err != nil {
+			return err
+		}
 	}
 
 	if _, err := (SafeWriter{StrictLate: true}).ToFile(ctx, path, Output{Format: "emit-policy", Data: data}); err != nil {
@@ -480,6 +507,52 @@ func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error
 	}
 
 	return nil
+}
+
+// outsideUnits returns path with the links of its directory resolved, or an error when that
+// directory is a unit root or below one, or when this cannot be determined. Directories are
+// compared by file identity, not by name, so that a link, another case or a common name prefix
+// does not mislead. The error carries no host path.
+func outsideUnits(path string, roots []string) (string, error) {
+	if path == "" || len(roots) == 0 {
+		return "", fmt.Errorf("%w: no output path or no unit roots to check it against", ErrEmitPolicy)
+	}
+
+	units := make([]os.FileInfo, 0, len(roots))
+
+	for _, root := range roots {
+		info, err := os.Stat(root)
+		if err != nil {
+			return "", fmt.Errorf("%w: read a unit root: %w", ErrEmitPolicy, cause(err))
+		}
+
+		units = append(units, info)
+	}
+
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve the output path: %w", ErrEmitPolicy, cause(err))
+	}
+
+	resolved, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve the output directory: %w", ErrEmitPolicy, cause(err))
+	}
+
+	for dir := resolved; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return "", fmt.Errorf("%w: read the output directory: %w", ErrEmitPolicy, cause(err))
+		}
+
+		if slices.ContainsFunc(units, func(u os.FileInfo) bool { return os.SameFile(u, info) }) {
+			return "", fmt.Errorf("%w: the output path is inside a scanned unit and was not named by the user", ErrEmitPolicy)
+		}
+
+		if dir == filepath.Dir(dir) {
+			return filepath.Join(resolved, filepath.Base(abs)), nil
+		}
+	}
 }
 
 // ScriptPublishTooling returns the publish_tooling records of one repository script: each
