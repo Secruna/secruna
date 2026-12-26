@@ -183,6 +183,26 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 		}
 	}
 
+	requireWindowsRows(t, drive, func(b discover.Base) bool { return b != discover.BaseSystem })
+
+	var got []string
+	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
+		got = append(got, f.RuleID)
+	}
+
+	slices.Sort(got)
+
+	if diff := cmp.Diff(readRuleIDs(t, "windows"), got); diff != "" {
+		t.Errorf("rule ids of the simulated Windows home (-expected-rule-ids.txt +got):\n%s", diff)
+	}
+}
+
+// requireWindowsRows checks that every row of the discovery table that Scan
+// reads on Windows outside a repository, and whose base is selected, finds a
+// file on drive.
+func requireWindowsRows(t *testing.T, drive fs.FS, selected func(discover.Base) bool) {
+	t.Helper()
+
 	d := enginetest.DriveFS{FS: drive}
 
 	r, err := paths.New(paths.Env{
@@ -192,19 +212,11 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// PowerShell profiles are found but give neither a finding nor an inventory
-	// entry, so a native run cannot show that they were read (README, "Windows
-	// support").
-	silent := map[string]bool{
-		"Documents/PowerShell/Microsoft.PowerShell_profile.ps1":        true,
-		"Documents/PowerShell/Profile.ps1":                             true,
-		"Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1": true,
-	}
 	rows := 0
 
 	for _, row := range discover.Table() {
 		p := row.Path.For("windows")
-		if p == "" || row.NotRead != "" || row.Base == discover.BaseRepo || row.Base == discover.BaseSystem || silent[p] {
+		if p == "" || row.NotRead != "" || row.Base == discover.BaseRepo || !selected(row.Base) {
 			continue
 		}
 
@@ -221,18 +233,7 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 	}
 
 	if rows == 0 {
-		t.Fatal("the discovery table has no user-scope Windows row")
-	}
-
-	var got []string
-	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
-		got = append(got, f.RuleID)
-	}
-
-	slices.Sort(got)
-
-	if diff := cmp.Diff(readRuleIDs(t, "windows"), got); diff != "" {
-		t.Errorf("rule ids of the simulated Windows home (-expected-rule-ids.txt +got):\n%s", diff)
+		t.Fatal("the discovery table has no such Windows row")
 	}
 }
 

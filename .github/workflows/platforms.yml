@@ -400,6 +400,20 @@ jobs:
               exit 1
             fi
           done
+      # Required (FR-2.12): the machine-wide locations (C:\Program Files, C:\ProgramData) at their real
+      # places. The argument lets the test write its fixture to the system drive of this disposable
+      # runner; it removes the files again and fails if one exists already. Without the argument the
+      # part "installed" does not run, so its PASS line is demanded.
+      - name: "Scan: machine-wide locations on the system drive (required)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-machine.log"
+          go test -count=1 -v -run '^TestWindowsPathsFixtureMachine$' ./internal/cli -args machine-paths 2>&1 | tee "$log"
+          if ! grep -qE '^ +--- PASS: TestWindowsPathsFixtureMachine/installed \(' "$log"; then
+            echo "Required TestWindowsPathsFixtureMachine/installed pass evidence is missing."
+            exit 1
+          fi
       # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
       - name: "Action: tests of scan.sh and action.yml"
         shell: bash
