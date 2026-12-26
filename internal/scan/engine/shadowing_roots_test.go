@@ -43,6 +43,10 @@ func TestShadowingRelocatedRoots(t *testing.T) {
 			if tc.variable == "CLAUDE_CONFIG_DIR" && runtime.GOOS == "windows" {
 				tc.variable = "" // .claude.json is not relocated there
 			}
+			if tc.variable == "CODEX_HOME" && runtime.GOOS == "windows" {
+				// Codex reads config.toml under the user profile there whatever CODEX_HOME says
+				tc.variable, tc.userFile = "", ".codex/config.toml"
+			}
 			home, _ := userLinkTree(t)
 			root, prefix := home, "~"
 			if tc.variable != "" {
