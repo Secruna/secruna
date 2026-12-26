@@ -6,6 +6,8 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,6 +193,82 @@ func checkMarker(form Form, pattern, marker string) error {
 		return nil
 	}
 	return errors.New("the marker does not name the pattern family")
+}
+
+// The row count and the digest (importDigest) of the vectors as imported from
+// the earlier classifier. That source is not in this repository, so the pins
+// detect a change of vectors.jsonl, not a change of the source: a new import
+// updates both.
+const (
+	importedRows   = 18
+	importedDigest = "6f0d9be78bd95b27c90ade522258b006ed7edeeb826eceff16f2b7fe6ef824d5"
+)
+
+// importDigest returns the hexadecimal SHA-256 of vs, one JSON object per
+// line. It covers every field in file order, and so also current, which no
+// other check compares.
+func importDigest(vs []vector) (string, error) {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, v := range vs {
+		if err := enc.Encode(v); err != nil {
+			return "", fmt.Errorf("%s: %w", v.ID, err)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// checkImport returns an error unless vs are the imported vectors: the same
+// rows, in the same order, with the same content.
+func checkImport(vs []vector) error {
+	if len(vs) != importedRows {
+		return fmt.Errorf("%d vectors, want the %d imported rows", len(vs), importedRows)
+	}
+	got, err := importDigest(vs)
+	if err != nil {
+		return err
+	}
+	if got != importedDigest {
+		return fmt.Errorf("the vectors differ from the imported rows: digest %s, want %s", got, importedDigest)
+	}
+	return nil
+}
+
+// TestVectorsMatchImport checks that vectors.jsonl still holds the rows that
+// were imported. A dropped, added, reordered or edited row is the negative
+// control.
+func TestVectorsMatchImport(t *testing.T) {
+	t.Parallel()
+
+	vs := loadVectors(t, "vectors.jsonl")
+	if err := checkImport(vs); err != nil {
+		t.Fatal(err)
+	}
+
+	last := len(vs) - 1
+	edit := func(f func(v *vector)) []vector {
+		out := slices.Clone(vs)
+		f(&out[last])
+		return out
+	}
+	flip := func(b *bool) *bool { f := !*b; return &f }
+	swapped := slices.Clone(vs)
+	swapped[0], swapped[last] = swapped[last], swapped[0]
+	for name, changed := range map[string][]vector{
+		"no rows":          nil,
+		"last row dropped": vs[:last],
+		"row added":        append(slices.Clone(vs), vector{ID: "SN-19", Parts: []string{"a"}, Current: new(bool), Required: new(bool)}),
+		"rows swapped":     swapped,
+		"name changed":     edit(func(v *vector) { v.Name += "x" }),
+		"part changed":     edit(func(v *vector) { v.Parts = append(slices.Clone(v.Parts), "x") }),
+		"parts joined":     edit(func(v *vector) { v.Parts = []string{v.value()} }),
+		"current flipped":  edit(func(v *vector) { v.Current = flip(v.Current) }),
+		"required flipped": edit(func(v *vector) { v.Required = flip(v.Required) }),
+	} {
+		if checkImport(changed) == nil {
+			t.Errorf("%s: checkImport did not catch it", name)
+		}
+	}
 }
 
 // TestConformance checks every vector of the earlier classifier that carries

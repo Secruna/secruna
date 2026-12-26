@@ -65,7 +65,9 @@
 //
 // The SN vectors of the earlier classifier live in
 // testdata/conformance/secrets/vectors.jsonl (id, name, parts, current,
-// required), which TestConformance checks in both redaction forms.
+// required), which TestConformance checks in both redaction forms and
+// TestVectorsMatchImport compares with the pinned count and digest of the
+// imported rows.
 // SN-01 to SN-13 are also in testdata/conformance/secrets/shapes.jsonl with
 // the expected pattern families, and TestShapesAgreeWithVectors keeps the two
 // in agreement. The other imported vectors (SK, SR, SI) live in
