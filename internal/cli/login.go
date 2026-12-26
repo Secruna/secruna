@@ -23,6 +23,7 @@ import (
 
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/guard/doctor"
+	"github.com/secruna/secruna/internal/managed"
 	"github.com/secruna/secruna/internal/platform/keychain"
 	"github.com/secruna/secruna/internal/platform/schedule"
 	"github.com/secruna/secruna/pkg/event"
@@ -210,10 +211,11 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 			}
 		}
 		if cfg.Label == "" {
-			host, e := os.Hostname()
+			name, e := os.Hostname()
 			if e != nil {
 				return loginFailure(errOut)
 			}
+			host := hostLabel(name)
 			_, _ = fmt.Fprintf(term, "Device label [%s]: ", host)
 			line, e := bufio.NewReader(io.LimitReader(term, 66)).ReadString('\n')
 			if e != nil {
@@ -437,6 +439,13 @@ func loginWait(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// hostLabel is the default device label offered for a host name. Control takes 1 to 64 letters, digits, spaces,
+// dots, underscores and hyphens, and a host name can be longer (hosted macOS runners use 67 characters), so the name
+// is cut and cleaned the way a managed {hostname} label is.
+func hostLabel(name string) string {
+	return managed.Config{}.Label(name, "")
 }
 
 func loginFailure(out io.Writer) int {
