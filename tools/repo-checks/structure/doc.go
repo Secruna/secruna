@@ -22,7 +22,7 @@
 // a package of the module that it reaches imports os or syscall, the packages that read the environment; the
 // standard library and third-party modules are not followed. SEC-19: scan output has one write path,
 // so no non-test file under internal/scan/report or internal/scan/sarif writes to a standard stream or a file except
-// internal/scan/report/safewriter.go, which scans the bytes for secrets first. One bypass is recorded debt:
-// WriteJSON in internal/scan/report/json.go still writes without the wrapper, and the rule's ok line
-// says so; no non-test file of the tree may name it.
+// SafeWriter in internal/scan/report/safewriter.go, which scans the bytes for secrets first, and writeAtomic in
+// json.go, the file write that only SafeWriter uses. No non-test file of the tree may use report.WriteJSON, which
+// writes through SafeWriter and is for tests.
 package structure
