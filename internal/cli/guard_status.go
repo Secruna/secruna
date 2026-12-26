@@ -304,14 +304,80 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	if held.Membership != nil {
 		p.MembershipValidUntil = &held.Membership.ValidUntil
 	}
-	// The hook does not read the held bundle yet (HookEnforced false): its org and team layers are not listed,
-	// so that status never presents an organisation rule as enforced.
+	// The org and team layers are listed only while the hook decides by them, so that status never presents an
+	// organisation rule as enforced that is not.
+	if p.HookEnforced = heldStaged(ctx, home); p.HookEnforced {
+		p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "org", State: "active"})
+		for _, d := range held.Stage.Overlays {
+			p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "team", Name: d.TeamName, State: "active"})
+		}
+	}
 	user := "absent"
 	if _, err := os.Stat(filepath.Join(home, "policy.yaml")); err == nil {
 		user = "active"
 	}
 	p.Layers = append(p.Layers, statusRepoLayer(ctx, home), doctor.LayerStatus{Layer: "user", State: user})
 	return p
+}
+
+// heldStaged reports whether the stage that sync recorded for the hook comes from the held bundle and membership.
+// The caller has verified both; anything absent, unreadable or different counts as not staged.
+func heldStaged(ctx context.Context, home string) bool {
+	var index struct {
+		Held struct {
+			File       string `json:"file_sha256"`
+			Bundle     string `json:"bundle"`
+			Membership string `json:"membership"`
+		} `json:"held"`
+	}
+	raw, err := readStateFile(ctx, home, "state/compiled/index.json")
+	if err != nil || json.Unmarshal(raw, &index) != nil {
+		return false
+	}
+	digest := func(name string) (string, bool) {
+		raw, err := readStateFile(ctx, home, name)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", true
+		}
+		var envelope struct {
+			Payload []byte `json:"payload"`
+		}
+		if err != nil || json.Unmarshal(raw, &envelope) != nil {
+			return "", false
+		}
+		return policy.Digest(envelope.Payload), true
+	}
+	bundleSum, bundleOK := digest("control/bundle.dsse.json")
+	memberSum, memberOK := digest("control/membership.dsse.json")
+	if !bundleOK || !memberOK || bundleSum == "" || index.Held.Bundle != bundleSum || index.Held.Membership != memberSum {
+		return false
+	}
+	sum, ok := strings.CutPrefix(index.Held.File, "sha256:")
+	if !ok || strings.ContainsAny(sum, `/\`) {
+		return false
+	}
+	stage, err := readStateFile(ctx, home, "state/compiled/held-"+sum+".json")
+	return err == nil && policy.Digest(stage) == index.Held.File
+}
+
+// readStateFile reads a file below home, at most 4 MiB, without following a link out of home.
+func readStateFile(ctx context.Context, home, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return nil, errors.New("state file unreadable or too large")
+	}
+	return root.ReadFile(name)
 }
 
 func guardMinimumStatus(version string, membership *bundle.Membership) string {

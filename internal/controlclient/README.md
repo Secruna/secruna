@@ -14,7 +14,8 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
-vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
+vectors of `testdata/conformance/bundle-verify.jsonl`, read and signed by the test helper `bundletest`),
+`sync_malformed_test.go` (damaged documents), `sync_test.go` (event upload and state report against a
 fake Control and a fake clock), `approvals_test.go` (the approver route against a fake Control
 with latency and faults, also through the hook's resolver: each state of a new and of a stored request, a request
 Control no longer knows, changed content bindings, and the documented refusals; the `approver_pending` record of

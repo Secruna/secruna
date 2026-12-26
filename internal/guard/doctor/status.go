@@ -132,7 +132,7 @@ type PolicyStatus struct {
 	// itself is assessed; it does not make status fail.
 	SyncError string `json:"-"`
 	// HookEnforced reports that the hook decides by the held Control bundle; while false the text form says
-	// that the bundle is held but not enforced.
+	// that the hook does not use it: it refuses, or decides by the bundle staged before.
 	HookEnforced bool `json:"-"`
 }
 
@@ -683,7 +683,7 @@ func RenderStatus(s Status) string {
 		}
 		line("control", "bundle %d, %s · membership valid until %s", *p.BundleVersion, fetched, until)
 		if !p.HookEnforced {
-			line("", "held bundle not yet enforced: hook decisions use the local policy layers")
+			line("", "held bundle not in use by the hook: run secruna sync")
 		}
 	case s.Device.Enrolled:
 		// Enrolled, but no bundle that verifies and compiles: say so rather than "not enrolled".

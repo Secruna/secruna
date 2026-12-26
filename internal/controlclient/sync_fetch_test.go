@@ -4,7 +4,6 @@
 package controlclient
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/controlclient/bundletest"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/event"
@@ -33,78 +33,27 @@ import (
 )
 
 const (
-	vectorFile   = "../../testdata/conformance/bundle-verify.jsonl"
-	vectorOrg    = "org_01jcz8p4m2n6q8r0s2t4v6w8x0"
-	vectorDevice = "dev_01jd3m9x7k2q4w8e6r5t1y0v9z"
-	kidPinned    = vectorOrg + "-bundle-7"
+	vectorOrg    = bundletest.OrgID
+	vectorDevice = bundletest.DeviceID
+	kidPinned    = bundletest.PinnedKID
 	kidNext      = vectorOrg + "-bundle-8"
 	kidStranger  = vectorOrg + "-bundle-9"
 	stampLayout  = "2006-01-02T15:04:05.000Z"
 )
 
 // syncVector is one line of the shared bundle verification vectors.
-type syncVector struct {
-	ID           string          `json:"id"`
-	KeySet       json.RawMessage `json:"keyset"`
-	Envelope     json.RawMessage `json:"envelope"`
-	ExpectedType string          `json:"expected_type"`
-	Padding      int             `json:"envelope_padding"`
-	Held         *bundle.Bundle  `json:"held"`
-	Now          string          `json:"now"`
-	Expect       struct {
-		Rejection string `json:"rejection"`
-	} `json:"expect"`
-}
+type syncVector = bundletest.Vector
 
 func syncVectors(t *testing.T) map[string]syncVector {
 	t.Helper()
-	f, err := os.Open(vectorFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	out := map[string]syncVector{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 8<<20)
-	for sc.Scan() {
-		var v syncVector
-		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		if v.ID != "" {
-			out[v.ID] = v
-		}
-	}
-	if err := sc.Err(); err != nil || len(out) == 0 {
-		t.Fatalf("vectors: %v", err)
-	}
-	return out
+	return bundletest.Vectors(t, "../..")
 }
 
-// confKey is the conformance key of kid: its seed is the SHA-256 of a public label.
-func confKey(kid string) ed25519.PrivateKey {
-	seed := sha256.Sum256([]byte("secruna-bundle-conformance-vector-key " + kid))
-	return ed25519.NewKeyFromSeed(seed[:])
-}
+func confKey(kid string) ed25519.PrivateKey { return bundletest.Key(kid) }
 
 func sealWith(t *testing.T, kid, payloadType string, v any) []byte {
 	t.Helper()
-	payload, ok := v.([]byte)
-	if !ok {
-		var err error
-		if payload, err = canon.Marshal(v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	signer, err := sign.NewEd25519Signer(kid, confKey(kid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := sign.Seal(context.Background(), signer, payloadType, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return env
+	return bundletest.Seal(t, kid, payloadType, v)
 }
 
 func keySetOf(t *testing.T, kids ...string) []byte {

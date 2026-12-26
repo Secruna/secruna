@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/secruna/secruna/internal/controlclient"
-	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
@@ -38,7 +37,6 @@ import (
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
-	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/sign"
 )
 
@@ -67,6 +65,9 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			"pinned key set and applies them. A document that fails verification is not applied: the held one stays in\n" +
 			"force. Exits 0 at once when another sync is running; exits 1 when Control could not be reached or a document\n" +
 			"was rejected.\n\n" +
+			"Every run that is not ended by another sync also tidies this device, also without a connection: event log\n" +
+			"files older than 30 days, expired pending decisions and grants, used grants and records of interactive\n" +
+			"Cursor sessions older than 7 days, and trust entries of repositories that no longer exist.\n\n" +
 			"With --dry-run --show it prints, as one JSON document, the requests the next sync would send instead of\n" +
 			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}. The prediction assumes that Control answers\n" +
 			"with the membership and the policy bundle already held. When Control returns a new one, the real sync can\n" +
@@ -280,8 +281,14 @@ func syncConfig(ctx context.Context, home, reason string, stderr io.Writer, b Bu
 			}
 			return c.PolicyHash, nil
 		},
-		FlushLog:     func(context.Context) error { return flushNewestLog(home) },
-		Housekeeping: func(ctx context.Context) error { syncTamperCheck(ctx, home, version, d.now); return nil },
+		FlushLog: func(context.Context) error { return flushNewestLog(home) },
+		// A failed part does not change the outcome of the sync, whose documents and upload are done by now.
+		Housekeeping: func(ctx context.Context) error {
+			if failed := syncHousekeeping(ctx, home, version, d.now); len(failed) > 0 {
+				_, _ = fmt.Fprintf(stderr, "secruna sync: local housekeeping not completed: %s\n", strings.Join(failed, ", "))
+			}
+			return nil
+		},
 		State: func(ctx context.Context) (controlclient.DeviceState, error) {
 			return syncDeviceState(ctx, home, version, d.now)
 		},
@@ -349,19 +356,6 @@ func syncDeviceState(ctx context.Context, home, version string, now func() time.
 	}
 	report.Log.HeadSeq, report.Log.HeadHash = log.Head.Seq, cmp.Or(log.Head.Hash, selfprotect.EmptyDigest)
 	return report, statusStateMembers(ctx, home, &report)
-}
-
-// syncTamperCheck is the tamper check of housekeeping (guard-runtime §14.4 step 8, §10.4); its findings are logged
-// by the check itself.
-func syncTamperCheck(ctx context.Context, home, version string, now func() time.Time) {
-	userHome, _ := os.UserHomeDir()
-	_, _ = selfprotect.Check(ctx, selfprotect.Options{
-		Home: home, UserHome: userHome, Trigger: selfprotect.TriggerSync, Version: version, Now: now, NewID: eventlog.NewEventID,
-		Settings: apply.TamperSettings(),
-		Append: func(ctx context.Context, rec schema.Event) error {
-			return appendGuardEvent(ctx, home, version, now, func(event.Envelope) (event.Record, error) { return rec, nil })
-		},
-	})
 }
 
 // flushNewestLog fsyncs the newest daily file of the event log (guard-runtime §14.4 step 3).

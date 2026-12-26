@@ -25,6 +25,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard status` lists the organisation and team layers of the held policy bundle while the hook decides by them. Before, it said "held bundle not yet enforced" although the hook enforced the bundle. When the hook does not use the held bundle, status says so and names `secruna sync`.
+- `secruna sync` removes expired local state on every run, also without a connection: event log files older than 30 days, expired pending decisions and grants (each recorded as `guard.grant.expired`), used grants and records of interactive Cursor sessions older than 7 days, and trust entries of repositories that no longer exist. Before, it ran only the tamper check. A part that fails, the tamper check included, is named on stderr and does not change the exit code.
 - `secruna scan` rule SCN-602 follows `cd`, `git -C` and subshells in a `run` step, finds a pull-request fetch and its checkout in two steps, and reads the directory in which the agent is started. A directory or ref it cannot read, and a reusable workflow whose caller is not in the repository, are "not assessed" instead of no finding.
 
 ## [0.1.8] - 2026-12-26
