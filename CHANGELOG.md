@@ -26,6 +26,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan`, rule SCN-505: an MCP server whose launch command is an inline shell, or downloads and runs, decodes and runs or opens a reverse shell, is reported; before, a scan missed it without listing the rule as not assessed, and found only servers that run code from the repository. The message no longer lists the matched patterns, which a scan showed as `null`. The rule version is 2.
 - `secruna guard apply` at user scope compiles the policy for the current repository into the cache that the hook reads, so the policy check of `secruna guard doctor` passes right after an apply; before, it failed until the first tool call.
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
 - `secruna status` and `secruna guard doctor` name the values that the table shows shortened (an organisation, user or host over 200 characters) and point at `secruna status --format json` for the full ones; before, only a trailing `…` marked the cut.
