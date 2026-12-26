@@ -114,10 +114,16 @@ func TestRenderPDFCommand(t *testing.T) {
 	want := []string{
 		"compile", "--root", root, "--input", "data=data.json", "--ignore-system-fonts",
 		"--package-path", root + "/no-packages", "--package-cache-path", root + "/no-packages",
-		"--creation-timestamp", "0", "--pdf-standard", "ua-1", root + "/main.typ", out,
+		"--creation-timestamp", "0", "--pdf-standard", "ua-1", root + "/main.typ", args[len(args)-1],
 	}
 	if diff := cmp.Diff(want, args); diff != "" {
 		t.Errorf("compile arguments (-want +got):\n%s", diff)
+	}
+
+	// Typst writes a new file beside the output, which is renamed when it is complete. Typst takes
+	// the format from the extension.
+	if tmp := args[len(args)-1]; tmp == out || filepath.Dir(tmp) != filepath.Dir(out) || filepath.Ext(tmp) != ".pdf" {
+		t.Errorf("typst writes to %q; want another .pdf file in the directory of %q", tmp, out)
 	}
 
 	var names []string
@@ -191,6 +197,72 @@ func TestRenderPDFRefusals(t *testing.T) {
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: error %v, want %v", tc.name, err, tc.want)
 		}
+	}
+}
+
+// TestRenderPDFAtomic: a render that fails after Typst wrote a part of the PDF, or that writes none,
+// keeps the earlier output and leaves no other file beside it; one that succeeds replaces it, also
+// when the name of the output does not end in .pdf.
+func TestRenderPDFAtomic(t *testing.T) {
+	t.Parallel()
+
+	const earlier = "earlier report"
+
+	cases := []struct {
+		name, compile, want string
+		err                 error
+	}{
+		{"fails halfway", `for last; do :; done; printf '%%PDF-1.7 half' > "$last"; exit 1`, earlier, cli.ErrTypstRun},
+		{"writes nothing", "exit 0", earlier, cli.ErrTypstRun},
+		{"succeeds", "", "%PDF-1.7 stub\n", nil},
+	}
+
+	res := readPDFResult(t)
+	for _, tc := range cases {
+		r, _ := installFake(t, fakeSetup{version: "typst 0.15.1", fonts: "Libertinus Serif\n", compile: tc.compile})
+
+		dir := t.TempDir()
+		out := filepath.Join(dir, "assessment")
+		if err := os.WriteFile(out, []byte(earlier), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := renderPDF(t.Context(), res, out, pdfOptions(), r); !errors.Is(err, tc.err) {
+			t.Errorf("%s: error %v, want %v", tc.name, err, tc.err)
+		}
+
+		if b, err := os.ReadFile(out); err != nil || string(b) != tc.want {
+			t.Errorf("%s: the output holds %q (%v), want %q", tc.name, b, err, tc.want)
+		}
+
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Errorf("%s: %d files beside the output (%v), want only the output", tc.name, len(files), err)
+		}
+	}
+}
+
+// TestRenderPDFOutputRefused: an output whose directory does not exist, or that is a directory
+// itself, is an error of the output, which names no path and leaves no file.
+func TestRenderPDFOutputRefused(t *testing.T) {
+	t.Parallel()
+
+	r, _ := installFake(t, fakeSetup{version: "typst 0.15.1", fonts: "Libertinus Serif\n"})
+	res, dir := readPDFResult(t), t.TempDir()
+
+	taken := filepath.Join(dir, "taken")
+	if err := os.Mkdir(taken, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, out := range []string{filepath.Join(dir, "absent", "r.pdf"), taken} {
+		err := renderPDF(t.Context(), res, out, pdfOptions(), r)
+		if !errors.Is(err, cli.ErrPDFOutput) || strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: error %v, want ErrPDFOutput without the path", filepath.Base(out), err)
+		}
+	}
+
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Errorf("%d files in the output directory (%v), want only the directory made before", len(files), err)
 	}
 }
 

@@ -281,3 +281,25 @@ func TestReportPDFRefusals(t *testing.T) {
 		t.Errorf("absent input: exit %d, want 2", code)
 	}
 }
+
+// TestReportPDFOnlyFlags: a flag of the PDF report is refused with another format instead of being
+// ignored, and nothing is written.
+func TestReportPDFOnlyFlags(t *testing.T) {
+	t.Parallel()
+
+	in := writeReportInput(t, func(s string) string { return s })
+	out := filepath.Join(filepath.Dir(in), "report")
+
+	for _, format := range []string{"md", "html"} {
+		for _, flag := range []string{"--title", "--client-name", "--assessor", "--policy"} {
+			_, stderr, code := runCLI(t, "report", "--format", format, in, "-o", out, flag, "")
+			if code != cli.ExitUsage || !strings.Contains(stderr, "take effect only with --format pdf") {
+				t.Errorf("--format %s %s: exit %d, stderr %q; want 2 and the reason", format, flag, code, stderr)
+			}
+
+			if _, err := os.Stat(out); err == nil {
+				t.Errorf("--format %s %s: a report was written", format, flag)
+			}
+		}
+	}
+}

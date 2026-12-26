@@ -26,6 +26,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna report --format pdf` replaces an earlier file at the output path only when the new PDF is complete; before, a failed render could damage it. A Typst that writes no PDF is an error (exit 3), and the output name need not end in `.pdf`.
+- `secruna report --format md` and `--format html` refuse `--title`, `--client-name`, `--assessor` and `--policy` (exit 2); before, they ignored them.
 - `secruna guard apply --client cursor` compares the Cursor IDE with its own version. Before, when the Cursor CLI was also in `PATH`, the CLI's version was used, so an IDE below 3.0.0 was not refused. An IDE whose version cannot be read is refused too. When only the CLI is found, the installation is recorded for the CLI, which has no fixed minimum version.
 - `secruna scan`, rule SCN-505: an MCP server whose launch command is an inline shell, or downloads and runs, decodes and runs or opens a reverse shell, is reported; before, a scan missed it without listing the rule as not assessed, and found only servers that run code from the repository. The message no longer lists the matched patterns, which a scan showed as `null`. The rule version is 2.
 - `secruna guard apply` at user scope compiles the policy for the current repository into the cache that the hook reads, so the policy check of `secruna guard doctor` passes right after an apply; before, it failed until the first tool call.

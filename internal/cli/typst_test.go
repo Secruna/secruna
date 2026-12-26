@@ -172,8 +172,27 @@ func TestRender(t *testing.T) {
 	var calls []call
 	var seen string
 
-	r := runner(path, fakeExec("typst 0.15.1\n", "Libertinus Serif\n", nil, &calls))
-	err := r.Render(t.Context(), "r.pdf", func(dir string) (int64, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := filepath.Rel(wd, filepath.Join(t.TempDir(), "r.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	answer := fakeExec("typst 0.15.1\n", "Libertinus Serif\n", nil, &calls)
+	r := runner(path, func(ctx context.Context, bin, dir string, env, args []string, stdout io.Writer) error {
+		if args[0] == "compile" {
+			if err := os.WriteFile(args[len(args)-1], []byte("%PDF-1.7\n"), 0o600); err != nil {
+				return err
+			}
+		}
+
+		return answer(ctx, bin, dir, env, args, stdout)
+	})
+	err = r.Render(t.Context(), out, func(dir string) (int64, error) {
 		seen = dir
 		fi, err := os.Stat(dir)
 		if err != nil || fi.Mode().Perm() != 0o700 {
@@ -194,6 +213,10 @@ func TestRender(t *testing.T) {
 
 	if _, err := os.Stat(seen); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("work directory left behind: %v", err)
+	}
+
+	if got, err := os.ReadFile(out); err != nil || string(got) != "%PDF-1.7\n" {
+		t.Errorf("output %q, %v; want the compiled PDF", got, err)
 	}
 
 	write := func(string) (int64, error) { t.Error("inputs written although Typst was refused"); return 0, nil }
