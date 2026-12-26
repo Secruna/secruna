@@ -775,6 +775,12 @@ func TestMakeCheckAndCIRunDependencyGates(t *testing.T) {
 		}
 	}
 
+	// DEPS_BASE comes from the environment: git must never read it as an option.
+	if _, lines := recipe(t, makefile, "deps"); strings.Count(strings.Join(lines, "\n"), `git show --end-of-options "$$base:`) != 2 ||
+		strings.Count(strings.Join(lines, "\n"), "git show") != 2 {
+		t.Errorf("target deps passes DEPS_BASE to git without --end-of-options:\n%s", strings.Join(lines, "\n"))
+	}
+
 	security, err := os.ReadFile("../../.github/workflows/security.yml")
 	if err != nil {
 		t.Fatalf("read security.yml: %v", err)
