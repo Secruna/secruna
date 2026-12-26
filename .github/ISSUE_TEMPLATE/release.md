@@ -18,10 +18,8 @@ Tag: `vX.Y.Z` · Release commit: `<40-character hash>` · Release workflow run: 
 - [ ] Every required check is green on `main` at the release commit.
 - [ ] No open issue labelled `security` with severity critical or high.
 - [ ] `PRIVACY.md` matches the hosts that the traced egress run records; a new uploaded field has a privacy note in the changelog.
-- [ ] The vulnerability and licence checks of `security.yml` are green on the release commit.
 - [ ] The texts that state limits are unchanged, or changed with a changelog entry.
 - [ ] The changelog names the fixed vulnerabilities, or says that there are none; their advisories are drafted.
-- [ ] `make snapshot` on the release commit passes; output attached. Its checks of the five binaries (no test key, no test switch, `-trimpath`, the pinned feed) are not part of the release workflow.
 - [ ] Guard: `tools/go run ./tools/gen/compat check` passes (a compatibility run within 14 days), and the hook latency was measured on the reference machine.
 - [ ] The repository settings were compared with the reviewed ones within the last 7 days, and the accounts with access within the last quarter.
 
@@ -33,6 +31,8 @@ Tag: `vX.Y.Z` · Release commit: `<40-character hash>` · Release workflow run: 
 - [ ] Every public claim has its evidence (job `claims`).
 - [ ] The macOS and Windows tests passed on the release commit (job `platforms`).
 - [ ] The SARIF upload test passed on `main` within the last 7 days (job `sarif-fresh`).
+- [ ] A snapshot build of the release commit passes the checks of the five binaries: no test key, no test switch, `-trimpath`, the pinned feed (job `binaries`).
+- [ ] The latest run of `security.yml` on `main` for the release commit succeeded: vulnerabilities, licences, secrets, dependencies (job `security-gates`).
 - [ ] The tag is signed by an allowed signer and its commit is on `main` (job `tag`).
 - [ ] The independent rebuild gives the same unsigned binaries (job `rebuild`).
 - [ ] Both darwin binaries were signed and notarised, each archive has an SBOM, and the signature and the checksums were verified before the draft (job `release`).
