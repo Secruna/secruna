@@ -29,6 +29,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
 - SCN-503 is reported as not assessed for a container image pinned by digest when the known-bad feed lists versions of that image by tag. Before, such a server looked like one without a finding.
 - `secruna rules test` refuses an `expected.json` that is `null` or holds a finding without `rule_id`, and a `case.yaml` with more than one YAML document. Before, `null` counted as no expected finding, a finding without `rule_id` matched any finding, and the second document was ignored.
+- `secruna scan` applies the managed scope and the severity modifiers of a rule to every finding. Before, a finding of a rule with a single selector kept its severity in a file deployed by the organisation, also when the rule rates such files `info` ("set by your organisation"); and a finding on a command that the shell parser read only in part kept confidence high, which is now at most medium.
 
 ### Security
 
