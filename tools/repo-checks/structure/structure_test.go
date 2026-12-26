@@ -581,13 +581,22 @@ func TestR4HookReachesNetworkOnlyThroughControlclient(t *testing.T) {
 func TestSEC36HookReachesNoOsExec(t *testing.T) {
 	const hook = root + "internal/guard/hook -> "
 
+	const outside = " outside startSync of the hook (only secruna sync is started) on "
+
 	testRule(t, "SEC-36", map[string]string{
 		"sec36-os-exec":    hook + "os/exec on ",
 		"sec36-transitive": hook + root + "internal/guard/state -> os/exec on ",
+		// The call-graph half: no process start is named outside startSync, in the hook or in what it reaches.
+		"sec36-start-process":       "internal/guard/hook/run.go: os.StartProcess" + outside,
+		"sec36-start-value":         "internal/guard/hook/run.go: os.StartProcess" + outside,
+		"sec36-transitive-forkexec": "internal/guard/state/state.go: syscall.ForkExec" + outside,
+		"sec36-dot-import":          "internal/guard/hook/run.go: dot import of os hides its process starts on ",
 	})
 
-	if code, out := check(t, fixture(t, "sec36-test-file")); code != kit.ExitClean || !passed(out, "SEC-36") {
-		t.Errorf("sec36-test-file: exit code %d, want 0 and SEC-36 ok:\n%s", code, out)
+	for _, name := range []string{"sec36-test-file", "sec36-spawn"} {
+		if code, out := check(t, fixture(t, name)); code != kit.ExitClean || !passed(out, "SEC-36") {
+			t.Errorf("%s: exit code %d, want 0 and SEC-36 ok:\n%s", name, code, out)
+		}
 	}
 }
 
