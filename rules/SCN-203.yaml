@@ -72,6 +72,10 @@ match:
 report:
   message: "Cursor setup script of this repository runs a command when a worktree or environment is created."
   location: subject
+  # One finding per command, like SCN-201, where the catalogue lists commands_redacted[] for a file. aggregate: file
+  # is not used: the engine scores and fingerprints a group by its first command, so "curl … | sh" after a plain
+  # install would drop from high to medium, a command added later would keep the fingerprint of a baselined finding,
+  # and SCN-701 could link only the first command.
   evidence:
     file: { from: "path:/file", upload: true }
     command_redacted: { from: "path:/command_line", fn: redact, max_length: 512 }
