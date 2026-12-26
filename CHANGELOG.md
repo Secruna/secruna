@@ -26,6 +26,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan`: an empty (0-byte) `mcp.json` in the VS Code user directory or one of its profiles is read as a file without MCP servers; before, it was reported as `parse_error` and the MCP rules were not assessed for it.
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
 - `secruna status` and `secruna guard doctor` name the values that the table shows shortened (an organisation, user or host over 200 characters) and point at `secruna status --format json` for the full ones; before, only a trailing `…` marked the cut.
 - `secruna scan`: a rule that needs the git state of a file in a repository without a readable index is not assessed as `git_state_unknown`; before, it was reported as `detector_error` with the error "detector failed", and `--strict` exited 2. Other values that the files do not settle keep their cause in the same way.
