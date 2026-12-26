@@ -504,6 +504,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # internal/guard/hook lists the import graph of every release platform offline (GOPROXY=off), so the
+      # modules that only another platform builds (e.g. Windows) must be in the module cache first.
+      - name: "Go modules of every platform"
+        run: tools/go mod download
       - name: "Guard: package suites with the race detector"
         run: tools/go test -race -count=1 -timeout 30m ./pkg/... ./internal/guard/... ./internal/platform/...
       - name: "Guard: acceptance suite against the built binary"
@@ -537,6 +541,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # internal/guard/hook lists the import graph of every release platform offline (GOPROXY=off), so the
+      # modules that only another platform builds (e.g. Windows) must be in the module cache first.
+      - name: "Go modules of every platform"
+        run: tools/go mod download
       - name: "Guard: package suites with the race detector"
         run: tools/go test -race -count=1 -timeout 30m ./pkg/... ./internal/guard/... ./internal/platform/...
       - name: "Guard: acceptance suite against the built binary"
