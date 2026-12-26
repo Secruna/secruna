@@ -639,7 +639,7 @@ func TestTemplatesValidateWithNames(t *testing.T) {
 		})
 	}
 
-	equal(t, "rules named", total, 20)
+	equal(t, "rules named", total, 21)
 }
 
 // TestTemplateFilesAreKnown: every policy file of the policies directory is one of the three

@@ -11,14 +11,24 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/policies"
 )
 
 // TestGuardInitProjectInertUntilTrusted: the policy that guard init --scope project writes has no
-// trust entry and takes no part in a decision; after the person trusts that file it does.
+// trust entry and takes no part in a decision; after the person trusts that file it does. The user
+// policy may be the same template: the two layers do not clash.
 func TestGuardInitProjectInertUntilTrusted(t *testing.T) {
-	// The user layer is not the baseline template: two layers that both define the scope
-	// temp_items of the tuned baseline are refused (POL-E024).
-	f := newExplainFixture(t, currentPolicy(t))
+	baseline, err := policies.Files.ReadFile("baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("another user policy", func(t *testing.T) { testInitProjectInertUntilTrusted(t, currentPolicy(t)) })
+	t.Run("baseline in both layers", func(t *testing.T) { testInitProjectInertUntilTrusted(t, baseline) })
+}
+
+func testInitProjectInertUntilTrusted(t *testing.T, userPolicy []byte) {
+	t.Helper()
+	f := newExplainFixture(t, userPolicy)
 	var stdout, stderr bytes.Buffer
 	opts := guardInitOptions{Template: "baseline", Scope: "project", Home: f.dev.Home, Dir: f.repo, Now: f.dev.Now}
 	if code := guardInit(t.Context(), opts, &stdout, &stderr); code != ExitOK || !strings.Contains(stdout.String(), "secruna guard trust ") {
