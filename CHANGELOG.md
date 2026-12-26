@@ -16,7 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.8.
+- `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 
 ## [0.1.8] - 2026-12-26
 

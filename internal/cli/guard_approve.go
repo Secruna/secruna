@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -98,7 +99,9 @@ func guardApprove(ctx context.Context, did string, caller tty.Inputs, store gran
 	}
 
 	// Step 3: every value comes from a file an agent may have written: redacted, stripped of
-	// control characters, bounded.
+	// invisible characters, bounded. A line break or a tab becomes a space, so that two lines of a
+	// command are not shown as one word.
+	breaks := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\u2028", " ", "\u2029", " ")
 	var b strings.Builder
 	left := rec.ExpiresAt.Sub(store.Now()).Round(time.Second).String()
 	for _, row := range [][2]string{
@@ -111,7 +114,7 @@ func guardApprove(ctx context.Context, did string, caller tty.Inputs, store gran
 		{"Reason", rec.Reason},
 		{"Time left", left},
 	} {
-		fmt.Fprintf(&b, "%-11s %s\n", row[0]+":", printable(row[1]))
+		fmt.Fprintf(&b, "%-11s %s\n", row[0]+":", printable(breaks.Replace(row[1])))
 	}
 	if _, err := io.WriteString(stdout, b.String()+approvePrompt); err != nil {
 		return ExitInternal
@@ -147,15 +150,20 @@ func guardApprove(ctx context.Context, did string, caller tty.Inputs, store gran
 	return ExitOK
 }
 
-// printable returns s redacted, without control characters and at most maxField runes long;
-// an empty value is "(not recorded)".
+// printable returns s without invisible characters, redacted and at most maxField runes long;
+// an empty value is "(not recorded)". An invisible character may split a secret, or be all that
+// sets it apart from the text before it, so a part between spaces that has one and holds a
+// secret, with or without it, is replaced as a whole.
 func printable(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return -1
+	parts := strings.Split(s, " ")
+	for i, part := range parts {
+		pieces := strings.FieldsFunc(part, invisible)
+		parts[i] = strings.Join(pieces, "")
+		if parts[i] != part && slices.ContainsFunc(append(pieces, parts[i]), func(p string) bool { return secrets.Redact(p) != p }) {
+			parts[i] = "[REDACTED]"
 		}
-		return r
-	}, secrets.Redact(s))
+	}
+	s = secrets.Redact(strings.Join(parts, " "))
 	if r := []rune(s); len(r) > maxField {
 		s = string(r[:maxField]) + "…"
 	}
@@ -163,6 +171,14 @@ func printable(s string) string {
 		return "(not recorded)"
 	}
 	return s
+}
+
+// invisible reports the characters that a person does not see: control characters, line and
+// paragraph separators, format characters (bidirectional, zero-width, tag), variation selectors
+// and the blank fillers of Unicode.
+func invisible(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Cf,
+		unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // grantEvents records the guard.grant.* events of store operations in the local event log of
