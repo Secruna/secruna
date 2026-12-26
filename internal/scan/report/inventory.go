@@ -98,19 +98,14 @@ func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) 
 // scrubMCP replaces the host roots in the text that a user chose for a server
 // (its name, launcher and package) and restores the order of
 // MCPInventory, which must not depend on a host path.
-func (in Input) scrubMCP(records []MCPServerRecord) {
-	pm := in.Paths
+func (m PathMap) scrubMCP(records []MCPServerRecord) {
 	for i := range records {
 		r := &records[i]
-		if in.keepsText(r.Unit, r.Scope) {
-			continue
-		}
-
-		r.Name, r.Key, r.Command = pm.scrub(r.Name), pm.scrubKey(r.Key), pm.scrub(r.Command)
+		r.Name, r.Key, r.Command = m.scrub(r.Name), m.scrubKey(r.Key), m.scrub(r.Command)
 		if p := r.Package; p != nil {
-			p.Name, p.Coordinate = pm.scrub(p.Name), pm.scrub(p.Coordinate)
+			p.Name, p.Coordinate = m.scrub(p.Name), m.scrub(p.Coordinate)
 			if p.Version != nil {
-				*p.Version = pm.scrub(*p.Version)
+				*p.Version = m.scrub(*p.Version)
 			}
 		}
 	}
