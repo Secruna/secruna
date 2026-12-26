@@ -16,16 +16,20 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // The hook payload corpus of guard-runtime §20.1 item 2 and the hook-io golden set of §21.
 const (
 	payloadCorpusDir = "../../../testdata/fixtures/hook-payloads"
 	hookIODir        = "../../../testdata/fixtures/hook-io"
+	hookIODocsDir    = "../../../docs/examples/guard/hook-io"
 
 	minPayloadsPerEvent = 30
 	minCommandChars     = 64 << 10 // a 64 KiB command line
@@ -197,6 +201,19 @@ func hasCredentialShape(s string) bool {
 	})
 }
 
+// credentialShaped reports whether text holds one of the credentialShapes or a value that the
+// product's own secret patterns detect (pkg/secrets). Those patterns know more forms but want a
+// word boundary, which the shapes do not. The fixture templates are not values: they are
+// neutralised first, so that "token={{secret:…}}" is not reported as a password pair.
+func credentialShaped(text string) bool {
+	return hasCredentialShape(text) || len(secrets.Detect(secretTemplate.ReplaceAllString(text, "x"), "")) > 0
+}
+
+// hiddenByEscape are the JSON escapes that can hide a credential from a scan of the raw bytes: a
+// letter or digit as \u0070, the slashes of a URL as \/, and a line break or tab, whose letter
+// in \n or \t takes away the word boundary before the value.
+var hiddenByEscape = regexp.MustCompile(`\\[a-z/]`)
+
 // expandSecrets replaces each template by its synthetic value; an unknown template is reported.
 func expandSecrets(raw []byte) ([]byte, []string) {
 	var unknown []string
@@ -217,6 +234,7 @@ func expandSecrets(raw []byte) ([]byte, []string) {
 type corpusReport struct {
 	inventory   []string
 	cursorPaths map[string]bool
+	windows     map[string]bool // "<client> <form>" of the Windows forms seen in tool inputs
 	counts      map[corpusKey]int
 	rows        map[corpusKey]map[string]int
 	maxCommand  int // longest command in characters over all shell payloads
@@ -225,10 +243,46 @@ type corpusReport struct {
 	problems    []string
 }
 
+// corpusLimits are the sizes that the largest payloads of a corpus must reach.
+type corpusLimits struct{ command, write int }
+
+// fixtureLimits are the sizes the committed corpus must reach.
+func fixtureLimits() corpusLimits {
+	return corpusLimits{command: minCommandChars, write: minWriteBytes}
+}
+
+// controlLimits are small, so that a negative control that is not about size does not build and
+// scan several MiB.
+func controlLimits() corpusLimits { return corpusLimits{command: 64, write: 128} }
+
+// fixtureCorpus is the report on the committed corpus, checked once for all tests that read it.
+var fixtureCorpus = sync.OnceValue(func() corpusReport { //nolint:gochecknoglobals // read-only result, computed once on first use
+	return checkCorpus(os.DirFS(payloadCorpusDir), fixtureLimits())
+})
+
+// windowsForm is one way a tool input can name a Windows path or shell.
+type windowsForm struct {
+	name string
+	re   *regexp.Regexp
+}
+
+// windowsForms are the forms that the payloads of every client must contain.
+func windowsForms() []windowsForm {
+	return []windowsForm{
+		{"drive path", regexp.MustCompile(`(?:^|[^A-Za-z])[A-Za-z]:\\[^\\]`)},
+		{"UNC path", regexp.MustCompile(`(?:^|\s)\\\\[A-Za-z0-9.-]+\\[A-Za-z0-9]`)},
+		{"PowerShell command", regexp.MustCompile(`(?i)^(?:powershell|pwsh)(?:\.exe)?\s`)},
+		{"cmd command", regexp.MustCompile(`(?i)^cmd(?:\.exe)?\s+/c\s`)},
+	}
+}
+
 // checkCorpus checks a corpus laid out as <client>/<event>/*.json. Problem messages name the file
 // and the field, never the content.
-func checkCorpus(fsys fs.FS) corpusReport {
-	r := corpusReport{counts: map[corpusKey]int{}, rows: map[corpusKey]map[string]int{}, cursorPaths: map[string]bool{}}
+func checkCorpus(fsys fs.FS, limits corpusLimits) corpusReport {
+	r := corpusReport{
+		counts: map[corpusKey]int{}, rows: map[corpusKey]map[string]int{},
+		cursorPaths: map[string]bool{}, windows: map[string]bool{},
+	}
 	specs := map[corpusKey]eventSpec{}
 	clients := map[string]bool{}
 	for _, s := range eventSpecs() {
@@ -277,11 +331,18 @@ func checkCorpus(fsys fs.FS) corpusReport {
 			}
 		}
 	}
-	if r.maxCommand < minCommandChars {
-		r.problems = append(r.problems, fmt.Sprintf("longest command has %d characters, want at least %d", r.maxCommand, minCommandChars))
+	for client := range clients {
+		for _, form := range windowsForms() {
+			if !r.windows[client+" "+form.name] {
+				r.problems = append(r.problems, fmt.Sprintf("%s: no payload with a Windows %s", client, form.name))
+			}
+		}
 	}
-	if r.maxWrite < minWriteBytes {
-		r.problems = append(r.problems, fmt.Sprintf("largest Write payload has %d bytes, want at least %d", r.maxWrite, minWriteBytes))
+	if r.maxCommand < limits.command {
+		r.problems = append(r.problems, fmt.Sprintf("longest command has %d characters, want at least %d", r.maxCommand, limits.command))
+	}
+	if r.maxWrite < limits.write {
+		r.problems = append(r.problems, fmt.Sprintf("largest Write payload has %d bytes, want at least %d", r.maxWrite, limits.write))
 	}
 	sort.Strings(r.problems)
 	return r
@@ -335,9 +396,10 @@ func fixtureTextProblem(raw []byte) string {
 	if !utf8.Valid(raw) {
 		return "invalid UTF-8"
 	}
-	if hasCredentialShape(string(raw)) {
+	if credentialShaped(string(raw)) {
 		return "contains a contiguous credential-shaped literal; use a {{secret:…}} template"
 	}
+	escaped := hiddenByEscape.Match(raw)
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	for {
 		token, err := dec.Token()
@@ -349,7 +411,7 @@ func fixtureTextProblem(raw []byte) string {
 		if !ok {
 			continue
 		}
-		if hasCredentialShape(s) {
+		if escaped && credentialShaped(s) {
 			return "contains an escaped credential-shaped literal; use a {{secret:…}} template"
 		}
 		for _, c := range s {
@@ -416,10 +478,37 @@ func (r *corpusReport) checkPayload(name string, spec eventSpec, p map[string]an
 	case row == "Bash" || row == "Shell" || row == "PowerShell":
 		cmd, _ = input["command"].(string)
 	}
+	for _, member := range []string{"tool_input", "command", "file_path"} {
+		r.noteWindowsForms(spec.key.client, p[member])
+	}
 	r.maxCommand = max(r.maxCommand, utf8.RuneCountInString(cmd))
 	if row == "Write" {
 		content, _ := input["content"].(string)
 		r.maxWrite = max(r.maxWrite, len(content))
+	}
+}
+
+// noteWindowsForms records the Windows forms in the strings of a tool input. A string longer than
+// a path may be is content, not a path or a short command, and is not searched.
+func (r *corpusReport) noteWindowsForms(client string, v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		for _, member := range v {
+			r.noteWindowsForms(client, member)
+		}
+	case []any:
+		for _, member := range v {
+			r.noteWindowsForms(client, member)
+		}
+	case string:
+		if len(v) > 4096 {
+			return
+		}
+		for _, form := range windowsForms() {
+			if form.re.MatchString(v) {
+				r.windows[client+" "+form.name] = true
+			}
+		}
 	}
 }
 
@@ -444,11 +533,12 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 // TestFixtureCorpus checks the payload corpus: every payload parses, uses only documented field
 // names, matches its event directory, and each client and pre-execution event has at least 30
 // payloads covering every tool row of guard-classification §3.1-§3.3, an unknown tool, a
-// 64 KiB command line and a 2 MiB Write payload; no credential-shaped literal is stored.
+// 64 KiB command line, a 2 MiB Write payload and the Windows forms of every client; no
+// credential-shaped literal is stored.
 func TestFixtureCorpus(t *testing.T) {
 	t.Parallel()
 
-	r := checkCorpus(os.DirFS(payloadCorpusDir))
+	r := fixtureCorpus()
 	for _, s := range eventSpecs() {
 		t.Logf("%-32s %3d payloads, %2d tool rows", s.key, r.counts[s.key], len(r.rows[s.key]))
 	}
@@ -493,8 +583,8 @@ func checkHookIO(fsys fs.FS) (int, []string) {
 			problems = append(problems, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		if hasCredentialShape(string(raw)) {
-			problems = append(problems, name+": contains a contiguous credential-shaped literal")
+		if problem := fixtureTextProblem(raw); problem != "" {
+			problems = append(problems, name+": "+problem)
 		}
 		var g goldenHookIO
 		if err := json.Unmarshal(raw, &g); err != nil {
@@ -519,8 +609,63 @@ func checkHookIO(fsys fs.FS) (int, []string) {
 	return len(files), problems
 }
 
-// TestFixtureCorpusHookIO checks the hook-io golden set copied from
-// docs/examples/guard/hook-io/.
+// staleHookIODocs are the documented examples whose message texts are older than those of the
+// binary. The golden set has the current texts. A file is removed from this list when its example
+// is corrected: hookIODrift reports an entry that no longer differs.
+func staleHookIODocs() []string {
+	return []string{
+		"claude-code-PreToolUse-deny_unattended.json",
+		"codex-PreToolUse-deny.json",
+		"codex-PreToolUse-unattended.json",
+		"cursor-preToolUse-deny_grant_needed-mcp.json",
+	}
+}
+
+// hookIODrift compares the golden set with the documented examples it was copied from: the same
+// file names and, except for the stale examples, the same bytes, in both directions.
+func hookIODrift(docs, golden fs.FS, stale []string) []string {
+	var problems []string
+	read := func(fsys fs.FS, what string) map[string][]byte {
+		files, err := fs.ReadDir(fsys, ".")
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s cannot be read: %v", what, err))
+		}
+		out := map[string][]byte{}
+		for _, f := range files {
+			raw, err := readBounded(fsys, f.Name())
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s: %s: %v", what, f.Name(), err))
+			}
+			out[f.Name()] = raw
+		}
+		return out
+	}
+	want, got := read(docs, "documented examples"), read(golden, "golden set")
+	if len(want) == 0 {
+		problems = append(problems, "documented examples: no files, nothing was compared")
+	}
+	for name, raw := range want {
+		copied, ok := got[name]
+		switch {
+		case !ok:
+			problems = append(problems, name+": documented and not in the golden set")
+		case bytes.Equal(raw, copied) && slices.Contains(stale, name):
+			problems = append(problems, name+": listed as stale and equal to the documented example")
+		case !bytes.Equal(raw, copied) && !slices.Contains(stale, name):
+			problems = append(problems, name+": differs from the documented example")
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			problems = append(problems, name+": in the golden set and not documented")
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// TestFixtureCorpusHookIO checks the hook-io golden set and that it is a byte-identical copy of
+// docs/examples/guard/hook-io/, except for staleHookIODocs.
 func TestFixtureCorpusHookIO(t *testing.T) {
 	t.Parallel()
 
@@ -529,14 +674,14 @@ func TestFixtureCorpusHookIO(t *testing.T) {
 	if n != hookIOGoldenFiles {
 		t.Errorf("hook-io holds %d files, want %d", n, hookIOGoldenFiles)
 	}
-	for _, p := range problems {
+	for _, p := range append(problems, hookIODrift(os.DirFS(hookIODocsDir), os.DirFS(hookIODir), staleHookIODocs())...) {
 		t.Error(p)
 	}
 }
 
-// syntheticCorpus builds a minimal corpus in memory that passes checkCorpus. It is the base of the
-// negative control: each mutation below must turn it into a corpus that fails.
-func syntheticCorpus() fstest.MapFS {
+// syntheticCorpus builds a minimal corpus in memory that passes checkCorpus with limits. It is the
+// base of the negative control: each mutation below must turn it into a corpus that fails.
+func syntheticCorpus(limits corpusLimits) fstest.MapFS {
 	fsys := fstest.MapFS{}
 	put := func(dir string, i int, p map[string]any) {
 		raw, err := json.Marshal(p)
@@ -580,16 +725,35 @@ func syntheticCorpus() fstest.MapFS {
 	}
 	fsys["claude-code/PreToolUse/big-bash.json"] = &fstest.MapFile{Data: mustJSON(map[string]any{
 		"session_id": "s", "transcript_path": "t", "cwd": "/work/acme", "hook_event_name": "PreToolUse",
-		"tool_name": "Bash", "tool_use_id": "u", "tool_input": map[string]any{"command": "echo " + strings.Repeat("a", minCommandChars-len("echo "))},
+		"tool_name": "Bash", "tool_use_id": "u", "tool_input": map[string]any{"command": "echo " + strings.Repeat("a", limits.command-len("echo "))},
 	})}
 	fsys["claude-code/PreToolUse/big-write.json"] = &fstest.MapFile{Data: mustJSON(map[string]any{
 		"session_id": "s", "transcript_path": "t", "cwd": "/work/acme", "hook_event_name": "PreToolUse",
-		"tool_name": "Write", "tool_use_id": "u", "tool_input": map[string]any{"file_path": "/work/acme/a.txt", "content": strings.Repeat("b", minWriteBytes)},
+		"tool_name": "Write", "tool_use_id": "u", "tool_input": map[string]any{"file_path": "/work/acme/a.txt", "content": strings.Repeat("b", limits.write)},
 	})}
 	fsys["codex/PreToolUse/secret.json"] = &fstest.MapFile{Data: mustJSON(map[string]any{
 		"session_id": "s", "transcript_path": nil, "cwd": "/work/acme", "hook_event_name": "PreToolUse", "model": "m",
 		"turn_id": "t", "tool_name": "Bash", "tool_use_id": "u", "tool_input": map[string]any{"command": "export T={{secret:github_token:1}}"},
 	})}
+	windows := []string{`C:\Users\alice\a.txt`, `\\fileserver.test\share\a.txt`, "pwsh -Command Get-Date", "cmd /c dir"}
+	for _, key := range []corpusKey{{"claude-code", "PreToolUse"}, {"codex", "PreToolUse"}, {"cursor", "preToolUse"}} {
+		tool := "Bash"
+		if key.client == "cursor" {
+			tool = "Shell"
+		}
+		for i, command := range windows {
+			p := map[string]any{}
+			for _, s := range eventSpecs() {
+				if s.key == key {
+					for _, k := range s.required {
+						p[k] = "x"
+					}
+				}
+			}
+			p["hook_event_name"], p["tool_name"], p["tool_input"] = key.event, tool, map[string]any{"command": command}
+			fsys[fmt.Sprintf("%s/windows-%d.json", key, i)] = &fstest.MapFile{Data: mustJSON(p)}
+		}
+	}
 	return fsys
 }
 
@@ -606,7 +770,7 @@ func mustJSON(v any) []byte {
 func TestFixtureCorpusNegativeControl(t *testing.T) {
 	t.Parallel()
 
-	if r := checkCorpus(syntheticCorpus()); len(r.problems) != 0 {
+	if r := checkCorpus(syntheticCorpus(controlLimits()), controlLimits()); len(r.problems) != 0 {
 		t.Fatalf("the valid synthetic corpus fails, so the control proves nothing: %q", r.problems)
 	}
 
@@ -667,16 +831,16 @@ func TestFixtureCorpusNegativeControl(t *testing.T) {
 			m["codex/PreToolUse/secret.json"].Data = bytes.ReplaceAll(m["codex/PreToolUse/secret.json"].Data,
 				[]byte("{{secret:github_token:1}}"), []byte(literal))
 		}, "credential-shaped literal"},
+		{"credential literal after an escaped line break", func(m fstest.MapFS) {
+			m[first].Data = bytes.Replace(m[first].Data, []byte(`"command":"ls"`),
+				[]byte(`"command":"ls\nxapp-`+strings.Repeat("A1", 12)+`"`), 1)
+		}, "credential-shaped literal"},
 		{"unknown secret template", func(m fstest.MapFS) {
 			m["codex/PreToolUse/secret.json"].Data = bytes.ReplaceAll(m["codex/PreToolUse/secret.json"].Data,
 				[]byte("github_token:1"), []byte("github_token:9"))
 		}, "unknown secret template"},
-		{"command one character short", func(m fstest.MapFS) {
-			m["claude-code/PreToolUse/big-bash.json"].Data = bytes.Replace(m["claude-code/PreToolUse/big-bash.json"].Data, []byte("echo "), []byte("echo"), 1)
-		}, "longest command has 65535 characters"},
-		{"Write payload one byte short", func(m fstest.MapFS) {
-			m["claude-code/PreToolUse/big-write.json"].Data = bytes.Replace(m["claude-code/PreToolUse/big-write.json"].Data, []byte("bb"), []byte("b"), 1)
-		}, "largest Write payload has 2097151 bytes"},
+		{"no UNC path", func(m fstest.MapFS) { delete(m, "codex/PreToolUse/windows-1.json") }, "codex: no payload with a Windows UNC path"},
+		{"no cmd command", func(m fstest.MapFS) { delete(m, "claude-code/PreToolUse/windows-3.json") }, "claude-code: no payload with a Windows cmd command"},
 		{"unknown client directory", func(m fstest.MapFS) {
 			m["acme-client/PreToolUse/000.json"] = &fstest.MapFile{Data: []byte(`{}`)}
 		}, "acme-client: not a known client directory"},
@@ -695,11 +859,44 @@ func TestFixtureCorpusNegativeControl(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m := syntheticCorpus()
+			m := syntheticCorpus(controlLimits())
 			tt.mutate(m)
-			r := checkCorpus(m)
+			r := checkCorpus(m, controlLimits())
 			if !strings.Contains(strings.Join(r.problems, "\n"), tt.want) {
 				t.Errorf("broken corpus not caught: want a problem containing %q, got %q", tt.want, r.problems)
+			}
+		})
+	}
+}
+
+// TestFixtureCorpusSizeNegativeControl checks the boundary at the real sizes: a command one
+// character and a Write payload one byte too short are each the only problem reported.
+func TestFixtureCorpusSizeNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, file, old, short string
+		limits                 corpusLimits
+		want                   string
+	}{
+		{
+			"command one character short", "claude-code/PreToolUse/big-bash.json", "echo ", "echo",
+			corpusLimits{command: fixtureLimits().command, write: controlLimits().write},
+			"longest command has 65535 characters, want at least 65536",
+		},
+		{
+			"Write payload one byte short", "claude-code/PreToolUse/big-write.json", "bb", "b",
+			corpusLimits{command: controlLimits().command, write: fixtureLimits().write},
+			"largest Write payload has 2097151 bytes, want at least 2097152",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := syntheticCorpus(tt.limits)
+			m[tt.file].Data = bytes.Replace(m[tt.file].Data, []byte(tt.old), []byte(tt.short), 1)
+			if r := checkCorpus(m, tt.limits); len(r.problems) != 1 || r.problems[0] != tt.want {
+				t.Errorf("want exactly the problem %q, got %q", tt.want, r.problems)
 			}
 		})
 	}
@@ -752,18 +949,49 @@ func TestFixtureCorpusHookIONegativeControl(t *testing.T) {
 	}
 }
 
+// TestFixtureCorpusHookIODriftNegativeControl proves that a changed, a missing and an extra golden
+// file, an empty documentation directory and a stale entry that no longer differs are each reported.
+func TestFixtureCorpusHookIODriftNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	docs := fstest.MapFS{"a.json": {Data: []byte(`{"x":1}`)}, "b.json": {Data: []byte(`{}`)}}
+	if problems := hookIODrift(docs, docs, nil); len(problems) != 0 {
+		t.Fatalf("identical directories differ: %q", problems)
+	}
+	tests := []struct {
+		name         string
+		docs, golden fstest.MapFS
+		stale        []string
+		want         string
+	}{
+		{"one byte changed", docs, fstest.MapFS{"a.json": {Data: []byte(`{"x":2}`)}, "b.json": docs["b.json"]}, []string{"b.json"}, "a.json: differs"},
+		{"file missing", docs, fstest.MapFS{"a.json": docs["a.json"]}, []string{"b.json"}, "b.json: documented and not in the golden set"},
+		{"file added", fstest.MapFS{"a.json": docs["a.json"]}, docs, nil, "b.json: in the golden set and not documented"},
+		{"nothing to compare", fstest.MapFS{}, fstest.MapFS{}, nil, "nothing was compared"},
+		{"stale entry corrected", docs, docs, []string{"a.json"}, "a.json: listed as stale and equal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := strings.Join(hookIODrift(tt.docs, tt.golden, tt.stale), "\n"); !strings.Contains(got, tt.want) {
+				t.Errorf("drift not caught: want %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
 // TestFixtureCorpusCursorPathsNegativeControl keeps all three UNVERIFIED path-key variants
 // for each Cursor file tool reviewable; losing a variant must fail even when row counts pass.
 func TestFixtureCorpusCursorPathsNegativeControl(t *testing.T) {
 	t.Parallel()
-	if r := checkCorpus(syntheticCorpus()); len(r.problems) != 0 {
+	if r := checkCorpus(syntheticCorpus(controlLimits()), controlLimits()); len(r.problems) != 0 {
 		t.Fatalf("valid corpus fails: %q", r.problems)
 	}
 	for _, tool := range []string{"Read", "Write", "Delete"} {
 		for _, key := range []string{"file_path", "target_file", "path"} {
 			t.Run(tool+"/"+key, func(t *testing.T) {
 				t.Parallel()
-				m := syntheticCorpus()
+				m := syntheticCorpus(controlLimits())
 				for name, f := range m {
 					if !strings.HasPrefix(name, "cursor/preToolUse/") {
 						continue
@@ -778,7 +1006,7 @@ func TestFixtureCorpusCursorPathsNegativeControl(t *testing.T) {
 					}
 				}
 				want := "cursor/preToolUse: no payload for " + tool + " tool_input." + key
-				if r := checkCorpus(m); !strings.Contains(strings.Join(r.problems, "\n"), want) {
+				if r := checkCorpus(m, controlLimits()); !strings.Contains(strings.Join(r.problems, "\n"), want) {
 					t.Errorf("missing path-key variant not caught: want %q, got %q", want, r.problems)
 				}
 			})
@@ -790,7 +1018,7 @@ func TestFixtureCorpusCursorPathsNegativeControl(t *testing.T) {
 // content. Hashes bind a compact review log to all bytes, including tails of the large fixtures.
 func TestFixtureCorpusReviewInventory(t *testing.T) {
 	t.Parallel()
-	r := checkCorpus(os.DirFS(payloadCorpusDir))
+	r := fixtureCorpus()
 	for _, problem := range r.problems {
 		t.Error(problem)
 	}
@@ -813,10 +1041,11 @@ func TestFixtureCorpusLargeTailNegativeControl(t *testing.T) {
 			}
 			for _, tc := range []struct{ name, tail, want string }{
 				{"hidden", `\u202e`, "hidden character"},
-				{"credential", syntheticSecrets()["github_token:1"], "credential-shaped literal"},
-				{"escaped credential", strings.Replace(syntheticSecrets()["github_token:1"], "p", `\u0070`, 1), "credential-shaped literal"},
+				{"credential", " " + syntheticSecrets()["github_token:1"], "credential-shaped literal"},
+				{"escaped credential", " " + strings.Replace(syntheticSecrets()["github_token:1"], "p", `\u0070`, 1), "credential-shaped literal"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
 					if got := fixtureTextProblem([]byte(prefix + tc.tail + `"}`)); !strings.Contains(got, tc.want) {
 						t.Errorf("corrupt tail not caught: want %q, got %q", tc.want, got)
 					}

@@ -5,6 +5,7 @@ package rules_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,13 +21,24 @@ import (
 	"github.com/secruna/secruna/internal/scan/rules/dettest"
 )
 
-func ghaSecretsInput(t *testing.T, source string, read func(string, int64) ([]byte, error)) rules.DetectInput {
+func ghaSecretsInput(t testing.TB, source string, read func(string, int64) ([]byte, error)) rules.DetectInput {
 	t.Helper()
-	p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: ".github/workflows/ci.yml", Client: "github-actions", Parsed: true, Data: []byte(source)}, parse.StepInput{ReadFile: read})
-	if len(p.Unparsed) != 0 {
-		t.Fatalf("unparsed fixture: %+v", p.Unparsed)
+	return ghaFilesInput(t, map[string]string{".github/workflows/ci.yml": source}, read)
+}
+
+// ghaFilesInput models each workflow of files on its own, as a scan does, in
+// path order.
+func ghaFilesInput(t testing.TB, files map[string]string, read func(string, int64) ([]byte, error)) rules.DetectInput {
+	t.Helper()
+	var nodes []model.Node
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: path, Client: "github-actions", Parsed: true, Data: []byte(files[path])}, parse.StepInput{ReadFile: read})
+		if len(p.Unparsed) != 0 {
+			t.Fatalf("unparsed fixture %s: %+v", path, p.Unparsed)
+		}
+		nodes = append(nodes, p.Nodes...)
 	}
-	return rules.DetectInput{Unit: "local/acme-app", Nodes: model.NewIndex(p.Nodes...), Lists: rules.BuiltinLists()}
+	return rules.DetectInput{Unit: "local/acme-app", Nodes: model.NewIndex(nodes...), Lists: rules.BuiltinLists()}
 }
 
 // scn608 returns the catalogue rule; the test fails when it is not loaded.
@@ -90,14 +102,27 @@ func TestGHASecretExposureFixtures(t *testing.T) {
 			read := func(name string, _ int64) ([]byte, error) {
 				return os.ReadFile(filepath.Join(tree, strings.Replace(name, ".github/", "dot-github/", 1)))
 			}
-			source, err := read(".github/workflows/ci.yml", 0)
+			entries, err := os.ReadDir(filepath.Join(tree, "dot-github", "workflows"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			in := ghaSecretsInput(t, string(source), read)
+			files := map[string]string{}
+			for _, e := range entries {
+				path := ".github/workflows/" + e.Name()
+				source, err := read(path, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[path] = string(source)
+			}
+			in := ghaFilesInput(t, files, read)
 			out := dettest.Run(t, rules.GHASecretExposure{}, in)
-			if len(out.Unassessed) != 0 {
-				t.Fatalf("unassessed: %+v", out.Unassessed)
+			var unassessed []rules.Unassessed
+			if name == "tp-9-malformed" {
+				unassessed = []rules.Unassessed{{Path: ".github/workflows/ci.yml", Reason: "input_unparsed"}}
+			}
+			if diff := cmp.Diff(unassessed, out.Unassessed); diff != "" {
+				t.Fatalf("unassessed (-want +got): %s", diff)
 			}
 			data, err := os.ReadFile(filepath.Join(root, name, "expected.json"))
 			if err != nil {
@@ -151,49 +176,62 @@ func TestGHASecretExposureFixtures(t *testing.T) {
 	}
 }
 
+// TestGHASecretExposureExpressions compares every hit in full: subject,
+// location, evidence, confidence and order.
 func TestGHASecretExposureExpressions(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
-		hits        []string // hitSummary of each hit, sorted
+		hits        []ghaStepHit // in output order
 		unknown     int
 	}{
 		{"boolean presence", `env: {HAS_TOKEN: "${{ secrets.ACME_TOKEN != '' }}"}`, nil, 0},
 		{"boolean absent bracket", `env: {HAS_TOKEN: "${{ secrets['ACME_TOKEN'] == '' }}"}`, nil, 0},
-		{"boolean plus exposed value", `env: {TOKEN: "${{ secrets.ACME_TOKEN != '' && secrets.ACME_TOKEN }}"}`, []string{"step|ACME_TOKEN|false|high"}, 0},
-		{"separate expressions", `env: {TOKEN: "${{ secrets.ACME_TOKEN != '' }}${{ secrets.NPM_TOKEN }}"}`, []string{"step|NPM_TOKEN|false|high"}, 0},
-		{"incomplete comparison", `env: {TOKEN: "${{ secrets.ACME_TOKEN != }}"}`, []string{"step|ACME_TOKEN|false|high"}, 0},
-		{"noncredential with", `with: {prompt: "${{ secrets.NPM_TOKEN }}"}`, []string{"step|NPM_TOKEN|false|high"}, 0},
-		{"credential env stays exposed", `env: {anthropic_api_key: "${{ secrets.ANTHROPIC_API_KEY }}"}`, []string{"step|ANTHROPIC_API_KEY|false|high"}, 0},
-		{"bracket and case", `with: {github_token: "${{ secrets['bot_token'] }}"}`, []string{"step|bot_token|true|low"}, 0},
-		{"personal", `with: {github_token: "${{ secrets.PERSONAL }}"}`, []string{"step|PERSONAL|true|low"}, 0},
-		{"gh token", `with: {github_token: "${{ secrets.GH_TOKEN }}"}`, []string{"step|GH_TOKEN|true|low"}, 0},
-		{"ordinary name", `with: {github_token: "${{ secrets.ACME_TOKEN }}"}`, []string{"step|ACME_TOKEN|false|high"}, 0},
-		{"PAT in env", `env: {TOKEN: "${{ secrets.BOT_PAT }}"}`, []string{"step|BOT_PAT|false|high"}, 0},
-		{"PAT beside certain exposure", `with: {github_token: "${{ secrets.BOT_PAT }}", prompt: "${{ secrets.NPM_TOKEN }}"}`, []string{"step|BOT_PAT|true|low", "step|NPM_TOKEN|false|high"}, 0},
+		{"boolean plus exposed value", `env: {TOKEN: "${{ secrets.ACME_TOKEN != '' && secrets.ACME_TOKEN }}"}`, []ghaStepHit{{"env", "ACME_TOKEN", false}}, 0},
+		{"separate expressions", `env: {TOKEN: "${{ secrets.ACME_TOKEN != '' }}${{ secrets.NPM_TOKEN }}"}`, []ghaStepHit{{"env", "NPM_TOKEN", false}}, 0},
+		{"incomplete comparison", `env: {TOKEN: "${{ secrets.ACME_TOKEN != }}"}`, []ghaStepHit{{"env", "ACME_TOKEN", false}}, 0},
+		{"noncredential with", `with: {prompt: "${{ secrets.NPM_TOKEN }}"}`, []ghaStepHit{{"with", "NPM_TOKEN", false}}, 0},
+		{"credential env stays exposed", `env: {anthropic_api_key: "${{ secrets.ANTHROPIC_API_KEY }}"}`, []ghaStepHit{{"env", "ANTHROPIC_API_KEY", false}}, 0},
+		{"bracket and case", `with: {github_token: "${{ secrets['bot_token'] }}"}`, []ghaStepHit{{"with/github_token", "bot_token", true}}, 0},
+		{"personal", `with: {github_token: "${{ secrets.PERSONAL }}"}`, []ghaStepHit{{"with/github_token", "PERSONAL", true}}, 0},
+		{"gh token", `with: {github_token: "${{ secrets.GH_TOKEN }}"}`, []ghaStepHit{{"with/github_token", "GH_TOKEN", true}}, 0},
+		{"ordinary name", `with: {github_token: "${{ secrets.ACME_TOKEN }}"}`, []ghaStepHit{{"with", "ACME_TOKEN", false}}, 0},
+		{"PAT in env", `env: {TOKEN: "${{ secrets.BOT_PAT }}"}`, []ghaStepHit{{"env", "BOT_PAT", false}}, 0},
+		{"PAT beside certain exposure", `with: {github_token: "${{ secrets.BOT_PAT }}", prompt: "${{ secrets.NPM_TOKEN }}"}`, []ghaStepHit{{"with", "NPM_TOKEN", false}, {"with/github_token", "BOT_PAT", true}}, 0},
 		{"app token", `with: {github_token: "${{ steps.app.outputs.token }}"}`, nil, 0},
 		{"quoted text", `with: {prompt: "${{ 'secrets.NPM_TOKEN' }}"}`, nil, 0},
-		{"github token input case", `with: {GitHub_Token: "${{ secrets.BOT_PAT }}"}`, []string{"step|BOT_PAT|true|low"}, 0},
-		{"credential of another action", `with: {openai-api-key: "${{ secrets.OPENAI_API_KEY }}"}`, []string{"step|OPENAI_API_KEY|false|high"}, 0},
+		{"github token input case", `with: {GitHub_Token: "${{ secrets.BOT_PAT }}"}`, []ghaStepHit{{"with/GitHub_Token", "BOT_PAT", true}}, 0},
+		{"credential of another action", `with: {openai-api-key: "${{ secrets.OPENAI_API_KEY }}"}`, []ghaStepHit{{"with", "OPENAI_API_KEY", false}}, 0},
 		{"step id ending in secrets", `env: {TOKEN: "${{ steps.get-secrets.outputs.token }}"}`, nil, 0},
-		{"malformed keeps reference", `env: {TOKEN: "${{ (secrets.NPM_TOKEN }}"}`, []string{"step|NPM_TOKEN|false|high"}, 0},
-		{"malformed index", `env: {TOKEN: "${{ secrets[ }}"}`, []string{"step|*|false|high"}, 0},
-		{"whole context", `env: {ALL: "${{ toJSON(secrets) }}"}`, []string{"step|*|false|high"}, 0},
+		{"malformed keeps reference", `env: {TOKEN: "${{ (secrets.NPM_TOKEN }}"}`, []ghaStepHit{{"env", "NPM_TOKEN", false}}, 0},
+		{"malformed index", `env: {TOKEN: "${{ secrets[ }}"}`, []ghaStepHit{{"env", "*", false}}, 0},
+		{"unbalanced quote", `env: {TOKEN: "${{ secrets.NPM_TOKEN || 'x }}"}`, nil, 1},
+		{"reference before a broken one", `env: {TOKEN: "${{ secrets.NPM_TOKEN }}${{ secrets.DEPLOY_KEY"}`, []ghaStepHit{{"env", "NPM_TOKEN", false}}, 1},
+		{"several names", `env: {TOKEN: "${{ secrets.NPM_TOKEN || secrets.DEPLOY_KEY }}", AGAIN: "${{ secrets.NPM_TOKEN }}"}`, []ghaStepHit{{"env", "DEPLOY_KEY,NPM_TOKEN", false}}, 0},
+		{"whole context", `env: {ALL: "${{ toJSON(secrets) }}"}`, []ghaStepHit{{"env", "*", false}}, 0},
 		{"unknown env", `env: "${{ inputs.env }}"`, nil, 1},
 		{"broken expression", `env: {TOKEN: "${{ secrets.NPM_TOKEN"}`, nil, 1},
 		{"oversized", `env: {TOKEN: "` + strings.Repeat("x", rules.MaxMatchInput+1) + `"}`, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := "on: push\njobs:\n  agent:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        " + tc.field + "\n"
-			out := dettest.Run(t, rules.GHASecretExposure{}, ghaSecretsInput(t, source, nil))
-			if len(out.Unassessed) != tc.unknown {
-				t.Fatalf("unknown=%d", len(out.Unassessed))
+			in := ghaSecretsInput(t, source, nil)
+			out := dettest.Run(t, rules.GHASecretExposure{}, in)
+			var unassessed []rules.Unassessed
+			if tc.unknown != 0 {
+				unassessed = []rules.Unassessed{{Path: ".github/workflows/ci.yml", Reason: "input_unparsed"}}
 			}
-			var got []string
+			if diff := cmp.Diff(unassessed, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got): %s", diff)
+			}
+			step := slices.IndexFunc(in.Nodes.Nodes(), func(n model.Node) bool { return n.Kind == "step" })
+			var want, got []string
+			for _, h := range tc.hits {
+				want = append(want, h.json(t, step))
+			}
 			for _, h := range out.Hits {
-				got = append(got, hitSummary(h))
+				got = append(got, hitJSON(t, h))
 			}
-			slices.Sort(got)
-			if diff := cmp.Diff(tc.hits, got); diff != "" {
+			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("hits (-want +got): %s", diff)
 			}
 		})
@@ -447,16 +485,7 @@ func ghaCallerInput(t *testing.T) rules.DetectInput {
 		".github/workflows/caller.yml": ghaCallerSource,
 		".github/workflows/other.yml":  "on: push\nenv: '${{ inputs.env }}'\njobs:\n  agent:\n    steps:\n      - run: codex exec acme\n",
 	}
-	read := func(name string, _ int64) ([]byte, error) { return []byte(files[name]), nil }
-	var nodes []model.Node
-	for _, name := range []string{".github/workflows/called.yml", ".github/workflows/caller.yml", ".github/workflows/other.yml"} {
-		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{Path: name, Client: "github-actions", Parsed: true, Data: []byte(files[name])}, parse.StepInput{ReadFile: read})
-		if len(p.Unparsed) != 0 {
-			t.Fatalf("unparsed fixture %s: %+v", name, p.Unparsed)
-		}
-		nodes = append(nodes, p.Nodes...)
-	}
-	return rules.DetectInput{Unit: "local/acme-app", Nodes: model.NewIndex(nodes...), Lists: rules.BuiltinLists()}
+	return ghaFilesInput(t, files, func(name string, _ int64) ([]byte, error) { return []byte(files[name]), nil })
 }
 
 // TestGHASecretExposureReusable: the workflow and job env of a local reusable

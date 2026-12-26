@@ -1,0 +1,3 @@
+{
+  "postCreateCommand": "gemini --yolo -p 'set up the web workspace'"
+}

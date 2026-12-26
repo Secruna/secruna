@@ -9,7 +9,7 @@
 # The branch name is the catalogue's context (profile_alias is spelled profile-alias: branch names take no "_").
 schema: secruna.rule/v1
 id: SCN-702
-version: 1
+version: 2
 title: Agent started with permission checks disabled in scripts or shell profiles
 target: repo
 priority: must
@@ -24,7 +24,7 @@ severity:
       when:
         all_of:
           - { path: /source_kind, equals: script_line }
-          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|(^|/)\.devcontainer/' }
       severity: low
       note: "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
     - id: script
@@ -33,9 +33,10 @@ severity:
       note: "Repository script: the flag applies when someone runs the script."
 description:
   checks: >-
-    Repository scripts (package.json scripts, Makefile, justfile, Taskfile, shell scripts, Dockerfiles) and, in
-    user scope, shell profile lines and aliases: an invocation of claude, codex, gemini, cursor-agent or q chat
-    with a flag of the data list bypass_flags.
+    Repository scripts (package.json scripts, Makefile, justfile, Taskfile, shell scripts, Dockerfiles, lifecycle
+    commands of devcontainer.json, entrypoint and command of compose services) and, in user scope, shell profile
+    lines and aliases: an invocation of claude, codex, gemini, cursor-agent or q chat with a flag of the data
+    list bypass_flags.
   rationale: >-
     A permanent bypass flag starts the agent with no confirmation for any tool. A shell-profile alias applies to
     every session on the workstation; a repository script applies when someone runs it. Malware has invoked local
@@ -67,7 +68,7 @@ match:
       where:
         all_of:
           - { path: "", dangerous_command: [bypass_flag] }
-          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+          - { path: /file, matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|(^|/)\.devcontainer/' }
     - name: script
       subject:
         kind: command
@@ -75,7 +76,7 @@ match:
       where:
         all_of:
           - { path: "", dangerous_command: [bypass_flag] }
-          - { path: /file, not_matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|^\.devcontainer/' }
+          - { path: /file, not_matches: '(^|/)([Dd]ockerfile|[Cc]ontainerfile)[^/]*$|\.[Dd]ockerfile$|(^|/)\.devcontainer/' }
 report:
   message: "{{tool}} is started with permission checks disabled ({{context}})."
   location: subject
@@ -94,9 +95,13 @@ report:
     command_redacted: { from: "path:/command_line", fn: redact }
 tests:
   - { case: tp-1-zshrc-alias, kind: true_positive, description: "~/.zshrc alias with the Claude Code bypass flag is high; the commented alias and aliases without bypass flags are not" }
-  - { case: tp-2-dockerfile-package, kind: true_positive, description: "The bypass flag in a Dockerfile RUN is low and in a package.json script medium; the commented RUN is not a finding" }
+  - { case: tp-2-dockerfile, kind: true_positive, description: "The bypass flag in a Dockerfile RUN is low; the commented RUN is not a finding" }
   - { case: tp-3-all-scope, kind: true_positive, description: "Scope all: ~/.bashrc aliases are high, shell script and Makefile recipe medium, dev-container Dockerfile low" }
   - { case: tp-4-alias-forms, kind: true_positive, description: "Aliases after a guard, second on a line and in fish syntax, and a shell function, are high" }
+  - { case: tp-5-package-script, kind: true_positive, description: "The bypass flag in a package.json script is medium" }
+  - { case: tp-6-devcontainer-json, kind: true_positive, description: "The bypass flag in a lifecycle command of a devcontainer.json is low, also in a subdirectory; a commented command is not a finding" }
+  - { case: tp-7-compose, kind: true_positive, description: "The bypass flag in the command of a compose service, or split over entrypoint and command, is medium" }
+  - { case: tp-8-justfile-taskfile, kind: true_positive, description: "The bypass flag in a justfile recipe and in a Taskfile command is medium; a comment and a desc are not findings" }
   - { case: tn-1-comments, kind: true_negative, description: "Commented lines and an echo of the flag are not findings" }
   - { case: tn-2-documentation, kind: true_negative, description: "A README code block is documentation, not an executable line" }
   - { case: tn-3-safe-modes, kind: true_negative, description: "Agent CLIs in constrained modes are not findings" }

@@ -1,0 +1,54 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "Taskfile.yml",
+      "start_line": 7
+    },
+    "evidence": {
+      "file": "Taskfile.yml",
+      "line": 7,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions -p 'review the branch'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "justfile",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "justfile",
+      "line": 3,
+      "tool": "gemini",
+      "command_redacted": "gemini --yolo -p 'review the branch'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  }
+]

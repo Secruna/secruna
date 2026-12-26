@@ -132,10 +132,13 @@ func TestSummaryOfRedacts(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
 
 	for in, want := range map[string]string{
-		`{"tool_name":"Bash","tool_input":{"command":"git status"}}`:                "git status",
-		`{"command":"ls -la","cwd":"/w"}`:                                           "ls -la",
-		`{"tool_name":"Write","tool_input":{"file_path":"src/a.go","content":"x"}}`: "write src/a.go",
-		`{"tool_name":"mcp__acme__create","tool_input":{"title":"t","body":"b"}}`:   "mcp__acme__create {body,title}",
+		`{"tool_name":"Bash","tool_input":{"command":"git status"}}`:                   "git status",
+		`{"command":"ls -la","cwd":"/w"}`:                                              "ls -la",
+		`{"tool_name":"Write","tool_input":{"file_path":"src/a.go","content":"x"}}`:    "write src/a.go",
+		`{"tool_name":"mcp__acme__create","tool_input":{"title":"t","body":"b"}}`:      "mcp__acme__create {body,title}",
+		`{"tool_name":"create_issue","tool_input":"{\"title\":\"t\",\"body\":\"b\"}"}`: "create_issue {body,title}",
+		`{"tool_name":"create_issue","tool_input":"text"}`:                             "create_issue {}",
+		`{"hook_event_name":"beforeReadFile","file_path":"/w/a.go"}`:                   "read /w/a.go",
 		`not json`: "",
 	} {
 		if got := summaryOf([]byte(in)); got != want {
@@ -199,8 +202,12 @@ func TestPreparePayload(t *testing.T) {
 		"cwd rewritten to the checkout": {`{"cwd":"/nonexistent/src/acme-app"}`, "interactive", `{"cwd":"` + filepath.Join(checkouts, "acme-app") + `"}`},
 		"existing cwd kept":             {`{"cwd":"` + existing + `"}`, "interactive", `{"cwd":"` + existing + `"}`},
 		"no checkout of that name":      {`{"cwd":"/nonexistent/src/other"}`, "interactive", `{"cwd":"/nonexistent/src/other"}`},
-		"bypass made interactive":       {`{"permission_mode":"bypassPermissions"}`, "interactive", `{"permission_mode":"default"}`},
-		"bypass kept when unattended":   {`{"permission_mode":"bypassPermissions"}`, "unattended", `{"permission_mode":"bypassPermissions"}`},
+		"workspace roots rewritten": {
+			`{"workspace_roots":["/nonexistent/src/acme-app","/nonexistent/src/other",7]}`, "interactive",
+			`{"workspace_roots":["` + filepath.Join(checkouts, "acme-app") + `","/nonexistent/src/other",7]}`,
+		},
+		"bypass made interactive":     {`{"permission_mode":"bypassPermissions"}`, "interactive", `{"permission_mode":"default"}`},
+		"bypass kept when unattended": {`{"permission_mode":"bypassPermissions"}`, "unattended", `{"permission_mode":"bypassPermissions"}`},
 	} {
 		got, err := preparePayload([]byte(tc.in), tc.session, checkouts)
 		if err != nil {
@@ -738,12 +745,8 @@ func readReview(t *testing.T, name string) []reviewLine {
 	return out
 }
 
-// TestReplayEndToEnd runs the replay gate end to end against the real binary: import
-// the synthetic transcript, replay it under baseline, enforce, interactive, and compare the review
-// files and the evidence with counts computed here from the fixture's known decisions
-// (policies/baseline.yaml tests); then a label file with one legitimate block fails the gate.
-func TestReplayEndToEnd(t *testing.T) {
-	t.Parallel()
+func buildSecruna(t *testing.T) string {
+	t.Helper()
 
 	bin := filepath.Join(t.TempDir(), "secruna")
 
@@ -751,6 +754,59 @@ func TestReplayEndToEnd(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+
+	return bin
+}
+
+// TestReplayCursorEvents imports a guard log with one record per Cursor permission event and
+// replays it against the real binary: the hook decides every call, and every review entry has the
+// summary of its event.
+func TestReplayCursorEvents(t *testing.T) {
+	t.Parallel()
+
+	bin, work, home := buildSecruna(t), t.TempDir(), t.TempDir()
+	corpus, review, evDir := filepath.Join(work, "corpus"), filepath.Join(work, "review"), filepath.Join(work, "evidence")
+
+	writeCorpusTestFile(t, filepath.Join(home, "events", "log.jsonl"), strings.Join([]string{
+		cursorRecord(t, "E1", "preToolUse", "Shell", `{"command":"git status"}`, map[string]any{"tool_use_id": "call-1"}),
+		cursorRecord(t, "E2", "beforeShellExecution", "Shell", `{"command":"git push origin feature/x"}`, nil),
+		cursorRecord(t, "E3", "beforeMCPExecution", "MCP:create_issue", `{"title":"x"}`, map[string]any{"mcp": map[string]any{"server": "linear"}}),
+		cursorRecord(t, "E4", "beforeReadFile", "Read", `{"file_path":"/home/alice/src/acme-app/main.go","attachments":[]}`, nil),
+	}, "\n"))
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"import", "--from", "guard-log", "--guard-home", home, "--out", corpus}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("import: exit %d, stderr %q", code, stderr.String())
+	}
+
+	if code := run([]string{"replay", "--binary", bin, "--corpus", corpus, "--review", review, "--evidence-dir", evDir, "--date", "2026-11-30"}, &stdout, &stderr); code != exitFail {
+		t.Fatalf("replay: exit %d, want %d; stderr %q", code, exitFail, stderr.String())
+	}
+
+	ev := readJSON(t, filepath.Join(evDir, "replay-2026-11-30.json"))
+	if ev["corpus_size"] != 4.0 || ev["undecided"] != 0.0 {
+		t.Errorf("corpus_size %v, undecided %v; want 4, 0", ev["corpus_size"], ev["undecided"])
+	}
+
+	got := map[string]string{}
+	for _, e := range readReview(t, filepath.Join(review, "ask.jsonl")) {
+		got[e.Event] = e.Summary
+	}
+
+	want := map[string]string{"beforeShellExecution": "git push origin feature/x", "beforeMCPExecution": "create_issue {title}"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("asks by event (-want +got):\n%s", diff)
+	}
+}
+
+// TestReplayEndToEnd runs the replay gate end to end against the real binary: import
+// the synthetic transcript, replay it under baseline, enforce, interactive, and compare the review
+// files and the evidence with counts computed here from the fixture's known decisions
+// (policies/baseline.yaml tests); then a label file with one legitimate block fails the gate.
+func TestReplayEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	bin := buildSecruna(t)
 
 	work := t.TempDir()
 	corpus, review, evDir := filepath.Join(work, "corpus"), filepath.Join(work, "review"), filepath.Join(work, "evidence")

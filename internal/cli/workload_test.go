@@ -94,10 +94,14 @@ func TestWorkloadOfflineCI(t *testing.T) {
 			t.Setenv("SECRUNA_ID_TOKEN", "")
 			t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 			t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+			t.Setenv("GITHUB_ACTIONS", "")
+			t.Setenv("GITLAB_CI", "")
 			if provider == "github" {
+				t.Setenv("GITHUB_ACTIONS", "true")
 				t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.test/token")
 				t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "{{secret:bearer:1}}")
 			} else {
+				t.Setenv("GITLAB_CI", "true")
 				t.Setenv("SECRUNA_ID_TOKEN", "{{secret:job:1}}")
 			}
 			calls := 0

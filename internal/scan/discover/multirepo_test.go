@@ -285,6 +285,60 @@ func TestDiscoverEmpty(t *testing.T) {
 	}
 }
 
+// TestDiscoverWithoutWorkTree: a PATH that holds a discovery file but no work
+// tree is one unit whose id follows the rule for a work tree without a remote,
+// unsafe characters replaced, and whose GitDir is empty. Two such PATHs with
+// one base name stay two units with different ids.
+func TestDiscoverWithoutWorkTree(t *testing.T) {
+	t.Parallel()
+	base := tempRoot(t)
+	first, second := filepath.Join(base, "a", "my app@work"), filepath.Join(base, "b", "my app@work")
+	for _, p := range []string{first, second} {
+		writeFile(t, filepath.Join(p, ".mcp.json"), "{}\n")
+	}
+	d := mustDiscover(t, MultiConfig{MaxDepth: DefaultMaxDepth}, second, first)
+	want := []Unit{
+		{ID: "local/my_app_work", Root: first},
+		{ID: "local/my_app_work#2", Root: second},
+	}
+	if diff := cmp.Diff(want, d.Units); diff != "" {
+		t.Errorf("units (-want +got):\n%s", diff)
+	}
+	wantDiags := []UnitDiagnostic{{Code: DiagDuplicateUnitID, Unit: "local/my_app_work#2", Detail: "local/my_app_work"}}
+	if diff := cmp.Diff(wantDiags, d.Diagnostics); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
+	}
+}
+
+// TestDiscoverReportsRefusedFile: a discovery file the walk refuses to read
+// makes the PATH a unit, and the diagnostic that says why reaches the caller.
+func TestDiscoverReportsRefusedFile(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, content, code string }{
+		{"binary", "{\x00}\n", DiagBinaryFile},
+		{"invalid UTF-8", "{\"a\": \"\xff\"}\n", DiagInvalidUTF8},
+		{"too large", "{\"a\": \"0123456789\"}\n", DiagFileTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			base := tempRoot(t)
+			writeFile(t, filepath.Join(base, ".mcp.json"), tt.content)
+			w, err := NewWalker(WalkConfig{MaxFileBytes: 12})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := mustDiscover(t, MultiConfig{MaxDepth: DefaultMaxDepth, Walker: w}, base)
+			if len(d.Units) != 1 || d.NoConfiguration || !d.Complete {
+				t.Errorf("discovery %+v, want one unit and a complete search", d)
+			}
+			want := []UnitDiagnostic{{Code: tt.code, Arg: 1, Path: ".mcp.json"}}
+			if diff := cmp.Diff(want, d.Diagnostics); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestMaxDepthUsage: --max-depth above 10 (and below
 // 1) is a package usage error. CLI exit codes are tested in internal/cli.
 func TestMaxDepthUsage(t *testing.T) {

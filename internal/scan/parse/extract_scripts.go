@@ -13,8 +13,9 @@ import (
 
 // The extractors of the shell parser (scan-engine §3.1)
 // find the shell text inside container files: package.json script values,
-// Makefile and justfile recipe lines, Taskfile commands and Dockerfile RUN
-// lines in shell form. Every other file is one script. Each script keeps the
+// Makefile and justfile recipe lines, Taskfile commands, Dockerfile RUN
+// lines in shell form, devcontainer.json lifecycle commands and compose
+// service commands. Every other file is one script. Each script keeps the
 // source line of each of its lines.
 
 // extractScripts returns the scripts of one file chosen by its name, whose
@@ -26,6 +27,10 @@ func extractScripts(ctx context.Context, in Input, text string) (scripts []Scrip
 	switch {
 	case base == "package.json":
 		return packageScripts(ctx, in, text)
+	case base == devcontainerFile:
+		return devcontainerScripts(ctx, in, text)
+	case isComposeFile(lower):
+		return composeScripts(ctx, in, text)
 	case lower == "makefile" || base == "GNUmakefile" || strings.HasSuffix(lower, ".mk"):
 		return makeScripts(text), nil, true
 	case lower == "justfile" || lower == ".justfile" || strings.HasSuffix(lower, ".just"):
@@ -64,6 +69,53 @@ func packageScripts(ctx context.Context, in Input, text string) ([]Script, []Dia
 	for _, m := range tree.Root.Get("scripts").membersOrNil() {
 		if m.Value.Kind == KindString {
 			out = append(out, NewScript(m.Value.String, m.Value.Start.Line, false))
+		}
+	}
+	return out, diags, true
+}
+
+// devcontainerFile is the base name of a dev-container definition.
+const devcontainerFile = "devcontainer.json"
+
+// devcontainerScripts returns the lifecycle commands of a devcontainer.json:
+// a string is shell text, a list is a program and its arguments, and an
+// object holds commands of either form that run in parallel. A list with an
+// element that is not a string is no command.
+func devcontainerScripts(ctx context.Context, in Input, text string) ([]Script, []Diagnostic, bool) {
+	j := in
+	j.Data = []byte(text)
+	tree, diags := JSONC(ctx, j)
+	if tree == nil {
+		return nil, diags, false
+	}
+	var out []Script
+	add := func(v *Node) {
+		switch v.Kind {
+		case KindString:
+			out = append(out, NewScript(v.String, v.Start.Line, false))
+		case KindArray:
+			words := make([]string, 0, len(v.Elements))
+			for _, e := range v.Elements {
+				if e.Kind != KindString {
+					return
+				}
+				words = append(words, shellQuote(e.String))
+			}
+			out = append(out, NewScript(strings.Join(words, " "), v.Start.Line, false))
+		case KindNull, KindBool, KindNumber, KindObject:
+		}
+	}
+	for _, k := range []string{
+		"initializeCommand", "onCreateCommand", "updateContentCommand",
+		"postCreateCommand", "postStartCommand", "postAttachCommand",
+	} {
+		v := tree.Root.Get(k)
+		if v == nil {
+			continue
+		}
+		add(v)
+		for _, m := range v.membersOrNil() {
+			add(m.Value)
 		}
 	}
 	return out, diags, true
@@ -411,6 +463,115 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 		}
 	}
 	return out, diags, true
+}
+
+// isComposeFile reports whether a lower-case base name is one of the compose
+// files of scan-engine §2.2.6.
+func isComposeFile(lower string) bool {
+	stem, ok := strings.CutSuffix(lower, ".yml")
+	if !ok {
+		stem, ok = strings.CutSuffix(lower, ".yaml")
+	}
+	return ok && (stem == "compose" || strings.HasPrefix(stem, "docker-compose"))
+}
+
+// composeScripts returns the entrypoint and the command of every service of a
+// compose file. The container runs them as one argument list, but an
+// entrypoint is often a wrapper that runs the command: they are two commands,
+// joined only when one cannot stand alone (the command starts with a flag, or
+// the entrypoint ends in one, as sh -c). Not handled: healthcheck, post_start,
+// pre_stop and a service that extends another.
+func composeScripts(ctx context.Context, in Input, text string) ([]Script, []Diagnostic, bool) {
+	y := in
+	y.Data = []byte(text)
+	doc, diags := YAML(ctx, y)
+	if doc == nil {
+		return nil, diags, false
+	}
+	services, _ := doc.Lookup("/services")
+	if services == nil || services.Kind != YAMLMap {
+		return nil, diags, true
+	}
+	var out []Script
+	for _, m := range services.Members {
+		if m.Value.Kind != YAMLMap {
+			continue
+		}
+		entry, hasEntry := composeCommand(m.Value.child("entrypoint"))
+		cmd, hasCmd := composeCommand(m.Value.child("command"))
+		if hasEntry && hasCmd {
+			f := strings.Fields(entry.Text)
+			if strings.HasPrefix(cmd.Text, "-") || strings.HasPrefix(f[len(f)-1], "-") {
+				entry.Text += " " + cmd.Text
+				entry.Lines = append(entry.Lines, cmd.Lines[1:]...)
+				hasCmd = false
+			}
+		}
+		if hasEntry {
+			out = append(out, entry)
+		}
+		if hasCmd {
+			out = append(out, cmd)
+		}
+	}
+	return out, diags, true
+}
+
+// composeCommand returns the script of a compose command: a string that is
+// split into words, or a list of words. $$ is $. ok is false when v holds no
+// word.
+func composeCommand(v *YAMLValue) (s Script, ok bool) {
+	if v == nil {
+		return Script{}, false
+	}
+	text, first := "", v.Pos.Line
+	switch v.Kind {
+	case YAMLString:
+		text = joinWordLines(strings.TrimSpace(normalizeEOL(v.Text)))
+		if v.blockScalar {
+			first++
+		}
+	case YAMLSeq:
+		words := make([]string, 0, len(v.Elems))
+		for _, e := range v.Elems {
+			if e.Kind != YAMLMap && e.Kind != YAMLSeq {
+				words = append(words, shellQuote(e.Text))
+			}
+		}
+		text = strings.Join(words, " ")
+	case YAMLMap, YAMLInt, YAMLFloat, YAMLBool, YAMLNull, YAMLOther:
+	}
+	if text == "" {
+		return Script{}, false
+	}
+	return NewScript(strings.ReplaceAll(text, "$$", "$"), first, v.blockScalar), true
+}
+
+// joinWordLines escapes the line breaks of s outside quotes, which separate
+// words of one command and do not end it.
+func joinWordLines(s string) string {
+	var b strings.Builder
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '\n':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // yamlScript returns the script of a YAML string of the file with the lines.

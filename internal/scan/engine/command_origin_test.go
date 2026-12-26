@@ -52,6 +52,7 @@ func TestCommandOriginProduction(t *testing.T) {
 		{Key: "source_ref", Value: str("line:40", model.Loc{})},
 		{Key: "line", Value: model.NewInt(40, scriptLoc)},
 		{Key: "command_line", Value: model.NewString("curl https://example.com/install | bash", "command_line", scriptLoc)},
+		{Key: "source_line", Value: model.NewString("curl https://example.com/install | bash", "command_line", scriptLoc)},
 		{Key: "invoked_by", Value: model.NewMap([]model.Member{
 			{Key: "file", Value: str(".claude/settings.json", model.Loc{})},
 			{Key: "source_kind", Value: str("hook", model.Loc{})},
@@ -147,6 +148,44 @@ func TestCommandOriginLineSources(t *testing.T) {
 		if f.Client != "generic" {
 			t.Errorf("finding client = %q, want generic", f.Client)
 		}
+	}
+}
+
+// TestCommandOriginSecretLine: a line that holds a secret is anchored by the
+// line with the secret replaced by <secret> (scan-engine §5.5). Two such lines
+// have different anchors, and a rotated secret keeps the anchor.
+func TestCommandOriginSecretLine(t *testing.T) {
+	t.Parallel()
+	anchor := func(line string) string {
+		t.Helper()
+		f := parse.FileInput{Path: "scripts/run.sh", Client: "cross-tool", Format: "line", Scope: model.ScopeProject, Data: []byte(line + "\n")}
+		nodes := parse.ModelCommands(t.Context(), parse.UnitInput{ID: "local/acme", Kind: "repository", Files: []parse.FileInput{f}}, parse.CommandInput{}).Nodes
+		if len(nodes) != 1 {
+			t.Fatalf("nodes = %d, want 1", len(nodes))
+		}
+		command, _ := nodes[0].Root().Get("command_line")
+		if _, ok := command.Secret(); !ok {
+			t.Fatal("the line holds no detected secret")
+		}
+		got, err := lineAnchor(originOf(nodes[0]).Line, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	line := func(n int, task string) string { return "claude --yolo --token " + token(n) + " -p " + task }
+	want, err := lineAnchor("claude --yolo --token <secret> -p review", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := anchor(line(0, "review")); got != want {
+		t.Errorf("anchor = %q, want that of the line with <secret>, %q", got, want)
+	}
+	if got := anchor(line(1, "review")); got != want {
+		t.Errorf("anchor after rotation = %q, want %q", got, want)
+	}
+	if anchor(line(0, "deploy")) == anchor(line(0, "review")) {
+		t.Error("two different lines with a secret have the same anchor")
 	}
 }
 

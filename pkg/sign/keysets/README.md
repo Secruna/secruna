@@ -9,7 +9,7 @@ The key sets that a build embeds for the known-bad feed (ADR 0022).
 | May import | the standard library only (`embed`) |
 | Imported by | `pkg/sign` |
 | Design | Design notes (private): conventions §5.2, ADR 0022 |
-| Status | **Prototype.** A build without tags embeds the release key set; a build with the tag `testkeys` embeds the test keys instead |
+| Status | **Prototype.** A build without tags embeds the release key sets; a build with the tag `testkeys` embeds the test key sets instead |
 
 | File | Content | Embedded in |
 |---|---|---|
@@ -24,5 +24,6 @@ protect nothing. Every key id of a test key carries the marker `test`.
 
 `tools/go run ./tools/repo-checks structure` (rule SEC-7) reads the files that a build without tags embeds under
 `pkg/sign` and fails when one lists a key whose key id carries the marker; with `-tags testkeys` it names the two
-test keys and fails. The same rule fails when non-test code under `pkg/sign` imports `os` or `syscall`: no
-environment variable selects a key set.
+test keys and fails. The same rule fails when non-test code under `pkg/sign`, or a package of this module that it
+reaches, imports `os` or `syscall`, the packages that read the environment. The rule does not follow the standard
+library or third-party modules, so it does not show that none of those reads the environment.

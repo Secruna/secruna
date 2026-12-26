@@ -141,18 +141,21 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
         (repo / ".secruna/scan.yaml").write_text(suppression)
         git("add", ".")
         git("commit", "-qm", "head")
-        # Construct an actual two-parent merge, as Azure's PR checkout supplies.
+        def pull_request(target, branch):
+            # Construct an actual two-parent merge of HEAD into target, as Azure's PR checkout supplies.
+            source = git("rev-parse", "HEAD")
+            git("checkout", "-qb", branch, target)
+            git("merge", "--no-ff", "-qm", "merge", source)
+            return {
+                "gitlab": dict(CI_PIPELINE_SOURCE="merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA=target),
+                "azure-pipelines": dict(BUILD_REASON="PullRequest", BUILD_SOURCEVERSION=git("rev-parse", "HEAD")),
+                "bitbucket": dict(BITBUCKET_PR_ID="1", BITBUCKET_PR_DESTINATION_COMMIT=target,
+                                  BITBUCKET_PR_DESTINATION_BRANCH="main"),
+                "circleci": dict(CIRCLE_PULL_REQUEST="https://example.com/acme/pull/1", SECRUNA_BASE_BRANCH="main"),
+            }[system]
         head = git("rev-parse", "HEAD")
-        git("checkout", "-qb", "merge", base)
-        git("merge", "--no-ff", "-qm", "merge", head)
+        variables = pull_request(base, "merge")
         merge = git("rev-parse", "HEAD")
-        variables = {
-            "gitlab": dict(CI_PIPELINE_SOURCE="merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA=base),
-            "azure-pipelines": dict(BUILD_REASON="PullRequest", BUILD_SOURCEVERSION=merge),
-            "bitbucket": dict(BITBUCKET_PR_ID="1", BITBUCKET_PR_DESTINATION_COMMIT=base,
-                              BITBUCKET_PR_DESTINATION_BRANCH="main"),
-            "circleci": dict(CIRCLE_PULL_REQUEST="https://example.com/acme/pull/1", SECRUNA_BASE_BRANCH="main"),
-        }[system]
         # CI images run as a non-root user while the runner owns the clone; git's own switch reproduces that
         # ownership mismatch. Without the snippet's trust line git refuses the clone and the scan never runs.
         variables["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
@@ -175,6 +178,11 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
             run_script(path, repo, dict(CI_PIPELINE_SOURCE="push", CI_COMMIT_BRANCH="merge",
                                         CI_OPEN_MERGE_REQUESTS="acme/app!1"), 2)
             assert not (repo / "secruna-reports/scan.json").exists(), "open merge request fell back to head"
+            # A pipeline for an external pull request has no merge-request base; it must not run the plain scan.
+            for external in (dict(CI_PIPELINE_SOURCE="external_pull_request_event"),
+                             dict(CI_PIPELINE_SOURCE="push", CI_EXTERNAL_PULL_REQUEST_IID="1")):
+                run_script(path, repo, dict(external, CI_COMMIT_BRANCH="merge"), 2)
+                assert not (repo / "secruna-reports/scan.json").exists(), "external pull request fell back to head"
         if system == "bitbucket":
             # The platform may supply an abbreviated destination hash; it is expanded, not refused.
             run_script(path, repo, dict(variables, BITBUCKET_PR_DESTINATION_COMMIT=base[:12]), 1)
@@ -215,6 +223,46 @@ with tempfile.TemporaryDirectory(prefix="secruna-recipes-") as temporary:
                                capture_output=True, text=True, timeout=30)
             assert "base-branch is required" in p.stderr
         print(f"ok: {system}: branch 0, weakening 1, three reports, invalid bases 2", flush=True)
+        # The recipe's baseline applies to branch runs and, from the base commit, to pull-request runs.
+        def commit(message, files):
+            for name, text in files.items():
+                (repo / name).parent.mkdir(exist_ok=True)
+                (repo / name).write_text(text)
+            git("add", "--", *files)
+            git("commit", "-qm", message)
+            return git("rev-parse", "HEAD")
+        git("checkout", "-qb", "accepted", base)
+        commit("hook", {".claude/settings.json": hook})
+        record = work / "record.sh"
+        record.write_text("secruna scan . --scope repo --write-baseline baseline.json\n")
+        run_script(record, repo, {}, 1)
+        accepted_findings = (repo / "baseline.json").read_text()
+        (repo / "baseline.json").unlink()
+        accepted = commit("baseline", {".secruna/baseline.json": accepted_findings})
+        git("branch", "-f", "main", accepted)
+        run_script(path, repo, {}, 0)
+        result = reports()
+        assert not result["findings"] and result["baselined"]["count"], "branch run ignored the baseline"
+        git("checkout", "-qb", "edit-baseline")
+        commit("edit", {".secruna/baseline.json": accepted_findings + "\n"})
+        run_script(path, repo, pull_request(accepted, "merge-edit"), 1)
+        result = reports()
+        assert {f["rule_id"] for f in result["findings"]} == {"SCN-710"}, "baseline edit not reported"
+        assert result["baselined"]["count"], "base baseline not applied"
+        # A baseline that only the configuration names is outside the watched set. It must not hide the hook that
+        # the pull request adds with it. If the scanner starts to apply the key, revise this case and the README.
+        git("checkout", "-qb", "named", base)
+        named = commit("name", {
+            ".secruna/scan.yaml": "schema: secruna.scan-config/v1\nbaseline: .secruna/other.json\n"})
+        git("branch", "-f", "main", named)
+        git("checkout", "-qb", "hide")
+        commit("hide", {".claude/settings.json": hook, ".secruna/other.json": accepted_findings})
+        for named_variables in ({}, pull_request(named, "merge-hide")):
+            run_script(path, repo, named_variables, 1)
+            result = reports()
+            assert "SCN-701" in {f["rule_id"] for f in result["findings"]}, "configured baseline hid the hook"
+            assert not (result.get("baselined") or {}).get("count"), "configured baseline was applied"
+        print(f"ok: {system}: baseline on branch and pull-request runs, configured baseline not applied", flush=True)
         # Save rendered YAML at the scanner's platform filename, then scan it.
         scanrepo = work / f"{system}-snippet"
         snippet = scanrepo / filename

@@ -1,0 +1,14 @@
+# gh-aw-metadata: {"schema_version":"v1"}
+on: issues
+jobs:
+  activation:
+    env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}
+    steps:
+      - run: echo acme
+  agent:
+    steps:
+      - id: agentic_execution
+        run: ./run-agent
+        env: {DEPLOY: "${{ secrets.DEPLOY_KEY }}"}
+      - run: echo done
+        env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}

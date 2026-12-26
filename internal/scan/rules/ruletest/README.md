@@ -69,6 +69,9 @@ other YAML files below `.circleci` (written `dot-circleci/`) by `cicircleci.Pars
 other discovered Azure YAML files by `ciazure.Model`, with local templates read from the fixture tree within the parse
 budget (the engine reads none of them yet).
 GitHub Actions candidates use `ModelWorkflowSteps`, including bounded local composite/reusable workflow reads.
+A rule with `match: { detector: <name> }` runs the detector of `rules.BuiltinDetectors` over these nodes, as in a
+scan: the case checks the evidence and confidence of each hit, and what the detector could not judge is a not-assessed
+record. The case fails when no unit has a node of the detector's `Kinds`.
 `expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or
 different records fail verification. This covers an undeclared token scope: the missing declaration is a finding
 while effective permissions are unknown.

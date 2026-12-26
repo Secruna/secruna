@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -93,7 +94,8 @@ type ref struct{ name, object, tag string }
 type history struct {
 	head                 string
 	commits              []commit
-	refs                 []ref // only when every ref is audited
+	roots, tips          []string // commits without a parent, and commits that are no parent in commits; sorted
+	refs                 []ref    // only when every ref is audited
 	entries              []entry
 	headEntries          []entry
 	headPaths, headBlobs map[string]bool
@@ -124,15 +126,30 @@ func loadHistory(ctx context.Context, g git, rev string) (*history, error) {
 		}
 	}
 	h := &history{head: head, headPaths: map[string]bool{}, headBlobs: map[string]bool{}}
-	meta, err := g.line(ctx, "log", rev, "--reverse", "-z", "--format=%H%n%an%n%ae%n%cn%n%ce%n%B")
+	meta, err := g.line(ctx, "log", rev, "--reverse", "-z", "--format=%H %P%n%an%n%ae%n%cn%n%ce%n%B")
 	if err != nil {
 		return nil, err
 	}
+	isParent := map[string]bool{}
 	for _, record := range strings.Split(meta, "\x00") {
-		if hash, rest, ok := strings.Cut(record, "\n"); ok {
+		if ids, rest, ok := strings.Cut(record, "\n"); ok {
+			hash, parents, _ := strings.Cut(ids, " ")
 			h.commits = append(h.commits, commit{hash: hash, meta: rest})
+			if parents == "" {
+				h.roots = append(h.roots, hash)
+			}
+			for _, parent := range strings.Fields(parents) {
+				isParent[parent] = true
+			}
 		}
 	}
+	for _, c := range h.commits {
+		if !isParent[c.hash] {
+			h.tips = append(h.tips, c.hash)
+		}
+	}
+	slices.Sort(h.roots)
+	slices.Sort(h.tips)
 	if len(h.commits) == 0 {
 		return nil, errNoCommits
 	}

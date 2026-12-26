@@ -738,6 +738,35 @@ func TestFixturesRefuseCaseWithoutInput(t *testing.T) {
 	}
 }
 
+// TestFixturesCoverRuleCatalogue: a rule file without a scanned case (a
+// renamed .tests directory, a sparse checkout, only system-path cases) is an
+// error that names every such rule, however many other fixtures there are.
+func TestFixturesCoverRuleCatalogue(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{
+		"rules/SCN-1.yaml", "rules/SCN-1.tests/tp-1/tree/a.yml",
+		"rules/SCN-2.yaml", "rules/SCN-2.tests/tp-1/home/a.yml",
+	} {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(p)), []byte("a: 1\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, names, _, err := fixtures(root); err != nil || len(names) != 2 {
+		t.Fatalf("a covered catalogue: %d scans, %v; want 2", len(names), err)
+	}
+	for _, p := range []string{
+		"rules/SCN-3.yaml", "rules/SCN-3.cases/tp-1/tree/a.yml",
+		"rules/SCN-4.yaml", "rules/SCN-4.tests/tp-1/managed/a.yml",
+	} {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(p)), []byte("a: 1\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, _, err := fixtures(root); err == nil || !strings.Contains(err.Error(), "SCN-3, SCN-4") || strings.Contains(err.Error(), "SCN-1") {
+		t.Fatalf("want an error that names SCN-3 and SCN-4 only, got: %v", err)
+	}
+}
+
 // TestEOL: the working tree keeps the line endings of the index for every
 // file; a converted file, a missing worktree file, a malformed line or an
 // empty listing fails.

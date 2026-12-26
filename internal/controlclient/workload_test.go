@@ -17,6 +17,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 )
 
 // workloadEnv builds a fake process environment from name/value pairs.
@@ -208,8 +210,13 @@ func TestWorkloadRedactionCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		// The templates expand to token-shaped values: a JWT job token, an sct_ enrolment token.
+		expanded, tokens, err := ruletest.Expand(line, "workload-redaction")
+		if err != nil || len(tokens) != 1 {
+			t.Fatalf("corpus line expands %d tokens: %v", len(tokens), err)
+		}
 		var vector struct{ Mode, Token string }
-		if json.Unmarshal(line, &vector) != nil {
+		if json.Unmarshal(expanded, &vector) != nil || vector.Token != tokens[0] {
 			t.Fatal("invalid corpus")
 		}
 		for _, status := range []int{200, 401, 500} {

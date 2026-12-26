@@ -38,7 +38,7 @@ func TestUnknownChecksFailClosed(t *testing.T) {
 			t.Errorf("run(%q) = %d, want %d", args, code, kit.ExitCannotRun)
 		}
 
-		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, frameworks, fuzzlist, headers, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
+		if !strings.Contains(stderr.String(), "known checks: boundary, change-guard, changelog, claims, commit-messages, cooling-off, deps, egress, frameworks, fuzzlist, headers, langfreeze, layout, licences, names, negative-controls, npmscripts, ownerids, platform-gate, required-tests, structure, tag-verify, vulns, workflows") {
 			t.Errorf("run(%q) stderr = %q, want the sorted list of checks", args, stderr.String())
 		}
 	}
@@ -106,6 +106,19 @@ func TestDispatcherKnowsBoundary(t *testing.T) {
 	}
 }
 
+// The dispatcher knows "langfreeze": the answer comes from the check itself,
+// which refuses an argument.
+func TestDispatcherKnowsLangfreeze(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"langfreeze", "x"}, &stdout, &stderr)
+	if code != kit.ExitCannotRun || stderr.String() != "langfreeze: usage: langfreeze [-root DIR] [-record]\n" {
+		t.Errorf("run(langfreeze x) = %d, stderr %q; want 2 and the refusal of the check", code, stderr.String())
+	}
+}
+
 // recipe returns the prerequisites and the recipe lines of one Makefile target.
 func recipe(t *testing.T, makefile, target string) (prerequisites string, lines []string) {
 	t.Helper()
@@ -133,8 +146,8 @@ func recipe(t *testing.T, makefile, target string) (prerequisites string, lines 
 	return "", nil
 }
 
-// wiringProblems says why "make check" would not run structure (through lint,
-// lint-repo), claims and names as blocking gates, each after printing its name.
+// wiringProblems says why "make check" would not run structure and langfreeze (through
+// lint, lint-repo), claims and names as blocking gates, each after printing its name.
 // A recipe line must be the bare command: a "-" prefix, "|| true" or an
 // .IGNORE target would let make pass after a finding.
 func wiringProblems(t *testing.T, makefile string) []string {
@@ -155,6 +168,7 @@ func wiringProblems(t *testing.T, makefile string) []string {
 
 	for _, want := range []struct{ deps, target, run, echo string }{
 		{lint, "lint-repo", `@"$(CHECKS)" structure`, `@echo "== lint: import-graph rules (structure`},
+		{lint, "lint-repo", `@"$(CHECKS)" langfreeze`, `@echo "== lint: policy language`},
 		{check, "claims", `@"$(CHECKS)" claims`, `@echo "== claims"`},
 		{check, "names", `@"$(CHECKS)" names -commits`, `@echo "== names"`},
 	} {
@@ -174,7 +188,7 @@ func wiringProblems(t *testing.T, makefile string) []string {
 	return problems
 }
 
-// make check runs structure, claims and names, and prints the name of each
+// make check runs structure, langfreeze, claims and names, and prints the name of each
 // before it runs (read from the Makefile, because running make inside the unit
 // tests would recurse).
 func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
@@ -193,15 +207,17 @@ func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
 
 	// Negative control: each edit silences or unblocks one gate and is caught.
 	for name, edit := range map[string]struct{ from, to string }{
-		"structure name not printed": {"\t@echo \"== lint: import-graph rules (structure", "\t@echo \"== lint: import-graph rules ("},
-		"structure errors ignored":   {`@"$(CHECKS)" structure`, `@-"$(CHECKS)" structure`},
-		"claims name not printed":    {"\t@echo \"== claims\"\n", ""},
-		"claims errors ignored":      {`@"$(CHECKS)" claims`, `@-"$(CHECKS)" claims`},
-		"claims exit code dropped":   {`@"$(CHECKS)" claims`, `@"$(CHECKS)" claims || true`},
-		"claims commented out":       {`@"$(CHECKS)" claims`, `@# "$(CHECKS)" claims`},
-		"claims not reached":         {"required-tests claims names names-self-test ownerids commit-messages", "required-tests names names-self-test ownerids commit-messages"},
-		"names errors ignored":       {`@"$(CHECKS)" names -commits`, `-@"$(CHECKS)" names -commits`},
-		"errors ignored by target":   {"\nclaims: repo-checks", "\n.IGNORE: claims\nclaims: repo-checks"},
+		"structure name not printed":  {"\t@echo \"== lint: import-graph rules (structure", "\t@echo \"== lint: import-graph rules ("},
+		"structure errors ignored":    {`@"$(CHECKS)" structure`, `@-"$(CHECKS)" structure`},
+		"langfreeze name not printed": {"\t@echo \"== lint: policy language", "\t@echo \"== lint: "},
+		"langfreeze errors ignored":   {`@"$(CHECKS)" langfreeze`, `@-"$(CHECKS)" langfreeze`},
+		"claims name not printed":     {"\t@echo \"== claims\"\n", ""},
+		"claims errors ignored":       {`@"$(CHECKS)" claims`, `@-"$(CHECKS)" claims`},
+		"claims exit code dropped":    {`@"$(CHECKS)" claims`, `@"$(CHECKS)" claims || true`},
+		"claims commented out":        {`@"$(CHECKS)" claims`, `@# "$(CHECKS)" claims`},
+		"claims not reached":          {"required-tests claims names names-self-test ownerids commit-messages", "required-tests names names-self-test ownerids commit-messages"},
+		"names errors ignored":        {`@"$(CHECKS)" names -commits`, `-@"$(CHECKS)" names -commits`},
+		"errors ignored by target":    {"\nclaims: repo-checks", "\n.IGNORE: claims\nclaims: repo-checks"},
 	} {
 		broken := strings.Replace(makefile, edit.from, edit.to, 1)
 		if broken == makefile {

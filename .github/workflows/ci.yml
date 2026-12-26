@@ -445,7 +445,15 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: The scan configuration is not widened (two exclusions, suppressions expire)
-        run: go test -count=1 -run '^TestRepositoryConfig$' ./tools/repo-checks/selfscan
+        run: |
+          set -eu
+          log="$RUNNER_TEMP/scan-config-guard.log"
+          status=0
+          go test -v -count=1 -run '^TestRepositoryConfig$' ./tools/repo-checks/selfscan > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" -eq 0
+          # go test also exits 0 when the test is skipped or no longer exists.
+          grep -q '^--- PASS: TestRepositoryConfig ' "$log"
       - name: A pull request that changes a suppression needs the label gate-change-reviewed
         if: github.event_name == 'pull_request'
         env:
@@ -461,7 +469,13 @@ jobs:
             exit 0
           fi
           # Decided on the parsed file, so flow style or an alias cannot hide a suppression.
-          go test -tags selfscanlabel -count=1 -run '^TestUnlabelledConfigHasNoSuppression$' ./tools/repo-checks/selfscan
+          log="$RUNNER_TEMP/suppression-label.log"
+          status=0
+          go test -v -tags selfscanlabel -count=1 -run '^TestUnlabelledConfigHasNoSuppression$' ./tools/repo-checks/selfscan > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" -eq 0
+          # go test also exits 0 when the test is skipped or no longer exists.
+          grep -q '^--- PASS: TestUnlabelledConfigHasNoSuppression ' "$log"
       - name: Build the CLI
         run: go build -o "$RUNNER_TEMP/secruna" ./cmd/secruna
       - name: Prepare local action inputs for self-scan
@@ -563,7 +577,7 @@ jobs:
           for dir in a second-checkout/with-a-longer-name; do
             out="$RUNNER_TEMP/determinism/$dir"
             (cd "$dir" && go build -trimpath -o "$out/secruna" ./cmd/secruna &&
-              go run ./tools/repo-checks/determinism scan -bin "$out/secruna" -min 386 -work "$PWD/.determinism-work" -out "$out/results")
+              go run ./tools/repo-checks/determinism scan -bin "$out/secruna" -min 613 -work "$PWD/.determinism-work" -out "$out/results")
           done
       # The hash table is also kept in the job summary, which stays with the run.
       - name: Compare the hashes of the two checkouts

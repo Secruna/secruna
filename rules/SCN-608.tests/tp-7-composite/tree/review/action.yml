@@ -1,0 +1,5 @@
+name: review
+runs:
+  using: composite
+  steps:
+    - uses: anthropics/claude-code-action@v1

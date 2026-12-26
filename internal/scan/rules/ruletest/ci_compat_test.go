@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -27,8 +28,12 @@ func TestCICompatibility(t *testing.T) {
 	// SCN-601 v2 and SCN-605 v2 add fixtures; the results of the earlier ones
 	// change only in rule_version and the note of the trusted-trigger case.
 	const want = "d8cac10dd183003aab83430ced62730c72dc4b9dbaf8224be5ed463257edd1d9"
-	digest := sha256.New()
-	count := 0
+	// Cases added since have their own hash, so that the one above still shows
+	// that the results of the earlier fixtures did not change.
+	const wantAdded = "ba9d4fae81cc3d4bcc5b39a541ec8757814e407e0ffb9744f4760baabd363619"
+	added := []string{"SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
+	digest, addedDigest := sha256.New(), sha256.New()
+	count, addedCount := 0, 0
 	for _, r := range set {
 		if r.ID < "SCN-601" || r.ID > "SCN-609" {
 			continue
@@ -54,12 +59,17 @@ func TestCICompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			sum := digest
+			if slices.Contains(added, r.ID+"/"+tc.Case) {
+				sum = addedDigest
+				addedCount++
+			}
 			for _, value := range []any{r.ID, tc.Case, findings, na} {
 				data, err := json.Marshal(value)
 				if err != nil {
 					t.Fatal(err)
 				}
-				digest.Write(data)
+				sum.Write(data)
 			}
 			count++
 		}
@@ -67,6 +77,12 @@ func TestCICompatibility(t *testing.T) {
 	got := fmt.Sprintf("%x", digest.Sum(nil))
 	t.Logf("%d fixtures; full result SHA-256 %s", count, got)
 	if got != want {
-		t.Fatalf("result bytes changed: got %s, want %s", got, want)
+		t.Errorf("result bytes changed: got %s, want %s", got, want)
+	}
+	if addedCount != len(added) {
+		t.Errorf("%d added fixtures found, want %d", addedCount, len(added))
+	}
+	if got := fmt.Sprintf("%x", addedDigest.Sum(nil)); got != wantAdded {
+		t.Errorf("result bytes of the added fixtures changed: got %s, want %s", got, wantAdded)
 	}
 }

@@ -949,35 +949,93 @@ func TestCommandGHARunEveryCommandOwned(t *testing.T) {
 	}
 }
 
-// TestCommandAliasSourceLine: an alias node keeps the whole profile line it
-// came from in source_line (the line anchor of scan-engine §5.5), while
-// command_line stays the alias body that rules evaluate. Other command nodes
-// carry no source_line.
-func TestCommandAliasSourceLine(t *testing.T) {
+// TestCommandSourceLine: every command node that is anchored by its line
+// (scan-engine §5.5) keeps that line in source_line: an alias the whole
+// profile line it came from, while command_line stays the alias body that
+// rules evaluate; a profile, script or followed line its own text. Each
+// secret of the line is <secret>, and the rest of the line stays. Other
+// command nodes carry no source_line.
+func TestCommandSourceLine(t *testing.T) {
 	t.Parallel()
-	const line = "alias cc='claude --dangerously-skip-permissions' g='gemini --yolo'"
-	u := UnitInput{ID: "user", Kind: "user", Files: []FileInput{{
-		Path: "~/.zshrc", Client: "generic", Format: "line", Scope: model.ScopeUser,
-		Data: []byte("export EDITOR=vim\n" + line + "\n"),
-	}}}
-	p := produceCommands(t, u, &fileReader{})
-	var bodies []string
-	for _, n := range p.Nodes {
-		kind := cmdShow(field(t, n, "source_kind"))
-		src, st := n.Root().Get("source_line")
-		if kind != cmdAlias {
-			if st != model.StatusAbsent {
-				t.Errorf("%s node has source_line %q", kind, cmdShow(src))
+	const (
+		line   = "alias cc='claude --dangerously-skip-permissions' g='gemini --yolo'"
+		hidden = "codex --token <secret> exec "
+	)
+	masked := "codex --token " + strings.Join([]string{"gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx"}, "") + " exec "
+	script := FileInput{Path: "run.sh", Client: "generic", Format: "line", Scope: model.ScopeProject, Data: []byte("bash next.sh\n" + masked + "a\n" + masked + "b\n")}
+	for _, c := range []struct {
+		name string
+		u    UnitInput
+		want []string // "<source_kind> <command_line> | <source_line>"
+	}{
+		{
+			"user",
+			UnitInput{ID: "user", Kind: "user", Files: []FileInput{
+				{Path: "~/.zshrc", Client: "generic", Format: "line", Scope: model.ScopeUser, Data: []byte("export EDITOR=vim\n" + line + "\n")},
+				{Path: "~/.codex/config.toml", Client: "codex", Format: "toml", Scope: model.ScopeUser, Settings: true, Data: []byte("notify = [\"say\", \"done\"]\n")},
+			}},
+			[]string{
+				"profile_line export EDITOR=vim | export EDITOR=vim",
+				"alias claude --dangerously-skip-permissions | " + line,
+				"alias gemini --yolo | " + line,
+				"notify say done | -",
+			},
+		},
+		{
+			"repository",
+			UnitInput{ID: acmeRepo, Kind: "repository", Tracked: trackedIndex([]string{"next.sh"}), Files: []FileInput{script}},
+			[]string{
+				"script_line bash next.sh | bash next.sh",
+				"followed_script <secret:github_token> | " + hidden + "c",
+				"script_line <secret:github_token> | " + hidden + "a",
+				"script_line <secret:github_token> | " + hidden + "b",
+			},
+		},
+	} {
+		p := ModelCommands(t.Context(), c.u, CommandInput{ReadFile: func(string, int64) ([]byte, error) {
+			return []byte(masked + "c\n"), nil
+		}})
+		var got []string
+		for _, n := range p.Nodes {
+			src, st := n.Root().Get("source_line")
+			if (st == model.StatusAbsent) != (src.Kind() == model.KindNull) {
+				t.Errorf("%s: source_line status = %v for %q", c.name, st, cmdShow(src))
 			}
-			continue
+			got = append(got, cmdShow(field(t, n, "source_kind"))+" "+cmdShow(field(t, n, "command_line"))+" | "+cmdShow(src))
 		}
-		if got, _ := src.Str(); got != line {
-			t.Errorf("alias source_line = %q, want %q", got, line)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: nodes =\n%q, want\n%q", c.name, got, c.want)
 		}
-		bodies = append(bodies, cmdShow(field(t, n, "command_line")))
 	}
-	if want := []string{"claude --dangerously-skip-permissions", "gemini --yolo"}; !slices.Equal(bodies, want) {
-		t.Errorf("alias command_line = %q, want %q", bodies, want)
+}
+
+// TestCommandContainerFiles: devcontainer.json and compose files yield
+// script_line nodes. A devcontainer command runs in the workspace folder, the
+// parent of .devcontainer; a file that does not parse is recorded unparsed.
+func TestCommandContainerFiles(t *testing.T) {
+	t.Parallel()
+	u := UnitInput{ID: acmeRepo, Kind: "repository", Tracked: trackedIndex([]string{"web/setup.sh"}), Files: []FileInput{
+		{Path: "web/.devcontainer/devcontainer.json", Client: "generic", Format: "json", Scope: model.ScopeProject, Data: []byte(`{"postCreateCommand": "bash setup.sh"}`)},
+		{Path: "docker-compose.dev.yml", Client: "generic", Format: "yaml", Scope: model.ScopeProject, Data: []byte("services:\n  a:\n    command: claude --yolo\n")},
+		{Path: ".devcontainer/devcontainer.json", Client: "generic", Format: "json", Scope: model.ScopeProject, Data: []byte(`{"postCreateCommand": `)},
+		{Path: "compose.yaml", Client: "generic", Format: "yaml", Scope: model.ScopeProject, Data: []byte("services: [\n")},
+	}}
+	p := ModelCommands(t.Context(), u, CommandInput{ReadFile: func(string, int64) ([]byte, error) { return []byte("npm ci\n"), nil }})
+	var got, unparsed []string
+	for _, n := range p.Nodes {
+		got = append(got, cmdShow(field(t, n, "source_kind"))+" "+n.File+" "+cmdShow(field(t, n, "command_line")))
+	}
+	for _, x := range p.Unparsed {
+		unparsed = append(unparsed, x.Path)
+	}
+	if want := []string{
+		"script_line web/.devcontainer/devcontainer.json bash setup.sh", "followed_script web/setup.sh npm ci",
+		"script_line docker-compose.dev.yml claude --yolo",
+	}; !slices.Equal(got, want) {
+		t.Errorf("nodes = %q, want %q", got, want)
+	}
+	if want := []string{".devcontainer/devcontainer.json", "compose.yaml"}; !slices.Equal(unparsed, want) {
+		t.Errorf("unparsed = %q, want %q", unparsed, want)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/secruna/secruna/tools/repo-checks/fuzzlist"
 	"github.com/secruna/secruna/tools/repo-checks/headers"
 	"github.com/secruna/secruna/tools/repo-checks/kit"
+	"github.com/secruna/secruna/tools/repo-checks/langfreeze"
 	"github.com/secruna/secruna/tools/repo-checks/layout"
 	"github.com/secruna/secruna/tools/repo-checks/licences"
 	"github.com/secruna/secruna/tools/repo-checks/names"
@@ -78,6 +79,7 @@ func checks() map[string]check {
 		"frameworks":        frameworks.Main,
 		"boundary":          boundary.Main,
 		"changelog":         changelog.Main,
+		"langfreeze":        langfreeze.Main,
 	}
 }
 

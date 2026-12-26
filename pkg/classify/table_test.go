@@ -199,7 +199,8 @@ func TestMatchEntryWhenConditions(t *testing.T) {
 		{"only_words", "git remote get-url origin", "git.remote-read", "git remote add origin https://example.com/r.git", "git.remote-change"},
 		{"only_words (none)", "git remote", "git.remote-read", "git remote prune origin", "git.remote-change"},
 		{"no_word", "git reflog", "git.reflog-show", "git reflog expire --all", "git.reflog-expire"},
-		{"last_sub_word", "az vm list --resource-group rg", "az.read", "az vm list-sizes -l westeurope", "az.read"},
+		{"last_sub_word", "az vm list --resource-group rg", "az.read", "az vm frobnicate --resource-group rg", "default:az"},
+		{"last_sub_word (prefix)", "az vm list-sizes -l westeurope", "az.read", "az vm frobnicate -l westeurope", "default:az"},
 		{"any_sub_word", "az storage blob upload --file a.txt", "az.write", "az storage blob frobnicate", "default:az"},
 		{"option_value", "claude --permission-mode bypassPermissions", "claude.unguarded", "claude --permission-mode plan", "claude.run"},
 		{"option_value (=)", "codex --sandbox=danger-full-access", "codex.unguarded", "codex --sandbox=read-only", "codex.run"},
@@ -226,6 +227,117 @@ func TestMatchEntryWhenConditions(t *testing.T) {
 	}
 	if len(kinds) < 17 {
 		t.Fatalf("%d kinds of when condition are covered, want at least 17", len(kinds))
+	}
+}
+
+// TestFrozenInstallRejectsOperands keeps package installs out of the entry
+// whose all_options_in restriction describes an option-only invocation.
+func TestFrozenInstallRejectsOperands(t *testing.T) {
+	t.Parallel()
+	tab := builtinTable(t)
+	for _, cmd := range []string{
+		"npm install --prefer-offline acme",
+		"npm install acme --prefer-offline",
+		"npm install --prefer-offline -- acme",
+		"pnpm install --frozen-lockfile acme",
+	} {
+		got := first(t, tab, cmd)
+		if got.Rule != "npm.install" || !reflect.DeepEqual(got.Tags, []string{"install", "network"}) {
+			t.Errorf("%s: rule/tags = %s/%v, want npm.install/[install network]", cmd, got.Rule, got.Tags)
+		}
+	}
+	if got := first(t, tab, "npm install --prefer-offline").Rule; got != "npm.install-frozen" {
+		t.Errorf("without operands: rule = %s, want npm.install-frozen", got)
+	}
+}
+
+// TestRepeatedGitCwdOptions composes relative -C operands without resolving
+// dot components, which could traverse symlinks differently on the device.
+func TestRepeatedGitCwdOptions(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ cmd, cwd string }{
+		{"git -C a -C b push", "a/b"},
+		{"git -C /work/repo -Cb push", "/work/repo/b"},
+		{"git -C a -C /work/repo -C b push", "/work/repo/b"},
+		{"git -C a -C '' push", "a"},
+		{"git -C a -C ../b push", "a/../b"},
+		{"git -C a/ -C ./b push", "a/./b"},
+		{"terraform -chdir=a -chdir=b plan", "b"},
+	}
+	for _, c := range cases {
+		if got := first(t, builtinTable(t), c.cmd).Cwd; got != c.cwd {
+			t.Errorf("%s: cwd = %q, want %q", c.cmd, got, c.cwd)
+		}
+	}
+}
+
+// TestClusteredWriteOptionConsumesValue checks both the write target and
+// the parsed operands that downstream path rules receive.
+func TestClusteredWriteOptionConsumesValue(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"log", "-po", "x.txt"}, {"log", "-pox.txt"},
+	} {
+		got, _, parsed := builtinTable(t).matchEntry("git", args)
+		if got.Class != ClassLocal || !reflect.DeepEqual(got.Writes, []string{"x.txt"}) || len(parsed.args) != 0 {
+			t.Errorf("%v: class/writes/args = %s/%v/%v", args, got.Class, got.Writes, parsed.args)
+		}
+	}
+}
+
+// TestLoadTableChecksDeferredMembers covers the six groups retained as maps
+// for downstream consumers.
+func TestLoadTableChecksDeferredMembers(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"wrappers: [{program: nice, surprise: true}]",
+		"wrappers: [{value_options: [-n]}]",
+		"wrappers: [{program: nice, positional_skip: -1}]",
+		"wrappers: [{program: nice, positional_skip: 1.5}]",
+		"wrappers: [{program: nice, alone_class: harmless}]",
+		"wrappers: [{program: nice, tags: [privilege, privilege]}]",
+		"shells: {programs: [sh], command_option: -c, surprise: true}",
+		"shells: {programs: [sh], command_option: true}",
+		"shells: {programs: [sh]}",
+		"shells: {programs: [sh], command_option: -c, tags: [network, network]}",
+		"shells: {programs: [sh], command_option: -c, tags: [Network]}",
+		"shells: {programs: [sh], command_option: -c, tags: [1]}",
+		"interpreters: [{programs: [x], inline_options: [-c], surprise: true}]",
+		"interpreters: [{programs: [x], inline_options: -c}]",
+		"interpreters: [{programs: [x]}]",
+		"indirection_programs: [{program: x, class: unknown, surprise: true}]",
+		"indirection_programs: [{program: x, class: harmless}]",
+		"indirection_programs: [{program: x}]",
+		"indirection_programs: [{program: x, class: unknown, when: {surprise: true}}]",
+		"dns_programs: {programs: [x], class: read, surprise: true}",
+		"dns_programs: {programs: [x], class: read, hosts: 1}",
+		"dns_programs: {programs: [x]}",
+		"api_destinations: [{id: x, host: example.com, needs_write: true, surprise: true}]",
+		"api_destinations: [{id: x, host: example.com, needs_write: true, path: 1}]",
+		"api_destinations: [{id: x, host: example.com, needs_write: true, body_matches: false}]",
+		"api_destinations: [{id: x, host: example.com}]",
+		"api_destinations: [{id: x, needs_write: true}]",
+		"api_destinations: [{id: Bad, word: x, needs_write: false}]",
+	}
+	for i, row := range cases {
+		tab, err := LoadTable([]byte(tableHead + row + "\n"))
+		if err == nil || tab != nil {
+			t.Errorf("case %d: accepted malformed member", i)
+		}
+		if err != nil && strings.Contains(err.Error(), "surprise") {
+			t.Errorf("case %d: error echoes input", i)
+		}
+	}
+}
+
+// TestValidateRejectsMistypedExpressions covers constructed tables too.
+func TestValidateRejectsMistypedExpressions(t *testing.T) {
+	t.Parallel()
+	for _, member := range []string{"path", "body_matches"} {
+		tab := &Table{APIDestinations: []map[string]any{{"id": "x", "host": "example.com", "needs_write": true, member: false}}}
+		if err := tab.Validate(); err == nil {
+			t.Errorf("Validate accepted non-string %s", member)
+		}
 	}
 }
 

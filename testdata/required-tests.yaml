@@ -823,3 +823,12 @@ tests:
   - package: github.com/secruna/secruna/integrations/ci/test
     test: TestPrecisionReviewList
     requirements: [FR-2.18, FR-2.20]
+  - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
+    test: TestPolicyLanguageIsFrozen
+    requirements: [FR-3.3, NFR-0.10]
+  - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
+    test: TestSchemaNegativeControls
+    requirements: [FR-3.3, NFR-0.10]
+  - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
+    test: TestCheckNegativeControls
+    requirements: [FR-3.3, NFR-0.10]

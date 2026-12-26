@@ -220,6 +220,10 @@ func (ks *KeySet) find(id string) *key {
 // signature. The time is the caller's: the package never reads the clock. Verify compares the payload
 // type against the key purpose and does not parse the payload.
 //
+// Revocation is judged at that time too. When the time comes from the payload, the signer chose it, and the holder
+// of a revoked key can backdate a document to before revoked_at. A caller for which a revocation ends all trust in
+// the key must refuse its signatures whatever the time, as FeedKeys.Verify and VerifyRotation do.
+//
 // Verify trusts the key set that the caller passes and does not call CheckRelease: it accepts a signature by a
 // public test key in a release build too. Accept and VerifyRotation refuse such a key set; use them for documents
 // and rotations.

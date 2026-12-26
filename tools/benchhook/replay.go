@@ -139,9 +139,9 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// preparePayload rewrites cwd to checkouts/<base name of cwd> when cwd does not exist and that
-// checkout does, and in an interactive replay turns a client permission mode that signals an
-// unattended session into "default".
+// preparePayload rewrites cwd and every workspace root to checkouts/<base name> when it does not
+// exist and that checkout does, and in an interactive replay turns a client permission mode that
+// signals an unattended session into "default".
 func preparePayload(raw []byte, session, checkouts string) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -151,9 +151,23 @@ func preparePayload(raw []byte, session, checkouts string) ([]byte, error) {
 		return nil, errors.New("a corpus payload is not a JSON object")
 	}
 
-	if cwd, ok := m["cwd"].(string); ok && checkouts != "" && !isDir(cwd) {
-		if candidate := filepath.Join(checkouts, filepath.Base(cwd)); isDir(candidate) {
-			m["cwd"] = candidate
+	rewrite := func(v any) any {
+		if dir, ok := v.(string); ok && checkouts != "" && !isDir(dir) {
+			if candidate := filepath.Join(checkouts, filepath.Base(dir)); isDir(candidate) {
+				return candidate
+			}
+		}
+
+		return v
+	}
+
+	if cwd, ok := m["cwd"]; ok {
+		m["cwd"] = rewrite(cwd)
+	}
+
+	if roots, ok := m["workspace_roots"].([]any); ok {
+		for i, root := range roots {
+			roots[i] = rewrite(root)
 		}
 	}
 

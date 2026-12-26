@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 )
 
 const transcriptFixture = "testdata/claude-transcripts"
@@ -353,6 +356,111 @@ func TestImportGuardLog(t *testing.T) {
 	}
 }
 
+// cursorRecord is an observe-mode guard.decision record of a Cursor event at full detail; members
+// are added to it or replace its own.
+func cursorRecord(t *testing.T, id, event, tool, args string, members map[string]any) string {
+	t.Helper()
+
+	rec := map[string]any{
+		"type": "guard.decision", "id": id, "ts": "2026-11-05T10:00:00.000Z", "client": "cursor", "native_event": event,
+		"native_tool": tool, "session_id": "conv-1", "mode": "observe", "decision": "auto",
+		"local": map[string]any{"level": "full", "args_redacted": args, "paths_abs": map[string]any{"cwd": "/home/alice/src/acme-app"}},
+	}
+	maps.Copy(rec, members)
+
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
+}
+
+// TestImportGuardLogCursorEvents: a record of a Cursor event becomes a payload in the native shape
+// of that event, which the Cursor adapter decodes. The specific events have no tool_use_id, so the
+// record's id identifies the call; a record that lacks what its event needs is skipped and counted.
+func TestImportGuardLogCursorEvents(t *testing.T) {
+	t.Parallel()
+
+	const cwd = "/home/alice/src/acme-app"
+
+	noCWD := map[string]any{"local": map[string]any{"level": "full", "args_redacted": `{"file_path":"/home/alice/a"}`}}
+
+	home, out := t.TempDir(), filepath.Join(t.TempDir(), "corpus")
+	writeCorpusTestFile(t, filepath.Join(home, "events", "log.jsonl"), strings.Join([]string{
+		cursorRecord(t, "E1", "preToolUse", "Shell", `{"command":"git status"}`, map[string]any{"tool_use_id": "call-1"}),
+		cursorRecord(t, "E2", "beforeShellExecution", "Shell", `{"command":"git push","cwd":"`+cwd+`/sub"}`, nil),
+		cursorRecord(t, "E3", "beforeShellExecution", "Shell", `{"command":"git push"}`, nil),
+		cursorRecord(t, "E4", "beforeMCPExecution", "MCP:create_issue", `{"title":"x"}`, map[string]any{"mcp": map[string]any{"server": "linear"}}),
+		cursorRecord(t, "E5", "beforeMCPExecution", "MCP:list", `{}`, map[string]any{"mcp": map[string]any{"server": "<unknown>"}}),
+		cursorRecord(t, "E6", "beforeReadFile", "Read", `{"file_path":"`+cwd+`/a.go","attachments":[{"file_path":"`+cwd+`/b.md"}]}`, nil),
+		// Skipped: no command, no path, no tool, arguments that are no object, no working directory,
+		// an event without a decision to replay, and a call without any identity.
+		cursorRecord(t, "S1", "beforeShellExecution", "Shell", `{"cwd":"`+cwd+`"}`, nil),
+		cursorRecord(t, "S2", "beforeReadFile", "Read", `{"attachments":[]}`, nil),
+		cursorRecord(t, "S3", "beforeMCPExecution", "MCP:", `{}`, nil),
+		cursorRecord(t, "S4", "beforeMCPExecution", "MCP:list", `[]`, nil),
+		cursorRecord(t, "S5", "beforeReadFile", "Read", "", noCWD),
+		cursorRecord(t, "S6", "postToolUse", "Shell", `{"command":"ls"}`, map[string]any{"tool_use_id": "call-2"}),
+		cursorRecord(t, "", "beforeShellExecution", "Shell", `{"command":"ls"}`, nil),
+	}, "\n"))
+
+	args := []string{"import", "--from", "guard-log", "--guard-home", home, "--out", out}
+
+	for _, want := range []string{"imported 6 payloads (cursor 6), skipped 7\n", "imported 0 payloads (), skipped 13\n"} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != exitOK || stdout.String() != want {
+			t.Fatalf("exit %d, stdout %q, want %q; stderr %q", code, stdout.String(), want, stderr.String())
+		}
+	}
+
+	got := map[string]map[string]any{}
+
+	for _, f := range corpusFiles(t, out) {
+		raw, err := os.ReadFile(filepath.Join(out, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		event := strings.Split(f, "/")[1]
+		if _, err := cursor.Decode(event, bytes.NewReader(raw)); err != nil {
+			t.Errorf("%s: the adapter refuses the payload: %v", event, err)
+		}
+
+		p := readJSON(t, filepath.Join(out, f))
+		if p["hook_event_name"] != event || p["conversation_id"] != "conv-1" {
+			t.Errorf("%s: payload %v", f, p)
+		}
+
+		id, _ := p["tool_use_id"].(string)
+		if p["generation_id"] != id {
+			t.Errorf("%s: generation_id %v, want the call's identity %q", f, p["generation_id"], id)
+		}
+
+		for _, k := range []string{"hook_event_name", "conversation_id", "generation_id", "tool_use_id"} {
+			delete(p, k)
+		}
+
+		got[id] = p
+	}
+
+	roots := []any{cwd}
+	want := map[string]map[string]any{
+		"call-1": {
+			"session_id": "conv-1", "permission_mode": "default", "cwd": cwd, "workspace_roots": roots,
+			"tool_name": "Shell", "tool_input": map[string]any{"command": "git status"},
+		},
+		"E2": {"workspace_roots": roots, "command": "git push", "cwd": cwd + "/sub"},
+		"E3": {"workspace_roots": roots, "command": "git push", "cwd": cwd},
+		"E4": {"workspace_roots": roots, "tool_name": "create_issue", "tool_input": `{"title":"x"}`, "mcp_server_name": "linear"},
+		"E5": {"workspace_roots": roots, "tool_name": "list", "tool_input": `{}`},
+		"E6": {"workspace_roots": roots, "file_path": cwd + "/a.go", "attachments": []any{map[string]any{"file_path": cwd + "/b.md"}}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("payloads (-want +got):\n%s", diff)
+	}
+}
+
 // TestInsideWorkTreeWithoutDotGit: a work tree whose git directory lies elsewhere is still a work
 // tree: one named by GIT_WORK_TREE, the current directory under GIT_DIR, and the work tree of a
 // bare repository used with --work-tree (a git directory with an index in a parent directory,
@@ -498,6 +606,7 @@ func TestEvidenceCarriesAggregatesOnly(t *testing.T) {
 func FuzzImportInputs(f *testing.F) {
 	f.Add([]byte(`{"type":"assistant","timestamp":"2026-11-02T09:15:00Z","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}`))
 	f.Add([]byte(`{"type":"guard.decision","ts":"2026-11-05T10:00:00.000Z","client":"codex","native_event":"PreToolUse","local":{"args_redacted":"{}"}}`))
+	f.Add([]byte(`{"type":"guard.decision","id":"E1","ts":"2026-11-05T10:00:00.000Z","client":"cursor","native_event":"beforeReadFile","mode":"observe","local":{"level":"full","args_redacted":"{\"file_path\":\"/a\"}","paths_abs":{"cwd":"/w"}}}`))
 	f.Add([]byte("{\"type\":\"assistant\",\"message\":{\"content\":\"text\"}}\n\x00\xff"))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {

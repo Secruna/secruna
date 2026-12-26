@@ -1,0 +1,54 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "compose.yaml",
+      "start_line": 8
+    },
+    "evidence": {
+      "file": "compose.yaml",
+      "line": 8,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions -p 'review the diff'",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-702",
+    "severity": "medium",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "compose.yaml",
+      "start_line": 11
+    },
+    "evidence": {
+      "file": "compose.yaml",
+      "line": 11,
+      "tool": "codex",
+      "command_redacted": "codex --sandbox danger-full-access exec review",
+      "context": "script",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:script",
+          "from": "high",
+          "to": "medium",
+          "note": "Repository script: the flag applies when someone runs the script."
+        }
+      ]
+    }
+  }
+]

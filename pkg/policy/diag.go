@@ -11,7 +11,7 @@ import (
 
 // Codes of policy-language A.9 that Parse reports.
 const (
-	CodeParse   = "POL-E001" // not valid YAML or JSON, duplicate key, custom tag, a limit
+	CodeParse   = "POL-E001" // not valid YAML or JSON, duplicate key, refused tag, a limit
 	CodeSchema  = "POL-E002" // schema violation: unknown key, wrong type, missing required key
 	CodeVersion = "POL-E003" // language version not supported by this binary
 )
@@ -35,7 +35,9 @@ func (d Diagnostic) String() string {
 
 // Error is the error of Parse: the document was refused, for the listed reasons.
 type Error struct {
-	Diagnostics []Diagnostic // at least one, sorted by position
+	// Diagnostics has at least one entry. They are sorted by position, except
+	// that the count of violations that are not listed, at 1:1, comes last.
+	Diagnostics []Diagnostic
 }
 
 // Error returns one line per diagnostic.
@@ -49,8 +51,10 @@ func (e *Error) Error() string {
 }
 
 // clean makes a file name, key name or pointer fit for one message line:
-// unprintable characters become '?' and the text is cut at maxCleanRunes. A
-// message never carries a value of the document (SEC-4).
+// unprintable characters become '?' and the text is cut at maxCleanRunes. The
+// messages of Parse carry no value of the document (SEC-4) except one: POL-E003
+// names the unsupported version, an integer written in at most maxNumberLen
+// characters.
 func clean(s string) string {
 	var sb strings.Builder
 	for i, r := range []rune(s) {

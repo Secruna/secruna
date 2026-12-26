@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Scope is the --scope value of FR-1.2 (scan-engine §2.1).
@@ -75,7 +77,8 @@ type Unit struct {
 }
 
 // Rel returns abs relative to the unit root with / separators. A path that
-// is not under the root is an error.
+// is not under the root is an error. The name stays as the file system spells
+// it, not NFC-normalised, because Walk opens Unit.Path by this name.
 func (u Unit) Rel(abs string) (string, error) {
 	rel, err := filepath.Rel(u.Root, abs)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -306,10 +309,13 @@ func openGitDirectory(path string) (*os.Root, error) {
 
 // readLimited reads a regular file of at most limit bytes; a larger file is
 // an error, never truncated silently. Directory components and the file must
-// not be symbolic links (FR-1.20). The open is confined to the checked parent
-// directory; the file must be regular and match the pre-open identity before
-// any bytes are read. A concurrent replacement by a FIFO can still block in
-// Open; preventing that requires a platform non-blocking open helper.
+// not be symbolic links (FR-1.20). The parent directory is untrusted: a gitdir:
+// line or a commondir file can name any absolute directory, also outside the
+// work tree, as linked work trees need. The open is confined to that checked
+// parent directory, not to the work tree; the file must be regular and match
+// the pre-open identity before any bytes are read. A concurrent replacement by
+// a FIFO can still block in Open; preventing that requires a platform
+// non-blocking open helper.
 func readLimited(path string, limit int64) ([]byte, error) {
 	dir, err := openGitDirectory(filepath.Dir(path))
 	if err != nil {
@@ -546,11 +552,14 @@ func stripPort(hostport string) string {
 	return host
 }
 
-// safe refuses whitespace, control characters, backslashes and @ (left-over
-// user information) in an id component.
+// safe refuses white space, control and format characters (bidirectional
+// overrides, zero-width characters), invalid UTF-8, backslashes and @
+// (left-over user information) in an id component. It does not normalise: the
+// standard library has no NFC, so ids that differ only in composition differ.
 func safe(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool {
-		return r <= ' ' || r == 0x7f || r == '\\' || r == '@'
+		return r == '\\' || r == '@' || r == utf8.RuneError ||
+			unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf)
 	})
 }
 
@@ -558,6 +567,8 @@ func safe(s string) bool {
 // reflection so that this file compiles on every platform without build
 // tags. Where no Dev field exists (Windows) the volume name of the path
 // (C:, \\server\share) is the device; without either the device is unknown.
+// A Windows volume mounted in a folder has the volume name of that folder, so
+// it is not seen as a boundary.
 func deviceOf(path string, fi fs.FileInfo) (any, bool) {
 	if dev, ok := sysDevice(fi.Sys()); ok {
 		return dev, true

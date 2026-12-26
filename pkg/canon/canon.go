@@ -34,8 +34,9 @@ var ErrInvalid = errors.New("canon: input has no canonical form")
 //
 // As the RFC specifies, a number that a double does not represent exactly, such as an integer
 // above 2^53, is rounded to the nearest double and not rejected. The size of raw is not
-// limited: callers limit it for input that they do not trust. The bytes of a nested value are
-// copied once per level, so the work grows with size times depth.
+// limited: callers limit it for input that they do not trust. Memory grows with the size and
+// not with the depth. The bytes of an object are moved once more for every enclosing object
+// whose members are out of order, so the time can grow with size times depth.
 func Transform(raw []byte) ([]byte, error) {
 	return transform(raw, false)
 }
@@ -199,23 +200,24 @@ func checkTextUTF8(text encoding.TextMarshaler) error {
 // encoding/json, an integer whose canonical form is neither its own digits nor the exact
 // value of the double it parses to is rejected, because the double does not represent it.
 func transform(raw []byte, strict bool) ([]byte, error) {
-	p := parser{in: raw, strict: strict}
+	p := parser{in: raw, strict: strict, out: make([]byte, 0, len(raw))}
 	p.skipSpace()
-	out, err := p.value(0)
-	if err != nil {
+	if err := p.value(0); err != nil {
 		return nil, err
 	}
 	p.skipSpace()
 	if p.pos != len(p.in) {
 		return nil, p.fail("content after the value")
 	}
-	return out, nil
+	return p.out, nil
 }
 
 type parser struct {
-	in     []byte
-	pos    int
-	strict bool
+	in      []byte
+	pos     int
+	strict  bool
+	out     []byte // Canonical bytes of the input before pos.
+	scratch []byte // Reused by sortMembers.
 }
 
 func (p *parser) fail(what string) error {
@@ -233,10 +235,10 @@ func (p *parser) skipSpace() {
 	}
 }
 
-// value parses one JSON value at p.pos and returns its canonical bytes.
-func (p *parser) value(depth int) ([]byte, error) {
+// value parses one JSON value at p.pos and appends its canonical bytes to p.out.
+func (p *parser) value(depth int) error {
 	if p.pos >= len(p.in) {
-		return nil, p.fail("unexpected end of input")
+		return p.fail("unexpected end of input")
 	}
 	switch c := p.in[p.pos]; {
 	case c == '{':
@@ -246,66 +248,74 @@ func (p *parser) value(depth int) ([]byte, error) {
 	case c == '"':
 		s, err := p.string()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return appendString(nil, s), nil
+		p.out = appendString(p.out, s)
+		return nil
 	case c == '-' || (c >= '0' && c <= '9'):
 		return p.number()
 	default:
 		for _, lit := range []string{"true", "false", "null"} {
 			if bytes.HasPrefix(p.in[p.pos:], []byte(lit)) {
 				p.pos += len(lit)
-				return []byte(lit), nil
+				p.out = append(p.out, lit...)
+				return nil
 			}
 		}
-		return nil, p.fail("unexpected character")
+		return p.fail("unexpected character")
 	}
 }
 
+// member is an object member whose canonical bytes, name included, are out[start:end].
 type member struct {
-	name  string
-	key   []uint16
-	value []byte
+	key        []uint16
+	start, end int
 }
 
-func (p *parser) object(depth int) ([]byte, error) {
+func (p *parser) object(depth int) error {
 	if depth > maxDepth {
-		return nil, p.fail("nesting too deep")
+		return p.fail("nesting too deep")
 	}
 	p.pos++ // '{'
+	p.out = append(p.out, '{')
 	var members []member
 	seen := map[string]bool{}
 	p.skipSpace()
 	if p.pos < len(p.in) && p.in[p.pos] == '}' {
 		p.pos++
-		return []byte("{}"), nil
+		p.out = append(p.out, '}')
+		return nil
 	}
 	for {
 		p.skipSpace()
 		if p.pos >= len(p.in) || p.in[p.pos] != '"' {
-			return nil, p.fail("expected a member name")
+			return p.fail("expected a member name")
 		}
 		start := p.pos
 		name, err := p.string()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if seen[name] {
 			p.pos = start
-			return nil, p.fail("duplicate member name")
+			return p.fail("duplicate member name")
 		}
 		seen[name] = true
 		p.skipSpace()
 		if p.pos >= len(p.in) || p.in[p.pos] != ':' {
-			return nil, p.fail("expected ':'")
+			return p.fail("expected ':'")
 		}
 		p.pos++
 		p.skipSpace()
-		v, err := p.value(depth)
-		if err != nil {
-			return nil, err
+		if len(members) > 0 {
+			p.out = append(p.out, ',')
 		}
-		members = append(members, member{name: name, key: utf16.Encode([]rune(name)), value: v})
+		start = len(p.out)
+		p.out = append(appendString(p.out, name), ':')
+		if err := p.value(depth); err != nil {
+			return err
+		}
+		members = append(members, member{key: utf16.Encode([]rune(name)), start: start, end: len(p.out)})
 		p.skipSpace()
 		if p.pos < len(p.in) && p.in[p.pos] == ',' {
 			p.pos++
@@ -315,50 +325,61 @@ func (p *parser) object(depth int) ([]byte, error) {
 			p.pos++
 			break
 		}
-		return nil, p.fail("expected ',' or '}'")
+		return p.fail("expected ',' or '}'")
 	}
-	slices.SortFunc(members, func(a, b member) int { return slices.Compare(a.key, b.key) })
-	out := []byte{'{'}
-	for i, m := range members {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = appendString(out, m.name)
-		out = append(out, ':')
-		out = append(out, m.value...)
-	}
-	return append(out, '}'), nil
+	p.sortMembers(members)
+	p.out = append(p.out, '}')
+	return nil
 }
 
-func (p *parser) array(depth int) ([]byte, error) {
+// sortMembers sorts members, which are the last bytes of p.out, by the UTF-16 code units of
+// their names.
+func (p *parser) sortMembers(members []member) {
+	byKey := func(a, b member) int { return slices.Compare(a.key, b.key) }
+	if slices.IsSortedFunc(members, byKey) {
+		return
+	}
+	first := members[0].start
+	p.scratch = append(p.scratch[:0], p.out[first:]...)
+	slices.SortFunc(members, byKey)
+	p.out = p.out[:first]
+	for i, m := range members {
+		if i > 0 {
+			p.out = append(p.out, ',')
+		}
+		p.out = append(p.out, p.scratch[m.start-first:m.end-first]...)
+	}
+}
+
+func (p *parser) array(depth int) error {
 	if depth > maxDepth {
-		return nil, p.fail("nesting too deep")
+		return p.fail("nesting too deep")
 	}
 	p.pos++ // '['
-	out := []byte{'['}
+	p.out = append(p.out, '[')
 	p.skipSpace()
 	if p.pos < len(p.in) && p.in[p.pos] == ']' {
 		p.pos++
-		return []byte("[]"), nil
+		p.out = append(p.out, ']')
+		return nil
 	}
 	for {
 		p.skipSpace()
-		v, err := p.value(depth)
-		if err != nil {
-			return nil, err
+		if err := p.value(depth); err != nil {
+			return err
 		}
-		out = append(out, v...)
 		p.skipSpace()
 		if p.pos < len(p.in) && p.in[p.pos] == ',' {
 			p.pos++
-			out = append(out, ',')
+			p.out = append(p.out, ',')
 			continue
 		}
 		if p.pos < len(p.in) && p.in[p.pos] == ']' {
 			p.pos++
-			return append(out, ']'), nil
+			p.out = append(p.out, ']')
+			return nil
 		}
-		return nil, p.fail("expected ',' or ']'")
+		return p.fail("expected ',' or ']'")
 	}
 }
 
@@ -454,8 +475,9 @@ func (p *parser) hex4() (rune, error) {
 	return rune(n), nil
 }
 
-// number parses a JSON number at p.pos per the RFC 8259 grammar and renders it.
-func (p *parser) number() ([]byte, error) {
+// number parses a JSON number at p.pos per the RFC 8259 grammar and appends its rendering
+// to p.out.
+func (p *parser) number() error {
 	start := p.pos
 	digits := func() int {
 		n := 0
@@ -470,14 +492,14 @@ func (p *parser) number() ([]byte, error) {
 	}
 	intStart := p.pos
 	if n := digits(); n == 0 || (n > 1 && p.in[intStart] == '0') {
-		return nil, p.fail("invalid number")
+		return p.fail("invalid number")
 	}
 	integer := true
 	if p.pos < len(p.in) && p.in[p.pos] == '.' {
 		p.pos++
 		integer = false
 		if digits() == 0 {
-			return nil, p.fail("invalid number")
+			return p.fail("invalid number")
 		}
 	}
 	if p.pos < len(p.in) && (p.in[p.pos] == 'e' || p.in[p.pos] == 'E') {
@@ -487,24 +509,25 @@ func (p *parser) number() ([]byte, error) {
 			p.pos++
 		}
 		if digits() == 0 {
-			return nil, p.fail("invalid number")
+			return p.fail("invalid number")
 		}
 	}
 	lit := string(p.in[start:p.pos])
 	f, err := strconv.ParseFloat(lit, 64)
 	if err != nil {
 		p.pos = start
-		return nil, p.fail("number out of range")
+		return p.fail("number out of range")
 	}
 	s, err := formatNumber(f)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if p.strict && integer && s != lit && strconv.FormatFloat(f, 'f', 0, 64) != lit {
 		p.pos = start
-		return nil, p.fail("integer not exactly representable")
+		return p.fail("integer not exactly representable")
 	}
-	return []byte(s), nil
+	p.out = append(p.out, s...)
+	return nil
 }
 
 // formatNumber renders f as ECMAScript Number.prototype.toString does (RFC 8785 §3.2.2.3).

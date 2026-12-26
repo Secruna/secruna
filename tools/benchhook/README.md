@@ -35,7 +35,10 @@ or gave the client an answer that contradicts the logged decision. Progress goes
 Limits of the corpus: a transcript payload carries the permission mode the transcript last stated (`default`
 before any); a guard-log payload carries the redacted arguments, so a decision that depends on the exact value of
 a secret can differ at replay; `--checkouts` matches by base name only, because a missing `cwd` no longer tells
-its remote, so name the checkouts after the original directories.
+its remote, so name the checkouts after the original directories. A Cursor guard-log payload has the shape of
+its native event, but the log keeps no generation, workspace roots, sandbox flag or MCP server URL: the working
+directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
+A Cursor record without a member that its event needs is skipped and counted.
 
 `latency` prints its progress in rounds to standard error. A hook process still running after `--timeout`
 (3 s to 10 min, default 10 s) is killed and stops the run. `--steps` needs a binary built with

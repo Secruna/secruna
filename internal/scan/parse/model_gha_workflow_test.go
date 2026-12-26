@@ -485,6 +485,66 @@ jobs:
 	}
 }
 
+// TestReachableSecretsCase: secret names are case-insensitive, so spellings
+// that differ only in case are one secret, whatever level refers to it, shown
+// in the spelling that sorts first.
+func TestReachableSecretsCase(t *testing.T) {
+	data := `on: push
+env:
+  A: ${{ secrets.Foo }}
+jobs:
+  j:
+    runs-on: x
+    env:
+      B: ${{ secrets.foo_bar }}
+      C: ${{ secrets.foo }}
+    steps:
+      - uses: acme/deploy@v1
+        with:
+          key: ${{ secrets.FOO }}
+        env:
+          D: ${{ secrets['FOO_BAR'] }}
+`
+	if got := shown(oneJob(t, workflowNodes(t, data, "")), "reachable_secrets"); got != `["FOO","FOO_BAR"]` {
+		t.Errorf("reachable_secrets = %s, want [\"FOO\",\"FOO_BAR\"]", got)
+	}
+}
+
+// TestJobExpressionValues: an expression is kept as written in if and
+// runs_on, and never decides self_hosted or the permissions; steps_count
+// counts a step that is not a mapping, whose job then has unknown
+// agent_steps and an Unparsed record.
+func TestJobExpressionValues(t *testing.T) {
+	data := `on: push
+jobs:
+  j:
+    if: ${{ github.ref == 'x' }}
+    runs-on: ${{ matrix.os }}
+    permissions: ${{ fromJSON(vars.P) }}
+    steps:
+      - run: make
+      - nope
+`
+	u, f := UnitInput{ID: "local/acme"}, FileInput{Path: workflowPath, Data: []byte(data)}
+	p := ModelWorkflowSteps(t.Context(), u, f, StepInput{GHA: GHAConfig{DefaultWorkflowPermissions: "read"}})
+	j := oneJob(t, p)
+	want := map[string]string{
+		"if": `"${{ github.ref == 'x' }}"`, "runs_on": `"${{ matrix.os }}"`, "self_hosted": "unknown",
+		"permissions_declared": "unknown", "permissions_effective": "unknown", "has_write": "unknown",
+		"steps_count": "2", "agent_steps": "unknown",
+	}
+	got := map[string]string{}
+	for k := range want {
+		got[k] = shown(j, k)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("job fields (-want +got):\n%s", diff)
+	}
+	if len(p.Unparsed) != 1 || !reflect.DeepEqual(p.Unparsed[0].Kinds, []string{KindStep, model.KindCIStep}) {
+		t.Errorf("unparsed = %+v, want one record of the step kinds", p.Unparsed)
+	}
+}
+
 // TestReachableSecretsExpressions reads references with the expression lexer:
 // a string literal is no reference and cannot end the expression, a
 // multi-line scalar is one text, and what does not lex but names the secrets

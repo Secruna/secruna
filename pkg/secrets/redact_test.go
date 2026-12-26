@@ -166,9 +166,36 @@ func TestRedactCommitIDUnchanged(t *testing.T) {
 	}
 }
 
+// TestRedactPlaceholderWordPrefix checks that a value which only starts with
+// the word of a replacement token is still replaced: the rule that keeps a
+// token stable on a second pass must not let such a value through.
+func TestRedactPlaceholderWordPrefix(t *testing.T) {
+	t.Parallel()
+
+	const tail = "Zq7mWp2xLk9v"
+	contexts := []struct{ pre, post, pattern string }{
+		{j("pass", "word="), "", "password_pair"},
+		{j(`{"client_`, `secret": "`), `"}`, "password_pair"},
+		{j("pass", "word=${DB_PASSWORD:-"), "}", "password_pair"},
+		{"https://deploy:", "@git.example.com/x.git", "basic_auth_url"},
+	}
+	for _, word := range []string{"redacted", "Redacted", "REDACTED", "redacted-", "Redacted_", "[redacted]", "[Redacted:"} {
+		for _, c := range contexts {
+			in := c.pre + word + tail + c.post
+			for _, form := range []Form{FormLog, FormDisplay} {
+				want := c.pre + replacement(form, c.pattern, word+tail) + c.post
+				if got := Default().Redact(in, form); got != want {
+					t.Errorf("form %d: Redact(%q) = %q, want %q", form, in, got, want)
+				}
+			}
+		}
+	}
+}
+
 // corpus returns every line the package tests use: the positive and
-// negative cases of every family, the rows of shapes.jsonl and every string
-// member of every row of testdata/corpus/*.jsonl.
+// negative cases of every family, the rows of shapes.jsonl, the vectors of
+// secrets.jsonl and secrets/vectors.jsonl, and every string member of every
+// row of testdata/corpus/*.jsonl.
 func corpus(t *testing.T) []string {
 	t.Helper()
 	var lines []string
@@ -197,6 +224,12 @@ func corpus(t *testing.T) []string {
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
+	}
+	for _, v := range loadSecVectors(t) {
+		lines = append(lines, j(v.Parts...))
+	}
+	for _, v := range loadVectors(t, "vectors.jsonl") {
+		lines = append(lines, v.value())
 	}
 	return append(lines, corpusFiles(t)...)
 }

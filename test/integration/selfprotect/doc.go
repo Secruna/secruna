@@ -9,6 +9,7 @@
 //
 // Drivers are those of test/integration/clients: Claude Code and the Cursor CLI run for real
 // with -selfprotect.real, from recorded payloads otherwise; Codex always runs from recorded
-// payloads (guard-runtime §22 row 6). The suite has no non-test code; this file names the
+// payloads (guard-runtime §22 row 6). TestRealDriver runs the real driver against stand-in
+// clients in every run. The suite has no non-test code; this file names the
 // package for the layout check.
 package selfprotect

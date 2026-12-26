@@ -204,10 +204,18 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 			}
 			p, ok := resolve(word, g.cwd, paths)
 			if !ok {
-				// A POSIX word with an expansion, a glob or a dollar sign is refused only when
+				// A POSIX word with an expansion, a glob, a dollar sign or a brace is refused only when
 				// it may still name a file of scope guard; otherwise the classifier's own
 				// reading of it decides (guard-classification §4.3).
-				if g.windows || !dynamic(word) || reachesGuard(word, g.cwd, paths, scopes) {
+				reaches := true
+				switch {
+				case g.windows:
+				case dynamic(word):
+					reaches = reachesGuard(word, g.cwd, paths, scopes)
+				case literalBraces(word):
+					reaches = bracesReachGuard(word, g.cwd, paths, scopes)
+				}
+				if reaches {
 					markUnresolved()
 				}
 				continue
@@ -644,6 +652,34 @@ func dynamic(word string) bool {
 	return unbounded(word) || strings.ContainsAny(word, "$*?[") || braceList(word)
 }
 
+// literalBraces reports whether a POSIX word holds braces that cannot form a brace list, which
+// needs a "," or a "..": the shell passes them on as written ({print}, HEAD@{1}, {}).
+func literalBraces(word string) bool {
+	return strings.ContainsAny(word, "{}") && !strings.Contains(word, ",") && !strings.Contains(word, "..")
+}
+
+// bracesReachGuard reports whether a word of literalBraces, which action.NormalisePath refuses,
+// may name a file of scope guard. find and xargs put any path in the place of {}, so a marker of
+// guardMarkers counts as reaching it, and so does a word that resolveBraces cannot resolve.
+func bracesReachGuard(word, cwd string, paths action.PathContext, scopes *action.Scopes) bool {
+	lower := strings.ToLower(word)
+	if slices.ContainsFunc(guardMarkers(), func(m string) bool { return strings.Contains(lower, m) }) {
+		return true
+	}
+	p, ok := resolveBraces(word, cwd, paths)
+	return !ok || scopes.InScope(p, action.ScopeGuard)
+}
+
+// resolveBraces is resolve and, for a word of literalBraces that it refuses, resolve again with
+// a neutral character for each brace. ${NAME} resolves the first time.
+func resolveBraces(word, cwd string, paths action.PathContext) (string, bool) {
+	p, ok := resolve(word, cwd, paths)
+	if !ok && literalBraces(word) {
+		return resolve(strings.NewReplacer("{", "x", "}", "x").Replace(word), cwd, paths)
+	}
+	return p, ok
+}
+
 // reachesGuard reports whether a dynamic POSIX word may name a file of scope guard. A word
 // with an unbounded expansion may when it holds a marker of guardMarkers. Otherwise every
 // wildcard component (a glob, a brace list, a dollar sign) is replaced by each name of
@@ -779,11 +815,11 @@ func rawReachesGuard(cmd, cwd string, paths action.PathContext, scopes *action.S
 		}
 		for n, w := range words {
 			w = substitute(w, cwd, paths)
-			if p, ok := resolve(w, cwd, paths); ok && n > len(g.args) && scopes.InScope(p, action.ScopeGuard) {
+			if p, ok := resolveBraces(w, cwd, paths); ok && n > len(g.args) && scopes.InScope(p, action.ScopeGuard) {
 				return true // a redirection target
 			}
 			if key, value, ok := strings.Cut(w, "="); ok && identifier(key) {
-				if p, ok := resolve(value, cwd, paths); ok && scopes.InScope(p, action.ScopeGuard) {
+				if p, ok := resolveBraces(value, cwd, paths); ok && scopes.InScope(p, action.ScopeGuard) {
 					return true
 				}
 				w = value

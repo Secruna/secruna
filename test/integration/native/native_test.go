@@ -5,9 +5,10 @@ package native
 
 // The native mappings N1-N23 of policy-language B.6 (B.14 row 7, FR-3.27). For each mapping
 // the suite compiles a probe policy for the mapping's client and scope and requires the native
-// entry; with -native.real it then runs the real client with the native settings alone (no Guard
-// hook) and requires the client to refuse the denied call. N9-N10 go through
-// "codex execpolicy check". A mapping no real client can verify must carry a compile note.
+// entry; with -native.real it then runs the real client with the native settings, no Guard hook
+// and a recorder hook that answers nothing, and requires the client to refuse the denied call,
+// and to make it in a control run with empty native settings. N9-N10 go through "codex
+// execpolicy check". A mapping no real client can verify must carry a compile note.
 
 import (
 	"flag"
@@ -30,6 +31,8 @@ func TestMain(m *testing.M) {
 			os.Exit(mcpStubMain(os.Args[2:], os.Stdin, os.Stdout))
 		case roleStub:
 			os.Exit(stubMain(os.Args[2:]))
+		case roleClient:
+			os.Exit(clientMain(os.Args[2:], os.Stdout))
 		}
 	}
 	flag.String("native.summary", "", "append the Markdown job summary to this file")
@@ -166,7 +169,8 @@ func TestNativeMappings(t *testing.T) {
 			case m.probe != nil && realRun():
 				row.driver = realLabel(m.client)
 				var ok bool
-				ok, row.detail = evaluateProbe(runProbe(t, f, m, n))
+				control := newFixture(t)
+				ok, row.detail = probeWithControl(t, control, mappings(control)[i], f, m, n)
 				row.result = map[bool]string{true: resultPass, false: resultFail}[ok]
 			case m.probe != nil:
 				row.result, row.detail = resultNotRun, "compiled; the real client runs with -native.real"

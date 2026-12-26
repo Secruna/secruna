@@ -206,7 +206,13 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 			if s >= 0 {
 				s, e = pos+s, pos+e
 				next = e // resume after the end of the group s (§8.1 step 1)
-				if ns, ne, ok := p.accept(text, s, e); ok && ns >= from {
+				ns, ne, ok := p.accept(text, s, e)
+				if ok && ns < from && e > from && strings.Trim(text[ns:from], "=") == "" {
+					// The key name ends in its own separator, as in "password=":
+					// the span starts at the "=" added before the value.
+					ns, ne, ok = p.accept(text, from, e)
+				}
+				if ok && ns >= from {
 					out = append(out, span{idx: i, start: ns, end: ne})
 				} else if ok && e > from {
 					// The rest of the key name was taken for the secret, as in

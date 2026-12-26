@@ -14,6 +14,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,18 @@ func releasePlatforms() [][2]string {
 	}
 }
 
+// goCommand runs go offline: GOTOOLCHAIN=local and GOPROXY=off refuse a toolchain or
+// module download, so a go on PATH that is not the toolchain running this test fails
+// instead of fetching one (a toolchain switch puts its own go first on PATH).
+func goCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOWORK=off")
+
+	return cmd
+}
+
 type listedPackage struct {
 	ImportPath string
 	Dir        string
@@ -115,8 +128,8 @@ type listedPackage struct {
 func importGraph(t *testing.T, dir, goos, goarch string) []listedPackage {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Module", dir)
-	cmd.Env = append(cmd.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+	cmd := goCommand(t, "list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Module", dir)
+	cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -446,7 +459,7 @@ func binarySlowPathInitAllowList() []string {
 func directImports(t *testing.T, dir string) []string {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-f", "{{range .Imports}}{{.}}\n{{end}}", dir)
+	cmd := goCommand(t, "list", "-f", "{{range .Imports}}{{.}}\n{{end}}", dir)
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -563,6 +576,32 @@ func TestInitOrder(t *testing.T) {
 		want := map[string]int{modulePath + "/internal/guard/hook/testdata/initorder/varwork/varwork.go regexp.MustCompile": 1}
 		if diff := cmp.Diff(want, initWorkInModule(t, "./testdata/initorder/varwork")); diff != "" {
 			t.Errorf("initWorkInModule (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("the graph is listed offline with the running toolchain", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := goCommand(t, "version")
+		for _, pin := range []string{"GOTOOLCHAIN=local", "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOWORK=off"} {
+			key, _, _ := strings.Cut(pin, "=")
+			effective := ""
+			for _, kv := range cmd.Env {
+				if strings.HasPrefix(kv, key+"=") {
+					effective = kv // the last entry wins
+				}
+			}
+			if effective != pin {
+				t.Errorf("the effective %s of the go command is not %s", key, pin)
+			}
+		}
+
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go version: %v", err)
+		}
+		if fields := strings.Fields(string(out)); len(fields) < 3 || fields[2] != runtime.Version() {
+			t.Errorf("go version = %q, want the toolchain running this test, %s", out, runtime.Version())
 		}
 	})
 

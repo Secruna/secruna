@@ -98,6 +98,10 @@ type loginOperations struct {
 	guard func(context.Context, string, []string) error
 	// detect returns the agent clients found on this machine for step 4; nil finds none.
 	detect func(context.Context) []controlclient.LoginClient
+	// release withdraws a device that Control enrolled but this machine cannot keep; nil withdraws nothing.
+	release func(context.Context, string, controlclient.Device, ed25519.PrivateKey) error
+	// backend is the operating-system key store; nil is the store of this platform.
+	backend keychain.Backend
 }
 
 func runLogin(ctx context.Context, f loginFlags, out, errOut io.Writer, b Build) int {
@@ -124,6 +128,9 @@ func loginProductOperations(b Build) loginOperations {
 		detect: detectAgentClients,
 		guard: func(ctx context.Context, home string, clients []string) error {
 			return wizardGuardApply(ctx, home, clients, b)
+		},
+		release: func(ctx context.Context, home string, d controlclient.Device, key ed25519.PrivateKey) error {
+			return abandonDevice(ctx, home, d, key, b, nil)
 		},
 	}
 }
@@ -174,7 +181,7 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	}
 	cfg := controlclient.LoginConfig{Home: home, Origin: strings.TrimSuffix(f.origin, "/"), Label: f.label, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: strings.TrimPrefix(b.Version, "v"), Now: time.Now, Wait: loginWait}
 	cfg.OSVersion, cfg.Clients = ops.facts(ctx)
-	options := keychain.Options{Home: home, Account: keychain.AccountPending, Warn: errOut}
+	options := keychain.Options{Home: home, Account: keychain.AccountPending, Warn: errOut, Backend: ops.backend}
 	var storage keychain.Storage
 	var kept json.RawMessage // the recorded wizard answers, which a refresh keeps
 	if f.refresh {
@@ -244,25 +251,28 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		}
 		return loginFailure(errOut)
 	}
-	if !f.refresh && storage == keychain.StorageOS {
-		// The key stays in memory during account promotion. Delete removes both stores;
-		// do it before the final Store so a file fallback is never deleted afterwards.
-		if err = keychain.Delete(ctx, options); err != nil {
-			return loginFailure(errOut)
-		}
-		options.Account = device.DeviceID
-		storage, err = keychain.Store(ctx, options, cfg.Key)
-		if err != nil {
-			return loginFailure(errOut)
-		}
-		device.KeyStorage = string(storage)
-	}
-	// Keep the enrolment recoverable even if a later setup step fails.
+	pending := options
 	if !f.refresh {
+		options.Account = device.DeviceID
+		if storage == keychain.StorageOS {
+			// The pending key stays until the device record is written, so no moment is without a stored key.
+			if storage, err = keychain.Store(ctx, options, cfg.Key); err != nil {
+				return abandonLogin(ctx, home, options, device, cfg.Key, errOut, ops)
+			}
+			device.KeyStorage = string(storage)
+		}
+		// Keep the enrolment recoverable even if a later setup step fails.
 		device.SyncTimer = "declined"
 	}
 	if controlclient.SaveDevice(ctx, home, device) != nil {
+		if !f.refresh {
+			return abandonLogin(ctx, home, options, device, cfg.Key, errOut, ops)
+		}
 		return loginFailure(errOut)
+	}
+	// Delete also clears the key file, which holds the key after a fallback; then only logout removes the pending copy.
+	if !f.refresh && storage == keychain.StorageOS && keychain.Delete(ctx, pending) != nil {
+		_, _ = fmt.Fprintln(errOut, "secruna: the temporary copy of the device key was not removed; secruna logout removes it")
 	}
 	if kept != nil && saveDeviceChoices(device, home, kept) != nil {
 		return loginFailure(errOut)
@@ -306,6 +316,53 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 	return ExitOK
 }
 
+// abandonLogin ends a login whose device Control enrolled but whose key or record this machine could not store. The
+// key in memory is the last one that can sign for the device, so the device is withdrawn first.
+func abandonLogin(ctx context.Context, home string, options keychain.Options, d controlclient.Device, key ed25519.PrivateKey, errOut io.Writer, ops loginOperations) int {
+	if ops.release != nil && ops.release(ctx, home, d, key) == nil {
+		_, _ = fmt.Fprintln(errOut, "secruna: this machine could not store the device; its enrolment was withdrawn in Control")
+	} else {
+		_, _ = fmt.Fprintf(errOut, "secruna: this machine could not store the device and its enrolment was not withdrawn; ask an Admin to revoke device %s\n", d.DeviceID)
+	}
+	_ = deleteDeviceKeys(context.WithoutCancel(ctx), options)
+	return loginFailure(errOut)
+}
+
+// abandonDevice reports the logout of d to Control, signed with key. The client signs only for the device of
+// control/device.json, so the record exists for the length of the request.
+func abandonDevice(ctx context.Context, home string, d controlclient.Device, key ed25519.PrivateKey, b Build, transport controlclient.RoundTripper) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	d.SyncTimer = "declined"
+	version := strings.TrimPrefix(b.Version, "v")
+	if err := controlclient.SaveDevice(ctx, home, d); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(filepath.Join(home, "control/device.json")) }()
+	client, err := controlclient.New(ctx, controlclient.Config{
+		Home: home, Origin: d.ControlURL, DeviceID: d.DeviceID, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Now: time.Now, Key: func(context.Context) (ed25519.PrivateKey, error) { return key, nil }, Transport: transport,
+	})
+	if err != nil {
+		return err
+	}
+	// The sync report, not logoutState: a new machine often has no local policy, which logoutState refuses.
+	state, err := syncDeviceState(ctx, home, version, time.Now)
+	if err != nil {
+		return err
+	}
+	state.Logout = true
+	_, err = client.Send(ctx, "POST", "/v1/device/state", state, "")
+	return err
+}
+
+// deleteDeviceKeys removes the key of the device and a pending copy that login could not remove.
+func deleteDeviceKeys(ctx context.Context, options keychain.Options) error {
+	pending := options
+	pending.Account = keychain.AccountPending
+	return errors.Join(keychain.Delete(ctx, options), keychain.Delete(ctx, pending))
+}
+
 // approvalIDMatches reports whether id has the wire form of an approval request id; a value read from
 // a local file becomes a path segment of a signed request only when it matches. The pattern compiles
 // at the call, not at initialisation (guard-runtime §2.1 rule 3); login calls it once.
@@ -334,6 +391,8 @@ func readOSRelease(goos string) []byte {
 		f, err = os.Open("/etc/os-release")
 	case "darwin":
 		f, err = os.Open("/System/Library/CoreServices/SystemVersion.plist")
+	case "windows":
+		return windowsVersion()
 	default:
 		return nil
 	}
@@ -345,7 +404,7 @@ func readOSRelease(goos string) []byte {
 	return raw
 }
 
-// parseOSVersion returns VERSION_ID of os-release or ProductVersion of macOS, or "unknown". Its
+// parseOSVersion returns VERSION_ID of os-release, ProductVersion of macOS or the Windows version, or "unknown". Its
 // patterns compile at the call, not at initialisation (guard-runtime §2.1 rule 3).
 func parseOSVersion(goos string, raw []byte) string {
 	version := ""
@@ -360,6 +419,8 @@ func parseOSVersion(goos string, raw []byte) string {
 		if m := regexp.MustCompile(`<key>ProductVersion</key>\s*<string>([^<]{0,64})</string>`).FindSubmatch(raw); m != nil {
 			version = string(m[1])
 		}
+	case "windows":
+		version = string(raw)
 	}
 	if !regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`).MatchString(version) {
 		return "unknown"
@@ -427,7 +488,7 @@ func logout(ctx context.Context, home string, b Build) error {
 		},
 		state:       func(ctx context.Context) (controlclient.DeviceState, error) { return logoutState(ctx, home, b, d) },
 		removeTimer: func(ctx context.Context) error { return schedule.Remove(ctx, scheduleConfig(home)) },
-		deleteKey:   func(ctx context.Context) error { return keychain.Delete(ctx, options) },
+		deleteKey:   func(ctx context.Context) error { return deleteDeviceKeys(ctx, options) },
 		record: func(ctx context.Context, update event.PolicyUpdate) error {
 			return appendGuardEvent(ctx, home, b.Version, time.Now, func(env event.Envelope) (event.Record, error) { return event.NewPolicyUpdated(env, update) })
 		},

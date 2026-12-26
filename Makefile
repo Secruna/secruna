@@ -125,6 +125,8 @@ lint-repo: repo-checks
 	@"$(CHECKS)" structure
 	@echo "== lint: changelog (Keep a Changelog form; every release a dated section with an entry)"
 	@"$(CHECKS)" changelog
+	@echo "== lint: policy language v1 is frozen (schema compatibility and recorded corpus)"
+	@"$(CHECKS)" langfreeze
 
 # SEC-7 (structure) compiles a probe with GOSUMDB=off, under which go cannot switch to the pinned
 # toolchain, so lint-repo puts the pinned toolchain first on PATH. Make 3.81 passes no exported

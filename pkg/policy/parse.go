@@ -6,6 +6,7 @@ package policy
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -58,9 +60,10 @@ type Options struct {
 // Parse reads one policy document, YAML 1.2 (core schema) or JSON, and
 // validates it against secruna.policy/v1 (A.2, A.9). It returns the document,
 // or no document and an *Error whose diagnostics carry POL-E001 (not
-// parsable, duplicate key, custom tag, a limit), POL-E002 (schema violation)
-// or POL-E003 (language version). A document over the size limit is refused
-// before any parsing. Semantic checks are not part of Parse.
+// parsable, duplicate key, a tag that is custom, non-specific or does not match
+// its value, a limit), POL-E002 (schema violation) or POL-E003 (language
+// version). A document over the size limit is refused before any parsing.
+// Semantic checks are not part of Parse.
 func Parse(data []byte, opt Options) (*Document, error) {
 	return parse(data, opt, schema.Validate)
 }
@@ -90,7 +93,7 @@ func parse(data []byte, opt Options, validateSchema func(string, []byte) error) 
 	root, bad := decode(data)
 	var c converter
 	if bytes.IndexByte(data, '!') >= 0 {
-		c.lines = bytes.Split(data, []byte("\n"))
+		c.lines = sourceLines(data)
 	}
 	if bad == nil {
 		bad = c.value(root, 0)
@@ -249,7 +252,7 @@ func deref(n *yaml.Node) *yaml.Node {
 // Aliases are expanded, within maxDepth and maxExpanded.
 type converter struct {
 	buf   bytes.Buffer
-	lines [][]byte      // the source, for the tags the YAML library hides
+	lines []string      // the source, for the tags the YAML library hides
 	runes map[int][]int // byte offset of each rune, per non-ASCII line
 }
 
@@ -263,13 +266,13 @@ func (c *converter) nonSpecificTag(n *yaml.Node) bool {
 		return false
 	}
 	text := c.lines[line]
-	if utf8.Valid(text) && !isASCII(text) {
+	if !isASCII(text) {
 		if c.runes == nil {
 			c.runes = make(map[int][]int)
 		}
 		offsets, ok := c.runes[line]
 		if !ok {
-			for i := range string(text) {
+			for i := range text {
 				offsets = append(offsets, i)
 			}
 			c.runes[line] = offsets
@@ -283,27 +286,55 @@ func (c *converter) nonSpecificTag(n *yaml.Node) bool {
 		return false
 	}
 	rest := text[column:]
-	if rest[0] == '&' {
-		if end := bytes.IndexAny(rest, " \t\r"); end >= 0 {
-			rest = rest[end:]
-		} else {
-			rest = nil
-		}
+	if rest[0] != '&' {
+		return rest[0] == '!'
 	}
-	for rest = bytes.TrimLeft(rest, " \t\r"); len(rest) == 0 && line+1 < len(c.lines); {
+	// Spaces, comments and line ends may stand between the anchor and the tag.
+	if end := strings.IndexAny(rest, " \t"); end >= 0 {
+		rest = strings.TrimLeft(rest[end:], " \t")
+	} else {
+		rest = ""
+	}
+	for (rest == "" || rest[0] == '#') && line+1 < len(c.lines) {
 		line++
-		rest = bytes.TrimLeft(c.lines[line], " \t\r")
+		rest = strings.TrimLeft(c.lines[line], " \t")
 	}
-	return len(rest) > 0 && rest[0] == '!'
+	return strings.HasPrefix(rest, "!")
 }
 
-func isASCII(b []byte) bool {
-	for _, x := range b {
-		if x >= utf8.RuneSelf {
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
 			return false
 		}
 	}
 	return true
+}
+
+// sourceLines splits a document into the lines that the YAML library counts:
+// it also ends a line at a carriage return, U+0085, U+2028 and U+2029, reads
+// UTF-16 behind a byte order mark, and does not count that mark as a column.
+func sourceLines(data []byte) []string {
+	text := string(data)
+	var order binary.ByteOrder
+	switch {
+	case strings.HasPrefix(text, "\xff\xfe"):
+		order = binary.LittleEndian
+	case strings.HasPrefix(text, "\xfe\xff"):
+		order = binary.BigEndian
+	}
+	if order != nil {
+		units := make([]uint16, 0, len(data)/2)
+		for ; len(data) > 1; data = data[2:] {
+			units = append(units, order.Uint16(data))
+		}
+		text = string(utf16.Decode(units))
+	}
+
+	// The last three are U+0085, U+2028 and U+2029 in UTF-8.
+	ends := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\xc2\x85", "\n", "\xe2\x80\xa8", "\n", "\xe2\x80\xa9", "\n")
+
+	return strings.Split(ends.Replace(strings.TrimPrefix(text, "\xef\xbb\xbf")), "\n")
 }
 
 func (c *converter) value(n *yaml.Node, depth int) *problem {
@@ -505,9 +536,51 @@ func schemaMessage(keyword string) string {
 		return "value is not one of the allowed values"
 	case "pattern", "format":
 		return "value does not have the required form"
+	case "timeout", "hold", "two_person", "allow_self_approval", "on_unreachable", "context", "include_diff", "grant_validity":
+		// dependentRequired of the ask options: the keyword path ends in the option.
+		return keyword + " needs approvers"
 	}
 
 	return "does not match the schema (" + keyword + ")"
+}
+
+// ownForm drops the problems that come from a form the document does not use.
+// A decision is a word, { ask: … } or { auto: … }, and the validator reports
+// what every form refuses. When a mapping holds exactly one of ask and auto and
+// another form calls that key unknown, the word form, the key another form
+// requires and that unknown key are left out. In the same way a wrong type is
+// left out beside the violation of a form that accepts the type.
+func ownForm(root *yaml.Node, problems []schema.Problem) []schema.Problem {
+	var own []schema.Problem
+	for _, p := range problems {
+		has := func(pointer, keyword string) bool {
+			return slices.Contains(problems, schema.Problem{Pointer: pointer, Keyword: keyword})
+		}
+		// used reports whether the decision at pointer has the form key.
+		used := func(pointer, key, other string) bool {
+			_, _, both := locate(root, pointer+"/"+other)
+			return !both && has(pointer, "enum") && has(pointer+"/"+key, "additionalProperties")
+		}
+
+		drop := false
+		switch p.Keyword {
+		case "enum", "required":
+			drop = used(p.Pointer, "ask", "auto") || used(p.Pointer, "auto", "ask")
+		case "additionalProperties":
+			if at, ok := strings.CutSuffix(p.Pointer, "/ask"); ok {
+				drop = used(at, "ask", "auto")
+			} else if at, ok := strings.CutSuffix(p.Pointer, "/auto"); ok {
+				drop = used(at, "auto", "ask")
+			}
+		case "type":
+			drop = has(p.Pointer, "pattern") || has(p.Pointer, "minimum")
+		}
+		if !drop {
+			own = append(own, p)
+		}
+	}
+
+	return own
 }
 
 // validate translates a schema result into positioned diagnostics. Messages name
@@ -524,7 +597,7 @@ func validate(root *yaml.Node, err error, file string) []Diagnostic {
 	}
 
 	diags := make([]Diagnostic, 0, len(verr.Problems)+1)
-	for _, p := range verr.Problems {
+	for _, p := range ownForm(root, verr.Problems) {
 		line, column, _ := locate(root, p.Pointer)
 		ptr := "(root)"
 		if p.Pointer != "" {
