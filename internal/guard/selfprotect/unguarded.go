@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -54,9 +55,13 @@ type unguardedSet struct {
 	names    []string // the variable names, sorted
 }
 
-// unguarded parses the embedded list and returns its union. An unknown field, another schema
-// or an empty list is an error.
-func unguarded() (unguardedSet, error) {
+// unguarded returns the union of the embedded list, parsed once per process: the hook path reads
+// it for the built-in layer and for the segments of a command. Callers do not write into it.
+var unguarded = sync.OnceValues(parseUnguarded) //nolint:gochecknoglobals // immutable, parsed once
+
+// parseUnguarded parses the embedded list and returns its union, without spare capacity, so that
+// an append copies. An unknown field, another schema or an empty list is an error.
+func parseUnguarded() (unguardedSet, error) {
 	var l unguardedList
 	var u unguardedSet
 	dec := yaml.NewDecoder(bytes.NewReader(unguardedYAML))
@@ -81,7 +86,8 @@ func unguarded() (unguardedSet, error) {
 	}
 	slices.Sort(u.programs)
 	slices.Sort(u.names)
-	u.programs, u.names = slices.Compact(u.programs), slices.Compact(u.names)
+	u.programs, u.names = slices.Clip(slices.Compact(u.programs)), slices.Clip(slices.Compact(u.names))
+	u.packages, u.args = slices.Clip(u.packages), slices.Clip(u.args)
 	return u, nil
 }
 
@@ -210,58 +216,204 @@ func runTargets(args []string) []string {
 }
 
 // markUnguardedEnv is the environment part of builtin/unguarded-agent (SEC-38): a non-empty
-// assignment NAME=value of a listed variable — a prefix of the segment, an assignment word of
-// its env or sudo wrapper, or an export earlier in the command line — is appended to the
-// argument words of a segment that starts a listed client, where the rule's pattern NAME=* matches
-// it; the argument matchers do not see assignments otherwise. A command whose unwrapped
-// segments do not line up with the classified ones, or a list that does not parse, is left as
-// it is (the flag patterns still apply).
+// assignment NAME=value of a listed variable that may reach a segment which starts a listed
+// client is appended to the argument words of that segment, where the rule's pattern NAME=*
+// matches it; the argument matchers do not see assignments otherwise. In a POSIX shell that is a
+// prefix of the segment or of a shell around it, an assignment word of their env or sudo wrapper,
+// or an assignment or export earlier in the command line. A command whose unwrapped segments do
+// not line up with the classified ones, or a list that does not parse, is left as it is (the
+// flag patterns still apply).
 func markUnguardedEnv(s *policy.Subject) {
 	sh := s.Action.Shell
 	list, err := unguarded()
 	if err != nil || len(s.Args) != len(sh.Segments) || len(s.Written) != len(sh.Segments) {
 		return
 	}
+	if sh.Dialect != "posix" {
+		markWindowsEnv(s, list)
+		return
+	}
 	effective, err := classify.Unwrap(sh.Command)
 	if err != nil {
 		return
 	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
+	type scoped struct {
+		classify.Effective
+		assigns []string // its own and those of the shells around it
+	}
+	var flat []scoped
+	var walk func([]classify.Effective, []string)
+	walk = func(es []classify.Effective, outer []string) {
 		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
+			assigns := slices.Clone(outer)
+			for _, as := range e.Source.Assigns {
+				assigns = append(assigns, as.Name+"="+as.Value)
+			}
+			assigns = append(assigns, wrapperWords(e)...) // only NAME=value counts below
+			flat = append(flat, scoped{e, assigns})
+			walk(e.Inner, assigns)
 		}
 	}
-	walk(effective)
+	walk(effective, nil)
 	if len(flat) != len(sh.Segments) {
 		return
 	}
-	var exported []string
+	var earlier []string
 	for i, e := range flat {
 		if e.Program != sh.Segments[i].Program {
 			return
 		}
-		assigns := slices.Clone(exported)
-		for _, as := range e.Source.Assigns {
-			assigns = append(assigns, as.Name+"="+as.Value)
-		}
-		if n := len(e.Source.Args) - len(e.Args) - 1; len(e.Wrappers) > 0 && n > 0 {
-			assigns = append(assigns, e.Source.Args[:n]...) // the wrappers' words; only NAME=value counts below
-		}
-		if e.Program == "export" {
-			exported = append(exported, e.Args...)
-			continue
-		}
-		if !slices.Contains(list.programs, e.Program) && s.Written[i] != agentRunner {
-			continue
-		}
-		for _, w := range assigns {
-			name, value, ok := strings.Cut(w, "=")
-			if ok && value != "" && slices.Contains(list.names, name) {
-				s.Args[i] = append(slices.Clip(s.Args[i]), w)
-			}
+		switch e.Program {
+		case "export", "declare", "typeset", "readonly":
+			earlier = append(earlier, e.Args...)
+		case classify.ProgramNone:
+			// Exported when the variable already is, by a later export NAME, or by set -a.
+			earlier = append(earlier, e.assigns...)
+		default:
+			markAssigned(s, list, i, append(slices.Clone(earlier), e.assigns...))
 		}
 	}
+}
+
+// markWindowsEnv is markUnguardedEnv for PowerShell and cmd, whose assignments are segments of
+// their own.
+func markWindowsEnv(s *policy.Subject, list unguardedSet) {
+	var earlier []string
+	for i, seg := range s.Action.Shell.Segments {
+		if w := windowsAssign(seg.Program, s.Written[i], s.Args[i]); w != "" {
+			earlier = append(earlier, w)
+			continue
+		}
+		markAssigned(s, list, i, earlier)
+	}
+}
+
+// windowsAssign returns the assignment NAME=value of a PowerShell or cmd segment, or "": the
+// forms $env:NAME = value and ${env:NAME} = value, an item cmdlet on the drive env:, whose
+// value is not read, and set NAME=value of cmd.
+func windowsAssign(program, written string, args []string) string {
+	text := written + " " + strings.Join(args, " ")
+	switch strings.ToLower(program) {
+	case "set":
+		text = strings.Join(args, " ")
+	case "set-item", "si", "new-item", "ni", "set-content", "sc":
+		for _, w := range args {
+			if name, ok := cutPrefixFold(w, "env:"); ok {
+				return strings.Trim(name, `\/`) + "=*"
+			}
+		}
+		return ""
+	default:
+		rest, ok := cutPrefixFold(strings.Replace(text, "${", "$", 1), "$env:")
+		if !ok {
+			return ""
+		}
+		text = rest
+	}
+	name, value, _ := strings.Cut(text, "=")
+	if value = strings.TrimSpace(value); value == "" {
+		return ""
+	}
+	return strings.TrimRight(name, " +?}") + "=" + value
+}
+
+// cutPrefixFold is strings.CutPrefix without regard to letter case, for an ASCII prefix.
+func cutPrefixFold(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
+}
+
+// markAssigned appends the non-empty assignments of listed variables among words to the argument
+// words of segment i when it starts a listed client. Variable names have no letter case on
+// Windows, so there the name is appended as the list writes it.
+func markAssigned(s *policy.Subject, list unguardedSet, i int, words []string) {
+	sh := s.Action.Shell
+	if !slices.Contains(list.programs, sh.Segments[i].Program) && s.Written[i] != agentRunner {
+		return
+	}
+	for _, w := range words {
+		name, value, ok := strings.Cut(w, "=")
+		at := slices.IndexFunc(list.names, func(n string) bool {
+			return n == name || sh.Dialect != "posix" && strings.EqualFold(n, name)
+		})
+		if ok && value != "" && at >= 0 {
+			s.Args[i] = append(slices.Clip(s.Args[i]), list.names[at]+"="+value)
+		}
+	}
+}
+
+// wrapperWords returns the words of the wrappers before the program of e, with the split strings
+// of env (-S, --split-string) replaced by the words they hold.
+func wrapperWords(e classify.Effective) []string {
+	if len(e.Wrappers) == 0 {
+		return nil
+	}
+	words := e.Source.Args
+	env := path.Base(e.Source.Program) == "env"
+	for i := 0; i < len(words); i++ {
+		if n := len(words) - len(e.Args) - 1; i == n && words[n] == e.Word {
+			break // the program itself
+		}
+		if !env {
+			env = path.Base(words[i]) == "env"
+			continue
+		}
+		if value, next, ok := splitString(words, i); ok {
+			words = slices.Concat(words[:i], envWords(value), words[next:])
+			i--
+		}
+	}
+	return words[:max(len(words)-len(e.Args)-1, 0)]
+}
+
+// splitString returns the value of env's split-string option at words[i], alone, joined to its
+// value or last in a cluster of short options, and the index of the word after it.
+func splitString(words []string, i int) (value string, next int, ok bool) {
+	w := words[i]
+	if v, joined := strings.CutPrefix(w, "--split-string="); joined {
+		return v, i + 1, true
+	}
+	if w != "--split-string" {
+		// Of env's other short options, those without a value may come before S.
+		rest := strings.TrimLeft(strings.TrimPrefix(w, "-"), "i0v")
+		if !strings.HasPrefix(w, "-") || !strings.HasPrefix(rest, "S") {
+			return "", 0, false
+		}
+		if len(rest) > 1 {
+			return rest[1:], i + 1, true
+		}
+	}
+	if i+1 >= len(words) {
+		return "", 0, false
+	}
+	return words[i+1], i + 2, true
+}
+
+// envWords splits the value of a split string at spaces outside quotes. The classifier has
+// unwrapped the command, so the value holds no escape, variable, comment or open quote.
+func envWords(value string) []string {
+	var out []string
+	var word strings.Builder
+	var quote rune
+	inWord := false
+	for _, r := range value + " " {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote == 0 && (r == '\'' || r == '"'):
+			quote, inWord = r, true
+		case quote == 0 && strings.ContainsRune(" \t\n\v\f\r", r):
+			if inWord {
+				out = append(out, word.String())
+				word.Reset()
+			}
+			inWord = false
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	return out
 }

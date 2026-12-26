@@ -16,7 +16,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
-- No security-relevant change since 0.1.8.
+- `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.
 
 ## [0.1.8] - 2026-12-26
 
