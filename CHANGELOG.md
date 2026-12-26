@@ -23,6 +23,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-605 (rule version 3) no longer reports a bypass flag that only the text of a prompt input such as `prompt` or `custom_instructions` mentions. It now also finds quoted bypass arguments, `codex-args` written as a JSON array, and the short option and configuration key that set `danger-full-access`, in the inputs of an agent action. Its fingerprints change once, so that two different bypasses in one job no longer share one: write the baseline again and renew suppressions that name them.
 - SCN-603 (rule version 2) is medium for an issue-labelling job that passes the model credential of the agent, such as `ANTHROPIC_API_KEY`, in `env`; before, it counted as another secret and the finding was high or critical. Any other secret still counts.
 - `secruna scan`: the table and the Markdown, HTML and PDF reports name the clients Gemini CLI and Windsurf; before, they printed the ids `gemini-cli` and `windsurf`.
+- `secruna report merge` keeps the publish commands of the inventories (`inventory.publish_tooling`) and the `baseline`, `fixed` and `fingerprints` members of `baselined`; before, they were dropped. The members `comparison` and `lock` are still not merged, and `run.flags` now names them (`merged_dropped_members=…`).
 
 ### Security
 
