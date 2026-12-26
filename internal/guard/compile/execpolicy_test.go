@@ -59,7 +59,7 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
 		budget       time.Duration
-		exit         int // the exit status the error must carry; -1: any error
+		exit         int // the exit status the error must carry; -1: the stand-in did not end by itself
 	}{
 		// Only the hanging stand-in gets a short budget: under load a shell may need longer than that to start.
 		// PATH holds only the stand-in, so the script uses shell built-ins only.
@@ -81,6 +81,9 @@ func TestExecPolicyFakeCodex(t *testing.T) {
 			var exit *exec.ExitError
 			if tc.exit > 0 && (!errors.As(err, &exit) || exit.ExitCode() != tc.exit) {
 				t.Fatalf("got %v, want exit status %d of the stand-in", err, tc.exit)
+			}
+			if tc.exit < 0 && errors.As(err, &exit) && exit.Exited() {
+				t.Fatalf("the stand-in ended by itself: %v", err)
 			}
 		})
 	}

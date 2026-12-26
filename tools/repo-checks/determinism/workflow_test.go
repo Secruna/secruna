@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,10 +16,26 @@ import (
 )
 
 // corpusFloor is the number of fixture scopes of the corpus and the rule
-// cases: 335 tree/ (repo), 39 home/ (user) and 12 with both (all). Adding a
+// cases: 555 tree/ (repo), 46 home/ (user) and 12 with both (all). Adding a
 // fixture keeps the job green; removing one needs this floor and the
 // workflows lowered on purpose.
-const corpusFloor = "386"
+const corpusFloor = "613"
+
+// TestCorpusReachesFloor: the fixtures of this tree reach the floor, so that a
+// lost fixture fails here and not only in the workflow.
+func TestCorpusReachesFloor(t *testing.T) {
+	floor, err := strconv.Atoi(corpusFloor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, names, _, err := fixtures("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) < floor {
+		t.Errorf("%d fixture scopes, fewer than the floor of %d", len(names), floor)
+	}
+}
 
 // TestDeterminismSteps: every corpus scan has a fixture floor, every
 // comparison keeps its hash table in the job summary, and the Windows job

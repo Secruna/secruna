@@ -133,9 +133,9 @@ func TestBypassAndHiddenCharacterRules(t *testing.T) {
 func TestSCN703AgentsMD(t *testing.T) {
 	t.Parallel()
 	set, r := builtinRule(t, "SCN-703")
-	i := slices.IndexFunc(r.Tests, func(x rules.Test) bool { return x.Case == "tp-1-tags-and-bidi" })
+	i := slices.IndexFunc(r.Tests, func(x rules.Test) bool { return x.Case == "tp-1-tags" })
 	if i < 0 {
-		t.Fatal("SCN-703 has no golden case tp-1-tags-and-bidi")
+		t.Fatal("SCN-703 has no golden case tp-1-tags")
 	}
 	c, work := ruletest.NewCase(rulesDir, r, r.Tests[i]), t.TempDir()
 	if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {

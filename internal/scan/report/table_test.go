@@ -721,3 +721,76 @@ func TestTableUnreadNamesFiles(t *testing.T) {
 		t.Errorf("more than ten unread files are listed:\n%s", got)
 	}
 }
+
+// TestTableSuppressed: every suppressed finding is listed with its location,
+// expiry and reason (FR-1.11, scan-engine §7.1 item 6), info findings
+// included; the text is sanitised and wrapped.
+func TestTableSuppressed(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, sampleTableResult)
+	entry := func(rule, severity string, loc schema.Location, reason, expires string) schema.Suppressed {
+		return schema.Suppressed{
+			Finding:     schema.Finding{RuleID: rule, Severity: severity, Location: loc},
+			Suppression: schema.Suppression{Rule: rule, Reason: reason, Expires: expires, Source: ".secruna/scan.yaml"},
+		}
+	}
+
+	if got := renderTable(t, res, TableOptions{}); strings.Contains(got, "\nSuppressed\n") {
+		t.Errorf("a result without a suppressed finding has the block:\n%s", got)
+	}
+
+	res.Suppressed = []schema.Suppressed{
+		entry("SCN-701", "critical", schema.Location{Path: ".claude/settings.json", StartLine: 4}, "The hook is reviewed by the team", "2027-06-30"),
+		entry("SCN-708", "info", schema.Location{Path: "evil\x1b[2J\u202e.md"}, "Reviewed\x07 on\x1b[31m Monday", ""),
+	}
+
+	got := renderTable(t, res, TableOptions{Width: 100})
+	want := "\nSuppressed\n" +
+		"          SCN-701  .claude/settings.json:4   expires 2027-06-30\n" +
+		"          Reason: The hook is reviewed by the team\n" +
+		"          SCN-708  evil" + SanitiseTerminal("\x1b[2J\u202e") + ".md   expires never\n" +
+		"          Reason: " + SanitiseTerminal("Reviewed\x07 on\x1b[31m Monday") + "\n\nSummary "
+
+	if !strings.Contains(got, want) {
+		t.Errorf("Suppressed block differs; want\n%s\ngot\n%s", want, got)
+	}
+
+	if strings.ContainsAny(got, "\x1b\x07\u202e") {
+		t.Errorf("a control or bidirectional character reached the table:\n%q", got)
+	}
+
+	res.Suppressed[0].Suppression.Reason = strings.Repeat("reviewed by the team ", 20)
+
+	for i, line := range strings.Split(renderTable(t, res, TableOptions{Width: 60}), "\n") {
+		if n := len([]rune(line)); n > 60 {
+			t.Errorf("line %d has %d characters", i+1, n)
+		}
+	}
+}
+
+// TestTableSuppressedWithoutInventory: a run whose only finding is suppressed
+// lists it even when the inventory is empty.
+func TestTableSuppressedWithoutInventory(t *testing.T) {
+	t.Parallel()
+
+	res, err := Assemble(Input{
+		Tool:  Tool{Version: "0.1.0", RulesVersion: "2026.11", RulesCount: 45},
+		Run:   Run{Scope: "repo", Mode: "local", Complete: true, FailOn: "high"},
+		Units: []Unit{{ID: "github.com/acme/app", Kind: "repository", GitIndex: "read"}},
+		Suppressed: []schema.Suppressed{{
+			Finding:     schema.Finding{RuleID: "SCN-710", Severity: "high", Location: schema.Location{Path: ".secruna/scan.yaml"}},
+			Suppression: schema.Suppression{Rule: "SCN-710", Reason: "The change is reviewed", Source: "config.yaml"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	got := renderTable(t, res, TableOptions{Width: 100})
+	for _, want := range []string{"SCN-710  .secruna/scan.yaml", "Reason: The change is reviewed", "1 suppressed"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+}

@@ -38,6 +38,7 @@ const (
 	maxPolicyEntries  = 256 // entries in one call of Extend
 	maxPolicyPatterns = 64  // patterns in one member of an entry
 	maxPolicyPattern  = 512 // bytes in one pattern (the policy schema's maxLength)
+	maxPolicyGrants   = 256 // distinct (entry, receiving layer) permissions per table
 )
 
 const (
@@ -52,6 +53,7 @@ var (
 	errExtendLayer  = errors.New("classify: the layer is unknown, was extended before, or has more than 256 entries")
 	errPolicyEntry  = errors.New("classify: program, subcommand, args_match, class or tags are missing, unknown or outside the supported patterns")
 	errGrant        = errors.New("classify: a downgrade permission needs an entry id, a known layer and only lower layers to permit")
+	errGrantLimit   = errors.New("classify: downgrade permissions exceed the limit of 256")
 )
 
 // PolicyEntry is one entry of a policy's classify list
@@ -108,10 +110,16 @@ func (t *Table) Clone() *Table {
 }
 
 // policyRows returns the rows that Extend and AllowDowngrade appended: the
-// rows at the end of Programs that are not registered by name.
+// rows at the end of Programs that are not registered by name and carry the
+// name prefix of a policy or a permission row. Any other row ends the run, so
+// a row of the table is never taken for a policy row.
 func (t *Table) policyRows() []*progRow {
 	i := len(t.Programs)
-	for i > 0 && t.byName[t.Programs[i-1].Program] != t.Programs[i-1] {
+	for i > 0 {
+		p := t.Programs[i-1]
+		if t.byName[p.Program] == p || !strings.HasPrefix(p.Program, policyRowPrefix) && !strings.HasPrefix(p.Program, grantRowPrefix) {
+			break
+		}
 		i--
 	}
 	return t.Programs[i:]
@@ -170,17 +178,38 @@ func (t *Table) Extend(entries []PolicyEntry, layer string) error {
 // allow_classify_downgrade). Every layer of by must be lower than from;
 // otherwise nothing is recorded and the result is an error. The id is not
 // checked against the table: a permission for an id that no built-in entry
-// has permits nothing.
+// has permits nothing. At most 256 receiving layers may be supplied per
+// call and at most 256 distinct (entry, receiving layer) permissions may
+// be stored per table. Repeated permissions are idempotent, even at capacity;
+// a call exceeding either limit records nothing.
 func (t *Table) AllowDowngrade(from, entry string, by ...string) error {
 	if t.shared() {
 		return errExtendShared
+	}
+	if len(by) > maxPolicyGrants {
+		return errGrantLimit
 	}
 	rank := policyLayerRank(from)
 	if rank < 0 || entry == "" || len(entry) > maxPolicyPattern || len(by) == 0 ||
 		slices.ContainsFunc(by, func(l string) bool { return policyLayerRank(l) <= rank }) {
 		return errGrant
 	}
+	count := 0
+	for _, p := range t.policyRows() {
+		if strings.HasPrefix(p.Program, grantRowPrefix) {
+			count++
+		}
+	}
+	var pending []string
 	for _, l := range by {
+		if !slices.Contains(pending, l) && !t.DowngradeAllowed(entry, l) {
+			pending = append(pending, l)
+		}
+	}
+	if count+len(pending) > maxPolicyGrants {
+		return errGrantLimit
+	}
+	for _, l := range pending {
 		row := &progRow{Program: grantRowPrefix + l, Entries: []*entryRow{{ID: entry, When: &when{}}}}
 		row.base = row
 		t.Programs = append(t.Programs, row)
@@ -286,7 +315,8 @@ func (t *Table) MatchPolicy(program string, args []string) EntryMatch {
 				m.Rule = rejectedPrefix + e.ID
 				return m
 			}
-			m.Rule, m.Class = e.ID, e.Class
+			// Clip: an append never writes into storage another verdict shares.
+			m.Rule, m.Class, m.Tags = e.ID, e.Class, slices.Clip(m.Tags)
 			for _, tag := range e.Tags {
 				if !slices.Contains(m.Tags, tag) {
 					m.Tags = append(m.Tags, tag)
@@ -326,8 +356,10 @@ func (t *Table) policyBuiltinFloor(program string, args []string, m EntryMatch, 
 // The check compares programs and sub-command patterns only. It ignores the
 // conditions (when) of the built-in entry, the args_match of e and the
 // order of the built-in entries, so it can name an entry that no command
-// line of e reaches; it does not miss a built-in entry. A class that a
-// raise rule or a detector of §6.6 gives, not an entry, is not seen.
+// line of e reaches. It enumerates declared publish/outbound entries and
+// defaults, not runtime verdicts: classes produced by raise rules or
+// detectors of §6.6 are outside this check. Callers must retain the runtime
+// downgrade check in MatchPolicy even when Overlaps returns no rows.
 func (t *Table) Overlaps(e PolicyEntry) ([]Overlap, error) {
 	row, err := compilePolicyEntry(&e, "")
 	if err != nil {

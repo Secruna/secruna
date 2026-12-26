@@ -177,11 +177,12 @@ func (v *validator) layer() {
 		}
 
 		if (l.Layer == LayerUser || l.Layer == LayerRepo) && x.then.Decision != DecisionBlocked && v.touchesGuard(x.when) {
-			v.report(CodeRelaxFinal, x.at+"/then", clean(x.id)+" relaxes a final rule (builtin/guard-files-write): self-protection cannot be relaxed")
+			v.report(CodeRelaxFinal, x.at+"/then", clean(x.id)+" can allow writes to the guard scope"+v.guardRule()+": self-protection cannot be relaxed")
 		}
 	}
 
 	v.registry(d)
+	v.registryRelaxed(d)
 	v.sets(d)
 	v.time(d.Time)
 	v.classify(l)
@@ -564,6 +565,27 @@ func (v *validator) touchesGuard(w *When) bool {
 	return scopes(w.PathIn) && scopes(w.PathAnyIn) && (len(w.PathGlob) == 0 || slices.ContainsFunc(w.PathGlob, globReachesGuard))
 }
 
+// guardRule names, for the self-protection message, the final rule of the built-in layer that
+// blocks file writes into the scope guard. It is "" when the documents hold none, as when a
+// policy is validated without the built-in layer: the message then names no rule.
+func (v *validator) guardRule() string {
+	for _, l := range v.e.Layers {
+		if l.Layer != LayerBuiltin {
+			continue
+		}
+
+		for _, r := range l.Doc.Rules {
+			if r.Final && r.Then.Decision == DecisionBlocked && r.When.PathOp != "read" &&
+				(len(r.When.Kind) == 0 || slices.Contains(r.When.Kind, "file_write")) &&
+				slices.Contains(r.When.PathAnyIn, action.ScopeGuard) {
+				return ", which " + clean(l.Qualifier+r.ID) + " blocks"
+			}
+		}
+	}
+
+	return ""
+}
+
 // scopeReachesGuard reports whether the scope name can hold a member of the protected set: the
 // built-in scopes guard, home and workspace do; temp and secrets do not; a custom scope does
 // when one of its globs does in any layer; an unknown name does (fail closed).
@@ -653,14 +675,11 @@ func globReachesGuard(glob string) bool {
 	return false
 }
 
-// registry checks the decisions of the registry of d (POL-E015, POL-E041, POL-E042) and the
-// rules of d that relax a tool that the registry of d blocks (POL-E040).
+// registry checks the decisions of the registry of d (POL-E015, POL-E041, POL-E042).
 func (v *validator) registry(d *Document) {
 	if d.MCP == nil {
 		return
 	}
-
-	list := lintEntries(d)
 
 	for _, name := range slices.Sorted(maps.Keys(d.MCP.Servers)) {
 		s, at := d.MCP.Servers[name], "/mcp/servers/"+token(name)
@@ -672,9 +691,38 @@ func (v *validator) registry(d *Document) {
 			t := s.Tools[tool]
 			v.then(&t, at+"/tools/"+token(tool))
 		}
+	}
+}
 
-		for _, x := range list {
-			v.relaxesBlocked(x, name, s)
+// registryRelaxed reports the rules of the document of layer v.i that relax a tool that a
+// registry of the same layer blocks (POL-E040). A layer can hold several documents, as the user
+// policy and the user's exceptions do; the overlays of two teams are not one layer here, because
+// neither team sees the document of the other. A tool that two documents block is reported once.
+func (v *validator) registryRelaxed(d *Document) {
+	var (
+		list  = lintEntries(d)
+		own   = v.e.Layers[v.i].Qualifier
+		start = len(v.out)
+	)
+
+	for _, l := range v.e.Layers {
+		if l.Qualifier != own || l.Doc.MCP == nil {
+			continue
+		}
+
+		for _, name := range slices.Sorted(maps.Keys(l.Doc.MCP.Servers)) {
+			for _, x := range list {
+				v.relaxesBlocked(x, name, l.Doc.MCP.Servers[name])
+			}
+		}
+	}
+
+	found := slices.Clone(v.out[start:])
+	v.out = v.out[:start]
+
+	for _, diag := range found {
+		if !slices.Contains(v.out[start:], diag) {
+			v.out = append(v.out, diag)
 		}
 	}
 }

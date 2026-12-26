@@ -1,0 +1,14 @@
+SEC-7: non-test code of pkg/sign reaches a package of the module that imports os, through another package that does
+not, so an environment variable could change the key set. pkg/fixtures also imports os, but only a test uses it.
+-- pkg/sign/sign.go --
+package sign
+import _ "github.com/secruna/secruna/pkg/settings"
+func FeedRoot() string { return `{"schema":"secruna.keyset/v1","keys":[{"kid":"secruna-feed-root-2026a"}]}` }
+-- pkg/sign/sign_test.go --
+package sign; import ("testing"; _ "github.com/secruna/secruna/pkg/fixtures"); func TestSign(*testing.T) {}
+-- pkg/settings/settings.go --
+package settings; import _ "github.com/secruna/secruna/pkg/environment"
+-- pkg/environment/environment.go --
+package environment; import _ "os"
+-- pkg/fixtures/fixtures.go --
+package fixtures; import _ "os"

@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/secruna/secruna/pkg/schema"
@@ -32,12 +34,30 @@ const maxUnitMap = 1000
 // entry but is now more severe than recorded; it is reported, not baselined.
 const NoteSeverityIncreased = "severity increased since baseline"
 
-// codeBaselineInvalid is the diagnostic code of a refused baseline file.
+// codeBaselineInvalid is the diagnostic code of a refused baseline file. It
+// has the meaning for --baseline that config_invalid has for the scan
+// configuration: class error, exit code 2, refused at load. It is a code of
+// its own so that the code says which input to repair. It is printed on
+// standard error and never written into a result, because a refused baseline
+// ends the run before the result is written; so parse.Codes does not list it.
 const codeBaselineInvalid = "baseline_invalid"
 
 // ErrTooLarge is returned by Encode for a baseline that Read would refuse
 // because it is larger than MaxFileBytes.
 var ErrTooLarge = errors.New("baseline: the written baseline is too large to be read again")
+
+// ErrVersion is returned by Encode for a tool or rules version that a scan
+// result could not carry.
+var ErrVersion = errors.New("baseline: the tool version or the rules version is not a valid version")
+
+// versionPatterns returns the patterns of tool.version and tool.rules_version
+// in the scan result schema. The baseline schema takes any string there, so
+// Encode checks them; Read does not, because the versions of a baseline do not
+// affect matching.
+var versionPatterns = sync.OnceValues(func() (*regexp.Regexp, *regexp.Regexp) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`),
+		regexp.MustCompile(`^[0-9]{4}\.[0-9]{2}(\.[0-9]+)?$`)
+})
 
 // ErrUnitMap is returned by ParseUnitMap for a malformed OLD=NEW pair.
 var ErrUnitMap = errors.New("baseline: --baseline-unit-map takes unique OLD=NEW pairs with both sides non-empty")
@@ -95,9 +115,15 @@ func (e *FileError) ExitCode() int { return 2 }
 // Encode writes the reported findings (after suppressions) as a baseline:
 // entries sorted by unit and fingerprint, two-space indentation, final
 // newline. The result is validated against the schema; a finding the
-// schema refuses fails the whole file, and so does a result larger than
-// MaxFileBytes (ErrTooLarge).
+// schema refuses fails the whole file, and so do a version that a scan
+// result could not carry (ErrVersion) and a result larger than MaxFileBytes
+// (ErrTooLarge).
 func Encode(findings []schema.Finding, m Meta) ([]byte, error) {
+	toolVersion, rulesVersion := versionPatterns()
+	if !toolVersion.MatchString(m.ToolVersion) || !rulesVersion.MatchString(m.RulesVersion) {
+		return nil, ErrVersion
+	}
+
 	f := File{Schema: SchemaV1, ToolVersion: m.ToolVersion, RulesVersion: m.RulesVersion, Entries: []Record{}}
 	if !m.CreatedAt.IsZero() {
 		f.CreatedAt = m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000Z")

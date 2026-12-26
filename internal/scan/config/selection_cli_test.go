@@ -19,6 +19,39 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
+// statusRule is a custom rule of the given status that matches the MCP server
+// of the test repository.
+func statusRule(status string) string {
+	return `schema: secruna.rule/v1
+id: ACME-001
+version: 1
+status: ` + status + `
+title: Acme MCP server configured
+target: mcp
+priority: should
+release: custom
+asi: [ASI04]
+confidence: high
+severity:
+  default: medium
+description:
+  checks: "MCP servers named acme."
+  rationale: "The server belongs in the managed configuration."
+  false_positives: "Another server with this name."
+remediation: "Remove the server from the repository configuration."
+references:
+  - { title: "MCP server configuration", url: "https://example.com/mcp", kind: vendor }
+match:
+  subject: { kind: mcp_server }
+  where: { path: /name, equals: acme }
+report:
+  message: "MCP server {{server}} is configured."
+  location: subject
+  evidence:
+    server: { from: "path:/name", upload: true }
+`
+}
+
 // TestSelectionCLI exercises scan-engine §4.12 through the real binary.
 // These are integration tests: the subprocess has an isolated home, fixed
 // run date and deterministic output, and only scans files made by the test.
@@ -41,6 +74,9 @@ func TestSelectionCLI(t *testing.T) {
 		skipped      string
 		code         int
 		invalid      bool
+		rule         string // status of the custom rule ACME-001; "" for none
+		stderr       string // text stderr must hold
+		silent       bool   // stderr must be empty
 	}{
 		{name: "control has medium and critical findings", findings: []string{"SCN-601:critical", "SCN-504:medium"}, code: 1},
 		{name: "rule SCN-6 glob", args: []string{"--rule", "SCN-6*"}, findings: []string{"SCN-601:critical"}, code: 1},
@@ -49,6 +85,11 @@ func TestSelectionCLI(t *testing.T) {
 		{name: "ignore repository exclusions", config: "rules: {exclude: ['*']}\n", args: []string{"--ignore-repo-config"}, findings: []string{"SCN-601:critical", "SCN-504:medium"}, code: 1},
 		{name: "unknown key exits 2 with pointer", config: "rules: {unexpected: true}\n", code: 2, invalid: true},
 		{name: "high hides one medium", args: []string{"--min-severity", "high"}, findings: []string{"SCN-601:critical"}, hidden: 1, code: 1},
+		{name: "deprecated rule runs with a warning", rule: "deprecated", args: []string{"--rule", "ACME-*"}, findings: []string{"ACME-001:medium"}, stderr: "warning: rule ACME-001 is deprecated"},
+		{name: "quiet drops the deprecated warning", rule: "deprecated", args: []string{"--rule", "ACME-*", "--quiet"}, findings: []string{"ACME-001:medium"}, silent: true},
+		{name: "skipped deprecated rule gives no warning", rule: "deprecated", args: []string{"--rule", "ACME-*", "--skip-rule", "ACME-001"}, findings: []string{}, skipped: "ACME-001", silent: true},
+		{name: "experimental rule is left out", rule: "experimental", findings: []string{"SCN-601:critical", "SCN-504:medium"}, code: 1},
+		{name: "experimental rule runs with the flag", rule: "experimental", args: []string{"--rule", "ACME-*", "--experimental"}, findings: []string{"ACME-001:medium"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -58,6 +99,9 @@ func TestSelectionCLI(t *testing.T) {
 			writeSelectionFile(t, repo, ".github/workflows/audit.yml", "on: issue_comment\njobs:\n  audit:\n    permissions: {contents: write}\n    steps:\n      - run: claude -p audit\n")
 			if tc.config != "" {
 				writeSelectionFile(t, repo, ".secruna/scan.yaml", "schema: secruna.scan-config/v1\n"+tc.config)
+			}
+			if tc.rule != "" {
+				writeSelectionFile(t, repo, ".secruna/rules/ACME-001.yaml", statusRule(tc.rule))
 			}
 			args := append([]string{"scan", repo, "--scope", "repo", "--output", "json", "--deterministic", "--today", "2026-11-20"}, tc.args...)
 			cmd := exec.CommandContext(t.Context(), bin, args...)
@@ -75,6 +119,9 @@ func TestSelectionCLI(t *testing.T) {
 			}
 			if code != tc.code {
 				t.Fatalf("exit = %d, want %d; stderr: %s", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.stderr) || (tc.silent && stderr.Len() != 0) {
+				t.Errorf("stderr = %q, want %q (silent %t)", stderr.String(), tc.stderr, tc.silent)
 			}
 			if tc.invalid {
 				if stdout.Len() != 0 || !strings.Contains(stderr.String(), "config_invalid") || !strings.Contains(stderr.String(), "/rules/unexpected") {

@@ -98,16 +98,21 @@ esac
 secruna "${args[@]}" ${extra[@]+"${extra[@]}"} -- "${paths[@]}"
 code=$?
 
-# Job summary: at most 1,000,000 bytes, cut at the last line boundary before the limit.
-limit=1000000
+# Job summary: at most 1,000,000 bytes, cut at the last line boundary before the limit. Content that
+# the file already holds stays and counts; the report starts on a line of its own.
+limit=1000000 used=0
+if [[ -s $GITHUB_STEP_SUMMARY ]]; then
+	[[ -z $(tail -c 1 "$GITHUB_STEP_SUMMARY") ]] || printf '\n' >>"$GITHUB_STEP_SUMMARY"
+	used=$(wc -c <"$GITHUB_STEP_SUMMARY" | tr -d ' ')
+fi
 if [[ -f $md ]]; then
 	size=$(wc -c <"$md" | tr -d ' ')
-	if [[ $size -le $limit ]]; then
+	if [[ $((used + size)) -le $limit ]]; then
 		cat "$md" >>"$GITHUB_STEP_SUMMARY"
 	else
 		pointer="_The report has ${size} bytes and is cut here; the full report is ${md} (output markdown-file); upload it with actions/upload-artifact to keep it._"
-		keep=$((limit - $(printf '%s' "$pointer" | wc -c) - 2))
-		head -c "$keep" "$md" | LC_ALL=C awk 'NR > 1 { print prev } { prev = $0 }' >>"$GITHUB_STEP_SUMMARY"
+		keep=$((limit - used - $(printf '%s' "$pointer" | wc -c) - 2))
+		[[ $keep -le 0 ]] || head -c "$keep" "$md" | LC_ALL=C awk 'NR > 1 { print prev } { prev = $0 }' >>"$GITHUB_STEP_SUMMARY"
 		printf '\n%s\n' "$pointer" >>"$GITHUB_STEP_SUMMARY"
 	fi
 else

@@ -211,6 +211,32 @@ func TestAzureJobIdentity(t *testing.T) {
 	}
 }
 
+// The message of a finding names the job that runs the agent, not another job
+// of the file.
+func TestAzureMessageNamesJob(t *testing.T) {
+	const source = "jobs:\n- job: build\n  steps:\n  - script: make\n- job: audit\n  container: acme/agent:1\n  steps:\n  - script: claude -p audit --dangerously-skip-permissions\n"
+	for _, tc := range []struct{ id, want string }{
+		{"SCN-635", "Agent permission bypass in job audit of azure-pipelines.yml."},
+		{"SCN-636", "Mutable image reference in job audit of azure-pipelines.yml. Repository commit ref support and defaults are UNVERIFIED."},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			p := circleAgentPlan(t, tc.id)
+			in := azureAgentInput(t, source)
+			res := p.EvaluateContext(t.Context(), rules.Unit{ID: in.Unit, Nodes: in.Nodes.Nodes()}, rules.Env{})
+			if len(res.Hits) != 1 {
+				t.Fatal(res)
+			}
+			got, err := p.Message(p.Fields(rules.Group{Hits: res.Hits}, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
 func TestAzureTokenOrdering(t *testing.T) {
 	for _, tc := range []struct {
 		steps          string

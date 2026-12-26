@@ -36,6 +36,7 @@ jobs:
           mkdir -p secruna-reports
           work=$(mktemp -d "${TMPDIR:-/tmp}/secruna.XXXXXX")
           trap 'rm -rf "$work"' 0
+          baseline=.secruna/baseline.json
           set --
           if [ "${BUILD_REASON:-}" = PullRequest ]; then
             source=${BUILD_SOURCEVERSION:-}
@@ -47,8 +48,10 @@ jobs:
             git rev-parse --verify -q "$source^2" >/dev/null ||
               { echo 'PR source version is not a merge commit' >&2; exit 2; }
             base=$(git rev-parse --verify "$source^1") || exit 2
-            secruna-pr-base "$base" "$work/base" .secruna/baseline.json || exit 2
+            secruna-pr-base "$base" "$work/base" "$baseline" || exit 2
             set -- --pr-base-dir "$work/base"
+          elif [ -e "$baseline" ]; then
+            set -- --baseline "$baseline"
           fi
           secruna scan . --scope repo "$@" --output md=secruna-reports/scan.md \
             --output json=secruna-reports/scan.json --output sarif=secruna-reports/scan.sarif

@@ -131,54 +131,91 @@ func (s PauseStore) Active(ctx context.Context) (Pause, bool, error) {
 	if err != nil || !ok {
 		return Pause{}, false, err
 	}
-	now := s.Now()
-	if now.Before(p.StartedAt) {
-		return Pause{}, false, ErrPauseStore
+	inForce, err := p.inForce(s.Now())
+	if err != nil {
+		return Pause{}, false, err
 	}
-	if now.Before(p.Until) {
+	if inForce {
 		return p, true, nil
 	}
 	if s.Log == nil {
 		return Pause{}, false, nil
 	}
-	return Pause{}, false, s.finish(ctx, p, p.Until, EndedByExpiry)
+	_, err = s.finish(ctx, p, p.Until, EndedByExpiry)
+	return Pause{}, false, err
 }
 
-// finish serialises completion across processes and rechecks the pause under the lock.
-// A reader of an already-ended pause logs nothing; an observed replacement is refused.
-func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy string) error {
-	if s.Log == nil {
-		return ErrPauseStore
+// inForce reports whether p applies at now; a pause that starts in the future is an error.
+func (p Pause) inForce(now time.Time) (bool, error) {
+	if now.Before(p.StartedAt) {
+		return false, ErrPauseStore
 	}
+	return now.Before(p.Until), nil
+}
+
+// lock serialises the changes of the pause files across processes. The caller releases it.
+func (s PauseStore) lock(ctx context.Context) (*fslock.Lock, error) {
 	lock, err := fslock.Acquire(ctx, s.path("pause.lock"), fslock.Options{})
 	if err != nil {
-		return ErrPauseStore
+		return nil, ErrPauseStore
+	}
+	return lock, nil
+}
+
+// finish ends p after a recheck under the lock; true when this call ended it.
+// A reader of an already-ended pause logs nothing; an observed replacement is refused.
+func (s PauseStore) finish(ctx context.Context, p Pause, at time.Time, endedBy string) (bool, error) {
+	if s.Log == nil {
+		return false, ErrPauseStore
+	}
+	lock, err := s.lock(ctx)
+	if err != nil {
+		return false, err
 	}
 	defer func() { _ = lock.Release() }()
 	current, present, err := s.read(ctx)
 	if err != nil || !present {
-		return err
+		return false, err
 	}
 	if !current.StartedAt.Equal(p.StartedAt) || !current.Until.Equal(p.Until) || current.Reason != p.Reason {
-		return ErrPauseStore
+		return false, ErrPauseStore
+	}
+	return s.finishLocked(ctx, p, at, endedBy)
+}
+
+// finishLocked records the end of p for the cooldown, deletes the pause and logs guard.resumed.
+// When the end cannot be recorded, an expired pause (not in force) keeps its file, so that a
+// later process records and logs its end; a pause ended by command is deleted and logged all the
+// same, because the person asked for enforcement, and the error is returned.
+func (s PauseStore) finishLocked(ctx context.Context, p Pause, at time.Time, endedBy string) (bool, error) {
+	data, err := json.Marshal(pauseEnded{EndedAt: at.UTC()})
+	if err != nil {
+		return false, ErrPauseStore
+	}
+	recordErr := atomicWrite(ctx, s.path("pause-ended.json"), data)
+	if recordErr != nil && endedBy == EndedByExpiry {
+		return false, ErrPauseStore
 	}
 	if err := os.Remove(s.path("pause.json")); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return ErrPauseStore
+		return false, ErrPauseStore
 	}
-	data, _ := json.Marshal(pauseEnded{EndedAt: at.UTC()})
-	if err := atomicWrite(ctx, s.path("pause-ended.json"), data); err != nil {
-		return ErrPauseStore
+	if err := s.Log(ctx, EventResumed, p, endedBy); err != nil {
+		return true, err
 	}
-	return s.Log(ctx, EventResumed, p, endedBy)
+	if recordErr != nil {
+		return true, ErrPauseStore
+	}
+	return true, nil
 }
 
 // Start logs guard.paused for a pause of d with reason (redacted) after the checks of §12.4
 // items 1 and 2, and only then writes it, so an interrupted Start leaves at most an event
 // without a pause, never a pause without its event. A pause that cannot be logged is not
-// written; one that cannot be written after its event is not in force (fail closed).
+// written; one that cannot be written after its event is not in force (fail closed). The checks,
+// the event and the write are one step under the lock: of two concurrent calls one succeeds.
 func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, set PauseSettings) (Pause, error) {
 	trimmed := strings.TrimSpace(reason)
 	if d < MinPause || d > MaxPause || trimmed == "" || utf8.RuneCountInString(reason) > MaxPauseReason ||
@@ -191,13 +228,30 @@ func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, s
 	if s.Log == nil {
 		return Pause{}, ErrPauseStore
 	}
-	switch _, ok, err := s.Active(ctx); {
-	case err != nil:
+	if os.MkdirAll(s.path(""), 0o700) != nil {
+		return Pause{}, ErrPauseStore
+	}
+	lock, err := s.lock(ctx)
+	if err != nil {
 		return Pause{}, err
-	case ok:
-		return Pause{}, ErrPauseActive
+	}
+	defer func() { _ = lock.Release() }()
+	last, present, err := s.read(ctx)
+	if err != nil {
+		return Pause{}, err
 	}
 	now := s.Now().UTC()
+	if present {
+		switch inForce, err := last.inForce(now); {
+		case err != nil:
+			return Pause{}, err
+		case inForce:
+			return Pause{}, ErrPauseActive
+		}
+		if _, err := s.finishLocked(ctx, last, last.Until, EndedByExpiry); err != nil {
+			return Pause{}, err
+		}
+	}
 	if set.PauseCooldown {
 		data, ok, err := readBounded(ctx, s.path("pause-ended.json"), 4096)
 		var ended pauseEnded
@@ -213,9 +267,6 @@ func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, s
 	if err != nil {
 		return Pause{}, ErrPauseStore
 	}
-	if os.MkdirAll(s.path(""), 0o700) != nil {
-		return Pause{}, ErrPauseStore
-	}
 	if err := s.Log(ctx, EventPaused, p, ""); err != nil {
 		return Pause{}, err
 	}
@@ -226,11 +277,12 @@ func (s PauseStore) Start(ctx context.Context, d time.Duration, reason string, s
 }
 
 // End ends an active pause: it deletes the file and logs guard.resumed with ended_by: command.
-// False when no pause was active (an expired one is ended by expiry).
+// False when no pause was active (an expired one is ended by expiry). True with an error means
+// that the pause is over but its event or its cooldown record could not be written.
 func (s PauseStore) End(ctx context.Context) (bool, error) {
 	p, ok, err := s.Active(ctx)
 	if err != nil || !ok {
 		return false, err
 	}
-	return true, s.finish(ctx, p, s.Now(), EndedByCommand)
+	return s.finish(ctx, p, s.Now(), EndedByCommand)
 }

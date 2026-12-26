@@ -18,8 +18,9 @@
 //
 // R10: the generated set of the Makefile target generated (G17, ADR 0018) is unchanged after make gen runs in a
 // copy of the work tree outside it. SEC-7 (ADR 0012, ADR 0022): the key sets that a release build embeds
-// under pkg/sign list no key whose key id carries the marker "test", and no non-test code under pkg/sign imports os or
-// syscall, so that no environment variable changes the key set. SEC-19: scan output has one write path,
+// under pkg/sign list no key whose key id carries the marker "test", and neither the non-test code under pkg/sign nor
+// a package of the module that it reaches imports os or syscall, the packages that read the environment; the
+// standard library and third-party modules are not followed. SEC-19: scan output has one write path,
 // so no non-test file under internal/scan/report or internal/scan/sarif writes to a standard stream or a file except
 // internal/scan/report/safewriter.go, which scans the bytes for secrets first. One bypass is recorded debt:
 // WriteJSON in internal/scan/report/json.go still writes without the wrapper, and the rule's ok line

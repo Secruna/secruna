@@ -409,6 +409,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	}
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
+	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	// git_index only for a read index: missing or unreadable stays
 	// git_state_unknown (scan-engine §2.7, §4.15(b)).
 	if idx.State == gitindex.StateRead {
@@ -508,6 +509,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	}
 
 	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
+	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	applyVersions(ru.Nodes, opts.detected)
 
 	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers)
@@ -1166,15 +1168,24 @@ func notAssessedReason(reason string) (string, string) {
 		// The default comes only from gha.default_workflow_permissions or
 		// --github-settings (scan-engine §7 item 3).
 		return "requires_flag", reason
-	case "permissions_unparsed", "local_action_unread", "triggers_unparsed":
+	case "git_index_unavailable", "not_in_repository":
+		return "git_state_unknown", reason
+	case "permissions_unparsed", "local_action_unread", "triggers_unparsed", "ci_image_unparsed",
+		"ci_task_version_unparsed", "non_integer_number":
 		return "input_unparsed", reason
-	case "composite_depth", "expansion_limit":
+	case "composite_depth", "expansion_limit", "input_too_deep", "value_truncated":
 		// A local action nested in a composite, or one beyond the step cap of
-		// a workflow, is not expanded.
+		// a workflow, is not expanded; a value over a size or depth limit is
+		// not kept whole.
 		return "rule_limit_exceeded", reason
-	case "runner_unknown":
-		// A custom label, a runner group or an expression: it parsed, but no
-		// static answer exists.
+	case "runner_unknown", "script_path_unresolved", "symlink_unknown", "not_detected", "codeowners_unavailable",
+		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved",
+		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_secrets_not_in_file",
+		"ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
+		"ci_trigger_trust_unknown", "ci_value_set_at_start":
+		// The input parsed, but the files give no static answer: a custom
+		// runner label, an expression, a setting kept by the CI service or a
+		// reference that is not followed.
 		return "rule_skipped", reason
 	default:
 		return "detector_error", reason
@@ -1313,14 +1324,10 @@ func originOf(n model.Node) Origin {
 
 		kind, _ := n.Root().Get("source_kind")
 		switch s, _ := kind.Str(); s {
-		case "followed_script", "script_line", "profile_line":
-			o.KeyFormat = KeyLine
-			o.Line, _ = command.Str()
-
-			return o
-		case "alias":
-			// The anchor is the whole profile line; command_line is only
-			// the alias body (scan-engine §5.5).
+		case "followed_script", "script_line", "profile_line", "alias":
+			// The anchor is the source line with its secrets replaced;
+			// command_line is redacted as a whole, and only the body of an
+			// alias (scan-engine §5.5).
 			line, _ := n.Root().Get("source_line")
 			o.KeyFormat = KeyLine
 			o.Line, _ = line.Str()

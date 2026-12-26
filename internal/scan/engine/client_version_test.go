@@ -130,6 +130,7 @@ func (r claudeRunner) Run(context.Context, string, []string, []string) ([]byte, 
 // SCN-707 as a parsed version: below fixed_in is one high finding located at
 // the home configuration file, equal to fixed_in is no finding and nothing
 // not assessed. The suffix the program prints is not "version not recognised".
+// With --scope all the repository unit reports its own client node too.
 func TestScanClientVersionUserScope(t *testing.T) {
 	t.Parallel()
 
@@ -171,7 +172,7 @@ func TestScanClientVersionUserScope(t *testing.T) {
 		Client: "claude-code", AdvisoryID: "GHSA-aaaa-bbbb-cccc", FixedIn: "1.0.111", Severity: "high", SourceURL: "https://advisories.example.com/a",
 	}}}
 
-	scan := func(version string) Result {
+	scan := func(version, scope string, repos ...string) Result {
 		t.Helper()
 
 		det := versions.NewDetector(versions.Options{
@@ -180,7 +181,7 @@ func TestScanClientVersionUserScope(t *testing.T) {
 		})
 
 		res, err := Scan(t.Context(), Options{
-			Scope: "user", Rules: run, Feed: feed, DetectVersions: true, Detector: det,
+			Scope: scope, Paths: repos, Rules: run, Feed: feed, DetectVersions: true, Detector: det,
 			User: &UserEnv{Env: env, FS: hostFS{}},
 		})
 		if err != nil {
@@ -190,7 +191,7 @@ func TestScanClientVersionUserScope(t *testing.T) {
 		return res
 	}
 
-	below := scan("1.0.110")
+	below := scan("1.0.110", "user")
 	if len(below.Findings) != 1 || below.Findings[0].RuleID != "SCN-707" || below.Findings[0].Severity != "high" {
 		t.Fatalf("1.0.110: findings %+v, not assessed %+v; want one high SCN-707 finding", below.Findings, below.NotAssessed)
 	}
@@ -199,9 +200,30 @@ func TestScanClientVersionUserScope(t *testing.T) {
 		t.Errorf("1.0.110: location %q, want the home configuration file", got)
 	}
 
-	if fixed := scan("1.0.111"); len(fixed.Findings) != 0 || slices.ContainsFunc(fixed.NotAssessed, func(na schema.NotAssessed) bool {
+	if fixed := scan("1.0.111", "user"); len(fixed.Findings) != 0 || slices.ContainsFunc(fixed.NotAssessed, func(na schema.NotAssessed) bool {
 		return na.RuleID == "SCN-707"
 	}) {
 		t.Errorf("1.0.111: findings %+v, not assessed %+v; want no finding and SCN-707 assessed", fixed.Findings, fixed.NotAssessed)
+	}
+
+	// A client that is also configured in a scanned repository is one finding
+	// in each unit, located at that unit's own file and with its own
+	// fingerprint: neither unit reads as clean because the other reports it.
+	repo := workTree(t)
+	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".claude", "settings.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	both := scan("1.0.110", "all", repo).Findings
+	if len(both) != 2 || both[0].Unit == both[1].Unit || both[0].Fingerprint == both[1].Fingerprint {
+		t.Fatalf("--scope all: findings %+v, want one in each unit with its own fingerprint", both)
+	}
+	at := []string{both[0].Location.Path, both[1].Location.Path}
+	slices.Sort(at)
+	if !slices.Equal(at, []string{".claude/settings.json", "~/.claude/settings.json"}) {
+		t.Errorf("--scope all: locations %q, want the file of each unit", at)
 	}
 }

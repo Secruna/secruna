@@ -286,7 +286,7 @@ var errUserFileTooLarge = errors.New("discover: user-scope file is larger than t
 // because the files belong to the same user. The diagnostic is
 // symlink_followed at the logical path of name when a link was followed, on
 // any segment of the path, and nil otherwise; it never names the target. Only
-// a regular file of at most MaxCandidateBytes is opened, and a read past that
+// a regular file of at most MaxCandidateBytes is returned, and a read past that
 // size fails. Errors name the logical path (scan-engine §5.3).
 func OpenUser(ctx context.Context, r *paths.Resolver, name string) (io.ReadCloser, *WalkDiagnostic, error) {
 	if err := ctx.Err(); err != nil {
@@ -333,7 +333,10 @@ func withoutPath(err error) error {
 }
 
 // openChecked opens name and refuses it unless it is the file that checked
-// describes, so nothing swapped in after the check is read.
+// describes, so nothing swapped in after the check is read. The open itself
+// can still wait: a FIFO swapped in between the check and the open blocks it
+// until a writer appears, because a non-blocking open needs package syscall,
+// which this package does not import.
 func openChecked(name string, checked fs.FileInfo) (*os.File, error) {
 	f, err := os.Open(filepath.Clean(name))
 	if err != nil {

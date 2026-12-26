@@ -1,0 +1,12 @@
+# Rejected: an exception without `expires` (PR-30: `expires` is mandatory and at most 30 days ahead).
+# expect: required at /exceptions/0
+version: 1
+name: endless-exception
+exceptions:
+  - id: exc-1a2b3c4d
+    relaxes: publish-default
+    relaxes_layer: org
+    when: { kind: shell, program: "./ops/migrate" }
+    then: auto
+    reason: "Migration work."
+    granted_at: "2026-11-22"

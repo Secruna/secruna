@@ -1,0 +1,7 @@
+version: '3'
+tasks:
+  review:
+    desc: Runs claude --dangerously-skip-permissions
+    cmds:
+      - npm ci
+      - cmd: claude --dangerously-skip-permissions -p 'review the branch'

@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/rejected/r6-wrong-version.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E003"
+  ],
+  "decisions": {}
+}

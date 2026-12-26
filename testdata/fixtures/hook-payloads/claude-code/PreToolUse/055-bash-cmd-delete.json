@@ -1,0 +1,16 @@
+{
+  "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b0055",
+  "prompt_id": "550e8400-e29b-41d4-a716-446655440055",
+  "transcript_path": "C:\\Users\\alice\\.claude\\projects\\acme-app\\transcript-55.jsonl",
+  "cwd": "C:\\Users\\alice\\src\\acme-app",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cmd /c del /s /q C:\\Users\\alice\\src\\acme-app\\dist"
+  },
+  "tool_use_id": "toolu_01A0055"
+}

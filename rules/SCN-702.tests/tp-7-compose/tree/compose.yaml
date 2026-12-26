@@ -1,0 +1,12 @@
+services:
+  web:
+    image: node:22-slim
+    command: npm start
+  agent:
+    image: node:22-slim
+    # command: gemini --yolo
+    command: claude --dangerously-skip-permissions -p 'review the diff'
+  nightly:
+    image: node:22-slim
+    entrypoint: ["codex"]
+    command: ["--sandbox", "danger-full-access", "exec", "review"]

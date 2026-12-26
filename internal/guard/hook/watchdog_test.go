@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -292,23 +295,109 @@ func TestLocalDeadline(t *testing.T) {
 	}
 }
 
+// helperReport is the file a helper process reports to, in its working directory. A
+// file and not an inherited descriptor: exec.Cmd.ExtraFiles is not supported on Windows.
+const helperReport = "report"
+
+// helperProcess returns the command that runs one helper test of this binary in a
+// child process with its own working directory, and the path of its report.
+func helperProcess(ctx context.Context, t *testing.T, helper, arg string) (cmd *exec.Cmd, report string) {
+	t.Helper()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("path of the test binary: %v", err)
+	}
+	cmd = exec.CommandContext(ctx, self, "-test.run=^"+helper+"$", "--", arg)
+	cmd.Dir = t.TempDir()
+
+	return cmd, filepath.Join(cmd.Dir, helperReport)
+}
+
+// writeReport writes the report of a helper process.
+func writeReport(values ...any) {
+	_ = os.WriteFile(helperReport, []byte(fmt.Sprintln(values...)), 0o600)
+}
+
+// readReport reads the values of a helper process that has ended.
+func readReport(path string, values ...any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Sscan(string(raw), values...)
+
+	return err
+}
+
+const (
+	limitsHelperArg = "secruna-runtime-limits-helper"
+
+	// The values of guard-runtime §2.1 rule 4, written out so that a changed constant fails too.
+	wantMemoryLimit = 32 << 20
+	wantGCPercent   = 400
+)
+
+// TestMainSetsTheRuntimeLimitsAtEntry: Main sets the soft memory limit and the GC
+// percent of guard-runtime §2.1 rule 4 before the pipeline reads its input. The
+// child reads both through runtime/metrics, which changes neither, and reports
+// them only once they hold; a Main that sets neither ends through the watchdog
+// without a report.
+func TestMainSetsTheRuntimeLimitsAtEntry(t *testing.T) {
+	t.Parallel()
+
+	// stdin stays open, so the pipeline cannot answer before the report.
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close() }()
+	defer func() { _ = writer.Close() }()
+
+	cmd, report := helperProcess(t.Context(), t, "TestRuntimeLimitsHelper", limitsHelperArg)
+	// The defaults of the child, so that only Main can change them.
+	cmd.Env = append(cmd.Environ(), "GOGC=100", "GOMEMLIMIT=off")
+	cmd.Stdin = input
+	runErr := cmd.Run()
+
+	var limit, percent uint64
+	if err := readReport(report, &limit, &percent); err != nil {
+		t.Fatalf("no report of the runtime limits from the child (%v): %v (Main did not set them)", runErr, err)
+	}
+	if limit != wantMemoryLimit || percent != wantGCPercent {
+		t.Errorf("runtime limits after entry = (%d bytes, GOGC %d), want (%d bytes, GOGC %d)", limit, percent, wantMemoryLimit, wantGCPercent)
+	}
+}
+
+// TestRuntimeLimitsHelper is the child process of the test above and does
+// nothing in an ordinary run.
+func TestRuntimeLimitsHelper(t *testing.T) {
+	if !slices.Contains(os.Args, limitsHelperArg) {
+		return
+	}
+
+	go func() {
+		samples := []metrics.Sample{{Name: "/gc/gomemlimit:bytes"}, {Name: "/gc/gogc:percent"}}
+		for {
+			metrics.Read(samples)
+			if samples[0].Value.Uint64() == wantMemoryLimit && samples[1].Value.Uint64() == wantGCPercent {
+				writeReport(samples[0].Value.Uint64(), samples[1].Value.Uint64())
+				os.Exit(0)
+			}
+			runtime.Gosched()
+		}
+	}()
+
+	Main(validArgs(), func(string) string { return "" }, "test")
+	t.Fatal("Main returned instead of exiting")
+}
+
 const stallHelperArg = "secruna-stalled-hook-helper"
 
 // TestProductionMainDeadline exercises the timer wired by Main, rather than
 // supplying run with a timer from the test (guard-runtime §9.1; SEC-22).
 // This is a process integration test; unit tests above use injected channels.
 func TestProductionMainDeadline(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready, readyWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ready.Close() }()
-	defer func() { _ = readyWriter.Close() }()
-
 	// Keep stdin open without sending EOF. The production pipeline blocks in
 	// its first read, so only Main's watchdog can produce the expected answer.
 	input, writer, err := os.Pipe()
@@ -320,29 +409,27 @@ func TestProductionMainDeadline(t *testing.T) {
 
 	// Bound a broken timer or a disconnected deadline channel independently
 	// of the production constant. Cancellation is a test failure, never a pass.
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	// It includes the start of the child, so it is wide; the 2.1 s bound below
+	// starts at the entry into Main.
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, self, "-test.run=^TestProductionMainHelper$", "--", "secruna-production-main-helper")
-	cmd.ExtraFiles = []*os.File{readyWriter}
+	cmd, report := helperProcess(ctx, t, "TestProductionMainHelper", "secruna-production-main-helper")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, &stdout, &stderr
 	spawn := time.Now()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	_ = readyWriter.Close()
+	err = cmd.Run()
+	exited := time.Now()
 	// The child reports entry into Main after Go's package initializers and
 	// the test runner. Preserve the separate spawn-to-exit measurement too.
 	var entry int64
-	_, readyErr := fmt.Fscan(ready, &entry)
-	err = cmd.Wait()
-	elapsed := time.Since(time.Unix(0, entry))
-	wall := time.Since(spawn)
+	readyErr := readReport(report, &entry)
+	elapsed := exited.Sub(time.Unix(0, entry))
+	wall := exited.Sub(spawn)
 	if readyErr != nil {
 		t.Fatalf("reading Main entry timestamp: %v", readyErr)
 	}
 	if ctx.Err() != nil {
-		t.Fatalf("production hook did not exit before the independent 3s safety timeout: %v", err)
+		t.Fatalf("production hook did not exit before the independent 6s safety timeout: %v", err)
 	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != exitFailClosed {
@@ -364,9 +451,7 @@ func TestProductionMainHelper(t *testing.T) {
 	if !slices.Contains(os.Args, "secruna-production-main-helper") {
 		return
 	}
-	ready := os.NewFile(3, "main-entry")
-	_, _ = fmt.Fprintln(ready, time.Now().UnixNano())
-	_ = ready.Close()
+	writeReport(time.Now().UnixNano())
 	Main(validArgs(), func(string) string { return "" }, "test")
 	t.Fatal("Main returned instead of exiting through the watchdog")
 }
@@ -381,27 +466,14 @@ func TestProductionMainHelper(t *testing.T) {
 // that the 100 ms margin is not shared with the go list and go build runs of
 // the structure tests.
 func TestStalledHookProcessAnswersOnceWithinTheDeadline(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatalf("path of the test binary: %v", err)
-	}
-
-	cmd := exec.CommandContext(t.Context(), self, "-test.run=^TestStalledHookHelper$", "--", stallHelperArg)
-	timing, timingWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = timing.Close() }()
-	defer func() { _ = timingWriter.Close() }()
-	cmd.ExtraFiles = []*os.File{timingWriter}
+	cmd, report := helperProcess(t.Context(), t, "TestStalledHookHelper", stallHelperArg)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	start := time.Now()
-	err = cmd.Run()
+	err := cmd.Run()
 	elapsed := time.Since(start)
-	_ = timingWriter.Close()
 
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != exitFailClosed {
@@ -417,7 +489,7 @@ func TestStalledHookProcessAnswersOnceWithinTheDeadline(t *testing.T) {
 	}
 
 	var interval time.Duration
-	if _, err := fmt.Fscan(timing, &interval); err != nil {
+	if err := readReport(report, &interval); err != nil {
 		t.Fatalf("reading the helper's timer-to-exit interval: %v", err)
 	}
 	if interval < LocalDeadline || interval > 2100*time.Millisecond {
@@ -437,13 +509,11 @@ func TestStalledHookHelper(t *testing.T) {
 		return
 	}
 
-	// fd 3 carries timing only, so stderr still contains exactly one answer.
-	timing := os.NewFile(3, "watchdog-timing")
+	// The report file carries the timing, so stderr still contains exactly one answer.
 	start := time.Now()
 	deadline := time.NewTimer(LocalDeadline)
 	out := &output{stdout: os.Stdout, stderr: os.Stderr, exit: func(code int) {
-		_, _ = fmt.Fprintln(timing, int64(time.Since(start)))
-		_ = timing.Close()
+		writeReport(int64(time.Since(start)))
 		os.Exit(code)
 	}}
 

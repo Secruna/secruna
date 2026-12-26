@@ -1,0 +1,18 @@
+# Example 8 - team overlay "docs". The rule docs-read-secrets of the requirements document is deliberately
+# absent: it relaxes a final rule and is rejected at validation (POL-E031); see 08c for the rejected form.
+version: 1
+name: docs-overlay
+applies_to: { teams: [docs], repos: ["github.com/acme/handbook"] }
+
+rules:
+  - id: docs-push-feature-auto
+    relaxes: publish-default           # permitted: the organisation rule is relaxable_by: [team]
+    when: { kind: shell, program: git, subcommand: "push*", args_match_none: ["main", "master", "release/*", "*:main", "*:master", "*:release/*", "--force*", "-f"] }
+    then: auto
+    reason: "Feature-branch pushes in the handbook repository."
+
+tests:
+  - { teams: [docs], repo: "github.com/acme/handbook",     action: { shell: "git push origin fix/typo" }, expect: auto }
+  - { teams: [docs], repo: "github.com/acme/handbook",     action: { shell: "git push origin main" },     expect: { ask: { approvers: leads } } }
+  - { teams: [docs], repo: "github.com/acme/handbook",     action: { read: ".env.example" },              expect: blocked }
+  - { teams: [docs], repo: "github.com/acme/payments-api", action: { shell: "git push origin fix/x" },    expect: ask }

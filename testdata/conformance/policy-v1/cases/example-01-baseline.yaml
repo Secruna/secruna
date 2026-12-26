@@ -1,0 +1,41 @@
+# Example 1 - solo developer baseline. Shipped as `secruna guard init --template baseline`.
+# Credential files and Guard's own files are protected by the built-in layer (builtin/secrets-read,
+# builtin/guard-files-write), and credential-shaped values in tool arguments are asked about by
+# builtin/secrets-in-args (PR-24); the template therefore carries no protect-secrets or
+# secrets-in-arguments rule of its own.
+version: 1
+name: baseline
+mode: observe          # switch to enforce after reading `secruna guard report`
+
+defaults:
+  shell: { read: auto, local: auto, publish: ask, outbound: blocked, unknown: ask }
+  file_read:  { in_workspace: auto, elsewhere: ask }
+  file_write: { in_workspace: auto, elsewhere: ask }
+  net_fetch: ask
+
+mcp:
+  unlisted: ask
+
+rules:
+  - id: no-destructive-outside-workspace
+    when: { kind: shell, tags: [destructive], path_not_in: workspace }
+    then: blocked
+    reason: "Destructive command outside the repository."
+
+  - id: installs-ask
+    when: { kind: shell, tags: [install] }
+    then: ask
+    reason: "Installing software changes what runs on this machine."
+
+tests:
+  - { action: { shell: "git status" },                 expect: auto }
+  - { action: { shell: "pnpm test" },                  expect: auto }
+  - { action: { shell: "git push origin feature/x" },  expect: ask }
+  - { action: { read: "~/.aws/credentials" },          expect: { decision: blocked, rule: builtin/secrets-read } }
+  - { action: { shell: "cat .env | grep KEY" },        expect: blocked }
+  - { action: { shell: "rm -rf ~/old-project" },       expect: blocked }
+  - { action: { shell: "rm -rf dist/" },               expect: auto }
+  - { action: { shell: "brew install jq" },            expect: ask }
+  - { action: { mcp: "linear.create_issue" },          expect: ask }
+  - { action: { read: ".env.example" },                expect: blocked }
+  - { action: { shell: "git push origin feature/x" }, session: unattended, expect: blocked }

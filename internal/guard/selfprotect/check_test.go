@@ -677,6 +677,41 @@ func TestCheckFailsClosed(t *testing.T) {
 	}
 }
 
+// TestCheckWithoutSettingsParser (S3, S4): a check whose Options.Settings is left empty cannot
+// read a JSON or TOML settings file, so it reports that file "unreadable", never "ok", and
+// status exits 1. The same install checked with the parser is clean (the control).
+func TestCheckWithoutSettingsParser(t *testing.T) {
+	t.Parallel()
+	install := func() *fixture {
+		f := newFixture(t)
+		f.installClaude()
+		block := "# >>> secruna (managed by secruna guard apply; do not edit) >>>\n[hooks]\nenabled = true\n# <<< secruna <<<\n"
+		f.install("codex", ".codex/config.toml", "toml", "merge_toml", block,
+			map[string]any{"pointer": "hooks", "kind": "block", "value_sha256": sha([]byte(block)), "prior": "absent"})
+		return f
+	}
+	wantFindings(t, install().check(selfprotect.TriggerStatus))
+
+	f := install()
+	opt := f.options(selfprotect.TriggerStatus)
+	opt.Settings = selfprotect.Settings{}
+	res, err := selfprotect.Check(t.Context(), opt)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	wantFindings(t, res,
+		finding("claude-code", "~/.claude/settings.json", "", "unreadable"),
+		finding("codex", "~/.codex/config.toml", "", "unreadable"))
+	if got := res.ExitCode(); got != 1 {
+		t.Errorf("ExitCode = %d, want 1", got)
+	}
+	for _, client := range []string{"claude-code", "codex"} {
+		if got := res.ClientStatus(client); got == "ok" {
+			t.Errorf("ClientStatus(%s) = ok without a settings parser", client)
+		}
+	}
+}
+
 // Each element at a shared pointer must retain its own hash binding.
 func TestCheckEveryOwnedArrayElement(t *testing.T) {
 	for _, remaining := range []string{`"first"`, `"second"`} {

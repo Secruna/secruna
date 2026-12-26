@@ -66,6 +66,9 @@ func maxClass(a, b Class) Class {
 	if rank(a) < 0 {
 		a = ClassUnknown
 	}
+	if rank(b) < 0 {
+		b = ClassUnknown
+	}
 	if rank(b) > rank(a) {
 		return b
 	}
@@ -101,6 +104,12 @@ type scopeClassifier struct {
 // §6.5, §7). The policy classify: entries of an extended table (§6.8) are
 // applied through MatchPolicy.
 func Classify(cmd string, sc Scope, ext *Table) Classification {
+	return classifyWith(cmd, sc, ext, Builtin, unwrapTree)
+}
+
+// classifyWith keeps load and parse failures injectable without mutable
+// globals. Production always supplies Builtin and unwrapTree.
+func classifyWith(cmd string, sc Scope, ext *Table, load func() (*Table, error), unwrap func(string, bool) ([]Effective, *syntax.File, error)) Classification {
 	res := Classification{Class: ClassUnknown, Dialect: DialectPOSIX}
 	fail := func(kind string) Classification {
 		res.Tags, res.ParseError = []string{TagIndirection}, kind
@@ -108,11 +117,11 @@ func Classify(cmd string, sc Scope, ext *Table) Classification {
 	}
 	if ext == nil {
 		var err error
-		if ext, err = Builtin(); err != nil {
+		if ext, err = load(); err != nil {
 			return fail("table")
 		}
 	}
-	effs, tree, err := unwrapTree(cmd, true)
+	effs, tree, err := unwrap(cmd, true)
 	if err != nil {
 		var le *LimitError
 		if errors.As(err, &le) {
@@ -423,6 +432,15 @@ func (s *segState) redirections() {
 // an empty stack, an unresolved target and, when the command names CDPATH, a
 // relative target without a leading ./ or ../ leave it unresolved.
 func (s *segState) chdir(st *cwdState) {
+	// Stack rotations and indexed removals are not modelled. Forget the
+	// stack as well: a later popd must not restore a stale entry.
+	if s.e.Program == "popd" && len(s.e.Args) > 0 || s.e.Program == "pushd" && slices.ContainsFunc(s.e.Args, func(a string) bool {
+		return len(a) > 1 && (a[0] == '+' || a[0] == '-') && a != "--"
+	}) {
+		s.res.Paths = append(s.res.Paths, PathRef{Op: OpRead, Source: SourceCd})
+		*st = cwdState{}
+		return
+	}
 	target, has := "", false
 	for _, a := range s.e.Args {
 		if a == "-" || !strings.HasPrefix(a, "-") {
@@ -532,6 +550,7 @@ func (s *segState) builtin(m EntryMatch, matched *entryRow, mp parsed) Class {
 		}
 	}
 	if s.ent == nil { // the program's default, or an entry that does not compile
+		s.readProgram() // defaults still have operands and may name protected paths
 		return m.Class
 	}
 	if s.p = mp; s.ent != matched { // the words as the entry reads them, unless MatchEntry split them already
@@ -685,7 +704,9 @@ func (s *segState) raise(base Class) {
 	}
 	wasRead := class == ClassRead
 	sensitive, credential := t.sensitive(words)
-	outside, written := false, false
+	// Even an argument-less read may inspect the working directory. An
+	// absent, excluded or out-of-root directory cannot establish read-ok.
+	outside, written := !sc.inRoots(s.dir), false
 	for _, r := range s.res.Paths {
 		in := sc.inRoots(r.Path)
 		switch {
@@ -789,19 +810,7 @@ func (t *Table) sensitive(words []string) (hit, credential bool) {
 // (write_markers): a method word, a data option, a method option with a
 // method word attached (-XPOST, --request=POST) or an argument prefix.
 func (t *Table) writeMarker(args []string) bool {
-	m := &t.WriteMarkers
-	isWord := func(w string) bool { return upperIn(m.Words, w) }
-	return slices.ContainsFunc(args, func(a string) bool {
-		name, value, _ := strings.Cut(a, "=")
-		if isWord(a) || slices.Contains(m.Options, name) {
-			return true
-		}
-		if len(a) > 2 && a[0] == '-' && a[1] != '-' && name == a {
-			name, value = a[:2], a[2:] // -XPOST
-		}
-		return slices.Contains(m.MethodOptions, name) && isWord(value) ||
-			slices.ContainsFunc(m.ArgumentPrefixes, func(p string) bool { return strings.HasPrefix(a, p) })
-	})
+	return t.attachedWriteMarker(args)
 }
 
 // distinct returns the words without repeats, in the order of their first
@@ -834,32 +843,9 @@ func isASCII(s string) bool {
 	return true
 }
 
-// upperIn reports whether strings.ToUpper(w) is in list, without the copy
-// for an ASCII word.
-func upperIn(list []string, w string) bool {
-	if !isASCII(w) {
-		return slices.Contains(list, strings.ToUpper(w))
-	}
-	return slices.ContainsFunc(list, func(l string) bool {
-		if len(l) != len(w) {
-			return false
-		}
-		for i := 0; i < len(w); i++ {
-			c := w[i]
-			if 'a' <= c && c <= 'z' {
-				c -= 'a' - 'A'
-			}
-			if c != l[i] {
-				return false
-			}
-		}
-		return true
-	})
-}
-
 // outbound reports whether a URL among the words, or a word, matches a row of
 // api_destinations (§7.3). marked says that the segment has a write marker. A
-// path expression that does not compile matches.
+// malformed host glob or a path expression that does not compile matches.
 func (t *Table) outbound(program string, args []string, marked bool) bool {
 	var urls []string // the words with "://", which the host rows read
 	for _, a := range args {
@@ -892,13 +878,15 @@ func (t *Table) outbound(program string, args []string, marked bool) bool {
 			}
 			host = host[strings.LastIndexByte(host, '@')+1:]
 			host, _, _ = strings.Cut(strings.ToLower(host), ":")
-			if ok, _ := path.Match(glob, host); !ok {
+			if ok, err := path.Match(glob, host); err != nil {
+				return true // an invalid destination rule cannot rule out outbound
+			} else if !ok {
 				continue
 			}
 			if re == nil {
 				var err error
 				if re, err = regexp.Compile(expr); err != nil {
-					return true
+					return true // an invalid path expression cannot rule out outbound
 				}
 			}
 			if re.MatchString(urlPath) {

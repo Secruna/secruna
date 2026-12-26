@@ -1,0 +1,11 @@
+# Rejected: `grant_validity` applies to approver-routed requests only (A.3.1, SG-32); without `approvers` the
+# route is self and the key has no meaning.
+# expect: dependentRequired at /rules/0/then/ask
+version: 1
+name: self-route-validity
+mode: enforce
+rules:
+  - id: deploy-asks
+    when: { kind: shell, program: "./ops/deploy" }
+    then: { ask: { grant_validity: 10m } }
+    reason: "Deployments need confirmation."

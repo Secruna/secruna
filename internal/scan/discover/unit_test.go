@@ -106,6 +106,17 @@ func TestRemoteNormalisation(t *testing.T) {
 		{"https:///acme/app", "", false},
 		{".:000", "", false}, // found by FuzzNormaliseRemote
 		{"..:acme/app", "", false},
+		// Unicode white space, control and format characters, invalid UTF-8.
+		{"https://example.com/acme/a\u00a0b", "", false},
+		{"https://example.com/acme/a\u2028b", "", false},
+		{"https://example.com/acme/a\u009bb", "", false},
+		{"https://example.com/acme/a\u202eb", "", false},
+		{"https://example.com/acme/a\u200bb", "", false},
+		{"https://example.com/acme/a\xffb", "", false},
+		{"git@exam\u200bple.com:acme/app.git", "", false},
+		// Other Unicode text is kept, and percent escapes are not decoded.
+		{"https://example.com/acme/caf\u00e9.git", "example.com/acme/caf\u00e9", true},
+		{"https://example.com/acme/a%20b.git", "example.com/acme/a%20b", true},
 	}
 	for _, tt := range tests {
 		got, ok := normaliseRemote(tt.url)
@@ -204,6 +215,11 @@ func TestLocalIDIsSanitised(t *testing.T) {
 		"/srv/tab\there\x7f": "local/tab_here_",
 		"/srv/a@b":           "local/a_b",
 		"/":                  "local/_",
+		"/srv/a\u00a0b":      "local/a_b",
+		"/srv/a\u009bb":      "local/a_b",
+		"/srv/a\u202eb":      "local/a_b",
+		"/srv/a\xffb":        "local/a_b",
+		"/srv/caf\u00e9":     "local/caf\u00e9",
 	} {
 		got, err := unitID(root, gitDir)
 		if err != nil || got != want {

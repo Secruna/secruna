@@ -17,7 +17,7 @@ import (
 
 // The findings of doctor check 10 (guard-runtime §13.2, SG-1, ADR 0023 rule 4).
 const (
-	FindingHookWithoutHome = "hook_without_home"  // no --home, an empty one or more than one
+	FindingHookWithoutHome = "hook_without_home"  // no --home, an empty one, more than one, or arguments the hook refuses
 	FindingHomeMismatch    = "hook_home_mismatch" // --home names another directory than the resolved home
 )
 
@@ -219,20 +219,24 @@ func guardRegistration(argv []string) bool {
 	return name == "secruna" || name == "secruna.exe"
 }
 
+// homeFinding reads the arguments after "guard hook" as the hook does
+// (guard-runtime §2.1 rule 2): --client, --event and --home once each, every
+// flag and value a word of its own, and nothing else. From any other line, one
+// with --home=<dir> included, the hook takes no home.
 func homeFinding(argv []string, home string) string {
-	value, count := "", 0
-	for i := 3; i < len(argv); i++ {
-		if argv[i] == "--home" {
-			count++
-			if i+1 < len(argv) {
-				value = argv[i+1]
-			}
-		}
-	}
-	switch {
-	case count != 1 || value == "" || strings.HasPrefix(value, "-"):
+	args := argv[3:]
+	flags := map[string]string{"--client": "", "--event": "", "--home": ""}
+	if len(args) != 2*len(flags) {
 		return FindingHookWithoutHome
-	case normalHome(value) != normalHome(home):
+	}
+	for i := 0; i < len(args); i += 2 {
+		given, known := flags[args[i]]
+		if !known || given != "" || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+			return FindingHookWithoutHome
+		}
+		flags[args[i]] = args[i+1]
+	}
+	if normalHome(flags["--home"]) != normalHome(home) {
 		return FindingHomeMismatch
 	}
 	return ""

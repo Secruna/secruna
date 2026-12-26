@@ -1,0 +1,49 @@
+# Example 5 - path scopes and sensitive areas.
+version: 1
+name: paths
+mode: enforce
+
+scopes:
+  app:        ["${workspace}/src/**", "${workspace}/tests/**", "${workspace}/docs/**"]
+  ci:         ["${workspace}/.github/**", "${workspace}/.circleci/**", "${workspace}/Dockerfile*"]
+  migrations: ["${workspace}/db/migrations/**"]
+  agent_cfg:  ["${workspace}/.claude/**", "${workspace}/.cursor/**", "${workspace}/.codex/**",
+               "${workspace}/.mcp.json", "${workspace}/AGENTS.md", "${workspace}/CLAUDE.md"]
+
+rules:
+  - id: app-writes
+    when: { kind: file_write, path_in: app }
+    then: auto
+    reason: "Application code, tests and docs."
+
+  - id: ci-writes-ask
+    when: { kind: file_write, path_any_in: ci }
+    then: ask
+    reason: "CI and build definitions run with repository secrets."
+
+  - id: migrations-append-only
+    when: { kind: file_write, path_any_in: migrations, file_exists: true }
+    then: blocked
+    reason: "Existing migrations are immutable; add a new one."
+
+  - id: agent-config-protected
+    when: { kind: [file_write, shell], path_any_in: agent_cfg, path_op: write }
+    then: { ask: { approvers: platform } }
+    reason: "Agent configuration is executable for every teammate."
+    final: true
+
+  - id: no-reads-outside
+    when: { kind: file_read, path_not_in: [workspace, temp] }
+    then: ask
+    reason: "Reading outside the repository."
+
+tests:
+  - { action: { write: "src/api/users.ts" },                                expect: auto }
+  - { action: { write: ".github/workflows/ci.yml" },                        expect: ask }
+  - { action: { write: "db/migrations/0007_add_index.sql", exists: true },  expect: blocked }
+  - { action: { write: "db/migrations/0008_new.sql", exists: false },       expect: auto }
+  - { action: { write: ".claude/agents/reviewer.md" },                      expect: { ask: { approvers: platform } } }
+  - { action: { shell: "sed -i 's/x/y/' .mcp.json" },                       expect: { ask: { approvers: platform } } }
+  - { action: { write: "src/../.github/workflows/x.yml" },                  expect: ask }
+  - { action: { read: "~/Documents/notes.md" },                             expect: ask }
+  - { action: { write: ".secruna/policy.yaml" },                            expect: { decision: blocked, rule: builtin/guard-files-write } }

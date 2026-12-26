@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -993,6 +994,171 @@ func TestListsAbsentFromDiskFailClosed(t *testing.T) {
 	}
 
 	wantSilent(t, res, home)
+}
+
+// The report states the commit range as its two ends: the commits without a
+// parent and the commits that no audited commit has as a parent. A merged
+// branch is no end of its own, and an unmerged or unrelated branch is one.
+func TestReportStatesTheCommitRange(t *testing.T) {
+	t.Parallel()
+
+	r := cleanRepo(t)
+	first := r.git("rev-parse", "HEAD")
+	r.git("checkout", "-q", "-b", "merged")
+	r.commit("feat: merged later")
+	r.git("checkout", "-q", "main")
+	r.commit("feat: on main")
+	r.git("merge", "-q", "--no-ff", "-m", "chore: merge", "merged")
+	head := r.git("rev-parse", "HEAD")
+	r.git("checkout", "-q", "-b", "side", first)
+	side := r.commit("feat: never merged")
+	r.git("checkout", "-q", "--orphan", "unrelated")
+	unrelated := r.commit("feat: another root")
+	r.git("checkout", "-q", "main")
+
+	ends := func(title string, hashes ...string) string {
+		slices.Sort(hashes)
+
+		return fmt.Sprintf("\n- %s (%d): %s\n", title, len(hashes), strings.Join(hashes, ", "))
+	}
+
+	res := audit(t, r, standard())
+	wantCode(t, res, kit.ExitClean)
+	wantAll(t, "the report", res.report, "Revisions: --all, 6 commits,",
+		ends("Roots", first, unrelated), ends("Tips", head, side, unrelated), "\n- HEAD: "+head+"\n")
+
+	res = audit(t, r, standard(), "-rev", "main")
+	wantCode(t, res, kit.ExitClean)
+	wantAll(t, "the report of one revision", res.report, "Revisions: main, 4 commits,", ends("Roots", first), ends("Tips", head))
+}
+
+// Section 5 and the check `ownerids` find the same entries at the same places
+// of the same files, whatever the kind of entry and of content.
+func TestOwnerIdentifiersAgreeWithTheOwnerIDsCheck(t *testing.T) {
+	t.Parallel()
+
+	r := cleanRepo(t)
+	r.write("list/plain.txt", "one\nat "+strings.ToUpper(ownerWord)+"/src\n")
+	r.write("list/split.txt", "plugh-pro_ject and xyzzy.tool\n")
+	r.write("list/binary.bin", "\x00\x01\n\xff"+ownerWord+"\x00\n")
+	r.write("list/short.txt", "qx7\naqx7b\n")
+	r.write("list/pattern.txt", "id 12-34\nid 1234\n")
+	r.write("list/none.txt", "0000 and quux holdings of nobody\n")
+
+	if err := os.Symlink(ownerWord+"/target", filepath.Join(r.dir, "list", "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	r.commit("feat: owner identifiers")
+
+	f := standard()
+	f.ownerList = ownerList + "qx7\nre:id [0-9]{2}-[0-9]{2}\n"
+
+	var stdout, stderr bytes.Buffer
+	if code := ownerids.Main(context.Background(), []string{"-root", r.dir}, &stdout, &stderr, f.deps(t).lists); code != kit.ExitViolation {
+		t.Fatalf("ownerids: exit code = %d, want %d: %s", code, kit.ExitViolation, stderr.String())
+	}
+
+	var want, got []string
+
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.Contains(line, ": owner identifier #") {
+			want = append(want, line)
+		}
+	}
+
+	for _, row := range strings.Split(section(t, audit(t, r, f).report, 5), "\n") {
+		if cells := strings.Split(row, " | "); len(cells) == 5 && strings.HasPrefix(cells[3], "owner identifier #") {
+			got = append(got, strings.Trim(cells[1], "`")+":"+cells[2]+": "+cells[3])
+		}
+	}
+
+	slices.Sort(want)
+	slices.Sort(got)
+
+	if len(want) != 8 {
+		t.Errorf("the check found %d places, want 8:\n%s", len(want), stdout.String())
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("places (-ownerids +audit):\n%s", diff)
+	}
+}
+
+// A list that the check `ownerids` refuses leaves section 5 not assessed, and
+// the audit takes the list from the same source.
+func TestOwnerIdentifierListIsLoadedAsTheOwnerIDsCheckLoadsIt(t *testing.T) {
+	t.Parallel()
+
+	r := cleanRepo(t)
+	r.write("owner.txt", ownerWord+"\n")
+	r.commit("feat: an owner identifier")
+
+	other := "entry-one\nentry-two\nentry-three\nentry-four\nentry-five\n"
+
+	for name, test := range map[string]struct {
+		env              *string
+		home, file       string
+		wantCode         int
+		wantSectionStart string
+	}{
+		"variable before home file": {env: ptr(ownerList), home: other, wantCode: kit.ExitViolation, wantSectionStart: "Status: 1 finding"},
+		"flag before variable":      {env: ptr(ownerList), file: other, wantCode: kit.ExitClean, wantSectionStart: "Status: clean"},
+		"home file":                 {home: ownerList, wantCode: kit.ExitViolation, wantSectionStart: "Status: 1 finding"},
+		"empty variable":            {env: ptr(""), home: ownerList, wantCode: kit.ExitCannotRun, wantSectionStart: "Status: NOT ASSESSED"},
+		"short list":                {env: ptr("a\nb\nc\nd\n"), wantCode: kit.ExitCannotRun, wantSectionStart: "Status: NOT ASSESSED"},
+		"invalid expression":        {env: ptr(ownerList + "re:(\n"), wantCode: kit.ExitCannotRun, wantSectionStart: "Status: NOT ASSESSED"},
+		"no list":                   {wantCode: kit.ExitCannotRun, wantSectionStart: "Status: NOT ASSESSED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			d := standard().deps(t)
+			home := repo{t: t, dir: t.TempDir()}
+			lookup := d.lists.LookupEnv
+			d.lists.HomeDir = func() (string, error) { return home.dir, nil }
+			d.lists.LookupEnv = func(key string) (string, bool) {
+				switch {
+				case key != ownerids.EnvList:
+					return lookup(key)
+				case test.env == nil:
+					return "", false
+				default:
+					return *test.env, true
+				}
+			}
+
+			if test.home != "" {
+				home.write(ownerids.DefaultListPath, test.home)
+			}
+
+			path := filepath.Join(t.TempDir(), "report.md")
+			auditFlags := []string{"-root", r.dir, "-report", path}
+			checkFlags := []string{"-root", r.dir}
+
+			if test.file != "" {
+				home.write("given.txt", test.file)
+				given := filepath.Join(home.dir, "given.txt")
+				auditFlags = append(auditFlags, "-ownerids-list", given)
+				checkFlags = append(checkFlags, "-list", given)
+			}
+
+			if code := ownerids.Main(context.Background(), checkFlags, io.Discard, io.Discard, d.lists); code != test.wantCode {
+				t.Errorf("ownerids: exit code = %d, want %d", code, test.wantCode)
+			}
+
+			if code := run(context.Background(), auditFlags, io.Discard, io.Discard, d); code != test.wantCode {
+				t.Errorf("audit: exit code = %d, want %d", code, test.wantCode)
+			}
+
+			report, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantAll(t, "section 5", section(t, string(report), 5), test.wantSectionStart)
+		})
+	}
 }
 
 // Ref names and annotated tags are published with the refs: they are scanned

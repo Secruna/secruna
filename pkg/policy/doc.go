@@ -8,7 +8,8 @@
 // # Public API
 //
 // Parse reads one policy document, YAML 1.2 core schema or JSON, within the size limits of A.2,
-// refuses duplicate keys and custom tags, validates the document against the embedded schema
+// refuses duplicate keys, custom tags, a core tag that does not match its value and the
+// non-specific tag '!' on a scalar value, validates the document against the embedded schema
 // secruna.policy/v1 and returns the model of model.go: every top-level key of A.2.1, rules
 // (A.3), the then forms and ask options of A.3.1 and the matchers of A.3.2.
 // Document.Position gives the line and column of every key. A refused document yields

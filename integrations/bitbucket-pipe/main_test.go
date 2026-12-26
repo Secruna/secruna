@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,12 +11,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/schema"
-	"github.com/secruna/secruna/pkg/secrets"
 )
 
 type recorder struct {
@@ -90,31 +87,18 @@ func TestReport(t *testing.T) {
 	}
 }
 
+// TestRedactionCorpus sends every corpus row as title, message and path. The labels of the corpus,
+// not the detector, say what must be gone, so a secret that the detector misses fails here.
 func TestRedactionCorpus(t *testing.T) {
-	f, err := os.Open("../../testdata/conformance/secrets.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	scanner := bufio.NewScanner(f)
 	count := 0
-	for scanner.Scan() {
-		var row struct {
-			Parts []string `json:"parts"`
+	for _, row := range loadCorpus(t) {
+		if len(row.Secrets) > 0 {
+			count++
 		}
-		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
-			t.Fatal(err)
-		}
-		raw := strings.Join(row.Parts, "")
-		matches := secrets.Detect(raw, "")
-		if len(matches) == 0 {
-			continue
-		}
-		count++
 		r := sample(1)
-		r.Findings[0].Title = raw
-		r.Findings[0].Message = raw
-		r.Findings[0].Location.Path = raw
+		r.Findings[0].Title = row.Raw
+		r.Findings[0].Message = row.Raw
+		r.Findings[0].Location.Path = row.Raw
 		rec := &recorder{status: 200}
 		if err := publish(t.Context(), &http.Client{Transport: rec}, "acme", "repo", strings.Repeat("a", 40), r, 1); err != nil {
 			t.Fatal(err)
@@ -126,18 +110,20 @@ func TestRedactionCorpus(t *testing.T) {
 		if err := json.Unmarshal(rec.bodies[1], &annotations); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range matches {
-			secret := raw[m.Start:m.End]
-			if strings.Contains(annotations[0].Summary, secret) || strings.Contains(annotations[0].Path, secret) {
-				t.Fatal("corpus secret survived")
+		if len(annotations) != 1 {
+			t.Fatalf("%s: %d annotations", row.ID, len(annotations))
+		}
+		for _, secret := range row.Secrets {
+			if strings.Contains(annotations[0].Summary, secret.Value) || strings.Contains(annotations[0].Path, secret.Value) {
+				t.Errorf("%s: corpus secret survived", row.ID)
 			}
 		}
+		if annotations[0].Summary != "SCN-701: "+row.Want || annotations[0].Path != row.Want {
+			t.Errorf("%s: annotation differs from the redacted text of the corpus", row.ID)
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if count < 10 {
-		t.Fatal("corpus not exercised")
+	if count < 41 {
+		t.Fatalf("corpus not exercised: %d", count)
 	}
 	t.Logf("redaction corpus: %d positive vectors", count)
 }
@@ -170,34 +156,22 @@ func TestAnnotationSeverity(t *testing.T) {
 // TestRedactionAtTruncation puts each corpus secret across the 450-byte summary limit: a reporter
 // that cut before redacting would leave a secret prefix that the detector no longer matches.
 func TestRedactionAtTruncation(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/conformance/secrets.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
 	count := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var row struct {
-			Parts []string `json:"parts"`
-		}
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			t.Fatal(err)
-		}
-		raw := strings.Join(row.Parts, "")
-		for _, m := range secrets.Detect(raw, "") {
-			secret := raw[m.Start:m.End]
-			if len(secret) < 16 {
+	for _, row := range loadCorpus(t) {
+		for _, secret := range row.Secrets {
+			if len(secret.Value) < 16 {
 				continue
 			}
 			// Summary is "SCN-701: " + title; place the middle of the secret at byte 450.
 			lead := "SCN-701: "
-			pad := 450 - len(lead) - m.Start - len(secret)/2
+			pad := 450 - len(lead) - secret.Start - len(secret.Value)/2
 			if pad < 0 {
-				continue
+				t.Fatalf("%s: secret starts too late for this test", row.ID)
 			}
 			count++
 			r := sample(1)
 			// Spaces keep the secret's own word boundary, as in a real message.
-			r.Findings[0].Title = strings.Repeat(" ", pad) + raw
+			r.Findings[0].Title = strings.Repeat(" ", pad) + row.Raw
 			rec := &recorder{status: 200}
 			if err := publish(t.Context(), &http.Client{Transport: rec}, "acme", "repo", strings.Repeat("a", 40), r, 1); err != nil {
 				t.Fatal(err)
@@ -208,8 +182,8 @@ func TestRedactionAtTruncation(t *testing.T) {
 			if err := json.Unmarshal(rec.bodies[1], &batch); err != nil {
 				t.Fatal(err)
 			}
-			if len(batch[0].Summary) > 450 || strings.Contains(batch[0].Summary, secret[:len(secret)/2]) {
-				t.Fatalf("secret prefix survived truncation (%s)", m.Pattern)
+			if len(batch[0].Summary) > 450 || strings.Contains(batch[0].Summary, secret.Value[:len(secret.Value)/2]) {
+				t.Errorf("%s: secret prefix survived truncation", row.ID)
 			}
 		}
 	}

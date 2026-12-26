@@ -5,8 +5,10 @@ package action
 
 import (
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,7 +53,8 @@ var repoCache repoIdentities //nolint:gochecknoglobals // the per-process cache 
 // RepoIdentity returns the repository that holds the absolute directory cwd, read from the
 // .git directory without running git (guard-classification §5). Remote is host/path,
 // RemoteLocal or RemoteNone and never carries userinfo; Root is the directory that holds
-// .git, absent outside a repository; Branch is absent for a detached HEAD. The result is
+// .git, absent outside a repository, with symbolic links resolved and the letter case kept, so
+// that it opens on a case-sensitive volume; Branch is absent for a detached HEAD. The result is
 // cached per process for the first maxCachedRepos directories: a later change of the
 // repository is not seen. Only the config of the repository is read: an insteadOf rewrite of
 // the user's global or the system config is not applied.
@@ -88,13 +91,19 @@ func (c *repoIdentities) get(dir string) Repo {
 	return r
 }
 
-// repoIdentity is RepoIdentity without the cache.
+// repoIdentity is RepoIdentity without the cache. The walk starts in the directory that cwd
+// leads to, as git does: the parents of a link are not those of its target. A cwd whose links
+// cannot be resolved names no repository.
 func repoIdentity(cwd string) Repo {
 	if !filepath.IsAbs(cwd) {
 		return Repo{Remote: RemoteNone}
 	}
 
-	dir := filepath.Clean(cwd)
+	dir, ok := physicalDir(filepath.Clean(cwd))
+	if !ok {
+		return Repo{Remote: RemoteNone}
+	}
+
 	for range maxRepoLevels + 1 {
 		dotGit := filepath.Join(dir, ".git")
 		if fi, err := os.Stat(dotGit); err == nil {
@@ -110,6 +119,26 @@ func repoIdentity(cwd string) Repo {
 	}
 
 	return Repo{Remote: RemoteNone}
+}
+
+// physicalDir resolves the symbolic links of the clean absolute directory dir (§4.2 step 8). A
+// tail that does not exist and a network path stay as they are.
+func physicalDir(dir string) (string, bool) {
+	windows := runtime.GOOS == goosWindows
+
+	s, unc := slashed(dir, windows)
+	if unc {
+		return dir, true
+	}
+
+	root, rest, _ := splitRoot(s, false)
+
+	root, segs, info := resolveLinks(root, strings.Split(rest, "/"), windows, hostFS{os: runtime.GOOS, lstat: osLstat, readlink: os.Readlink})
+	if info.Unresolved {
+		return "", false
+	}
+
+	return filepath.FromSlash(root + strings.Join(segs, "/")), true
 }
 
 // readRepo reads the repository whose work tree is root. A commondir, config or remote URL
@@ -445,6 +474,10 @@ func normaliseRemote(raw string) string {
 		host, path, _ = strings.Cut(rest, "/")
 		host = host[strings.LastIndex(host, "@")+1:]
 
+		if path, ok = unescapePath(path); !ok {
+			return RemoteLocal
+		}
+
 		host, port, _ = strings.Cut(host, ":")
 		if port == defaultPort {
 			port = ""
@@ -496,6 +529,18 @@ func normaliseRemote(raw string) string {
 	}
 
 	return host + "/" + path
+}
+
+// unescapePath decodes the percent escapes of a URL path. An escaped slash is refused: servers
+// differ in whether it separates two segments.
+func unescapePath(path string) (string, bool) {
+	if strings.Contains(strings.ToLower(path), "%2f") {
+		return "", false
+	}
+
+	plain, err := url.PathUnescape(path)
+
+	return plain, err == nil
 }
 
 // schemePort returns the default port of a URL scheme that names a remote host.

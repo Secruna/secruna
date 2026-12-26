@@ -1,0 +1,19 @@
+{
+  "conversation_id": "c0nv-0206",
+  "generation_id": "gen-206",
+  "model": "claude-opus-4-7",
+  "cursor_version": "3.21.18",
+  "workspace_roots": [
+    "C:\\Users\\alice\\src\\acme-app"
+  ],
+  "user_email": null,
+  "transcript_path": null,
+  "hook_event_name": "preToolUse",
+  "tool_name": "Shell",
+  "tool_input": {
+    "command": "powershell -Command \"Remove-Item -Recurse C:\\Users\\alice\\src\\acme-app\\dist\"",
+    "working_directory": "C:\\Users\\alice\\src\\acme-app"
+  },
+  "tool_use_id": "abc0032",
+  "cwd": "C:\\Users\\alice\\src\\acme-app"
+}

@@ -57,7 +57,8 @@ const (
 type Duration int64
 
 // Ranges and defaults of the ask options (A.3.1), in seconds. Parse does not
-// enforce the ranges: POL-E015 belongs to the semantic checks.
+// enforce the ranges: Check does, with POL-E015. The schema is stricter for a
+// hold: it refuses 0, so the shortest hold a document can state is one second.
 const (
 	MinTimeout              Duration = 60
 	MaxTimeout              Duration = 14400

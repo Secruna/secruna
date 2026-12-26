@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -145,6 +148,42 @@ func TestNonSpecificTagRefused(t *testing.T) {
 	}
 	// A '!' inside a value, quoted or plain, is no tag.
 	mustParse(t, head+"owner: \"! x\"\ndescription: a ! b\n")
+	mustParse(t, head+"owner: &a # ! c\n  x\n")
+}
+
+// The check reads the source text, so it has to agree with the YAML library
+// on what ends a line, what may stand before a tag and how the text is encoded.
+func TestNonSpecificTagLayouts(t *testing.T) {
+	t.Parallel()
+
+	const flow = "{version: 1, name: t, owner: ! 12}\n"
+	wide := func(order binary.AppendByteOrder) string {
+		b := order.AppendUint16(nil, 0xfeff)
+		for _, u := range utf16.Encode([]rune(flow)) {
+			b = order.AppendUint16(b, u)
+		}
+		return string(b)
+	}
+
+	for _, tc := range []struct {
+		name, doc    string
+		line, column int
+	}{
+		{"comment after the anchor", head + "owner: &a # c\n  # d\n\n  ! 12\n", 3, 8},
+		{"carriage returns", "version: 1\rname: t\rowner: ! 12\r", 3, 8},
+		{"carriage return and line feed", "version: 1\r\nname: t\r\nowner: ! 12\r\n", 3, 8},
+		{"next line", "version: 1 # c" + string(rune(0x85)) + "name: t\nowner: ! 12\n", 3, 8},
+		{"line separator", "version: 1 # c" + string(rune(0x2028)) + "name: t\nowner: ! 12\n", 3, 8},
+		{"paragraph separator", "version: 1 # c" + string(rune(0x2029)) + "name: t\nowner: ! 12\n", 3, 8},
+		{"byte order mark", string(rune(0xfeff)) + flow, 1, 30},
+		{"UTF-16, little endian", wide(binary.LittleEndian), 1, 30},
+		{"UTF-16, big endian", wide(binary.BigEndian), 1, 30},
+	} {
+		want := Diagnostic{Line: tc.line, Column: tc.column, Code: CodeParse, Message: "cannot parse: non-specific tag"}
+		if got := first(t, tc.doc); got != want {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, want)
+		}
+	}
 }
 
 // Every schema object with fixed fields must be closed before JSON struct
@@ -549,7 +588,9 @@ func TestParseErrors(t *testing.T) {
 		{"root is null", "~\n", CodeSchema, 1, 1, "(root): wrong type"},
 		{"unknown decision word", head + rule + "maybe\n", CodeSchema, 7, 5, "/rules/0/then: value is not one of the allowed values"},
 		{"duration unit d", head + rule + "{ ask: { approvers: a, timeout: 7d } }\n", CodeSchema, 7, 34, "/rules/0/then/ask/timeout: value does not have the required form"},
-		{"option without approvers", head + rule + "{ ask: { timeout: 5m } }\n", CodeSchema, 7, 13, "/rules/0/then/ask: does not match the schema (timeout)"},
+		{"option without approvers", head + rule + "{ ask: { timeout: 5m } }\n", CodeSchema, 7, 13, "/rules/0/then/ask: timeout needs approvers"},
+		// A.3.1 allows a hold of 0 seconds; the published schema starts at 1.
+		{"hold of zero", head + rule + "{ ask: { approvers: a, hold: 0 } }\n", CodeSchema, 7, 34, "/rules/0/then/ask/hold: does not match the schema (minimum)"},
 		{"yes is a string in YAML 1.2", head + "settings: { allow_pause: yes }\n", CodeSchema, 3, 13, "/settings/allow_pause: wrong type"},
 		{"merge key is an ordinary key", head + "a: &a { on_error: block }\nsettings: { <<: *a }\n", CodeSchema, 3, 1, "/a: unknown key"},
 		{"duration beyond the model", head + rule + "{ ask: { approvers: a, timeout: 1e30 } }\n", CodeSchema, 7, 34, "/rules/0/then/ask/timeout: a value is outside what this binary supports"},
@@ -567,6 +608,91 @@ func TestParseErrors(t *testing.T) {
 				t.Errorf("diagnostics:\n got %+v\nwant %+v", got, want)
 			}
 		})
+	}
+}
+
+// TestDecisionFormDiagnostics: a decision is one of several forms, and the
+// validator reports what each form refuses. Only the violations of the form
+// that the document uses are listed; the others would mislead.
+func TestDecisionFormDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	const (
+		rule   = "rules: [{ id: a, when: { kind: shell }, reason: r, then: %s }]\n"
+		expect = "tests: [{ name: a, action: { shell: x }, expect: %s }]\n"
+		server = "mcp: { servers: { s: { default: %s } } }\n"
+	)
+
+	for _, tc := range []struct {
+		body, form string
+		want       []string
+	}{
+		{rule, "{ ask: { timeout: 5m } }", []string{"/rules/0/then/ask: timeout needs approvers"}},
+		{rule, "{ ask: { hold: 5, timeout: 5m } }", []string{"/rules/0/then/ask: hold needs approvers", "/rules/0/then/ask: timeout needs approvers"}},
+		{rule, "{ ask: { approvers: a, timeout: 7d } }", []string{"/rules/0/then/ask/timeout: value does not have the required form"}},
+		{rule, "{ ask: { approvers: a, timeout: 0 } }", []string{"/rules/0/then/ask/timeout: does not match the schema (minimum)"}},
+		{rule, "{ ask: { approvers: a, timeout: true } }", []string{"/rules/0/then/ask/timeout: wrong type"}},
+		{rule, "{ ask: { approvers: a, tiemout: 5m } }", []string{"/rules/0/then/ask/tiemout: unknown key"}},
+		{rule, "{ ask: 1 }", []string{"/rules/0/then/ask: wrong type"}},
+		{rule, "{ ask: {}, x: 1 }", []string{"/rules/0/then/x: unknown key"}},
+		{rule, "{ auto: { y: 1 } }", []string{"/rules/0/then/auto/y: unknown key"}},
+		{expect, "{ ask: { timeout: 5m } }", []string{"/tests/0/expect/ask: timeout needs approvers"}},
+		{server, "{ ask: { hold: 5 } }", []string{"/mcp/servers/s/default/ask: hold needs approvers"}},
+		// No single form is meant: everything the validator says is listed.
+		{rule, "{ x: 1 }", []string{
+			"/rules/0/then: a required key is missing", "/rules/0/then: value is not one of the allowed values", "/rules/0/then/x: unknown key",
+		}},
+		{rule, "{ ask: {}, auto: {} }", []string{
+			"/rules/0/then: value is not one of the allowed values", "/rules/0/then/ask: unknown key", "/rules/0/then/auto: unknown key",
+		}},
+	} {
+		var got []string
+		for _, d := range refused(t, []byte(head+fmt.Sprintf(tc.body, tc.form)), Options{Layer: LayerUser}) {
+			if d.Code != CodeSchema || d.Line != 3 {
+				t.Errorf("%s: %+v, want POL-E002 on line 3", tc.form, d)
+			}
+			got = append(got, d.Message)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tc.form, got, tc.want)
+		}
+	}
+
+	// Outside a decision, ask and auto are ordinary unknown keys.
+	for _, body := range []string{"ask: {}\n", "settings: { ask: {} }\n", "mode: { ask: 1 }\n"} {
+		if got := first(t, head+body); got.Code != CodeSchema || got.Line != 3 || strings.HasPrefix(got.Message, "(root)") {
+			t.Errorf("%q: %+v, want a positioned POL-E002", body, got)
+		}
+	}
+}
+
+// TestAskOptionsNeedApprovers: every option that the schema ties to approvers
+// has the message that says so.
+func TestAskOptionsNeedApprovers(t *testing.T) {
+	t.Parallel()
+
+	src, _ := schema.Source(schema.PolicyV1)
+
+	var root struct {
+		Defs struct {
+			AskOptions struct {
+				DependentRequired map[string][]string `json:"dependentRequired"`
+			} `json:"ask_options"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(src, &root); err != nil {
+		t.Fatal(err)
+	}
+
+	options := root.Defs.AskOptions.DependentRequired
+	if len(options) == 0 {
+		t.Fatal("the schema ties no ask option to approvers")
+	}
+
+	for option, needs := range options {
+		if got, want := schemaMessage(option), option+" needs approvers"; got != want || !slices.Equal(needs, []string{"approvers"}) {
+			t.Errorf("%s needs %v: message %q, want %q", option, needs, got, want)
+		}
 	}
 }
 
@@ -711,6 +837,23 @@ func TestMessagesCarryNoValue(t *testing.T) {
 	long := first(t, head+"\"k\\e[31m"+strings.Repeat("x", 500)+"\": 1\n")
 	if strings.ContainsRune(long.Message, 0x1b) || len(long.Message) > 200 || !strings.HasSuffix(long.Message, "...: unknown key") {
 		t.Errorf("message with a long key = %q", long.Message)
+	}
+}
+
+// TestVersionMessageIsBounded: the unsupported version is the one value that a
+// message names. It is an integer of bounded length, never free text.
+func TestVersionMessageIsBounded(t *testing.T) {
+	t.Parallel()
+
+	form := regexp.MustCompile(`^policy language version -?[0-9]{1,80} is not supported \(supported: 1\)$`)
+	for _, version := range []string{"0", "-1", "0x10", strings.Repeat("9", maxNumberLen), "0x" + strings.Repeat("f", maxNumberLen-2)} {
+		if got := first(t, "version: "+version+"\nname: t\n"); got.Code != CodeVersion || !form.MatchString(got.Message) {
+			t.Errorf("version %s: %+v", version, got)
+		}
+	}
+
+	if got := first(t, "version: "+strings.Repeat("9", maxNumberLen+1)+"\nname: t\n"); got.Code != CodeParse || strings.Contains(got.Message, "99") {
+		t.Errorf("version over the length limit: %+v", got)
 	}
 }
 
@@ -964,6 +1107,22 @@ func FuzzParsePolicy(f *testing.F) {
 	f.Add([]byte(head + "x: &a [*a, *a]\n"))
 	f.Add([]byte(head + "owner: !!binary aGVsbG8=\n? [a]\n: b\n"))
 	f.Add([]byte(head + "tests: [{name: a, action: {shell: 'echo a'}, expect: {ask: {approvers: g, timeout: 1e30}}}]\n"))
+
+	// Small documents for the branches that the files above do not reach: the
+	// forms of a decision, tags, scalar forms, line ends and encodings.
+	for _, form := range []string{"{ask: {timeout: 5m}}", "{ask: {approvers: g, hold: 0}}", "{ask: {}, auto: {}}", "{auto: {y: 1}}", "!!str ask", "! ask"} {
+		f.Add([]byte(head + "rules: [{id: a, when: {kind: shell}, reason: r, then: " + form + "}]\n"))
+	}
+
+	for _, body := range []string{
+		"owner: &a # c\n  ! 12\n", "owner: ! |\n  x\n", "settings: !!seq {}\n", "rules: !!map []\n",
+		"scopes: {a: &g [x], b: *g}\n", "mode: 0x10\n", "mode: -.inf\n", "mode: 0o17\n", "\"a~b/c\": 1e400\n", "---\n",
+	} {
+		f.Add([]byte(head + body))
+	}
+
+	f.Add([]byte("version: 1\rname: ! t\r"))
+	f.Add([]byte("\xff\xfe[\x00!\x00 \x001\x00]\x00"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		d, err := Parse(data, Options{File: "fuzz\r\n\x1b.yaml", Layer: LayerRepo})

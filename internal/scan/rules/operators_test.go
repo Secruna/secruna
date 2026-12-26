@@ -173,6 +173,11 @@ func operatorRows() map[string][]opRow {
 			{`glob: "[!a].txt"`, "b.txt", True},          // [!…] negates, as in doublestar
 			{`glob: "[!a].txt"`, "a.txt", False},         // [!…] negates
 			{`glob: "[!ab].txt"`, "b.txt", False},        // [!…] negates
+			{`glob: "[a[!].txt"`, "!.txt", True},         // [! inside a class is two literals
+			{`glob: "[a[!].txt"`, "^.txt", False},        // [! inside a class is two literals
+			{`glob: "[a][!b].txt"`, "ac.txt", True},      // a class after a closed one negates
+			{`glob: "[a][!b].txt"`, "ab.txt", False},     // a class after a closed one negates
+			{`glob: '[\][!].txt'`, "!.txt", True},        // an escaped ] does not close the class
 			{`glob: "src/**/*.go"`, `src\a\b.go`, True},  // Windows separators
 			{`glob: "[a-"`, "a", Unknown},                // malformed pattern
 			{`glob: "*.{json,yaml}"`, "a.json", Unknown}, // braces are not supported

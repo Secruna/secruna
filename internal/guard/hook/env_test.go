@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -180,30 +182,97 @@ func TestEnvCannotRedirect(t *testing.T) {
 	}
 }
 
-// TestEnvRedirectMarkerUnusable: only an existing regular marker file
-// suppresses the env_redirect record. A state/env-redirect that is a file, or
-// a marker that is a directory, does not silence the finding.
+// redirectLog returns the append function of the event log of home, as the
+// pipeline passes it, and calls appended for every record.
+func redirectLog(t testing.TB, home string, appended func()) func(context.Context, event.Record) error {
+	t.Helper()
+	log, err := eventlog.Open(eventlog.Config{
+		Home: home, ChainID: chainID(home), OS: "linux", Version: "0.0.0-test",
+		Now:   func() time.Time { return time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC) },
+		NewID: func() string { return "evt_00000000000000000000000002" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(ctx context.Context, rec event.Record) error {
+		appended()
+		return log.Append(ctx, rec)
+	}
+}
+
+// TestEnvRedirectMarkerUnusable: a marker suppresses the env_redirect record
+// only when the event log holds the record it names. A marker that is empty,
+// names no such record or cannot be read does not silence the finding.
 func TestEnvRedirectMarkerUnusable(t *testing.T) {
 	envelope := func() event.Envelope {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 	}
-	const value = "/tmp/elsewhere"
-	env := func(k string) string {
-		if k == "SECRUNA_HOME" {
-			return value
+	const value, other, planted = "/tmp/elsewhere", "/tmp/other", "evt_00000000000000000000000003"
+	redirect := func(value string) func(string) string {
+		return func(k string) string {
+			if k == "SECRUNA_HOME" {
+				return value
+			}
+			return ""
 		}
-		return ""
 	}
 	marker := func(home string) string {
 		return filepath.Join(home, "state", "env-redirect", conversationDigest(value)[:32])
 	}
+	plant := func(content string) func(*testing.T, string) {
+		return func(t *testing.T, home string) {
+			mustWrite(t, marker(home))
+			if err := os.WriteFile(marker(home), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name    string
 		prepare func(t *testing.T, home string)
-		want    int // records over two calls
+		want    int // records of value over two calls
 	}{
 		{"fresh", func(*testing.T, string) {}, 1},
-		{"marker exists", func(t *testing.T, home string) { mustWrite(t, marker(home)) }, 0},
+		{"planted empty", plant(""), 1},
+		{"planted text", plant("reported"), 1},
+		{"planted position without a log", plant("2026-11-28.jsonl 0 " + planted), 1},
+		{"planted negative position", plant("2026-11-28.jsonl -1 " + planted), 1},
+		{"planted position without an id", func(t *testing.T, home string) {
+			recordEnvRedirect(t.Context(), redirect(other), home, envelope, redirectLog(t, home, func() {}))
+			plant("2026-11-28.jsonl 0")(t, home)
+		}, 1},
+		{"planted id that is not in the log", func(t *testing.T, home string) {
+			recordEnvRedirect(t.Context(), redirect(other), home, envelope, redirectLog(t, home, func() {}))
+			plant("2026-11-28.jsonl 0 "+planted)(t, home)
+		}, 1},
+		{"planted id of another record type", func(t *testing.T, home string) {
+			e := envelope()
+			e.ID = planted
+			rec, err := event.NewError(e, schema.EventError{Code: "state.unreadable"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := redirectLog(t, home, func() {})(t.Context(), rec); err != nil {
+				t.Fatal(err)
+			}
+			plant("2026-11-28.jsonl 0 "+planted)(t, home)
+		}, 1},
+		{"planted path out of the log", func(t *testing.T, home string) {
+			line := `{"id":"` + planted + `","type":"guard.tamper.detected","tamper":{"findings":[{"state":"env_redirect"}]}}` + "\n"
+			if err := os.WriteFile(filepath.Join(home, "2026-11-28.jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plant("../2026-11-28.jsonl 0 "+planted)(t, home)
+		}, 1},
+		{"planted link", func(t *testing.T, home string) {
+			mustWrite(t, filepath.Join(home, "target"))
+			if err := os.MkdirAll(filepath.Dir(marker(home)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(home, "target"), marker(home)); err != nil {
+				t.Fatal(err)
+			}
+		}, 1},
 		{"marker directory is a file", func(t *testing.T, home string) { mustWrite(t, filepath.Join(home, "state", "env-redirect")) }, 2},
 		{"marker is a directory", func(t *testing.T, home string) {
 			if err := os.MkdirAll(marker(home), 0o700); err != nil {
@@ -215,15 +284,51 @@ func TestEnvRedirectMarkerUnusable(t *testing.T) {
 			home := t.TempDir()
 			tc.prepare(t, home)
 			n := 0
-			appendRecord := func(context.Context, event.Record) error { n++; return nil }
+			appendRecord := redirectLog(t, home, func() { n++ })
 			for range 2 {
-				recordEnvRedirect(t.Context(), env, home, envelope, appendRecord)
+				recordEnvRedirect(t.Context(), redirect(value), home, envelope, appendRecord)
 			}
 			if n != tc.want {
 				t.Fatalf("records = %d, want %d", n, tc.want)
 			}
 		})
 	}
+}
+
+// TestEnvRedirectFollowsLog: the value is recorded again when the log does not
+// hold the finding (a self-test writes nothing, retention removed the file),
+// and once when the clock went back behind the newest daily file.
+func TestEnvRedirectFollowsLog(t *testing.T) {
+	const value = "/tmp/elsewhere"
+	env := func(string) string { return value }
+	at := func(day int) func() event.Envelope {
+		return func() event.Envelope {
+			return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
+		}
+	}
+	home := t.TempDir()
+	n := 0
+	appendRecord := redirectLog(t, home, func() { n++ })
+	step := func(name string, day int) {
+		t.Helper()
+		n = 0
+		for range 2 {
+			recordEnvRedirect(t.Context(), env, home, at(day), appendRecord)
+		}
+		if n != 1 {
+			t.Fatalf("%s: records = %d, want 1", name, n)
+		}
+	}
+	recordEnvRedirect(t.Context(), env, home, at(28), func(context.Context, event.Record) error { return nil })
+	step("after a self-test", 28)
+	if err := os.Remove(filepath.Join(home, "state", "env-redirect", conversationDigest(value)[:32])); err != nil {
+		t.Fatal(err)
+	}
+	step("clock behind the log", 27)
+	if err := os.Remove(filepath.Join(home, "events", "2026-11-28.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	step("daily file removed", 28)
 }
 
 func mustWrite(t *testing.T, name string) {
@@ -315,11 +420,10 @@ func TestEnvRedirectConcurrent(t *testing.T) {
 	for round := range rounds {
 		value := fmt.Sprintf("/tmp/elsewhere-%d", round)
 		var records atomic.Int32
-		appendRecord := func(ctx context.Context, _ event.Record) error {
+		appendRecord := redirectLog(t, home, func() {
 			records.Add(1)
 			runtime.Gosched()
-			return ctx.Err()
-		}
+		})
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		for range hooks {
@@ -346,8 +450,9 @@ func TestEnvRedirectMarkersBounded(t *testing.T) {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 	}
 	records := 0
+	appendRecord := redirectLog(t, home, func() { records++ })
 	record := func(value string) {
-		recordEnvRedirect(t.Context(), func(string) string { return value }, home, envelope, func(context.Context, event.Record) error { records++; return nil })
+		recordEnvRedirect(t.Context(), func(string) string { return value }, home, envelope, appendRecord)
 	}
 	old := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	value := func(i int) string { return fmt.Sprintf("/tmp/elsewhere-%d", i) }
@@ -427,13 +532,13 @@ func TestTamperDetectsDroppedHome(t *testing.T) {
 
 // BenchmarkRecordEnvRedirect is the cost the redirect check adds to every hook
 // call: without SECRUNA_HOME, with it equal to --home, and with an already
-// reported redirect (one lstat of the marker).
+// reported redirect (the marker and the record it names are read).
 func BenchmarkRecordEnvRedirect(b *testing.B) {
 	home := b.TempDir()
 	envelope := func() event.Envelope {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 	}
-	appendRecord := func(context.Context, event.Record) error { return nil }
+	appendRecord := redirectLog(b, home, func() {})
 	for _, tc := range []struct{ name, value string }{{"unset", ""}, {"same", home}, {"reported", "/tmp/elsewhere"}} {
 		env := func(k string) string {
 			if k == "SECRUNA_HOME" {

@@ -18,8 +18,9 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
-// MaxPreviousBytes is the largest previous result read by --compare.
-const MaxPreviousBytes = 64 << 20
+// MaxPreviousBytes is the largest previous result read by --compare: the
+// largest document that validates, so also the largest result a scan writes.
+const MaxPreviousBytes = schema.MaxDocumentSize
 
 // codeCompareInvalid is the diagnostic code of a refused previous result.
 const codeCompareInvalid = "compare_invalid"
@@ -91,6 +92,13 @@ type Current struct {
 	Diagnostics []schema.Diagnostic
 }
 
+// Coverage is what a run covered, for Mismatches.
+type Coverage struct {
+	RulesVersion string
+	Scope        string
+	Units        []string // the ids of the scanned units
+}
+
 // ReadPrevious reads a previous result: at most MaxPreviousBytes, a single
 // JSON value valid against secruna.scan/v1. Unknown keys are allowed (the
 // result is a record schema). Every failure is a *PreviousError.
@@ -109,8 +117,8 @@ func ReadPrevious(r io.Reader) (schema.Result, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 
 	var res schema.Result
-	if err := dec.Decode(&res); err != nil {
-		return schema.Result{}, invalid
+	if err := dec.Decode(&res); err != nil || res.Schema != "secruna.scan/v1" {
+		return schema.Result{}, invalid // another document is refused before the costly validation
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -175,6 +183,65 @@ func Compare(prev schema.Result, previousName string, cur Current) Comparison {
 		} else {
 			out.NotAssessed = append(out.NotAssessed, gone)
 		}
+	}
+
+	return out
+}
+
+// Mismatches says in which way the previous result covers something else than
+// the current run: another rules version, scope or set of units, one fixed
+// text each. The comparison still holds, but its new and absent findings can
+// come from that difference. The texts never quote the previous result; a
+// member that does not decode is a mismatch.
+func Mismatches(prev schema.Result, cur Coverage) []string {
+	var (
+		tool struct {
+			RulesVersion string `json:"rules_version"`
+		}
+		run struct {
+			Scope string `json:"scope"`
+		}
+		units []struct {
+			ID string `json:"id"`
+		}
+		out []string
+	)
+
+	if json.Unmarshal(prev.Tool, &tool) != nil || tool.RulesVersion != cur.RulesVersion {
+		out = append(out, "the previous result has another rules version: findings can be new or gone because the rules changed")
+	}
+
+	if json.Unmarshal(prev.Run, &run) != nil || run.Scope != cur.Scope {
+		out = append(out, "the previous result has another --scope")
+	}
+
+	err := json.Unmarshal(prev.Units, &units)
+
+	before, now := map[string]bool{}, map[string]bool{}
+	for _, u := range units {
+		before[u.ID] = true
+	}
+
+	added := 0
+
+	for _, id := range cur.Units {
+		if !now[id] && !before[id] {
+			added++
+		}
+
+		now[id] = true
+	}
+
+	gone := 0
+
+	for id := range before {
+		if !now[id] {
+			gone++
+		}
+	}
+
+	if err != nil || gone+added > 0 {
+		out = append(out, fmt.Sprintf("the previous result has another set of units: %d of its units not scanned now, %d scanned now not in it", gone, added))
 	}
 
 	return out

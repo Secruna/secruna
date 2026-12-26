@@ -54,13 +54,13 @@ func leak(out, secret string) string {
 }
 
 // longest returns the length in characters of the longest string in an
-// output value, map keys included. The <secret:pattern> marker of a probe is
-// not counted: max_length does not cut it.
+// output value, map keys included. The <secret:pattern> marker of a probe of
+// a built-in pattern is not counted: max_length does not cut it.
 func longest(v any) int {
 	n := 0
 	switch x := v.(type) {
 	case string:
-		if x != "<secret:github_token>" {
+		if !isPatternName(strings.TrimSuffix(strings.TrimPrefix(x, "<secret:"), ">")) {
 			n = utf8.RuneCountInString(x)
 		}
 	case []any:
@@ -81,21 +81,76 @@ func apply1(fn string, maxLength int, v model.Value) any {
 	return p.Fields(Group{Evidence: map[string]model.Value{"f": v}}, nil)["f"]
 }
 
-// TestEvidenceNeverLeaks: acceptance criterion 1 (FR-1.8, scan-engine
-// §5.4). Every source, with every function and several max_length values,
-// over values that hold a synthetic secret in every position a model value
-// has: no evidence value and no message holds 8 or more consecutive
-// characters of the secret, also when max_length cuts through it, and no
-// string is longer than its max_length.
+// prefixedTokens returns one synthetic token per name, of families that
+// pkg/secrets detects by their form. Most are too short for the pattern of
+// long random text, which would find them without their prefix.
+func prefixedTokens() map[string]string {
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+	return map[string]string{
+		"github_token":        token()[:24],
+		"gitlab_token":        join("gl", "pat-", "Ab3dEf6hIj9kLm2nOp5q"),
+		"openai_key":          join("s", "k-", "Ab3dEf6hIj9kLm2nOp5q"),
+		"slack_token":         join("xo", "xb-", "7304918265-Kq3v"),
+		"aws_access_key_id":   join("AK", "IA", "Q7RT2VXZ4BND6FHJ"),
+		"azure_client_secret": join("a.b", "8Q", "~c.d~e.f~g.h~i.j~k.l~m.n~o.p~q.r~s"),
+		"jwt":                 join("ey", "JhbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxIn0", ".c2lnbmF0dXJl"),
+	}
+}
+
+// glue returns texts in which a token follows a character that the table of
+// pkg/secrets does not accept before it.
+func glue(tok string) []string {
+	return []string{"x" + tok, "9" + tok, "a-" + tok, "https://example.com/?next=%2F" + tok, "https://x" + tok + ".example.com/"}
+}
+
+// TestEvidenceNeverLeaks (FR-1.8, scan-engine §5.4): every source, with
+// every function and several max_length values, over values that hold a
+// synthetic secret in every position a model value has: no evidence value and
+// no message holds 8 or more consecutive characters of the secret, also when
+// max_length cuts through it, and no string is longer than its max_length.
+// The secrets are a token, secrets that only their context shows, and tokens
+// glued to other characters.
 func TestEvidenceNeverLeaks(t *testing.T) {
 	t.Parallel()
-	tok := token()
-	limits := []int{0, 8, 20}
-	pairs, combos := map[string]bool{}, 0
-	for _, text := range []string{tok, "see " + tok + " now", "https://example.com/dl/" + tok, "/env/" + tok} {
-		if strings.Contains(secrets.Redact(text), tok) {
-			t.Fatalf("premise: pkg/secrets does not detect the synthetic secret in %d characters of text", len(text))
+	tok, password := token(), strings.Join([]string{"Kq3v", "Z8rT", "2mWx"}, "")
+	cases := map[string][]string{
+		tok: {tok, "see " + tok + " now", "https://example.com/dl/" + tok, "/env/" + tok},
+		password: {
+			"password=" + password, "https://alice:" + password + "@example.com/x",
+			strings.Join([]string{"-----BEGIN", " PRIVATE KEY-----\n", password, "\n-----END", " PRIVATE KEY-----"}, ""),
+		},
+	}
+	for secret, texts := range cases {
+		for _, text := range texts {
+			if strings.Contains(secrets.Redact(text), secret) {
+				t.Fatalf("premise: pkg/secrets does not detect the synthetic secret in %d characters of text", len(text))
+			}
 		}
+	}
+	// TestRedactGluedToken has every family in every position; here one text
+	// for three of them keeps the number of combinations small.
+	for _, name := range []string{"github_token", "aws_access_key_id", "jwt"} {
+		tok := prefixedTokens()[name]
+		cases[tok] = []string{"https://x" + tok + ".example.com/?next=%2F" + tok}
+	}
+	pairs, combos := map[string]bool{}, 0
+	for _, secret := range slices.Sorted(maps.Keys(cases)) {
+		combos += checkNeverLeaks(t, secret, cases[secret], pairs)
+	}
+	if want := 10 * len(evidenceFns()); len(pairs) != want {
+		t.Errorf("%d pairs of source and function checked, want %d", len(pairs), want)
+	}
+	t.Logf("%d pairs of source and function in %d combinations with values and max_length: no 8 characters of the secret in any evidence value or message", len(pairs), combos)
+}
+
+// checkNeverLeaks makes the checks of TestEvidenceNeverLeaks for the texts
+// that hold secret tok. It adds the pairs of source and function it checked
+// to pairs and returns the number of combinations.
+func checkNeverLeaks(t *testing.T, tok string, texts []string, pairs map[string]bool) int {
+	t.Helper()
+	limits := []int{0, 8, 20}
+	combos := 0
+	for _, text := range texts {
 		shapes := []model.Value{
 			val(text),
 			val([]any{"a", text}),
@@ -164,10 +219,52 @@ func TestEvidenceNeverLeaks(t *testing.T) {
 			}
 		}
 	}
-	if want := 10 * len(evidenceFns()); len(pairs) != want {
-		t.Errorf("%d pairs of source and function checked, want %d", len(pairs), want)
+	return combos
+}
+
+// TestRedactGluedToken: a token directly after a letter, a digit, a hyphen or
+// a percent escape is replaced, and the text before it stays. An ordinary
+// name in which a token prefix ends a word is not taken for a token.
+func TestRedactGluedToken(t *testing.T) {
+	t.Parallel()
+	for name, tok := range prefixedTokens() {
+		for _, text := range glue(tok) {
+			got := redact(text)
+			if s := leak(got, tok); s != "" {
+				t.Errorf("%s in %d characters of text: %d characters of the token", name, len(text), len(s))
+			}
+			if before, _, _ := strings.Cut(text, tok); !strings.HasPrefix(got, before[:len(before)-1]) || !strings.Contains(got, "[REDACTED:") {
+				t.Errorf("%s: redact = %q, want the text before the token and a replacement", name, got)
+			}
+		}
 	}
-	t.Logf("%d pairs of source and function in %d combinations with values and max_length: no 8 characters of the secret in any evidence value or message", len(pairs), combos)
+	for _, text := range []string{
+		"task-queue-worker-production-01", "disk-usage-monitoring-server", "linuxapp-deployment-v2",
+		"ASIAPACIFIC", "https://example.com/docs/task-runner-configuration-guide",
+	} {
+		if got := redact(text); got != text {
+			t.Errorf("redact(%q) = %q, want it unchanged", text, got)
+		}
+	}
+}
+
+// TestCompileRefusesUnknownFn: a misspelled fn does not reach Fields, where
+// it would give null without a sign; the rule file is refused.
+func TestCompileRefusesUnknownFn(t *testing.T) {
+	t.Parallel()
+	body := func(fn string) []byte {
+		return ruleFile("match: {subject: {kind: mcp_server}}\nreport: {message: \"{{f}}\", evidence: {f: {from: value, fn: " + fn + "}}}")
+	}
+	for _, fn := range evidenceFns()[1:] {
+		if _, err := Compile(body(fn)); err != nil {
+			t.Errorf("fn %s: %v", fn, err)
+		}
+	}
+	for _, fn := range []string{"sha265", "Dotted", "upper", `""`} {
+		if _, err := Compile(body(fn)); err == nil {
+			t.Errorf("fn %s: the rule file is accepted", fn)
+		}
+	}
 }
 
 // TestRedactionBeforeTruncation: scan-engine §5.4 step 3. Wherever the

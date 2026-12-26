@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-702",
+    "severity": "low",
+    "unit": "local/acme-app",
+    "scope": "project",
+    "location": {
+      "path": "Dockerfile",
+      "start_line": 4
+    },
+    "evidence": {
+      "file": "Dockerfile",
+      "line": 4,
+      "tool": "claude",
+      "command_redacted": "claude --dangerously-skip-permissions -p 'run the lint fixes'",
+      "context": "container",
+      "source_kind": "script_line",
+      "severity_modifiers": [
+        {
+          "modifier": "case:container",
+          "from": "high",
+          "to": "low",
+          "note": "Dockerfile or dev-container definition: bypass mode inside an intended sandbox."
+        }
+      ]
+    }
+  }
+]

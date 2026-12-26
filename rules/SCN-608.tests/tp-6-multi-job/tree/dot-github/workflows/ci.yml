@@ -1,0 +1,15 @@
+on: push
+env: {REGISTRY: "${{ secrets.REGISTRY_TOKEN }}"}
+jobs:
+  build:
+    env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}
+    steps:
+      - run: echo acme
+  review:
+    env: {PUBLISH: "${{ secrets.NPM_TOKEN }}"}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+  triage:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        env: {DEPLOY: "${{ secrets.DEPLOY_KEY }}"}

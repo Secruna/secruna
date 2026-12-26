@@ -27,12 +27,14 @@ const IssueJob = "report"
 // runner is chosen by any of its labels or by its group, so looking for the
 // word self-hosted alone would let the labels of ADR 0026 item 1 through.
 //
-// The rules read lines, not YAML: in ci.yml they look for a macOS or Windows
-// image label anywhere, and for the word macOS or Windows in the value of a
-// runs-on, runner or os key, inline or in the block under it. A runner chosen
-// by an expression (vars, inputs) is not resolved there.
+// Two readings complement each other. The line rules look in ci.yml for a macOS
+// or Windows image label anywhere, and for the word macOS or Windows in the
+// value of a runs-on, runner or os key, on its line or on the lines that
+// continue it. checkResolved reads both files as YAML and resolves the runner
+// of every job through aliases and the matrix; what it cannot resolve is a
+// problem.
 func CheckRunners(ci, platforms string) []string {
-	problems := checkCI(ci)
+	problems := slices.Concat(checkCI(ci), checkResolved("ci.yml", ci, linuxOnly), checkResolved("platforms.yml", platforms, hostedOnly))
 	job := ""
 	gate := []string{}
 
@@ -42,8 +44,8 @@ func CheckRunners(ci, platforms string) []string {
 		switch {
 		case jobKey.MatchString(line):
 			job = jobKey.FindStringSubmatch(line)[1]
-		case line != "" && !strings.HasPrefix(line, " "):
-			job = ""
+		case jobIndent.MatchString(line):
+			job = "" // a key the rule cannot name is not the job before it
 		}
 
 		if selfHosted.MatchString(line) {
@@ -62,6 +64,10 @@ func CheckRunners(ci, platforms string) []string {
 			problems = append(problems, fmt.Sprintf(".github/workflows/platforms.yml:%d: permissions write-all; grant each permission by name", index+1))
 		}
 
+		if permsAlias.MatchString(line) {
+			problems = append(problems, fmt.Sprintf(".github/workflows/platforms.yml:%d: permissions through a YAML alias; write them out", index+1))
+		}
+
 		if job == gateJob {
 			gate = append(gate, line)
 		}
@@ -73,13 +79,15 @@ func CheckRunners(ci, platforms string) []string {
 func checkCI(ci string) []string {
 	var problems []string
 
-	blockIndent := -1
+	blockIndent := -1 // the column of the runner key whose value may continue
 
 	for index, raw := range strings.Split(ci, "\n") {
 		line := stripComment(raw)
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 
-		if blockIndent >= 0 && line != "" && indent <= blockIndent {
+		// A block list may stand at the column of its key.
+		inList := indent == blockIndent && strings.HasPrefix(line[indent:], "- ")
+		if line != "" && indent <= blockIndent && !inList {
 			blockIndent = -1
 		}
 
@@ -162,7 +170,44 @@ func checkGateWiring(gate []string) []string {
 		}
 	}
 
+	for _, line := range gateStep(gate) {
+		if stepCondition.MatchString(line) || strings.Contains(line, "||") {
+			problems = append(problems, fmt.Sprintf("%sthe step that runs the gate must run always and keep its exit code: %q", prefix, line))
+		}
+	}
+
 	return problems
+}
+
+// gateStep returns the lines, without indentation, of the step that hands the
+// results to the tool; none when no step does, which is reported as a missing
+// line.
+func gateStep(gate []string) []string {
+	const item = "      - "
+
+	var step []string
+
+	found := false
+
+	for _, line := range gate {
+		if strings.HasPrefix(line, item) {
+			if found {
+				break
+			}
+
+			step = nil
+		}
+
+		trimmed := strings.TrimSpace(line)
+		step = append(step, trimmed)
+		found = found || resultFlag.MatchString(trimmed)
+	}
+
+	if !found {
+		return nil
+	}
+
+	return step
 }
 
 // stripComment removes a trailing YAML comment: a "#" that starts the line or

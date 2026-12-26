@@ -1,0 +1,8 @@
+{
+  "source": "docs/examples/policy/rejected/r2-exception-without-expires.yaml",
+  "valid": false,
+  "codes": [
+    "POL-E002"
+  ],
+  "decisions": {}
+}
