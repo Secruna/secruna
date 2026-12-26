@@ -84,6 +84,7 @@ the currently pinned v1.0.1 does not include it.
 - Two `secruna sync` runs that overlap no longer leave the hook with the older policy bundle: each run reads the held bundle again when it is its turn to hand it to the hook.
 - A `secruna sync` interrupted while it hands a new bundle to the hook leaves the previous one in use; before, the hook could refuse calls until the next sync.
 - On Linux, a key store operation that times out or is cancelled ends its request to the Secret Service, and `secruna` no longer crashes when the session bus closes during an unlock prompt.
+- Device sync: failures recorded by several processes at the same time are all counted, a switch back to the previous bundle waits until a running sync has ended, and failures under a replaced bundle no longer count against the new one. The Guard hook does not record failures yet.
 - Scan reads the shell scripts bundled with the skills of an installed Claude Code plugin (in the skill directory and one directory below), so SCN-701 reports a script there that downloads and runs code. A plugin manifest that defines hooks, MCP servers, commands, agents or skills inline or outside the default layout, and a plugin `.mcp.json` without `mcpServers`, are listed as not assessed for the rules on those parts; before, they looked like a plugin without them.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
 - `secruna guard hook` records a changed, removed or unreadable Guard file under the home directory with `~` instead of the absolute path, so that `secruna sync` sends the `guard.tamper.detected` record to Control; before, the path check withheld it.
@@ -319,6 +320,7 @@ measurements and the known gaps.
   hook does not record failures yet.
 - `pkg/policy` computes a weakening summary between two policies (rules or stages moving to observe, removed or
   loosened rules, new `skip_native_prompt`, loosened defaults and `mcp.unlisted`, settings and secret patterns).
+  An entry for a rule that stays an `ask` names every option that became less strict, with its old and new value.
 - `secruna guard apply` refuses to write through a symbolic link that leads out of the client's configuration
   directory and, at system scope, into a directory that is not owned by root or that group or others may write.
 - Guard refuses removal through symbolically linked configuration roots.

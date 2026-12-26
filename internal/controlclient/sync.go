@@ -121,6 +121,11 @@ type fetchFailure struct {
 
 func (f *fetchFailure) Error() string { return "controlclient: sync failed: " + f.code }
 
+// acquireSync takes state/sync.lock without waiting; fslock.ErrTimeout means a sync holds it.
+func acquireSync(ctx context.Context, home string) (*fslock.Lock, error) {
+	return fslock.Acquire(ctx, filepath.Join(home, "state", "sync.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+}
+
 // Sync runs steps 1 to 9 of guard-runtime §14.4: the lock, the back-off, the log fsync, the membership
 // and the bundle with verification (§14.5, policy-language C.5), the event upload, the device-state
 // report when cfg.State is set, housekeeping and sync.json.
@@ -131,7 +136,7 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	if err = os.MkdirAll(filepath.Join(cfg.Home, "state"), 0o700); err != nil {
 		return errors.New("controlclient: state directory unavailable")
 	}
-	lock, err := fslock.Acquire(ctx, filepath.Join(cfg.Home, "state", "sync.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+	lock, err := acquireSync(ctx, cfg.Home)
 	if errors.Is(err, fslock.ErrTimeout) {
 		return ErrSyncBusy
 	}
