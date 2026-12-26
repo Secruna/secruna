@@ -45,6 +45,15 @@ tests:
   - { case: tp-3-single-label, kind: true_positive, description: "single-label host" }
   - { case: tp-4-auth-header, kind: true_positive, description: "authorization header in clear text" }
   - { case: tp-5-secret-url, kind: true_positive, description: "secret in the URL query" }
+  - { case: tp-6-websocket-cursor, kind: true_positive, description: "Cursor WebSocket server with a secret in the header" }
+  - { case: tp-7-vscode-header, kind: true_positive, description: "VS Code authorization header" }
+  - { case: tp-8-codex-bearer, kind: true_positive, description: "Codex bearer token variable" }
+  - { case: tp-9-codex-env-header, kind: true_positive, description: "Codex authorization header from the environment" }
+  - { case: tp-10-header-helper, kind: true_positive, description: "a header helper leaves the authorization header unknown" }
+  - { case: tp-11-malformed-headers, kind: true_positive, description: "headers that are not an object leave the header unknown" }
+  - { case: tp-12-user-scope, kind: true_positive, description: "the restricted user file leaves the header unknown" }
   - { case: tn-1-localhost, kind: true_negative, description: "localhost" }
   - { case: tn-2-loopback-ip, kind: true_negative, description: "loopback address" }
   - { case: tn-3-https, kind: true_negative, description: "HTTPS" }
+  - { case: tn-4-malformed-url, kind: true_negative, description: "a malformed URL is not assessed" }
+  - { case: tn-5-unparsed-host, kind: true_negative, description: "an unparsed host is not assessed" }

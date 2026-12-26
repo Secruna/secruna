@@ -268,9 +268,16 @@ func checkShow(t *testing.T, r *rules.Rule, out string) {
 	}
 }
 
+// detectorReads are the data lists that a detector reads without its rule
+// file naming them: the constants of the detect_gha_*.go files.
+var detectorReads = map[string][]string{ //nolint:gochecknoglobals // read-only test oracle
+	"SCN-604": {"gha_agent_clis", "gha_untrusted_contexts"},
+	"SCN-608": {"gha_agent_credential_inputs"},
+}
+
 // yamlDataLists is the oracle of the "Data lists" section, independent of
 // the decoded rule: the embedded list names that rules/<id>.yaml names
-// outside comment lines, sorted, or "none".
+// outside comment lines and those of detectorReads, sorted, or "none".
 func yamlDataLists(t *testing.T, id string) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "rules", id+".yaml"))
@@ -285,7 +292,8 @@ func yamlDataLists(t *testing.T, id string) []string {
 	}
 	var names []string
 	for _, name := range rules.BuiltinListNames() {
-		if regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`).MatchString(text.String()) {
+		if regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`).MatchString(text.String()) ||
+			slices.Contains(detectorReads[id], name) {
 			names = append(names, name)
 		}
 	}
@@ -312,10 +320,15 @@ func TestRulesInvalidInput(t *testing.T) {
 	}
 }
 
+// TestRulesWriteFailure: output that is lost or cut off, with or without a
+// writer error, exits 3 and says so.
 func TestRulesWriteFailure(t *testing.T) {
-	for _, args := range [][]string{{"rules", "list"}, {"rules", "show", "SCN-501"}} {
-		if code := cli.Run(t.Context(), args, rulesBrokenWriter{}, io.Discard, cli.Build{}); code != 3 {
-			t.Fatalf("exit %d, want 3", code)
+	for name, stdout := range map[string]io.Writer{"error": rulesBrokenWriter{}, "short write": rulesShortWriter{}} {
+		for _, args := range [][]string{{"rules", "list"}, {"rules", "show", "SCN-501"}} {
+			var errs bytes.Buffer
+			if code := cli.Run(t.Context(), args, stdout, &errs, cli.Build{}); code != 3 || !strings.Contains(errs.String(), "catalogue output failed") {
+				t.Errorf("%s: %v: exit %d, want 3; stderr %q", name, args, code, errs.String())
+			}
 		}
 	}
 }
@@ -323,6 +336,11 @@ func TestRulesWriteFailure(t *testing.T) {
 type rulesBrokenWriter struct{}
 
 func (rulesBrokenWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// rulesShortWriter drops the last byte and reports no error.
+type rulesShortWriter struct{}
+
+func (rulesShortWriter) Write(p []byte) (int, error) { return max(0, len(p)-1), nil }
 
 // TestRulesOffline (FR-1.18): list and show read only the embedded
 // catalogue. The working directory and HOME hold decoy rules, data lists

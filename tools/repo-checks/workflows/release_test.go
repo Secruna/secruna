@@ -103,6 +103,7 @@ func TestReleaseRuleReportsEachDefect(t *testing.T) {
 		"release job without the call":           {"needs: [tag, platforms]", "needs: [tag]"},
 		"npm job without needs":                  {"    needs: [release, platforms]\n", ""},
 		"publishing job with another name":       {"  npm-publish:\n    if: ${{ vars.RELEASE_MODE == 'public' }}\n    name: npm-publish\n    needs: [release, platforms]\n", "  npm:\n    if: ${{ vars.RELEASE_MODE == 'public' }}\n    name: npm\n    needs: [release]\n"},
+		"pnpm in a job with another name":        {goodRelease[strings.Index(goodRelease, "  npm-publish:\n"):], "  ship:\n    if: ${{ vars.RELEASE_MODE == 'public' }}\n    needs: [release]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: pnpm publish\n"},
 		"needs as a block list":                  {"needs: [tag, platforms]", "needs:\n      - tag\n      - platforms"},
 		"publishing job that always runs":        {"    needs: [tag, platforms]\n", "    needs: [tag, platforms]\n    if: always()\n"},
 		"release that is not a draft":            {" --draft --verify-tag", " --verify-tag"},

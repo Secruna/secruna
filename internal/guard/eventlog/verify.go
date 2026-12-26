@@ -4,11 +4,12 @@
 package eventlog
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,12 +20,17 @@ import (
 
 // Reasons of a Report failure that are not one of chain's.
 const (
-	// ReasonTailTruncated: chain-head.json names a later seq than the last record of the log.
+	// ReasonTailTruncated: chain-head.json, or Control's acknowledgement in sync.json, names a later
+	// seq than the last record of the log.
 	ReasonTailTruncated chain.Reason = "tail_truncated"
 	// ReasonTornTail: the last line of a daily file has no newline.
 	ReasonTornTail chain.Reason = "torn_tail"
 	// ReasonNoRecords: the log holds no record to verify.
 	ReasonNoRecords chain.Reason = "no_records"
+	// ReasonLineTooLong: a line is longer than a record may be (16 KiB with its newline).
+	ReasonLineTooLong chain.Reason = "line_too_long"
+	// ReasonHeadMissing: the log holds records but no chain-head.json, so a removed tail would not show.
+	ReasonHeadMissing chain.Reason = "head_missing"
 )
 
 // Report is the result of Verify.
@@ -37,6 +43,8 @@ type Report struct {
 	// File and Line (from 1) locate the failing line; empty for a failure not on a line.
 	File string
 	Line int
+	// ControlSeq is the seq that Control acknowledged when the log ends before it; 0 otherwise.
+	ControlSeq int64
 }
 
 // Intact reports whether the chain verified: at least one record and no failure.
@@ -57,6 +65,10 @@ func (r Report) String() string {
 		s += fmt.Sprintf(" (%s line %d)", r.File, r.Line)
 	}
 
+	if r.ControlSeq > 0 {
+		s += fmt.Sprintf(" (Control holds seq %d)", r.ControlSeq)
+	}
+
 	return s
 }
 
@@ -75,9 +87,21 @@ func shortHash(h string) string {
 	return h[:min(len(h), 12)]
 }
 
-// Verify checks the log of home without the lock (§8.8): from the anchor or genesis through every
-// daily file, then against the head. A broken chain is a Failure; an error means unreadable.
+// Verify checks the log of home without the lock (§8.8): it reads the head and Control's
+// acknowledgement first, so that a concurrent append only lengthens the log, then verifies from the
+// anchor or genesis through every daily file and compares both. A broken chain is a Failure; an
+// error means unreadable and comes with a report that is not intact.
 func Verify(ctx context.Context, home string) (Report, error) {
+	h, hasHead, err := loadHead(home)
+	if err != nil {
+		return Report{}, err
+	}
+
+	ack, err := loadAcknowledged(home)
+	if err != nil {
+		return Report{}, err
+	}
+
 	from, err := readAnchor(home)
 	if err != nil {
 		return Report{}, err
@@ -93,6 +117,21 @@ func Verify(ctx context.Context, home string) (Report, error) {
 		return Report{}, err
 	}
 
+	// headHash and ackHash are the hashes of the records at the head's and the acknowledged seq,
+	// once verified.
+	headHash, ackHash := "", ""
+	note := func(seq int64, hash string) {
+		if seq == h.Seq {
+			headHash = hash
+		}
+
+		if seq == ack.Seq {
+			ackHash = hash
+		}
+	}
+
+	note(from.Seq, from.Hash)
+
 	next := from.Seq + 1
 
 	for _, file := range files {
@@ -100,32 +139,15 @@ func Verify(ctx context.Context, home string) (Report, error) {
 			return Report{}, fmt.Errorf("eventlog: verify: %w", err)
 		}
 
-		b, err := os.ReadFile(filepath.Join(home, eventsDir, file)) //nolint:gosec // G304: a daily file of the log.
+		fail, err := verifyFile(filepath.Join(home, eventsDir, file), v, &next, func(rec chain.Verified) { note(rec.Seq, rec.Hash) })
 		if err != nil {
-			return Report{}, fmt.Errorf("eventlog: read %s: %w", file, err)
+			return Report{}, fmt.Errorf("eventlog: verify %s: %w", file, err)
 		}
 
-		n := 0
-		for line := range bytes.Lines(b) {
-			n++
+		if fail != nil {
+			fail.File = file
 
-			content, complete := bytes.CutSuffix(line, []byte("\n"))
-			if !complete {
-				return Report{Failure: &chain.Failure{Seq: next, Reason: ReasonTornTail}, File: file, Line: n}, nil
-			}
-
-			rec, err := v.Verify(content)
-
-			var fail *chain.Failure
-			if errors.As(err, &fail) {
-				return Report{Failure: fail, File: file, Line: n}, nil
-			}
-
-			if err != nil {
-				return Report{}, fmt.Errorf("eventlog: verify: %w", err)
-			}
-
-			next = rec.Seq + 1
+			return *fail, nil
 		}
 	}
 
@@ -140,14 +162,69 @@ func Verify(ctx context.Context, home string) (Report, error) {
 
 	rep := Report{Records: res.Records, Head: res.Head}
 
-	return rep, compareHead(home, &rep)
+	switch {
+	case ack.Seq > res.Head.Seq:
+		rep.Failure, rep.ControlSeq = &chain.Failure{Seq: res.Head.Seq + 1, Reason: ReasonTailTruncated}, ack.Seq
+	case !hasHead:
+		rep.Failure = &chain.Failure{Seq: res.Head.Seq + 1, Reason: ReasonHeadMissing}
+	case h.Seq > res.Head.Seq:
+		rep.Failure = &chain.Failure{Seq: res.Head.Seq + 1, Reason: ReasonTailTruncated}
+	case headHash != "" && h.Hash != headHash:
+		rep.Failure = &chain.Failure{Seq: h.Seq, Reason: chain.ReasonHashMismatch}
+	case ack.Seq > 0 && ack.Hash != "" && ackHash != "" && ack.Hash != ackHash:
+		rep.Failure = &chain.Failure{Seq: ack.Seq, Reason: chain.ReasonHashMismatch}
+	}
+
+	return rep, nil
 }
 
-// compareHead fails rep when the head names a later record than the log, or another last hash.
-func compareHead(home string, rep *Report) error {
+// verifyFile feeds every line of the daily file at path to v, at most maxLine bytes each, and
+// calls each for every verified record; next is the seq expected next. A failing line is a Report
+// without its File; an error means unreadable.
+func verifyFile(path string, v *chain.Verifier, next *int64, each func(chain.Verified)) (*Report, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a daily file of the log.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	r := bufio.NewReaderSize(f, maxLine)
+
+	for n := 1; ; n++ {
+		line, err := r.ReadSlice('\n')
+
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			return &Report{Failure: &chain.Failure{Seq: *next, Reason: ReasonLineTooLong}, Line: n}, nil
+		case errors.Is(err, io.EOF) && len(line) == 0:
+			return nil, nil
+		case errors.Is(err, io.EOF):
+			return &Report{Failure: &chain.Failure{Seq: *next, Reason: ReasonTornTail}, Line: n}, nil
+		case err != nil:
+			return nil, err
+		}
+
+		rec, err := v.Verify(line[:len(line)-1])
+
+		var fail *chain.Failure
+		if errors.As(err, &fail) {
+			return &Report{Failure: fail, Line: n}, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		*next = rec.Seq + 1
+		each(rec)
+	}
+}
+
+// loadHead returns state/chain-head.json of home and whether it exists.
+func loadHead(home string) (head, bool, error) {
 	b, err := os.ReadFile(filepath.Join(home, stateDir, headFile)) //nolint:gosec // G304: the head of the log.
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return head{}, false, nil
 	}
 
 	var h head
@@ -156,15 +233,46 @@ func compareHead(home string, rep *Report) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("eventlog: read the head: %w", err)
+		return head{}, false, fmt.Errorf("eventlog: read the head: %w", err)
 	}
 
-	switch {
-	case h.Seq > rep.Head.Seq:
-		rep.Failure = &chain.Failure{Seq: rep.Head.Seq + 1, Reason: ReasonTailTruncated}
-	case h.Seq == rep.Head.Seq && h.Hash != rep.Head.Hash:
-		rep.Failure = &chain.Failure{Seq: h.Seq, Reason: chain.ReasonHashMismatch}
+	return h, true, nil
+}
+
+// loadAcknowledged returns the last seq and hash that Control acknowledged, from state/sync.json of
+// home; the zero link when nothing was uploaded.
+func loadAcknowledged(home string) (chain.Link, error) {
+	f, err := os.Open(filepath.Join(home, stateDir, syncFile)) //nolint:gosec // G304: the sync state beside the log.
+	if errors.Is(err, fs.ErrNotExist) {
+		return chain.Link{}, nil
 	}
 
-	return nil
+	if err != nil {
+		return chain.Link{}, fmt.Errorf("eventlog: read the sync state: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var ack struct {
+		Seq  int64  `json:"acknowledged_through_seq"`
+		Hash string `json:"acknowledged_through_hash"`
+	}
+
+	b, err := io.ReadAll(io.LimitReader(f, maxSyncState+1))
+	if err == nil && len(b) > maxSyncState {
+		err = fmt.Errorf("it exceeds %d bytes", maxSyncState)
+	}
+
+	if err == nil {
+		err = json.Unmarshal(b, &ack)
+	}
+
+	if err == nil && ack.Seq < 0 {
+		err = errors.New("the acknowledged seq is negative")
+	}
+
+	if err != nil {
+		return chain.Link{}, fmt.Errorf("eventlog: read the sync state: %w", err)
+	}
+
+	return chain.Link{Seq: ack.Seq, Hash: ack.Hash}, nil
 }

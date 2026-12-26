@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.claude/agents/acme.md", "start_line": 2 },
+    "evidence": { "key": "permissionMode", "value": "bypassPermissions", "kind": "agent" }
+  },
+  {
+    "rule_id": "SCN-108",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.claude/skills/acme/SKILL.md", "start_line": 2 },
+    "evidence": { "key": "allowed-tools", "value": "Bash", "kind": "skill" }
+  }
+]

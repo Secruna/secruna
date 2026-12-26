@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y mcp-server",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -64,6 +65,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -110,6 +112,7 @@
       "transport": "stdio",
       "command": "${userHome}/bin/notes-mcp",
       "command_line": "${userHome}/bin/notes-mcp",
+      "dangerous_patterns": [],
       "command_base": "notes-mcp",
       "args": [],
       "cwd": null,

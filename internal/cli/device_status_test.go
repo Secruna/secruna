@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,32 +111,58 @@ func TestLogoutStateTimerReport(t *testing.T) {
 	}
 }
 
+// TestDoctorReportsMissingDeviceTimer: doctor fails when the scheduler does not know the job
+// of a device whose timer was installed, and only then. The scheduler is a fake: the job of the
+// host that runs the test must not decide it.
 func TestDoctorReportsMissingDeviceTimer(t *testing.T) {
-	for _, timer := range []string{"installed", "declined", "unavailable"} {
-		t.Run(timer, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, timer string
+		loaded      bool // the scheduler knows the job
+		queried     bool
+		missing     bool
+	}{
+		{"installed", "installed", false, true, true},
+		{"installed and loaded", "installed", true, true, false},
+		{"declined", "declined", false, false, false},
+		{"unavailable", "unavailable", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			userHome := t.TempDir()
 			home := filepath.Join(userHome, ".secruna")
 			t.Setenv("HOME", userHome)
 			device := loginDeviceFixture(t)
-			device.SyncTimer = timer
+			device.SyncTimer = tc.timer
 			if err := controlclient.SaveDevice(t.Context(), home, device); err != nil {
 				t.Fatal(err)
+			}
+			queried := false
+			timer := func(ctx context.Context, home string) string {
+				return deviceTimerWith(ctx, home, schedule.Config{OS: "linux", Run: func(context.Context, string, ...string) error {
+					queried = true
+					if !tc.loaded {
+						return errors.New("job not loaded")
+					}
+					return nil
+				}})
 			}
 			var out, stderr bytes.Buffer
 			code := ExitOK
 			command := newGuardDoctorUsing(t.Context(), &out, &stderr, Build{Version: "0.1.0"}, &code, func(home string, clients []string, _ string) doctor.Options {
 				return doctor.Options{Home: home, Clients: clients, Now: func() time.Time { return time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC) }, NewNonce: func() string { return "fixed" }, Policy: func(context.Context) doctor.Result { return doctor.Result{Status: doctor.StatusOK} }}
-			})
+			}, timer)
 			command.SetArgs([]string{})
 			if err := command.Execute(); err != nil {
 				t.Fatal(err)
 			}
 			finding := "fail sync_timer_missing: scheduled sync missing; run secruna sync --install-timer to reinstall\n"
-			if strings.Contains(out.String(), finding) != (timer == "installed") {
-				t.Fatalf("timer %s: %s", timer, out.String())
+			if strings.Contains(out.String(), finding) != tc.missing {
+				t.Fatalf("timer %s: %s", tc.timer, out.String())
 			}
-			if timer == "installed" && code != ExitFindings {
+			if tc.missing && code != ExitFindings {
 				t.Fatalf("missing timer exit %d", code)
+			}
+			if queried != tc.queried {
+				t.Fatalf("scheduler queried %t, want %t", queried, tc.queried)
 			}
 		})
 	}

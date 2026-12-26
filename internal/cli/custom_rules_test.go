@@ -211,8 +211,8 @@ func TestScanCustomRulesPerRepository(t *testing.T) {
 // TestScanPRBaseCustomRules: with --pr-base-dir the custom rules are the
 // base copies (scan-engine §4.13): deleting, weakening or adding a rule in the
 // head changes no custom finding, rules.custom of the base configuration
-// applies, an invalid base rule exits 2, and a base rules.custom_dir outside
-// the snapshot is reported as not assessed instead of dropped.
+// applies, and an invalid base rule or a base rules.custom_dir outside the
+// snapshot exits 2 without a report instead of dropping the rules.
 func TestScanPRBaseCustomRules(t *testing.T) {
 	bin := buildBinary(t)
 	const rule = ".secruna/rules/ACME-001.yaml"
@@ -221,7 +221,6 @@ func TestScanPRBaseCustomRules(t *testing.T) {
 		name         string
 		base, head   map[string]string
 		custom, code int
-		notAssessed  string
 		stderr       string
 	}{
 		{name: "head deletes the rule", base: map[string]string{rule: cliCustomRule}, custom: 1},
@@ -229,8 +228,8 @@ func TestScanPRBaseCustomRules(t *testing.T) {
 		{name: "head adds a rule", head: map[string]string{rule: cliCustomRule}},
 		{name: "base turns custom rules off", base: map[string]string{rule: cliCustomRule, ".secruna/scan.yaml": header + "  custom: false\n"}},
 		{name: "base names a directory below the default", base: map[string]string{".secruna/rules/team/ACME-001.yaml": cliCustomRule, ".secruna/scan.yaml": header + "  custom_dir: .secruna/rules/team/\n"}, custom: 1},
-		{name: "base rule invalid", base: map[string]string{rule: strings.Replace(cliCustomRule, "ACME-001", "SCN-999", 1)}, code: 2, stderr: rule},
-		{name: "base custom_dir outside the snapshot", base: map[string]string{".secruna/scan.yaml": header + "  custom_dir: tools/rules\n"}, head: map[string]string{"tools/rules/ACME-001.yaml": cliCustomRule}, notAssessed: "tools/rules", stderr: "rules.custom_dir"},
+		{name: "base rule invalid", base: map[string]string{rule: strings.Replace(cliCustomRule, "ACME-001", "SCN-999", 1)}, code: 2, stderr: "rule_invalid: --pr-base-dir: rules: " + rule},
+		{name: "base custom_dir outside the snapshot", base: map[string]string{".secruna/scan.yaml": header + "  custom_dir: tools/rules\n"}, head: map[string]string{"tools/rules/ACME-001.yaml": cliCustomRule}, code: 2, stderr: "invalid scan configuration: with --pr-base-dir, rules.custom_dir is outside .secruna/rules"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, repo := customRepo(t, nil)
@@ -253,20 +252,12 @@ func TestScanPRBaseCustomRules(t *testing.T) {
 				t.Errorf("stderr %q does not name %q", got.stderr, tc.stderr)
 			}
 			if tc.code != 0 {
-				if got.stdout != "" || !strings.Contains(got.stderr, "rule_invalid") {
-					t.Errorf("stdout %q stderr %q, want no report and rule_invalid", got.stdout, got.stderr)
+				if got.stdout != "" {
+					t.Errorf("stdout %q, want no report", got.stdout)
 				}
 				return
 			}
-			var r struct {
-				customResult
-				NotAssessed []struct {
-					RuleID string `json:"rule_id"`
-					Unit   string `json:"unit"`
-					Path   string `json:"path"`
-					Reason string `json:"reason"`
-				} `json:"not_assessed"`
-			}
+			var r customResult
 			if err := json.Unmarshal([]byte(got.stdout), &r); err != nil {
 				t.Fatalf("output is not JSON: %v", err)
 			}
@@ -278,15 +269,6 @@ func TestScanPRBaseCustomRules(t *testing.T) {
 			}
 			if custom != tc.custom {
 				t.Errorf("%d custom findings, want %d: %s", custom, tc.custom, got.stdout)
-			}
-			missing := ""
-			for _, n := range r.NotAssessed {
-				if n.RuleID == "" && n.Reason == "unsupported_in_mode" && n.Unit == "github.com/acme/repo" {
-					missing = n.Path
-				}
-			}
-			if missing != tc.notAssessed {
-				t.Errorf("custom rule directory not assessed: %q, want %q", missing, tc.notAssessed)
 			}
 		})
 	}

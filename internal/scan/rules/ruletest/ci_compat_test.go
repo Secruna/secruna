@@ -25,12 +25,18 @@ func TestCICompatibility(t *testing.T) {
 	// SCN-608 v2 to low confidence (60.0% baseline) and add a boolean-check TN.
 	// Version 3 corrects fixture provenance; only rule_version changes in
 	// the rendered results, with matching and confidence unchanged.
-	// SCN-601 v2 and SCN-605 v2 add fixtures; the results of the earlier ones
-	// change only in rule_version and the note of the trusted-trigger case.
-	const want = "d8cac10dd183003aab83430ced62730c72dc4b9dbaf8224be5ed463257edd1d9"
+	// SCN-601 gives id_token_write null, not false, for Unknown permissions
+	// (tp-3-unknown, tp-6-widened); no other byte changes.
+	// SCN-601 v2 adds the combination with SCN-602 and its fixture, and SCN-605
+	// v2 adds fixtures; the results of the earlier ones change only in
+	// rule_version and the note of the trusted-trigger case.
+	// SCN-608 v4 leaves out the model credential of an agent command line and
+	// adds its fixture; the other fixtures change in rule_version only.
+	const want = "fb2a83dc4e6a7dd045d642da4c5a99a8bccfab4c5ea8877058db09e7a573d0f7"
 	// Cases added since have their own hash, so that the one above still shows
-	// that the results of the earlier fixtures did not change.
-	const wantAdded = "ba9d4fae81cc3d4bcc5b39a541ec8757814e407e0ffb9744f4760baabd363619"
+	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
+	// them in rule_version only.
+	const wantAdded = "1b98cb6646e476082c6a688b504677b5fa530418b4f74936f5a04164baf6086b"
 	added := []string{"SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
 	digest, addedDigest := sha256.New(), sha256.New()
 	count, addedCount := 0, 0

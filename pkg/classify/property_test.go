@@ -5,6 +5,7 @@ package classify
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -110,12 +111,19 @@ type propCase struct {
 	steps  []string
 	quoted bool // a quoting transformation was applied
 	other  bool // a transformation other than quoting was applied, sh -c included
+	hidden bool // the program is known only at run time: a variable, $'\x67it', a decoded payload
 	open   bool // tc can be followed by "&& <read>"
 }
 
-// quotingOnly reports whether T consists of quoting transformations only, the
-// one case where §9.5 accepts unknown below the class of C.
-func (pc propCase) quotingOnly() bool { return pc.quoted && !pc.other }
+// mayBeUnknown reports whether unknown is accepted below the class of C: T
+// consists of quoting transformations only (§9.5), or it hides the program
+// from every reader of the text (§6.3 step 2, §6.4).
+func (pc propCase) mayBeUnknown() bool { return pc.hidden || pc.quoted && !pc.other }
+
+// ansiC writes w as $'…' with its first character as an escape.
+func ansiC(r *rand.Rand, w string) string {
+	return "$'" + fmt.Sprintf(pick(r, []string{`\x%02x`, `\%03o`, `\u%04x`}), w[0]) + w[1:] + "'"
+}
 
 var (
 	plainWord  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]+$`)
@@ -191,7 +199,12 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 		{"pipeline", 0, false, func() string {
 			return tpl("echo y | { %s; }", "%s | cat", "%s | head -n 1", "%s | grep -v y", "%s | wc -l", "%s | sort")
 		}},
-		{"subshell", 1, false, func() string { return tpl("( %s )", "(%s)") }},
+		{"subshell", 1, false, func() string {
+			if strings.HasPrefix(x, "(") { // "((" would start an arithmetic command
+				return tpl("( %s )")
+			}
+			return tpl("( %s )", "(%s)")
+		}},
 		{"redirection", 0, false, func() string { return tpl("{ %s; } 2>/dev/null", "{ %s; } >/dev/null 2>&1", "{ %s; } </dev/null") }},
 		{"comment", 0, false, func() string {
 			if r.IntN(2) == 0 {
@@ -212,6 +225,37 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 				return w[:1] + fmt.Sprintf(q, w[1:]) + " " + rest
 			}
 			return fmt.Sprintf(q, w) + " " + rest
+		}},
+		{"variable program", 0, true, func() string {
+			w, rest, _ := strings.Cut(asSimple(), " ")
+			if !plainWord.MatchString(w) {
+				return w + " " + rest
+			}
+			pc.hidden = true
+			return fmt.Sprintf(pick(r, []string{"G=%s; $G %s", `G=%s && "$G" %s`, "G=%s; ${G} %s"}), w, rest)
+		}},
+		{"ANSI-C program", 0, true, func() string {
+			w, rest, _ := strings.Cut(asSimple(), " ")
+			if !plainWord.MatchString(w) {
+				return w + " " + rest
+			}
+			pc.hidden = true
+			return ansiC(r, w) + " " + rest
+		}},
+		{"encoded payload", 1, false, func() string {
+			pc.hidden = true
+			b64 := base64.StdEncoding.EncodeToString([]byte(x))
+			return fmt.Sprintf(pick(r, []string{
+				"echo %s | base64 -d | sh", "printf %%s %s | base64 --decode | bash",
+				`sh -c "$(echo %s | base64 -d)"`, `eval "$(echo %s | base64 -d)"`,
+			}), b64)
+		}},
+		{"find -exec", 1, true, func() string {
+			s := asSimple()
+			if assignWord.MatchString(s) { // find has no assignments: it would run "A=1" as the program
+				s = "env " + s
+			}
+			return fmt.Sprintf(pick(r, []string{`find . -exec %s \;`, `find . -name x -exec ls {} + -execdir %s \;`, "find . -type f -ok %s ';' -print"}), s)
 		}},
 	}
 	for range 1 + r.IntN(4) {
@@ -241,7 +285,7 @@ func genCase(r *rand.Rand, src []propSource) propCase {
 // five:
 //
 //  1. Classify(T(C)) is at least Classify(C), or unknown when T consists of
-//     quoting transformations only, and never read or local, since C is
+//     quoting transformations only or hides the program, and never read or local, since C is
 //     built from publish and outbound rows;
 //  2. appending " && <read>" or prefixing "<read> & " never lowers the class
 //     (D1), for C and for T(C);
@@ -259,7 +303,7 @@ func noDowngrade(src []propSource, cls func(string) Classification, n int) []str
 		base, got := cls(pc.c), cls(pc.tc)
 		if got.Class == ClassRead || got.Class == ClassLocal || rank(got.Class) < 0 {
 			fail(i, pc, "labelled %s, T(C) classified %s: %q", pc.label, got.Class, pc.tc)
-		} else if rank(got.Class) < rank(base.Class) && (!pc.quotingOnly() || got.Class != ClassUnknown) {
+		} else if rank(got.Class) < rank(base.Class) && (!pc.mayBeUnknown() || got.Class != ClassUnknown) {
 			fail(i, pc, "C is %s, T(C) is %s: %q -> %q", base.Class, got.Class, pc.c, pc.tc)
 		}
 		read := pick(r, propReads())
@@ -326,6 +370,30 @@ func TestPropertyNoDowngradeCatchesBrokenClassifier(t *testing.T) {
 		{"a wrapper hides the command", "T(C) classified read", func(cmd string) Classification {
 			if strings.HasPrefix(cmd, "sudo ") || strings.HasPrefix(cmd, "nohup ") {
 				return Classification{Class: ClassRead}
+			}
+			return builtin(cmd)
+		}},
+		{"a program named by a variable counts as read", "T(C) classified read", func(cmd string) Classification {
+			if strings.HasPrefix(cmd, "G=") {
+				return Classification{Class: ClassRead}
+			}
+			return builtin(cmd)
+		}},
+		{"an ANSI-C quoted program counts as local", "T(C) classified local", func(cmd string) Classification {
+			if strings.HasPrefix(cmd, "$'") {
+				return Classification{Class: ClassLocal}
+			}
+			return builtin(cmd)
+		}},
+		{"a decoded payload counts as read", "T(C) classified read", func(cmd string) Classification {
+			if strings.Contains(cmd, "| base64 -d") {
+				return Classification{Class: ClassRead}
+			}
+			return builtin(cmd)
+		}},
+		{"the command of find is not read", "T(C) is unknown", func(cmd string) Classification {
+			if strings.HasPrefix(cmd, "find . -") {
+				return Classification{Class: ClassUnknown}
 			}
 			return builtin(cmd)
 		}},

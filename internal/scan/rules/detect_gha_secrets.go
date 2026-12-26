@@ -21,7 +21,7 @@ type GHASecretExposure struct{}
 func (GHASecretExposure) Name() string { return "gha_secret_exposure" }
 
 // Version implements Detector.
-func (GHASecretExposure) Version() int { return 3 }
+func (GHASecretExposure) Version() int { return 4 }
 
 // Kinds implements Detector.
 func (GHASecretExposure) Kinds() []string { return []string{"workflow", "job", "step"} }
@@ -62,6 +62,39 @@ type ghaSecrets struct {
 	credentials []string
 	refs        *regexp.Regexp
 	presence    *regexp.Regexp
+	single      *regexp.Regexp
+}
+
+// ghaCLICredentialEnv returns the environment variables from which an agent
+// command line of the data list gha_agent_clis reads its own model credential.
+// A command without an entry has none: its variables stay findings.
+func ghaCLICredentialEnv(program string) []string {
+	switch program {
+	case "claude":
+		return []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+	case "codex":
+		return []string{"OPENAI_API_KEY"}
+	case "gemini":
+		return []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}
+	case "copilot":
+		return []string{"COPILOT_GITHUB_TOKEN"}
+	case "agent", "cursor-agent":
+		return []string{"CURSOR_API_KEY"}
+	}
+	return nil
+}
+
+// ownCredentialEnv returns the credential variables of the agent command line
+// that a step runs, none for an agent action.
+func ownCredentialEnv(step model.Node) []string {
+	agent := fieldValue(step, "agent")
+	kind, _ := agent.Get("kind")
+	id, _ := agent.Get("id")
+	if k, _ := kind.Str(); k != "cli" {
+		return nil
+	}
+	program, _ := id.Str()
+	return ghaCLICredentialEnv(program)
 }
 
 // Detect implements Detector. Evidence contains only names and their exposure
@@ -72,6 +105,8 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 	// Only a complete, direct empty-string comparison is known to return a
 	// boolean. Compound or unfamiliar expressions retain their secret references.
 	d.presence = regexp.MustCompile(`(?i)^\s*secrets(?:\s*\.\s*[a-z_][a-z0-9_-]*|\s*\[\s*'[a-z_][a-z0-9_-]*'\s*\])\s*(?:!=|==)\s*''\s*$`)
+	// A command line's own credential is left out only as one plain reference.
+	d.single = regexp.MustCompile(`(?i)^\s*\$\{\{\s*secrets(?:\s*\.\s*[a-z_][a-z0-9_-]*|\s*\[\s*'[a-z_][a-z0-9_-]*'\s*\])\s*\}\}\s*$`)
 	if len(d.credentials) == 0 {
 		return DetectOutput{}, errGHASecretsList
 	}
@@ -116,9 +151,9 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 		if !ok {
 			d.unknown(job.File)
 		} else {
-			d.scan(i, job, "workflow", "/env", fieldValue(workflow, "env"), false)
+			d.scan(i, job, "workflow", "/env", fieldValue(workflow, "env"), nil)
 		}
-		d.scan(i, job, "job", prefix+"/env", fieldValue(job, "env"), false)
+		d.scan(i, job, "job", prefix+"/env", fieldValue(job, "env"), nil)
 		inherit, ok := fieldValue(job, "secrets_inherit").Bool()
 		if !ok {
 			d.unknown(job.File)
@@ -142,10 +177,10 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				continue
 			}
 			ptr := prefix + "/steps/" + strconv.FormatInt(index, 10)
-			d.scan(si, st, "step", ptr+"/with", fieldValue(st, "with"), true)
-			env := fieldValue(st, "env")
+			d.scan(si, st, "step", ptr+"/with", fieldValue(st, "with"), nil)
+			env, own := fieldValue(st, "env"), ownCredentialEnv(st)
 			if fieldValue(st, "composite").Kind() != model.KindMap {
-				d.scan(si, st, "step", ptr+"/env", env, false)
+				d.scan(si, st, "step", ptr+"/env", env, own)
 				continue
 			}
 			// A step of a local composite action has the index of the step that
@@ -156,16 +191,18 @@ func (GHASecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				return ok && at == index && fieldValue(nodes[i], "composite").Kind() != model.KindMap
 			})
 			if ci < 0 {
-				d.scan(si, st, "step", ptr+"/env", env, false)
+				d.scan(si, st, "step", ptr+"/env", env, own)
 				d.unknown(st.File)
 				continue
 			}
 			ci = steps[job.File+"\x00"+id][ci]
+			// As at job level, the env of the calling step reaches every step
+			// of the action, so no credential is left out of it.
 			outer := fieldValue(nodes[ci], "env")
-			d.scan(si, st, "step", ptr+"/env", ownEnv(env, outer), false)
+			d.scan(si, st, "step", ptr+"/env", ownEnv(env, outer), own)
 			if !callers[index] {
 				callers[index] = true
-				d.scan(ci, nodes[ci], "step", ptr+"/env", outer, false)
+				d.scan(ci, nodes[ci], "step", ptr+"/env", outer, nil)
 			}
 		}
 	}
@@ -216,7 +253,11 @@ func (d *ghaSecrets) credential(n model.Node, input string) bool {
 	})
 }
 
-func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v model.Value, with bool) {
+// scan reports the secrets referenced in v, an env mapping or the with mapping
+// of a step (pointer ends in /with). own names the variables of an env mapping
+// that hold the agent's own model credential.
+func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v model.Value, own []string) {
+	with := strings.HasSuffix(pointer, "/with")
 	if v.Kind() != model.KindMap {
 		d.unknown(n.File)
 		return
@@ -240,6 +281,9 @@ func (d *ghaSecrets) scan(subject int, n model.Node, level, pointer string, v mo
 		refs, known := d.names(s)
 		if !known {
 			d.unknown(n.File)
+		}
+		if slices.Contains(own, m.Key) && d.single.MatchString(s) && !slices.ContainsFunc(refs, patSuspected) {
+			continue
 		}
 		// A suspected PAT in github_token is its own hit at fixed confidence
 		// low, kept apart from the other references. While the rule ships

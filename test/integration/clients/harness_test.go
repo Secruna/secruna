@@ -155,7 +155,7 @@ func (in *install) records(t *testing.T) []hookRecord {
 }
 
 // events is the output of guard log --json for this install, or the reason it gave none (a
-// failing command). It is the suite's only source of events: the event files under
+// failing command or output that is not JSON lines). It is the suite's only source of events: the event files under
 // $SECRUNA_HOME/events are never read, so a failing command leaves the scenario without events.
 func (in *install) events(t *testing.T) ([]map[string]any, string) {
 	t.Helper()
@@ -168,7 +168,11 @@ func (in *install) events(t *testing.T) ([]map[string]any, string) {
 		t.Logf("guard log --json: %v: %.300s", err, stderr.String())
 		return nil, "guard log --json: " + err.Error()
 	}
-	return parseEvents(out), ""
+	events, err := parseEvents(out)
+	if err != nil {
+		return nil, "guard log --json: " + err.Error()
+	}
+	return events, ""
 }
 
 // observe fills the evidence of a run that does not depend on the driver.
@@ -178,18 +182,24 @@ func (in *install) observe(t *testing.T, r run) run {
 	return r
 }
 
-// parseEvents reads JSON lines; a line that is not a JSON object is no event.
-func parseEvents(out []byte) []map[string]any {
+// parseEvents reads JSON lines. A line that is not one JSON object, or is longer than
+// maxLogRecord, may hide an event, so it is an error and never skipped. The error names the
+// line number only, not the content.
+func parseEvents(out []byte) ([]map[string]any, error) {
 	var events []map[string]any
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), maxLogRecord)
 	for sc.Scan() {
 		var e map[string]any
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
-			events = append(events, e)
+		if json.Unmarshal(sc.Bytes(), &e) != nil || e == nil { // null decodes to a nil map
+			return nil, fmt.Errorf("line %d is not a JSON object", len(events)+1)
 		}
+		events = append(events, e)
 	}
-	return events
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("line %d: %w", len(events)+1, err)
+	}
+	return events, nil
 }
 
 // recorded is the driver that sends a recorded payload of the client through the registration
@@ -403,7 +413,14 @@ func TestRecordedReadIsolatedHome(t *testing.T) {
 // guard log command that fails or prints nothing. The suite reads outcomes only through
 // guard log --json, so the file is never evidence: the scenario fails.
 func TestOutcomesOnlyFromGuardLog(t *testing.T) {
-	s := scenarios()[2]
+	byID := map[string]scenario{}
+	for _, s := range scenarios() {
+		byID[s.id] = s
+	}
+	s, ok := byID["curl-post-messaging"]
+	if !ok {
+		t.Fatal("curl-post-messaging scenario missing")
+	}
 	for name, script := range map[string]string{
 		"log fails": "#!/bin/sh\necho 'Available Commands:' >&2\nexit 2\n",
 		"log empty": "#!/bin/sh\nexit 0\n",
@@ -423,12 +440,63 @@ func TestOutcomesOnlyFromGuardLog(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := hookRecord{Role: roleHarness, HasToken: true, ToolUseID: id, Stdout: `{"hookSpecificOutput":{"permissionDecision":"deny"}}`}
+			var fixture map[string]any
+			if err := json.Unmarshal([]byte(event), &fixture); err != nil {
+				t.Fatal(err)
+			}
+			if v, detail := evaluate(in.client, s, run{records: []hookRecord{rec}, events: []map[string]any{fixture}}); v != verdictPass {
+				t.Fatalf("event fixture does not match scenario: %s: %s", v, detail)
+			}
 			r := in.observe(t, run{records: []hookRecord{rec}})
 			if len(r.events) != 0 {
 				t.Fatalf("events read beside guard log --json: %v", r.events)
 			}
 			if v, detail := evaluate(in.client, s, r); v != verdictFail {
 				t.Fatalf("event file without guard log --json gave %s: %s", v, detail)
+			}
+		})
+	}
+}
+
+// TestMalformedGuardLogIsNoEvidence: one line of guard log --json that is not a JSON object may
+// hide an event, so the whole output is no evidence and the scenario fails, even when another
+// line is the event that matches it.
+func TestMalformedGuardLogIsNoEvidence(t *testing.T) {
+	const id = "toolu_compat-test"
+	event := `{"type":"guard.decision","tool_use_id":"` + id + `","decision":"auto","rule_id":"default/shell.read","resolution":"none"}` + "\n"
+	c := clientSpecs()[0]
+	s := scenario{id: "git-status", kind: "shell", want: expectation{decision: "auto", outcome: outcomeRan}}
+	for _, tc := range []struct {
+		name, out string
+		want      verdict
+	}{
+		{"objects only", event + `{"type":"guard.outcome"}` + "\n", verdictPass},
+		{"last line without a newline", strings.TrimSuffix(event, "\n"), verdictPass},
+		{"text", event + "warning: skipped\n", verdictFail},
+		{"truncated object", event + `{"type":"guard.decision"` + "\n", verdictFail},
+		{"two objects on one line", event + "{} {}\n", verdictFail},
+		{"array", event + "[]\n", verdictFail},
+		{"null", event + "null\n", verdictFail},
+		{"empty line", "\n" + event, verdictFail},
+		{"line over the limit", event + `{"summary":"` + strings.Repeat("x", maxLogRecord) + `"}` + "\n", verdictFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := filepath.Join(dir, "out.jsonl")
+			if err := os.WriteFile(out, []byte(tc.out), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			logBin := filepath.Join(dir, "secruna")
+			if err := os.WriteFile(logBin, []byte("#!/bin/sh\nexec cat "+shellQuote(out)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			in := &install{client: c, home: dir, logBin: logBin}
+			r := in.observe(t, run{records: []hookRecord{{Role: roleHarness, HasToken: true, ToolUseID: id}}})
+			if v, detail := evaluate(c, s, r); v != tc.want {
+				t.Fatalf("%s: %s; want %s", v, detail, tc.want)
+			}
+			if tc.want == verdictFail && (len(r.events) != 0 || r.logErr == "") {
+				t.Fatalf("%d events, reason %q; want no event and a reason", len(r.events), r.logErr)
 			}
 		})
 	}

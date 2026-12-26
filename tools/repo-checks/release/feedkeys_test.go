@@ -5,10 +5,12 @@ package release
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/pkg/sign"
 	"github.com/secruna/secruna/tools/repo-checks/kit"
 )
 
@@ -27,6 +29,11 @@ func TestFeedKeysOutlive400Days(t *testing.T) {
 		return string(data)
 	}
 
+	envelope := func(payload string) string {
+		return `{"payloadType":"` + sign.KeySetPayloadType + `","payload":"` + base64.StdEncoding.EncodeToString([]byte(payload)) + `"}`
+	}
+	date := []string{"-date", "2026-12-01"}
+
 	for _, tc := range []struct {
 		name, keySet string
 		args         []string
@@ -41,6 +48,13 @@ func TestFeedKeysOutlive400Days(t *testing.T) {
 		{"no embedded key set", "", []string{"-date", "2026-12-01"}, kit.ExitCannotRun, "no feed key set"},
 		{"not an envelope", "{", []string{"-date", "2026-12-01"}, kit.ExitCannotRun, ""},
 		{"payload not a key set", `{"payloadType":"x","payload":"e30=","signatures":[]}`, []string{"-date", "2026-12-01"}, kit.ExitCannotRun, ""},
+		{"larger than 64 KiB", read("feed-keyset-400d.dsse.json") + strings.Repeat(" ", 64<<10), date, kit.ExitCannotRun, "larger than 64 KiB"},
+		{"payload not base64", `{"payloadType":"` + sign.KeySetPayloadType + `","payload":"%"}`, date, kit.ExitCannotRun, "not a DSSE envelope"},
+		{"payload not JSON", envelope("{"), date, kit.ExitCannotRun, "not a key set"},
+		{"payload nested 40000 deep", envelope(strings.Repeat("[", 40000)), date, kit.ExitCannotRun, "not a key set"},
+		{"no key", envelope(`{"keys":[]}`), date, kit.ExitCannotRun, "no key of purpose feed"},
+		{"no feed key", envelope(`{"keys":[{"kid":"a","purpose":"feed-root","not_after":"2026-12-02T00:00:00.000Z"}]}`), date, kit.ExitCannotRun, "no key of purpose feed"},
+		{"feed key without not_after", envelope(`{"keys":[{"kid":"a","purpose":"feed"}]}`), date, kit.ExitCannotRun, "not_after is not a timestamp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

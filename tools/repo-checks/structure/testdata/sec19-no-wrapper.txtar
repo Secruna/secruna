@@ -3,3 +3,4 @@ SEC-19: a renderer exists and the wrapper file does not, so nothing scans the ou
 package sarif
 
 func Render() []byte { return nil }
+-- internal/scan/report/safewriter.go --

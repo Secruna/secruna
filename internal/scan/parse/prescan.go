@@ -202,11 +202,11 @@ func (s *scanner) flow(syn Syntax) (Diagnostic, bool) {
 
 // yamlState carries the pre-scan state of a YAML document across lines.
 type yamlState struct {
-	indents     []int // indentation of the open block levels
+	indents     []int // columns of the open block levels
 	base        int   // block depth of the line where the flow collection began
 	flow        int   // open flow brackets
 	quote       byte  // open quoted scalar, 0 if none
-	blockScalar int   // indentation of the line that began a block scalar, -1 if none
+	blockScalar int   // column of the node that holds the open block scalar, -1 if none
 	lineIndent  int   // indentation of the last line read in block context
 	quoteIndent int   // lineIndent when the open quoted scalar began
 	// node is true where a node may start (after indentation, dashes, ": ",
@@ -221,6 +221,14 @@ type yamlState struct {
 // blankAt reports whether line has no character at i or a blank one.
 func blankAt(line []byte, i int) bool {
 	return i >= len(line) || line[i] == ' ' || line[i] == '\t' || line[i] == '\r'
+}
+
+// open adds a block level that begins at column col, unless one is open there.
+func (st *yamlState) open(col int) {
+	if n := len(st.indents); n == 0 || st.indents[n-1] < col {
+		st.indents = append(st.indents, col)
+	}
+	st.base = len(st.indents)
 }
 
 // yaml counts block levels by indentation and flow levels by brackets.
@@ -248,6 +256,7 @@ func (s *scanner) yaml() (Diagnostic, bool) {
 func (s *scanner) yamlLine(st *yamlState, start, end int) (Diagnostic, bool) {
 	line := s.data[start:end]
 	i, indent := 0, 0
+	key := -1 // column where a block mapping key may begin, -1 if none
 	if st.flow == 0 {
 		for indent < len(line) && line[indent] == ' ' {
 			indent++
@@ -259,8 +268,11 @@ func (s *scanner) yamlLine(st *yamlState, start, end int) (Diagnostic, bool) {
 		}
 	}
 	if st.flow == 0 && st.quote == 0 {
-		rest := bytes.TrimSpace(line[indent:])
-		if len(rest) == 0 || rest[0] == '#' {
+		first := indent
+		for first < len(line) && blankAt(line, first) {
+			first++
+		}
+		if first == len(line) || line[first] == '#' {
 			return Diagnostic{}, true
 		}
 		st.lineIndent, st.node, st.closed = indent, true, false
@@ -271,26 +283,37 @@ func (s *scanner) yamlLine(st *yamlState, start, end int) (Diagnostic, bool) {
 		for len(st.indents) > 0 && st.indents[len(st.indents)-1] > indent {
 			st.indents = st.indents[:len(st.indents)-1]
 		}
-		if len(st.indents) == 0 || st.indents[len(st.indents)-1] < indent {
-			st.indents = append(st.indents, indent)
-		}
-		depth := len(st.indents)
+		st.open(indent)
 		i = indent
-		for dashes := 0; i < len(line) && line[i] == '-' && (i+1 == len(line) || line[i+1] == ' '); dashes++ {
-			if dashes > 0 {
-				depth++
+		holder := indent
+		for i < len(line) && (line[i] == '-' || line[i] == '?' || line[i] == ':') && (i+1 == len(line) || line[i+1] == ' ') {
+			// A sequence or a complex key begins at its indicator, also when
+			// the indicator follows another one on the same line.
+			holder = i
+			st.open(i)
+			if st.base > MaxDepth {
+				return s.tooDeep(start + i), false
 			}
 			i++
 			for i < len(line) && line[i] == ' ' {
 				i++
 			}
 		}
-		if depth > MaxDepth {
+		if st.base > MaxDepth {
 			return s.tooDeep(start + indent), false
 		}
-		st.base = depth
-		if isBlockScalarHeader(line[i:]) {
-			st.blockScalar = indent
+		key = i
+		if rest := line[i:]; isBlockScalarHeader(rest) {
+			if bytes.Contains(rest, []byte(": ")) {
+				// The scalar is the value of a key: it ends at the next key of
+				// that mapping, not at the sequence item around it.
+				holder = i
+				st.open(i)
+				if st.base > MaxDepth {
+					return s.tooDeep(start + i), false
+				}
+			}
+			st.blockScalar = holder
 			return Diagnostic{}, true
 		}
 	}
@@ -335,6 +358,13 @@ func (s *scanner) yamlLine(st *yamlState, start, end int) (Diagnostic, bool) {
 			st.node = true
 		case c == ':' && (blankAt(line, i+1) || (st.flow > 0 && closed)):
 			st.node = true
+			if st.flow == 0 && key >= 0 {
+				st.open(key)
+				if st.base > MaxDepth {
+					return s.tooDeep(start + key), false
+				}
+				key = -1
+			}
 		case c == '?' && st.node && blankAt(line, i+1):
 			// A complex key indicator; the key node follows.
 		default:

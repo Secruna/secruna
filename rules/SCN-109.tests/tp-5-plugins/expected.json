@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-109",
+    "severity": "high",
+    "location": { "path": ".claude/settings.json", "start_line": 3 },
+    "evidence": { "key": "acme", "pinned": false, "plugins": ["audit@acme", "lint@acme"] }
+  },
+  {
+    "rule_id": "SCN-109",
+    "severity": "medium",
+    "location": { "path": ".claude/settings.json", "start_line": 5 },
+    "evidence": { "key": "lint@acme", "plugins": ["audit@acme", "lint@acme"] }
+  }
+]

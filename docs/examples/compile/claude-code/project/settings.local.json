@@ -15,7 +15,7 @@
               "--event",
               "PreToolUse",
               "--home",
-              "~"
+              "/Volumes/Work/Dev"
             ],
             "timeout": 120,
             "statusMessage": "Secruna Guard",
@@ -39,7 +39,7 @@
               "--event",
               "PostToolUse",
               "--home",
-              "~"
+              "/Volumes/Work/Dev"
             ],
             "timeout": 10,
             "statusMessage": "Secruna Guard"
@@ -62,7 +62,7 @@
               "--event",
               "PostToolUseFailure",
               "--home",
-              "~"
+              "/Volumes/Work/Dev"
             ],
             "timeout": 10,
             "statusMessage": "Secruna Guard"
@@ -84,7 +84,7 @@
               "--event",
               "SessionStart",
               "--home",
-              "~"
+              "/Volumes/Work/Dev"
             ],
             "timeout": 10,
             "statusMessage": "Secruna Guard"
@@ -106,7 +106,7 @@
               "--event",
               "ConfigChange",
               "--home",
-              "~"
+              "/Volumes/Work/Dev"
             ],
             "timeout": 10,
             "statusMessage": "Secruna Guard"

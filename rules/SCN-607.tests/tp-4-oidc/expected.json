@@ -4,6 +4,16 @@
     "severity": "high",
     "location": {
       "path": ".github/workflows/ci.yml"
+    },
+    "evidence": {
+      "unexpected_scopes": [
+        "id-token"
+      ],
+      "oidc_login_steps": [
+        [
+          1
+        ]
+      ]
     }
   }
 ]

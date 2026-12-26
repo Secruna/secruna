@@ -46,12 +46,13 @@ A Cursor record without a member that its event needs is skipped and counted.
 process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 
-`concurrency` and `kill` run from the repository root. Without `--binary` they build `secruna` with
-`-tags benchlock,testkeys` into a temporary directory: `benchlock` makes each hook write its lock hold
+Without `--binary`, `concurrency` and `kill` build `secruna` with `-tags benchlock,testkeys` into a
+temporary directory, from the repository around the working directory: `benchlock` makes each hook write its lock hold
 times to stderr, and only such a build honours `SECRUNA_TEST_NOW` (the `testkeys` constant keeps the
 variable out of release builds). `concurrency` exits with 1 unless the log holds exactly workers × calls
 records in at least two daily files with consecutive `seq`, no duplicate `seq`, a verifying chain, and
 lock hold p99 ≤ 5 ms and maximum ≤ 20 ms. `kill` exits with 1 unless the chain verifies after at least
 `--kills` hooks died by `SIGKILL`; `--max-delay 0` (the default) spreads the kills over 1.5 × the
-duration of a warm hook. The chain is checked with `eventlog.Verify`, the function behind
-`secruna guard log --verify`.
+duration of a warm hook. It also fails when a hook that ended by itself and reported its append has no
+record, when a hook has two, when no timed hook wrote, or when no torn tail was recovered. Both read the
+verdict on the chain from `secruna guard log --verify` of the binary under test.

@@ -20,11 +20,12 @@ const gitlabPlatform = "gitlab-ci"
 // The details of the GitLab detectors' unassessed records (fixed text,
 // SEC-4).
 const (
-	detailGitLabSources = "the pipeline sources of an agent job are not derived from the file"
-	detailGitLabLine    = "a script line of the job cannot be read"
-	detailGitLabInclude = "an include of the pipeline is not resolved"
-	detailGitLabVars    = "a variable of the agent job cannot be read"
-	detailGitLabScript  = "a script or program that the job calls is not read"
+	detailGitLabSources    = "the pipeline sources of an agent job are not derived from the file"
+	detailGitLabLine       = "a script line of the job cannot be read"
+	detailGitLabScriptFile = "a script file that the job runs is not read"
+	detailGitLabInclude    = "an include of the pipeline is not resolved"
+	detailGitLabVars       = "a variable of the agent job cannot be read"
+	detailGitLabScript     = "a script or program that the job calls is not read"
 )
 
 // The sources of untrusted values in GitLab jobs: a merge request ref named

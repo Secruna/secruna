@@ -16,28 +16,33 @@ secruna scan --pr-base-dir "$BASE_DIR" .
 
 Supply a full 40- or 64-character hexadecimal commit id and a **new, nonexistent** output directory
 whose parent exists. Use a runner temporary location outside the scanned tree. Omit the third argument
-when no baseline is selected. Use a repository-relative baseline path without `..` path components, control
-characters, backslashes or colons (the scan refuses the last two in the manifest); `.` components and repeated
-slashes are removed, so `./reports//base.json` selects `reports/base.json`. Stop the job if extraction fails;
+when no baseline is selected. Use a repository-relative baseline path without `..` path components, backslashes or
+colons, in valid UTF-8 without control, format (zero-width, bidirectional) or line separator characters; the scan
+refuses the same in the manifest. `.` components and repeated slashes are removed, so `./reports//base.json`
+selects `reports/base.json`. Stop the job if extraction fails;
 do not fall back to a scan without `--pr-base-dir`. Remove the output directory before retrying extraction.
 
 The helper exits 2 when `.secruna/scan.yaml` or the selected baseline is a symbolic link or a directory at the
 base commit, and when the base exceeds the limits the scan applies to the manifest: more than 200 rule files, a
-rule file above 64 KiB, a rule path with more than 32 slashes, or a tree listing above 1 MiB.
+rule file above 64 KiB, a configuration above 256 KiB, a baseline above 4 MiB, a rule path with more than 32
+slashes, or a tree listing above 1 MiB. A rule file whose name breaks the rules for the baseline path above is
+refused too. A failed write also exits 2 and leaves no manifest.
 
-Provide POSIX `sh`, Git, `mktemp`, NUL-capable `xargs` (`-0`), and the usual text/file utilities on PATH.
+Provide POSIX `sh`, Git, `mktemp`, `od`, NUL-capable `xargs` (`-0`), and the usual text/file utilities on PATH.
 Keep the base commit in the checkout for offline extraction; otherwise allow the helper's single-commit
-`git fetch --depth 1 origin "$BASE_COMMIT"`. The helper sets no time limit on Git; set the CI job's time
-and resource limits.
+`git fetch --depth 1 origin "$BASE_COMMIT"`. The fetch never prompts, and it stops after 300 seconds
+when a `timeout` utility that takes seconds first (GNU coreutils, current BusyBox) is on PATH; without one it has
+no time limit. The local Git commands have none, so set the CI job's time and resource limits.
 Inspect `.secruna-pr-base` in the output directory for the explicit config/baseline presence entries and
 the regular-file rule inventory. The optional `baseline` field selects the baseline; omission selects none.
 
-Prototype limitations and remaining validation work are listed in `docs/ci/README.md`.
+What remains unverified on the hosted platforms is listed in `docs/ci/README.md`.
 
 ## Local checks and Action packaging
 
 Run `bash integrations/ci/test/prbase_helper_test.sh PATH_TO_SECRUNA` from the repository root (Bash, Git and
-jq required). Besides the helper cases, it self-scans the Action directory and the helper and proves with a
+jq required). It repeats the main cases under each other POSIX shell it finds and prints `NOT ASSESSED` for those
+that are not installed. Besides the helper cases, it self-scans the Action directory and the helper and proves with a
 negative control that each file it counts is actually read. The scanner does not read the extensionless helper
 or the composite `action.yml`, so the test prints `NOT ASSESSED` for them (the helper's content is scanned
 through a `.sh` copy).

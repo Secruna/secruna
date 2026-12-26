@@ -6,5 +6,6 @@ Run `tools/go run ./tools/gen/pluginguard` from the repository root. The output 
 
 Design: guard-runtime §11.5. Imports: the standard library and
 `internal/guard/compile` under a project exception for shared generation code.
-The manifest version follows the source binary version; release version stamping
-and registration in the repository generation target remain release follow-ups.
+The manifest is not generated: `TestManifestVersion` compares its version with the
+default in `cmd/secruna/main.go`. A release does not stamp it, and `make gen` does not
+run this generator; the byte comparison in the unit tests detects drift.

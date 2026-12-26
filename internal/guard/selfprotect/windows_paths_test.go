@@ -6,6 +6,7 @@ package selfprotect_test
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,5 +155,84 @@ func TestWindowsKeyFileShellReadBlocked(t *testing.T) {
 				t.Errorf("decision %s by %q (enforced %v), want blocked by %s", d.Decision, d.RuleID, d.Enforced, c.rule)
 			}
 		})
+	}
+}
+
+// TestWindowsAgentRunner: a client started through a package runner or as its installed script
+// is matched in a PowerShell command too, which the pass splits itself.
+func TestWindowsAgentRunner(t *testing.T) {
+	t.Parallel()
+	e := newEvaluator(t)
+	for command, want := range map[string]string{
+		`npx.cmd @anthropic-ai/claude-code --dangerously-skip-permissions`:                         "blocked",
+		`node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js --dangerously-skip-permissions`: "blocked",
+		`npm install --force @anthropic-ai/claude-code`:                                            "",
+	} {
+		d, _ := e.shell(t, "windows", "powershell", "interactive", command)
+		if (d.Decision == "blocked" && d.RuleID == "builtin/unguarded-agent") != (want == "blocked") {
+			t.Errorf("%s: %s by %s", command, d.Decision, d.RuleID)
+		}
+	}
+}
+
+// TestWindowsGlobCharactersAreText: a Windows directory whose name holds "{", "}", "[" or "]"
+// is protected under that name and is not read as a pattern, in the scope guard, in the globs
+// of builtin/guard-files-read-state and in the program paths of builtin/guard-commands. The
+// device's own normalisation refuses "[", "{" and "}", so the names come from another resolver.
+func TestWindowsGlobCharactersAreText(t *testing.T) {
+	t.Parallel()
+	lower := func(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
+	for _, tc := range []struct{ profile, program, neighbour string }{
+		{`C:\Users\{x,y}`, `c:/users/\{x,y\}/bin/sx.exe`, `C:\Users\x`},
+		{`C:\Users\[me] {x`, `c:/users/\[me\] \{x/bin/sx.exe`, `C:\Users\m {x`},
+		{`C:\Users\a]b}`, `c:/users/a\]b\}/bin/sx.exe`, `C:\Users\ab`},
+	} {
+		h, err := selfprotect.DeviceHost("windows", tc.profile, tc.profile+`\.secruna`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := selfprotect.Protected(h); err == nil {
+			t.Errorf("%s: the device's normalisation accepts a bracket or a brace", tc.profile)
+		}
+		h.Resolve = func(p string) (string, bool) { return lower(p), true }
+		h.Binary = []string{tc.profile + `\bin\sx.exe`}
+		h.Files = []string{tc.profile + `\{a}\{b\settings.json`}
+		globs, err := selfprotect.Protected(h)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.profile, err)
+		}
+		ctx := action.PathContext{OS: "windows", Home: `C:\Users\dev`, Cwd: winRepo}
+		scopes, err := action.NewScopes(ctx, []string{winRepo}, globs)
+		if err != nil {
+			t.Errorf("%s: NewScopes: %v", tc.profile, err)
+			continue
+		}
+		for _, p := range []string{`\.secruna\policy.yaml`, `\bin\sx.exe`, `\{a}\{b\settings.json`, `\.claude\settings.json`, `\.codex\config.toml`} {
+			if !scopes.InScope(lower(tc.profile+p), action.ScopeGuard) {
+				t.Errorf("%s%s is not in scope guard", tc.profile, p)
+			}
+		}
+		if scopes.InScope(lower(tc.neighbour+`\bin\sx.exe`), action.ScopeGuard) {
+			t.Errorf("%s is in scope guard: %s was read as a pattern", tc.neighbour, tc.profile)
+		}
+		doc, err := selfprotect.Builtin(h)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.profile, err)
+		}
+		for _, r := range doc.Rules {
+			switch r.ID {
+			case selfprotect.RuleFilesReadState:
+				if !slices.ContainsFunc(r.When.PathGlob, func(text string) bool {
+					g, err := action.CompileGlob(text, ctx)
+					return err == nil && g.Match(lower(tc.profile+`\.secruna\control\device.key.json`))
+				}) {
+					t.Errorf("%s: no glob of %v holds the device key", tc.profile, r.When.PathGlob)
+				}
+			case selfprotect.RuleCommandsBinary:
+				if !slices.Contains(r.When.Program, tc.program) {
+					t.Errorf("%s: programs %q lack %q", tc.profile, r.When.Program, tc.program)
+				}
+			}
+		}
 	}
 }

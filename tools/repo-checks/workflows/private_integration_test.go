@@ -75,6 +75,24 @@ func TestPrivateReleaseIntegration(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ name, step, command, replacement string }{
+		{"checksum check in a comment", "private-verify", "sha256sum --check", "# sha256sum --check"},
+		{"checksum check with a fallback", "private-verify", "--strict checksums.txt", "--strict checksums.txt || echo failed"},
+		{"SBOM check in a comment", "private-verify", "test -s", "# test -s"},
+		{"no installer signature check", "private-installer-sign", "bin/cosign verify-blob", "echo bin/cosign verify-blob"},
+		{"no installer signature in the draft", "private-draft", " dist/release/install-ci.sh.sig", ""},
+	} {
+		t.Run("private artefact/"+tc.name, func(t *testing.T) {
+			before, after, ok := strings.Cut(signer, "        id: "+tc.step+"\n")
+			if !ok || !strings.Contains(after, tc.command) {
+				t.Fatalf("step %s lacks mutation target %q", tc.step, tc.command)
+			}
+			broken := before + "        id: " + tc.step + "\n" + strings.Replace(after, tc.command, tc.replacement, 1)
+			if len(privateReleaseProblems(signingFile, broken)) == 0 {
+				t.Fatal("broken private artefact step accepted")
+			}
+		})
+	}
 	broken := replaceJobText(t, signer, "release", "        id: private-verify\n", "        id: removed-private-verify\n")
 	if len(privateReleaseProblems(signingFile, broken)) == 0 {
 		t.Fatal("missing private checksum step accepted")
@@ -106,12 +124,22 @@ func privateReleaseProblems(file, content string) []string {
 	}
 	previous := -1
 	for _, required := range []struct {
-		id        string
-		fragments []string
+		id       string
+		commands []string
 	}{
-		{"private-sign", []string{"sign-blob --yes --key env://COSIGN_PRIVATE_KEY", "--tlog-upload=false", "--use-signing-config=false", "--output-signature dist/release/checksums.txt.sig dist/release/checksums.txt", "verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt"}},
-		{"private-verify", []string{"sha256sum --check --strict checksums.txt", `test -s "$archive.spdx.json"`}},
-		{"private-draft", []string{"gh release create", "--draft --verify-tag", "dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json", "dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt"}},
+		{"private-sign", []string{
+			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt",
+			"bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt",
+		}},
+		{"private-verify", []string{"sha256sum --check --strict checksums.txt", `grep -q "  $archive\$" checksums.txt`, `test -s "$archive.spdx.json"`}},
+		{"private-installer-sign", []string{
+			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh",
+			"bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh",
+		}},
+		{"private-draft", []string{`gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file dist/release/release-notes.md ` +
+			"dist/release/secruna_*.tar.gz dist/release/secruna_*.zip dist/release/secruna_*.spdx.json " +
+			"dist/release/checksums.txt dist/release/checksums.txt.sig dist/release/checksums-unsigned.txt " +
+			"dist/release/install-ci.sh dist/release/install-ci.sh.sha256 dist/release/install-ci.sh.sig"}},
 	} {
 		found := false
 		for i, step := range job.Steps {
@@ -123,8 +151,13 @@ func privateReleaseProblems(file, content string) []string {
 				problems = append(problems, "private step order or mode")
 			}
 			previous = i
-			for _, fragment := range required.fragments {
-				if !strings.Contains(step.Run, fragment) {
+			// Whole lines: a command in a comment or with a fallback after it does not count.
+			lines := strings.Split(step.Run, "\n")
+			for i := range lines {
+				lines[i] = strings.TrimSpace(lines[i])
+			}
+			for _, command := range required.commands {
+				if !slices.Contains(lines, command) {
 					problems = append(problems, required.id+" missing required command")
 				}
 			}

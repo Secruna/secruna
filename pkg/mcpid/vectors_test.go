@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/canon"
@@ -112,11 +113,32 @@ func expandSecrets(tb testing.TB, raw []byte) []byte {
 		switch sub := re.FindSubmatch(m); string(sub[1]) + ":" + string(sub[2]) {
 		case "github_token:1":
 			return []byte("gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP")
+		case "github_token:2":
+			return []byte("gh" + "p_" + strings.Repeat("Z", 36))
 		default:
 			tb.Fatalf("unknown secret template %s", m)
 			return nil
 		}
 	})
+}
+
+// TestVectorsHoldNoTokenLiteral: the committed vector file writes every GitHub token as a
+// template, the rotated one included, and the two templates stand for different values.
+func TestVectorsHoldNoTokenLiteral(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(vectorPath)
+	if err != nil {
+		t.Fatalf("read vectors: %v", err)
+	}
+	token := regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`)
+	if n := len(token.FindAll(raw, -1)); n != 0 {
+		t.Errorf("%s holds %d literal GitHub tokens; want the {{secret:github_token:<n>}} template", vectorPath, n)
+	}
+	first, rotated := vectorByID(t, "npx-secret-arg"), vectorByID(t, "npx-env-secret-rotated")
+	a, b := first.Input.Args[4], rotated.Input.Args[4]
+	if !token.MatchString(a) || !token.MatchString(b) || a == b {
+		t.Error("the rotated vector does not carry a second token value")
+	}
 }
 
 func vectorByID(tb testing.TB, id string) launchVector {

@@ -57,20 +57,23 @@ func testKill(t *testing.T, kills int) killConfig {
 
 	return killConfig{
 		Kills: kills, Workers: 1, MaxDelay: 30 * time.Millisecond, Seed: 1, Home: home,
-		Spawn: func(ctx context.Context, n int, _ time.Duration) (bool, error) {
-			if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", ""); err != nil {
-				return false, err
+		Spawn: func(ctx context.Context, n int, _ time.Duration) (hookEnd, error) {
+			if err := fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", benchID(n)); err != nil {
+				return hookEnd{}, err
 			}
 			if n%3 != 0 {
-				return false, nil // the hook finished before its kill
+				return hookEnd{Acked: true}, nil // the hook finished before its kill
 			}
 			tearTail(t, home)
-			return true, nil
+			return hookEnd{Killed: true}, nil
+		},
+		AfterTear: func(ctx context.Context) error {
+			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.after", benchID(afterTearCall))
 		},
 		Final: func(ctx context.Context) error {
-			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.final", "") // runs recovery under the lock
+			return fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.final", benchID(finalCall)) // runs recovery under the lock
 		},
-		Verify: verifyLog(home),
+		Verify: verifyInProcess(home),
 	}
 }
 
@@ -128,12 +131,68 @@ func TestKillNegativeControls(t *testing.T) {
 		}
 	})
 
-	t.Run("every hook killed before its write", func(t *testing.T) {
+	t.Run("every timed hook killed before its write", func(t *testing.T) {
 		t.Parallel()
 
-		rep := killReport{Kills: 200, Calibration: 5, logScan: logScan{Records: 6}, Verify: "chain intact · 6 records · head 0a1b2c3d"}
-		if v := killViolations(rep, 200); !strings.Contains(strings.Join(v, "\n"), "no hook wrote") {
+		// The tear, the hook after it and the final hook always write; they do not count.
+		cfg := testKill(t, 5)
+		home := cfg.Home
+		cfg.Tear = func(ctx context.Context) (bool, error) {
+			err := fakeAppend(ctx, home, killDay(), 3000, "bench.tear", benchID(tearCall))
+			if err == nil {
+				tearTail(t, home)
+			}
+			return true, err
+		}
+		cfg.Spawn = func(context.Context, int, time.Duration) (hookEnd, error) { return hookEnd{Killed: true}, nil }
+		rep, err := runKill(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("runKill: %v", err)
+		}
+		if v := killViolations(rep, 5); !strings.Contains(strings.Join(v, "\n"), "no hook wrote") {
 			t.Fatalf("a run whose kills never met a write passed: %q", v)
+		}
+	})
+
+	t.Run("the record of a finished hook lost", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := testKill(t, 5)
+		spawn := cfg.Spawn
+		cfg.Spawn = func(ctx context.Context, n int, after time.Duration) (hookEnd, error) {
+			if n == 4 {
+				return hookEnd{Acked: true}, nil // it reported an append that the log does not hold
+			}
+			return spawn(ctx, n, after)
+		}
+		rep, err := runKill(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("runKill: %v", err)
+		}
+		if v := killViolations(rep, 5); !strings.Contains(strings.Join(v, "\n"), "1 finished hooks without their record (first: call 4)") {
+			t.Fatalf("a lost record passed: %q", v)
+		}
+	})
+
+	t.Run("a hook recorded twice", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := testKill(t, 5)
+		home, spawn := cfg.Home, cfg.Spawn
+		cfg.Spawn = func(ctx context.Context, n int, after time.Duration) (hookEnd, error) {
+			if n == 4 {
+				if err := fakeAppend(ctx, home, killDay(), 4000, "bench.twice", benchID(n)); err != nil {
+					return hookEnd{}, err
+				}
+			}
+			return spawn(ctx, n, after)
+		}
+		rep, err := runKill(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("runKill: %v", err)
+		}
+		if v := killViolations(rep, 5); !strings.Contains(strings.Join(v, "\n"), "1 hooks with more than one record") {
+			t.Fatalf("a repeated record passed: %q", v)
 		}
 	})
 
@@ -141,7 +200,7 @@ func TestKillNegativeControls(t *testing.T) {
 		t.Parallel()
 
 		cfg := testKill(t, 5)
-		cfg.Spawn = func(context.Context, int, time.Duration) (bool, error) { return false, nil }
+		cfg.Spawn = func(context.Context, int, time.Duration) (hookEnd, error) { return hookEnd{}, nil }
 		if _, err := runKill(t.Context(), cfg); err == nil {
 			t.Fatal("runKill succeeded with no kill at all")
 		}
@@ -159,11 +218,11 @@ func TestKillTearRunsAloneFirst(t *testing.T) {
 	ids.Store(1000)
 
 	var tears, spawnsBeforeTear atomic.Int64
-	cfg.Spawn = func(ctx context.Context, _ int, _ time.Duration) (bool, error) {
+	cfg.Spawn = func(ctx context.Context, n int, _ time.Duration) (hookEnd, error) {
 		if tears.Load() == 0 {
 			spawnsBeforeTear.Add(1)
 		}
-		return true, fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", "") // killed after its write: no tear
+		return hookEnd{Killed: true}, fakeAppend(ctx, home, killDay(), ids.Add(1), "bench.kill", benchID(n)) // killed after its write: no tear
 	}
 	cfg.Tear = func(ctx context.Context) (bool, error) {
 		tears.Add(1)
@@ -243,9 +302,9 @@ func TestKillTearIsRecoveredBeforeTimedKills(t *testing.T) {
 		tearTail(t, home)
 		return true, nil
 	}
-	cfg.Spawn = func(context.Context, int, time.Duration) (bool, error) {
+	cfg.Spawn = func(context.Context, int, time.Duration) (hookEnd, error) {
 		dropTornTail(t, home) // every timed hook dies inside its recovery
-		return true, nil
+		return hookEnd{Killed: true}, nil
 	}
 
 	rep, err := runKill(t.Context(), cfg)
@@ -363,10 +422,9 @@ func TestTearEnv(t *testing.T) {
 	}
 }
 
-// TestKillEndToEnd runs the real benchlock hook binary under SIGKILL and proves that default
-// split-write settings recover at least one torn tail and leave an intact chain (§8.6, §20.3).
-func TestKillEndToEnd(t *testing.T) {
-	t.Parallel()
+// benchBinary builds secruna with the bench tags.
+func benchBinary(t *testing.T) string {
+	t.Helper()
 
 	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../go"
 	if runtime.GOOS == "windows" {
@@ -377,6 +435,16 @@ func TestKillEndToEnd(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+
+	return bin
+}
+
+// TestKillEndToEnd runs the real benchlock hook binary under SIGKILL and proves that default
+// split-write settings recover at least one torn tail and leave an intact chain (§8.6, §20.3).
+func TestKillEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	bin := benchBinary(t)
 
 	var stdout, stderr bytes.Buffer
 	if code := killCmd(t.Context(), []string{"--binary", bin, "--kills", "40", "--workers", "4"}, &stdout, &stderr); code != exitOK {

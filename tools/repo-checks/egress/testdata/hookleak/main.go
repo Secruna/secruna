@@ -1,4 +1,4 @@
-//go:build egressleak
+//go:build hookleak
 
 // Copyright 2026 ARNET IT Solutions
 // SPDX-License-Identifier: Apache-2.0
@@ -30,7 +30,7 @@ func main() {
 			_, _ = r.LookupTXT(lookup, "hook-control.example.com")
 			cancel()
 		}
-		hook.Main(os.Args[3:], os.Getenv, "0.0.0-egressleak")
+		hook.Main(os.Args[3:], os.Getenv, "0.0.0-hookleak")
 	}
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Build{Version: "0.0.0-egressleak", Commit: "unknown", Date: "unknown"}))
+	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Build{Version: "0.0.0-hookleak", Commit: "unknown", Date: "unknown"}))
 }

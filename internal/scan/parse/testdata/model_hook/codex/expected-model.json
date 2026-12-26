@@ -17,9 +17,14 @@
       "command_line": "/usr/local/bin/secruna guard hook --client codex --event PreToolUse --home ~",
       "url": null,
       "url_host": null,
+      "timeout_s": 120,
       "on_failure": null,
       "fail_closed": "unsupported",
+      "async": false,
       "pre_execution": true,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": [],
       "source_kind": "hooks_file"
     },
     {
@@ -35,13 +40,21 @@
       "matcher": "Bash",
       "handler_type": "command",
       "command": "./scripts/audit.sh",
-      "args": ["--quiet", "post tool"],
+      "args": [
+        "--quiet",
+        "post tool"
+      ],
       "command_line": "./scripts/audit.sh --quiet 'post tool'",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": "unsupported",
+      "async": false,
       "pre_execution": false,
+      "runs_tracked_script": null,
+      "script_path": "scripts/audit.sh",
+      "dangerous_patterns": [],
       "source_kind": "inline_toml"
     },
     {
@@ -61,9 +74,14 @@
       "command_line": "/opt/acme/bin/approve-check",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": "unsupported",
+      "async": false,
       "pre_execution": true,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": [],
       "source_kind": "requirements"
     }
   ],

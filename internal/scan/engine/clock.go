@@ -17,9 +17,8 @@ var ErrDate = errors.New("engine: a date takes the form YYYY-MM-DD")
 
 // Clock returns the current instant. The CLI passes SystemClock to StartRun
 // once per run; tests pass a fixed one. Scan itself takes no Clock and reads
-// no time. Start.Today reaches feed staleness (internal/cli loadFeed);
-// suppression expiry is not applied by Scan v0.1, so Expired has no caller
-// in a scan yet.
+// no time; internal/cli passes Start.Today to feed staleness (feed.Select)
+// and to suppression expiry (baseline.Apply).
 type Clock func() time.Time
 
 // SystemClock reads the host clock. It is the only access to the clock in
@@ -71,6 +70,8 @@ func ParseDate(s string) (time.Time, error) {
 // applies through that UTC date, scan-engine §7.1) has expired on today.
 // An invalid date is an error wrapping ErrDate, never "applies"; the caller
 // treats it as invalid configuration.
+// baseline.Apply decides expiry in a scan with its own comparison; a test in
+// internal/scan/report checks that the two agree.
 func Expired(expires, today string) (bool, error) {
 	e, err := ParseDate(expires)
 	if err != nil {

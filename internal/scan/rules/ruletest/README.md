@@ -8,6 +8,8 @@ same expected findings and redaction assertions. The unit `user` is scanned thro
 file system that serve `home/` and `managed/`; no user file of the host is read. A case that sets an override the engine
 does not take this way is refused as not assessed, which fails the test. The other rules are checked by the harness
 only; their result is not product-scan evidence.
+`TestSCN501RelocatedRootsAndPlugin` checks the user scope through `engine.Scan`
+with an injected home directory: relocated configuration roots and an installed plugin.
 
 | | |
 |---|---|
@@ -17,7 +19,7 @@ only; their result is not product-scan evidence.
 | Imported by | `internal/cli` (`VerifyCustom` for `secruna rules test`, so the package is part of the `secruna` binary), `tools/repo-checks/determinism`, `test/acceptance/guard/guardtest`, and tests of other packages |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | Repository, user and all scope: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. `scan_yaml` and any unknown key are refused |
+| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. Flags other than `detect_versions` and `mcp_introspect`, `scan_yaml` and any unknown key are refused |
 
 ## Case layout
 
@@ -34,10 +36,10 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `case.yaml` keys: `description`, `derived_from`, `scope` (`repo`, `user`, `all`), `os` (`linux`, `darwin`,
 `windows`), `env` (variables the scan sees; `CI: "true"` makes `scan:/environment` `ci`), `container` (`true` makes
 `scan:/environment` `container`), `rules` (other rules whose findings the case expects), `flags` (`detect_versions`,
-`mcp_introspect`), `client_versions` (version per client, under `detect_versions`), `trusted_hosts`,
-`readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (lists of the scan configuration, empty when
-omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
-`expected_not_assessed` (below). In `home/` and `managed/`
+`mcp_introspect`), `client_versions` (the version of each client, only with `detect_versions`), `trusted_hosts`,
+`readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (the lists of the scan configuration, each
+empty when omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
+`expected_not_assessed` (below). `scan_yaml` and any other key are refused. In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
 `$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
 profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
@@ -74,7 +76,8 @@ scan: the case checks the evidence and confidence of each hit, and what the dete
 record. The case fails when no unit has a node of the detector's `Kinds`.
 `expected_not_assessed` is the exact list of `RULE path: reason` records the case expects; missing, extra or
 different records fail verification. This covers an undeclared token scope: the missing declaration is a finding
-while effective permissions are unknown.
+while effective permissions are unknown. It also covers a file that does not parse (`SCN-108.tests/tn-8-unparsed`).
+A file over the size limit cannot be a fixture; `TestDocumentRulesNotAssessed` writes one.
 
 `expected.json` is an array with one object per finding, sorted by rule, path, line, column and key. An object is
 compared member by member, so a member it does not name is not checked. `"$absent": ["key"]` in an object, at any

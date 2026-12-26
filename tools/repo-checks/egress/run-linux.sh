@@ -19,7 +19,7 @@ chmod 0750 .cache/bin
 CGO_ENABLED=0 tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
 CGO_ENABLED=0 tools/go build -o .cache/bin/secruna ./cmd/secruna
 CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
-CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
+CGO_ENABLED=0 tools/go build -tags hookleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
 
 echo 'egress: normal run'
 sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log

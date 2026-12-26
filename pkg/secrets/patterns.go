@@ -78,7 +78,7 @@ func Patterns() []Pattern {
 		{ID: "jwt", Expr: `(?:^|[^A-Za-z0-9_-])(?P<s>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*)`, Post: []string{"jwt_header_json"}},
 		{
 			ID: "basic_auth_url", Expr: `(?i)\b[a-z][a-z0-9+.-]*://[^\s:/?#@]{1,256}:(?P<s>[^\s/?#@]{1,256})@`,
-			MinLen: 1, Post: []string{"not_reference"},
+			MinLen: 1, Post: []string{"after_marker", "not_reference"},
 		},
 		{ID: "bearer_literal", Expr: `(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/-]{20,}=*)`, MinLen: 20, Post: []string{"not_reference"}},
 		{
@@ -100,7 +100,7 @@ func Patterns() []Pattern {
 			ID: "high_entropy_unkeyed", Profile: ProfileRedact,
 			Expr:   `(?:^|[^A-Za-z0-9+/_=-])(?P<s>[A-Za-z0-9+/_-]{32,}={0,2})(?:$|[^A-Za-z0-9+/_=-])`,
 			MinLen: 32,
-			Post:   []string{"not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
+			Post:   []string{"not_key_of_marker", "not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
 		},
 	}
 }

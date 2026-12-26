@@ -44,7 +44,8 @@
 #                renders the pinned trees, packages and signs them, and stops before publication
 #                (contents: read; id-token: write for the package signatures). No catalogue credential.
 #                Stated limit: the package signatures are made by a script of this job, so their
-#                identity is this file at the tag, not the signing workflow.
+#                identity is this file at the ref of the run (the tag on a push, main on a dispatch),
+#                not the signing workflow.
 # The mode is the repository variable RELEASE_MODE: public, or private when it is private or unset.
 # The job conditions of this file and the mode passed to build-sign read the repository value; the
 # signing workflow stops when the environment `release` holds another one.
@@ -61,8 +62,10 @@
 # cancelled(); and that no job runs gh release edit. The `reproduce workflow` step of
 # `make workflows` asserts that publishing needs the call, and in the signing workflow that
 # signing and publishing need rebuild. Permissions: the owner's release procedure (private).
-# STATUS: v0.1.2 to v0.1.6 were published through this workflow in public mode
-# (docs/claims-evidence/release-rehearsal/v0.1.6.txt); no private-mode release is recorded.
+# STATUS: in use. v0.1.2 to v0.1.6 were published through this workflow in public mode
+# (docs/claims-evidence/release-rehearsal/v0.1.6.txt records the verification of v0.1.6); no
+# private-mode release is recorded. Job build-sign pins the signing workflow at the commit of
+# release-workflows v1.0.1.
 name: release
 
 on:

@@ -135,3 +135,108 @@ func TestRedactJSONMemberNamesAndNumbers(t *testing.T) {
 		t.Errorf("colliding member names: %d kept, want 2: %s", n, first)
 	}
 }
+
+// TestDigestWordReplaced: a run after a digest word (sha256:, git@) is a digest position only
+// while the word stays in the output. When the word is itself in a replaced span, the run is
+// replaced in the same pass, so that a second redaction finds nothing new.
+func TestDigestWordReplaced(t *testing.T) {
+	t.Parallel()
+
+	run := strings.Repeat("0cdef0123456789ab", 2) + "cde" // no digest length
+	long := "456789ab123456789abcdef0123"
+	for name, c := range map[string]struct {
+		text string
+		want int
+	}{
+		"word intact":              {"image@sha256:" + run, 0},
+		"word after a span":        {"https://u:" + long + "@h/sha256:" + run, 1},
+		"word ends a longer run":   {"image@" + long + "sha256:" + run, 2},
+		"word is a URL password":   {"https://u:sha256@" + run, 2},
+		"word ends a token":        {j("gh", "p_") + long + "git:" + run + " end", 2},
+		"each run ends in a word":  {long + "sha256:" + long + "commit:" + long + "sha512@" + run, 4},
+		"the run holds a token":    {long + "sha256:" + long + "/" + j("gh", "p_") + long + "/a", 2},
+		"digest after a long word": {long + "sha256:" + strings.Repeat("0123456789abcdef", 4), 1},
+	} {
+		for _, form := range []Form{FormLog, FormDisplay} {
+			out := Default().Redact(c.text, form)
+			if n := strings.Count(out, "[REDACTED:"); n != c.want {
+				t.Errorf("%s, form %d: %d spans replaced, want %d: %q", name, form, n, c.want, out)
+			}
+			if again := Default().Redact(out, form); again != out {
+				t.Errorf("%s, form %d: a second redaction changes %q to %q", name, form, out, again)
+			}
+		}
+	}
+}
+
+// TestMarkerIsNoUserinfo: the colon inside a redaction marker is not the separator of a user
+// name and a password in a URL. A password after a marker is still found, and a marker with an
+// unknown pattern name hides nothing.
+func TestMarkerIsNoUserinfo(t *testing.T) {
+	t.Parallel()
+
+	token := j("gh", "p_") + "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx"
+	for name, c := range map[string]struct{ text, want string }{
+		"token inside the user":  {"https://a." + token + "!b@h/", "https://a.[REDACTED:github_token]!b@h/"},
+		"token, then password":   {"https://a." + token + ":pw@h/", "https://a.[REDACTED:github_token]:[REDACTED:basic_auth_url]@h/"},
+		"marker as user":         {"https://[REDACTED:github_token]@h/", "https://[REDACTED:github_token]@h/"},
+		"marker, then password":  {"https://[REDACTED:github_token]:pw@h/", "https://[REDACTED:github_token]:[REDACTED:basic_auth_url]@h/"},
+		"markers, then password": {"https://[REDACTED:jwt]a[REDACTED:npm_token]b:pw@h/", "https://[REDACTED:jwt]a[REDACTED:npm_token]b:[REDACTED:basic_auth_url]@h/"},
+		"marker in a password":   {"https://u:pw[REDACTED:jwt]:x@h/", "https://u:[REDACTED:basic_auth_url]@h/"},
+		"unknown pattern name":   {"https://u[REDACTED:pw]@h/", "https://u[REDACTED:[REDACTED:basic_auth_url]@h/"},
+	} {
+		out := Default().Redact(c.text, FormLog)
+		if out != c.want {
+			t.Errorf("%s: Redact(%q) = %q, want %q", name, c.text, out, c.want)
+		}
+		if again := Default().Redact(out, FormLog); name != "unknown pattern name" && again != out {
+			t.Errorf("%s: a second redaction changes %q to %q", name, out, again)
+		}
+	}
+}
+
+// TestKeyBeforeMarker: the key name of a redacted assignment is kept by a second redaction,
+// also when it is long enough for the unkeyed pattern: with its value replaced, "KEY=" is not a
+// padded random run. Before other text that only resembles a marker, the run is replaced.
+func TestKeyBeforeMarker(t *testing.T) {
+	t.Parallel()
+
+	key := "ACME_PAYMENTS_PRODUCTION_SERVICE_DEPLOY_TOKEN"
+	token := j("gh", "p_") + "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx"
+	for _, form := range []Form{FormLog, FormDisplay} {
+		out := Default().Redact(key+"="+token, form)
+		if want := key + "=" + replacement(form, "github_token", token); out != want {
+			t.Errorf("form %d: Redact = %q, want %q", form, out, want)
+		}
+		if again := Default().Redact(out, form); again != out {
+			t.Errorf("form %d: a second redaction changes %q to %q", form, out, again)
+		}
+	}
+	run := "Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X="
+	for _, after := range []string{"", "[x]", "[REDACTED:none]", "[REDACTED:jwt", "[REDACTED:jwt len=9]"} {
+		if out := Default().Redact(run+after, FormLog); strings.Contains(out, run) {
+			t.Errorf("the run before %q is not replaced", after)
+		}
+	}
+}
+
+// TestJWTAfterOtherSegment: a token whose header follows another dot-separated segment is found:
+// the rejected match that starts at that segment does not use up the header.
+func TestJWTAfterOtherSegment(t *testing.T) {
+	t.Parallel()
+
+	other := j("eyJ", "hIjoieHkifQ.")
+	token := j("eyJ", "hbGciOiJ4In0.") + other + "c2ln"
+	for _, pre := range []string{"", other, other + other, other + other + other} {
+		want := []Match{{Pattern: "jwt", Start: len(pre), End: len(pre + token)}}
+		if got := Detect(pre+token, ""); !slices.Equal(got, want) {
+			t.Errorf("%d segments before the token: Detect = %s, want %s", strings.Count(pre, "."), formatSpans(got), formatSpans(want))
+		}
+		if out := Default().Redact(pre+token, FormLog); out != pre+"[REDACTED:jwt]" {
+			t.Errorf("%d segments before the token: Redact = %q", strings.Count(pre, "."), out)
+		}
+	}
+	if got := Detect(other+other+other+other, ""); len(got) != 0 {
+		t.Errorf("segments without a header: Detect = %s, want none", formatSpans(got))
+	}
+}

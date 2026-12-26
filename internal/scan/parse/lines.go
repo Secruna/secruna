@@ -157,12 +157,17 @@ func splitLines(ctx context.Context, at Location, s string, first int, ps1 bool)
 		diags []Diagnostic
 	)
 	num, check := first, 0
+	// expired reads the context once every budgetCheckBytes bytes.
+	expired := func(off int) bool {
+		if off < check {
+			return false
+		}
+		check = off + budgetCheckBytes
+		return ctx.Err() != nil
+	}
 	for off := 0; off < len(s); {
-		if off >= check {
-			if ctx.Err() != nil {
-				return nil, nil, false
-			}
-			check = off + budgetCheckBytes
+		if expired(off) {
+			return nil, nil, false
 		}
 		start := num
 		end, next := lineEnd(s, off)
@@ -171,6 +176,9 @@ func splitLines(ctx context.Context, at Location, s string, first int, ps1 bool)
 		if ps1 && continues(text) && off < len(s) {
 			var c capped
 			for continues(text) && off < len(s) {
+				if expired(off) {
+					return nil, nil, false
+				}
 				c.add(text[:len(text)-1])
 				c.add(" ")
 				end, next = lineEnd(s, off)

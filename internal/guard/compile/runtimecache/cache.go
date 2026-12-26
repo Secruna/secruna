@@ -73,39 +73,28 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if err := ctx.Err(); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInput, err)
 	}
-	// The held reference of the index is an input of the cache key (held.go), so the lock-free read of the index
-	// comes first; a failed or corrupt read only means no warm hit, and the locked path decides.
-	warm, corrupt, idxErr := c.loadIndex(ctx)
-	var warmRef *heldRef
-	warmOK := idxErr == nil && !corrupt
-	if warmOK {
-		var heldErr error
-		warmRef, heldErr = c.heldRecorded(warm)
-		warmOK = heldErr == nil
-	}
-	in, err := c.inputs(ctx, repo, warmRef)
+	w, err := c.warm(ctx, repo)
 	if err != nil {
 		return result, err
 	}
+	in := w.in
 	result.InputsDigest = in.digest
-	if key := contextKey(repo); warmOK && len(warm.Entries) > 0 {
-		// A warm hit changes nothing in the index: the entry is the most recent, it was compiled from the same
-		// held stage, it is last_good of this context and the digest of the context's root is already recorded.
-		entry := warm.Entries[len(warm.Entries)-1]
-		if entry.InputsDigest == in.digest && entry.matchesHeld(warmRef) && warm.LastGood[key] == entry.PolicyHash &&
-			warm.Contexts[key] == refOf(repo) {
-			if compiled, err := c.loadPolicy(ctx, entry); err == nil && c.guardCurrent(compiled) {
-				compiled.InputsDigest = in.digest
-				result.Policy, result.Hit = compiled, true
-				return result, nil
-			}
-		}
+	if w.policy != nil {
+		result.Policy, result.Hit = w.policy, true
+		return result, nil
 	}
 	dir := filepath.Join(c.Home, "state", "compiled")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return result, fileError(err)
 	}
 	lock, err := fslock.Acquire(ctx, filepath.Join(dir, ".lock"), c.LockOptions)
+	if errors.Is(err, fslock.ErrTimeout) {
+		// Hooks that start together on a cold cache wait for the first to compile. What it published meanwhile
+		// is a warm hit under the same checks; anything else stays a failure.
+		if w, err := c.warm(ctx, repo); err == nil && w.policy != nil {
+			return LookupResult{Policy: w.policy, InputsDigest: w.in.digest, Hit: true}, nil
+		}
+	}
 	if err != nil {
 		return result, ErrCache
 	}
@@ -123,7 +112,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if err != nil {
 		return result, err
 	}
-	if !warmOK || !sameHeld(ref, warmRef) { // sync recorded another held stage since the lock-free read
+	if !w.ok || !sameHeld(ref, w.ref) { // sync recorded another held stage since the lock-free read
 		if in, err = c.inputs(ctx, repo, ref); err != nil {
 			return result, err
 		}
@@ -194,6 +183,44 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	}
 	result.Policy = compiled
 	return result, nil
+}
+
+// warmRead is what warm read without the lock: the inputs and the held reference they were read under, which is
+// valid when ok. policy is nil without a warm hit.
+type warmRead struct {
+	in     localInputs
+	ref    *heldRef
+	ok     bool
+	policy *policy.Compiled
+}
+
+// warm reads the index and the inputs without the lock and returns the policy of a warm hit, which changes nothing
+// in the index.
+func (c *Cache) warm(ctx context.Context, repo Repository) (w warmRead, err error) {
+	// The held reference of the index is an input of the cache key (held.go), so the lock-free read of the index
+	// comes first; a failed or corrupt read only means no warm hit, and the locked path decides.
+	idx, corrupt, idxErr := c.loadIndex(ctx)
+	if idxErr == nil && !corrupt {
+		var heldErr error
+		w.ref, heldErr = c.heldRecorded(idx)
+		w.ok = heldErr == nil
+	}
+	if w.in, err = c.inputs(ctx, repo, w.ref); err != nil {
+		return w, err
+	}
+	if key := contextKey(repo); w.ok && len(idx.Entries) > 0 {
+		// The entry is the most recent, it was compiled from the same held stage, it is last_good of this context
+		// and the digest of the context's root is already recorded.
+		entry := idx.Entries[len(idx.Entries)-1]
+		if entry.InputsDigest == w.in.digest && entry.matchesHeld(w.ref) && idx.LastGood[key] == entry.PolicyHash &&
+			idx.Contexts[key] == refOf(repo) {
+			if compiled, err := c.loadPolicy(ctx, entry); err == nil && c.guardCurrent(compiled) {
+				compiled.InputsDigest = w.in.digest
+				w.policy = compiled
+			}
+		}
+	}
+	return w, nil
 }
 
 // store writes a compiled policy and its index entry as the last good policy of the context key, and removes

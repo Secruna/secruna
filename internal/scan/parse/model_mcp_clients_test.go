@@ -682,3 +682,58 @@ func TestModelMCPWrongFieldTypes(t *testing.T) {
 		})
 	}
 }
+
+// TestModelMCPOwnURLKey: Gemini CLI (httpUrl) and Windsurf (serverUrl) name
+// the server URL with a key of their own. It wins over url when an entry has
+// both, in the url field and in the launch identity alike; url is read when it
+// is absent; an own key that is not a string makes both Unknown instead of
+// falling back to url; and no other client reads it.
+func TestModelMCPOwnURLKey(t *testing.T) {
+	t.Parallel()
+	const own, plain = "https://own.example.com/mcp", "https://plain.example.com/mcp"
+	for _, c := range []struct {
+		name, client, entry string
+		url, transport      string // url "" is Unknown
+	}{
+		{"gemini both", "gemini", `{"url":"` + plain + `","httpUrl":"` + own + `"}`, own, "http"},
+		{"gemini own", "gemini", `{"httpUrl":"` + own + `"}`, own, "http"},
+		{"gemini url", "gemini", `{"url":"` + plain + `"}`, plain, "http"},
+		{"gemini declared sse", "gemini", `{"url":"` + plain + `","type":"sse"}`, plain, "sse"},
+		{"gemini own not a string", "gemini", `{"url":"` + plain + `","httpUrl":1}`, "", ""},
+		{"gemini own null", "gemini", `{"url":"` + plain + `","httpUrl":null}`, "", ""},
+		{"gemini ignores serverUrl", "gemini", `{"url":"` + plain + `","serverUrl":"` + own + `"}`, plain, "http"},
+		{"windsurf both", "windsurf", `{"url":"` + plain + `","serverUrl":"` + own + `"}`, own, "http"},
+		{"windsurf url", "windsurf", `{"url":"` + plain + `"}`, plain, "http"},
+		{"cursor ignores httpUrl", "cursor", `{"url":"` + plain + `","httpUrl":"` + own + `"}`, plain, "http"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := ModelMCPServers(context.Background(), UnitInput{ID: "user", Kind: "user"}, FileInput{
+				Path: "~/mcp.json", Client: c.client, Scope: model.ScopeUser, Format: "json",
+				Data: []byte(`{"mcpServers":{"docs":` + c.entry + `}}`),
+			}, mcpid.Context{})
+			if len(p.Nodes) != 1 {
+				t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+			}
+			n := p.Nodes[0]
+			url, launch := field(t, n, "url"), field(t, n, "launch_canonical")
+			if c.url == "" {
+				if !url.IsUnknown() || !launch.IsUnknown() || !field(t, n, "launch_id").IsUnknown() {
+					t.Errorf("url %v, launch %v, want both Unknown", url, launch)
+				}
+				return
+			}
+			if s, _ := url.Str(); s != c.url {
+				t.Errorf("url = %q, want %q", s, c.url)
+			}
+			for key, want := range map[string]string{"url": c.url, "t": c.transport} {
+				if s, _ := resolveOne(t, n, "/launch_canonical/"+key).Str(); s != want {
+					t.Errorf("launch_canonical %s = %q, want %q", key, s, want)
+				}
+			}
+			if s, _ := field(t, n, "transport").Str(); s != c.transport {
+				t.Errorf("transport = %q, want %q", s, c.transport)
+			}
+		})
+	}
+}

@@ -8,7 +8,8 @@ it is not softened here.
 `tools/repo-checks claims` (`make claims`, job `ci / claims`) parses the table; text outside it is free. Each row
 is tied to its texts by a marker such as `<!-- claim: CLM-… -->` beside the sentence. The check fails on a marker
 without a row, a row without its markers, a backing that does not exist, a marked text that does not contain the
-registered sentence, and a forbidden word in a scanned text.
+registered sentence, and a forbidden word in a scanned text. It does not find a statement that has no marker; review
+of the text does.
 
 | Id | Claim (exact sentence as published) | Where it appears | Backing | Kind | Since | Status |
 |---|---|---|---|---|---|---|
@@ -59,7 +60,7 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-appsec-cortex-cloud-mapping | The vendor documentation places accepted findings among SAST code weaknesses in the Code Weaknesses table. | docs/ci/cortex-cloud.md | doc:docs/ci/README.md#appsec-vendor-references | doc | S1 | active |
 | CLM-appsec-cortex-cloud-endpoint | The snippets specify `POST <API URL>?repository_id=<id>&branch=<branch>` with `x-crtx-auth-id` and `Authorization` headers and the SARIF file as the JSON body. | docs/ci/cortex-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
 | CLM-appsec-upload-limit | Limit each upload to 10 MB and confirm the tenant's current upload limit before use. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | doc:docs/ci/README.md#appsec-vendor-references | doc | S1 | active |
-| CLM-appsec-vendor-scope | Documentary backing for vendor prerequisites, finding placement and upload limits; tenant behaviour remains unverified. | docs/ci/README.md | doc:docs/ci/README.md#appsec-vendor-references | doc | S1 | active |
+| CLM-appsec-vendor-scope | Documentary backing for vendor prerequisites, finding placement, upload limits and the Jenkins `catchError` step; tenant and hosted CI behaviour remains unverified. | docs/ci/README.md | doc:docs/ci/README.md#appsec-vendor-references | doc | S1 | active |
 | CLM-appsec-limits | Use `--output sarif --sarif-split DIR` to write one file per repository, then upload each resulting file separately and check its size; splitting does not reduce a single-repository report, even when it exceeds 10 MB. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFSplit | test | S1 | active |
 | CLM-appsec-user | User-scope findings are excluded from SARIF by default. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:internal/scan/sarif#TestUserScopeRun | test | S1 | active |
 | CLM-appsec-placement | Insert one of the following fragments after the existing `secruna scan --output sarif=secruna-reports/scan.sarif` step, retaining its scan failure policy and using an existing report in the same workspace. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
@@ -72,6 +73,12 @@ registered sentence, and a forbidden word in a scanned text.
 | CLM-appsec-prisma-cloud-endpoint | The snippets specify `POST <API URL>/code/api/v2/uploads/uploadSarifFile` with `x-redlock-auth` authentication and multipart fields `file`, `repositoryId` and `fileName`. | docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
 | CLM-appsec-prisma-cloud-credentials | Set `API_URL` to the tenant API base URL without a trailing slash and `REPOSITORY_ID` to the onboarded repository identifier; bind `PRISMA_TOKEN` from GitHub Actions secrets, a masked and protected GitLab CI variable or the Jenkins Secret Text credential `prisma-token`. | docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
 | CLM-appsec-index | Cortex Cloud and Prisma Cloud upload recipes document the current source-position incompatibility and have not been run against a tenant. | docs/ci/README.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
+| CLM-appsec-offline | The fragments were tested offline with a stand-in for curl; they have not been run on GitHub Actions, GitLab CI or Jenkins, and the URL encoding, multipart format and TLS behaviour of curl were not tested. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
+| CLM-appsec-directory | Create the report directory with `mkdir -p secruna-reports` before the scan; `secruna scan` does not create the directory of an output file. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
+| CLM-appsec-status | A scan with findings at or above `--fail-on` exits 1, which by default ends the job before the upload: the GitHub Actions fragment therefore runs under `if: ${{ !cancelled() }}`, and in GitLab CI the scan entry of the same `script` must store the status in `scan_status` as shown below, with the fragment as the last entry, so that the job still ends with the scan's exit status. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
+| CLM-appsec-jenkins | In Jenkins, wrap the scan step in `catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')`, so that the upload stage runs and the build still fails. | docs/ci/cortex-cloud.md; docs/ci/prisma-cloud.md | doc:docs/ci/README.md#appsec-vendor-references | doc | S1 | active |
+| CLM-appsec-cortex-cloud-split | To upload a file of a split report, run the fragment once per file and replace `secruna-reports/scan.sarif` with the path of that file. | docs/ci/cortex-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
+| CLM-appsec-prisma-cloud-split | To upload a file of a split report, run the fragment once per file, replace `secruna-reports/scan.sarif` with the path of that file and set `fileName` to its name. | docs/ci/prisma-cloud.md | test:integrations/ci/test#TestAppSecSARIFRecipes | test | S1 | active |
 | CLM-scan-compare-exit | `--compare` alone does not change the exit code. | docs/scan/reports.md; docs/release-notes/scan-v0.2.md | test:internal/cli#TestScanExitCodes | test | S2 | active |
 | CLM-report-merge-refusal | A result of another major schema version is refused with exit 2, and no merged file is written. | docs/scan/reports.md | test:internal/cli#TestScanExitCodes | test | S2 | active |
 | CLM-report-pdf-no-typst | Without Typst on `PATH`, `secruna report --format pdf` exits 2 and writes no file. | docs/scan/reports.md; docs/release-notes/scan-v0.2.md | test:internal/cli#TestScanExitCodes | test | S2 | active |
@@ -99,19 +106,25 @@ that qualification in its own text.
 
 The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
 secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
-The signed-release row names `release / release`. `make claims` confirms only that this job exists; what it
-does is asserted by the required test `tools/repo-checks/claims#TestJobBackingsHoldTheirSteps`: its step
-"Verify the signature, the checksums and the SBOMs against the built files" runs `cosign verify-blob` against
-the identity of the release workflow at the tag, `sha256sum --check --strict` and an SBOM presence check,
-without tolerating a failure, before the step that creates the draft. No release has shipped yet. The
-install-matrix row describes an enforced time limit, not a published performance measurement; the same test
+The signed-release row names `release / build-sign`, which calls the reusable signing workflow at a commit.
+`make claims` confirms only that this job exists; the required test
+`tools/repo-checks/claims#TestJobBackingsHoldTheirSteps` asserts the call and reads the source of the signing
+workflow in `tools/release-workflows`, not the copy at the called commit. In that source, the step "Verify the
+signature, the checksums and the SBOMs against the built files" of the job `release` runs `cosign verify-blob`
+against the identity of the signing workflow, `sha256sum --check --strict`, an SBOM presence check and
+`gh attestation verify`, without tolerating a failure, before the step that creates the draft.
+The install-matrix row describes an enforced time limit, not a published performance measurement; the same test
 asserts that the job `install` lists five platforms and fails a cell at 300 seconds.
 
 ## Release gate
 
 A test backing counts only when the test is listed in `testdata/required-tests.yaml`, so that deleting or skipping
-it fails CI, and when its file is part of the normal test run on Linux and the test itself never calls `t.Skip`. The job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the
-publishing job `release` needs it: a release cannot be drafted while the check fails.
+it fails CI, and when its file is part of the normal test run on Linux and the test itself never calls `t.Skip`. The
+job `claims` of `.github/workflows/release.yml` runs `make claims` on the tagged commit, and the job `build-sign`,
+which creates the draft, needs it: a release cannot be drafted while the check fails.
+
+A job backing is checked for existence only: a workflow of that name has a job of that name. The check does not
+confirm that the job is a required status check, because this repository does not hold the list of required checks.
 
 ## Claims of Scan v0.1 that have no row
 

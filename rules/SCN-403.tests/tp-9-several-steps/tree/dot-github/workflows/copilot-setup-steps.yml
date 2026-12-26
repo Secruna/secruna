@@ -1,0 +1,12 @@
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: acme/setup@v1
+      - uses: acme/tools/cache@main
+      - uses: acme/setup@0123456789abcdef0123456789abcdef01234567
+      - run: |
+          echo "ONE=${{ secrets.BETA }}" >> "$GITHUB_ENV"
+          echo "TWO=${{ secrets['ALPHA'] }}" >> "$GITHUB_ENV"

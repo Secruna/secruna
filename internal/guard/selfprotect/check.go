@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/schema"
@@ -42,6 +43,7 @@ const EmptyDigest = "sha256:0000000000000000000000000000000000000000000000000000
 const (
 	hookInterval = 10 * time.Minute
 	repeatAfter  = 24 * time.Hour
+	lockBudget   = 100 * time.Millisecond
 	maxFile      = 1 << 20
 	maxManifest  = 4 << 20
 	maxBinary    = 512 << 20
@@ -84,6 +86,8 @@ type Options struct {
 	// Upgraded reports whether the installation channel's own record confirms an upgrade of
 	// the binary at the path (§10.4 step 5); nil is "no record".
 	Upgraded func(ctx context.Context, binaryPath string) bool
+	// LockOptions tunes the wait for state/tamper.lock; a zero Budget is 100 ms.
+	LockOptions fslock.Options
 }
 
 // Settings is the settings parser of the tamper check. internal/guard/apply supplies the one
@@ -648,40 +652,68 @@ func (r *run) finish(ctx context.Context, st state.TamperState, now time.Time) (
 	})
 	r.findings = slices.Compact(r.findings)
 	res := Result{Ran: true, Findings: r.findings, Digest: EmptyDigest, Skipped: r.skipped}
-	next := st
-	next.LastCheckAt, next.Accepted, next.HookSettings, next.Log = now, r.accepted, r.hookSettings, r.logStamp
 	if len(r.findings) > 0 {
 		b, err := json.Marshal(r.findings)
 		if err != nil {
 			return res, fmt.Errorf("selfprotect: digest: %w", err)
 		}
 		res.Digest = sha(b)
-		if res.Digest != st.LastDigest || now.Sub(st.LastEventAt) >= repeatAfter || now.Before(st.LastEventAt) {
-			rec, err := event.NewTamperDetected(event.Envelope{ID: r.opt.NewID(), TS: now, Version: r.opt.Version},
-				schema.Tamper{Trigger: r.opt.Trigger, Findings: r.findings})
-			if err == nil {
-				err = r.opt.Append(ctx, rec)
-			}
-			if err != nil { // tamper.json unchanged: the next check records it again
-				return res, fmt.Errorf("selfprotect: guard.tamper.detected not recorded: %w", err)
-			}
-			next.LastEventAt, res.Recorded = now, true
-		}
-		next.LastDigest, next.ResolvedAt = res.Digest, time.Time{}
-	} else if st.LastDigest != "" {
-		next.LastDigest, next.ResolvedAt = "", now
 	}
-	save := state.SaveTamper
-	if !r.rewrite && next.LastDigest == st.LastDigest && next.LastEventAt.Equal(st.LastEventAt) && next.Log == st.Log &&
-		next.ResolvedAt.Equal(st.ResolvedAt) && slices.Equal(next.Accepted, st.Accepted) && slices.Equal(next.HookSettings, st.HookSettings) {
-		save = func(ctx context.Context, home string, s state.TamperState) error {
-			return state.TouchTamper(ctx, home, s.LastCheckAt)
+	next, due := r.next(st, res.Digest, now)
+	if !r.rewrite && !due && next.LastDigest == st.LastDigest && next.Log == st.Log && next.ResolvedAt.Equal(st.ResolvedAt) &&
+		slices.Equal(next.Accepted, st.Accepted) && slices.Equal(next.HookSettings, st.HookSettings) {
+		if err := state.TouchTamper(ctx, r.opt.Home, now); err != nil {
+			return res, fmt.Errorf("selfprotect: %w", err)
 		}
+		return res, nil
 	}
-	if err := save(ctx, r.opt.Home, next); err != nil {
+	// Only a check with something to write takes the lock. Without it the check goes on: a record
+	// twice is better than tampering that a held lock hides.
+	lockOptions := r.opt.LockOptions
+	if lockOptions.Budget <= 0 {
+		lockOptions.Budget = lockBudget
+	}
+	if release, err := state.LockTamper(ctx, r.opt.Home, lockOptions); err == nil {
+		defer release()
+	}
+	current, _ := state.LoadTamper(ctx, r.opt.Home) // invalid is the zero state: the record is due
+	next, due = r.next(current, res.Digest, now)
+	if due && current.LastDigest == res.Digest && !current.LastEventAt.Equal(st.LastEventAt) {
+		due, next.LastEventAt = false, current.LastEventAt // another check recorded it during this one
+	}
+	if due {
+		rec, err := event.NewTamperDetected(event.Envelope{ID: r.opt.NewID(), TS: now, Version: r.opt.Version},
+			schema.Tamper{Trigger: r.opt.Trigger, Findings: r.findings})
+		if err == nil {
+			err = r.opt.Append(ctx, rec)
+		}
+		if err != nil { // tamper.json unchanged: the next check records it again
+			return res, fmt.Errorf("selfprotect: guard.tamper.detected not recorded: %w", err)
+		}
+		res.Recorded = true
+	}
+	if err := state.SaveTamper(ctx, r.opt.Home, next); err != nil {
 		return res, fmt.Errorf("selfprotect: %w", err)
 	}
 	return res, nil
+}
+
+// next is tamper.json after this run when it held st before, and whether a record is due.
+func (r *run) next(st state.TamperState, digest string, now time.Time) (state.TamperState, bool) {
+	next := st
+	next.LastCheckAt, next.Accepted, next.HookSettings, next.Log = now, r.accepted, r.hookSettings, r.logStamp
+	if len(r.findings) == 0 {
+		if st.LastDigest != "" {
+			next.LastDigest, next.ResolvedAt = "", now
+		}
+		return next, false
+	}
+	next.LastDigest, next.ResolvedAt = digest, time.Time{}
+	due := digest != st.LastDigest || now.Sub(st.LastEventAt) >= repeatAfter || now.Before(st.LastEventAt)
+	if due {
+		next.LastEventAt = now
+	}
+	return next, due
 }
 
 // readFile reads a regular file of at most limit bytes; absent is ok false and no error.

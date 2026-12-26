@@ -521,7 +521,7 @@ func TestR3PkgImportsNoInternalNetHTTPOsExecDatabaseSQLOrUnlistedModule(t *testi
 	})
 
 	// No package under pkg/: R3 checked nothing, which is no pass. SEC-7 has no pkg/sign either.
-	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7")
+	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7", "SEC-19")
 
 	// A file behind a sabotage tag (sabotage_*) is checked in a graph loaded with the tag.
 	if out := violates(t, "r3-sabotage-tag", "R3", b+"os/exec on "); !strings.Contains(out, " with tags sabotage_x") {
@@ -607,8 +607,10 @@ func TestR5ScanReachesNetworkOnlyThroughGithubIntrospectFeed(t *testing.T) {
 		// A sub-package of an exempt package has the importers of its package.
 		"r5-importer-subpackage": scan + "report -> " + scan + "github/ghsim, which only " + scan +
 			"engine may import (tech-stack.md §3.1) on ",
-		"no-scan": "no package of " + scan + "* in the import graph",
 	})
+
+	// Without internal/scan, SEC-19 checks no renderer file either, which is not a pass.
+	violates(t, "no-scan", "R5", "no package of "+scan+"* in the import graph", "SEC-19")
 }
 
 // Rule R5 (b) lets the test variant of the Scan v0.2 acceptance package, and nothing else outside the scan engine,
@@ -855,7 +857,7 @@ func TestR10HiddenIndexFlagsWithoutGeneratedFiles(t *testing.T) {
 	}
 }
 
-// Attic round 2 B/10: docs, nested testdata and symlinks must all trigger R10.
+// Documentation pages, nested testdata and symbolic links of the generated set must each trigger R10.
 func TestR10AdditionalGeneratedPaths(t *testing.T) {
 	t.Parallel()
 
@@ -1123,8 +1125,8 @@ func TestChildEnvironmentHasNoGitVariable(t *testing.T) {
 	}
 }
 
-// Attic round 3 A/11 and B/6: exercise Main -> makeGen on fixtures, including
-// deliberately broken generators that edit, delete or create generated files.
+// Main runs the real make gen on fixtures, including deliberately broken generators that edit, delete or create
+// generated files.
 func TestR10MainRunsRealGenerator(t *testing.T) {
 	for _, test := range []struct {
 		name, recipe, status string
@@ -1202,10 +1204,32 @@ func TestR10GeneratedSetIsTheMakefileRecipe(t *testing.T) {
 		// make runs the last recipe of a target defined twice; R10 refuses rather than guess.
 		"defined twice":       string(makefile) + "\ngenerated:\n\t@git diff --exit-code -- other\n",
 		"defined twice, CRLF": "generated:\r\n" + line + "generated:\r\n\t@git diff --exit-code -- other\r\n",
+		// A diff line that R10 cannot read is refused, also after one that it can: skipped, its paths would be lost.
+		"a variable in a second line": "generated:\n" + line + "\t@git diff --exit-code -- $(MORE)\n",
+		"no paths in a second line":   "generated:\n" + line + "\t@git diff --exit-code --\n",
+		"another form":                "generated:\n" + line + "\t@git diff --quiet -- other\n",
+		"behind another command":      "generated:\n" + line + "\t@cd web && git diff --exit-code -- other\n",
+		"behind an echo":              "generated:\n" + line + "\t@echo diff; git diff --exit-code -- other\n",
+		"a continued line":            "generated:\n\t@git diff --exit-code -- a \\\n\t  b\n",
+		"a command after the paths":   "generated:\n\t@git diff --exit-code -- a || true\n",
 	} {
 		if got, err := generatedSet(text); err == nil {
 			t.Errorf("%s: generatedSet = %q, want an error", name, got)
 		}
+	}
+}
+
+// Every diff line of the recipe counts, also after a blank or a comment line, which do not end a recipe for make.
+// The recipe ends at the next rule, whose diff lines do not count.
+func TestR10GeneratedSetReadsEveryDiffLineOfTheRecipe(t *testing.T) {
+	t.Parallel()
+
+	const makefile = "generated: gen\n\t@echo \"== git diff on generated paths\"\n\t@git diff --exit-code -- '*.gen.go' a\n" +
+		"\n# a comment\n\t@git diff --exit-code -- b\n\nother:\n\t@git diff --exit-code -- c\n"
+
+	want := []string{"*.gen.go", "a", "b"}
+	if got, err := generatedSet(makefile); err != nil || !slices.Equal(got, want) {
+		t.Errorf("generatedSet = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -1890,6 +1914,72 @@ func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
 	}
 }
 
+// git and make gen run within the limits of the context as well, and an error keeps the end of stderr and counts the
+// lines it leaves out. The same command within the limits succeeds, so each failure comes from its limit.
+func TestRunLimitsOnTimeAndOutput(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	makefile := "loud:\n\t@printf '%2000s' x\n\nfails:\n\t@i=0; while [ $$i -lt 30 ]; do i=$$((i+1)); echo \"line $$i.\" >&2; done; exit 1\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		limits limits
+		ok     bool
+	}{
+		{"within the limits", limits{time: timeout, output: maxOutput}, true},
+		{"1 ns", limits{time: time.Nanosecond, output: maxOutput}, false},
+		{"1 KiB", limits{time: timeout, output: 1 << 10}, false},
+	} {
+		out, err := run(withLimits(t.Context(), test.limits), dir, "make", "loud")
+		if (err == nil) != test.ok || (len(out) == 2000) != test.ok {
+			t.Errorf("%s: %d bytes, %v; want success %v", test.name, len(out), err, test.ok)
+		}
+	}
+
+	_, err := run(t.Context(), dir, "make", "fails")
+	if err == nil || !strings.Contains(err.Error(), "earlier lines left out") || !strings.Contains(err.Error(), "line 30.") ||
+		strings.Contains(err.Error(), "line 1.") || strings.Count(err.Error(), "\n")+1 > maxLines {
+		t.Errorf("run: %v; want the last lines of stderr, at most %d, and the count of the others", err, maxLines)
+	}
+}
+
+// A stopped make gen does not hold the check until the commands it started end: they inherit its output, and the
+// check waits for that only for a short time. The recipe marks its start, so that it is stopped while it runs, and
+// its end, which the check must not have waited for.
+func TestRunDoesNotWaitForTheChildrenOfAStoppedProcess(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte("gen:\n\t@: > started; sleep 60; : > ended\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				cancel()
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	_, err := run(ctx, dir, "make", "gen")
+	_, started := os.Stat(filepath.Join(dir, "started"))
+
+	if _, ended := os.Stat(filepath.Join(dir, "ended")); err == nil || started != nil || !errors.Is(ended, fs.ErrNotExist) {
+		t.Errorf("run: %v; started: %v, ended: %v; want an error before the recipe ends", err, started, ended)
+	}
+}
+
 // load, the real path, runs go list with the limits of its context, and without them with 10 minutes and 256 MiB: a
 // load with a limit of 1 ns or of 1 KiB fails, and the same load within the limits succeeds, so each failure comes
 // from its limit and load cannot pass other limits to go list.
@@ -1968,6 +2058,29 @@ func TestMessageLinesAreCutAt4KiB(t *testing.T) {
 	// byte of the character.
 	if got := cut(strings.Repeat("x", maxLineLen-1) + "é"); !strings.HasPrefix(got, strings.Repeat("x", maxLineLen-1)+" ... (2 bytes cut)") {
 		t.Errorf("cut splits a character: %q", got[maxLineLen-8:])
+	}
+}
+
+// A long line is cut after redaction: a cut first could split a path, and the redactor would miss the part that
+// stays. The directive holds the path of the tree over and over, so that such a cut would fall into one of the copies.
+func TestMessageLinesAreCutAfterRedaction(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/secruna/secruna\n\ngo 1.27.0\n\n"+
+		strings.Repeat(dir+"x", 1000)+" y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := check(t, dir)
+	if code != kit.ExitCannotRun || !strings.Contains(out, "<work tree>x<work tree>x") || !strings.Contains(out, "bytes cut") {
+		t.Fatalf("exit code %d; want 2, the redacted path and a note of the cut:\n%.300s", code, out)
+	}
+
+	// What is left of the last copy is a part of "<work tree>x", never of the path or of the temporary directory.
+	kept, _, _ := strings.Cut(out, " ... (")
+	if tail := kept[strings.LastIndex(kept, "<work tree>x")+len("<work tree>x"):]; !strings.HasPrefix("<work tree>x", tail) {
+		t.Errorf("the cut line ends in %q, want a part of %q", tail, "<work tree>x")
 	}
 }
 

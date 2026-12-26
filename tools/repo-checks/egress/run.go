@@ -4,6 +4,7 @@
 package egress
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -47,8 +48,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "egress: Linux network namespaces and strace required")
 		return 2
 	}
-	// The hook corpus adds one traced process per payload and policy.
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, suiteLimit(*inside))
 	defer cancel()
 	binPath, err := filepath.Abs(*bin)
 	if err != nil {
@@ -83,6 +83,17 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// suiteLimit bounds a worker. The hook corpus adds one traced process per
+// payload and policy. The outer worker waits longer: killed first, it would
+// leave the inner worker's traced command running.
+func suiteLimit(inside bool) time.Duration {
+	const inner = 10 * time.Minute
+	if inside {
+		return inner
+	}
+	return inner + time.Minute
 }
 
 func isolated(ctx context.Context) error {
@@ -223,21 +234,25 @@ func runScripted(ctx context.Context, cmd *exec.Cmd, inv invocation, output *cap
 	return cmd.Wait()
 }
 
+// traceLimit bounds one traced command.
+const traceLimit = 40 * time.Second
+
 type driver struct {
 	binary, dir  string
-	tracer       string // tracing program; empty means strace
+	tracer       string        // tracing program; empty means strace
+	timeout      time.Duration // limit of one traced command; zero means traceLimit
 	out          io.Writer
 	scripted     bool
-	traceCommand func(context.Context, []string, int, string) (string, error)
+	traceCommand func(context.Context, invocation, string) (string, error)
 	startProxy   func(context.Context) (recordingProxy, error)
 }
 
 func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string, error) {
 	args, expected := inv.args, inv.code
 	if d.traceCommand != nil {
-		return d.traceCommand(ctx, args, expected, proxy)
+		return d.traceCommand(ctx, inv, proxy)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(d.timeout, traceLimit))
 	defer cancel()
 	path := filepath.Join(d.dir, "trace")
 	// Bind the trace to this invocation: a tracer that fails before writing
@@ -255,11 +270,15 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 	bounded := []string{"-eu", "-c", `ulimit -f 8192; exec "$@"`, "egress-trace", tracer}
 	cmd := exec.CommandContext(ctx, "sh", append(bounded, argv...)...)
 	cmd.WaitDelay = time.Second
+	ownSession(cmd)
 	cmd.Dir = d.dir
 	cmd.Env = traceEnv(d.dir, inv, proxy)
 	output := newCappedBuffer(inv.await)
 	cmd.Stdout, cmd.Stderr = output, output
 	err := runScripted(ctx, cmd, inv, output)
+	if stop := ctx.Err(); stop != nil {
+		return "", fmt.Errorf("secruna %s: stopped before it ended: %w", strings.Join(args, " "), stop)
+	}
 	text, readErr := readBounded(ctx, path)
 	if readErr != nil {
 		return "", fmt.Errorf("trace unavailable: %w", readErr)
@@ -315,8 +334,10 @@ func traceEnv(dir string, inv invocation, proxy string) []string {
 
 // straceArgv follows forks into one file. -q keeps attach messages off the
 // stderr that the traced command shares, so they never enter help output.
+// Every call that names a peer or sends a datagram is traced. io_uring_setup
+// stands for all of io_uring, whose operations strace cannot show.
 func straceArgv(binary, path string, args []string) []string {
-	argv := []string{"-f", "-q", "-s", "256", "-o", path, "-e", "trace=connect,sendto,sendmsg,execve,execveat", "--", binary}
+	argv := []string{"-f", "-q", "-s", "256", "-o", path, "-e", "trace=connect,sendto,sendmsg,sendmmsg,io_uring_setup,execve,execveat", "--", binary}
 	return append(argv, args...)
 }
 

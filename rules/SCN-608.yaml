@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-608
-version: 3
+version: 4
 title: Additional secrets exposed to the agent
 target: gha
 priority: must
@@ -12,7 +12,10 @@ severity:
   default: high
   modifiers: []
 description:
-  checks: Identify secret references in workflow, job and agent-step environments and non-credential action inputs.
+  checks: >-
+    Identify secret references in workflow, job and agent-step environments and non-credential action inputs. In the
+    environment of a step that runs an agent command line, a plain reference in the variable that this command reads its
+    own model credential from is not counted, unless the name of the secret suggests a personal access token.
   rationale: Job-level environment is visible to processes started by the agent.
   false_positives: Secrets needed by earlier steps but placed at job level; PAT names are a heuristic.
 remediation: >-
@@ -44,3 +47,4 @@ tests:
   - { case: tn-2-token, kind: true_negative, description: Workflow token only }
   - { case: tn-3-other-step, kind: true_negative, description: Secret scoped to another step }
   - { case: tn-4-fp-boolean-secret-check, kind: true_negative, description: "Synthetic boolean secret comparison" }
+  - { case: tn-5-fp-cli-model-credential, kind: true_negative, description: "Agent command line step with only its own model credential" }

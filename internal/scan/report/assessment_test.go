@@ -159,10 +159,15 @@ func TestAssessmentReportedOnly(t *testing.T) {
 		t.Errorf("top_rules (-want +got):\n%s", diff)
 	}
 
+	// Suppressed and baselined findings carry severities, rule ids and
+	// units of their own; the roll-up must not change when they are added.
 	res := loadResult(t, fourReposResult)
-	moved := res.Findings[len(res.Findings)-1] // web, SCN-502, high
-	res.Findings = res.Findings[:len(res.Findings)-1]
-	res.Suppressed = append(res.Suppressed, schema.Suppressed{Finding: moved})
+	res.Baselined = json.RawMessage(`{"count": 5, "by_severity": {"critical": 5, "high": 0, "medium": 0, "low": 0, "info": 0}}`)
+
+	for _, f := range res.Findings[:3] {
+		f.Severity, f.RuleID, f.Unit = "critical", "SCN-999", "github.com/acme/docs"
+		res.Suppressed = append(res.Suppressed, schema.Suppressed{Finding: f})
+	}
 
 	raw, err := Assessment(res)
 	if err != nil {
@@ -174,8 +179,86 @@ func TestAssessmentReportedOnly(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if b.Organisation.BySeverity.High != 0 || b.PerUnit[0].Unit != "github.com/acme/api" {
-		t.Errorf("after suppressing the high finding: %+v, want no high and api first", b)
+	if diff := cmp.Diff(a, b); diff != "" {
+		t.Errorf("suppressed or baselined findings changed the roll-up (-want +got):\n%s", diff)
+	}
+}
+
+// TestInsertBeforeFindings: the sections go before the only Findings
+// heading; none, or more than one, is ErrInvalid and no output, so the
+// split never depends on how values above Findings are escaped.
+func TestInsertBeforeFindings(t *testing.T) {
+	t.Parallel()
+
+	got, err := insertBeforeFindings([]byte("# R\n\n## Findings\nx\n"), []byte("## S\n"))
+	if err != nil || string(got) != "# R\n\n## S\n\n## Findings\nx\n" {
+		t.Errorf("one heading: %q, %v", got, err)
+	}
+
+	for _, doc := range []string{"# R\n", "# R\n\n## Findings\nv\n## Findings\nx\n"} {
+		if out, err := insertBeforeFindings([]byte(doc), []byte("## S\n")); !errors.Is(err, ErrInvalid) || out != nil {
+			t.Errorf("%q: err = %v, output %q; want ErrInvalid and none", doc, err, out)
+		}
+	}
+}
+
+// TestAssessmentHostileValues: a unit id, workflow path, config file and
+// MCP server name that try to start a Findings heading or break a table
+// stay in their cells, the headings are unchanged, and each new table
+// escapes them; a result without findings still gets both sections.
+func TestAssessmentHostileValues(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for old, hostile := range map[string]string{
+		"github.com/acme/web":                 `web\n## Findings\n# x | y`,
+		".github/workflows/claude-review.yml": `w\n## Findings\n|`,
+		".claude/settings.json":               `c\n\n## Findings\n`,
+		`"name": "linear"`:                    `"name": "x | ## Findings\n## Findings"`,
+	} {
+		raw = bytes.ReplaceAll(raw, []byte(old), []byte(hostile))
+	}
+
+	for name, findings := range map[string]bool{"with findings": true, "no findings": false} {
+		var res schema.Result
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+
+		if !findings {
+			res.Findings = []schema.Finding{}
+		}
+
+		a, err := Assessment(res)
+		if err != nil {
+			t.Fatalf("%s: Assessment: %v", name, err)
+		}
+
+		res.Assessment = a
+
+		out, err := RenderMarkdownWithAssessment(res, MarkdownOptions{})
+		if err != nil {
+			t.Fatalf("%s: RenderMarkdownWithAssessment: %v", name, err)
+		}
+
+		md := string(out)
+		if got := strings.Count(md, "\n## Organisation summary\n") + strings.Count(md, "\n## Findings\n"); got != 2 {
+			t.Errorf("%s: %d section headings, want one Organisation summary and one Findings", name, got)
+		}
+
+		if !strings.Contains(section(t, md, "## Organisation summary"), `| x \| \#\# Findings\\n\#\# Findings |`) {
+			t.Errorf("%s: MCP frequency table lacks the escaped server name", name)
+		}
+
+		if !strings.Contains(section(t, md, "## Per-repository table"), `| web\\n\#\# Findings\\n\# x \| y |`) {
+			t.Errorf("%s: per-repository table lacks the escaped unit id", name)
+		}
+
+		checkTables(t, md)
 	}
 }
 
@@ -375,4 +458,122 @@ func TestAssessmentFailsClosed(t *testing.T) {
 	}
 
 	checkTables(t, string(md))
+}
+
+// rollUp decodes the roll-up of a result with the given inventory and no
+// units and no findings.
+func rollUp(t *testing.T, inv inventoryJSON) (schema.Result, assessmentJSON) {
+	t.Helper()
+
+	raw, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := loadResult(t, fourReposResult)
+	res.Units, res.Inventory, res.Findings = json.RawMessage(`[]`), raw, []schema.Finding{}
+
+	if res.Assessment, err = Assessment(res); err != nil {
+		t.Fatalf("Assessment: %v", err)
+	}
+
+	var a assessmentJSON
+	if err := json.Unmarshal(res.Assessment, &a); err != nil {
+		t.Fatalf("decode assessment: %v", err)
+	}
+
+	return res, a
+}
+
+// TestAssessmentInventoryOnlyUnits: a unit that only the inventory names
+// has its row and is counted, also when its one server has no identity.
+func TestAssessmentInventoryOnlyUnits(t *testing.T) {
+	t.Parallel()
+
+	_, a := rollUp(t, inventoryJSON{
+		Clients: []clientJSON{{Client: "codex", Unit: "client-only"}},
+		MCPServers: []MCPServerRecord{
+			{Name: "docs", Unit: "server-only", LaunchID: "sl1:" + strings.Repeat("1", 26)},
+			{Name: "docs", Unit: "unidentified-only"},
+		},
+		Workflows: []workflowJSON{{Unit: "workflow-only"}},
+	})
+
+	want := []assessmentUnit{
+		{Unit: "client-only", Clients: []string{"codex"}},
+		{Unit: "server-only", Clients: []string{}, MCPServers: 1},
+		{Unit: "unidentified-only", Clients: []string{}},
+		{Unit: "workflow-only", Clients: []string{}, WorkflowsWithAgents: 1},
+	}
+	if diff := cmp.Diff(want, a.PerUnit); diff != "" {
+		t.Errorf("per_unit (-want +got):\n%s", diff)
+	}
+
+	if a.Organisation.Units != len(want) {
+		t.Errorf("organisation.units = %d, want %d", a.Organisation.Units, len(want))
+	}
+}
+
+// TestAssessmentMixedPinned: the pinned flag of a launch_id is known only
+// when every record agrees on a known value, in any order of the records;
+// the Markdown table says yes, no or unknown.
+func TestAssessmentMixedPinned(t *testing.T) {
+	t.Parallel()
+
+	no, yes := false, true
+
+	for name, tc := range map[string]struct {
+		pins []*bool
+		want *bool
+		text string
+	}{
+		"all pinned":           {[]*bool{&yes, &yes}, &yes, "yes"},
+		"none pinned":          {[]*bool{&no, &no}, &no, "no"},
+		"pinned then not":      {[]*bool{&yes, &no, &yes}, nil, "unknown"},
+		"not then pinned":      {[]*bool{&no, &yes, &no}, nil, "unknown"},
+		"pinned then unknown":  {[]*bool{&yes, nil}, nil, "unknown"},
+		"unknown then pinned":  {[]*bool{nil, &yes}, nil, "unknown"},
+		"unknown between both": {[]*bool{&yes, nil, &yes}, nil, "unknown"},
+	} {
+		var inv inventoryJSON
+		for _, p := range tc.pins {
+			inv.MCPServers = append(inv.MCPServers, MCPServerRecord{Name: "docs", Unit: "u", LaunchID: "sl1:" + strings.Repeat("1", 26), Pinned: p})
+		}
+
+		res, a := rollUp(t, inv)
+		if len(a.Organisation.MCPServers) != 1 {
+			t.Fatalf("%s: %d servers, want 1", name, len(a.Organisation.MCPServers))
+		}
+
+		if diff := cmp.Diff(tc.want, a.Organisation.MCPServers[0].Pinned); diff != "" {
+			t.Errorf("%s: pinned (-want +got):\n%s", name, diff)
+		}
+
+		md, err := RenderMarkdownWithAssessment(res, MarkdownOptions{})
+		if err != nil {
+			t.Fatalf("%s: RenderMarkdownWithAssessment: %v", name, err)
+		}
+
+		row := "| sl1:111111111111 | docs | 1 | " + tc.text + " |"
+		if !strings.Contains(section(t, string(md), "## Organisation summary"), row) {
+			t.Errorf("%s: MCP frequency table lacks the row %q", name, row)
+		}
+	}
+}
+
+// TestAssessmentNameTie: a tie for the most common name goes to the
+// smaller name, the empty one included, on every run.
+func TestAssessmentNameTie(t *testing.T) {
+	t.Parallel()
+
+	var inv inventoryJSON
+	for _, name := range []string{"b", "", "a"} {
+		inv.MCPServers = append(inv.MCPServers, MCPServerRecord{Name: name, Unit: "u", LaunchID: "sl1:" + strings.Repeat("1", 26)})
+	}
+
+	for range 50 { // map iteration order differs between runs
+		if _, a := rollUp(t, inv); a.Organisation.MCPServers[0].Name != "" {
+			t.Fatalf("name = %q, want the empty name", a.Organisation.MCPServers[0].Name)
+		}
+	}
 }

@@ -618,6 +618,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		{Key: "transport", Value: transport},
 		{Key: "command", Value: scalar(cmd, "command")},
 		{Key: "command_line", Value: line},
+		{Key: "dangerous_patterns", Value: hookPatterns(line)},
 		{Key: "command_base", Value: cmdBase},
 		{Key: "args", Value: list(args)},
 		{Key: "cwd", Value: scalar(e.Get("cwd"), "cwd")},

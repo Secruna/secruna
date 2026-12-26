@@ -158,11 +158,8 @@ func newFeed(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Co
 				}
 				o := in.update
 				o.Keys, o.Embedded, o.Home, o.Now = keys, in.embedded, feedHome(), in.clock()
-				if o.Keys, err = feed.RotateKeys(ctx, o); err != nil {
-					return feed.UpdateResult{}, err
-				}
 
-				return feed.Update(ctx, o)
+				return feed.UpdateInUseWith(ctx, o)
 			}, stdout, stderr)
 
 			return nil

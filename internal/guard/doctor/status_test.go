@@ -315,6 +315,25 @@ func TestStatusFailsClosed(t *testing.T) {
 			t.Errorf("failed %t, tamper %+v", s.Failed(), s.Tamper)
 		}
 	})
+	t.Run("unreadable exceptions or pause", func(t *testing.T) {
+		f := statusInstalls(t, "ok")
+		for _, tc := range []struct {
+			label                string
+			exceptions, pauseErr error
+		}{
+			{label: ""}, {label: "exceptions", exceptions: errors.New("unreadable")}, {label: "pause", pauseErr: errors.New("unreadable")},
+		} {
+			o := f.options(nil)
+			o.Exceptions = func(context.Context) (ExceptionCounts, error) { return ExceptionCounts{}, tc.exceptions }
+			o.Pause = func(context.Context) (*PauseStatus, error) { return nil, tc.pauseErr }
+			s := BuildStatus(t.Context(), o)
+			out := RenderStatus(s)
+			if want := tc.label != ""; s.Failed() != want || strings.Contains(out, "not assessed") != want ||
+				want && !strings.Contains(out, fmt.Sprintf("%-14snot assessed\n", tc.label)) {
+				t.Errorf("unreadable %q: failed %t:\n%s", tc.label, s.Failed(), out)
+			}
+		}
+	})
 	t.Run("no tested versions", func(t *testing.T) {
 		f := statusInstalls(t, "ok")
 		o := f.options(nil)

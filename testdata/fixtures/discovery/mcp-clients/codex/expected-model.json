@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/context-mcp",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -71,6 +72,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -124,6 +126,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -166,6 +169,7 @@
       "transport": "stdio",
       "command": "acme-search-mcp",
       "command_line": "acme-search-mcp",
+      "dangerous_patterns": [],
       "command_base": "acme-search-mcp",
       "args": [],
       "cwd": null,
@@ -205,6 +209,7 @@
       "transport": "stdio",
       "command": "./bin/db-mcp",
       "command_line": "./bin/db-mcp --readonly",
+      "dangerous_patterns": [],
       "command_base": "db-mcp",
       "args": [
         "--readonly"
@@ -246,6 +251,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,

@@ -118,3 +118,37 @@ func TestScanContextFromUnit(t *testing.T) {
 		})
 	}
 }
+
+// TestSettingsLocationKey: location.key of a settings or auto-approval hit is
+// the key in the file, not the pointer in the model, and carries no entry
+// text; the fingerprint anchor of a settings hit keeps the model pointer, so
+// that existing baselines hold.
+func TestSettingsLocationKey(t *testing.T) {
+	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
+	settings := model.Node{Kind: parse.KindSettings, Fields: []model.Member{{Key: "doc", Value: model.NewMap([]model.Member{{Key: "a.b", Value: str("x")}, {Key: "doc", Value: str("y")}}, model.Loc{})}}}
+	entry := model.Node{Kind: parse.KindPermissionRule, Fields: []model.Member{{Key: "list", Value: str("auto_approve")}, {Key: "raw", Value: str("bash")}}}
+	allow := model.Node{Kind: parse.KindPermissionRule, Fields: []model.Member{{Key: "list", Value: str("allow")}, {Key: "raw", Value: str("Bash")}}}
+	server := model.Node{Kind: "mcp_server", Fields: []model.Member{{Key: "doc", Value: str("x")}}}
+	for _, tc := range []struct {
+		name, pointer, key, anchor string
+		node                       model.Node
+	}{
+		{"setting", "/doc/a.b", "/a.b", "key:/doc/a.b", settings},
+		{"setting named doc", "/doc/doc", "/doc", "key:/doc/doc", settings},
+		{"whole document", "/doc", "", "key:/doc", settings},
+		{"auto-approval entry", "/raw", "/chat.tools.terminal.autoApprove", "key:/chat.tools.terminal.autoApprove", entry},
+		{"permission rule", "/raw", "/raw", "key:/raw", allow},
+		{"other node", "/doc", "/doc", "key:/doc", server},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.node.File = "settings.json"
+			loc, anchor, err := locate("value", Raw{Hit: rules.Hit{Node: tc.node, Pointer: tc.pointer}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff([]string{tc.key, tc.anchor}, []string{loc.Key, anchor}); diff != "" {
+				t.Errorf("key and anchor (-want +got): %s", diff)
+			}
+		})
+	}
+}

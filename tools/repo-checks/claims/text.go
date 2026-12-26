@@ -57,43 +57,11 @@ func scanned(file, register string) (scan, withMarkers bool) {
 func scanText(file, text string, words []string, withMarkers bool) scanResult {
 	var result scanResult
 
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	quoteMarker := regexp.MustCompile(`<!--\s*claims:quote\s*-->|//\s*claims:quote\b`)
+	lines := splitLines(text)
 	claimMarker := regexp.MustCompile(`<!--\s*claim:\s+([^\s>]+)\s*-->|//\s*claim:\s+(\S+)|data-claim="([^"]*)"`)
 
-	quoted := make([]bool, len(lines))
-	published := slices.Clone(lines) // the lines without the text a marker quotes
-
-	for i, line := range lines {
-		at := quoteMarker.FindStringIndex(line)
-		if quoted[i] || at == nil {
-			continue
-		}
-
-		// The marker quotes what follows it: the rest of its line or, on its own
-		// line, the block below. After a text it quotes nothing.
-		before, after := line[:at[0]], line[at[1]:]
-
-		switch {
-		case strings.TrimSpace(after) != "":
-			result.quoted++
-			published[i] = before + string(stop)
-		case strings.TrimSpace(before) == "":
-			result.quoted++
-			quoted[i] = true
-			markBlock(lines, i+1, quoted)
-		}
-	}
-
-	hits := matches(published, quoted, wordsFor(file, words))
-	if holdsStringLiterals(file) {
-		// Both readings count, so that decoding never hides a phrase.
-		for _, h := range matches(decodeEscapes(published), quoted, wordsFor(file, words)) {
-			if !slices.Contains(hits, h) {
-				hits = append(hits, h)
-			}
-		}
-	}
+	hits, count := forbiddenHits(file, lines, words)
+	result.quoted = count
 
 	for _, hit := range hits {
 		result.findings = append(result.findings, finding{
@@ -131,6 +99,64 @@ func scanText(file, text string, words []string, withMarkers bool) scanResult {
 	}
 
 	return result
+}
+
+// splitLines splits a text into lines without their line ends.
+func splitLines(text string) []string {
+	return strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+}
+
+// forbiddenHits returns the entries of words that the lines of a file use
+// outside a quoted prohibition, and the number of claims:quote markers that
+// quote something.
+func forbiddenHits(file string, lines, words []string) (hits []hit, count int) {
+	published, quoted, count := quotedLines(lines)
+	words = wordsFor(file, words)
+
+	hits = matches(published, quoted, words)
+	if holdsStringLiterals(file) {
+		// Both readings count, so that decoding never hides a phrase.
+		for _, h := range matches(decodeEscapes(published), quoted, words) {
+			if !slices.Contains(hits, h) {
+				hits = append(hits, h)
+			}
+		}
+	}
+
+	return hits, count
+}
+
+// quotedLines applies the claims:quote markers: published is the lines without
+// the text that a marker quotes on its own line, quoted marks the lines that a
+// marker exempts whole, and count is the number of markers that quote
+// something.
+func quotedLines(lines []string) (published []string, quoted []bool, count int) {
+	quoteMarker := regexp.MustCompile(`<!--\s*claims:quote\s*-->|//\s*claims:quote\b`)
+	quoted = make([]bool, len(lines))
+	published = slices.Clone(lines)
+
+	for i, line := range lines {
+		at := quoteMarker.FindStringIndex(line)
+		if quoted[i] || at == nil {
+			continue
+		}
+
+		// The marker quotes what follows it: the rest of its line or, on its own
+		// line, the block below. After a text it quotes nothing.
+		before, after := line[:at[0]], line[at[1]:]
+
+		switch {
+		case strings.TrimSpace(after) != "":
+			count++
+			published[i] = before + string(stop)
+		case strings.TrimSpace(before) == "":
+			count++
+			quoted[i] = true
+			markBlock(lines, i+1, quoted)
+		}
+	}
+
+	return published, quoted, count
 }
 
 // holdsStringLiterals says whether the strings of a file may spell a character
@@ -181,9 +207,10 @@ func decodeEscapes(lines []string) []string {
 func Forbidden(file, text string, words []string) []string {
 	var found []string
 
-	for _, f := range scanText(file, text, words, false).findings {
-		word := strings.TrimSuffix(strings.TrimPrefix(f.Message, "forbidden phrase \""), "\"")
-		found = append(found, fmt.Sprintf("%d: %s", f.Line, word))
+	hits, _ := forbiddenHits(file, splitLines(text), words)
+
+	for _, hit := range hits {
+		found = append(found, fmt.Sprintf("%d: %s", hit.line, hit.word))
 	}
 
 	return found

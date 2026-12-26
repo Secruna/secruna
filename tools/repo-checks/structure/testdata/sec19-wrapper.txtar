@@ -6,9 +6,14 @@ package report
 import (
 	"fmt"
 	"os"
+
+	scan "github.com/secruna/secruna/pkg/secrets"
 )
 
 func Write(path string, data []byte) error {
+	if len(scan.Detect(string(data), "")) > 0 {
+		return nil
+	}
 	if path == "" {
 		_, err := fmt.Fprint(os.Stdout, string(data))
 		return err

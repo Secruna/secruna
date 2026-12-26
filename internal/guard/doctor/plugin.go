@@ -79,11 +79,17 @@ func DetectClaudePlugin(pluginID string, settings, manifest, hooks []byte) (Plug
 
 // pluginRegistration checks one event's registration by exact key, as the client
 // reads it. encoding/json struct decoding folds case, so a key such as "Command"
-// could otherwise stand in for, or overwrite, the "command" the client runs.
+// could otherwise stand in for, or overwrite, the "command" the client runs. A key
+// the package does not write (async, if) or another timeout can keep the hook from
+// deciding the call, so either is a modified registration.
 func pluginRegistration(raw json.RawMessage, event string) bool {
 	group, ok := pluginSingle(raw)
-	if !ok {
+	if !ok || !pluginKeys(group, "matcher", "hooks") {
 		return false
+	}
+	timeout := "10"
+	if event == "PreToolUse" {
+		timeout = "120"
 	}
 	matcher, hasMatcher := group["matcher"]
 	switch event {
@@ -97,13 +103,24 @@ func pluginRegistration(raw json.RawMessage, event string) bool {
 		}
 	}
 	hook, ok := pluginSingle(group["hooks"])
-	if !ok {
+	if !ok || !pluginKeys(hook, "type", "command", "args", "timeout", "statusMessage") {
 		return false
 	}
 	var args []string
 	return string(hook["type"]) == `"command"` && string(hook["command"]) == `"secruna"` &&
+		string(hook["timeout"]) == timeout &&
 		json.Unmarshal(hook["args"], &args) == nil &&
 		slices.Equal(args, []string{"guard", "hook", "--client", "claude-code", "--event", event})
+}
+
+// pluginKeys reports whether object has no key besides known.
+func pluginKeys(object map[string]json.RawMessage, known ...string) bool {
+	for key := range object {
+		if !slices.Contains(known, key) {
+			return false
+		}
+	}
+	return true
 }
 
 // pluginSingle decodes a one-element array whose element is a JSON object with

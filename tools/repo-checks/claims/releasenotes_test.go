@@ -146,6 +146,7 @@ func TestReleaseNoteFindingsAreDecoded(t *testing.T) {
 		"docs/b.md":                             "<!-- claim: CLM-test-beta -->\nScan writes nothing.\n",
 		"tools/repo-checks/claims/wordlist.txt": "tamper-proof\n",
 		"testdata/required-tests.yaml":          "tests: []\n",
+		"go.mod":                                goMod,
 	}
 
 	for name, text := range files {

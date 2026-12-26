@@ -218,6 +218,132 @@ func TestCursorGolden(t *testing.T) {
 	}
 }
 
+// TestCursorGoldenSeparateStateHome renders the golden files with the state home
+// below the user home, as in production. Only the --home argument may change: a
+// path or glob built from the wrong one of the two differs from the golden file.
+func TestCursorGoldenSeparateStateHome(t *testing.T) {
+	const state = cursorHome + "/.secruna"
+	for _, tc := range []struct {
+		scope, hooks, cliBefore, cliOut string
+		mode                            policy.Mode
+	}{
+		{"user", "user/hooks.json", "user/cli-config.before.json", "user/cli-config.after-enforce.json", policy.ModeEnforce},
+		{"user", "user/hooks.observe.json", "", "", policy.ModeObserve},
+		{"project", "project/hooks.json", "", "project/cli.json", policy.ModeEnforce},
+	} {
+		t.Run(tc.scope+"-"+string(tc.mode), func(t *testing.T) {
+			c, o := cursorFixture(t, tc.mode, tc.scope)
+			o.StateHome = state
+			p := mustCursor(t, c, o)
+			want := strings.ReplaceAll(string(readCursor(t, tc.hooks)), "--home "+cursorHome+`"`, "--home "+state+`"`)
+			if n := strings.Count(want, "--home "+state+`"`); n != len(cursorEvents()) {
+				t.Fatalf("%d commands with the state home, want %d", n, len(cursorEvents()))
+			}
+			if diff := cmp.Diff(want, string(renderCursor(t, []byte("{}\n"), p.Hooks))); diff != "" {
+				t.Errorf("hooks (-want +got):\n%s", diff)
+			}
+			if tc.cliOut == "" {
+				return
+			}
+			if p.CLI == nil {
+				t.Fatal("Cursor CLI native file absent")
+			}
+			before := []byte("{}\n")
+			if tc.cliBefore != "" {
+				before = readCursor(t, tc.cliBefore)
+			}
+			if diff := cmp.Diff(string(readCursor(t, tc.cliOut)), string(renderCursor(t, before, *p.CLI))); diff != "" {
+				t.Errorf("CLI (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func cursorNotes(p compile.CursorPlan, id string) []string {
+	var out []string
+	for _, n := range p.Notes {
+		if n.Client == "cursor-cli" && n.RuleID == id {
+			out = append(out, n.Note)
+		}
+	}
+	return out
+}
+
+// TestCursorBlockedServerNotes: a registry block that has no Cursor CLI entry is
+// named in the compile notes, never dropped silently.
+func TestCursorBlockedServerNotes(t *testing.T) {
+	entry := mcpid.Entry{Command: "npx", Args: []string{"-y", "@acme/mcp-server@1.0.0"}}
+	id, err := mcpid.LaunchID(entry, mcpid.Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		noForm     = "a blocked MCP server has no Cursor CLI native form; the hook alone enforces it"
+		noIdentity = "server acme has no identity; native tool deny not written"
+		unmatched  = "server acme matches no Cursor MCP server known to the compiler; native tool deny not written"
+	)
+	auto, blocked := policy.DecisionAuto, policy.DecisionBlocked
+	for _, tc := range []struct {
+		name, identity string
+		values         map[string]policy.Decision
+		configured     bool
+		notes, deny    []string
+	}{
+		{"whole server", id.ID, map[string]policy.Decision{"default": blocked}, true, []string{noForm}, nil},
+		{"whole server, not configured", id.ID, map[string]policy.Decision{"default": blocked}, false, []string{noForm}, nil},
+		{"whole server, no identity", "", map[string]policy.Decision{"default": blocked}, true, []string{noForm}, nil},
+		{"whole server and one tool", id.ID, map[string]policy.Decision{"default": blocked, "tools.drop": blocked}, true, []string{noForm}, []string{"Mcp(acme-tools:drop)"}},
+		{"whole server and one tool, not configured", id.ID, map[string]policy.Decision{"default": blocked, "tools.drop": blocked}, false, []string{noForm, unmatched}, nil},
+		{"tool, no identity", "", map[string]policy.Decision{"default": auto, "tools.drop": blocked}, true, []string{noIdentity}, nil},
+		{"tool, not configured", id.ID, map[string]policy.Decision{"default": auto, "tools.drop": blocked}, false, []string{unmatched}, nil},
+		{"tool, configured", id.ID, map[string]policy.Decision{"default": auto, "tools.drop": blocked}, true, nil, []string{"Mcp(acme-tools:drop)"}},
+		{"nothing blocked", id.ID, map[string]policy.Decision{"default": auto}, false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, o := cursorFixture(t, policy.ModeEnforce, "user")
+			values := map[string]policy.CompiledEntry{}
+			for key, d := range tc.values {
+				values[key] = policy.CompiledEntry{Then: policy.CompiledThen{Decision: d}}
+			}
+			c.MCP[len(c.MCP)-1] = map[string]policy.CompiledServer{"acme": {Identity: tc.identity, Values: values}}
+			if tc.configured {
+				o.Servers = []compile.ClaudeMCPServer{{Name: "acme-tools", Entry: entry}}
+			}
+			p := mustCursor(t, c, o)
+			if diff := cmp.Diff(tc.notes, cursorNotes(p, "registry.acme")); diff != "" {
+				t.Errorf("notes (-want +got):\n%s", diff)
+			}
+			var got []string
+			for _, d := range cliDeny(t, p) {
+				if strings.HasPrefix(d, "Mcp(") {
+					got = append(got, d)
+				}
+			}
+			if diff := cmp.Diff(tc.deny, got); diff != "" {
+				t.Errorf("MCP denies (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCursorObserveNote: an observe plan holds no CLI file, so it cannot remove
+// the denies of an earlier enforce install; where a CLI file exists, it says so.
+func TestCursorObserveNote(t *testing.T) {
+	for _, mode := range []policy.Mode{policy.ModeEnforce, policy.ModeObserve} {
+		for _, scope := range []string{"user", "project", "system"} {
+			t.Run(string(mode)+"/"+scope, func(t *testing.T) {
+				c, o := cursorFixture(t, mode, scope)
+				found := slices.ContainsFunc(cursorNotes(mustCursor(t, c, o), "native"), func(n string) bool {
+					return strings.Contains(n, "earlier enforce install") && strings.Contains(n, "secruna guard remove")
+				})
+				if want := mode == policy.ModeObserve && scope != "system"; found != want {
+					t.Errorf("note on earlier denies present=%t, want %t", found, want)
+				}
+			})
+		}
+	}
+}
+
 type cursorEntry struct {
 	Command    string `json:"command"`
 	Timeout    int    `json:"timeout"`
@@ -375,12 +501,12 @@ func TestCursorNoIDENativeSettings(t *testing.T) {
 
 func TestCursorPaths(t *testing.T) {
 	for _, tc := range []struct{ os, scope, home, repo, config, xdg, state, hooks, cli string }{
-		{"darwin", "user", cursorHome, "", "", "", cursorHome, cursorHome + "/.cursor/hooks.json", cursorHome + "/.cursor/cli-config.json"},
-		{"linux", "user", "/home/alice", "", "", "/home/alice/.xdg", "/home/alice", "/home/alice/.cursor/hooks.json", "/home/alice/.xdg/cursor/cli-config.json"},
-		{"linux", "user", "/home/alice", "", "/home/alice/.cursor/", "", "/home/alice", "/home/alice/.cursor/hooks.json", "/home/alice/.cursor/cli-config.json"},
-		{"windows", "user", `C:\Users\Alice`, "", "", "", `C:\Users\Alice`, `C:\Users\Alice\.cursor\hooks.json`, `C:\Users\Alice\.cursor\cli-config.json`},
-		{"darwin", "project", cursorHome, "/Volumes/Work/Repo", "", "", cursorHome, "/Volumes/Work/Repo/.cursor/hooks.json", "/Volumes/Work/Repo/.cursor/cli.json"},
-		{"windows", "project", `C:\Users\Alice`, `C:\Work\Repo`, "", "", `C:\Users\Alice`, `C:\Work\Repo\.cursor\hooks.json`, `C:\Work\Repo\.cursor\cli.json`},
+		{"darwin", "user", cursorHome, "", "", "", cursorHome + "/.secruna", cursorHome + "/.cursor/hooks.json", cursorHome + "/.cursor/cli-config.json"},
+		{"linux", "user", "/home/alice", "", "", "/home/alice/.xdg", "/home/alice/.secruna", "/home/alice/.cursor/hooks.json", "/home/alice/.xdg/cursor/cli-config.json"},
+		{"linux", "user", "/home/alice", "", "/home/alice/.cursor/", "", "/home/alice/.secruna", "/home/alice/.cursor/hooks.json", "/home/alice/.cursor/cli-config.json"},
+		{"windows", "user", `C:\Users\Alice`, "", "", "", `C:\Users\Alice\.secruna`, `C:\Users\Alice\.cursor\hooks.json`, `C:\Users\Alice\.cursor\cli-config.json`},
+		{"darwin", "project", cursorHome, "/Volumes/Work/Repo", "", "", cursorHome + "/.secruna", "/Volumes/Work/Repo/.cursor/hooks.json", "/Volumes/Work/Repo/.cursor/cli.json"},
+		{"windows", "project", `C:\Users\Alice`, `C:\Work\Repo`, "", "", `C:\Users\Alice\.secruna`, `C:\Work\Repo\.cursor\hooks.json`, `C:\Work\Repo\.cursor\cli.json`},
 		{"darwin", "system", cursorHome, "", "", "", "/var/db/secruna", "/Library/Application Support/Cursor/hooks.json", ""},
 		{"linux", "system", "/home/alice", "", "", "", "/var/lib/secruna", "/etc/cursor/hooks.json", ""},
 		{"windows", "system", `C:\Users\Alice`, "", "", "", `C:\ProgramData\Secruna`, `C:\ProgramData\Cursor\hooks.json`, ""},

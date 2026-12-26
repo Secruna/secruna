@@ -9,10 +9,10 @@ inputs are not shared: this file holds the repository inputs, and section 9 of t
 its own list. The Go tests of pkg/mcpid compare the expected outputs of the two vector files.
 
 The repository inputs follow the fixture rules (testdata/README.md): the synthetic home is
-/home/alice, and the value github_token:1 is written as the {{secret:github_token:1}} template and
-expanded only when the identity is computed. Three other synthetic secret-shaped values
-(LINEAR_KEY_1, LINEAR_KEY_ROTATED, GH_TOKEN_ROTATED) are not templated: the committed vectors.json
-holds them literally, and this file assembles them from parts.
+/home/alice, and the GitHub tokens are written as the {{secret:github_token:1}} and
+{{secret:github_token:2}} templates and expanded only when the identity is computed. Two other
+synthetic secret-shaped values (LINEAR_KEY_1, LINEAR_KEY_ROTATED) are not templated: the committed
+vectors.json holds them literally, and this file assembles them from parts.
 
 Usage (from the repository root):
     python3 tools/gen/mcpid_ref.py                 # write testdata/conformance/mcpid/vectors.json
@@ -50,11 +50,12 @@ surface = _ALGORITHM.surface
 CTX_MAC = {"home": "/home/alice", "workspace": "/home/alice/src/app"}
 
 # Fixture templates (testdata/README.md): the file holds the template, the computation the value.
-SECRET_TEMPLATES = {"{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"}
+SECRET_TEMPLATES = {"{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP",
+                    "{{secret:github_token:2}}": "gh" + "p_" + "Z" * 36}
 GH_TOKEN_1 = "{{secret:github_token:1}}"
+GH_TOKEN_ROTATED = "{{secret:github_token:2}}"
 # Synthetic values that the committed file holds literally (not templated; see the module
 # docstring), assembled here from parts.
-GH_TOKEN_ROTATED = "gh" + "p_" + "Z" * 36
 LINEAR_KEY_1 = "lin_" + "api_" + "0123456789abcdefghij" + "ABCDEFGHIJ"
 LINEAR_KEY_ROTATED = "lin_" + "api_" + "Z" * 30
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -446,6 +447,118 @@ func TestCacheWarmHitWithoutLock(t *testing.T) {
 	}
 }
 
+// TestCacheHitAfterLockTimeout: when the wait for state/compiled/.lock runs out, the entry that another
+// process published meanwhile is used. Without such an entry the lookup still returns no policy.
+func TestCacheHitAfterLockTimeout(t *testing.T) {
+	for _, published := range []string{"match", "other inputs", "corrupt", "nothing"} {
+		t.Run(published, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			path := filepath.Join(c.Home, "policy.yaml")
+			writePolicy(t, path, document("blocked"))
+			first := lookup(t, c, repo)
+			index := filepath.Join(c.Home, "state", "compiled", "index.json")
+			data, err := os.ReadFile(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(index); err != nil {
+				t.Fatal(err)
+			}
+			switch published {
+			case "other inputs":
+				writePolicy(t, path, document("ask"))
+			case "corrupt":
+				data = []byte("{")
+			}
+			lock, err := fslock.Acquire(t.Context(), filepath.Join(c.Home, "state", "compiled", ".lock"), fslock.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := lock.Release(); err != nil {
+					t.Error(err)
+				}
+			})
+			waits := 0
+			c.LockOptions = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {
+				waits++
+				if published != "nothing" {
+					writePolicy(t, index, string(data))
+				}
+			}}
+			r, err := c.Lookup(t.Context(), repo)
+			if waits == 0 {
+				t.Fatal("the lookup did not wait for the lock")
+			}
+			if published != "match" {
+				if !errors.Is(err, ErrCache) || r.Policy != nil || r.Hit {
+					t.Fatalf("a policy without a matching entry: %+v, %v", r, err)
+				}
+				return
+			}
+			if err != nil || !r.Hit || r.InputsDigest != first.InputsDigest || decision(t, r.Policy) != policy.DecisionBlocked {
+				t.Fatalf("the published entry was not used: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// TestCacheHelperProcess is not a test: it is one process of TestCacheConcurrentProcesses. Argument: home.
+// It prints the policy hash of each of its lookups. Run as a test, it returns at once.
+func TestCacheHelperProcess(t *testing.T) {
+	i := slices.Index(os.Args, "--")
+	if i < 0 || len(os.Args) != i+3 || os.Args[i+1] != "runtimecache-helper" {
+		return
+	}
+	c, repo, _ := fixture(t)
+	c.Home, repo.Root = os.Args[i+2], filepath.Join(os.Args[i+2], "repo")
+	c.LockOptions = fslock.Options{Budget: time.Minute}
+	var hashes strings.Builder
+	for range 5 {
+		hashes.WriteString(lookup(t, c, repo).Policy.PolicyHash + "\n")
+	}
+	if _, err := os.Stdout.WriteString(hashes.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCacheConcurrentProcesses: processes that start together on a cold cache all get the same policy, and
+// leave one entry and a readable index.
+func TestCacheConcurrentProcesses(t *testing.T) {
+	c, repo, _ := fixture(t)
+	repo.Root = filepath.Join(c.Home, "repo")
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	const processes = 8
+	outputs := make([]bytes.Buffer, processes)
+	cmds := make([]*exec.Cmd, processes)
+	for i := range cmds {
+		cmds[i] = exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCacheHelperProcess$", "--", "runtimecache-helper", //nolint:gosec // G702: the test binary runs itself as the helper.
+			c.Home)
+		cmds[i].Stdout, cmds[i].Stderr = &outputs[i], &outputs[i]
+		if err := cmds[i].Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("process %d: %v\n%s", i, err, outputs[i].String())
+		}
+	}
+	r := lookup(t, c, repo)
+	if !r.Hit || decision(t, r.Policy) != policy.DecisionBlocked {
+		t.Fatalf("no warm hit after the processes: %+v", r)
+	}
+	want := strings.Repeat(r.Policy.PolicyHash+"\n", 5)
+	for i := range processes {
+		if got := outputs[i].String(); !strings.HasPrefix(got, want) { // the test binary adds its own result line
+			t.Errorf("process %d got the policies %q; want %q", i, got, want)
+		}
+	}
+	if idx := indexOf(t, c); len(idx.Entries) != 1 {
+		t.Errorf("%d index entries, want 1", len(idx.Entries))
+	}
+}
+
 // index.json never holds a repository root, only its digest (guard-runtime §22 row "Redaction"): a root with a
 // secret-shaped part reaches no file under SECRUNA_HOME. The context still gets the lock-free warm hit, and sync
 // still compiles the trusted repository layer of that root, which it takes from the trusted roots.
@@ -717,5 +830,32 @@ func TestCacheStaleEntryWithoutGuardScope(t *testing.T) {
 	again := lookup(t, c, repo)
 	if !again.Hit || !slices.Equal(again.Policy.Scopes[action.ScopeGuard], want) {
 		t.Errorf("after the recompilation: hit %v, scope guard %v; want a hit carrying the set", again.Hit, again.Policy.Scopes[action.ScopeGuard])
+	}
+}
+
+// TestCacheProtectedSetChanged: the protected set of a device can change without a change of the
+// policy sources, for example after another guard apply, and the inputs digest stays the same.
+// Lookup then compiles again instead of serving the old set, and Precompile does it ahead of the
+// next lookup, which is a hit with the current set.
+func TestCacheProtectedSetChanged(t *testing.T) {
+	before, after := []string{"/before/**"}, []string{"/after/**"}
+	for _, precompile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("precompile=%t", precompile), func(t *testing.T) {
+			c, repo := guardFixture(t, before)
+			seeded := lookup(t, c, repo)
+			c.Builtin.Scopes = map[string][]string{action.ScopeGuard: after}
+			if precompile {
+				if err := c.Precompile(t.Context(), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := lookup(t, c, repo)
+			if got.Hit != precompile || got.InputsDigest != seeded.InputsDigest {
+				t.Errorf("hit %t, same digest %t; want hit %t for the same inputs", got.Hit, got.InputsDigest == seeded.InputsDigest, precompile)
+			}
+			if set := got.Policy.Scopes[action.ScopeGuard]; !slices.Equal(set, after) {
+				t.Errorf("scope guard = %v; want %v", set, after)
+			}
+		})
 	}
 }

@@ -29,9 +29,9 @@
 //
 // # Decisions recorded during part G1A
 //
-// Import direction (decision W5-17; ADR 0027 (proposed), decision 1): pkg/classify does not import pkg/action. guard-classification §1 has
-// pkg/action import pkg/classify, while tech-stack §3.1 lists pkg/action as an import of
-// pkg/classify; both at once would be an import cycle. Path normalisation and the built-in
+// Import direction (decision W5-17; ADR 0027 (proposed), decision 1): pkg/action imports
+// pkg/classify, and pkg/classify imports no package of this repository
+// (TestImportsNoModulePackage). Path normalisation and the built-in
 // scopes guard and secrets, which live in pkg/action, therefore reach Classify as functions in
 // its Scope argument (Scope.Normalise, Scope.InScope). Without them Classify normalises
 // lexically and does no I/O.

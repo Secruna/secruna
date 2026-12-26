@@ -1,0 +1,10 @@
+# Draft fixture: its platform facts are not yet verified against the vendor documentation.
+# A block of the agent job expands the commit title into a here-document that python runs.
+ai-notes:
+  image: node:20
+  script:
+    - |
+      python3 <<EOF
+      print("$CI_COMMIT_TITLE")
+      EOF
+    - claude -p "Write release notes for the last commit into the notes directory."

@@ -24,4 +24,5 @@ Files that must never be opened or are no candidate:
 `_env` is `.env`, `_copilot/` is `.copilot/`), following the same fixture naming convention.
 
 The shared repository image is walked with all three OS adapters. Both VS Code variants include settings, MCP
-and profile files. Linux `home/bob/config/` and `home/bob/zsh/` exercise `XDG_CONFIG_HOME` and `ZDOTDIR`.
+and profile files. Linux `home/bob/copilot/`, `home/bob/config/` and `home/bob/zsh/` exercise `COPILOT_HOME`,
+`XDG_CONFIG_HOME` and `ZDOTDIR`; `copilot/` holds the never-read files too.

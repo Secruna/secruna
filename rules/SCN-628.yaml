@@ -22,8 +22,8 @@ description:
     agents' keys). One finding per level. A referenced name that suggests a personal or project access
     token (PRIVATE_TOKEN, GITLAB_TOKEN, GL_TOKEN, PERSONAL, BOT_TOKEN, or PAT as a word) sets pat_suspected.
     Variables of the project settings that the job receives without naming them are not in the file and
-    are reported as not assessed. A pipeline with an include Scan cannot read, a template it cannot resolve
-    or a line it cannot read is reported as not assessed.
+    are reported as not assessed. A pipeline with an include Scan cannot read, a template it cannot resolve,
+    a line it cannot read, or a variable it cannot read or redacts as a secret is reported as not assessed.
   rationale: >-
     Variables are environment variables of the job and reach every process the agent starts. Masking hides
     a value in the log, but does not keep the job from reading, encoding or sending it.

@@ -15,6 +15,7 @@
       "command_base": "format-mcp",
       "command_line": "'${CLAUDE_PLUGIN_ROOT}/bin/format-mcp' --stdio",
       "cwd": null,
+      "dangerous_patterns": [],
       "enabled": null,
       "env": {
         "ACME_TOKEN": "${ACME_TOKEN}"
@@ -58,6 +59,7 @@
       "command_base": null,
       "command_line": null,
       "cwd": null,
+      "dangerous_patterns": null,
       "enabled": null,
       "env": {},
       "env_file": null,

@@ -477,7 +477,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
-		sel, _, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
+		sel, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -562,7 +562,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, walk, notLoaded, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
+		sel, walk, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -574,7 +574,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		if errors.Is(err, engine.ErrUsage) {
-			if indexPath != "" {
+			if sf.staged {
 				_, _ = fmt.Fprintln(stderr, "secruna scan: staged repository or index cannot be read")
 			} else {
 				_, _ = fmt.Fprintln(stderr, "secruna scan: each PATH must be a directory inside a git work tree, one PATH per work tree")
@@ -584,11 +584,6 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 
 		if err != nil {
 			return sc, scanFailed(stderr, err)
-		}
-
-		for _, n := range notLoaded {
-			n.Unit = u.ID
-			r.NotAssessed = append(r.NotAssessed, n)
 		}
 
 		custom := slices.DeleteFunc(slices.Clone(sel.Run), func(r *rules.Rule) bool { return r.Release != rules.CustomRelease })
@@ -767,9 +762,8 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 // repository) and applies the rule selection (scan-engine §4.12). It also
 // returns the walk settings of that configuration for the repository walk
 // (§2.5 steps 4 and 7); root "" returns none, since only a repository is
-// walked. The not_assessed records name custom rules that the unit has and this
-// scan cannot load. An invalid configuration or selection exits 2.
-func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, []schema.NotAssessed, int) {
+// walked. An invalid configuration, custom rule or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, int) {
 	cfg := config.Default()
 
 	if sf.config != "" || root != "" {
@@ -787,19 +781,23 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 			var inv *config.InvalidError
 			if errors.As(err, &inv) {
 				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
-				return rules.Selected{}, config.Walk{}, nil, ExitUsage
+				return rules.Selected{}, config.Walk{}, ExitUsage
 			}
 
-			return rules.Selected{}, config.Walk{}, nil, internalError(stderr, "the scan configuration cannot be loaded")
+			return rules.Selected{}, config.Walk{}, internalError(stderr, "the scan configuration cannot be loaded")
 		}
 
 		cfg = c
 	}
 
-	custom, notLoaded, err := unitCustomRules(sf, cfg, all, root, stderr)
+	custom, err := unitCustomRules(sf, cfg, all, root)
+	if errors.Is(err, errCustomDir) {
+		_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", err)
+		return rules.Selected{}, config.Walk{}, ExitUsage
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
-		return rules.Selected{}, config.Walk{}, nil, ExitUsage
+		return rules.Selected{}, config.Walk{}, ExitUsage
 	}
 	all = slices.Concat(all, custom)
 
@@ -809,7 +807,7 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
-		return rules.Selected{}, config.Walk{}, nil, ExitUsage
+		return rules.Selected{}, config.Walk{}, ExitUsage
 	}
 
 	for _, id := range sel.Deprecated {
@@ -821,17 +819,20 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		walk = cfg.Walk
 	}
 
-	return sel, walk, notLoaded, ExitOK
+	return sel, walk, ExitOK
 }
+
+// errCustomDir refuses a base rules.custom_dir that the base copies lack.
+var errCustomDir = errors.New("with --pr-base-dir, rules.custom_dir is outside " + rules.CustomDir)
 
 // unitCustomRules loads the custom rules of the unit at root (scan-engine
 // §4.13), none for root "". On a pull request (--pr-base-dir) they are the
 // base copies, never the head files. The base snapshot holds only
-// .secruna/rules: a rules.custom_dir elsewhere is returned as a not_assessed
-// record without its unit, so that its rules are not dropped silently.
-func unitCustomRules(sf *scanFlags, cfg *config.Config, builtin []*rules.Rule, root string, stderr io.Writer) ([]*rules.Rule, []schema.NotAssessed, error) {
+// .secruna/rules: a rules.custom_dir elsewhere is errCustomDir, so that its
+// rules are not left out of a report that then looks clean (§10.6).
+func unitCustomRules(sf *scanFlags, cfg *config.Config, builtin []*rules.Rule, root string) ([]*rules.Rule, error) {
 	if root == "" || (cfg.Rules.Custom != nil && !*cfg.Rules.Custom) {
-		return nil, nil, nil
+		return nil, nil
 	}
 
 	dir := cmp.Or(cfg.Rules.CustomDir, rules.CustomDir)
@@ -839,23 +840,21 @@ func unitCustomRules(sf *scanFlags, cfg *config.Config, builtin []*rules.Rule, r
 	if sf.prBase != nil {
 		dir = path.Clean(dir)
 		if dir != rules.CustomDir && !strings.HasPrefix(dir, rules.CustomDir+"/") {
-			warn(sf, stderr, "custom rules not loaded: rules.custom_dir is outside "+rules.CustomDir+", which is all that --pr-base-dir holds")
-			return nil, []schema.NotAssessed{{Path: dir, Reason: "unsupported_in_mode", Detail: "custom rules outside the pull-request base copies"}}, nil
+			return nil, errCustomDir
 		}
 
 		set, err := rules.LoadCustomCopies(sf.prBase.RuleFiles(), dir, builtin, rules.BuiltinRegistry())
 		if err != nil {
-			return nil, nil, errors.New("--pr-base-dir: " + escapeErrors(err))
+			return nil, errors.New("--pr-base-dir: " + escapeErrors(err))
 		}
-		return set, nil, nil
+		return set, nil
 	}
 
 	if sf.ignoreRepoConf {
-		return nil, nil, nil
+		return nil, nil
 	}
 
-	set, err := customRules(root, dir, builtin)
-	return set, nil, err
+	return customRules(root, dir, builtin)
 }
 
 // suppress applies the suppressions of the repository unit u (zero for no

@@ -4,6 +4,7 @@
 package ruletest
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -100,10 +103,10 @@ func TestDocumentCaseNodes(t *testing.T) {
 	}
 }
 
-// scanSCN108 writes files (unit-relative path to content) into one unit,
-// scans it and evaluates SCN-108; it returns the paths of the findings in
+// scanRule writes files (unit-relative path to content) into one unit,
+// scans it and evaluates the built-in rule id; it returns the findings in
 // order and the not_assessed records.
-func scanSCN108(t *testing.T, files map[string]string) (paths, na []string) {
+func scanRule(t *testing.T, id string, files map[string]string) (finals []engine.Final, na []string) {
 	t.Helper()
 	work := t.TempDir()
 	if err := writeGit(t.TempDir(), filepath.Join(work, unitDir)); err != nil {
@@ -118,47 +121,57 @@ func scanSCN108(t *testing.T, files map[string]string) (paths, na []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(plans, func(p *rules.Plan) bool { return p.Rule.ID == "SCN-108" })
+	i := slices.IndexFunc(plans, func(p *rules.Plan) bool { return p.Rule.ID == id })
 	if i < 0 {
-		t.Fatal("SCN-108 has no built-in plan")
+		t.Fatalf("%s has no built-in plan", id)
 	}
 	units, err := scanUnits(t.Context(), work, caseConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	finals, na, err := evaluate(t.Context(), plans[i:i+1], units)
+	finals, na, err = evaluate(t.Context(), plans[i:i+1], units)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range finals {
-		paths = append(paths, f.Location.Path)
-	}
-	return paths, na
+	return finals, na
 }
 
-// TestSCN108NotAssessed: front matter that does not parse is not assessed,
-// never a silent pass.
-func TestSCN108NotAssessed(t *testing.T) {
-	paths, na := scanSCN108(t, map[string]string{
-		".claude/agents/acme.md":       "---\npermissionMode: [\n---\n",
-		".claude/skills/acme/SKILL.md": "---\nallowed-tools: [\n---\n",
-	})
-	if len(paths) != 0 {
-		t.Fatalf("findings on unparsed front matter: %v", paths)
-	}
-	for _, p := range []string{".claude/agents/acme.md", ".claude/skills/acme/SKILL.md"} {
-		if !slices.ContainsFunc(na, func(s string) bool { return strings.Contains(s, p) }) {
-			t.Errorf("%s is not reported not assessed: %v", p, na)
-		}
+// TestDocumentRulesNotAssessed: a document or settings file that does not
+// parse, or is over the size limit and so not read, is not assessed, never a
+// silent pass.
+func TestDocumentRulesNotAssessed(t *testing.T) {
+	large := strings.Repeat("a", discover.MaxCandidateBytes+1)
+	for _, tc := range []struct{ name, rule, path, data string }{
+		{"agent front matter", "SCN-108", ".claude/agents/acme.md", "---\npermissionMode: [\n---\n"},
+		{"skill front matter", "SCN-108", ".claude/skills/acme/SKILL.md", "---\nallowed-tools: [\n---\n"},
+		{"agent too large", "SCN-108", ".claude/agents/acme.md", "---\npermissionMode: bypassPermissions\n---\n" + large},
+		{"command too large", "SCN-108", ".claude/commands/acme.md", "---\nallowed-tools: Bash\n---\n" + large},
+		{"settings syntax", "SCN-109", ".claude/settings.json", `{"extraKnownMarketplaces": [`},
+		{"settings too large", "SCN-109", ".claude/settings.json", `{"enabledPlugins": {"audit@acme": true}, "x": "` + large + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finals, na := scanRule(t, tc.rule, map[string]string{tc.path: tc.data})
+			if len(finals) != 0 {
+				t.Errorf("%d findings on a file that was not assessed", len(finals))
+			}
+			if !slices.ContainsFunc(na, func(s string) bool { return strings.HasPrefix(s, tc.rule+" "+tc.path+": ") }) {
+				t.Errorf("%s is not reported not assessed: %v", tc.path, na)
+			}
+		})
 	}
 }
 
 // TestSCN108AllowedToolsLists: every entry of the data lists that SCN-105's
 // interpreter, downloader, package-runner and publish patterns are made of
 // is matched in allowed-tools, with the wildcard and the legacy colon form;
-// specific commands are not.
+// specific commands are not. Every tool that SCN-105 reports in
+// permissions.allow is reported in allowed-tools too.
 func TestSCN108AllowedToolsLists(t *testing.T) {
-	broad := []string{"Bash", "Bash(*)", "PowerShell", "PowerShell(*)", "WebFetch"}
+	broad := []string{
+		"Bash", "Bash(*)", "PowerShell", "PowerShell(*)", "WebFetch", "WebFetch(*)",
+		"Bash(python* *)", "Bash(node* *)", "Bash(node*:*)", "Bash(curl  *)", "PowerShell(iwr *)",
+		"Bash(eval *)", "Bash(sudo *)", "Bash(ssh *)",
+	}
 	for _, list := range []string{"interpreter_programs", "downloader_programs", "package_runners"} {
 		values := rules.BuiltinListValues(list)
 		if len(values) == 0 {
@@ -169,29 +182,51 @@ func TestSCN108AllowedToolsLists(t *testing.T) {
 		}
 	}
 	for _, v := range rules.BuiltinListValues("publish_command_prefixes") {
-		broad = append(broad, "Bash("+v+"*)", "Bash("+v+" --force *)")
+		broad = append(broad, "Bash("+v+"*)", "Bash("+v+" --force *)", "Bash("+v+":*)")
 	}
-	narrow := []string{"Read", "Bash(git status)", "Bash(npm run test:*)", "Bash(python scripts/gen.py *)", "WebFetch(domain:example.com)", "Bash(git pushd)"}
+	narrow := []string{
+		"Read", "Write", "Edit", "BashOutput", "Bash(git status)", "Bash(npm run test:*)", "Bash(python scripts/gen.py *)",
+		"Bash(nodemon *)", "Bash(shellcheck *)", "Bash(git pushd)", "Bash(git pushd *)", "Bash(git push origin main)",
+		"WebFetch(domain:example.com)", "WebFetch(domain:*.example.com)",
+	}
+	tools := append(slices.Clone(broad), narrow...)
 	files := map[string]string{}
-	want := map[string]bool{}
-	for i, tool := range append(slices.Clone(broad), narrow...) {
-		name := fmt.Sprintf(".claude/skills/s%03d/SKILL.md", i)
-		files[name] = "---\nallowed-tools: [" + strconv.Quote(tool) + "]\n---\n"
-		want[name] = i < len(broad)
+	for i, tool := range tools {
+		files[fmt.Sprintf(".claude/skills/s%03d/SKILL.md", i)] = "---\nallowed-tools: [" + strconv.Quote(tool) + "]\n---\n"
 	}
-	paths, na := scanSCN108(t, files)
+	finals, na := scanRule(t, "SCN-108", files)
 	if len(na) > 0 {
 		t.Fatalf("not assessed: %v", na)
 	}
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		tool := files[name]
-		if got := slices.Contains(paths, name); got != want[name] {
-			t.Errorf("%q: finding = %v, want %v", tool, got, want[name])
+	found := map[string]bool{}
+	for _, f := range finals {
+		found[f.Location.Path] = true
+	}
+	allow, err := json.Marshal(map[string]any{"permissions": map[string]any{"allow": tools}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finals, na = scanRule(t, "SCN-105", map[string]string{".claude/settings.json": string(allow)})
+	if len(finals) == 0 || len(na) > 0 {
+		t.Fatalf("SCN-105: %d findings, not assessed: %v", len(finals), na)
+	}
+	allowed := map[string]bool{}
+	for _, f := range finals {
+		rule, _ := f.Evidence["rule"].(string)
+		allowed[rule] = true
+	}
+	for i, tool := range tools {
+		got := found[fmt.Sprintf(".claude/skills/s%03d/SKILL.md", i)]
+		if want := i < len(broad); got != want {
+			t.Errorf("%q: finding = %v, want %v", tool, got, want)
+		}
+		if allowed[tool] && !got {
+			t.Errorf("%q is reported by SCN-105 and not by SCN-108", tool)
 		}
 	}
 }
 
-func TestT080RuleSuites(t *testing.T) {
+func TestDocumentRuleSuites(t *testing.T) {
 	var cat rules.Catalogue
 	set, err := cat.Rules()
 	if err != nil {

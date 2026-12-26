@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,8 +169,8 @@ func summarise(files []File) []found {
 	return out
 }
 
-func userWant(claude, claudeJSON, managed string) []found {
-	u := func(p, format string) found { return found{claude + "/" + p, FindingUser, format} }
+func userWant(managed string) []found {
+	u := func(p, format string) found { return found{"~/.claude/" + p, FindingUser, format} }
 	m := func(p string) found { return found{managed + "/" + p, FindingManaged, "json"} }
 	return []found{
 		u("settings.json", "json"),
@@ -178,7 +179,7 @@ func userWant(claude, claudeJSON, managed string) []found {
 		u("commands/build.md", "markdown"),
 		u("commands/a/b/c/d/deep.md", "markdown"),
 		u("CLAUDE.md", "markdown"),
-		{claudeJSON, FindingUser, "json"},
+		{"~/.claude.json", FindingUser, "json"},
 		u("remote-settings.json", "json"),
 		m("managed-settings.json"),
 		m("managed-settings.d/10-base.json"),
@@ -208,7 +209,7 @@ func TestClaudeUserRowsPerOS(t *testing.T) {
 		t.Run(goos, func(t *testing.T) {
 			t.Parallel()
 			res, _ := walkFixtureUser(t, goos, nil)
-			eq(t, "files", summarise(res.Files), userWant("~/.claude", "~/.claude.json", managedDir(goos)))
+			eq(t, "files", summarise(res.Files), userWant(managedDir(goos)))
 			eq(t, "not assessed", res.NotAssessedRecords, wantNA[goos])
 			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
 			eq(t, "complete", res.Complete, true)
@@ -317,7 +318,7 @@ func TestClaudeFixturesInRealLayout(t *testing.T) {
 		t.Fatalf("WalkUser: %v", err)
 	}
 	var want []found
-	for _, f := range userWant("~/.claude", "~/.claude.json", "") {
+	for _, f := range userWant("") {
 		if f.Scope == FindingUser {
 			want = append(want, f)
 		}
@@ -578,9 +579,84 @@ func TestClaudeDeniedUserDirIsIncomplete(t *testing.T) {
 	eq(t, "complete", []any{res.Complete, res.IncompleteReason}, []any{false, DiagPermissionDenied})
 }
 
+// A denied user file is refused at its logical path and never read as empty;
+// the files beside it are still reported.
+func TestClaudeDeniedUserFileIsRefused(t *testing.T) {
+	t.Parallel()
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+	c := &countingFS{inner: fsys, denied: map[string]bool{"/home/bob/.claude/settings.json": true}}
+	res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, nil), "linux", rowsOf("claude-code"))
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	want := userWant(managedDir("linux"))
+	want[0] = found{Path: "~/.claude/settings.json refused " + DiagPermissionDenied}
+	eq(t, "files", summarise(res.Files), want)
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{{Code: DiagPermissionDenied, Path: "~/.claude/settings.json"}})
+}
+
+// crowdedFS lists more entries of one directory than any budget allows.
+type crowdedFS struct {
+	walkFS
+	dir string
+}
+
+func (f crowdedFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	ents, err := f.walkFS.ReadDir(name, n)
+	if name != f.dir || err != nil {
+		return ents, err
+	}
+	return slices.Repeat(ents[:1], n), nil
+}
+
+// The user scope has the entry budget of the repository walk: a directory
+// that exceeds it yields no file, the result is incomplete, and the other
+// rows are still read.
+func TestClaudeUserEntryLimit(t *testing.T) {
+	t.Parallel()
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+	c := crowdedFS{walkFS: fsys, dir: "/home/bob/.claude/agents"}
+	res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, nil), "linux", rowsOf("claude-code"))
+	if err != nil {
+		t.Fatalf("walkUser: %v", err)
+	}
+	want := slices.DeleteFunc(userWant(managedDir("linux")), func(f found) bool {
+		return strings.HasPrefix(f.Path, "~/.claude/agents/")
+	})
+	eq(t, "files", summarise(res.Files), want)
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{{Code: DiagWalkLimitReached, Path: "~/.claude/agents", Detail: "entries"}})
+	eq(t, "complete", []any{res.Complete, res.IncompleteReason, res.NotAssessed},
+		[]any{false, IncompleteWalkLimit, NotAssessedTreeTruncated})
+}
+
+// An operating system that is not the one the roots were resolved for would
+// read the wrong managed locations, and an unknown one would read nothing:
+// both are errors, never an empty complete result.
+func TestWalkUserRefusesOtherOS(t *testing.T) {
+	t.Parallel()
+	for _, resolved := range []string{"darwin", "linux", "windows"} {
+		fsys := fixtureFS{root: filepath.Join(claudeFixtures, resolved), goos: resolved}
+		r := fixtureResolver(t, fsys, nil)
+		for _, goos := range []string{"darwin", "linux", "windows", "plan9", ""} {
+			res, err := walkUser(context.Background(), fsys, r, goos, rowsOf("claude-code"))
+			if goos == resolved {
+				if err != nil {
+					t.Errorf("roots of %s walked for %s: %v", resolved, goos, err)
+				}
+				continue
+			}
+			if err == nil || res.Complete {
+				t.Errorf("roots of %s walked for %q: complete %v, error %v; want an error", resolved, goos, res.Complete, err)
+			}
+		}
+	}
+}
+
 type faultFS struct {
 	walkFS
 	readDir, open map[string]error
+	// plain returns the errors as they are, without an *fs.PathError.
+	plain bool
 }
 
 func (f faultFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
@@ -592,6 +668,9 @@ func (f faultFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
 
 func (f faultFS) Open(name string) (io.ReadCloser, error) {
 	if err, ok := f.open[name]; ok {
+		if f.plain {
+			return nil, err
+		}
 		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	return f.walkFS.Open(name)
@@ -608,6 +687,7 @@ func TestClaudeUserErrorsCarryLogicalPath(t *testing.T) {
 	}{
 		{"readdir", "~/.claude/agents", faultFS{readDir: map[string]error{"/home/bob/.claude/agents": injected}}},
 		{"open", "~/.claude/settings.json", faultFS{open: map[string]error{"/home/bob/.claude/settings.json": injected}}},
+		{"open without a path error", "~/.claude/settings.json", faultFS{open: map[string]error{"/home/bob/.claude/settings.json": injected}, plain: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -621,6 +701,30 @@ func TestClaudeUserErrorsCarryLogicalPath(t *testing.T) {
 				t.Errorf("error %q: want the logical path %s and no absolute home path", msg, tc.logical)
 			}
 		})
+	}
+}
+
+// cancelFS cancels the walk while a file is opened.
+type cancelFS struct {
+	walkFS
+	cancel context.CancelFunc
+}
+
+func (f cancelFS) Open(string) (io.ReadCloser, error) {
+	f.cancel()
+	return nil, context.Canceled
+}
+
+// A walk cancelled during a read reports the cancellation without the
+// absolute home path.
+func TestClaudeUserCancelledDuringRead(t *testing.T) {
+	t.Parallel()
+	fsys := fixtureFS{root: filepath.Join(claudeFixtures, "linux"), goos: "linux"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := walkUser(ctx, cancelFS{fsys, cancel}, fixtureResolver(t, fsys, nil), "linux", rowsOf("claude-code"))
+	if !errors.Is(err, context.Canceled) || strings.Contains(fmt.Sprint(err), "/home/bob") {
+		t.Errorf("error %v: want the cancellation and no absolute home path", err)
 	}
 }
 

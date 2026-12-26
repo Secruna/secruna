@@ -4,9 +4,12 @@
 package selfprotect
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/classify"
@@ -33,7 +36,9 @@ const maxCluster = 8
 
 // Operand is one operand of a shell segment that resolves into scope guard.
 type Operand struct {
-	Segment int    // index of the segment in the action, or in the pass's own split
+	// Segment is the index of the segment in the action, or in the pass's own split; the inner
+	// segments of an encoded command follow those of the action.
+	Segment int
 	Program string // the segment's program, base name
 	Path    string // the normalised path
 	Role    string // one of the Role constants
@@ -116,12 +121,15 @@ type segment struct {
 	paths     []schema.PathRef // the classifier's path references
 	windows   bool             // PowerShell or cmd: -Name and /X options
 	uncertain bool             // quoting whose dialect semantics were not resolved
+	runners   []string         // the wrappers removed before the program (xargs, sudo)
+	passed    bool             // its output goes on to a program off the read-only list (see sinks)
 }
 
 // candidate is a word of a segment that may name a path, with its role.
 type candidate struct {
 	word, role string
 	redirect   bool
+	filter     bool // the value of an --exclude or --ignore option, which keeps a file out
 }
 
 // MarkOperands is the operand pass of builtin/guard-state (SEC-25). It resolves every operand
@@ -133,6 +141,9 @@ type candidate struct {
 // the classifier did not split (the PowerShell dialect, a parse error) is split by the pass
 // itself; its segments and argument words are then filled in, so that the argument matchers of
 // the built-in rules see them too. Without scopes nothing can be resolved and nothing is added.
+// A listed program whose output a pipeline passes on to another program loses its exemption.
+// An operand in scope secrets is added to the action's paths as well, so that
+// builtin/secrets-read blocks it whatever the program is.
 // Unresolved operands are marked as indirect possible self-modification and blocked by
 // builtin/guard-unresolved-operand. Content-reader paths outside guard are retained too,
 // so the built-in layer can reject recursive reads from ancestors of protected records.
@@ -172,8 +183,14 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 		}
 	}
 	markLogin(s, segs)
+	markAgentRunners(s)
 	if sh.Dialect == "posix" {
 		markUnguardedEnv(s)
+		inner := encodedSegments(segs, strings.Contains(sh.Command, "|"))
+		if slices.ContainsFunc(inner, sensitive) {
+			markUnresolved()
+		}
+		segs = append(segs, inner...)
 	}
 	var out []Operand
 	seen := map[string]bool{}
@@ -190,6 +207,7 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 			markUnresolved()
 		}
 		entry, exempt := readOnly(g)
+		exempt = exempt && !g.passed
 		reader := entry != nil && entry.Reader
 		for _, c := range candidates(g) {
 			if c.word == "" {
@@ -220,6 +238,11 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 				}
 				continue
 			}
+			src := map[bool]string{true: "redirect", false: "arg"}[c.redirect]
+			if !seen[p] && !c.filter && pathLike(c.word, g.windows) && scopes.InScope(p, action.ScopeSecrets) {
+				seen[p] = true
+				a.Paths = append(a.Paths, schema.PathRef{Path: p, Op: "read", Source: src, OperandRole: c.role})
+			}
 			// A content reader can traverse into Guard from a parent directory.
 			if reader && !seen[p] {
 				seen[p] = true
@@ -232,7 +255,6 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 			out = append(out, Operand{Segment: i, Program: g.program, Path: p, Role: c.role, Exempt: free})
 			if !seen[p] && (!free || c.role != RoleProgram) {
 				seen[p] = true
-				src := map[bool]string{true: "redirect", false: "arg"}[c.redirect]
 				a.Paths = append(a.Paths, schema.PathRef{Path: p, Op: "read", Source: src, OperandRole: c.role})
 			}
 			if !free && !slices.Contains(sh.Tags, classify.TagSelfModify) {
@@ -263,7 +285,107 @@ func classified(s *policy.Subject) []segment {
 		}
 		out = append(out, g)
 	}
+	markPassed(sh.Command, out)
 	return out
+}
+
+// sinks are the last stages of one pipeline that take the output of an earlier stage where the
+// read-only list does not follow it; -1 is none.
+type sinks struct {
+	runs  int // a program that turns its input into arguments (xargs)
+	other int // any segment that is not exempt by the read-only list
+}
+
+// add records the segment g of a stage.
+func (k *sinks) add(stage int, g segment) {
+	if slices.ContainsFunc(append([]string{g.program}, g.runners...), func(p string) bool { return p == "xargs" || p == "parallel" }) {
+		k.runs = max(k.runs, stage)
+	}
+	if _, exempt := readOnly(g); !exempt {
+		k.other = max(k.other, stage)
+	}
+}
+
+// take reports whether what the listed program of g prints in a stage goes on to a sink: the
+// content a reader prints to any other program, a name to a program that uses it as an
+// argument. In PowerShell the pipeline carries the file itself (Get-Item f | Remove-Item).
+func (k sinks) take(stage int, g segment) bool {
+	entry, _ := readOnly(g)
+	return entry != nil && (k.runs > stage || (entry.Reader || g.windows) && k.other > stage)
+}
+
+// markPassed sets passed on the segments of a POSIX command that the classifier split. An inner
+// segment (bash -c '…') takes part in the pipelines of the segments around it. A command whose
+// pipelines cannot be read passes everything on.
+func markPassed(cmd string, segs []segment) {
+	if !strings.Contains(cmd, "|") {
+		return
+	}
+	facts, err := classify.Facts(cmd)
+	if err != nil || len(facts.Segments) != len(segs) {
+		for i := range segs {
+			segs[i].passed = true
+		}
+		return
+	}
+	pipes := map[int]*sinks{}
+	for i, f := range facts.Segments {
+		segs[i].runners = f.Wrappers
+		if f.Pipeline == 0 {
+			continue
+		}
+		if pipes[f.Pipeline] == nil {
+			pipes[f.Pipeline] = &sinks{runs: -1, other: -1}
+		}
+		pipes[f.Pipeline].add(f.Stage, segs[i])
+	}
+	var around []classify.SegmentFacts // the segment and those it is nested in
+	for i, f := range facts.Segments {
+		for len(around) > 0 && around[len(around)-1].Depth >= f.Depth {
+			around = around[:len(around)-1]
+		}
+		around = append(around, f)
+		segs[i].passed = slices.ContainsFunc(around, func(o classify.SegmentFacts) bool {
+			return o.Pipeline != 0 && pipes[o.Pipeline].take(o.Stage, segs[i])
+		})
+	}
+}
+
+// encodedSegments returns the segments inside every PowerShell -EncodedCommand of a POSIX
+// command. piped: the command holds a pipeline, which is taken to pass their output on.
+func encodedSegments(segs []segment, piped bool) []segment {
+	var out []segment
+	for _, g := range segs {
+		name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
+		if name != "pwsh" && name != "powershell" || !slices.ContainsFunc(g.args, encodedOption) {
+			continue
+		}
+		g.written = g.program
+		for _, in := range unwrap(g, true, g.cwd, 0) {
+			in.passed = in.passed || piped
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// pathLike reports whether a word is taken as a path for scope secrets, whose globs also match
+// file names (*.key, .env): a word with a separator or, where no classifier has read the
+// command, any single word. A text with blanks counts only when it begins like a path, so that
+// a message that ends in a file name is not one; neither is an address on another host.
+func pathLike(word string, windows bool) bool {
+	lower := strings.ToLower(word)
+	if strings.Contains(lower, "://") && !strings.Contains(lower, "file://") {
+		return false
+	}
+	if strings.HasSuffix(word, "/") && strings.IndexByte("/~.$%", word[0]) < 0 {
+		return false // a sed expression such as s/a/b.key/
+	}
+	if strings.ContainsAny(word, " \t\r\n") {
+		drive := len(word) > 2 && word[1] == ':' && (word[2] == '/' || word[2] == '\\')
+		return drive || strings.IndexByte("/~.$%\\", word[0]) >= 0
+	}
+	return windows || word[0] == '~' || strings.Contains(word, "/")
 }
 
 // readOnly returns the entry of the read-only list that holds the segment's program, and
@@ -305,7 +427,7 @@ func subcommand(g segment) string {
 // candidates lists the words of a segment that may name a path, with their role: the value
 // of an option (after "=", an attached short-option value, PowerShell's -Name:value,
 // or the next word of a directory option, or of any -Name parameter
-// in PowerShell), a key=value value, every positional word, every redirection target, and the
+// in PowerShell that is no known switch), a key=value value, every positional word, every redirection target, and the
 // program word when it holds a separator.
 func candidates(g segment) []candidate {
 	var out []candidate
@@ -344,8 +466,9 @@ func candidates(g segment) []candidate {
 			role := map[bool]string{true: RoleDirectory, false: RoleOptionValue}[isDir(flag)]
 			switch {
 			case glued:
-				out = append(out, candidate{word: value, role: role})
-			case (isDir(flag) || windows && strings.HasPrefix(w, "-")) && i+1 < len(g.args):
+				filter := strings.HasPrefix(flag, "--exclude") || strings.HasPrefix(flag, "--ignore")
+				out = append(out, candidate{word: value, role: role, filter: filter})
+			case (isDir(flag) || windows && strings.HasPrefix(w, "-") && !switchParameter(w)) && i+1 < len(g.args):
 				out = append(out, candidate{word: g.args[i+1], role: role})
 				i++
 			}
@@ -377,6 +500,15 @@ func candidates(g segment) []candidate {
 // slashOption reports whether w is a cmd option such as /Y or /H: one slash and no separator.
 func slashOption(w string) bool {
 	return len(w) >= 2 && len(w) <= 12 && w[0] == '/' && !strings.ContainsAny(w[1:], `/\.`)
+}
+
+// switchParameter reports whether w is a PowerShell parameter that takes no value, so that the
+// next word is an operand of its own.
+func switchParameter(w string) bool {
+	return slices.Contains([]string{
+		"-append", "-asjob", "-confirm", "-debug", "-force", "-noclobber", "-nonewline", "-passthru",
+		"-raw", "-recurse", "-verbose", "-wait", "-whatif",
+	}, strings.ToLower(w))
 }
 
 // identifier reports whether s is a key of dd's key=value form.
@@ -428,14 +560,29 @@ func resolve(word, cwd string, paths action.PathContext) (string, bool) {
 
 // split is the pass's own reading of a command line that the classifier did not split: blanks
 // separate words, quotes group them, ; & | ( ) and line breaks separate segments, > and <
-// introduce a redirection target. cmd /c, powershell -Command, bash -c and sh -c are unwrapped
-// up to maxNesting levels.
+// introduce a redirection target. A PowerShell here-string is one word. cmd /c, powershell
+// -Command and -EncodedCommand, bash -c and sh -c are unwrapped up to maxNesting levels. The
+// segments of a pipeline are marked passed (see sinks); a group in parentheses is one pipeline.
 func split(cmd string, windows bool, cwd string, depth int) []segment {
 	var out []segment
 	var cur segment
 	var word strings.Builder
 	inWord, redirect, dup := false, false, false
 	var quote rune
+	// The pipeline: its first segment, the stage of each segment, the depth of parentheses,
+	// whether a separator ended it, and whether nothing followed its last "|" yet.
+	first, stage, parens, broken, piped := 0, 0, 0, false, false
+	var stages []int
+	closePipe := func() {
+		k := sinks{runs: -1, other: -1}
+		for i := first; i < len(out); i++ {
+			k.add(stages[i], out[i])
+		}
+		for i := first; i < len(out); i++ {
+			out[i].passed = out[i].passed || k.take(stages[i], out[i])
+		}
+		first, stage = len(out), 0
+	}
 	flush := func() {
 		if !inWord {
 			return
@@ -459,24 +606,56 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 		// A redirection without a program (cmd's ">file") still creates the file. A pending
 		// redirection ends with its segment.
 		if cur.written != "" || len(cur.redirs) > 0 {
-			out = append(out, unwrap(cur, windows, cwd, depth)...)
+			if broken {
+				closePipe()
+			}
+			broken, piped = false, false
+			for _, g := range unwrap(cur, windows, cwd, depth) {
+				out, stages = append(out, g), append(stages, stage)
+			}
 		}
 		cur, redirect, dup = segment{}, false, false
 	}
-	for _, r := range cmd {
+	text := []rune(cmd)
+	for i := 0; i < len(text); i++ {
+		r := text[i]
 		switch {
 		case quote != 0 && r == quote:
 			quote = 0
 		case quote != 0:
 			word.WriteRune(r)
+		case windows && hereString(text, i, inWord):
+			body, after := hereBody(text, i)
+			word.WriteString(body)
+			inWord = true
+			if after < 0 { // no end: the rest is an open quote
+				quote, after = text[i+1], len(text)
+			}
+			i = after - 1
 		case r == '\'' || r == '"':
 			quote, inWord = r, true
 		case r == ' ' || r == '\t':
 			flush()
 		case r == '&' && redirect && !inWord && !dup:
 			dup = true // >&: a descriptor follows, or in a POSIX shell a file
-		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')':
+		case r == '|':
 			end()
+			if i > 0 && text[i-1] == '|' { // a || b is no pipeline
+				broken, piped = parens == 0, false
+				continue
+			}
+			broken, piped = false, true
+			stage++
+		case r == '(':
+			end()
+			parens++
+		case r == ')':
+			end()
+			parens = max(parens-1, 0)
+		case r == ';' || r == '&' || r == '\n':
+			end()
+			// A line break or the call operator right after "|" continues the pipeline.
+			broken = broken || !piped && parens == 0
 		case r == '>' || r == '<':
 			if w := word.String(); inWord && strings.Trim(w, "0123456789*") == "" {
 				word.Reset()
@@ -491,7 +670,73 @@ func split(cmd string, windows bool, cwd string, depth int) []segment {
 	}
 	cur.uncertain = quote != 0
 	end()
+	closePipe()
 	return out
+}
+
+// hereString reports whether a PowerShell here-string (@' or @" and a line break) begins at
+// text[i]: at the start of a word or after the ":", "=", "," or "{" of one.
+func hereString(text []rune, i int, inWord bool) bool {
+	if text[i] != '@' || i+1 >= len(text) || text[i+1] != '\'' && text[i+1] != '"' || inWord && !strings.ContainsRune(":=,{", text[i-1]) {
+		return false
+	}
+	for _, r := range text[i+2:] {
+		if r != ' ' && r != '\t' && r != '\r' {
+			return r == '\n'
+		}
+	}
+	return false
+}
+
+// hereBody returns the text of the here-string that begins at text[i] and the index after its
+// end, a line that starts with the quote and "@"; the index is -1 when there is no end.
+func hereBody(text []rune, i int) (string, int) {
+	start := i + 2
+	for text[start] != '\n' {
+		start++
+	}
+	for k := start; k+2 < len(text); k++ {
+		if text[k] == '\n' && text[k+1] == text[i+1] && text[k+2] == '@' {
+			return strings.TrimSuffix(string(text[min(start+1, k):k]), "\r"), k + 3
+		}
+	}
+	return string(text[start+1:]), -1
+}
+
+// powerShellOption returns an option of the PowerShell program in lower case, with "-" for "/".
+func powerShellOption(w string) string {
+	if strings.HasPrefix(w, "/") {
+		w = "-" + w[1:]
+	}
+	return strings.ToLower(w)
+}
+
+// encodedOption reports whether w is PowerShell's -EncodedCommand or a short form of it.
+func encodedOption(w string) bool {
+	w = powerShellOption(w)
+	return w == "-ec" || len(w) > 1 && strings.HasPrefix("-encodedcommand", w)
+}
+
+// commandOption reports whether w is PowerShell's -Command or -CommandWithArgs or a short form.
+func commandOption(w string) bool {
+	w = powerShellOption(w)
+	return w == "-cwa" || len(w) > 1 && strings.HasPrefix("-commandwithargs", w)
+}
+
+// decodeCommand returns the text of a PowerShell -EncodedCommand value, UTF-16LE in base64. ok
+// is false for a value that is no such text, or whose text holds an escape that split does not
+// read.
+func decodeCommand(value string) (text string, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(raw) == 0 || len(raw)%2 != 0 {
+		return "", false
+	}
+	units := make([]uint16, len(raw)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
+	}
+	text = string(utf16.Decode(units))
+	return text, !strings.ContainsAny(text, "^`\x00")
 }
 
 // unwrap finishes a segment of split: the program's base name, and the inner command of a
@@ -510,12 +755,24 @@ func unwrap(g segment, windows bool, cwd string, depth int) []segment {
 		g.uncertain = true
 		return []segment{g}
 	}
-	inner := -1
+	inner, shell := -1, base == "powershell" || base == "pwsh"
 	for i, w := range g.args {
 		lw := strings.ToLower(w)
+		if shell && len(lw) > 1 && strings.HasPrefix("-file", lw) {
+			break // the words after it belong to the script
+		}
+		if shell && encodedOption(w) {
+			if i+1 < len(g.args) && depth < maxNesting {
+				if text, ok := decodeCommand(g.args[i+1]); ok {
+					return split(text, true, cwd, depth+1)
+				}
+			}
+			g.uncertain = true
+			return []segment{g}
+		}
 		switch {
 		case base == "cmd" && (lw == "/c" || lw == "/k"),
-			(base == "powershell" || base == "pwsh") && (lw == "-command" || lw == "-c"),
+			shell && commandOption(w),
 			(base == "bash" || base == "sh" || base == "zsh") && w == "-c":
 			inner = i + 1
 		}

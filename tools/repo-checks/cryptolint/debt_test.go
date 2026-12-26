@@ -24,11 +24,16 @@ func TestUnpinnedCryptoImports(t *testing.T) {
 		"github.com/square/go-jose", "github.com/cristalhq/jwt", "github.com/kataras/jwt", "github.com/pascaldekloe/jwt",
 		"go.step.sm/crypto", "software.sslmate.com/src/go-pkcs12", "github.com/youmark/pkcs8",
 		"example.com/unknown/signature", "github.com/golang-jwt/jwt/v50", "golang.org/x/crypto-unapproved",
+		// tech-stack.md §2 pins golang.org/x/crypto for Ed25519 helpers and HKDF only.
+		"golang.org/x/crypto/md4", "golang.org/x/crypto/openpgp", "golang.org/x/crypto/blowfish", "github.com/miekg/pkcs11",
 	}
 	for _, allowed := range []bool{false, true} {
 		imports := paths
 		if allowed {
-			imports = []string{"github.com/golang-jwt/jwt/v5", "golang.org/x/crypto/hkdf", "github.com/yaronf/httpsign"}
+			imports = []string{
+				"github.com/golang-jwt/jwt/v5", "golang.org/x/crypto/hkdf", "golang.org/x/crypto/ed25519",
+				"github.com/yaronf/httpsign",
+			}
 		}
 		files := map[string]string{}
 		mod, source, sum := "module github.com/secruna/secruna\n\ngo 1.27.0\n", "// Package fixture exercises import policy.\npackage fixture\nimport (\n\"go/parser\"\n", "int(parser.ParseComments)"

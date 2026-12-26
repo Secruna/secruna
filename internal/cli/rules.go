@@ -8,8 +8,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -215,8 +217,9 @@ func writeWrapped(out *bytes.Buffer, text string) {
 }
 
 // ruleDataLists finds the embedded data lists the rule names in any of its
-// fields: in_list operands, severity cases, detector parameters and the
-// description. It never opens a list's source URL.
+// fields (in_list operands, severity cases, detector parameters and the
+// description) and those its detector requires without the rule naming them.
+// It never opens a list's source URL.
 func ruleDataLists(r *rules.Rule) ([]string, error) {
 	lists, err := rules.BuiltinDataLists()
 	if err != nil {
@@ -254,8 +257,51 @@ func ruleDataLists(r *rules.Rule) ([]string, error) {
 		}
 	}
 	walk(doc)
+	required, err := detectorDataLists(r.Match)
+	if err != nil {
+		return nil, err
+	}
+	names = append(names, required...)
 	slices.Sort(names)
 	return slices.Compact(names), nil
+}
+
+// detectorDataLists returns the lists without which the detector of m
+// refuses to load: CheckParams accepts the rule with every embedded list and
+// rejects it when that one is absent. A match without a detector has none.
+func detectorDataLists(m rules.Match) ([]string, error) {
+	if m.Detector == "" {
+		return nil, nil
+	}
+	var params map[string]any
+	if len(m.Params) > 0 {
+		if err := json.Unmarshal(m.Params, &params); err != nil {
+			return nil, fmt.Errorf("decode detector params: %w", err)
+		}
+	}
+	all := map[string][]string{}
+	for _, name := range rules.BuiltinListNames() {
+		all[name] = rules.BuiltinListValues(name)
+	}
+	check := func(lists map[string][]string) error {
+		f, ok := rules.BuiltinDetectors().Registry(rules.NewDataLists(lists)).Detectors[m.Detector]
+		if !ok {
+			return errors.New("unknown detector")
+		}
+		return f(params)
+	}
+	if err := check(all); err != nil {
+		return nil, fmt.Errorf("check detector: %w", err)
+	}
+	var names []string
+	for _, name := range rules.BuiltinListNames() {
+		rest := maps.Clone(all)
+		delete(rest, name)
+		if check(rest) != nil {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 func nearestRuleIDs(set []*rules.Rule, id string) []string {

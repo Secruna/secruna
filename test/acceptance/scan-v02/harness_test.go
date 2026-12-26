@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -25,7 +26,15 @@ import (
 // corpusDir is the end-to-end corpus; multiRepos are the fixtures of the multi-repository scan.
 const corpusDir = "../../../testdata/fixtures/corpus"
 
-func multiRepos() []string { return []string{"multi-client", "redaction"} }
+// publishRepo gets one script that publishes a package, which no corpus fixture has, so that its
+// starter policy has an Ask rule for publishCommand.
+const (
+	publishRepo    = "multi-client"
+	publishScript  = "scripts/release.sh"
+	publishCommand = "npm publish"
+)
+
+func multiRepos() []string { return []string{publishRepo, "redaction"} }
 
 // binFlag names a secruna binary to test, the release candidate, in place of the one the suite builds.
 var binFlag = flag.String("scanv02.bin", "", "test this secruna binary instead of building one") //nolint:gochecknoglobals // test flag
@@ -85,12 +94,22 @@ func (r result) String() string {
 }
 
 // run runs bin with args in dir, with HOME and the client configuration variables of the caller
-// replaced by home, so that no file of the machine running the suite is read.
+// replaced by home, so that no file of the machine running the suite is read. The variables of a
+// CI runner are dropped: they would make every hook session unattended there and nowhere else.
 func run(t *testing.T, dir, home string, extraEnv []string, bin string, args ...string) result {
 	t.Helper()
+	return runStdin(t, dir, home, extraEnv, nil, bin, args...)
+}
+
+// runStdin is run with stdin on the command's standard input.
+func runStdin(t *testing.T, dir, home string, extraEnv []string, stdin []byte, bin string, args ...string) result {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, args...)
-	cmd.Dir = dir
-	drop := []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "ZDOTDIR"}
+	cmd.Dir, cmd.Stdin = dir, bytes.NewReader(stdin)
+	drop := []string{
+		"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "ZDOTDIR",
+		"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI", "TEAMCITY_VERSION", "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID",
+	}
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return slices.ContainsFunc(drop, func(d string) bool { return strings.EqualFold(d, name) }) || strings.HasPrefix(strings.ToUpper(name), "SECRUNA_")
@@ -156,6 +175,10 @@ func multiRepoFixture(t *testing.T) fixture {
 		s, err := gitindex.ParseSpec(spec)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if name == publishRepo {
+			writeFile(t, filepath.Join(repo, filepath.FromSlash(publishScript)), []byte("#!/bin/sh\nset -eu\nnpm test\n"+publishCommand+" --access public\n"))
+			s.Tracked = append(s.Tracked, publishScript)
 		}
 		files, err := gitindex.Synthesize(s)
 		if err != nil {
@@ -224,7 +247,52 @@ type scanResult struct {
 	Findings []struct {
 		RuleID string `json:"rule_id"`
 	} `json:"findings"`
-	Inventory json.RawMessage `json:"inventory"`
+	NotAssessed []notAssessedRecord `json:"not_assessed"`
+	Inventory   json.RawMessage     `json:"inventory"`
+}
+
+// notAssessedRecord is one record of what the scan did not assess.
+type notAssessedRecord struct {
+	RuleID string `json:"rule_id"`
+	Unit   string `json:"unit"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// unparsedFiles are the files of the redaction corpus whose secrets stand where a rule reads a
+// value: the scan says input_unparsed for them, and for no other file of the fixture.
+func unparsedFiles() []string {
+	return []string{"redaction: .cursor/mcp.json", "redaction: .mcp.json", "redaction: scripts/vault.sh"}
+}
+
+// completeness returns what the scan of the multi-repository fixture left out without the
+// fixture asking for it: a file reported as unparsed besides unparsedFiles, one of those not
+// reported (the scan would claim to have read it), or a rule that ended in an error or at a limit.
+func completeness(records []notAssessedRecord) (problems []string) {
+	var unparsed []string
+	for _, r := range records {
+		file := path.Base(r.Unit) + ": " + r.Path
+		switch r.Reason {
+		case "input_unparsed":
+			unparsed = append(unparsed, file)
+			if !slices.Contains(unparsedFiles(), file) {
+				problems = append(problems, fmt.Sprintf("the scan did not parse %s (%s)", file, r.RuleID))
+			}
+		case "scope_not_scanned", "requires_flag": // the user scope and the flags the suite does not give
+		case "rule_skipped": // without a file: a rule that needs the feed; else the values that did not parse
+			if r.Path != "" && !slices.Contains(unparsedFiles(), file) {
+				problems = append(problems, fmt.Sprintf("the scan skipped %s on %s", r.RuleID, file))
+			}
+		default:
+			problems = append(problems, fmt.Sprintf("the scan is incomplete: %s on %s: %s", r.RuleID, file, r.Reason))
+		}
+	}
+	for _, f := range unparsedFiles() {
+		if !slices.Contains(unparsed, f) {
+			problems = append(problems, "the scan does not report "+f+" as input_unparsed")
+		}
+	}
+	return problems
 }
 
 // scanFixture runs the built binary over the multi-repository fixture and returns the path of the

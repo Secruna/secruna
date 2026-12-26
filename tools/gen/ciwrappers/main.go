@@ -13,10 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type verifier func(context.Context, string, string, string) error
@@ -32,11 +35,21 @@ func main() {
 	out := flag.String("out", "dist/ciwrappers", "new output directory")
 	cosign := flag.String("cosign", "bin/cosign", "pinned verifier executable")
 	snapshotKey := flag.String("snapshot-key", "", "throw-away public key; explicitly labelled snapshot rehearsal only")
+	compareOrb := flag.String("compare-orb", "", "only compare the packed orb under --out with this pack of the CircleCI CLI")
 	dry := flag.Bool("dry-run", false, "prepare local trees only (required)")
 	flag.Parse()
 	if !*dry || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "ciwrappers: --dry-run is required; no publication mode")
 		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if *compareOrb != "" {
+		if err := sameOrb(ctx, filepath.Join(*out, "circleci-orb/orb.yml"), *compareOrb); err != nil {
+			fmt.Fprintf(os.Stderr, "ciwrappers: refused: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *tag == "" {
 		fmt.Fprintln(os.Stderr, "ciwrappers: --tag vX.Y.Z is required: the requested release, independent of the input")
@@ -46,8 +59,6 @@ func main() {
 	if *snapshotKey != "" {
 		suffix = ".sig"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 	verify := func(ctx context.Context, payload, signature, tag string) error {
 		cmd := exec.CommandContext(ctx, *cosign, verificationArgs(payload, signature, tag, *snapshotKey)...) //nolint:gosec // G204: explicit local verifier, fixed arguments, no shell.
 		if err := cmd.Run(); err != nil {
@@ -194,11 +205,11 @@ func trees(ctx context.Context, source string, pin pins, sums string) (map[strin
 	paths := []string{
 		"gitlab-component/templates/scan.yml", "gitlab-component/README.md",
 		"bitbucket-pipe/Dockerfile.tmpl", "bitbucket-pipe/pipe.sh", "bitbucket-pipe/pipe.yml", "bitbucket-pipe/README.md",
-		"circleci-orb/src/@orb.yml", "circleci-orb/src/jobs/scan.yml", "circleci-orb/src/commands/scan.yml", "circleci-orb/src/executors/default.yml", "circleci-orb/src/scripts/scan.sh",
+		"circleci-orb/src/@orb.yml", "circleci-orb/src/jobs/scan.yml", "circleci-orb/src/commands/scan.yml", "circleci-orb/src/executors/default.yml", "circleci-orb/src/scripts/scan.sh", "circleci-orb/src/scripts/result.sh",
 		"azure-devops/package.cjs", "azure-devops/package.json", "azure-devops/pnpm-lock.yaml", "azure-devops/pnpm-workspace.yaml", "azure-devops/vss-extension.json", "azure-devops/task.json", "azure-devops/index.js", "azure-devops/scan.sh", "azure-devops/README.md",
 		"ci/install-ci.sh.tmpl", "ci/secruna-pr-base",
 	}
-	replace := strings.NewReplacer("@@VERSION@@", pin.Version, "@@VERSIONS@@", `["`+pin.Version+`"]`, "@@IMAGE_JOBS@@", ".secruna-image-"+pin.Version+":\n  image: "+pin.Image, "@@CI_IMAGE@@", pin.Image)
+	replace := strings.NewReplacer("@@VERSION@@", pin.Version, "['@@VERSIONS@@']", `["`+pin.Version+`"]`, "# @@IMAGE_JOBS@@", ".secruna-image-"+pin.Version+":\n  image: "+pin.Image, "@@CI_IMAGE@@", pin.Image)
 	for _, path := range paths {
 		data, err := readBounded(ctx, filepath.Join(source, path))
 		if err != nil {
@@ -230,22 +241,49 @@ func trees(ctx context.Context, source string, pin pins, sums string) (map[strin
 	mapping, _ := json.Marshal(map[string]string{pin.Version: strings.TrimPrefix(pin.Image, "ghcr.io/secruna/secruna-ci@")})
 	files["gitlab-component/digests.json"] = append(mapping, '\n')
 	files["ciwrappers.json"], _ = json.Marshal(pin)
-	// The prototype has one command, executor and job. Pack this fixed ODK shape
-	// offline; include the script as a YAML literal scalar, never as a template.
+	// The orb has one command, executor and job. Pack this fixed ODK shape
+	// offline; include each script as a YAML literal scalar, never as a template.
 	orb := string(files["circleci-orb/src/@orb.yml"])
 	for _, entry := range []struct{ kind, name, path string }{{"commands", "scan", "commands/scan.yml"}, {"executors", "default", "executors/default.yml"}, {"jobs", "scan", "jobs/scan.yml"}} {
 		data := string(files["circleci-orb/src/"+entry.path])
-		marker := "<<include(scripts/scan.sh)>>"
-		if entry.kind == "commands" {
-			if strings.Count(data, marker) != 1 {
-				return nil, errors.New("orb script marker changed")
+		for _, include := range orbInclude.FindAllStringSubmatch(data, -1) {
+			script, ok := files["circleci-orb/src/"+include[1]]
+			if !ok {
+				return nil, errors.New("orb includes an unknown script")
 			}
-			data = strings.Replace(data, marker, "|\n"+indent(string(files["circleci-orb/src/scripts/scan.sh"]), 8), 1)
+			data = strings.Replace(data, include[0], "|\n"+strings.TrimSuffix(indent(string(script), 8), "\n"), 1)
 		}
 		orb += "\n" + entry.kind + ":\n  " + entry.name + ":\n" + indent(data, 4)
 	}
+	if strings.Contains(orb, "<<include") {
+		return nil, errors.New("unresolved orb include")
+	}
 	files["circleci-orb/orb.yml"] = []byte(orb)
 	return files, nil
+}
+
+var orbInclude = regexp.MustCompile(`<<include\(([a-z/.-]+)\)>>`)
+
+// sameOrb refuses unless both files hold the same YAML content: one non-empty mapping each.
+func sameOrb(ctx context.Context, packed, cli string) error {
+	var orbs [2]map[string]any
+	for i, path := range []string{packed, cli} {
+		data, err := readBounded(ctx, path)
+		if err != nil {
+			return err
+		}
+		decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+		if err := decoder.Decode(&orbs[i]); err != nil || len(orbs[i]) == 0 {
+			return errors.New("packed orb is not a YAML mapping")
+		}
+		if !errors.Is(decoder.Decode(new(any)), io.EOF) {
+			return errors.New("packed orb has more than one document")
+		}
+	}
+	if !reflect.DeepEqual(orbs[0], orbs[1]) {
+		return errors.New("packed orb differs from the pack of the CircleCI CLI")
+	}
+	return nil
 }
 
 func indent(text string, n int) string {

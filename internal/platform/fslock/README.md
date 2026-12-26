@@ -10,7 +10,4 @@ Operating-system differences: file locks.
 | Imported by | all `internal/*` |
 | Design | Design notes (private): tech-stack §3.1, guard-runtime §8 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
-
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+| Status | Exclusive advisory lock with a bounded wait: `flock` on macOS and Linux (`fslock_unix.go`), `LockFileEx` on Windows (`fslock_windows.go`). The lock is not fair: under constant contention a waiter can run out of its budget |

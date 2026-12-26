@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,33 @@ func TestDetectorAnchorIgnoresHome(t *testing.T) {
 		_, anchor, err := detectorLocation(at(home), home)
 		if want := "key:/projects/~0~1work~1acme/mcpServers/github"; err != nil || anchor != want {
 			t.Errorf("detectorLocation(home %s) anchor = %q, %v; want %q", home, anchor, err, want)
+		}
+	}
+}
+
+// TestBuildMissingDetectorEvidence: an evidence field that the rule declares
+// and the detector did not supply fails the build, so that the rule is not
+// assessed; a field the detector supplied as Unknown is null.
+func TestBuildMissingDetectorEvidence(t *testing.T) {
+	r := &rules.Rule{ID: "SCN-601", Version: 1, Confidence: "high", Severity: rules.Severity{Default: "high"}, Report: rules.Report{
+		Message: "m", Location: "detector", Evidence: map[string]rules.Evidence{"gate": {From: "detector"}},
+	}}
+	build := func(evidence map[string]model.Value) ([]Finding, error) {
+		node := model.Node{Kind: "step", Unit: "local/acme", File: ".github/workflows/audit.yml", Scope: model.ScopeProject}
+		return Build(r, []Raw{{Hit: rules.Hit{Node: node, Detector: &rules.DetectHit{
+			Location: rules.Location{Path: node.File, Line: 5}, Evidence: evidence,
+		}}}})
+	}
+	fs, err := build(map[string]model.Value{"gate": model.NewUnknown("input_unparsed", model.Loc{})})
+	if err != nil || len(fs) != 1 {
+		t.Fatalf("Unknown field: %d findings, %v; want 1", len(fs), err)
+	}
+	if v, present := fs[0].Evidence["gate"]; !present || v != nil {
+		t.Errorf("Unknown field = %v (present %t), want null", v, present)
+	}
+	for name, evidence := range map[string]map[string]model.Value{"no evidence": nil, "another field": {"job": model.NewBool(true, model.Loc{})}} {
+		if fs, err := build(evidence); !errors.Is(err, ErrEvidence) || fs != nil {
+			t.Errorf("%s: %d findings, %v; want ErrEvidence", name, len(fs), err)
 		}
 	}
 }

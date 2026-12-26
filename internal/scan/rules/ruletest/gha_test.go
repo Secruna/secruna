@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -66,6 +67,11 @@ func TestSCN607MissingPermissionsContract(t *testing.T) {
 		{name: "unexpected read scope", workflow: "jobs:\n  test:\n    permissions: {packages: read}\n" + agent},
 		{name: "multiple write scopes", workflow: "jobs:\n  test:\n    permissions: {packages: write, actions: write}\n" + agent, findings: 1, severity: "medium"},
 		{name: "oidc same job", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + login, findings: 1, severity: "high"},
+		{name: "azure oidc", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "      - uses: azure/login@v2\n        with: {client-id: acme}\n", findings: 1, severity: "high"},
+		{name: "azure login without oidc", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "      - uses: azure/login@v2\n        with: {creds: acme}\n", findings: 1, severity: "medium"},
+		{name: "google oidc", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "      - uses: google-github-actions/auth@v2\n        with: {workload_identity_provider: acme}\n", findings: 1, severity: "high"},
+		{name: "agent step federation", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "        with: {anthropic_federation_rule_id: acme}\n", findings: 1, severity: "high"},
+		{name: "oidc action in other case", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + strings.Replace(login, "aws-actions", "AWS-Actions", 1), findings: 1, severity: "high"},
 		{name: "oidc another job", workflow: "jobs:\n  test:\n    permissions: {id-token: write}\n" + agent + "  deploy:\n    permissions: {id-token: write}\n    steps:\n" + login, findings: 1, severity: "medium"},
 		{name: "oidc without token write", workflow: "jobs:\n  test:\n    permissions: {packages: write, id-token: read}\n" + agent + login, findings: 1, severity: "medium"},
 	} {
@@ -75,6 +81,13 @@ func TestSCN607MissingPermissionsContract(t *testing.T) {
 			res := p.Evaluate(u, env)
 			if got := len(res.NotAssessed) > 0; got != tc.unknown {
 				t.Errorf("not assessed = %v, want %v", res.NotAssessed, tc.unknown)
+			}
+			// agent-assessment only carries an Unknown into not assessed. A
+			// hit of it would be a finding without a scope problem.
+			for _, h := range res.Hits {
+				if h.Branch == "agent-assessment" {
+					t.Errorf("branch agent-assessment matched at %s", h.Pointer)
+				}
 			}
 			got, _, err := evaluate(t.Context(), []*rules.Plan{p}, []caseUnit{{unit: u, env: env}})
 			if err != nil {
@@ -115,12 +128,19 @@ func ghaPlan(t *testing.T, id string) *rules.Plan {
 
 func ghaUnit(t *testing.T, workflow, extra string) rules.Unit {
 	t.Helper()
+	files := map[string]string{".github/workflows/ci.yml": "on: push\n" + workflow}
+	if extra != "" {
+		files[".github/workflows/other.yml"] = "on: push\n" + extra
+	}
+	return ghaTree(t, files)
+}
+
+// ghaTree is the modelled repository unit of the given files (path to content).
+func ghaTree(t *testing.T, tree map[string]string) rules.Unit {
+	t.Helper()
 	root := t.TempDir()
-	for name, data := range map[string]string{"ci.yml": workflow, "other.yml": extra} {
-		if data == "" {
-			continue
-		}
-		if err := writeFile(filepath.Join(root, ".github/workflows", name), []byte("on: push\n"+data)); err != nil {
+	for name, data := range tree {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(name)), []byte(data)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,6 +151,9 @@ func ghaUnit(t *testing.T, workflow, extra string) rules.Unit {
 	return modelUnit(t.Context(), parse.UnitInput{ID: "local/acme-app", Kind: "repository"}, files, root, parse.TrustEnv{Home: fixtureHome})
 }
 
+// TestSCN606UnknownAndOwner pins how accept_tag_pinning_for applies: a listed
+// owner lowers tag and unknown references to low, but a branch reference stays
+// high, because the key accepts tag pinning only.
 func TestSCN606UnknownAndOwner(t *testing.T) {
 	p := ghaPlan(t, "SCN-606")
 	for _, tc := range []struct{ ref, severity, confidence string }{
@@ -159,9 +182,82 @@ func TestSCN606UnknownAndOwner(t *testing.T) {
 	}
 }
 
+// TestSCN606OwnerCase: action owners are case-insensitive, so another spelling
+// is still an agent action. The allow-list compares exactly, so another
+// spelling is not accepted and keeps the higher severity.
+func TestSCN606OwnerCase(t *testing.T) {
+	p := ghaPlan(t, "SCN-606")
+	for _, tc := range []struct{ owner, severity string }{{"Anthropics", "low"}, {"anthropics", "medium"}} {
+		t.Run(tc.owner, func(t *testing.T) {
+			u := ghaUnit(t, "jobs:\n  test:\n    steps:\n      - uses: Anthropics/Claude-Code-Action@v1\n", "")
+			cfg := scanConfig(caseConfig{AcceptTagPinningFor: []string{tc.owner}})
+			fs, na, err := evaluate(t.Context(), []*rules.Plan{p}, []caseUnit{{unit: u, env: rules.Env{Config: cfg}}})
+			if err != nil || len(na) != 0 || len(fs) != 1 {
+				t.Fatalf("findings=%d not_assessed=%v err=%v", len(fs), na, err)
+			}
+			if fs[0].Severity != tc.severity {
+				t.Errorf("severity = %s, want %s", fs[0].Severity, tc.severity)
+			}
+		})
+	}
+}
+
+// TestGitHubActionsLocalReads: the harness follows a local composite action and
+// a local reusable workflow to the agent step in them. A composite action
+// nested in another one is not read, which is not assessed and never clean.
+func TestGitHubActionsLocalReads(t *testing.T) {
+	const (
+		workflow  = ".github/workflows/ci.yml"
+		composite = "runs:\n  using: composite\n  steps:\n      - uses: "
+		calls     = "on: push\njobs:\n  test:\n    permissions: {packages: write}\n    steps:\n      - uses: ./.github/actions/review\n"
+	)
+	for _, tc := range []struct {
+		name     string
+		tree     map[string]string
+		findings int
+		unknown  bool
+	}{
+		{name: "composite", tree: map[string]string{
+			workflow:                            calls,
+			".github/actions/review/action.yml": composite + "anthropics/claude-code-action@main\n",
+		}, findings: 1},
+		{name: "composite without agent", tree: map[string]string{
+			workflow:                            calls,
+			".github/actions/review/action.yml": composite + "actions/checkout@main\n",
+		}},
+		{name: "nested composite", tree: map[string]string{
+			workflow:                            calls,
+			".github/actions/review/action.yml": composite + "./.github/actions/inner\n",
+			".github/actions/inner/action.yml":  composite + "anthropics/claude-code-action@main\n",
+		}, unknown: true},
+		{name: "reusable workflow", tree: map[string]string{
+			workflow:                       "on: push\njobs:\n  test:\n    permissions: {packages: write}\n    uses: ./.github/workflows/review.yml\n",
+			".github/workflows/review.yml": "on: workflow_call\njobs:\n  review:\n    steps:\n      - uses: anthropics/claude-code-action@main\n",
+		}, findings: 1},
+	} {
+		for _, id := range []string{"SCN-606", "SCN-607"} {
+			t.Run(tc.name+"/"+id, func(t *testing.T) {
+				res := ghaPlan(t, id).Evaluate(ghaTree(t, tc.tree), rules.Env{Config: scanConfig(caseConfig{})})
+				hits, unknown := 0, false
+				for _, h := range res.Hits {
+					if h.Node.File == workflow {
+						hits++
+					}
+				}
+				for _, n := range res.NotAssessed {
+					unknown = unknown || n.Path == workflow
+				}
+				if hits != tc.findings || unknown != tc.unknown {
+					t.Errorf("hits in %s = %d, not assessed = %v; want %d, %v", workflow, hits, unknown, tc.findings, tc.unknown)
+				}
+			})
+		}
+	}
+}
+
 // TestSCN607NotAssessedExpectations keeps explicit incomplete-assessment
-// expectations exact; they cannot hide unexpected or missing records or turn
-// a negative case into a claim that unknown input was assessed.
+// expectations exact; they cannot hide unexpected or missing records, and
+// they do not excuse the findings of a negative case.
 func TestSCN607NotAssessedExpectations(t *testing.T) {
 	var cat rules.Catalogue
 	set, err := cat.Rules()
@@ -170,14 +266,15 @@ func TestSCN607NotAssessedExpectations(t *testing.T) {
 	}
 	p := ghaPlan(t, "SCN-607")
 	for _, tc := range []struct {
-		name, config        string
-		negative, wantError bool
+		name, config string
+		negative     bool
+		wantError    string // a part of the error, "" for none
 	}{
 		{name: "exact", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped']\n"},
-		{name: "unexpected record", config: "{}\n", wantError: true},
-		{name: "wrong reason", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: input_unparsed']\n", wantError: true},
-		{name: "missing record", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped', extra]\n", wantError: true},
-		{name: "negative case", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped']\n", negative: true, wantError: true},
+		{name: "unexpected record", config: "{}\n", wantError: "not assessed, so no finding is not a result: "},
+		{name: "wrong reason", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: input_unparsed']\n", wantError: "want expected_not_assessed ["},
+		{name: "missing record", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped', extra]\n", wantError: "want expected_not_assessed ["},
+		{name: "negative case", config: "expected_not_assessed: ['SCN-607 .github/workflows/ci.yml: rule_skipped']\n", negative: true, wantError: "true_negative case has 0 expected and 1 actual findings of SCN-607"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -190,10 +287,13 @@ func TestSCN607NotAssessedExpectations(t *testing.T) {
 			kind := KindTruePositive
 			if tc.negative {
 				kind = KindTrueNegative
+				if err := os.WriteFile(filepath.Join(dir, "expected.json"), []byte("[]\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			_, err := Verify(t.Context(), set, Case{Rule: p.Rule, Test: rules.Test{Case: tc.name, Kind: kind}, Dir: dir}, t.TempDir())
-			if (err != nil) != tc.wantError {
-				t.Fatalf("Verify = %v, want error %v", err, tc.wantError)
+			if (err != nil) != (tc.wantError != "") || err != nil && !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("Verify = %v, want error %q", err, tc.wantError)
 			}
 		})
 	}

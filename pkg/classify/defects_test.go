@@ -79,7 +79,10 @@ func defects() []defect {
 		}},
 		{"N3 commands that carry commands are unwrapped", []defectCase{
 			is(ClassPublish, TagIndirection)("xargs git push"), is(ClassPublish, TagIndirection)("watch git push"),
-			publish("nice git push"), publish("nohup git push"), closed("find . -exec git push ';'"),
+			publish("nice git push"), publish("nohup git push"),
+			is(ClassPublish, TagIndirection, TagNetwork)("find . -exec git push ';'"), publish(`find . -execdir git push {} +`),
+			publish(`find . -name x -ok sudo git push \; -print`), publish(`find . -exec true \; -okdir git push \;`),
+			publish(`find . -exec sh -c 'git push' \;`), unknown(`find . -exec grep -l x {} \;`), closed("find . -exec"),
 		}},
 		{"N4 local code runs are indirection", []defectCase{
 			is(ClassUnknown, TagIndirection)("python script.py"), is(ClassUnknown, TagIndirection)("go run ."),
@@ -143,7 +146,7 @@ func TestDefects(t *testing.T) {
 
 // TestDefectsCatchBrokenClassifier is the negative control of TestDefects: a
 // copy of the table with git push downgraded to local, and a classifier that
-// stops at the first "&", must fail D1, D5 and N1.
+// stops at the first "&", must fail D1, D5, N1 and N3.
 func TestDefectsCatchBrokenClassifier(t *testing.T) {
 	t.Parallel()
 	sc := sxScope(t)
@@ -159,7 +162,7 @@ func TestDefectsCatchBrokenClassifier(t *testing.T) {
 			return Classify(first, sc, nil)
 		},
 	}
-	want := map[string][]string{"git push local": {"D1", "D5", "N1"}, "stops at &": {"D1"}}
+	want := map[string][]string{"git push local": {"D1", "D5", "N1", "N3"}, "stops at &": {"D1"}}
 	for name, cls := range broken {
 		for _, d := range defects() {
 			prefix, _, _ := strings.Cut(d.name, " ")

@@ -92,10 +92,12 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 				h := DetectHit{Subject: i, Location: Location{Path: step.File, Line: index.Loc().Line, Pointer: "/jobs/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(ghaText(id)) + "/steps/" + strconv.FormatInt(n, 10)}, Evidence: map[string]model.Value{
 					"workflow": ghaString(wf.File), "job": id, "trigger": ghaField(wf.Root(), "triggers"),
 					"agent": ghaString(name), "permissions": perms, "secrets_referenced": names,
-					"gate": ghaField(s, "access_gate"), "id_token_write": model.NewBool(ghaText(ghaField(perms, "id-token")) == "write", model.Loc{}),
+					"gate": ghaField(s, "access_gate"), "id_token_write": ghaIDTokenWrite(perms),
 				}}
 				if perms.IsUnknown() || !known {
 					h.Confidence = "medium"
+				}
+				if perms.IsUnknown() {
 					h.Evidence["permissions"] = ghaString("unknown (repository default)")
 				}
 				out.Hits = append(out.Hits, h)
@@ -106,6 +108,16 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int { return strings.Compare(a.Path, b.Path) })
 	out.Unassessed = slices.Compact(out.Unassessed)
 	return out, nil
+}
+
+// ghaIDTokenWrite reports whether the permissions give id-token: write;
+// Unknown when the permissions or the level of that scope are Unknown.
+func ghaIDTokenWrite(perms model.Value) model.Value {
+	level, status := perms.Get("id-token")
+	if perms.IsUnknown() || status == model.StatusUnknown {
+		return model.NewUnknown(reasonUnparsed, model.Loc{})
+	}
+	return model.NewBool(ghaText(level) == "write", model.Loc{})
 }
 
 func ghaField(v model.Value, key string) model.Value { x, _ := v.Get(key); return x }

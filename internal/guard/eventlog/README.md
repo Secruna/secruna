@@ -10,7 +10,4 @@ Local event log: append with lock, rotation, retention.
 | Imported by | `internal/guard/hook`, `internal/controlclient`, `internal/guard/report` |
 | Design | Design notes (private): guard-runtime §8 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Placeholder.** The repository bootstrap created this package with no behaviour |
-
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+| Status | Append (`eventlog.go`, `stage.go`, `prealloc_*.go`), recovery (`recover.go`), retention (`retention.go`), verification (`verify.go`) and reading for the upload (`read.go`). Retention does not keep files whose records are not uploaded yet |

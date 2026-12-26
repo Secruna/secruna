@@ -24,5 +24,5 @@
 // so no non-test file under internal/scan/report or internal/scan/sarif writes to a standard stream or a file except
 // internal/scan/report/safewriter.go, which scans the bytes for secrets first. One bypass is recorded debt:
 // WriteJSON in internal/scan/report/json.go still writes without the wrapper, and the rule's ok line
-// says so.
+// says so; no non-test file of the tree may name it.
 package structure

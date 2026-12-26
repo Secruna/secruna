@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -99,8 +100,41 @@ func TestRuleTextGapsAreFound(t *testing.T) {
 	}
 }
 
-// TestRuleTextLimits: every name is two to six words, every description one or two sentences
-// of at most 400 characters, short enough for a list row and a card (FR-4.22).
+// sentenceEnd is the end of a sentence: closing punctuation before a space or the end of the text.
+var sentenceEnd = regexp.MustCompile(`[.!?]+(?: |$)`)
+
+// ruleTextFault returns what is wrong with a catalogue entry, or "". A name is two to six words
+// without closing punctuation; a description is one or two sentences of at most 400 characters
+// and ends with a full stop. Both start with a capital letter and are one line of words with
+// single spaces. An abbreviation with a full stop ("e.g. ") counts as the end of a sentence.
+func ruleTextFault(text RuleText) string {
+	for _, s := range []string{text.Name, text.Description} {
+		if first, _ := utf8.DecodeRuneInString(s); !unicode.IsUpper(first) || s != strings.Join(strings.Fields(s), " ") {
+			return "not one line that starts with a capital letter and has single spaces"
+		}
+	}
+
+	if n := len(strings.Fields(text.Name)); n < 2 || n > 6 {
+		return fmt.Sprintf("name of %d words; want 2 to 6", n)
+	}
+
+	if strings.ContainsAny(text.Name[len(text.Name)-1:], ".!?,;:") {
+		return "name with closing punctuation"
+	}
+
+	if n := utf8.RuneCountInString(text.Description); n > 400 {
+		return fmt.Sprintf("description of %d characters; want at most 400", n)
+	}
+
+	if n := len(sentenceEnd.FindAllString(text.Description, -1)); n > 2 || !strings.HasSuffix(text.Description, ".") {
+		return fmt.Sprintf("description with %d sentence ends; want 1 or 2 and a full stop at the end", n)
+	}
+
+	return ""
+}
+
+// TestRuleTextLimits: every entry of the catalogue is short enough for a list row and a card
+// and has the form of ruleTextFault (FR-4.22).
 func TestRuleTextLimits(t *testing.T) {
 	catalogue := RuleTexts()
 	if len(catalogue) == 0 {
@@ -108,14 +142,44 @@ func TestRuleTextLimits(t *testing.T) {
 	}
 
 	for _, key := range slices.Sorted(maps.Keys(catalogue)) {
-		text := catalogue[key]
-		if n := len(strings.Fields(text.Name)); n < 2 || n > 6 || text.Name != strings.TrimSpace(text.Name) {
-			t.Errorf("%s: name %q has %d words; want 2 to 6", key, text.Name, n)
+		if fault := ruleTextFault(catalogue[key]); fault != "" {
+			t.Errorf("%s: %s: %+v", key, fault, catalogue[key])
 		}
+	}
+}
 
-		sentences := strings.Count(text.Description, ". ") + 1
-		if n := utf8.RuneCountInString(text.Description); n == 0 || n > 400 || !strings.HasSuffix(text.Description, ".") || sentences > 2 {
-			t.Errorf("%s: description %q (%d characters, %d sentences); want 1 or 2 sentences of at most 400 characters", key, text.Description, n, sentences)
+// TestRuleTextFaultsAreFound is the sabotage twin of TestRuleTextLimits: a text at a limit
+// passes, and a text beyond it or of another form is reported.
+func TestRuleTextFaultsAreFound(t *testing.T) {
+	const name, description = "Local work", "Commands that build. They stay here."
+
+	long := "A" + strings.Repeat("é", 398) + "."
+
+	for _, good := range []RuleText{{name, description}, {"One two three four five six", long}, {name, "Runs v1.2 of a tool."}} {
+		if fault := ruleTextFault(good); fault != "" {
+			t.Errorf("%+v: %s; want no fault", good, fault)
+		}
+	}
+
+	for _, bad := range []RuleText{
+		{"", description},
+		{"Work", description},
+		{"One two three four five six seven", description},
+		{"local work", description},
+		{"Local  work", description},
+		{" Local work", description},
+		{"Local work.", description},
+		{name, ""},
+		{name, "É" + long},
+		{name, "No full stop"},
+		{name, "A question?"},
+		{name, "commands that build."},
+		{name, "One. Two. Three."},
+		{name, "One! Two? Three."},
+		{name, "One.\nTwo."},
+	} {
+		if ruleTextFault(bad) == "" {
+			t.Errorf("%+v: no fault reported", bad)
 		}
 	}
 }

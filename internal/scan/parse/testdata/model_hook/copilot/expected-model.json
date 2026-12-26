@@ -17,9 +17,14 @@
       "command_line": "./scripts/guard.sh",
       "url": null,
       "url_host": null,
+      "timeout_s": 30,
       "on_failure": null,
       "fail_closed": null,
+      "async": null,
       "pre_execution": true,
+      "runs_tracked_script": null,
+      "script_path": "scripts/guard.sh",
+      "dangerous_patterns": [],
       "source_kind": "hooks_file"
     },
     {
@@ -35,13 +40,22 @@
       "matcher": null,
       "handler_type": "command",
       "command": "node",
-      "args": ["scripts/start.js", "--mode", "it's"],
+      "args": [
+        "scripts/start.js",
+        "--mode",
+        "it's"
+      ],
       "command_line": "node scripts/start.js --mode 'it'\\''s'",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": null,
+      "async": null,
       "pre_execution": false,
+      "runs_tracked_script": null,
+      "script_path": "scripts/start.js",
+      "dangerous_patterns": [],
       "source_kind": "hooks_file"
     },
     {
@@ -61,9 +75,14 @@
       "command_line": "./scripts/check.sh",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": null,
+      "async": null,
       "pre_execution": true,
+      "runs_tracked_script": null,
+      "script_path": "scripts/check.sh",
+      "dangerous_patterns": [],
       "source_kind": "settings"
     }
   ],

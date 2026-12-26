@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +130,69 @@ func TestPolicyAgeVerifiedMembership(t *testing.T) {
 			now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 			if got := ReadPolicyAge(t.Context(), home, now); got != c.want {
 				t.Fatalf("ReadPolicyAge = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPolicyAgeFetchState: under a verified limit the fetch time counts only when sync.json is readable, within its
+// size and offset bounds and not after the corrected clock. Everything else keeps the limit with an unknown age,
+// which is stale.
+func TestPolicyAgeFetchState(t *testing.T) {
+	const payload = `{"policy":{"max_age_hours":24}}`
+	const yearMS = 365 * 24 * 60 * 60 * 1000
+	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC) // 25 hours after the default fetch time
+	offset := func(ms int64) string {
+		return fmt.Sprintf(`{"last_membership_success_at":"2026-11-20T09:00:00Z","server_time_offset_ms":%d}`, ms)
+	}
+	pad := func(data string, size int) string { return data + strings.Repeat(" ", size-len(data)) }
+	unknown := PolicyAge{LimitHours: 24}
+	known := func(age time.Duration) PolicyAge { return PolicyAge{LimitHours: 24, Age: age, Known: true} }
+	envelope := `{"payloadType":"` + membershipPayloadType + `","payload":"` + base64.StdEncoding.EncodeToString([]byte(payload)) + `"}`
+	index := fmt.Sprintf(`{"held":{"membership":"sha256:%x"}}`, sha256.Sum256([]byte(payload)))
+	cases := []struct {
+		name                  string
+		envelope, index, sync string
+		want                  PolicyAge
+		stale                 bool
+	}{
+		{"offset shortens the age", envelope, index, offset(-2 * 60 * 60 * 1000), known(23 * time.Hour), false},
+		{"exactly the limit", envelope, index, offset(-60 * 60 * 1000), known(24 * time.Hour), false},
+		{"one millisecond beyond the limit", envelope, index, offset(-60*60*1000 + 1), known(24*time.Hour + time.Millisecond), true},
+		{"largest offset", envelope, index, offset(yearMS), known(25*time.Hour + 365*24*time.Hour), true},
+		{"offset above the bound", envelope, index, offset(yearMS + 1), unknown, true},
+		{"offset below the bound", envelope, index, offset(-yearMS - 1), unknown, true},
+		// 2^64 nanoseconds, rounded up to a millisecond: as a time.Duration it wraps to less than one millisecond.
+		{"offset that overflows a duration", envelope, index, offset(18446744073710), unknown, true},
+		{"offset that is not a number", envelope, index, `{"last_membership_success_at":"2026-11-20T09:00:00Z","server_time_offset_ms":"0"}`, unknown, true},
+		{"fetch time after the clock", envelope, index, offset(-26 * 60 * 60 * 1000), unknown, true},
+		{"no fetch state", envelope, index, "", unknown, true},
+		{"truncated fetch state", envelope, index, `{"last_membership_success_at":`, unknown, true},
+		{"fetch state at its size limit", envelope, index, pad(offset(0), maxSyncBytes), known(25 * time.Hour), true},
+		{"oversized fetch state", envelope, index, pad(offset(0), maxSyncBytes+1), unknown, true},
+		{"oversized envelope", pad(envelope, maxMembershipBytes+1), index, offset(0), unknown, true},
+		{"oversized index", envelope, pad(index, maxPolicyIndexBytes+1), offset(0), unknown, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			for name, data := range map[string]string{
+				"control/membership.dsse.json": c.envelope, "state/compiled/index.json": c.index, "state/sync.json": c.sync,
+			} {
+				if data == "" {
+					continue
+				}
+				path := filepath.Join(home, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := ReadPolicyAge(t.Context(), home, now)
+			if got != c.want || got.Stale() != c.stale {
+				t.Fatalf("ReadPolicyAge = %+v (stale %t), want %+v (stale %t)", got, got.Stale(), c.want, c.stale)
 			}
 		})
 	}

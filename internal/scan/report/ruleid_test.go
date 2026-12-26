@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -24,10 +25,14 @@ import (
 
 // TestFindingRuleIDs (NFR-0.11) scans true-positive
 // cases of the co-located rule corpus (see the selection below) with the real producers and rules, assembles the
-// result as the scan command does, and renders it in all four formats. Every
+// result as the scan command does, and renders it in every format. Every
 // finding record of every renderer must carry the rule id of its finding,
-// one record per finding, and every id must be a catalogue rule, which is
-// what `secruna rules show` reads (internal/cli TestRulesCommands/show).
+// one record per finding (JUnit: one test case per rule), and every id must
+// be a catalogue rule, which is what `secruna rules show` reads (internal/cli
+// TestRulesCommands/show). The renderers that list suppressed findings must
+// name the rule of each when the same findings are suppressed. Code Quality
+// and JUnit refuse a finding outside the repository, so they render the
+// cases with project-scope findings only.
 // User-scope and managed findings are included: SARIF renders them with
 // --sarif-include-user, the table with info findings shown.
 func TestFindingRuleIDs(t *testing.T) {
@@ -101,23 +106,40 @@ func TestFindingRuleIDs(t *testing.T) {
 					want = append(want, f.RuleID)
 				}
 				slices.Sort(want)
-				for _, renderer := range []struct {
+				type renderer struct {
 					name   string
 					render func() ([]byte, error)
-				}{
+				}
+				renderers := []renderer{
 					{"json", func() ([]byte, error) { return report.RenderJSON(res) }},
 					{"sarif", func() ([]byte, error) { return sarif.Render(&res, sarif.Options{IncludeUser: true}) }},
 					{"md", func() ([]byte, error) { return report.RenderMarkdown(res, report.MarkdownOptions{}) }},
 					{"table", func() ([]byte, error) {
 						return report.RenderTable(res, report.TableOptions{ShowInfo: true, Width: 200})
 					}},
-				} {
+					{"html", func() ([]byte, error) { return report.RenderHTML(res) }},
+				}
+				if !slices.ContainsFunc(findings, func(f schema.Finding) bool { return f.Scope != "project" }) {
+					renderers = append(renderers,
+						renderer{"codequality", func() ([]byte, error) { return report.RenderCodeQuality(res) }},
+						renderer{"junit", func() ([]byte, error) { return report.RenderJUnit(res, nil) }})
+				}
+				hidden := suppressAll(res)
+				renderers = append(renderers,
+					renderer{"json suppressed", func() ([]byte, error) { return report.RenderJSON(hidden) }},
+					renderer{"sarif suppressed", func() ([]byte, error) { return sarif.Render(&hidden, sarif.Options{IncludeUser: true}) }},
+					renderer{"md suppressed", func() ([]byte, error) { return report.RenderMarkdown(hidden, report.MarkdownOptions{}) }})
+				for _, renderer := range renderers {
 					out, err := renderer.render()
 					if err != nil {
 						t.Fatalf("%s: %v", renderer.name, err)
 					}
 					ids := findingRecordIDs(t, renderer.name, out)
 					slices.Sort(ids)
+					want := want
+					if renderer.name == "junit" {
+						want = slices.Compact(slices.Clone(want))
+					}
 					if diff := cmp.Diff(want, ids); diff != "" {
 						t.Fatalf("%s finding rule ids (-want +got): %s", renderer.name, diff)
 					}
@@ -180,6 +202,16 @@ func assembleCase(t *testing.T, findings []schema.Finding, nodes []model.Node, i
 	return res
 }
 
+// suppressAll is res with every finding moved to the suppressed records.
+func suppressAll(res schema.Result) schema.Result {
+	res.Suppressed = make([]schema.Suppressed, 0, len(res.Findings))
+	for _, f := range res.Findings {
+		res.Suppressed = append(res.Suppressed, schema.Suppressed{Finding: f, Suppression: schema.Suppression{Rule: f.RuleID, Reason: "reviewed by Alice", Source: "secruna.yaml"}})
+	}
+	res.Findings = []schema.Finding{}
+	return res
+}
+
 // inventoryClients mirrors internal/cli inventoryClient: files of no agent
 // client are not inventory clients.
 var inventoryClients = []string{"claude-code", "claude-desktop", "codex", "copilot", "cursor", "gemini-cli", "generic", "github-actions", "vscode", "windsurf"} //nolint:gochecknoglobals // read-only test table
@@ -212,7 +244,43 @@ func findingRecordIDs(t *testing.T, format string, out []byte) []string {
 		for _, f := range doc.Findings {
 			ids = append(ids, f.ID)
 		}
-	case "sarif":
+	case "json suppressed":
+		var doc struct {
+			Suppressed []struct {
+				Finding struct {
+					ID string `json:"rule_id"`
+				} `json:"finding"`
+			} `json:"suppressed"`
+		}
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range doc.Suppressed {
+			ids = append(ids, s.Finding.ID)
+		}
+	case "codequality":
+		var entries []struct {
+			ID string `json:"check_name"`
+		}
+		if err := json.Unmarshal(out, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			ids = append(ids, e.ID)
+		}
+	case "junit":
+		var doc struct {
+			Cases []struct {
+				ID string `xml:"name,attr"`
+			} `xml:"testsuite>testcase"`
+		}
+		if err := xml.Unmarshal(out, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range doc.Cases {
+			ids = append(ids, c.ID)
+		}
+	case "sarif", "sarif suppressed":
 		var doc struct {
 			Runs []struct {
 				Results []struct {
@@ -230,8 +298,16 @@ func findingRecordIDs(t *testing.T, format string, out []byte) []string {
 		}
 	default:
 		pattern := `(?m)^(?:CRITICAL|HIGH|MEDIUM|LOW|INFO) +([^ ]+)`
-		if format == "md" {
+		switch format {
+		case "md":
 			pattern = `(?m)^### (?:CRITICAL|HIGH|MEDIUM|LOW|INFO) · ([^ ]+)`
+		case "html":
+			pattern = `<span class="sev sev-[a-z]+">[a-z]+</span> <code>([^<]*)</code>`
+		case "md suppressed":
+			_, after, _ := strings.Cut(string(out), "\n## Suppressed findings\n")
+			section, _, _ := strings.Cut(after, "\n## ")
+			out = []byte(section)
+			pattern = `(?m)^\| (SCN-[^ ]*) \|`
 		}
 		for _, match := range regexp.MustCompile(pattern).FindAllSubmatch(out, -1) {
 			ids = append(ids, string(match[1]))

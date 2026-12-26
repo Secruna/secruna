@@ -189,6 +189,7 @@ func TestShellForms(t *testing.T) {
 		{"bash <<EOF\ngit push $REMOTE\nEOF", ClassUnknown, a("indirection", "install")},
 		{`sh <<< 'git push'`, ClassPublish, a("indirection", "install", "network")},
 		{"cat <<'EOF'\ngit push\nEOF", ClassRead, nil},
+		{"bash <<'A' 3<<'B'\ngit push\nA\nls\nB", ClassPublish, a("indirection", "install", "network")},
 		// A shell running a file.
 		{`bash x.sh`, ClassUnknown, a("indirection")},
 		// eval of literal words; eval of an expansion.

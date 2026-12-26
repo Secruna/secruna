@@ -542,6 +542,17 @@ func TestStateFailsClosed(t *testing.T) {
 		{"not root-signed", `{"keyset":` + keySetEnv(t, key3(), rootKeyID, 2, key2Doc("")) + `,"keyset_version":2}`, nil, 0, true},
 		{"not json", `{`, nil, 0, true},
 		{"unknown member", `{"keyset":` + v2 + `,"keyset_version":2,"x":1}`, nil, 0, true},
+		{"accepted feed version only", `{"feed_version":5}`, nil, 0, false},
+		{"key set and accepted feed version", `{"keyset":` + v2 + `,"keyset_version":2,"feed_version":5}`, nil, 2, false},
+		{"no member", `{}`, nil, 0, true},
+		{"null", `null`, nil, 0, true},
+		{"null key set", `{"keyset":null,"feed_version":5}`, nil, 0, true},
+		{"key set version without a key set", `{"keyset_version":2,"feed_version":5}`, nil, 0, true},
+		{"negative feed version", `{"keyset":` + v2 + `,"keyset_version":2,"feed_version":-1}`, nil, 0, true},
+		{"feed version beyond an integer", `{"feed_version":99999999999999999999}`, nil, 0, true},
+		{"data after the document", `{"feed_version":5}{}`, nil, 0, true},
+		{"nested 100000 deep", `{"keyset":` + strings.Repeat("[", 100000), nil, 0, true},
+		{"larger than 5 MiB", `{"feed_version":5}` + strings.Repeat(" ", 5<<20), nil, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -576,13 +587,13 @@ func TestStateFailsClosed(t *testing.T) {
 	}
 }
 
-// loadInUse is the selection of LoadInUse for the embedded keys k, the embedded test feed and home.
+// loadInUse is the selection of LoadInUseWith for the embedded keys k, the embedded test feed and home.
 func loadInUse(t *testing.T, k *sign.FeedKeys, home string) state {
 	t.Helper()
 
 	s, diags, err := feed.LoadInUseWith(t.Context(), func() (*sign.FeedKeys, error) { return k, nil }, embedded(t), home, "2026-11-25")
 	if err != nil {
-		t.Fatalf("LoadInUse: %v", err)
+		t.Fatalf("LoadInUseWith: %v", err)
 	}
 
 	st := state{Source: s.Source(), PublishedAt: s.PublishedAt(), Version: s.Version(), Entries: s.EntryCount()}
@@ -593,7 +604,7 @@ func loadInUse(t *testing.T, k *sign.FeedKeys, home string) state {
 	return st
 }
 
-// TestInUseEntryPointsRotateAndRevoke drives UpdateInUse and LoadInUse, the entry points of the feed update and of
+// TestInUseEntryPointsRotateAndRevoke drives UpdateInUseWith and LoadInUseWith, the entry points of the feed update and of
 // the selection with rotation, from nothing but the embedded keys of the build: a feed of a second signing key is
 // installed and selected once the newer root-signed key set is fetched, and a later key set that revokes that key
 // makes the installed feed invalid at the next selection, without a new binary.
@@ -604,21 +615,21 @@ func TestInUseEntryPointsRotateAndRevoke(t *testing.T) {
 
 	res, err := feed.UpdateInUseWith(t.Context(), o)
 	if err != nil || res.Version != 4 {
-		t.Fatalf("UpdateInUse with key set 2: result %+v, error %v; want feed version 4 installed", res, err)
+		t.Fatalf("UpdateInUseWith with key set 2: result %+v, error %v; want feed version 4 installed", res, err)
 	}
 
 	// The embedded test feed is signed by the Scan v0.1 key, which key sets 2 and 3 no longer list: it is invalid
 	// under the keys in use from here on.
 	rotated := state{Source: feed.SourceUpdated, PublishedAt: newFeedDate, Version: 4, Entries: 1, Codes: []string{"feed_invalid"}}
 	if diff := cmp.Diff(rotated, loadInUse(t, embeddedKeys, o.Home)); diff != "" {
-		t.Errorf("LoadInUse after the rotation (-want +got):\n%s", diff)
+		t.Errorf("LoadInUseWith after the rotation (-want +got):\n%s", diff)
 	}
 
 	revoking := serveKeySet(t, keySetEnv(t, rootKey(), rootKeyID, 3, key2Doc("2026-11-20T00:00:00.000Z")), byKey2)
 	revoking.Home, revoking.Keys = o.Home, embeddedKeys
 
 	if _, err := feed.UpdateInUseWith(t.Context(), revoking); !errors.Is(err, feed.ErrInvalid) {
-		t.Fatalf("UpdateInUse with the revoking key set 3: %v, want ErrInvalid for the feed of the revoked key", err)
+		t.Fatalf("UpdateInUseWith with the revoking key set 3: %v, want ErrInvalid for the feed of the revoked key", err)
 	}
 
 	// The installed feed of the revoked key is no longer used: no candidate verifies, so the selection reports both
@@ -627,11 +638,11 @@ func TestInUseEntryPointsRotateAndRevoke(t *testing.T) {
 	revoked := state{Source: fallback.Source(), PublishedAt: fallback.PublishedAt(), Version: fallback.Version(), Codes: []string{"feed_invalid", "feed_invalid"}}
 
 	if diff := cmp.Diff(revoked, loadInUse(t, embeddedKeys, o.Home)); diff != "" {
-		t.Errorf("LoadInUse after the revocation (-want +got):\n%s", diff)
+		t.Errorf("LoadInUseWith after the revocation (-want +got):\n%s", diff)
 	}
 }
 
-// TestUpdateInUseRefusesBeforeTheFeed: a key set that the embedded root did not sign stops UpdateInUse before the
+// TestUpdateInUseRefusesBeforeTheFeed: a key set that the embedded root did not sign stops UpdateInUseWith before the
 // feed is requested, and nothing is written. Without certified keys nothing is requested at all.
 func TestUpdateInUseRefusesBeforeTheFeed(t *testing.T) {
 	for _, tc := range []struct {
@@ -664,7 +675,7 @@ func TestUpdateInUseRefusesBeforeTheFeed(t *testing.T) {
 			}
 
 			if _, err := feed.UpdateInUseWith(t.Context(), o); !errors.Is(err, tc.want) {
-				t.Errorf("UpdateInUse: %v, want %v", err, tc.want)
+				t.Errorf("UpdateInUseWith: %v, want %v", err, tc.want)
 			}
 
 			if feedRequests.Load() != 0 || (tc.noKeys && requests.Load() != 0) {
@@ -705,5 +716,153 @@ func TestLoadInUseFailsClosed(t *testing.T) {
 	s, _, err = feed.LoadInUseWith(t.Context(), func() (*sign.FeedKeys, error) { return keys, nil }, embedded(t), home, "2026-11-25")
 	if !errors.Is(err, feed.ErrKeys) || s.Source() != "" {
 		t.Errorf("broken state.json: source %q, error %v; want ErrKeys and no snapshot", s.Source(), err)
+	}
+}
+
+// acceptFeed5 installs feed version 5 under the key set in use and returns the options that reach the same home.
+func acceptFeed5(t *testing.T) feed.UpdateOptions {
+	t.Helper()
+
+	o := serveKeySet(t, v01Set(t), string(signedFeed(t, 5, newFeedDate)))
+	if res, err := feed.UpdateInUseWith(t.Context(), o); err != nil || res.Version != 5 || res.UpToDate {
+		t.Fatalf("install feed 5: result %+v, error %v", res, err)
+	}
+
+	return o
+}
+
+// offer runs the update of o, with its embedded keys and home, against another key set and feed.
+func offer(t *testing.T, o feed.UpdateOptions, keySet, feedData string) (feed.UpdateResult, error) {
+	t.Helper()
+
+	next := serveKeySet(t, keySet, feedData)
+	next.Home, next.Keys = o.Home, o.Keys
+
+	return feed.UpdateInUseWith(t.Context(), next)
+}
+
+// TestFeedReplayRefused (scan-engine §8.8 verification step 4, SEC-18): the highest accepted feed_version outlives
+// the installed feed. An older signed feed is refused when the installed one is gone, and when a rotation made it
+// invalid; the accepted version itself installs again.
+func TestFeedReplayRefused(t *testing.T) {
+	t.Run("installed feed removed", func(t *testing.T) {
+		o := acceptFeed5(t)
+		if err := os.Remove(localPath(o.Home)); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := offer(t, o, v01Set(t), string(signedFeed(t, 4, newFeedDate))); !errors.Is(err, feed.ErrDowngrade) {
+			t.Errorf("feed 4 after feed 5: %v, want ErrDowngrade", err)
+		}
+
+		if _, err := os.Stat(localPath(o.Home)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused feed was installed: %v", err)
+		}
+
+		res, err := offer(t, o, v01Set(t), string(signedFeed(t, 5, newFeedDate)))
+		if err != nil || res.Version != 5 || res.UpToDate {
+			t.Errorf("feed 5 again: result %+v, error %v; want it installed", res, err)
+		}
+
+		if got := loadInUse(t, o.Keys, o.Home); got.Version != 5 || got.Source != feed.SourceUpdated {
+			t.Errorf("selection: %+v, want the updated feed 5", got)
+		}
+	})
+
+	t.Run("installed feed invalid after a rotation", func(t *testing.T) {
+		o := acceptFeed5(t)
+
+		_, err := offer(t, o, keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc("")), feedBy(t, key2(), key2ID, newFeedDate))
+		if !errors.Is(err, feed.ErrDowngrade) {
+			t.Errorf("feed 4 of the rotated key after feed 5: %v, want ErrDowngrade", err)
+		}
+
+		if keys, err := feed.KeysInUse(o.Keys, o.Home); err != nil || keys.Version() != 2 {
+			t.Errorf("KeysInUse: version %d, error %v; want the rotated key set kept", keys.Version(), err)
+		}
+	})
+}
+
+// TestSelectionIgnoresReplayedFeed: a local feed that is older than the accepted one is reported as feed_invalid
+// and the embedded feed is used, although the signature of the local one verifies.
+func TestSelectionIgnoresReplayedFeed(t *testing.T) {
+	o := acceptFeed5(t)
+	putLocal(t, o.Home, signedFeed(t, 4, newFeedDate))
+
+	base := loadInUse(t, o.Keys, t.TempDir())
+	base.Codes = append([]string{"feed_invalid"}, base.Codes...)
+
+	if diff := cmp.Diff(base, loadInUse(t, o.Keys, o.Home)); diff != "" {
+		t.Errorf("selection with a replayed feed (-want +got):\n%s", diff)
+	}
+}
+
+// TestUpdateRecordsAcceptedVersion: a feed that was installed before the version was recorded is recorded when the
+// update finds it up to date.
+func TestUpdateRecordsAcceptedVersion(t *testing.T) {
+	o := acceptFeed5(t)
+	if err := os.Remove(statePath(o.Home)); err != nil {
+		t.Fatal(err)
+	}
+
+	if res, err := feed.UpdateInUseWith(t.Context(), o); err != nil || !res.UpToDate {
+		t.Fatalf("the installed feed again: result %+v, error %v; want up to date", res, err)
+	}
+
+	if state, err := os.ReadFile(statePath(o.Home)); err != nil || string(state) != `{"feed_version":5}` {
+		t.Errorf("state.json %q, error %v; want feed_version 5", state, err)
+	}
+}
+
+// TestRootRenewal: a build that embeds the old and the new feed-root key accepts key sets of either; a later build
+// that embeds only the new one refuses a key set of the old root, offered or kept.
+func TestRootRenewal(t *testing.T) {
+	const newRootID = "secruna-feed-root-2030-test"
+
+	newRoot := testKey("secruna-feed-root-2030-TEST-ONLY-key-do-not-trust")
+	newRootDoc := `{"kid":"` + newRootID + `","alg":"ed25519","purpose":"feed-root","public_key":"` + pub(newRoot) +
+		`","not_before":"2026-06-01T00:00:00.000Z","not_after":"2031-05-31T00:00:00.000Z"}`
+
+	certified := func(rootText, keySet string) *sign.FeedKeys {
+		root, err := sign.ParseKeySet([]byte(rootText))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		keys, err := sign.CertifyFeedKeys(root, parseEnv(t, keySet))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return keys
+	}
+
+	both := certified(strings.TrimSuffix(rootSetText(), "]}")+","+newRootDoc+"]}", v01Set(t))
+	byOld := keySetEnv(t, rootKey(), rootKeyID, 2, key2Doc(""))
+	byNew := keySetEnv(t, newRoot, newRootID, 3, key2Doc(""))
+
+	next, err := both.Rotate(parseEnv(t, byOld))
+	if err != nil || next.Version() != 2 {
+		t.Fatalf("both roots, key set of the old root: version %d, error %v", next.Version(), err)
+	}
+
+	if next, err = next.Rotate(parseEnv(t, byNew)); err != nil || next.Version() != 3 {
+		t.Fatalf("both roots, key set of the new root: version %d, error %v", next.Version(), err)
+	}
+
+	newOnly := certified(`{"schema":"secruna.keyset/v1","keys":[`+newRootDoc+`]}`, keySetEnv(t, newRoot, newRootID, 1, key2Doc("")))
+	if keys, err := newOnly.Rotate(parseEnv(t, byOld)); keys != nil || !errors.Is(err, sign.ErrNotCertified) {
+		t.Errorf("new root only, key set of the old root: keys %t, error %v; want ErrNotCertified", keys != nil, err)
+	}
+
+	o := serveKeySet(t, byOld, "")
+	o.Keys = both
+
+	if _, err := feed.UpdateKeySet(t.Context(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if keys, err := feed.KeysInUse(newOnly, o.Home); keys != nil || !errors.Is(err, feed.ErrState) {
+		t.Errorf("new root only, kept key set of the old root: keys %t, error %v; want ErrState", keys != nil, err)
 	}
 }

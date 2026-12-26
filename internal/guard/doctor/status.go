@@ -222,8 +222,9 @@ type StatusOptions struct {
 	// client without an entry, or newer than it, gets untested_version.
 	Tested map[string]string
 	// Managed returns the gap of the Part B verification (B.10) for an install, "" when none.
-	Managed    func(ctx context.Context, in Install) (string, error)
-	Tamper     func(ctx context.Context) ([]TamperFinding, error)
+	Managed func(ctx context.Context, in Install) (string, error)
+	Tamper  func(ctx context.Context) ([]TamperFinding, error)
+	// Exceptions, Pause and Trust: an error is not assessed and exits 1.
 	Exceptions func(ctx context.Context) (ExceptionCounts, error)
 	Pause      func(ctx context.Context) (*PauseStatus, error)
 	// Trust prunes the trust store and returns what is left; nil or an error is not assessed.
@@ -333,11 +334,15 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 	if o.Exceptions != nil {
 		if e, err := o.Exceptions(ctx); err == nil {
 			s.Exceptions, s.exceptionsKnown = e, true
+		} else {
+			s.unassessed = true
 		}
 	}
 	if o.Pause != nil {
 		if p, err := o.Pause(ctx); err == nil {
 			s.Pause, s.pauseKnown = p, true
+		} else {
+			s.unassessed = true
 		}
 	}
 	if s.trustRequested = o.Trust != nil; s.trustRequested {
@@ -599,8 +604,8 @@ func dotted(v string) ([]int, bool) {
 }
 
 // Failed reports whether status exits 1: an installed client is not ok or its recorded verification
-// failed, a tamper finding is open or the check did not run, the policy or an install could not be
-// read, or the chain is broken.
+// failed, a tamper finding is open or the check did not run, the policy, an install, the exceptions,
+// the pause or the trust store could not be read, or the chain is broken.
 func (s Status) Failed() bool {
 	return s.unassessed || s.Tamper.Status != "ok" || s.Policy.LastError != nil || s.Log.Chain != "intact" ||
 		slices.ContainsFunc(s.Clients, func(c ClientStatus) bool { return c.Installed && (c.Hook != HookOK || c.Verification == verifyFailed) })

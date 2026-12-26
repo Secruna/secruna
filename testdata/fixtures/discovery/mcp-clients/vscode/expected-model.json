@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/tickets-mcp@2.0.0",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -64,6 +65,7 @@
       "transport": "sse",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -107,6 +109,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,

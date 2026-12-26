@@ -9,6 +9,9 @@ Replace `https://control.example.com` with the organisation's HTTPS Control orig
 `{{secret:enrolment-token:1}}` with a managed enrolment token through the deployment system's protected inputs.
 Never commit a rendered file. Select the required clients; the examples explicitly select all three.
 Set `{{asserted_user}}` to the assigned user's e-mail, or remove that key when no user is assigned.
+The schema is stricter than the CLI in a few cases. It refuses `null` (omit the key instead), key names in another
+case, an empty port, an IPv6 zone or embedded IPv4 address in `control_url`, and some long labels and users that mix
+ASCII with other characters. It cannot see file ownership, the 64 KiB file limit or a repeated key.
 JSON-escape, XML-escape or registry-escape substituted values for their destination; do not use shell evaluation.
 Reject unresolved placeholders before installation. In particular, placeholders in asserted_user are not identity validation.
 
@@ -98,6 +101,7 @@ Run from the open repository root:
 
 ```sh
 tools/go test -count=1 ./pkg/schema -run 'TestManaged(ConfigSchema|Templates)$'
+tools/go test -count=1 ./internal/managed -run 'TestSchemaAgreesWithLoader$'
 ```
 
 On macOS:

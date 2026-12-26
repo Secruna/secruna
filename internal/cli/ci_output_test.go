@@ -309,3 +309,147 @@ func TestSkippedRulesNotAssessedInEveryScope(t *testing.T) {
 		})
 	}
 }
+
+// ciScan runs secruna scan with the JSON result and both CI formats and
+// returns the exit code, the JSON findings, the number of Code Quality
+// entries by path, and the JUnit document.
+func ciScan(t *testing.T, args ...string) (int, []schema.Finding, map[string]int, ciSuites) {
+	t.Helper()
+	dir := t.TempDir()
+	cq, junit := filepath.Join(dir, "cq"), filepath.Join(dir, "junit")
+	res, code, stderr := scanIn(t, append(args, "--output", "codequality="+cq, "--output", "junit="+junit)...)
+	if code != cli.ExitOK && code != cli.ExitFindings {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	data, err := os.ReadFile(cq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct {
+		Location struct {
+			Path string `json:"path"`
+		} `json:"location"`
+	}
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]int{}
+	for _, e := range entries {
+		paths[e.Location.Path]++
+	}
+	if data, err = os.ReadFile(junit); err != nil {
+		t.Fatal(err)
+	}
+	var doc ciSuites
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Suites) != 1 || len(doc.Suites[0].Cases) != 1 {
+		t.Fatalf("junit: want one unit with one rule, got %+v", doc)
+	}
+	return code, res.Findings, paths, doc
+}
+
+// TestCIOutputSeverityOnlyFailures: a JUnit failure follows the severity of
+// the finding alone. A finding that --fail-on does not count for another
+// reason (low confidence, or known with --fail-on-new) is still a failure in
+// the file while the run exits 0.
+func TestCIOutputSeverityOnlyFailures(t *testing.T) {
+	lowConfidence := t.TempDir()
+	gitRepo(t, lowConfidence, "app")
+	writeFile(t, filepath.Join(lowConfidence, ".vscode", "settings.json"), `{"chat.defaultConfiguration.approvals": "allow-all"}`)
+
+	known := hookRepo(t)
+	previous := filepath.Join(t.TempDir(), "previous.json")
+	if _, code, stderr := scanIn(t, known, "--rule", "SCN-701", "--output", "json="+previous); code != cli.ExitFindings {
+		t.Fatalf("previous scan: exit %d: %s", code, stderr)
+	}
+
+	for name, args := range map[string][]string{
+		"low confidence":       {lowConfidence, "--rule", "SCN-401", "--fail-on", "low"},
+		"known, --fail-on-new": {known, "--rule", "SCN-701", "--compare", previous, "--fail-on-new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, findings, paths, doc := ciScan(t, args...)
+			if code != cli.ExitOK || len(findings) == 0 {
+				t.Fatalf("exit %d with %d findings, want 0 and at least one", code, len(findings))
+			}
+			for _, f := range findings {
+				if f.CountsForFailOn == nil || *f.CountsForFailOn {
+					t.Errorf("%s counts for --fail-on", f.RuleID)
+				}
+				if paths[f.Location.Path] == 0 {
+					t.Errorf("codequality lacks %s", f.Location.Path)
+				}
+			}
+			if got := len(doc.Suites[0].Cases[0].Failures); got != len(findings) {
+				t.Errorf("%d junit failures, want %d", got, len(findings))
+			}
+		})
+	}
+}
+
+// TestCIOutputBaselineAndSuppression: a baselined or suppressed finding is
+// in neither CI format; its rule was assessed, so its test case passes.
+func TestCIOutputBaselineAndSuppression(t *testing.T) {
+	repo := hookRepo(t)
+	base := filepath.Join(t.TempDir(), "base.json")
+	code, findings, paths, doc := ciScan(t, repo, "--rule", "SCN-701", "--write-baseline", base)
+	if code != cli.ExitFindings || len(findings) == 0 || paths[".claude/settings.json"] != len(findings) || len(doc.Suites[0].Cases[0].Failures) != len(findings) {
+		t.Fatalf("without exclusions: exit %d, findings %v, codequality %v, junit %+v", code, ruleIDs(findings), paths, doc)
+	}
+	config := filepath.Join(t.TempDir(), "scan.yaml")
+	writeFile(t, config, suppressHook)
+
+	for name, args := range map[string][]string{
+		"baseline":    {"--baseline", base},
+		"suppression": {"--config", config},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, findings, paths, doc := ciScan(t, append([]string{repo, "--rule", "SCN-701"}, args...)...)
+			if code != cli.ExitOK || len(findings) != 0 || len(paths) != 0 {
+				t.Errorf("exit %d, findings %v, codequality %v; want 0 and none", code, ruleIDs(findings), paths)
+			}
+			if c := doc.Suites[0].Cases[0]; c.Name != "SCN-701" || len(c.Failures) != 0 || c.Skipped != nil {
+				t.Errorf("junit case %+v, want SCN-701 passed", c)
+			}
+		})
+	}
+}
+
+// TestCIOutputUserScope: a finding in the home directory has its path
+// relative to it. A finding below a directory that a variable names has no
+// unit-relative path: the run ends with exit 3 and writes no output.
+func TestCIOutputUserScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	writeFile(t, filepath.Join(home, ".claude", "settings.json"), hookSettings)
+	args := []string{"--scope", "user", "--rule", "SCN-701"}
+
+	_, findings, paths, doc := ciScan(t, args...)
+	if len(findings) == 0 || paths[".claude/settings.json"] != len(findings) {
+		t.Fatalf("findings %v, codequality %v", ruleIDs(findings), paths)
+	}
+	if doc.Suites[0].Name != "user" {
+		t.Errorf("unit %q, want user", doc.Suites[0].Name)
+	}
+	for _, f := range doc.Suites[0].Cases[0].Failures {
+		if !bytes.HasPrefix([]byte(f.Text), []byte(".claude/settings.json:")) {
+			t.Errorf("junit location %q", f.Text)
+		}
+	}
+
+	moved := t.TempDir()
+	writeFile(t, filepath.Join(moved, "settings.json"), hookSettings)
+	t.Setenv("CLAUDE_CONFIG_DIR", moved)
+	for _, format := range []string{"codequality", "junit"} {
+		file := filepath.Join(t.TempDir(), format)
+		var stdout, stderr bytes.Buffer
+		code := cli.Run(t.Context(), append([]string{"scan", "--output", "json", "--output", format + "=" + file}, args...), &stdout, &stderr, cli.Build{Version: "0.1.0"})
+		if _, err := os.Stat(file); code != cli.ExitInternal || stdout.Len() != 0 || !os.IsNotExist(err) {
+			t.Errorf("%s: exit %d, %d bytes on stdout, file error %v; want 3, none and no file; stderr %s", format, code, stdout.Len(), err, &stderr)
+		}
+	}
+}

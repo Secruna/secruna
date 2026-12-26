@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/policy"
 )
 
@@ -29,14 +30,11 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden files of testd
 
 const catalogueSums = "testdata/catalogue.sum"
 
-// loadBuiltin parses the built-in layer fixture that the templates' embedded tests reach.
+// loadBuiltin is the shipped built-in layer (guard-runtime §10.2) for the synthetic device of
+// the embedded tests, so the templates are tested under every rule that the binary adds.
 func loadBuiltin(t *testing.T) *policy.Document {
 	t.Helper()
-	data, err := os.ReadFile("../pkg/policy/testdata/selftest/builtin.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	builtin, err := policy.Parse(data, policy.Options{Layer: policy.LayerBuiltin})
+	builtin, err := selfprotect.Builtin(unattendedLayout{home: policy.SyntheticHome}.host())
 	if err != nil {
 		t.Fatal(err)
 	}

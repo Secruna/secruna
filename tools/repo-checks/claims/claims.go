@@ -32,7 +32,11 @@ const maxQuoted = 10
 // maxFileSize bounds what the check reads from one file.
 const maxFileSize = 4 << 20
 
-var errNoWords = errors.New("the forbidden-word list is empty")
+var (
+	errNoWords  = errors.New("the forbidden-word list is empty")
+	errNoModule = errors.New("go.mod does not declare exactly one valid module path")
+	errModule   = errors.New("not a module path")
+)
 
 // modulePath is the accepted form of -module: slash-separated elements of
 // letters, digits, dots, hyphens and underscores, without a leading or
@@ -74,7 +78,8 @@ type options struct {
 	root, register, format string
 
 	// module is the module path of the repository under root: a test backing
-	// counts only when the manifest lists it under this module.
+	// counts only when the manifest lists it under this module. Empty after
+	// parseFlags when -module is not set; inspect then reads it from go.mod.
 	module string
 
 	// include, when not empty, limits the scanned files to those under one of
@@ -90,9 +95,6 @@ type options struct {
 // nestedRepo is one -nested value: a repository-relative directory and the
 // module of the repository checked out there.
 type nestedRepo struct{ dir, module string }
-
-// defaultModule is the module of this repository.
-const defaultModule = "github.com/secruna/secruna"
 
 // prefixes is a repeatable string flag.
 type prefixes []string
@@ -150,7 +152,15 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 	flags.StringVar(&opts.root, "root", ".", "repository root")
 	flags.StringVar(&opts.register, "register", "docs/claims.md", "the register, relative to the root")
 	flags.StringVar(&opts.format, "format", "text", "text or json")
-	flags.StringVar(&opts.module, "module", defaultModule, "module path under which the manifest lists the backing tests")
+	flags.Func("module", "module path under which the manifest lists the backing tests (default: the module of go.mod under the root)", func(value string) error {
+		if !modulePath.MatchString(value) {
+			return errModule
+		}
+
+		opts.module = value
+
+		return nil
+	})
 	flags.Var((*prefixes)(&opts.include), "include", "scan only files under this repository-relative prefix (repeatable)")
 
 	var nested prefixes
@@ -169,12 +179,6 @@ func parseFlags(args []string, stderr io.Writer) (options, bool) {
 
 	if opts.format != "text" && opts.format != "json" {
 		_, _ = fmt.Fprintf(stderr, "claims: unknown format %q (text or json)\n", opts.format)
-
-		return opts, false
-	}
-
-	if !modulePath.MatchString(opts.module) {
-		_, _ = fmt.Fprintf(stderr, "claims: invalid module %q\n", opts.module)
 
 		return opts, false
 	}
@@ -231,6 +235,12 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 		return nil, tally, err
 	}
 
+	if opts.module == "" {
+		if opts.module, err = moduleOf(opts.root); err != nil {
+			return nil, tally, err
+		}
+	}
+
 	files, err := list(ctx, opts.root)
 	if err != nil {
 		return nil, tally, fmt.Errorf("list files: %w", err)
@@ -276,6 +286,38 @@ func inspect(ctx context.Context, opts options, list lister) ([]finding, counts,
 	tally.listed = listing(reg, markers)
 
 	return findings, tally, nil
+}
+
+// moduleOf returns the module path that go.mod under root declares in its
+// one-line form. Anything else is an error: no backing test could be looked up.
+func moduleOf(root string) (string, error) {
+	content, err := readFile(root, "go.mod")
+	if err != nil {
+		return "", fmt.Errorf("cannot read go.mod (or set -module): %w", err)
+	}
+
+	module, declared := "", 0
+
+	for line := range strings.Lines(content) {
+		line, _, _ = strings.Cut(line, "//")
+
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "module" {
+			continue
+		}
+
+		declared++
+
+		if len(fields) == 2 {
+			module = strings.Trim(fields[1], `"`)
+		}
+	}
+
+	if declared != 1 || !modulePath.MatchString(module) {
+		return "", errNoModule
+	}
+
+	return module, nil
 }
 
 // included reports whether a file is the path of one of the cleaned prefixes

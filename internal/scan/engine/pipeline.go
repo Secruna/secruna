@@ -423,16 +423,6 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	if err != nil {
 		return inStep(stepWalk, err)
 	}
-	if opts.Staged {
-		wr = w.Staged(ctx, u, idx, wr)
-	}
-
-	addWalk(res, u.ID, wr)
-
-	files, err := withDiscoveryRows(wr.Files, rowOf)
-	if err != nil {
-		return inStep(stepRows, err)
-	}
 
 	root, err := os.OpenRoot(u.Root)
 	if err != nil {
@@ -442,16 +432,32 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 	defer func() { _ = root.Close() }()
 
 	read := readUnder(root)
+	if opts.Staged {
+		read = workingRegular(root, read)
+		if wr, err = stagedWalk(ctx, w, u, idx, wr, read); err != nil {
+			return inStep(stepWalk, err)
+		}
+	}
+
+	addWalk(res, u.ID, wr)
+
+	files, err := withDiscoveryRows(wr.Files, rowOf)
+	if err != nil {
+		return inStep(stepRows, err)
+	}
+
 	ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "local", Environment: environment(), Tracked: idx.Tracked}
+	var refused refusals
 	if opts.Staged {
 		ui.Mode = "staged"
-		read = readStaged(ctx, w, u, idx, read)
+		read = readStaged(ctx, w, u, idx, read, &refused)
 	}
 	ui.CodeownersFile, ui.Codeowners = codeowners(files)
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: opts.Home, Workspace: u.Root}, parse.TrustEnv{Home: opts.Home}, read, res, parsers)
 	if err != nil {
 		return inStep(stepModel, err)
 	}
+	addRefusals(res, u.ID, wr.Diagnostics, refused.codes)
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
 	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
@@ -492,12 +498,15 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	rows := discover.Table()
 
-	var wr discover.UserResult
-	if opts.User == nil {
-		wr, err = discover.WalkUser(ctx, r, goos, rows)
-	} else {
-		wr, err = discover.WalkUserFS(ctx, opts.User.FS, r, goos, rows)
+	// Links and trust paths are probed on the process file system, so an
+	// injected one records no link and leaves every trust path unknown.
+	links := newLinkFS(r)
+	var fsys discover.UserFS = links
+	if opts.User != nil {
+		fsys = opts.User.FS
 	}
+
+	wr, err := discover.WalkUserFS(ctx, fsys, r, goos, rows)
 	if err != nil {
 		return rules.Unit{}, inStep(stepUserWalk, err)
 	}
@@ -523,10 +532,8 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		return rules.Unit{}, inStep(stepRows, err)
 	}
 
-	// Links and trust paths are probed on the process file system, so an
-	// injected one records no link and leaves every trust path unknown.
 	for _, f := range wr.Files {
-		if opts.User == nil && linkFollowed(r, f.Path) {
+		if links.followed[f.Path] {
 			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
@@ -575,39 +582,101 @@ func addWalk(res *Result, unit string, wr discover.WalkResult) {
 	}
 }
 
-// linkFollowed reports whether the user file at the logical path was reached
-// through a symbolic link below the directory it is located from: the home
-// directory, a relocated root, or (for a system file) its own directory.
-func linkFollowed(r *paths.Resolver, logical string) bool {
-	dirs := []string{r.Home()}
+// addRefusals records the refusals of auxiliary files that the walk of the
+// unit has not already reported for the same file as a candidate.
+func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes map[string]string) {
+	for p, code := range codes {
+		if !slices.ContainsFunc(walk, func(d discover.WalkDiagnostic) bool { return d.Path == p && d.Code == code }) {
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(parse.NewDiagnostic(parse.Code(code), parse.Location{Unit: unit, Path: p}, "")))
+		}
+	}
+}
+
+// linkFS is the process file system of the user unit (discover.UserFS). It
+// follows links and notes, while a file is looked up and opened, whether its
+// path went through one, so the record describes the access itself.
+type linkFS struct {
+	r *paths.Resolver
+	// dirs are the directories a user file is located from: the home
+	// directory and each relocated root.
+	dirs []linkDir
+	// followed holds the logical paths reached through a link.
+	followed map[string]bool
+}
+
+// linkDir is a directory that holds user files and the base below which a
+// link on their path counts. The base of a relocated root is its parent, so
+// that the root itself may be the link; it applies to files of that root only.
+type linkDir struct{ dir, base string }
+
+func newLinkFS(r *paths.Resolver) *linkFS {
+	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, followed: map[string]bool{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
-			dirs = append(dirs, root.Dir, filepath.Dir(root.Dir))
+			l.dirs = append(l.dirs, linkDir{root.Dir, filepath.Dir(root.Dir)})
 		}
 	}
 
-	base, rest := "", ""
+	return l
+}
 
-	for _, d := range dirs {
-		k := r.Logical(d)
-		if tail, ok := strings.CutPrefix(logical, k); ok && (tail == "" || tail[0] == '/') && len(d) > len(base) {
-			base, rest = d, strings.TrimPrefix(tail, "/")
-		}
+func (l *linkFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
 	}
 
-	if base == "" {
-		base, rest = filepath.Dir(filepath.FromSlash(logical)), filepath.Base(logical)
+	defer func() { _ = d.Close() }()
+
+	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+// Lstat reports the link target, as discover.UserFS requires.
+func (l *linkFS) Lstat(name string) (fs.FileInfo, error) {
+	fi, err := os.Stat(name)
+	if err == nil {
+		l.note(name)
+	}
+
+	return fi, err //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (l *linkFS) Open(name string) (io.ReadCloser, error) {
+	f, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	l.note(name)
+
+	return f, nil
+}
+
+// note records name when a link lies below the outermost base it is located
+// from. A file outside all of them (a system file) is judged by its
+// own name only, because a system directory may be a link by design.
+func (l *linkFS) note(name string) {
+	base, rest := filepath.Dir(name), filepath.Base(name)
+
+	for _, d := range l.dirs {
+		if in, err := filepath.Rel(d.dir, name); err != nil || !filepath.IsLocal(in) {
+			continue
+		}
+
+		if rel, err := filepath.Rel(d.base, name); err == nil && len(rel) > len(rest) {
+			base, rest = d.base, rel
+		}
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
-		return false
+		return
 	}
 
-	realFile, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(rest)))
-
-	return err == nil && realFile != filepath.Join(realBase, filepath.FromSlash(rest))
+	if target, err := filepath.EvalSymlinks(name); err == nil && target != filepath.Join(realBase, rest) {
+		l.followed[l.r.Logical(name)] = true
+	}
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
@@ -1052,7 +1121,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		if MissingJobGroup(ev.Hits[i].Node) {
 			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
 		}
-		applyCases(r, ev.Hits[i], ru, &f)
+		// Score applies the cases of a detector hit itself.
 		if d := ev.Hits[i].Detector; d != nil {
 			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
 				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
@@ -1066,6 +1135,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 			continue
 		}
 
+		applyCases(r, ev.Hits[i], ru, &f)
 		out = append(out, Scored{Finding: f, rule: r, group: group})
 	}
 

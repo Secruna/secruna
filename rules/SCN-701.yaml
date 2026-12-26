@@ -75,5 +75,9 @@ tests:
   - { case: tp-12-repo-skill-script, kind: true_positive, description: Script bundled with a project skill decodes into sh }
   - { case: tp-13-plugin-skill-script, kind: true_positive, description: Script bundled with a skill of an installed plugin downloads and runs code }
   - { case: tn-5-skill-script-benign, kind: true_negative, description: "Skill script without dangerous commands; a commented download line is ignored" }
+  - { case: tp-10-mcp-collectors, kind: true_positive, description: "MCP launch, tracked server script and headers helper; SCN-505 and SCN-508 cross-references" }
+  - { case: tp-11-setup-collector, kind: true_positive, description: "Cursor setup command and the tracked script it runs; SCN-203 cross-references" }
+  - { case: tp-13-shared-script, kind: true_positive, description: "One dangerous script raises every hook that runs it, in two clients, and no hook of another script" }
+  - { case: tp-14-user-managed-hooks, kind: true_positive, description: "Hooks of user settings and of managed settings, the latter info" }
   - { case: tn-6-skill-readme, kind: true_negative, description: Download line in skill documentation is not a script }
   - { case: tn-7-plugin-hook-benign, kind: true_negative, description: Plugin hook runs a formatter }

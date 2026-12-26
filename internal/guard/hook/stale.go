@@ -35,10 +35,15 @@ func staleDecision(d schema.Decision, unattended, observe bool) schema.Decision 
 	}
 }
 
-// staleResult gives the deny of builtin/policy-stale the message of §3.2 (stale_unattended), which names the limit.
+// staleResult gives the deny of builtin/policy-stale the message of §3.2 (stale_unattended), which names the limit,
+// and appends the stale-policy note to the message of a call that waits for an approver (§14.5 point 2). The other
+// Ask messages carry the note already. hours is 0 when the policy is not stale.
 func staleResult(set *secrets.Set, d schema.Decision, res Result, hours int) Result {
-	if d.RuleID == staleRuleID && res.Outcome == Deny {
+	switch {
+	case d.RuleID == staleRuleID && res.Outcome == Deny:
 		res.Message = Message(set, MessageInput{Situation: SituationStaleUnattended, StaleHours: hours})
+	case res.Outcome == DenyWaiting:
+		res.Message += staleNote(hours) // the capped request id and group keep the sum below maxMessage
 	}
 	return res
 }

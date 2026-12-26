@@ -43,6 +43,10 @@ type Final struct {
 func Combine(fs []Scored) ([]Final, error) {
 	related := make([][]Related, len(fs))
 	out := make([]Final, len(fs))
+	byRule := map[string][]int{} // positions in fs, ascending
+	for i, f := range fs {
+		byRule[f.Finding.RuleID] = append(byRule[f.Finding.RuleID], i)
+	}
 	for i, f := range fs {
 		out[i] = Final{Finding: f.Finding}
 		if f.rule == nil {
@@ -59,10 +63,11 @@ func Combine(fs []Scored) ([]Final, error) {
 				return nil, fmt.Errorf("%w: rule %s", err, f.rule.ID)
 			}
 			found := false
-			for j, g := range fs {
-				if j == i || g.Finding.RuleID != cw.Rule {
+			for _, j := range byRule[cw.Rule] {
+				if j == i {
 					continue
 				}
+				g := fs[j]
 				if cw.Rule == "SCN-701" && collectingRule(f.Finding.RuleID) {
 					// SCN-701 is tied to the actual executable entry, including
 					// a followed script in another file, never its neighbours.
@@ -97,8 +102,8 @@ func Combine(fs []Scored) ([]Final, error) {
 		if len(mods) > 0 {
 			out[i].Severity = sev
 			out[i].Evidence = maps.Clone(out[i].Evidence)
-			prev, _ := out[i].Evidence["severity_modifiers"].([]Modifier)
-			out[i].Evidence["severity_modifiers"] = append(slices.Clone(prev), mods...)
+			prev, _ := out[i].Evidence[evidenceModifiers].([]Modifier)
+			out[i].Evidence[evidenceModifiers] = append(slices.Clone(prev), mods...)
 		}
 	}
 	linkCommandSources(fs, out, related)

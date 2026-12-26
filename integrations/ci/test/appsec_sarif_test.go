@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/secruna/secruna/internal/cli"
@@ -85,6 +88,33 @@ func appSecFields(data []byte) error {
 		return fmt.Errorf("fixture has no results to assess")
 	}
 	return errors.Join(problems...)
+}
+
+// appSecSchema validates against the complete OASIS schema, which leaves startLine optional.
+func appSecSchema(t *testing.T) func([]byte) error {
+	t.Helper()
+	src, err := jsonschema.UnmarshalJSON(bytes.NewReader(appSecRead(t, "../../../internal/scan/sarif/testdata/sarif-schema-2.1.0.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
+	c := jsonschema.NewCompiler()
+	c.UseLoader(jsonschema.SchemeURLLoader{}) // No scheme is registered, so nothing is fetched.
+	c.AssertFormat()
+	if err := c.AddResource(id, src); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := c.Compile(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(data []byte) error {
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		return compiled.Validate(doc)
+	}
 }
 
 func TestAppSecSARIF(t *testing.T) {
@@ -154,7 +184,15 @@ func TestAppSecSARIF(t *testing.T) {
 		if err := appSecFields(data); err == nil || err.Error() != want {
 			t.Fatalf("expected only the known position gap %q; got %v", want, err)
 		}
-		t.Logf("fresh corpus: %d findings checked; rejected only for %s", len(scan.Findings), want)
+		validate := appSecSchema(t)
+		if err := validate(data); err != nil {
+			t.Fatalf("fresh corpus output does not validate against the SARIF schema: %v", err)
+		}
+		broken := bytes.Replace(data, []byte(`"version": "2.1.0"`), []byte(`"version": "2.0.0"`), 1)
+		if bytes.Equal(broken, data) || validate(broken) == nil {
+			t.Fatal("schema check accepted a planted defect")
+		}
+		t.Logf("fresh corpus: %d findings checked; schema-valid and rejected only for %s", len(scan.Findings), want)
 	})
 	for _, field := range []string{"startLine", "ruleId", "uri", "parent", "encoded parent", "nested parent", "name", "message", "locations", "runs"} {
 		t.Run("reject "+field, func(t *testing.T) {
@@ -260,14 +298,26 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 			}
 			t.Setenv("HOME", t.TempDir())
 			t.Chdir(t.TempDir())
+			scanArgs := append(strings.Fields(command[1])[2:], appSecRepo(t, "app"))
+			if code := cli.Run(t.Context(), append([]string{"scan", "--deterministic", "--today", "2026-12-01"}, scanArgs...), io.Discard, io.Discard, cli.Build{Version: "0.1.0"}); code == cli.ExitOK || code == cli.ExitFindings {
+				t.Fatalf("scan without the report directory: exit %d; the mkdir instruction is obsolete", code)
+			}
+			if !strings.Contains(doc, "`mkdir -p secruna-reports`") {
+				t.Error("missing the command that creates the report directory")
+			}
 			if err := os.MkdirAll("secruna-reports", 0o750); err != nil {
 				t.Fatal(err)
 			}
-			appSecScan(t, append(strings.Fields(command[1])[2:], appSecRepo(t, "app"))...)
+			appSecScan(t, scanArgs...)
 			data := appSecRead(t, "secruna-reports/scan.sarif")
 			var scanLog sarif.Log
 			if err := json.Unmarshal(data, &scanLog); err != nil || len(scanLog.Runs) != 1 || len(scanLog.Runs[0].Results) == 0 {
 				t.Fatalf("placement command did not produce findings: %v", err)
+			}
+			appSecScan(t, "--output", "sarif", "--sarif-split", "split", appSecRepo(t, "app"), appSecRepo(t, "tool"))
+			splits, err := filepath.Glob("split/*.sarif")
+			if err != nil || len(splits) != 2 {
+				t.Fatalf("split files = %d, err = %v", len(splits), err)
 			}
 			blocks := regexp.MustCompile("(?ms)^```(yaml|groovy)\n(.*?)^```$").FindAllStringSubmatch(doc, -1)
 			if len(blocks) != 3 {
@@ -292,6 +342,9 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 						script, _ = at(steps[0], "run").(string)
 						if product == "cortex-cloud" && at(steps[0], "env", "BRANCH") != "${{ github.head_ref || github.ref_name }}" {
 							t.Error("branch must follow the scanned pull request or branch")
+						}
+						if at(steps[0], "if") != "${{ !cancelled() }}" {
+							t.Error("the upload must also run after a scan with findings")
 						}
 						for _, key := range credentials {
 							if at(steps[0], "env", key) != "${{ secrets."+key+" }}" {
@@ -325,7 +378,21 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 				if !strings.HasPrefix(strings.TrimPrefix(script, "\n"), "set +x\n") {
 					t.Error("disable tracing before expanding credentials")
 				}
-				appSecUpload(t, product, script, i)
+				appSecUpload(t, product, script, i, "secruna-reports/scan.sarif")
+				for _, split := range splits {
+					// Apply the documented substitution for one file of a split report.
+					file := filepath.ToSlash(split)
+					edited := strings.ReplaceAll(script, "secruna-reports/scan.sarif", file)
+					edited = strings.ReplaceAll(edited, "fileName=scan.sarif", "fileName="+path.Base(file))
+					appSecUpload(t, product, edited, i, file)
+				}
+				if i == 1 {
+					capture := regexp.MustCompile(`(?m)^(secruna scan --output sarif=\S+ \|\| scan_status=\$\?)$`).FindStringSubmatch(doc)
+					if len(capture) != 2 {
+						t.Fatal("missing the GitLab command that keeps the scan's exit status")
+					}
+					appSecScanStatus(t, capture[1]+"\n"+script)
+				}
 				if !bytes.Equal(data, appSecRead(t, "secruna-reports/scan.sarif")) {
 					t.Fatal("upload changed the scan report")
 				}
@@ -335,7 +402,7 @@ func TestAppSecSARIFRecipes(t *testing.T) {
 	}
 }
 
-func appSecUpload(t *testing.T, product, script string, system int) {
+func appSecUpload(t *testing.T, product, script string, system int, report string) {
 	t.Helper()
 	// Windows has no /bin/sh; its CI image provides sh on PATH.
 	shell, err := exec.LookPath("sh")
@@ -347,9 +414,9 @@ func appSecUpload(t *testing.T, product, script string, system int) {
 	headers := "x-redlock-auth: {{secret:token:2}}\n"
 	if product == "cortex-cloud" {
 		headers = "x-crtx-auth-id: {{secret:id:1}}\nAuthorization: {{secret:token:1}}\n"
-		want = append(want, "--header", "@-", "--header", "Content-Type: application/json", "--data-binary", "@secruna-reports/scan.sarif", "--url-query", "repository_id=acme/repo", "--url-query", "branch=feature/a b", "--url", "https://example.com/collector")
+		want = append(want, "--header", "@-", "--header", "Content-Type: application/json", "--data-binary", "@"+report, "--url-query", "repository_id=acme/repo", "--url-query", "branch=feature/a b", "--url", "https://example.com/collector")
 	} else {
-		want = append(want, "--header", "@-", "--form", "file=@secruna-reports/scan.sarif", "--form-string", "repositoryId=acme/repo", "--form-string", "fileName=scan.sarif", "--url", "https://example.com/collector/code/api/v2/uploads/uploadSarifFile")
+		want = append(want, "--header", "@-", "--form", "file=@"+report, "--form-string", "repositoryId=acme/repo", "--form-string", "fileName="+path.Base(report), "--url", "https://example.com/collector/code/api/v2/uploads/uploadSarifFile")
 	}
 	for _, branchKind := range []string{"branch", "pull request", "missing"} {
 		branchEnv := []string{"BRANCH=feature/a b"}
@@ -372,9 +439,9 @@ func appSecUpload(t *testing.T, product, script string, system int) {
 		}
 		for _, status := range []string{"200", "204", "302", "400", "500", "000"} {
 			dir := t.TempDir()
-			appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n[ -s secruna-reports/scan.sarif ] || exit 26\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done > \"$HEADERS\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
+			appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n[ -s \"$REPORT\" ] || exit 26\nprintf '%s\\n' \"$@\" >> \"$CAPTURE\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done > \"$HEADERS\"\nprintf '%s' \"$STATUS\"\ncase $STATUS in 400|500) exit 22;; 000) exit 7;; esac\n", 0o700)
 			cmd := exec.CommandContext(t.Context(), shell, "-eux", "-c", script)
-			cmd.Env = append(append(append([]string{}, env...), branchEnv...), "PATH="+dir, "CAPTURE="+dir+"/args", "HEADERS="+dir+"/headers", "STATUS="+status)
+			cmd.Env = append(append(append([]string{}, env...), branchEnv...), "PATH="+dir, "CAPTURE="+dir+"/args", "HEADERS="+dir+"/headers", "STATUS="+status, "REPORT="+report)
 			out, err := cmd.CombinedOutput()
 			if product == "cortex-cloud" && branchKind == "missing" {
 				if err == nil {
@@ -395,6 +462,29 @@ func appSecUpload(t *testing.T, product, script string, system int) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("upload arguments differ: got %q; want %q", got, want)
 			}
+		}
+	}
+}
+
+// appSecScanStatus runs the GitLab scan entry and the fragment in one shell, as a job script does.
+func appSecScanStatus(t *testing.T, script string) {
+	t.Helper()
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("the snippets need a POSIX shell: %v", err)
+	}
+	for _, want := range []int{0, 1, 2} {
+		dir := t.TempDir()
+		appSecWrite(t, filepath.Join(dir, "secruna"), fmt.Sprintf("#!/bin/sh\nexit %d\n", want), 0o700)
+		appSecWrite(t, filepath.Join(dir, "curl"), "#!/bin/sh\n: > \"$CAPTURE\"\nprintf 200\n", 0o700)
+		cmd := exec.CommandContext(t.Context(), shell, "-e", "-c", script)
+		cmd.Env = []string{"PATH=" + dir, "CAPTURE=" + dir + "/called", "API_URL=https://example.com", "REPOSITORY_ID=acme/repo", "CI_COMMIT_BRANCH=main", "CORTEX_TOKEN_ID={{secret:id:1}}", "CORTEX_TOKEN={{secret:token:1}}", "PRISMA_TOKEN={{secret:token:2}}"}
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+			t.Fatalf("scan exit %d: job script ended with %v, output %q", want, err, out)
+		}
+		if _, err := os.Stat(dir + "/called"); err != nil {
+			t.Fatalf("scan exit %d: no upload request", want)
 		}
 	}
 }

@@ -39,8 +39,11 @@ type Parsed struct {
 //
 // Not represented: the let and time keywords are no segment (the walk visits
 // their operands, so a substitution in a let expression and the timed command
-// are segments), an append assignment NAME+=value has no append flag, and
-// $'…' text is not decoded.
+// are segments), an append assignment NAME+=value has no append flag, and an
+// array value NAME=(…) is kept as source text. $'…' text is decoded except in
+// the program word and where it holds an escape that shells or locales read
+// differently (\c, NUL, a byte or character above 0x7f); it then keeps its
+// source text.
 type Segment struct {
 	// Program is the first word after quote removal; ProgramNone when the
 	// segment has no command word. A word with an expansion keeps the source
@@ -62,9 +65,10 @@ type Segment struct {
 	Depth int
 }
 
-// Assign is one environment assignment NAME=value.
+// Assign is one assignment NAME=value or NAME[index]=value.
 type Assign struct {
 	Name  string
+	Index string // source text of the array index; empty without one
 	Value string
 }
 

@@ -220,6 +220,9 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 					// value is checked against the last key word too.
 					next = s
 				}
+				if !ok && p.ID == "jwt" {
+					next = s + strings.IndexByte(text[s:e], '.') // the header may be the next segment
+				}
 			}
 			if next <= pos {
 				next = pos + 1
@@ -413,6 +416,12 @@ func (t *table) filter(name string) (filter, error) {
 		return jwtHeader, nil
 	case "not_reference":
 		return t.notReference, nil
+	case "after_marker":
+		return t.afterMarker, nil
+	case "not_key_of_marker":
+		return func(text string, s, e int) (int, int, bool) {
+			return s, e, !strings.HasSuffix(text[s:e], "=") || !t.isMarker(text[e:])
+		}, nil
 	case "not_plain_identifier":
 		return func(text string, s, e int) (int, int, bool) { return s, e, !isPlainIdentifier(text[s:e]) }, nil
 	case "not_uuid":
@@ -421,7 +430,7 @@ func (t *table) filter(name string) (filter, error) {
 		return hexDigestNeedsAssignment, nil
 	case "not_hex_digest":
 		return func(text string, s, e int) (int, int, bool) { return s, e, !isHexDigest(text[s:e]) }, nil
-	case "not_digest_position":
+	case digestPositionFilter:
 		return notDigestPosition, nil
 	case "entropy_min":
 		bits, err := strconv.ParseFloat(arg, 64)
@@ -493,6 +502,29 @@ func (t *table) notReference(text string, s, e int) (int, int, bool) {
 		}
 	}
 	return s, e, !t.isReference(v)
+}
+
+// afterMarker corrects a URL password whose separator is the colon inside a
+// log-form redaction marker: https://u[REDACTED:jwt]@h has only a user name.
+// It narrows the span to the text after the first colon outside a marker and
+// rejects it when there is none. Only a complete marker of a pattern of the
+// table counts; anything else stays a password.
+func (t *table) afterMarker(text string, s, e int) (int, int, bool) {
+	const open = "[REDACTED:"
+	for pos := s; strings.HasSuffix(text[:pos], open); {
+		id, _, closed := strings.Cut(text[pos:e], "]")
+		if !closed || !slices.ContainsFunc(t.patterns, func(p compiledPattern) bool { return p.ID == id }) {
+			break
+		}
+		pos += len(id) + 1
+		colon := strings.IndexByte(text[pos:e], ':')
+		if colon < 0 {
+			return 0, 0, false
+		}
+		pos += colon + 1
+		s = pos
+	}
+	return s, e, true
 }
 
 // hexDigestNeedsAssignment rejects a hexadecimal span of exactly 32, 40, 64 or

@@ -509,7 +509,7 @@ func TestManagedDoctorCommandWiring(t *testing.T) {
 				o.Emit = nil
 				return o
 			}
-			cmd := newGuardDoctorUsing(ctx, &out, &errOut, Build{}, &code, options)
+			cmd := newGuardDoctorUsing(ctx, &out, &errOut, Build{}, &code, options, deviceTimer)
 			cmd.SetArgs(nil)
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)

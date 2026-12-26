@@ -1,0 +1,2 @@
+description: "An entry whose value or text cannot be read is not assessed, never no finding"
+expected_not_assessed: ["SCN-402 .vscode/settings.json: input_unparsed"]

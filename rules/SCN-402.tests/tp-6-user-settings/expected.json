@@ -1,0 +1,4 @@
+[
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "unit": "user", "scope": "user", "location": {"path": "~/.config/Code/User/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "*"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "unit": "user", "scope": "user", "location": {"path": "~/.config/Code/User/settings.json", "key": "/chat.agent.sandbox.enabled"}, "evidence": {"category": "sandbox", "key": "chat.agent.sandbox.enabled", "value": false}}
+]

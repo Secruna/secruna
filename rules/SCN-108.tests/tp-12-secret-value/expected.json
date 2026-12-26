@@ -1,0 +1,8 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "location": { "path": ".claude/agents/acme.md" },
+    "evidence": { "key": "hooks", "kind": "agent" }
+  }
+]

@@ -39,12 +39,12 @@ the report; the user scope is one more unit.
 | Flag | Meaning |
 |---|---|
 | `--scope repo\|user\|all` | What to scan: repository content (default), the user's and machine's agent configuration, or both |
-| `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3) |
+| `--max-depth N` | How deep to look for git work trees under a path, 0 to 10 (default 3); 0 does not search |
 | `--staged` | Scan the staged bytes of the git index; repository scope only ([pre-commit](pre-commit.md)) |
-| `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json`, `sarif` or `html`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
+| `--output FMT[=FILE]` | Repeatable. `table`, `md`, `json`, `sarif`, `codequality`, `junit` or `html`; without `=FILE` to standard output (at most one). Default: `table` on a terminal, `md` otherwise |
 | `--format FMT` | The format of standard output: `table`, `md` or `json` |
 | `--fail-on LEVEL` | Exit 1 when a finding is at or above `critical`, `high` (default), `medium` or `low`; `none` never exits 1 for findings |
-| `--min-severity LEVEL` | Hide findings below this level (default `low`) |
+| `--min-severity LEVEL` | Hide findings below `critical`, `high`, `medium`, `low` (default) or `info` |
 | `--verbose` | Show `info` findings |
 | `--rule ID`, `--skip-rule ID` | Repeatable. Run only, or do not run, the rules matching an id or glob such as `SCN-6*` |
 | `--experimental` | Also run rules whose status is experimental |
@@ -63,7 +63,8 @@ the report; the user scope is one more unit.
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
 | `--sarif-split DIR` | With SARIF output: write one file per unit into `DIR`, named after the unit id with `/` (and the `:` of `user:LABEL`) replaced by `_` |
-| `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed; the GitHub Action sets it |
+| `--config-changed PATH` | Repeatable. Report SCN-710 for a scan configuration that a pull request changed, for a CI system that lists the changed files itself |
+| `--pr-base-dir DIR` | For a pull request in CI: take the scan configuration, its suppressions and the baseline from the base-commit copies in `DIR` instead of the checked-out files, run no custom rules, and report SCN-710 for each scan configuration, baseline or custom rule file that differs from its copy. The helper `secruna-pr-base` writes `DIR` ([pull-request base extraction](../../integrations/ci/README.md#pull-request-base-extraction)); the GitHub Action uses it. Not with `--config`, `--baseline`, `--detect-versions` or `--scope user` |
 | `--quiet` | No warnings on standard error |
 | `--no-color` | No colour in the table |
 
@@ -77,16 +78,23 @@ metadata, relative locations and diagnostic codes. See the [automatic-upload rel
 
 A device is enrolled when `$SECRUNA_HOME/control/device.json` exists. On a device that is not enrolled,
 `secruna scan` behaves as before: it contacts no host and uploads nothing, and `--upload` or
-`--upload-required` is refused with exit 2 before the scan. The `secruna scan` row of the
-[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases.
+`--upload-required` without `--workload-identity` is refused with exit 2 before the scan. The `secruna scan` row of the
+[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases,
+except an upload with `--workload-identity`, which contacts Control from a machine that is not enrolled.
 
 - `--upload`: default false; explicitly request upload even when the stored preference is off.
 - `--no-upload`: default false; suppress upload for this run. Combining it with `--upload` or
   `--upload-required` is a usage error (exit 2).
 - `--upload-required`: default false; implies explicit upload and makes upload failure exit 3.
   An ordinary automatic upload or `--upload` failure leaves the scan's exit code unchanged and prints a warning.
+- `--workload-identity github|gitlab|auto|token`: for a CI job on a machine that is not enrolled; requires
+  `--upload` or `--upload-required`. After the scan the job enrols with its CI identity and uploads the result
+  ([Upload scan results from CI](ci-upload.md)).
+- `--control-url URL`: default `https://app.secruna.com`; the Control HTTPS origin for `--workload-identity`.
+- `--workload-token-env NAME`: default `SECRUNA_ID_TOKEN`; the environment variable that holds the GitLab job
+  token. This flag and `--control-url` exit 2 without `--workload-identity`.
 
-Both explicit-upload flags require enrolment; otherwise they exit 2 before scanning. `--staged` (default false)
+Both explicit-upload flags require enrolment or `--workload-identity`; otherwise they exit 2 before scanning. `--staged` (default false)
 suppresses automatic upload, but an explicit-upload flag overrides it. Scans through `secruna mcp serve` do not
 upload. A failed local output write prevents the subsequent upload step.
 
@@ -123,8 +131,8 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   `off` stays in `config.yaml` but is ignored with a warning, and applies again when the organisation returns to
   `user_choice`. `secruna scan --staged` sends nothing, as before. `secruna status` shows
   `enforced by your organisation`.
-- Guard required: `secruna guard remove` (user and project scope) and `secruna guard pause` exit 2 with
-  `Guard is required by your organisation <org>` and change no file; `secruna guard pause --end` still works.
+- Guard required: `secruna guard pause` exits 2 with `Guard is required by your organisation <org>` and changes
+  no file; `secruna guard pause --end` still works. This build does not yet offer `secruna guard remove`.
   The login wizard installs Guard for every detected client without asking only on a device that already holds
   a verified membership. On a first enrolment the membership arrives with the first `secruna sync`, after the
   wizard, so the wizard asks as usual and the requirement applies from that sync on.
@@ -132,7 +140,7 @@ that fails verification at `secruna sync` is not stored, so the last verified se
   replaced, the other copy, checked again, keeps the last verified settings in force.
 - If neither copy can be verified, no setting is taken from them, and neither enforcement nor an opt-out is
   assumed: `secruna scan` (without `--upload`) writes its outputs, sends nothing and exits 2;
-  `secruna guard remove` and `secruna guard pause` exit 2; `secruna config` and `secruna status` exit 3, until
+  `secruna guard pause` exits 2; `secruna config` and `secruna status` exit 3, until
   `secruna sync` has fetched a membership that verifies. Meanwhile the device-state report that `secruna sync`
   sends to Control leaves the upload setting out (not assessed).
 
@@ -165,6 +173,15 @@ uploads under `lock_settings`, and `status` then shows `off (your setting)`. Una
 `not assessed`; when another state file or `config.yaml` cannot be read, `status` exits 3 and names what was not
 assessed. On a device that is not enrolled it prints `not enrolled`.
 
+The upload setting is reported as follows:
+
+| Source | Mode in JSON | Table output |
+|---|---|---|
+| `default` | `on` | `on (default)` |
+| `user` | `on` | `on (your setting)` |
+| `user` | `off` | `off (your setting)` |
+| `organisation` | `enforced` | `enforced by your organisation` |
+
 The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
 (`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;
 use the message on standard error and `secruna status` for the upload outcome. The upload projection has
@@ -179,6 +196,8 @@ and destinations.
 | `md` | A pull request, a job summary, a file | Summary, coverage by OWASP Agentic Top 10 category, inventory of clients and MCP servers, findings, suppressed findings, not-assessed rules, limits |
 | `json` | Programs | The result `secruna.scan/v1`; the schema is in `schemas/` |
 | `sarif` | GitHub code scanning and other SARIF readers | SARIF 2.1.0 |
+| `codequality` | GitLab Code Quality | A JSON array with one entry per finding |
+| `junit` | CI test reports | JUnit XML: one test case per unit and rule; its failures follow `--fail-on` |
 | `html` | A browser, and its print view | One self-contained page: summary, findings per unit, OWASP grid, not assessed, limits ([HTML report](html-report.md)). Also `secruna report --format html` |
 
 Several outputs can be written in one run:
@@ -306,7 +325,8 @@ The following parts of Scan v0.2 exist in the source code, but `secruna scan` do
   permissions and the list of rules that cannot run in this mode (`unsupported_in_mode`).
 - MCP introspection: contacting configured MCP servers for their tool lists; the header rule is in
   [MCP introspection: configuration headers](introspection.md).
-- The lock file `secruna.lock` and its verification.
+- The lock file `secruna.lock` and its verification. The [page of SCN-513](rules/SCN-513.md) names options and a
+  command for it that the binary does not have.
 - `--emit-policy`: writing a starter Guard policy from a scan.
 - The CI rule families SCN-621 to SCN-659 for GitLab CI, Azure Pipelines, Bitbucket Pipelines and CircleCI: the
   scan engine does not read these pipeline files yet, and `--experimental` does not run them

@@ -12,10 +12,11 @@
 // Redact(value). A caller that holds a key name redacts the keyed form
 // Redact(keyName + "=" + value), which replaces every span of
 // Detect(value, keyName), or replaces the whole value (TestKeyedRedaction,
-// FuzzDetectRedact). Detect returns the pattern family and the byte span of each secret, never
-// the value. Patterns of the redact profile are replaced but never reported.
-// When the table does not compile, Detect reports the whole value and Redact
-// replaces the whole text.
+// FuzzDetectRedact). Detect returns the pattern family and the byte span of
+// each secret, never the value. Patterns of the redact profile are replaced
+// but never reported. When the table does not compile, Detect reports the
+// whole value and Redact replaces the whole text (TestInvalidTableFailsClosed,
+// TestRedactInvalidTableFailsClosed).
 //
 // A Set (Default, NewSet) adds the custom patterns, switches and fingerprint
 // allow-list of guard-classification §8.5; Set.Detect, Set.Redact,
@@ -50,7 +51,10 @@
 //   - S1 (the redactor covered three of the five detection rules, so a
 //     detected assignment or PEM header was returned unchanged): every
 //     pattern's detected span is replaced, proved by TestDetectedNeverSurvives,
-//     TestRedactProperty, TestConformance and FuzzDetectRedact.
+//     TestRedactProperty and FuzzDetectRedact; the password assignment and
+//     the PEM header of the earlier classifier's vectors (SR-07, SR-08 of
+//     testdata/conformance/secrets.jsonl) redact to their exact output in
+//     TestSecretsConformance.
 //   - S2 (a temporary cloud key id, a prefixed project token, a Bearer header
 //     and URL userinfo were not detected): proved by the vectors SN-01 to
 //     SN-04 in TestConformance and by TestDetect.
@@ -59,9 +63,15 @@
 //     vectors SN-05 to SN-15 in TestConformance, by TestRedactCommitIDUnchanged
 //     and by TestIsPlainIdentifier.
 //
-// The conformance vectors live in testdata/conformance/secrets/vectors.jsonl as
-// parts that the test joins, so that the repository holds no contiguous
-// credential-shaped literal.
+// The SN vectors of the earlier classifier live in
+// testdata/conformance/secrets/vectors.jsonl (id, name, parts, current,
+// required), which TestConformance checks in both redaction forms.
+// SN-01 to SN-13 are also in testdata/conformance/secrets/shapes.jsonl with
+// the expected pattern families, and TestShapesAgreeWithVectors keeps the two
+// in agreement. The other imported vectors (SK, SR, SI) live in
+// testdata/conformance/secrets.jsonl. Every value is stored as parts that the
+// test joins, so that the repository holds no contiguous credential-shaped
+// literal (TestNoJoinedVectorValueInTree).
 //
 // Design notes (private): guard-classification §8, §11.
 package secrets

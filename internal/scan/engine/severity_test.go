@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -288,6 +290,14 @@ func TestScoreFailsClosed(t *testing.T) {
 			r.Severity.Cases = []rules.SeverityCase{sevCase("up", "critical", "", "")}
 			in.When = nil
 		}},
+		// The engine writes severity_modifiers; a field of the rule or of a
+		// detector with that name must not be overwritten silently.
+		{"rule declares severity_modifiers", func(r *rules.Rule, _ *Input) {
+			r.Report.Evidence = map[string]rules.Evidence{"severity_modifiers": {From: "path:/name"}}
+		}},
+		{"evidence holds severity_modifiers", func(_ *rules.Rule, in *Input) {
+			in.Finding.Evidence["severity_modifiers"] = "own value"
+		}},
 	}
 	for _, c := range bad {
 		t.Run(c.name, func(t *testing.T) {
@@ -477,6 +487,27 @@ func TestCombinedRaiseAndGroups(t *testing.T) {
 		ra := rule("SCN-001", "low", cw)
 		if _, err := Combine([]Scored{scored(t, Input{Finding: testFinding(ra, "1", "project", nil), Rule: ra})}); !errors.Is(err, ErrSeverity) {
 			t.Errorf("Combine with entry %+v: error %v; want ErrSeverity", cw, err)
+		}
+	}
+}
+
+// TestCombinedWithinCheckedAtLoad: the loader accepts exactly the groups that
+// Combine knows, so an unknown within is refused when the rule is loaded and
+// not only when a finding of the rule exists.
+func TestCombinedWithinCheckedAtLoad(t *testing.T) {
+	data, err := os.ReadFile("../rules/testdata/examples/SCN-506.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = "within: server"
+	if strings.Count(string(data), old) != 1 {
+		t.Fatalf("SCN-506.yaml does not hold %q once", old)
+	}
+	for _, w := range append(withins(), "galaxy", `""`) {
+		_, loadErr := rules.Parse([]byte(strings.Replace(string(data), old, "within: "+w, 1)))
+		_, keyErr := groupKey(Scored{}, w)
+		if want := slices.Contains(withins(), w); (loadErr == nil) != want || (keyErr == nil) != want {
+			t.Errorf("within %s: load error %v, group error %v; want accepted = %v", w, loadErr, keyErr, want)
 		}
 	}
 }

@@ -190,6 +190,25 @@ func (sp *stepProducer) expandComposite(dir string, call *YAMLValue) ([]*YAMLVal
 	return out, file, model.NewBool(true, model.Loc{})
 }
 
+// isActionFile reports whether file is an action definition by its name. A
+// file with that name in the workflow directory is a workflow.
+func isActionFile(file string) bool {
+	base := path.Base(file)
+	return (base == "action.yml" || base == "action.yaml") && path.Dir(file) != ".github/workflows"
+}
+
+// isAction reports whether root has the runs of an action that
+// expandComposite can read: a using, and for a composite a list of steps.
+func isAction(root *YAMLValue) bool {
+	runs := yamlMember(root, "runs")
+	using := yamlMember(runs, "using")
+	if using == nil || using.Kind != YAMLString {
+		return false
+	}
+	steps := yamlMember(runs, "steps")
+	return !strings.EqualFold(using.Text, "composite") || (steps != nil && steps.Kind == YAMLSeq)
+}
+
 // withEnv returns the step st with the variables of outer added to its env,
 // which wins for a name in both. An env that is not a mapping stands for
 // both: the result is Unknown.
@@ -461,11 +480,12 @@ func reusableTrigger(root *YAMLValue) *YAMLValue {
 // and secrets bound, and its positions moved to the caller's uses; its steps
 // carry the env of its workflow and job, which are no nodes of the caller.
 // Composite actions in it are expanded; a job that calls another workflow is
-// not followed. known is false when the workflow cannot be read.
-func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, bool) {
+// not followed. It also returns the bound workflow; nil, and known false,
+// when the workflow cannot be read.
+func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, *YAMLValue, bool) {
 	p, ok := localPath(uses.Text)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	called := sp.readYAML(p)
 	if !called.found {
@@ -473,7 +493,7 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 	}
 	jobs := yamlMember(called.root, "jobs")
 	if jobs == nil || jobs.Kind != YAMLMap {
-		return nil, false
+		return nil, nil, false
 	}
 	b := &inputBinder{vals: map[string]string{}, conds: map[*YAMLValue]bool{}, at: uses.Pos, used: &sp.bound}
 	b.inputs(contextInputs, yamlMember(reusableTrigger(called.root), "inputs"), yamlMember(job, "with"))
@@ -484,7 +504,7 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 	}
 	root := b.bind(called.root)
 	if sp.bound > maxBoundBytes {
-		return nil, false
+		return nil, nil, false
 	}
 	var out []stepGroup
 	known, base := true, 0
@@ -507,7 +527,7 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 		}
 		out = append(out, stepGroup{root: root, job: m.Value, ifs: append(slices.Clone(ifs), yamlMember(m.Value, "if")), entries: entries, perms: perms})
 	}
-	return out, known
+	return out, root, known
 }
 
 // calledPermissions are the effective permissions of a job of a called

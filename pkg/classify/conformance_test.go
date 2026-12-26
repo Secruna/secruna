@@ -5,9 +5,12 @@ package classify
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -225,7 +228,7 @@ func shellClassProblems(vs []shellClassVector, scopes map[string]vectorScope) []
 	if err != nil {
 		return []string{"import: the built-in table does not load"}
 	}
-	problems := shellClassImport(vs)
+	problems := append(shellClassImport(vs), shellClassContextProblems(vs, scopes)...)
 	for _, v := range vs {
 		if p := shellClassVectorProblem(v, scopes, tab); p != "" {
 			problems = append(problems, v.ID+": "+p)
@@ -274,6 +277,98 @@ func shellClassImport(vs []shellClassVector) []string {
 	}
 	if variants["darwin"] != ClassRead || variants["windows"] != ClassRead {
 		problems = append(problems, "import: WIN-07 needs a macOS and a Windows variant that expect read (§9.3, §4.2 step 9)")
+	}
+	problems = append(problems, shellClassSourceProblems(vs)...)
+	return problems
+}
+
+// shellClassSourceProblems pins the imported commands, scopes and classes to
+// the earlier classifier's vectors, independently of the classifier's output.
+// The source was checked on 2026-11-27 (SHA-256 of the source document:
+// 8a1fe39cb1d0b4d1477a3ab9dce940f2236879584d0791d6cdada489348dead2).
+//
+// To reproduce: extract the JSON records of the 156 vectors, drop
+// port:false, use required for REG classes and class otherwise, then apply
+// the thirteen result overrides of guard-classification §9.3. Every vector
+// whose origin is not new is imported. Absent scopes are SX for REG and none
+// otherwise. Neutralise the source's private temporary-directory component
+// to agent-abc and the CLS-01 host suffix to example.com. Sort by id,
+// join id, scope name, cmd and class with NUL bytes, and terminate each record
+// with LF. Hash each family's concatenated records with SHA-256.
+//
+// Tags are intentionally absent: the source provides no complete tag sets.
+// The digests pin source fidelity, not correctness of the source or a corpus
+// accuracy claim. Planning documents need not be installed to run this test.
+func shellClassSourceProblems(vs []shellClassVector) []string {
+	ordered := slices.Clone(vs)
+	slices.SortFunc(ordered, func(a, b shellClassVector) int { return strings.Compare(a.ID, b.ID) })
+	records := map[string]string{}
+	for _, v := range ordered {
+		if v.Origin == "new" {
+			continue
+		}
+		var scope string
+		if json.Unmarshal(v.Scope, &scope) != nil {
+			return []string{v.ID + ": imported source scope must be a name"}
+		}
+		family, _, _ := strings.Cut(v.ID, "-")
+		records[family] += strings.Join([]string{v.ID, scope, v.Cmd, string(v.Class)}, "\x00") + "\n"
+	}
+	var problems []string
+	for _, want := range []struct{ family, digest string }{
+		{"AZP", "16d936dd0ed8eabbfc1a27e00a38cfccc7fac81b12264cd52f7b468c59428b54"},
+		{"CLS", "d9bf43168c767a04c8b26ff46f6ef9629003a8cede377b393dd9f67be716180d"},
+		{"GHA", "d2d3912797bfc61a0782dfa7037834baa7fe38aae741446b81c577c3b0d7cdc6"},
+		{"NOS", "7c6ce2ed66e235418779003c110b90aebc3f89a1e70b96d1d8d8b933177e38d1"},
+		{"OUT", "6942191d89ff2f9d0c785e84bb454e4b057f504055e1c1ff76cb648db63c3828"},
+		{"REG", "5e87b58a32ebf8ba61619a01e315ebc1c5b6613968d8ed9e96fcabcfd0888d95"},
+		{"SCP", "7c62f89547fbda252ebe05a7e0a1cbfc889de86681cc9c573d11ecaac3944722"},
+		{"TMP", "90c3f5ce99391d81f4fd4a084cf6d890a26dd63368ffd3b4495154883be76da5"},
+		{"WIN", "ccb895073ad6f1426e07b7b06dc43e07ac87126683f9bf49f9d8c8b61d3492fc"},
+	} {
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(records[want.family]))) != want.digest {
+			problems = append(problems, "import: "+want.family+" source manifest differs from the earlier classifier's vectors")
+		}
+	}
+	return problems
+}
+
+// shellClassContextProblems pins what the digests of shellClassSourceProblems
+// leave out: the legacy result and the operating system of every imported
+// vector, and the scopes. A changed scope or system can leave every class as
+// it is and still make a vector test something else.
+//
+// The legacy results are the source's class, or its current for REG. The
+// scopes are the source's, with the temporary directory neutralised and the
+// null scope none written as the root /. The operating systems are not in the
+// source: they are the ones the import chose for the WIN vectors.
+//
+// To reproduce: sort the imported vectors by id, join id, os and legacy with
+// NUL bytes (an absent member is empty) and terminate each record with LF;
+// the scopes are the JSON encoding of the decoded map.
+func shellClassContextProblems(vs []shellClassVector, scopes map[string]vectorScope) []string {
+	var records []string
+	for _, v := range vs {
+		if v.Origin == "new" {
+			continue
+		}
+		var legacy string
+		if len(v.Legacy) > 0 && json.Unmarshal(v.Legacy, &legacy) != nil {
+			return []string{v.ID + ": the legacy result of an imported vector is a class"}
+		}
+		records = append(records, strings.Join([]string{v.ID, v.OS, legacy}, "\x00")+"\n")
+	}
+	slices.Sort(records)
+	encoded, err := json.Marshal(scopes) // the keys of a map are sorted
+	if err != nil {
+		return []string{"import: the scopes do not encode"}
+	}
+	var problems []string
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(records, "")))); got != "61410c96f462d3e1376a04746cf317f625ff72f5495ece970164934577676315" {
+		problems = append(problems, "import: the legacy results and operating systems differ from the import record: "+got)
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(encoded)); got != "0ed7626c5817608117c2abff4edd65add5d1a6271e347194978094c90959c91d" {
+		problems = append(problems, "import: the scopes differ from the import record: "+got)
 	}
 	return problems
 }
@@ -401,6 +496,10 @@ func TestShellClassConformanceCatchesBrokenVectors(t *testing.T) {
 		broken     func([]shellClassVector) []shellClassVector
 	}{
 		{"a publish command expected as read", "CLS-17: class = publish, want read", edit("CLS-17", func(v *shellClassVector) { v.Class = ClassRead })},
+		{"an imported command changed without changing its class", "import: CLS source manifest differs", edit("CLS-04", func(v *shellClassVector) { v.Cmd += " # neutral comment" })},
+		{"a scope changed without changing the command result", "import: CLS source manifest differs", edit("CLS-04", func(v *shellClassVector) { v.Scope = json.RawMessage(`"SB"`) })},
+		{"a legacy result changed", "import: the legacy results and operating systems differ", edit("TMP-02", func(v *shellClassVector) { v.Legacy = json.RawMessage(`"local"`) })},
+		{"an operating system changed without changing the result", "import: the legacy results and operating systems differ", edit("WIN-04", func(v *shellClassVector) { v.OS = "linux" })},
 		{"a privilege wrapper expected as read", "REG-28: class = unknown, want read", edit("REG-28", func(v *shellClassVector) { v.Class = ClassRead })},
 		{"the imported drive-relative path expected as read", "WIN-01: class = unknown, want read", edit("WIN-01", func(v *shellClassVector) { v.Class = ClassRead })},
 		{"a drive-relative path expected as read", "WIN-03: class = unknown, want read", edit("WIN-03", func(v *shellClassVector) { v.Class = ClassRead })},
@@ -443,5 +542,17 @@ func TestShellClassConformanceCatchesBrokenVectors(t *testing.T) {
 		case !has(shellClassProblems(c.broken(vs), scopes)):
 			t.Errorf("%s: the check does not report %q", c.name, c.want)
 		}
+	}
+	// A scope that no longer has its exclusion.
+	loose := maps.Clone(scopes)
+	sb := loose["SB"]
+	sb.Exclude = nil
+	loose["SB"] = sb
+	const want = "import: the scopes differ"
+	if slices.ContainsFunc(clean, func(p string) bool { return strings.HasPrefix(p, want) }) {
+		t.Errorf("the unbroken scopes already have the problem %q", want)
+	}
+	if !slices.ContainsFunc(shellClassProblems(vs, loose), func(p string) bool { return strings.HasPrefix(p, want) }) {
+		t.Errorf("a scope without its exclusion: the check does not report %q", want)
 	}
 }
