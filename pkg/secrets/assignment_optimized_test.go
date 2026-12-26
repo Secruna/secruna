@@ -4,6 +4,7 @@
 package secrets
 
 import (
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -95,5 +96,54 @@ func TestAssignmentOptimizationEquivalent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAssignmentRunsEquivalent compares the detector with the original
+// traversal on random runs of key names, operators, quotes and values, where an
+// assignment may start inside the value of an earlier one.
+func TestAssignmentRunsEquivalent(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragments := []string{
+		"password", "paſſword", "api_key", "api key", "access key", "toKen", "credentials", "key", "signature", "=", "=", ":", ":=", "=>",
+		" ", " ", "\n", "\"", "'", ",", "&", "${A:-", "}", "é", "\xff", ".", "-", "00000000", "Zq7mWp2xLk9v",
+		"Zx9Qw3ErTy7Ui1Op5As2Df8Gh4Jk6Lz0X", strings.Repeat("password=", 12), strings.Repeat("key=", 30),
+	}
+	r := rand.New(rand.NewPCG(203, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
+	overlaps := 0
+	for range 300 {
+		var b strings.Builder
+		for range 1 + r.IntN(24) {
+			b.WriteString(fragments[r.IntN(len(fragments))])
+		}
+		text := b.String()
+		detectorEquivalent(t, tab, text, "")
+		detectorEquivalent(t, tab, text, "password")
+		if len(tab.assignmentSpans(text, 0)) > len(originalFind(tab, text, 0, true, false)) {
+			overlaps++
+		}
+	}
+	if overlaps == 0 {
+		t.Error("no text held an overlapping assignment; the comparison would be vacuous")
+	}
+}
+
+// TestAssignmentRunsLinear scans long runs in which every key name lies inside
+// the value of the one before. Searching again from each of them takes time
+// quadratic in the run, minutes for these inputs, so that a regression ends in
+// the test timeout.
+func TestAssignmentRunsLinear(t *testing.T) {
+	t.Parallel()
+
+	for _, unit := range []string{"password=", "signature=", "password=${A:-"} {
+		in := strings.Repeat(unit, scanWindow/len(unit)) + " tail"
+		if out := Default().Redact(in, FormLog); !strings.HasSuffix(out, "] tail") || strings.Count(out, unit) > 1 {
+			t.Errorf("a run of %q is not replaced whole: %d bytes left", unit, len(out))
+		}
 	}
 }

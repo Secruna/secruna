@@ -70,4 +70,5 @@ On the authorized release runner, pass `container` and the verified CI image by 
 as the two arguments. Container mode uses `--pull=never --network=none`; preload the image
 through the release verification process. `TestWrapperSelfScan` in `integrations/ci/test` runs
 the GitLab CI rules over the source template with the rule-test harness; the `secruna` binary
-of this version does not run these rules.
+of this version does not run these rules. The self-scan and its limits are described in
+[docs/ci](../../docs/ci/README.md#self-scan-of-the-wrappers).

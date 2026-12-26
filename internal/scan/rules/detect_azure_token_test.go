@@ -4,6 +4,8 @@
 package rules_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -116,6 +118,9 @@ func TestAzureExposureCases(t *testing.T) {
 		{"no agent", "azure_secret_exposure", "variables: [{group: acme-shared}]\nsteps: [{script: echo hi}]", "", "", 0},
 		{"persist True", "azure_job_token", "steps: [{checkout: self, persistCredentials: True}, {script: claude -p review}]", "via", `"persist_credentials"`, 1},
 		{"persist TRUE", "azure_job_token", "steps: [{checkout: self, persistCredentials: TRUE}, {script: claude -p review}]", "via", `"persist_credentials"`, 1},
+		{"mapped model lower case", "azure_secret_exposure", "steps: [{script: claude -p review, env: {openai_api_key: '$(modelKey)'}}]", "", "", 0},
+		{"unnamed jobs", "azure_job_token", "jobs: [{steps: [{script: 'claude -p $(System.AccessToken)'}]}, {steps: [{script: 'claude -p $(System.AccessToken)'}]}]", "job", "null", 2},
+		{"root steps", "azure_secret_exposure", "steps: [{script: 'claude -p $(DEPLOY_KEY)'}]", "job", "null", 1},
 		{"persist False", "azure_job_token", "steps: [{checkout: self, persistCredentials: False}, {script: claude -p review}]", "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +150,25 @@ func TestAzurePATSuspected(t *testing.T) {
 			}
 			if got := out.Hits[0].Evidence["pat_suspected"].String(); got != want {
 				t.Fatalf("pat_suspected = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// TestAzurePredefinedNames pins the exclusion of predefined variables: each
+// family in any letter case is no additional secret, and a name that only
+// resembles one is still reported.
+func TestAzurePredefinedNames(t *testing.T) {
+	for name, hits := range map[string]int{
+		"System.TeamProject": 0, "build.buildid": 0, "AGENT.NAME": 0, "Pipeline.Workspace": 0, "Environment.Name": 0,
+		"Release.ReleaseId": 0, "Strategy.Name": 0, "Common.TestResultsDirectory": 0, "Checks.StageAttempt": 0,
+		"Resources.TriggeringAlias": 0, "TF_BUILD": 0, "tf_build": 0,
+		"SystemKey": 1, "Builder.Key": 1, "TF_BUILD_KEY": 1, "CommonKey": 1, "acme.System.Key": 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_secret_exposure"), azureTokenInput(t, "steps: [{script: claude -p review, env: {VALUE: '$("+name+")'}}]"))
+			if len(out.Hits) != hits || len(out.Unassessed) != 0 {
+				t.Fatalf("hits=%d, want %d; unassessed=%+v", len(out.Hits), hits, out.Unassessed)
 			}
 		})
 	}
@@ -206,5 +230,97 @@ func TestAzureExposureUnknown(t *testing.T) {
 				t.Errorf("%s input %q was assessed", name, data)
 			}
 		}
+	}
+}
+
+// TestAzureExposureUnread checks the inputs a detector cannot read beside an
+// agent step that it can: each is reported as not assessed for its file, and
+// the finding of the readable step stays.
+func TestAzureExposureUnread(t *testing.T) {
+	const agent = "{script: 'claude -p $(DEPLOY_KEY) $(System.AccessToken)'}"
+	for _, tc := range []struct{ name, step string }{
+		{"unknown step kind", "{acmeStep: review}"},
+		{"empty script", "{script: ''}"},
+		{"unterminated quote", "{script: 'claude -p \"review'}"},
+		{"malformed macro in env", "{script: claude -p review, env: {VALUE: '$(DEPLOY KEY)'}}"},
+		{"runtime expression in env", "{script: claude -p review, env: {VALUE: '$[variables.key]'}}"},
+	} {
+		for _, detector := range []string{"azure_job_token", "azure_secret_exposure"} {
+			t.Run(tc.name+"/"+detector, func(t *testing.T) {
+				out := dettest.Run(t, circleAgentDetector(t, detector), azureTokenInput(t, "steps: ["+agent+", "+tc.step+"]"))
+				if len(out.Hits) != 1 {
+					t.Errorf("hits=%d, want the one of the readable step", len(out.Hits))
+				}
+				if diff := cmp.Diff([]rules.Unassessed{{Path: "azure-pipelines.yml", Reason: "input_unparsed"}}, out.Unassessed); diff != "" {
+					t.Error(diff)
+				}
+			})
+		}
+	}
+}
+
+// TestAzureExposureIncompleteModel removes or replaces one fact of the CI
+// model. The detectors must report the file as not assessed, never as clean.
+func TestAzureExposureIncompleteModel(t *testing.T) {
+	const data = "variables: [{group: acme-shared}]\njobs: [{job: review, steps: [{script: claude -p review}]}]"
+	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
+	set := func(kind, key string, v model.Value) func([]model.Node) []model.Node {
+		return func(nodes []model.Node) []model.Node {
+			for i := range nodes {
+				if nodes[i].Kind != kind {
+					continue
+				}
+				nodes[i].Fields = slices.Clone(nodes[i].Fields)
+				for j := range nodes[i].Fields {
+					if nodes[i].Fields[j].Key == key {
+						nodes[i].Fields[j].Value = v
+					}
+				}
+			}
+			return nodes
+		}
+	}
+	for _, tc := range []struct {
+		name, detector string
+		edit           func([]model.Node) []model.Node
+	}{
+		{"step without its job", "azure_job_token", func(nodes []model.Node) []model.Node {
+			return slices.DeleteFunc(nodes, func(n model.Node) bool { return n.Kind == model.KindCIJob })
+		}},
+		{"step without a kind", "azure_job_token", set(model.KindCIStep, "kind", model.NewNull(model.Loc{}))},
+		{"incomplete pipeline", "azure_job_token", set(model.KindCIPipeline, "model_complete", model.NewBool(false, model.Loc{}))},
+		{"groups are no list", "azure_secret_exposure", set(model.KindCIJob, "variable_groups", str("acme-shared"))},
+		{"group without a known level", "azure_secret_exposure", set(model.KindCIJob, "variable_groups", model.NewList([]model.Value{
+			model.NewMap([]model.Member{{Key: "name", Value: str("acme-shared")}, {Key: "level", Value: str("organisation")}}, model.Loc{}),
+		}, model.Loc{}))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := azureTokenInput(t, data)
+			in.Nodes = model.NewIndex(tc.edit(slices.Clone(in.Nodes.Nodes()))...)
+			out := dettest.Run(t, circleAgentDetector(t, tc.detector), in)
+			if diff := cmp.Diff([]rules.Unassessed{{Path: "azure-pipelines.yml", Reason: "input_unparsed"}}, out.Unassessed); diff != "" {
+				t.Error(diff)
+			}
+			if len(out.Hits) != 0 {
+				t.Errorf("hits=%+v", out.Hits)
+			}
+		})
+	}
+}
+
+func TestAzureExposureErrors(t *testing.T) {
+	for _, name := range []string{"azure_job_token", "azure_secret_exposure"} {
+		t.Run(name, func(t *testing.T) {
+			in := azureTokenInput(t, "steps: [{script: 'claude -p $(System.AccessToken)'}]")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if out, err := circleAgentDetector(t, name).Detect(ctx, in); !errors.Is(err, context.Canceled) || len(out.Hits) != 0 {
+				t.Errorf("cancelled: hits=%d err=%v", len(out.Hits), err)
+			}
+			in.Params = nil
+			if out, err := circleAgentDetector(t, name).Detect(t.Context(), in); err == nil || len(out.Hits) != 0 {
+				t.Errorf("no params: hits=%d err=%v", len(out.Hits), err)
+			}
+		})
 	}
 }

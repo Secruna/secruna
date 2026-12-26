@@ -149,7 +149,8 @@ type Raw struct {
 
 // Build turns the hits of rule r in one unit, in document order, into
 // findings in the same order (scan-engine §5.1, §5.5). Findings with the
-// same identity are numbered in that order. Build fails closed: when one hit
+// same identity are numbered in that order; a number that would give the
+// identity of another finding is skipped. Build fails closed: when one hit
 // cannot be turned into a complete finding it returns an error and no finding
 // at all, and the caller reports the rule as not assessed for the unit.
 func Build(r *rules.Rule, raws []Raw) ([]Finding, error) {
@@ -163,8 +164,12 @@ func build(r *rules.Rule, raws []Raw) ([]Finding, [][]byte, error) {
 		return nil, nil, fmt.Errorf("%w: no rule", ErrUnsupported)
 	}
 	fs := make([]Finding, 0, len(raws))
+	ids := make([]identity, 0, len(raws))
 	canonicals := make([][]byte, 0, len(raws))
-	seen := map[string]int{}
+	// own holds the canonical object of every hit before duplicates are
+	// numbered, by unit. A number never yields one of them: a rendered
+	// discriminator may itself end in #n, and its finding keeps it.
+	own := map[string]bool{}
 	for _, raw := range raws {
 		f, id, err := draft(r, raw)
 		if err != nil {
@@ -174,16 +179,25 @@ func build(r *rules.Rule, raws []Raw) ([]Finding, [][]byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("engine: rule %s: %w", r.ID, err)
 		}
-		key := f.Unit + "\n" + string(c)
-		if n := seen[key]; n > 0 {
-			if c, err = id.canonical(n); err != nil {
+		own[f.Unit+"\n"+string(c)] = true
+		fs, ids, canonicals = append(fs, f), append(ids, id), append(canonicals, c)
+	}
+	last := map[string]int{} // the last number given to an identity
+	for i := range fs {
+		unit := fs[i].Unit + "\n"
+		key := unit + string(canonicals[i])
+		n, duplicate := last[key]
+		for taken := duplicate; taken; {
+			n++
+			c, err := ids[i].canonical(n)
+			if err != nil {
 				return nil, nil, fmt.Errorf("engine: rule %s: %w", r.ID, err)
 			}
+			canonicals[i], taken = c, own[unit+string(c)]
 		}
-		seen[key]++
-		f.Fingerprint = fingerprintOf(c)
-		f.ID = findingID(f.Unit, f.Fingerprint)
-		fs, canonicals = append(fs, f), append(canonicals, c)
+		last[key] = n
+		fs[i].Fingerprint = fingerprintOf(canonicals[i])
+		fs[i].ID = findingID(fs[i].Unit, fs[i].Fingerprint)
 	}
 	return fs, canonicals, nil
 }
@@ -395,9 +409,14 @@ func end(span model.Loc, src []byte) (line, col int) {
 
 // locationPath returns location.path (scan-engine §5.3): / separators and
 // no leading ./. Only a managed file may have an absolute path, and no path
-// leaves its root.
+// leaves its root. Discovery reports paths with / separators on every
+// system, so a backslash is a character of a POSIX file name and is kept,
+// except in an absolute Windows path (C:\ or \\server).
 func locationPath(file string, scope model.Scope) (string, error) {
-	p := strings.ReplaceAll(file, `\`, "/")
+	p := file
+	if strings.HasPrefix(p, `\\`) || (len(p) > 1 && p[1] == ':') {
+		p = strings.ReplaceAll(p, `\`, "/")
+	}
 	for strings.HasPrefix(p, "./") {
 		p = p[2:]
 	}
@@ -578,8 +597,7 @@ func apply(fn string, v model.Value, limit int) (any, error) {
 		if !isSecret {
 			return nil, nil
 		}
-		sum := probe.Summary()
-		return secrets.Summary{Pattern: sum.Pattern, Prefix4: sum.Prefix4, Length: sum.Length, SHA256Prefix: sum.SHA256Prefix}, nil
+		return probe.Summary(), nil
 	case "sha256":
 		// The full digest of a secret is never output (scan-engine §5.4).
 		if !text {

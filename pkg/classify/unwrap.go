@@ -4,6 +4,7 @@
 package classify
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -77,8 +78,9 @@ type Effective struct {
 	// Source is the parsed segment this was unwrapped from.
 	Source Segment
 
-	body string       // the text whose parse gave Inner
-	tree *syntax.File // its syntax tree
+	body  string         // the text of the shell body or eval words
+	tree  *syntax.File   // its syntax tree; nil when the body is not literal
+	words []*syntax.Word // original command words, before wrappers and quote removal
 }
 
 // Unwrap parses command and unwraps every segment to its effective program
@@ -87,8 +89,9 @@ type Effective struct {
 // segments one level deeper; the commands of find are left out when they do
 // not parse or exceed a limit. On any other error the result is nil: a
 // *LimitError when a §6.9 limit or MaxWrappers is exceeded at any nesting
-// level, a *SyntaxError when the command or a nested body does not parse. It
-// never executes anything.
+// level, a *SyntaxError when the command or a nested body does not parse
+// (positioned at the outermost body that contains the error). It never
+// executes anything.
 func Unwrap(command string) ([]Effective, error) {
 	out, _, err := unwrapTree(command, false)
 	return out, err
@@ -105,9 +108,10 @@ func unwrapTree(command string, quick bool) ([]Effective, *syntax.File, error) {
 	return out, f, nil
 }
 
-// unwrapper counts segments over all nesting levels.
+// unwrapper counts segments and command words over all nesting levels.
 type unwrapper struct {
 	segments int
+	words    int
 	quick    bool // parseTree may report a syntax error without its position
 }
 
@@ -119,7 +123,11 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 		return nil, nil, err
 	}
 	out := make([]Effective, 0, len(p.Segments))
-	for _, seg := range p.Segments {
+	words := segmentWords(f)
+	if len(words) != len(p.Segments) {
+		return nil, nil, &SyntaxError{}
+	}
+	for i, seg := range p.Segments {
 		seg.Depth += base
 		if seg.Depth > MaxDepth {
 			return nil, nil, &LimitError{Limit: LimitDepth, Max: MaxDepth}
@@ -127,7 +135,10 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 		if u.segments++; u.segments > MaxSegments {
 			return nil, nil, &LimitError{Limit: LimitSegments, Max: MaxSegments}
 		}
-		e, err := u.segment(seg)
+		if u.words += 1 + len(seg.Args); u.words > MaxWords {
+			return nil, nil, &LimitError{Limit: LimitWords, Max: MaxWords}
+		}
+		e, err := u.segment(seg, words[i])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -136,24 +147,115 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 	return out, f, nil
 }
 
-// nested unwraps body as the Inner segments of e.
-func (u *unwrapper) nested(e *Effective, body string) error {
+// nested unwraps body as the Inner segments of e. at is the first word of
+// the body: a syntax error in the body is reported there, because a position
+// inside the body means nothing to a reader of the whole command.
+func (u *unwrapper) nested(e *Effective, body string, at *syntax.Word) error {
 	if e.Depth+1 > MaxDepth {
 		return &LimitError{Limit: LimitDepth, Max: MaxDepth}
 	}
 	inner, f, err := u.tree(body, e.Depth+1)
 	e.Inner, e.body, e.tree = inner, body, f
+	var se *SyntaxError
+	if errors.As(err, &se) && se.Line > 0 { // no position in quick mode
+		return &SyntaxError{Line: at.Pos().Line(), Col: at.Pos().Col()}
+	}
 	return err
+}
+
+// segmentWords mirrors walker's segment order, including substitutions in
+// compound redirections and synthetic segments. Keeping the original words
+// distinguishes a literal dollar from an expansion after quote removal.
+func segmentWords(f *syntax.File) [][]*syntax.Word {
+	var out [][]*syntax.Word
+	inherit, inherited := false, 0
+	var visit func(syntax.Node)
+	visit = func(node syntax.Node) {
+		syntax.Walk(node, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.Word, *syntax.CallExpr:
+				return !literal(n)
+			case *syntax.Stmt:
+				if isCompound(n.Cmd) {
+					if len(n.Redirs) == 0 {
+						return true
+					}
+					for _, r := range n.Redirs {
+						visit(r)
+					}
+					saved, before := inherit, inherited
+					inherit = true
+					visit(n.Cmd)
+					if inherited == before {
+						out = append(out, nil)
+					}
+					inherit = saved
+					return false
+				}
+				if n.Cmd == nil && len(n.Redirs) == 0 {
+					return true
+				}
+				var words []*syntax.Word
+				if call, ok := n.Cmd.(*syntax.CallExpr); ok {
+					words = call.Args
+				}
+				out = append(out, words)
+				if inherit {
+					inherited++
+				}
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				saved := inherit
+				inherit = false
+				switch n := n.(type) {
+				case *syntax.CmdSubst:
+					for _, st := range n.Stmts {
+						visit(st)
+					}
+				case *syntax.ProcSubst:
+					for _, st := range n.Stmts {
+						visit(st)
+					}
+				}
+				inherit = saved
+				return false
+			}
+			return true
+		})
+	}
+	visit(f)
+	return out
+}
+
+// literalArgs checks a range in a suffix of the original arguments. Words
+// rewritten by env -S cannot be proved literal here and stay opaque.
+func (e *Effective) literalArgs(tail []string, from, to int) bool {
+	off := len(e.Source.Args) - len(tail)
+	if off < 0 || len(e.words) != len(e.Source.Args)+1 || !slices.Equal(e.Source.Args[off:], tail) {
+		return false
+	}
+	for i := from; i < to; i++ {
+		if !literalWord(e.words[off+1+i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// word returns the original word of tail[i], for a tail that literalArgs
+// accepted.
+func (e *Effective) word(tail []string, i int) *syntax.Word {
+	return e.words[len(e.words)-len(tail)+i]
 }
 
 // segment applies §6.3: remove assignments and wrappers until the effective
 // program is reached, then §6.4 for shells, eval and interpreters.
-func (u *unwrapper) segment(seg Segment) (Effective, error) {
-	e := Effective{Program: seg.Program, Word: seg.Program, Depth: seg.Depth, Source: seg}
+func (u *unwrapper) segment(seg Segment, words []*syntax.Word) (Effective, error) {
+	e := Effective{Program: seg.Program, Word: seg.Program, Depth: seg.Depth, Source: seg, words: words}
 	for _, as := range seg.Assigns {
 		e.sensitiveAssign(as.Name)
 	}
 	if seg.Program == ProgramNone {
+		e.Tags = sortedSet(e.Tags)
 		return e, nil
 	}
 	first, args := seg.Program, seg.Args // the program word and its words, without a copy
@@ -186,8 +288,11 @@ func (u *unwrapper) segment(seg Segment) (Effective, error) {
 			// watch runs its words through sh -c unless -x is given.
 			e.Program, e.Args, e.Form = prog, args, FormShellCommand
 			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
-			if err := u.nested(&e, strings.Join(rest, " ")); err != nil {
-				return Effective{}, err
+			e.body = strings.Join(rest, " ")
+			if e.literalArgs(rest, 0, len(rest)) {
+				if err := u.nested(&e, e.body, e.word(rest, 0)); err != nil {
+					return Effective{}, err
+				}
 			}
 			break
 		}
@@ -222,6 +327,9 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 			break
 		}
 		n, opt, val, known := spec.option(args[i:])
+		if spec.opensShell(w) { // sudo -s: without a command, a shell on standard input
+			spec.defaultInner = "sh"
+		}
 		i += n
 		switch {
 		case !known:
@@ -231,10 +339,11 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 			return nil, false, true
 		case prog == "env" && (opt == "-S" || opt == "--split-string"):
 			// Only env -S splits its value into words; xargs -S takes a size.
-			if splits++; splits > MaxWrappers {
+			words, ok := splitEnv(val)
+			if splits++; splits > MaxWrappers || !ok {
 				return e.opaque(spec)
 			}
-			args = append(strings.Fields(val), args[i:]...)
+			args = append(words, args[i:]...)
 			i = 0
 		case opt == "-x" || opt == "--exec":
 			spec.exec = true
@@ -263,6 +372,38 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 	return rest, spec.shellUnlessExec && !spec.exec, false
 }
 
+// splitEnv splits the value of env -S into words with env's rules for
+// spaces, single quotes and double quotes. ok is false for what it does not
+// interpret: an escape, a variable, a comment or an open quote.
+func splitEnv(s string) (words []string, ok bool) {
+	var b strings.Builder
+	inWord, quote := false, byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' || c == '$' || (c == '#' && !inWord):
+			return nil, false
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			inWord, quote = true, c
+		case quote == 0 && strings.IndexByte(" \t\n\v\f\r", c) >= 0:
+			if inWord {
+				words = append(words, b.String())
+				b.Reset()
+			}
+			inWord = false
+		default:
+			b.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, b.String())
+	}
+	return words, quote == 0
+}
+
 // opaque ends unwrapping at a wrapper whose options are not understood: the
 // wrapper is the program, FormAlone (class unknown) with indirection.
 func (e *Effective) opaque(spec wrapperSpec) ([]string, bool, bool) {
@@ -282,10 +423,11 @@ func (u *unwrapper) effective(e *Effective) error {
 	case e.Program == "eval":
 		e.Form = FormEval
 		e.Tags = append(e.Tags, TagIndirection)
-		if len(e.Args) == 0 {
+		e.body = strings.Join(e.Args, " ")
+		if len(e.Args) == 0 || !e.literalArgs(e.Args, 0, len(e.Args)) {
 			return nil
 		}
-		return u.nested(e, strings.Join(e.Args, " "))
+		return u.nested(e, e.body, e.word(e.Args, 0))
 	case e.Program == "source" || e.Program == ".":
 		e.Form = FormSource
 		e.Tags = append(e.Tags, TagIndirection)
@@ -309,10 +451,13 @@ func (u *unwrapper) find(e *Effective) {
 	if body == "" {
 		return
 	}
-	segments := u.segments
-	if err := u.nested(e, body); err != nil {
-		e.Inner, e.body, e.tree, u.segments = nil, "", nil, segments
+	segments, words := u.segments, u.words
+	inner, f, err := u.tree(body, e.Depth+1)
+	if err != nil {
+		u.segments, u.words = segments, words
+		return
 	}
+	e.Inner, e.body, e.tree = inner, body, f
 }
 
 // findBody returns the commands after -exec, -execdir, -ok and -okdir in the
@@ -383,8 +528,10 @@ options:
 	rest := args[min(i, len(args)):]
 	switch {
 	case cmd && len(rest) > 0:
-		e.Form = FormShellCommand
-		return u.nested(e, rest[0])
+		e.Form, e.body = FormShellCommand, rest[0]
+		if e.literalArgs(args, i, i+1) {
+			return u.nested(e, e.body, e.word(args, i))
+		}
 	case stdin || len(rest) == 0:
 		e.Form = FormShellStdin
 		e.Tags = append(e.Tags, TagInstall)
@@ -460,6 +607,7 @@ type wrapperSpec struct {
 	positionalSkip  int      // operands before the command (timeout DURATION)
 	assigns         bool     // env, sudo: leading NAME=value words are assignments
 	numeric         bool     // nice -10: a number is a flag
+	shell           []string // sudo -s, -i: flags that run a shell when no command follows
 	tags            []string
 	aloneTags       []string
 	defaultInner    string
@@ -506,6 +654,20 @@ func (s wrapperSpec) option(ws []string) (n int, opt, val string, known bool) {
 		}
 	}
 	return 1, w, "", true
+}
+
+// opensShell reports whether the option word w holds a flag of s.shell, as
+// written or in a cluster before an option that takes a value.
+func (s wrapperSpec) opensShell(w string) bool {
+	if strings.HasPrefix(w, "--") {
+		return slices.Contains(s.shell, w)
+	}
+	for j := 1; j < len(w) && !slices.Contains(s.values, "-"+w[j:j+1]); j++ {
+		if slices.Contains(s.shell, "-"+w[j:j+1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // wrapperSpecFor returns the wrapper entry of prog (§6.7 wrappers:). An
@@ -559,11 +721,12 @@ func wrapperSpecFor(prog string) (wrapperSpec, bool) {
 				"--preserve-env", "--set-home", "--non-interactive", "--stdin", "--login", "--shell",
 				"--reset-timestamp", "--background", "--preserve-groups", "--askpass",
 			},
+			shell:   []string{"-s", "-i", "--shell", "--login"},
 			tags:    []string{TagPrivilege},
 			assigns: true,
 		}, true
 	case "doas":
-		return wrapperSpec{values: []string{"-u", "-C"}, flags: []string{"-n", "-s"}, tags: []string{TagPrivilege}}, true
+		return wrapperSpec{values: []string{"-u", "-C"}, flags: []string{"-n", "-s"}, shell: []string{"-s"}, tags: []string{TagPrivilege}}, true
 	case "xargs":
 		return wrapperSpec{
 			values: []string{

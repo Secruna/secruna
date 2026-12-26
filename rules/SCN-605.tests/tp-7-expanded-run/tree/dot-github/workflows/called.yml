@@ -1,0 +1,6 @@
+on: workflow_call
+jobs:
+  run:
+    permissions: {contents: read}
+    steps:
+      - run: claude -p review --allowedTools Bash

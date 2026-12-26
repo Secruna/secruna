@@ -287,9 +287,9 @@ func TestScanPRBaseBaseline(t *testing.T) {
 	}
 }
 
-// TestScanPRBaseCustomRules: the custom rules of the base run on a pull
+// TestScanPRBaseCustomRulesHead: the custom rules of the base run on a pull
 // request, whatever the head does to them, and only as the base selects them.
-func TestScanPRBaseCustomRules(t *testing.T) {
+func TestScanPRBaseCustomRulesHead(t *testing.T) {
 	const config = "schema: secruna.scan-config/v1\n"
 	quiet := strings.Replace(cliCustomRule, "^internal-", "^nothing-", 1)
 	for name, tc := range map[string]struct {
@@ -335,7 +335,7 @@ func TestScanPRBaseCustomRules(t *testing.T) {
 // they are not left out of a report that then looks clean.
 func TestScanPRBaseCustomRulesRefused(t *testing.T) {
 	for name, tc := range map[string]struct{ config, rule, want string }{
-		"invalid rule":    {"", "schema: secruna.rule/v1\n", "rule_invalid: rules: .secruna/rules/ACME-001.yaml"},
+		"invalid rule":    {"", "schema: secruna.rule/v1\n", "rule_invalid: --pr-base-dir: rules: .secruna/rules/ACME-001.yaml"},
 		"other directory": {"rules:\n  custom_dir: tools/rules\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},
 		"parent":          {"rules:\n  custom_dir: .secruna/rules/../other\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},
 		"name prefix":     {"rules:\n  custom_dir: .secruna/rules-other\n", cliCustomRule, "rules.custom_dir is outside .secruna/rules"},

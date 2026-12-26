@@ -93,12 +93,15 @@ the recipes. The rule families below are run over them in the self-scan instead.
 ## Rule families per system
 
 Scan v0.2 defines one rule family per CI system, each mirroring the GitHub Actions rules SCN-601 to SCN-609 for that
-system's pipeline file (ADR 0028). Every rule of the four families has status `experimental`, confidence `low` and
-release `scan-0.2`; its generated page under [rules](../scan/rules/README.md) states what it checks. The `secruna`
-binary of this version runs none of them, with or without `--experimental`: the scan engine does not read these
-pipeline files yet, and the rules run only in the rule-test harness.
+system's pipeline file (ADR 0028). The generated page of each rule under [rules](../scan/rules/README.md) states what
+it checks. The `secruna` binary of this version runs none of them, with or without `--experimental`: the scan engine
+does not read these pipeline files yet, and the rules run only in the rule-test harness.
 
+Every rule of the four families has status `experimental`, confidence `low` and release `scan-0.2`.
 Every rule of the four families has at least three true-positive and three true-negative fixture cases, and each case yields exactly its expected findings in the rule-test harness. <!-- claim: CLM-ci-rule-fixtures -->
+
+The table names every rule of the four families beside the GitHub Actions rule it mirrors, and the pipeline files the
+rule-test harness reads for each system.
 
 | Concern (GitHub Actions rule) | GitLab CI | Azure Pipelines | Bitbucket Pipelines | CircleCI |
 |---|---|---|---|---|
@@ -119,13 +122,32 @@ An unused id has no counterpart on that system, as the rule catalogue explains; 
 
 The test `TestWrapperSelfScan` in `integrations/ci/test` runs each rule family through the rule-test harness over
 the recipe of its system's page, the GitLab CI/CD component template (`integrations/gitlab-component`) and the CircleCI
-orb sources (`integrations/circleci-orb`) packed into one configuration.
+orb sources (`integrations/circleci-orb`) packed into one configuration, with the scripts included and every parameter
+at its default value. The test packs the orb itself; it does not run `orb pack` of the CircleCI CLI. An orb used with
+other parameter values is not covered.
 
-The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe, and SCN-654 to SCN-658 as not
-assessed for the orb, whose steps are `<< parameters.… >>` text resolved only where the orb is used. The Azure DevOps
-task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have no pipeline file of
-their own. The same test also scans `integrations/ci`, the four wrapper directories and `docs/ci`, each as a
-repository of its own, with the rules the binary runs. Its result is not yet a published claim about the wrappers.
+The Azure DevOps task (`integrations/azure-devops`) and the Bitbucket pipe (`integrations/bitbucket-pipe`) have no
+pipeline file of their own. For each, the test builds a pipeline that contains the wrapper's shell script (`scan.sh`,
+`pipe.sh`) as an inline step, and runs the family of that system over it. This covers the script text only: the task's
+`index.js`, the installer, the pipe's Code Insights reporter and a pipeline that refers to the task or the pipe are not
+judged.
+
+The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe and for the script of the
+Azure DevOps task: these rules do not distinguish the shell's command substitution `$(…)` from an Azure macro, and do not
+judge a script that contains either. The test therefore also runs the family over a copy of each in which backquotes
+replace each `$(…)`. SCN-639 is not assessed for either copy of the Azure DevOps task's script, because it does not judge
+a script that names a program through a variable, as `scan.sh` does for the installed binary.
+
+The pinning rules SCN-626, SCN-636, SCN-646 and SCN-656 judge only jobs that run an agent. None of these pipelines
+runs one, so the self-scan is not evidence that their images are pinned.
+
+The same test also scans six directories with the CLI, each as a repository of its own and with the rules the binary
+runs: `integrations/ci`, the four wrapper directories and `docs/ci`. The binary does not read the four systems' pipeline
+files, so this scan does not assess them; only the rule-test harness runs the four families.
+
+No rule of SCN-621 to SCN-659 reports a finding on the four recipes, the GitLab CI/CD component template and the packed CircleCI orb, a positive control in each unit yields its expected findings, and the CLI scan of the six directories reports nothing above info. <!-- claim: CLM-ci-wrapper-selfscan -->
+A rule listed above as not assessed reports no finding because it did not judge the file; that is not a clean result.
+The test is a required test (`testdata/required-tests.yaml`) and runs in the `self-scan` job of `ci.yml`.
 
 ## AppSec SARIF uploads
 

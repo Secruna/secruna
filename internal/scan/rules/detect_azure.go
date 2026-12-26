@@ -40,9 +40,11 @@ func azureContributorVars() []string {
 	}
 }
 
-// azurePredefined reports whether a lower-case variable is predefined, so not settable at queue time.
+// azurePredefined reports whether a lower-case variable is predefined, so not settable at queue time
+// and no additional secret. It knows name families, not names: the platform reference lists none.
 func azurePredefined(lower string) bool {
-	return slices.ContainsFunc([]string{"system.", "build.", "agent.", "pipeline.", "environment.", "resources.", "release.", "strategy.", "checks."},
+	return lower == "tf_build" || slices.ContainsFunc(
+		[]string{"system.", "build.", "agent.", "pipeline.", "common.", "environment.", "resources.", "release.", "strategy.", "checks."},
 		func(p string) bool { return strings.HasPrefix(lower, p) })
 }
 
@@ -317,7 +319,7 @@ func azureEnvSecrets(step model.Value, declared []string, macro *regexp.Regexp) 
 		return ghaString(notAssessed)
 	}
 	for _, m := range env.Members() {
-		if m.Key == "ANTHROPIC_API_KEY" || m.Key == "OPENAI_API_KEY" {
+		if slices.Contains(ciModelKeys, m.Key) {
 			continue
 		}
 		s, isStr := m.Value.Str()

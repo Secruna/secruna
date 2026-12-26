@@ -28,6 +28,9 @@ jobs:
     needs: [build-sign]
     runs-on: ubuntu-24.04
     steps:
+      - env:
+          NPM_SUMS: ${{ needs.build-sign.outputs.rebuild-sums }}
+        run: printf '%s\n' "$NPM_SUMS" > "$RUNNER_TEMP/npm.sums"
       - run: make rebuild-compare WANT="$RUNNER_TEMP/npm.sums"
       - run: npm publish --provenance dist/npm/cli
 `
@@ -42,6 +45,7 @@ func TestRebuildGateOfTheCallingWorkflow(t *testing.T) {
 	for name, tc := range map[string]struct{ old, replacement, want string }{
 		"publishing job without the call": {"    needs: [build-sign]\n", "", "job npm-publish: signs or publishes without needing the job build-sign"},
 		"publication before a comparison": {"      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n", "", "job npm-publish: signs or publishes npm packages before"},
+		"comparison with its own list":    {"WANT=\"$RUNNER_TEMP/npm.sums\"", "WANT=dist/release/checksums-unsigned.txt", "job npm-publish: signs or publishes npm packages before"},
 		"call that is not pinned":         {"@0123456789abcdef0123456789abcdef01234567 # v1", "@main", "has no job rebuild"},
 		"call of another workflow":        {"Secruna/release-workflows/", "acme/release-workflows/", "has no job rebuild"},
 	} {

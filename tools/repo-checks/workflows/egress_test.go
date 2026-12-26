@@ -134,6 +134,100 @@ func TestReleaseEgressFollowsTheModeAndAllowsTheSigningHosts(t *testing.T) {
 	}
 }
 
+// releaseStepHosts are the hosts that a step of the release workflows contacts
+// beyond the common ones, by the text that names the operation in its script.
+// A blocked host fails the job closed, after the archives are built.
+func releaseStepHosts() map[string][]string {
+	return map[string][]string{
+		// Assets go to the upload host, not to api.github.com.
+		"gh release create ": {"api.github.com:443", "uploads.github.com:443"},
+		// Keyless: the job's OIDC token, the certificate, the log and the trust root.
+		"bin/cosign sign-blob --yes --bundle ": {"*.actions.githubusercontent.com:443", "fulcio.sigstore.dev:443", "rekor.sigstore.dev:443", "tuf-repo-cdn.sigstore.dev:443"},
+		// An identity check reads the trust root.
+		"--certificate-identity-regexp ": {"tuf-repo-cdn.sigstore.dev:443"},
+	}
+}
+
+// missingStepHosts returns "<operation>: <host>" for each host that the script
+// of a step needs and the endpoint list lacks, sorted.
+func missingStepHosts(script, endpoints string) []string {
+	var missing []string
+
+	allowed := strings.Fields(endpoints)
+
+	for operation, hosts := range releaseStepHosts() {
+		if !strings.Contains(script, operation) {
+			continue
+		}
+
+		for _, host := range hosts {
+			if !slices.Contains(allowed, host) {
+				missing = append(missing, operation+": "+host)
+			}
+		}
+	}
+
+	slices.Sort(missing)
+
+	return missing
+}
+
+// Every job that creates the draft release, signs keyless or checks a signer
+// identity allows the hosts of that operation, in the list of each mode in
+// which the step runs.
+func TestReleaseStepsReachTheirHosts(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]int{}
+
+	for id, job := range releaseModeWorkflow(t).Jobs {
+		public, private, _ := egressLists(t, job)
+
+		for _, step := range job.Steps {
+			lists := map[string][]string{"public": public, "private": private}
+			// A step or job of one mode only is checked against the list of that mode.
+			condition := job.If + " " + step.If
+			if strings.Contains(condition, "vars.RELEASE_MODE == 'public'") {
+				delete(lists, "private")
+			}
+
+			if strings.Contains(condition, "vars.RELEASE_MODE == 'private'") {
+				delete(lists, "public")
+			}
+
+			for operation := range releaseStepHosts() {
+				if strings.Contains(step.Run, operation) {
+					seen[operation]++
+				}
+			}
+
+			for mode, endpoints := range lists {
+				if len(endpoints) == 0 {
+					t.Errorf("job %s has no %s endpoint list", id, mode)
+				}
+
+				for _, list := range endpoints {
+					for _, missing := range missingStepHosts(step.Run, list) {
+						t.Errorf("job %s, %s mode: %s is not allowed", id, mode, missing)
+					}
+				}
+			}
+		}
+	}
+
+	for operation := range releaseStepHosts() {
+		if seen[operation] == 0 {
+			t.Errorf("no step runs %q: its hosts are not checked", operation)
+		}
+	}
+
+	// Negative control: a list without the upload host is reported.
+	want := []string{"gh release create : uploads.github.com:443"}
+	if got := missingStepHosts(`gh release create "$TAG" --draft`, "github.com:443 api.github.com:443"); !slices.Equal(got, want) {
+		t.Fatalf("missing hosts = %q, want %q", got, want)
+	}
+}
+
 // Every job that verifies a provenance attestation allows all of its hosts in
 // the list of the mode it runs in; a missing one fails after the archives are
 // signed (v0.1.2-rc.1: the bundle storage was blocked).

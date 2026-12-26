@@ -19,7 +19,8 @@ import (
 // goodWorkflow is the shape the rebuild gate requires of release.yml:
 // rebuild on ubuntu-24.04-arm compares with a build on
 // ubuntu-24.04 and runs its negative control; every signing or publishing job
-// needs rebuild and compares its own binaries before it signs.
+// needs rebuild and compares its own binaries before it signs. Each comparison
+// reads the list that the other build handed over as a job output.
 const goodWorkflow = `name: release
 on:
   push:
@@ -32,26 +33,41 @@ jobs:
       - run: echo tag
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
-      - run: make release-sums
+      - id: sums
+        run: make release-sums
   rebuild:
     needs: build
     runs-on: ubuntu-24.04-arm
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
-      - run: make release-sums
+      - id: sums
+        run: make release-sums
+      - env:
+          BUILD_SUMS: ${{ needs.build.outputs.sums }}
+        run: printf '%s\n' "$BUILD_SUMS" > "$RUNNER_TEMP/build.sums"
       - run: make rebuild-compare WANT="$RUNNER_TEMP/build.sums"
       - run: make rebuild-negctl WANT="$RUNNER_TEMP/build.sums"
   release:
     needs: [tag, rebuild]
     runs-on: ubuntu-24.04
     steps:
+      - env:
+          REBUILD_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: printf '%s\n' "$REBUILD_SUMS" > "$RUNNER_TEMP/rebuild.sums"
       - run: make rebuild-compare WANT="$RUNNER_TEMP/rebuild.sums"
       - run: bin/cosign sign-blob --yes --bundle checksums.txt.sigstore.json checksums.txt
       - run: gh release create "$TAG" --draft dist/*
   npm-publish:
-    needs: [release]
+    needs: [release, rebuild]
     runs-on: ubuntu-24.04
     steps:
+      - env:
+          NPM_SUMS: ${{ needs.rebuild.outputs.sums }}
+        run: printf '%s\n' "$NPM_SUMS" > "$RUNNER_TEMP/npm.sums"
       - run: make rebuild-compare WANT="$RUNNER_TEMP/npm.sums"
       - run: npm publish --provenance dist/npm/cli
 `
@@ -77,6 +93,11 @@ func TestRebuildGateReportsEachDefect(t *testing.T) {
 	releaseNeeds := "    needs: [tag, rebuild]\n"
 	rebuildNoCompare := "job rebuild: runs no make rebuild-compare"
 	signsEarly := "job release: signs or publishes npm packages before make rebuild-compare"
+	rebuildNoNegctl := "job rebuild: runs no make rebuild-negctl"
+	buildSums := "          BUILD_SUMS: ${{ needs.build.outputs.sums }}\n"
+	ownList := "WANT=dist/release/checksums-unsigned.txt\n"
+	ownCopy := "      - run: cp dist/release/checksums-unsigned.txt \"$RUNNER_TEMP/build.sums\"\n"
+	otherShell := "defaults:\n  run:\n    shell: bash {0}\n"
 
 	for name, tc := range map[string]struct{ old, replacement, want string }{
 		"no rebuild job":                 {"  rebuild:\n", "  rebuilt:\n", "release.yml has no job rebuild"},
@@ -107,7 +128,24 @@ func TestRebuildGateReportsEachDefect(t *testing.T) {
 		"signature on a continued line":  {compare + "      - run: bin/cosign sign-blob", "      - run: |\n          bin/cosign \\\n            sign-blob --yes x\n" + compare + "      - run: bin/cosign sign-blob", signsEarly},
 		"own comparison or true":         {compare, "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\" || true\n", signsEarly},
 		"own comparison if false":        {compare, "      - if: false\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/rebuild.sums\"\n", signsEarly},
-		"publishing outside the chain":   {"    needs: [release]\n", "    needs: [tag]\n", "job npm-publish: signs or publishes without needing the job rebuild"},
+		"publishing outside the chain":   {"    needs: [release, rebuild]\n", "    needs: [tag]\n", "job npm-publish: signs or publishes without needing the job rebuild"},
+		"comparison with its own list":   {buildCompare, "      - run: make rebuild-compare " + ownList, rebuildNoCompare},
+		"comparison without a list":      {buildCompare, "      - run: make rebuild-compare\n", rebuildNoCompare},
+		"list replaced by its own":       {buildCompare, ownCopy + buildCompare, rebuildNoCompare},
+		"list written on a condition":    {"      - env:\n" + buildSums, "      - if: false\n        env:\n" + buildSums, rebuildNoCompare},
+		"list that is a literal":         {buildSums, "          BUILD_SUMS: none\n", rebuildNoCompare},
+		"list of a job without a build":  {buildSums, "          BUILD_SUMS: ${{ needs.tag.outputs.sums }}\n", rebuildNoCompare},
+		"list not from release-sums":     {"      sums: ${{ steps.sums.outputs.sums }}\n", "      sums: ${{ steps.other.outputs.sums }}\n", rebuildNoCompare},
+		"list variable set in the step":  {"        run: printf '%s\\n' \"$BUILD_SUMS\"", "        run: |\n          BUILD_SUMS=$(make release-sums)\n          printf '%s\\n' \"$BUILD_SUMS\"", rebuildNoCompare},
+		"build after the comparison":     {negctl, negctl + "      - run: bin/goreleaser release --clean --skip=publish,docker,announce\n", rebuildNoCompare},
+		"comparison in a shell if":       {buildCompare, "      - run: |\n          if false; then\n            make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n          fi\n", rebuildNoCompare},
+		"comparison in a shell group":    {buildCompare, "      - run: |\n          {\n            make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n          } || true\n", rebuildNoCompare},
+		"comparison after exit 0":        {buildCompare, "      - run: |\n          exit 0\n          make rebuild-compare WANT=\"$RUNNER_TEMP/build.sums\"\n", rebuildNoCompare},
+		"other shell for every job":      {"jobs:\n", otherShell + "jobs:\n", rebuildNoCompare},
+		"other shell for the job":        {"    needs: build\n", "    needs: build\n    defaults:\n      run:\n        shell: bash {0}\n", rebuildNoCompare},
+		"negative control with own list": {negctl, "      - run: make rebuild-negctl " + ownList, rebuildNoNegctl},
+		"own comparison with its own":    {compare, "      - run: make rebuild-compare " + ownList, signsEarly},
+		"own comparison with the build":  {"${{ needs.rebuild.outputs.sums }}", "${{ needs.build.outputs.sums }}", signsEarly},
 		"needs that is not a list":       {"needs: [tag, rebuild]", "needs: {tag: rebuild}", "job release: needs must be a job id or a list of job ids"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -172,8 +210,8 @@ func TestNPMChannelsOnlyDispatch(t *testing.T) {
 	compare := "      - run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n"
 	pushCompare := "      - if: github.event_name == 'push'\n        run: make rebuild-compare WANT=\"$RUNNER_TEMP/npm.sums\"\n"
 	sums := "      - if: github.event_name == 'workflow_dispatch'\n        run: sha256sum --check --strict --ignore-missing checksums.txt\n"
-	guard := "    if: " + workflows.ChannelGuard("npm-publish", []string{"release"}) + "\n"
-	good := strings.Replace(strings.Replace(goodWorkflow, compare, pushCompare+sums, 1), "    needs: [release]\n", "    needs: [release]\n"+guard, 1)
+	guard := "    if: " + workflows.ChannelGuard("npm-publish", []string{"release", "rebuild"}) + "\n"
+	good := strings.Replace(strings.Replace(goodWorkflow, compare, pushCompare+sums, 1), "    needs: [release, rebuild]\n", "    needs: [release, rebuild]\n"+guard, 1)
 
 	if got, err := reproduce.CheckWorkflow([]byte(good)); err != nil || len(got) != 0 {
 		t.Fatalf("CheckWorkflow() = %q, %v; want no violation", got, err)
@@ -185,7 +223,7 @@ func TestNPMChannelsOnlyDispatch(t *testing.T) {
 		"checksums on push only":          {"github.event_name == 'workflow_dispatch'", "github.event_name == 'push'"},
 		"no comparison on push":           {pushCompare, ""},
 		"another status condition":        {guard, "    if: ${{ !cancelled() }}\n"},
-		"guard of another channel":        {guard, "    if: " + workflows.ChannelGuard("ciwrappers", []string{"release"}) + "\n"},
+		"guard of another channel":        {guard, "    if: " + workflows.ChannelGuard("ciwrappers", []string{"release", "rebuild"}) + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

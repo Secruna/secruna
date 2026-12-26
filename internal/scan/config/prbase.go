@@ -10,13 +10,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -34,8 +32,8 @@ const (
 )
 
 // PRBase holds the validated base snapshot for ADR 0028 level 1 / §10.6.
-// A nil Config or Baseline means absent at base; Rules serves the custom
-// rules (§4.13).
+// A nil Config or Baseline means absent at base; RuleFiles
+// returns the custom rules (§4.13).
 type PRBase struct {
 	Config, Baseline []byte
 	files            map[string][]byte
@@ -305,58 +303,3 @@ func (w *prWalk) entry(ctx context.Context, name string, dir bool) error {
 	w.unsafe = w.unsafe || !prRelative(name)
 	return nil
 }
-
-// Rules returns the base copies of the custom rule files, held in memory, at
-// their repository paths below .secruna/rules. ReadDir lists files only.
-func (b *PRBase) Rules() fs.FS {
-	files := prRulesFS{}
-	for name, data := range b.files {
-		if data != nil && strings.HasPrefix(name, prRulesPath+"/") {
-			files[name] = data
-		}
-	}
-	return files
-}
-
-type prRulesFS map[string][]byte
-
-func (r prRulesFS) Open(name string) (fs.File, error) {
-	data, ok := r[name]
-	if !ok {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-	}
-	return prRuleFile{bytes.NewReader(data), prRuleInfo{path.Base(name), int64(len(data))}}, nil
-}
-
-func (r prRulesFS) ReadDir(dir string) ([]fs.DirEntry, error) {
-	var entries []fs.DirEntry
-	for _, name := range slices.Sorted(maps.Keys(r)) {
-		if path.Dir(name) == dir {
-			entries = append(entries, fs.FileInfoToDirEntry(prRuleInfo{path.Base(name), int64(len(r[name]))}))
-		}
-	}
-	if entries == nil {
-		return nil, &fs.PathError{Op: "readdir", Path: dir, Err: fs.ErrNotExist}
-	}
-	return entries, nil
-}
-
-type prRuleFile struct {
-	*bytes.Reader
-	info prRuleInfo
-}
-
-func (f prRuleFile) Stat() (fs.FileInfo, error) { return f.info, nil }
-func (prRuleFile) Close() error                 { return nil }
-
-type prRuleInfo struct {
-	name string
-	size int64
-}
-
-func (i prRuleInfo) Name() string     { return i.name }
-func (i prRuleInfo) Size() int64      { return i.size }
-func (prRuleInfo) Mode() fs.FileMode  { return 0o444 }
-func (prRuleInfo) ModTime() time.Time { return time.Time{} }
-func (prRuleInfo) IsDir() bool        { return false }
-func (prRuleInfo) Sys() any           { return nil }

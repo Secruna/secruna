@@ -10,7 +10,11 @@
       "key": "/jobs/review/steps/1"
     },
     "evidence": {
+      "workflow": ".github/workflows/review.yml",
+      "job": "review",
+      "trigger": "pull_request_target",
       "checkout_kind": "actions_checkout",
+      "checkout_path": null,
       "checkout_refuses_fork": true,
       "severity_modifiers": [
         {

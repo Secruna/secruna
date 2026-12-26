@@ -631,6 +631,87 @@ func TestUnattendedDebtRegressions(t *testing.T) {
 	}
 }
 
+// shellWriteRule limits the write targets that a shell command names to write_roots. The
+// template does not have it: write_roots governs the file tools, and a shell write follows the
+// classification roots. A user who narrows write_roots adds it.
+const shellWriteRule = `    - id: shell-writes-in-write-roots
+      when: { kind: shell, class: [read, local], path_op: write, path_any_in: anywhere, path_not_in: [write_roots, temp] }
+      then: blocked
+      reason: "Unattended runs write only inside their write roots."
+`
+
+// TestUnattendedNarrowedScopes narrows scratch and write_roots to the job folder. The file
+// tools then no longer write in the workspace, but a shell command still does: this pins that
+// limit of the template. With shellWriteRule every named write target in the workspace is
+// blocked, and reads, test runs and writes in the job folder stay allowed.
+func TestUnattendedNarrowedScopes(t *testing.T) {
+	data, err := os.ReadFile("unattended.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = "user/shell-writes-in-write-roots"
+	auto, blocked := policy.DecisionAuto, policy.DecisionBlocked
+	cases := []struct {
+		name        string
+		action      policy.TestAction
+		plain, with policy.Decision // without and with shellWriteRule
+		by          string          // the rule that decides with shellWriteRule, "" for a default
+	}{
+		{"redirect", policy.TestAction{Shell: "echo x > a.txt"}, auto, blocked, rule},
+		{"copy", policy.TestAction{Shell: "cp a b"}, auto, blocked, rule},
+		{"mkdir", policy.TestAction{Shell: "mkdir -p out"}, auto, blocked, rule},
+		{"second-segment", policy.TestAction{Shell: "cd sub && touch a"}, auto, blocked, rule},
+		{"one-target-outside", policy.TestAction{Shell: "touch /tmp/secruna-job-1/a b"}, auto, blocked, rule},
+		{"unresolved-source", policy.TestAction{Shell: "cp $SRC a"}, auto, blocked, rule},
+		{"file-tool", policy.TestAction{Write: "src/main.go"}, blocked, blocked, "user/un-writes-in-write-roots"},
+		{"elsewhere", policy.TestAction{Shell: "echo x > /etc/hosts"}, blocked, blocked, "default/shell.unknown"},
+		{"job-folder", policy.TestAction{Shell: "echo x > /tmp/secruna-job-1/a"}, auto, auto, ""},
+		{"read", policy.TestAction{Shell: "cat a.txt"}, auto, auto, ""},
+		{"tests", policy.TestAction{Shell: "go test ./... > /dev/null"}, auto, auto, ""},
+		// No path in the command line, so no path rule can see the write.
+		{"stash", policy.TestAction{Shell: "git stash"}, auto, auto, ""},
+		// Stays blocked in the run's own folder: the command does not name the files it writes.
+		{"patch-in-job-folder", policy.TestAction{Shell: "cd /tmp/secruna-job-1 && git apply x.patch"}, blocked, blocked, "user/un-no-patch-apply"},
+	}
+	for _, withRule := range []bool{false, true} {
+		text := string(data)
+		if withRule {
+			const section = "\nunattended:\n"
+			head, tail, found := strings.Cut(text, section)
+			before, after, ok := strings.Cut(tail, "\n  rules:\n")
+			if !found || !ok {
+				t.Fatal("the template has no unattended.rules")
+			}
+			text = head + section + before + "\n  rules:\n" + shellWriteRule + after
+		}
+		doc, err := policy.Parse([]byte(text), policy.Options{File: "unattended.yaml", Layer: policy.LayerUser})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.Mode = policy.ModeEnforce
+		for _, name := range []string{"scratch", "write_roots"} {
+			if len(doc.Scopes[name]) == 0 {
+				t.Fatalf("the template has no scope %s", name)
+			}
+			doc.Scopes[name] = []string{"${temp}/secruna-job-*/**"}
+		}
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s/rule=%v", tc.name, withRule), func(t *testing.T) {
+				want := tc.plain
+				if withRule {
+					want = tc.with
+				}
+				probe := *doc
+				probe.Tests = []policy.Test{{Name: tc.name, Session: "unattended", Action: tc.action, Expect: policy.Expect{Decision: want}}}
+				rec := runTemplateTests(t, &probe, policy.TestOptions{})[0].Record
+				if withRule && tc.by != "" && rec.RuleID != tc.by {
+					t.Errorf("decided by %s, want %s", rec.RuleID, tc.by)
+				}
+			})
+		}
+	}
+}
+
 // TestUnattendedFixtureCommandBoundary applies the same single-command boundary
 // to the fixture's copy exception as to the template's git exception.
 func TestUnattendedFixtureCommandBoundary(t *testing.T) {

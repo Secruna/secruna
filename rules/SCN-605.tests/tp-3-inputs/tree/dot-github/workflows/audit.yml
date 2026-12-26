@@ -40,3 +40,8 @@ jobs:
     steps:
       - uses: openai/codex-action@v1
         with: {safety-strategy: "unsafe"}
+  case8:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {claude_args: "--allowedTools 'Read,Bash'"}

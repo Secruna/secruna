@@ -69,7 +69,7 @@ func emitPolicies(t *testing.T, fx fixture, res scanResult) []string {
 			t.Fatalf("unit %s: the scan lists no MCP server: the policy would have no registry to check", u.ID)
 		}
 		file := filepath.Join(dir, path.Base(u.ID)+".policy.yaml")
-		if err := report.WriteEmitPolicy(t.Context(), file, in); err != nil {
+		if err := report.WriteEmitPolicy(t.Context(), report.EmitTarget{Path: file, UnitRoots: []string{repo}}, in); err != nil {
 			t.Fatalf("unit %s: %v", u.ID, err)
 		}
 		files = append(files, file)

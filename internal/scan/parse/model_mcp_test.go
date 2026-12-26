@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -293,6 +294,261 @@ func TestModelMCPFailClosed(t *testing.T) {
 	}
 	if p := ModelClaudeMCP(context.Background(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(`{}`)}, testIDContext()); len(p.Nodes)+len(p.Diagnostics)+len(p.Unparsed) != 0 {
 		t.Errorf("file without mcpServers: %+v", p)
+	}
+}
+
+// claudeMCP runs the producer on a .mcp.json with the given content.
+func claudeMCP(t *testing.T, src string) Produced {
+	t.Helper()
+	return ModelClaudeMCP(t.Context(), Input{Unit: "u", Path: ".mcp.json", Data: []byte(src)}, testIDContext())
+}
+
+// showFields renders the named fields of n: "unknown", or the JSON of the
+// value.
+func showFields(t *testing.T, n model.Node, keys ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, k := range keys {
+		out[k] = show(field(t, n, k))
+	}
+	return out
+}
+
+// TestModelMCPDuplicateNames: of a repeated server name only the last entry
+// becomes a node, at the position of that entry, and a duplicate_key
+// diagnostic reports it. An earlier entry of the wrong type is not read; a
+// last one of the wrong type fails the file.
+func TestModelMCPDuplicateNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, src string
+		nodes     []string // name, command, line of the name
+		codes     []Code
+	}{
+		{
+			"last wins",
+			`{"mcpServers": {"a": {"command": "first"},
+			"b": {"command": "other"},
+			"a": {"command": "second"}}}`,
+			[]string{`"b" "other" 2`, `"a" "second" 3`},
+			[]Code{CodeDuplicateKey},
+		},
+		{
+			"earlier wrong type",
+			`{"mcpServers": {"a": 1,
+			"a": {"command": "second"}}}`,
+			[]string{`"a" "second" 2`},
+			[]Code{CodeDuplicateKey},
+		},
+		{
+			"last wrong type",
+			`{"mcpServers": {"a": {"command": "first"},
+			"a": 1}}`,
+			nil,
+			[]Code{CodeDuplicateKey, CodeParseError},
+		},
+		{
+			"repeated container",
+			`{"mcpServers": {"z": {"command": "first"}},
+			"mcpServers": {"a": {"command": "second"}}}`,
+			[]string{`"a" "second" 2`},
+			[]Code{CodeDuplicateKey},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := claudeMCP(t, c.src)
+			var nodes []string
+			for _, n := range p.Nodes {
+				name := field(t, n, "name")
+				nodes = append(nodes, show(name)+" "+show(field(t, n, "command"))+" "+strconv.Itoa(name.Loc().Line))
+			}
+			if diff := cmp.Diff(c.nodes, nodes); diff != "" {
+				t.Errorf("nodes (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(c.codes, codes(p.Diagnostics)); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			if got, want := len(p.Unparsed) == 1, len(c.nodes) == 0; got != want {
+				t.Errorf("unparsed = %v, want a record: %v", p.Unparsed, want)
+			}
+		})
+	}
+}
+
+// TestModelMCPURLParts: url_host and url_scheme are Unknown, never absent or
+// a guess, for a URL that does not parse or whose host holds a reference.
+// The url itself and the launch identity stay known. A reference after the
+// host does not hide the host.
+func TestModelMCPURLParts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ url, host, scheme string }{
+		{"HTTPS://MCP.example.com:8443/mcp", `"mcp.example.com"`, `"https"`},
+		{"http://[::1]:3000/mcp", `"::1"`, `"http"`},
+		{"https://mcp.example.com/${TENANT}/mcp", `"mcp.example.com"`, `"https"`},
+		{"https://${MCP_HOST}/mcp", "unknown", "unknown"},
+		{"https://${MCP_HOST:-mcp.example.com}/mcp", "unknown", "unknown"},
+		{"https://$MCP_HOST/mcp", "unknown", "unknown"},
+		{"https://$TENANT.example.com/mcp", "unknown", "unknown"},
+		{"https://mcp.example.com:${PORT}/mcp", "unknown", "unknown"},
+		{"${MCP_URL}", "unknown", "unknown"},
+		{"https://exa mple.com/mcp", "unknown", "unknown"},
+		{"https://mcp.example.com/%zz", "unknown", "unknown"},
+		{"mcp.example.com/mcp", "unknown", "unknown"},
+		{"https:///mcp", "unknown", "unknown"},
+	} {
+		t.Run(c.url, func(t *testing.T) {
+			t.Parallel()
+			n := nodeByName(t, claudeMCP(t, `{"mcpServers": {"a": {"type": "http", "url": "`+c.url+`"}}}`), "a")
+			l, err := mcpid.LaunchID(mcpid.Entry{Transport: "http", URL: c.url}, testIDContext())
+			if err != nil {
+				t.Fatalf("mcpid: %v", err)
+			}
+			want := map[string]string{
+				"url": strconv.Quote(c.url), "url_host": c.host, "url_scheme": c.scheme, "launch_id": strconv.Quote(l.ID),
+			}
+			if diff := cmp.Diff(want, showFields(t, n, "url", "url_host", "url_scheme", "launch_id")); diff != "" {
+				t.Errorf("fields (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestModelMCPArgumentTypes: an argument that is not a string keeps its value
+// in args (a number that is no int64 its literal), and the launch identity is
+// Unknown, because the string the client makes of it is not known.
+func TestModelMCPArgumentTypes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ arg, want string }{
+		{`8080`, `[8080]`},
+		{`1.50`, `["1.50"]`},
+		{`1e3`, `["1e3"]`},
+		{`9223372036854775808`, `["9223372036854775808"]`},
+		{`true`, `[true]`},
+		{`null`, `[null]`},
+		{`["x"]`, `[["x"]]`},
+	} {
+		t.Run(c.arg, func(t *testing.T) {
+			t.Parallel()
+			n := nodeByName(t, claudeMCP(t, `{"mcpServers": {"a": {"command": "npx", "args": [`+c.arg+`]}}}`), "a")
+			want := map[string]string{"args": c.want, "launch_id": "unknown", "pinned": "unknown", "package": "unknown"}
+			if diff := cmp.Diff(want, showFields(t, n, "args", "launch_id", "pinned", "package")); diff != "" {
+				t.Errorf("fields (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestModelMCPWrongEntryTypes: a present field of the wrong type, or with a
+// truncated string, is Unknown, never null or empty as an absent one is.
+func TestModelMCPWrongEntryTypes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, entry string
+		unknown     []string
+	}{
+		{"command", `{"command": 1}`, []string{"command", "command_base", "launch_id"}},
+		{"command truncated", `{"command": "` + strings.Repeat("a", MaxStringBytes+1) + `"}`, []string{"command", "command_base", "launch_id"}},
+		{"args", `{"command": "x", "args": "-y"}`, []string{"args", "launch_id"}},
+		{"cwd", `{"command": "x", "cwd": 1}`, []string{"cwd", "launch_id"}},
+		{"type", `{"command": "x", "type": 1}`, []string{"transport", "launch_id"}},
+		{"env", `{"command": "x", "env": "A=b"}`, []string{"env"}},
+		{"url", `{"url": 1}`, []string{"url", "url_host", "url_scheme", "launch_id"}},
+		{"headers", `{"url": "https://mcp.example.com", "headers": []}`, []string{"headers"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			n := nodeByName(t, claudeMCP(t, `{"mcpServers": {"a": `+c.entry+`}}`), "a")
+			for _, k := range c.unknown {
+				if v := field(t, n, k); !v.IsUnknown() {
+					t.Errorf("%s has kind %v, want unknown", k, v.Kind())
+				}
+			}
+		})
+	}
+}
+
+// TestModelMCPBombs: a file over a parser limit yields no node, a
+// parse_limit_exceeded diagnostic and the unparsed record.
+func TestModelMCPBombs(t *testing.T) {
+	t.Parallel()
+	for name, src := range map[string]string{
+		"depth":   `{"mcpServers": {"a": {"env": ` + strings.Repeat("[", MaxDepth) + strings.Repeat("]", MaxDepth) + `}}}`,
+		"servers": `{"mcpServers": {` + strings.Repeat(`"a": {},`, MaxObjectMembers) + `"a": {}}}`,
+		"args":    `{"mcpServers": {"a": {"command": "x", "args": [` + strings.Repeat(`"",`, MaxArrayElements) + `""]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := claudeMCP(t, src)
+			if len(p.Nodes) != 0 || !slices.Contains(codes(p.Diagnostics), CodeParseLimitExceeded) {
+				t.Errorf("nodes %d, diagnostics %v, want none and parse_limit_exceeded", len(p.Nodes), codes(p.Diagnostics))
+			}
+			want := []Unparsed{{Unit: "u", Path: ".mcp.json", Kinds: []string{KindMCPServer}}}
+			if diff := cmp.Diff(want, p.Unparsed); diff != "" {
+				t.Errorf("unparsed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// checkMCPProduced fails unless p holds an Unparsed record exactly when a
+// tree or an entry was not read, nodes beside that record only when every
+// failure is an entry that is not an object, and only sl1 or Unknown launch
+// identities.
+func checkMCPProduced(t *testing.T, what string, p Produced) {
+	t.Helper()
+	failed, unread := false, false // unread: more than single entries failed
+	for _, d := range p.Diagnostics {
+		if d.Class == ClassError || d.Code == CodeInvalidUTF8 {
+			failed = true
+			unread = unread || !strings.HasSuffix(d.Message, " entry is not an object")
+		}
+	}
+	if failed != (len(p.Unparsed) == 1) || (unread && len(p.Nodes) > 0) {
+		t.Fatalf("%s: %d nodes, unparsed %v, diagnostics %v", what, len(p.Nodes), p.Unparsed, codes(p.Diagnostics))
+	}
+	for _, n := range p.Nodes {
+		id := field(t, n, "launch_id")
+		if s, _ := id.Str(); !id.IsUnknown() && !strings.HasPrefix(s, "sl1:") {
+			t.Fatalf("%s: launch_id = %v", what, id)
+		}
+	}
+}
+
+// addMCPSeeds adds the seeds of checkMCPContent to the corpus of f.
+func addMCPSeeds(f *testing.F) {
+	f.Helper()
+	for _, name := range []string{"mcp-claude", "mcp-claude-unparsable"} {
+		data, err := os.ReadFile(filepath.Join(skeletonDir, name, "dot-mcp.json"))
+		if err != nil {
+			f.Fatalf("read fixture: %v", err)
+		}
+		f.Add(data)
+	}
+	for _, seed := range []string{
+		`{"mcpServers":{"a":{"url":"https://${HOST}/mcp"},"a":{"command":"npx","args":[1.5,true]}}}`,
+		`{"servers":{"a":{"command":"docker","args":["run","acme/x:1"]}}}`,
+		`{"projects":{"/w":{"mcpServers":{"a":{"command":"x","env":{"A":"b"}}}}}}`,
+		"[mcp_servers.a]\ncommand = \"x\"\nenv_vars = [\"A\"]\n[mcp_servers.a.env_http_headers]\nX = \"B\"",
+	} {
+		f.Add([]byte(seed))
+	}
+}
+
+// checkMCPContent reads data as a file of every entry format and checks the
+// properties of checkMCPProduced. FuzzModelHooks calls it for any content.
+func checkMCPContent(t *testing.T, data []byte) {
+	t.Helper()
+	checkMCPProduced(t, "ModelClaudeMCP", claudeMCP(t, string(data)))
+	for _, fi := range []FileInput{
+		{Path: ".mcp.json", Client: "claude-code", Format: "json", Scope: model.ScopeProject},
+		{Path: "~/.claude.json", Client: "claude-code", Format: "json", Scope: model.ScopeUser},
+		{Path: ".vscode/mcp.json", Client: "vscode", Format: "jsonc", Scope: model.ScopeProject},
+		{Path: ".github/mcp.json", Client: "copilot", Format: "json", Scope: model.ScopeProject},
+		{Path: "~/.codex/config.toml", Client: "codex", Format: "toml", Scope: model.ScopeUser},
+	} {
+		fi.Data, fi.Size = data, int64(len(data))
+		checkMCPProduced(t, fi.Path, ModelMCPServers(t.Context(), UnitInput{ID: "u"}, fi, testIDContext()))
 	}
 }
 

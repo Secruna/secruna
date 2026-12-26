@@ -299,7 +299,7 @@ func TestAccessProduction(t *testing.T) {
 	widen := "uses: anthropics/claude-code-action@v1\n        with: {allowed_non_write_users: '*'}"
 	actionStep := "uses: anthropics/claude-code-action@v1\n        with: {claude_args: --dangerously-skip-permissions}"
 	run := "run: codex exec --dangerously-bypass-approvals-and-sandbox"
-	checkout := "uses: actions/checkout@v4\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n      - uses: anthropics/claude-code-action@v1"
+	checkout := "uses: actions/checkout@v4\n        with: {ref: '${{ github.event.pull_request.head.sha }}'}\n      - "
 	workflow := func(trigger, perms, step string) string {
 		return "on: " + trigger + "\njobs:\n  audit:\n    permissions: " + perms + "\n    steps:\n      - " + step + "\n"
 	}
@@ -316,10 +316,14 @@ func TestAccessProduction(t *testing.T) {
 		{"label-issues", map[string]string{"a.yml": workflow("issues", "{issues: write}", widen)}, []string{"SCN-601:critical", "SCN-603:medium"}, true},
 		{"widened-read", map[string]string{"a.yml": workflow("issue_comment", "{contents: read}", widen)}, []string{"SCN-603:high"}, false},
 		{"trusted", map[string]string{"a.yml": workflow("push", "{contents: read}", actionStep), "b.yml": workflow("push", "{contents: read}", run)}, []string{"SCN-605:medium", "SCN-605:medium"}, false},
+		{"trusted-write", map[string]string{"a.yml": workflow("push", "{contents: write}", run)}, []string{"SCN-605:high"}, false},
+		{"trusted-malformed", map[string]string{"a.yml": workflow("push", "{contents: [read]}", run)}, []string{"SCN-605:high"}, false},
+		{"checkout-bypass", map[string]string{"a.yml": workflow("pull_request_target", "{contents: read}", checkout+run)}, []string{"SCN-602:critical", "SCN-605:critical"}, true},
+		{"checkout-exposed", map[string]string{"a.yml": workflow("pull_request_target", "{contents: write}", checkout+"uses: anthropics/claude-code-action@v1")}, []string{"SCN-601:critical", "SCN-602:critical"}, true},
 		{"jobs", map[string]string{"a.yml": workflow("issue_comment", "{contents: write}", "uses: anthropics/claude-code-action@v1") + "  separate:\n    permissions: {contents: read}\n    steps:\n      - " + run + "\n"}, []string{"SCN-601:high", "SCN-605:high"}, false},
 		{"workflows", map[string]string{"a.yml": workflow("issue_comment", "{contents: write}", "uses: anthropics/claude-code-action@v1"), "b.yml": workflow("push", "{contents: read}", run)}, []string{"SCN-601:high", "SCN-605:medium"}, false},
-		{"checkout", map[string]string{"a.yml": workflow("pull_request_target", "{contents: write}", checkout)}, []string{"SCN-601:critical", "SCN-602:critical"}, true},
-		{"checkout-jobs", map[string]string{"a.yml": workflow("pull_request_target", "{contents: read}", checkout) + "  separate:\n    permissions: {contents: write}\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"}, []string{"SCN-601:high", "SCN-602:critical"}, false},
+		{"checkout", map[string]string{"a.yml": workflow("pull_request_target", "{contents: write}", checkout+"uses: anthropics/claude-code-action@v1")}, []string{"SCN-601:critical", "SCN-602:critical"}, true},
+		{"checkout-jobs", map[string]string{"a.yml": workflow("pull_request_target", "{contents: read}", checkout+"uses: anthropics/claude-code-action@v1") + "  separate:\n    permissions: {contents: write}\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"}, []string{"SCN-601:high", "SCN-602:critical"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -361,6 +365,54 @@ func TestAccessProduction(t *testing.T) {
 			slices.Sort(got)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("findings (-want +got): %s", diff)
+			}
+		})
+	}
+}
+
+// TestAccessExpandedRun: a bypass in a run step of a local composite action or
+// local reusable workflow is reported at the calling job, and a script that
+// does not parse is not assessed.
+func TestAccessExpandedRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, run string
+		findings  int
+		assessed  bool
+	}{
+		{"bypass", "codex exec --yolo review", 2, true},
+		{"all tools", "claude -p review --allowedTools Bash", 2, true},
+		{"default", "codex exec review", 0, true},
+		{"unparsed", "x=$(codex exec --yolo", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, data := range map[string]string{
+				".github/workflows/a.yml": "on: issue_comment\njobs:\n  composite:\n    permissions: {contents: read}\n    steps:\n      - uses: ./ci/review\n  reusable:\n    permissions: {contents: read}\n    uses: ./ci/called.yml\n",
+				"ci/review/action.yml":    "runs:\n  using: composite\n  steps:\n    - run: " + tc.run + "\n      shell: bash\n",
+				"ci/called.yml":           "on: workflow_call\njobs:\n  run:\n    steps:\n      - run: " + tc.run + "\n",
+			} {
+				file := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Scan(t.Context(), Options{Paths: []string{root}, Rules: accessRuleSet(t)})
+			if err != nil || (len(res.NotAssessed) == 0) != tc.assessed {
+				t.Fatalf("scan: %v; not assessed: %v", err, res.NotAssessed)
+			}
+			if len(res.Findings) != tc.findings {
+				t.Fatalf("findings = %d, want %d", len(res.Findings), tc.findings)
+			}
+			for _, f := range res.Findings {
+				if f.RuleID != "SCN-605" || f.Severity != "high" || f.Location.Path != ".github/workflows/a.yml" {
+					t.Errorf("finding %s %s at %s", f.RuleID, f.Severity, f.Location.Path)
+				}
 			}
 		})
 	}

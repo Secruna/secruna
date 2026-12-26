@@ -30,6 +30,14 @@ var (
 	verifierFlag = regexp.MustCompile(`(?:^|\s)--?cosign(?:=|\s+)(\S*)`)
 	// The directory of the trust anchor, entered or named as a destination.
 	anchorDirectory = regexp.MustCompile(`(?:^|[\s;&|(="'])(?:\./release/?|release/)["']?(?:$|[\s;&|)])|\b(?:cd|pushd)\s+["']?(?:\./)?release\b|-C\s+["']?(?:\./)?release\b`)
+	// The same directory below the work tree by its full path, and any variable, glob or brace below it.
+	anchorWorkspace = regexp.MustCompile(`(?:GITHUB_WORKSPACE\}?|\bPWD\}?|github\.workspace\s*\}\})["']?/release(?:/|["']?(?:$|[\s;&|)]))`)
+	anchorComposed  = regexp.MustCompile(`(?:^|[\s;&|(="'<>])(?:\./)?release/["']?[$*?{\[]`)
+	// A public key of another workflow's own, below the runner's temporary directory.
+	temporaryKey = regexp.MustCompile(`(?:\$RUNNER_TEMP|\$\{RUNNER_TEMP\}|\$\{\{\s*runner\.temp\s*\}\})(?:/[A-Za-z0-9_-]+)*/cosign\.pub\b`)
+	// A setting that is the directory itself, and the action inputs that take a path.
+	anchorSetting = regexp.MustCompile(`^(?:\./|\$\{\{\s*github\.workspace\s*\}\}/)?release(?:/.*)?$`)
+	pathInput     = regexp.MustCompile(`(?i)path|dir|dest|folder|output|file`)
 	// The egress list of a harden-runner step that serves both release modes: the public list,
 	// then the private one. An action's pre step ignores the step's if, so one step per mode
 	// would install the first step's list in both modes.
@@ -67,15 +75,73 @@ func trustAnchorWrite(command string, dry bool) bool {
 	if dry {
 		rest = strings.ReplaceAll(rest, dryPublicKey, "")
 	}
-	return strings.Contains(rest, "cosign.pub") || anchorDirectory.MatchString(command)
+	return strings.Contains(rest, "cosign.pub") || namesAnchor(command)
+}
+
+// namesAnchor reports text that names the directory of the trust anchor, or a
+// path below it that the text does not spell out.
+func namesAnchor(text string) bool {
+	return anchorDirectory.MatchString(text) || anchorWorkspace.MatchString(text) || anchorComposed.MatchString(text)
+}
+
+// checkAnchorSettings refuses, in every workflow, a working directory, an
+// environment value or an action input that leads to the trust anchor: a
+// command could then write it without naming it.
+func checkAnchorSettings(content string, report func(int, string, string)) {
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &document); err != nil || len(document.Content) == 0 {
+		report(1, RulePrivate, "the trust anchor cannot be checked: invalid workflow")
+		return
+	}
+	var walk func(node *yaml.Node)
+	walk = func(node *yaml.Node) {
+		if node.Kind != yaml.MappingNode {
+			for _, child := range node.Content {
+				walk(child)
+			}
+			return
+		}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			switch {
+			case key.Value == "working-directory":
+				if anchorSetting.MatchString(strings.TrimSpace(value.Value)) {
+					report(value.Line, RulePrivate, "no command runs in the directory of the committed public key")
+				}
+			case (key.Value == "env" || key.Value == "with") && value.Kind == yaml.MappingNode:
+				for j := 0; j+1 < len(value.Content); j += 2 {
+					name, setting := value.Content[j], value.Content[j+1]
+					if anchorValue(setting.Value, key.Value == "with" && pathInput.MatchString(name.Value)) {
+						report(name.Line, RulePrivate, "no environment value or action input may lead to the committed public key or its directory")
+					}
+				}
+			default:
+				walk(value)
+			}
+		}
+	}
+	walk(&document)
+}
+
+// anchorValue reports a setting that names the public key or its directory.
+// The bare word release counts only where the setting is a path.
+func anchorValue(value string, path bool) bool {
+	for _, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(temporaryKey.ReplaceAllString(line, ""), "cosign.pub") || namesAnchor(line) || (path && anchorSetting.MatchString(line)) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTrustAnchor applies the trust-anchor part of W13 to workflows other than release.yml.
 func checkTrustAnchor(runs []script, report func(int, string, string)) {
 	for _, run := range runs {
-		for _, line := range strings.Split(run.text, "\n") {
-			if line = strings.TrimSpace(stripComment(line)); strings.Contains(line, "release/cosign.pub") || anchorDirectory.MatchString(line) {
-				report(run.line, RulePrivate, "only release.yml may name the committed public key or its directory")
+		for _, line := range strings.Split(strings.ReplaceAll(run.text, "\\\n", " "), "\n") {
+			line = strings.TrimSpace(stripComment(line))
+			if strings.Contains(temporaryKey.ReplaceAllString(line, ""), "cosign.pub") || namesAnchor(line) {
+				report(run.line, RulePrivate, "only release.yml may name the committed public key or its directory; a key of another workflow stays below RUNNER_TEMP")
 			}
 		}
 	}

@@ -208,6 +208,8 @@ type recorded struct{}
 
 func (recorded) label() string { return "recorded payloads" }
 
+func (recorded) unavailable() string { return "" }
+
 func (recorded) run(t *testing.T, in *install, s scenario) run {
 	t.Helper()
 	command := in.harnessCommand(s)
@@ -248,7 +250,10 @@ func recordedPayload(t *testing.T, in *install, s scenario) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(account.HomeDir, s.target)
+	path := s.target
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(account.HomeDir, path)
+	}
 	pairs := []string{"@CWD@", in.repo, "@COMMAND@", in.action(s), "@ID@", "toolu_" + in.token, "@SESSION@", "session-" + in.token}
 	r := strings.NewReplacer(append(pairs, "@PATH@", path)...)
 	// A "command" member is a shell command line (Codex reads through the shell), so the

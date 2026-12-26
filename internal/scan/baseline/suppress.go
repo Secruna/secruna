@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,8 +63,8 @@ type Entry struct {
 	Line        int
 }
 
-// Problem is one fault of a suppress: entry: its line (0 when the file
-// itself is at fault) and a fixed reason that never quotes the file.
+// Problem is one fault of a suppress: entry or of the file: its line (0 when
+// no line is known) and a fixed reason that never quotes the file.
 type Problem struct {
 	Line   int
 	Reason string
@@ -130,11 +131,13 @@ func Parse(data []byte, source string) ([]Entry, error) {
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, fail(0, "the configuration file is not valid YAML")
+		return nil, fail(syntaxLine(err), "the configuration file is not valid YAML")
 	}
 	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fail(0, "the configuration file must contain exactly one YAML document")
+	if err := decoder.Decode(&extra); err == nil {
+		return nil, fail(extra.Line, "the configuration file must contain exactly one YAML document")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fail(syntaxLine(err), "the configuration file is not valid YAML")
 	}
 
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
@@ -176,6 +179,25 @@ func Parse(data []byte, source string) ([]Entry, error) {
 	}
 
 	return entries, nil
+}
+
+// syntaxLine returns the line that a YAML library error names, 0 when it
+// names none. For some faults the library names the line before. The rest of
+// its text is dropped: it can quote the file.
+func syntaxLine(err error) int {
+	rest, ok := strings.CutPrefix(err.Error(), "yaml: line ")
+	if !ok {
+		return 0
+	}
+
+	number, _, _ := strings.Cut(rest, ":")
+
+	line, err := strconv.Atoi(number)
+	if err != nil {
+		return 0
+	}
+
+	return line
 }
 
 // validateConfig uses the published schema, including fields unrelated to

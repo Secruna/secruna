@@ -50,4 +50,4 @@ tests:
   - { case: tn-2-read, kind: true_negative, description: "Read-only permissions without secrets" }
   - { case: tn-3-no-agent, kind: true_negative, description: "No agent step" }
   - { case: tp-6-widened, kind: true_positive, description: "Widened access is critical; the issue-labelling job stays medium" }
-  - { case: tp-7-checkout, kind: true_positive, description: "Pull-request head checked out before the agent is critical; the job on the base ref stays high" }
+  - { case: tp-7-checkout, kind: true_positive, description: "Pull-request head checked out before the agent in the same job is critical; the jobs on the base ref and without a checkout stay high" }

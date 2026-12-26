@@ -5,8 +5,9 @@
 # `secruna version` and `secruna scan` of testdata/fixtures/sample-repo with the network cut
 # (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut); the archive and cask binaries run
 # with an empty environment and an empty PATH. Each channel's quick start is timed, and all channels
-# of a platform together must finish in under 300 s. The job `table` writes the table of the release
-# notes. A caller that tests a draft release passes the secret `draft_token`.
+# of a platform together must finish in under 300 s. On Linux the CI image runs its smoke test and
+# scans the same sample repository in a container without network (not timed). The job `table`
+# writes the table of the release notes. A caller that tests a draft release passes the secret `draft_token`.
 # GitHub retired the macos-13 image: macos-15-intel is the x86_64 runner, and the macOS cells check
 # that the binary declares macOS 13 or older as its oldest. Nothing here runs on macOS 13.
 #
@@ -539,7 +540,9 @@ jobs:
           fi
           check_version docker run --rm --network none "$image" secruna
           sh integrations/ci/test/image_test.sh "$image" "$QS_GOARCH" "$QS_VERSION"
-          printf '| %s | ci-image | - | not assessed (install smoke only) | docker --network none (version only) |\n' "$QS_PLATFORM" >> "$RUNNER_TEMP/rows.md"
+          # The image's own secruna, as its non-root user, on the read-only sample repository.
+          scan_sample ci-image docker run --rm --network none -v "$QS_SAMPLE:$QS_SAMPLE:ro" "$image" secruna
+          printf '| %s | ci-image | - | %s | docker --network none |\n' "$QS_PLATFORM" "$QS_SCAN_EXIT" >> "$RUNNER_TEMP/rows.md"
       - name: Rows of this cell
         id: rows
         if: ${{ !cancelled() }}

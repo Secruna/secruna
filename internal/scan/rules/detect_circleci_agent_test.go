@@ -227,6 +227,8 @@ func TestCircleCIPins(t *testing.T) {
 		{`machine: true`, "orbs: {acme: acme/tools@1.2.3}\n", "      - acme/setup\n", "", ""},
 		{`machine: true`, "orbs: {acme: acme/tools@volatile}\n", "", "", ""},
 		{`machine: true`, "", "      - run: curl https://example.com/install.sh | bash\n", "install", "none"},
+		{`machine: true`, "", "      - run: npm i -g @openai/codex@1.2\n", "install", "none"},
+		{`machine: true`, "", "      - run: npm i -g @openai/codex@1.2.3\n", "", ""},
 		{`machine: true`, "", "      - run: docker pull acme/agent:latest\n", "", ""},
 	} {
 		t.Run(tc.executor+tc.extra+tc.steps, func(t *testing.T) {

@@ -27,11 +27,12 @@ func TestCICompatibility(t *testing.T) {
 	// the rendered results, with matching and confidence unchanged.
 	// SCN-601 gives id_token_write null, not false, for Unknown permissions
 	// (tp-3-unknown, tp-6-widened); no other byte changes.
-	// SCN-601 v2 adds the combination with SCN-602 and its fixture; the results
-	// of the other fixtures change in rule_version only.
+	// SCN-601 v2 adds the combination with SCN-602 and its fixture, and SCN-605
+	// v2 adds fixtures; the results of the earlier ones change only in
+	// rule_version and the note of the trusted-trigger case.
 	// SCN-608 v4 leaves out the model credential of an agent command line and
 	// adds its fixture; the other fixtures change in rule_version only.
-	const want = "5636e8ff6ea92dc6ba3cbed008b0bb525e4c9542c462532edb4014f414fb133c"
+	const want = "fb2a83dc4e6a7dd045d642da4c5a99a8bccfab4c5ea8877058db09e7a573d0f7"
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
 	// them in rule_version only.

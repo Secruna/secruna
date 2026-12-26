@@ -4,19 +4,21 @@
 package apply
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 )
 
 const (
 	// ManifestSchema is the schema member of applied.json.
 	ManifestSchema = "secruna.applied/v1"
 	timeLayout     = "2006-01-02T15:04:05.000Z"
-	// verificationNote is recorded until the guard doctor round trip (G1B-status) exists.
+	// verificationNote is recorded when the caller of Apply supplies no verification.
 	verificationNote = "verification pending: the guard doctor round trip is not available in this build"
 )
 
@@ -88,6 +90,46 @@ type Native struct {
 	RuleID  string `json:"rule_id,omitempty"`
 	File    string `json:"file"`
 	Pointer string `json:"pointer"`
+}
+
+// known reports whether the status is one of the schema's.
+func (v Verification) known() bool {
+	switch v.Status {
+	case "ok", "managed_precedence_discards", "managed_hooks_only_blocks", "trust_pending", "round_trip_failed", "not_verifiable":
+		return true
+	}
+	return false
+}
+
+// verify is §11.1 step 10: with the manifest written in place, it records what opt.Verify finds for each plan at the
+// same revision. It returns the manifest on disk and the output lines: a warning for every install that is not ok. A
+// failure here undoes nothing; when the result cannot be recorded, written stays, which says not_verifiable.
+func (m *Manifest) verify(ctx context.Context, opt Options, path string, plans []InstallPlan, written []byte) ([]byte, string) {
+	if opt.Verify == nil {
+		return written, "warning: " + verificationNote + "\n"
+	}
+	var out strings.Builder
+	for _, p := range plans {
+		v := opt.Verify(ctx, p)
+		if !v.known() {
+			v = Verification{Status: "not_verifiable", Notes: []string{"the verification returned no known status; run secruna guard doctor"}}
+		}
+		v.CheckedAt, v.Notes = opt.Now().UTC().Format(timeLayout), append([]string{}, v.Notes...)
+		m.find(p).Verification = v
+		if v.Status == "ok" {
+			fmt.Fprintf(&out, "Verified: %s\n", p.Client)
+			continue
+		}
+		fmt.Fprintf(&out, "warning: %s: verification %s: %s\n", p.Client, v.Status, strings.Join(v.Notes, "; "))
+	}
+	data, err := m.encode()
+	if err == nil {
+		err = writeManifest(path, data, opt.fault)
+	}
+	if err != nil {
+		return written, out.String() + "warning: the verification could not be recorded in the manifest; run secruna guard doctor\n"
+	}
+	return data, out.String()
 }
 
 // loadManifest reads applied.json; absent is empty, unreadable or unparsable refuses (fail closed).

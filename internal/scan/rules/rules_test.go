@@ -6,7 +6,6 @@ package rules_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -365,14 +364,10 @@ func TestRules(t *testing.T) {
 						t.Fatal(err)
 					}
 					if r.ID == "SCN-501" {
-						err := ruletest.VerifyProductRepository(t.Context(), c, work, vs)
-						switch {
-						case errors.Is(err, ruletest.ErrProductCaseUnsupported):
-							t.Log(err)
-						case err != nil:
+						// Every case must be one the product scan can check: a case
+						// refused as unsupported fails here, too.
+						if err := ruletest.VerifyProduct(t.Context(), c, work, vs); err != nil {
 							t.Fatalf("product scan: %v", err)
-						default:
-							t.Log("engine.Scan matches expected.json; expanded secrets absent")
 						}
 					}
 					if (r.ID == "SCN-501" || r.ID == "SCN-706") && tc.Kind == ruletest.KindTruePositive {
@@ -384,6 +379,40 @@ func TestRules(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestCodexHeaderKeyKnownWrong pins a known defect: the location key of a
+// secret in a Codex http_headers table names the normalised member headers,
+// which the file does not have. The golden case tp-3-codex-http-headers leaves
+// the key out, because expected.json must not present a wrong key as right.
+// When this test fails because the key is correct, delete it and add the key
+// to that expected.json.
+func TestCodexHeaderKeyKnownWrong(t *testing.T) {
+	t.Parallel()
+	const (
+		current = "/mcp_servers/acme-search/headers/X-Api-Key"
+		correct = "/mcp_servers/acme-search/http_headers/X-Api-Key"
+	)
+	set, r := builtinRule(t, "SCN-501")
+	tc := rules.Test{Case: "tp-3-codex-http-headers", Kind: ruletest.KindTruePositive}
+	c, work := ruletest.NewCase(rulesDir, r, tc), t.TempDir()
+	if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {
+		t.Fatal(err)
+	}
+	finals, _, err := ruletest.ScanMaterialised(t.Context(), c, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finals) != 1 {
+		t.Fatalf("%d findings, want 1", len(finals))
+	}
+	switch key := finals[0].Location.Key; key {
+	case current:
+	case correct:
+		t.Errorf("the key is now correct (%s): delete this test and add the key to expected.json of %s", key, tc.Case)
+	default:
+		t.Errorf("location key = %q, want %q (known wrong) or %q (correct)", key, current, correct)
 	}
 }
 

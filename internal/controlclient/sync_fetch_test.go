@@ -766,3 +766,37 @@ func TestSyncStatusFailures(t *testing.T) {
 		t.Fatalf("Sync of a revoked device = %v, requests %v", err, h.fake.seen())
 	}
 }
+
+// TestSyncRetryAfter reads Retry-After as seconds and as an HTTP date: at most a day, and a value that is past, not
+// positive or unreadable leaves the computed back-off of 15 s in force.
+func TestSyncRetryAfter(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	date := func(d time.Duration) string { return now.Add(d).Format(http.TimeFormat) }
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"seconds", "600", 10 * time.Minute},
+		{"seconds at the cap", "86400", 24 * time.Hour},
+		{"seconds above the cap", "86401", 24 * time.Hour},
+		{"date", date(10 * time.Minute), 10 * time.Minute},
+		{"date above the cap", date(48 * time.Hour), 24 * time.Hour},
+		{"date in the past", date(-time.Hour), 15 * time.Second},
+		{"negative seconds", "-600", 15 * time.Second},
+		{"seconds beyond an integer", "99999999999999999999", 15 * time.Second},
+		{"unreadable", "tomorrow", 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, `{"last_bundle_check_at":"2026-11-22T14:59:00.000Z"}`)
+			unavailable := reply{status: 503, header: http.Header{"Retry-After": {tc.value}}}
+			if err := h.sync("timer", now, serveBoth(unavailable, notModified())); err == nil {
+				t.Fatal("a 503 reported success")
+			}
+			if got, want := h.state().Backoff.NextAttemptAt, now.Add(tc.want).Format(stampLayout); got != want {
+				t.Errorf("next_attempt_at = %s, want %s", got, want)
+			}
+		})
+	}
+}

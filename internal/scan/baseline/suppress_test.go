@@ -474,6 +474,49 @@ func TestSuppressionWholeConfig(t *testing.T) {
 	}
 }
 
+// TestSuppressionSyntaxErrorLine: a file that is not one YAML document is
+// refused with the line of the fault, 0 when the YAML library names none, and
+// without the library's text, which can quote the file.
+func TestSuppressionSyntaxErrorLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		syntax = "the configuration file is not valid YAML"
+		second = "the configuration file must contain exactly one YAML document"
+	)
+
+	for name, tc := range map[string]struct {
+		data string
+		want baseline.Problem
+	}{
+		"nested value on one line": {head + "  - rule: SCN-501: marker\n", baseline.Problem{Line: 3, Reason: syntax}},
+		"unclosed quote":           {head + "  - rule: \"marker\n", baseline.Problem{Line: 3, Reason: syntax}},
+		"unknown anchor":           {head + "  - *marker\n", baseline.Problem{Line: 0, Reason: syntax}},
+		"empty file":               {"", baseline.Problem{Line: 0, Reason: syntax}},
+		"second document":          {head + "  []\n---\nmarker: 1\n", baseline.Problem{Line: 4, Reason: second}},
+		"broken second document":   {head + "  []\n---\nrule: a: marker\n", baseline.Problem{Line: 5, Reason: syntax}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			entries, err := baseline.Parse([]byte(tc.data), repo)
+
+			var inv *baseline.InvalidError
+			if !errors.As(err, &inv) || entries != nil {
+				t.Fatalf("Parse = %v, %v; want *InvalidError alone", entries, err)
+			}
+
+			if want := []baseline.Problem{tc.want}; !reflect.DeepEqual(inv.Problems, want) {
+				t.Errorf("problems = %+v, want %+v", inv.Problems, want)
+			}
+
+			if strings.Contains(err.Error(), "marker") {
+				t.Errorf("error %q echoes the input", err)
+			}
+		})
+	}
+}
+
 func TestSuppressionConfigDatesAndBounds(t *testing.T) {
 	t.Parallel()
 

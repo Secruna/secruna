@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +25,11 @@ import (
 // scan date is missing or malformed, or the generated document does not validate. Its
 // text never carries a value of the inventory.
 var ErrEmitPolicy = errors.New("report: cannot emit a starter policy")
+
+// ErrEmitInUnit is returned by WriteEmitPolicy for a path inside a scanned unit that the
+// user did not name as such, or a path or unit root that cannot be resolved. It is
+// returned together with ErrEmitPolicy and never carries the path.
+var ErrEmitInUnit = errors.New("the path is inside a scanned unit or cannot be resolved")
 
 // Limits of the starter policy: those of the policy schema for servers and tools, and
 // the size of a script that ScriptPublishTooling reads.
@@ -107,7 +114,11 @@ type starterServer struct {
 	name, identity string
 	unpinned       bool
 	others         []string // "<launch_id> (<client>, <scope>)" of the other definitions
+	noID           int      // other definitions without a usable launch identity
 	auto           []string // tool names whose annotations say read-only and not destructive
+	// autoUnnamed and autoOver count the tools that would be auto but are left out: no safe
+	// form for the name, and over maxEmitTools.
+	autoUnnamed, autoOver int
 }
 
 type publishRule struct {
@@ -126,7 +137,7 @@ func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
 		return nil, fmt.Errorf("%w: no valid version or scan date", ErrEmitPolicy)
 	}
 
-	servers, leftOut := starterServers(in)
+	servers, unnamed, over := starterServers(in)
 	rules, dropped := publishRules(in.Publish)
 
 	var b strings.Builder
@@ -143,10 +154,14 @@ func EmitPolicy(in EmitPolicyInput) ([]byte, error) {
 		"  file_read: { in_workspace: auto, elsewhere: ask }\n" +
 		"  file_write: { in_workspace: auto, elsewhere: ask }\n" +
 		"  net_fetch: ask\n  subagent: auto\n  other: ask\n\n")
-	b.WriteString(registryText(servers, leftOut) + rulesText(rules, dropped) + testsText(servers, rules))
+	b.WriteString(registryText(servers, unnamed, over) + rulesText(rules, dropped) + testsText(servers, rules))
 
-	data := []byte(b.String())
+	return validStarter([]byte(b.String()))
+}
 
+// validStarter returns data when it validates as a policy, and otherwise ErrEmitPolicy with
+// the number of errors and failed tests and nothing of the document.
+func validStarter(data []byte) ([]byte, error) {
 	res := policy.Validate([]policy.Input{{Data: data, File: "starter policy", Layer: policy.LayerUser}},
 		policy.CheckOptions{Merge: policy.MergeOptions{RepoTrusted: true}})
 	if !res.Valid {
@@ -171,21 +186,19 @@ func unitName(unit string) string {
 }
 
 // starterServers groups the records by name, picks the client precedence winner of each
-// name, and returns the entries sorted by name with the number of records left out.
-func starterServers(in EmitPolicyInput) ([]starterServer, int) {
+// name, and returns the entries sorted by name with the number of records whose name has no
+// safe form and the number of names over maxEmitServers.
+func starterServers(in EmitPolicyInput) (out []starterServer, unnamed, over int) {
 	byName := map[string][]MCPServerRecord{}
-	leftOut := 0
 
 	for _, r := range in.Servers {
 		if !copyable(r.Name, forms().serverName) {
-			leftOut++
+			unnamed++
 			continue
 		}
 
 		byName[r.Name] = append(byName[r.Name], r)
 	}
-
-	var out []starterServer
 
 	for _, name := range slices.Sorted(mapKeys(byName)) {
 		recs := byName[name]
@@ -202,7 +215,12 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 		}
 
 		for _, r := range recs[1:] {
-			if r.LaunchID == win.LaunchID || !forms().launchID.MatchString(r.LaunchID) {
+			if !forms().launchID.MatchString(r.LaunchID) {
+				s.noID++
+				continue
+			}
+
+			if r.LaunchID == win.LaunchID {
 				continue
 			}
 
@@ -212,16 +230,13 @@ func starterServers(in EmitPolicyInput) ([]starterServer, int) {
 			}
 		}
 
-		s.auto = autoTools(in.Tools, name, s.identity)
+		s.auto, s.autoUnnamed, s.autoOver = autoTools(in.Tools, name, s.identity)
 		out = append(out, s)
 	}
 
-	if len(out) > maxEmitServers {
-		leftOut += len(out) - maxEmitServers
-		out = out[:maxEmitServers]
-	}
+	n := min(len(out), maxEmitServers)
 
-	return out, leftOut
+	return out[:n], unnamed, len(out) - n
 }
 
 func label(s string) string {
@@ -234,24 +249,29 @@ func label(s string) string {
 
 // autoTools returns the sorted tool names of the server with the identity whose
 // annotations declare readOnlyHint true and destructiveHint false. Without an identity
-// no tool is auto: a name alone does not say which server declared the annotations.
-func autoTools(tools []IntrospectedTool, name, identity string) []string {
-	var out []string
-
+// no tool is auto: a name alone does not say which server declared the annotations. It also
+// returns the number of such tools whose name has no safe form and the number over
+// maxEmitTools.
+func autoTools(tools []IntrospectedTool, name, identity string) (out []string, unnamed, over int) {
 	for _, t := range tools {
-		if identity == "" || t.Server != name || t.LaunchID != identity || !copyable(t.Name, forms().toolName) ||
+		if identity == "" || t.Server != name || t.LaunchID != identity ||
 			t.ReadOnlyHint == nil || !*t.ReadOnlyHint || t.DestructiveHint == nil || *t.DestructiveHint {
 			continue
 		}
 
-		if !slices.Contains(out, t.Name) {
+		switch {
+		case !copyable(t.Name, forms().toolName):
+			unnamed++
+		case !slices.Contains(out, t.Name):
 			out = append(out, t.Name)
 		}
 	}
 
 	slices.Sort(out)
 
-	return out[:min(len(out), maxEmitTools)]
+	n := min(len(out), maxEmitTools)
+
+	return out[:n], unnamed, len(out) - n
 }
 
 // publishRules returns one rule per (program, sub-command) that pkg/classify classifies as
@@ -350,14 +370,17 @@ func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
 	}
 }
 
-func registryText(servers []starterServer, leftOut int) string {
+func registryText(servers []starterServer, unnamed, over int) string {
 	var b strings.Builder
 
 	b.WriteString("mcp:\n  unlisted: ask\n")
 
-	if leftOut > 0 {
-		fmt.Fprintf(&b, "  # %d server entries were left out: the policy cannot hold their names or holds at most %d.\n",
-			leftOut, maxEmitServers)
+	if unnamed > 0 {
+		fmt.Fprintf(&b, "  # left out, no safe form for the name: %d server entries\n", unnamed)
+	}
+
+	if over > 0 {
+		fmt.Fprintf(&b, "  # left out, a policy holds at most %d servers: %d server names\n", maxEmitServers, over)
 	}
 
 	if len(servers) > 0 {
@@ -375,6 +398,10 @@ func registryText(servers []starterServer, leftOut int) string {
 			fmt.Fprintf(&b, "      # also defined with identity %s\n", o)
 		}
 
+		if s.noID > 0 {
+			fmt.Fprintf(&b, "      # other definitions of this name without a usable launch identity: %d\n", s.noID)
+		}
+
 		if s.identity == "" {
 			b.WriteString("      # no usable launch identity: the entry matches the name only\n")
 		} else {
@@ -382,6 +409,15 @@ func registryText(servers []starterServer, leftOut int) string {
 		}
 
 		b.WriteString("      default: ask\n")
+
+		if s.autoUnnamed > 0 {
+			fmt.Fprintf(&b, "      # read-only tools left at the default, no safe form for the name: %d\n", s.autoUnnamed)
+		}
+
+		if s.autoOver > 0 {
+			fmt.Fprintf(&b, "      # read-only tools left at the default, an entry holds at most %d tools: %d\n",
+				maxEmitTools, s.autoOver)
+		}
 
 		if len(s.auto) > 0 {
 			b.WriteString("      # auto: tools annotated readOnlyHint true and destructiveHint false;" +
@@ -432,7 +468,7 @@ func rulesText(rules []publishRule, dropped int) string {
 }
 
 func testsText(servers []starterServer, rules []publishRule) string {
-	var t strings.Builder
+	var t, notes strings.Builder
 
 	for _, r := range rules {
 		fmt.Fprintf(&t, "  - name: %s\n    action: { shell: %s }\n    expect: ask\n",
@@ -441,7 +477,11 @@ func testsText(servers []starterServer, rules []publishRule) string {
 
 	for _, s := range servers {
 		if strings.Contains(s.name, ".") {
-			// A test names the call server.tool, which cannot hold a server name with a dot.
+			// A test names the call server.tool, which cannot hold a server name with a dot:
+			// the output says so instead of leaving the default untested in silence.
+			fmt.Fprintf(&notes, "# No embedded test for the default of %s: a test action names the call"+
+				" server.tool, which cannot hold a server name with a dot.\n", strconv.Quote(s.name))
+
 			continue
 		}
 
@@ -460,26 +500,102 @@ func testsText(servers []starterServer, rules []publishRule) string {
 	}
 
 	if t.Len() == 0 {
-		return ""
+		return notes.String()
 	}
 
-	return "tests:\n" + t.String()
+	return notes.String() + "tests:\n" + t.String()
 }
 
-// WriteEmitPolicy writes the starter policy of EmitPolicy to path, the FILE the user named
-// with --emit-policy, atomically through the SafeWriter in strict mode: an output that
-// looks like it holds a secret is not written. Nothing is written when EmitPolicy fails.
-func WriteEmitPolicy(ctx context.Context, path string, in EmitPolicyInput) error {
+// EmitTarget is where WriteEmitPolicy writes: Path, the roots of the scanned units, and
+// whether the user named Path as a path inside a scanned unit (scan-engine §9: never into
+// a scanned unit unless the user names such a path).
+type EmitTarget struct {
+	Path        string
+	UnitRoots   []string
+	NamedInUnit bool
+}
+
+// WriteEmitPolicy writes the starter policy of EmitPolicy to the target atomically through
+// the SafeWriter in strict mode: an output that looks like it holds a secret is not
+// written. A path inside a unit root (after symbolic links) is refused unless NamedInUnit
+// is set; a directory or root that cannot be resolved is refused. The cleaned path is
+// checked and written, so a ".." after a symbolic link cannot lead elsewhere than the
+// check. Nothing is written on error.
+func WriteEmitPolicy(ctx context.Context, to EmitTarget, in EmitPolicyInput) error {
+	if to.Path == "" {
+		return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
+	}
+
+	path := filepath.Clean(to.Path)
+
+	if !to.NamedInUnit {
+		if inside, err := insideUnit(path, to.UnitRoots); err != nil || inside {
+			return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
+		}
+	}
+
 	data, err := EmitPolicy(in)
 	if err != nil {
 		return err
 	}
 
+	return writeStarter(ctx, path, data)
+}
+
+// writeStarter writes data to path atomically, or nothing when it looks like it holds a secret.
+func writeStarter(ctx context.Context, path string, data []byte) error {
 	if _, err := (SafeWriter{StrictLate: true}).ToFile(ctx, path, Output{Format: "emit-policy", Data: data}); err != nil {
 		return fmt.Errorf("%w: %w", ErrEmitPolicy, err)
 	}
 
 	return nil
+}
+
+// insideUnit reports whether the directory of path, with its symbolic links resolved, is a
+// unit root or below one, or path is a unit root itself. Directories are compared as files,
+// not by name, so a file system that ignores case gives no way around the check.
+func insideUnit(path string, roots []string) (bool, error) {
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return false, err
+	}
+
+	var above []os.FileInfo
+
+	// The file itself usually does not exist yet; every directory above it must.
+	if info, err := os.Stat(path); err == nil {
+		above = append(above, info)
+	}
+
+	for d := dir; ; d = filepath.Dir(d) {
+		info, err := os.Stat(d)
+		if err != nil {
+			return false, err
+		}
+
+		above = append(above, info)
+
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+
+	for _, root := range roots {
+		r, err := os.Stat(root)
+		if err != nil {
+			return false, err
+		}
+
+		if slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, r) }) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // ScriptPublishTooling returns the publish_tooling records of one repository script: each

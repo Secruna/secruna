@@ -262,6 +262,8 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkTrustAnchor(runs, report)
 	}
 
+	checkAnchorSettings(content, report)
+
 	checkRehearsal(base, content, report)
 
 	// Only in the tree of Secruna/release-workflows may the workflow that signs name the

@@ -31,8 +31,12 @@ func isolateHome() (string, error) {
 
 // TestMain runs the tests in an isolated home, preserves replay's -update flag and cleans up the shared executable
 // after every caller has finished, including parallel tests. A copy of the test binary named secruna stands in for
-// the installed binary (copyTestBinary): it keeps the fixture home that its caller gave it.
+// the installed binary (copyTestBinary): it keeps the fixture home that its caller gave it. A copy of this test
+// binary that a test installed as a hook is started as "guard hook ..."; it exits instead of running every test again.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "guard" {
+		os.Exit(3)
+	}
 	flag.Bool("update", false, "rewrite the golden files of the replay testdata")
 	home := ""
 	self, err := os.Executable()

@@ -3,11 +3,11 @@
 Harness of the co-located rule tests (`rules/SCN-nnn.tests/`): case listing and counts, `{{secret:…}}` expansion,
 index synthesis, scan of one case against its `expected.json`.
 
-`TestRules/SCN-501` additionally checks repository cases without overrides through
-`engine.Scan`, using the same expected findings and redaction assertions. Cases
-with an explicit OS, user/all scope or configuration overrides report the product
-check as not assessed: the harness does not hand its isolated inputs to the engine.
-The existing harness still checks those cases; its result is not product-scan evidence.
+`TestRules/SCN-501` additionally checks every case of that rule through `engine.Scan` (`VerifyProduct`), with the
+same expected findings and redaction assertions. The unit `user` is scanned through an injected operating system and
+file system that serve `home/` and `managed/`; no user file of the host is read. A case that sets an override the engine
+does not take this way is refused as not assessed, which fails the test. The other rules are checked by the harness
+only; their result is not product-scan evidence.
 `TestSCN501RelocatedRootsAndPlugin` checks the user scope through `engine.Scan`
 with an injected home directory: relocated configuration roots and an installed plugin.
 
@@ -15,11 +15,11 @@ with an injected home directory: relocated configuration roots and an installed 
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Scan v0.1 (S1) |
-| May import (besides the standard library and approved libraries) | `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/parse/ciazure`, `internal/scan/parse/cibitbucket`, `internal/scan/parse/cicircleci`, `internal/scan/parse/cigitlab`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/secrets`, `pkg/mcpid` |
-| Imported by | `internal/scan/rules` (tests only) |
+| May import (besides the standard library and approved libraries) | `internal/platform/paths`, `internal/scan/baseline`, `internal/scan/discover`, `internal/scan/discover/gitindex`, `internal/scan/parse`, `internal/scan/parse/ciazure`, `internal/scan/parse/cibitbucket`, `internal/scan/parse/cicircleci`, `internal/scan/parse/cigitlab`, `internal/scan/model`, `internal/scan/rules`, `internal/scan/engine`, `pkg/schema`, `pkg/secrets`, `pkg/mcpid` |
+| Imported by | `internal/cli` (`VerifyCustom` for `secruna rules test`, so the package is part of the `secruna` binary), `tools/repo-checks/determinism`, `test/acceptance/guard/guardtest`, and tests of other packages |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `env:` in `case.yaml`. Flags other than `detect_versions` and `mcp_introspect`, and `scan_yaml` overrides, are refused |
+| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. Flags other than `detect_versions` and `mcp_introspect`, `scan_yaml` and any unknown key are refused |
 
 ## Case layout
 
@@ -78,3 +78,9 @@ record. The case fails when no unit has a node of the detector's `Kinds`.
 different records fail verification. This covers an undeclared token scope: the missing declaration is a finding
 while effective permissions are unknown. It also covers a file that does not parse (`SCN-108.tests/tn-8-unparsed`).
 A file over the size limit cannot be a fixture; `TestDocumentRulesNotAssessed` writes one.
+
+`expected.json` is an array with one object per finding, sorted by rule, path, line, column and key. An object is
+compared member by member, so a member it does not name is not checked. `"$absent": ["key"]` in an object, at any
+depth, names members that the finding must not have; a member that is present as `null` is not absent.
+
+A `{{secret:<pattern>:<n>}}` whose value `pkg/secrets` would not detect as that pattern is an error: use another `n`.

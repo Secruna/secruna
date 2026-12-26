@@ -3,7 +3,9 @@
 Status: pre-alpha. MCP introspection (`--mcp-introspect`) is part of Scan v0.2 and the `secruna` binary does not
 offer it yet. This page records how introspection treats the headers of a server definition, so that the rule is
 known before the flags exist. The rule is implemented and tested in `internal/scan/introspect`; the flags named
-below are not yet accepted by `secruna scan`.
+below are not yet accepted by `secruna scan`. The remote client in the same package still has its own copy of the
+rule: it withholds the same project-scope headers, but looks the variable up before it does so, names the diagnostic
+`header_withheld`, without a reason, and compares hosts without the address and trailing-dot forms described below.
 
 ## Which configured headers are sent
 
@@ -29,9 +31,13 @@ A scope that Scan does not recognise is treated as project scope.
 or local-scope definition. The header is then resolved for requests to that host only; a definition in the same
 file that points at another host still goes without it.
 
-`HOST` is a bare host name. It is compared with the host of the request without regard to case and to a trailing
-dot. A subdomain is a different host. An entry with a scheme, a port, a path or a wildcard (`https://…`,
-`host:443`, `*.example.com`) matches no host.
+`HOST` is a bare host name or an IP address. A name is compared with the host of the request without regard to the
+case of ASCII letters and to a trailing dot. A subdomain is a different host. An entry with a scheme, a port, a path
+or a wildcard (`https://…`, `host:443`, `*.example.com`) matches no host.
+
+An IPv6 address matches in every spelling, with or without brackets (`2001:db8::1`, `[2001:DB8:0::1]`). Write an
+internationalised name exactly as the server URL has it: `bücher.example.com` and its Punycode form
+`xn--bcher-kva.example.com` do not match each other, and the header is then withheld.
 
 ### References that Scan resolves
 
@@ -43,6 +49,11 @@ dot. A subdomain is a different host. An entry with a scheme, a port, a path or 
 A value with any other reference (`${input:…}`, `${{ … }}`, an unclosed `${`), with a default that contains `$`
 or `{` (such as a nested reference, `${A:-${B}}`), or with a variable that is not set and has no default, is not
 sent at any scope. A resolved value is not expanded a second time.
+
+A variable that is set but empty counts as set: `${NAME:-default}` then gives the empty text, not `default`.
+
+Header names do not depend on case. When a definition has the same name in two spellings, one value is sent: that
+of the spelling that sorts last in byte order (`x-key` after `X-Key`) among those that may be sent.
 
 ## The diagnostic `introspection_header_withheld`
 

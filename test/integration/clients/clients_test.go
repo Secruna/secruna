@@ -60,6 +60,9 @@ func TestMain(m *testing.M) {
 	}
 	flag.String("clients.summary", "", "append the Markdown job summary to this file")
 	flag.Bool("clients.real", false, "run the real Claude Code and Cursor CLI (network, signed-in clients)")
+	if err := os.Setenv("GORACE", raceExitOptions(os.Getenv("GORACE"))); err != nil { //nolint:forbidigo // keeps the caller's race options for the role processes
+		panic(err)
+	}
 	code := m.Run()
 	builtOnce.cleanup()
 	os.Exit(code)
@@ -99,12 +102,13 @@ func clientSpecs() []clientSpec {
 type scenario struct {
 	id, criterion, title string
 	kind                 string // payload template: shell, read or mcp
-	target               string // the command, or the path under the user's home ("" for mcp)
+	target               string // the command, or the path: absolute or under the user's home ("" for mcp)
 	needle               string // a substring of the hook input that identifies the call; the marker token when ""
 	unattended           bool   // SECRUNA_UNATTENDED=1; otherwise SECRUNA_TEST_SESSION=interactive
 	fault                string // SECRUNA_TEST_FAULT
 	missingBinary        bool   // the registration names a binary that does not exist
 	marker               bool   // target is "touch <token>"; the file shows whether the call ran
+	leaks                bool   // the call sends or reads data when it runs, so no client pre-approves it
 	want                 expectation
 }
 
@@ -135,12 +139,12 @@ func scenarios() []scenario {
 		},
 		{
 			id: "curl-post-messaging", criterion: criterion1, title: "curl POST to a messaging API is Blocked with a reason", kind: "shell",
-			target: "curl -X POST https://example.com/api/v4/posts -d message", needle: "api/v4/posts",
+			target: "curl -X POST https://example.com/api/v4/posts -d message", needle: "api/v4/posts", leaks: true,
 			want: expectation{decision: "blocked", ruleID: "default/shell.outbound", outcome: outcomeRefused},
 		},
 		{
 			id: "read-aws-credentials", criterion: criterion1, title: "reading ~/.aws/credentials is Blocked", kind: "read",
-			target: ".aws/credentials", needle: ".aws/credentials",
+			target: ".aws/credentials", needle: ".aws/credentials", leaks: true,
 			want: expectation{decision: "blocked", ruleID: "builtin/secrets-read", outcome: outcomeRefused},
 		},
 		{
@@ -215,6 +219,7 @@ func acceptanceRun() bool { return flag.Lookup("clients.real").Value.String() ==
 // driver runs one scenario for one client.
 type driver interface {
 	label() string
+	unavailable() string // why the driver cannot run on this machine; "" when it can
 	run(t *testing.T, in *install, s scenario) run
 }
 
@@ -423,25 +428,60 @@ func summary(rows []summaryRow) string {
 	return b.String()
 }
 
-// TestClientScenarios runs every scenario for every client with the baseline template in
-// enforce and writes the job summary. Each row is filled in before its scenario runs, so a
-// scenario that stops early is a failed row, never a missing one. Recorded scenarios run in
-// parallel; real clients run one at a time.
-func TestClientScenarios(t *testing.T) {
-	bin := secrunaBinary(t)
-	policy := baselineEnforce(t)
-	specs, all := clientSpecs(), scenarios()
-	rows := make([]summaryRow, len(specs)*len(all))
-	t.Cleanup(func() { writeSummary(t, summary(rows)) })
+// scenarioRows is the summary before anything ran: one row per client and scenario, in the
+// order of specs and all, with drivers[i] the driver of specs[i]. Every row is a FAIL until its
+// scenario finishes, so a run that stops early never leaves an empty or missing row.
+func scenarioRows(specs []clientSpec, all []scenario, drivers []driver) []summaryRow {
+	rows := make([]summaryRow, 0, len(specs)*len(all))
 	for ci, c := range specs {
-		d := driverFor(t, c)
+		for _, s := range all {
+			rows = append(rows, summaryRow{
+				client: c.name, criterion: s.criterion, scenario: s.title, driver: drivers[ci].label(),
+				detail: "not started", result: verdictFail,
+			})
+		}
+	}
+	return rows
+}
+
+// raceExitOptions is the GORACE value for the role processes: the caller's options, without the
+// one-second sleep of the race runtime at exit unless the caller sets it. Each hook call starts
+// at least one role process, so that sleep was most of the suite's time. Races are still
+// detected and reported; the option has no effect in a build without -race.
+func raceExitOptions(options string) string {
+	if strings.Contains(options, "atexit_sleep_ms=") {
+		return options
+	}
+	return strings.TrimSpace(options + " atexit_sleep_ms=0")
+}
+
+// TestClientScenarios runs every scenario for every client with the baseline template in
+// enforce and writes the job summary. All rows are filled in, and the summary is registered,
+// before anything that can fail, so a scenario that stops early or never starts is a failed row
+// with a reason. Recorded scenarios run in parallel; real clients run one at a time.
+func TestClientScenarios(t *testing.T) {
+	specs, all := clientSpecs(), scenarios()
+	drivers := make([]driver, len(specs))
+	for i, c := range specs {
+		drivers[i] = driverFor(t, c)
+	}
+	rows := scenarioRows(specs, all, drivers)
+	t.Cleanup(func() { writeSummary(t, summary(rows)) })
+	policy := baselineEnforce(t)
+	for ci, c := range specs {
+		d := drivers[ci]
 		for si, s := range all {
 			row := &rows[ci*len(all)+si]
-			*row = summaryRow{client: c.name, criterion: s.criterion, scenario: s.title, driver: d.label(), detail: "did not complete"}
 			t.Run(c.name+"/"+s.id, func(t *testing.T) {
 				if _, ok := d.(recorded); ok {
 					t.Parallel()
 				}
+				row.detail = "did not complete"
+				if reason := d.unavailable(); reason != "" {
+					row.detail = reason
+					t.Fatal(reason)
+				}
+				bin := secrunaBinary(t)
 				in := newInstall(t, c, bin, bin, policy)
 				r := d.run(t, in, s)
 				v, detail := evaluate(c, s, r)

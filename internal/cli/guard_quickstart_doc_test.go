@@ -30,11 +30,18 @@ import (
 // person at a terminal who types the code back (typist). In the test binary under its own
 // name it does nothing. Arguments after "--" are passed on to guard apply.
 func TestGuardQuickstartApplyChild(t *testing.T) {
-	if self, err := os.Executable(); err != nil || filepath.Base(self) != "secruna" {
+	self, err := os.Executable()
+	if err != nil || filepath.Base(self) != "secruna" {
 		return
 	}
 	args := append([]string{"guard", "apply"}, flag.Args()...)
-	code := cli.Run(cli.WithCaller(t.Context(), typist(&codeTerm{}), false), args, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
+	ctx := cli.WithCaller(t.Context(), typist(&codeTerm{}), false)
+	// guard apply registers and verifies the built binary that its caller names beside this copy, as an installed
+	// binary registers itself: this test binary cannot answer the round trip that guard apply records.
+	if built, err := os.ReadFile(filepath.Join(filepath.Dir(self), "registered-binary")); err == nil {
+		ctx = cli.WithExecutable(ctx, string(built))
+	}
+	code := cli.Run(ctx, args, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
 	os.Exit(code)
 }
 
@@ -46,6 +53,9 @@ func TestGuardQuickstartApplyChild(t *testing.T) {
 func TestGuardQuickstartSteps(t *testing.T) {
 	bin := buildBinary(t)
 	applyBin := copyTestBinary(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(applyBin), "registered-binary"), []byte(bin), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

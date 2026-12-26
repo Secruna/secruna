@@ -156,7 +156,12 @@ func deviceStatusJSON(raw []byte, timer string) ([]byte, error) {
 	policy["sync_timer"], _ = json.Marshal(timer)
 	body["policy"], _ = json.Marshal(policy)
 	if timer != "not_enrolled" {
-		body["device"] = json.RawMessage(`{"enrolled":true}`)
+		device := map[string]json.RawMessage{}
+		if raw, ok := body["device"]; ok && (json.Unmarshal(raw, &device) != nil || device == nil) {
+			return nil, errors.New("device status unavailable")
+		}
+		device["enrolled"] = json.RawMessage("true")
+		body["device"], _ = json.Marshal(device)
 	}
 	out, err := json.MarshalIndent(body, "", "  ")
 	if err != nil {

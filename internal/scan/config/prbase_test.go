@@ -6,9 +6,7 @@ package config
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -276,8 +274,8 @@ func TestPRBaseManifestLimit(t *testing.T) {
 	}
 }
 
-// TestPRBaseRulesKept: the rule copies are served from memory, so a change
-// of the directory after the load reaches no rule.
+// TestPRBaseRulesKept: the rule copies are kept in memory, so a change of the
+// directory after the load reaches no rule; absent and other files are left out.
 func TestPRBaseRulesKept(t *testing.T) {
 	dir := t.TempDir()
 	prWrite(t, dir, prRulesPath+"/a.yaml", "base")
@@ -290,22 +288,8 @@ func TestPRBaseRulesKept(t *testing.T) {
 	}
 	prWrite(t, dir, prRulesPath+"/a.yaml", "replaced")
 	prWrite(t, dir, prRulesPath+"/late.yaml", "late")
-	fsys := base.Rules()
-	for name, want := range map[string]string{prRulesPath + "/a.yaml": "base", prRulesPath + "/team/b.yaml": "team"} {
-		if got, err := fs.ReadFile(fsys, name); err != nil || string(got) != want {
-			t.Errorf("%s = %q, %v", name, got, err)
-		}
-	}
-	entries, err := fs.ReadDir(fsys, prRulesPath)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "a.yaml" {
-		t.Fatalf("entries %v, error %v", entries, err)
-	}
-	for _, name := range []string{prRulesPath + "/gone.yaml", prRulesPath + "/late.yaml", RepoConfigPath, "../x"} {
-		if _, err := fs.Stat(fsys, name); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s: error %v", name, err)
-		}
-	}
-	if _, err := fs.ReadDir(fsys, prRulesPath+"/none"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("absent directory: error %v", err)
+	want := map[string][]byte{prRulesPath + "/a.yaml": []byte("base"), prRulesPath + "/team/b.yaml": []byte("team")}
+	if got := base.RuleFiles(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rule files %q, want %q", got, want)
 	}
 }

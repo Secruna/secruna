@@ -126,7 +126,7 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 			}
 			modelNames := []string{}
 			for _, m := range env.Members() {
-				if slices.Contains(bitbucketModelKeys, strings.ToUpper(m.Key)) {
+				if slices.Contains(ciModelKeys, strings.ToUpper(m.Key)) {
 					modelNames = append(modelNames, d.names(d.text(m.Value, st.File), st.File)...)
 				}
 			}
@@ -139,7 +139,7 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 			for _, m := range env.Members() {
 				refs := d.names(d.text(m.Value, st.File), st.File)
 				envToken = envToken || slices.ContainsFunc(refs, azureAccessToken)
-				if !slices.Contains(bitbucketModelKeys, strings.ToUpper(m.Key)) {
+				if !slices.Contains(ciModelKeys, strings.ToUpper(m.Key)) {
 					names = append(names, refs...)
 				}
 			}
@@ -156,7 +156,7 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 				continue
 			}
 			names = slices.DeleteFunc(names, func(n string) bool {
-				return azureTokenPredefined(n) || slices.ContainsFunc(modelNames, func(k string) bool { return strings.EqualFold(n, k) })
+				return azurePredefined(strings.ToLower(n)) || slices.ContainsFunc(modelNames, func(k string) bool { return strings.EqualFold(n, k) })
 			})
 			slices.Sort(names)
 			names = slices.Compact(names)
@@ -259,11 +259,6 @@ func azureTokenStepKind(st model.Node) string {
 }
 
 func azureAccessToken(name string) bool { return strings.EqualFold(name, "System.AccessToken") }
-
-func azureTokenPredefined(name string) bool {
-	upper := strings.ToUpper(name)
-	return slices.ContainsFunc([]string{"SYSTEM.", "BUILD.", "AGENT.", "PIPELINE.", "COMMON.", "RELEASE.", "ENVIRONMENT.", "STRATEGY."}, func(prefix string) bool { return strings.HasPrefix(upper, prefix) })
-}
 
 func (d *azureScan) hit(subject int, n, job model.Node, ev map[string]model.Value) {
 	file := stringAt(n.Root(), "source_file")

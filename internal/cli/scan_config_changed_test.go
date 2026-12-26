@@ -180,3 +180,42 @@ func TestScanSuppressions(t *testing.T) {
 		})
 	}
 }
+
+// TestScanSuppressionExpiry: through the CLI, an entry applies on its expires
+// date; with --today one day later the finding is reported again and
+// suppression_expired names the entry's line. An entry without a reason
+// exits 2 and reports nothing.
+func TestScanSuppressionExpiry(t *testing.T) {
+	t.Parallel()
+	repo := hookRepo(t)
+	conf := filepath.Join(repo, ".secruna", "scan.yaml")
+	writeFile(t, conf, suppressHook+"    expires: 2026-11-29\n")
+
+	expired := func(res suppressionResult) []int {
+		var lines []int
+		for _, d := range res.Diagnostics {
+			if d.Code == "suppression_expired" {
+				lines = append(lines, d.Line)
+			}
+		}
+		return lines
+	}
+
+	res, code, stderr := scanIn(t, repo, "--rule", "SCN-701", "--today", "2026-11-29")
+	if code != cli.ExitOK || len(res.Findings) != 0 || len(res.Suppressed) == 0 || len(expired(res)) != 0 {
+		t.Errorf("on the date: exit %d, findings %v, suppressed %d, expired %v: %s", code, ruleIDs(res.Findings), len(res.Suppressed), expired(res), stderr)
+	}
+
+	res, code, stderr = scanIn(t, repo, "--rule", "SCN-701", "--today", "2026-11-30")
+	if code != cli.ExitFindings || len(res.Findings) == 0 || len(res.Suppressed) != 0 {
+		t.Errorf("one day after: exit %d, findings %v, suppressed %d: %s", code, ruleIDs(res.Findings), len(res.Suppressed), stderr)
+	}
+	if diff := cmp.Diff([]int{3}, expired(res)); diff != "" {
+		t.Errorf("suppression_expired lines (-want +got):\n%s", diff)
+	}
+
+	writeFile(t, conf, "schema: secruna.scan-config/v1\nsuppress:\n  - rule: SCN-701\n")
+	if _, code, stderr = scanIn(t, repo, "--rule", "SCN-701"); code != cli.ExitUsage {
+		t.Errorf("no reason: exit %d, want 2: %s", code, stderr)
+	}
+}

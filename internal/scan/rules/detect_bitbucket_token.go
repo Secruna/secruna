@@ -21,9 +21,10 @@ const (
 	detailBitbucketPipe       = "a pipe of the agent step or its variables cannot be read"
 )
 
-// bitbucketModelKeys are the model credentials of an agent step on
-// Bitbucket Pipelines (scan-rules-catalogue §4.9.3).
-var bitbucketModelKeys = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} //nolint:gochecknoglobals // immutable table
+// ciModelKeys are the model credentials of an agent step on Azure Pipelines,
+// Bitbucket Pipelines and CircleCI. GitLab CI has a longer list of its own,
+// gitlabModelKeys.
+var ciModelKeys = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} //nolint:gochecknoglobals // immutable table
 
 // shellNames are the shell and process variables that a workspace or
 // repository variable must not take, and the special parameter $_; the
@@ -183,7 +184,7 @@ func (s *agentStep) secretNames(nodes []model.Node) (names []string, unread []Un
 	)
 	keep := func(name string) bool {
 		return !assigned[name] && !strings.HasPrefix(name, "BITBUCKET_") &&
-			!slices.Contains(bitbucketModelKeys, name) && !slices.Contains(custom, name) &&
+			!slices.Contains(ciModelKeys, name) && !slices.Contains(custom, name) &&
 			!slices.Contains(shellNames, name)
 	}
 	for _, l := range s.lines {

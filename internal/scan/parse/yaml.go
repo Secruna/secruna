@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strconv"
@@ -234,17 +235,23 @@ func (b *yamlBuilder) build(n *yaml.Node, depth int) (*YAMLValue, *Diagnostic) {
 	return v, nil
 }
 
-// isYAMLMerge reports whether a key node is the merge key <<.
+// isYAMLMerge reports whether a key node is the merge key <<. An alias stands
+// for its anchored node, so an alias of a merge key is one too; build has
+// refused an alias without a node before.
 func isYAMLMerge(k *yaml.Node) bool {
+	for k.Kind == yaml.AliasNode {
+		k = k.Alias
+	}
 	return k.Kind == yaml.ScalarNode && k.Value == "<<" && k.ShortTag() == "!!merge"
 }
 
 // mapping fills the members of v. Explicit keys win over merged keys; among
 // merged mappings the earlier one wins. A repeated explicit key keeps the
-// last value and emits duplicate_key.
+// last value and emits duplicate_key with the position of the first one.
 func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic {
 	var explicit, merged []YAMLMember
 	index := map[string]int{}
+	first := map[string]*yaml.Node{}
 	mergedSeen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		kn, vn := n.Content[i], n.Content[i+1]
@@ -262,10 +269,10 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 		} else if d == nil {
 			m := YAMLMember{Name: key.Text, KeyPos: key.Pos, Value: val}
 			if j, dup := index[key.Text]; dup {
-				b.duplicate(kn)
+				b.duplicate(first[key.Text], kn)
 				explicit[j] = m
 			} else {
-				index[key.Text] = len(explicit)
+				index[key.Text], first[key.Text] = len(explicit), kn
 				explicit = append(explicit, m)
 			}
 		}
@@ -285,7 +292,7 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 
 // duplicate emits duplicate_key for a source key the first time it is met;
 // anchors precede their aliases, so the pointer is the anchored mapping's.
-func (b *yamlBuilder) duplicate(kn *yaml.Node) {
+func (b *yamlBuilder) duplicate(first, kn *yaml.Node) {
 	if b.dups[kn] {
 		return
 	}
@@ -293,7 +300,8 @@ func (b *yamlBuilder) duplicate(kn *yaml.Node) {
 		b.dups = map[*yaml.Node]bool{}
 	}
 	b.dups[kn] = true
-	d := b.fail(kn, CodeDuplicateKey, "duplicate mapping key, the last value is used")
+	d := b.fail(kn, CodeDuplicateKey, fmt.Sprintf("duplicate mapping key: first at line %d column %d, again at line %d column %d; the last is used",
+		first.Line, first.Column, kn.Line, kn.Column))
 	d.Key = b.pointer()
 	b.diags = append(b.diags, *d)
 }

@@ -193,7 +193,7 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 				if token && m.Key == "SYSTEM_ACCESSTOKEN" {
 					continue
 				}
-				if agent && (m.Key == "OPENAI_API_KEY" || m.Key == "ANTHROPIC_API_KEY") {
+				if agent && slices.Contains(ciModelKeys, m.Key) {
 					continue
 				}
 				if strings.Contains(value, "$(") || strings.Contains(value, "${{") || strings.Contains(value, "$[") {

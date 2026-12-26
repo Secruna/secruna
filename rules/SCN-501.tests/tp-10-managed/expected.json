@@ -1,6 +1,7 @@
 [
   {
     "rule_id": "SCN-501",
+    "unit": "user",
     "client": "claude-code",
     "severity": "high",
     "scope": "managed",
@@ -21,6 +22,7 @@
   },
   {
     "rule_id": "SCN-501",
+    "unit": "user",
     "client": "codex",
     "severity": "high",
     "scope": "managed",
@@ -41,6 +43,7 @@
   },
   {
     "rule_id": "SCN-501",
+    "unit": "user",
     "client": "codex",
     "severity": "high",
     "scope": "managed",
