@@ -563,7 +563,7 @@ type targetCase struct {
 }
 
 // TestWriteEmitPolicyScannedUnit: a path inside a scanned unit, also through "..", a
-// relative path or a symbolic link, is refused unless the user named it as such; an empty
+// relative path or a symbolic link (TestWriteEmitPolicyThroughLink), is refused unless the user named it as such; an empty
 // path and a root or directory that cannot be resolved are refused; a path outside every
 // unit is written.
 func TestWriteEmitPolicyScannedUnit(t *testing.T) {
@@ -589,39 +589,8 @@ func TestWriteEmitPolicyScannedUnit(t *testing.T) {
 		{"outside", report.EmitTarget{Path: filepath.Join(other, "p.yaml"), UnitRoots: roots}, nil},
 		{"sibling prefix", report.EmitTarget{Path: filepath.Join(base, "unit2.yaml"), UnitRoots: roots}, nil},
 	}
-	if runtime.GOOS != "windows" { // a symbolic link needs a privilege on Windows
-		link := filepath.Join(base, "link")
-		if err := os.Symlink(unit, link); err != nil {
-			t.Fatal(err)
-		}
-		cases = append(cases, targetCase{
-			"through a link",
-			report.EmitTarget{Path: filepath.Join(link, "p.yaml"), UnitRoots: roots},
-			report.ErrEmitInUnit,
-		})
-	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			err := report.WriteEmitPolicy(context.Background(), c.to, in)
-			if (c.want == nil) != (err == nil) || !errors.Is(err, c.want) {
-				t.Fatalf("error %v, want %v", err, c.want)
-			}
-			if c.want == nil {
-				return
-			}
-			if !errors.Is(err, report.ErrEmitPolicy) {
-				t.Errorf("error %v does not wrap ErrEmitPolicy", err)
-			}
-			if c.to.Path == "" {
-				return
-			}
-			if strings.Contains(err.Error(), c.to.Path) {
-				t.Error("the error echoes the path")
-			}
-			if _, statErr := os.Stat(c.to.Path); !errors.Is(statErr, fs.ErrNotExist) {
-				t.Error("a refused path was written")
-			}
-		})
+		t.Run(c.name, func(t *testing.T) { checkEmitTarget(t, in, c) })
 	}
 	t.Run("dot-dot after a link", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
@@ -650,6 +619,31 @@ func TestWriteEmitPolicyScannedUnit(t *testing.T) {
 			t.Fatalf("error %v, want ErrEmitInUnit", err)
 		}
 	})
+}
+
+// checkEmitTarget writes the policy to c.to and checks the error against c.want: a
+// refused path wraps ErrEmitPolicy, is not echoed and is not written.
+func checkEmitTarget(t *testing.T, in report.EmitPolicyInput, c targetCase) {
+	t.Helper()
+	err := report.WriteEmitPolicy(context.Background(), c.to, in)
+	if (c.want == nil) != (err == nil) || !errors.Is(err, c.want) {
+		t.Fatalf("error %v, want %v", err, c.want)
+	}
+	if c.want == nil {
+		return
+	}
+	if !errors.Is(err, report.ErrEmitPolicy) {
+		t.Errorf("error %v does not wrap ErrEmitPolicy", err)
+	}
+	if c.to.Path == "" {
+		return
+	}
+	if strings.Contains(err.Error(), c.to.Path) {
+		t.Error("the error echoes the path")
+	}
+	if _, statErr := os.Stat(c.to.Path); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Error("a refused path was written")
+	}
 }
 
 // TestEmitPolicyLeftOut: whatever of the inventory the policy cannot hold is counted in a
