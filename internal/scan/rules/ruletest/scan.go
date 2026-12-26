@@ -533,8 +533,8 @@ var builtinRunner = sync.OnceValues(func() (*rules.Runner, error) { //nolint:goc
 // plans' rules as "<rule>: <reason>" (rule not run in a unit) or "<rule>
 // <path>: <reason>". The evidence of a finding is rules.Plan.Fields of its
 // group; engine.Build makes the rest from the group's first hit, with only
-// the evidence fields that its templates name, because it does not compute
-// every source yet.
+// the evidence fields that buildable keeps, because it does not compute every
+// source yet.
 func evaluate(ctx context.Context, plans []*rules.Plan, units []caseUnit) ([]engine.Final, []string, error) {
 	run, err := builtinRunner()
 	if err != nil {
@@ -649,7 +649,8 @@ func alignBuilt(built []engine.Finding, groups []rules.Group) error {
 // buildable is r as engine.Build takes it: no aggregate except unit (the
 // groups are made by rules.Plan.Aggregate; a unit aggregate changes the
 // finding's location and fingerprint, as in the pipeline) and only the
-// evidence fields that the message and the discriminator name.
+// evidence fields that the message and the discriminator name or that come
+// from the detector, so that one the detector did not supply fails the build.
 func buildable(r *rules.Rule) *rules.Rule {
 	c := *r
 	if c.Report.Aggregate != "unit" {
@@ -661,7 +662,7 @@ func buildable(r *rules.Rule) *rules.Rule {
 	}
 	c.Report.Evidence = map[string]rules.Evidence{}
 	for name, e := range r.Report.Evidence {
-		if strings.Contains(tmpl, "{{"+name+"}}") || strings.Contains(tmpl, "{{"+name+".") {
+		if e.From == "detector" || strings.Contains(tmpl, "{{"+name+"}}") || strings.Contains(tmpl, "{{"+name+".") {
 			c.Report.Evidence[name] = e
 		}
 	}
