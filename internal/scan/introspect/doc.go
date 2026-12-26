@@ -18,8 +18,9 @@
 // sets only HOME; the image's variables and those the runtime sets in every container remain,
 // and the proxy variables that docker and podman would copy from their own configuration are
 // cleared, but other variables a runtime's configuration adds to every container are not.
-// It returns ErrNoRuntime when neither runtime is found, and records a server
-// that would need the host as not introspected. The package starts no program by itself: the
+// It returns ErrNoRuntime when neither runtime is found and ErrUntrustedRuntime when the one
+// found is inside a scanned root, and records a server that would need the host as not
+// introspected. The package starts no program by itself: the
 // caller supplies the Host that does. The scan command does not call Run or RunStdio yet.
 //
 // Design notes (private): scan-engine §8; mcp notes.

@@ -121,6 +121,7 @@ func TestContainerSeesNoHost(t *testing.T) {
 		"--network", "host", "--privileged", image)
 	res, err := RunStdio(t.Context(), StdioOptions{
 		Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{}, Timeout: context.WithTimeout,
+		Roots: []string{t.TempDir()},
 	})
 	if err != nil || len(res.Servers) != 1 || res.Servers[0].Status != StatusIntrospected {
 		t.Fatalf("RunStdio: %v, result = %+v", err, res)
@@ -214,6 +215,7 @@ func TestContainerHangIsKilled(t *testing.T) {
 	target := stdioTarget(t, "docker", "run", probeImage(t, runtimePath), "hang")
 	o := StdioOptions{
 		Enabled: true, AllowExec: true, Servers: []StdioTarget{target}, Host: execHost{}, Timeout: context.WithTimeout,
+		Roots:  []string{t.TempDir()},
 		NewID:  func() string { return "hang-test" },
 		Limits: Limits{Connect: 2 * time.Second},
 	}
