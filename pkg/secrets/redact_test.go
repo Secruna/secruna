@@ -149,6 +149,23 @@ func TestRedactForms(t *testing.T) {
 	}
 }
 
+// TestPackageRedactForm pins the form of the package function Redact, which
+// takes no form argument: it is the display form, and the zero value of Form is
+// the log form, so a writer that names no form through a Set gets the token
+// without a prefix, a length or a hash of the value.
+func TestPackageRedactForm(t *testing.T) {
+	t.Parallel()
+
+	in := j("DB_PASS", "WORD=", "Zq7mWp2xLk")
+	if got, want := Redact(in), "DB_PASSWORD=[REDACTED:password_pair len=10 sha256:ef09ea2a]"; got != want {
+		t.Errorf("Redact = %q, want the display form %q", got, want)
+	}
+	var zero Form
+	if got, want := Default().Redact(in, zero), "DB_PASSWORD=[REDACTED:password_pair]"; got != want {
+		t.Errorf("the zero Form gives %q, want the log form %q", got, want)
+	}
+}
+
 // TestRedactCommitIDUnchanged checks S-R3: a 40-character commit id after
 // "commit" is a digest, not a secret.
 func TestRedactCommitIDUnchanged(t *testing.T) {
