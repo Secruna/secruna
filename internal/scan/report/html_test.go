@@ -10,6 +10,7 @@ import (
 	"errors"
 	"html"
 	"io"
+	"math/rand/v2"
 	"os"
 	"regexp"
 	"strings"
@@ -336,6 +337,125 @@ func TestHTMLOWASPGrid(t *testing.T) {
 		"ASI categories whose coverage is missing or not known: ASI03, ASI06.</li>"
 	if !strings.Contains(doc, sentence) {
 		t.Errorf("the section \"Not assessed\" lacks %q", sentence)
+	}
+}
+
+// TestHTMLUnlistedServerUnit: an MCP server whose unit is not in units is shown, in a section that
+// says so; a unit that a finding and a server both name gets one section.
+func TestHTMLUnlistedServerUnit(t *testing.T) {
+	t.Parallel()
+
+	for name, finding := range map[string]bool{"server only": false, "server and finding": true} {
+		res := sampleResult(t)
+
+		var inv map[string]any
+		if err := json.Unmarshal(res.Inventory, &inv); err != nil {
+			t.Fatal(err)
+		}
+
+		server := inv["mcp_servers"].([]any)[0].(map[string]any)
+		server["unit"], server["name"] = "github.com/acme/other", "stray-server"
+
+		var err error
+		if res.Inventory, err = json.Marshal(inv); err != nil {
+			t.Fatal(err)
+		}
+
+		if finding {
+			res.Findings[0].Unit = "github.com/acme/other"
+		}
+
+		doc := renderHTML(t, res)
+
+		_, section, ok := strings.Cut(doc, "<h2>Unit github.com/acme/other</h2>")
+		if !ok {
+			t.Errorf("%s: the report has no section for the unit of the server", name)
+
+			continue
+		}
+
+		section, _, _ = strings.Cut(section, "<h2")
+		if !strings.Contains(section, "unit not listed in the result") || !strings.Contains(section, "<td>stray-server</td>") {
+			t.Errorf("%s: section %q, want the server and the note on the unit", name, section)
+		}
+
+		if strings.Contains(section, "No finding was reported") == finding {
+			t.Errorf("%s: section %q disagrees with the findings of the unit", name, section)
+		}
+
+		if n := strings.Count(doc, "<h2>Unit github.com/acme/other</h2>"); n != 1 {
+			t.Errorf("%s: %d sections for the unit, want 1", name, n)
+		}
+	}
+}
+
+// htmlTags returns every tag of doc with its attributes, in order. The template engine escapes < in
+// text, so text that is no markup adds none.
+func htmlTags(doc string) []string { return regexp.MustCompile(`<[^>]*>`).FindAllString(doc, -1) }
+
+// markupResult is the sample result with a text of next as every free text of a finding, as the name
+// of an MCP server, as the path and detail of an unparsed file and in the id of a unit.
+func markupResult(t *testing.T, next func() string) schema.Result {
+	t.Helper()
+
+	res := sampleResult(t)
+
+	var inv map[string]any
+	if err := json.Unmarshal(res.Inventory, &inv); err != nil {
+		t.Fatal(err)
+	}
+
+	inv["mcp_servers"].([]any)[0].(map[string]any)["name"] = next()
+
+	var err error
+	if res.Inventory, err = json.Marshal(inv); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &res.Findings[0]
+	f.RuleID, f.Title, f.Message, f.Remediation, f.Location.Path = next(), next(), next(), next(), next()
+
+	if f.Evidence, err = json.Marshal(map[string]string{"value": next()}); err != nil {
+		t.Fatal(err)
+	}
+
+	res.Findings[1].Unit = "unlisted " + next() // a section of its own
+	res.NotAssessed[0].Path, res.NotAssessed[0].Detail = next(), next()
+
+	return res
+}
+
+// TestHTMLMarkupFixed: whatever a scanned file puts in a name, a path or a text, the page has exactly
+// the tags and attributes that harmless text gives. The texts are pieces of markup, of a template, of
+// a character reference and of invalid UTF-8, joined at random with a fixed seed, another text per
+// field: a render under the race detector is slow, so one render tries ten texts.
+func TestHTMLMarkupFixed(t *testing.T) {
+	t.Parallel()
+
+	pieces := []string{
+		hostile, `" onmouseover="alert(1)`, "'><img src=//example.com>", "javascript:alert(1)", "</style>", "</title>",
+		"<!--", "-->", "]]>", "{{.Limits}}", "&lt;", "&#60;", "&", "<", ">", "`", "=", `\`, "\x00", "\xff", "\n", "\u202e", "\u2028", "a", " ",
+	}
+	r := rand.New(rand.NewPCG(1, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+	want := htmlTags(renderHTML(t, markupResult(t, func() string { return "harmless" })))
+
+	for range 20 {
+		var texts []string
+
+		res := markupResult(t, func() string {
+			var s strings.Builder
+			for range r.IntN(7) {
+				s.WriteString(pieces[r.IntN(len(pieces))])
+			}
+
+			texts = append(texts, s.String())
+
+			return s.String()
+		})
+
+		if diff := cmp.Diff(want, htmlTags(renderHTML(t, res))); diff != "" {
+			t.Fatalf("one of the texts %q changes the markup (-harmless +got):\n%s", texts, diff)
+		}
 	}
 }
 
