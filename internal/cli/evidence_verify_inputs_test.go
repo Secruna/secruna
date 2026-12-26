@@ -253,3 +253,60 @@ func TestEvidenceVerifyHostileInputs(t *testing.T) {
 		})
 	}
 }
+
+// TestEvidenceVerifyHostileSignedMembers (SEC-4, SEC-109): a valid signature does not make a document usable. Each
+// member that the verification reads from the manifest, the embedded checkpoint and the anchor, absent or with a
+// value of another kind in a correctly signed document, ends in exit 1: never a verified pack, never a crash.
+func TestEvidenceVerifyHostileSignedMembers(t *testing.T) {
+	t.Parallel()
+
+	key := auditGeneratedKey(t, "secruna-audit-run")
+	keySet := evidenceRunKeySet(t, key)
+
+	values := map[string]json.RawMessage{
+		"absent": nil, "null": json.RawMessage(`null`), "boolean": json.RawMessage(`true`), "fraction": json.RawMessage(`1.5`),
+		"negative": json.RawMessage(`-1`), "empty text": json.RawMessage(`""`), "empty list": json.RawMessage(`[]`),
+		"empty object": json.RawMessage(`{}`), "nested": json.RawMessage(strings.Repeat("[", 60) + strings.Repeat("]", 60)),
+	}
+
+	for _, doc := range []struct {
+		name    string
+		members []string
+		in      func(p *evidencePack) map[string]any
+	}{
+		{"manifest", []string{"org_id", "state", "chain", "files"}, func(p *evidencePack) map[string]any { return p.manifest }},
+		{"chain", []string{"head_seq", "head_hash", "checkpoint"}, (*evidencePack).chain},
+		{"file", []string{"name", "sha256", "size_bytes"}, (*evidencePack).file},
+		{"checkpoint", []string{"org_id", "seq", "head_hash"}, func(p *evidencePack) map[string]any { return p.checkpoint }},
+		{"anchor", []string{"org_id", "seq", "head_hash"}, func(p *evidencePack) map[string]any { return p.anchor }},
+	} {
+		for _, member := range doc.members {
+			t.Run(doc.name+" "+member, func(t *testing.T) {
+				t.Parallel()
+
+				for name, value := range values {
+					p := loadEvidencePack(t, key)
+					dir := p.write(t)
+
+					// write fills in the hashes, the key set and the checkpoint; the member changes after it.
+					object := doc.in(p)
+					if object[member] = value; value == nil {
+						delete(object, member)
+					}
+
+					if doc.name == "checkpoint" {
+						p.chain()["checkpoint"] = auditUnmarshal(t, key.seal(t, auditCheckPT, p.checkpoint))
+					}
+
+					auditWrite(t, filepath.Join(dir, auditManifest), key.seal(t, evidenceManifestPT, p.manifest))
+					auditWrite(t, filepath.Join(dir, "anchor.json"), key.seal(t, auditCheckPT, p.anchor))
+
+					stdout, _, code := runCLI(t, "evidence", "verify", dir, "--keyset", keySet, "--anchor", filepath.Join(dir, "anchor.json"))
+					if code != 1 || !strings.HasPrefix(stdout, "verification failed\nstatus     failed\n") {
+						t.Errorf("%s: exit %d (want 1), output:\n%s", name, code, stdout)
+					}
+				}
+			})
+		}
+	}
+}

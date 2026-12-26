@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
+
 ### Security
 
 - `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.
