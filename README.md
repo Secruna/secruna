@@ -146,22 +146,19 @@ Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan (NFR-0.3, 
 [Scan v0.2 release notes](docs/release-notes/scan-v0.2.md) describe the Windows release job. The Windows job of
 `.github/workflows/platforms.yml` builds `secruna.exe`, runs the unit suite and runs one end-to-end smoke test
 (`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
-`%USERPROFILE%` and `%APPDATA%`. A failure of the smoke test fails that job. The release workflow
-(`.github/workflows/release.yml`, job `platforms`) calls `platforms.yml` on the release commit, and its publishing jobs
-need that job.
+`%USERPROFILE%` and `%APPDATA%`. The release notes state which failures in this job block a release.
 
-The same job also runs a required Scan step with two parts:
+The same job also runs a Scan step with two parts:
 
 - all tests of `internal/scan/...`, which include the rule fixtures;
 - the tests of `secruna scan` in `internal/cli` that the step names: end-to-end, corpus, rule selection, exit codes,
   strict mode, redaction, output formats, pre-commit, upload, and `TestWindowsPathsFixture`, a fixture home with the
   user-level files of each supported client in their Windows locations.
 
-A failure of these fails the job, and the job `determinism` fails when the list of passed tests differs from a Linux
-run of the same tests; tests built for one operating system only are left out of that comparison. This step has not
-yet run on a hosted runner. It does not run the tests of the other commands, such as `report`, `feed` and `config`:
-like the other unit tests outside the Guard and Scan suites, their failures are listed in the job summary and do not
-fail the job.
+The job `determinism` compares the list of passed tests with a Linux run of the same tests; tests built for one
+operating system only are left out of that comparison. The Scan step has not yet run on a hosted runner. It does not run
+the tests of the other commands, such as `report`, `feed` and `config`: like the other unit tests outside the Guard
+and Scan suites, their failures are listed in the job summary and do not fail the job.
 
 Known gaps:
 
