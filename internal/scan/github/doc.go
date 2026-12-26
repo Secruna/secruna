@@ -11,7 +11,8 @@
 // the raw refetch, the rate-limit rules and conditional requests with a
 // cache directory. On top of the client, Client.Scan scans the repositories
 // of an organisation in memory through the Pipeline that the scan engine
-// provides, and resumes from a state file. No command starts it yet.
+// provides, and resumes from a state file. A symbolic link or a submodule at
+// a configuration path is not assessed. No command starts it yet.
 //
 // Copilot cloud agent. The MCP configuration of the Copilot cloud (coding)
 // agent is an mcpServers document with a tools list per server that a

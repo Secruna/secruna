@@ -152,6 +152,44 @@ func TestWantedNamesWhatAWalkReads(t *testing.T) {
 	}
 }
 
+// TestLooksNamesThePlacesOfConfiguration: a link or submodule counts where the
+// walk of a directory would look for configuration: at a candidate path or a
+// directory of a discovery location, not below a skipped or excluded one.
+func TestLooksNamesThePlacesOfConfiguration(t *testing.T) {
+	t.Parallel()
+
+	src, err := NewMemSource([]MemFile{{Path: "env/pyvenv.cfg", Size: 1}, {Path: "README.md", Size: 9}})
+	if err != nil {
+		t.Fatalf("NewMemSource: %v", err)
+	}
+
+	w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(Table()), ExcludePaths: []string{"old", "drafts/AGENTS.md"}, Tracked: AllTracked})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+
+	for p, want := range map[string]bool{
+		"CLAUDE.md":                  true,
+		"docs/AGENTS.md":             true,
+		".claude":                    true,
+		".claude/skills":             true,
+		".github/workflows":          true,
+		"docs":                       true, // docs/CODEOWNERS
+		".claude/skills/shared":      true,
+		"services":                   false,
+		"docs/logo.png":              false,
+		"node_modules":               false,
+		"node_modules/dep/AGENTS.md": false,
+		"env/AGENTS.md":              false,
+		"old/AGENTS.md":              false,
+		"drafts/AGENTS.md":           false,
+	} {
+		if got := w.Looks(src, p); got != want {
+			t.Errorf("Looks(%s) = %v, want %v", p, got, want)
+		}
+	}
+}
+
 // TestNewMemSourceRefusesUnusablePaths: a path that is not a clean relative
 // path, a duplicate, and a file that is also a directory are refused, so
 // that no entry of a listing can name something outside the tree.

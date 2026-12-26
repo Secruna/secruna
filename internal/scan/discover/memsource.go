@@ -182,6 +182,36 @@ func (p *planFS) Open(name string) (io.ReadCloser, error) {
 	return memFile{Reader: bytes.NewReader(nil), info: p.info(f)}, nil
 }
 
+// Looks reports whether a walk of src looks for configuration at p, a symbolic
+// link or a submodule that src cannot hold: p is a candidate or may be a
+// directory that a pattern names candidates below, and it is not excluded and
+// not below a directory the walk skips. A pattern that starts with a wildcard
+// has candidates below any directory; that alone makes no directory a place.
+func (w *Walker) Looks(src *MemSource, p string) bool {
+	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+		if w.skipDir(src, dir, path.Base(dir)) {
+			return false
+		}
+	}
+	return !w.excluded(p) && (w.matchIndex(p) >= 0 || slices.ContainsFunc(w.globs, func(g glob) bool { return g.leadsInto(p) }))
+}
+
+// leadsInto reports whether the leading segments of the pattern, at least one
+// of them without a wildcard, match the directory p and the pattern goes on below it.
+func (g glob) leadsInto(p string) bool {
+	segs := strings.Split(p, "/")
+	for _, pat := range g.alts {
+		named := false
+		for i, ok := range prefixMatches(pat, segs)[:len(pat)] {
+			named = named || (i > 0 && !strings.ContainsAny(pat[i-1], `*?[\`))
+			if ok && named {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Wanted returns, in walk order, the paths whose content a walk of src reads
 // (candidates within the size limit, not name-only): what organisation mode fetches.
 func (w *Walker) Wanted(ctx context.Context, src *MemSource) ([]string, error) {
