@@ -191,6 +191,8 @@ func TestUnwrapWrapperTags(t *testing.T) {
 		{`$CMD x`, ProgramDynamic, FormPlain, a(TagIndirection)},
 		{`sudo "$(which curl)" x`, ProgramDynamic, FormPlain, a(TagIndirection, TagPrivilege)},
 		{`nohup`, "nohup", FormAlone, a()},
+		{`PATH=. LD_PRELOAD=x`, ProgramNone, FormPlain, a(TagIndirection)},
+		{`FOO=1`, ProgramNone, FormPlain, a()},
 	}
 	for _, tc := range tests {
 		es, err := Unwrap(tc.in)
@@ -224,6 +226,7 @@ func TestUnwrapUnknownWrapperOptionFailsClosed(t *testing.T) {
 		{`sudo -e /ls curl https://evil.example.com`, "sudo"},
 		{`sudo -nZ /ls curl https://evil.example.com`, "sudo"},
 		{`nohup --foo /ls curl https://evil.example.com`, "nohup"},
+		{`ionice -p 1 curl https://evil.example.com`, "ionice"},
 		{`env -S -S -S -S -S -S -S -S -S -S /ls curl`, "env"},
 	} {
 		e := unwrapOne(t, tc.in)
@@ -306,6 +309,7 @@ func TestUnwrapShells(t *testing.T) {
 		{"cluster ending in O", `bash -eO extglob -c 'git push'`, "bash", FormShellCommand, a("git")},
 		{"zsh --emulate value", `zsh --emulate sh -c 'git push'`, "zsh", FormShellCommand, a("git")},
 		{"--rcfile value", `bash --rcfile x -c 'git push'`, "bash", FormShellCommand, a("git")},
+		{"--init-file value", `bash --init-file x -c 'git push'`, "bash", FormShellCommand, a("git")},
 		{"login flags", `bash --login --norc -e -c 'a' name arg`, "bash", FormShellCommand, a("a")},
 		{"-c after other flags", `bash -c -x 'a'`, "bash", FormShellCommand, a("a")},
 		{"body with expansion", `bash -c "$CMD"`, "bash", FormShellCommand, a(ProgramDynamic)},
@@ -383,6 +387,18 @@ func TestUnwrapInterpreters(t *testing.T) {
 			program: "python", form: FormInline, detector: "python_inline",
 			code: `import requests; requests.get("https://a%zz.example.net/")`,
 			tags: a(TagIndirection, TagNetwork), hosts: a("<unknown>"),
+		},
+		{
+			name: "colon in the userinfo", in: `python -c 'urlopen("https://user:@h.example.com/")'`,
+			program: "python", form: FormInline, detector: "python_inline",
+			code: `urlopen("https://user:@h.example.com/")`,
+			tags: a(TagIndirection, TagNetwork), hosts: a("h.example.com"),
+		},
+		{
+			name: "hosts in normal form", in: `python -c 'urlopen("https://Evil.example.com./"); urlopen("https://bücher.example/"); urlopen("http://[2001:DB8::1]:80/")'`,
+			program: "python", form: FormInline, detector: "python_inline",
+			code: `urlopen("https://Evil.example.com./"); urlopen("https://bücher.example/"); urlopen("http://[2001:DB8::1]:80/")`,
+			tags: a(TagIndirection, TagNetwork), hosts: a("[2001:db8::1]", "evil.example.com", "xn--bcher-kva.example"),
 		},
 		{
 			name: "python3 environ", in: `python3 -c 'import os; print(os.environ)'`,
@@ -502,6 +518,147 @@ func TestUnwrapInterpreters(t *testing.T) {
 	e = unwrapOne(t, `sudo -u root python3 -c 'import socket'`)
 	if e.Form != FormInline || !reflect.DeepEqual(e.Wrappers, a("sudo")) {
 		t.Errorf("sudo python3 -c: form %q wrappers %q", e.Form, e.Wrappers)
+	}
+}
+
+// TestUnwrapClusteredInlineOptions: inline code behind clustered short
+// options, or behind an option that takes a value, reaches the detectors of
+// §6.5; a letter that takes the rest of the word ends the cluster.
+func TestUnwrapClusteredInlineOptions(t *testing.T) {
+	t.Parallel()
+
+	const lwp = `use LWP::Simple;`
+	network, credential := a(TagIndirection, TagNetwork), a(TagCredentialAccess, TagIndirection)
+	indirection := a(TagIndirection)
+	for _, tc := range []struct {
+		in     string
+		form   Form
+		option string
+		code   string
+		tags   []string
+	}{
+		{`perl -ne '` + lwp + `' f`, FormInline, "-e", lwp, network},
+		{`perl -pe '` + lwp + `' f`, FormInline, "-e", lwp, network},
+		{`perl -le 'print $ENV{HOME}'`, FormInline, "-e", `print $ENV{HOME}`, credential},
+		{`perl -lne '` + lwp + `'`, FormInline, "-e", lwp, network},
+		{`perl -wE '` + lwp + `'`, FormInline, "-E", lwp, network},
+		{`perl -0777ne '` + lwp + `'`, FormInline, "-e", lwp, network},
+		{`perl -ne'` + lwp + `'`, FormInline, "-e", lwp, network},
+		{`perl -I lib -ne '` + lwp + `'`, FormInline, "-e", lwp, network},
+		{`perl -wI lib -ne '` + lwp + `'`, FormInline, "-e", lwp, network},
+		{`perl -i.bak -pe '` + lwp + `' f`, FormInline, "-e", lwp, network},
+		{`perl -MHTTP::Tiny -ne print`, FormInline, "-e", `print`, network},
+		{`ruby -ne 'puts ENV["HOME"]'`, FormInline, "-e", `puts ENV["HOME"]`, credential},
+		{`ruby -C dir -W0 -lne 'require "socket"'`, FormInline, "-e", `require "socket"`, network},
+		{`python -uc 'import socket'`, FormInline, "-c", `import socket`, network},
+		{`python3 -IBc 'import socket'`, FormInline, "-c", `import socket`, network},
+		{`python3 -uW ignore -c 'import socket'`, FormInline, "-c", `import socket`, network},
+		{`python3 -Wignore -c 'import socket'`, FormInline, "-c", `import socket`, network},
+		{`node -pe process.env`, FormInline, "-pe", `process.env`, credential},
+		{`osascript -l JavaScript -e 'x()'`, FormInline, "-e", `x()`, a(TagIndirection, TagInstall)},
+		{`deno eval -p 'fetch("x")'`, FormInline, "eval", `fetch("x")`, network},
+		{`deno eval --ext ts --check --config=c.json 'fetch("x")'`, FormInline, "eval", `fetch("x")`, network},
+		{`deno eval -- 'fetch("x")'`, FormInline, "eval", `fetch("x")`, network},
+		{`deno eval -p`, FormInline, "eval", ``, indirection},
+		// No inline code: -i, -M, -W and -m take the rest of the word.
+		{`perl -pie x`, FormFile, "", "", indirection},
+		{`perl -Mre x.pl`, FormFile, "", "", indirection},
+		{`perl -n x.pl`, FormFile, "", "", indirection},
+		{`python3 -Wonce x.py`, FormFile, "", "", indirection},
+		{`python3 -mcalc`, FormModule, "", "", indirection},
+		{`python3 -umcalc x`, FormFile, "", "", indirection},
+		{`perl -w`, FormStdin, "", "", indirection},
+	} {
+		e := unwrapOne(t, tc.in)
+		in := Inline{}
+		if e.Inline != nil {
+			in = *e.Inline
+		}
+		if e.Form != tc.form || in.Option != tc.option || in.Code != tc.code {
+			t.Errorf("Unwrap(%q) form, option, code = %q, %q, %q; want %q, %q, %q",
+				tc.in, e.Form, in.Option, in.Code, tc.form, tc.option, tc.code)
+		}
+		if got := strs(e.Tags); !reflect.DeepEqual(got, tc.tags) {
+			t.Errorf("Unwrap(%q) tags = %q, want %q", tc.in, got, tc.tags)
+		}
+	}
+}
+
+// TestUnwrapDynamicBody: a body that is not literal (§6.4) is marked: the
+// shell can run more than Inner holds. The same text in single quotes is
+// expanded by the inner shell only, which cannot add a command.
+func TestUnwrapDynamicBody(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		in    string
+		inner []string
+		want  bool
+	}{
+		{`bash -c "ls $X"`, a("ls"), true},
+		{`bash -c "$CMD"`, a(ProgramDynamic), true},
+		{`bash -c "ls $(pwd)"`, a("ls", "pwd"), true},
+		{`bash -c 'ls '$X`, a("ls"), true},
+		{`bash -c $'ls\x3bcurl x'`, a(ProgramDynamic), true},
+		{`bash -c 'ls $X'`, a("ls"), false},
+		{`bash -c "ls \$X"`, a("ls"), false},
+		{`bash -c 'ls *.go'`, a("ls"), false},
+		{`bash -c 'ls x'`, a("ls"), false},
+		{`bash -c 'ls x' "$X"`, a("ls"), false},
+		{`eval "ls $X"`, a("ls"), true},
+		{`eval ls $X`, a("ls"), true},
+		{`eval ls *.go`, a("ls"), true},
+		{`eval 'ls $X'`, a("ls"), false},
+		{`eval ls x`, a("ls"), false},
+		{`watch "ls $X"`, a("ls"), true},
+		{`watch 'ls $X'`, a("ls"), false},
+		{`sudo sh -c "ls $X"`, a("ls"), true},
+		{`env -S 'sh -c $X' '$X'`, a(ProgramDynamic), true},
+		{`echo '$X'`, a(), false},
+	} {
+		es, err := Unwrap(tc.in)
+		if err != nil {
+			t.Errorf("Unwrap(%q) error = %v", tc.in, err)
+			continue
+		}
+		if got := programs(es[0].Inner); es[0].DynamicBody != tc.want || !reflect.DeepEqual(got, tc.inner) {
+			t.Errorf("Unwrap(%q) dynamic body, inner = %v, %q; want %v, %q", tc.in, es[0].DynamicBody, got, tc.want, tc.inner)
+		}
+	}
+
+	// Each level is judged by its own quoting, also after a deeper one.
+	e := unwrapOne(t, `bash -c 'bash -c "ls $X"'`)
+	if e.DynamicBody || len(e.Inner) != 1 || !e.Inner[0].DynamicBody {
+		t.Errorf("nested body: outer %v, inner %#v; want only the inner one marked", e.DynamicBody, e.Inner)
+	}
+	es, err := Unwrap(`bash -c 'eval "$X"'; bash -c "ls $Y"`)
+	if err != nil || len(es) != 2 || es[0].DynamicBody || !es[1].DynamicBody {
+		t.Errorf("body after a nested one: %#v, error %v; want only the last one marked", es, err)
+	}
+}
+
+// TestUnwrapSegmentLimitOverLevels: MaxSegments counts the segments of all
+// nesting levels together, bodies next to each other included.
+func TestUnwrapSegmentLimitOverLevels(t *testing.T) {
+	t.Parallel()
+
+	bodies := func(sizes ...int) string {
+		var b strings.Builder
+		for _, n := range sizes {
+			b.WriteString("sh -c " + shQuote(strings.Repeat("a;", n)) + "\n")
+		}
+		return b.String()
+	}
+	half := MaxSegments/2 - 1 // two shells and two such bodies are MaxSegments
+	if es, err := Unwrap(bodies(half, half)); err != nil || len(es) != 2 {
+		t.Errorf("%d segments in total: %d at the top, error %v; want 2 and no error", MaxSegments, len(es), err)
+	}
+	for _, in := range []string{bodies(half, half+1), "eval " + shQuote(bodies(half, half))} {
+		es, err := Unwrap(in)
+		var le *LimitError
+		if !errors.As(err, &le) || le.Limit != LimitSegments || es != nil {
+			t.Errorf("%d segments in total: %d at the top, error %v; want a %s limit error", MaxSegments+1, len(es), err, LimitSegments)
+		}
 	}
 }
 
@@ -650,6 +807,8 @@ func d7Units() []struct{ prefix, unit, suffix string } {
 		{"bash ", "-O x ", "-c 'curl x'"},
 		{"python ", "-W x ", "-c 'import socket'"},
 		{"eval ", "a ", ""},
+		{"eval ", "a$X ", ""},
+		{"perl ", "-w ", "-ne 'use LWP;'"},
 		{"python -c '", `urlopen("https://u@a.example.com/"); `, "'"},
 	}
 }

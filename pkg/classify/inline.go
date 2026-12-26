@@ -21,9 +21,9 @@ type Inline struct {
 	Detector string
 	// Tags are the detector's tags, sorted and unique.
 	Tags []string
-	// Hosts are the lower-cased hosts of URL literals when a network
-	// pattern matched, sorted and unique; hostUnknown for a literal whose
-	// host is not plain (see hostOf).
+	// Hosts are the hosts of URL literals when a network pattern matched, in
+	// the form of NormaliseHost, sorted and unique; HostUnknown for a literal
+	// whose host is not plain (see hostOf).
 	Hosts []string
 	// Writes are the write paths the detector captured, sorted and unique.
 	Writes []string
@@ -33,9 +33,12 @@ type Inline struct {
 type interpSpec struct {
 	inline   []string // options whose value is inline code
 	values   []string // other options that take a value
+	flags    string   // letters of options without a value, which can be clustered (-ne)
+	digits   string   // like flags, with optional digits after the letter (-0777)
 	module   string   // python -m
 	version  []string // --version alone
 	evalSub  string   // deno eval '<code>'
+	evalVals []string // options of evalSub that take a value
 	detector string
 	tags     []string // extra tags of inline code
 }
@@ -51,25 +54,31 @@ func interpreterFor(prog string) (interpSpec, bool) {
 	switch {
 	case prog == "python" || prog == "python3" || strings.HasPrefix(prog, "python3."):
 		return interpSpec{
-			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m",
+			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m", flags: "bBdEhiIOPqRsStuvVx",
 			version: []string{"-V", "--version"}, detector: "python_inline",
 		}, true
 	case prog == "node" || prog == "nodejs" || prog == "bun":
 		return node, true
 	case prog == "deno":
 		node.evalSub = "eval"
+		node.evalVals = []string{
+			"--ext", "-c", "--config", "--import-map", "--cert", "--location", "--seed", "-L", "--log-level",
+		}
 		return node, true
 	case prog == "perl":
-		return interpSpec{inline: []string{"-e", "-E"}, version: []string{"-v", "--version"}, detector: "perl_inline"}, true
+		return interpSpec{
+			inline: []string{"-e", "-E"}, values: []string{"-I"}, flags: "acdfgnpsStTuUwWX", digits: "0l",
+			version: []string{"-v", "--version"}, detector: "perl_inline",
+		}, true
 	case prog == "ruby":
 		return interpSpec{
-			inline: []string{"-e"}, values: []string{"-I", "-r"},
+			inline: []string{"-e"}, values: []string{"-I", "-r", "-C", "-E"}, flags: "acdlnpsSUvw", digits: "0TW",
 			version: []string{"-v", "--version"}, detector: "ruby_inline",
 		}, true
 	case prog == "php":
 		return interpSpec{inline: []string{"-r"}, version: []string{"-v", "--version"}, detector: "generic_inline"}, true
 	case prog == "osascript":
-		return interpSpec{inline: []string{"-e"}, tags: []string{TagInstall}}, true
+		return interpSpec{inline: []string{"-e"}, values: []string{"-l", "-s"}, tags: []string{TagInstall}}, true
 	case prog == "pwsh" || prog == "powershell" || prog == "powershell.exe":
 		return interpSpec{inline: []string{"-c", "-Command", "-command", "-EncodedCommand", "-e", "-enc"}}, true
 	case prog == "cmd" || prog == "cmd.exe":
@@ -78,8 +87,60 @@ func interpreterFor(prog string) (interpSpec, bool) {
 	return interpSpec{}, false
 }
 
+// cluster reads w as short options in one word (-ne, -uW) and returns the
+// first one that takes a value, with the rest of the word. A letter that is
+// not listed may take the rest of the word itself (perl -i.bak, python
+// -mNAME), so it ends the cluster without a result.
+func (s interpSpec) cluster(w string) (opt, rest string, ok bool) {
+	if len(w) < 2 || w[0] != '-' {
+		return "", "", false
+	}
+	for j := 1; j < len(w); j++ {
+		o := "-" + w[j:j+1]
+		switch {
+		case slices.Contains(s.inline, o) || slices.Contains(s.values, o):
+			return o, w[j+1:], true
+		case strings.IndexByte(s.digits, w[j]) >= 0:
+			for j+1 < len(w) && w[j+1] >= '0' && w[j+1] <= '9' {
+				j++
+			}
+		case strings.IndexByte(s.flags, w[j]) < 0:
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+// takesNext reports whether the value of option w is the next word.
+func (s interpSpec) takesNext(w string) bool {
+	if s.flags == "" {
+		return slices.Contains(s.values, w)
+	}
+	_, rest, ok := s.cluster(w)
+	return ok && rest == ""
+}
+
+// evalCode splits the words after evalSub into its options and the code, the
+// first operand.
+func (s interpSpec) evalCode(args []string) (opts []string, code string) {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if w == "--" && i+1 < len(args) {
+			return args[:i], args[i+1]
+		}
+		if !strings.HasPrefix(w, "-") {
+			return args[:i], w
+		}
+		if slices.Contains(s.evalVals, w) {
+			i++
+		}
+	}
+	return args, ""
+}
+
 // inlineAt reports whether ws[0] carries inline code: -c CODE, -cCODE,
-// --eval=CODE, or a two-letter cluster such as node -pe CODE.
+// --eval=CODE, a cluster that ends in such an option (perl -ne CODE), or
+// node -pe CODE.
 func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	w := ws[0]
 	next := ""
@@ -91,6 +152,16 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	}
 	if k, v, cut := strings.Cut(w, "="); cut && strings.HasPrefix(k, "--") && slices.Contains(s.inline, k) {
 		return k, v, true
+	}
+	if s.flags != "" {
+		o, rest, found := s.cluster(w)
+		if !found || !slices.Contains(s.inline, o) {
+			return "", "", false
+		}
+		if rest == "" {
+			rest = next
+		}
+		return o, rest, true
 	}
 	if len(w) > 2 && w[0] == '-' && w[1] != '-' && slices.Contains(s.inline, w[:2]) {
 		if len(w) == 3 && slices.Contains(s.inline, "-"+w[2:]) {
@@ -129,11 +200,8 @@ func (e *Effective) interpreter(s interpSpec) error {
 		}
 		switch {
 		case s.evalSub != "" && w == s.evalSub && len(opts) == 0:
-			code := ""
-			if i+1 < len(args) {
-				code = args[i+1]
-			}
-			return e.inlineCode(s, w, code, opts)
+			evalOpts, code := s.evalCode(args[i+1:])
+			return e.inlineCode(s, w, code, evalOpts)
 		case w == "-" || isStdinPath(w):
 			e.Form = FormStdin
 			e.Tags = append(e.Tags, TagIndirection)
@@ -150,7 +218,7 @@ func (e *Effective) interpreter(s interpSpec) error {
 			}
 			e.module(mod, args[i+1:])
 			return nil
-		case slices.Contains(s.values, w):
+		case s.takesNext(w):
 			opts = append(opts, w)
 			i++
 			if i < len(args) {
@@ -276,36 +344,27 @@ func compileDetector(name string) (detector, error) {
 	return d, err
 }
 
-// hostUnknown is the host of a URL literal whose host cannot be read
-// plainly (guard-classification §7.2 <unknown>).
-const hostUnknown = "<unknown>"
-
-// hostOf returns the lower-cased host of the authority of a URL literal:
-// the userinfo up to the last "@" and the port are removed and percent
-// escapes decoded. An authority with a backslash (parsers disagree on it),
-// an undecodable escape, or a host with a character outside letters,
-// digits, "." and "-" (or a bracketed IPv6 address) is hostUnknown, so a
-// decoy before "@" is never reported as the host.
+// hostOf returns the host of the authority of a URL literal in the form of
+// NormaliseHost: the userinfo up to the last "@" and the port are removed
+// and percent escapes decoded. An authority with a backslash (parsers
+// disagree on it), an undecodable escape or a host that NormaliseHost does
+// not accept is HostUnknown, so a decoy before "@" is never reported as the
+// host.
 func hostOf(authority string) string {
 	a := authority[strings.LastIndexByte(authority, '@')+1:]
-	if strings.ContainsRune(authority, '\\') || a == "" {
-		return hostUnknown
+	if strings.ContainsRune(authority, '\\') {
+		return HostUnknown
 	}
-	if a[0] == '[' {
-		end := strings.IndexByte(a, ']')
-		if end < 0 || strings.Trim(strings.ToLower(a[1:end]), "0123456789abcdef:.") != "" {
-			return hostUnknown
-		}
-		return strings.ToLower(a[:end+1])
-	}
-	if k := strings.LastIndexByte(a, ':'); k >= 0 {
+	if end := strings.IndexByte(a, ']'); end > 0 && a[0] == '[' {
+		a = a[:end+1]
+	} else if k := strings.LastIndexByte(a, ':'); k >= 0 {
 		a = a[:k]
 	}
 	h, err := url.PathUnescape(a)
-	h = strings.ToLower(h)
-	if err != nil || h == "" || strings.Trim(h, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
-		return hostUnknown
+	if err != nil {
+		return HostUnknown
 	}
+	h, _ = NormaliseHost(h)
 	return h
 }
 
@@ -330,7 +389,7 @@ func matchAny(res []*regexp.Regexp, s string) bool {
 	return false
 }
 
-// urlHosts returns the lower-cased hosts of the http and https URL literals
+// urlHosts returns the hosts (hostOf) of the http and https URL literals
 // in text, in the order found.
 func urlHosts(text string) []string {
 	d, err := compileDetector("generic_inline")

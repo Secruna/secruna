@@ -71,13 +71,19 @@ type Effective struct {
 	Inline *Inline
 	// Inner are the unwrapped segments of a shell body or of eval words.
 	Inner []Effective
+	// DynamicBody says that the shell body or the eval words are not literal
+	// (§6.4): an expansion, a glob or $'…' quoting is part of the text, so
+	// the shell may run commands that Inner, read from the text as written,
+	// does not hold.
+	DynamicBody bool
 	// Depth is the nesting depth (§6.9); inner segments are one deeper.
 	Depth int
 	// Source is the parsed segment this was unwrapped from.
 	Source Segment
 
-	body string       // the text whose parse gave Inner
-	tree *syntax.File // its syntax tree
+	body  string       // the text whose parse gave Inner
+	tree  *syntax.File // its syntax tree
+	split bool         // env -S split a word: Args are not words of the command
 }
 
 // Unwrap parses command and unwraps every segment to its effective program
@@ -105,7 +111,10 @@ func unwrapTree(command string, quick bool) ([]Effective, *syntax.File, error) {
 // unwrapper counts segments over all nesting levels.
 type unwrapper struct {
 	segments int
-	quick    bool // parseTree may report a syntax error without its position
+	quick    bool            // parseTree may report a syntax error without its position
+	text     string          // the text whose segments are being unwrapped
+	file     *syntax.File    // its syntax tree
+	dynamic  map[string]bool // its dynamic words, nil until dynamicBody needs them
 }
 
 // tree parses s, whose segments start at depth base, unwraps them and
@@ -115,6 +124,9 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	outer := *u
+	u.text, u.file, u.dynamic = s, f, nil
+	defer func() { u.text, u.file, u.dynamic = outer.text, outer.file, outer.dynamic }()
 	out := make([]Effective, 0, len(p.Segments))
 	for _, seg := range p.Segments {
 		seg.Depth += base
@@ -133,14 +145,54 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 	return out, f, nil
 }
 
-// nested unwraps body as the Inner segments of e.
-func (u *unwrapper) nested(e *Effective, body string) error {
+// nested unwraps words, joined with spaces, as the Inner segments of e.
+func (u *unwrapper) nested(e *Effective, words ...string) error {
 	if e.Depth+1 > MaxDepth {
 		return &LimitError{Limit: LimitDepth, Max: MaxDepth}
 	}
+	e.DynamicBody = u.dynamicBody(e, words)
+	body := strings.Join(words, " ")
 	inner, f, err := u.tree(body, e.Depth+1)
 	e.Inner, e.body, e.tree = inner, body, f
 	return err
+}
+
+// dynamicBody reports whether a word of the body of e is not literal (§6.4,
+// dynamicWord). Quote removal gives '$X' and "$X" the same text, so the words
+// are looked up among the dynamic words of the syntax tree: a text that is
+// written both ways in one command counts as dynamic. So does a word with
+// one of these characters that env -S made, which is not in the tree.
+func (u *unwrapper) dynamicBody(e *Effective, words []string) bool {
+	return slices.ContainsFunc(words, func(w string) bool {
+		if !strings.ContainsAny(w, "$`~{*?[()") {
+			return false
+		}
+		if u.dynamic == nil {
+			u.dynamic = dynamicWords(u.text, u.file)
+		}
+		return e.split || u.dynamic[w]
+	})
+}
+
+// dynamicWords returns the dynamic words of the simple commands of f, the
+// tree of text, as Parse renders them.
+func dynamicWords(text string, f *syntax.File) map[string]bool {
+	out := map[string]bool{}
+	if f == nil {
+		return out
+	}
+	w := walker{printer: syntax.NewPrinter(), src: text}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if call, ok := n.(*syntax.CallExpr); ok {
+			for _, wd := range call.Args {
+				if dynamicWord(wd) {
+					out[w.word(wd)] = true
+				}
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // segment applies §6.3: remove assignments and wrappers until the effective
@@ -151,6 +203,7 @@ func (u *unwrapper) segment(seg Segment) (Effective, error) {
 		e.sensitiveAssign(as.Name)
 	}
 	if seg.Program == ProgramNone {
+		e.Tags = sortedSet(e.Tags)
 		return e, nil
 	}
 	first, args := seg.Program, seg.Args // the program word and its words, without a copy
@@ -183,7 +236,7 @@ func (u *unwrapper) segment(seg Segment) (Effective, error) {
 			// watch runs its words through sh -c unless -x is given.
 			e.Program, e.Args, e.Form = prog, args, FormShellCommand
 			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
-			if err := u.nested(&e, strings.Join(rest, " ")); err != nil {
+			if err := u.nested(&e, rest...); err != nil {
 				return Effective{}, err
 			}
 			break
@@ -231,6 +284,7 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 			if splits++; splits > MaxWrappers {
 				return e.opaque(spec)
 			}
+			e.split = true
 			args = append(strings.Fields(val), args[i:]...)
 			i = 0
 		case opt == "-x" || opt == "--exec":
@@ -282,7 +336,7 @@ func (u *unwrapper) effective(e *Effective) error {
 		if len(e.Args) == 0 {
 			return nil
 		}
-		return u.nested(e, strings.Join(e.Args, " "))
+		return u.nested(e, e.Args...)
 	case e.Program == "source" || e.Program == ".":
 		e.Form = FormSource
 		e.Tags = append(e.Tags, TagIndirection)
