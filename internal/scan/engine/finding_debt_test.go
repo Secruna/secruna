@@ -16,6 +16,7 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 )
 
@@ -314,5 +315,96 @@ func TestScanFingerprintIgnoresCheckout(t *testing.T) {
 				t.Errorf("fingerprints (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestBuildHomeSpellings: the home directory of a project key of
+// ~/.claude.json is replaced by ~ in the anchor and in location.key however
+// the home and the key are spelled, for declarative and detector locations
+// (scan-engine §5.3, §5.5). A directory that only starts with the same
+// characters is not below the home.
+func TestBuildHomeSpellings(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	for _, tc := range []struct{ home, project, want string }{
+		{"/home/alice", "/home/alice/dev/app", "~/dev/app"},
+		{"/home/alice/", "/home/alice/dev/app", "~/dev/app"},
+		{"/home/alice", "/home/alice", "~"},
+		{"/home/alice/", "/home/alice", "~"},
+		{`C:\Users\alice`, "C:/Users/alice/dev/app", "~/dev/app"},
+		{`C:\Users\alice\`, `C:\Users\alice\dev\app`, "~/dev/app"},
+		{"C:/Users/alice", `c:\users\Alice\dev\app`, "~/dev/app"},
+		{`\\files.example.com\alice`, "//files.example.com/alice/dev", "~/dev"},
+		{`C:\Users\alice`, `C:\Users\alicent\app`, `C:\Users\alicent\app`},
+		{"/home/alice", "/home/alicent/app", "/home/alicent/app"},
+		{"/home/alice", "/home/Alice/app", "/home/Alice/app"},
+		{"/home/alice", `/home/alice\app`, `/home/alice\app`},
+		{"/", "/work/app", "/work/app"},
+	} {
+		key := "/projects/" + escape(tc.want) + "/mcpServers/github-literal/env/GITHUB_TOKEN"
+		raw := skeletonRaw(t, r)
+		raw.Hit.Node.File, raw.Hit.Node.Scope, raw.Hit.Node.Unit = "~/.claude.json", model.ScopeLocal, "user"
+		raw.Origin.Home = tc.home
+		raw.Origin.Base = []Segment{{Name: "projects"}, {Name: tc.project}, {Name: "mcpServers"}, {Name: "github-literal"}}
+		got, err := Build(r, []Raw{raw})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("home %s, project %s: Build() = %d findings, %v; want 1", tc.home, tc.project, len(got), err)
+		}
+		if got[0].Location.Key != key {
+			t.Errorf("home %s, project %s: location.key = %s, want %s", tc.home, tc.project, got[0].Location.Key, key)
+		}
+		if want := fingerprintFor("~/.claude.json", "key:"+key, ""); got[0].Fingerprint != want {
+			t.Errorf("home %s, project %s: fingerprint = %s, want that of %s", tc.home, tc.project, got[0].Fingerprint, key)
+		}
+
+		at := rules.Location{Path: "~/.claude.json", Line: 1, Pointer: "/projects/" + escape(tc.project) + "/mcpServers/github-literal/env/GITHUB_TOKEN"}
+		loc, anchor, err := detectorLocation(at, tc.home)
+		if err != nil || loc.Key != key || anchor != "key:"+key {
+			t.Errorf("home %s, project %s: detectorLocation() = %s, %s, %v; want key %s", tc.home, tc.project, loc.Key, anchor, err, key)
+		}
+	}
+}
+
+// TestBuildRefusesMissingBase: a node that states its pointer in the file
+// needs an origin with that base. Without it the key would be relative to the
+// node, and the finding would have the identity of another place.
+func TestBuildRefusesMissingBase(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	for _, mode := range []string{"value", "subject"} {
+		r.Report.Location = mode
+		raw := skeletonRaw(t, r)
+		raw.Hit.Node.Fields = append(slices.Clone(raw.Hit.Node.Fields),
+			model.Member{Key: "key", Value: model.NewString("/mcpServers/github-literal", "", model.Loc{})})
+		if got, err := Build(r, []Raw{raw}); err != nil || len(got) != 1 {
+			t.Errorf("%s: with a base: Build() = %d findings, %v; want 1", mode, len(got), err)
+		}
+		raw.Origin.Base = nil
+		if got, err := Build(r, []Raw{raw}); !errors.Is(err, ErrLocation) || got != nil {
+			t.Errorf("%s: without a base: Build() = %d findings, %v; want none and ErrLocation", mode, len(got), err)
+		}
+	}
+}
+
+// TestRefusedHitLeavesRuleNotAssessed: a server whose name cannot be
+// fingerprinted, beside a real finding of the same rule, never makes the unit
+// look clean: the rule is reported as not assessed.
+func TestRefusedHitLeavesRuleNotAssessed(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	node := func(name string) model.Node {
+		n := skeletonRaw(t, r).Hit.Node
+		n.Fields = append(slices.Clone(n.Fields), model.Member{Key: "key", Value: model.NewString("/mcpServers/"+name, "", model.Loc{})})
+		return n
+	}
+	literal, decoy := node("github-literal"), node("\u0441\u0435\u0440\u0432\u0435\u0440")
+	fs, na, err := runRule(t.Context(), r, acme, rules.Unit{Nodes: []model.Node{literal}})
+	if err != nil || len(fs) != 1 || len(na) != 0 {
+		t.Fatalf("without the decoy: %d findings, %v, %v; want 1 finding", len(fs), na, err)
+	}
+	fs, na, err = runRule(t.Context(), r, acme, rules.Unit{Nodes: []model.Node{literal, decoy}})
+	want := []schema.NotAssessed{{RuleID: r.ID, Unit: acme, Reason: "rule_skipped", Detail: detailBuild}}
+	if diff := cmp.Diff(want, na); err != nil || len(fs) != 0 || diff != "" {
+		t.Errorf("with the decoy: %d findings, %v; not_assessed (-want +got):\n%s", len(fs), err, diff)
 	}
 }

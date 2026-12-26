@@ -119,7 +119,8 @@ type Origin struct {
 	// secrets are replaced and is never stored.
 	Line string
 	// Home is the home directory when the file is ~/.claude.json, whose
-	// project keys are absolute paths; otherwise "".
+	// project keys are absolute paths; otherwise "". Without it such a key
+	// stays absolute in the anchor and in location.key.
 	Home string
 	// Source is the content of the file. It is read only to turn the byte
 	// span of Loc into the end line and column, and is never stored or
@@ -282,6 +283,11 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	if err != nil {
 		return Location{}, "", err
 	}
+	if len(raw.Origin.Base) == 0 && raw.Origin.KeyFormat != KeyLine && strings.HasPrefix(sourceString(raw.Hit.Node.Root(), "key"), "/") {
+		// The node states its place in the file and the origin does not: the
+		// key would be relative to the node.
+		return Location{}, "", fmt.Errorf("%w: no base", ErrLocation)
+	}
 	segs, span := slices.Clone(raw.Origin.Base), raw.Origin.Loc
 	switch mode {
 	case "", "value":
@@ -340,7 +346,7 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	}
 	anchor, err := keyAnchor(segs, raw.Origin.Home)
 	for _, s := range fileSegments(raw.Hit.Node, segs) {
-		loc.Key += "/" + escape(s.Name)
+		loc.Key += "/" + escape(belowHome(s.Name, raw.Origin.Home))
 	}
 	if loc.Key != "" {
 		loc.KeyFormat = KeyJSONPointer
@@ -749,14 +755,14 @@ func text(v any, member string, secretOK bool) (string, error) {
 }
 
 // detectorLocation returns the location of a detector hit and the anchor of
-// its fingerprint. home is anchored as ~ in a project key of ~/.claude.json,
-// as in locate, so that the fingerprint does not depend on the machine.
+// its fingerprint. home is written as ~ in a project key of ~/.claude.json,
+// as in locate, so that neither depends on the machine.
 func detectorLocation(at rules.Location, home string) (Location, string, error) {
 	path, err := locationPath(at.Path, model.ScopeUser)
 	if err != nil {
 		return Location{}, "", err
 	}
-	loc := Location{Path: path, StartLine: at.Line, Key: at.Pointer}
+	loc := Location{Path: path, StartLine: at.Line}
 	if at.Pointer == "" {
 		return loc, anchorFile, nil
 	}
@@ -766,7 +772,9 @@ func detectorLocation(at rules.Location, home string) (Location, string, error) 
 	loc.KeyFormat = KeyJSONPointer
 	var segs []Segment
 	for _, tok := range strings.Split(at.Pointer[1:], "/") {
-		segs = append(segs, Segment{Name: strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")})
+		name := strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		segs = append(segs, Segment{Name: name})
+		loc.Key += "/" + escape(belowHome(name, home))
 	}
 	anchor, err := keyAnchor(segs, home)
 	return loc, anchor, err
