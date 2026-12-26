@@ -236,6 +236,51 @@ func TestStagedWalk(t *testing.T) {
 	}
 }
 
+// TestStagedWalkDirectorySkippedOnDisk: an untracked file that makes the walk
+// of the working tree skip a directory does not hide the staged files below it.
+func TestStagedWalkDirectorySkippedOnDisk(t *testing.T) {
+	for _, c := range []struct{ name, file, marker string }{
+		{"virtual environment", "env/a.json", "env/pyvenv.cfg"},
+		{"nested work tree", "nested/a.json", "nested/.git"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitDir := filepath.Join(dir, ".git")
+			writeObject(t, gitDir, testBlobID("{}"), "blob 2\x00{}")
+			for _, name := range []string{c.file, c.marker} {
+				name = filepath.Join(dir, filepath.FromSlash(name))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, []byte("work"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			idx := gitindex.Index{State: gitindex.StateRead, Format: gitindex.SHA1, Entries: []gitindex.Entry{{
+				Path: c.file, Mode: 0o100644, ObjectID: testBlobID("{}"),
+			}}}
+			w, err := discover.NewWalker(discover.WalkConfig{Patterns: []discover.Pattern{{Path: "**/*.json"}}, Tracked: idx.Tracked})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := discover.Unit{Root: dir, GitDir: gitDir}
+			disk, err := w.WalkWithLinks(t.Context(), u)
+			if err != nil || len(disk.Files) != 0 {
+				t.Fatalf("walk of the working tree = %+v, %v; want the directory skipped", disk.Files, err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			got, err := stagedWalk(t.Context(), w, u, idx, disk, workingRegular(root, readUnder(root)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Files) != 1 || got.Files[0].Path != c.file || string(got.Files[0].Content) != "{}" {
+				t.Errorf("candidates = %+v, want the staged content of %s", got.Files, c.file)
+			}
+		})
+	}
+}
+
 // TestStagedWalkFailsClosed: an index that cannot be walked whole is an
 // error or an incomplete run, never a clean one.
 func TestStagedWalkFailsClosed(t *testing.T) {
