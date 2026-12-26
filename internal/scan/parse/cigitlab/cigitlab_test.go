@@ -791,7 +791,9 @@ func TestSecretsAreRedacted(t *testing.T) {
 }
 
 // Criterion 4: no input crashes the parser, a failed parse has no nodes,
-// and the parser never asks for a path outside the unit.
+// and the parser never asks for a path outside the unit. A run that reports
+// 0 execs/sec for a while is minimising inputs, not stuck in the parser: with
+// -fuzzminimizetime 1x the rate stays level.
 func FuzzGitlabCI(f *testing.F) {
 	seeds := os.DirFS(goldenDir)
 	err := fs.WalkDir(seeds, ".", func(p string, d fs.DirEntry, err error) error {
