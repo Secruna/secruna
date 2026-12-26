@@ -23,6 +23,10 @@ the currently pinned v1.0.1 does not include it.
 - `secruna mcp serve` answers a call of an unknown tool, prompt or resource with a fixed error text and no longer repeats the name or URI that the client sent.
 - `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 
+### Fixed
+
+- `secruna scan` rule SCN-602 follows `cd`, `git -C` and subshells in a `run` step, finds a pull-request fetch and its checkout in two steps, and reads the directory in which the agent is started. A directory or ref it cannot read, and a reusable workflow whose caller is not in the repository, are "not assessed" instead of no finding.
+
 ## [0.1.8] - 2026-12-26
 
 ### Added

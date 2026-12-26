@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/secruna/secruna/internal/scan/model"
 )
@@ -28,15 +29,42 @@ const (
 const (
 	detailTriggers = "workflow triggers unknown"
 	detailStep     = "a step after a possible pull-request checkout cannot be judged"
+	detailCaller   = "the triggers of the workflow's caller are not known"
 )
 
 var (
-	ghPRCheckout  = regexp.MustCompile(`\bgh\s+pr\s+checkout\b[^\n;&|]*`)
-	gitFetchPull  = regexp.MustCompile(`\bgit\s+fetch\b[^\n;&|]*\bpull/(?:\$\{\{[^}]*\}\}|[^/\s]+)/(?:head|merge)\b[^\n;&|]*`)
-	gitCheckout   = regexp.MustCompile(`\bgit\s+(?:checkout|switch)\b`)
+	ghPRCheckout = regexp.MustCompile(`\bgh\s+pr\s+checkout\b[^\n;&|]*`)
+	// gitCommand is a git command with its global options, name and arguments.
+	gitCommand = regexp.MustCompile(`\bgit((?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|[^\s"']+)|\s+--?[a-z][a-z-]*(?:=\S+)?)*)\s+(clone|fetch|checkout|switch)\b([^\n;&|]*)`)
+	// pullHead is a pull request's ref in a refspec, with the ref it is stored in.
+	pullHead      = regexp.MustCompile(`\bpull/[^/\s]+/(?:head|merge)\b(?::([^\s"']+))?`)
 	checkoutMajor = regexp.MustCompile(`^v?([0-9]+)`)
 	workspaceRef  = regexp.MustCompile(`^(?:\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?)`)
 )
+
+// runTextPatterns are the forms that are masked or dropped before a run text
+// is read: an expression, its numbered mask and a comment line.
+type runTextPatterns struct {
+	expression *regexp.Regexp
+	masked     *regexp.Regexp
+	comment    *regexp.Regexp
+}
+
+// runTextForms compiles the forms on first use, not at initialisation
+// (guard-runtime §2.1 rule 3).
+var runTextForms = sync.OnceValues(func() (*runTextPatterns, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return &runTextPatterns{
+		expression: regexp.MustCompile(`\$\{\{[^}]*\}\}`),
+		masked:     regexp.MustCompile(`\$\{\{([0-9]+)\}\}`),
+		comment:    regexp.MustCompile(`(?m)^[ \t]*#[^\n]*$`),
+	}, nil
+})
+
+// runText returns the compiled forms of a run text.
+func runText() *runTextPatterns {
+	f, _ := runTextForms() // the error is always nil
+	return f
+}
 
 var errCheckoutParams = errors.New("rules: gha_untrusted_checkout: invalid params")
 
@@ -51,7 +79,7 @@ type GHAUntrustedCheckout struct{}
 func (GHAUntrustedCheckout) Name() string { return "gha_untrusted_checkout" }
 
 // Version is the detector version.
-func (GHAUntrustedCheckout) Version() int { return 3 }
+func (GHAUntrustedCheckout) Version() int { return 4 }
 
 // Kinds lists the node kinds the detector reads.
 func (GHAUntrustedCheckout) Kinds() []string { return []string{"step"} }
@@ -68,7 +96,7 @@ type checkoutParams struct {
 	triggers []string
 	headRefs []*regexp.Regexp
 	actions  []string // owner/repo of agent_actions
-	clis     []string // programs of agent_clis ("<program> <marker>")
+	clis     []agentCLI
 }
 
 func checkoutParamsOf(params map[string]any, lists DataLists) (checkoutParams, error) {
@@ -104,10 +132,15 @@ func checkoutParamsOf(params map[string]any, lists DataLists) (checkoutParams, e
 			p.actions = items
 			continue
 		case "agent_clis":
-			for _, item := range items {
-				program, _, _ := strings.Cut(item, " ")
-				p.clis = append(p.clis, program)
+			clis, err := fetchParamsOf(map[string]any{k: name}, lists)
+			if err != nil {
+				return p, errCheckoutParams
 			}
+			p.clis = clis
+			continue
+		}
+		if builtin, err := BuiltinDataLists(); err == nil && builtin[name] != nil && slices.Equal(builtin[name].Values(), items) {
+			p.headRefs = builtin[name].patterns // compiled when the list was loaded
 			continue
 		}
 		for _, item := range items {
@@ -144,12 +177,14 @@ func (GHAUntrustedCheckout) Detect(ctx context.Context, in DetectInput) (DetectO
 	type jobKey struct{ file, job, reusable string }
 	var order []jobKey
 	byJob := map[jobKey][]int{}
+	called := map[string]bool{} // reusable workflows with a caller in the unit
 	for i, n := range nodes {
 		if n.Kind != "step" {
 			continue
 		}
-		called, _ := n.Root().Get("reusable")
-		k := jobKey{n.File, stringAt(n.Root(), "job"), stringAt(called, "job")}
+		reusable, _ := n.Root().Get("reusable")
+		called[stringAt(reusable, "path")] = true
+		k := jobKey{n.File, stringAt(n.Root(), "job"), stringAt(reusable, "job")}
 		if _, seen := byJob[k]; !seen {
 			order = append(order, k)
 		}
@@ -160,7 +195,7 @@ func (GHAUntrustedCheckout) Detect(ctx context.Context, in DetectInput) (DetectO
 		if err := ctx.Err(); err != nil {
 			return DetectOutput{}, err
 		}
-		hits, reason, detail := checkoutJob(nodes, byJob[k], p)
+		hits, reason, detail := checkoutJob(nodes, byJob[k], p, called[k.file])
 		out.Hits = append(out.Hits, hits...)
 		if reason != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: k.file, Reason: reason, Detail: detail})
@@ -185,10 +220,12 @@ func unjudged(v model.Value) string {
 	return reasonUnsupported
 }
 
-// checkoutJob walks the steps of one job (indices into nodes, in order). It
-// returns the hits and, when the job could not be judged, the reason and
-// detail of an unassessed record ("" otherwise).
-func checkoutJob(nodes []model.Node, steps []int, p checkoutParams) ([]DetectHit, string, string) {
+// checkoutJob judges one job (steps are indices into nodes, in order) by the
+// triggers of its workflow. It returns the hits and, when the job could not
+// be judged, the reason and detail of an unassessed record ("" otherwise).
+// called: the workflow has a caller in the unit, whose job is judged with
+// the caller's triggers.
+func checkoutJob(nodes []model.Node, steps []int, p checkoutParams, called bool) ([]DetectHit, string, string) {
 	first := nodes[steps[0]].Root()
 	triggers, st := first.Get("workflow_triggers")
 	if triggers.IsUnknown() || st != model.StatusFound { // absent is not "no trigger"
@@ -199,21 +236,31 @@ func checkoutJob(nodes []model.Node, steps []int, p checkoutParams) ([]DetectHit
 		}
 		return nil, "", ""
 	}
-	trigger := ""
+	callable := false
 	for _, t := range triggers.Items() {
-		if s, ok := t.Str(); ok && slices.Contains(p.triggers, s) {
-			trigger = s
-			break
+		s, _ := t.Str()
+		if s != "" && slices.Contains(p.triggers, s) {
+			return checkoutSteps(nodes, steps, p, s)
+		}
+		callable = callable || slices.Contains(BuiltinListValues("gha_trigger_classes"), s+" reusable")
+	}
+	if callable && !called {
+		if hits, reason, _ := checkoutSteps(nodes, steps, p, ""); len(hits) > 0 || reason != "" {
+			return nil, reasonUnsupported, detailCaller
 		}
 	}
-	if trigger == "" {
-		return nil, "", ""
-	}
+	return nil, "", ""
+}
+
+// checkoutSteps walks the steps of one job of a workflow with trigger; the
+// results are those of checkoutJob.
+func checkoutSteps(nodes []model.Node, steps []int, p checkoutParams, trigger string) ([]DetectHit, string, string) {
 	var (
 		checkouts []checkoutStep
 		hits      []DetectHit
 		pending   string // reason of an earlier step that may be a checkout
 		reason    string
+		w         = checkoutWalk{clis: p.clis}
 	)
 	for _, i := range steps {
 		root := nodes[i].Root()
@@ -222,11 +269,11 @@ func checkoutJob(nodes []model.Node, steps []int, p checkoutParams) ([]DetectHit
 			pending = cmp.Or(pending, why)
 			continue
 		}
+		w.step(root)
 		if isAgent {
-			dir, dirWhy := workingDir(root)
 			best := -1
 			for j, c := range checkouts {
-				if dirWhy == "" && c.dir == dir && (best < 0 || checkouts[best].refuses && !c.refuses) {
+				if slices.Contains(w.agents, c.dir) && (best < 0 || checkouts[best].refuses && !c.refuses) {
 					best = j
 				}
 			}
@@ -235,16 +282,14 @@ func checkoutJob(nodes []model.Node, steps []int, p checkoutParams) ([]DetectHit
 				hits = append(hits, checkoutHit(nodes[i], i, trigger, checkouts[best]))
 			case pending != "":
 				reason = cmp.Or(reason, pending)
-			case dirWhy != "" && len(checkouts) > 0:
-				reason = cmp.Or(reason, dirWhy)
+			case slices.Contains(w.agents, "") && len(checkouts) > 0:
+				reason = cmp.Or(reason, w.unknown)
 			}
 		}
 		// An agent step may also check out the head, for later agent steps.
-		c, why := checkoutOf(root, p)
-		switch {
-		case why != "":
-			pending = cmp.Or(pending, why)
-		case c.kind != "":
+		found, why := w.checkouts(root, p)
+		pending = cmp.Or(pending, why)
+		for _, c := range found {
 			c.node, c.loc = i, stepLocation(nodes[i])
 			checkouts = append(checkouts, c)
 		}
@@ -274,51 +319,263 @@ func (p checkoutParams) agentStep(root model.Value) (agent bool, reason string) 
 	case "action":
 		return slices.ContainsFunc(p.actions, func(s string) bool { return strings.EqualFold(s, id) }), ""
 	case "cli":
-		return slices.Contains(p.clis, id), ""
+		return slices.ContainsFunc(p.clis, func(c agentCLI) bool { return c.program == id }), ""
 	}
 	return true, ""
 }
 
-// checkoutOf judges one step: a checkout (kind set), no checkout
-// (kind ""), or the reason why the step cannot be judged.
-func checkoutOf(root model.Value, p checkoutParams) (checkoutStep, string) {
+// checkoutWalk follows the steps of one job. A directory is relative to the
+// workspace root, "" when it cannot be judged.
+type checkoutWalk struct {
+	clis    []agentCLI
+	repos   []string    // directories an earlier step or command made a repository
+	fetches []headFetch // in order
+	count   int         // steps read
+
+	// The results of the current step.
+	found   []checkoutStep
+	agents  []string // directories in which the step starts an agent
+	unknown string   // reason of a directory that cannot be judged
+	why     string   // reason of a command that may be a checkout
+	moved   bool     // a command changed the directory
+	exprs   []string // the expressions of the text, by their number in it
+}
+
+// headFetch is a git fetch of a pull request.
+type headFetch struct {
+	ref  string // the command
+	dst  string // the branch it is stored in, "" for FETCH_HEAD only
+	dir  string
+	step int
+}
+
+// step reads one step: the directory of its agent and, for a run step, its
+// commands in order.
+func (w *checkoutWalk) step(root model.Value) {
+	start, why := workingDir(root)
+	w.count++
+	w.found, w.agents, w.unknown, w.why, w.moved, w.exprs = nil, nil, cmp.Or(why, reasonUnsupported), "", false, nil
+	run, _ := root.Get("run")
+	if text, ok := run.Str(); ok {
+		// An expression is one word, whatever operators and blanks it holds.
+		text = runText().expression.ReplaceAllStringFunc(text, func(e string) string {
+			w.exprs = append(w.exprs, e)
+			return "${{" + strconv.Itoa(len(w.exprs)-1) + "}}"
+		})
+		text = runText().comment.ReplaceAllString(text, "")
+		w.script(strings.ReplaceAll(text, "\\\n", " "), start, 0)
+	}
+	switch {
+	case len(w.agents) > 0:
+	case w.moved: // the call is in a form that is not read
+		w.agents = []string{""}
+	default:
+		w.agents = []string{start}
+	}
+}
+
+// unmask puts the expressions back into a part of the text.
+func (w *checkoutWalk) unmask(s string) string {
+	masked := runText().masked
+	return masked.ReplaceAllStringFunc(s, func(m string) string {
+		if n, err := strconv.Atoi(masked.FindStringSubmatch(m)[1]); err == nil && n < len(w.exprs) {
+			return w.exprs[n]
+		}
+		return m
+	})
+}
+
+// script reads the simple commands of a shell text that starts in dir. The
+// directory of a ( … ) ends with it.
+func (w *checkoutWalk) script(text, dir string, depth int) {
+	var open, pushed []string
+	for _, c := range shellCommands(text) {
+		seg, opens, closes := ungroup(c.text)
+		for range opens {
+			open = append(open, dir)
+		}
+		words := shellWords(seg)
+		for len(words) > 0 && (shellKeyword(words[0]) || isAssign(words[0])) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			words = []string{""}
+		}
+		switch words[0] {
+		case "cd":
+			dir, w.moved = w.changeDir(dir, words[1:]), true
+		case "pushd":
+			pushed = append(pushed, dir)
+			dir, w.moved = w.changeDir(dir, words[1:]), true
+		case "popd":
+			dir, w.moved = "", true
+			if k := len(pushed) - 1; k >= 0 && len(words) == 1 {
+				dir, pushed = pushed[k], pushed[:k]
+			}
+		default:
+			w.command(seg, unwrapped(words), dir, depth)
+		}
+		if k := len(open) - closes; closes > 0 && len(open) > 0 {
+			k = max(k, 0)
+			dir, open = open[k], open[:k]
+		}
+	}
+}
+
+// command reads one simple command that runs in dir: seg is its text, words
+// its words without assignments and wrappers.
+func (w *checkoutWalk) command(seg string, words []string, dir string, depth int) {
+	if isShell(path.Base(words[0])) && depth < maxShellDepth {
+		if script, ok := shellScript(words[1:]); ok {
+			w.script(script, dir, depth+1)
+			return
+		}
+	}
+	if agentOf(runnerCall(words), w.clis) != "" || slices.ContainsFunc(w.clis, func(c agentCLI) bool {
+		return strings.Contains(seg, "$("+c.program+" ") || strings.Contains(seg, "`"+c.program+" ")
+	}) {
+		w.agents = append(w.agents, dir)
+	}
+	if m := ghPRCheckout.FindString(seg); m != "" {
+		w.checkout(checkoutGHPR, m, dir)
+	}
+	for _, m := range gitCommand.FindAllStringSubmatch(seg, -1) {
+		text, args, at := m[0], m[3], w.gitDir(dir, shellWords(m[1]))
+		switch m[2] {
+		case "clone":
+			if at = joinDir(at, cloneDir(shellWords(args))); at != "" {
+				w.repos = append(w.repos, at)
+			}
+		case "fetch":
+			if ref := pullHead.FindStringSubmatch(args); ref != nil {
+				w.fetches = append(w.fetches, headFetch{ref: text, dst: branchName(ref[1]), dir: at, step: w.count})
+			}
+		default: // checkout, switch
+			w.checkoutFetched(args, at)
+		}
+	}
+}
+
+// changeDir is the directory after cd with args.
+func (w *checkoutWalk) changeDir(dir string, args []string) string {
+	if len(args) != 1 {
+		return ""
+	}
+	arg := w.unmask(args[0])
+	if loc := workspaceRef.FindStringIndex(arg); loc != nil {
+		rest := arg[loc[1]:]
+		if rest != "" && rest[0] != '/' {
+			return ""
+		}
+		dir, arg = ".", cmp.Or(strings.TrimLeft(rest, "/"), ".")
+	}
+	return changeDir(dir, []string{arg})
+}
+
+// gitDir is the directory in which git works with its global options opts.
+func (w *checkoutWalk) gitDir(dir string, opts []string) string {
+	for k, o := range opts {
+		switch {
+		case o == "-C" && k+1 < len(opts):
+			dir = w.changeDir(dir, opts[k+1:k+2])
+		case strings.HasPrefix(o, "--git-dir") || strings.HasPrefix(o, "--work-tree"):
+			return ""
+		}
+	}
+	return dir
+}
+
+// checkoutFetched records a git checkout or switch in dir after a fetch of a
+// pull request into the same repository. In the step of the fetch every
+// checkout counts; in a later step it must name what was fetched.
+func (w *checkoutWalk) checkoutFetched(args, dir string) {
+	for _, f := range slices.Backward(w.fetches) {
+		target := dir
+		if f.dir == "" {
+			target = ""
+		}
+		if target != "" && w.repo(f.dir) != w.repo(target) {
+			continue
+		}
+		if f.step != w.count && !strings.Contains(args, "FETCH_HEAD") &&
+			!slices.ContainsFunc(shellWords(args), func(a string) bool { return f.dst != "" && branchName(a) == f.dst }) {
+			if !strings.ContainsAny(args, "$`") {
+				continue
+			}
+			target = "" // the ref is a value the file does not give
+		}
+		w.checkout(checkoutFetch, f.ref, target)
+		return
+	}
+}
+
+// branchName is a ref without the prefix of its kind.
+func branchName(ref string) string {
+	for _, prefix := range []string{"refs/heads/", "refs/remotes/"} {
+		ref = strings.TrimPrefix(ref, prefix)
+	}
+	return ref
+}
+
+// checkout records a checkout by a command that runs in dir. git writes the
+// whole repository that dir is in; dir itself is kept as a target too,
+// because an unread command may have made it a repository of its own.
+func (w *checkoutWalk) checkout(kind, ref, dir string) {
+	if dir == "" {
+		w.why = cmp.Or(w.why, w.unknown)
+		return
+	}
+	c := checkoutStep{kind: kind, ref: strings.TrimSpace(w.unmask(ref)), dir: dir} // clipped by the rule's max_length
+	w.found = append(w.found, c)
+	if c.dir = w.repo(dir); c.dir != dir {
+		w.found = append(w.found, c)
+	}
+}
+
+// repo is the nearest known repository that holds dir, else dir.
+func (w *checkoutWalk) repo(dir string) string {
+	for d := dir; ; d = path.Dir(d) {
+		if slices.Contains(w.repos, d) {
+			return d
+		}
+		if d == "." || d == "/" {
+			return dir
+		}
+	}
+}
+
+// checkouts returns the pull-request checkouts of the step that step read
+// last, and the reason why the step, or a part of it, cannot be judged.
+func (w *checkoutWalk) checkouts(root model.Value, p checkoutParams) ([]checkoutStep, string) {
 	uses, _ := root.Get("uses")
 	if uses.IsUnknown() {
 		// The file parsed, since the step was modelled: the action is an
 		// expression or not text, which is not a parse failure.
 		if why := unjudged(uses); why != reasonUnparsed {
-			return checkoutStep{}, why
+			return nil, why
 		}
-		return checkoutStep{}, reasonUnsupported
+		return nil, reasonUnsupported
 	}
 	if uses.Kind() == model.KindMap {
 		owner, repo := stringAt(uses, "owner"), stringAt(uses, "repo")
 		if !strings.EqualFold(owner+"/"+repo, "actions/checkout") {
-			return checkoutStep{}, ""
+			return nil, ""
 		}
-		return actionCheckout(root, uses, p)
+		with, _ := root.Get("with")
+		if dir, why := checkoutPath(with); why == "" {
+			w.repos = append(w.repos, dir)
+		}
+		c, why := actionCheckout(root, uses, p)
+		if c.kind == "" {
+			return nil, why
+		}
+		return []checkoutStep{c}, why
 	}
 	run, _ := root.Get("run")
-	if run.Kind() == model.KindNull {
-		return checkoutStep{}, ""
+	if _, ok := run.Str(); !ok && run.Kind() != model.KindNull {
+		return nil, unjudged(run)
 	}
-	text, ok := run.Str()
-	if !ok {
-		return checkoutStep{}, unjudged(run)
-	}
-	c := checkoutStep{}
-	if m := ghPRCheckout.FindString(text); m != "" {
-		c.kind, c.ref = checkoutGHPR, m
-	} else if loc := gitFetchPull.FindStringIndex(text); loc != nil && gitCheckout.MatchString(text[loc[1]:]) {
-		c.kind, c.ref = checkoutFetch, text[loc[0]:loc[1]]
-	}
-	if c.kind == "" {
-		return c, ""
-	}
-	c.ref = strings.TrimSpace(c.ref) // clipped by the rule's max_length
-	var why string
-	c.dir, why = workingDir(root)
-	return c, why
+	return w.found, w.why
 }
 
 // actionCheckout judges an actions/checkout step. A with.ref or
@@ -352,14 +609,11 @@ func actionCheckout(root, uses model.Value, p checkoutParams) (checkoutStep, str
 	case !matched && !unsafe:
 		return checkoutStep{}, ""
 	}
-	c.dir = "."
-	if v, _ := with.Get("path"); v.Kind() != model.KindNull {
-		s, ok := v.Str()
-		if !ok || strings.Contains(s, "${{") {
-			return checkoutStep{}, unjudged(v)
-		}
-		c.dir = normDir(s)
+	dir, dirWhy := checkoutPath(with)
+	if dirWhy != "" {
+		return checkoutStep{}, dirWhy
 	}
+	c.dir = dir
 	if !unsafe && why == "" && stringAt(uses, "ref_kind") == "tag" {
 		if m := checkoutMajor.FindStringSubmatch(stringAt(uses, "ref")); m != nil {
 			major, err := strconv.Atoi(m[1])
@@ -367,6 +621,20 @@ func actionCheckout(root, uses model.Value, p checkoutParams) (checkoutStep, str
 		}
 	}
 	return c, ""
+}
+
+// checkoutPath is the target directory of an actions/checkout step; reason
+// is set when it cannot be judged.
+func checkoutPath(with model.Value) (dir, reason string) {
+	v, _ := with.Get("path")
+	if v.Kind() == model.KindNull {
+		return ".", ""
+	}
+	s, ok := v.Str()
+	if !ok || strings.Contains(s, "${{") {
+		return "", unjudged(v)
+	}
+	return normDir(s), ""
 }
 
 // unsafeFlag reads allow-unsafe-pr-checkout: true for the boolean true or
