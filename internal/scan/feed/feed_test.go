@@ -716,3 +716,76 @@ func TestInvalidDate(t *testing.T) {
 		}
 	}
 }
+
+// TestMutatedLocalFeed (SEC-4, SEC-18): a truncated local feed is feed_invalid and the embedded feed stays in use; a
+// one-bit change of a validly signed one is feed_invalid too, or leaves the signed feed exactly as it was: no change
+// ever selects other content. A payload that is changed before it is signed is feed_invalid or a complete feed,
+// never a selection without a version, a date or a source. The positions are a fixed sample, to keep the test short.
+func TestMutatedLocalFeed(t *testing.T) {
+	t.Parallel()
+
+	keys, builtIn := testKeys(t), embedded(t)
+	signed := signedFeed(t, 4, newFeedDate)
+	want := state{Source: feed.SourceUpdated, PublishedAt: newFeedDate, Version: 4, Entries: 1}
+	o := feed.Options{Keys: keys, Embedded: builtIn, Home: withLocal(t, signed), Today: today}
+
+	selectLocal := func(data []byte) state {
+		if err := os.WriteFile(localPath(o.Home), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return selectFeed(t, o)
+	}
+
+	// content is what the detectors read of the local feed that selectLocal has written.
+	content := func() []any {
+		s, _, err := feed.Select(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return []any{s.Entries(), s.ClientAdvisories()}
+	}
+
+	if diff := cmp.Diff(want, selectLocal(signed)); diff != "" {
+		t.Fatalf("the unchanged feed (-want +got):\n%s", diff)
+	}
+
+	wantContent := content()
+
+	const stride = 41 // prime, so that the sample meets every position of a base64 group
+
+	refused := embeddedState("feed_invalid")
+
+	for i := 0; i < len(signed); i += stride {
+		if got := selectLocal(signed[:i]); !cmp.Equal(refused, got) {
+			t.Errorf("the first %d bytes: %+v, want feed_invalid and the embedded feed", i, got)
+		}
+
+		changed := bytes.Clone(signed)
+		changed[i] ^= 1
+
+		switch got := selectLocal(changed); {
+		case cmp.Equal(refused, got):
+		case !cmp.Equal(want, got):
+			t.Errorf("byte %d changed: %+v, want feed_invalid or the signed feed", i, got)
+		default:
+			if diff := cmp.Diff(wantContent, content()); diff != "" {
+				t.Errorf("byte %d changed: the feed is used with other content (-signed +got):\n%s", i, diff)
+			}
+		}
+	}
+
+	doc := payload(t, version(4, newFeedDate))
+	for i := 0; i < len(doc); i += stride {
+		changed := bytes.Clone(doc)
+		changed[i] ^= 1
+
+		got := selectLocal(envelope(t, sign.FeedPayloadType, changed, feedKey(), feedKeyID))
+		older := cmp.Equal(embeddedState(), got) // a valid feed_version that is not higher
+
+		if !cmp.Equal(refused, got) && !older && (got.Source != feed.SourceUpdated || got.Version <= 3 || got.PublishedAt == "") {
+			t.Errorf("payload byte %d changed before signing: %+v, want feed_invalid or a complete feed", i, got)
+		}
+	}
+}

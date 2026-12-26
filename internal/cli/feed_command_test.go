@@ -47,6 +47,7 @@ func TestFeedUpdateCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("SECRUNA_HOME", "") // else the test installs its feed in the directory of the caller
 
 	installed := filepath.Join(home, ".secruna", filepath.FromSlash(feed.LocalFile))
 	served := map[string]string{feed.KeySetUpdateURL: v2.Next, feed.UpdateURL: v2.Feed}
