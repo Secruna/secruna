@@ -38,11 +38,14 @@ func guardPackages() []string {
 // lintBase is a clean module: every Guard package and an internal package, with what the rules must not flag.
 // pkg/policy imports net/url, which does not import net; pkg/classify has a method named init; internal/ reads the
 // clock, which only pkg/* may not; a test file of pkg/sign imports net and net/http, which only non-test files may not.
-// The module golang.org/x/net is a local stand-in under xnet/, so that the fixture resolves it offline.
+// The modules golang.org/x/net and github.com/jackc/pgx/v5 are local stand-ins under xnet/ and pgx/, so that the
+// fixture resolves them offline.
 func lintBase() map[string]string {
 	files := map[string]string{
-		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n\nrequire golang.org/x/net v0.0.0\n\n" +
-			"replace golang.org/x/net => ./xnet\n",
+		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/jackc/pgx/v5 v5.0.0\n" +
+			"\tgolang.org/x/net v0.0.0\n)\n\nreplace (\n\tgithub.com/jackc/pgx/v5 => ./pgx\n\tgolang.org/x/net => ./xnet\n)\n",
+		"pgx/go.mod":       "module github.com/jackc/pgx/v5\n\ngo 1.27.0\n",
+		"pgx/doc.go":       "// Package pgx is a fixture.\npackage pgx\n",
 		"xnet/go.mod":      "module golang.org/x/net\n\ngo 1.27.0\n",
 		"xnet/html/doc.go": "// Package html is a fixture.\npackage html\n",
 		"pkg/sign/net_test.go": "package sign\n\nimport (\n\t_ \"net\"      // fixture: allowed in a test file\n" +
@@ -86,7 +89,11 @@ func violations() []violation {
 	vs := []violation{
 		{"pkg/policy/leak.go", blankImport("policy", "net/http"), []string{"import 'net/http' " + r3 + "net/http (depguard)"}},
 		{"pkg/action/leak.go", blankImport("action", "os/exec"), []string{"import 'os/exec' " + r3 + "os/exec (depguard)"}},
-		{"pkg/chain/leak.go", blankImport("chain", "database/sql"), []string{r3 + "database driver (depguard)"}},
+		{"pkg/chain/leak.go", blankImport("chain", "database/sql"), []string{"import 'database/sql' " + r3 + "database driver (depguard)"}},
+		{
+			"pkg/chain/pgx.go", blankImport("chain", "github.com/jackc/pgx/v5"),
+			[]string{"import 'github.com/jackc/pgx/v5' " + r3 + "database driver (depguard)"},
+		},
 		{
 			"pkg/event/leak.go", blankImport("event", "github.com/secruna/secruna/internal/platform/paths"),
 			[]string{r3 + "internal/* (depguard)"},
@@ -284,8 +291,12 @@ func TestLintNegativeControlBrokenConfigCatchesNothing(t *testing.T) {
 	}
 }
 
-// guardRule is the depguard rule of .golangci.yaml that bans network packages from the Guard packages.
-const guardRule = "r3-guard-packages-no-network"
+const (
+	// pureRule is the depguard rule of .golangci.yaml that keeps every package under pkg/ pure.
+	pureRule = "r3-pkg-is-pure"
+	// guardRule is the depguard rule of .golangci.yaml that bans network packages from the Guard packages.
+	guardRule = "r3-guard-packages-no-network"
+)
 
 // depguardRule is the part of a depguard rule that the tests read.
 type depguardRule struct {
@@ -336,6 +347,24 @@ func TestGuardRuleNamesEveryGuardPackage(t *testing.T) {
 
 	if diff(strings.Replace(config(t), "**/pkg/classify/**", "**/pkg/classifier/**", 1)) == "" {
 		t.Error("negative control: a renamed entry is not noticed")
+	}
+}
+
+// TestPureRuleCoversEveryPublicPackage pins the files entries of the rule for pkg/*: every package under pkg/, and test
+// files as the only exemption.
+func TestPureRuleCoversEveryPublicPackage(t *testing.T) {
+	t.Parallel()
+
+	diff := func(config string) string {
+		return cmp.Diff([]string{"!$test", "**/pkg/**"}, slices.Sorted(slices.Values(depguardRules(t, config)[pureRule].Files)))
+	}
+
+	if d := diff(config(t)); d != "" {
+		t.Errorf("files of %s (-want +got):\n%s", pureRule, d)
+	}
+
+	if diff(strings.Replace(config(t), `["**/pkg/**", "!$test"]`, `["**/pkg/**", "!$test", "!**/pkg/mcpid/**"]`, 1)) == "" {
+		t.Error("negative control: an added exemption is not noticed")
 	}
 }
 
@@ -479,7 +508,7 @@ func TestGuardRuleDeniesEveryStandardNetworkPackage(t *testing.T) {
 	var deny []string
 
 	rules := depguardRules(t, config(t))
-	for _, name := range []string{"r3-pkg-is-pure", guardRule} {
+	for _, name := range []string{pureRule, guardRule} {
 		for _, d := range rules[name].Deny {
 			deny = append(deny, d.Pkg)
 		}
