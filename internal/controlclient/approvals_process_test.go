@@ -64,10 +64,9 @@ func TestApprovalHookProcessGolden(t *testing.T) {
 				f.Expected.Stdout, f.Expected.ExitCode = "", 2
 				f.Expected.Stderr = "Secruna Guard: BLOCKED — internal error, failing closed. Tell the user to run \"secruna guard doctor\".\n"
 			}
-			s, home := newAPTree(t), t.TempDir()
+			s, home := newAPTree(t), newSyncHome(t, syncVectors(t)["BV-01"].KeySet, nil, nil, "").home
 			then := "then: {ask: {approvers: payments-leads, hold: " + tc.hold + "}}, reason: "
 			for file, data := range map[string]string{
-				"control/device.json": `{"device_id":"dev_00000000000000000000000001"}`,
 				"policy.yaml": "version: 1\nname: process\nmode: enforce\nrules:\n" +
 					"  - {id: push-to-main-needs-lead, when: {kind: shell, class: publish}, " + then + "Push to a protected branch.}\n" +
 					"  - {id: mcp-needs-lead, when: {kind: mcp_call}, " + then + "Calls to this tool need a lead.}\n",

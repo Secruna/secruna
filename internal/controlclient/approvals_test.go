@@ -87,6 +87,8 @@ func apStart() time.Time { return time.Date(2026, 11, 22, 14, 31, 0, 0, time.UTC
 func newApprovalControl(t *testing.T) (*approvalControl, Approvals) {
 	t.Helper()
 	cfg := config(t)
+	cfg.Home = newSyncHome(t, syncVectors(t)["BV-01"].KeySet, nil, nil, "").home // enrolled, no membership held yet
+	cfg.DeviceID = vectorDevice
 	f := &approvalControl{t: t, home: cfg.Home, now: apStart(), faults: map[string]*apFault{}, reqs: map[string]*apRequest{}, byIdem: map[string]string{}}
 	cfg.Now, cfg.Transport = f.Now, f
 	c, err := New(t.Context(), cfg)

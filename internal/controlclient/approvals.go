@@ -82,7 +82,7 @@ type ApprovalAnswer struct {
 
 // Approvals is the approvals client of guard-runtime §14.6 and step 3 of the Ask resolution of §4.4.
 type Approvals struct {
-	GuardVersion string // supplied by OpenApprovals; membership is verified before use
+	GuardVersion string // supplied by OpenApprovals; absent or unknown counts as below the organisation's minimum
 	Client       *Client
 	Home         string
 	Now          func() time.Time
@@ -145,30 +145,28 @@ func unbound(requestID string) ApprovalAnswer {
 // rule, else create one; hold until it is decided or hold_s elapsed; consume an approval. Every
 // failure ends in a refusing answer; nothing here answers "allowed" without a 200 from consume.
 func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer {
-	if a.GuardVersion != "" {
-		held, err := ReadHeld(ctx, a.Home)
+	held, err := ReadHeld(ctx, a.Home)
+	if err != nil {
+		return ApprovalAnswer{State: ApprovalRefused}
+	}
+	if held.Membership != nil && held.Membership.Settings.RefuseApprovalsBelowMin {
+		below, err := BelowGuardMinimum(a.GuardVersion, held.Membership.Settings.MinGuardVersion)
 		if err != nil {
 			return ApprovalAnswer{State: ApprovalRefused}
 		}
-		if held.Membership != nil && held.Membership.Settings.RefuseApprovalsBelowMin {
-			below, err := BelowGuardMinimum(a.GuardVersion, held.Membership.Settings.MinGuardVersion)
-			if err != nil {
-				return ApprovalAnswer{State: ApprovalRefused}
-			}
-			if below {
-				return ApprovalAnswer{State: ApprovalOutdated}
-			}
+		if below {
+			return ApprovalAnswer{State: ApprovalOutdated}
 		}
-		// The emergency switch (FR-4.17) blocks the approver route locally until the stated time, without a
-		// request; a time that cannot be read refuses.
-		if held.Membership != nil && held.Membership.Settings.EmergencyBlockedUntil != "" {
-			until, err := time.Parse(time.RFC3339Nano, held.Membership.Settings.EmergencyBlockedUntil)
-			if err != nil || a.Now == nil {
-				return ApprovalAnswer{State: ApprovalRefused}
-			}
-			if a.Now().Before(until) {
-				return ApprovalAnswer{State: ApprovalEmergency, Until: until}
-			}
+	}
+	// The emergency switch (FR-4.17) blocks the approver route locally until the stated time, without a
+	// request; a time that cannot be read refuses.
+	if held.Membership != nil && held.Membership.Settings.EmergencyBlockedUntil != "" {
+		until, err := time.Parse(time.RFC3339Nano, held.Membership.Settings.EmergencyBlockedUntil)
+		if err != nil || a.Now == nil {
+			return ApprovalAnswer{State: ApprovalRefused}
+		}
+		if a.Now().Before(until) {
+			return ApprovalAnswer{State: ApprovalEmergency, Until: until}
 		}
 	}
 
