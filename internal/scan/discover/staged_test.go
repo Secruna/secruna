@@ -162,8 +162,10 @@ func mcpFile(t *testing.T, res WalkResult) File {
 	return File{}
 }
 
-// evalSCN504 runs SCN-504 over the .mcp.json candidate of res as the engine
-// would: a read file is modelled, a refused one is unparsed.
+// evalSCN504 runs SCN-504 over the .mcp.json candidate of res: a read file is
+// modelled, one refused as staged_object_packed is unparsed, and any other
+// state fails the test. That a scan maps the refusal the same way is tested
+// in the engine package.
 func evalSCN504(t *testing.T, res WalkResult) rules.Result {
 	t.Helper()
 	var cat rules.Catalogue
@@ -183,6 +185,9 @@ func evalSCN504(t *testing.T, res WalkResult) rules.Result {
 	f := mcpFile(t, res)
 	var u rules.Unit
 	if f.Content == nil {
+		if f.Refused != DiagStagedObjectPacked {
+			t.Fatalf("no content and refused %q, want %s", f.Refused, DiagStagedObjectPacked)
+		}
 		u.Unparsed = []rules.UnparsedFile{{Path: f.Path, Kinds: []string{parse.KindMCPServer}}}
 	} else {
 		ui := parse.UnitInput{ID: "local/acme", OS: "linux", Mode: "staged"}
