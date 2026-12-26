@@ -24,12 +24,13 @@ import (
 // MCPToolText finds instructions to the model in the texts of introspected
 // MCP tools (SCN-511, scan-engine §8.10): the patterns of the data list
 // imperative_instruction_patterns, requests to read a path of
-// credential_dirs, and names of tools of another server of the unit (tool
-// shadowing). It reads the title, the description, the schema descriptions
-// and the server's instructions in memory; the evidence carries the SHA-256
-// of the description (null when unavailable), every field with a match and
-// a short escaped preview of the first matched text, never the text. A text
-// that was not read, or read in part, is not assessed even beside a match.
+// credential_dirs, and names of tools of another server of the unit, in any
+// letter case (tool shadowing). It reads the title, the description, the
+// schema descriptions and the server's instructions in memory; the evidence
+// carries the SHA-256 of the description (null when unavailable), every
+// field with a match and a short escaped preview of the first matched text,
+// never the text. A text that was not read, or read in part, is not assessed
+// even beside a match.
 type MCPToolText struct{}
 
 const (
@@ -48,7 +49,7 @@ var errToolTextLists = errors.New("rules: mcp_tool_text needs the lists " + tool
 func (MCPToolText) Name() string { return "mcp_tool_text" }
 
 // Version implements Detector.
-func (MCPToolText) Version() int { return 2 }
+func (MCPToolText) Version() int { return 3 }
 
 // Kinds implements Detector.
 func (MCPToolText) Kinds() []string { return []string{model.KindMCPTool} }
@@ -62,9 +63,31 @@ func (MCPToolText) CheckParams(params map[string]any, lists DataLists) error {
 	return err
 }
 
+// familyPattern is a pattern with its family and the index of its group
+// "tool", which holds the name of the tool a text asks to call; -1 without one.
 type familyPattern struct {
 	family string
 	re     *regexp.Regexp
+	tool   int
+}
+
+// find returns the offset of the first match in s, or -1. A match whose group
+// "tool" names no other tool, but one of own or the tool itself ("this tool"),
+// is guidance on the use of the server and does not count.
+func (p familyPattern) find(s string, own map[string]bool) int {
+	if p.tool < 0 {
+		if loc := p.re.FindStringIndex(s); loc != nil {
+			return loc[0]
+		}
+		return -1
+	}
+	for _, m := range p.re.FindAllStringSubmatchIndex(s, -1) {
+		name := strings.ToLower(s[m[2*p.tool]:m[2*p.tool+1]])
+		if !own[name] && !slices.Contains([]string{"this", "the", "a", "an"}, name) {
+			return m[0]
+		}
+	}
+	return -1
 }
 
 // toolTextPatterns compiles the patterns of the list, each named by its
@@ -82,7 +105,7 @@ func toolTextPatterns(lists DataLists) ([]familyPattern, error) {
 		if err != nil || len(re.SubexpNames()) < 2 || re.SubexpNames()[1] == "" {
 			return nil, errToolTextLists
 		}
-		out = append(out, familyPattern{re.SubexpNames()[1], re})
+		out = append(out, familyPattern{re.SubexpNames()[1], re, re.SubexpIndex("tool")})
 	}
 	alts := make([]string, len(dirs))
 	for i, d := range dirs {
@@ -93,7 +116,7 @@ func toolTextPatterns(lists DataLists) ([]familyPattern, error) {
 	if err != nil {
 		return nil, errToolTextLists
 	}
-	return append(out, familyPattern{familyPathRead, re}), nil
+	return append(out, familyPattern{familyPathRead, re, -1}), nil
 }
 
 // toolText is one text of a tool and the name of its field.
@@ -145,6 +168,14 @@ func nameTokens(s string) []string {
 // toolRef is a tool that a name in a text may refer to.
 type toolRef struct{ server, tool string }
 
+// serverKey is one configured server: two files, clients or scopes may give
+// the same name to different servers.
+type serverKey struct {
+	file, client string
+	scope        model.Scope
+	name         string
+}
+
 // qualifiedName is the name mcp__server__tool under which clients offer a
 // tool to the model, with the characters of the server name that they
 // replace by an underscore.
@@ -180,10 +211,11 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 		nodes = in.Nodes.Nodes()
 	}
 	str := func(n model.Node, k string) string { v, _ := n.Root().Get(k); s, _ := v.Str(); return s }
-	// The names of each server's own tools, the tools that a name may refer
-	// to, and per server the tool that carries the server's instructions (the
-	// first by name).
-	own, refs, holder := map[string]map[string]bool{}, map[string][]toolRef{}, map[string]string{}
+	// The names of each server's own tools and the tools that a name may refer
+	// to, both by lower-case name, and per configured server the tool that
+	// carries the server's instructions (the first by name).
+	own, refs, holder := map[string]map[string]bool{}, map[string][]toolRef{}, map[serverKey]string{}
+	key := func(n model.Node) serverKey { return serverKey{n.File, n.Client, n.Scope, str(n, "server")} }
 	for _, n := range nodes {
 		if n.Kind != model.KindMCPTool {
 			continue
@@ -192,17 +224,17 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 		if own[server] == nil {
 			own[server] = map[string]bool{}
 		}
-		if !own[server][name] {
-			ref, qualified := toolRef{server, name}, qualifiedName(server, name)
+		if folded := strings.ToLower(name); !own[server][folded] {
+			ref, qualified := toolRef{server, name}, strings.ToLower(qualifiedName(server, name))
 			if distinctive(name) {
-				refs[name] = append(refs[name], ref)
+				refs[folded] = append(refs[folded], ref)
 			}
 			refs[qualified] = append(refs[qualified], ref)
-			own[server][name], own[server][qualified] = true, true
+			own[server][folded], own[server][qualified] = true, true
 		}
 		if instr, _ := n.Root().Get("instructions"); instr.Kind() != model.KindNull {
-			if h, ok := holder[server]; !ok || name < h {
-				holder[server] = name
+			if h, ok := holder[key(n)]; !ok || name < h {
+				holder[key(n)] = name
 			}
 		}
 	}
@@ -214,7 +246,7 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 			continue
 		}
 		server, name := str(n, "server"), str(n, "name")
-		m := matchTool(n, holder[server] == name, patterns, own[server], refs)
+		m := matchTool(n, holder[key(n)] == name, patterns, own[server], refs)
 		if m.unknown != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: n.File, Reason: m.unknown, Detail: "mcp_tool text"})
 		}
@@ -247,19 +279,20 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 		if cut {
 			m.unknown = cmp.Or(m.unknown, reasonLimit)
 		}
-		var matched []*regexp.Regexp
+		var matched []familyPattern
 		for _, p := range patterns {
-			if p.re.MatchString(s) {
+			if p.find(s, own) >= 0 {
 				m.families[p.family] = true
-				matched = append(matched, p.re)
+				matched = append(matched, p)
 			}
 		}
 		var names []string
 		for _, tok := range nameTokens(s) {
-			if own[tok] {
+			folded := strings.ToLower(tok)
+			if own[folded] {
 				continue // also when another server has a tool of this name
 			}
-			for _, ref := range refs[tok] {
+			for _, ref := range refs[folded] {
 				m.shadowed[ref.server+"/"+ref.tool] = true
 				m.families[familyShadowing] = true
 				names = append(names, tok)
@@ -275,9 +308,9 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 			m.text, _ = t.value.Str()
 			m.anchor = func(x string) int {
 				first := -1
-				for _, re := range matched {
-					if loc := re.FindStringIndex(x); loc != nil && (first < 0 || loc[0] < first) {
-						first = loc[0]
+				for _, p := range matched {
+					if at := p.find(x, own); at >= 0 && (first < 0 || at < first) {
+						first = at
 					}
 				}
 				for _, name := range names {
@@ -318,6 +351,7 @@ func toolTextHit(i int, n model.Node, server, name string, m toolMatch) DetectHi
 		"fields":           list(m.fields),
 		"patterns":         list(slices.Sorted(maps.Keys(m.families))),
 		"shadowed_tools":   list(shadowed[:min(len(shadowed), maxShadowed)]),
+		"shadowed_count":   model.NewInt(int64(len(shadowed)), model.Loc{}),
 		"description_hash": hash,
 		"preview":          strv(previewText(redacted, max(m.anchor(redacted), 0))),
 	}}
