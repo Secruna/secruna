@@ -83,7 +83,9 @@ const controlHeading = "### Control destinations of an enrolled device"
 // parseControlDestinations returns, for each command of the Control
 // destinations section, the requests ("METHOD /path") it lists. Each request
 // goes to the configured Control origin only: a host or URL anywhere in the
-// table is refused, as are a missing or empty section and malformed rows.
+// table is refused, as are a missing or empty section and malformed rows. The
+// section ends at the next heading of its own or a higher level. A host of one
+// label other than localhost (a bare word) in prose is not recognised.
 func parseControlDestinations(doc string) (map[string][]string, error) {
 	if len(doc) > inputLimit {
 		return nil, fmt.Errorf("privacy limit")
@@ -109,11 +111,16 @@ func parseControlDestinations(doc string) (map[string][]string, error) {
 	// Inspect prose too: Markdown quoting cannot decide whether a destination
 	// is accepted. Dotted names of any script, URI schemes, ports and IP literals are refused.
 	host := regexp.MustCompile(`(?i)[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+|[a-z][a-z0-9+.-]*:[^\s]|//|:[0-9]|\[[0-9a-f:]+\]|\blocalhost\b`)
+	sectionEnd := regexp.MustCompile(`^#{1,3}(?:\s|$)`)
 	dests := map[string][]string{}
 	for _, line := range lines[start:] {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") {
+		if sectionEnd.MatchString(line) {
 			break
+		}
+		// Markdown also renders a row without its leading pipe.
+		if !strings.HasPrefix(line, "|") && strings.Contains(line, "|") {
+			return nil, fmt.Errorf("invalid Control destination row")
 		}
 		if !strings.HasPrefix(line, "|") || line == "| Command | When | Requests |" || strings.Trim(line, "|- ") == "" {
 			continue
