@@ -37,7 +37,7 @@ const (
 	revokedKeyID = "secruna-feed-revoked-test"
 	revokedAt    = "2026-06-01T00:00:00.000Z"
 
-	embeddedFile = "../../../testdata/fixtures/feed/legacy.dsse.json" // the copy of docs/examples/scan/feed.dsse.json
+	embeddedFile = "../../../docs/examples/scan/feed.dsse.json" // signed with the test feed key
 	embeddedDate = "2026-11-18T09:00:00.000Z"
 	today        = "2026-11-25"
 )
