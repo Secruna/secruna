@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -62,6 +63,16 @@ func scanAllDoc(t *testing.T, repo string, args ...string) map[string]any {
 
 // hostPathFixture writes a home directory, a relocated Codex directory and a
 // repository below work whose files name their own absolute directories.
+// codexConfig is the Codex file that CODEX_HOME relocates: config.toml, except on Windows, where Codex reads
+// config.toml under %USERPROFILE%\.codex only (scan-engine §2.2.3) and a profile file, which follows CODEX_HOME,
+// stands in.
+func codexConfig() string {
+	if runtime.GOOS == "windows" {
+		return "dev.config.toml"
+	}
+	return "config.toml"
+}
+
 func hostPathFixture(t *testing.T, home, codex, repo string) {
 	t.Helper()
 	gitRepo(t, repo, "app")
@@ -75,7 +86,7 @@ func hostPathFixture(t *testing.T, home, codex, repo string) {
 	writeFile(t, filepath.Join(home, ".claude", "settings.json"), settings(h))
 	writeFile(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"c":{"command":"`+h+`/bin/c"}},"projects":{"`+r+
 		`":{"hasTrustDialogAccepted":true,"mcpServers":{"b":{"command":"npx","args":["-y","@acme/y@latest"]}}}}}`)
-	writeFile(t, filepath.Join(codex, "config.toml"), "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n")
+	writeFile(t, filepath.Join(codex, codexConfig()), "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n")
 	writeFile(t, filepath.Join(repo, ".claude", "settings.json"), settings(r))
 	writeFile(t, filepath.Join(repo, ".mcp.json"), `{"mcpServers":{"`+h+`/z":{"command":"`+r+`/bin/a","args":["`+r+`/x"]}}}`)
 }
@@ -146,7 +157,7 @@ func TestScanHostPaths(t *testing.T) {
 		files = append(files, fmt.Sprint(loc["path"]))
 	}
 
-	for _, want := range []string{"~/.claude/settings.json", "$CODEX_HOME/config.toml", ".claude/settings.json"} {
+	for _, want := range []string{"~/.claude/settings.json", "$CODEX_HOME/" + codexConfig(), ".claude/settings.json"} {
 		if !slices.Contains(files, want) {
 			t.Errorf("no finding in %s: %v", want, files)
 		}
