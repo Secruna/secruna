@@ -436,6 +436,12 @@ func (s *stager) pipeline(bc *syntax.BinaryCmd) {
 func (s *stager) visit(node syntax.Node) {
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch n := n.(type) {
+		case *syntax.Redirect:
+			// As in Unwrap (§6.2): here-document and here-string bodies are data, so a substitution inside
+			// one is no segment either.
+			if n.Hdoc != nil || n.Op == syntax.WordHdoc {
+				return false
+			}
 		case *syntax.BinaryCmd:
 			if _, ok := isPipe(n); ok && !s.flat[n] {
 				s.flat[n] = true
