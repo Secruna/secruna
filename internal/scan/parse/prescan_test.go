@@ -441,8 +441,12 @@ func benchInput(syntax Syntax) []byte {
 	return b.Bytes()
 }
 
+// prescanBudget is the most the pre-scan of a file at the size limit may take:
+// a tenth of ParseWallTime, so that the parser keeps the rest.
+const prescanBudget = 100 * time.Millisecond
+
 // BenchmarkPrescan5MiB measures the pre-scan of an input at the file-size
-// limit (acceptance criterion 4: under 100 ms).
+// limit and fails when the mean is not under prescanBudget.
 func BenchmarkPrescan5MiB(b *testing.B) {
 	for _, syntax := range []Syntax{SyntaxJSON, SyntaxYAML} {
 		data := benchInput(syntax)
@@ -452,6 +456,9 @@ func BenchmarkPrescan5MiB(b *testing.B) {
 				if d, ok := Prescan(context.Background(), Input{Path: "f", Syntax: syntax, Data: data}); !ok {
 					b.Fatalf("benchmark input rejected: %+v", d)
 				}
+			}
+			if perOp := b.Elapsed() / time.Duration(b.N); perOp >= prescanBudget {
+				b.Errorf("pre-scan of %d bytes took %v, want under %v", len(data), perOp, prescanBudget)
 			}
 		})
 	}
