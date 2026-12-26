@@ -14,10 +14,11 @@ import (
 
 // Parse splits a shell command line into its segments (guard-classification
 // §6.1 to §6.3, without wrapper unwrapping). It parses with the Bash dialect
-// and falls back to POSIX; it never executes anything. On any error the
-// result has no segments: a *LimitError when a §6.9 limit is exceeded, a
-// *SyntaxError when the input does not parse, or a *ParserError if parsing
-// or tree processing panics.
+// only: Bash runs the lines before a syntax error, and another dialect can
+// read those lines as other commands. It never executes anything. On any
+// error the result has no segments: a *LimitError when a §6.9 limit is
+// exceeded, a *SyntaxError when the input does not parse, or a *ParserError
+// if parsing or tree processing panics.
 func Parse(command string) (Parsed, error) {
 	p, _, err := parseTree(command, false)
 	return p, err
@@ -52,13 +53,7 @@ func parseTreeWith(command string, quick bool, parse func(string, syntax.LangVar
 	}
 	f, err := parse(command, syntax.LangBash)
 	if err != nil {
-		if pipeAtEnd(command) { // the POSIX parse fails too: skip it
-			return Parsed{}, nil, err
-		}
-		var posixErr error
-		if f, posixErr = parse(command, syntax.LangPOSIX); posixErr != nil {
-			return Parsed{}, nil, err
-		}
+		return Parsed{}, nil, err
 	}
 	if treeTooDeep(f) {
 		return Parsed{}, nil, nestErr
@@ -93,8 +88,8 @@ func parseShell(command string, lang syntax.LangVariant) (*syntax.File, error) {
 // || or &&), which no dialect accepts. A final | or & is text only in a
 // comment, after a backslash or in a here-document, and the command has none
 // of #, \ and <; in any other construct (quotes, substitutions, groups, case)
-// it leaves that construct open. Parse uses it to skip the POSIX parse after
-// the Bash parse failed, and Classify to skip both (the D7 input "a|a|…|").
+// it leaves that construct open. Classify uses it to skip the parse (the D7
+// input "a|a|…|"), and ClassifyCommand to skip its second one.
 // TestPipeAtEndNeverParses checks the claim.
 func pipeAtEnd(command string) bool {
 	end := strings.TrimRight(command, " \t\n")
