@@ -59,6 +59,7 @@ func TestLoadSamples(t *testing.T) {
 		"bundle-verify.jsonl":    16, // device verification of signed bundles
 		"rfc9421-ed25519.jsonl":  2,  // RFC 9421 Ed25519 signatures
 		"chain.jsonl":            16,
+		"defaults.jsonl":         16, // one per product default, and on_unreachable
 		"paths.jsonl":            164,
 		"policy-examples.jsonl":  85, // 91 rows; Example 7 rows 1, 2, 5, 6, 7, 8 live in pkg/policy/examples_secret_test.go
 		"secrets.jsonl":          85,
@@ -94,6 +95,10 @@ func TestLoadSamples(t *testing.T) {
 
 		if f.Name == "rfc9421-ed25519.jsonl" {
 			date = "2026-12-02"
+		}
+
+		if f.Name == "defaults.jsonl" {
+			date = "2026-12-26"
 		}
 
 		if f.Header.Origin == "" || f.Header.Date != date {

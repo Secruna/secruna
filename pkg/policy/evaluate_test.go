@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/schema/conformance"
 )
 
 const (
@@ -251,6 +253,7 @@ func TestGoldenDecisions(t *testing.T) {
 		{"decision-ask-approvers", worked, pushMain()},
 		{"decision-auto-default", policyOf(t, org(enforce)), status},
 		{"decision-blocked-final-observe", rollout(t, secrets), readKey()},
+		{"decision-blocked-final-observe", rollout(t, Source{Doc: binaryBuiltin(t)}), readKey()}, // the rules that the binary ships
 		{"decision-observed-would-ask", rollout(t), on(t, "2026-12-01T10:00:00Z", pushMain())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -478,6 +481,19 @@ func TestExceptionValidity(t *testing.T) {
 				"repo/ex-2026-11-migration auto applied",
 			})
 		})
+	}
+}
+
+// TestDocumentWithoutZoneIsUTC: a document without time.zone is read in UTC and never in the
+// zone of the device, so an exception is valid on the same days everywhere.
+func TestDocumentWithoutZoneIsUTC(t *testing.T) {
+	for name, p := range map[string]*Policy{
+		"without a time block": policyOf(t, org(enforce)),
+		"without a zone":       policyOf(t, org(enforce+"time:\n  windows:\n    office: {weekdays: [mon], hours: \"09:00-17:00\"}\n")),
+	} {
+		if zone := p.matchers[0].zone; zone != time.UTC {
+			t.Errorf("%s: the zone is %v; want UTC", name, zone)
+		}
 	}
 }
 
@@ -998,6 +1014,21 @@ func TestFloor(t *testing.T) {
 			"blocked by team:docs/no-fetch, enforced true, mode enforce",
 			[]string{"team:docs/no-fetch blocked applied"},
 		},
+		{
+			"a permitted relaxation goes below the default",
+			[]src{org(rules(rule("no-fetch", anyFetch, "blocked", "relaxable_by: [user]"))), user(rules(rule("fetch-ok", anyFetch, "auto", "relaxes: no-fetch")))},
+			subject(fetch()),
+			"auto by user/fetch-ok, enforced true, mode enforce",
+			[]string{"org/no-fetch blocked relaxed by user/fetch-ok", "user/fetch-ok auto applied"},
+		},
+		{
+			// The relaxed rule is about another kind: nothing was relaxed, so the floor stands.
+			"a relaxation of a rule that did not match keeps the floor",
+			[]src{org(rules(rule("no-agents", "{kind: subagent}", "blocked", "relaxable_by: [user]"))), user(rules(rule("fetch-ok", anyFetch, "auto", "relaxes: no-agents")))},
+			subject(fetch()),
+			"ask self by default/net_fetch, enforced true, mode enforce",
+			[]string{"user/fetch-ok auto rejected_relaxation"},
+		},
 	})
 
 	d := Evaluate(subject(fetch()), policyOf(t, org(enforce), loose))
@@ -1155,6 +1186,102 @@ func TestEvaluateIsTotal(t *testing.T) {
 
 		if d.Schema != "secruna.decision/v1" || d.Reason == "" || d.MatchedRules == nil {
 			t.Errorf("%s: schema %q, reason %q, matched_rules %v", tc.name, d.Schema, d.Reason, d.MatchedRules)
+		}
+	}
+}
+
+// TestRecordInventsNoDigest: a policy without a hash and an action without a fingerprint leave
+// the member of the record empty. Such a record does not validate, so it cannot pass for one
+// that names its policy and its action.
+func TestRecordInventsNoDigest(t *testing.T) {
+	unhashed := workedExample(t)
+	unhashed.Hash = ""
+
+	unprinted := pushMain()
+	unprinted.Action.Fingerprint = ""
+
+	for _, tc := range []struct {
+		name        string
+		s           Subject
+		p           *Policy
+		hash, print string
+	}{
+		{"no policy", pushMain(), nil, "", pushPrint},
+		{"a policy without a hash", pushMain(), unhashed, "", pushPrint},
+		{"no action", Subject{}, workedExample(t), fixedHash, ""},
+		{"an action without a fingerprint", unprinted, workedExample(t), fixedHash, ""},
+	} {
+		d := Evaluate(tc.s, tc.p)
+		equal(t, tc.name, []string{d.PolicyHash, d.ActionFingerprint}, []string{tc.hash, tc.print})
+
+		doc, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if schema.Validate("decision-v1", doc) == nil {
+			t.Errorf("%s: a record with an empty digest validates", tc.name)
+		}
+	}
+}
+
+// defaultVector is one line of defaults.jsonl: an action that no rule names, or the rules that
+// leave an option out, and the decision in each session mode.
+type defaultVector struct {
+	ID, Origin, Why string
+	Default         string // the default key, or the option that the rules leave out
+	Rules           string
+	Action          action.Action
+	Interactive     string
+	Unattended      string
+	OnUnreachable   string `json:"on_unreachable"`
+}
+
+// TestDefaultVectors: one vector per default (SEC-3), in both session modes. Every key of the
+// product defaults has a vector.
+func TestDefaultVectors(t *testing.T) {
+	f, err := conformance.Load(os.DirFS(conformanceDir), "defaults.jsonl", conformance.Placeholders{Workspace: "/home/alice/proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	covered := map[string]bool{}
+
+	for _, line := range f.Vectors {
+		var v defaultVector
+
+		dec := json.NewDecoder(bytes.NewReader(line.Raw))
+		dec.DisallowUnknownFields()
+
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("line %d: %v", line.Line, err)
+		}
+
+		covered[v.Default] = true
+		p := policyOf(t, org(enforce+v.Rules))
+
+		for mode, want := range map[string]string{"interactive": v.Interactive, "unattended": v.Unattended} {
+			d := Evaluate(in(mode, subject(&v.Action)), p)
+			equal(t, v.ID+" "+mode, d.Decision, want)
+			equal(t, v.ID+" "+mode+": enforced", d.Enforced, true)
+
+			if v.OnUnreachable == "" {
+				equal(t, v.ID+" "+mode+": default_used", d.DefaultUsed, v.Default)
+
+				continue
+			}
+
+			if d.Ask == nil {
+				t.Fatalf("%s %s: no approver options", v.ID, mode)
+			}
+
+			equal(t, v.ID+" "+mode+": on_unreachable", d.Ask.OnUnreachable, v.OnUnreachable)
+		}
+	}
+
+	for _, key := range append(slices.Sorted(maps.Keys(productDefaults())), "on_unreachable") {
+		if !covered[key] {
+			t.Errorf("no vector for the default %s", key)
 		}
 	}
 }
