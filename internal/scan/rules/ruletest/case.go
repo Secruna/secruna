@@ -129,6 +129,10 @@ func readCaseConfig(dir string) (caseConfig, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return cfg, fmt.Errorf("case.yaml: %w", err)
 	}
+	// Decode reads one document; the keys of another would be ignored.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return cfg, errors.New("case.yaml: more than one YAML document")
+	}
 	switch {
 	case slices.ContainsFunc(cfg.Flags, func(f string) bool { return f != "detect_versions" && f != "mcp_introspect" }):
 		return cfg, errors.New("case.yaml: flags supports only detect_versions and mcp_introspect")

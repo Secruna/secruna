@@ -24,6 +24,7 @@ the currently pinned v1.0.1 does not include it.
 ### Fixed
 
 - SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
+- `secruna rules test` refuses an `expected.json` that is `null` or holds a finding without `rule_id`, and a `case.yaml` with more than one YAML document. Before, `null` counted as no expected finding, a finding without `rule_id` matched any finding, and the second document was ignored.
 
 ### Security
 
