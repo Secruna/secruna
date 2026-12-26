@@ -1,5 +1,12 @@
 # Gates that need no secret: G1, G2, G3, G4, G14 (tree layout, repository boundary), G16, G17,
-# the claims check, egress (G18), the fuzz smoke (G7, job fuzz-smoke) and the build. Egress runs its Linux-only driver directly.
+# the claims check, egress (G18), the fuzz smoke (G7, job fuzz-smoke) and the build.
+#
+# Every job runs a Makefile target, so that CI and the local gates cannot drift apart, except the jobs listed here,
+# whose commands are written in this file. TestJobsOutsideMake (tools/repo-checks/egress) keeps the list exact.
+# Jobs that run no Makefile target: determinism, egress, egress-enrolled, fuzz-smoke, mcpid-conformance, offline, pdf,
+# self-scan.
+# `make check` therefore does not run G18. Its local form is tools/repo-checks/egress/run-linux.sh (Linux, sudo),
+# which TestEgressLocalRunner compares with the job egress.
 #
 # Job names are the status-check names of the ruleset `main-checks` (sdl.md §3.3).
 # Structure enforces R1, R3, R4, R5 and R10 in the open module.

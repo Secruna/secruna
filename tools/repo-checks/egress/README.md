@@ -110,6 +110,9 @@ control that CI does not run yet. Logs are left in `.cache/egress.log`,
 `TestEgressLocalRunner` checks parity with the CI command blocks and detects
 removed checks. Passing that portable test does not establish a Linux result;
 retain the actual script output, exit status and logs for runtime evidence.
+`make check` does not run this gate: no Makefile target starts the script. The
+header of `ci.yml` lists every job that runs no Makefile target, and
+`TestJobsOutsideMake` fails when that list and the jobs differ.
 
 Login, refresh and logout have explicit real-binary cases asserting the noninteractive caller refusal.
 `TestControlRequestRecording` additionally executes the real Control client with a socket-free recording
