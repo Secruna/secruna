@@ -713,7 +713,7 @@ func rules(listed map[string]bool) []rule {
 
 	return []rule{{
 		id:      "R3",
-		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or unlisted third-party module",
+		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or, directly, an unlisted third-party module",
 		sources: rootModule + "/pkg/*", source: func(_ *graph, id string) bool { return inPkg(id) },
 		target: func(g *graph, from, to string) bool {
 			switch {

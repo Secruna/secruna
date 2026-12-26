@@ -8,11 +8,11 @@
 // the platform repository, which holds the private code (Control) since the split of the repository, or the module
 // path that code had while it lived in this tree. The patterns and the exemption are those of the boundary check
 // (tools/repo-checks/boundary). R3, R4 (NFR-3.2) and R5 (NFR-1.4) are import-graph rules: pkg/* imports no
-// internal/*, net/http, os/exec, database/sql or third-party module that pkg-thirdparty.txt does not list; the Guard
-// hook reaches a network package only through internal/controlclient; internal/scan/* reaches one only through
-// github, introspect or feed. The importer tables of R4 and R5 in this package are the source of those two rules;
-// they were the column "Imported by" of the package table of the design notes, which are kept outside this
-// repository. The rule ids R2 and R6 to R9 and R11 checked the former ee module and are retired. SEC-36 is an
+// internal/*, net/http, os/exec or database/sql, nor directly a third-party module that pkg-thirdparty.txt does not
+// list; the Guard hook reaches a network package only through internal/controlclient; internal/scan/* reaches one
+// only through github, introspect or feed. The importer tables of R4 and R5 in this package are the source of those
+// two rules; they were the column "Imported by" of the package table of the design notes, which are kept outside
+// this repository. The rule ids R2 and R6 to R9 and R11 checked the former ee module and are retired. SEC-36 is an
 // import-graph rule as well: the non-test code of the hook reaches no os/exec, so exec.LookPath and a start by a
 // relative name are out of its reach; it starts secruna sync with os.StartProcess by an absolute path.
 //

@@ -520,6 +520,13 @@ func TestR3PkgImportsNoInternalNetHTTPOsExecDatabaseSQLOrUnlistedModule(t *testi
 		"r3-test-only-module": b + "pgregory.net/rapid on ",
 	})
 
+	// The allow-list covers what pkg/* imports itself, not what a listed module imports, and the output says so. The
+	// packages banned by name are followed through a listed module (r3-through-listed-module above).
+	if code, out := check(t, fixture(t, "r3-module-of-listed-module")); code != kit.ExitClean || !passed(out, "R3") ||
+		!strings.Contains(out, "or, directly, an unlisted third-party module") {
+		t.Errorf("r3-module-of-listed-module: exit code %d, want 0, R3 ok and the word directly:\n%s", code, out)
+	}
+
 	// No package under pkg/: R3 checked nothing, which is no pass. SEC-7 has no pkg/sign either.
 	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7", "SEC-19")
 
@@ -2007,6 +2014,40 @@ func TestLoadPassesItsLimitsToGoList(t *testing.T) {
 		g, err := load(withLimits(t.Context(), test.limits), dir, "linux/amd64")
 		if (err == nil) != test.ok || (g != nil) != test.ok {
 			t.Errorf("%s: load = %v, %v; want success %v", test.name, g != nil, err, test.ok)
+		}
+	}
+}
+
+// The whole check hands the limits of its context to every load: within them the clean base passes, and with a limit
+// of 1 ns or of 1 KiB no import graph loads, on no platform, so the check exits 2 without a rule result.
+func TestCheckPassesItsLimitsToEveryLoad(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+
+	for _, test := range []struct {
+		name   string
+		limits limits
+		code   int
+	}{
+		{"within the limits", limits{time: timeout, output: maxOutput}, kit.ExitClean},
+		{"1 ns", limits{time: time.Nanosecond, output: maxOutput}, kit.ExitCannotRun},
+		{"1 KiB", limits{time: timeout, output: 1 << 10}, kit.ExitCannotRun},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := Run(withLimits(t.Context(), test.limits), dir, unchanged, &stdout, &stderr)
+		message, _, _ := strings.Cut(stderr.String(), ", so no rule was checked")
+		failed := test.code == kit.ExitCannotRun
+
+		if code != test.code || anyRule(stdout.String()) == failed {
+			t.Errorf("%s: exit code %d, want %d:\n%s%s", test.name, code, test.code, stdout.String(), stderr.String())
+		}
+
+		for _, platform := range []string{"darwin/arm64", "linux/amd64", "windows/amd64"} {
+			if strings.Contains(message, platform) != failed {
+				t.Errorf("%s: %s named as failed = %v, want %v:\n%s", test.name, platform, !failed, failed, stderr.String())
+			}
 		}
 	}
 }
