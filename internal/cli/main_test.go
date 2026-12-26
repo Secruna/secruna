@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,6 +28,18 @@ func isolateHome() (string, error) {
 		return "", err
 	}
 	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home))
+}
+
+// removeTree removes dir with everything in it. A test that runs go with this home and no GOMODCACHE of its own (the
+// hosted runners set none) leaves a module cache there, whose directories are read-only: they are made writable first.
+func removeTree(dir string) error {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(path, 0o700) //nolint:gosec // G302: a directory of the tests' own temporary home
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 // TestMain runs the tests in an isolated home, preserves replay's -update flag and cleans up the shared executable
@@ -49,7 +62,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	if home != "" {
-		if err := os.RemoveAll(home); err != nil {
+		if err := removeTree(home); err != nil {
 			fmt.Fprintln(os.Stderr, "remove the home directory of the tests:", err)
 			code = 1
 		}
