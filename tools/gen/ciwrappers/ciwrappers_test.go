@@ -118,7 +118,7 @@ func TestVerifiedTrees(t *testing.T) {
 }
 
 func TestRefusesUnverifiedInputs(t *testing.T) {
-	for _, name := range []string{"missing sums", "missing signature", "bad signature", "changed sums", "changed image", "wrong release", "oversized", "missing image signature", "unknown metadata", "mixed archives", "signed other version", "signed other release", "signed other archives", "symlinked sums"} {
+	for _, name := range []string{"missing sums", "missing signature", "bad signature", "changed sums", "changed image", "wrong release", "oversized", "missing image signature", "mixed archives", "signed other version", "signed other release", "signed other archives", "symlinked sums"} {
 		t.Run(name, func(t *testing.T) {
 			dir, verify := fixture(t)
 			tag := "v0.2.0"
@@ -161,9 +161,6 @@ func TestRefusesUnverifiedInputs(t *testing.T) {
 				if err := os.Remove(filepath.Join(dir, "ciwrappers.json.sigstore.json")); err != nil {
 					t.Fatal(err)
 				}
-			case "unknown metadata":
-				write(t, filepath.Join(dir, "ciwrappers.json"), []byte(`{}`))
-				verify = func(context.Context, string, string, string) error { return nil }
 			case "mixed archives":
 				data, err := os.ReadFile(filepath.Join(dir, "checksums.txt"))
 				if err != nil {
@@ -178,6 +175,56 @@ func TestRefusesUnverifiedInputs(t *testing.T) {
 			}
 			if _, err := os.Stat(out); !os.IsNotExist(err) {
 				t.Fatal("invalid release left output")
+			}
+		})
+	}
+}
+
+// A valid signature does not make the image mapping acceptable: these payloads pass the verifier,
+// and the expected message shows which check behind it refuses each one.
+func TestRefusesSignedImageMetadata(t *testing.T) {
+	const mismatch, invalid = "image metadata does not match release", "invalid image metadata"
+	digest := strings.Repeat("b", 64)
+	mapping := func(image string) string { return `{"version":"0.2.0","image":"` + image + `"}` }
+	good := mapping("ghcr.io/secruna/secruna-ci@sha256:" + digest)
+	for _, tc := range []struct{ name, payload, want string }{
+		{"valid mapping", good, ""},
+		{"other registry", mapping("registry.example.com/secruna/secruna-ci@sha256:" + digest), mismatch},
+		{"other registry in front", mapping("registry.example.com/ghcr.io/secruna/secruna-ci@sha256:" + digest), mismatch},
+		{"host that resembles the registry", mapping("ghcrxio/secruna/secruna-ci@sha256:" + digest), mismatch},
+		{"other organisation", mapping("ghcr.io/acme/secruna-ci@sha256:" + digest), mismatch},
+		{"other image", mapping("ghcr.io/secruna/secruna@sha256:" + digest), mismatch},
+		{"mutable tag", mapping("ghcr.io/secruna/secruna-ci:0.2.0"), mismatch},
+		{"tag and digest", mapping("ghcr.io/secruna/secruna-ci:0.2.0@sha256:" + digest), mismatch},
+		{"no digest", mapping("ghcr.io/secruna/secruna-ci"), mismatch},
+		{"short digest", mapping("ghcr.io/secruna/secruna-ci@sha256:" + digest[1:]), mismatch},
+		{"long digest", mapping("ghcr.io/secruna/secruna-ci@sha256:" + digest + "b"), mismatch},
+		{"upper-case digest", mapping("ghcr.io/secruna/secruna-ci@sha256:" + strings.ToUpper(digest)), mismatch},
+		{"line after the digest", mapping("ghcr.io/secruna/secruna-ci@sha256:" + digest + `\nRUN true`), mismatch},
+		{"no image", `{"version":"0.2.0"}`, mismatch},
+		{"no version", `{"image":"ghcr.io/secruna/secruna-ci@sha256:` + digest + `"}`, mismatch},
+		{"no fields", `{}`, mismatch},
+		{"second document", good + good, mismatch},
+		{"unknown field", strings.TrimSuffix(good, "}") + `,"registry":"registry.example.com"}`, invalid},
+		{"not JSON", "image", invalid},
+		{"empty", "", invalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, verify := fixture(t)
+			signed(t, dir, "ciwrappers.json", tc.payload)
+			out := filepath.Join(t.TempDir(), "trees")
+			err := render(t.Context(), dir, "../../../integrations", out, "v0.2.0", ".sigstore.json", verify)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("signed valid mapping refused: %v", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("render = %v, want %q", err, tc.want)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatal("refused mapping left output")
 			}
 		})
 	}

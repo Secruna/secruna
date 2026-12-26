@@ -158,6 +158,9 @@ tests:
     test: TestRefusesUnverifiedInputs
     requirements: [FR-2.18, NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestRefusesSignedImageMetadata
+    requirements: [FR-2.18, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
     test: TestTreesMatchTheWrapperRenderers
     requirements: [FR-2.18]
   - package: github.com/secruna/secruna/tools/gen/ciwrappers
