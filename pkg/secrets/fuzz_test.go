@@ -24,7 +24,13 @@ const maxFuzzInput = 64 << 10
 //     marker and leaves the rest unchanged;
 //   - when the key name is not empty, Redact(key + "=" + value), the keyed
 //     redaction form that doc.go names, covers every byte of every span of
-//     Detect(value, key), including spans found only because of the key name.
+//     Detect(value, key), including spans found only because of the key name;
+//   - the redaction that takes the key name itself, as RedactJSON does for a
+//     member value, replaces every span of Detect(value, key);
+//   - redacting a redacted text again changes nothing and Detect finds nothing
+//     in it, in both forms;
+//   - a scan in small windows finds the spans of a scan without windows
+//     (S-R5; the real window of 256 KiB is too slow to fuzz).
 //
 // The seeds are the conformance vectors, every case of the pattern table
 // tests and the key-name cases of TestNoEntropyOnlyDetection.
@@ -61,7 +67,80 @@ func FuzzDetectRedact(f *testing.F) {
 		if err := checkKeyedRedaction(value, key, Detect(value, key), logRedact); err != nil {
 			t.Fatal(fuzzFailure("keyed redaction", err, value, key))
 		}
+		if err := checkKeyNameRedaction(value, key, keyNameRedact); err != nil {
+			t.Fatal(fuzzFailure("redaction with a key name", err, value, key))
+		}
+		for _, form := range []Form{FormLog, FormDisplay} {
+			redact := func(s string) string { return Default().Redact(s, form) }
+			if err := checkStable(redact(value), redact); err != nil {
+				t.Fatal(fuzzFailure(fmt.Sprintf("second redaction, form %d", form), err, value, key))
+			}
+		}
+		if err := checkWindows(value, (*table).findIn); err != nil {
+			t.Fatal(fuzzFailure("windowed scan", err, value, key))
+		}
 	})
+}
+
+// keyNameRedact is the redaction of value held by the key name key, in the
+// log form, as RedactJSON applies it to a member value.
+func keyNameRedact(value, key string) string {
+	out, _ := Default().redact(value, key, FormLog)
+	return out
+}
+
+// checkKeyNameRedaction returns an error unless redact replaces exactly the
+// spans of value under the key name key, and these cover every span that
+// Detect(value, key) reports.
+func checkKeyNameRedaction(value, key string, redact func(value, key string) string) error {
+	spans := Default().redactMatches(value, key)
+	if err := checkRedaction(value, spans, redact(value, key), FormLog); err != nil {
+		return err
+	}
+	return checkCovered(Detect(value, key), spans)
+}
+
+// checkStable returns an error unless redact leaves out, a redacted text,
+// unchanged and Detect finds nothing in it.
+func checkStable(out string, redact func(string) string) error {
+	if redact(out) != out {
+		return errors.New("Redact is not idempotent")
+	}
+	if ms := Detect(out, ""); len(ms) > 0 {
+		return fmt.Errorf("Detect finds %s in the redacted text", formatSpans(ms))
+	}
+	return nil
+}
+
+// Window and overlap of checkWindows, small enough that a short input spans
+// several windows.
+const (
+	fuzzWindow  = 32
+	fuzzOverlap = 8
+)
+
+// checkWindows returns an error unless scan, called for successive small
+// windows as find calls findIn for the real ones, gives the spans of one scan
+// over the whole text (S-R5).
+func checkWindows(text string, scan func(t *table, text string, lo, hi, from int, keyed bool, resume []int) []span) error {
+	tab, err := builtin()
+	if err != nil {
+		return err
+	}
+	want := merge(tab, tab.findIn(text, 0, len(text), 0, false, make([]int, len(tab.patterns))))
+	var found []span
+	resume := make([]int, len(tab.patterns))
+	for lo := 0; ; lo += fuzzWindow - fuzzOverlap {
+		hi := min(lo+fuzzWindow, len(text))
+		found = append(found, scan(tab, text, lo, hi, 0, false, resume)...)
+		if hi == len(text) {
+			break
+		}
+	}
+	if got := merge(tab, found); !slices.Equal(got, want) {
+		return fmt.Errorf("spans %s in windows, %s without", formatSpans(got), formatSpans(want))
+	}
+	return nil
 }
 
 // fuzzFailure returns the failure message of FuzzDetectRedact: the check and
@@ -313,6 +392,43 @@ func TestFuzzPropertyNegativeControl(t *testing.T) {
 		if checkSpans(len(in), bad) == nil {
 			t.Errorf("%s: checkSpans did not catch it", name)
 		}
+	}
+}
+
+// TestFuzzStabilityNegativeControl is the test of the remaining properties of
+// FuzzDetectRedact: a redactor that ignores the key name, a second redaction
+// that changes the text, a secret left in the redacted text, and a windowed
+// scan that takes the window end for the end of input must each be caught.
+func TestFuzzStabilityNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	c := keyNameCases()[0]
+	if err := checkKeyNameRedaction(c.value, c.key, keyNameRedact); err != nil {
+		t.Errorf("the real redactor fails the key-name property: %v", err)
+	}
+	if checkKeyNameRedaction(c.value, c.key, func(value, _ string) string { return logRedact(value) }) == nil {
+		t.Error("key name ignored: the key-name property did not catch it")
+	}
+
+	secret := strings.Repeat("- ", fuzzWindow/2-4) + j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx") + " after"
+	if err := checkStable(logRedact(secret), logRedact); err != nil {
+		t.Errorf("the real redactor is not stable: %v", err)
+	}
+	if checkStable("plain", func(s string) string { return s + "." }) == nil {
+		t.Error("second redaction changes the text: checkStable did not catch it")
+	}
+	if checkStable(secret, func(s string) string { return s }) == nil {
+		t.Error("secret left in the redacted text: checkStable did not catch it")
+	}
+
+	if err := checkWindows(secret, (*table).findIn); err != nil {
+		t.Errorf("the real scan fails the window property: %v", err)
+	}
+	cut := func(tab *table, text string, lo, hi, from int, keyed bool, resume []int) []span {
+		return tab.findIn(text[:hi], lo, hi, from, keyed, resume)
+	}
+	if checkWindows(secret, cut) == nil {
+		t.Error("window end taken for the end of input: checkWindows did not catch it")
 	}
 }
 

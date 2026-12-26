@@ -173,6 +173,7 @@ func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdi
 		segs[i].Facts = slices.Compact(facts)
 	}
 	for i, e := range effs {
+		segs[i].InlineCode = e.body // also of a body that is not literal, which has no Inner
 		if e.Inline != nil {
 			segs[i].InlineCode = e.Inline.Code
 		}
@@ -184,7 +185,6 @@ func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdi
 		if !ok {
 			return errBody
 		}
-		b.out[len(b.out)-1].InlineCode = body
 		if err := b.levelAt(body, e.Inner, e.Depth+1, feeds[i]); err != nil {
 			return err
 		}

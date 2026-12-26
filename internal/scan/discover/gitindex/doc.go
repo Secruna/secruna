@@ -15,8 +15,10 @@
 // is true, false or Unknown. A split index is merged with its shared index
 // (<git-dir>/sharedindex.<hash>, delete and replace bitmaps), else it is
 // git_index_unreadable; a sparse directory entry marks every path below it
-// as tracked. Synthesize writes a binary index from a fixture's
-// tree.git-index.yaml for the rule test runner.
+// as tracked. An all-zero checksum (index.skipHash) is accepted, as in git; an
+// unknown extension that git marks as required is git_index_unsupported.
+// Synthesize writes a binary index from a fixture's tree.git-index.yaml for
+// the rule test runner.
 //
 // Design notes (private): scan-engine §2.7 (steps 1 to 7), §13.1 rule 2.
 package gitindex

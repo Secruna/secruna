@@ -4,6 +4,8 @@
 package rules_test
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,11 +23,43 @@ import (
 
 func interpolationInput(t *testing.T, event, env, steps string) rules.DetectInput {
 	t.Helper()
-	p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "u"}, parse.FileInput{Path: ".github/workflows/agent.yml", Client: "github-actions", Scope: model.ScopeProject, Data: []byte("on: " + event + "\n" + env + "jobs:\n  review:\n    steps:\n" + steps)}, parse.StepInput{})
-	if len(p.Unparsed) > 0 {
-		t.Fatalf("fixture unparsed: %+v", p.Unparsed)
+	return interpolationInputs(t, nil, "on: "+event+"\n"+env+"jobs:\n  review:\n    steps:\n"+steps)
+}
+
+// interpolationInputs models each document as one workflow file of the unit;
+// files are the local actions and reusable workflows it can read.
+func interpolationInputs(t *testing.T, files map[string]string, docs ...string) rules.DetectInput {
+	t.Helper()
+	read := func(path string, _ int64) ([]byte, error) {
+		if s, ok := files[path]; ok {
+			return []byte(s), nil
+		}
+		return nil, fs.ErrNotExist
 	}
-	return rules.DetectInput{Unit: "u", Nodes: model.NewIndex(p.Nodes...), Lists: rules.BuiltinLists()}
+	var nodes []model.Node
+	for i, doc := range docs {
+		path := ".github/workflows/agent.yml"
+		if i > 0 {
+			path = fmt.Sprintf(".github/workflows/agent-%d.yml", i)
+		}
+		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "u"}, parse.FileInput{Path: path, Client: "github-actions", Scope: model.ScopeProject, Data: []byte(doc)}, parse.StepInput{ReadFile: read})
+		if len(p.Unparsed) > 0 {
+			t.Fatalf("fixture unparsed: %+v", p.Unparsed)
+		}
+		nodes = append(nodes, p.Nodes...)
+	}
+	return rules.DetectInput{Unit: "u", Nodes: model.NewIndex(nodes...), Lists: rules.BuiltinLists()}
+}
+
+func interpolationHits(out rules.DetectOutput) []interpolationHit {
+	var got []interpolationHit
+	for _, h := range out.Hits {
+		str := func(k string) string { s, _ := h.Evidence[k].Str(); return s }
+		via, _ := h.Evidence["via_env"].Bool()
+		pr, _ := h.Evidence["pr_only"].Bool()
+		got = append(got, interpolationHit{str("expression"), str("context"), str("field"), str("sink"), via, pr})
+	}
+	return got
 }
 
 type interpolationHit struct {
@@ -77,12 +111,8 @@ func TestGHAInterpolation(t *testing.T) {
 			if len(out.Unassessed) != 0 {
 				t.Fatalf("unassessed=%v", out.Unassessed)
 			}
-			var got []interpolationHit
+			got := interpolationHits(out)
 			for _, h := range out.Hits {
-				str := func(k string) string { s, _ := h.Evidence[k].Str(); return s }
-				via, _ := h.Evidence["via_env"].Bool()
-				pr, _ := h.Evidence["pr_only"].Bool()
-				got = append(got, interpolationHit{str("expression"), str("context"), str("field"), str("sink"), via, pr})
 				if h.Location.Line == 0 || !strings.HasPrefix(h.Location.Pointer, "/jobs/review/steps/") {
 					t.Errorf("location=%+v", h.Location)
 				}
@@ -141,7 +171,7 @@ func TestGHAInterpolationUnknown(t *testing.T) {
 		})
 	}
 	d := rules.GHAInterpolation{}
-	if d.Name() != "gha_untrusted_interpolation" || d.Version() != 1 {
+	if d.Name() != "gha_untrusted_interpolation" || d.Version() != 2 {
 		t.Fatal("detector contract")
 	}
 	if d.CheckParams(map[string]any{"unexpected": true}, rules.DataLists{}) == nil {

@@ -804,11 +804,11 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 			message: "Secruna Guard: DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable" + tail + " Tell the user to update secruna.",
 		},
 		{
-			name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			name: "emergency", faults: map[string]*apFault{"create": {status: 409, code: "approval.emergency_blocked", until: "2026-11-22T18:00:00Z"}}, outcome: hook.Deny, resolution: hook.ResolutionNone,
 			message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:00 UTC (rule " + apRule + "). Do not retry.",
 		},
 		{
-			name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied,
+			name: "emergency without until", faults: map[string]*apFault{"create": {status: 409, body: map[string]any{"code": "approval.emergency_blocked"}}}, outcome: hook.Deny, resolution: hook.ResolutionNone,
 			message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + apRule + "). Do not retry.",
 		},
 	}

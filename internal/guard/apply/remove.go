@@ -32,7 +32,7 @@ var ErrRemoveRolledBack = errors.New("remove failed; every changed file was rest
 // and Scope select the installs (empty: every one); Mirror, when set, receives a copy of the manifest with mode 0644
 // (the root-owned system manifest); Now is required; Roots gives the expected configuration roots of an install,
 // inside one of which every file must resolve (nil or none: refused); Log nil logs nothing; fault is the test seam
-// before each step.
+// before each step, and owner the one of a file's owner (nil: fileOwner).
 type RemoveOptions struct {
 	Home    string
 	Clients []string
@@ -41,6 +41,7 @@ type RemoveOptions struct {
 	Now     func() time.Time
 	Roots   func(Install) []string
 	Log     func(context.Context, event.Removed) error
+	owner   func(fs.FileInfo) (int, bool)
 	fault   func(step, path string) error
 }
 
@@ -72,12 +73,12 @@ func SystemRoots(client, goos string) []string {
 
 // systemState refuses state that someone other than root (or this process) may change: at system scope the manifest
 // and the backups decide what root restores into system configuration (SEC-33).
-func systemState(home, state string) error {
+func systemState(home, state string, owner func(fs.FileInfo) (int, bool)) error {
 	for _, d := range []string{home, state, filepath.Join(state, "backups")} {
 		if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) && d != home && d != state {
 			continue
 		}
-		if err := safeSystemDir(d); err != nil {
+		if err := safeDir(d, owner); err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
 		}
 	}
@@ -86,7 +87,7 @@ func systemState(home, state string) error {
 		err = errors.New("not a regular file, or writable by group or others")
 	}
 	if err == nil {
-		if uid, ok := fileOwner(info); !ok || uid != 0 && uid != os.Geteuid() {
+		if uid, ok := owner(info); !ok || uid != 0 && uid != os.Geteuid() {
 			err = errors.New("not owned by root")
 		}
 	}
@@ -105,6 +106,55 @@ type rmOp struct {
 	check   func(dir string) error
 }
 
+// recheck repeats the path check directly before the file is replaced or deleted (§11.1 step 7.6), and refuses a
+// file that is no longer what remove read (step 7.5): a concurrent edit is never overwritten.
+func (op *rmOp) recheck() error {
+	if err := op.check(filepath.Dir(op.path)); err != nil {
+		return err
+	}
+	if now, _, err := readNoFollow(op.path); err != nil || !bytes.Equal(now, op.pre) {
+		return fmt.Errorf("%w: %s changed while Guard removed it; try again", ErrRefused, op.path)
+	}
+	return nil
+}
+
+// replace writes next with mode over the file: temporary file, fsync, recheck, rename, directory fsync. From the
+// rename on the file counts as changed, so that a later failure restores it.
+func (op *rmOp) replace(next []byte, mode fs.FileMode, fault func(step, path string) error) error {
+	tmp, err := writeTemp(op.path, next, mode)
+	if err != nil {
+		return err
+	}
+	if err = fault(stepRename, op.path); err == nil {
+		err = op.recheck()
+	}
+	if err == nil {
+		err = os.Rename(tmp, op.path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	op.changed = true
+	return syncDir(filepath.Dir(op.path))
+}
+
+// remove deletes the file after recheck.
+func (op *rmOp) remove(fault func(step, path string) error) error {
+	err := fault(stepRename, op.path)
+	if err == nil {
+		err = op.recheck()
+	}
+	if err == nil {
+		err = os.Remove(op.path)
+	}
+	if err != nil {
+		return err
+	}
+	op.changed = true
+	return syncDir(filepath.Dir(op.path))
+}
+
 // Remove runs guard-runtime §11.3: under state/apply.lock, for every selected install and its files in reverse
 // order, an unchanged file is deleted (created by apply) or restored from its backup with its original mode; an
 // edited file loses only Guard's owned members. Every result is validated with the client's parser; any failure
@@ -116,6 +166,9 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 	}
 	if opt.fault == nil {
 		opt.fault = func(string, string) error { return nil }
+	}
+	if opt.owner == nil {
+		opt.owner = fileOwner
 	}
 	state := filepath.Join(opt.Home, "state")
 	if err := os.MkdirAll(state, 0o700); err != nil {
@@ -142,7 +195,7 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 		return RemoveResult{Output: "No Guard install matches; nothing was removed.\n"}, nil
 	}
 	if slices.ContainsFunc(gone, func(in Install) bool { return in.Scope == "system" }) {
-		if err := systemState(opt.Home, state); err != nil {
+		if err := systemState(opt.Home, state, opt.owner); err != nil {
 			return RemoveResult{}, err
 		}
 	}
@@ -158,7 +211,7 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 			if opt.Roots != nil {
 				roots = opt.Roots(in)
 			}
-			same, err := removeFile(ctx, opt, f, filepath.Join(state, "backups"), inRoot(roots, in.Scope == "system"), &done, &out)
+			same, err := removeFile(ctx, opt, f, filepath.Join(state, "backups"), inRoot(roots, in.Scope == "system", opt.owner), &done, &out)
 			if err != nil {
 				return RemoveResult{}, restoreRemoved(done, fmt.Errorf("%s: %w", f.Path, err))
 			}
@@ -171,10 +224,15 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 	}
 	data, err := m.encode()
 	if err == nil {
-		err = firstErr(opt.fault(stepRename, "applied.json"), atomicWrite(filepath.Join(state, "applied.json"), data, 0o600))
+		err = opt.fault(stepRename, "applied.json")
 	}
-	if err == nil && opt.Mirror != "" {
-		err = atomicWrite(opt.Mirror, data, 0o644)
+	if err == nil { // a mirror that cannot be written puts the earlier manifest back: it describes the restored files
+		err = writeManifest(filepath.Join(state, "applied.json"), data, func(step, path string) error {
+			if err := opt.fault(step, path); err != nil || opt.Mirror == "" {
+				return err
+			}
+			return atomicWrite(opt.Mirror, data, 0o644)
+		})
 	}
 	if err != nil {
 		return RemoveResult{}, restoreRemoved(done, fmt.Errorf("manifest: %w", err))
@@ -240,7 +298,7 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, backups string, 
 	if err := check(filepath.Dir(f.Path)); err != nil {
 		return false, err
 	}
-	cur, err := readLimited(f.Path)
+	cur, info, err := readNoFollow(f.Path)
 	if err != nil {
 		return false, err
 	}
@@ -254,11 +312,7 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, backups string, 
 		return true, nil
 	case sum == f.WrittenSHA256 && f.Created:
 		*done = append(*done, op)
-		if err := firstErr(opt.fault(stepRename, f.Path), os.Remove(f.Path)); err != nil {
-			return false, fmt.Errorf("delete: %w", err)
-		}
-		op.changed = true
-		if err := syncDir(filepath.Dir(f.Path)); err != nil {
+		if err := op.remove(opt.fault); err != nil {
 			return false, fmt.Errorf("delete: %w", err)
 		}
 		removeDirs(f.CreatedDirs, check)
@@ -286,11 +340,10 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, backups string, 
 		fmt.Fprintf(out, "%s: restored Guard's changes only; the file was edited after apply, so it differs from the original\n", f.Path)
 	}
 	*done = append(*done, op)
-	if err := firstErr(opt.fault(stepRename, f.Path), atomicWrite(f.Path, next, mode)); err != nil {
+	if err := op.replace(next, mode, opt.fault); err != nil {
 		return false, fmt.Errorf("write: %w", err)
 	}
-	op.changed = true
-	got, err := readLimited(f.Path)
+	got, _, err := readNoFollow(f.Path)
 	if err = firstErr(err, opt.fault(stepValidate, f.Path), validateFormat(ctx, f.Format, got)); err != nil {
 		return false, fmt.Errorf("validation after remove: %w", err)
 	}
@@ -299,9 +352,10 @@ func removeFile(ctx context.Context, opt RemoveOptions, f File, backups string, 
 
 // inRoot returns the path check of §11.1 step 7.1 for remove (SEC-33): a directory, with every link
 // resolved, lies inside one of roots (also resolved, but never itself a link); at system scope every directory
-// from that root down to the file is owned by root or by this process and not writable by group or others.
-// Anything else refuses.
-func inRoot(roots []string, system bool) func(string) error {
+// from that root down to the file is owned by root or by this process and not writable by group or others. At user
+// and project scope a directory reached through a link below the root belongs to the invoking user. Anything else
+// refuses.
+func inRoot(roots []string, system bool, owner func(fs.FileInfo) (int, bool)) func(string) error {
 	return func(path string) error {
 		dir, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -319,33 +373,29 @@ func inRoot(roots []string, system bool) func(string) error {
 				continue
 			}
 			for d := dir; system; d = filepath.Dir(d) {
-				if err := safeSystemDir(d); err != nil {
+				if err := safeDir(d, owner); err != nil {
 					return fmt.Errorf("%w: %s: %w", ErrRefused, d, err)
 				}
 				if d == r || d == filepath.Dir(d) {
 					break
 				}
 			}
+			// The recorded path is below the root as given or as resolved; any other relative path followed a link.
+			given, _ := filepath.Rel(root, path)
+			resolved, _ := filepath.Rel(r, path)
+			if !system && given != rel && resolved != rel {
+				info, err := os.Lstat(dir)
+				if err != nil {
+					return fmt.Errorf("%w: %s: the directory cannot be read", ErrRefused, dir)
+				}
+				if uid, ok := owner(info); !ok || uid != os.Geteuid() {
+					return fmt.Errorf("%w: %s is reached through a symbolic link and is not owned by you; Guard does not write through it", ErrRefused, dir)
+				}
+			}
 			return nil
 		}
 		return fmt.Errorf("%w: %s resolves to %s, outside the configuration root; Guard does not write through it", ErrRefused, path, dir)
 	}
-}
-
-// safeSystemDir refuses a system-scope directory that is a link, is owned by neither root nor this process, or
-// that group or others may write (§11.1 step 7.1).
-func safeSystemDir(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return errors.New("not a directory")
-	}
-	if uid, ok := fileOwner(info); !ok || uid != 0 && uid != os.Geteuid() {
-		return errors.New("not owned by root")
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return errors.New("writable by group or others")
-	}
-	return nil
 }
 
 // validateFormat parses data with the parser of the client's format (§11.1 step 7.4); other formats have none here.
@@ -443,7 +493,9 @@ func stripOwned(ctx context.Context, f File, data []byte) ([]byte, error) {
 			continue
 		}
 		_, jcs, err := m.canonical(n)
-		if hollow(n) || err == nil && sha256Hex(jcs) == o.ValueSHA256 {
+		// An emptied container that holds a comment is no longer Guard's alone: it stays with the user's comment.
+		empty := hollow(n) && !bytes.ContainsRune(m.body[n.StartOffset:n.EndOffset], '/')
+		if empty || err == nil && sha256Hex(jcs) == o.ValueSHA256 {
 			if err := m.removeMember(o.Pointer); err != nil {
 				return nil, err
 			}
@@ -463,7 +515,8 @@ func hollow(n *parse.Node) bool {
 	return n.Kind == parse.KindObject && !slices.ContainsFunc(n.Members, func(mem parse.Member) bool { return !hollow(mem.Value) })
 }
 
-// removeMember removes the object member at ptr with the separator before it, the inverse of insert.
+// removeMember removes the object member at ptr with the separator before it, the inverse of insert. When that range
+// holds a comment, only the member, one separating comma and, if the member had it to itself, its line go.
 func (m *merger) removeMember(ptr string) error {
 	i := strings.LastIndexByte(ptr, '/')
 	parent := m.lookup(ptr[:i])
@@ -473,16 +526,46 @@ func (m *merger) removeMember(ptr string) error {
 	}
 	mems := parent.Members
 	j := slices.IndexFunc(mems, func(mem parse.Member) bool { return mem.Name == name })
-	var from, to int
-	switch {
-	case j < 0:
+	if j < 0 {
 		return nil
-	case j > 0:
-		from, to = mems[j-1].Value.EndOffset, mems[j].Value.EndOffset
-	case len(mems) > 1:
-		from, to = mems[0].NameStartOffset, mems[1].NameStartOffset
-	default:
-		from, to = parent.StartOffset+1, parent.EndOffset-1
 	}
-	return m.splice(from, to, "")
+	start, end := mems[j].NameStartOffset, mems[j].Value.EndOffset
+	before, after := parent.StartOffset+1, parent.EndOffset-1 // the neighbours, or the braces
+	if j > 0 {
+		before = mems[j-1].Value.EndOffset
+	}
+	if j+1 < len(mems) {
+		after = mems[j+1].NameStartOffset
+	}
+	from, to := before, end
+	switch {
+	case j == 0 && len(mems) > 1:
+		from, to = start, after
+	case j == 0:
+		to = after
+	}
+	if !bytes.ContainsRune(m.body[from:start], '/') && !bytes.ContainsRune(m.body[end:to], '/') {
+		return m.splice(from, to, "")
+	}
+	comma := commaIn(m.body, end, after)
+	if comma < 0 {
+		comma = commaIn(m.body, before, start)
+	}
+	from, to = start, end
+	for from > before && (m.body[from-1] == ' ' || m.body[from-1] == '\t') {
+		from--
+	}
+	if rest := bytes.TrimLeft(m.body[end:after], " \t,"); m.body[from-1] == '\n' && bytes.HasPrefix(bytes.TrimPrefix(rest, []byte("\r")), []byte("\n")) {
+		to = end + bytes.IndexByte(m.body[end:after], '\n') + 1
+	}
+	kept := bytes.Clone(m.body[to:])
+	if comma >= to {
+		kept = slices.Delete(kept, comma-to, comma-to+1)
+	}
+	head := bytes.Clone(m.body[:from])
+	if comma >= 0 && comma < from {
+		head = slices.Delete(head, comma, comma+1)
+	}
+	m.body = slices.Concat(head, kept)
+	return m.reparse()
 }

@@ -369,7 +369,8 @@ func localShadowNode(project, launch string, line int) model.Node {
 }
 
 func TestMCPShadowingUserLocalScopes(t *testing.T) {
-	for _, scope := range []string{"user", "all"} {
+	for _, run := range []struct{ scope, unit string }{{"user", "user"}, {"all", "user"}, {"user", "user:laptop"}, {"all", "user:laptop"}} {
+		scope := run.scope
 		for _, tc := range []struct {
 			name, launch  string
 			hits, unknown int
@@ -378,11 +379,11 @@ func TestMCPShadowingUserLocalScopes(t *testing.T) {
 			{"identical", launchA, 0, 0},
 			{"unknown", "", 0, 1},
 		} {
-			t.Run(scope+"/"+tc.name, func(t *testing.T) {
+			t.Run(scope+"/"+run.unit+"/"+tc.name, func(t *testing.T) {
 				user := def{"claude-code", model.ScopeUser, "~/.claude.json", "github", launchA, 3}.node()
 				user.Unit = "user"
 				in := shadowInput(scope)
-				in.Unit, in.UserNodes = "user", nil
+				in.Unit, in.UserNodes = run.unit, nil
 				// A second project is identical to user and must not be compared
 				// against the first project's local definition.
 				in.Nodes = model.NewIndex(user, localShadowNode("/work/acme", tc.launch, 12), localShadowNode("/work/example", launchA, 20))
@@ -514,6 +515,63 @@ func TestMCPShadowingRelatedCap(t *testing.T) {
 	}
 	if d := cmp.Diff(append([]string{".mcp.json"}, want...), paths); d != "" {
 		t.Errorf("evidence definitions (-want +got):\n%s", d)
+	}
+}
+
+// TestMCPShadowingCapKeepsOverriddenUser: when more than ten project
+// definitions that all differ from the winner precede the user definition in
+// source order, the cut keeps the user definition and the severity evidence.
+func TestMCPShadowingCapKeepsOverriddenUser(t *testing.T) {
+	t.Parallel()
+	defs := []def{{"codex", model.ScopeUser, "~/.codex/config.toml", "github", launchA, 1}}
+	for i := range 13 {
+		launch := launchC
+		if i == 0 {
+			launch = launchB
+		}
+		defs = append(defs, def{"codex", model.ScopeProject, fmt.Sprintf("p%02d/.codex/config.toml", i), "github", launch, 1})
+	}
+	got := summarise(t, dettest.Run(t, rules.MCPShadowing{}, shadowInput("all", defs...)))
+	if len(got) != 1 {
+		t.Fatalf("hits = %d, want 1", len(got))
+	}
+	if !got[0].ProjectOverUser {
+		t.Error("project_over_user = false although the project definition overrides the user definition")
+	}
+	if n := len(got[0].Related); n != 10 || got[0].Related[n-1] != "~/.codex/config.toml" {
+		t.Errorf("related = %v, want ten with the user definition last", got[0].Related)
+	}
+}
+
+// TestMCPShadowingSameScopeDuplicates: definitions of one scope do not shadow
+// each other, and each of them is listed when another scope differs.
+func TestMCPShadowingSameScopeDuplicates(t *testing.T) {
+	t.Parallel()
+	first := def{"codex", model.ScopeProject, ".codex/config.toml", "github", launchB, 1}
+	second := def{"codex", model.ScopeProject, "sub/.codex/config.toml", "github", launchC, 1}
+	user := def{"codex", model.ScopeUser, "~/.codex/config.toml", "github", launchA, 1}
+	for _, tc := range []struct {
+		name string
+		defs []def
+		want []shadowHit
+	}{
+		{"one scope only", []def{first, second}, nil},
+		{"with a user definition", []def{user, second, first}, []shadowHit{{
+			Subject: 2, Path: ".codex/config.toml", Line: 1, Related: []string{"sub/.codex/config.toml", "~/.codex/config.toml"},
+			WinningScope: "project", ProjectOverUser: true,
+			Launches: []string{"sl1:CCCCCCCCCCCC", "sl1:EEEEEEEEEEEE", "sl1:AAAAAAAAAAAA"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.MCPShadowing{}, shadowInput("all", tc.defs...))
+			if d := cmp.Diff(tc.want, summarise(t, out)); d != "" {
+				t.Errorf("hits (-want +got):\n%s", d)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unassessed = %+v, want none", out.Unassessed)
+			}
+		})
 	}
 }
 

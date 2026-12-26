@@ -82,6 +82,8 @@ tests:
   - { case: tp-2-credential-stores, kind: true_positive, description: "Tracked .claude.json, .claude/.credentials.json, .cursor/cli-config.json and a nested claude_desktop_config.json" }
   - { case: tp-3-env-anthropic-key, kind: true_positive, description: "Tracked .env with a literal ANTHROPIC_API_KEY: critical, only the secret summary reaches the finding" }
   - { case: tp-4-env-variants, kind: true_positive, description: "Exported and quoted values in .env.local, a nested .env.production, and a template with a literal key" }
+  - { case: tp-5-other-listed-variables, kind: true_positive, description: "CLAUDE_CODE_OAUTH_TOKEN, GOOGLE_API_KEY and CURSOR_API_KEY in a tracked .env" }
+  - { case: tp-6-nested-claude-json, kind: true_positive, description: "Tracked .claude.json below the root, as in a committed copy of a home directory" }
   - { case: tn-1-env-example-placeholders, kind: true_negative, description: ".env.example with placeholders, a reference and an empty value" }
   - { case: tn-2-untracked, kind: true_negative, description: "Untracked .env and .codex/auth.json with a readable index" }
   - { case: tn-3-other-names-and-vars, kind: true_negative, description: "A secret in a variable outside the list, and auth.json or .credentials.json outside their client directory" }

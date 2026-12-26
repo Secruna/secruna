@@ -65,13 +65,46 @@ func LoadCustom(fsys fs.FS, dir string, builtin []*Rule, reg Registry) ([]*Rule,
 	if err != nil {
 		return nil, fmt.Errorf("rules: list custom rules: %w", err)
 	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			files = append(files, e.Name())
+		}
+	}
+	return loadCustom(dir, files, builtin, reg, func(name string) ([]byte, error) {
+		return readCustom(fsys, path.Join(dir, name))
+	})
+}
+
+// LoadCustomCopies is LoadCustom over files read earlier, by slash-separated
+// path, such as the base copies of a pull request: it loads those directly
+// in dir and opens no file.
+func LoadCustomCopies(files map[string][]byte, dir string, builtin []*Rule, reg Registry) ([]*Rule, error) {
+	var names []string
+	for name := range files {
+		if path.Dir(name) == dir {
+			names = append(names, path.Base(name))
+		}
+	}
+	slices.Sort(names)
+	return loadCustom(dir, names, builtin, reg, func(name string) ([]byte, error) {
+		data := files[path.Join(dir, name)]
+		if len(data) > MaxCustomFileSize {
+			return nil, errCustomSize
+		}
+		return data, nil
+	})
+}
+
+// loadCustom loads the rule files among files, the sorted names of the files
+// in dir, each read with read.
+func loadCustom(dir string, files []string, builtin []*Rule, reg Registry, read func(name string) ([]byte, error)) ([]*Rule, error) {
 	var (
 		names []string
 		errs  []error
 	)
-	for _, e := range entries {
-		switch name := e.Name(); {
-		case e.IsDir():
+	for _, name := range files {
+		switch {
 		case strings.HasSuffix(name, ".yml"):
 			errs = append(errs, customFault(dir, name, "", CheckCustomLimit, errYMLRuleFile))
 		case strings.HasSuffix(name, ".yaml"):
@@ -88,7 +121,7 @@ func LoadCustom(fsys fs.FS, dir string, builtin []*Rule, reg Registry) ([]*Rule,
 	var out []*Rule
 	file := map[*Rule]string{}
 	for _, name := range names {
-		r, faults := loadCustomFile(fsys, dir, name, reg)
+		r, faults := loadCustomFile(dir, name, reg, read)
 		if r != nil && ids[r.ID] {
 			faults = append(faults, customFault(dir, name, r.ID, CheckUniqueID, nil))
 		}
@@ -117,8 +150,8 @@ func LoadCustom(fsys fs.FS, dir string, builtin []*Rule, reg Registry) ([]*Rule,
 // loadCustomFile reads, compiles and checks one custom rule file. It returns
 // the rule when it decoded, even with faults, so that its id still counts
 // for uniqueness.
-func loadCustomFile(fsys fs.FS, dir, name string, reg Registry) (*Rule, []error) {
-	data, err := readCustom(fsys, path.Join(dir, name))
+func loadCustomFile(dir, name string, reg Registry, read func(name string) ([]byte, error)) (*Rule, []error) {
+	data, err := read(name)
 	if err != nil {
 		return nil, []error{customFault(dir, name, "", CheckCustomLimit, err)}
 	}

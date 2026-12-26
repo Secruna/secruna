@@ -2,8 +2,6 @@ SEC-19: more ways to write scan output outside the wrapper. A renderer
 prints with fmt.Print*, print or println, imports a logger or syscall, is handed an os.File, opens a temporary file,
 renames or wraps a file descriptor, or calls the atomic file write of package report itself. In json.go only the
 recorded debt (WriteJSON and writeAtomic) is not reported; any other write there is.
--- internal/scan/report/safewriter.go --
-package report
 -- internal/scan/report/json.go --
 package report
 

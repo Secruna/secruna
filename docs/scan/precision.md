@@ -1,8 +1,10 @@
 # Precision review
 
 The precision of the rules is reviewed per release on the labelled fixture corpus and on public repositories
-reviewed by hand; the Scan v0.1 results are in the [precision baseline](../release-notes/v0.1.0-precision.md). The CI
-rule families of Scan v0.2 have fixture results only and ship with confidence `low`.
+reviewed by hand; the Scan v0.1 results are in the [precision baseline](../release-notes/v0.1.0-precision.md). The rule
+families of Scan v0.2 for GitLab CI, Azure Pipelines, Bitbucket Pipelines and CircleCI have fixture results only.
+
+Every rule of the four families has status `experimental`, confidence `low` and release `scan-0.2`.
 
 ## CI systems in the next review
 

@@ -151,6 +151,8 @@ with tempfile.TemporaryDirectory(prefix="orb-test-") as temporary:
     git("add", ".")
     git("commit", "-qm", "base")
     git("remote", "add", "origin", str(repo))
+    # The fixture remote stands in for the platform's server, so the simulated ownership mismatch is the clone's only.
+    git("config", "remote.origin.uploadpack", "env -u GIT_TEST_ASSUME_DIFFERENT_OWNER git-upload-pack")
     pr = dict(CIRCLE_PULL_REQUEST="https://example.com/acme/pull/1")
     for variables in ({}, pr):
         run(variables)
@@ -173,6 +175,17 @@ with tempfile.TemporaryDirectory(prefix="orb-test-") as temporary:
     matcher = next(f["evidence"]["matcher"] for f in result["findings"] if f["rule_id"] == "SCN-101")
     assert "<redacted:" in matcher, "redaction fixture ineffective"
     print("ok: weakening fixture exit 1; hook SCN-701 and SCN-710 JUnit failures; reports redacted")
+    # The image runs as a non-root user and the checkout may own the clone; git's own switch reproduces that
+    # mismatch. Without the script's trust line git refuses the clone and no report exists.
+    other_owner = dict(pr, GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
+    run(other_owner, want=1)
+    assert {"SCN-701", "SCN-710"} <= failing()
+    untrusted = work / "untrusted.sh"
+    untrusted.write_text("".join(line for line in code.splitlines(True) if "safe.directory" not in line))
+    assert untrusted.read_text() != code, "trust line absent"
+    run(other_owner, want=2, path=untrusted)
+    assert not (repo / "secruna-reports/tests/scan.xml").exists()
+    print("ok: a clone owned by another user is scanned; without the trust line it exits 2 without reports")
     # path is a scan root below the repository; the watched paths stay repository-root relative.
     run(dict(pr, SECRUNA_PATH="docs"), want=1)
     assert "SCN-710" in failing() and "SCN-701" not in failing()
@@ -222,7 +235,13 @@ with tempfile.TemporaryDirectory(prefix="orb-test-") as temporary:
     # On a branch the same head config really does suppress the hook.
     run(want=0)
     assert "SCN-701" in {f["finding"]["rule_id"] for f in reports()[1]["suppressed"]}
-    for branch in ("", "-bad", "missing", "a" * 4097):
+    # An empty CIRCLE_PULL_REQUEST still selects the protected scan, never the plain one.
+    run(dict(CIRCLE_PULL_REQUEST=""), want=1)
+    assert {"SCN-701", "SCN-710"} <= failing()
+    git("checkout", "-q", "--orphan", "unrelated")
+    git("commit", "-qm", "unrelated")
+    git("checkout", "-q", "change")
+    for branch in ("", "-bad", "missing", "unrelated", "a" * 4097):
         p = run(dict(pr, SECRUNA_BASE_BRANCH=branch), want=2)
         if not branch:
             assert "CircleCI: base-branch is required for pull requests" in p.stderr
@@ -252,6 +271,40 @@ with tempfile.TemporaryDirectory(prefix="orb-test-") as temporary:
     run(dict(pr, **bl), want=1)
     assert {"SCN-701", "SCN-710"} <= failing()
     print("ok: baseline applies on a branch, from the base copy in a PR, and a head-only baseline is ignored")
+
+    # The target branch moves on after the fork: the merge base decides, not the tip of the branch.
+    git("checkout", "-q", "-b", "moved", "main")
+    git("checkout", "-q", "-b", "forked")
+    (repo / "docs/README.md").write_text("# acme change\n")
+    git("commit", "-qam", "fork")
+    git("checkout", "-q", "moved")
+    (repo / ".secruna").mkdir(exist_ok=True)
+    (repo / ".secruna/scan.yaml").write_text((FIXTURES / "weakening/dot-secruna/scan.yaml").read_text())
+    git("add", ".")
+    git("commit", "-qm", "advance")
+    git("checkout", "-q", "forked")
+    run(dict(pr, SECRUNA_BASE_BRANCH="moved"))
+    assert not failing()
+    print("ok: a target branch that moved on after the fork is compared at the merge base")
+
+    # Every documented switch, separator, format and threshold reaches the scanner.
+    git("checkout", "-q", "change")
+    for args in ("--strict", "--deterministic", "--no-color", "--verbose", "--quiet", "--experimental",
+                 " --strict\t--quiet\n--no-color "):
+        run(dict(pr, SECRUNA_ARGS=args), want=1)
+        assert {"SCN-701", "SCN-710"} <= failing()
+    run(dict(pr, SECRUNA_FORMAT="codequality json"), want=1)
+    assert {p.name for p in (repo / "secruna-reports").iterdir()} == {"tests", "scan.codequality", "scan.json"}
+    issues = json.loads((repo / "secruna-reports/scan.codequality").read_text())
+    assert {"SCN-701", "SCN-710"} <= {issue["check_name"] for issue in issues}
+    severities = {f["severity"] for f in json.loads((repo / "secruna-reports/scan.json").read_text())["findings"]}
+    assert "high" in severities or "critical" in severities
+    for level in ("critical", "high", "medium", "low", "none"):
+        ranks = ("critical", "high", "medium", "low", "none")
+        reached = level != "none" and bool(severities & set(ranks[:ranks.index(level) + 1]))
+        run(dict(pr, SECRUNA_FAIL_ON=level), want=int(reached))
+    git("checkout", "-q", "baselined")
+    print("ok: every documented switch, the codequality format and every fail-on level")
 
     # Keep the injection destination inside the test directory as well as the literal /tmp target.
     sentinel = work / "pwned"

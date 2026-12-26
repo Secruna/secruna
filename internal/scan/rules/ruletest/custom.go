@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +37,9 @@ func VerifyCustom(ctx context.Context, set []*rules.Rule, c Case, work string) (
 			err = fmt.Errorf("ruletest: %s/%s: %w", c.Rule.ID, c.Test.Case, err)
 		}
 	}()
+	if err := refuseLinks(c.Dir); err != nil {
+		return err
+	}
 	cfg, err := readCaseConfig(c.Dir)
 	if err != nil {
 		return err
@@ -92,4 +97,20 @@ func VerifyCustom(ctx context.Context, set []*rules.Rule, c Case, work string) (
 	}
 	sortFindings(got)
 	return compare(c, want, got)
+}
+
+// refuseLinks refuses a case of the scanned repository whose <id>.tests
+// directory, case directory or case file is a symbolic link, so that the
+// case is read only under its rules directory. materialise refuses a linked
+// tree and a link inside one.
+func refuseLinks(dir string) error {
+	for _, p := range []string{
+		filepath.Dir(dir), dir, filepath.Join(dir, "case.yaml"),
+		filepath.Join(dir, "expected.json"), filepath.Join(dir, "tree.git-index.yaml"),
+	} {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link", filepath.Base(p))
+		}
+	}
+	return nil
 }

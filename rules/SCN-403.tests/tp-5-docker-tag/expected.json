@@ -1,1 +1,1 @@
-[{"rule_id":"SCN-403","severity":"medium","confidence":"low","location":{"path":".github/workflows/copilot-setup-steps.yml"},"evidence":{"category":"unpinned-action","unpinned_actions":{"path":"alpine:3","ref_kind":"docker"}}}]
+[{"rule_id":"SCN-403","severity":"medium","confidence":"low","location":{"path":".github/workflows/copilot-setup-steps.yml"},"evidence":{"category":"unpinned-action","unpinned_actions":[{"owner":null,"repo":null,"path":"alpine:3","ref":null,"ref_kind":"docker"}]}}]

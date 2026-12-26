@@ -44,26 +44,11 @@ func SaveDevice(ctx context.Context, home string, d Device) error {
 	if err != nil {
 		return errors.New("controlclient: state root unavailable")
 	}
-	defer func() { _ = root.Close() }()
-	if err = root.Chmod("control", 0o700); err != nil {
+	err = root.Chmod("control", 0o700)
+	_ = root.Close()
+	if err != nil {
 		return errors.New("controlclient: control permissions unavailable")
 	}
-	f, err := root.OpenFile("control/device.json.tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return errors.New("controlclient: device write unavailable")
-	}
-	defer func() { _ = root.Remove("control/device.json.tmp") }()
-	_, e1 := f.Write(raw)
-	e2 := f.Sync()
-	e3 := f.Close()
-	if e1 != nil || e2 != nil || e3 != nil {
-		return errors.New("controlclient: device write failed")
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if root.Rename("control/device.json.tmp", "control/device.json") != nil {
-		return errors.New("controlclient: device replacement failed")
-	}
-	return nil
+	// The temporary name is random: a file that a crash left behind does not block the next change.
+	return writeFile(ctx, home, "control/device.json", raw)
 }

@@ -646,6 +646,36 @@ func TestPipelineInjectedEnvironment(t *testing.T) {
 	}
 }
 
+// TestPipelineProcessSource: a process look-up that fails keeps the interactive mode, and the
+// call is decided and recorded with a source that the action and event schemas accept. A source
+// outside them would turn the call into input_invalid and leave no record.
+func TestPipelineProcessSource(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failOn       int
+		mode, source string
+	}{
+		{"failed look-up", hookParent, "interactive", "default"},
+		{"print mode", 0, "unattended", "client_process"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := pipelineHome(t)
+			raw := `{"session_id":"acme","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-1"}`
+			got := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, strings.NewReader(raw), pipelineInputs{
+				env: func(string) string { return "" }, version: "0.0.0-test",
+				now:       func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+				newID:     func() string { return "evt_00000000000000000000000001" },
+				parentPID: hookParent,
+				processes: &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"claude", "-p"}}}, failOn: tc.failOn},
+			})
+			recs := pipelineRecords(t, home)
+			if got.kind != "" || got.code != 0 || len(recs) != 1 || recs[0]["session_mode"] != tc.mode || recs[0]["session_mode_source"] != tc.source {
+				t.Fatalf("answer %+v, records %v; want one record with session_mode=%s session_mode_source=%s", got, recs, tc.mode, tc.source)
+			}
+		})
+	}
+}
+
 // Only filesystem context is remapped when the corpus is replayed.
 // RawMessage preserves tool_input values, commands and identifiers without decoding them.
 func nativePipelinePayload(t *testing.T, raw []byte) []byte {

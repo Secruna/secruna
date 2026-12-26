@@ -5,10 +5,16 @@ package controlclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/secruna/secruna/pkg/sign"
 )
@@ -71,4 +77,95 @@ func TestFetchKeySet(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFetchKeySetTLS runs FetchKeySet against a real TLS server on the loopback interface: a trusted certificate
+// gives the text, an untrusted one an error before any request; a redirect of the server is not followed, and an
+// answer that stops in the middle ends with the context. No case is retried.
+func TestFetchKeySetTLS(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		trusted bool
+		serve   func(w http.ResponseWriter, r *http.Request, cancel context.CancelFunc)
+		want    string
+		calls   int32
+	}{
+		{"answer", true, func(w http.ResponseWriter, _ *http.Request, _ context.CancelFunc) {
+			_, _ = io.WriteString(w, `{"keys":[]}`)
+		}, `{"keys":[]}`, 1},
+		{"untrusted certificate", false, func(w http.ResponseWriter, _ *http.Request, _ context.CancelFunc) {
+			_, _ = io.WriteString(w, `{"keys":[]}`)
+		}, "", 0},
+		{"redirect", true, func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+			http.Redirect(w, r, "/keys", http.StatusFound)
+		}, "", 1},
+		{"stalled body", true, func(w http.ResponseWriter, r *http.Request, cancel context.CancelFunc) {
+			_, _ = io.WriteString(w, `{"keys"`)
+			_ = http.NewResponseController(w).Flush()
+
+			cancel()
+			<-r.Context().Done()
+		}, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var calls atomic.Int32
+
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+
+				if r.Method != http.MethodGet || r.URL.Path != KeySetPath || r.Header.Get("Authorization") != "" {
+					t.Errorf("request %s %s, authorization %q", r.Method, r.URL, r.Header.Get("Authorization"))
+				}
+
+				tc.serve(w, r, cancel)
+			}))
+			server.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError) // the refused handshake
+			server.StartTLS()
+			t.Cleanup(server.Close)
+
+			transport := &http.Transport{}
+			if tc.trusted {
+				transport = server.Client().Transport.(*http.Transport)
+			}
+
+			got, err := FetchKeySet(ctx, transport, server.URL)
+			if string(got) != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("got %q, error %v; want %q", got, err, tc.want)
+			}
+
+			if calls.Load() != tc.calls {
+				t.Errorf("%d requests, want %d", calls.Load(), tc.calls)
+			}
+		})
+	}
+}
+
+// TestFetchKeySetTimeout: a host that never answers ends the download after 15 seconds of the test's fake clock.
+func TestFetchKeySetTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+
+		_, err := FetchKeySet(t.Context(), silentTransport{}, "https://control.example.com")
+		if took := time.Since(start); err == nil || took != 15*time.Second {
+			t.Errorf("error %v after %s, want an error after 15s", err, took)
+		}
+	})
+}
+
+// silentTransport never answers: it returns when the request is given up.
+type silentTransport struct{}
+
+func (silentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+
+	return nil, r.Context().Err()
 }

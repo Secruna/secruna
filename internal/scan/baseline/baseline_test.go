@@ -601,7 +601,8 @@ func TestUnitMapCollision(t *testing.T) {
 // FuzzRead: Read never panics, and every refusal is a *FileError with exit
 // code 2; an accepted file has no duplicate (unit, fingerprint). The other
 // readers of the package, of the lock and of a previous result, take the same
-// input.
+// input. The same bytes as a configuration file: Parse never panics and a
+// refusal is an *InvalidError without entries.
 func FuzzRead(f *testing.F) {
 	addLockSeeds(f)
 	addPreviousSeeds(f)
@@ -611,8 +612,17 @@ func FuzzRead(f *testing.F) {
 
 	f.Add([]byte(`{"schema":"secruna.baseline/v1","tool_version":"","rules_version":"","entries":[]}`))
 	f.Add([]byte("{"))
+	f.Add([]byte(head + "  - rule: SCN-501\n    path: \"a/*.json\"\n    reason: " + reason + "\n    expires: \"2027-01-31\"\n"))
+	f.Add([]byte(head + "  - &a [*a]\n"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		entries, err := baseline.Parse(data, repo)
+
+		var invalid *baseline.InvalidError
+		if err != nil && (!errors.As(err, &invalid) || entries != nil) {
+			t.Fatalf("Parse: %d entries, err = %v, want *baseline.InvalidError alone", len(entries), err)
+		}
+
 		checkLockInput(t, data)
 		checkPreviousInput(t, data)
 

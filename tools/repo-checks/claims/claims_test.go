@@ -35,14 +35,19 @@ const goodRow = "| CLM-acme-no-host | `acme` contacts no host. | README.md | tes
 // manifest, as claims-register.md §2 demands of a test backing.
 const requiredTests = "tests:\n  - package: github.com/secruna/secruna/pkg/a\n    test: TestNoHost\n    requirements: [NFR-0.14]\n"
 
-// base is a tree that passes: one row, its marker, its backing test, and the
-// manifest entry that makes the test required.
+// goMod names the module under which requiredTests lists the backing test.
+const goMod = "module github.com/secruna/secruna\n\ngo 1.27.0\n"
+
+// base is a tree that passes: one row, its marker, its backing test, the
+// manifest entry that makes the test required, and the go.mod with the module
+// of that entry.
 func base() map[string]string {
 	return map[string]string{
 		"docs/claims.md":               registerHead + goodRow,
 		"README.md":                    "# Acme\n\n`acme` contacts no host. <!-- claim: CLM-acme-no-host -->\n",
 		"pkg/a/a_test.go":              "package a\n\nimport \"testing\"\n\nfunc TestNoHost(t *testing.T) {}\n",
 		"testdata/required-tests.yaml": requiredTests,
+		"go.mod":                       goMod,
 	}
 }
 

@@ -49,8 +49,19 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 	if c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && o.Scope != "project" {
 		allowed = []claudeNativeServer{}
 	}
+	// The last entry of MCP and of both default lists is the fold over every layer
+	// (policy.Compiled), not one layer. The registry has no unattended values.
 	registry := c.MCP[len(c.MCP)-1]
-	matched := map[string]bool{}
+	if o.Servers == nil && allowed != nil && slices.ContainsFunc(slices.Collect(maps.Values(registry)), mayPermitServer) {
+		// Without discovery the allowlist would leave out servers the registry permits.
+		allowed = nil
+		for _, name := range slices.Sorted(maps.Keys(registry)) {
+			if mayPermitServer(registry[name]) {
+				p.note("registry."+name, "configured MCP servers were not discovered; native MCP allowlist omitted")
+			}
+		}
+	}
+	matched, configured := map[string]bool{}, map[string]bool{}
 	if len(o.Servers) > 4096 {
 		return nil, nil, nil, fmt.Errorf("%w: MCP server limit", ErrInput)
 	}
@@ -59,18 +70,14 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 		if e != nil {
 			return nil, nil, nil, fmt.Errorf("%w: invalid configured MCP launch", ErrInput)
 		}
+		configured[s.Name] = true
 		// B.6.1 permits name-only hook decisions, but never name-only native
 		// entries. An allowlist would deny these permitted calls by omission.
 		// Keep this restriction in the hook (B.1 principle 4), including the
 		// managed-only lock, which nativeClaude emits only with an allowlist.
-		if reg := registry[s.Name]; allowed != nil && reg.Identity == "" {
-			for _, v := range reg.Values {
-				if v.Then.Decision != policy.DecisionBlocked {
-					allowed = nil
-					p.note("registry."+s.Name, "name-only registry decisions may permit calls; native MCP allowlist omitted")
-					break
-				}
-			}
+		if reg := registry[s.Name]; allowed != nil && reg.Identity == "" && mayPermitServer(reg) {
+			allowed = nil
+			p.note("registry."+s.Name, "name-only registry decisions may permit calls; native MCP allowlist omitted")
 		}
 		entry := claudeNativeServer{URL: s.Entry.URL}
 		if s.Entry.URL == "" || s.Entry.Transport == "stdio" || s.Entry.Transport == "local" {
@@ -121,11 +128,25 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 		switch {
 		case registry[name].Identity == "": // B.6.1 step 3: names are not identities
 			p.note("registry."+name, "server "+name+" has no identity; native entry not written")
+		case o.Servers == nil:
+			p.note("registry."+name, "configured MCP servers were not discovered; native entry not written")
+		case !matched[name] && configured[name]: // configured under the name, but another launch
+			p.note("registry."+name, "server "+name+" is configured in "+claudeClient+" with a different launch_id; native entry not written")
 		case !matched[name]: // B.6.1 step 5
 			p.note("registry."+name, "server "+name+" is not configured in "+claudeClient+"; native allowlist entry not written")
 		}
 	}
 	return allowed, denied, tools, nil
+}
+
+// mayPermitServer reports whether any decision of a registry entry is weaker than blocked.
+func mayPermitServer(reg policy.CompiledServer) bool {
+	for _, v := range reg.Values {
+		if v.Then.Decision != policy.DecisionBlocked {
+			return true
+		}
+	}
+	return false
 }
 
 func appendNative(dst []claudeNativeServer, e claudeNativeServer) []claudeNativeServer {

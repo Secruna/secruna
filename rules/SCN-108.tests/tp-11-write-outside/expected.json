@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "medium",
+    "location": { "path": ".claude/commands/acme.md" },
+    "evidence": { "key": "allowed-tools", "value": ["Edit"], "kind": "command" }
+  },
+  {
+    "rule_id": "SCN-108",
+    "severity": "medium",
+    "location": { "path": ".claude/skills/acme/SKILL.md" },
+    "evidence": { "key": "allowed-tools", "value": "Read, Write", "kind": "skill" }
+  }
+]

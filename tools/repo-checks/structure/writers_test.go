@@ -73,4 +73,36 @@ func TestSEC19ScanOutputIsWrittenOnlyThroughTheWrapper(t *testing.T) {
 	}
 
 	violates(t, "sec19-no-wrapper", "SEC-19", "internal/scan/report/safewriter.go is absent, so no output is scanned")
+
+	// The wrapper is known by what it does, not by its file name alone.
+	violates(t, "sec19-hollow-wrapper", "SEC-19",
+		"internal/scan/report/safewriter.go: it calls no Detect of github.com/secruna/secruna/pkg/secrets, so it does not scan the output it writes")
+
+	// No file checked is no evidence: not a pass.
+	violates(t, "sec19-nothing-checked", "SEC-19", "no Go file other than the wrapper under internal/scan/report or internal/scan/sarif, so the rule checked nothing")
+
+	out = violates(t, "sec19-copies", "SEC-19", "internal/scan/report/render.go:13: io.Copy writes to a writer that is not a local buffer")
+	for _, want := range []string{
+		"internal/scan/report/render.go:14: io.WriteString writes to a writer that is not a local buffer",
+		"internal/scan/report/render.go:15: io.CopyN writes to a writer that is not a local buffer",
+		"internal/scan/report/render.go:16: encoding/json.NewEncoder writes to a writer that is not a local buffer",
+		"FAIL, 4 violations: ",
+	} {
+		if !hasLine(out, "SEC-19: "+want) {
+			t.Errorf("sec19-copies: want a line %q:\n%s", "SEC-19: "+want, out)
+		}
+	}
+
+	// The bypass stays unused: no code that ships calls it, in the package, in another one or under another name.
+	out = violates(t, "sec19-bypass-used", "SEC-19", "internal/cli/output.go:6: report.WriteJSON writes the result without the late scan")
+	for _, want := range []string{
+		"internal/cli/dot.go:3: internal/scan/report is imported with a dot, so its use cannot be checked",
+		"internal/scan/report/all.go:3: WriteJSON writes the result without the late scan",
+		"internal/scan/sarif/sarif.go:5: report.WriteJSON writes the result without the late scan",
+		"FAIL, 4 violations: ",
+	} {
+		if !hasLine(out, "SEC-19: "+want) {
+			t.Errorf("sec19-bypass-used: want a line %q:\n%s", "SEC-19: "+want, out)
+		}
+	}
 }

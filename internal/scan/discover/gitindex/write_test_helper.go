@@ -46,14 +46,16 @@ type Files struct {
 
 // ParseSpec parses the YAML subset that tree.git-index.yaml uses: top-level
 // scalar keys version and object_format, and the lists tracked and
-// sparse_dirs (block items "- x" or a flow list "[a, b]"). Comments and plain,
-// single- or double-quoted scalars are accepted; anything else is an error.
+// sparse_dirs (block items "- x" or a flow list "[a, b]"). Comment lines and
+// plain, single- or double-quoted scalars are accepted; anything else,
+// including a comment after a value, an escape or a repeated key, is an error.
 func ParseSpec(data []byte) (Spec, error) {
 	if len(data) > maxSpecBytes {
 		return Spec{}, errors.New("gitindex: tree.git-index.yaml larger than 1 MiB")
 	}
 	var spec Spec
 	var list *[]string
+	seen := map[string]bool{}
 	for n, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimRight(raw, " \t\r")
 		trimmed := strings.TrimSpace(line)
@@ -61,16 +63,21 @@ func ParseSpec(data []byte) (Spec, error) {
 			continue
 		}
 		if item, ok := strings.CutPrefix(trimmed, "- "); ok && line != trimmed {
-			if list == nil || unquote(item) == "" {
+			path, ok := scalar(strings.TrimSpace(item))
+			if list == nil || !ok {
 				return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: unexpected list item", n+1)
 			}
-			*list = append(*list, unquote(item))
+			*list = append(*list, path)
 			continue
 		}
 		key, value, ok := strings.Cut(trimmed, ":")
 		if !ok || line != trimmed {
 			return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: want key: value", n+1)
 		}
+		if seen[key] {
+			return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: repeated key", n+1)
+		}
+		seen[key] = true
 		value = strings.TrimSpace(value)
 		list = nil
 		switch key {
@@ -83,18 +90,29 @@ func ParseSpec(data []byte) (Spec, error) {
 			case value == "":
 				list = target
 			case strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]"):
-				for item := range strings.SplitSeq(value[1:len(value)-1], ",") {
-					if item = unquote(strings.TrimSpace(item)); item != "" {
-						*target = append(*target, item)
+				items := strings.TrimSpace(value[1 : len(value)-1])
+				if items == "" {
+					continue
+				}
+				for item := range strings.SplitSeq(items, ",") {
+					path, ok := scalar(strings.TrimSpace(item))
+					if !ok {
+						return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: unexpected list item", n+1)
 					}
+					*target = append(*target, path)
 				}
 			default:
 				return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: %s must be a list", n+1, key)
 			}
 		case "object_format":
-			spec.ObjectFormat = ObjectFormat(unquote(value))
+			format, ok := scalar(value)
+			if !ok {
+				return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: object_format must be a scalar", n+1)
+			}
+			spec.ObjectFormat = ObjectFormat(format)
 		case "version":
-			v, err := strconv.ParseUint(unquote(value), 10, 32)
+			text, _ := scalar(value) // "" is not a number either
+			v, err := strconv.ParseUint(text, 10, 32)
 			if err != nil {
 				return Spec{}, fmt.Errorf("gitindex: tree.git-index.yaml line %d: version: %w", n+1, err)
 			}
@@ -109,11 +127,20 @@ func ParseSpec(data []byte) (Spec, error) {
 	return spec, nil
 }
 
-func unquote(s string) string {
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		return s[1 : len(s)-1]
+// scalar returns the value of a non-empty plain or quoted YAML scalar, and
+// false for syntax that ParseSpec does not read.
+func scalar(s string) (string, bool) {
+	if s == "" {
+		return "", false
 	}
-	return s
+	if s[0] == '"' || s[0] == '\'' {
+		if len(s) < 3 || s[len(s)-1] != s[0] {
+			return "", false
+		}
+		s = s[1 : len(s)-1]
+		return s, !strings.ContainsAny(s, "\"'\\")
+	}
+	return s, !strings.ContainsAny(s[:1], "[]{}&*!|>%@#`") && !strings.Contains(s, " #")
 }
 
 // normalised fills the defaults and validates the spec.
@@ -133,9 +160,12 @@ func (s Spec) normalised() (Spec, error) {
 		return Spec{}, errors.New("gitindex: sparse_dirs need version 3 or 4")
 	}
 	seen := map[string]bool{}
-	for _, p := range slices.Concat(s.Tracked, s.SparseDirs) {
-		if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) || seen[p] {
-			return Spec{}, errors.New("gitindex: paths must be unique, non-empty and relative")
+	for i, p := range slices.Concat(s.Tracked, s.SparseDirs) {
+		if i >= len(s.Tracked) {
+			p = strings.TrimSuffix(p, "/")
+		}
+		if !validPath(p) || strings.ContainsRune(p, 0) || seen[p] {
+			return Spec{}, errors.New("gitindex: paths must be unique, relative and without empty, . or .. components")
 		}
 		seen[p] = true
 	}

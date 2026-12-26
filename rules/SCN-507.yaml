@@ -38,6 +38,7 @@ tests:
   - { case: tp-1-project, kind: true_positive, description: Project launch overrides user launch }
   - { case: tp-2-cursor, kind: true_positive, description: Cursor project launch overrides user launch }
   - { case: tp-3-local, kind: true_positive, description: Local entry overrides user without exposing URL host }
+  - { case: tp-4-codex, kind: true_positive, description: Codex project launch overrides user launch }
   - { case: tn-1-identical, kind: true_negative, description: Identical definitions }
   - { case: tn-2-clients, kind: true_negative, description: Different clients }
   - { case: tn-3-project-isolation, kind: true_negative, description: Unrelated local project entries }

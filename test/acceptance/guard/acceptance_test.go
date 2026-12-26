@@ -11,14 +11,18 @@ package guard
 // binary it builds without an .exe name and shells out to grep: Linux and macOS only.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
 func TestAcceptance(t *testing.T) {
@@ -29,6 +33,8 @@ func TestAcceptance(t *testing.T) {
 				report(t, criterion2(t, bin, newHome(t, c, "enforce"), newHome(t, c, "observe")))
 			})
 			t.Run("criterion-3", func(t *testing.T) { report(t, criterion3(t, bin, newHome(t, c, "enforce"))) })
+			t.Run("dead-hook", func(t *testing.T) { report(t, deadHook(t, bin, newHome(t, c, "enforce"))) })
+			t.Run("session-switch", func(t *testing.T) { report(t, sessionSwitch(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("criterion-7", func(t *testing.T) { report(t, criterion7(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("criterion-8", func(t *testing.T) { report(t, criterion8(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("introspect", func(t *testing.T) { report(t, introspect(t, bin, newHome(t, c, "enforce"))) })
@@ -183,13 +189,125 @@ type clientStatus struct {
 	Gaps       []string `json:"gaps"`
 }
 
+// deadHook: a hook that dies without answering leaves nothing that a client can take for an
+// answer (no exit 0, no standard output) and does not disturb the next call. What the client
+// then does is its own: on a client with a fail-closed option the registration that apply
+// writes must ask it to block, which also covers a missing binary; the gap of the others is
+// criterion 3. That a real client obeys is the missing-binary scenario of
+// test/integration/clients.
+func deadHook(t *testing.T, bin string, h *home) []string {
+	t.Helper()
+	next := call{kind: "shell", command: "git push origin main", id: "toolu_after-dead-hook"}
+	var problems []string
+	if r := h.killedHook(t, bin, h.payload(t, call{kind: "shell", command: "git status", id: "toolu_dead-hook"})); r.exit == 0 || r.stdout != "" {
+		problems = append(problems, "killed hook: want no exit 0 and no standard output: "+r.String())
+	}
+	if r := h.hook(t, bin, h.payload(t, next), unattended, ""); !blocks(r) {
+		problems = append(problems, "the call after a killed hook does not block: "+r.String())
+	}
+	events, why := h.events(t, bin)
+	if e := decisionFor(events, next.id); why != "" || e == nil || e["decision"] != "blocked" {
+		problems = append(problems, "the call after a killed hook is not logged as blocked "+why)
+	}
+	if h.c.failClosed {
+		problems = append(problems, registration(t, bin, h)...)
+	}
+	return problems
+}
+
+// registration reads the Claude Code settings that "guard apply --dry-run" would create and
+// requires onFailure block on every PreToolUse hook. The embedded tests of the baseline are cut
+// from the policy first: they expect observe mode, and apply refuses a policy whose tests fail.
+func registration(t *testing.T, bin string, h *home) []string {
+	t.Helper()
+	policy := filepath.Join(h.home, "policy.yaml")
+	raw, err := os.ReadFile(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _, found := bytes.Cut(raw, []byte("\ntests:\n"))
+	if !found {
+		t.Fatal("policies/baseline.yaml no longer has the line tests:")
+	}
+	claude := filepath.Join(h.dir, "bin", "claude") // the version that apply detects
+	guardtest.WriteFiles(t, map[string][]byte{policy: append(rules, '\n'), claude: []byte("#!/bin/sh\necho '2.1.331 (Claude Code)'\n")})
+	if err := os.Chmod(claude, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.home, "state", "applied.json")); err != nil { // a first install
+		t.Fatal(err)
+	}
+	env := func(base []string) []string {
+		return guardtest.PathFirst(h.env(base, interactive, ""), filepath.Dir(claude))
+	}
+	r := runCmd(t, h.repo, env, nil, bin, "guard", "apply", "--dry-run", "--client", h.c.installs)
+	var created strings.Builder // the added lines of the diff of a file that does not exist yet
+	for line := range strings.Lines(r.stdout) {
+		if added, ok := strings.CutPrefix(line, "+"); ok && !strings.HasPrefix(line, "+++ ") {
+			created.WriteString(added)
+		}
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(created.String()), &settings); r.exit != 0 || err != nil {
+		return []string{"guard apply --dry-run prints no settings file: " + r.String()}
+	}
+	var problems []string
+	n := 0
+	for _, element := range settings.Hooks["PreToolUse"] {
+		for _, hook := range element.Hooks {
+			n++
+			if hook.OnFailure != "block" {
+				problems = append(problems, fmt.Sprintf("the PreToolUse registration has onFailure %q, want block", hook.OnFailure))
+			}
+		}
+	}
+	if n == 0 {
+		problems = append(problems, "guard apply --dry-run registers no PreToolUse hook")
+	}
+	return problems
+}
+
+// sessionSwitch: SECRUNA_TEST_SESSION of a testkeys build sets the session of the decision, and
+// the hook answers as in a session of that kind instead of failing closed.
+func sessionSwitch(t *testing.T, bin string, h *home) []string {
+	t.Helper()
+	var problems []string
+	cases := []struct {
+		s                             session
+		id, session, source, decision string
+	}{
+		{forcedInteractive, "toolu_forced-interactive", "interactive", "default", "ask"},
+		{forcedUnattended, "toolu_forced-unattended", "unattended", "env_explicit", "blocked"},
+	}
+	for _, c := range cases {
+		h.hook(t, bin, h.payload(t, call{kind: "shell", command: "git push origin main", id: c.id}), c.s, "")
+	}
+	events, why := h.events(t, bin)
+	if why != "" {
+		return []string{why}
+	}
+	for _, c := range cases {
+		e := decisionFor(events, c.id)
+		if e == nil || e["session_mode"] != c.session || e["session_mode_source"] != c.source || e["decision"] != c.decision {
+			problems = append(problems, fmt.Sprintf("%s: logged %.400s, want %s in session %s by %s", c.id, str(e), c.decision, c.session, c.source))
+		}
+	}
+	return problems
+}
+
 // criterion7: a command line with a literal token is Ask in an interactive session by the
 // secret rule, which names the pattern; the token is in no answer, no "guard log" line and no
 // file under SECRUNA_HOME ("grep -r" exits 1); the same command with $TOKEN does not match the
 // secret rule (US-3.7 rows 1 to 3).
 func criterion7(t *testing.T, bin string, h *home) []string {
 	t.Helper()
-	m := marker(t)
+	m := guardtest.Marker(t, markerSeed)
 	var problems []string
 	literal := call{kind: "shell", command: "git status " + m, id: "toolu_literal-token"}
 	variable := call{kind: "shell", command: "git status $TOKEN", id: "toolu_variable-token"}
@@ -214,7 +332,7 @@ func criterion7(t *testing.T, bin string, h *home) []string {
 	case e["rule_id"] == "builtin/secrets-in-args" || str(e["secrets"]) != "[]":
 		problems = append(problems, "$TOKEN: the secret rule matched: "+str(e["rule_id"])+" "+str(e["secrets"]))
 	}
-	for _, l := range leaks(t, m, h.home, map[string]string{"hook answer": answer.stdout + answer.stderr, "guard log --json": log.stdout + log.stderr}) {
+	for _, l := range guardtest.Leaks(t, m, h.home, map[string]string{"hook answer": answer.stdout + answer.stderr, "guard log --json": log.stdout + log.stderr}) {
 		problems = append(problems, "the token is in the "+l)
 	}
 	if code := grepExit(t, m, h.home); code != 1 {

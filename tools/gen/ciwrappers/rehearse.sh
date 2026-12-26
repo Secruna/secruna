@@ -22,7 +22,7 @@ cp "$release/checksums.txt" "$scratch/checksums.txt"
 jq -n --arg version "${tag#v}" --arg image "$image" '{version: $version, image: $image}' > "$scratch/ciwrappers.json"
 bin/cosign generate-key-pair --output-key-prefix "$scratch/cosign"
 for payload in checksums.txt ciwrappers.json; do
-  bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false \
+  bin/cosign sign-blob --yes --key "$SNAPSHOT_SIGNING_KEY" --tlog-upload=false --use-signing-config=false --new-bundle-format=false \
     --output-signature "$scratch/$payload.sig" "$scratch/$payload"
 done
 tools/go run ./tools/gen/ciwrappers --dry-run --release "$scratch" --tag "$tag" --out "$out" \

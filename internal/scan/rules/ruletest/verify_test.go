@@ -4,6 +4,8 @@
 package ruletest
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,6 +322,33 @@ func TestAlignBuilt(t *testing.T) {
 		err := alignBuilt(tc.built, groups)
 		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: alignBuilt = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestSubsetAbsent: "$absent" of an expected object names members that the
+// finding must not have; a member that is present, even as null, fails, and
+// so does a malformed list, which would otherwise assert nothing.
+func TestSubsetAbsent(t *testing.T) {
+	t.Parallel()
+	const got = `{"rule_id":"SCN-501","git_tracked":null,"location":{"path":".mcp.json"}}`
+	for _, tc := range []struct{ name, want, err string }{
+		{"absent", `{"$absent":["suppressed"],"rule_id":"SCN-501"}`, ""},
+		{"absent nested", `{"location":{"path":".mcp.json","$absent":["key","key_format"]}}`, ""},
+		{"present", `{"$absent":["rule_id"]}`, "f.rule_id: present, want absent"},
+		{"present as null", `{"$absent":["git_tracked"]}`, "f.git_tracked: present, want absent"},
+		{"present nested", `{"location":{"$absent":["key","path"]}}`, "f.location.path: present, want absent"},
+		{"not a list", `{"$absent":"key"}`, "f.$absent"},
+		{"empty list", `{"$absent":[]}`, "f.$absent"},
+		{"not a name", `{"$absent":[1]}`, "f.$absent"},
+	} {
+		var w, g any
+		if err := errors.Join(json.Unmarshal([]byte(tc.want), &w), json.Unmarshal([]byte(got), &g)); err != nil {
+			t.Fatal(err)
+		}
+		err := subset(w, g, "f")
+		if (tc.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: subset = %v, want %q", tc.name, err, tc.err)
 		}
 	}
 }

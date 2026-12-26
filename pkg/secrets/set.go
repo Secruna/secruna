@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrInvalidSet is the error of NewSet for a configuration it refuses. No
-// error repeats a regular expression, an allow entry or a pattern name that
-// failed validation.
+// error repeats a regular expression, an allow entry or a name that failed
+// validation. The valid name of a refused custom pattern is given, so that its
+// author finds it.
 var ErrInvalidSet = errors.New("invalid secret pattern set")
 
 // Limits of a custom-pattern configuration (S2).
@@ -28,7 +30,8 @@ const (
 type Custom struct {
 	// Name becomes the pattern name custom:<Name>; 1 to 64 of A-Z a-z 0-9 _ . -.
 	Name string
-	// Regex is an RE2 expression. Without a group s it is wrapped as (?P<s>…).
+	// Regex is an RE2 expression. Without a group s it is wrapped as (?P<s>…);
+	// a \Q in it then needs its \E.
 	Regex string
 	// MinLength is the minimum length of the span; 0 for none.
 	MinLength int
@@ -119,7 +122,11 @@ func customPattern(c Custom, ps []Pattern) (Pattern, error) {
 	expr := c.Regex
 	switch n := slices.Index(re.SubexpNames(), "s"); {
 	case n < 0:
+		// The checks below run on the wrapped expression, the one that scans.
 		expr = "(?P<s>" + c.Regex + ")"
+		if re, err = regexp.Compile(expr); err != nil {
+			return Pattern{}, fmt.Errorf("%s: does not compile inside the group s; close \\Q with \\E", id)
+		}
 	case slices.Index(re.SubexpNames()[n+1:], "s") >= 0:
 		return Pattern{}, fmt.Errorf("%s: more than one group s", id)
 	}
@@ -185,7 +192,10 @@ func collectAssignments(t *table, err error, value, keyName string, keep func(sp
 // assignmentSpans resumes at the secret's start so its text can also serve
 // as context for a later assignment. Filters still see the complete input;
 // even a rejected match may contain the next hint. Advancement is independent
-// of filter adjustments and always makes progress.
+// of filter adjustments and always makes progress. Inside a value whose
+// pattern has a tail, only the last tail bytes are searched again: a match
+// that starts earlier in the value ends where the value ends. A long run of
+// key names thus takes linear, not quadratic, time.
 func (t *table) assignmentSpans(text string, from int) []span {
 	var out []span
 	folded := foldLiteral(text)
@@ -222,11 +232,35 @@ func (t *table) assignmentSpans(text string, from int) []span {
 					break
 				}
 				next = start
+				if p.tail > 0 {
+					next = max(start, end-p.tail)
+				}
 			}
 			pos = max(pos+1, next)
 		}
 	}
 	return out
+}
+
+// assignmentTail returns how many bytes at the end of a value of p can hold the
+// key name and operator of an assignment whose own value lies past that end, or
+// 0 when no bound is known. It is known for the built-in expressions: their
+// value is a maximal run of one character class, so a later value either ends
+// with the run or starts after it, and then its key name, which holds no
+// operator, ends within the last bytes of the run. A hint without repetition
+// matches at most one character, of up to four bytes, per byte of the hint.
+func assignmentTail(p Pattern) int {
+	if p.Expr != passwordPairExpr && p.Expr != highEntropyExpr {
+		return 0
+	}
+	longest := 0
+	for _, h := range p.KeyHints {
+		if strings.ContainsAny(h, `*+{^=:.\`) {
+			return 0
+		}
+		longest = max(longest, len(h))
+	}
+	return utf8.UTFMax*longest + len(":=")
 }
 
 // guardVector is one built-in non-secret vector of the custom-pattern guard.

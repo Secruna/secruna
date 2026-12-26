@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/github"
 	"github.com/secruna/secruna/internal/scan/github/ghsim"
+	"github.com/secruna/secruna/internal/scan/rules"
 )
 
 // org300Budget is the target of NFR-2.1: organisation mode scans 300
@@ -23,22 +25,31 @@ import (
 const org300Budget = 15 * time.Minute
 
 // org300 is one run of organisation mode over a simulated organisation:
-// what the scan returned, the simulator's request log and the simulated
-// time the run took. No real time is measured: the clock is the
-// simulator's, moved by its latency and by the waits of the client.
+// what the scan returned, the simulator's request log, the simulated time
+// the run took (the clock is the simulator's, moved by its latency and by
+// the waits of the client) and, when a stopwatch was given, the real time
+// that the client and the scan stages took.
 type org300 struct {
 	res     github.Result
 	err     error
 	log     []ghsim.Entry
 	elapsed time.Duration
+	real    time.Duration
 }
+
+// stopwatch reads real time for a run; nil measures none. Only the benchmark
+// passes one: the unit tests read no real clock.
+type stopwatch func() time.Duration
 
 // runOrg300 scans bench-org-300 (ghsim.Bench300: 300 repositories, 150 ms
 // latency, 5,000 requests per hour, two injected secondary-limit answers)
 // with the settings request of every repository, the most requests a run
 // sends. Archived repositories and forks are included, so that all 300 are
 // scanned. mutate changes the simulator, wrap puts a handler in front of it.
-func runOrg300(ctx context.Context, mutate func(*ghsim.Config), wrap func(http.Handler) http.Handler) (org300, error) {
+// stages are the scan stages; nil is a stand-in that walks each tree. The
+// time inside the simulator is not real time of the run: its latency is on
+// the simulated clock.
+func runOrg300(ctx context.Context, mutate func(*ghsim.Config), wrap func(http.Handler) http.Handler, stages github.Pipeline, watch stopwatch) (org300, error) {
 	e := &env{clock: ghsim.NewClock(start()), files: catalogue()}
 
 	cfg := ghsim.Bench300(1, e.files, e.clock)
@@ -56,6 +67,17 @@ func runOrg300(ctx context.Context, mutate func(*ghsim.Config), wrap func(http.H
 		h = wrap(sim)
 	}
 
+	var answering time.Duration // requests are sent one after the other
+
+	if watch != nil {
+		next := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			from := watch()
+			next.ServeHTTP(w, r)
+			answering += watch() - from
+		})
+	}
+
 	e.sim, e.wire = sim, &wire{h: h}
 
 	c, err := github.New(e.config())
@@ -68,19 +90,32 @@ func runOrg300(ctx context.Context, mutate func(*ghsim.Config), wrap func(http.H
 		return org300{}, err
 	}
 
+	if stages == nil {
+		stages = (&pipe{w: w}).run
+	}
+
+	var from time.Duration
+	if watch != nil {
+		from = watch()
+	}
+
 	run := org300{}
 	run.res, run.err = c.Scan(ctx, github.Options{
 		Org: cfg.Org, Filter: github.Filter{IncludeArchived: true, IncludeForks: true}, Settings: true,
-		Pipeline: (&pipe{w: w}).run,
+		Pipeline: stages,
 	})
 	run.log, run.elapsed = sim.Log(), e.clock.Now().Sub(start())
+
+	if watch != nil {
+		run.real = watch() - from - answering
+	}
 
 	return run, nil
 }
 
 // check is the gate of bench-org-300. It returns what is wrong with a run
 // over repos repositories, nothing when the run holds: every repository was
-// scanned, the simulated time is within the budget, and no request was
+// scanned, simulated and real time together are within the budget, and no request was
 // sent while x-ratelimit-remaining was 0 or without a token. A run that did
 // not finish, or of which nothing is known, never holds.
 func (r org300) check(repos int, budget time.Duration) []string {
@@ -103,8 +138,8 @@ func (r org300) check(repos int, budget time.Duration) []string {
 		bad = append(bad, "the run sent no request or took no simulated time: nothing was measured")
 	}
 
-	if r.elapsed > budget {
-		bad = append(bad, fmt.Sprintf("simulated total time %s is above the budget of %s", r.elapsed, budget))
+	if r.elapsed+r.real > budget {
+		bad = append(bad, fmt.Sprintf("simulated total time %s and real time %s: the sum is above the budget of %s", r.elapsed, r.real, budget))
 	}
 
 	for _, l := range r.log {
@@ -142,19 +177,28 @@ func exhausted(log []ghsim.Entry) (n int) {
 }
 
 // BenchmarkOrg300 is bench-org-300 (NFR-2.1): one iteration scans the 300
-// repositories of the simulated organisation and fails when the simulated
-// total time is above 15 minutes, when a request was sent while
-// x-ratelimit-remaining was 0, or when the run is not the fixture's: 300
-// repositories scanned, both injected secondary-limit answers met and
-// waited out, and at least the 150 ms latency per request on the clock. It
-// prints the simulated total time. The time of the scan stages is not part
-// of it: the stages are a stand-in that walks each tree.
+// repositories of the simulated organisation with the stages of the engine
+// and every built-in rule. It fails when the simulated total time plus the
+// real time of the client and the stages is above 15 minutes, when a request
+// was sent while x-ratelimit-remaining was 0, when the run used up the
+// primary limit, or when the run is not the fixture's: 300 repositories
+// scanned, both injected secondary-limit answers met and waited out, and at
+// least the 150 ms latency per request on the clock. It prints both times.
+// The run sends more requests than one batch per 25 files of the whole
+// organisation would need, because a blob batch never spans repositories.
 func BenchmarkOrg300(b *testing.B) {
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil {
+		b.Fatalf("rules: %v", err)
+	}
+
+	stages := engine.GitHubPipeline(engine.Options{Rules: all})
+
 	var run org300
 
 	for b.Loop() {
 		var err error
-		if run, err = runOrg300(b.Context(), nil, nil); err != nil {
+		if run, err = runOrg300(b.Context(), nil, nil, stages, b.Elapsed); err != nil {
 			b.Fatalf("bench-org-300: %v", err)
 		}
 
@@ -167,15 +211,20 @@ func BenchmarkOrg300(b *testing.B) {
 				n, len(run.log), run.elapsed, floor)
 		}
 
+		if n := exhausted(run.log); n != 0 || run.real <= 0 {
+			b.Errorf("bench-org-300: the primary limit was used up %d times (want never), real time %s (want it measured)", n, run.real)
+		}
+
 		if b.Failed() {
 			b.FailNow()
 		}
 	}
 
 	b.ReportMetric(run.elapsed.Seconds(), "simulated-s/op")
+	b.ReportMetric(run.real.Seconds(), "real-s/op")
 	b.ReportMetric(float64(len(run.log)), "requests/op")
-	b.Logf("bench-org-300: simulated total time %s for %d repositories (budget %s), %d requests, %d secondary-limit answers",
-		run.elapsed, len(run.res.Repos), org300Budget, len(run.log), refusals(run.log))
+	b.Logf("bench-org-300: simulated total time %s for %d repositories (budget %s), %d requests, %d secondary-limit answers; real time of client and scan stages %s",
+		run.elapsed, len(run.res.Repos), org300Budget, len(run.log), refusals(run.log), run.real.Round(time.Millisecond))
 }
 
 // small reduces the organisation to 30 small repositories without injected
@@ -194,7 +243,7 @@ func TestOrg300GateFailsAboveTheBudget(t *testing.T) {
 		latency time.Duration
 		over    bool
 	}{{150 * time.Millisecond, false}, {15 * time.Second, true}} {
-		run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.Latency = tc.latency }, nil)
+		run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.Latency = tc.latency }, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("run: %v", err)
 		}
@@ -210,6 +259,37 @@ func TestOrg300GateFailsAboveTheBudget(t *testing.T) {
 	}
 }
 
+// TestOrg300GateCountsRealTime is the negative control of the real time: a
+// run of 10 simulated minutes holds with 5 minutes of real time and fails
+// above that. The stopwatch of the second half advances one second per
+// reading; the time it counts inside the simulator is left out.
+func TestOrg300GateCountsRealTime(t *testing.T) {
+	t.Parallel()
+
+	run := org300{res: github.Result{Complete: true}, log: []ghsim.Entry{{TokenPresent: true, RemainingBefore: 1}}, elapsed: 10 * time.Minute, real: 5 * time.Minute}
+	if bad := run.check(0, org300Budget); len(bad) != 0 {
+		t.Errorf("10 and 5 minutes: the gate reported %q, want nothing", bad)
+	}
+
+	run.real += time.Second
+	if bad := run.check(0, org300Budget); len(bad) != 1 || !strings.Contains(bad[0], "is above the budget of 15m0s") {
+		t.Errorf("one second more: the gate reported %q, want only the budget", bad)
+	}
+
+	var ticks time.Duration
+
+	run, err := runOrg300(t.Context(), small, nil, nil, func() time.Duration { ticks += time.Second; return ticks })
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	// Two readings around the run and two around each answer: the second
+	// before each answer and the one before the end belong to the run.
+	if want := time.Duration(len(run.log)+1) * time.Second; len(run.log) == 0 || run.real != want {
+		t.Errorf("real time %s over %d requests, want %s", run.real, len(run.log), want)
+	}
+}
+
 // TestOrg300WaitsAtZeroRemaining makes the rate-limit half of the gate
 // bite: with a primary limit of 25 requests per hour the run uses up the
 // limit several times. No request leaves while x-ratelimit-remaining is 0,
@@ -218,7 +298,7 @@ func TestOrg300GateFailsAboveTheBudget(t *testing.T) {
 func TestOrg300WaitsAtZeroRemaining(t *testing.T) {
 	t.Parallel()
 
-	run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.PrimaryLimit = 25 }, nil)
+	run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.PrimaryLimit = 25 }, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -257,7 +337,7 @@ func blind(next http.Handler) http.Handler {
 func TestOrg300GateCatchesARequestAtZeroRemaining(t *testing.T) {
 	t.Parallel()
 
-	run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.PrimaryLimit = 25 }, blind)
+	run, err := runOrg300(t.Context(), func(c *ghsim.Config) { small(c); c.PrimaryLimit = 25 }, blind, nil, nil)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -280,7 +360,7 @@ func TestOrg300GateFailsClosed(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	run, err := runOrg300(ctx, small, nil)
+	run, err := runOrg300(ctx, small, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -390,7 +470,7 @@ func TestBenchWorkflowRunsOrg300(t *testing.T) {
 		t.Error("bench.yml: " + p)
 	}
 
-	for _, name := range []string{"TestOrg300GateFailsAboveTheBudget", "TestOrg300WaitsAtZeroRemaining", "TestOrg300GateCatchesARequestAtZeroRemaining", "TestOrg300GateFailsClosed"} {
+	for _, name := range []string{"TestOrg300GateFailsAboveTheBudget", "TestOrg300GateCountsRealTime", "TestOrg300WaitsAtZeroRemaining", "TestOrg300GateCatchesARequestAtZeroRemaining", "TestOrg300GateFailsClosed"} {
 		if !strings.Contains(string(raw), "grep -q -- '--- PASS: "+name+" ' \"$RUNNER_TEMP/org300-negctl.txt\"") {
 			t.Errorf("bench.yml does not require the negative control %s to have run and passed", name)
 		}

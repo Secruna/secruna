@@ -16,6 +16,8 @@ const claudeClient = "claude-code"
 // ClaudeOptions supplies resolved device paths and Scan results to the pure compiler.
 // BuiltinScopes contains the device's secrets, guard and guard-state globs, before
 // native path conversion. The caller computes guard from the installed protected set.
+// Servers is the discovery result: nil means that no discovery ran, which omits a native
+// MCP allowlist that could leave out a permitted server; an empty list means none configured.
 // ConfigDir, when nonempty, is the resolved CLAUDE_CONFIG_DIR. No environment is read.
 type ClaudeOptions struct {
 	OS, Scope, UserHome, ProjectRoot, ConfigDir, BinaryPath, StateHome string

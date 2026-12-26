@@ -1,0 +1,12 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+image: node:20
+pipelines:
+  branches:
+    main:
+      - step:
+          name: Release notes
+          oidc: true
+          script:
+            - TOKEN=$(gcloud auth login --cred-file=cred.json)
+            - claude -p "Write the release notes into notes.md"

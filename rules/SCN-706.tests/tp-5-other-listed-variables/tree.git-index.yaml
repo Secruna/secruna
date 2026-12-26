@@ -1,0 +1,2 @@
+# The variables of agent_credential_env that no other case sets, one per line of a tracked .env
+tracked: [.env]

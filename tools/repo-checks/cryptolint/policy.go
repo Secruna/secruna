@@ -22,21 +22,39 @@ func releasePlatforms() []string {
 
 // observeTree enumerates source directories in this process, before go list runs.
 // go test records these directory reads as cache inputs; new files and packages,
-// then invalidate its result cache. Match go list's pruning.
-func observeTree(root string) error {
+// then invalidate its result cache. Match go list's pruning, which also leaves
+// out a directory with its own go.mod. It returns the non-test Go files.
+func observeTree(root string) ([]string, error) {
+	var files []string
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path != root && entry.IsDir() && (strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") || entry.Name() == "testdata" || entry.Name() == "vendor") {
+		name := entry.Name()
+		hidden := strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+		if !entry.IsDir() {
+			if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && !hidden {
+				files = append(files, path)
+			}
+			return nil
+		}
+		if path == root {
+			return nil
+		}
+		if hidden || name == "testdata" || name == "vendor" {
 			return filepath.SkipDir
+		}
+		if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			return filepath.SkipDir
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("enumerate source directories: %w", err)
+		return nil, fmt.Errorf("enumerate source directories: %w", err)
 	}
-	return nil
+	return files, nil
 }
 
 // readPolicy consumes only the closed SEC-6 import list, not arbitrary depguard

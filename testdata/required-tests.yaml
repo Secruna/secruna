@@ -23,6 +23,12 @@ tests:
     test: TestRecipes
     requirements: [FR-1.24, SEC-1, SEC-16]
   - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestGitLabComponent
+    requirements: [FR-2.18, FR-2.17, FR-1.24]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestGitLabComponentPins
+    requirements: [FR-2.18]
+  - package: github.com/secruna/secruna/integrations/ci/test
     test: TestAppSecSARIF
     requirements: [FR-1.6, FR-1.9, SEC-1]
   - package: github.com/secruna/secruna/integrations/ci/test
@@ -124,6 +130,12 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseVerifiesExactTagIdentity
     requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseStepsReachTheirHosts
+    requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseChecklistNamesTheJobsOfTheRelease
+    requirements: [SEC-129, NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
     test: TestCheckOfTheSigningTree
     requirements: [SEC-129]
@@ -139,6 +151,24 @@ tests:
   - package: github.com/secruna/secruna/tools/gen/ciwrappers
     test: TestVerificationPolicy
     requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestVerifiedTrees
+    requirements: [FR-2.18, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestRefusesUnverifiedInputs
+    requirements: [FR-2.18, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestTreesMatchTheWrapperRenderers
+    requirements: [FR-2.18]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestPackedOrb
+    requirements: [FR-2.18]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestPackageModesRefuseBeforeUsingPayloads
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestWrapperReleaseBoundary
+    requirements: [FR-2.18, NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/actionmirror
     test: TestCosignVerifier
     requirements: [SEC-129]
@@ -188,10 +218,28 @@ tests:
     test: TestTraceIsFresh
     requirements: [NFR-0.1, NFR-1.4, SEC-10, SEC-150]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestTraceTimeLimit
+    requirements: [NFR-0.1, SEC-10, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestTraceTeardown
+    requirements: [NFR-0.1, SEC-10, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestProxyRecorder
+    requirements: [NFR-0.1, SEC-150]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestScanCasesReportAFinding
+    requirements: [NFR-0.1, NFR-1.4, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestHiddenCommandCases
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestControlDestinations
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestControlDestinationsRefuse
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestEnrolledDeviceRequests
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestGuardCaseEvidence
@@ -241,11 +289,20 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCoreGate
     requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersHaveFuzzTargets
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersControl
+    requirements: [SEC-4]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestPatternCaps
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestOverCapValuesAreUnknown
+    requirements: [SEC-5]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestNoBacktrackingRegexpIsLinked
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/tools/repo-checks/cryptolint
     test: TestLintRejectsNegativeControls
@@ -273,6 +330,9 @@ tests:
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyRefusesFixtureTestKey
+    requirements: [SEC-7]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestSnapshotScansEveryReleaseBinary
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/pkg/schema
     test: TestUnknownMember
@@ -436,6 +496,9 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestQuickStartMatchesInstallMatrix
     requirements: [NFR-1.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestScanGuideDocumentsEveryFlag
+    requirements: [NFR-1.6]
   - package: github.com/secruna/secruna/internal/scan/parse
     test: TestClaudeJSONDiscards
     requirements: [NFR-1.4]
@@ -470,11 +533,59 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanStrict
     requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestMalformedInputYieldsOneErrorAndNoTree
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestCommentYieldsNonstandardJSON
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestTOMLDottedKeysAndPositions
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestTOMLRedefinitionIsParseError
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestYAMLOnIsStringKey
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestYAMLRefusals
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestFrontMatterSkill
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestFrontMatterYAMLError
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestLinesFile
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanFindsWorkTrees
+    requirements: [FR-1.2]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanEveryFlag
+    requirements: [FR-1.5]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanOutputs
+    requirements: [FR-1.9]
   - package: github.com/secruna/secruna/internal/scan/report
     test: TestSkeletonMatchesGoldenAndSchema
     requirements: [FR-1.6, FR-1.9]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanInventoryFoundFiles
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestPrograms
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestParse
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestExecutedAbsolutePaths
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/versions
+    test: TestDeadlineIsTwoSeconds
     requirements: [FR-1.7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanExitCodes
@@ -491,6 +602,18 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesOffline
     requirements: [FR-1.14, FR-1.18]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanReportsTheFeed
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestUpdateVerifiesBeforeWriting
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/scan/feed
+    test: TestStalenessBoundary
+    requirements: [FR-1.14]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestRulesCommands
+    requirements: [FR-1.18]
   - package: github.com/secruna/secruna/tools/gen/actionmirror
     test: TestChecksumsFromVerifiedInputOnly
     requirements: [FR-1.15]
@@ -578,9 +701,12 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/feed
     test: TestKeySetUpdateRefusals
     requirements: [SEC-18, FR-2.5]
-# The introspection entries below verify header scope and token non-disclosure only. They are
-# partial evidence for NFR-2.3: its sandbox sentence (stdio servers never run on the host, refuse
-# without a sandbox) has no registered test yet, so they must never be tagged SEC-17.
+# The introspection entries below verify header scope, token non-disclosure and, for stdio servers, the
+# refusal without a container runtime. They are partial evidence for NFR-2.3: the container run that shows
+# an empty environment and no host mount is not a required test, so they must never be tagged SEC-17.
+  - package: github.com/secruna/secruna/internal/scan/introspect
+    test: TestRefusesWithoutRuntime
+    requirements: [NFR-2.3]
   - package: github.com/secruna/secruna/internal/scan/introspect
     test: TestProjectScopeReceivesNoResolvedHeader
     requirements: [FR-2.2, NFR-2.3]
@@ -608,6 +734,16 @@ tests:
     requirements: [SEC-20]
   - package: github.com/secruna/secruna/internal/scan/github
     test: TestTokenComesOnlyFromTheNamedVariable
+    requirements: [SEC-20]
+# SEC-20, the egress run with one allowed host: a whole scan, a filtered and resumed one, and the control.
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestOrganisationModeContactsOnlyTheConfiguredHost
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestFilteredAndResumedRunContactsOnlyTheConfiguredHost
+    requirements: [SEC-20]
+  - package: github.com/secruna/secruna/internal/scan/github
+    test: TestEgressRecordCatchesEveryOtherHost
     requirements: [SEC-20]
 # Guard v0.1 (release G1): only tests that cover the whole verification column of their requirement.
 # SEC-3, 22, 23, 24, 26, 28, 30, 31, 33, 34, 38, 39 and 40 have no entry until their missing evidence
@@ -680,6 +816,9 @@ tests:
     test: TestLoadCustomFileLimit
     requirements: [FR-2.13, SEC-4]
   - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomCopies
+    requirements: [FR-2.13, SEC-4]
+  - package: github.com/secruna/secruna/internal/scan/rules
     test: TestScopeCustom
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
@@ -700,6 +839,12 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRulesInvalid
     requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanCustomRulesPerRepository
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanPRBaseCustomRules
+    requirements: [FR-2.13, SEC-16]
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesTestCommand
     requirements: [FR-2.13]
@@ -776,8 +921,26 @@ tests:
     test: TestEvidenceVerifyBinaryProxy
     requirements: [FR-6.10, SEC-98]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyOutputFormats
+    requirements: [FR-6.10, NFR-0.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyUnlistedFiles
+    requirements: [FR-6.10]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyDeclaredSize
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyHostileInputs
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestWrapperSelfScan
+    requirements: [FR-2.18, FR-2.20, NFR-1.2]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestPrecisionReviewList
+    requirements: [FR-2.18, FR-2.20]
   - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
     test: TestPolicyLanguageIsFrozen
     requirements: [FR-3.3, NFR-0.10]

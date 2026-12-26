@@ -12,8 +12,8 @@ tools/go run ./tools/gen/benchrepo --seed 1 --out .cache/bench-10k
 
 The output directory must not exist; missing parents are created. The default
 output is `.cache/bench-10k`, inside the directory the repository's `.gitignore`
-excludes. Do not commit generated trees. A failed generation may leave a
-partial directory; use a new destination for the next attempt.
+excludes. Do not commit generated trees. A failed generation removes
+the directory it created; a killed process may leave a partial one.
 
 Layout: 10,000 regular files outside `.git`, `node_modules` and `vendor`. The
 `.git` directory holds `HEAD`, `config` and a SHA-256 version-2 index of

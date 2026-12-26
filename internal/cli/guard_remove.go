@@ -52,9 +52,10 @@ func newGuardRemove(ctx context.Context, stdout, stderr io.Writer, b Build, code
 }
 
 // guardRemove selects the manifest of the scope and calls apply.Remove with the expected configuration roots of
-// §11.1 step 7.1 and the guard.removed log of the user's $SECRUNA_HOME. Every refusal is an error, and so is a
-// guard.removed that could not be logged (the files are removed then; the output says so). Except in the unattended
-// case of personAt, the caller check of §12.5 and the typed code of §10.2 come before anything is read.
+// §11.1 step 7.1 and the guard.removed log of the user's $SECRUNA_HOME (at system scope: systemLogHome). Every
+// refusal is an error, and so is a guard.removed that could not be logged (the files are removed then; the output
+// says so). System scope first requires administrator rights. Except in the unattended case of personAt, the caller
+// check of §12.5 and the typed code of §10.2 come before anything is read.
 func guardRemove(ctx context.Context, clients []string, scope, version string, yes bool, who caller) (string, error) {
 	if !slices.Contains([]string{"", "user", "project", "system"}, scope) ||
 		slices.ContainsFunc(clients, func(c string) bool { return !slices.Contains([]string{"claude-code", "cursor", "codex"}, c) }) {
@@ -62,10 +63,27 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 	}
 	// On an enrolled device whose organisation requires Guard, the user's installs stay (FR-4.21): refused before
 	// anything is asked, read or written. A system-scope install is the machine administrator's.
-	if scope != "system" {
-		if text := readEnforcement(ctx, secrunaHome()).guardRefusal(); text != "" {
-			return "", errors.New(text)
+	home, now := secrunaHome(), time.Now
+	sys := systemSeam{id: apply.Identity{GOOS: runtime.GOOS}}
+	if scope == "system" {
+		if s, ok := ctx.Value(systemKey{}).(systemSeam); ok {
+			sys = s
+		} else {
+			sys.id = apply.ProcessIdentity(who.in.Getenv)
 		}
+		if err := apply.RequireAdmin(sys.id); err != nil {
+			return "", err
+		}
+		h, err := systemLogHome(sys.id, home)
+		if err != nil {
+			return "", err
+		}
+		home = h
+		if sys.now != nil {
+			now = sys.now
+		}
+	} else if text := readEnforcement(ctx, home).guardRefusal(); text != "" {
+		return "", errors.New(text)
 	}
 	term, unattended, err := personAt(ctx, yes, who)
 	if err != nil {
@@ -79,43 +97,65 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 		}
 	}
 	resolver, err := paths.FromProcess()
-	home := secrunaHome()
 	if err != nil || home == "" {
 		return "", errors.New("no home directory")
 	}
 	var logErr error
-	logRemoved := removedEvents(home, version, time.Now)
+	logRemoved := removedEvents(home, version, now)
 	opt := apply.RemoveOptions{
-		Clients: clients, Scope: scope, Now: time.Now, Home: home,
-		Roots: func(in apply.Install) []string { return configRoots(resolver, in) },
+		Clients: clients, Scope: scope, Now: now, Home: home,
+		Roots: func(in apply.Install) []string { return configRoots(resolver, sys.id.GOOS, sys.root, in) },
 		Log: func(ctx context.Context, r event.Removed) error {
 			logErr = errors.Join(logErr, logRemoved(ctx, r))
 			return logErr
 		},
 	}
 	if scope == "system" {
-		if err := apply.RequireAdmin(apply.ProcessIdentity(nil)); err != nil {
-			return "", err
-		}
-		opt.Home = apply.SystemHome(runtime.GOOS)
+		opt.Home = filepath.Join(sys.root, apply.SystemHome(sys.id.GOOS))
 		opt.Mirror = filepath.Join(opt.Home, "applied.json")
 	}
 	res, err := apply.Remove(ctx, opt)
 	if err == nil && logErr != nil {
 		err = fmt.Errorf("the files were removed, but guard.removed could not be logged: %w", logErr)
 	}
+	if err == nil && scope == "system" && res.Removed > 0 {
+		res.Output += "guard.removed was logged in " + home + "\n"
+	}
 	return res.Output, err
 }
 
+// systemLogHome is the Guard home whose event log gets guard.removed of a system-scope remove. Under sudo it is
+// root's own, from root's account record, although sudo may keep HOME of the account that ran it (macOS): files
+// that root creates in that account's home would stop its hook from logging. Otherwise it is own, the home of this
+// process. A root account that cannot be resolved refuses, before anything is removed.
+func systemLogHome(id apply.Identity, own string) (string, error) {
+	if id.GOOS == "windows" || id.Getenv == nil || id.Getenv("SUDO_USER") == "" {
+		return own, nil
+	}
+	if id.LookupUser == nil {
+		return "", errors.New("the home directory of root cannot be resolved")
+	}
+	u, err := id.LookupUser("root")
+	if err != nil || u == nil || !filepath.IsAbs(u.HomeDir) {
+		return "", errors.New("the home directory of root cannot be resolved")
+	}
+	return filepath.Join(u.HomeDir, ".secruna"), nil
+}
+
 // configRoots are the expected configuration roots of an install (§11.1 step 7.1): the client's configuration
-// directory (user), the repository (project), the client's managed directory of B.2 at system scope, where the
-// directory ownership checks of Remove apply too. An unknown client has none, so its files are refused.
-func configRoots(r *paths.Resolver, in apply.Install) []string {
+// directory (user), the repository (project), the client's managed directory of B.2 on goos below sysroot ("" on a
+// real machine) at system scope, where the directory ownership checks of Remove apply too. An unknown client has
+// none, so its files are refused.
+func configRoots(r *paths.Resolver, goos, sysroot string, in apply.Install) []string {
 	switch in.Scope {
 	case "project":
 		return []string{in.ProjectRoot}
 	case "system":
-		return apply.SystemRoots(in.Client, runtime.GOOS)
+		roots := apply.SystemRoots(in.Client, goos)
+		for i := range roots {
+			roots[i] = filepath.Join(sysroot, roots[i])
+		}
+		return roots
 	}
 	name := map[string]paths.RootName{"claude-code": paths.RootClaude, "codex": paths.RootCodex, "cursor": paths.RootCursorCLI}[in.Client]
 	var roots []string

@@ -1,0 +1,6 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "bash": "yes",
+    "curl -H 'Authorization: token {{secret:github_pat:1}}'": true
+  }
+}

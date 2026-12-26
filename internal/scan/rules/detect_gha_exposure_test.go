@@ -4,10 +4,15 @@
 package rules_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +81,91 @@ func TestGHAExposure(t *testing.T) {
 	}
 }
 
+// TestGHAExposurePermissionEvidence: an Unknown permission is never reported
+// as false, and the known permissions stay in the evidence when only one scope
+// is Unknown.
+func TestGHAExposurePermissionEvidence(t *testing.T) {
+	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
+	if !ok {
+		t.Fatal("gha_agent_exposure is not registered")
+	}
+	const unknownText = "unknown (repository default)"
+	for _, tc := range []struct {
+		name, permissions, confidence string
+		idToken                       string // true, false or unknown
+		contents                      string // the level in the evidence; "" when the text is unknownText
+	}{
+		{"not declared", "", "medium", "unknown", ""},
+		{"declared without id-token", "permissions: {contents: write}", "", "false", "write"},
+		{"id-token write", "permissions: {contents: read, id-token: write}", "", "true", "read"},
+		{"id-token read", "permissions: {contents: write, id-token: read}", "", "false", "write"},
+		{"one scope unknown", "permissions: {contents: read, issues: maybe}", "medium", "false", "read"},
+		{"id-token unknown", "permissions: {contents: read, id-token: maybe}", "medium", "unknown", "read"},
+		{"id-token unknown beside a write", "permissions: {contents: write, id-token: maybe}", "", "unknown", "write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "on: issue_comment\njobs:\n  audit:\n    " + tc.permissions + "\n    steps: [{run: claude -p audit}]\n"
+			p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme"}, parse.FileInput{Path: ".github/workflows/audit.yml", Data: []byte(src)}, parse.StepInput{})
+			out := dettest.Run(t, d, rules.DetectInput{Nodes: model.NewIndex(p.Nodes...)})
+			if len(out.Hits) != 1 {
+				t.Fatalf("hits = %d, want 1", len(out.Hits))
+			}
+			h := out.Hits[0]
+			if h.Confidence != tc.confidence {
+				t.Errorf("confidence = %q, want %q", h.Confidence, tc.confidence)
+			}
+			idToken := "unknown"
+			if b, known := h.Evidence["id_token_write"].Bool(); known {
+				idToken = strconv.FormatBool(b)
+			}
+			if idToken != tc.idToken {
+				t.Errorf("id_token_write = %s, want %s", idToken, tc.idToken)
+			}
+			if tc.contents == "" {
+				if text, _ := h.Evidence["permissions"].Str(); text != unknownText {
+					t.Errorf("permissions = %q, want %q", text, unknownText)
+				}
+				return
+			}
+			contents, _ := h.Evidence["permissions"].Get("contents")
+			if level, _ := contents.Str(); level != tc.contents {
+				t.Errorf("permissions.contents = %q, want %q", level, tc.contents)
+			}
+		})
+	}
+}
+
+// TestDetectorSubjectNode: the finding of a detector hit takes unit, scope,
+// client and git state from the node the detector named, also when the nodes
+// of a unit are not in file order.
+func TestDetectorSubjectNode(t *testing.T) {
+	src := []byte("on: issue_comment\njobs:\n  audit:\n    permissions: write-all\n    steps: [{run: echo}, {run: claude -p audit}]\n")
+	var nodes []model.Node
+	for _, name := range []string{"c", "a", "b"} {
+		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme"}, parse.FileInput{Path: ".github/workflows/" + name + ".yml", Client: "client-" + name, Scope: model.ScopeProject, Data: src}, parse.StepInput{})
+		for _, n := range p.Nodes {
+			n.GitTracked = model.NewBool(name == "a", model.Loc{})
+			nodes = append(nodes, n)
+		}
+	}
+	slices.Reverse(nodes)
+	r := &rules.Rule{ID: "SCN-601", Version: 1, Confidence: "high", Match: rules.Match{Detector: "gha_agent_exposure"}}
+	res := rules.EvaluateContext(t.Context(), r, rules.Unit{ID: "local/acme", Nodes: nodes})
+	var got []string
+	for _, h := range res.Hits {
+		tracked, _ := h.Node.GitTracked.Bool()
+		got = append(got, strings.Join([]string{h.Detector.Location.Path, h.Node.File, h.Node.Kind, h.Node.Client, strconv.FormatBool(tracked)}, " "))
+	}
+	want := []string{
+		".github/workflows/a.yml .github/workflows/a.yml step client-a true",
+		".github/workflows/b.yml .github/workflows/b.yml step client-b false",
+		".github/workflows/c.yml .github/workflows/c.yml step client-c false",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("hits (-want +got):\n%s", diff)
+	}
+}
+
 func TestGHAExposureFixturesDeterministic(t *testing.T) {
 	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
 	if !ok {
@@ -85,20 +175,53 @@ func TestGHAExposureFixturesDeterministic(t *testing.T) {
 	if err != nil || len(paths) < 6 {
 		t.Fatal("missing fixtures", err)
 	}
+	// A plain value stands in for every secret template and is put before every
+	// secret reference. It has no secret shape: the model would redact that, and
+	// a detector copying a value into its output would go unseen.
+	const value = "acme-plain-value"
+	inModel := false
+	secretTemplate := regexp.MustCompile(`\{\{secret:[^}]*\}\}`)
+	secretName := regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	fields := []string{"agent", "gate", "id_token_write", "job", "permissions", "secrets_referenced", "trigger", "workflow"}
+	names := map[string][]string{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
+		data = secretTemplate.ReplaceAll(data, []byte(value))
+		data = bytes.ReplaceAll(data, []byte("${{ secrets."), []byte(value+"${{ secrets."))
 		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme"}, parse.FileInput{Path: ".github/workflows/audit.yml", Data: data}, parse.StepInput{})
+		for _, n := range p.Nodes {
+			inModel = inModel || strings.Contains(n.Root().String(), value)
+		}
 		out := dettest.Run(t, d, rules.DetectInput{Nodes: model.NewIndex(p.Nodes...)})
 		b, err := json.Marshal(out)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(b), "{{secret:") {
-			t.Fatal("raw value in evidence")
+		if strings.Contains(string(b), value) || strings.Contains(string(b), "{{secret:") {
+			t.Fatalf("%s: a value is in the detector output", path)
 		}
+		for _, h := range out.Hits {
+			if diff := cmp.Diff(fields, slices.Sorted(maps.Keys(h.Evidence))); diff != "" {
+				t.Fatalf("%s: evidence fields (-want +got):\n%s", path, diff)
+			}
+			fixture := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(path)))))
+			for _, item := range h.Evidence["secrets_referenced"].Items() {
+				s, _ := item.Str()
+				if !secretName.MatchString(s) {
+					t.Fatalf("%s: secrets_referenced holds %q, not a name", path, s)
+				}
+				names[fixture] = append(names[fixture], s)
+			}
+		}
+	}
+	if !inModel {
+		t.Fatal("the value is not in the model, so the output check cannot fail")
+	}
+	if diff := cmp.Diff(map[string][]string{"tp-4-secret": {"ACME_TOKEN"}}, names); diff != "" {
+		t.Fatalf("secret names (-want +got):\n%s", diff)
 	}
 }
 

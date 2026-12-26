@@ -294,6 +294,9 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				r = bundle.SchemaInvalid
 			}
 		}
+		if r == "" && replayed(res.Membership, held.Membership, now) {
+			r = bundle.Rollback
+		}
 		if r != "" {
 			if err := reject(r, "membership"); err != nil {
 				return err
@@ -408,6 +411,26 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 		}
 	}
 	return rejected
+}
+
+// replayed reports whether next was issued before the held membership, which is still valid: an earlier document would
+// restore the teams, the settings or the key set of its time. After the held one has expired any valid document is
+// newer information, so a wrong time in one document cannot shut the device out for longer than its period. A time of
+// next that does not parse counts as earlier.
+func replayed(next, held *bundle.Membership, now time.Time) bool {
+	if held == nil {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339Nano, held.ValidUntil)
+	if err != nil || !now.Before(until) {
+		return false
+	}
+	have, err := time.Parse(time.RFC3339Nano, held.IssuedAt)
+	if err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, next.IssuedAt)
+	return err != nil || at.Before(have)
 }
 
 func teamIDs(m *bundle.Membership) []string {

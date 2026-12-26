@@ -117,9 +117,9 @@ func TestMissingRowControl(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the control stops before help discovery: %v", err)
 	}
-	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, args []string, _ int, _ string) (string, error) {
+	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, inv invocation, _ string) (string, error) {
 		var out, errOut bytes.Buffer
-		cli.Run(ctx, args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+		cli.Run(ctx, inv.args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
 		return out.String() + errOut.String(), nil
 	}}
 	err = d.discover(context.Background(), rows, nil, 0)

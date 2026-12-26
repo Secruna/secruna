@@ -1,0 +1,2 @@
+# .claude.json is matched at any depth: a home directory copied into the repository commits the same session file
+tracked: [backup/home/.claude.json]

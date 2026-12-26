@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/schema/conformance"
@@ -24,8 +25,10 @@ import (
 // an observe run that rewrites ask or blocked into auto is caught. Observe must
 // report the enforce decision and rule (FR-3.8) with enforced=false (A.7: auto has
 // enforced=true). SD vectors of the template must also give their stored decision
-// in enforce mode. Example 3 row 10 deliberately has no compiled policy; it is
-// excluded here and tested as fail closed in TestShellDecideEvaluatorFault.
+// in enforce mode. Every shell vector is classified in the scope it names, and an
+// imported vector must give the class that its rule names. Example 3 row 10
+// deliberately has no compiled policy; it is excluded here and tested as fail closed
+// in TestShellDecideEvaluatorFault.
 func TestObserveShellDecide(t *testing.T) {
 	f, err := conformance.Load(os.DirFS("../testdata/conformance"), "shell-decide.jsonl", conformance.Placeholders{})
 	if err != nil {
@@ -34,6 +37,7 @@ func TestObserveShellDecide(t *testing.T) {
 	if len(f.Vectors) != 272 { // 267 and SD-KC-01 to SD-KC-05
 		t.Fatalf("got %d vectors, want 272", len(f.Vectors))
 	}
+	scopes := observeScopes(t)
 	builtinRaw, err := os.ReadFile(builtinFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -72,10 +76,11 @@ func TestObserveShellDecide(t *testing.T) {
 			count, pinned := 0, 0
 			for _, line := range f.Vectors {
 				var v struct {
-					ID, Cmd, Policy, Decision string
-					Mode                      policy.Mode
-					Session                   string `json:"session_mode"`
-					Native                    *struct {
+					ID, Cmd, Policy, Decision, Scope string
+					Mode                             policy.Mode
+					Session                          string `json:"session_mode"`
+					Rule                             string `json:"rule_id"`
+					Native                           *struct {
 						Tool  string
 						Input json.RawMessage
 					} `json:"native_action"`
@@ -85,7 +90,7 @@ func TestObserveShellDecide(t *testing.T) {
 				}
 				t.Run(v.ID, func(t *testing.T) {
 					tool := "Bash"
-					input, err := json.Marshal(map[string]string{"command": v.Cmd})
+					input, err := json.Marshal(map[string]string{"command": observePaths(v.Cmd)})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -93,10 +98,19 @@ func TestObserveShellDecide(t *testing.T) {
 						tool = v.Native.Tool
 						input = v.Native.Input
 					}
-					obs := observeShellRecord(t, observe, eo, tool, input, v.Session)
-					enf := observeShellRecord(t, enforce, ee, tool, input, v.Session)
+					sc, ok := scopes[v.Scope]
+					if !ok {
+						t.Fatalf("unknown scope %q", v.Scope)
+					}
+					obs, _ := observeShellRecord(t, observe, eo, tool, input, v.Session, &sc)
+					enf, class := observeShellRecord(t, enforce, ee, tool, input, v.Session, &sc)
 					if err := observePairErr(obs, enf); err != nil {
 						t.Fatal(err)
+					}
+					if strings.HasPrefix(v.Policy, "legacy-") {
+						if err := observeClassErr(v.Rule, class); err != nil {
+							t.Errorf("scope %s: %v", v.Scope, err)
+						}
 					}
 					if enf.Decision != "auto" {
 						count++
@@ -133,6 +147,53 @@ func observePairErr(obs, enf schema.Decision) error {
 	return nil
 }
 
+// observePaths moves the workspace, home and notes roots of the vectors away from host
+// checkouts. System and temporary paths keep their literal meaning.
+func observePaths(s string) string {
+	return strings.NewReplacer("/work/repo", unattendedWorkspace, "/home/u", unattendedHome, "/notes/client", "/nonexistent/notes").Replace(s)
+}
+
+// observeScopes reads the named scopes of the vectors with their roots moved.
+func observeScopes(t *testing.T) map[string]classify.Scope {
+	t.Helper()
+	raw, err := os.ReadFile("../testdata/conformance/scopes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data struct {
+		Scopes map[string]struct{ Roots, Writable, ReadOnly, Exclude []string }
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	mapped := func(xs []string) []string {
+		out := make([]string, len(xs))
+		for i, x := range xs {
+			out[i] = observePaths(x)
+		}
+		return out
+	}
+	out := map[string]classify.Scope{}
+	for name, s := range data.Scopes {
+		out[name] = classify.Scope{Roots: mapped(s.Roots), Writable: mapped(s.Writable), ReadOnly: mapped(s.ReadOnly), Exclude: mapped(s.Exclude)}
+	}
+	return out
+}
+
+// observeClassErr checks the class of an imported vector against the shell default
+// that its rule_id names. The class depends on the vector's writable and read-only
+// scope, not on the template, so a lost scope is caught under every template.
+func observeClassErr(rule, class string) error {
+	want, ok := strings.CutPrefix(rule, "default/shell.")
+	if !ok || want == "" {
+		return fmt.Errorf("rule %q names no shell class", rule)
+	}
+	if class != want {
+		return fmt.Errorf("class %q, vector says %q", class, want)
+	}
+	return nil
+}
+
 func TestObserveShellDecideNegativeControl(t *testing.T) {
 	enf := schema.Decision{Decision: "ask", RuleID: "default/shell.publish", Mode: "enforce", Enforced: true}
 	good := schema.Decision{Decision: "ask", RuleID: "default/shell.publish", Mode: "observe"}
@@ -149,6 +210,42 @@ func TestObserveShellDecideNegativeControl(t *testing.T) {
 	} {
 		if observePairErr(pair[0], pair[1]) == nil {
 			t.Errorf("%s: broken pair passed", name)
+		}
+	}
+}
+
+// TestObserveScopeNegativeControl classifies scope-dependent commands in their own
+// scope and with one part of it removed; the class check must catch the loss.
+func TestObserveScopeNegativeControl(t *testing.T) {
+	scopes := observeScopes(t)
+	for _, tc := range []struct {
+		name, scope, cmd, rule string
+		lose                   func(*classify.Scope)
+	}{
+		{"writable", "SB", "git log > /var/tmp-root/agent-abc/ACME-c_1/q.json", "default/shell.read", func(s *classify.Scope) { s.Writable = nil }},
+		{"read-only", "SB", "git log > /notes/client/q.log", "default/shell.unknown", func(s *classify.Scope) { s.ReadOnly = nil }},
+		{"roots", "SA", "cat /notes/client/q.log", "default/shell.read", func(s *classify.Scope) { s.Roots = []string{unattendedWorkspace} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": observePaths(tc.cmd)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc := scopes[tc.scope]
+			_, class := observeShellRecord(t, nil, &policy.Effective{}, "Bash", input, "interactive", &sc)
+			if err := observeClassErr(tc.rule, class); err != nil {
+				t.Fatal(err)
+			}
+			tc.lose(&sc)
+			_, class = observeShellRecord(t, nil, &policy.Effective{}, "Bash", input, "interactive", &sc)
+			if observeClassErr(tc.rule, class) == nil {
+				t.Errorf("class %q passed without the %s scope", class, tc.name)
+			}
+		})
+	}
+	for _, rule := range []string{"", "default/shell.", "user/publish-ask"} {
+		if observeClassErr(rule, "") == nil {
+			t.Errorf("rule %q passed as a shell class", rule)
 		}
 	}
 }
@@ -267,7 +364,7 @@ func TestBuiltinFixtureNegativeControl(t *testing.T) {
 	}
 }
 
-func observeShellRecord(t *testing.T, p *policy.Policy, e *policy.Effective, tool string, input json.RawMessage, session string) schema.Decision {
+func observeShellRecord(t *testing.T, p *policy.Policy, e *policy.Effective, tool string, input json.RawMessage, session string, sc *classify.Scope) (schema.Decision, string) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{"tool_name": tool, "tool_input": input, "cwd": unattendedWorkspace})
 	if err != nil {
@@ -277,9 +374,10 @@ func observeShellRecord(t *testing.T, p *policy.Policy, e *policy.Effective, too
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := policy.Subject{Action: &a}
+	s, class := policy.Subject{Action: &a}, ""
 	if a.Shell != nil {
-		s.Args, s.Written = classifyShell(t, &a, e)
+		s.Args, s.Written = classifyShell(t, &a, e, sc)
+		class = a.Shell.Class
 	}
-	return policy.Evaluate(s, p)
+	return policy.Evaluate(s, p), class
 }

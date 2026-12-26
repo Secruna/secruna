@@ -23,6 +23,11 @@ PATH=$stub/bin:$PATH refuse '/opt/homebrew/opt/openssl@3/bin' --key-dir "$stub/k
 [[ ! -e $stub/keys ]] || { echo 'FAIL: key directory created before the OpenSSL check'; exit 1; }
 PATH=$stub/bin:$PATH refuse 'existing or inaccessible key directory' --key-dir "$stub/bin" --date 2026-12-01
 refuse 'key directory inside git' --key-dir "$PWD/ceremony-keys" --date 2026-12-01
+# A symlink must not lead the key directory into a repository, directly or through "..".
+ln -s "$PWD/tools" "$stub/link"
+refuse 'key directory inside git' --key-dir "$stub/link/ceremony-keys" --date 2026-12-01
+refuse 'without parent references' --key-dir "$stub/link/../ceremony-keys" --date 2026-12-01 < /dev/null
+[[ ! -e $PWD/ceremony-keys ]] || { echo 'FAIL: key directory created inside git'; exit 1; }
 refuse 'root validity' --dry-run --root-days 1827
 refuse 'root validity' --dry-run --root-days 1826
 # Each maximum must independently pass validation and reach the OpenSSL preflight.
@@ -39,6 +44,7 @@ for dir in /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin; do
 done
 printf '%s\n' '{{secret:ceremony:1}}' '{{secret:ceremony:1}}' |
   refuse 'root and signing passwords must differ' --key-dir "$stub/shared-password" --date 2026-12-01
+[[ ! -e $stub/shared-password ]] || { echo 'FAIL: refused passwords left a key directory'; exit 1; }
 before=$(git status --porcelain --untracked-files=all)
 check_output() {
   printf '%s\n' "$output"

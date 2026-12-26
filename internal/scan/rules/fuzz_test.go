@@ -35,7 +35,7 @@ func FuzzRuleFile(f *testing.F) {
 	}
 
 	for _, seed := range []string{
-		"", "{}", "[]", "schema: secruna.rule/v1\n", "a: &x [*x]\n", "--- a\n--- b\n", "a: {b: [c, {d: e}]}\n",
+		"", "{}", "[]", "schema: secruna.rule/v1\n", "a: &x [*x]\n", string(aliasBomb()), "--- a\n--- b\n", "a: {b: [c, {d: e}]}\n",
 		"schema: secruna.rule/v1\nid: SCN-999\nmatch: {let: {a: {path: /x, equals: 1}}}\n",
 	} {
 		f.Add([]byte(seed))

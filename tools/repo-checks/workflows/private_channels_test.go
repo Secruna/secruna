@@ -39,6 +39,9 @@ func TestPrivateModeRefusesOtherChannelForms(t *testing.T) {
 		`crane push image.tar "$REGISTRY/app"`, `oras push "$REGISTRY/app" file`,
 		`podman push "$IMAGE"`, `ko publish ./cmd/app`, `ko build ./cmd/app`, `skopeo copy a "$REGISTRY"`,
 		`rekor-cli upload --artifact checksums.txt`,
+		`pnpm publish`, `yarn publish`, `bun publish`, `curl -T p.tgz https://registry.npmjs.org/app`,
+		`docker image push "$IMAGE"`, `buildah push "$IMAGE"`, `regctl image copy a "$REGISTRY"`,
+		`bin/cosign upload blob -f a "$REGISTRY"`, `bin/cosign copy a "$REGISTRY"`, `"$COSIGN" attach sbom --sbom s "$IMAGE"`,
 		`"$COSIGN" sign-blob --yes checksums.txt`, `${COSIGN} sign "$IMAGE"`, `"$COSIGN" attest --predicate p "$IMAGE"`,
 		`$COSIGN verify-blob --bundle b checksums.txt`,
 		`curl -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL"`,
@@ -128,6 +131,10 @@ func TestPrivateDraftNeedsPrivateVerification(t *testing.T) {
 		"no private checksum check": {
 			"        id: private-verify\n        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}\n        working-directory: dist/release\n        run: |\n          sha256sum --check --strict checksums.txt\n",
 			"        id: private-verify\n        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}\n        working-directory: dist/release\n        run: |\n",
+		},
+		"private checksum check in a comment": {
+			"        id: private-verify\n        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}\n        working-directory: dist/release\n        run: |\n          sha256sum --check",
+			"        id: private-verify\n        if: ${{ vars.RELEASE_MODE == '' || vars.RELEASE_MODE == 'private' }}\n        working-directory: dist/release\n        run: |\n          true # sha256sum --check",
 		},
 	} {
 		if !strings.Contains(text, cut[0]) {

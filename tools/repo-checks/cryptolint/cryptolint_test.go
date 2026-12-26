@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -77,18 +78,13 @@ func fixture(t *testing.T, extra map[string]string, cases ...string) string {
 	return dir
 }
 
-// lint runs the pinned golangci-lint with the configuration of the work tree in dir, offline, and returns the exit
-// code and the output. A linter that does not start fails the test.
+// lint runs the pinned golangci-lint with the configuration in dir (fixture writes the one of the work tree there),
+// offline, and returns the exit code and the output. A linter that does not start fails the test.
 func lint(t *testing.T, dir string) (int, string) {
 	t.Helper()
 
 	tool, err := filepath.Abs(filepath.Join(workTree, "bin", "golangci-lint"))
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	config := readFile(t, filepath.Join(workTree, ".golangci.yaml"))
-	if err := os.WriteFile(filepath.Join(dir, ".golangci.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -161,7 +157,9 @@ func TestLintRejectsNegativeControls(t *testing.T) {
 	want := []finding{
 		{fx + "mathrand/rand.go", "4", []string{"import 'math/rand' is not allowed from list 'sec6-no-math-rand'"}},
 		{fx + "mathrand/randv2.go", "3", []string{"import 'math/rand/v2' is not allowed from list 'sec6-no-math-rand'"}},
-		{fx + "tokeneq/compare.go", "7", []string{"invalid operation: a == b"}},
+		// The rule for == on a Token in make lint is the type itself: a slice type is not comparable, which
+		// pkg/sign TestProtectedTypesAreNotComparable pins. The analyser adds the named SEC-6 finding (below).
+		{fx + "tokeneq/compare.go", "7", []string{"invalid operation: a == b (slice can only be compared to nil)"}},
 		{fx + "unlisted/crypto.go", "4", []string{
 			"import 'github.com/cloudflare/circl/sign/ed448' is not allowed from list 'sec6-crypto-only-pinned'",
 		}},
@@ -187,6 +185,96 @@ func TestLintRejectsNegativeControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// variableTimeHelper returns pkg/sign/types.go of the work tree with bytes.Equal and reflect.DeepEqual added to the
+// constant-time helper, on two consecutive lines.
+func variableTimeHelper(t *testing.T) string {
+	t.Helper()
+
+	const constantTime = "return subtle.ConstantTimeCompare(a, b) == 1"
+
+	types := readFile(t, filepath.Join(workTree, "pkg", "sign", "types.go"))
+	if !strings.Contains(types, constantTime) || !strings.Contains(types, "import \"crypto/subtle\"") {
+		t.Fatal("pkg/sign/types.go changed; update the mutation of this test")
+	}
+
+	types = strings.Replace(types, "import \"crypto/subtle\"", "import (\n\t\"bytes\"\n\t\"crypto/subtle\"\n\t\"reflect\"\n)", 1)
+
+	return strings.Replace(types, constantTime, constantTime+" &&\n\t\tbytes.Equal(a, b) &&\n\t\treflect.DeepEqual(a, b)", 1)
+}
+
+// TestLintRejectsVariableTimeHelper is the make-lint negative control of the forbidigo rule of SEC-6 on
+// pkg/sign/types.go: the constant-time helper rewritten with bytes.Equal or reflect.DeepEqual fails golangci-lint.
+func TestLintRejectsVariableTimeHelper(t *testing.T) {
+	t.Parallel()
+
+	types := variableTimeHelper(t)
+
+	code, out := lint(t, fixture(t, map[string]string{"pkg/sign/types.go": types}, "clean"))
+	if code != 1 {
+		t.Errorf("golangci-lint exit code %d, want 1", code)
+	}
+
+	line := strconv.Itoa(1 + strings.Count(types[:strings.Index(types, "bytes.Equal(a, b)")], "\n"))
+	for _, f := range []finding{
+		{"pkg/sign/types.go", line, []string{"bytes.Equal", "SEC-6", "(forbidigo)"}},
+		{"pkg/sign/types.go", strconv.Itoa(1 + mustAtoi(t, line)), []string{"reflect.DeepEqual", "SEC-6", "(forbidigo)"}},
+	} {
+		if !f.in(out) {
+			t.Errorf("no finding %s:%s: with %q\n%s", f.file, f.line, f.texts, out)
+		}
+	}
+}
+
+// brokenConfig returns the configuration of the work tree with the three SEC-6 rules of golangci-lint switched off.
+func brokenConfig(t *testing.T) string {
+	t.Helper()
+
+	config := readFile(t, filepath.Join(workTree, ".golangci.yaml"))
+
+	for _, edit := range [][2]string{
+		{"- pkg: math/rand\n", "- pkg: math/never\n"},
+		{"list-mode: strict\n", "list-mode: lax\n"},
+		{`pattern: ^(bytes\.(Equal|Compare)|reflect\.DeepEqual)$`, `pattern: ^bytes\.Never$`},
+	} {
+		if strings.Count(config, edit[0]) != 1 {
+			t.Fatalf("the negative control cannot break the configuration: %q is not in .golangci.yaml exactly once", edit[0])
+		}
+
+		config = strings.Replace(config, edit[0], edit[1], 1)
+	}
+
+	return config
+}
+
+// TestLintNegativeControlBrokenConfigCatchesNothing is the test of the test: with the SEC-6 rules switched off, the
+// same negative controls yield none of the findings, so each finding comes from its rule. The control tokeneq is not
+// part of it, because its finding comes from the compiler.
+func TestLintNegativeControlBrokenConfigCatchesNothing(t *testing.T) {
+	t.Parallel()
+
+	_, out := lint(t, fixture(t, map[string]string{
+		".golangci.yaml":    brokenConfig(t),
+		"pkg/sign/types.go": variableTimeHelper(t),
+	}, "clean", "mathrand", "unlisted"))
+
+	for _, text := range []string{"sec6-no-math-rand", "sec6-crypto-only-pinned", "SEC-6", "typecheck"} {
+		if strings.Contains(out, text) {
+			t.Errorf("the output with the rules switched off contains %q:\n%s", text, out)
+		}
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return n
 }
 
 func run(t *testing.T, dir string, env []string) (int, string, string) {
@@ -240,6 +328,12 @@ func TestAnalyserRejectsVariableTimeComparisons(t *testing.T) {
 		t.Errorf("a finding in the clean control")
 	}
 
+	// hmac.Equal and subtle.ConstantTimeCompare report two empty values as equal; the advice names the Equal
+	// method, which fails closed on an absent value.
+	if !strings.Contains(stdout, "; compare with the Equal method of the type, which never matches an absent value") {
+		t.Errorf("the advice does not name the fail-closed Equal method")
+	}
+
 	if t.Failed() {
 		t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
@@ -257,6 +351,104 @@ func TestAnalyserFailsClosed(t *testing.T) {
 
 	if code, stdout, stderr := run(t, t.TempDir(), fixtureEnv()); code != 2 {
 		t.Errorf("a directory without a module: exit %d, want 2\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// TestAnalyserReportsEveryFindingWhenAPackageDoesNotLoad checks that a package that does not load hides no finding of
+// another package: golangci-lint reports only the load error then. The unlisted module is not in go.mod here.
+func TestAnalyserReportsEveryFindingWhenAPackageDoesNotLoad(t *testing.T) {
+	t.Parallel()
+
+	const fx = "internal/fixture/"
+
+	dir := fixture(t, map[string]string{
+		"go.mod":                "module github.com/secruna/secruna\n\ngo 1.27.0\n",
+		fx + "broken/broken.go": "package broken\n\nfunc {\n",
+	}, "clean", "mathrand", "tokenbytes", "unlisted")
+
+	code, stdout, stderr := run(t, dir, fixtureEnv())
+	if code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+
+	for _, f := range []finding{
+		{fx + "broken/broken.go", "3", []string{"SEC-6: the package does not parse"}},
+		{fx + "mathrand/rand.go", "4", []string{"SEC-6: randomness comes from crypto/rand"}},
+		{fx + "tokenbytes/compare.go", "13", []string{"SEC-6: bytes.Equal on sign.MAC"}},
+		{fx + "unlisted/crypto.go", "4", []string{"SEC-6: import is outside the pinned library allow-list"}},
+	} {
+		if !f.in(stdout) {
+			t.Errorf("no finding %s:%s: with %q", f.file, f.line, f.texts)
+		}
+	}
+
+	if t.Failed() {
+		t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+// TestAnalyserChecksImportsOfUnbuiltFiles checks the import rules on the files that no release platform builds: a
+// custom build tag, the constraint ignore, another GOOS and cgo. Test files and files under testdata/ stay exempt.
+func TestAnalyserChecksImportsOfUnbuiltFiles(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fx       = "internal/fixture/"
+		random   = "package unbuilt\n\nimport _ \"math/rand/v2\"\n"
+		unlisted = "package unbuilt\n\nimport _ \"github.com/cloudflare/circl/sign/ed448\"\n"
+	)
+
+	dir := fixture(t, map[string]string{
+		fx + "tagged/tagged.go":        "//go:build custom\n\n" + random,
+		fx + "ignored/ignored.go":      "//go:build ignore\n\n" + unlisted,
+		fx + "clean/clean_plan9.go":    random,
+		fx + "cgo/cgo.go":              "package unbuilt\n\nimport \"C\"\n",
+		fx + "broken/broken.go":        "//go:build custom\n\npackage unbuilt\n\nimport {\n",
+		fx + "allowed/allowed.go":      "//go:build custom\n\npackage unbuilt\n\nimport (\n\t_ \"crypto/rand\"\n\t_ \"net/http\"\n)\n",
+		fx + "allowed/tagged_test.go":  "//go:build custom\n\n" + random,
+		fx + "testdata/data/ignore.go": "//go:build ignore\n\n" + unlisted,
+	}, "clean")
+
+	code, stdout, stderr := run(t, dir, fixtureEnv())
+	if code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+
+	want := []finding{
+		{fx + "tagged/tagged.go", "5", []string{"SEC-6: randomness comes from crypto/rand"}},
+		{fx + "ignored/ignored.go", "5", []string{"SEC-6: import is outside the pinned library allow-list"}},
+		{fx + "clean/clean_plan9.go", "3", []string{"SEC-6: randomness comes from crypto/rand"}},
+		{fx + "cgo/cgo.go", "3", []string{"SEC-6: import is outside the pinned library allow-list"}},
+		{fx + "broken/broken.go", "5", []string{"SEC-6: the package does not parse"}},
+	}
+	for _, f := range want {
+		if !f.in(stdout) {
+			t.Errorf("no finding %s:%s: with %q", f.file, f.line, f.texts)
+		}
+	}
+
+	if n := strings.Count(stdout, "\n"); n != len(want) {
+		t.Errorf("%d findings, want %d", n, len(want))
+	}
+
+	if t.Failed() {
+		t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+// TestListOutputIsCapped checks that go list output beyond the limit is an error, never a shortened package list.
+func TestListOutputIsCapped(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, nil, "clean")
+
+	if pkgs, err := list(t.Context(), dir, fixtureEnv(), 1<<10); err == nil || len(pkgs) > 0 ||
+		!strings.Contains(err.Error(), "more than 1024 bytes") {
+		t.Errorf("output beyond the limit: %d packages, error %v; want none and an error that names the limit", len(pkgs), err)
+	}
+
+	if pkgs, err := list(t.Context(), dir, fixtureEnv(), maxOutput); err != nil || len(pkgs) == 0 {
+		t.Errorf("output within the limit: %d packages, error %v; want packages and no error", len(pkgs), err)
 	}
 }
 

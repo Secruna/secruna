@@ -42,8 +42,9 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 		methods := azNonGet(args)
 		switch {
 		case len(methods) == 0: // GET, or no method: the class of the entry
-		case slices.ContainsFunc(optionValues(args, "--resource"), func(r string) bool {
-			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments")
+		case slices.ContainsFunc(azOptionValues(args, "--resource"), func(r string) bool {
+			// A value az reads from a file (@file) or the shell fills in may be threads.
+			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments") || strings.ContainsAny(r, "$`@")
 		}):
 			set(ClassOutbound)
 		case rank(m.Class) < rank(ClassPublish) && slices.ContainsFunc(methods, func(v string) bool { return !strings.ContainsAny(v, "$`") }):
@@ -59,13 +60,31 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 // azNonGet returns the values of every --http-method of an az devops invoke
 // call that are not GET.
 func azNonGet(args []string) []string {
-	return slices.DeleteFunc(optionValues(args, "--http-method"), func(v string) bool { return strings.EqualFold(v, "GET") })
+	return slices.DeleteFunc(azOptionValues(args, "--http-method"), func(v string) bool { return strings.EqualFold(v, "GET") })
+}
+
+// azOptionValues returns the values of every occurrence of the az option
+// name, written in full or abbreviated to a prefix (--http-meth): az may
+// accept an unambiguous prefix, and an ambiguous one fails, so taking every
+// prefix as the option only makes the result stricter.
+func azOptionValues(args []string, name string) (values []string) {
+	for i, w := range args {
+		opt, value, inline := strings.Cut(w, "=")
+		if len(opt) < 3 || !strings.HasPrefix(opt, "--") || !strings.HasPrefix(name, opt) {
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			value = args[i+1]
+		}
+		values = append(values, value)
+	}
+	return values
 }
 
 // azReads reports whether an az devops invoke call only reads: no method
 // other than GET and no --in-file. Classify lowers such a call to read.
 func azReads(args []string) bool {
-	_, sends := lastOptionValue(args, "--in-file")
+	sends := len(azOptionValues(args, "--in-file")) > 0
 	return len(azNonGet(args)) == 0 && !sends
 }
 

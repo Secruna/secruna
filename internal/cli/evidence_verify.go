@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,11 +28,13 @@ const (
 	evidenceKeySetURL = hostedControl + controlclient.KeySetPath
 	// evidenceUnverifiable is the status of a pack that verifies while its anchor is for another position.
 	evidenceUnverifiable = "unverifiable"
+	// maxEvidenceBytes limits the sum of the sizes that a manifest declares, and so the time spent on hashing.
+	maxEvidenceBytes = 1 << 30
 )
 
 // evidenceVerifyFlags are the flags of evidence verify.
 type evidenceVerifyFlags struct {
-	anchor, keySet             string
+	anchor, keySet, format     string
 	fetchKeySet, trustEmbedded bool
 }
 
@@ -46,19 +50,34 @@ type evidenceManifest struct {
 	Files []auditFile `json:"files"`
 }
 
-// evidenceResult is the outcome of evidence verify. The members after file are set only when the manifest
-// signature, the manifest schema, every file and the embedded checkpoint verified.
-type evidenceResult struct {
-	status, step, reason, detail, file string
+// evidenceSummary is what a verification that reached the end reports: it is set only when the manifest signature,
+// the manifest schema, every file and the embedded checkpoint verified.
+type evidenceSummary struct {
+	Files         []string `json:"files"`
+	Unlisted      []string `json:"unlisted,omitempty"` // at most maxAuditFiles entries that the manifest does not list
+	UnlistedCount int      `json:"unlisted_count,omitempty"`
+	State         string   `json:"state"`
+	HeadSeq       int64    `json:"head_seq"`
+	HeadHash      string   `json:"head_hash"`
+	Anchor        string   `json:"anchor"`
+	KeyID         string   `json:"key_id"`
+	KeySet        string   `json:"keyset"` // supplied, fetched, embedded_trusted or embedded
+	KeySetSHA256  string   `json:"keyset_sha256"`
+}
 
-	files                             []string
-	state, headHash, anchor           string
-	headSeq                           int64
-	keyID, keySetSource, keySetSHA256 string
+// evidenceResult is the outcome of evidence verify: ok, unverifiable, self_consistent (signer not verified) or
+// failed with the step, the reason and, for a file, the file.
+type evidenceResult struct {
+	Status string `json:"status"`
+	Step   string `json:"step,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	File   string `json:"file,omitempty"`
+	*evidenceSummary
 }
 
 func evidenceFail(step, reason, detail string) evidenceResult {
-	return evidenceResult{status: auditFailed, step: step, reason: reason, detail: detail}
+	return evidenceResult{Status: auditFailed, Step: step, Reason: reason, Detail: detail}
 }
 
 // newEvidence returns the evidence command with its verify subcommand.
@@ -71,7 +90,7 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 	var f evidenceVerifyFlags
 
 	v := &cobra.Command{
-		Use:   "verify PACK_DIR [--anchor FILE] [--keyset FILE | --fetch-keyset] [--trust-embedded-keys]",
+		Use:   "verify PACK_DIR [--anchor FILE] [--keyset FILE | --fetch-keyset] [--trust-embedded-keys] [--format text|md|json]",
 		Short: "Verify an evidence pack offline",
 		Long: "Verifies an evidence pack: the signature of manifest.dsse.json, the manifest against its schema, the\n" +
 			"SHA-256 and size of every file the manifest lists, the embedded checkpoint against the manifest's chain\n" +
@@ -82,9 +101,14 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 			"--fetch-keyset, or with --trust-embedded-keys, which the output states. With only the key set embedded in\n" +
 			"the pack the result is \"self-consistent; signer not verified\" and the exit code is 1. Exit 1 when\n" +
 			"verification fails (the failing step and file are printed), 2 for a usage error or unreadable input, 3 when\n" +
-			"the pack verifies but the anchor is for another position and cannot be compared. No colour is used.",
+			"the pack verifies but the anchor is for another position and cannot be compared\n" +
+			"(the result then has the status \"unverifiable\"). An internal error also exits 3, but prints no result: a\n" +
+			"script that accepts 3 must check for that status. A file in the pack directory that the manifest does not\n" +
+			"list is not verified: it is reported as \"unlisted\" and does not change the exit code. A manifest whose files\n" +
+			"add up to more than 1 GiB is refused. No colour is used.",
 		RunE: func(_ *cobra.Command, args []string) error {
-			if exclusive := btoi(f.keySet != "") + btoi(f.fetchKeySet) + btoi(f.trustEmbedded); len(args) != 1 || exclusive > 1 {
+			if exclusive := btoi(f.keySet != "") + btoi(f.fetchKeySet) + btoi(f.trustEmbedded); len(args) != 1 || exclusive > 1 ||
+				!slices.Contains([]string{"text", "table", "md", "json"}, f.format) {
 				return errUsage
 			}
 
@@ -96,15 +120,21 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 				return nil
 			}
 
-			_, _ = io.WriteString(stdout, res.render())
+			out, err := res.render(f.format)
+			if err != nil {
+				*code = internalError(stderr, "the result cannot be rendered")
+				return nil
+			}
+
+			_, _ = io.WriteString(stdout, out)
 
 			// The embedded key set came with the pack, so trusting it does not verify who signed it.
-			if res.keySetSource == "embedded_trusted" {
+			if res.evidenceSummary != nil && res.KeySet == "embedded_trusted" {
 				_, _ = io.WriteString(stderr, "secruna evidence verify: warning: signer not verified; the key set embedded in "+
 					"the pack is trusted only because --trust-embedded-keys was given\n")
 			}
 
-			switch res.status {
+			switch res.Status {
 			case auditOK:
 			case evidenceUnverifiable:
 				*code = ExitInternal // exit code 3: the anchor could not be compared
@@ -119,6 +149,7 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 	v.Flags().StringVar(&f.keySet, "keyset", "", "the audit key set to verify the signer with (secruna.keyset/v1)")
 	v.Flags().BoolVar(&f.fetchKeySet, "fetch-keyset", false, "download the key set from "+evidenceKeySetURL)
 	v.Flags().BoolVar(&f.trustEmbedded, "trust-embedded-keys", false, "trust the key set embedded in the pack")
+	v.Flags().StringVar(&f.format, "format", "text", "output format: text, md or json")
 	e.AddCommand(v)
 
 	return e
@@ -173,8 +204,13 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 		return evidenceFail("manifest schema", "manifest_schema", ""), nil
 	}
 
+	if !m.sizeAllowed() {
+		return evidenceFail("manifest schema", "manifest_schema", "declared_size_over_limit"), nil
+	}
+
 	// (3) each file's hash and size.
-	res := evidenceResult{status: auditOK, state: m.State, headSeq: m.Chain.HeadSeq, headHash: m.Chain.HeadHash, keyID: keyID, keySetSource: source}
+	sum := &evidenceSummary{State: m.State, HeadSeq: m.Chain.HeadSeq, HeadHash: m.Chain.HeadHash, KeyID: keyID, KeySet: source}
+	res := evidenceResult{Status: auditOK, evidenceSummary: sum}
 
 	for _, file := range m.Files {
 		ok, err := fileMatches(dir, file)
@@ -184,15 +220,20 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 
 		if !ok {
 			fail := evidenceFail("files", "file_hash_mismatch", "")
-			fail.file = file.Name
+			fail.File = file.Name
 
 			return fail, nil
 		}
 
-		res.files = append(res.files, file.Name)
+		sum.Files = append(sum.Files, file.Name)
 	}
 
-	// (4) the embedded checkpoint is signed and is the manifest's chain head.
+	if err := sum.addUnlisted(dir, f); err != nil {
+		return evidenceResult{}, err
+	}
+
+	// (4) the embedded checkpoint is signed and is the manifest's chain head. openCheckpoint refuses a checkpoint
+	// without seq, so Seq is never nil here or in step 5.
 	cp, err := openCheckpoint(m.Chain.Checkpoint, trust)
 
 	switch {
@@ -203,7 +244,7 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 	}
 
 	// (5) the anchor.
-	res.anchor = "not supplied"
+	sum.Anchor = "not supplied"
 
 	if f.anchor != "" {
 		anchor, err := openCheckpoint(rawAnchor, trust)
@@ -214,22 +255,22 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 		case anchor.OrgID != m.OrgID:
 			return evidenceFail("anchor", "anchor_other_organisation", ""), nil
 		case *anchor.Seq != *cp.Seq:
-			res.status = evidenceUnverifiable
-			res.anchor = fmt.Sprintf("anchor is for another position (anchor seq %d, pack seq %d)", *anchor.Seq, *cp.Seq)
+			res.Status = evidenceUnverifiable
+			sum.Anchor = fmt.Sprintf("anchor is for another position (anchor seq %d, pack seq %d)", *anchor.Seq, *cp.Seq)
 		case anchor.HeadHash != cp.HeadHash:
 			return evidenceFail("anchor", "anchor_mismatch", ""), nil
 		default:
-			res.anchor = "anchor matches"
+			sum.Anchor = "anchor matches"
 		}
 	}
 
-	if res.keySetSHA256, err = fingerprint(keySetText); err != nil {
+	if sum.KeySetSHA256, err = fingerprint(keySetText); err != nil {
 		return evidenceFail("key set", "keyset_fingerprint", ""), nil
 	}
 
 	// The embedded key set alone never verifies the signer, whatever else holds.
 	if source == "embedded" {
-		res.status = auditSelfConsistent
+		res.Status = auditSelfConsistent
 	}
 
 	return res, nil
@@ -298,52 +339,159 @@ func (m *evidenceManifest) filesValid() bool {
 	return true
 }
 
-// render returns the text output: a headline and label-value rows. A failure prints the failing step, the reason
-// and, for a file, the file; every other result prints the files, the state, the chain head, the anchor result,
-// how the signer was checked and the key-set fingerprint.
-func (r evidenceResult) render() string {
-	headline, rows := "verification failed", [][2]string{{"status", r.status}}
+// sizeAllowed reports whether the declared sizes add up to at most maxEvidenceBytes. filesValid has refused a
+// negative size.
+func (m *evidenceManifest) sizeAllowed() bool {
+	left := int64(maxEvidenceBytes)
 
-	if r.status == auditFailed {
-		rows = append(rows, [2]string{"step", r.step}, [2]string{"reason", r.reason}, [2]string{"detail", r.detail}, [2]string{"file", r.file})
-	} else {
-		switch r.status {
-		case auditOK:
-			headline = "pack verified"
-		case evidenceUnverifiable:
-			headline = "anchor not compared"
-		default:
-			headline = "self-consistent; signer not verified"
+	for _, f := range m.Files {
+		if f.SizeBytes > left {
+			return false
 		}
 
-		how := map[string]string{
-			"supplied":         "key set from --keyset",
-			"fetched":          "key set fetched from " + strings.TrimPrefix(hostedControl, "https://"),
-			"embedded_trusted": "embedded key set trusted with --trust-embedded-keys",
-		}[r.keySetSource]
-		if how == "" {
-			how = "embedded key set only; signer not verified"
-		}
-
-		rows = append(rows,
-			[2]string{"files", strconv.Itoa(len(r.files)) + " verified (" + strings.Join(r.files, ", ") + ")"},
-			[2]string{"state", r.state},
-			[2]string{"head", "seq " + strconv.FormatInt(r.headSeq, 10) + ", " + r.headHash},
-			[2]string{"anchor", r.anchor},
-			[2]string{"signature", "valid (key " + r.keyID + ", " + how + ")"},
-			[2]string{"key set", r.keySetSHA256},
-		)
+		left -= f.SizeBytes
 	}
+
+	return true
+}
+
+// addUnlisted records the entries of the pack directory that nothing verified: all but the manifest, the files it
+// lists and the --anchor and --keyset files. They do not fail the pack, but a reader must not take them for a part
+// of it.
+func (s *evidenceSummary) addUnlisted(dir string, f evidenceVerifyFlags) error {
+	entries, err := os.ReadDir(dir) // sorted by name
+	if err != nil {
+		return auditInputError("the pack directory cannot be read")
+	}
+
+	var named []os.FileInfo
+
+	for _, path := range []string{f.anchor, f.keySet} {
+		if info, err := os.Stat(path); path != "" && err == nil {
+			named = append(named, info)
+		}
+	}
+
+	for _, e := range entries {
+		if e.Name() == auditManifestFile || slices.Contains(s.Files, e.Name()) {
+			continue
+		}
+
+		info, err := os.Stat(filepath.Join(dir, e.Name()))
+		if err == nil && slices.ContainsFunc(named, func(n os.FileInfo) bool { return os.SameFile(n, info) }) {
+			continue
+		}
+
+		s.UnlistedCount++
+
+		if len(s.Unlisted) < maxAuditFiles {
+			s.Unlisted = append(s.Unlisted, printableEntry(e))
+		}
+	}
+
+	return nil
+}
+
+// printableEntry returns the name of a directory entry, which nobody signed, for the output: every character that
+// a listed file name cannot have is a "?", so that a name carries no markup and no control character. A directory
+// ends in "/".
+func printableEntry(e os.DirEntry) string {
+	name := strings.Map(func(r rune) rune {
+		if r != '.' && !isAuditFileName(string(r)) {
+			return '?'
+		}
+
+		return r
+	}, e.Name())
+
+	if e.IsDir() {
+		name += "/"
+	}
+
+	return name
+}
+
+// render returns the result as text (the default; table is a synonym), Markdown or JSON. No format uses colour.
+func (r evidenceResult) render(format string) (string, error) {
+	if format == "json" {
+		b, err := json.Marshal(r)
+		if err != nil {
+			return "", fmt.Errorf("cli: evidence result: %w", err)
+		}
+
+		return string(b) + "\n", nil
+	}
+
+	headline, rows := r.rows()
 
 	var b strings.Builder
 
-	b.WriteString(headline + "\n")
+	if format == "md" {
+		b.WriteString("# secruna evidence verify\n\n**" + headline + "**\n\n| Item | Value |\n|---|---|\n")
+	} else {
+		b.WriteString(headline + "\n")
+	}
 
 	for _, row := range rows {
-		if row[1] != "" {
+		switch {
+		case row[1] == "":
+		case format == "md":
+			b.WriteString("| " + row[0] + " | " + strings.ReplaceAll(row[1], "|", `\|`) + " |\n")
+		default:
 			_, _ = fmt.Fprintf(&b, "%-10s %s\n", row[0], row[1])
 		}
 	}
 
-	return b.String()
+	return b.String(), nil
+}
+
+// rows returns the headline and the label-value rows; a row without a value is not printed. A failure has the
+// failing step, the reason and, for a file, the file; every other result has the files, the entries that the
+// manifest does not list, the state, the chain head, the anchor result, how the signer was checked and the key-set
+// fingerprint.
+func (r evidenceResult) rows() (string, [][2]string) {
+	rows := [][2]string{{"status", r.Status}}
+
+	if r.evidenceSummary == nil {
+		return "verification failed", append(rows, [2]string{"step", r.Step}, [2]string{"reason", r.Reason}, [2]string{"detail", r.Detail}, [2]string{"file", r.File})
+	}
+
+	headline := "self-consistent; signer not verified"
+
+	switch r.Status {
+	case auditOK:
+		headline = "pack verified"
+	case evidenceUnverifiable:
+		headline = "anchor not compared"
+	}
+
+	how := map[string]string{
+		"supplied":         "key set from --keyset",
+		"fetched":          "key set fetched from " + strings.TrimPrefix(hostedControl, "https://"),
+		"embedded_trusted": "embedded key set trusted with --trust-embedded-keys",
+	}[r.KeySet]
+	if how == "" {
+		how = "embedded key set only; signer not verified"
+	}
+
+	unlisted := ""
+
+	if r.UnlistedCount > 0 {
+		unlisted = strconv.Itoa(r.UnlistedCount) + " not covered by the manifest (" + strings.Join(r.Unlisted, ", ")
+		if more := r.UnlistedCount - len(r.Unlisted); more > 0 {
+			unlisted += ", and " + strconv.Itoa(more) + " more"
+		}
+
+		unlisted += ")"
+	}
+
+	return headline, append(rows,
+		[2]string{"files", strconv.Itoa(len(r.Files)) + " verified (" + strings.Join(r.Files, ", ") + ")"},
+		[2]string{"unlisted", unlisted},
+		[2]string{"state", r.State},
+		[2]string{"head", "seq " + strconv.FormatInt(r.HeadSeq, 10) + ", " + r.HeadHash},
+		[2]string{"anchor", r.Anchor},
+		[2]string{"signature", "valid (key " + r.KeyID + ", " + how + ")"},
+		[2]string{"key set", r.KeySetSHA256},
+	)
 }

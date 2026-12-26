@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/chain"
@@ -250,5 +251,71 @@ func TestRecoveryUnreadableHead(t *testing.T) {
 
 	if err := l.Append(t.Context(), record(t, clk, day(24), "test.c")); !errors.Is(err, ErrNotWritable) {
 		t.Errorf("Append after an unparsable last line: %v, want ErrNotWritable", err)
+	}
+}
+
+// TestRecoveryRefusesWhatItCannotRepair: recovery repairs only a torn last line within the last
+// 64 KiB of the newest daily file (§8.6). A longer last line, or a torn line in an older file, is
+// not a crash of this log: the append is refused as log_not_writable and the file is left as it is.
+func TestRecoveryRefusesWhatItCannotRepair(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", tailWindow+1)
+
+	for _, tc := range []struct {
+		name string
+		tail string // added to the file of day 24
+		next bool   // an empty file of day 25 follows
+	}{
+		{name: "torn line longer than the window", tail: long},
+		{name: "complete line longer than the window", tail: long + "\n"},
+		{name: "torn line in an older file", tail: `{"seq":2`, next: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(25)}
+			l := openLog(t, home, clk, nil)
+
+			mustAppend(t, l, clk, day(24), "test.a")
+
+			path := filepath.Join(home, "events", "2026-11-24.jsonl")
+
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			before = append(before, tc.tail...)
+			if err := os.WriteFile(path, before, 0o600); err != nil { //nolint:gosec // G703: a file of the test log in a temporary directory.
+				t.Fatal(err)
+			}
+
+			if tc.next {
+				if err := os.WriteFile(filepath.Join(home, "events", "2026-11-25.jsonl"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for range 2 { // the refusal repairs nothing, so it stays
+				if err := l.Append(t.Context(), record(t, clk, day(25), "test.b")); !errors.Is(err, ErrNotWritable) {
+					t.Fatalf("Append = %v, want ErrNotWritable", err)
+				}
+			}
+
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if string(after) != string(before) {
+				t.Errorf("the refused append changed the file from %d to %d bytes", len(before), len(after))
+			}
+
+			if rep, err := Verify(t.Context(), home); err == nil && rep.Intact() {
+				t.Errorf("Verify = %q, want a failure", rep)
+			}
+		})
 	}
 }

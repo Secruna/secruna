@@ -11,3 +11,9 @@ jobs:
         with: {permission-profile: ":workspace"}
       - uses: openai/codex-action@v1
         with: {safety-strategy: "drop-sudo"}
+      - run: claude -p review --allowedTools 'Bash(git status)' Read --permission-mode default
+      - run: claude --allowedTools Read -p Bash
+      - run: echo claude --allowedTools Bash
+      - run: claude --allowedTools "Read,Bash(echo Bash *)" -p review
+      - uses: anthropics/claude-code-action@v1
+        with: {claude_args: "--allowedTools 'Read,Bash(echo Bash *)' --model small"}

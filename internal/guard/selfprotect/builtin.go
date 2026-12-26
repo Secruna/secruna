@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -94,7 +95,7 @@ rules:
       args_match: ["guard {pause,trust,except,apply,remove,approve,login,logout}"]
     then: blocked
     final: true
-    reason: "Commands that change Guard's state are run by a person, not by an agent."
+    reason: "Commands that change Guard's state, or that Guard cannot read, are run by a person, not by an agent."
   - id: guard-commands-login
     when: {kind: shell, subcommand: [login, logout]}
     then: blocked
@@ -161,12 +162,12 @@ func Builtin(h Host) (*policy.Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	programs, args, _, err := unguarded()
+	list, err := unguarded()
 	if err != nil {
 		return nil, err
 	}
-	p, perr := json.Marshal(programs) // a JSON array is a YAML flow sequence
-	a, aerr := json.Marshal(args)
+	p, perr := json.Marshal(append(list.programs, agentRunner)) // a JSON array is a YAML flow sequence
+	a, aerr := json.Marshal(list.args)
 	if perr != nil || aerr != nil {
 		return nil, fmt.Errorf("%w: the unguarded-agent list cannot be encoded", ErrProtected)
 	}
@@ -209,12 +210,39 @@ func Builtin(h Host) (*policy.Document, error) {
 			}
 			doc.Rules[i].When.Program = progs
 		case RuleIntrospect:
-			doc.Rules[i].When.PathGlob = []string{
-				home + "/policy.yaml", home + "/exceptions.yaml", home + "/config.yaml", home + "/state/compiled/**", home + "/events/**",
+			system, err := systemPolicies(h)
+			if err != nil {
+				return nil, err
 			}
+			doc.Rules[i].When.PathGlob = append([]string{
+				home + "/policy.yaml", home + "/exceptions.yaml", home + "/config.yaml", home + "/state/compiled/**", home + "/events/**",
+			}, system...)
 		}
 	}
 	return doc, nil
+}
+
+// systemPolicies returns the globs of the system policy file (guard-runtime §10.1) of h: on
+// Windows below the default program-data directory and the host's own.
+func systemPolicies(h Host) ([]string, error) {
+	dirs := []string{"/etc/secruna"}
+	if h.OS == "windows" {
+		dirs = []string{"C:/ProgramData/Secruna"}
+		if v := h.Env["ProgramData"]; v != "" {
+			dirs = append(dirs, v+"/Secruna")
+		}
+	}
+	var out []string
+	for _, dir := range dirs {
+		lit, err := h.literal(dir)
+		if err != nil {
+			return nil, err
+		}
+		if glob := lit + "/policy.yaml"; !slices.Contains(out, glob) {
+			out = append(out, glob)
+		}
+	}
+	return out, nil
 }
 
 // Embedded returns the built-in layer of h with the protected set of h as its scope guard
@@ -262,33 +290,25 @@ func binaryPrograms(h Host) ([]string, error) {
 		if b == "" {
 			continue
 		}
-		resolved, err := h.literal(b)
+		resolved, err := h.normal(b)
 		if err != nil {
 			return nil, err
 		}
-		if h.OS != "windows" {
-			if len(resolved) > maxProgramPatternBytes {
-				return nil, fmt.Errorf("%w: a binary path is too long", ErrProtected)
-			}
-			if strings.Contains(resolved, "/") && !slices.Contains(out, resolved) {
-				out = append(out, resolved)
-			}
-			if err := add(strings.TrimRight(b, "/")); err != nil {
+		written := strings.TrimRight(b, "/")
+		if h.OS == "windows" {
+			written = strings.TrimRight(b, `/\`)
+		}
+		for _, p := range []string{resolved, written} {
+			if err := add(p); err != nil {
 				return nil, err
 			}
-			continue
-		}
-		if err := add(resolved); err != nil {
-			return nil, err
-		}
-		if err := add(strings.TrimRight(b, `/\`)); err != nil {
-			return nil, err
 		}
 	}
 	return out, nil
 }
 
-// escapeWordGlob escapes the glob metacharacters of pkg/policy's word matcher.
+// escapeWordGlob escapes the glob metacharacters of pkg/policy's word matcher, which are also
+// those of a path glob on Linux and macOS.
 func escapeWordGlob(p string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `{`, `\{`, `}`, `\}`).Replace(p)
 }
@@ -335,6 +355,79 @@ func markLogin(s *policy.Subject, segs []segment) {
 			s.Args[i] = withGuardVerbs(g, s.Args[i])
 		}
 	}
+	markKills(s)
+}
+
+// markKills maps a segment whose pkill or killall pattern selects a Guard process onto
+// builtin/guard-uninstall: the segment gets the argument word secruna, used by the evaluation
+// only. A command whose words are not known was refused by markUnmatchable.
+func markKills(s *policy.Subject) {
+	sh := s.Action.Shell
+	if len(s.Args) != len(sh.Segments) {
+		return
+	}
+	for i, seg := range sh.Segments {
+		if killsGuard(seg.Program, s.Args[i]) {
+			s.Args[i] = append(slices.Clip(s.Args[i]), "secruna")
+		}
+	}
+}
+
+// killsGuard reports whether pkill or killall with args selects a process of Guard. pkill reads
+// its operand as a regular expression on process names, and with -f on command lines too;
+// killall does with -r (Linux) or -m (macOS), and compares names otherwise. Every word that is
+// no option and no value of a known option is tried, without regard to case and to -x. A
+// pattern that does not compile is taken to match, and so is every inverted selection.
+func killsGuard(program string, args []string) bool {
+	program = strings.ToLower(program)
+	if program != "pkill" && program != "killall" {
+		return false
+	}
+	values := []string{"-u"}
+	if program == "pkill" {
+		values = []string{
+			"-u", "-U", "-g", "-G", "-P", "-t", "-F", "-d", "--signal", "--pidfile", "--pgroup", "--group", "--parent", "--session",
+			"--terminal", "--euid", "--uid", "--older", "--runstates", "--cgroup", "--queue", "--ns", "--nslist", "--env",
+		}
+	}
+	var patterns []string
+	regex, full := program == "pkill", false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		flags := "" // the letters of a short option group, without a value joined to the last
+		if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") {
+			flags = w[1:]
+			if at := strings.IndexAny(flags, "uUgGPtF"); at >= 0 {
+				flags = flags[:at]
+			}
+		}
+		switch {
+		case w == "--":
+			patterns = append(patterns, args[i+1:]...)
+			i = len(args)
+		case slices.Contains(values, w):
+			i++
+		case !strings.HasPrefix(w, "-"):
+			patterns = append(patterns, w)
+		case program == "pkill" && (w == "--inverse" || strings.Contains(flags, "v")):
+			return true
+		case program == "pkill":
+			full = full || w == "--full" || strings.Contains(flags, "f")
+		default:
+			regex = regex || w == "--regexp" || strings.ContainsAny(flags, "rm")
+		}
+	}
+	targets := []string{"secruna", "secruna.exe"}
+	if full {
+		targets = append(targets, "/bin/secruna guard hook", "/bin/secruna sync")
+	}
+	return slices.ContainsFunc(patterns, func(p string) bool {
+		if !regex {
+			return strings.EqualFold(p, "secruna")
+		}
+		re, err := regexp.Compile("(?i)" + p)
+		return err != nil || slices.ContainsFunc(targets, re.MatchString)
+	})
 }
 
 // configProgram is the program word that markConfig gives a segment running secruna config
@@ -642,8 +735,9 @@ func launchers() []string {
 // sensitive reports whether a segment of the pass's own split could reach a final command rule
 // whose words the split may have read wrongly: a dynamic or escaped program word, a launcher
 // whose command word is dynamic, Guard's binary or package, secruna config set|unset, an
-// unguarded-agent program, or any word (escapes and quotes removed) that is guard, login,
-// logout or a package, process or service name of builtin/guard-uninstall.
+// unguarded-agent program or a runner of one, a pkill or killall of a Guard process, or any
+// word (escapes and quotes removed) that is guard, login, logout or a package, process or
+// service name of builtin/guard-uninstall.
 func sensitive(g segment) bool {
 	assignment := func(w string) bool { key, _, ok := strings.Cut(w, "="); return ok && identifier(key) }
 	words := append([]string{g.written}, g.args...)
@@ -653,9 +747,12 @@ func sensitive(g segment) bool {
 	if g.uncertain || inChannelPackage(g) || isConfigChange(g) {
 		return true
 	}
-	programs, _, _, err := unguarded()
+	if killsGuard(g.program, g.args) || killsGuard(g.program, unescape(g.args)) || runsAgent(g.program, g.written, unescape(g.args), g.cwd) {
+		return true
+	}
+	list, err := unguarded()
 	name := strings.TrimSuffix(strings.ToLower(g.program), ".exe")
-	if err != nil || name == "secruna" || slices.Contains(programs, name) {
+	if err != nil || name == "secruna" || slices.Contains(list.programs, name) {
 		return true
 	}
 	if slices.Contains(launchers(), name) {

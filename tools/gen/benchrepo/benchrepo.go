@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,7 +49,9 @@ func (w *writer) put(ctx context.Context, name string, data []byte, tracked bool
 	}
 }
 
-func generate(ctx context.Context, out string, seed int64) error {
+// generate writes the fixture to the new directory out. After a failure it
+// removes the directory again; a destination it did not create stays as it is.
+func generate(ctx context.Context, out string, seed int64) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -58,6 +61,11 @@ func generate(ctx context.Context, out string, seed int64) error {
 	if err := os.Mkdir(out, 0o750); err != nil {
 		return fmt.Errorf("create fixture: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(out))
+		}
+	}()
 	root, err := os.OpenRoot(out)
 	if err != nil {
 		return fmt.Errorf("open fixture: %w", err)

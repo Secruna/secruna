@@ -55,6 +55,13 @@ func TestDetectClaudePlugin(t *testing.T) {
 		{"case variant matcher", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"matcher": "*"`), []byte(`"matcher": "Read", "Matcher": "*"`), 1), false, true},
 		{"case only hooks list", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"hooks": [`), []byte(`"Hooks": [`), 1), false, true},
 		{"kelvin sign hooks list", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"hooks": [`), []byte("\"hooKs\": ["), 1), false, true},
+		// Settings of a handler that would stop it from deciding the call are a modified registration.
+		{"asynchronous hook", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"type": "command"`), []byte(`"type": "command", "async": true`), 1), false, true},
+		{"conditional hook", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"type": "command"`), []byte(`"type": "command", "if": "Bash(git *)"`), 1), false, true},
+		{"unknown group key", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"matcher": "*"`), []byte(`"matcher": "*", "disabled": true`), 1), false, true},
+		{"short decision timeout", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"timeout": 120`), []byte(`"timeout": 1`), 1), false, true},
+		{"short event timeout", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"timeout": 10,`), []byte(`"timeout": 1,`), 1), false, true},
+		{"no timeout", "secruna-guard@acme", settings, manifest, bytes.Replace(hooks, []byte(`"timeout": 120,`), nil, 1), false, true},
 		{"oversize settings", "secruna-guard@acme", bytes.Repeat([]byte(" "), (1<<20)+1), manifest, hooks, false, true},
 		{"oversize hooks", "secruna-guard@acme", settings, manifest, bytes.Repeat([]byte(" "), (1<<20)+1), false, true},
 		{"deep settings", "secruna-guard@acme", []byte(strings.Repeat("[", 513) + "0" + strings.Repeat("]", 513)), manifest, hooks, false, true},

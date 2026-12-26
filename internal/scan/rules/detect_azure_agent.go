@@ -60,7 +60,7 @@ func (AzureBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 								token = model.NewUnknown(reasonUnsupported, m.Value.Loc())
 							}
 						}
-						if m.Key != "ANTHROPIC_API_KEY" && m.Key != "OPENAI_API_KEY" && m.Key != "SYSTEM_ACCESSTOKEN" && (!known || strings.Contains(value, "$(") || strings.Contains(value, "${{") || secret) {
+						if !slices.Contains(ciModelKeys, m.Key) && m.Key != "SYSTEM_ACCESSTOKEN" && (!known || strings.Contains(value, "$(") || strings.Contains(value, "${{") || secret) {
 							names = append(names, bbString(m.Key))
 						}
 					}
@@ -295,7 +295,7 @@ func (AzureUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, 
 				if k > 0 && l.cmds[k].piped {
 					prev = l.words[k-1]
 				}
-				for _, ref := range azureInstalls(words, prev) {
+				for _, ref := range unpinnedInstalls(words, prev) {
 					hit(l.at, "install", ref, "none", "")
 				}
 			}
@@ -326,36 +326,4 @@ func azureTemplateKind(ref model.Value) string {
 		return "tag"
 	}
 	return "branch"
-}
-
-// azureInstalls retains the shared package list while rejecting moving ranges
-// that the older install classifier treats as versions by their numeric prefix.
-func azureInstalls(words, prev []string) []string {
-	words = slices.Clone(words)
-	for i, word := range words {
-		at := strings.LastIndex(word, "@")
-		if at > 0 && !azureExactVersion(word[at+1:]) {
-			words[i] = word[:at]
-		}
-	}
-	return unpinnedInstalls(words, prev)
-}
-
-func azureExactVersion(s string) bool {
-	s = strings.TrimPrefix(s, "v")
-	core, suffix, _ := strings.Cut(s, "-")
-	core, build, _ := strings.Cut(core, "+")
-	if strings.ContainsAny(suffix+build, " *|~^<>=") {
-		return false
-	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	for _, p := range parts {
-		if p == "" || strings.Trim(p, "0123456789") != "" {
-			return false
-		}
-	}
-	return true
 }

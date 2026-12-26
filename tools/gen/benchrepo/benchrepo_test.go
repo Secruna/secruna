@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -22,11 +23,9 @@ import (
 )
 
 func TestBenchrepo(t *testing.T) {
-	a, b := filepath.Join(t.TempDir(), "bench-10k"), filepath.Join(t.TempDir(), "bench-10k")
-	for _, dir := range []string{a, b} {
-		if err := generate(t.Context(), dir, 1); err != nil {
-			t.Fatal(err)
-		}
+	a, b := generateDefault(t), filepath.Join(t.TempDir(), "bench-10k")
+	if err := generate(t.Context(), b, 1); err != nil {
+		t.Fatal(err)
 	}
 	ha, hb := treeHashes(t, a), treeHashes(t, b)
 	if diff := cmp.Diff(ha, hb); diff != "" {
@@ -200,29 +199,34 @@ func TestFlagLimits(t *testing.T) {
 	}
 }
 
-// TestDefaultOutputIgnored runs the tool without --out: the tree lands in
-// the .cache directory that the repository's .gitignore excludes.
-func TestDefaultOutputIgnored(t *testing.T) {
-	ignore, err := os.ReadFile("../../../.gitignore")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(defaultOut, ".cache/") || !bytes.Contains(ignore, []byte("\n/.cache/\n")) {
-		t.Fatalf("default output %q is not under an ignored .cache/", defaultOut)
-	}
+// generateDefault runs the tool without --out and returns the tree: it lands
+// in the .cache directory that the repository's .gitignore excludes. It is one
+// of the two trees of TestBenchrepo, because each holds 35,000 files.
+func generateDefault(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	t.Chdir(dir)
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--seed", "1"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("run without --out: code=%d", code)
+	ok := t.Run("default_output", func(t *testing.T) {
+		ignore, err := os.ReadFile("../../../.gitignore")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(defaultOut, ".cache/") || !bytes.Contains(ignore, []byte("\n/.cache/\n")) {
+			t.Fatalf("default output %q is not under an ignored .cache/", defaultOut)
+		}
+		t.Chdir(dir)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"--seed", "1"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run without --out: code=%d", code)
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil || len(ents) != 1 || ents[0].Name() != ".cache" {
+			t.Fatalf("only .cache may be created in the working directory: %v %v", ents, err)
+		}
+	})
+	if !ok {
+		t.FailNow()
 	}
-	ents, err := os.ReadDir(dir)
-	if err != nil || len(ents) != 1 || ents[0].Name() != ".cache" {
-		t.Fatalf("only .cache may be created in the working directory: %v %v", ents, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".cache", "bench-10k", "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
+	return filepath.Join(dir, filepath.FromSlash(defaultOut))
 }
 
 func treeHashes(t *testing.T, dir string) map[string][32]byte {
@@ -248,4 +252,55 @@ func read(t *testing.T, dir, p string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// countdown is a context that is cancelled after a fixed number of checks:
+// it stops the generator in the middle of its writes.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestFailureLeavesNothing: a generation that stops half-way removes the tree
+// it created, so that the same command can run again; a destination it did not
+// create keeps its content.
+func TestFailureLeavesNothing(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tree")
+	var stdout, stderr bytes.Buffer
+	if code := run(&countdown{t.Context(), 20}, []string{"--out", out}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || strings.Contains(stderr.String(), out) {
+		t.Fatalf("interrupted generation: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Lstat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partial tree left behind: %v", err)
+	}
+	existing := t.TempDir()
+	kept := filepath.Join(existing, "kept.txt")
+	if err := os.WriteFile(kept, []byte("acme\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(t.Context(), []string{"--out", existing}, &stdout, &stderr); code != 1 {
+		t.Fatalf("existing destination: code=%d", code)
+	}
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "acme\n" {
+		t.Fatalf("existing destination changed: %q %v", data, err)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// TestStdoutFailure: a success that cannot be reported is not exit code 0.
+func TestStdoutFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := reportDone(brokenWriter{}, &stderr); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
 }

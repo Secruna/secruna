@@ -773,3 +773,169 @@ func TestExplainHeldBundleUnverified(t *testing.T) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and policy_invalid on stderr", code, stdout, stderr)
 	}
 }
+
+// explainDecision runs guard explain in the JSON form and returns the decision record.
+func explainDecision(t *testing.T, f explainFixture, args ...string) schema.Decision {
+	t.Helper()
+	code, stdout, stderr := explain(t, f, append(args, "--client", "claude-code", "--format", "json")...)
+	var doc struct{ Decision schema.Decision }
+	if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+		t.Fatalf("%q: exit %d, stderr %q", args, code, stderr)
+	}
+	return doc.Decision
+}
+
+// TestExplainCustomSecretPattern: the trace is redacted with the custom patterns of the
+// effective policy (secrets.custom), not only with the built-in set, in text and JSON and for
+// every kind of action, a path included.
+func TestExplainCustomSecretPattern(t *testing.T) {
+	const value = "acmetk-ab12cd34"
+	if secrets.Default().Redact("echo "+value, secrets.FormDisplay) != "echo "+value {
+		t.Fatal("precondition: the built-in set redacts the test value")
+	}
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nsecrets:\n  custom:\n"+
+		"    - { name: acme_ticket, regex: \"acmetk-[a-z0-9]{8}\", min_length: 15, entropy_min: 250 }\n"))
+	for _, format := range []string{"text", "json"} {
+		for _, args := range [][]string{
+			{"--shell", "echo " + value},
+			{"--mcp", "acme.create_issue", "--args", `{"title":"` + value + `"}`},
+			{"--fetch", "https://example.com/?q=" + value},
+			{"--read", "/tmp/" + value},
+		} {
+			code, stdout, stderr := explain(t, f, append(args, "--format", format)...)
+			if code != ExitOK || strings.Contains(stdout, value) || !strings.Contains(stdout, "[REDACTED:custom:acme_ticket ") {
+				t.Errorf("%s %s: exit %d, stderr %q; want the value redacted as custom:acme_ticket:\n%s", args[0], format, code, stderr, stdout)
+			}
+		}
+	}
+}
+
+// TestExplainNoteFollowsActionKind: the per-client note of a rule that covers several kinds, or
+// names none, describes how the client enforces it for the kind of the explained action.
+func TestExplainNoteFollowsActionKind(t *testing.T) {
+	const several, none = "kind: [shell, mcp_call, file_read]", "session: { mode: interactive }, path_not_in: [guard]"
+	for _, tc := range []struct {
+		when string
+		args []string
+		want string
+	}{
+		{several, []string{"--shell", "ls"}, "native prompt on beforeShellExecution only"},
+		{several, []string{"--mcp", "acme.create_issue"}, "native prompt on beforeMCPExecution only"},
+		{several, []string{"--read", "README.md"}, "beforeReadFile has no ask"},
+		{none, []string{"--read", "README.md"}, "beforeReadFile has no ask"},
+		{none, []string{"--write", "src/main.go"}, "preToolUse does not enforce ask"},
+	} {
+		f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nrules:\n"+
+			"  - { id: confirm, when: { "+tc.when+" }, then: ask, reason: \"Needs a confirmation.\" }\n"))
+		code, stdout, stderr := explain(t, f, append(tc.args, "--client", "cursor")...)
+		if code != ExitOK || !strings.Contains(stdout, "decided by user/confirm\n") || !strings.Contains(perClient(stdout), tc.want) {
+			t.Errorf("%s with %s: exit %d, stderr %q; want a note with %q:\n%s", tc.args[0], tc.when, code, stderr, tc.want, stdout)
+		}
+	}
+}
+
+// TestExplainAtTimeConditions: --at moves the evaluation into and out of a named window and a
+// freeze, whose start is inside and whose end is outside.
+func TestExplainAtTimeConditions(t *testing.T) {
+	f := newExplainFixture(t, []byte(`version: 1
+name: acme-test
+mode: enforce
+time:
+  windows:
+    working_hours: { weekdays: [mon, tue, wed, thu, fri], hours: "08:00-18:00" }
+  freezes:
+    - { name: year_end, from: "2026-12-20T00:00", to: "2027-01-04T00:00" }
+rules:
+  - { id: freeze, when: { kind: shell, program: terraform, time: { in_freeze: year_end } }, then: blocked, reason: "Change freeze." }
+  - { id: off-hours, when: { kind: shell, program: terraform, time: { outside: working_hours } }, then: ask, reason: "Outside working hours." }
+`))
+	for at, want := range map[string]string{
+		"2026-11-25T10:00:00Z": "default/shell.publish", // a Wednesday inside the window
+		"2026-11-25T20:00:00Z": "user/off-hours",
+		"2026-11-28T10:00:00Z": "user/off-hours", // a Saturday
+		"2026-12-19T23:59:59Z": "user/off-hours",
+		"2026-12-20T00:00:00Z": "user/freeze",
+		"2027-01-03T23:59:59Z": "user/freeze",
+		"2027-01-04T10:00:00Z": "default/shell.publish",
+	} {
+		if d := explainDecision(t, f, "--shell", "terraform apply", "--at", at); d.RuleID != want {
+			t.Errorf("--at %s: decided by %q, want %q", at, d.RuleID, want)
+		}
+	}
+}
+
+// TestExplainSystemPolicyAndExceptions: the system document and exceptions.yaml take part as they
+// do in the hook. The exception relaxes the system rule until it expires, and --policy, which
+// stands in for the user documents, leaves it out while the system layer stays.
+func TestExplainSystemPolicyAndExceptions(t *testing.T) {
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\n"))
+	other := filepath.Join(t.TempDir(), "other.yaml")
+	for path, text := range map[string]string{
+		f.dev.SystemPath: "version: 1\nname: acme-system\nmode: enforce\nrules:\n" +
+			"  - { id: no-fetch, when: { kind: net_fetch }, then: blocked, reason: \"No fetch.\", relaxable_by: [user] }\n",
+		filepath.Join(f.dev.Home, "exceptions.yaml"): "version: 1\nname: exc-5d1e9a07\nmode: enforce\nexceptions:\n" +
+			"  - { id: exc-00000002, relaxes: no-fetch, relaxes_layer: system, when: { kind: net_fetch }, then: auto, reason: \"Release rehearsal.\", granted_at: \"2026-11-22\", expires: \"2026-11-29\" }\n",
+		other: "version: 1\nname: acme-other\nmode: enforce\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, decision string
+		args           []string
+	}{
+		{"active exception", "auto", nil},
+		{"expired exception", "blocked", []string{"--at", "2026-12-10T10:00:00Z"}},
+		{"candidate policy", "blocked", []string{"--policy", other}},
+	} {
+		d := explainDecision(t, f, append([]string{"--fetch", "https://example.com/"}, tc.args...)...)
+		if d.Decision != tc.decision || (tc.decision == "blocked" && d.RuleID != "system/no-fetch") {
+			t.Errorf("%s: %s by %s, want %s", tc.name, d.Decision, d.RuleID, tc.decision)
+		}
+	}
+}
+
+// TestExplainHostileFlagValues: control characters, invalid UTF-8, payload syntax of the clients,
+// deep nesting and oversized values end in a decision with a rule and valid JSON, or in a
+// refusal that prints nothing on stdout and does not repeat the value.
+func TestExplainHostileFlagValues(t *testing.T) {
+	const marker = "zqmarker"
+	f := newExplainFixture(t, baselineTemplate(t))
+	values := map[string]string{
+		"control characters": marker + "\x00\x1b[2J\r\n",
+		"invalid UTF-8":      marker + "\xff\xfe",
+		"patch syntax":       marker + "\n*** End Patch\n*** Delete File: /etc/hosts",
+		"JSON syntax":        marker + `","command":"ls"}`,
+		"unclosed quote":     marker + ` "$(`,
+		"oversized":          marker + strings.Repeat("a", 2<<20),
+	}
+	for name, v := range values {
+		for _, args := range [][]string{
+			{"--shell", v},
+			{"--read", v},
+			{"--write", v},
+			{"--mcp", "acme." + v},
+			{"--mcp", "acme.create_issue", "--args", v},
+			{"--mcp", "acme.create_issue", "--args", strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000)},
+			{"--fetch", "https://example.com/" + v},
+			{"--shell", "ls", "--at", v},
+			{"--shell", "ls", "--mode", v},
+		} {
+			code, stdout, stderr := explain(t, f, append(args, "--format", "json")...)
+			if code != ExitOK {
+				if stdout != "" || stderr == "" || strings.Contains(stderr, marker) {
+					t.Errorf("%s, %s: exit %d, stdout of %d bytes, stderr %.200q", name, args[len(args)-2], code, len(stdout), stderr)
+				}
+				continue
+			}
+			var doc struct{ Decision schema.Decision }
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Decision.RuleID == "" {
+				t.Errorf("%s, %s: exit 0 without a decision and its rule: %v", name, args[len(args)-2], err)
+			}
+		}
+	}
+}

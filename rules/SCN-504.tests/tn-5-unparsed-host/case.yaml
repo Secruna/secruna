@@ -1,0 +1,2 @@
+description: "A host that is neither an address nor a name is not assessed, never no finding"
+expected_not_assessed: ["SCN-504 .mcp.json: input_unparsed"]

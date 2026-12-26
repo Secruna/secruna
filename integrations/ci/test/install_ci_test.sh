@@ -78,6 +78,14 @@ for mode in public private; do
  grep -q 'signature does not verify' "$work/refusal"
  printf 'ok %s dry-run verification refusal\n' "$mode"
 done
+# The generator never replaces an existing output.
+printf 'earlier\n' >"$work/existing.sh"
+if tools/go run ./tools/gen/installci --dry-run --release "$work/good" --out "$work/existing.sh" \
+ --cosign "$work/cosign" 2>/dev/null; then
+ echo 'replaced an existing output' >&2; exit 1
+fi
+[[ $(cat "$work/existing.sh") == earlier ]]
+printf 'ok existing generator output kept\n'
 cat >"$work/shim/uname" <<'SH'
 #!/bin/sh
 case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; *) exit 1;; esac
@@ -98,6 +106,19 @@ out=
 while (($#)); do if [[ $1 == -o ]]; then out=$2; shift; fi; shift; done
 cp "$TEST_ASSETS/${url#"$TEST_BASE"/}" "$out"
 SH
+# A host without unzip gets a stand-in, so that the Windows branch still runs.
+if ! command -v unzip >/dev/null 2>&1; then
+ echo 'NOT ASSESSED: the real unzip (absent; a stand-in reads the zip archives)'
+ cat >"$work/unzip.py" <<'PY'
+import sys, zipfile
+mode, path = sys.argv[1:3]
+with zipfile.ZipFile(path) as z:
+    if mode == '-Z1': print('\n'.join(z.namelist()))
+    elif mode == '-p': sys.stdout.buffer.write(z.read(sys.argv[3]))
+    else: sys.exit('unzip stand-in: unexpected arguments')
+PY
+ printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$work/unzip.py" >"$work/shim/unzip"
+fi
 chmod +x "$work/shim/"*
 base=https://127.0.0.1:9
 if [[ $transport == server ]]; then
@@ -120,6 +141,18 @@ PY
  [[ -s $work/port ]] || { echo 'local HTTPS server unavailable' >&2; exit 2; }
  base="https://127.0.0.1:$(cat "$work/port")"
 fi
+# run PLATFORM FIXTURE SCRIPT [VAR=VALUE...]: run an installer with only these variables; sets status.
+shell=$(command -v sh)
+run() {
+ local platform=$1 fixture=$2 script=$3
+ shift 3
+ : >"$work/requests"
+ status=0
+ env -i PATH="$work/shim:$PATH" LC_ALL=C TMPDIR="$work" TEST_OS="${platform%:*}" TEST_ARCH="${platform#*:}" \
+  TEST_BASE="$base" TEST_LOG="$work/requests" TEST_ASSETS="$work/assets" TEST_TRANSPORT="$transport" \
+  TEST_CURL="$(command -v curl)" CURL_CA_BUNDLE="$work/cert.pem" \
+  SECRUNA_DOWNLOAD_BASE="$base/$fixture" "$@" "$shell" "$script" >"$work/output" 2>&1 || status=$?
+}
 for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT:AMD64; do
  for case in good mismatch parent absolute production production-unset; do
   fixture=$case; [[ $case != production* ]] || fixture=good
@@ -127,14 +160,7 @@ for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT
   [[ $case != production ]] || switch=(SECRUNA_CI_INSTALL_TEST=0)
   [[ $case != production-unset ]] || switch=()
   target="$work/out-$platform-$case"
-  : >"$work/requests"
-  status=0
-  env -i PATH="$work/shim:$PATH" LC_ALL=C TMPDIR="$work" TEST_OS="${platform%:*}" TEST_ARCH="${platform#*:}" \
-   TEST_BASE="$base" TEST_LOG="$work/requests" TEST_ASSETS="$work/assets" TEST_TRANSPORT="$transport" \
-   TEST_CURL="$(command -v curl)" CURL_CA_BUNDLE="$work/cert.pem" \
-   ${switch[@]+"${switch[@]}"} \
-   SECRUNA_DOWNLOAD_BASE="$base/$fixture" SECRUNA_INSTALL_DIR="$target" \
-   sh "$work/$fixture/install-ci.sh" >"$work/output" 2>&1 || status=$?
+  run "$platform" "$fixture" "$work/$fixture/install-ci.sh" ${switch[@]+"${switch[@]}"} SECRUNA_INSTALL_DIR="$target"
   if [[ $case == good ]]; then
    [[ $status == 0 ]] || { cat "$work/output"; exit 1; }
    exe=secruna; [[ $platform != MINGW* ]] || exe=secruna.exe
@@ -151,4 +177,166 @@ for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT
   printf 'ok %s %s\n' "$platform" "$case"
  done
 done
+
+# The cases below run the good archive with the test switch on; the script and the PATH vary.
+good="$work/good/install-ci.sh"
+on=SECRUNA_CI_INSTALL_TEST=1
+fail() { printf 'FAIL %s (exit %s)\n' "$1" "$status" >&2; cat "$work/output" >&2; exit 1; }
+# refused NAME MESSAGE TARGET: the run failed with the message and left nothing in the target.
+refused() {
+ [[ $status != 0 ]] || fail "$1: accepted"
+ grep -qF -- "$2" "$work/output" || fail "$1: no message '$2'"
+ [[ ! -e $3 ]] || fail "$1: the target exists"
+ printf 'ok %s\n' "$1"
+}
+
+# Without SECRUNA_INSTALL_DIR the files go to ./.secruna/bin of the working directory.
+mkdir "$work/checkout"
+cd "$work/checkout"
+run Linux:x86_64 good "$good" "$on"
+cd "$root"
+[[ $status == 0 && -x $work/checkout/.secruna/bin/secruna && -x $work/checkout/.secruna/bin/secruna-pr-base ]] ||
+ fail 'default directory'
+printf 'ok default directory\n'
+
+for spec in 'FreeBSD:x86_64 unsupported OS' 'Linux:riscv64 unsupported architecture' 'Linux:i686 unsupported architecture'; do
+ run "${spec%% *}" good "$good" "$on" SECRUNA_INSTALL_DIR="$work/unsupported"
+ [[ ! -s $work/requests ]] || fail 'unsupported platform: downloaded'
+ refused "${spec%% *}" "${spec#* }" "$work/unsupported"
+done
+
+# toolbox DIR TOOL...: a PATH with the harness doubles and only the named tools of the host.
+toolbox() {
+ local dir=$1 tool real
+ shift
+ mkdir "$dir"
+ cp "$work/shim/uname" "$work/shim/curl" "$dir/"
+ for tool in "$@"; do
+  real=$(command -v "$tool") || continue
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" >"$dir/$tool"
+  chmod +x "$dir/$tool"
+ done
+}
+tools=(awk bash cat chmod cp env gzip head mkdir mktemp mv rm sleep tar tr wc)
+for missing in curl gzip tar digest; do
+ want=$missing
+ [[ $missing != digest ]] || want='sha256sum or shasum'
+ toolbox "$work/no-$missing" "${tools[@]}" sha256sum shasum
+ case $missing in digest) rm -f "$work/no-digest/sha256sum" "$work/no-digest/shasum";; *) rm "$work/no-$missing/$missing";; esac
+ run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$work/missing" PATH="$work/no-$missing"
+ [[ ! -s $work/requests ]] || fail "missing $missing: downloaded"
+ refused "missing $missing" "missing command: $want" "$work/missing"
+done
+
+# Windows without unzip: stand-ins for cygpath and tar.exe (CR LF line ends) show the branch's logic,
+# not the behaviour of the real tar.exe.
+toolbox "$work/no-unzip" "${tools[@]}" sha256sum shasum
+run MINGW64_NT:AMD64 good "$good" "$on" SECRUNA_INSTALL_DIR="$work/no-zip" PATH="$work/no-unzip"
+refused 'no unzip and no tar.exe' 'no unzip and no tar.exe' "$work/no-zip"
+mkdir -p "$work/winroot/System32"
+cat >"$work/wintar.py" <<'PY'
+import os, sys, zipfile
+mode, path = sys.argv[1:3]
+with zipfile.ZipFile(path) as z:
+    if mode == '-tf': sys.stdout.write(''.join(n+'\r\n' for n in z.namelist()))
+    elif mode == '-xf' and sys.argv[3] == '-C': open(os.path.join(sys.argv[4],sys.argv[5]),'wb').write(z.read(sys.argv[5]))
+    else: sys.exit('tar.exe stand-in: unexpected arguments')
+PY
+printf '#!/bin/sh\nexec "%s" -I "%s" "$@"\n' "$(command -v python3)" "$work/wintar.py" >"$work/winroot/System32/tar.exe"
+cat >"$work/no-unzip/cygpath" <<'SH'
+#!/bin/sh
+printf '%s\n' "$2"
+SH
+chmod +x "$work/winroot/System32/tar.exe" "$work/no-unzip/cygpath"
+wintar=(SYSTEMROOT="$work/winroot" PATH="$work/no-unzip")
+run MINGW64_NT:AMD64 good "$good" "$on" SECRUNA_INSTALL_DIR="$work/wintar" "${wintar[@]}"
+[[ $status == 0 && -x $work/wintar/secruna.exe && -x $work/wintar/secruna-pr-base ]] || fail 'tar.exe'
+printf 'ok tar.exe\n'
+run MINGW64_NT:AMD64 parent "$work/parent/install-ci.sh" "$on" SECRUNA_INSTALL_DIR="$work/wintar-parent" "${wintar[@]}"
+refused 'tar.exe parent' 'unsafe path' "$work/wintar-parent"
+
+# The limits are constants of the script; lower them in a copy.
+lower() {
+ sed "s/^$1=[0-9]*\$/$1=$2/" "$good" >"$work/$1.sh"
+ grep -qx "$1=$2" "$work/$1.sh" || { echo "the installer has no limit $1" >&2; exit 1; }
+}
+lower max 16
+run Linux:x86_64 good "$work/max.sh" "$on" SECRUNA_INSTALL_DIR="$work/large"
+refused 'large tar.gz' 'larger than' "$work/large"
+run MINGW64_NT:AMD64 good "$work/max.sh" "$on" SECRUNA_INSTALL_DIR="$work/large"
+refused 'large zip' 'larger than' "$work/large"
+run MINGW64_NT:AMD64 good "$work/max.sh" "$on" SECRUNA_INSTALL_DIR="$work/large" "${wintar[@]}"
+refused 'large zip, tar.exe' 'larger than' "$work/large"
+lower names_max 8
+run Linux:x86_64 good "$work/names_max.sh" "$on" SECRUNA_INSTALL_DIR="$work/names-large"
+refused 'long member list' 'cannot list archive' "$work/names-large"
+lower seconds 1
+mkdir "$work/slow"
+for tool in gzip tar unzip; do
+ printf '#!/bin/sh\nexec sleep 60\n' >"$work/slow/$tool"
+done
+chmod +x "$work/slow/"*
+for spec in 'Linux:x86_64 cannot decompress archive' 'MINGW64_NT:AMD64 cannot list archive'; do
+ SECONDS=0
+ run "${spec%% *}" good "$work/seconds.sh" "$on" SECRUNA_INSTALL_DIR="$work/stalled" PATH="$work/slow:$work/shim:$PATH"
+ ((SECONDS < 30)) || fail 'stalled tool: not stopped'
+ refused "stalled tool ${spec%% *}" "${spec#* }" "$work/stalled"
+done
+
+# Both files change or neither does: the second move fails, or a signal arrives after the first.
+mv=$(command -v mv)
+mkdir "$work/fail" "$work/signal"
+cat >"$work/fail/mv" <<SH
+#!/bin/sh
+case "\$*" in *old-*) ;; *"\$TEST_TARGET/secruna-pr-base") echo 'mv: injected failure' >&2; exit 1;; esac
+exec "$mv" "\$@"
+SH
+cat >"$work/signal/mv" <<SH
+#!/bin/sh
+case "\$*" in *old-*) ;; *"\$TEST_TARGET/secruna") "$mv" "\$@"; kill -TERM "\$PPID"; exit 0;; esac
+exec "$mv" "\$@"
+SH
+chmod +x "$work/fail/mv" "$work/signal/mv"
+for fault in fail signal; do
+ for before in absent present; do
+  target="$work/$fault-$before"
+  mkdir "$target"
+  if [[ $before == present ]]; then
+   printf 'old binary\n' >"$target/secruna"
+   printf 'old helper\n' >"$target/secruna-pr-base"
+  fi
+  run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target" TEST_TARGET="$target" PATH="$work/$fault:$work/shim:$PATH"
+  [[ $status != 0 ]] || fail "$fault $before: reported success"
+  if [[ $before == present ]]; then
+   [[ $(cat "$target/secruna") == 'old binary' && $(cat "$target/secruna-pr-base") == 'old helper' ]] || fail "$fault $before: mixed files"
+   rm "$target/secruna" "$target/secruna-pr-base"
+  fi
+  [[ -z $(ls -A "$target") ]] || fail "$fault $before: files left behind"
+  # The recovery is to run the installer again.
+  run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
+  [[ $status == 0 && -x $target/secruna && -x $target/secruna-pr-base ]] || fail "$fault $before: rerun"
+  printf 'ok move %s, previous files %s\n' "$fault" "$before"
+ done
+done
+
+# An earlier installation is replaced; a link or a directory in its place is refused and left alone.
+target="$work/replace"
+mkdir "$target"
+printf 'old binary\n' >"$target/secruna"
+printf 'old helper\n' >"$target/secruna-pr-base"
+run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
+[[ $status == 0 ]] || fail 'replace'
+cmp integrations/ci/secruna-pr-base "$target/secruna-pr-base"
+grep -q fixture "$target/secruna"
+[[ $(find "$target" -mindepth 1 | wc -l) -eq 2 ]] || fail 'replace: files left behind'
+printf 'ok replace\n'
+for kind in link directory; do
+ target="$work/invalid-$kind"
+ mkdir "$target"
+ if [[ $kind == link ]]; then ln -s /nonexistent "$target/secruna-pr-base"; else mkdir "$target/secruna-pr-base"; fi
+ run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
+ [[ $(ls -A "$target") == secruna-pr-base ]] || fail "existing $kind: changed the target"
+ refused "existing $kind" 'invalid install destination' "$target/secruna"
+done
+[[ -z $(find "$work" -maxdepth 1 -name 'secruna-ci.*') ]] || { echo 'temporary directories left behind' >&2; exit 1; }
 done=1

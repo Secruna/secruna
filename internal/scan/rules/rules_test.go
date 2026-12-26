@@ -6,17 +6,21 @@ package rules_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -360,14 +364,10 @@ func TestRules(t *testing.T) {
 						t.Fatal(err)
 					}
 					if r.ID == "SCN-501" {
-						err := ruletest.VerifyProductRepository(t.Context(), c, work, vs)
-						switch {
-						case errors.Is(err, ruletest.ErrProductCaseUnsupported):
-							t.Log(err)
-						case err != nil:
+						// Every case must be one the product scan can check: a case
+						// refused as unsupported fails here, too.
+						if err := ruletest.VerifyProduct(t.Context(), c, work, vs); err != nil {
 							t.Fatalf("product scan: %v", err)
-						default:
-							t.Log("engine.Scan matches expected.json; expanded secrets absent")
 						}
 					}
 					if (r.ID == "SCN-501" || r.ID == "SCN-706") && tc.Kind == ruletest.KindTruePositive {
@@ -379,6 +379,40 @@ func TestRules(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestCodexHeaderKeyKnownWrong pins a known defect: the location key of a
+// secret in a Codex http_headers table names the normalised member headers,
+// which the file does not have. The golden case tp-3-codex-http-headers leaves
+// the key out, because expected.json must not present a wrong key as right.
+// When this test fails because the key is correct, delete it and add the key
+// to that expected.json.
+func TestCodexHeaderKeyKnownWrong(t *testing.T) {
+	t.Parallel()
+	const (
+		current = "/mcp_servers/acme-search/headers/X-Api-Key"
+		correct = "/mcp_servers/acme-search/http_headers/X-Api-Key"
+	)
+	set, r := builtinRule(t, "SCN-501")
+	tc := rules.Test{Case: "tp-3-codex-http-headers", Kind: ruletest.KindTruePositive}
+	c, work := ruletest.NewCase(rulesDir, r, tc), t.TempDir()
+	if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {
+		t.Fatal(err)
+	}
+	finals, _, err := ruletest.ScanMaterialised(t.Context(), c, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finals) != 1 {
+		t.Fatalf("%d findings, want 1", len(finals))
+	}
+	switch key := finals[0].Location.Key; key {
+	case current:
+	case correct:
+		t.Errorf("the key is now correct (%s): delete this test and add the key to expected.json of %s", key, tc.Case)
+	default:
+		t.Errorf("location key = %q, want %q (known wrong) or %q (correct)", key, current, correct)
 	}
 }
 
@@ -414,6 +448,13 @@ func checkOutputs(t *testing.T, id string, c ruletest.Case, work string, secrets
 	if err := json.Unmarshal(data, &findings); err != nil {
 		t.Fatal(err)
 	}
+	renderOutputs(t, id, findings, nodes, secrets)
+}
+
+// renderOutputs renders findings of rule id with the inventory of nodes in
+// the four formats and checks each output.
+func renderOutputs(t *testing.T, id string, findings []schema.Finding, nodes []model.Node, secrets []string) {
+	t.Helper()
 	if len(findings) == 0 {
 		t.Fatal("true-positive case yields no finding to render")
 	}
@@ -486,6 +527,104 @@ func checkOutputs(t *testing.T, id string, c ruletest.Case, work string, secrets
 			}
 		})
 	}
+}
+
+// userFS is a read-only file system with absolute slash-separated paths over m.
+type userFS struct{ m fstest.MapFS }
+
+func (u userFS) key(name string) string { return strings.TrimPrefix(name, "/") }
+
+func (u userFS) ReadDir(name string, _ int) ([]fs.DirEntry, error) {
+	return fs.ReadDir(u.m, u.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (u userFS) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Stat(u.m, u.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (u userFS) Open(name string) (io.ReadCloser, error) {
+	return u.m.Open(u.key(name)) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (u userFS) isDir(name string) bool {
+	fi, err := fs.Stat(u.m, u.key(name))
+	return err == nil && fi.IsDir()
+}
+
+// TestSCN501RelocatedRootsAndPlugin runs engine.Scan over an injected home:
+// SCN-501 reads the MCP files below configuration roots that a variable
+// relocates and the .mcp.json of an installed plugin, names each by the
+// variable, and no output holds a part of a value.
+func TestSCN501RelocatedRootsAndPlugin(t *testing.T) {
+	t.Parallel()
+	_, r := builtinRule(t, "SCN-501")
+	const plugin = "claude/plugins/cache/acme/lint/1.0.0/"
+	files := []struct{ path, logical, format string }{
+		{"claude/.claude.json", "$CLAUDE_CONFIG_DIR/.claude.json", `{"mcpServers":{"acme":{"command":"acme-mcp","env":{"API_KEY":"%s"}}}}`},
+		{plugin + ".mcp.json", "$CLAUDE_CONFIG_DIR/plugins/cache/acme/lint/1.0.0/.mcp.json", `{"mcpServers":{"acme":{"command":"acme-mcp","args":["%s"]}}}`},
+		{"codex/config.toml", "$CODEX_HOME/config.toml", "[mcp_servers.acme]\nurl = \"https://mcp.example.com/mcp\"\nhttp_headers = { X-Acme = \"%s\" }\n"},
+		{"copilot/mcp-config.json", "$COPILOT_HOME/mcp-config.json", `{"mcpServers":{"acme":{"url":"https://mcp.example.com/mcp?token=%s"}}}`},
+		{"config/Code/User/mcp.json", "$XDG_CONFIG_HOME/Code/User/mcp.json", `{"servers":{"acme":{"command":"acme-mcp","env":{"API_KEY":"%s"}}}}`},
+	}
+	home := userFS{fstest.MapFS{
+		"home/alice/" + plugin + ".claude-plugin/plugin.json": {Data: []byte(`{"name":"lint","version":"1.0.0"}`)},
+	}}
+	var secrets, want []string
+	for i, f := range files {
+		value, err := ruletest.Synthetic("github_token", "relocated-roots", i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.m["home/alice/"+f.path] = &fstest.MapFile{Data: fmt.Appendf(nil, f.format, value)}
+		secrets, want = append(secrets, value), append(want, f.logical)
+	}
+	vars := map[string]string{
+		"CLAUDE_CONFIG_DIR": "/home/alice/claude", "CODEX_HOME": "/home/alice/codex",
+		"COPILOT_HOME": "/home/alice/copilot", "XDG_CONFIG_HOME": "/home/alice/config",
+	}
+	res, err := engine.Scan(t.Context(), engine.Options{
+		Scope: "user", Rules: []*rules.Rule{r},
+		User: &engine.UserEnv{
+			Env: paths.Env{
+				OS: "linux", Home: "/home/alice", Exists: home.isDir,
+				LookupEnv: func(n string) (string, bool) { v, ok := vars[n]; return v, ok },
+			},
+			FS: home,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// unsupported_in_mode states the fixed limits of the user scope.
+	unread := slices.ContainsFunc(res.NotAssessed, func(n schema.NotAssessed) bool { return n.Reason != "unsupported_in_mode" })
+	if !res.Complete || unread {
+		t.Errorf("complete = %t, not assessed = %+v; want every file read", res.Complete, res.NotAssessed)
+	}
+	data, err := json.Marshal(res.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var findings []schema.Finding
+	if err := json.Unmarshal(data, &findings); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range findings {
+		got = append(got, f.Location.Path)
+		if f.RuleID != "SCN-501" || f.Severity != "high" || f.Scope != "user" {
+			t.Errorf("%s: %s %s in scope %s, want a high SCN-501 in scope user", f.Location.Path, f.RuleID, f.Severity, f.Scope)
+		}
+	}
+	slices.Sort(got)
+	if slices.Sort(want); !slices.Equal(got, want) {
+		t.Errorf("findings at %v, want %v", got, want)
+	}
+	if !slices.ContainsFunc(res.Nodes, func(n model.Node) bool {
+		return n.Kind == "mcp_server" && n.File == "$CLAUDE_CONFIG_DIR/.claude.json" && n.PrivacyRestricted
+	}) {
+		t.Error("the relocated .claude.json yields no privacy-restricted server")
+	}
+	renderOutputs(t, "SCN-501", findings, res.Nodes, secrets)
 }
 
 // findingsRendered fails unless every finding reached the output: JSON and

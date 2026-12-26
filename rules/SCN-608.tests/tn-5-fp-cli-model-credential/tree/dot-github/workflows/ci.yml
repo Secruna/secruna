@@ -1,0 +1,8 @@
+on: push
+jobs:
+  agent:
+    steps:
+      - run: copilot -p "Summarise the open items"
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.ACME_MODEL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

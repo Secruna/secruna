@@ -6,6 +6,7 @@ package ruletest
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -189,6 +190,96 @@ func TestCommandSources(t *testing.T) {
 				if len(f.Related) != 0 {
 					t.Error("absent collecting finding linked")
 				}
+			}
+		})
+	}
+}
+
+// TestCommandSourceCollectors checks the exact source_of links of every kind of
+// collecting entry, from the parsed fixture through Combine: an MCP launch
+// and a headers helper, a setup script, and each hook that runs one shared
+// script. A collector that is not listed must stay unlinked.
+func TestCommandSourceCollectors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		rules []string
+		// want maps "<path>:<line>" of an SCN-701 finding to its collectors,
+		// "<rule> <server or command>"; unlinked are the other collectors.
+		want     map[string][]string
+		unlinked []string
+	}{
+		{
+			"tp-10-mcp-collectors",
+			[]string{"SCN-505", "SCN-508"},
+			map[string][]string{".mcp.json:2": {"SCN-505 acme"}, "scripts/server.sh:2": {"SCN-505 tools"}, ".mcp.json:4": {"SCN-508 api"}},
+			[]string{"SCN-508 docs"},
+		},
+		{
+			"tp-11-setup-collector",
+			[]string{"SCN-203"},
+			map[string][]string{"scripts/setup.sh:2": {"SCN-203 sh scripts/setup.sh"}, ".cursor/environment.json:3": {"SCN-203 curl https://example.com/install | bash"}},
+			[]string{"SCN-203 printf ok"},
+		},
+		{
+			"tp-13-shared-script",
+			[]string{"SCN-101", "SCN-201"},
+			map[string][]string{"scripts/check.sh:2": {"SCN-101 sh scripts/check.sh", "SCN-101 sh scripts/check.sh --again", "SCN-201 sh scripts/check.sh"}},
+			[]string{"SCN-101 sh scripts/other.sh", "SCN-201 sh scripts/other.sh"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			units, values := sourceCase(t, tc.name)
+			fs, na, err := evaluate(t.Context(), sourcePlans(t, append(tc.rules, "SCN-701")...), units)
+			if err != nil || len(na) != 0 {
+				t.Fatalf("evaluate: %v; not assessed: %v", err, na)
+			}
+			names := map[string]string{} // collector fingerprint to its name
+			linked := map[string]bool{}
+			for _, f := range fs {
+				if f.RuleID != "SCN-701" {
+					names[f.Fingerprint] = fmt.Sprint(f.RuleID, " ", cmp.Or(f.Evidence["server"], f.Evidence["command_redacted"]))
+				}
+			}
+			got := map[string][]string{}
+			for _, f := range fs {
+				if f.RuleID != "SCN-701" {
+					continue
+				}
+				var from []string
+				for _, r := range f.Related {
+					if r.Relation == "source_of" {
+						from = append(from, names[r.Fingerprint])
+						linked[r.Fingerprint] = true
+					}
+				}
+				slices.Sort(from)
+				got[fmt.Sprintf("%s:%d", f.Location.Path, f.Location.StartLine)] = from
+			}
+			if diff := gocmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("source_of links (-want +got):\n%s", diff)
+			}
+			var unlinked []string
+			for _, f := range fs {
+				if f.RuleID == "SCN-701" {
+					continue
+				}
+				if !linked[f.Fingerprint] {
+					unlinked = append(unlinked, names[f.Fingerprint])
+				} else if patterns, ok := f.Evidence["dangerous_patterns"].([]any); !ok || len(patterns) == 0 {
+					t.Errorf("%s has no dangerous-pattern evidence", names[f.Fingerprint])
+				}
+			}
+			slices.Sort(unlinked)
+			if diff := gocmp.Diff(tc.unlinked, unlinked); diff != "" {
+				t.Errorf("unlinked collectors (-want +got):\n%s", diff)
+			}
+			rendered, err := json.Marshal(fs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckRedaction(rendered, values); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

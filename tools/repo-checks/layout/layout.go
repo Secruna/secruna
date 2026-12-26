@@ -235,35 +235,13 @@ func readBounded(fsys fs.FS, name string) (string, error) {
 }
 
 // licenceRows returns the value cells of the table rows whose first cell is
-// "Licence" or "Module and licence" (bold allowed). Lines inside a fenced code
-// block (``` or ~~~) are examples, not rows. Only a bare marker at least as long
-// as the opening one closes a fence; an unclosed fence runs to the end.
+// "Licence" or "Module and licence" (bold allowed), among the lines that a
+// reader of the README sees.
 func licenceRows(text string) []string {
-	var (
-		rows  []string
-		fence string
-	)
+	var rows []string
 
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-
-		marker := fenceMarker(trimmed)
-
-		if fence != "" {
-			if marker == trimmed && strings.HasPrefix(marker, fence) {
-				fence = ""
-			}
-
-			continue
-		}
-
-		if marker != "" {
-			fence = marker
-
-			continue
-		}
-
-		cells := strings.Split(trimmed, "|")
+	for _, line := range visibleLines(text) {
+		cells := strings.Split(strings.TrimSpace(line), "|")
 		if len(cells) < 4 || cells[0] != "" {
 			continue
 		}
@@ -277,13 +255,85 @@ func licenceRows(text string) []string {
 	return rows
 }
 
+// visibleLines returns the lines of text that are neither code nor comment:
+// not in a fenced block (``` or ~~~), not indented as code, and without HTML
+// comments. A line that starts with a comment, or on which a comment of an
+// earlier line ends, is left out as a whole, as Markdown renders it. Only a
+// bare marker at least as long as the opening one closes a fence; an unclosed
+// fence or comment runs to the end.
+func visibleLines(text string) []string {
+	var (
+		lines   []string
+		fence   string
+		comment bool
+	)
+
+	for _, line := range strings.Split(text, "\n") {
+		marker := fenceMarker(line)
+
+		switch {
+		case fence != "":
+			if marker == strings.TrimSpace(line) && strings.HasPrefix(marker, fence) {
+				fence = ""
+			}
+		case comment:
+			if _, rest, closed := strings.Cut(line, "-->"); closed {
+				_, comment = cutComments(rest)
+			}
+		case indentedCode(line):
+		case marker != "":
+			fence = marker
+		default:
+			var shown string
+
+			shown, comment = cutComments(line)
+			if !strings.HasPrefix(strings.TrimSpace(line), "<!--") {
+				lines = append(lines, shown)
+			}
+		}
+	}
+
+	return lines
+}
+
+// cutComments returns line without its HTML comments; open reports that the
+// last one does not end on this line.
+func cutComments(line string) (shown string, open bool) {
+	for {
+		before, after, found := strings.Cut(line, "<!--")
+		shown += before
+
+		if !found {
+			return shown, false
+		}
+
+		if _, line, found = strings.Cut(after, "-->"); !found {
+			return shown, true
+		}
+	}
+}
+
+// indentedCode reports whether line is indented by a tab or by four or more
+// spaces, which makes it code in Markdown.
+func indentedCode(line string) bool {
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+
+	return len(indent) >= 4 || strings.Contains(indent, "\t")
+}
+
 // fenceMarker returns the run of three or more backticks or tildes that line
-// starts with, or "" if there is none.
+// starts with, or "" if there is none or the line is indented as code.
 func fenceMarker(line string) string {
+	if indentedCode(line) {
+		return ""
+	}
+
+	trimmed := strings.TrimSpace(line)
+
 	for _, char := range []string{"`", "~"} {
-		run := len(line) - len(strings.TrimLeft(line, char))
+		run := len(trimmed) - len(strings.TrimLeft(trimmed, char))
 		if run >= 3 {
-			return line[:run]
+			return trimmed[:run]
 		}
 	}
 

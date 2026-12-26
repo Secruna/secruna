@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -146,6 +147,99 @@ func TestCommittedPagesCurrent(t *testing.T) {
 	}
 }
 
+// generatedRecipe returns the commands of the target "generated" of the
+// Makefile, as make hands them to the shell.
+func generatedRecipe(t *testing.T) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, rest, ok := strings.Cut(string(data), "\ngenerated:")
+	if !ok {
+		t.Fatal("the Makefile has no target generated")
+	}
+
+	var lines []string
+
+	for _, line := range strings.Split(rest, "\n")[1:] {
+		cmd, ok := strings.CutPrefix(line, "\t")
+		if !ok {
+			break
+		}
+
+		lines = append(lines, strings.TrimPrefix(cmd, "@"))
+	}
+
+	return "set -e\n" + strings.ReplaceAll(strings.Join(lines, "\n"), "$$", "$")
+}
+
+// TestGeneratedGateSeesNewPages (rule R10): the recipe of make generated
+// fails for a generated file that git does not track, which git diff does not
+// show, and for a changed one; it passes when every page is tracked, and
+// fails outside a repository.
+func TestGeneratedGateSeesNewPages(t *testing.T) {
+	t.Parallel()
+
+	recipe := generatedRecipe(t)
+	dir := t.TempDir()
+
+	command := func(name string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), name, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}
+		out, err := cmd.CombinedOutput()
+
+		return string(out), err
+	}
+	git := func(args ...string) {
+		if out, err := command("git", args...); err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+	}
+	put := func(name, text string) {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := func(state, wantOutput string) {
+		out, err := command("sh", "-c", recipe)
+		if (err != nil) != (wantOutput != "") || !strings.Contains(out, wantOutput) {
+			t.Errorf("%s: make generated: %v, want output %q:\n%s", state, err, wantOutput, out)
+		}
+	}
+
+	put(limitsPage, "limits\n")
+	put("THIRD_PARTY_NOTICES", "notices\n")
+	put(rulesDir+"/SCN-101.md", "page\n")
+	put("pkg/x.gen.go", "package pkg\n")
+	gate("not a repository", "== generated")
+
+	git("init", "-q")
+	git("add", "-A")
+	put("notes.md", "not generated\n")
+	gate("every page tracked", "")
+
+	put(rulesDir+"/SCN-999.md", "page\n")
+	gate("new page", rulesDir+"/SCN-999.md")
+	git("add", "-A")
+	gate("new page added", "")
+
+	put("pkg/y.gen.go", "package pkg\n")
+	gate("new generated Go file", "pkg/y.gen.go")
+	git("add", "-A")
+
+	put(rulesDir+"/SCN-101.md", "edited\n")
+	gate("edited page", "+edited")
+}
+
 var (
 	mdLink   = regexp.MustCompile(`(?:^|[^\\])\]\(([^)\s]+)\)`)
 	autoLink = regexp.MustCompile(`<(https?://[^>\s]+)>`)
@@ -262,8 +356,8 @@ func fixtureInput(t *testing.T, fixtures fstest.MapFS) input {
 	}
 }
 
-// TestExampleFromFirstTruePositive: the example finding is the first
-// finding of the first true-positive case in the order of tests[].
+// TestExampleFromFirstTruePositive: the example finding is the rule's first
+// finding in the first true-positive case in the order of tests[].
 func TestExampleFromFirstTruePositive(t *testing.T) {
 	t.Parallel()
 
@@ -287,16 +381,62 @@ func TestExampleFromFirstTruePositive(t *testing.T) {
 	}
 }
 
+// TestExampleIsOfTheRule: a fixture may list the findings of other rules
+// first; the example is the first finding of the page's own rule, and the
+// page does not call it the first finding of the fixture.
+func TestExampleIsOfTheRule(t *testing.T) {
+	t.Parallel()
+
+	in := fixtureInput(t, fstest.MapFS{
+		"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[{"rule_id":"SCN-501","marker":"other-rule"},{"rule_id":"SCN-504","marker":"own"},{"rule_id":"SCN-504","marker":"own-second"}]`)},
+	})
+
+	page := string(mustGenerate(t, in)[path.Join(rulesDir, "SCN-504.md")])
+
+	for _, want := range []string{"The first SCN-504 finding of the fixture `", `"marker": "own"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q:\n%s", want, page)
+		}
+	}
+
+	for _, notWant := range []string{"other-rule", "own-second"} {
+		if strings.Contains(page, notWant) {
+			t.Errorf("page holds %q, which is not the rule's first finding", notWant)
+		}
+	}
+}
+
+// TestCommittedExamplesAreOfTheirRule: the example of every built-in rule's
+// page is a finding of that rule.
+func TestCommittedExamplesAreOfTheirRule(t *testing.T) {
+	t.Parallel()
+
+	out := mustGenerate(t, realInput(t))
+
+	for _, id := range embeddedIDs(t) {
+		_, example, _ := strings.Cut(string(out[path.Join(rulesDir, id+".md")]), "## Example finding\n")
+		if !strings.Contains(example, "\n  \"rule_id\": \""+id+"\"") {
+			t.Errorf("%s: the example is not a finding of the rule:\n%s", id, example)
+		}
+	}
+}
+
 // TestMissingFixtureFails (fail closed): a true-positive case without a
-// readable expected.json, or with no finding, is an error, never a page
-// without an example.
+// readable expected.json, of another shape than an array of findings, or with
+// no finding of the rule, is an error, never a page without an example.
 func TestMissingFixtureFails(t *testing.T) {
 	t.Parallel()
 
 	for name, fx := range map[string]fstest.MapFS{
-		"absent":   {},
-		"empty":    {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[]`)}},
-		"not json": {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`{`)}},
+		"absent":     {},
+		"empty":      {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[]`)}},
+		"not json":   {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`{`)}},
+		"object":     {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`{"rule_id":"SCN-504"}`)}},
+		"null":       {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`null`)}},
+		"null item":  {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[null]`)}},
+		"text item":  {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`["SCN-504"]`)}},
+		"no rule id": {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[{"severity":"high"}]`)}},
+		"other rule": {"SCN-504.tests/tp-1-private/expected.json": {Data: []byte(`[{"rule_id":"SCN-501"}]`)}},
 	} {
 		if _, err := generate(fixtureInput(t, fx)); err == nil {
 			t.Errorf("%s: generate succeeded", name)
@@ -417,6 +557,7 @@ func TestEscapeRuleText(t *testing.T) {
 		"# h\n- a\n  + b\n1. c\n2) d\n= e": "\\# h\n\\- a\n  \\+ b\n1\\. c\n2\\) d\n\\= e",
 		"[x](https://evil.example/)":       `\[x\](https\://evil.example/)`,
 		"see WWW.evil.example":             `see WWW\.evil.example`,
+		"_www.evil.example_":               `\_www\.evil.example\_`,
 		"no-op 3.5 - a":                    "no-op 3.5 - a",
 	} {
 		if got := esc(in); got != want {
@@ -432,7 +573,7 @@ func TestRuleTextRendersNoLink(t *testing.T) {
 
 	in := editedInput(t, func(s string) string {
 		return strings.Replace(s, `rationale: "Unencrypted connections expose traffic to the network."`,
-			`rationale: "See www.evil.example, [x](https://evil.example/a) and https://evil.example/b or <https://evil.example/c>."`, 1)
+			`rationale: "See www.evil.example, _www.evil.example_, [x](https://evil.example/a) and https://evil.example/b or <https://evil.example/c>."`, 1)
 	})
 	page := string(mustGenerate(t, in)[path.Join(rulesDir, "SCN-504.md")])
 
@@ -456,6 +597,24 @@ func TestReferenceURLRefused(t *testing.T) {
 		in := editedInput(t, func(s string) string { return strings.Replace(s, "https://modelcontextprotocol.io/", u, 1) })
 		if _, err := generate(in); err == nil {
 			t.Errorf("%s: generate succeeded", u)
+		}
+	}
+}
+
+// TestLinkURL: only an https URL without a character that ends or breaks a
+// Markdown link is written into a link. The rule schema refuses some of these
+// before a page is made, so the function is tested on its own.
+func TestLinkURL(t *testing.T) {
+	t.Parallel()
+
+	const good = "https://a.example/x?y=1&z=_#frag"
+	if got, err := linkURL("SCN-504", good); err != nil || got != good {
+		t.Errorf("linkURL(%q) = %q, %v", good, got, err)
+	}
+
+	for _, u := range []string{"", "http://a.example/", "HTTPS://a.example/", "javascript:alert(1)", "//a.example/", " https://a.example/", "https://a.example/x y", "https://a.example/x\ny", "https://a.example/`x`", `https://a.example/"x"`} {
+		if got, err := linkURL("SCN-504", u); err == nil {
+			t.Errorf("linkURL(%q) = %q, want an error", u, got)
 		}
 	}
 }

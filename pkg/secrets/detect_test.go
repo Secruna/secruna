@@ -578,11 +578,11 @@ func TestPostFilterLists(t *testing.T) {
 		"private_key_pem":      {"pem_extend_to_end"},
 		"openai_key":           {"not_prefix:sk-ant-"},
 		"jwt":                  {"jwt_header_json"},
-		"basic_auth_url":       {"not_reference"},
+		"basic_auth_url":       {"after_marker", "not_reference"},
 		"bearer_literal":       {"not_reference"},
 		"password_pair":        {"not_reference"},
 		"high_entropy":         {"not_reference", "not_plain_identifier", "not_uuid", "hex_digest_needs_assignment", "entropy_min:3.0"},
-		"high_entropy_unkeyed": {"not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
+		"high_entropy_unkeyed": {"not_key_of_marker", "not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
 	}
 	for _, p := range Patterns() {
 		if !slices.Equal(p.Post, want[p.ID]) {

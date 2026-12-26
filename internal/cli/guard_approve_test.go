@@ -248,6 +248,29 @@ func TestGuardApproveExpired(t *testing.T) {
 	}
 }
 
+// TestGuardApproveExpiredUnknownClient: a pending decision whose file names a client that does
+// not exist is still refused and logged when it expires; the event carries no client, because
+// the event schema refuses any other name.
+func TestGuardApproveExpiredUnknownClient(t *testing.T) {
+	t.Parallel()
+	for _, client := range []string{"evil\nclient", "Codex", "secruna"} {
+		s, c := approveStore(t)
+		did, err := s.CreatePending(t.Context(), grants.Record{ActionFingerprint: "sha256:aa", RuleID: approveRule, Client: client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Add(301 * time.Second)
+		var stdout, stderr bytes.Buffer
+		if code := cli.GuardApprove(t.Context(), did, person(did+"\n"), s, &stdout, &stderr); code != 1 {
+			t.Fatalf("client %q: exit %d, want 1 (stderr %q)", client, code, stderr.String())
+		}
+		log := events(t, s.Home)
+		if !strings.Contains(log, `"type":"guard.grant.expired"`) || strings.Contains(log, `"client":`) {
+			t.Fatalf("client %q: want guard.grant.expired without a client:\n%s", client, log)
+		}
+	}
+}
+
 func TestGuardApproveAbsentAndMistyped(t *testing.T) {
 	t.Parallel()
 	s, _ := approveStore(t)

@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -62,6 +64,59 @@ func TestGenPolicyValidates(t *testing.T) {
 	res := policy.Validate([]policy.Input{{Data: raw, File: "policy.yaml", Layer: policy.LayerUser}}, policy.CheckOptions{})
 	if !res.Valid || res.Errors != 0 {
 		t.Fatalf("not valid: %d errors, %d failed tests: %v", res.Errors, res.TestsFailed, res.Diagnostics)
+	}
+}
+
+// TestGenPolicyPassesGuardValidate: the file that gen-policy writes is valid for the command
+// line itself, secruna guard validate FILE, which adds the built-in layer.
+func TestGenPolicyPassesGuardValidate(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	bin := filepath.Join(dir, "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	validate := func(file string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), bin, "guard", "validate", file)
+		cmd.Env = append(os.Environ(), "SECRUNA_HOME="+dir)
+		out, err := cmd.CombinedOutput()
+
+		return string(out), err
+	}
+
+	good := filepath.Join(dir, "policy.yaml")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"gen-policy", "--rules", "200", "--scopes", "20", "--mcp-servers", "50", "--out", good}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("gen-policy: exit %d, stderr %q", code, stderr.String())
+	}
+
+	if out, err := validate(good); err != nil {
+		t.Errorf("guard validate refuses the generated policy: %v\n%s", err, out)
+	}
+
+	// The same command refuses a broken copy, so a pass above means something.
+	raw, err := genPolicy(200, 20, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, bytes.Replace(raw, []byte(`"then": "blocked"`), []byte(`"then": "perhaps"`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := validate(bad); err == nil {
+		t.Errorf("guard validate accepts a broken policy:\n%s", out)
 	}
 }
 

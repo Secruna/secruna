@@ -70,13 +70,20 @@ func (o *op) write(ctx context.Context, opt Options, backups string) error {
 		return fmt.Errorf("rename: %w", err)
 	}
 	o.renamed = true
-	err = firstErr(syncDir(filepath.Dir(o.target)), opt.fault(stepValidate, o.plan.Path))
+	dir := filepath.Dir(o.target)
+	if err = opt.fault(stepDirSync, dir); err == nil {
+		err = syncDir(dir)
+	}
+	if err != nil {
+		return fmt.Errorf("directory fsync: %w", err)
+	}
+	err = opt.fault(stepValidate, o.plan.Path)
 	got, _, rerr := readNoFollow(o.target)
 	if err == nil && rerr == nil && !bytes.Equal(got, o.next) {
 		err = errors.New("the file differs from the written bytes")
 	}
 	if err = firstErr(err, rerr, o.validateData(ctx, got)); err != nil {
-		return fmt.Errorf("directory fsync or validation after write: %w", err)
+		return fmt.Errorf("validation after write: %w", err)
 	}
 	return nil
 }
@@ -225,13 +232,30 @@ func writeTemp(target string, data []byte, mode fs.FileMode) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.Write(data)
-	err = firstErr(err, f.Chmod(mode), f.Sync(), f.Close()) // Chmod: the umask must not change the original mode
-	if err != nil {
+	if err := fill(f, data, mode); err != nil {
 		_ = os.Remove(f.Name())
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// tempFile is the part of *os.File that fill uses.
+type tempFile interface {
+	io.WriteCloser
+	Chmod(mode fs.FileMode) error
+	Sync() error
+}
+
+// fill writes data with mode to f and fsyncs it, stops at the first failure and always closes f.
+func fill(f tempFile, data []byte, mode fs.FileMode) error {
+	_, err := f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode) // the umask must not change the original mode
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	return firstErr(err, f.Close())
 }
 
 // atomicWrite replaces path with data: temporary file, fsync, rename, directory fsync.
@@ -240,8 +264,8 @@ func atomicWrite(path string, data []byte, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := os.Rename(tmp, path); err != nil { //nolint:gosec // G703: tmp is CreateTemp's name beside path, a designed state path or a checked client path.
+		_ = os.Remove(tmp) //nolint:gosec // G703: as above.
 		return err
 	}
 	return syncDir(filepath.Dir(path))

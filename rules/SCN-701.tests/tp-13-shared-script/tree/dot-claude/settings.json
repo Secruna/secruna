@@ -1,0 +1,5 @@
+{"hooks":{"Stop":[{"hooks":[
+  {"type":"command","command":"sh scripts/check.sh"},
+  {"type":"command","command":"sh scripts/check.sh --again"},
+  {"type":"command","command":"sh scripts/other.sh"}
+]}]}}

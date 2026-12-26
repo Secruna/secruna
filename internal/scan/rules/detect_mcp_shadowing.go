@@ -22,7 +22,7 @@ type MCPShadowing struct{}
 func (MCPShadowing) Name() string { return "mcp_shadowing" }
 
 // Version implements Detector.
-func (MCPShadowing) Version() int { return 2 }
+func (MCPShadowing) Version() int { return 3 }
 
 // Kinds implements Detector.
 func (MCPShadowing) Kinds() []string { return []string{"mcp_server"} }
@@ -99,11 +99,12 @@ func (MCPShadowing) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 		out.Unassessed = []Unassessed{{Reason: "scope_not_scanned", Detail: "scope unknown"}}
 		return out, nil
 	}
-	if scope != "user" && in.Unit != "user" && in.UserNodes == nil {
+	// The user unit is user, or user:<label> with a unit label (§2.1).
+	userUnit := scope == "user" || in.Unit == "user" || strings.HasPrefix(in.Unit, "user:")
+	if !userUnit && in.UserNodes == nil {
 		out.Unassessed = []Unassessed{{Reason: "scope_not_scanned", Detail: "user"}}
 		return out, nil
 	}
-	userUnit := scope == "user" || in.Unit == "user"
 	var nodes []model.Node
 	if in.Nodes != nil {
 		nodes = in.Nodes.Nodes()
@@ -211,11 +212,17 @@ func shadowHit(defs []shadowDefinition) (DetectHit, bool) {
 	if !slices.ContainsFunc(defs[1:], func(d shadowDefinition) bool { return d.node.Scope != winner.node.Scope && d.launch != winner.launch }) {
 		return DetectHit{}, false
 	}
+	// Judged before the cut below: it sets the severity.
+	projectOverUser := winner.node.Scope == model.ScopeProject && slices.ContainsFunc(defs, func(d shadowDefinition) bool { return d.node.Scope == model.ScopeUser })
 	// Keep at most maxShadowRelated others, those that differ from the
-	// winner first, and list them in source order (§4.8).
+	// winner first and of these the ones of another scope, and list them in
+	// source order (§4.8).
 	others := slices.Clone(defs[1:])
 	slices.SortStableFunc(others, func(a, b shadowDefinition) int {
-		return cmp.Compare(boolRank(a.launch == winner.launch), boolRank(b.launch == winner.launch))
+		return cmp.Or(
+			cmp.Compare(boolRank(a.launch == winner.launch), boolRank(b.launch == winner.launch)),
+			cmp.Compare(boolRank(a.node.Scope == winner.node.Scope), boolRank(b.node.Scope == winner.node.Scope)),
+		)
 	})
 	others = others[:min(len(others), maxShadowRelated)]
 	slices.SortFunc(others, sourceOrder)
@@ -223,7 +230,7 @@ func shadowHit(defs []shadowDefinition) (DetectHit, bool) {
 	str := func(s string) model.Value { return model.NewString(s, "", model.Loc{}) }
 	h := DetectHit{Subject: winner.index, Location: winner.location, Evidence: map[string]model.Value{
 		"client": str(winner.node.Client), "name": str(winner.name), "winning_scope": str(string(winner.node.Scope)),
-		"project_over_user": model.NewBool(winner.node.Scope == model.ScopeProject && slices.ContainsFunc(defs, func(d shadowDefinition) bool { return d.node.Scope == model.ScopeUser }), model.Loc{}),
+		"project_over_user": model.NewBool(projectOverUser, model.Loc{}),
 	}}
 	var evidence []model.Value
 	for i, d := range defs {

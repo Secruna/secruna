@@ -595,6 +595,8 @@ gen-notices: repo-checks
 generated: gen generated-feed ## G17: regenerate, then fail when a generated file differs from the committed one
 	@echo "== generated: git diff on generated paths"
 	@git diff --exit-code -- '*.gen.go' docs/scan/rules docs/scan/limits.md THIRD_PARTY_NOTICES
+	@new=$$(git ls-files --others --exclude-per-directory=.gitignore -- '*.gen.go' docs/scan/rules docs/scan/limits.md THIRD_PARTY_NOTICES) && \
+		{ [ -z "$$new" ] || { echo "generated: files that git does not track (git add them):"; echo "$$new"; exit 1; }; }
 
 generated-feed: gen-feed ## regenerate, then check the embedded feed against committed files
 	@git diff --exit-code -- internal/scan/feed/embedded/feed.gen.json internal/scan/feed/embedded/feed.gen.dsse.json
@@ -629,7 +631,7 @@ negative-controls: repo-checks ## G16: each sabotaged build must make its test f
 # bound here (internal/cli scan_e2e_test.go), the bench job keeps NFR-1.1.
 required-tests: repo-checks ## G15: every test of testdata/required-tests.yaml ran and passed (not deleted, renamed, skipped)
 	@echo "== required-tests"
-	@mkdir -p .cache && rm -f .cache/required-tests.json
+	@mkdir -p .cache && rm -f .cache/required-tests.json && printf '%s\n' '$(COMMIT)' >.cache/required-tests.json.commit
 	@packages=$$("$(CHECKS)" required-tests -packages) || exit 2; \
 		code=0; SECRUNA_E2E_NO_TIMING=1 $(GO) test -timeout 30m -json $$packages >.cache/required-tests.json 2>.cache/required-tests.log || code=$$?; \
 		if [ "$$code" -ne 0 ] && [ "$$code" -ne 1 ]; then \

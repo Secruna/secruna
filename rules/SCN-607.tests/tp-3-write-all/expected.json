@@ -4,6 +4,24 @@
     "severity": "medium",
     "location": {
       "path": ".github/workflows/ci.yml"
+    },
+    "evidence": {
+      "unexpected_scopes": [
+        "actions",
+        "artifact-metadata",
+        "attestations",
+        "checks",
+        "code-quality",
+        "copilot-requests",
+        "deployments",
+        "discussions",
+        "id-token",
+        "packages",
+        "pages",
+        "security-events",
+        "statuses",
+        "vulnerability-alerts"
+      ]
     }
   }
 ]

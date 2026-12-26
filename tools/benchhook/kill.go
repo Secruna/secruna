@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,19 +41,23 @@ const (
 	afterTearCall   = -11
 )
 
+// hookEnd is how one hook of the run ended: by the signal, or by itself after it reported an append
+// and no failure. Neither: it ended by itself and reported a failure or no append.
+type hookEnd struct{ Killed, Acked bool }
+
 // killConfig is everything runKill needs; the processes and the verifier are injected.
 type killConfig struct {
 	Kills, Workers int
 	MaxDelay       time.Duration // each hook is killed after a delay in [0, MaxDelay)
 	Seed           uint64
 	Home           string
-	// Spawn starts hook n and sends it SIGKILL after the delay; killed reports that the signal ended it.
-	Spawn func(ctx context.Context, n int, after time.Duration) (killed bool, err error)
+	// Spawn starts hook n and sends it SIGKILL after the delay.
+	Spawn func(ctx context.Context, n int, after time.Duration) (hookEnd, error)
 	// Tear, if set, runs one hook alone before the workers and kills it inside its split write, so
 	// that the run recovers at least one torn tail whatever the timing of the other kills.
 	Tear func(ctx context.Context) (killed bool, err error)
 	// AfterTear runs one hook to its end right after the tear, so that the tear's torn tail is
-	// recovered (§8.6) before any timed kill; nil runs Final there.
+	// recovered (§8.6) before any timed kill; it is set when Tear is.
 	AfterTear func(ctx context.Context) error
 	// Final runs one hook to its end: its append runs the recovery of §8.6 after the last kill.
 	Final  func(ctx context.Context) error
@@ -69,7 +75,8 @@ func (c killConfig) delay(n int) time.Duration {
 // killReport is the outcome of one kill run.
 type killReport struct {
 	Kills, Attempts int
-	Calibration     int // records of the calibration hooks, written before the run
+	Tears           int   // 1 when the deterministic tear ran: one torn tail is not of a timed hook
+	Acked           []int // calls whose hook ended by itself and reported its append
 	logScan
 	Verify     string
 	VerifyExit int
@@ -105,18 +112,16 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 		}
 
 		kills.Add(1)
+		rep.Tears = 1
 
 		// Recover the tear now, with no kill pending: a timed kill that lands in a later hook after
 		// recovery truncated the torn line and before its log.torn_tail record is written would
 		// otherwise remove the only torn tail of the run.
-		after := cfg.AfterTear
-		if after == nil {
-			after = cfg.Final
-		}
-
-		if err := after(ctx); err != nil {
+		if err := cfg.AfterTear(ctx); err != nil {
 			return rep, fmt.Errorf("the hook after the tear: %w", err)
 		}
+
+		rep.Acked = append(rep.Acked, afterTearCall)
 	}
 
 	for range cfg.Workers {
@@ -129,19 +134,23 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 
 				attempts.Add(1)
 
-				killed, err := cfg.Spawn(ctx, int(n), cfg.delay(int(n)))
-				if err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = fmt.Errorf("attempt %d: %w", n, err)
-						cancel()
-					}
-					mu.Unlock()
+				end, err := cfg.Spawn(ctx, int(n), cfg.delay(int(n)))
 
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = fmt.Errorf("attempt %d: %w", n, err)
+					cancel()
+				}
+				if err == nil && end.Acked {
+					rep.Acked = append(rep.Acked, int(n))
+				}
+				mu.Unlock()
+
+				if err != nil {
 					return
 				}
 
-				if killed {
+				if end.Killed {
 					kills.Add(1)
 				}
 			}
@@ -164,6 +173,8 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 		return rep, fmt.Errorf("the hook after the last kill: %w", err)
 	}
 
+	rep.Acked = append(rep.Acked, finalCall)
+
 	var err error
 	if rep.Verify, rep.VerifyExit, err = cfg.Verify(ctx); err != nil {
 		return rep, err
@@ -174,6 +185,41 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 	return rep, err
 }
 
+// timedRecords counts the records of the timed hooks (calls 0, 1, 2, …), without those of the
+// calibration, the tear, the hook after it and the final hook, which every run writes.
+func (r killReport) timedRecords() int {
+	records := 0
+	for n := range r.Attempts {
+		records += r.Calls[toolUseID(n)]
+	}
+
+	return records
+}
+
+// recordViolations: every hook that reported its append still has its record after all recoveries, and
+// no hook has two. A killed hook may have none or one, so the run has no exact record count.
+func recordViolations(rep killReport) []string {
+	var v []string
+
+	lost := slices.DeleteFunc(slices.Clone(rep.Acked), func(n int) bool { return rep.Calls[toolUseID(n)] > 0 })
+	if len(lost) > 0 {
+		v = append(v, fmt.Sprintf("%d finished hooks without their record (first: call %d)", len(lost), slices.Min(lost)))
+	}
+
+	repeated := 0
+	for id, c := range rep.Calls {
+		if id != "" && c > 1 { // "" are the log's own records
+			repeated++
+		}
+	}
+
+	if repeated > 0 {
+		v = append(v, fmt.Sprintf("%d hooks with more than one record", repeated))
+	}
+
+	return v
+}
+
 // killViolations returns the failed assertions of the kill test; none means pass.
 func killViolations(rep killReport, want int) []string {
 	var v []string
@@ -181,9 +227,11 @@ func killViolations(rep killReport, want int) []string {
 		v = append(v, fmt.Sprintf("%d kills, want at least %d", rep.Kills, want))
 	}
 
-	if rep.Records-rep.Calibration < 2 { // the final hook writes one: the run itself wrote none
-		v = append(v, fmt.Sprintf("%d records: no hook wrote while others were killed", rep.Records))
+	if rep.timedRecords() == 0 && rep.TornTails <= rep.Tears {
+		v = append(v, fmt.Sprintf("%d records, no record or torn line of a timed hook: no hook wrote while others were killed", rep.Records))
 	}
+
+	v = append(v, recordViolations(rep)...)
 
 	if rep.DuplicateSeq > 0 {
 		v = append(v, fmt.Sprintf("%d duplicate seq", rep.DuplicateSeq))
@@ -205,13 +253,16 @@ func tearEnv(d time.Duration) []string {
 }
 
 // killHook runs hook n of bin against home and sends it SIGKILL after the delay.
-func killHook(bin, home string, env ...string) func(context.Context, int, time.Duration) (bool, error) {
-	return func(ctx context.Context, n int, after time.Duration) (bool, error) {
+func killHook(bin, home string, env ...string) func(context.Context, int, time.Duration) (hookEnd, error) {
+	return func(ctx context.Context, n int, after time.Duration) (hookEnd, error) {
 		cmd := hookCmd(ctx, bin, home, eventOf(n), hookPayload(eventOf(n), n), env...)
-		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = io.Discard, &stderr
+		cmd.WaitDelay = time.Second // a child that keeps the pipe open does not block Wait
 
 		if err := cmd.Start(); err != nil {
-			return false, errors.New("the hook did not start")
+			return hookEnd{}, errors.New("the hook did not start")
 		}
 
 		timer := time.AfterFunc(after, func() { _ = cmd.Process.Kill() }) // SIGKILL on Unix
@@ -220,10 +271,21 @@ func killHook(bin, home string, env ...string) func(context.Context, int, time.D
 
 		var exitErr *exec.ExitError
 		if err != nil && !errors.As(err, &exitErr) {
-			return false, errors.New("the hook could not be waited for")
+			return hookEnd{}, errors.New("the hook could not be waited for")
 		}
 
-		return !cmd.ProcessState.Exited(), nil
+		if !cmd.ProcessState.Exited() {
+			return hookEnd{Killed: true}, nil
+		}
+
+		holds, err := concurrencySample(sample{Exit: cmd.ProcessState.ExitCode(), Stderr: stderr.Bytes()})
+
+		var failure *hookFailure
+		if err != nil && !errors.As(err, &failure) && !errors.Is(err, errNoHoldLine) {
+			return hookEnd{}, err
+		}
+
+		return hookEnd{Acked: err == nil && len(holds) > 0}, nil
 	}
 }
 
@@ -338,7 +400,7 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	maxDelay := fs.Duration("max-delay", 0, "each hook is killed after a delay below this (0: 1.5 × the slowest of unkilled hooks 2-5; hook 1 warms the policy cache)")
 	tearPause := fs.Duration("tear-pause", defaultTearPause, "split-write pause in benchlock hooks (0 to 1s)")
 	seed := fs.Uint64("seed", 1, "seed of the kill delays")
-	binary := fs.String("binary", "", "the secruna binary (default: build one with -tags "+hookBuildTags+")")
+	binary := fs.String("binary", "", "a secruna built with -tags "+hookBuildTags+" (default: build one)")
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *kills < 1 || *kills > maxKills ||
 		*workers < 1 || *workers > maxWorkers || *maxDelay < 0 || *maxDelay > 10*time.Second ||
@@ -355,9 +417,7 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	env := tearEnv(*tearPause)
 
-	calibrated := 0
 	if *maxDelay == 0 { // spread the kills over a whole hook's life, so that some land in its write
-		calibrated = calibrationHooks
 		for n := range calibrationHooks {
 			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", calibrationCall-n), env...))
 			if err != nil {
@@ -370,18 +430,27 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// whole runs hook n to its end; it must report its append, which also ran the recovery of §8.6.
+	whole := func(n int) func(context.Context) error {
+		return func(ctx context.Context) error {
+			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", n)))
+			if err != nil {
+				return err
+			}
+
+			holds, err := concurrencySample(s)
+			if err == nil && len(holds) == 0 {
+				err = errors.New("the hook appended nothing")
+			}
+
+			return err
+		}
+	}
+
 	cfg := killConfig{
 		Kills: *kills, Workers: *workers, MaxDelay: *maxDelay, Seed: *seed, Home: home,
-		Spawn:  killHook(bin, home, env...),
-		Verify: verifyLog(home),
-		Final: func(ctx context.Context) error {
-			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", finalCall)))
-			return err
-		},
-		AfterTear: func(ctx context.Context) error {
-			_, err := timeProcess(ctx, hookCmd(ctx, bin, home, "PreToolUse", hookPayload("PreToolUse", afterTearCall)))
-			return err
-		},
+		Spawn: killHook(bin, home, env...), AfterTear: whole(afterTearCall), Final: whole(finalCall),
+		Verify: verifyLog(bin, home),
 	}
 
 	if *tearPause > 0 { // a pause leaves half a line to see: one kill inside a write, not left to timing
@@ -393,10 +462,8 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, exitFail, "kill: %v", err)
 	}
 
-	rep.Calibration = calibrated
-
-	if _, err := fmt.Fprintf(stdout, "kills %d of %d attempts (want at least %d), delays below %v\nrecords %d (%d of calibration) · torn tails recovered %d · duplicate seq %d\nverify %s (exit %d)\n",
-		rep.Kills, rep.Attempts, *kills, *maxDelay, rep.Records, rep.Calibration, rep.TornTails, rep.DuplicateSeq, rep.Verify, rep.VerifyExit); err != nil {
+	if _, err := fmt.Fprintf(stdout, "kills %d of %d attempts (want at least %d), delays below %v\nrecords %d (%d of timed hooks) · finished hooks that reported their record %d · torn tails recovered %d · duplicate seq %d\nverify %s (exit %d)\n",
+		rep.Kills, rep.Attempts, *kills, *maxDelay, rep.Records, rep.timedRecords(), len(rep.Acked), rep.TornTails, rep.DuplicateSeq, rep.Verify, rep.VerifyExit); err != nil {
 		return exitInternal
 	}
 

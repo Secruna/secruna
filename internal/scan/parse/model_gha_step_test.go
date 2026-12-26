@@ -172,6 +172,42 @@ runs:
         claude_args: --model ${{ inputs.model }}
 `
 
+// TestActionFileIsNotAWorkflow: an action definition has no jobs; its steps
+// belong to the calling workflow, so the file alone yields no node and no
+// diagnostic. A malformed definition, and a workflow without jobs, still do.
+func TestActionFileIsNotAWorkflow(t *testing.T) {
+	const actionPath = ".github/actions/review/action.yml"
+	for _, tc := range []struct {
+		name, path, data string
+		want             []string
+	}{
+		{"composite", actionPath, compositeAction, nil},
+		{"composite yaml", ".github/actions/review/action.yaml", compositeAction, nil},
+		{"node", actionPath, "runs: {using: node24, main: index.js}\n", nil},
+		{"no runs", actionPath, "name: review\n", []string{"action has no valid runs"}},
+		{"no using", actionPath, "runs: {steps: []}\n", []string{"action has no valid runs"}},
+		{"steps not a list", actionPath, "runs: {using: composite, steps: x}\n", []string{"action has no valid runs"}},
+		{"workflow named action", ".github/workflows/action.yml", compositeAction, []string{"jobs is not a mapping"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := stepNodes(t, tc.path, tc.data, nil)
+			var got []string
+			for _, d := range p.Diagnostics {
+				got = append(got, d.Message)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			if (len(p.Unparsed) != 0) != (tc.want != nil) {
+				t.Errorf("unparsed = %+v, want a record only with a diagnostic", p.Unparsed)
+			}
+			if tc.path != ".github/workflows/action.yml" && len(p.Nodes) != 0 {
+				t.Errorf("an action file yields %d workflow nodes", len(p.Nodes))
+			}
+		})
+	}
+}
+
 // TestStepCompositeExpansion is criterion 3: an agent step inside a local
 // composite action appears as a step of the calling job, with the caller's
 // with bound to the composite's inputs (one level deep).
@@ -524,6 +560,52 @@ jobs:
 	}
 }
 
+// TestStepUnpinnedActions: unpinned_actions lists the step's action as in
+// uses unless it is pinned: by a commit SHA, as a local path, or as an image
+// with a digest. A step without uses has null, and an action that is not known
+// is Unknown, never an empty list.
+func TestStepUnpinnedActions(t *testing.T) {
+	const (
+		sha    = "0123456789abcdef0123456789abcdef01234567"
+		digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	for _, tt := range []struct {
+		step     string
+		unpinned bool
+		want     string // when not unpinned
+	}{
+		{step: "uses: acme/setup@v1", unpinned: true},
+		{step: "uses: acme/setup@main", unpinned: true},
+		{step: "uses: acme/setup@0123456", unpinned: true},
+		{step: "uses: acme/setup", unpinned: true},
+		{step: "uses: docker://alpine:3", unpinned: true},
+		{step: "uses: docker://alpine@" + digest + "-x", unpinned: true},
+		{step: "uses: docker://alpine@" + digest + "0", unpinned: true},
+		{step: "uses: docker://alpine@" + digest[:len(digest)-1], unpinned: true},
+		{step: "uses: docker://alpine@" + digest[:len(digest)-1] + "F", unpinned: true},
+		{step: "uses: acme/setup@" + sha, want: "[]"},
+		{step: "uses: ./.github/actions/setup", want: "[]"},
+		{step: "uses: docker://alpine@" + digest, want: "[]"},
+		{step: "uses: acme/setup@${{ inputs.ref }}", want: "unknown"},
+		{step: "run: echo ready", want: "null"},
+	} {
+		t.Run(tt.step, func(t *testing.T) {
+			wf := "on: issues\njobs:\n  setup:\n    steps:\n      - " + tt.step + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d step nodes, want 1", len(steps))
+			}
+			want := tt.want
+			if tt.unpinned {
+				want = "[" + shown(steps[0], "uses") + "]"
+			}
+			if got := shown(steps[0], "unpinned_actions"); got != want {
+				t.Errorf("unpinned_actions = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // TestStepReusableBindsCallerWith: a local reusable
 // workflow is analysed with the caller's with inputs (else the input's
 // default) and secrets bound (definition 7).
@@ -723,6 +805,66 @@ func TestRunJobFacts(t *testing.T) {
 		if field(t, n, "job_permissions_effective").Kind() != model.KindMap {
 			t.Error("missing effective permissions")
 		}
+	}
+}
+
+// TestStepReusableSecretsInherit: the steps of a called local workflow carry
+// the caller's secrets: inherit and reachable secrets, and no more than that
+// when the caller passes named secrets.
+func TestStepReusableSecretsInherit(t *testing.T) {
+	const called = "on: workflow_call\njobs:\n  run:\n    steps:\n      - run: codex exec --yolo\n"
+	for _, tc := range []struct{ name, secrets, inherit, reachable string }{
+		{"inherit", "    secrets: inherit\n", "true", `["*"]`},
+		{"named", "    secrets: {TOKEN: '${{ secrets.DEPLOY }}'}\n", "false", `["DEPLOY"]`},
+		{"none", "", "false", `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := "on: push\njobs:\n  call:\n    uses: ./ci/called.yml\n" + tc.secrets
+			steps := nodesOf(stepNodes(t, workflowPath, wf, map[string]string{"ci/called.yml": called}), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d step nodes, want 1", len(steps))
+			}
+			got := []string{shown(steps[0], "job_secrets_inherit"), shown(steps[0], "job_reachable_secrets")}
+			if d := cmp.Diff([]string{tc.inherit, tc.reachable}, got); d != "" {
+				t.Errorf("inherit, reachable (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepMalformedFacts: a permission level or action input of the wrong
+// type is Unknown on the step, and does not hide the facts beside it.
+func TestStepMalformedFacts(t *testing.T) {
+	const wf = `on: push
+jobs:
+  a:
+    permissions: {contents: {level: read}, issues: write, checks: [read]}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: [claude_args]
+      - uses: openai/codex-action@v1
+        with: {sandbox: {mode: danger-full-access}, codex-args: --yolo}
+`
+	steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+	if len(steps) != 2 {
+		t.Fatalf("got %d step nodes, want 2", len(steps))
+	}
+	perms := field(t, steps[0], "job_permissions_effective")
+	for scope, want := range map[string]string{"contents": "", "checks": "", "issues": "write", "actions": "none"} {
+		v, _ := perms.Get(scope)
+		if got, _ := v.Str(); got != want || v.IsUnknown() != (want == "") {
+			t.Errorf("scope %s = %q (unknown %t), want %q", scope, got, v.IsUnknown(), want)
+		}
+	}
+	if got := shown(steps[0], "with"); got != "unknown" {
+		t.Errorf("with of a list = %s, want unknown", got)
+	}
+	v, _ := field(t, steps[1], "with").Get("codex-args")
+	if got, _ := v.Str(); got != "--yolo" {
+		t.Errorf("codex-args = %s, want --yolo", v)
+	}
+	if v, _ := field(t, steps[1], "with").Get("sandbox"); v.Kind() == model.KindString {
+		t.Errorf("sandbox of a mapping = %s, want no string", v)
 	}
 }
 

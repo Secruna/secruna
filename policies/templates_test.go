@@ -18,14 +18,7 @@ import (
 const rolloutComment = "# Switch to enforce after reading `secruna guard report`."
 
 func TestTemplates(t *testing.T) {
-	builtinData, err := os.ReadFile("../pkg/policy/testdata/selftest/builtin.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	builtin, err := policy.Parse(builtinData, policy.Options{Layer: policy.LayerBuiltin})
-	if err != nil {
-		t.Fatal(err)
-	}
+	builtin := loadBuiltin(t)
 	options := policy.TestOptions{Builtin: builtin}
 
 	for _, name := range []string{"baseline", "strict"} {
@@ -195,6 +188,11 @@ func TestTemplates(t *testing.T) {
 				probe.Tests = []policy.Test{
 					{Action: policy.TestAction{Read: ".env.example"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/secrets-read"}},
 					{Action: policy.TestAction{Write: ".secruna/policy.yaml"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/guard-files-write"}},
+					{Action: policy.TestAction{Read: "~/.secruna/state/grants/g1.json"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/guard-files-read-state"}},
+					{Action: policy.TestAction{Shell: "secruna guard pause"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/guard-commands"}},
+					{Action: policy.TestAction{Shell: "secruna guard status"}, Expect: policy.Expect{Decision: policy.DecisionAsk, Rule: "builtin/guard-introspect-commands"}},
+					{Action: policy.TestAction{Shell: "brew uninstall secruna"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/guard-uninstall"}},
+					{Action: policy.TestAction{Shell: "claude --dangerously-skip-permissions"}, Expect: policy.Expect{Decision: policy.DecisionBlocked, Rule: "builtin/unguarded-agent"}},
 				}
 				for _, result := range runTemplateTests(t, &probe, options) {
 					assertEnforced(t, result)
@@ -290,14 +288,7 @@ func assertEnforced(t *testing.T, result policy.TestResult) {
 // unattended session blocks an unrecognised command and turns its Ask(self) rule into blocked
 // with the rule and its reason kept (FR-3.11).
 func TestUnattendedTemplate(t *testing.T) {
-	builtinData, err := os.ReadFile("../pkg/policy/testdata/selftest/builtin.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	builtin, err := policy.Parse(builtinData, policy.Options{Layer: policy.LayerBuiltin})
-	if err != nil {
-		t.Fatal(err)
-	}
+	builtin := loadBuiltin(t)
 	options := policy.TestOptions{Builtin: builtin}
 
 	const file = "unattended.yaml"

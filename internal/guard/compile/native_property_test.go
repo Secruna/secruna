@@ -5,6 +5,7 @@ package compile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -192,13 +193,12 @@ func TestNativeClaudeMappings(t *testing.T) {
 		})
 	}
 	for i := range 64 {
-		c, o := claudeFixture(t, "baseline")
-		c.Native.ManagedHooksOnly = i&1 != 0
-		c.Native.LockBypassModes = i&32 == 0
+		// The conditions are policy keys of a system-layer document, compiled like B.5.2.
+		doc := fmt.Sprintf("version: 1\nname: system\nmode: enforce\nnative: {managed_hooks_only: %t, lock_bypass_modes: %t}\n", i&1 != 0, i&32 == 0)
 		if i&2 != 0 {
-			c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
-			c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
+			doc += "mcp: {unlisted: blocked}\n"
 		}
+		c, o := claudeLayered(t, "baseline", doc)
 		if i&4 != 0 {
 			o.Scope = "system"
 			o.StateHome = "/var/db/secruna"
@@ -230,30 +230,71 @@ func TestNativeClaudeMappings(t *testing.T) {
 }
 
 func TestNativeRelaxationAndUnsafeSyntax(t *testing.T) {
-	for _, when := range []string{`{"kind":"shell","program":"acme*"}`, `{"kind":"shell","program":"acme","subcommand":"remove)"}`, `{"kind":"file_write","path_in":"missing"}`, `{"kind":"shell","program":"acme","unexpected":true}`, `null`} {
-		t.Run(fmt.Sprint(when), func(t *testing.T) {
+	// Each case states its outcome: a plan without the deny and with the note, or a refusal.
+	for _, tc := range []struct{ when, note string }{
+		{`{"kind":"shell","program":"acme*"}`, "command has no exact native prefix form"},
+		{`{"kind":"shell","program":"acme","subcommand":"remove)"}`, "command has no exact native prefix form"},
+		{`{"kind":"file_write","path_in":"missing"}`, "scope has no native path form"},
+		{`{"kind":"shell","program":"acme","unexpected":true}`, ""},
+		{`null`, ""},
+	} {
+		t.Run(tc.when, func(t *testing.T) {
 			c, o := claudeFixture(t, "baseline")
-			c.Layers[0].Rules = []policy.CompiledRule{{ID: "user/test", When: json.RawMessage(when), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce}}
+			c.Layers[0].Rules = []policy.CompiledRule{{ID: "user/test", When: json.RawMessage(tc.when), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce}}
 			p, err := ClaudeCode(c, o)
-			if err == nil {
-				for _, d := range nativeDenies(t, p) {
-					if strings.Contains(d, "acme") {
-						t.Fatal("unsafe native", d)
-					}
+			if tc.note == "" {
+				if !errors.Is(err, ErrInput) {
+					t.Fatal("unparsable matcher not refused:", err)
 				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range nativeDenies(t, p) {
+				if strings.Contains(d, "acme") {
+					t.Fatal("unsafe native", d)
+				}
+			}
+			if !slices.Contains(p.Notes, policy.CompileNote{RuleID: "user/test", Client: claudeClient, Note: tc.note}) {
+				t.Fatal("missing compile note", p.Notes)
 			}
 		})
 	}
-	c, o := claudeFixture(t, "baseline")
-	c.Layers[0].Rules = []policy.CompiledRule{{ID: "user/deny", When: json.RawMessage(`{"kind":"shell","program":"acme"}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce}}
-	c.Exceptions = []policy.CompiledException{{CompiledRule: policy.CompiledRule{Relaxes: "user/deny"}}}
-	p, err := ClaudeCode(c, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range nativeDenies(t, p) {
-		if strings.Contains(d, "acme") {
-			t.Fatal("relaxable deny emitted")
+}
+
+// TestNativeRelaxableNote: a block that a relaxation or a higher rule may lift stays in
+// the hook, and the plan says so for each matcher that has a native form.
+func TestNativeRelaxableNote(t *testing.T) {
+	note := policy.CompileNote{RuleID: "user/deny", Client: claudeClient, Note: "block may be relaxed or overridden; native deny omitted"}
+	for _, when := range []string{`{"kind":"shell","program":"acme"}`, `{"kind":"file_write","path_in":"acme"}`} {
+		for name, relax := range map[string]func(*policy.Compiled){
+			"none":         func(*policy.Compiled) {},
+			"relaxable_by": func(c *policy.Compiled) { c.Layers[0].Rules[0].RelaxableBy = []policy.Layer{policy.LayerUser} },
+			"exception": func(c *policy.Compiled) {
+				c.Exceptions = []policy.CompiledException{{CompiledRule: policy.CompiledRule{Relaxes: "user/deny"}}}
+			},
+			"higher final": func(c *policy.Compiled) {
+				org := policy.CompiledLayer{Layer: policy.LayerOrg, Rules: []policy.CompiledRule{{ID: "org/permit", When: json.RawMessage(when), Then: policy.CompiledThen{Decision: policy.DecisionAuto}, Mode: policy.ModeEnforce, Final: true}}}
+				c.Layers = append([]policy.CompiledLayer{org}, c.Layers...)
+			},
+		} {
+			t.Run(name+"/"+when, func(t *testing.T) {
+				c, o := claudeFixture(t, "baseline")
+				c.Scopes["acme"] = []string{"/etc/acme/**"}
+				c.Layers[0].Rules = []policy.CompiledRule{{ID: "user/deny", When: json.RawMessage(when), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce}}
+				relax(c)
+				p, err := ClaudeCode(c, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(strings.Join(nativeDenies(t, p), "\n"), "acme"); got != (name == "none") {
+					t.Fatal("native deny written:", got)
+				}
+				if got := slices.Contains(p.Notes, note); got != (name != "none") {
+					t.Fatal("compile note present:", got, p.Notes)
+				}
+			})
 		}
 	}
 }

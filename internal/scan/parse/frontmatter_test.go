@@ -6,7 +6,9 @@ package parse
 import (
 	"context"
 	"fmt"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +184,96 @@ func TestFrontMatterYAMLError(t *testing.T) {
 	}
 }
 
+// yamlPositions lists every key and value position of a tree.
+func yamlPositions(v *YAMLValue) []YAMLPos {
+	if v == nil {
+		return nil
+	}
+	out := []YAMLPos{v.Pos}
+	for _, m := range v.Members {
+		out = append(append(out, m.KeyPos), yamlPositions(m.Value)...)
+	}
+	for _, e := range v.Elems {
+		out = append(out, yamlPositions(e)...)
+	}
+	return out
+}
+
+// TestFrontMatterUnicodeBreaks: the yaml parser ends a line at NEL, LS and PS,
+// the file does not. Tree and diagnostic positions still name the lines and
+// columns of the file, also for values reached through an alias or a merge
+// key, and the body lines agree with them.
+func TestFrontMatterUnicodeBreaks(t *testing.T) {
+	t.Parallel()
+	for name, br := range map[string]string{"nel": "\u0085", "ls": "\u2028", "ps": "\u2029"} {
+		for ending, eol := range map[string]string{"lf": "\n", "crlf": "\r\n", "cr": "\r"} {
+			lines := []string{"---", "# é" + br + "name: x", "base: &b {k: v}", "copy:", "  <<: *b", "  l: [*b]", "name: y", "---", "body" + br + "text", "end", ""}
+			doc, diags := parseFrontMatterOK(t, strings.Join(lines, eol))
+			if doc.Front == nil || len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Line != 7 || diags[0].Column != 1 {
+				t.Fatalf("%s %s: front %v diagnostics %+v, want a tree and one duplicate_key at 7:1", name, ending, doc.Front != nil, diags)
+			}
+			for pointer, want := range map[string]YAMLPos{
+				"/name": {Line: 7, Column: 7}, "/base/k": {Line: 3, Column: 14},
+				"/copy/k": {Line: 3, Column: 14}, "/copy/l": {Line: 6, Column: 6}, "/copy/l/0/k": {Line: 3, Column: 14},
+			} {
+				if v, ok := doc.Front.Lookup(pointer); !ok || v.Pos != want {
+					t.Errorf("%s %s: %s = %+v, want position %+v", name, ending, pointer, v, want)
+				}
+			}
+			if got, want := bodyKeys(doc.Body), []string{"line:9 body" + br + "text", "line:10 end"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s %s: body = %q, want %q", name, ending, got, want)
+			}
+		}
+
+		// A key after the break is on the file line of the text before it.
+		doc, _ := parseFrontMatterOK(t, "---\n# é"+br+"name: x\n---\n")
+		if m := memberOf(t, doc.Front.Root, "name"); m.KeyPos != (YAMLPos{Line: 2, Column: 5}) || m.Value.Pos != (YAMLPos{Line: 2, Column: 11}) {
+			t.Errorf("%s: name at %+v, value at %+v, want 2:5 and 2:11", name, m.KeyPos, m.Value.Pos)
+		}
+
+		doc, diags := parseFrontMatterOK(t, "---\n# a"+br+"# b\nallowed-tools: a: b\n---\nbody\n")
+		if doc.Front != nil || len(diags) != 1 || diags[0].Code != CodeParseError || diags[0].Line != 3 {
+			t.Errorf("%s: front %v diagnostics %+v, want one parse_error at line 3", name, doc.Front != nil, diags)
+		}
+
+		// The pre-scan counts the lines of the file itself.
+		doc, diags = parseFrontMatterOK(t, "---\n# a"+br+"# b\n\nk: "+strings.Repeat("[", MaxDepth+1)+"\n---\nbody\n")
+		if doc.Front != nil || len(diags) != 1 || diags[0].Limit != LimitDepth || diags[0].Line != 4 {
+			t.Errorf("%s: front %v diagnostics %+v, want the depth limit at line 4", name, doc.Front != nil, diags)
+		}
+	}
+}
+
+// TestFrontMatterBombs: a parser bomb in front matter stops at a limit. The
+// front matter gives no tree, the body is still split, and under Guard the
+// file has no result, so that it is not assessed.
+func TestFrontMatterBombs(t *testing.T) {
+	t.Parallel()
+	laughs, err := os.ReadFile("../../../testdata/fixtures/parse-bombs/yaml/billion-laughs.yaml")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		front  string
+		limits []Limit
+	}{
+		"aliases": {string(laughs), []Limit{LimitYAMLNodes, LimitYAMLAliases}},
+		"nesting": {"k: " + strings.Repeat("[", MaxFrontMatterBytes/2), []Limit{LimitDepth}},
+	} {
+		in := Input{Path: "a.md", Data: []byte("---\n" + tc.front + "\n---\nbody\n")}
+		doc, diags := FrontMatter(context.Background(), in)
+		if doc == nil || doc.Front != nil || len(doc.Body) != 1 || doc.Body[0].Text != "body" {
+			t.Fatalf("%s: result = %+v, want the body only", name, doc)
+		}
+		if len(diags) != 1 || diags[0].Code != CodeParseLimitExceeded || !slices.Contains(tc.limits, diags[0].Limit) {
+			t.Errorf("%s: diagnostics = %+v, want one parse_limit_exceeded of %v", name, diags, tc.limits)
+		}
+		if doc, diags := Guard(context.Background(), in, FrontMatter); doc != nil || len(diags) != 1 {
+			t.Errorf("%s: under Guard doc %v diagnostics %+v, want no result", name, doc, diags)
+		}
+	}
+}
+
 // TestFrontMatterRefused: an oversized file or an expired budget gives no
 // result and one diagnostic.
 func TestFrontMatterRefused(t *testing.T) {
@@ -214,11 +306,13 @@ func TestFrontMatterOwnBudget(t *testing.T) {
 }
 
 // FuzzFrontMatter: any input yields a result whose body lines follow the
-// front matter, never a panic; a tree comes with no error diagnostic.
+// front matter, never a panic; a tree comes with no error diagnostic and its
+// positions lie before the body.
 func FuzzFrontMatter(f *testing.F) {
 	for _, s := range []string{
 		skillFile, "---\n", "---\r\n...\r\n", "---\ra: *x\r---\r", "---\n---\n---\n", "---\na: &a [*a]\n---\nb\n",
 		"\xEF\xBB\xBF---\n- 1\n...\n", "---\n" + strings.Repeat("[", 200) + "\n---\n",
+		"---\n# a\u0085b: 1\u2028c: [x,\u2029y]\r\nd: |\n  e\u0085  f\n---\ng\u2028h\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -238,6 +332,12 @@ func FuzzFrontMatter(f *testing.F) {
 		first := 1
 		if doc.Front != nil {
 			first = 3
+			_, _, bodyLine, _, _ := splitFrontMatter(strings.TrimPrefix(string(data), "\xEF\xBB\xBF"))
+			for _, p := range yamlPositions(doc.Front.Root) {
+				if p.Line < 1 || p.Line >= bodyLine || p.Column < 1 {
+					t.Fatalf("position %+v outside the front matter, the body starts at line %d", p, bodyLine)
+				}
+			}
 		}
 		checkLines(t, doc.Body, first)
 	})

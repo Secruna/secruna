@@ -157,11 +157,11 @@ func TestDecisionFieldsNegativeControl(t *testing.T) {
 // (c) where they apply, and otherwise remains observed behaviour (a known follow-up).
 func TestShellDecideSDOracles(t *testing.T) {
 	oracle := newSDOracle(t)
-	errs, covered := oracle.check(loadShellDecide(t))
+	errs, checked, covered := oracle.check(loadShellDecide(t))
 	for _, err := range errs {
 		t.Error(err)
 	}
-	t.Logf("66 SD vectors consistent with their rule; %d pinned by a template test or Example 1 row", covered)
+	t.Logf("%d SD vectors consistent with their rule; %d pinned by a template test or Example 1 row", checked, covered)
 	if covered == 0 {
 		t.Fatal("no SD vector pinned by a document row")
 	}
@@ -188,7 +188,7 @@ func TestShellDecideSDOraclesNegativeControl(t *testing.T) {
 		if tc.rule != "" {
 			broken[i].Rule = tc.rule
 		}
-		errs, _ := oracle.check(broken)
+		errs, _, _ := oracle.check(broken)
 		if len(errs) == 0 {
 			t.Errorf("%s: altered expectation passed the document oracles", tc.id)
 		}
@@ -298,15 +298,14 @@ func (o sdOracle) then(name, session, rule string) (Then, bool) {
 	return Then{}, false
 }
 
-// check returns one error per SD vector that disagrees with a document, and how
-// many SD vectors a template test or an Example 1 row pins.
-func (o sdOracle) check(vectors []shellDecideVector) ([]error, int) {
-	var errs []error
-	covered := 0
+// check returns one error per SD vector that disagrees with a document, the number
+// of SD vectors and how many of them a template test or an Example 1 row pins.
+func (o sdOracle) check(vectors []shellDecideVector) (errs []error, checked, covered int) {
 	for _, v := range vectors {
 		if !strings.HasPrefix(v.ID, "SD-") {
 			continue
 		}
+		checked++
 		then, ok := o.then(v.Policy, v.Session, v.Rule)
 		if !ok {
 			errs = append(errs, fmt.Errorf("%s: rule %s is in no document", v.ID, v.Rule))
@@ -344,7 +343,7 @@ func (o sdOracle) check(vectors []shellDecideVector) ([]error, int) {
 			covered++
 		}
 	}
-	return errs, covered
+	return errs, checked, covered
 }
 
 // sdSameAction reports whether a template test names the SD vector's action in the
@@ -648,7 +647,7 @@ func legacyShellDoc(t *testing.T, name string) (*Document, []byte) {
 // temporary paths retain their literal meaning. All probes are metadata only;
 // commands and native inputs are never executed.
 func shellDecidePaths(s string) string {
-	return strings.NewReplacer("/work/repo", "/nonexistent/t231/work", "/home/u", "/nonexistent/t231/home", "/notes/client", "/nonexistent/t231/notes").Replace(s)
+	return strings.NewReplacer("/work/repo", "/nonexistent/decide/work", "/home/u", "/nonexistent/decide/home", "/notes/client", "/nonexistent/decide/notes").Replace(s)
 }
 
 type shellDecideCompiled struct {

@@ -24,7 +24,9 @@ import (
 const InvalidTable = "invalid_pattern_table"
 
 // Match is one detected secret: the pattern family and the byte span
-// [Start, End) of the secret in the value. It never carries the value.
+// [Start, End) of the secret in the value. It carries neither the value nor
+// anything derived from it; Fingerprint(value[m.Start:m.End]) is the
+// fingerprint of a match.
 type Match struct {
 	Pattern    string
 	Start, End int
@@ -40,6 +42,7 @@ type compiledPattern struct {
 	filters  []filter
 	literals []string // necessary alternatives; absence of all proves no match
 	run      *asciiRun
+	tail     int // see assignmentTail
 }
 
 type table struct {
@@ -58,7 +61,7 @@ var builtin = sync.OnceValues(func() (*table, error) { //nolint:gochecknoglobals
 
 // compileTable compiles patterns and placeholder expressions. An expression
 // that does not compile, a pattern without group s and an unknown post-filter
-// are errors.
+// are errors. No error repeats an expression.
 func compileTable(ps []Pattern, placeholders []string) (*table, error) {
 	token, err := regexp.Compile(displayFormExpr)
 	if err != nil {
@@ -68,20 +71,20 @@ func compileTable(ps []Pattern, placeholders []string) (*table, error) {
 	for _, expr := range placeholders {
 		re, err := regexp.Compile(expr)
 		if err != nil {
-			return nil, fmt.Errorf("placeholder %q: %w", expr, err)
+			return nil, fmt.Errorf("placeholder: %s", syntaxCode(err))
 		}
 		t.placeholders = append(t.placeholders, re)
 	}
 	for _, p := range ps {
 		re, err := regexp.Compile(expandKeys(p))
 		if err != nil {
-			return nil, fmt.Errorf("pattern %s: %w", p.ID, err)
+			return nil, fmt.Errorf("pattern %s: %s", p.ID, syntaxCode(err))
 		}
 		parsed, err := syntax.Parse(expandKeys(p), syntax.Perl)
 		if err != nil {
-			return nil, fmt.Errorf("pattern syntax: %w", err)
+			return nil, fmt.Errorf("pattern %s: %s", p.ID, syntaxCode(err))
 		}
-		cp := compiledPattern{Pattern: p, re: re, group: re.SubexpIndex("s"), literals: requiredLiterals(parsed), run: requiredRun(parsed)}
+		cp := compiledPattern{Pattern: p, re: re, group: re.SubexpIndex("s"), literals: requiredLiterals(parsed), run: requiredRun(parsed), tail: assignmentTail(p)}
 		if cp.group < 0 {
 			return nil, fmt.Errorf("pattern %s: no group s", p.ID)
 		}
@@ -98,6 +101,16 @@ func compileTable(ps []Pattern, placeholders []string) (*table, error) {
 		t.patterns = append(t.patterns, cp)
 	}
 	return t, nil
+}
+
+// syntaxCode returns the reason in a regexp error without the expression, which
+// a policy author may have written around a secret.
+func syntaxCode(err error) string {
+	var se *syntax.Error
+	if errors.As(err, &se) {
+		return se.Code.String()
+	}
+	return "invalid expression"
 }
 
 // Detect returns the secrets in value with the built-in table, sorted by
@@ -206,6 +219,9 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 					// "auth signing_key=…": search again from there, so that the
 					// value is checked against the last key word too.
 					next = s
+				}
+				if !ok && p.ID == "jwt" {
+					next = s + strings.IndexByte(text[s:e], '.') // the header may be the next segment
 				}
 			}
 			if next <= pos {
@@ -400,6 +416,12 @@ func (t *table) filter(name string) (filter, error) {
 		return jwtHeader, nil
 	case "not_reference":
 		return t.notReference, nil
+	case "after_marker":
+		return t.afterMarker, nil
+	case "not_key_of_marker":
+		return func(text string, s, e int) (int, int, bool) {
+			return s, e, !strings.HasSuffix(text[s:e], "=") || !t.isMarker(text[e:])
+		}, nil
 	case "not_plain_identifier":
 		return func(text string, s, e int) (int, int, bool) { return s, e, !isPlainIdentifier(text[s:e]) }, nil
 	case "not_uuid":
@@ -408,7 +430,7 @@ func (t *table) filter(name string) (filter, error) {
 		return hexDigestNeedsAssignment, nil
 	case "not_hex_digest":
 		return func(text string, s, e int) (int, int, bool) { return s, e, !isHexDigest(text[s:e]) }, nil
-	case "not_digest_position":
+	case digestPositionFilter:
 		return notDigestPosition, nil
 	case "entropy_min":
 		bits, err := strconv.ParseFloat(arg, 64)
@@ -480,6 +502,29 @@ func (t *table) notReference(text string, s, e int) (int, int, bool) {
 		}
 	}
 	return s, e, !t.isReference(v)
+}
+
+// afterMarker corrects a URL password whose separator is the colon inside a
+// log-form redaction marker: https://u[REDACTED:jwt]@h has only a user name.
+// It narrows the span to the text after the first colon outside a marker and
+// rejects it when there is none. Only a complete marker of a pattern of the
+// table counts; anything else stays a password.
+func (t *table) afterMarker(text string, s, e int) (int, int, bool) {
+	const open = "[REDACTED:"
+	for pos := s; strings.HasSuffix(text[:pos], open); {
+		id, _, closed := strings.Cut(text[pos:e], "]")
+		if !closed || !slices.ContainsFunc(t.patterns, func(p compiledPattern) bool { return p.ID == id }) {
+			break
+		}
+		pos += len(id) + 1
+		colon := strings.IndexByte(text[pos:e], ':')
+		if colon < 0 {
+			return 0, 0, false
+		}
+		pos += colon + 1
+		s = pos
+	}
+	return s, e, true
 }
 
 // hexDigestNeedsAssignment rejects a hexadecimal span of exactly 32, 40, 64 or

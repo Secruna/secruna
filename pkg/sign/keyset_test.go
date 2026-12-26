@@ -526,7 +526,8 @@ func TestKeySetSchema(t *testing.T) {
 }
 
 // FuzzFeedKeys: CertifyFeedKeys and Check do not panic on any envelope, an error comes with no keys, no time and
-// no key id, and an accepted feed names a key of the certified key set and gives its payload through Verify.
+// no key id, and an accepted feed names a key of the certified key set and gives its payload through Verify. The
+// member version is also read from the bare input: a version is never negative, and never comes with an error.
 func FuzzFeedKeys(f *testing.F) {
 	root, err := ParseKeySet(readFileF(f, rootFile))
 	if err != nil {
@@ -541,7 +542,16 @@ func FuzzFeedKeys(f *testing.F) {
 	for _, envelope := range buildVectorsForFuzz(f) {
 		f.Add([]byte(envelope))
 	}
+	for _, payload := range []string{
+		`{"version":2}`, `{"version":-1}`, `{"version":null}`, `{"version":1.5}`, `{"version":99999999999999999999}`,
+		`{"keys":[],"version":1,"version":2}`, `[]`, `null`,
+	} {
+		f.Add([]byte(payload))
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
+		if version, rest, err := splitVersion(data); version < 0 || err != nil && (version != 0 || rest != nil) {
+			t.Errorf("splitVersion: version %d, %d bytes, error %v", version, len(rest), err)
+		}
 		env, err := ParseEnvelope(data)
 		if err != nil {
 			return

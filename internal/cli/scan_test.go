@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/controlclient"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
@@ -1475,5 +1476,26 @@ func checkFailOnCounts(t *testing.T, name, out string, code, count int) {
 
 	if r.Run.ExitCode != code || n != count {
 		t.Errorf("%s: run.exit_code = %d, counting findings = %d; want %d, %d", name, r.Run.ExitCode, n, code, count)
+	}
+}
+
+// TestScanInternalErrorNamesTheStep: a scan that fails internally exits 3
+// with nothing on stdout and names the failed step on stderr, but not the
+// value that caused it (scan-engine §5.8).
+func TestScanInternalErrorNamesTheStep(t *testing.T) {
+	const home = "relative-home"
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var stdout, stderr bytes.Buffer
+
+	code := cli.Run(t.Context(), []string{"scan", "--scope", "user", "--output", "json"}, &stdout, &stderr, cli.Build{Version: "0.1.0"})
+	if code != cli.ExitInternal || stdout.Len() != 0 {
+		t.Errorf("exit code = %d, stdout %q; want 3 and nothing on stdout", code, stdout.String())
+	}
+
+	want := "secruna scan: internal error: the scan did not complete (step: resolve the user roots)\n"
+	if diff := cmp.Diff(want, stderr.String()); diff != "" {
+		t.Errorf("stderr (-want +got):\n%s", diff)
 	}
 }

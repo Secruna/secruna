@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -225,18 +226,120 @@ func TestPackedOrb(t *testing.T) {
 	if err := yaml.Unmarshal(packed, &orb); err != nil {
 		t.Fatal(err)
 	}
-	source, err := os.ReadFile("../../../integrations/circleci-orb/src/scripts/scan.sh")
-	if err != nil {
-		t.Fatal(err)
+	var commands []string
+	for _, step := range orb.Commands["scan"].Steps {
+		if step.Run.Command != "" {
+			commands = append(commands, step.Run.Command)
+		}
 	}
-	if got := orb.Commands["scan"].Steps[0].Run.Command; got != string(source) {
-		t.Fatal("packed script differs from source")
+	// scan.sh runs the scan and defers its status; result.sh fails the job with it after the reports are stored.
+	var want []string
+	for _, name := range []string{"scan.sh", "result.sh"} {
+		source, err := os.ReadFile(filepath.Join("../../../integrations/circleci-orb/src/scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, string(source))
+	}
+	if diff := cmp.Diff(want, commands); diff != "" {
+		t.Fatalf("packed scripts differ from their sources (-want +got):\n%s", diff)
 	}
 	if got := orb.Executors["default"].Docker[0].Image; got != "ghcr.io/secruna/secruna-ci@sha256:"+strings.Repeat("b", 64) {
 		t.Fatal("packed executor pin differs")
 	}
 	if orb.Jobs["scan"].Executor != "default" {
 		t.Fatal("packed job missing executor")
+	}
+}
+
+// Each wrapper has its own renderer beside its sources, which the container harnesses use. The
+// release trees must be what those renderers produce, or the harnesses test something else.
+func TestTreesMatchTheWrapperRenderers(t *testing.T) {
+	dir, verify := fixture(t)
+	out := filepath.Join(t.TempDir(), "trees")
+	if err := render(t.Context(), dir, "../../../integrations", out, "v0.2.0", ".sigstore.json", verify); err != nil {
+		t.Fatal(err)
+	}
+	renderer := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "python3", append([]string{"-I"}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SECRUNA_VERSION=0.2.0", "SECRUNA_CI_IMAGE=ghcr.io/secruna/secruna-ci@sha256:" + strings.Repeat("b", 64)}
+		data, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", args[0], err)
+		}
+		return string(data)
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	component := renderer("../../../integrations/gitlab-component/render.py", "0.2.0", filepath.Join(out, "gitlab-component/digests.json"))
+	if diff := cmp.Diff(component, read(filepath.Join(out, "gitlab-component/templates/scan.yml"))); diff != "" {
+		t.Errorf("GitLab component (-render.py +tree):\n%s", diff)
+	}
+	if diff := cmp.Diff(renderer("../../../integrations/bitbucket-pipe/render.py"), read(filepath.Join(out, "bitbucket-pipe/Dockerfile"))); diff != "" {
+		t.Errorf("Bitbucket Dockerfile (-render.py +tree):\n%s", diff)
+	}
+	orb := filepath.Join(t.TempDir(), "src")
+	renderer("../../../integrations/circleci-orb/render.py", orb)
+	files := 0
+	if err := filepath.WalkDir(orb, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		files++
+		relative, err := filepath.Rel(orb, path)
+		if err != nil {
+			return err
+		}
+		if diff := cmp.Diff(read(path), read(filepath.Join(out, "circleci-orb/src", relative))); diff != "" {
+			t.Errorf("orb source %s (-render.py +tree):\n%s", relative, diff)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if files == 0 {
+		t.Fatal("render.py wrote no orb source")
+	}
+}
+
+// The packed orb is compared by content with a pack of the pinned CircleCI CLI: layout and
+// comments may differ, a value, a missing step or an unreadable file may not.
+func TestSameOrb(t *testing.T) {
+	dir := t.TempDir()
+	const ours = "# comment\nversion: 2.1\ncommands:\n  scan:\n    steps:\n      - run:\n          command: |\n            set -eu\n            true\n"
+	for _, tc := range []struct {
+		name, theirs string
+		same         bool
+	}{
+		{"other layout", "commands: {scan: {steps: [{run: {command: \"set -eu\\ntrue\\n\"}}]}}\nversion: 2.1\n", true},
+		{"other script", strings.Replace(ours, "true", "false", 1), false},
+		{"missing section", "version: 2.1\n", false},
+		{"empty", "", false},
+		{"not a mapping", "text\n", false},
+		{"malformed", "version: [\n", false},
+		{"second document", ours + "---\nversion: 2.1\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, filepath.Join(dir, "ours.yml"), []byte(ours))
+			write(t, filepath.Join(dir, "theirs.yml"), []byte(tc.theirs))
+			if err := sameOrb(t.Context(), filepath.Join(dir, "ours.yml"), filepath.Join(dir, "theirs.yml")); (err == nil) != tc.same {
+				t.Fatalf("sameOrb = %v, want same %v", err, tc.same)
+			}
+		})
+	}
+	write(t, filepath.Join(dir, "empty.yml"), nil)
+	if err := sameOrb(t.Context(), filepath.Join(dir, "empty.yml"), filepath.Join(dir, "empty.yml")); err == nil {
+		t.Fatal("two empty orbs accepted")
+	}
+	if err := sameOrb(t.Context(), filepath.Join(dir, "ours.yml"), filepath.Join(dir, "absent.yml")); err == nil {
+		t.Fatal("missing CLI pack accepted")
 	}
 }
 
@@ -420,6 +523,114 @@ func TestPipePullsEachArchitecture(t *testing.T) {
 			t.Fatal("pipe Dockerfile runs code; the cross-architecture build would need emulation")
 		}
 	}
+	calls, output, err := packageWithDoubles(t, "bitbucket")
+	if err != nil {
+		t.Fatalf("package.sh bitbucket: %v: %s", err, output)
+	}
+	image := "ghcr.io/secruna/secruna-ci@sha256:" + strings.Repeat("b", 64)
+	last := -1
+	for _, arch := range []string{"amd64", "arm64"} {
+		pull := strings.Index(calls, "docker pull --platform linux/"+arch+" "+image+"\n")
+		build := strings.Index(calls, "docker build --network=none --pull=false --platform linux/"+arch+" ")
+		if pull < 0 || build < 0 || pull > build || pull < last {
+			t.Fatalf("linux/%s base not pulled before its build:\n%s", arch, calls)
+		}
+		// The classic image store refuses to overwrite the other architecture: untag it first.
+		if untag := strings.LastIndex(calls[:pull], "docker image rm "+image+"\n"); untag < 0 || untag < last {
+			t.Fatalf("linux/%s base pulled without untagging the image first:\n%s", arch, calls)
+		}
+		last = build
+	}
+	// The image is signed by the reusable signing workflow; the packages by this job (release.yml
+	// at the tag, WRAPPER_SIGNER_REF unset). Neither identity may stand for the other.
+	imageSigner := `--certificate-identity-regexp ^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref refs/tags/v0.2.0 `
+	jobSigner := "--certificate-identity https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0 "
+	for _, line := range strings.Split(strings.TrimSpace(calls), "\n") {
+		switch {
+		case strings.HasPrefix(line, "cosign verify ") || strings.HasPrefix(line, "cosign verify-attestation "):
+			if !strings.Contains(line, imageSigner) {
+				t.Errorf("image verified without the signing workflow identity: %s", line)
+			}
+		case strings.HasPrefix(line, "cosign verify-blob "):
+			if !strings.Contains(line, jobSigner) {
+				t.Errorf("package verified without the identity of the job: %s", line)
+			}
+		}
+	}
+	if !strings.Contains(calls, "cosign verify ") || !strings.Contains(calls, "cosign verify-blob ") {
+		t.Fatalf("package.sh verified neither the image nor the packages:\n%s", calls)
+	}
+}
+
+// An image of another architecture under the tag of this one is refused before it is saved or signed.
+func TestPipeRefusesAnotherArchitecture(t *testing.T) {
+	calls, output, err := packageWithDoubles(t, "bitbucket", "TEST_ARCH=amd64")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(output, "ciwrappers: pipe image is not linux/arm64\n") {
+		t.Fatalf("amd64 image accepted as arm64: %v: %s", err, output)
+	}
+	if strings.Contains(calls, "pipe-arm64.tar") || strings.Contains(calls, "packages.sha256") {
+		t.Fatalf("refused image was packaged:\n%s", calls)
+	}
+}
+
+// The packages carry the ref of the run: the tag on a push, main on a dispatch, nothing else. The
+// image keeps the identity of the signing workflow at the release tag in every case.
+func TestPackageSignerRef(t *testing.T) {
+	const signer = "--certificate-identity https://github.com/Secruna/secruna/.github/workflows/release.yml@"
+	for ref, want := range map[string]string{"refs/tags/v0.2.0": "refs/tags/v0.2.0", "refs/heads/main": "refs/heads/main", "refs/tags/v0.3.0": "", "refs/heads/other": ""} {
+		t.Run(ref, func(t *testing.T) {
+			calls, output, err := packageWithDoubles(t, "circleci", "WRAPPER_SIGNER_REF="+ref)
+			if want == "" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 2 || output != "ciwrappers: unexpected signer ref\n" || calls != "" {
+					t.Fatalf("ref accepted: %v: %s\n%s", err, output, calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("package.sh circleci: %v: %s", err, output)
+			}
+			if !strings.Contains(calls, signer+want+" ") || !strings.Contains(calls, "--certificate-github-workflow-ref refs/tags/v0.2.0 ") {
+				t.Fatalf("package or image verified under another ref:\n%s", calls)
+			}
+			// The pinned CLI packs the same sources and the two packs are compared before signing.
+			compare := strings.Index(calls, "--compare-orb ")
+			if pack := strings.Index(calls, "tool.sh pack "); pack < 0 || compare < pack || compare > strings.Index(calls, "cosign sign-blob ") {
+				t.Fatalf("orb signed without the comparison with the pinned CLI:\n%s", calls)
+			}
+		})
+	}
+}
+
+// The pinned cosign writes a detached signature only with the old bundle format; without the
+// flag it stops, and a snapshot rehearsal with it.
+func TestSnapshotSignaturesAreDetached(t *testing.T) {
+	signatures := 0
+	for _, name := range []string{"package.sh", "rehearse.sh"} {
+		script, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(string(script), "\\\n", " "), "\n") {
+			if !strings.Contains(line, "--output-signature") {
+				continue
+			}
+			signatures++
+			if !strings.Contains(line, "--new-bundle-format=false") {
+				t.Errorf("%s: detached signature without --new-bundle-format=false: %s", name, strings.TrimSpace(line))
+			}
+		}
+	}
+	if signatures != 3 {
+		t.Fatalf("%d detached signatures, want the payloads, the pipe archives and the package index", signatures)
+	}
+}
+
+// packageWithDoubles runs package.sh in public mode for one system on a rendered tree, with doubles
+// for docker, the pinned tools and the harnesses, and returns their calls and the script's output.
+func packageWithDoubles(t *testing.T, system string, env ...string) (string, string, error) {
+	t.Helper()
 	release, verify := fixture(t)
 	tree := filepath.Join(t.TempDir(), "trees")
 	if err := render(t.Context(), release, "../../../integrations", tree, "v0.2.0", ".sigstore.json", verify); err != nil {
@@ -427,10 +638,15 @@ func TestPipePullsEachArchitecture(t *testing.T) {
 	}
 	work, stubs := t.TempDir(), t.TempDir()
 	log := filepath.Join(t.TempDir(), "calls")
-	// Doubles for docker, the pinned tools and the harness; save, build and sign create their output.
+	// Save, build and sign create their output; an image has the architecture its tag names.
 	double := "#!/bin/sh\nprintf '%s\\n' \"${0##*/} $*\" >> \"$TEST_CALLS\"\n" +
-		"prev=; for a; do case \"$prev\" in --output|-o|--bundle) : > \"${a#*=}\";; esac; prev=$a; done\n"
-	for _, path := range []string{filepath.Join(stubs, "docker"), filepath.Join(work, "bin/cosign"), filepath.Join(work, "bin/syft"), filepath.Join(work, "tools/go"), filepath.Join(work, "integrations/ci/test/bitbucket_pipe_test.sh")} {
+		"prev=; for a; do case \"$prev\" in --output|-o|--bundle) : > \"${a#*=}\";; esac; prev=$a; done\n" +
+		"case \"$*\" in 'image inspect --format '*) printf '%s\\n' \"${TEST_ARCH:-${prev##*-}}\";; esac\n"
+	for _, path := range []string{
+		filepath.Join(stubs, "docker"), filepath.Join(work, "bin/cosign"), filepath.Join(work, "bin/syft"), filepath.Join(work, "tools/go"),
+		filepath.Join(work, "integrations/ci/test/bitbucket_pipe_test.sh"), filepath.Join(work, "integrations/ci/test/circleci_orb_test.sh"),
+		filepath.Join(work, "integrations/circleci-orb/tool.sh"),
+	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -443,47 +659,13 @@ func TestPipePullsEachArchitecture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "bash", script, "bitbucket", tree, "public")
+	cmd := exec.CommandContext(t.Context(), "bash", script, system, tree, "public")
 	cmd.Dir = work
-	cmd.Env = []string{"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH"), "RELEASE_MODE=public", "TEST_CALLS=" + log}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("package.sh bitbucket: %v: %s", err, out)
-	}
+	cmd.Env = append([]string{"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH"), "RELEASE_MODE=public", "TEST_CALLS=" + log}, env...)
+	output, runErr := cmd.CombinedOutput()
 	calls, err := os.ReadFile(log)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	image := "ghcr.io/secruna/secruna-ci@sha256:" + strings.Repeat("b", 64)
-	last := -1
-	for _, arch := range []string{"amd64", "arm64"} {
-		pull := strings.Index(string(calls), "docker pull --platform linux/"+arch+" "+image+"\n")
-		build := strings.Index(string(calls), "docker build --network=none --pull=false --platform linux/"+arch+" ")
-		if pull < 0 || build < 0 || pull > build || pull < last {
-			t.Fatalf("linux/%s base not pulled before its build:\n%s", arch, calls)
-		}
-		// The classic image store refuses to overwrite the other architecture: untag it first.
-		if untag := strings.LastIndex(string(calls)[:pull], "docker image rm "+image+"\n"); untag < 0 || untag < last {
-			t.Fatalf("linux/%s base pulled without untagging the image first:\n%s", arch, calls)
-		}
-		last = build
-	}
-	// The image is signed by the reusable signing workflow; the packages by this job (release.yml
-	// at the tag, WRAPPER_SIGNER_REF unset). Neither identity may stand for the other.
-	imageSigner := `--certificate-identity-regexp ^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$ --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref refs/tags/v0.2.0 `
-	jobSigner := "--certificate-identity https://github.com/Secruna/secruna/.github/workflows/release.yml@refs/tags/v0.2.0 "
-	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
-		switch {
-		case strings.HasPrefix(line, "cosign verify ") || strings.HasPrefix(line, "cosign verify-attestation "):
-			if !strings.Contains(line, imageSigner) {
-				t.Errorf("image verified without the signing workflow identity: %s", line)
-			}
-		case strings.HasPrefix(line, "cosign verify-blob "):
-			if !strings.Contains(line, jobSigner) {
-				t.Errorf("package verified without the identity of the job: %s", line)
-			}
-		}
-	}
-	if !strings.Contains(string(calls), "cosign verify ") || !strings.Contains(string(calls), "cosign verify-blob ") {
-		t.Fatalf("package.sh verified neither the image nor the packages:\n%s", calls)
-	}
+	return string(calls), string(output), runErr
 }

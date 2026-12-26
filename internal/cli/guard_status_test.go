@@ -475,3 +475,31 @@ func TestGuardStatusUnreadableTrustFromTheTree(t *testing.T) {
 		})
 	}
 }
+
+// TestGuardStatusUnreadableStoresFromTheTree: an exceptions or pause store that cannot be read is
+// shown as not assessed and makes guard status exit 1, in the text and the JSON form.
+func TestGuardStatusUnreadableStoresFromTheTree(t *testing.T) {
+	for _, tc := range []struct{ label, file string }{
+		{"exceptions", "exceptions.yaml"}, {"pause", filepath.Join("state", "pause.json")},
+	} {
+		for _, scenario := range []string{"malformed", "directory"} {
+			t.Run(tc.label+" "+scenario, func(t *testing.T) {
+				home, _ := statusInstalledHome(t)
+				t.Chdir(t.TempDir())
+				path := filepath.Join(home, ".secruna", tc.file)
+				if scenario == "malformed" {
+					statusWrite(t, path, []byte("{"))
+				} else if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				code, out, errOut := runTree(t, "guard", "status")
+				if code != ExitFindings || errOut != "" || !regexp.MustCompile(`(?m)^`+tc.label+`\s+not assessed$`).MatchString(out) {
+					t.Errorf("exit %d, stderr %q; want exit 1 and %s not assessed:\n%s", code, errOut, tc.label, out)
+				}
+				if code, out, _ := runTree(t, "guard", "status", "--json"); code != ExitFindings {
+					t.Errorf("--json: exit %d; want 1:\n%s", code, out)
+				}
+			})
+		}
+	}
+}

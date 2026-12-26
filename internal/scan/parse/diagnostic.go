@@ -228,13 +228,23 @@ func removeQuoted(s string) string {
 	return b.String()
 }
 
-// isAbsPath reports whether a word looks like an absolute or home-relative path.
-func isAbsPath(w string) bool {
-	w = strings.TrimLeft(w, `([{<=:,`)
+// hasAbsPath reports whether a word is, or holds after punctuation
+// (file=/home/x, file:///home/x), an absolute or home-relative path.
+func hasAbsPath(w string) bool {
+	for i := range len(w) {
+		if (i == 0 || strings.IndexByte("([{<>=:,;|", w[i-1]) >= 0) && isAbsPath(w[i:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isAbsPath reports whether s begins like an absolute or home-relative path.
+func isAbsPath(s string) bool {
 	switch {
-	case strings.HasPrefix(w, "/") && len(w) > 1, strings.HasPrefix(w, "~/"), strings.HasPrefix(w, `\\`):
+	case strings.HasPrefix(s, "/") && len(s) > 1, strings.HasPrefix(s, "~/"), strings.HasPrefix(s, `\\`):
 		return true
-	case len(w) >= 3 && w[1] == ':' && (w[2] == '\\' || w[2] == '/') && unicode.IsLetter(rune(w[0])):
+	case len(s) >= 3 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') && unicode.IsLetter(rune(s[0])):
 		return true
 	default:
 		return false
@@ -254,7 +264,7 @@ func cleanMessage(code Code, s string) string {
 	}, s)
 	words := strings.Fields(s)
 	for i, w := range words {
-		if isAbsPath(w) {
+		if hasAbsPath(w) {
 			words[i] = pathPlaceholder
 		}
 	}

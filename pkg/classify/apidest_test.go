@@ -103,6 +103,12 @@ func TestDetectors(t *testing.T) {
 		{"az devops invoke --area git --resource logs --resource threads --http-method POST", ClassOutbound},
 		{"az devops invoke --area git --resource pullRequests --http-method $M", ClassUnknown},
 		{"az devops invoke --area git --resource pullRequests --in-file b.json", ClassUnknown},
+		// An abbreviated option name counts as the option, and a value that az
+		// reads from a file (@file) or the shell fills in may name threads.
+		{"az devops invoke --area git --resource pullRequests --http-meth DELETE", ClassPublish},
+		{"az devops invoke --area git --res threads --http-method=POST", ClassOutbound},
+		{"az devops invoke --area git --resource @r.txt --http-method POST", ClassOutbound},
+		{"az devops invoke --area git --resource $R --http-method POST", ClassOutbound},
 		// http_client: a write marker and no outbound destination is publish
 		{"curl https://example.com/x", ClassUnknown},
 		{"curl -fsSL https://example.com/install.sh", ClassUnknown},

@@ -18,8 +18,7 @@ import (
 // KindHook is the node kind of one hook handler (scan-engine §3.4).
 const KindHook = "hook"
 
-// The source_kind values of a hook node that this producer emits; plugin
-// hooks (sourcePlugin, plugin.go) are Scan v0.2 (§2.2.1).
+// The source_kind values of a hook node, besides sourcePlugin (plugin.go).
 const (
 	sourceSettings     = "settings"
 	sourceHooksFile    = "hooks_file"
@@ -28,7 +27,11 @@ const (
 	sourceRequirements = "requirements"
 )
 
-const clientCopilot = "copilot"
+const (
+	clientCopilot = "copilot"
+	clientCursor  = "cursor"
+	clientCodex   = "codex"
+)
 
 // handlerTypes are the handler_type values of §3.4; another type is Unknown.
 var handlerTypes = []string{"command", "http", "mcp_tool", "prompt", "agent"} //nolint:gochecknoglobals // immutable data list
@@ -95,9 +98,9 @@ func hookSource(f FileInput) (string, bool) {
 		}
 	case "toml":
 		if base == "requirements.toml" {
-			return sourceRequirements, f.Client == "codex"
+			return sourceRequirements, f.Client == clientCodex
 		}
-		return sourceInlineTOML, f.Client == "codex"
+		return sourceInlineTOML, f.Client == clientCodex
 	case "markdown":
 		if f.Client == ClientClaudeCode && (dir == "agents" || base == "SKILL.md") ||
 			f.Client == clientCopilot && strings.HasSuffix(base, ".agent.md") {
@@ -267,7 +270,7 @@ func hookNodes(u UnitInput, f FileInput, source string, doc model.Value, hosts u
 				}
 				n := commonNode(u, f, KindHook)
 				n.AlsoReadBy = also
-				n.Fields = hookFields(f.Client, source, ev.Key, optString(entry, "matcher"), h, hosts)
+				n.Fields = hookFields(u, f, source, ev.Key, entry, h, hosts)
 				nodes = append(nodes, n)
 			}
 		}
@@ -275,9 +278,14 @@ func hookNodes(u UnitInput, f FileInput, source string, doc model.Value, hosts u
 	return nodes, nil
 }
 
-// hookFields maps one handler to the hook fields, in a fixed order.
-func hookFields(client, source, event string, matcher, h model.Value, hosts urlHosts) []model.Member {
+// hookFields maps the handler h of the event's entry to the hook fields, in a
+// fixed order.
+func hookFields(u UnitInput, f FileInput, source, event string, entry, h model.Value, hosts urlHosts) []model.Member {
 	none := model.Loc{}
+	matcher, closed := optString(entry, "matcher"), failClosed(f.Client, h)
+	if isCursorTeamHooks(f) {
+		matcher, closed = model.NewNull(none), model.NewBool(false, none)
+	}
 	htype := model.NewString("command", "type", none)
 	if t, st := h.Get("type"); st != model.StatusAbsent {
 		htype = model.NewUnknown(reasonUnparsed, t.Loc())
@@ -300,20 +308,108 @@ func hookFields(client, source, event string, matcher, h model.Value, hosts urlH
 		}
 	}
 	rawURL := optString(h, "url")
+	line := hookCommandLine(htype, cmd, args, execForm)
+	tracked, script := hookScript(u, line)
 	return []model.Member{
 		{Key: "event", Value: str(event)},
 		{Key: "matcher", Value: matcher},
 		{Key: "handler_type", Value: htype},
 		{Key: "command", Value: cmd},
 		{Key: "args", Value: args},
-		{Key: "command_line", Value: hookCommandLine(htype, cmd, args, execForm)},
+		{Key: "command_line", Value: line},
 		{Key: "url", Value: rawURL},
 		{Key: "url_host", Value: hostOf(rawURL, hosts)},
-		{Key: "on_failure", Value: onFailure(client, h)},
-		{Key: "fail_closed", Value: failClosed(client, h)},
+		{Key: "timeout_s", Value: timeoutSeconds(f.Client, h)},
+		{Key: "on_failure", Value: onFailure(f.Client, h)},
+		{Key: "fail_closed", Value: closed},
+		{Key: "async", Value: runsAsync(f.Client, h)},
 		{Key: "pre_execution", Value: model.NewBool(slices.Contains(scanrules.BuiltinListValues("pre_execution_events"), event), none)},
+		{Key: "runs_tracked_script", Value: tracked},
+		{Key: "script_path", Value: script},
+		{Key: "dangerous_patterns", Value: hookPatterns(line)},
 		{Key: "source_kind", Value: str(source)},
 	}
+}
+
+// isCursorTeamHooks reports whether f holds Cursor dashboard (team) hooks,
+// which take neither failClosed nor matcher (cursor notes §2): a value in the
+// file has no effect, so the hook fails open and runs on every call.
+func isCursorTeamHooks(f FileInput) bool {
+	return f.Client == clientCursor && strings.Contains(f.Path, ".cursor/managed/team_")
+}
+
+// hookScript is runs_tracked_script and script_path of a hook's command_line,
+// as on its command node: false and null without a command.
+func hookScript(u UnitInput, line model.Value) (tracked, script model.Value) {
+	null := model.NewNull(line.Loc())
+	if line.Kind() == model.KindNull {
+		return model.NewBool(false, line.Loc()), null
+	}
+	s := valueSource(cmdHook, "", line)
+	if !s.known {
+		return model.NewUnknown(reasonUnparsed, line.Loc()), null
+	}
+	tracked, p := runsTrackedScript(u, s)
+	return tracked, optText(p, line.Loc())
+}
+
+// hookPatterns is dangerous_patterns of a hook's command_line, null without a
+// command.
+func hookPatterns(line model.Value) model.Value {
+	if line.Kind() == model.KindNull {
+		return line
+	}
+	return (&scanrules.Patterns{}).Value(line)
+}
+
+// timeoutSeconds is the handler's timeout: Copilot's timeoutSec or its alias
+// timeout, timeout for the other clients. It is null when unset, as the
+// default depends on the client and event, and Unknown when it is not a whole
+// number of seconds (the model has no fractions).
+func timeoutSeconds(client string, h model.Value) model.Value {
+	v, st := h.Get("timeout")
+	if client == clientCopilot {
+		if sec, found := h.Get("timeoutSec"); found != model.StatusAbsent {
+			v, st = sec, found
+		}
+	}
+	if st == model.StatusAbsent {
+		return model.NewNull(model.Loc{})
+	}
+	if i, ok := v.Int(); !ok || i < 0 {
+		return model.NewUnknown(reasonUnparsed, v.Loc())
+	}
+	return v
+}
+
+// runsAsync reports whether the handler runs in the background, where it
+// cannot gate: async, or Claude Code's asyncRewake. It is null for the clients
+// that define neither, and Unknown when a key is not a boolean and none is true.
+func runsAsync(client string, h model.Value) model.Value {
+	var keys []string
+	switch client {
+	case ClientClaudeCode:
+		keys = []string{"async", "asyncRewake"}
+	case clientCodex:
+		keys = []string{"async"}
+	default:
+		return model.NewNull(model.Loc{})
+	}
+	out := model.NewBool(false, model.Loc{})
+	for _, k := range keys {
+		v, st := h.Get(k)
+		if st == model.StatusAbsent {
+			continue
+		}
+		b, ok := v.Bool()
+		if b {
+			return v
+		}
+		if !ok {
+			out = model.NewUnknown(reasonUnparsed, v.Loc())
+		}
+	}
+	return out
 }
 
 // optString is a string member: null when absent, Unknown when not a string.
@@ -413,7 +509,7 @@ func onFailure(client string, h model.Value) model.Value {
 // for Codex, and null for the clients that do not define it.
 func failClosed(client string, h model.Value) model.Value {
 	switch client {
-	case "cursor":
+	case clientCursor:
 		v, st := h.Get("failClosed")
 		if st == model.StatusAbsent {
 			return model.NewBool(false, model.Loc{})
@@ -422,7 +518,7 @@ func failClosed(client string, h model.Value) model.Value {
 			return model.NewUnknown(reasonUnparsed, v.Loc())
 		}
 		return v
-	case "codex":
+	case clientCodex:
 		return str("unsupported")
 	}
 	return model.NewNull(model.Loc{})

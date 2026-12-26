@@ -54,3 +54,85 @@ func TestLinuxRunnerExpression(t *testing.T) {
 		})
 	}
 }
+
+// Forms that hide the runner from a reader of plain runs-on lines are refused, with the job named.
+func TestRunnerIsReadable(t *testing.T) {
+	const hosted = "    runs-on: ubuntu-24.04\n"
+	matrix := func(strategy string) string { return "    runs-on: ${{ matrix.runner }}\n" + strategy }
+	for _, tc := range []struct {
+		name, old, replacement, job string // job "" means accepted
+	}{
+		{"literal matrix", hosted, matrix("    strategy:\n      matrix:\n        include:\n          - runner: ubuntu-24.04\n"), ""},
+		{"quoted label", hosted, "    runs-on: \"ubuntu-24.04\"\n", ""},
+		{"expression in a matrix entry", hosted, matrix("    strategy:\n      matrix:\n        include:\n          - runner: ${{ vars.X }}\n"), "test"},
+		{"expression in a flow matrix", hosted, matrix("    strategy: { matrix: { runner: [\"${{ vars.X }}\"] } }\n"), "test"},
+		{"matrix from an expression", hosted, matrix("    strategy:\n      matrix: ${{ fromJSON(vars.X) }}\n"), "test"},
+		{"matrix under a quoted key", hosted, matrix("    \"strategy\":\n      matrix:\n        runner: [\"${{ vars.X }}\"]\n"), "test"},
+		{"block scalar", hosted, "    runs-on: >-\n      ${{ vars.X }}\n", "test"},
+		{"list over two lines", hosted, "    runs-on: [\n      \"${{ vars.X }}\"]\n", "test"},
+		{"value on the next line", hosted, "    runs-on:\n      ${{ vars.X }}\n", "test"},
+		{"quoted key", hosted, "    \"runs-on\": ${{ vars.X }}\n", "test"},
+		{"space before the colon", hosted, "    runs-on : ${{ vars.X }}\n", "test"},
+		{"no runner", hosted, "", "test"},
+		{"flow mapping", "jobs:\n", "jobs:\n  flow: { runs-on: \"${{ vars.X }}\" }\n", "flow"},
+		{"quoted job key", "jobs:\n", "jobs:\n  \"quoted\":\n    runs-on: ${{ vars.X }}\n", "quoted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(goodWorkflow, tc.old) {
+				t.Fatalf("the good workflow does not contain %q", tc.old)
+			}
+			assertRunnerRefusal(t, strings.Replace(goodWorkflow, tc.old, tc.replacement, 1), tc.job)
+		})
+	}
+}
+
+// A job that starts Docker, sudo or a new namespace, or that releases or signs, cannot take the self-hosted
+// alternative, whatever its name says.
+func TestHostedOnlyCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name, step string
+		hostedOnly bool
+	}{
+		{"docker", "- run: docker compose config --quiet", true},
+		{"docker in a script", "- run: |\n          set -eu\n          if true; then exec docker run --rm acme; fi", true},
+		{"docker as an argument of xargs", "- run: cat ids | xargs --no-run-if-empty docker rm", true},
+		{"sudo", "- run: FOO=1 sudo apt-get update", true},
+		{"namespace", "- run: unshare --net make check", true},
+		{"signing", "- run: cosign sign-blob checksums.txt", true},
+		{"attestation", "- uses: actions/attest@" + sha + " # v1.0.0", true},
+		{"release build", "- run: bin/goreleaser release --clean", true},
+		{"word in an argument", "- run: make archives SKIP=docker && echo 'sudo docker'", false},
+		{"look-up", "- run: command -v docker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hosted := strings.Replace(goodWorkflow, "- run: make check # gates", tc.step, 1)
+			assertRunnerRefusal(t, hosted, "")
+			job := ""
+			if tc.hostedOnly {
+				job = "test"
+			}
+			assertRunnerRefusal(t, strings.Replace(hosted, "runs-on: ubuntu-24.04", "runs-on: "+switchExpression, 1), job)
+			assertRunnerRefusal(t, strings.Replace(hosted, "runs-on: ubuntu-24.04", ephemeral, 1), job)
+		})
+	}
+}
+
+// assertRunnerRefusal checks that rule W7 refuses the workflow and names the job, or, with no job, accepts it.
+func assertRunnerRefusal(t *testing.T, content, job string) {
+	t.Helper()
+	var texts []string
+	for _, v := range workflows.Check("ci.yml", content, workflows.AllowedActions(governance)) {
+		if v.Rule == workflows.RuleRunner {
+			texts = append(texts, v.Text)
+		}
+	}
+	if job == "" {
+		if len(texts) != 0 {
+			t.Errorf("refused: %q", texts)
+		}
+		return
+	}
+	if !strings.Contains(strings.Join(texts, "\n"), "job "+job+":") {
+		t.Errorf("runner violations = %q, want one that names job %s", texts, job)
+	}
+}

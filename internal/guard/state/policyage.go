@@ -25,7 +25,7 @@ const (
 	maxMembershipBytes    = 2 << 20 // sync's envelope cap includes base64 expansion of the 1 MiB payload
 	maxPolicyIndexBytes   = 1 << 20
 	maxSyncBytes          = 8 << 20
-	maxClockOffset        = 365 * 24 * time.Hour
+	maxClockOffsetMS      = 365 * 24 * 60 * 60 * 1000 // one year; compared before the conversion, which can overflow
 )
 
 // PolicyAge is the maximum policy age as the device holds it: the limit of the last verified membership and the
@@ -102,13 +102,12 @@ func ReadPolicyAge(ctx context.Context, home string, now time.Time) PolicyAge {
 	if !present || err != nil || json.Unmarshal(raw, &sync) != nil {
 		return age
 	}
-	offset := time.Duration(sync.ServerTimeOffsetMS) * time.Millisecond
 	fetched, err := time.Parse(time.RFC3339Nano, sync.LastMembershipSuccessAt)
-	if err != nil || offset > maxClockOffset || offset < -maxClockOffset {
+	if err != nil || sync.ServerTimeOffsetMS > maxClockOffsetMS || sync.ServerTimeOffsetMS < -maxClockOffsetMS {
 		return age
 	}
 	// last_membership_success_at is in server time (guard-runtime §14.5 point 5).
-	corrected := now.Add(offset)
+	corrected := now.Add(time.Duration(sync.ServerTimeOffsetMS) * time.Millisecond)
 	if corrected.Before(fetched) {
 		return age
 	}

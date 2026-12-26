@@ -108,7 +108,7 @@ func RuleTexts() map[string]RuleText {
 			"Writing to the files Guard keeps on the machine: its policy copy, its settings, its hooks.",
 		},
 		"builtin/guard-state": {
-			"Reaching into Guard's files",
+			"Reaching into Guard's files or secrets",
 			"A command with any path that leads into Guard's own folder or into the places where credentials are kept.",
 		},
 		"builtin/guard-files-read-state": {
@@ -120,7 +120,7 @@ func RuleTexts() map[string]RuleText {
 			"Asking the system keychain for the entry in which Guard keeps the device key.",
 		},
 		"builtin/guard-unresolved-operand": {
-			"Unresolved command target",
+			"Command target not worked out",
 			"A command whose target Guard could not resolve, for example because it is computed while the command runs. Guard blocks it because the target might be its own files or stored credentials.",
 		},
 		"builtin/policy-stale": {

@@ -175,7 +175,13 @@ func grantEvents(home, version string, now func() time.Time) grants.EventFunc {
 			return err
 		}
 		env := event.Envelope{ID: newID(), TS: now(), Version: version}
-		g := event.Grant{DecisionRef: rec.DecisionRef, ActionFingerprint: rec.ActionFingerprint, RuleID: rec.RuleID, Client: rec.Client}
+		g := event.Grant{DecisionRef: rec.DecisionRef, ActionFingerprint: rec.ActionFingerprint, RuleID: rec.RuleID}
+		// The record is a file that anyone may have edited: a client outside the event schema would
+		// make the event invalid, so it is left out.
+		switch rec.Client {
+		case "claude-code", "cursor", "codex":
+			g.Client = rec.Client
+		}
 		var r event.Record
 		switch typ {
 		case grants.EventCreated:

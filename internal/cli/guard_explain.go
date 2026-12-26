@@ -217,7 +217,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		return "", refuse("no selected client has a tool for this action.")
 	}
 	report, err := compile.BuildReport(compile.ReportInput{
-		Policy: compiled, GeneratedAt: at.UTC().Format(time.RFC3339), SecrunaVersion: dev.Version, Scope: "user",
+		Policy: explainOfKind(compiled, runs[0].subject.Action.Kind), GeneratedAt: at.UTC().Format(time.RFC3339), SecrunaVersion: dev.Version, Scope: "user",
 		Claude: &compile.ClaudePlan{}, Cursor: &compile.CursorPlan{}, Codex: &compile.CodexPlan{},
 	})
 	if err != nil {
@@ -230,7 +230,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		}
 	}
 	// JSON and Text share one redaction and schema check; Text hides its refusal in the trace.
-	e, err := explainShown(policy.Explanation{Subject: runs[0].subject, Client: o.Client, Decision: runs[0].d, PerClient: notes})
+	e, err := explainShown(policy.Explanation{Subject: runs[0].subject, Client: o.Client, Decision: runs[0].d, PerClient: notes}, compiled.Secrets.Custom)
 	if err != nil {
 		return "", explainRefusal{ExitInternal, "the trace cannot be shown: the action or the decision cannot be display-redacted."}
 	}
@@ -545,23 +545,40 @@ func explainPathMember(at string) bool {
 	return false
 }
 
-// explainPathSet compiles the built-in set without the unkeyed high-entropy pattern.
-func explainPathSet() (*secrets.Set, error) {
-	builtin := slices.DeleteFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.ID == "high_entropy_unkeyed" })
-	return secrets.NewSet(builtin, nil, nil, nil)
+// explainSets compiles the redaction sets of the trace: the built-in patterns with the custom
+// patterns of the effective policy, and the same without the unkeyed high-entropy pattern, for
+// paths. secrets.disable and secrets.allow concern detection and do not narrow what is redacted.
+func explainSets(custom []policy.CustomSecret) (full, paths *secrets.Set, err error) {
+	own := make([]secrets.Custom, 0, len(custom))
+	for _, c := range custom {
+		p := secrets.Custom{Name: c.Name, Regex: c.Regex}
+		if c.MinLength != nil {
+			p.MinLength = *c.MinLength
+		}
+		if c.EntropyMin != nil {
+			p.EntropyMin = float64(*c.EntropyMin) / 100 // hundredths of a bit in the policy
+		}
+		own = append(own, p)
+	}
+	full, err = secrets.NewSet(secrets.Patterns(), own, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyed := slices.DeleteFunc(secrets.Patterns(), func(p secrets.Pattern) bool { return p.ID == "high_entropy_unkeyed" })
+	paths, err = secrets.NewSet(keyed, own, nil, nil)
+	return full, paths, err
 }
 
 // explainShown prepares e for display. An ordinary absolute path such as
 // /Users/name/dev/projects/service is one run of 32 or more characters of the unkeyed
 // high-entropy pattern; redacted whole it no longer satisfies abs_path and the trace was
 // refused. So every string of the action other than its path members, the argument words, the
-// decision and the notes are display-redacted here with the built-in set, and e then
+// decision and the notes are display-redacted here with the full set of explainSets, and e then
 // redacts with that set minus the unkeyed high-entropy pattern: paths keep their form and
-// remain subject to every keyed and token pattern (a path that one of those redacts still
-// fails abs_path, and the trace is refused).
-func explainShown(e policy.Explanation) (policy.Explanation, error) {
-	full := secrets.Default()
-	set, err := explainPathSet()
+// remain subject to every keyed, token and custom pattern (a path that is no longer absolute
+// after that fails abs_path, and the trace is refused).
+func explainShown(e policy.Explanation, custom []policy.CustomSecret) (policy.Explanation, error) {
+	full, set, err := explainSets(custom)
 	if err != nil || e.Subject.Action == nil {
 		return e, errors.Join(err, policy.ErrExplain)
 	}
@@ -634,6 +651,30 @@ func explainRedactJSON(set *secrets.Set, in, out any) error {
 		return err
 	}
 	return json.Unmarshal([]byte(redacted), out)
+}
+
+// explainOfKind is a copy of c for the compile report in which every rule names kind as its only
+// action kind: the report describes a rule that covers several kinds, or names none, as one for
+// shell commands. Only the note of the deciding rule is read from that report, and that rule
+// matched an action of this kind.
+func explainOfKind(c *policy.Compiled, kind string) *policy.Compiled {
+	out := *c
+	out.Layers = slices.Clone(c.Layers)
+	for i := range out.Layers {
+		rules := slices.Clone(out.Layers[i].Rules)
+		for j := range rules {
+			when := map[string]any{}
+			if json.Unmarshal(rules[j].When, &when) != nil || when == nil {
+				continue
+			}
+			when["kind"] = []string{kind}
+			if raw, err := json.Marshal(when); err == nil {
+				rules[j].When = raw
+			}
+		}
+		out.Layers[i].Rules = rules
+	}
+	return &out
 }
 
 // explainNote is the per-client compile note: how the client enforces the deciding rule, from

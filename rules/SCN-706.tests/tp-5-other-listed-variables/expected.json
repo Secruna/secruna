@@ -1,0 +1,35 @@
+[
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env", "start_line": 1 },
+    "evidence": {
+      "file": ".env",
+      "kind": "env",
+      "variable": "CLAUDE_CODE_OAUTH_TOKEN",
+      "secret": { "pattern": "anthropic_key", "prefix4": "sk-a", "length": 47 }
+    }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env", "start_line": 2 },
+    "evidence": {
+      "file": ".env",
+      "kind": "env",
+      "variable": "GOOGLE_API_KEY",
+      "secret": { "pattern": "google_api_key", "prefix4": "AIza", "length": 39 }
+    }
+  },
+  {
+    "rule_id": "SCN-706",
+    "severity": "critical",
+    "location": { "path": ".env", "start_line": 3 },
+    "evidence": {
+      "file": ".env",
+      "kind": "env",
+      "variable": "CURSOR_API_KEY",
+      "secret": { "pattern": "password_pair" }
+    }
+  }
+]

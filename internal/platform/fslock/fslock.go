@@ -13,7 +13,7 @@ import (
 
 // Back-off of Acquire (guard-runtime §8.5 step 2).
 const (
-	// DefaultBudget is the longest total back-off before Acquire gives up.
+	// DefaultBudget is the longest total wait before Acquire gives up.
 	DefaultBudget = 500 * time.Millisecond
 	firstBackoff  = 100 * time.Microsecond
 	maxBackoff    = 5 * time.Millisecond
@@ -26,7 +26,9 @@ var ErrTimeout = errors.New("fslock: the lock was not acquired within the budget
 type Options struct {
 	// Sleep waits between two attempts; nil is time.Sleep. Tests inject a recorder.
 	Sleep func(time.Duration)
-	// Budget is the longest total back-off; zero is DefaultBudget.
+	// Now measures the wait against the budget; nil is time.Now. Tests inject a clock.
+	Now func() time.Time
+	// Budget is the longest total wait, attempts included, after at least one retry; zero is DefaultBudget.
 	Budget time.Duration
 }
 
@@ -36,11 +38,16 @@ type Lock struct {
 }
 
 // Acquire opens path (mode 0600) and takes an exclusive advisory lock without blocking, backing off
-// from 0.1 ms doubling to 5 ms within the budget; ErrTimeout when still held, ctx's error when done.
+// from 0.1 ms doubling to 5 ms until the budget of elapsed time is spent, the last step cut to
+// what is left; ErrTimeout when still held, ctx's error when done.
 func Acquire(ctx context.Context, path string, opt Options) (*Lock, error) {
-	sleep, budget := opt.Sleep, opt.Budget
+	sleep, now, budget := opt.Sleep, opt.Now, opt.Budget
 	if sleep == nil {
 		sleep = time.Sleep
+	}
+
+	if now == nil {
+		now = time.Now
 	}
 
 	if budget <= 0 {
@@ -52,7 +59,7 @@ func Acquire(ctx context.Context, path string, opt Options) (*Lock, error) {
 		return nil, fmt.Errorf("fslock: open the lock file: %w", err)
 	}
 
-	var slept time.Duration
+	start, retried := now(), false
 
 	for step := firstBackoff; ; step = min(2*step, maxBackoff) {
 		if err := ctx.Err(); err != nil {
@@ -72,14 +79,15 @@ func Acquire(ctx context.Context, path string, opt Options) (*Lock, error) {
 			return &Lock{f: f}, nil
 		}
 
-		if slept >= budget {
+		elapsed := now().Sub(start)
+		if retried && elapsed >= budget {
 			_ = f.Close()
 
 			return nil, ErrTimeout
 		}
 
-		sleep(step)
-		slept += step
+		sleep(max(min(step, budget-elapsed), 0))
+		retried = true
 	}
 }
 

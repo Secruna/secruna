@@ -10,7 +10,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var npmPublication = regexp.MustCompile(`\b(?:npm|pnpm)\s+publish\b`)
+var npmPublication = regexp.MustCompile(`\b(?:p?npm|yarn(?:\s+npm)?|bun)\s+publish\b`)
 
 // checkNPMDispatch enforces the supported command contract of the npm channel.
 // A channels-only dispatch has no build to compare, so it must verify the

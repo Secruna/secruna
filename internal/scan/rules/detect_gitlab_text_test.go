@@ -207,6 +207,107 @@ review:
 			unassessed: []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: "a variable of the agent job cannot be read"}},
 		},
 		{
+			name: "a test, a case word and an assignment do not split their words",
+			file: `review:
+  script:
+    - if [[ $CI_COMMIT_BRANCH == main && -n $CI_COMMIT_TAG ]]; then echo main; fi
+    - '[[ $CI_COMMIT_TITLE =~ wip|draft ]] && exit 0'
+    - case $CI_COMMIT_REF_NAME in main) echo main ;; esac
+    - if true; then T=$CI_COMMIT_TITLE; fi
+    - claude -p "Review"
+`,
+		},
+		{
+			name: "a command after a test or a case word splits its words",
+			file: `review:
+  script:
+    - '[[ -n $CI_COMMIT_TAG ]] && git checkout $CI_COMMIT_TAG'
+    - case $CI_COMMIT_REF_NAME in main) mkdir $CI_COMMIT_BRANCH ;; esac
+    - '[[ -n $(git branch --list $CI_COMMIT_TITLE) ]]'
+    - echo [[ $CI_COMMIT_MESSAGE ]]
+    - claude -p "Review"
+`,
+			want: []string{
+				glPath + `:3 job=review variable=CI_COMMIT_TAG sink=unquoted line=git checkout $CI_COMMIT_TAG`,
+				glPath + `:4 job=review variable=CI_COMMIT_BRANCH sink=unquoted line=case $CI_COMMIT_REF_NAME in main) mkdir $CI_COMMIT_BRANCH`,
+				glPath + `:5 job=review variable=CI_COMMIT_TITLE sink=unquoted line=[[ -n $(git branch --list $CI_COMMIT_TITLE) ]]`,
+				glPath + `:6 job=review variable=CI_COMMIT_MESSAGE sink=unquoted line=echo [[ $CI_COMMIT_MESSAGE ]]`,
+			},
+		},
+		{
+			name: "a test that is not closed exempts nothing",
+			file: `review:
+  script:
+    - |
+      [[ -n $CI_COMMIT_TAG
+      claude -p "$CI_COMMIT_TITLE"
+`,
+			want: []string{
+				glPath + `:3 job=review variable=CI_COMMIT_TAG sink=unquoted line=[[ -n $CI_COMMIT_TAG`,
+				glPath + `:3 job=review variable=CI_COMMIT_TITLE sink=prompt line=claude -p "$CI_COMMIT_TITLE"`,
+			},
+		},
+		{
+			name: "an unquoted use in a quoted command substitution",
+			file: `review:
+  script:
+    - echo "log $(git log $CI_COMMIT_BRANCH)"
+    - LOG="$(git log "$(basename $CI_COMMIT_TAG)")"
+    - 'echo "log ` + "`git log $CI_COMMIT_TITLE`" + `"'
+    - claude -p "Review"
+`,
+			want: []string{
+				glPath + `:3 job=review variable=CI_COMMIT_BRANCH sink=unquoted line=echo "log $(git log $CI_COMMIT_BRANCH)"`,
+				glPath + `:4 job=review variable=CI_COMMIT_TAG sink=unquoted line=LOG="$(git log "$(basename $CI_COMMIT_TAG)")"`,
+				glPath + `:5 job=review variable=CI_COMMIT_TITLE sink=unquoted line=echo "log ` + "`git log $CI_COMMIT_TITLE`" + `"`,
+			},
+		},
+		{
+			name: "a quoted use in a quoted command substitution",
+			file: `review:
+  script:
+    - echo "log $(git log "$CI_COMMIT_BRANCH")"
+    - jq -r .note "$TRIGGER_PAYLOAD" > note.txt
+    - echo "note $(cat note.txt)"
+    - claude -p "Review"
+`,
+		},
+		{
+			name: "quoted command substitutions nested too deeply are not assessed",
+			file: `review:
+  script:
+    - echo "$(a "$(b "$(c "$(d "$(e $CI_COMMIT_TITLE)")")")")"
+    - claude -p "Review"
+`,
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script line of the job cannot be read"}},
+		},
+		{
+			name: "the payload path as a word is not text, what is read from it is",
+			file: `mention:
+  script:
+    - cat $TRIGGER_PAYLOAD
+    - mkdir $(jq -r .title ${TRIGGER_PAYLOAD})
+    - claude -p "Answer the note in $TRIGGER_PAYLOAD"
+`,
+			want: []string{
+				glPath + `:4 job=mention variable=TRIGGER_PAYLOAD sink=unquoted line=mkdir $(jq -r .title ${TRIGGER_PAYLOAD})`,
+				glPath + `:5 job=mention variable=TRIGGER_PAYLOAD sink=prompt line=claude -p "Answer the note in $TRIGGER_PAYLOAD"`,
+			},
+		},
+		{
+			name: "an agent call in an if block",
+			file: `review:
+  script:
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        T="$CI_COMMIT_TITLE"
+      else T="$CI_COMMIT_MESSAGE"
+      fi
+      if true; then claude -p "$T"; fi
+`,
+			want: []string{glPath + `:3 job=review variable=CI_COMMIT_MESSAGE sink=prompt line=then claude -p "$T"`},
+		},
+		{
 			name: "an unreadable variable in a job without an agent",
 			file: `notes:
   variables:
@@ -216,6 +317,48 @@ review:
 `,
 		},
 	})
+}
+
+// TestGitLabTextRepositoryScript: a script file that a job runs may hold the
+// agent call or the sink, so the job is not assessed, with or without an
+// agent call in its own lines; an installed program or an inline script is
+// read or judged as before.
+func TestGitLabTextRepositoryScript(t *testing.T) {
+	t.Parallel()
+	unread := []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script file that the job runs is not read"}}
+	for _, tc := range []struct {
+		line string
+		want []rules.Unassessed
+	}{
+		{"./ci/review.sh", unread},
+		{"ci/review", unread},
+		{"review.sh --all", unread},
+		{"$CI_PROJECT_DIR/ci/review.sh", unread},
+		{"MODE=fast bash -e ci/review.sh", unread},
+		{"sh < ci/review.sh", unread},
+		{"source ci/env.sh", unread},
+		{". ci/env.sh", unread},
+		{"if true; then ./ci/review.sh; fi", unread},
+		{"/usr/bin/make check", nil},
+		{"$HOME/.local/bin/claude -p Review", nil},
+		{"~/bin/tool check", nil},
+		{"bash -c 'echo done'", nil},
+		{"bash --version", nil},
+		{"cat ci/review.sh", nil},
+	} {
+		for _, agent := range []string{"", "    - claude -p Review\n"} {
+			t.Run(tc.line+agent, func(t *testing.T) {
+				t.Parallel()
+				out := dettest.Run(t, rules.GitLabUntrustedText{}, gitlabInput(t, "SCN-624", "review:\n  script:\n    - "+tc.line+"\n"+agent))
+				if len(out.Hits) != 0 {
+					t.Errorf("got %d hits, want none", len(out.Hits))
+				}
+				if diff := cmp.Diff(tc.want, out.Unassessed); diff != "" {
+					t.Errorf("unassessed (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
 }
 
 // TestGitLabTextIgnoresOtherPlatforms: the GitLab text detector reads only

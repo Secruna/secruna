@@ -236,8 +236,33 @@ func compare(c Case, want, got []any) error {
 	return errors.Join(errs...)
 }
 
-// subset reports where got differs from want: objects member by member,
-// arrays and scalars exactly.
+// absentKey is the member of an expected object that lists the members the
+// finding's object must not have.
+const absentKey = "$absent"
+
+// checkAbsent fails when got has a member that list, the value of absentKey,
+// names. A list that names nothing is refused: it would assert nothing.
+func checkAbsent(list any, got map[string]any, at string) error {
+	names, ok := list.([]any)
+	if !ok || len(names) == 0 {
+		return fmt.Errorf("%s.%s: not a list of member names", at, absentKey)
+	}
+	var errs []error
+	for _, n := range names {
+		name, ok := n.(string)
+		if !ok {
+			return fmt.Errorf("%s.%s: not a list of member names", at, absentKey)
+		}
+		if _, present := got[name]; present {
+			errs = append(errs, fmt.Errorf("%s.%s: present, want absent", at, name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// subset reports where got differs from want: objects member by member
+// (absentKey names members that got must not have), arrays and scalars
+// exactly.
 func subset(want, got any, at string) error {
 	wm, ok := want.(map[string]any)
 	if !ok {
@@ -254,6 +279,10 @@ func subset(want, got any, at string) error {
 	}
 	var errs []error
 	for _, k := range slices.Sorted(maps.Keys(wm)) {
+		if k == absentKey {
+			errs = append(errs, checkAbsent(wm[k], gm, at))
+			continue
+		}
 		g, present := gm[k]
 		if !present {
 			errs = append(errs, fmt.Errorf("%s.%s: missing", at, k))

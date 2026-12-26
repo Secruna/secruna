@@ -1,0 +1,50 @@
+SEC-19: the recorded bypass WriteJSON is used: by another package under another import name and as a value, behind a
+dot import, by the SARIF renderer and inside its own package. A test may call it, and so may a method of that name be
+called on something else.
+-- internal/cli/output.go --
+package cli
+
+import out "github.com/secruna/secruna/internal/scan/report"
+
+func write() {
+	f := out.WriteJSON
+	f()
+}
+-- internal/cli/dot.go --
+package cli
+
+import . "github.com/secruna/secruna/internal/scan/report"
+
+var _ = Clean
+-- internal/cli/output_test.go --
+package cli
+
+import (
+	"testing"
+
+	"github.com/secruna/secruna/internal/scan/report"
+)
+
+func TestWrite(*testing.T) { report.WriteJSON() }
+-- internal/cli/other.go --
+package cli
+
+type encoder struct{}
+
+func (encoder) WriteJSON() {}
+
+func encode(report encoder) { report.WriteJSON() }
+-- internal/scan/report/json.go --
+package report
+
+func WriteJSON() {}
+-- internal/scan/report/all.go --
+package report
+
+func All() { WriteJSON() }
+-- internal/scan/sarif/sarif.go --
+package sarif
+
+import "github.com/secruna/secruna/internal/scan/report"
+
+func Write() { report.WriteJSON() }

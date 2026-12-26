@@ -21,6 +21,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -906,6 +907,145 @@ func TestCheckHookSettingsProjectRoots(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantFindings(t, r, finding("claude-code", "~/other/.claude/settings.local.json", "disableAllHooks", "hooks_disabled"))
+		})
+	}
+}
+
+// A check that ends between another check's read of tamper.json and its record: the same findings
+// are recorded once, and the time of that record is kept.
+func TestCheckConcurrentRecordsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		before int // records before the two concurrent checks
+	}{
+		{"new digest", 0},
+		{"daily repeat", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.installClaude()
+			f.write(f.path(".claude/settings.json"), `{}`)
+			if tc.before > 0 {
+				f.check(selfprotect.TriggerStatus)
+				f.now = f.now.Add(25 * time.Hour)
+			}
+			start := f.now
+			var other selfprotect.Result
+			o := f.options(selfprotect.TriggerSync)
+			o.Managed = func(ctx context.Context) ([]schema.TamperFinding, error) { // after the read, before the record
+				f.now = start.Add(time.Second)
+				var err error
+				other, err = selfprotect.Check(ctx, f.options(selfprotect.TriggerStatus))
+				return nil, err
+			}
+			res, err := selfprotect.Check(t.Context(), o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !other.Recorded || res.Recorded || len(f.events) != tc.before+1 {
+				t.Errorf("recorded %v and %v, events %d; want true, false, %d", other.Recorded, res.Recorded, len(f.events), tc.before+1)
+			}
+			if len(res.Findings) == 0 || res.ExitCode() != 1 {
+				t.Errorf("the check that did not record: %+v, want its findings and exit 1", res)
+			}
+			if st := f.tamper(); st.LastDigest != res.Digest || !st.LastEventAt.Equal(start.Add(time.Second)) {
+				t.Errorf("state %+v, want digest %s recorded at %s", st, res.Digest, start.Add(time.Second))
+			}
+		})
+	}
+}
+
+// Holding the lock must not hide tampering: the check records without it.
+func TestCheckLockHeldStillRecords(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.path(".claude/settings.json"), `{}`)
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(f.guard, "state", "tamper.lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	o, waited := f.options(selfprotect.TriggerStatus), time.Duration(0)
+	o.LockOptions = fslock.Options{
+		Sleep: func(d time.Duration) { waited += d },
+		Now:   func() time.Time { return t0().Add(waited) },
+	}
+	res, err := selfprotect.Check(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Recorded || len(f.events) != 1 || waited == 0 || waited > 100*time.Millisecond {
+		t.Errorf("recorded %v, events %d, waited %s; want true, 1, at most 100ms", res.Recorded, len(f.events), waited)
+	}
+}
+
+// A container that Guard created is not compared as a whole: the user's own entry in it is an
+// unrelated edit, and Guard's entry beside it is still checked.
+func TestCheckSiblingInOwnedContainer(t *testing.T) {
+	t.Parallel()
+	const sibling = `"PostToolUse":[{"matcher":"Bash","hooks":[]}]`
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.path(".claude/settings.json"), `{"hooks":{`+sibling+`,"PreToolUse":[`+guardGroup+`]}}`)
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	f.write(f.path(".claude/settings.json"), `{"hooks":{`+sibling+`,"PreToolUse":[]}}`)
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("claude-code", "~/.claude/settings.json", "/hooks/PreToolUse", "modified"))
+}
+
+// An applied.json that is not a manifest is never clean.
+func TestCheckManifestInputs(t *testing.T) {
+	t.Parallel()
+	for _, data := range []string{
+		`{"schema":"secruna.applied/v1","revision":1,"installs":[]}`,
+		`{"schema":"secruna.applied/v1","revision":1,"installs":[{"client":"claude-code","files":[{"path":"","format":"json"}]}]}`,
+		`{"schema":"secruna.applied/v1","revision":0}`,
+		`{"schema":`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			fx.write(filepath.Join(fx.guard, "state", "applied.json"), data)
+			res, err := selfprotect.Check(t.Context(), fx.options(selfprotect.TriggerHook)) // the hook does not hash binary.path
+			if err != nil {
+				return // a record that the event schema refuses is an error, never a clean result
+			}
+			var m struct {
+				Schema   string `json:"schema"`
+				Revision int    `json:"revision"`
+			}
+			if (json.Unmarshal([]byte(data), &m) != nil || m.Schema != "secruna.applied/v1" || m.Revision < 1) && res.ExitCode() == 0 {
+				t.Fatalf("not a manifest, but clean: %q", data)
+			}
+		})
+	}
+}
+
+// Only a chain-head.json whose seq the log reaches is clean.
+func TestCheckChainHeadInputs(t *testing.T) {
+	t.Parallel()
+	for _, data := range []string{
+		`{"seq":2,"file":"2026-11-22.jsonl"}`,
+		`{"seq":3,"file":"2026-11-22.jsonl"}`,
+		`{"seq":3,"file":"../state/chain-head.json"}`,
+		`{"file":"2026-11-22.jsonl"}`,
+		`{"seq":`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			fx.installClaude()
+			fx.write(filepath.Join(fx.guard, "events", "2026-11-22.jsonl"), `{"seq":1}`+"\n"+`{"seq":2}`+"\n")
+			fx.write(filepath.Join(fx.guard, "state", "chain-head.json"), data)
+			res := fx.check(selfprotect.TriggerHook)
+			var h struct {
+				Seq *int64 `json:"seq"`
+			}
+			if reached := json.Unmarshal([]byte(data), &h) == nil && h.Seq != nil && *h.Seq <= 2; reached != (res.ExitCode() == 0) {
+				t.Fatalf("chain-head.json %q: exit %d, findings %v; the log ends at 2", data, res.ExitCode(), res.Findings)
+			}
 		})
 	}
 }

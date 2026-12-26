@@ -13,10 +13,11 @@ Stored benchmark baselines per operating system and architecture.
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
 sum of the `preToolUse` process and the specific-event process of one call), `cache_miss` (the first call
 on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
-`--steps`, the 13 step timings. `failed_closed` counts, per row, the measured calls that the hook did not
+`--steps`, the 13 step timings. `steps_missing` counts the answered processes that wrote no step line; a hook
+that fails closed writes none by design and is counted in `failed_closed` only. `failed_closed` counts, per row, the measured calls that the hook did not
 answer with its pipeline (exit other than 0); a few corpus payloads are refused by design. The run stops
 when a cache-miss call fails closed or every measured call of a row does, and a hook still running after
-10 s is killed and stops the run.
+`--timeout` (default 10 s) is killed and stops the run.
 
 `benchhook compare` refuses a baseline that is not comparable: another schema, `goos`, `goarch`, `runs`,
 `warmup` or `policy`, another number of samples in a row, or fewer `failed_closed` calls than this run.

@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/issues-mcp@1.2.3",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -69,6 +70,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -117,6 +119,7 @@
       "transport": "stdio",
       "command": "node",
       "command_line": "node ./tools/lint-mcp.js",
+      "dangerous_patterns": [],
       "command_base": "node",
       "args": [
         "./tools/lint-mcp.js"
@@ -158,6 +161,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",

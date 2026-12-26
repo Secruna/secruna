@@ -1,0 +1,2 @@
+description: "Arguments that are not a list are not assessed, never no finding"
+expected_not_assessed: ["SCN-502 .mcp.json: input_unparsed"]

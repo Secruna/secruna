@@ -12,6 +12,8 @@ COPY --chmod=0644 LICENSE NOTICE THIRD_PARTY_NOTICES /usr/share/doc/secruna/
 
 ENV HOME=/tmp
 WORKDIR /tmp
+# A CI runner usually owns the checkout, so Git refuses it until the job names it in
+# safe.directory (docs/ci); the image does not switch that check off for every directory.
 USER 65532:65532
 # No entrypoint, so CI systems can supply their own command.
 ENTRYPOINT []

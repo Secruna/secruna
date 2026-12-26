@@ -88,6 +88,9 @@ func copilotRows() []Row {
 		repo(vs, ".vscode/settings.json", jsonc, jsonc, 0, nodesSettings),
 		repo(vs, ".vscode/mcp.json", jsonc, jsonc, 0, nodesMCP),
 		Row{Client: vs, Scope: FindingManaged, Base: BaseSystem, Path: PerOS{Linux: "/etc/vscode/policy.json"}, Format: json, Parser: jsonc, Nodes: []string{"file"}},
-		Row{Client: vs, Scope: FindingManaged, Base: BaseSystem, Path: PerOS{Windows: "registry VS Code policies"}, NotRead: "no file format"},
+		Row{
+			Client: vs, Scope: FindingManaged, Base: BaseSystem, Path: PerOS{Windows: "registry VS Code policies"},
+			NotRead: "no file format", NotAssessed: ReasonUnsupportedInMode, Detail: "VS Code registry policies",
+		},
 	)
 }

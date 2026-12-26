@@ -111,7 +111,7 @@ func readFile(name string) ([]byte, error) {
 	if fi, err := os.Stat(name); err != nil || fi.Size() > maxFixtureBytes {
 		return nil, cmp.Or(err, errors.New("larger than 1 MiB"))
 	}
-	return os.ReadFile(name) //nolint:gosec // G304: fixture paths under the rules directory.
+	return fs.ReadFile(os.DirFS(filepath.Dir(name)), filepath.Base(name))
 }
 
 // readCaseConfig reads the optional case.yaml of dir.

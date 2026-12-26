@@ -464,6 +464,24 @@ func TestParseFields(t *testing.T) {
 		{"ANSI-C quoting keeps its source", `$'\x63url' x`, []Segment{
 			{Program: `$'\x63url'`, Args: a("x"), Dynamic: true},
 		}},
+		{"ANSI-C quoting in words, values and targets", `X=$'\x61' cat $'\x2eenv' p$'\141'q > $'o\x75t' <<< $'b\n'`, []Segment{
+			{
+				Program: "cat", Args: a(".env", "paq"), Assigns: []Assign{{Name: "X", Value: "a"}},
+				Redirs: []Redir{{Op: ">", Target: "out"}, {Op: "<<<", Target: "b\n", Body: "b\n"}},
+			},
+		}},
+		{"undecoded ANSI-C quoting keeps its source", `cat $'\cA'`, []Segment{{Program: "cat", Args: a(`$'\cA'`)}}},
+		{"array element assignment", `a[1]=x m["k v"]+=y n[$(id)]=z`, []Segment{
+			{Program: ProgramNone, Assigns: []Assign{
+				{Name: "a", Index: "1", Value: "x"},
+				{Name: "m", Index: `"k v"`, Value: "y"},
+				{Name: "n", Index: "$(id)", Value: "z"},
+			}},
+			{Program: "id", Depth: 1},
+		}},
+		{"array element declaration", `declare a[1]=x b[i+1]+=y c[2]`, []Segment{
+			{Program: "declare", Args: a("a[1]=x", "b[i + 1]+=y", "c[2]")},
+		}},
 		{"quoted here-document: delimiter and body", "cat <<'EOF'\n$(id)\nEOF\n", []Segment{
 			{Program: "cat", Redirs: []Redir{{Op: "<<", Target: "EOF", Body: "$(id)\n"}}},
 		}},
@@ -496,6 +514,60 @@ func TestParseFields(t *testing.T) {
 				t.Errorf("segments\n got: %#v\nwant: %#v", p.Segments, tc.want)
 			}
 		})
+	}
+}
+
+// TestDecodeANSIC: the escapes that every shell with $'…' reads the same way
+// are decoded; any other escape leaves the whole string undecoded.
+func TestDecodeANSIC(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		``:                           "",
+		`plain $(id) é`:              "plain $(id) é",
+		`\a\b\e\E\f\n\r\t\v`:         "\a\b\x1b\x1b\f\n\r\t\v",
+		`\\ \' \" \?`:                `\ ' " ?`,
+		`\x2eenv \x9x \x412`:         ".env \tx A2",
+		`\56env \0101 \1019 \7`:      ".env \b1 A9 \a",
+		`\u002eenv \u41 \U0000002eg`: ".env A .g",
+	} {
+		if got, ok := decodeANSIC(in); !ok || got != want {
+			t.Errorf("decodeANSIC(%q) = %q, %v, want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{
+		`\`, `\q`, `\8`, `\x`, `\xg`, `\x{41}`, `\u`, `\cA`, // no or differing meaning
+		`a\0b`, `a\x00b`, `a\u0000b`, // NUL ends the string
+		`\xc3\xa9`, `\351`, `\400`, `\u00e9`, `\U0001F600`, // bytes and locale
+	} {
+		if got, ok := decodeANSIC(in); ok || got != "" {
+			t.Errorf("decodeANSIC(%q) = %q, %v, want undecoded", in, got, ok)
+		}
+	}
+}
+
+// TestClassifyANSIC: an argument or a shell body in $'…' gets the class and
+// the tags of the text it decodes to.
+func TestClassifyANSIC(t *testing.T) {
+	t.Parallel()
+
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Classify(`cat .env`, Scope{}, tb).Tags; !reflect.DeepEqual(got, a("credential_access")) {
+		t.Fatalf("tags of the plain command = %v, want credential_access", got)
+	}
+	for escaped, plain := range map[string]string{
+		`cat $'\x2eenv'`:             `cat .env`,
+		`git $'\x70ush' origin main`: `git push origin main`,
+		`bash -c $'git\x20push'`:     `bash -c 'git push'`,
+		`bash <<< $'cat\x20\x2eenv'`: `bash <<< 'cat .env'`,
+	} {
+		got, want := Classify(escaped, Scope{}, tb), Classify(plain, Scope{}, tb)
+		if got.Class != want.Class || !reflect.DeepEqual(got.Tags, want.Tags) {
+			t.Errorf("%s = %v %v, want %v %v as for %s", escaped, got.Class, got.Tags, want.Class, want.Tags, plain)
+		}
 	}
 }
 

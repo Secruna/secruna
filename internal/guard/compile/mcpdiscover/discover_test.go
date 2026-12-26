@@ -6,6 +6,7 @@ package mcpdiscover
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover"
 )
@@ -115,5 +117,38 @@ func TestMCPDiscoveryNodeOrder(t *testing.T) {
 		if diff := cmp.Diff([]string{"acme", "docs"}, names); diff != "" {
 			t.Fatal("servers (-want +got):", diff)
 		}
+	}
+}
+
+// TestMCPDiscoveryOtherProject: a local entry of another project in ~/.claude.json is not
+// configured for this repository, and never for a user or system install.
+func TestMCPDiscoveryOtherProject(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	writePolicy(t, filepath.Join(home, ".claude.json"), `{"projects":{"/work/other":{"mcpServers":{"docs":{"type":"http","url":"https://example.com/mcp"}}}}}`)
+	resolver, err := paths.New(paths.Env{OS: "linux", Home: home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: func(p string) bool { st, e := os.Stat(p); return e == nil && st.IsDir() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []discover.Row{}
+	for _, row := range discover.Table() {
+		if row.Client == claudeClient && row.NotRead == "" && slices.Contains(row.Nodes, "mcp_server") && row.Base != discover.BaseSystem {
+			rows = append(rows, row)
+		}
+	}
+	for _, root := range []string{repo, ""} {
+		servers, err := discoverClaudeMCP(t.Context(), resolver, "linux", root, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The compiler reads nil as "not discovered", so an empty result must not be nil.
+		if servers == nil || len(servers) != 0 {
+			t.Fatalf("repo %q: servers = %#v, want an empty, non-nil list", root, servers)
+		}
+	}
+	if _, err := DiscoverClaudeMCP(t.Context(), resolver, "linux", "relative"); !errors.Is(err, compile.ErrInput) {
+		t.Fatal("relative repository accepted:", err)
+	}
+	if _, err := DiscoverClaudeMCP(t.Context(), nil, "linux", ""); !errors.Is(err, compile.ErrInput) {
+		t.Fatal("missing resolver accepted:", err)
 	}
 }
