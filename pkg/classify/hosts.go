@@ -507,6 +507,13 @@ func segmentHosts(e *entryRow, p *parsed, args []string, program, cwd string, gi
 				add(HostRef{Host: HostUnknown})
 			}
 		}
+		if program == "curl" { // --url takes a URL; one that cannot be read is a destination all the same
+			for _, v := range optionValues(args, "--url") {
+				if _, isURL := parseURL(v, SourceURL); !isURL {
+					add(HostRef{Host: HostUnknown})
+				}
+			}
+		}
 	case rule == "git_remote":
 		push := slices.Contains(p.sub, "push")
 		all := slices.ContainsFunc(p.opts, func(o option) bool { return o.name == "--all" || o.name == "--multiple" })
@@ -695,54 +702,77 @@ func imageRegistry(image string) HostRef {
 // or the name of a remote; without a word the remote is the upstream of the
 // current branch, else origin. A remote is resolved through git.Config: a
 // key git reads once takes its last value; a push goes to every pushurl, or
-// to every url when there is none; a fetch uses the first url. With a cwd
-// option (git -C) the config of the caller is that of another repository,
-// and a config that includes another file may redefine the remote, so a
-// named remote is then unknown.
+// to every url when there is none; a fetch uses the first url. The rewrites
+// of the config apply to a URL word too. With a cwd option (git -C) the
+// config of the caller is that of another repository, so a named remote is
+// then unknown. A config that git refuses, or that another file may
+// override, gives no host at all.
 func gitRemoteHosts(word string, push bool, cwd string, git GitInfo) []HostRef {
 	unknown := []HostRef{{Host: HostUnknown}}
-	if strings.Contains(word, ":") { // a URL or [user@]host:path
-		return []HostRef{remoteURLHost(word)}
+	isURL := strings.Contains(word, ":") // a URL or [user@]host:path
+	if cwd != "" || git.Config == "" {
+		if isURL {
+			return []HostRef{remoteURLHost(word)}
+		}
+		return unknown // no config to resolve the name
 	}
-	if strings.ContainsAny(word, "$`") || cwd != "" || git.Config == "" || len(git.Config) > maxGitConfig {
-		return unknown // an expansion, or no config to resolve the name
-	}
-	values, rewrites, includes := readGitConfig(git.Config)
-	if includes {
+	if len(git.Config) > maxGitConfig || !isURL && strings.ContainsAny(word, "$`") {
 		return unknown
 	}
-	last := func(key string) string {
-		v := values[key]
-		if len(v) == 0 {
-			return ""
+	c, ok := readGitConfig(git.Config)
+	if !ok || c.partial() {
+		return unknown
+	}
+	raws, pushURLs := []string{word}, []string(nil)
+	if !isURL {
+		name := word
+		if name == "" && push {
+			name = cmpOr(c.last("branch."+git.Branch+".pushremote"), c.last("remote.pushdefault"))
 		}
-		return v[len(v)-1]
+		name = cmpOr(name, c.last("branch."+git.Branch+".remote"), "origin")
+		raws, pushURLs = c.values["remote."+name+".url"], c.values["remote."+name+".pushurl"]
 	}
-	name := word
-	if name == "" && push {
-		name = cmpOr(last("branch."+git.Branch+".pushremote"), last("remote..pushdefault"))
+	if push && len(pushURLs) == 0 { // pushInsteadOf makes push URLs of the url values it matches
+		for _, raw := range raws {
+			if u := rewriteURL(raw, c.pushInsteadOf); u != raw {
+				pushURLs = append(pushURLs, u)
+			}
+		}
+		if len(pushURLs) > 0 {
+			return remoteURLHosts(pushURLs, nil)
+		}
 	}
-	name = cmpOr(name, last("branch."+git.Branch+".remote"), "origin")
-	raws := values["remote."+name+".url"]
-	if pushURLs := values["remote."+name+".pushurl"]; push && len(pushURLs) > 0 {
+	switch {
+	case push && len(pushURLs) > 0:
 		raws = pushURLs
-	} else if !push && len(raws) > 1 {
+	case !push && len(raws) > 1:
 		raws = raws[:1]
 	}
 	if len(raws) == 0 { // no such remote, or a local path
 		return unknown
 	}
+	return remoteURLHosts(raws, c.insteadOf)
+}
+
+// remoteURLHosts returns the host of each remote URL after the rewrites.
+func remoteURLHosts(raws []string, rewrites [][2]string) []HostRef {
 	refs := make([]HostRef, 0, len(raws))
 	for _, raw := range raws {
-		best := [2]string{}
-		for _, rw := range rewrites { // [url "<base>"] insteadOf = <prefix>, the longest prefix first
-			if strings.HasPrefix(raw, rw[1]) && len(rw[1]) > len(best[1]) {
-				best = rw
-			}
-		}
-		refs = append(refs, remoteURLHost(best[0]+raw[len(best[1]):]))
+		refs = append(refs, remoteURLHost(rewriteURL(raw, rewrites)))
 	}
 	return refs
+}
+
+// rewriteURL applies [url "<base>"] insteadOf = <prefix>, held as
+// {base, prefix}: the longest prefix of raw is replaced by its base.
+func rewriteURL(raw string, rewrites [][2]string) string {
+	best := [2]string{}
+	for _, rw := range rewrites {
+		if strings.HasPrefix(raw, rw[1]) && len(rw[1]) > len(best[1]) {
+			best = rw
+		}
+	}
+	return best[0] + raw[len(best[1]):]
 }
 
 func cmpOr(values ...string) string {
@@ -763,32 +793,151 @@ func remoteURLHost(raw string) HostRef {
 	return HostRef{Host: HostUnknown}
 }
 
-// readGitConfig is a line reader of the git config format for the values
-// the git_remote rule needs: "section.subsection.key" → every value in file
-// order, the insteadOf rewrites as {base, prefix}, and whether the config
-// has an include or includeIf section. Continuation lines, quotes inside a
-// value and comments after a value are not handled.
-func readGitConfig(config string) (values map[string][]string, rewrites [][2]string, includes bool) {
-	values = map[string][]string{}
-	section := ""
-	for line := range strings.SplitSeq(config, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			name, sub, _ := strings.Cut(line[1:len(line)-1], " ")
-			name = strings.ToLower(strings.TrimSpace(name))
-			includes = includes || name == "include" || name == "includeif"
-			section = name + "." + strings.Trim(strings.TrimSpace(sub), `"`) + "."
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		key, value = strings.ToLower(strings.TrimSpace(key)), strings.Trim(strings.TrimSpace(value), `"`)
-		if !ok || section == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(section, "url.") && (key == "insteadof" || key == "pushinsteadof") && value != "" {
-			rewrites = append(rewrites, [2]string{strings.TrimSuffix(strings.TrimPrefix(section, "url."), "."), value})
-		}
-		values[section+key] = append(values[section+key], value)
+// gitConfig is what the git_remote rule needs of a git config file.
+type gitConfig struct {
+	// values holds every value in file order by "section.subsection.key" or
+	// "section.key"; section and key are lower case.
+	values map[string][]string
+	// insteadOf and pushInsteadOf are the URL rewrites as {base, prefix}.
+	insteadOf, pushInsteadOf [][2]string
+	includes                 bool // the file has an include or includeIf section
+}
+
+// last is the value git uses for a key it reads once; empty without one.
+func (c *gitConfig) last(key string) string {
+	v := c.values[key]
+	if len(v) == 0 {
+		return ""
 	}
-	return values, rewrites, includes
+	return v[len(v)-1]
+}
+
+// partial reports whether git reads another file with this one: an included
+// file, or the config of the work tree.
+func (c *gitConfig) partial() bool {
+	const worktree = "extensions.worktreeconfig"
+	return c.includes || len(c.values[worktree]) > 0 && !strings.EqualFold(c.last(worktree), "false")
+}
+
+// readGitConfig reads the text of a git config file by the syntax of
+// git-config(1). ok is false, and the result empty, for a text that git
+// refuses. A key without "=" has an empty value.
+func readGitConfig(config string) (c gitConfig, ok bool) {
+	c.values = map[string][]string{}
+	section, base := "", "" // base is the subsection of a url section
+	rest := strings.TrimPrefix(strings.ReplaceAll(config, "\r\n", "\n"), "\ufeff")
+	for {
+		rest = strings.TrimLeft(rest, " \t\r\n\v\f")
+		if rest == "" {
+			return c, true
+		}
+		switch rest[0] {
+		case '#', ';':
+			_, rest, _ = strings.Cut(rest, "\n")
+			continue
+		case '[':
+			var name, sub string
+			if name, sub, rest, ok = gitSection(rest[1:]); !ok {
+				return gitConfig{}, false
+			}
+			c.includes = c.includes || name == "include" || name == "includeif"
+			if section = name + "."; sub != "" {
+				section += sub + "."
+			}
+			base = ""
+			if b, isURL := strings.CutPrefix(section, "url."); isURL { // also [url.base]
+				base = strings.TrimSuffix(b, ".")
+			}
+			continue
+		}
+		n := len(rest) - len(strings.TrimLeft(rest, gitNameChars))
+		if n == 0 || section == "" {
+			return gitConfig{}, false
+		}
+		key, value := strings.ToLower(rest[:n]), ""
+		rest = strings.TrimLeft(rest[n:], " \t")
+		switch {
+		case strings.HasPrefix(rest, "="):
+			if value, rest, ok = gitValue(rest[1:]); !ok {
+				return gitConfig{}, false
+			}
+		case rest != "" && rest[0] != '\n':
+			return gitConfig{}, false
+		}
+		switch {
+		case base != "" && value != "" && key == "insteadof":
+			c.insteadOf = append(c.insteadOf, [2]string{base, value})
+		case base != "" && value != "" && key == "pushinsteadof":
+			c.pushInsteadOf = append(c.pushInsteadOf, [2]string{base, value})
+		}
+		c.values[section+key] = append(c.values[section+key], value)
+	}
+}
+
+// gitNameChars are the characters of a key and, with ".", of a section.
+const gitNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+// gitSection reads a section header after its "[": [name], [name.sub] or
+// [name "sub"]. The first two are lower-cased; sub is kept, and a backslash
+// in it stands for the character that follows.
+func gitSection(s string) (name, sub, rest string, ok bool) {
+	n := len(s) - len(strings.TrimLeft(s, gitNameChars+"."))
+	name, rest = strings.ToLower(s[:n]), strings.TrimLeft(s[n:], " \t")
+	if strings.HasPrefix(rest, "]") && name != "" {
+		return name, "", rest[1:], n < len(s) && s[n] == ']'
+	}
+	if name == "" || !strings.HasPrefix(rest, `"`) || s[n] == '"' {
+		return "", "", "", false
+	}
+	var b strings.Builder
+	for i := 1; i < len(rest) && rest[i] != '\n'; i++ {
+		switch rest[i] {
+		case '"':
+			rest, ok = strings.CutPrefix(rest[i+1:], "]")
+			return name, b.String(), rest, ok
+		case '\\':
+			if i++; i == len(rest) || rest[i] == '\n' {
+				return "", "", "", false
+			}
+		}
+		b.WriteByte(rest[i])
+	}
+	return "", "", "", false
+}
+
+// gitValue reads a value after its "=" up to the end of the line: quotes,
+// the escapes of git, a backslash that continues the line, and a comment
+// outside quotes. Blanks around the value are dropped unless quoted.
+func gitValue(s string) (value, rest string, ok bool) {
+	s = strings.TrimLeft(s, " \t")
+	var b []byte
+	keep, quoted := 0, false // b[:keep] does not end in an unquoted blank
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; {
+		case ch == '\n':
+			return string(b[:keep]), s[i:], !quoted
+		case !quoted && (ch == '#' || ch == ';'):
+			_, rest, _ = strings.Cut(s[i:], "\n")
+			return string(b[:keep]), rest, true
+		case ch == '"':
+			quoted = !quoted
+		case ch == '\\':
+			if i++; i == len(s) {
+				return "", "", false
+			}
+			at := strings.IndexByte("\nntb\\\"", s[i])
+			if at < 0 {
+				return "", "", false
+			}
+			if at > 0 { // 0 continues the line
+				b = append(b, "\n\n\t\b\\\""[at])
+				keep = len(b)
+			}
+		default:
+			if b = append(b, ch); quoted || ch != ' ' && ch != '\t' {
+				keep = len(b)
+			}
+		}
+	}
+	return string(b[:keep]), "", !quoted
 }
