@@ -95,6 +95,10 @@ type guardApplyFlags struct {
 // systemKey is the context key of the identity and root prefix that the package's tests inject.
 type systemKey struct{}
 
+// executableKey is the context key of the binary that the package's tests let guard apply register in place of the
+// running test binary.
+type executableKey struct{}
+
 type systemSeam struct {
 	id    apply.Identity
 	root  string // prefix of every system path; "" on a real machine
@@ -163,6 +167,9 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		return "", err
 	}
 	exe, err := os.Executable()
+	if path, ok := ctx.Value(executableKey{}).(string); ok && path != "" {
+		exe = path
+	}
 	resolved, rerr := filepath.EvalSymlinks(exe)
 	data, derr := os.ReadFile(resolved)
 	if err != nil || rerr != nil || derr != nil {

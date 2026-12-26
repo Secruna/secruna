@@ -57,3 +57,8 @@ func WithSystem(ctx context.Context, id apply.Identity, root string) context.Con
 	}
 	return context.WithValue(ctx, systemKey{}, s)
 }
+
+// WithExecutable returns ctx with the binary that guard apply registers and verifies in place of the running one.
+func WithExecutable(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, executableKey{}, path)
+}
