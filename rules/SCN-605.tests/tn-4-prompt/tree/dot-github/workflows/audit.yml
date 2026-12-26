@@ -1,0 +1,11 @@
+on: issue_comment
+jobs:
+  audit:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: Reject changes that add --dangerously-skip-permissions or --allowedTools Bash
+          custom_instructions: Never run codex exec --yolo
+      - uses: openai/codex-action@v1
+        with: {prompt: "Explain --sandbox danger-full-access"}

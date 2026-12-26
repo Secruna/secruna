@@ -18,6 +18,11 @@ the currently pinned v1.0.1 does not include it.
 
 - Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
 
+### Changed
+
+- SCN-605 (rule version 3) no longer reports a bypass flag that only the text of a prompt input such as `prompt` or `custom_instructions` mentions. It now also finds quoted bypass arguments, `codex-args` written as a JSON array, and the short option and configuration key that set `danger-full-access`, in the inputs of an agent action. Its fingerprints change once, so that two different bypasses in one job no longer share one: write the baseline again and renew suppressions that name them.
+- SCN-603 (rule version 2) is medium for an issue-labelling job that passes the model credential of the agent, such as `ANTHROPIC_API_KEY`, in `env`; before, it counted as another secret and the finding was high or critical. Any other secret still counts.
+
 ### Security
 
 - `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.

@@ -32,12 +32,14 @@ func TestCICompatibility(t *testing.T) {
 	// rule_version and the note of the trusted-trigger case.
 	// SCN-608 v4 leaves out the model credential of an agent command line and
 	// adds its fixture; the other fixtures change in rule_version only.
-	const want = "fb2a83dc4e6a7dd045d642da4c5a99a8bccfab4c5ea8877058db09e7a573d0f7"
+	// SCN-603 v2 changes the note of the issue-labelling case and SCN-605 v3 the
+	// fingerprint; the severities and the number of findings do not change.
+	const want = "4c5bb55ce1fff2a0745e42647d2d086d330f820a3d13452d1f22995af01b77db"
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
 	// them in rule_version only.
-	const wantAdded = "1b98cb6646e476082c6a688b504677b5fa530418b4f74936f5a04164baf6086b"
-	added := []string{"SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
+	const wantAdded = "f0708d7e256de618bbc107ee76728542989deee55d584aeff62c41c5c8656853"
+	added := []string{"SCN-603/tp-4-credential", "SCN-603/tp-5-unreadable-trigger", "SCN-605/tn-4-prompt", "SCN-605/tp-8-arguments", "SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
 	digest, addedDigest := sha256.New(), sha256.New()
 	count, addedCount := 0, 0
 	for _, r := range set {
