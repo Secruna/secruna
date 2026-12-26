@@ -105,8 +105,45 @@ func TestShellDecide(t *testing.T) {
 		})
 	}
 	for key, c := range cache {
-		if c.policy == again[key].policy || c.policy.Hash != again[key].policy.Hash {
-			t.Errorf("%s: repeated compile reused or changed the policy", key)
+		if err := repeatedCompileErr(c, again[key]); err != nil {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}
+
+// repeatedCompileErr checks that two compiles of the same documents are independent
+// and equal, the order of layers, rules and classify entries included.
+func repeatedCompileErr(first, second shellDecideCompiled) error {
+	switch {
+	case first.policy == nil || second.policy == nil:
+		return fmt.Errorf("policy not compiled twice")
+	case first.policy == second.policy || first.policy.Effective == second.policy.Effective:
+		return fmt.Errorf("repeated compile reused the policy")
+	case first.policy.Hash != second.policy.Hash:
+		return fmt.Errorf("repeated compile changed the policy hash")
+	case !reflect.DeepEqual(first.policy.Effective, second.policy.Effective):
+		return fmt.Errorf("repeated compile changed the effective policy")
+	}
+	return nil
+}
+
+func TestRepeatedCompileNegativeControl(t *testing.T) {
+	v := shellDecideVector{Policy: "baseline", Mode: ModeEnforce}
+	first := compileShellDecide(t, v)
+	if err := repeatedCompileErr(first, compileShellDecide(t, v)); err != nil {
+		t.Fatal(err)
+	}
+	reordered := compileShellDecide(t, v)
+	layer := slices.IndexFunc(reordered.policy.Effective.Layers, func(l EffectiveLayer) bool { return len(l.Doc.Rules) > 1 })
+	if layer < 0 {
+		t.Fatal("no layer with two rules")
+	}
+	slices.Reverse(reordered.policy.Effective.Layers[layer].Doc.Rules)
+	rehashed := compileShellDecide(t, v)
+	rehashed.policy.Hash = "sha256:" + strings.Repeat("0a", 32)
+	for name, broken := range map[string]shellDecideCompiled{"reused": first, "missing": {}, "reordered": reordered, "hash": rehashed} {
+		if repeatedCompileErr(first, broken) == nil {
+			t.Errorf("%s: broken repeat passed", name)
 		}
 	}
 }
@@ -416,7 +453,7 @@ func TestShellDecideSourceActions(t *testing.T) {
 
 // Read the committed specification independently of both legacyShellDoc and the
 // corpus generator: agreement between those two transcriptions is insufficient.
-// This covers the 60 base cells, not the unidentified eleven commands in §3.1.5.
+// This covers the 60 base cells; TestShellDecideProviderMatrix covers the provider cells.
 func TestShellDecideSourceMatrix(t *testing.T) {
 	source := readFile(t, "../../testdata/conformance/shell-source-matrix.md")
 	if err := checkShellSourceMatrix(string(source), loadShellDecide(t)); err != nil {
@@ -467,55 +504,127 @@ func TestShellDecideSourceMatrixNegativeControl(t *testing.T) {
 	}
 }
 
-func checkShellSourceMatrix(source string, vectors []shellDecideVector) error {
-	_, section, ok := strings.Cut(source, "Decision matrix (A = allow, Q = ask, R = refuse), from `commands.test.ts`, scope `SA`:")
-	if !ok {
-		return fmt.Errorf("source decision matrix missing")
+// The source names the eleven provider commands of the generated cells only as members
+// of the GitHub and Azure classification vectors. So the matrix is applied to every one
+// of those vectors, which covers the eleven whichever they are; the expected decision is
+// the source matrix's cell for the vector's class, not the generator's.
+func TestShellDecideProviderMatrix(t *testing.T) {
+	want := shellProviderCells(t)
+	cache := map[string]shellDecideCompiled{}
+	for _, id := range slices.Sorted(maps.Keys(want)) {
+		v := want[id]
+		if diff := shellDecideDiff(v, evaluateShellDecide(t, v, cache)); diff != "" {
+			t.Errorf("%s: %s", id, diff)
+		}
 	}
-	table, commands, ok := strings.Cut(section, "Commands used for the five columns: ")
-	if !ok {
-		return fmt.Errorf("source matrix commands missing")
+	if err := checkShellProviderCells(want, loadShellDecide(t)); err != nil {
+		t.Fatal(err)
 	}
-	commands, _, _ = strings.Cut(commands, "\n\n")
-	quoted := strings.Split(commands, "`")
-	if len(quoted) != 11 {
-		return fmt.Errorf("source must name five matrix commands")
+	t.Logf("%d provider cells match the source matrix, the 132 of the corpus among them", len(want))
+}
+
+func TestShellDecideProviderMatrixNegativeControl(t *testing.T) {
+	want, vectors := shellProviderCells(t), loadShellDecide(t)
+	index := slices.IndexFunc(vectors, func(v shellDecideVector) bool { return v.ID == "DEC-G-often-smart-GHA-19" })
+	if index < 0 {
+		t.Fatal("missing negative-control target")
 	}
-	classes := []string{"read", "local", "unknown", "publish", "outbound"}
-	// Each tuple contains only the fields bound by the legacy source; provenance
-	// prose is not an oracle for behaviour. A/Q/R map to the v2 decision names.
-	want := map[string][7]string{}
-	decisions := map[string]string{"A": "auto", "Q": "ask", "R": "blocked"}
-	for _, line := range strings.Split(table, "\n") {
-		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Level |") {
+	for name, alter := range map[string]func(v *shellDecideVector){
+		"command":  func(v *shellDecideVector) { v.Cmd = "gh run view 1" },
+		"decision": func(v *shellDecideVector) { v.Decision = "auto" },
+		"policy":   func(v *shellDecideVector) { v.Policy = "legacy-often-auto" },
+		"rule":     func(v *shellDecideVector) { v.Rule = "default/shell.read" },
+		"scope":    func(v *shellDecideVector) { v.Scope = "SA" },
+		"unknown":  func(v *shellDecideVector) { v.ID = "DEC-G-often-smart-GHA-99" },
+		"repeated": func(v *shellDecideVector) { *v = vectors[index+1] },
+	} {
+		broken := slices.Clone(vectors)
+		alter(&broken[index])
+		if checkShellProviderCells(want, broken) == nil {
+			t.Errorf("%s: altered cell passed the source check", name)
+		}
+	}
+	if checkShellProviderCells(want, slices.Delete(slices.Clone(vectors), index, index+1)) == nil {
+		t.Error("missing cell passed the source check")
+	}
+}
+
+// shellProviderCells applies the source matrix to every GitHub and Azure
+// classification vector, keyed by the id of the generated cell.
+func shellProviderCells(t *testing.T) map[string]shellDecideVector {
+	t.Helper()
+	matrix, err := shellSourceCells(string(readFile(t, "../../testdata/conformance/shell-source-matrix.md")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := conformance.Load(os.DirFS(conformanceDir), "shell-class.jsonl", conformance.Placeholders{Home: "/home/u", Workspace: "/work/repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, sources := map[string]shellDecideVector{}, map[string]int{}
+	for _, line := range f.Vectors {
+		provider, _, _ := strings.Cut(line.ID, "-")
+		if provider != "GHA" && provider != "AZP" {
 			continue
 		}
-		cols := strings.Split(line, "|")
-		if len(cols) != 9 {
-			return fmt.Errorf("source matrix row must have seven columns")
+		sources[provider]++
+		var c struct{ Cmd, Scope, Class string }
+		if err := line.Decode(&c); err != nil {
+			t.Fatal(err)
 		}
-		for i := range cols {
-			cols[i] = strings.TrimSpace(cols[i])
-		}
-		if !slices.Contains([]string{"analysis", "often", "rare, full"}, cols[1]) || !slices.Contains([]string{"ask", "smart", "auto"}, cols[2]) {
-			return fmt.Errorf("unknown source matrix level or mode")
-		}
-		for _, level := range strings.Split(cols[1], ", ") {
-			for i, class := range classes {
-				decision, ok := decisions[cols[i+3]]
+		for _, level := range []string{"analysis", "often", "rare", "full"} {
+			for _, mode := range []string{"ask", "smart", "auto"} {
+				cell, ok := matrix["DEC-M-"+level+"-"+mode+"-"+c.Class]
 				if !ok {
-					return fmt.Errorf("unknown source matrix decision")
+					t.Fatalf("%s: class %q is not in the source matrix", line.ID, c.Class)
 				}
-				id := "DEC-M-" + level + "-" + cols[2] + "-" + class
-				if _, duplicate := want[id]; duplicate {
-					return fmt.Errorf("duplicate source matrix cell %s", id)
-				}
-				want[id] = [7]string{quoted[2*i+1], decision, "SA", "legacy-" + level + "-" + cols[2], "default/shell." + class, "enforce", "interactive"}
+				id := "DEC-G-" + level + "-" + mode + "-" + line.ID
+				cells[id] = shellDecideVector{ID: id, Scope: c.Scope, Policy: "legacy-" + level + "-" + mode, Mode: ModeEnforce, Session: "interactive", Cmd: c.Cmd, Decision: cell[1], Rule: "default/shell." + c.Class}
 			}
 		}
 	}
-	if len(want) != 60 {
-		return fmt.Errorf("source matrix has %d cells, want 60", len(want))
+	if sources["GHA"] != 35 || sources["AZP"] != 19 || len(cells) != 12*(35+19) {
+		t.Fatalf("got %d cells of the provider vectors %v, want 35 GitHub and 19 Azure", len(cells), sources)
+	}
+	return cells
+}
+
+// checkShellProviderCells checks the generated cells of the corpus against the source:
+// six GitHub and five Azure commands, each with its twelve cells.
+func checkShellProviderCells(want map[string]shellDecideVector, vectors []shellDecideVector) error {
+	seen, commands := map[string]bool{}, map[string]int{}
+	for _, v := range vectors {
+		if !strings.HasPrefix(v.ID, "DEC-G-") {
+			continue
+		}
+		expected, ok := want[v.ID]
+		if !ok || seen[v.ID] {
+			return fmt.Errorf("unknown or duplicate provider cell %s", v.ID)
+		}
+		seen[v.ID] = true
+		v.Origin, v.Status, v.Why = "", "", "" // provenance is not an oracle for behaviour
+		if !reflect.DeepEqual(v, expected) {
+			return fmt.Errorf("%s source mismatch: want %+v, got %+v", v.ID, expected, v)
+		}
+		commands[strings.Join(strings.Split(v.ID, "-")[4:], "-")]++
+	}
+	providers := map[string]int{}
+	for source, n := range commands {
+		if n != 12 {
+			return fmt.Errorf("%s has %d cells, want 12", source, n)
+		}
+		providers[source[:3]]++
+	}
+	if providers["GHA"] != 6 || providers["AZP"] != 5 {
+		return fmt.Errorf("got provider commands %v, want six GitHub and five Azure", providers)
+	}
+	return nil
+}
+
+func checkShellSourceMatrix(source string, vectors []shellDecideVector) error {
+	want, err := shellSourceCells(source)
+	if err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, v := range vectors {
@@ -536,6 +645,60 @@ func checkShellSourceMatrix(source string, vectors []shellDecideVector) error {
 		return fmt.Errorf("corpus matrix has %d cells, want 60", len(seen))
 	}
 	return nil
+}
+
+// shellSourceCells parses the 60 cells of the source matrix, keyed by vector id.
+func shellSourceCells(source string) (map[string][7]string, error) {
+	_, section, ok := strings.Cut(source, "Decision matrix (A = allow, Q = ask, R = refuse), from `commands.test.ts`, scope `SA`:")
+	if !ok {
+		return nil, fmt.Errorf("source decision matrix missing")
+	}
+	table, commands, ok := strings.Cut(section, "Commands used for the five columns: ")
+	if !ok {
+		return nil, fmt.Errorf("source matrix commands missing")
+	}
+	commands, _, _ = strings.Cut(commands, "\n\n")
+	quoted := strings.Split(commands, "`")
+	if len(quoted) != 11 {
+		return nil, fmt.Errorf("source must name five matrix commands")
+	}
+	classes := []string{"read", "local", "unknown", "publish", "outbound"}
+	// Each tuple contains only the fields bound by the legacy source; provenance
+	// prose is not an oracle for behaviour. A/Q/R map to the v2 decision names.
+	want := map[string][7]string{}
+	decisions := map[string]string{"A": "auto", "Q": "ask", "R": "blocked"}
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Level |") {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) != 9 {
+			return nil, fmt.Errorf("source matrix row must have seven columns")
+		}
+		for i := range cols {
+			cols[i] = strings.TrimSpace(cols[i])
+		}
+		if !slices.Contains([]string{"analysis", "often", "rare, full"}, cols[1]) || !slices.Contains([]string{"ask", "smart", "auto"}, cols[2]) {
+			return nil, fmt.Errorf("unknown source matrix level or mode")
+		}
+		for _, level := range strings.Split(cols[1], ", ") {
+			for i, class := range classes {
+				decision, ok := decisions[cols[i+3]]
+				if !ok {
+					return nil, fmt.Errorf("unknown source matrix decision")
+				}
+				id := "DEC-M-" + level + "-" + cols[2] + "-" + class
+				if _, duplicate := want[id]; duplicate {
+					return nil, fmt.Errorf("duplicate source matrix cell %s", id)
+				}
+				want[id] = [7]string{quoted[2*i+1], decision, "SA", "legacy-" + level + "-" + cols[2], "default/shell." + class, "enforce", "interactive"}
+			}
+		}
+	}
+	if len(want) != 60 {
+		return nil, fmt.Errorf("source matrix has %d cells, want 60", len(want))
+	}
+	return want, nil
 }
 
 func TestShellDecideLiteralPaths(t *testing.T) {
@@ -842,9 +1005,10 @@ func generateShellDecide(t *testing.T) []byte {
 		}
 		vectors = append(vectors, v)
 	}
-	// §3.1.5 gives counts, not the eleven original matrix commands. Select named
-	// §3.1.4 vectors spanning reads, scratch writes, unknown, publish and outbound.
+	// The source gives counts, not the eleven original matrix commands. Select named
+	// classification vectors spanning reads, scratch writes, unknown, publish and outbound.
 	// Fix their source ids and classes rather than choosing commands by map order.
+	// TestShellDecideProviderMatrix applies the matrix to all the other vectors as well.
 	f, err := conformance.Load(os.DirFS(conformanceDir), "shell-class.jsonl", conformance.Placeholders{Home: "/home/u", Workspace: "/work/repo"})
 	if err != nil {
 		t.Fatal(err)
