@@ -51,6 +51,11 @@ func explainRoot(t *testing.T) string {
 		if err != nil {
 			continue
 		}
+		// On macOS /tmp is a link to /private/tmp, and the repository root is reported resolved: the
+		// fixture's paths are the resolved ones, as the cwd of a shell in that directory would be.
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolved
+		}
 		t.Cleanup(func() { _ = os.RemoveAll(root) })
 		if probe := filepath.Join(root, "home", "payments-api"); secrets.Default().Redact(probe, secrets.FormDisplay) == probe {
 			return root
