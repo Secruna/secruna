@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- Not named in the notes of 0.1.0: the [Claude Code plugin](integrations/claude-plugin/README.md) in `integrations/claude-plugin` with the command `/secruna:scan`, which asks Claude Code to scan the current project with the installed `secruna` and present the findings. The plugin has no hooks, MCP servers or agents.
+
 ### Changed
 
 - `secruna mcp serve`: a page of `list_findings` holds at most 128 KiB of finding records, so it can end before `limit`; `next_cursor` continues it. A single larger record is returned alone.
