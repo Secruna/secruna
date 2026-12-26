@@ -29,10 +29,10 @@ type Input struct {
 // CheckOptions are what Validate knows beyond the documents.
 type CheckOptions struct {
 	Checks   ValidateOptions // the options of the semantic checks; Today and Control are read by lint too
-	Merge    MergeOptions
-	Builtin  *Document     // the built-in layer the embedded tests run with; nil is none
-	Enrolled bool          // the device is enrolled in Control (POL-W022)
-	Notes    []CompileNote // compile notes for POL-I002 (guard validate --compile)
+	Merge    MergeOptions    // Validate checks a repository document whatever RepoTrusted says
+	Builtin  *Document       // the built-in layer the embedded tests run with; nil is none
+	Enrolled bool            // the device is enrolled in Control (POL-W022)
+	Notes    []CompileNote   // compile notes for POL-I002 (guard validate --compile)
 }
 
 // Result is what guard validate prints (ux §2.4) and its exit code.
@@ -55,8 +55,10 @@ type Result struct {
 // not match the schema stops after the schema stage: an unknown matcher is an error there, not
 // a warning (US-3.10). Errors from the later stages, and warnings and infos from any stage, do
 // not stop the pipeline; only an error or a failed test fails validation (ExitCode 1). Without
-// any document the result is not valid. Stages lists the stages as they ran, and Diagnostics
-// holds the messages of each stage after those of the stages before it.
+// any document the result is not valid. A repository document is checked whether or not it is
+// trusted: a valid result does not say that the document takes part in decisions. Stages lists
+// the stages as they ran, and Diagnostics holds the messages of each stage after those of the
+// stages before it.
 func Validate(docs []Input, opt CheckOptions) Result {
 	var (
 		sources []Source
@@ -70,9 +72,18 @@ func Validate(docs []Input, opt CheckOptions) Result {
 		if err != nil {
 			schemaOK = false
 
+			// Without an *Error the layer is unknown (ErrUnknownLayer): the refusal still needs
+			// a message, so that the counts agree with the exit code.
 			var pe *Error
 			if errors.As(err, &pe) {
 				diags = append(diags, pe.Diagnostics...)
+			} else {
+				detail := "the document was refused"
+				if errors.Is(err, ErrUnknownLayer) {
+					detail = "the layer of the document is unknown"
+				}
+
+				diags = append(diags, Diagnostic{File: in.File, Line: 1, Column: 1, Code: CodeParse, Message: "cannot parse: " + detail})
 			}
 
 			continue
@@ -98,7 +109,11 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	sortDiagnostics(diags)
 
 	stages := []string{StageSchema}
-	e := Merge(sources, opt.Merge)
+
+	// Merge leaves an untrusted repository document out; validating nothing would report it valid.
+	merge := opt.Merge
+	merge.RepoTrusted = true
+	e := Merge(sources, merge)
 
 	// stage records that a stage ran and appends its messages, sorted, after those of the
 	// stages before it, so that the order of the stages is visible in Diagnostics.
