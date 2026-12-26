@@ -486,6 +486,37 @@ func TestLimitsPage(t *testing.T) {
 	}
 }
 
+// readButNotAssessed returns the rows that carry a not-assessed reason and no
+// not-read reason. The user walk reads such a row and drops its record, and
+// the limits page would list it as not read.
+func readButNotAssessed(rows []discover.Row) []string {
+	var out []string
+
+	for _, r := range rows {
+		if r.NotAssessed != "" && r.NotRead == "" {
+			out = append(out, r.Client+" "+location(r))
+		}
+	}
+
+	return out
+}
+
+// TestNotAssessedRowsAreNotRead: every row of the discovery table that is
+// reported as not assessed says why it is not read, so that the limits page
+// gives a reason in words. The fixture table holds one row that does not.
+func TestNotAssessedRowsAreNotRead(t *testing.T) {
+	t.Parallel()
+
+	if got := readButNotAssessed(discover.Table()); len(got) != 0 {
+		t.Errorf("discovery rows with NotAssessed and no NotRead: %q", got)
+	}
+
+	want := []string{"cursor Linux `~/state.db`"}
+	if diff := cmp.Diff(want, readButNotAssessed(fixtureInput(t, nil).Rows)); diff != "" {
+		t.Errorf("planted row (-want +got):\n%s", diff)
+	}
+}
+
 // editedInput is fixtureInput with the rule file of SCN-504 rewritten.
 func editedInput(t *testing.T, edit func(string) string) input {
 	t.Helper()
