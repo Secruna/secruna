@@ -19,7 +19,9 @@ fake Control and a fake clock), `approvals_test.go` (every branch of the approve
 Only `approvals_test.go` imports `internal/guard/hook` (its approver port and resolver) and `pkg/action` (the
 fingerprint of a normalised action); the package itself does not, and the import-graph rules allow both edges.
 
-The upload reads the records after `uploaded_through_seq` from the daily files (the log is the queue). Records
+The upload indexes the records after `uploaded_through_seq` in the daily files (the log is the queue) and reads
+the lines of one batch at a time; a record that is gone when its batch is built ends the run, and the next run
+declares the range as a `retention` gap. Records
 more than 7 days old, and the oldest beyond 52,428,800 bytes, leave the queue unsent and one `guard.sync.gap`
 record describes them; the batch declares every skipped range in `gaps`. Each record is checked again before it
 is sent: it must project to the closed wire shape without `local`, be at `minimal` or `standard` detail within

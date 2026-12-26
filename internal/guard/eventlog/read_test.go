@@ -4,6 +4,7 @@
 package eventlog
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,6 +101,104 @@ func TestReadRefusesUnparsableLine(t *testing.T) {
 
 	if got, err := Read(t.Context(), home, 0, day(1)); err == nil {
 		t.Fatalf("Read of an unparsable line = %d records and no error", len(got))
+	}
+}
+
+// TestIndexAndLines: the index of the log is what Read returns without the lines, and Lines reads each
+// line back, in any order and across daily files, byte for byte.
+func TestIndexAndLines(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(20)}
+	l := openLog(t, home, clk, nil)
+
+	for d := 20; d <= 22; d++ {
+		mustAppend(t, l, clk, day(d), "a")
+		mustAppend(t, l, clk, day(d).Add(1), "b")
+	}
+
+	all, err := Read(t.Context(), home, 2, day(1))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	index, err := Index(t.Context(), home, 2, day(1))
+	if err != nil || len(index) != 4 || len(all) != 4 {
+		t.Fatalf("Index(2) = %d records, %v; Read(2) = %d; want 4 of each", len(index), err, len(all))
+	}
+
+	lines := NewLines(home)
+	defer lines.Close()
+
+	for i := len(index) - 1; i >= 0; i-- {
+		r, want := index[i], all[i]
+		if r.Line != nil {
+			t.Errorf("seq %d: the index holds the line", r.Seq)
+		}
+
+		line, err := lines.Read(r)
+		if err != nil || string(line) != string(want.Line) {
+			t.Errorf("seq %d: line %q, %v; want %q", r.Seq, line, err, want.Line)
+		}
+
+		if r.Seq != want.Seq || r.Hash != want.Hash || r.PrevHash != want.PrevHash || !r.TS.Equal(want.TS) || r.Size != want.Size {
+			t.Errorf("index entry %+v, want %+v", r, want)
+		}
+	}
+}
+
+// TestLinesRefusesChangedFile fails closed: a daily file that was deleted, cut or rewritten after it was
+// indexed yields an error, never another record's line.
+func TestLinesRefusesChangedFile(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(raw []byte) []byte{ // nil deletes the file
+		"deleted": func([]byte) []byte { return nil },
+		"cut":     func(raw []byte) []byte { return raw[:len(raw)-5] },
+		"shifted": func(raw []byte) []byte { return append([]byte(" "), raw...) },
+		"another record": func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"seq":2,`), []byte(`"seq":3,`), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(20)}
+			l := openLog(t, home, clk, nil)
+			mustAppend(t, l, clk, day(20), "a")
+			mustAppend(t, l, clk, day(20).Add(1), "b")
+
+			index, err := Index(t.Context(), home, 1, day(1))
+			if err != nil || len(index) != 1 {
+				t.Fatalf("Index = %d records, %v; want 1", len(index), err)
+			}
+
+			file := filepath.Join(home, "events", "2026-11-20.jsonl")
+
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+
+			if changed := change(raw); changed != nil {
+				if err := os.WriteFile(file, changed, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			lines := NewLines(home)
+			defer lines.Close()
+
+			if line, err := lines.Read(index[0]); err == nil {
+				t.Errorf("Read = %q and no error", line)
+			}
+		})
 	}
 }
 

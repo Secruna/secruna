@@ -69,9 +69,10 @@ var idempotencyKey = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:g
 })
 
 // upload is step 6 of §14.4: the offline limits, the redaction re-check and the batches. It returns
-// the records still queued. The cursor advances only on a 200.
+// the records still queued. The queue holds no line: each batch reads its own from the daily files. The
+// cursor advances only on a 200.
 func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, now time.Time) ([]eventlog.Stored, error) {
-	queue, err := eventlog.Read(ctx, cfg.Home, st.UploadedThroughSeq, time.Time{})
+	queue, err := eventlog.Index(ctx, cfg.Home, st.UploadedThroughSeq, time.Time{})
 	if err != nil || len(queue) == 0 {
 		return queue, err
 	}
@@ -107,7 +108,10 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		if p := st.UploadBatch; p != nil && p.FirstSeq == queue[0].Seq {
 			through, key = p.LastSeq, p.Key
 		}
-		b, n := buildBatch(cfg.ChainID, queue, size, through, maxDetail, st.UploadGaps, identity{cfg.UserHome, cfg.UserName})
+		b, n, err := buildBatch(cfg, queue, size, through, maxDetail, st.UploadGaps)
+		if err != nil {
+			return queue, err
+		}
 		if n == 0 {
 			break // the next record alone exceeds the batch byte limit
 		}
@@ -179,21 +183,29 @@ func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []even
 	st.UploadGaps = append(st.UploadGaps, gap)
 	// The gap record follows the newest candidate: read only from that record's day on.
 	newest := queue[len(queue)-1]
-	added, err := eventlog.Read(ctx, cfg.Home, newest.Seq, newest.TS)
+	added, err := eventlog.Index(ctx, cfg.Home, newest.Seq, newest.TS)
 	return append(queue[k:], added...), err
 }
 
 // buildBatch takes up to size records from the front of queue, none after through, within 1 MiB of
 // serialised records. A record that admit refuses, or that still names the user (id.names), is listed
-// in skipped. It returns the batch and the number of queue entries it covers.
-func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap, id identity) (EventUpload, int) {
-	b := EventUpload{Schema: "secruna.event-batch/v1", ChainID: chainID, Gaps: append([]batchGap{}, gaps...), Skipped: []skipEntry{}, Records: []UploadEvent{}}
+// in skipped. It returns the batch and the number of queue entries it covers; a record that can no longer
+// be read from the log is an error.
+func buildBatch(cfg SyncConfig, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap) (EventUpload, int, error) {
+	id := identity{cfg.UserHome, cfg.UserName}
+	lines := eventlog.NewLines(cfg.Home)
+	defer lines.Close()
+	b := EventUpload{Schema: "secruna.event-batch/v1", ChainID: cfg.ChainID, Gaps: append([]batchGap{}, gaps...), Skipped: []skipEntry{}, Records: []UploadEvent{}}
 	used, n := 1024+256*len(gaps), 0
 	for _, r := range queue {
 		if n == size || r.Seq > through {
 			break
 		}
-		ev, ok := admit(r.Line, maxDetail)
+		line, err := lines.Read(r)
+		if err != nil {
+			return b, 0, err
+		}
+		ev, ok := admit(line, maxDetail)
 		reason := recheckReason
 		cost := 128
 		var raw []byte
@@ -222,7 +234,7 @@ func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64
 		// A window of withheld records only is sent as skipped entries, so it never stalls the queue.
 		b.FirstSeq, b.LastSeq = b.Skipped[0].Seq, b.Skipped[len(b.Skipped)-1].Seq
 	}
-	return b, n
+	return b, n, nil
 }
 
 // admit is the per-record check before a batch is serialised (§7 R6, §8.4): the stored line projects
@@ -364,19 +376,15 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if err = reportRuntimeFailure(ctx, cfg.Home, &s); err != nil {
 		return err
 	}
-	recent, err := eventlog.Read(ctx, cfg.Home, 0, now.Add(-24*time.Hour))
-	if err != nil {
-		return err
-	}
 	var interactive, unattended, bypass, records, size int64
-	for _, r := range recent {
+	err = eventlog.Each(ctx, cfg.Home, 0, now.Add(-24*time.Hour), func(r eventlog.Stored) {
 		var d struct {
 			Type       string `json:"type"`
 			Mode       string `json:"session_mode"`
 			Permission string `json:"client_permission_mode"`
 		}
 		if r.TS.Before(now.Add(-24*time.Hour)) || json.Unmarshal(r.Line, &d) != nil || d.Type != string(event.TypeDecision) {
-			continue
+			return
 		}
 		switch d.Mode {
 		case "interactive":
@@ -387,6 +395,9 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		if d.Permission == "bypassPermissions" {
 			bypass++
 		}
+	})
+	if err != nil {
+		return err
 	}
 	for _, r := range queue {
 		records, size = records+1, size+r.Size
