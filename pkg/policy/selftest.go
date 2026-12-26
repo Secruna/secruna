@@ -45,10 +45,22 @@ var (
 	errCompile     = errors.New("the policy cannot be compiled")
 )
 
+// builtinText is the built-in layer of a caller that carries none: the rules for credentials and
+// for Guard's own files and device key, so that a forgotten layer does not leave them out. The
+// layer of the binary has more rules; a caller that has it passes it.
+const builtinText = `version: 1
+name: builtin
+rules:
+  - {id: secrets-read, when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}, then: blocked, reason: "Credential files are off limits to agents.", agent_hint: "If the task needs a credential, ask the user to provide it through an environment variable.", final: true}
+  - {id: guard-files-write, when: {kind: [file_write, shell, mcp_call], path_any_in: guard, path_op: write}, then: blocked, reason: "Guard's own files are protected by Guard.", final: true}
+  - {id: secrets-in-args, when: {secrets_in_args: any}, then: ask, reason: "A credential-shaped value is passed to a tool."}
+  - {id: guard-keychain, when: {kind: shell, program: security, args_match: ["*com.secruna.device*"]}, then: blocked, reason: "The device key is protected by Guard.", final: true}
+`
+
 // TestOptions are what the embedded tests of a document run with besides the document.
 type TestOptions struct {
-	// Builtin is the document of the built-in layer, which the binary carries; nil is none.
-	// A document of another layer leaves every test unevaluated.
+	// Builtin is the document of the built-in layer, which the binary carries; nil is the default
+	// layer of builtinText. A document of another layer leaves every test unevaluated.
 	Builtin *Document
 	// Base are the documents an overlay, a repository or a user document is tested on top of
 	// (--base FILE, or the published organisation policy). A team document among them, and
@@ -73,6 +85,13 @@ func RunTests(under Source, opt TestOptions) []TestResult {
 	d := under.Doc
 	if d == nil {
 		return []TestResult{{Index: 1, Name: "no document", Failure: &Diagnostic{Code: CodeTest, Message: "test 1 (no document): cannot be evaluated"}}}
+	}
+
+	if opt.Builtin == nil && d.Layer != LayerBuiltin {
+		var err error
+		if opt.Builtin, err = Parse([]byte(builtinText), Options{File: "builtin", Layer: LayerBuiltin}); err != nil {
+			opt.Builtin = &Document{} // of no layer: every test stays unevaluated
+		}
 	}
 
 	zone, zoneErr := zoneOf(d)
