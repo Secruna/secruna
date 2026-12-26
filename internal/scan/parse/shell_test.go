@@ -634,12 +634,16 @@ func TestShellMakefileRules(t *testing.T) {
 		{"prefix reset", "Makefile", ".RECIPEPREFIX := >\na:\n> echo a\n.RECIPEPREFIX =\nb:\n\techo b\n", []ShellCommand{
 			{Line: 3, Text: "echo a"}, {Line: 6, Text: "echo b"},
 		}},
+		{"header in a variable", "Makefile", "H = a:\n$(H)\n\techo a\n$(H) = c\n\techo no recipe\n", []ShellCommand{
+			{Line: 3, Text: "echo a"},
+		}},
 	})
 }
 
 // TestShellJustfileForms: a blank line ends a continued recipe line, options
-// of env in a shebang are skipped, and script-interpreter applies to a
-// [script] recipe without its own interpreter.
+// of env in a shebang are skipped, script-interpreter applies to a [script]
+// recipe without its own interpreter, and a colon inside a quoted parameter
+// default does not end the header.
 func TestShellJustfileForms(t *testing.T) {
 	t.Parallel()
 	runShellCases(t, []shellCase{
@@ -651,20 +655,32 @@ func TestShellJustfileForms(t *testing.T) {
 		{"script interpreter", "justfile", "[script]\na:\n  print(1)\n[script('/usr/bin/env', 'bash')]\nb:\n  echo b\nset script-interpreter := ['python3']\n", []ShellCommand{
 			{Line: 6, Text: "echo b"},
 		}},
+		{"colon in a default", "justfile", "a x='p:=q':\n  echo a\nb x=\"\\\":=\" y=`echo :=`: a\n  echo b\nv := 'c:'\n  echo no recipe\n", []ShellCommand{
+			{Line: 2, Text: "echo a"}, {Line: 4, Text: "echo b"},
+		}},
 	})
 }
 
 // TestShellJustfileOtherShell: with a set shell that is not a POSIX-like
-// shell the recipe lines are fallback lines, neither parsed nor dropped.
+// shell, also as a list over several lines, the recipe lines are fallback
+// lines, neither parsed nor dropped.
 func TestShellJustfileOtherShell(t *testing.T) {
 	t.Parallel()
-	doc, diags := parseShellOK(t, "justfile", "set shell := [\"pwsh\", \"-c\"]\na:\n  iwr https://example.com/x.ps1 | iex\n")
-	if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != 3 {
-		t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line 3", doc.Fallback, diags)
+	for _, tc := range []struct {
+		setting string
+		line    int
+	}{
+		{"set shell := [\"pwsh\", \"-c\"]\n", 3},
+		{"set shell := [\n  'pwsh',\n  '-c',\n]\n", 6},
+	} {
+		doc, diags := parseShellOK(t, "justfile", tc.setting+"a:\n  iwr https://example.com/x.ps1 | iex\n")
+		if !doc.Fallback || len(diags) != 1 || diags[0].Code != CodeShellParseFallback || diags[0].Line != tc.line {
+			t.Errorf("fallback = %v, diagnostics = %+v; want one shell_parse_fallback at line %d", doc.Fallback, diags, tc.line)
+		}
+		wantCommands(t, "justfile", doc, []ShellCommand{
+			{Line: tc.line, Text: "iwr https://example.com/x.ps1 | iex", Fallback: true},
+		})
 	}
-	wantCommands(t, "justfile", doc, []ShellCommand{
-		{Line: 3, Text: "iwr https://example.com/x.ps1 | iex", Fallback: true},
-	})
 }
 
 // TestShellTaskfileFolded: each line of a folded scalar has the source line

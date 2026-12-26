@@ -256,9 +256,13 @@ func makeDefineEnd(lines []string, i int) int {
 
 // makeRule reports whether a line is a rule line (targets: prerequisites) and
 // not a variable assignment, and returns the offset of the recipe after its ;
-// or -1.
+// or -1. A line that starts with a variable reference and is no assignment may
+// expand to a rule line, so it counts as one.
 func makeRule(l string) (recipe int, ok bool) {
 	i := makeIndex(l, ":=#")
+	if (i < 0 || l[i] == '#') && strings.HasPrefix(strings.TrimLeft(l, " \t"), "$") {
+		return -1, true
+	}
 	if i <= 0 || l[i] != ':' {
 		return -1, false
 	}
@@ -294,10 +298,11 @@ func makeIndex(s, set string) int {
 	return -1
 }
 
-// justPatterns match the settings that name an interpreter, and the script
-// attribute with its optional interpreter. They are compiled on first use.
+// justPatterns match the settings that name an interpreter, whose list may
+// span lines, and the script attribute with its optional interpreter. They are
+// compiled on first use.
 var justPatterns = sync.OnceValues(func() (setting, script *regexp.Regexp) { //nolint:gochecknoglobals // immutable, compiled once
-	return regexp.MustCompile(`^set\s+(shell|script-interpreter)\s*:=\s*\[(.*)\]`),
+	return regexp.MustCompile(`(?m)^set[ \t]+(shell|script-interpreter)\s*:=\s*\[([^\]]*)\]`),
 		regexp.MustCompile(`(?:^\[|,)\s*script\s*(?:[(:]([^)\]]*))?[)\],]`)
 })
 
@@ -315,13 +320,11 @@ func justScripts(text string) []Script {
 	lines := strings.Split(text, "\n")
 	settingForm, scriptForm := justPatterns()
 	shell, interpreter := true, true
-	for _, l := range lines {
-		if m := settingForm.FindStringSubmatch(l); m != nil {
-			if isShell := shellName(runProgram(justWords(m[2]))); m[1] == "shell" {
-				shell = isShell
-			} else {
-				interpreter = isShell
-			}
+	for _, m := range settingForm.FindAllStringSubmatch(text, -1) {
+		if isShell := shellName(runProgram(justWords(m[2]))); m[1] == "shell" {
+			shell = isShell
+		} else {
+			interpreter = isShell
 		}
 	}
 	var out []Script
@@ -402,8 +405,29 @@ func isJustRecipe(l string) bool {
 			return false
 		}
 	}
-	i := strings.IndexByte(l, ':')
+	i := justColon(l)
 	return i > 0 && !strings.HasPrefix(l[i+1:], "=")
+}
+
+// justColon returns the index of the first colon of a line that is outside a
+// string or a backtick command, or that of the first colon when all are
+// inside, or -1. Only a double-quoted string has backslash escapes.
+func justColon(l string) int {
+	quote := byte(0)
+	for i := 0; i < len(l); i++ {
+		switch c := l[i]; {
+		case quote == '"' && c == '\\':
+			i++
+		case c == quote:
+			quote = 0
+		case quote != 0:
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == ':':
+			return i
+		}
+	}
+	return strings.IndexByte(l, ':')
 }
 
 // shellShebang reports whether a shebang line names a shell.
