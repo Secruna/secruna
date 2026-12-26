@@ -74,7 +74,7 @@ Run `secruna scan --help` for the installed binary's help.
 
 On an enrolled device, `secruna scan` sends its upload projection to the organisation's saved Control origin
 after local outputs have been written, without an upload flag. The projection contains inventory and finding
-metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#unreleased).
+metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#015---2026-12-16).
 
 A device is enrolled when `$SECRUNA_HOME/control/device.json` exists. On a device that is not enrolled,
 `secruna scan` without `--workload-identity` contacts no host and uploads nothing, and `--upload` or
@@ -181,6 +181,7 @@ The upload setting is reported as follows:
 | `user` | `on` | `on (your setting)` |
 | `user` | `off` | `off (your setting)` |
 | `organisation` | `enforced` | `enforced by your organisation` |
+| `managed` | `on` | `on (managed by your IT department)` |
 
 The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
 (`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;
