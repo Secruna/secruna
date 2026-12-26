@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm dlx *)",
+      "Bash(pnpm run build *)",
+      "Bash(python* *)",
+      "Bash(python3.11:*)",
+      "PowerShell(Invoke-WebRequest *)"
+    ]
+  }
+}
