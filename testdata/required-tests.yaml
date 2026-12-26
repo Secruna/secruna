@@ -101,6 +101,15 @@ tests:
     test: TestRepositoryNamesTheReleaseEnvironmentOnlyInTheTagWorkflow
     requirements: [SEC-127]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestEnvironmentRuleConfinesTheCallsOfTheReleaseWorkflow
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCaskCheckAcceptsOnlyTheRenderedCask
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCaskPublishVerifiesBeforeItReadsTheTapToken
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseJobRefusesToStartWithoutItsSecrets
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows

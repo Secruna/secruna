@@ -115,6 +115,49 @@ func TestEnvironmentRuleReportsEachDefect(t *testing.T) {
 	}
 }
 
+// Rule W12 in release.yml itself: a reusable workflow that it calls may name
+// the environment release, and with secrets: inherit it reads every secret of
+// it. Only the signing workflow is called from another repository, and no call
+// inherits the secrets, in any notation.
+func TestEnvironmentRuleConfinesTheCallsOfTheReleaseWorkflow(t *testing.T) {
+	t.Parallel()
+
+	const (
+		signCall = "  sign:\n    uses: " + workflows.SigningWorkflow + "@" + sha + " # v1.0.1\n"
+		named    = "    secrets:\n      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}\n"
+		inherit  = "    secrets: inherit\n"
+	)
+
+	for name, tc := range map[string]struct {
+		calls string
+		ok    bool
+	}{
+		"signing workflow, named secrets":    {signCall + named, true},
+		"local workflow":                     {localCall, true},
+		"signing workflow, inherit":          {signCall + inherit, false},
+		"local workflow, inherit":            {localCall + inherit, false},
+		"quoted inherit":                     {signCall + "    secrets: \"inherit\"\n", false},
+		"escaped inherit":                    {signCall + "    \"secre\\u0074s\": \"inheri\\u0074\"\n", false},
+		"inherit in a flow mapping":          {"  sign: { uses: " + workflows.SigningWorkflow + "@" + sha + ", secrets: inherit }\n", false},
+		"secrets given twice":                {signCall + named + inherit, false},
+		"other repository":                   {remoteCall, false},
+		"other repository, escaped key":      {strings.Replace(remoteCall, "uses:", "\"use\\u0073\":", 1), false},
+		"other workflow of the signing tree": {strings.Replace(signCall, "build-sign.yml", "other.yml", 1), false},
+		"signing workflow at a branch":       {strings.Replace(signCall, "@"+sha, "@main", 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			content := strings.Replace(goodRelease, "\njobs:\n", "\njobs:\n"+tc.calls, 1)
+			got := rulesOf(workflows.Check("release.yml", content, workflows.AllowedActions(governance)))
+
+			if slices.Contains(got, workflows.RuleEnvironment) == tc.ok {
+				t.Fatalf("rules = %q, want %q among them = %v", got, workflows.RuleEnvironment, !tc.ok)
+			}
+		})
+	}
+}
+
 // Rule W12 on the repository's own files: release.yml names
 // the environment release and passes; the same line in the job
 // release-snapshot of ci.yml, and a pull_request trigger in release.yml, fail

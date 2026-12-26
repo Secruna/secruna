@@ -263,6 +263,7 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 
 		if base == "release.yml" {
 			checkDispatch(content, report)
+			checkReleaseCalls(content, report)
 		}
 	} else {
 		checkTrustAnchor(runs, report)
@@ -1235,16 +1236,38 @@ type jobEnvironment struct {
 func jobEnvironments(content string) ([]jobEnvironment, error) {
 	var environments []jobEnvironment
 
+	err := eachJobKey(content, func(key, value *yaml.Node) {
+		if !strings.EqualFold(key.Value, "environment") {
+			return
+		}
+
+		environment := jobEnvironment{line: key.Line}
+		if value.Kind == yaml.ScalarNode && environmentName.MatchString(value.Value) {
+			environment.name = value.Value
+		}
+
+		environments = append(environments, environment)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return environments, nil
+}
+
+// eachJobKey calls visit for every key and value of every job, in every
+// document of the file.
+func eachJobKey(content string, visit func(key, value *yaml.Node)) error {
 	for decoder := yaml.NewDecoder(strings.NewReader(content)); ; {
 		var document yaml.Node
 
 		err := decoder.Decode(&document)
 		if errors.Is(err, io.EOF) {
-			return environments, nil
+			return nil
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("parse the workflow: %w", err)
+			return fmt.Errorf("parse the workflow: %w", err)
 		}
 
 		for _, root := range document.Content {
@@ -1253,22 +1276,32 @@ func jobEnvironments(content string) ([]jobEnvironment, error) {
 					return
 				}
 
-				eachPair(jobs, func(_, job *yaml.Node) {
-					eachPair(job, func(key, value *yaml.Node) {
-						if !strings.EqualFold(key.Value, "environment") {
-							return
-						}
-
-						environment := jobEnvironment{line: key.Line}
-						if value.Kind == yaml.ScalarNode && environmentName.MatchString(value.Value) {
-							environment.name = value.Value
-						}
-
-						environments = append(environments, environment)
-					})
-				})
+				eachPair(jobs, func(_, job *yaml.Node) { eachPair(job, visit) })
 			})
 		}
+	}
+}
+
+// checkReleaseCalls applies rule W12 to the reusable workflows that release.yml
+// calls. A called job that names the environment release reads its secrets, all
+// of them under secrets: inherit. The workflows of this repository cannot name
+// it (checkEnvironment); of another repository only the signing workflow at a
+// commit is called; and every call passes its secrets by name.
+func checkReleaseCalls(content string, report func(line int, rule, text string)) {
+	err := eachJobKey(content, func(key, value *yaml.Node) {
+		switch strings.ToLower(key.Value) {
+		case "uses":
+			if value.Kind != yaml.ScalarNode || !strings.HasPrefix(value.Value, "./") && !signingTarget.MatchString(value.Value) {
+				report(key.Line, RuleEnvironment, "release.yml calls no reusable workflow of another repository except "+SigningWorkflow+" at a commit: a called job may name the environment release")
+			}
+		case "secrets":
+			if value.Kind != yaml.MappingNode {
+				report(key.Line, RuleEnvironment, "release.yml passes secrets to a called workflow by name, never with secrets: inherit")
+			}
+		}
+	})
+	if err != nil {
+		report(1, RuleEnvironment, "the calls of release.yml cannot be checked: invalid workflow")
 	}
 }
 
@@ -1297,7 +1330,8 @@ func eachPair(node *yaml.Node, visit func(key, value *yaml.Node)) {
 // in this repository) is refused as well; the one
 // exception is the call of the rehearsal signer at a commit in RehearsalFile,
 // which rule W16 confines. Anything else is a violation. checkDispatch
-// confines a dispatch to the channel jobs.
+// confines a dispatch to the channel jobs, checkReleaseCalls the calls of
+// release.yml.
 func checkEnvironment(lines []string, environments []jobEnvironment, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	for _, environment := range environments {
 		switch {
