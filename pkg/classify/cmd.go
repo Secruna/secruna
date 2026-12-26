@@ -3,7 +3,10 @@
 
 package classify
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // cmd /c "<body>" (guard-classification §6.10): the body is classified by
 // the piece rule with the separators &, &&, ||, | and the cmd read list
@@ -13,19 +16,59 @@ import "strings"
 // of its own (§6.1 rule 2): it is reached from a segment of a POSIX command
 // (posixCmdBodies) or from a piece of a PowerShell command (rowShell).
 
-// cmdBody returns the body of cmd /c or cmd /k: the words after the option,
-// joined with spaces, as cmd.exe reads its command line. program is matched
-// in any case, with or without .exe or a directory prefix.
+// cmdBody returns the body of cmd /c or cmd /k: the text after the option,
+// joined with spaces, as cmd.exe reads its command line. The body may be
+// attached to the option (/cdir) and the option to other switches (/d/c);
+// //c is /c as a POSIX shell on Windows passes it. program is matched in any
+// case, with or without .exe or a directory prefix.
 func cmdBody(program string, args []string) (body string, ok bool) {
 	if prog, row := pieceProgram(program, true); prog != "cmd" || row != rowShell {
 		return "", false
 	}
 	for i, a := range args {
-		if strings.EqualFold(a, "/c") || strings.EqualFold(a, "/k") {
-			return strings.Join(args[i+1:], " "), true
+		if !strings.HasPrefix(a, "/") {
+			continue
 		}
+		low := strings.ToLower(a)
+		at := strings.Index(low, "/c")
+		if k := strings.Index(low, "/k"); at < 0 || k >= 0 && k < at {
+			at = k
+		}
+		if at < 0 {
+			continue
+		}
+		words := args[i+1:]
+		if rest := a[at+2:]; rest != "" {
+			words = append([]string{rest}, words...)
+		}
+		return strings.Join(words, " "), true
 	}
 	return "", false
+}
+
+// cmdRun classifies a cmd body at depth. cmd removes the first and the last
+// quote of a body that begins with one, except around the name of a program
+// file, and the shell that starts cmd may have escaped the quotes: such a body
+// is classified as written and without the two quotes, both readings count
+// and the pieces of both are segments.
+func (d *dialectRun) cmdRun(body string, depth int) verdict {
+	v := d.run(body, true, depth)
+	if rest, ok := strings.CutPrefix(strings.TrimLeft(body, " \t"), `"`); ok {
+		if i := strings.LastIndexByte(rest, '"'); i >= 0 {
+			rest = rest[:i] + rest[i+1:]
+		}
+		v.merge(d.run(rest, true, depth))
+	}
+	return v
+}
+
+// namesCmd reports whether a segment of res runs cmd, by its unwrapped name.
+// After the word limit the rest has no segments: it may.
+func namesCmd(res Result) bool {
+	return slices.Contains(res.Limits, LimitWords) || slices.ContainsFunc(res.Segments, func(s ClassifiedSegment) bool {
+		prog, _ := pieceProgram(s.Program, true)
+		return prog == "cmd"
+	})
 }
 
 // posixCmdBodies classifies the body of every cmd /c segment of a POSIX
@@ -45,7 +88,7 @@ func (d *dialectRun) posixCmdBodies(command string) verdict {
 		for i := range es {
 			if body, ok := cmdBody(es[i].Program, es[i].Args); ok {
 				v.merge(failClosed())
-				v.merge(d.run(body, true, es[i].Depth+1))
+				v.merge(d.cmdRun(body, es[i].Depth+1))
 			}
 			walk(es[i].Inner)
 		}
