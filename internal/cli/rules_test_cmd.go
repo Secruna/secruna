@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -59,9 +60,9 @@ func runRulesTest(ctx context.Context, dir string, stdout, stderr io.Writer) int
 	for _, r := range set {
 		for _, tc := range r.Tests {
 			cases++
-			if err := runRulesCase(ctx, all, ruletest.NewCase(dir, r, tc)); err != nil {
+			if msg := runRulesCase(ctx, all, ruletest.NewCase(dir, r, tc)); msg != "" {
 				failed++
-				_, _ = fmt.Fprintf(stdout, "FAIL %s/%s: %s\n", r.ID, escapeText(tc.Case), escapeText(err.Error()))
+				_, _ = fmt.Fprintf(stdout, "FAIL %s/%s: %s\n", r.ID, escapeText(tc.Case), escapeText(msg))
 				continue
 			}
 			_, _ = fmt.Fprintf(stdout, "ok   %s/%s\n", r.ID, escapeText(tc.Case))
@@ -94,19 +95,25 @@ func customRules(base, dir string, builtin []*rules.Rule) ([]*rules.Rule, error)
 	defer func() { _ = root.Close() }()
 	set, err := rules.LoadCustom(root.FS(), dir, builtin, rules.BuiltinRegistry())
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", escapeText(base), err)
+		// The loader text can carry keys, parser messages and the
+		// configured directory of the scanned repository.
+		return nil, errors.New(escapeText(base) + ": " + escapeErrors(err))
 	}
 	return set, nil
 }
 
-// runRulesCase runs one case in a temporary work directory, removed after.
-func runRulesCase(ctx context.Context, set []*rules.Rule, c ruletest.Case) error {
+// runRulesCase runs one case in a temporary work directory, removed after,
+// and returns the failure text, "" when the case passes.
+func runRulesCase(ctx context.Context, set []*rules.Rule, c ruletest.Case) string {
 	work, err := os.MkdirTemp("", "secruna-rules-test-")
 	if err != nil {
-		return fmt.Errorf("create work directory: %w", err)
+		return "create work directory: " + err.Error()
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	return ruletest.VerifyCustom(ctx, set, c, work) //nolint:wrapcheck // the harness error names the rule and the case
+	if err := ruletest.VerifyCustom(ctx, set, c, work); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // escapeText escapes every non-graphic character of s, which comes from
@@ -114,4 +121,30 @@ func runRulesCase(ctx context.Context, set []*rules.Rule, c ruletest.Case) error
 func escapeText(s string) string {
 	q := strconv.QuoteToGraphic(s)
 	return q[1 : len(q)-1]
+}
+
+// escapeErrors returns the text of err, one line per joined error. Every
+// non-graphic character inside an error is escaped, line breaks included, so
+// that text of the scanned repository cannot start a line of its own; graphic
+// text, already escaped names included, is kept as it is.
+func escapeErrors(err error) string {
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	var b strings.Builder
+	for i, e := range errs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		for _, r := range e.Error() {
+			if strconv.IsGraphic(r) {
+				b.WriteRune(r)
+				continue
+			}
+			q := strconv.QuoteRuneToGraphic(r)
+			b.WriteString(q[1 : len(q)-1])
+		}
+	}
+	return b.String()
 }

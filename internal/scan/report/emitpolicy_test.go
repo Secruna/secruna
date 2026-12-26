@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -142,7 +144,7 @@ func guardValidate(t *testing.T, file string) (int, string) {
 func TestEmitPolicyFixture(t *testing.T) {
 	in, _ := fixtureInput(t)
 	file := filepath.Join(t.TempDir(), "starter.yaml")
-	if err := report.WriteEmitPolicy(context.Background(), file, in); err != nil {
+	if err := report.WriteEmitPolicy(context.Background(), report.EmitTarget{Path: file}, in); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(file)
@@ -258,7 +260,7 @@ func TestEmitPolicyRefusesBadInput(t *testing.T) {
 			in := good
 			mutate(&in)
 			file := filepath.Join(t.TempDir(), "starter.yaml")
-			err := report.WriteEmitPolicy(context.Background(), file, in)
+			err := report.WriteEmitPolicy(context.Background(), report.EmitTarget{Path: file}, in)
 			if !errors.Is(err, report.ErrEmitPolicy) {
 				t.Errorf("error %v, want ErrEmitPolicy", err)
 			}
@@ -269,41 +271,83 @@ func TestEmitPolicyRefusesBadInput(t *testing.T) {
 	}
 }
 
+// corpusMCPClients returns, keyed by model path, the client and format of each MCP
+// configuration of the redaction corpus. A corpus file that holds MCP servers and is not
+// listed here fails TestEmitPolicyNoSecret, so a new corpus MCP file cannot go unchecked.
+func corpusMCPClients() map[string]struct{ client, format string } {
+	return map[string]struct{ client, format string }{
+		".mcp.json":          {"claude-code", "json"},
+		".cursor/mcp.json":   {"cursor", "json"},
+		".vscode/mcp.json":   {"vscode", "jsonc"},
+		".codex/config.toml": {"codex", "toml"},
+	}
+}
+
+// mcpMarker finds the keys under which a client configuration lists MCP servers.
+var mcpMarker = regexp.MustCompile(`mcpServers|"servers"|mcp_servers`)
+
+// corpusModelPath is the path a corpus fixture file stands for: tree/dot-x/y is .x/y.
+func corpusModelPath(name string) string {
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "negative/"), "tree/")
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		if rest, ok := strings.CutPrefix(p, "dot-"); ok {
+			parts[i] = "." + rest
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
 // TestEmitPolicyNoSecret is criterion 4 and the redaction-corpus entry of the emitted
 // file (scan-engine §13.5): the secrets planted in the fixture and in every MCP file of
-// the redaction corpus, including one used as a server name, appear nowhere in the
-// emitted file, not even as a run of minLeak characters.
+// the redaction corpus, found by walking the corpus, including one used as a server
+// name, appear nowhere in the emitted file, not even as a run of minLeak characters.
 func TestEmitPolicyNoSecret(t *testing.T) {
 	in, values := fixtureInput(t)
 	repo := parse.UnitInput{ID: emitUnit, Kind: "repository", OS: "linux", Mode: "local", Environment: "workstation"}
 	ids := mcpid.Context{Home: "/home/alice", Workspace: "/work/acme"}
-	for _, f := range []struct{ src, path, client, format string }{
-		{"tree/dot-mcp.json", ".mcp.json", "claude-code", "json"},
-		{"tree/dot-cursor/mcp.json", ".cursor/mcp.json", "cursor", "json"},
-		{"tree/dot-vscode/mcp.json", ".vscode/mcp.json", "vscode", "jsonc"},
-		{"tree/dot-codex/config.toml", ".codex/config.toml", "codex", "toml"},
-		{"negative/tree/dot-mcp.json", ".mcp.json", "copilot", "json"},
-	} {
-		raw, err := os.ReadFile(filepath.Join(redactionTree, f.src))
+	files := 0
+	clients := corpusMCPClients()
+	err := fs.WalkDir(os.DirFS(redactionTree), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Join(redactionTree, filepath.FromSlash(name)))
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		cfg, known := clients[corpusModelPath(name)]
+		if !known || !strings.Contains(name, "tree/") {
+			if mcpMarker.Match(raw) {
+				t.Errorf("corpus file %s lists MCP servers but has no client in corpusMCPClients", name)
+			}
+			return nil
 		}
 		data, v, err := ruletest.Expand(raw, emitSeed)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		values = append(values, v...)
+		files++
 		p := parse.ModelMCPServers(context.Background(), repo, parse.FileInput{
-			Path: f.path, Client: f.client, Scope: model.ScopeProject, Format: f.format, Size: int64(len(data)), Data: data,
+			Path: corpusModelPath(name), Client: cfg.client, Scope: model.ScopeProject, Format: cfg.format,
+			Size: int64(len(data)), Data: data,
 		}, ids)
 		recs, _ := report.MCPInventory(p.Nodes)
 		in.Servers = append(in.Servers, recs...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files < 5 {
+		t.Fatalf("%d MCP files of the redaction corpus checked, want at least 5", files)
 	}
 	if len(values) < 20 {
 		t.Fatalf("only %d planted values", len(values))
 	}
 	file := filepath.Join(t.TempDir(), "starter.yaml")
-	if err := report.WriteEmitPolicy(context.Background(), file, in); err != nil {
+	if err := report.WriteEmitPolicy(context.Background(), report.EmitTarget{Path: file}, in); err != nil {
 		t.Fatal(err)
 	}
 	out, err := os.ReadFile(file)
@@ -425,8 +469,10 @@ func emittedDoc(t *testing.T) *policy.Document {
 // output validates and yields no Blocked"): every action of the hook corpus,
 // evaluated by pkg/policy with the emitted policy, gets no blocked decision.
 // Interactive sessions: an unattended session turns every ask into blocked (PR-5)
-// whatever the policy says, which the generator cannot change.
+// whatever the policy says, which the generator cannot change;
+// TestEmitPolicyReplayUnattended covers it.
 func TestEmitPolicyReplayNoBlocked(t *testing.T) {
+	t.Parallel()
 	p := compile(t, emittedDoc(t))
 	counts := map[string]int{}
 	for _, r := range hookCorpus(t, "interactive") {
@@ -445,10 +491,36 @@ func TestEmitPolicyReplayNoBlocked(t *testing.T) {
 	t.Logf("decisions %v", counts)
 }
 
+// TestEmitPolicyReplayUnattended: in an unattended session the emitted policy alone gives a
+// recorded blocked only where pkg/policy turned one of its asks into blocked (PR-5), never
+// by a decision of the policy itself, and observe mode enforces none of them.
+func TestEmitPolicyReplayUnattended(t *testing.T) {
+	t.Parallel()
+	p := compile(t, emittedDoc(t))
+	turned := 0
+	for _, r := range hookCorpus(t, "unattended") {
+		rec := policy.Evaluate(policy.Subject{Action: &r.a}, p)
+		if rec.Decision != string(policy.DecisionBlocked) {
+			continue
+		}
+		turned++
+		if rec.UnattendedTransform == nil || !*rec.UnattendedTransform {
+			t.Errorf("%s: blocked by %s, not by the unattended transform", r.name, rec.RuleID)
+		}
+		if rec.Enforced {
+			t.Errorf("%s: blocked is enforced in observe mode", r.name)
+		}
+	}
+	if turned == 0 {
+		t.Error("no ask was turned into blocked: the check proves nothing")
+	}
+}
+
 // TestEmitPolicyReplayNothingEnforced: on top of the built-in layer, in interactive
 // and unattended sessions, no action of the corpus is enforced as blocked: the
 // emitted policy is in observe mode, so built-in rules observe too.
 func TestEmitPolicyReplayNothingEnforced(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(builtinFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -481,5 +553,191 @@ func TestScriptPublishTooling(t *testing.T) {
 	}
 	if string(b) != want {
 		t.Errorf("got %s\nwant %s", b, want)
+	}
+}
+
+type targetCase struct {
+	name string
+	to   report.EmitTarget
+	want error
+}
+
+// TestWriteEmitPolicyScannedUnit: a path inside a scanned unit, also through "..", a
+// relative path or a symbolic link, is refused unless the user named it as such; an empty
+// path and a root or directory that cannot be resolved are refused; a path outside every
+// unit is written.
+func TestWriteEmitPolicyScannedUnit(t *testing.T) {
+	in, _ := fixtureInput(t)
+	base := t.TempDir()
+	unit, other := filepath.Join(base, "unit"), filepath.Join(base, "other")
+	second := filepath.Join(base, "second")
+	for _, d := range []string{filepath.Join(unit, "sub"), other, second} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := []string{second, unit}
+	cases := []targetCase{
+		{"inside", report.EmitTarget{Path: filepath.Join(unit, "sub", "p.yaml"), UnitRoots: roots}, report.ErrEmitInUnit},
+		{"root itself", report.EmitTarget{Path: filepath.Join(unit, "p.yaml"), UnitRoots: roots}, report.ErrEmitInUnit},
+		{"dot-dot back in", report.EmitTarget{Path: filepath.Join(other, "..", "unit", "p.yaml"), UnitRoots: roots}, report.ErrEmitInUnit},
+		{"empty root", report.EmitTarget{Path: filepath.Join(other, "e.yaml"), UnitRoots: []string{""}}, report.ErrEmitInUnit},
+		{"missing root", report.EmitTarget{Path: filepath.Join(other, "m.yaml"), UnitRoots: []string{filepath.Join(base, "gone")}}, report.ErrEmitInUnit},
+		{"missing directory", report.EmitTarget{Path: filepath.Join(other, "gone", "p.yaml"), UnitRoots: roots}, report.ErrEmitInUnit},
+		{"empty path", report.EmitTarget{UnitRoots: roots}, report.ErrEmitInUnit},
+		{"named inside", report.EmitTarget{Path: filepath.Join(unit, "named.yaml"), UnitRoots: roots, NamedInUnit: true}, nil},
+		{"outside", report.EmitTarget{Path: filepath.Join(other, "p.yaml"), UnitRoots: roots}, nil},
+		{"sibling prefix", report.EmitTarget{Path: filepath.Join(base, "unit2.yaml"), UnitRoots: roots}, nil},
+	}
+	if runtime.GOOS != "windows" { // a symbolic link needs a privilege on Windows
+		link := filepath.Join(base, "link")
+		if err := os.Symlink(unit, link); err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, targetCase{
+			"through a link",
+			report.EmitTarget{Path: filepath.Join(link, "p.yaml"), UnitRoots: roots},
+			report.ErrEmitInUnit,
+		})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := report.WriteEmitPolicy(context.Background(), c.to, in)
+			if (c.want == nil) != (err == nil) || !errors.Is(err, c.want) {
+				t.Fatalf("error %v, want %v", err, c.want)
+			}
+			if c.want == nil {
+				return
+			}
+			if !errors.Is(err, report.ErrEmitPolicy) {
+				t.Errorf("error %v does not wrap ErrEmitPolicy", err)
+			}
+			if c.to.Path == "" {
+				return
+			}
+			if strings.Contains(err.Error(), c.to.Path) {
+				t.Error("the error echoes the path")
+			}
+			if _, statErr := os.Stat(c.to.Path); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Error("a refused path was written")
+			}
+		})
+	}
+	t.Run("dot-dot after a link", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			return // a symbolic link needs a privilege on Windows
+		}
+		link := filepath.Join(other, "sublink")
+		if err := os.Symlink(filepath.Join(unit, "sub"), link); err != nil {
+			t.Fatal(err)
+		}
+		// The operating system resolves the link before "..", which leads into the unit.
+		file := link + string(filepath.Separator) + ".." + string(filepath.Separator) + "dots.yaml"
+		if err := report.WriteEmitPolicy(context.Background(), report.EmitTarget{Path: file, UnitRoots: roots}, in); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(unit, "dots.yaml")); !errors.Is(err, fs.ErrNotExist) {
+			t.Error("the policy was written into the unit")
+		}
+		if _, err := os.Stat(filepath.Join(other, "dots.yaml")); err != nil {
+			t.Error("the policy is not at the cleaned path")
+		}
+	})
+	t.Run("relative inside", func(t *testing.T) {
+		t.Chdir(filepath.Join(unit, "sub"))
+		err := report.WriteEmitPolicy(context.Background(), report.EmitTarget{Path: "rel.yaml", UnitRoots: roots}, in)
+		if !errors.Is(err, report.ErrEmitInUnit) {
+			t.Fatalf("error %v, want ErrEmitInUnit", err)
+		}
+	})
+}
+
+// TestEmitPolicyLeftOut: whatever of the inventory the policy cannot hold is counted in a
+// comment beside the place it is missing from, one comment per cause, and is never named.
+func TestEmitPolicyLeftOut(t *testing.T) {
+	t.Parallel()
+	id := func(n int) string { return fmt.Sprintf("sl1:%026d", n) }
+	in := report.EmitPolicyInput{Unit: emitUnit, Version: "0.2.0", ScanDate: "2026-12-07"}
+	for i := range 103 {
+		in.Servers = append(in.Servers, report.MCPServerRecord{Name: fmt.Sprintf("s%03d", i), Client: "cursor", Scope: "project", LaunchID: id(i)})
+	}
+	in.Servers = append(in.Servers,
+		report.MCPServerRecord{Name: "hidden name", Client: "cursor", Scope: "project", LaunchID: id(200)},
+		report.MCPServerRecord{Name: "s000", Client: "cursor", Scope: "user", LaunchID: "hidden-id"})
+	tool := func(name string, readOnly bool) {
+		in.Tools = append(in.Tools, report.IntrospectedTool{
+			Server: "s000", LaunchID: id(0), Name: name, ReadOnlyHint: ptr(readOnly), DestructiveHint: ptr(false),
+		})
+	}
+	for i := range 204 {
+		tool(fmt.Sprintf("t%03d", i), true)
+	}
+	tool("hidden tool", true)
+	tool("hidden writer", false) // at the default anyway: not counted
+	data, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"  # left out, no safe form for the name: 1 server entries\n",
+		"  # left out, a policy holds at most 100 servers: 3 server names\n",
+		"      # other definitions of this name without a usable launch identity: 1\n",
+		"      # read-only tools left at the default, no safe form for the name: 1\n",
+		"      # read-only tools left at the default, an entry holds at most 200 tools: 4\n",
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("want once: %q", want)
+		}
+	}
+	if strings.Contains(text, "hidden") {
+		t.Error("a value without a safe form was copied into the policy")
+	}
+	doc, err := policy.Parse(data, policy.Options{Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, n := len(doc.MCP.Servers), len(doc.MCP.Servers["s000"].Tools); s != 100 || n != 200 {
+		t.Errorf("%d servers and %d tools, want 100 and 200", s, n)
+	}
+}
+
+// TestEmitPolicyDottedServer: a server name with a dot gets its entry with default ask, and
+// pkg/policy resolves a call to it by that default, not by mcp.unlisted. The embedded test
+// shorthand cannot name such a server, so the output says so in a comment.
+func TestEmitPolicyDottedServer(t *testing.T) {
+	in, _ := fixtureInput(t)
+	id := launchOf(t, in.Servers, "tracker", model.ScopeProject)
+	dotted := in.Servers[0]
+	dotted.Name, dotted.LaunchID = "acme.tracker", id
+	in.Servers = append(in.Servers, dotted)
+	data, err := report.EmitPolicy(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `# No embedded test for the default of "acme.tracker"`) {
+		t.Errorf("no note on the untested default:\n%s", data)
+	}
+	doc, err := policy.Parse(data, policy.Options{Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := doc.MCP.Servers["acme.tracker"]; s.Identity != id || s.Default == nil || s.Default.Decision != policy.DecisionAsk {
+		t.Fatalf("entry %+v", s)
+	}
+	p := compile(t, doc)
+	for _, c := range []struct{ identity, used string }{
+		{id, "mcp.acme.tracker.default"},
+		{"", "mcp.unlisted"}, // without the pinned identity: unlisted, still ask
+	} {
+		a := action.Action{Kind: "mcp_call", NativeTool: "mcp__acme.tracker__list", Session: schema.Session{
+			Mode: "interactive", ModeSource: "env_explicit",
+		}, MCP: &schema.ActionMCP{
+			Server: "acme.tracker", Tool: "list", Args: []byte("{}"), ServerIdentity: c.identity, IdentitySource: "client_config",
+		}}
+		rec := policy.Evaluate(policy.Subject{Action: &a}, p)
+		if rec.Decision != string(policy.DecisionAsk) || rec.DefaultUsed != c.used {
+			t.Errorf("identity %q: %s by %s, want ask by %s", c.identity, rec.Decision, rec.DefaultUsed, c.used)
+		}
 	}
 }

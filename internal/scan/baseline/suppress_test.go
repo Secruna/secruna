@@ -287,6 +287,66 @@ func TestSuppressionUnusedAndBroad(t *testing.T) {
 	}
 }
 
+// TestSuppressionBroadPath: a path glob that matches every path narrows
+// nothing, so its entry is as broad as one without a path. A fingerprint
+// still narrows the entry; a unit does not, as for an entry without a path.
+func TestSuppressionBroadPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		entry baseline.Entry
+		want  bool
+	}{
+		{"every rule and path", baseline.Entry{Rule: "*", Path: "**"}, true},
+		{"one rule", baseline.Entry{Rule: "SCN-501", Path: "**"}, true},
+		{"one unit", baseline.Entry{Rule: "*", Path: "**", Unit: "u1"}, true},
+		{"repeated doublestar", baseline.Entry{Rule: "*", Path: "**/**"}, true},
+		{"any file name", baseline.Entry{Rule: "*", Path: "**/*"}, true},
+		{"any first segment", baseline.Entry{Rule: "*", Path: "*/**"}, true},
+		{"any segment between", baseline.Entry{Rule: "*", Path: "**/*/**"}, true},
+		{"three stars", baseline.Entry{Rule: "*", Path: "**/***"}, true},
+		{"one character or more", baseline.Entry{Rule: "*", Path: "**/?*"}, true},
+		{"fingerprint", baseline.Entry{Rule: "*", Path: "**", Fingerprint: fpA}, false},
+		{"top level only", baseline.Entry{Rule: "*", Path: "*"}, false},
+		{"two segments or more", baseline.Entry{Rule: "*", Path: "**/*/*"}, false},
+		{"one-character names", baseline.Entry{Rule: "*", Path: "**/?"}, false},
+		{"two characters or more", baseline.Entry{Rule: "*", Path: "**/??*"}, false},
+		{"one directory", baseline.Entry{Rule: "*", Path: "a/**"}, false},
+		{"one extension", baseline.Entry{Rule: "*", Path: "**/*.json"}, false},
+	}
+
+	paths := []string{"a", "x.json", "a/x.json", "b/c/d.yaml", ".claude/settings.json"}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fs := make([]schema.Finding, 0, len(paths))
+			for _, p := range paths {
+				fs = append(fs, finding("SCN-501", p, fpA, "u1"))
+			}
+
+			tc.entry.Reason, tc.entry.Source, tc.entry.Line = reason, repo, 3
+			out := mustApply(t, fs, []baseline.Entry{tc.entry}, today)
+
+			d, got := diag(out.Diagnostics, "suppression_broad")
+			if got != tc.want {
+				t.Fatalf("diagnostics = %q, want suppression_broad: %v", codes(out.Diagnostics), tc.want)
+			}
+
+			if got && (d.Class != "warning" || d.Path != repo || d.Line != 3) {
+				t.Errorf("diagnostic = %+v, want a warning at %s line 3", d, repo)
+			}
+
+			// The warning changes no match; a broad entry does hide every path.
+			if tc.want && len(out.Suppressed) != len(paths) {
+				t.Errorf("suppressed %d of %d findings", len(out.Suppressed), len(paths))
+			}
+		})
+	}
+}
+
 // TestSuppressionListing is acceptance criterion 4: each suppressed finding
 // is in suppressed with the entry that matched, its reason included, in
 // the JSON of the result.
@@ -409,6 +469,49 @@ func TestSuppressionWholeConfig(t *testing.T) {
 				if strings.Contains(err.Error(), "unrecognised") {
 					t.Fatal("error echoes an unknown input key")
 				}
+			}
+		})
+	}
+}
+
+// TestSuppressionSyntaxErrorLine: a file that is not one YAML document is
+// refused with the line of the fault, 0 when the YAML library names none, and
+// without the library's text, which can quote the file.
+func TestSuppressionSyntaxErrorLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		syntax = "the configuration file is not valid YAML"
+		second = "the configuration file must contain exactly one YAML document"
+	)
+
+	for name, tc := range map[string]struct {
+		data string
+		want baseline.Problem
+	}{
+		"nested value on one line": {head + "  - rule: SCN-501: marker\n", baseline.Problem{Line: 3, Reason: syntax}},
+		"unclosed quote":           {head + "  - rule: \"marker\n", baseline.Problem{Line: 3, Reason: syntax}},
+		"unknown anchor":           {head + "  - *marker\n", baseline.Problem{Line: 0, Reason: syntax}},
+		"empty file":               {"", baseline.Problem{Line: 0, Reason: syntax}},
+		"second document":          {head + "  []\n---\nmarker: 1\n", baseline.Problem{Line: 4, Reason: second}},
+		"broken second document":   {head + "  []\n---\nrule: a: marker\n", baseline.Problem{Line: 5, Reason: syntax}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			entries, err := baseline.Parse([]byte(tc.data), repo)
+
+			var inv *baseline.InvalidError
+			if !errors.As(err, &inv) || entries != nil {
+				t.Fatalf("Parse = %v, %v; want *InvalidError alone", entries, err)
+			}
+
+			if want := []baseline.Problem{tc.want}; !reflect.DeepEqual(inv.Problems, want) {
+				t.Errorf("problems = %+v, want %+v", inv.Problems, want)
+			}
+
+			if strings.Contains(err.Error(), "marker") {
+				t.Errorf("error %q echoes the input", err)
 			}
 		})
 	}

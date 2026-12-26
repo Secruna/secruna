@@ -726,6 +726,66 @@ func TestRunJobFacts(t *testing.T) {
 	}
 }
 
+// TestStepReusableSecretsInherit: the steps of a called local workflow carry
+// the caller's secrets: inherit and reachable secrets, and no more than that
+// when the caller passes named secrets.
+func TestStepReusableSecretsInherit(t *testing.T) {
+	const called = "on: workflow_call\njobs:\n  run:\n    steps:\n      - run: codex exec --yolo\n"
+	for _, tc := range []struct{ name, secrets, inherit, reachable string }{
+		{"inherit", "    secrets: inherit\n", "true", `["*"]`},
+		{"named", "    secrets: {TOKEN: '${{ secrets.DEPLOY }}'}\n", "false", `["DEPLOY"]`},
+		{"none", "", "false", `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := "on: push\njobs:\n  call:\n    uses: ./ci/called.yml\n" + tc.secrets
+			steps := nodesOf(stepNodes(t, workflowPath, wf, map[string]string{"ci/called.yml": called}), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d step nodes, want 1", len(steps))
+			}
+			got := []string{shown(steps[0], "job_secrets_inherit"), shown(steps[0], "job_reachable_secrets")}
+			if d := cmp.Diff([]string{tc.inherit, tc.reachable}, got); d != "" {
+				t.Errorf("inherit, reachable (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepMalformedFacts: a permission level or action input of the wrong
+// type is Unknown on the step, and does not hide the facts beside it.
+func TestStepMalformedFacts(t *testing.T) {
+	const wf = `on: push
+jobs:
+  a:
+    permissions: {contents: {level: read}, issues: write, checks: [read]}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: [claude_args]
+      - uses: openai/codex-action@v1
+        with: {sandbox: {mode: danger-full-access}, codex-args: --yolo}
+`
+	steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+	if len(steps) != 2 {
+		t.Fatalf("got %d step nodes, want 2", len(steps))
+	}
+	perms := field(t, steps[0], "job_permissions_effective")
+	for scope, want := range map[string]string{"contents": "", "checks": "", "issues": "write", "actions": "none"} {
+		v, _ := perms.Get(scope)
+		if got, _ := v.Str(); got != want || v.IsUnknown() != (want == "") {
+			t.Errorf("scope %s = %q (unknown %t), want %q", scope, got, v.IsUnknown(), want)
+		}
+	}
+	if got := shown(steps[0], "with"); got != "unknown" {
+		t.Errorf("with of a list = %s, want unknown", got)
+	}
+	v, _ := field(t, steps[1], "with").Get("codex-args")
+	if got, _ := v.Str(); got != "--yolo" {
+		t.Errorf("codex-args = %s, want --yolo", v)
+	}
+	if v, _ := field(t, steps[1], "with").Get("sandbox"); v.Kind() == model.KindString {
+		t.Errorf("sandbox of a mapping = %s, want no string", v)
+	}
+}
+
 // TestStepCLIForms: an agent CLI is found behind wrappers, package runners
 // and a nested shell, and its marker in a short option cluster or after an
 // option with a value; a word after "--" is no marker.

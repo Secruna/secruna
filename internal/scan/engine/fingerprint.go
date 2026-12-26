@@ -141,7 +141,8 @@ type identity struct {
 
 // canonical returns the JCS object that is hashed. occurrence is 0 for the
 // first finding with this identity in its unit and n for the n-th duplicate,
-// which gets #n appended to its discriminator.
+// which gets #n appended to its discriminator; build skips an n that gives
+// the identity of another finding.
 func (i identity) canonical(occurrence int) ([]byte, error) {
 	d := i.Discriminator
 	if occurrence > 0 {

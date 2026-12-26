@@ -57,6 +57,19 @@ type Rules struct {
 	Custom    *bool  `json:"custom"`
 }
 
+// RuleFiles returns the base copies below .secruna/rules by path: the custom
+// rules of a pull-request scan (scan-engine §4.13). A file that is absent at
+// the base is left out.
+func (b *PRBase) RuleFiles() map[string][]byte {
+	out := map[string][]byte{}
+	for name, data := range b.files {
+		if data != nil && strings.HasPrefix(name, prRulesPath+"/") {
+			out[name] = data
+		}
+	}
+	return out
+}
+
 // Walk holds the repository walk settings; MaxFileBytes 0 is the parser
 // default and MaxDepth 0 the default depth of the walk.
 type Walk struct {

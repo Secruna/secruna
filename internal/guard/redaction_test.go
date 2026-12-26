@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +30,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
 const corpus = "../../test/acceptance/guard/testdata/payloads"
@@ -52,7 +51,7 @@ func redactionClients() []redactionClient {
 var redactionBin = flag.String("guard.bin", "", "test this secruna binary instead of building one") //nolint:gochecknoglobals // test flag
 
 func TestRedactionMarker(t *testing.T) {
-	m := synthetic(t)
+	m := guardtest.Marker(t, "internal/guard/redaction")
 	bin := *redactionBin
 	if bin == "" {
 		bin = build(t, nil)
@@ -69,8 +68,8 @@ func TestRedactionMarker(t *testing.T) {
 			t.Errorf("evidence of a home with no hook run: got %q, want a missing decision and no pending record", got)
 		}
 		planted := filepath.Join(empty.home, "state", "grants", "pending", "d_000000.json")
-		writeAll(t, map[string][]byte{planted: []byte(`{"rule_id":"` + m + `"}`)})
-		if !slices.Contains(redactionLeaks(t, m, empty.home, nil), "file "+planted) {
+		guardtest.WriteFiles(t, map[string][]byte{planted: []byte(`{"rule_id":"` + m + `"}`)})
+		if !slices.Contains(guardtest.Leaks(t, m, empty.home, nil), "file "+planted) {
 			t.Error("the walk of SECRUNA_HOME did not find the marker planted in a pending-decision record")
 		}
 	})
@@ -99,7 +98,7 @@ func markerProblems(t *testing.T, m, bin string, keep func(field string) bool) [
 		outputs[name] = out
 	}
 	problems := slices.Concat(run.problems, observe.problems)
-	for _, l := range append(redactionLeaks(t, m, run.home, outputs), redactionLeaks(t, m, observe.home, nil)...) {
+	for _, l := range append(guardtest.Leaks(t, m, run.home, outputs), guardtest.Leaks(t, m, observe.home, nil)...) {
 		problems = append(problems, "the marker is in the "+l)
 	}
 	if code := exitOf(exec.CommandContext(t.Context(), "grep", "-r", "-i", "-F", "-q", "--", m, run.home)); code != 1 {
@@ -121,7 +120,7 @@ type scratch struct{ file, point, broken string }
 // the result; there the CLI outputs (R7) must fail. A standard-detail record holds no tool
 // input, so with the redactor off the tool-input fields still reach no file and no hook answer.
 func TestRedactionMarkerNegativeControl(t *testing.T) {
-	m := synthetic(t)
+	m := guardtest.Marker(t, "internal/guard/redaction")
 	for _, tc := range []struct {
 		name string
 		off  scratch
@@ -163,15 +162,6 @@ func TestRedactionMarkerNegativeControl(t *testing.T) {
 	}
 }
 
-func synthetic(t *testing.T) string {
-	t.Helper()
-	m, err := ruletest.Synthetic("github_token", "internal/guard/redaction", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
 // build compiles cmd/secruna with the tag testkeys; files (path under the repository root:
 // content) replace their sources through -overlay (the scratch build).
 func build(t *testing.T, files map[string][]byte) string {
@@ -194,7 +184,7 @@ func build(t *testing.T, files map[string][]byte) string {
 			t.Fatal(err)
 		}
 		write[filepath.Join(dir, "overlay.json")] = overlay
-		writeAll(t, write)
+		guardtest.WriteFiles(t, write)
 		args = append(args, "-overlay="+filepath.Join(dir, "overlay.json"))
 	}
 	cmd := exec.CommandContext(t.Context(), "../../tools/go", append(args, "../../cmd/secruna")...)
@@ -202,18 +192,6 @@ func build(t *testing.T, files map[string][]byte) string {
 		t.Fatalf("build: %v: %s", err, out)
 	}
 	return filepath.Join(dir, "secruna")
-}
-
-func writeAll(t *testing.T, files map[string][]byte) {
-	t.Helper()
-	for name, data := range files {
-		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // redactionRun is one enforce-mode Guard home with every client installed, a user home whose
@@ -270,18 +248,11 @@ func newRedactionRun(t *testing.T, m, mode string) *redactionRun {
 	}
 	r := &redactionRun{marker: m, user: filepath.Join(dir, "user"), repo: filepath.Join(dir, "repo"), stubs: filepath.Join(dir, "bin")}
 	r.home = filepath.Join(r.user, ".secruna") // guard status reads only $HOME/.secruna
-	policy, err := os.ReadFile("../../policies/baseline.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(policy, []byte("\nmode: observe\n")) {
-		t.Fatal("policies/baseline.yaml no longer has the line mode: observe")
-	}
 	applied := `{"schema":"secruna.applied/v1","installs":[` +
 		`{"client":"claude-code","scope":"user","mode":"` + mode + `","files":[]},` +
 		`{"client":"codex","scope":"user","mode":"` + mode + `","files":[]}]}`
-	writeAll(t, map[string][]byte{
-		filepath.Join(r.home, "policy.yaml"):              bytes.Replace(policy, []byte("\nmode: observe\n"), []byte("\nmode: "+mode+"\n"), 1),
+	guardtest.WriteFiles(t, map[string][]byte{
+		filepath.Join(r.home, "policy.yaml"):              guardtest.Baseline(t, "../..", mode),
 		filepath.Join(r.home, "state", "applied.json"):    []byte(applied),
 		filepath.Join(r.repo, ".git", "HEAD"):             []byte("ref: refs/heads/main\n"),
 		filepath.Join(r.user, ".claude", "settings.json"): []byte(`{"env":{"API_TOKEN":"` + m + `"},"model":"opus"}` + "\n"),
@@ -293,20 +264,10 @@ func newRedactionRun(t *testing.T, m, mode string) *redactionRun {
 	return r
 }
 
-// env is the environment of every command: base without the CI or Guard variables of the
-// caller, HOME and SECRUNA_HOME of the run, the stand-in claude first on PATH, and
-// SECRUNA_UNATTENDED=1 when unattended.
+// env is the environment of every command: guardtest.Env of the run, the stand-in claude
+// first on PATH, and SECRUNA_UNATTENDED=1 when unattended.
 func (r *redactionRun) env(base []string, unattended bool) []string {
-	path := ""
-	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
-		name, value, _ := strings.Cut(kv, "=")
-		if name == "PATH" {
-			path = value
-		}
-		return slices.Contains([]string{"CI", "GITHUB_ACTIONS", "HOME", "PATH", "CLAUDE_CONFIG_DIR"}, name) ||
-			strings.HasPrefix(name, "SECRUNA_") || strings.HasPrefix(name, "XDG_")
-	})
-	env = append(env, "HOME="+r.user, "SECRUNA_HOME="+r.home, "PATH="+r.stubs+string(os.PathListSeparator)+path)
+	env := guardtest.PathFirst(guardtest.Env(base, r.user, r.home), r.stubs)
 	if unattended {
 		env = append(env, "SECRUNA_UNATTENDED=1")
 	}
@@ -485,55 +446,4 @@ func (r *redactionRun) cli(t *testing.T, bin string, commands [][]string) map[st
 		outputs["secruna "+strings.ReplaceAll(strings.Join(args, " "), m, "<marker>")] = out
 	}
 	return outputs
-}
-
-// redactionLeaks returns, in order, every file under root and every output (name: text) that
-// contains the marker or any eight characters of its random part, in any letter case: the
-// working directory may be written case-folded.
-func redactionLeaks(t *testing.T, m, root string, outputs map[string]string) []string {
-	t.Helper()
-	m = strings.ToLower(m)
-	needles := []string{m}
-	random := strings.TrimPrefix(m, "ghp_")
-	for i := 0; i+8 <= len(random); i++ {
-		needles = append(needles, random[i:i+8])
-	}
-	contains := func(s string) bool {
-		s = strings.ToLower(s)
-		return slices.ContainsFunc(needles, func(n string) bool { return strings.Contains(s, n) })
-	}
-	var found []string
-	r, err := os.OpenRoot(root) // reads stay under root, whatever links the run created
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = r.Close() }()
-	fsys := r.FS()
-	err = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return err
-		}
-		raw, err := fs.ReadFile(fsys, path)
-		if err != nil {
-			return err
-		}
-		if contains(string(raw)) || contains(path) {
-			found = append(found, "file "+filepath.Join(root, path))
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := make([]string, 0, len(outputs))
-	for name := range outputs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if contains(outputs[name]) {
-			found = append(found, "output of "+name)
-		}
-	}
-	return found
 }

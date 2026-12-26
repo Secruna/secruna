@@ -13,8 +13,9 @@
 // Redact(keyName + "=" + value), which replaces every span of
 // Detect(value, keyName), or replaces the whole value (TestKeyedRedaction,
 // FuzzDetectRedact). Detect returns the pattern family and the byte span of each secret, never
-// the value. When the table does not compile, Detect reports the whole value
-// and Redact replaces the whole text.
+// the value. Patterns of the redact profile are replaced but never reported.
+// When the table does not compile, Detect reports the whole value and Redact
+// replaces the whole text.
 //
 // A Set (Default, NewSet) adds the custom patterns, switches and fingerprint
 // allow-list of guard-classification §8.5; Set.Detect, Set.Redact,

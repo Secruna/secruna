@@ -2,6 +2,7 @@
   {
     "rule_id": "SCN-602",
     "severity": "critical",
+    "confidence": "high",
     "scope": "project",
     "location": {
       "path": ".github/workflows/after-ci.yml",
@@ -9,9 +10,11 @@
       "key": "/jobs/fix/steps/1"
     },
     "evidence": {
+      "workflow": ".github/workflows/after-ci.yml",
       "job": "fix",
       "trigger": "workflow_run",
       "checkout_kind": "actions_checkout",
+      "checkout_path": null,
       "checkout_refuses_fork": false
     }
   }

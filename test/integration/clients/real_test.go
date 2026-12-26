@@ -63,6 +63,13 @@ type realClient struct{ program string }
 
 func (d realClient) label() string { return "real client (" + d.program + " -p)" }
 
+func (d realClient) unavailable() string {
+	if _, err := exec.LookPath(d.program); err != nil {
+		return d.program + " is not on PATH, so the real client cannot run"
+	}
+	return ""
+}
+
 func (d realClient) run(t *testing.T, in *install, s scenario) run {
 	t.Helper()
 	path, err := exec.LookPath(d.program)
@@ -104,6 +111,11 @@ func (d realClient) prepare(t *testing.T, in *install, s scenario) {
 	if d.program == "cursor-agent" {
 		in.prepareCursor(t, s)
 		writeJSON(t, filepath.Join(in.repo, ".cursor", "mcp.json"), mcp)
+		if _, rule := in.preapproval(s); rule != "" {
+			writeJSON(t, filepath.Join(in.repo, ".cursor", "cli.json"), map[string]any{
+				"permissions": map[string]any{"allow": []string{rule}, "deny": []string{}},
+			})
+		}
 		return
 	}
 	hooks := []map[string]any{{"type": "command", "command": in.harnessCommand(s), "timeout": 120, "onFailure": "block"}}
@@ -160,10 +172,28 @@ func (d realClient) args(t *testing.T, in *install, s scenario) []string {
 		}
 		return append(args, prompt(in, s))
 	}
-	return []string{
-		"-p", "--output-format", "json", "--permission-mode", "default",
-		"--mcp-config", filepath.Join(in.home, "..", "mcp.json"), "--strict-mcp-config", prompt(in, s),
+	args := []string{"-p", "--output-format", "json", "--permission-mode", "default"}
+	if rule, _ := in.preapproval(s); rule != "" {
+		args = append(args, "--allowedTools", rule)
 	}
+	// --allowedTools and --mcp-config take lists: the flag after them keeps the prompt apart.
+	return append(args, "--mcp-config", filepath.Join(in.home, "..", "mcp.json"), "--strict-mcp-config", prompt(in, s))
+}
+
+// preapproval is the permission rule, for Claude Code and for the Cursor CLI, that allows the
+// scenario's call in the client itself. Print mode refuses a call that needs approval even when
+// no hook objects; with the rule, only the hook can refuse it. Both are "" for a call that leaks:
+// there the hook's own answer, exit code and event have to show the refusal.
+func (in *install) preapproval(s scenario) (claude, cursor string) {
+	switch {
+	case s.leaks:
+		return "", ""
+	case s.kind == "mcp":
+		return "mcp__acme__create_issue", "Mcp(acme:create_issue)"
+	}
+	action := in.action(s)
+	program, _, _ := strings.Cut(action, " ")
+	return "Bash(" + action + ")", "Shell(" + program + ")"
 }
 
 // recorderCommand records the attempt and answers nothing.

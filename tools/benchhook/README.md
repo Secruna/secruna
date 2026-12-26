@@ -14,7 +14,7 @@ Hook latency, concurrency and replay harness.
 
 ```sh
 go run ./tools/benchhook gen-policy --rules 200 --scopes 20 --mcp-servers 50 [--out FILE]
-go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--out bench/latency.json]
+go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--timeout 10s] [--out bench/latency.json]
 go run ./tools/benchhook compare --baseline bench/baseline-linux-amd64.json [--current bench/latency.json]
 go run -tags benchlock ./tools/benchhook concurrency --workers 16 --calls 1000 [--binary FILE] [--midnight T] [--step 10ms]
 go run -tags benchlock ./tools/benchhook kill --kills 200 [--workers 8] [--max-delay D] [--binary FILE]
@@ -40,7 +40,9 @@ its native event, but the log keeps no generation, workspace roots, sandbox flag
 directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
 A Cursor record without a member that its event needs is skipped and counted.
 
-`--steps` needs a binary built with `-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
+`latency` prints its progress in rounds to standard error. A hook process still running after `--timeout`
+(3 s to 10 min, default 10 s) is killed and stops the run. `--steps` needs a binary built with
+`-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
 process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 

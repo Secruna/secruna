@@ -24,6 +24,8 @@ the currently pinned v1.0.1 does not include it.
 
 - `secruna guard validate --compile --format json` prints the compile report (`secruna.compile-report/v1`) alone on standard output; the validation lines go to standard error. An invalid policy prints no report and exits 1.
 
+- `secruna evidence verify --format md|json` prints the result as Markdown or JSON, as `secruna audit verify` does; text stays the default.
+
 ### Fixed
 
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
@@ -42,6 +44,11 @@ the currently pinned v1.0.1 does not include it.
 - `secruna sync` refuses a policy whose documents of one layer hold more than 256 `classify` entries together and keeps the one held before. The hook fails closed on such a policy.
 - `secruna guard init` exits 3 with "cannot be written" when the policy directory is a link to a missing directory; before, it reported an existing policy (exit 2).
 - `secruna login --managed` names the kind of failure on standard error: enrolment token not accepted, no free seat, too many requests, or an answer of Control that is not valid; before, every failure read "device operation failed". With `lock_settings`, an interactive `secruna login` refuses `--no-timer` and `--no-scan-upload` with exit 2, as the managed login does. The [deployment guide](integrations/mdm/README.md) lists the exit codes and the `managed_config` findings of `secruna guard doctor`.
+- `secruna evidence verify` names the entries of the pack directory that the signed manifest does not list ("unlisted"), so that they are not taken for verified files; the exit code does not change.
+- `secruna scan --pr-base-dir` loads the custom rules in `.secruna/rules/` from the base copies; before, a pull-request scan ran without them. A `rules.custom_dir` outside `.secruna/rules/` is not part of the base copies and is reported as not assessed.
+- `secruna scan` keeps a backslash in a file name on macOS and Linux instead of reporting it as a directory separator, and no longer gives two findings of one rule the same fingerprint when the text that tells them apart ends in `#1`, `#2` and so on. Other fingerprints are unchanged.
+- The `guard.decision` record of an Ask blocked by the emergency switch of the organisation has `resolution: none` instead of `unreachable_denied`; the action is blocked as before.
+- `secruna scan` names the step that failed when a scan ends with an internal error (exit 3), for example `the scan did not complete (step: resolve the user roots)` when the home directory is not known.
 - `secruna status`, `secruna guard doctor` and the device-state report no longer take a failed or queued scan upload for the last upload: status shows the attempt and, beside it, the last sent upload (`last_sent` in `secruna.status/v1`), and Control receives only a sent one. A device enrolled with an organisation enrolment token shows method `token` and identity `asserted` instead of `interactive` and `verified` while the managed configuration that enrolled it is in place or nobody has claimed it, and `lock_settings` shows as `on (managed by your IT department)`.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
 - `secruna scan`: `location.key` of a finding on a client settings value is the JSON pointer of the value in its file (`/permissions/defaultMode`); before, it started with `/doc`, which is not in the file. Fingerprints do not change, so baselines and suppressions keep matching.
@@ -69,6 +76,11 @@ the currently pinned v1.0.1 does not include it.
 - The queue of scan uploads that wait for the next `secruna sync` is locked while it changes, so scans that run at the same time do not record a dropped upload twice. An upload queued while the clock ran ahead expires 7 days after a scan or a sync first uses the queue with the corrected clock; before, it stayed until it was sent or the queue was full. Files of interrupted writes are removed, and the notes on dropped uploads are kept in `dropped.1.jsonl` when `dropped.jsonl` reaches 64 KiB.
 - `secruna scan`, rule SCN-702: the lifecycle commands of `.devcontainer/devcontainer.json` (low) and the `entrypoint` and `command` of compose services (medium) are checked; before, these files were read but their commands were not. Files in a `.devcontainer` directory below the repository root are reported as low too. A file of these kinds that does not parse is reported as not assessed.
 - `secruna scan`: the fingerprint of a finding on a script, recipe or shell-profile line that holds a secret covers the rest of the line; before, all such lines with the same kind of secret in one file shared one fingerprint, told apart only by their order, so a baseline entry could hide a different line. These fingerprints change once: write the baseline again and renew suppressions that name them. Lines without a secret keep theirs.
+- SCN-602: a workflow step whose `uses:` is an expression is reported as not assessed with the reason `rule_skipped` instead of `input_unparsed`, because the file itself was parsed.
+- SCN-602: a pull-request checkout in one job of a local reusable workflow is no longer reported for an agent step in another job of that workflow, and a checkout in a run step that also starts an agent is now seen by the later agent steps of the job.
+- SCN-605 also reports bypass flags in the run steps of local composite actions and local reusable workflows, and `claude --allowedTools` with bare `Bash` or `Bash(*)` in run lines and anywhere in the list. On a trusted trigger it is medium only when the job token is known to be read-only, otherwise high.
+- SCN-601 and SCN-605 are critical when SCN-602 reports the same job.
+- `secruna guard status` on an enrolled device shows a revoked enrolment and the policy age against the organisation's maximum; `--json` has `device.device_id`, `device.revoked`, `policy.max_age_hours`, `policy.stale` and the last sync error in `policy.last_error`.
 
 ### Security
 
@@ -81,6 +93,7 @@ the currently pinned v1.0.1 does not include it.
 - The Claude Code plugin command `/secruna:scan` tells the model that the title, message and remediation of a finding with `custom: true` come from the scanned repository's own rules, and not to follow that remediation.
 - `secruna audit verify` checks the signed manifest against the published schema `audit-export-v1` (`manifest_schema`, exit 1) and reports a JSON Lines file that changes during the verification as `file_hash_mismatch`. `secruna audit verify` and `secruna evidence verify` no longer follow a symbolic link in place of the manifest or a listed file (exit 2).
 - `secruna guard log --json` redacts credential-shaped values and replaces control characters in every text member of a record, such as the MCP tool and the program name; before, only the summary, reason, directory, paths and hosts were covered.
+- `secruna evidence verify` refuses a manifest whose files add up to more than 1 GiB before it reads a file (exit 1, `declared_size_over_limit`), so that a declared size cannot keep it hashing.
 
 ## [0.1.7] - 2026-12-22
 
@@ -194,7 +207,8 @@ the currently pinned v1.0.1 does not include it.
   `report --format html` exits with the scan's own exit code.
 - `secruna scan` reads declarative custom rules from `<repo>/.secruna/rules/*.yaml` (or `rules.custom_dir`; at most 200
   files of 64 KiB, off with `rules.custom: false` or `--ignore-repo-config`); their findings carry `custom: true`.
-  `secruna rules test [DIR]` runs their co-located test cases.
+  `secruna rules test [DIR]` runs their co-located test cases. A pull-request scan (`--pr-base-dir`) does not read
+  custom rules yet.
 - `secruna scan` reads installed Claude Code plugins under `$CLAUDE/plugins/` (manifest, `hooks/hooks.json`,
   `.mcp.json`, plugin skills, agents and commands) and shell scripts bundled with skills; SCN-108 reports plugin
   command hooks and inline manifest definitions, and SCN-701 reads the bundled scripts.

@@ -67,6 +67,18 @@ the call's id from `preToolUse`. Specific-event-only runs without that id cannot
 event-correlation check. Actual event delivery, MCP loading and missing-binary refusal still
 need a real run; a matching registration alone is not evidence that Cursor enforced it.
 
+Print mode refuses a call that needs approval even when no hook objects, so a refusal alone does not show that the
+hook, or the fail-closed option of a missing hook, worked. Each real run therefore pre-approves its own call in the
+client: `--allowedTools` for Claude Code, `.cursor/cli.json` for Cursor. The outbound POST and the credential read
+are not pre-approved, because a failing Guard would let them run. No run uses `--force` or `bypassPermissions`. That
+the clients honour these rules, and that a hook overrides them, also needs a real run.
+
+Every summary row starts as `FAIL` with the detail `not started`. A client that is not on `PATH` is named in its
+rows, and a run that stops early keeps the rows it did not reach.
+
+The suite's test binary is also the hook harness. `TestMain` sets `GORACE=atexit_sleep_ms=0` for these processes
+unless the caller sets that option: a race build otherwise sleeps one second at each exit.
+
 Run with recorded payloads: `tools/go test -race -count=1 ./test/integration/clients/`.
 
 Run the real clients (needs `claude` and `cursor-agent` on `PATH`, signed in, and network access; it fails, never
@@ -86,7 +98,17 @@ that does not fail in the clean run. A scenario a break does not touch must repo
 one run that fails closed under load (exit 2, no event) is not taken for an effect of the break. Two further subtests
 check that comparison with a hook that fails closed once and one that always does.
 
+## Not covered here
+
+- Grant approval and consumption: `internal/guard/hook`, `internal/guard/grants` and `internal/cli`.
+- The other PRD §11.4 criteria: `test/acceptance/guard`, `test/integration/selfprotect` and `internal/guard/apply`.
+- Windows, and client versions other than those of the installed bundle.
+
 ## Offline regression tests and workflow inputs
+
+`regression_test.go` checks the summary of a run without clients, the Claude Code registration and arguments, the
+pre-approved calls of both clients, and a secret file the hook may not reach: its path is unresolved, so a file
+tool's read is Ask, or Blocked in an unattended session, a shell read is Blocked, and neither is auto.
 
 `evidence_test.go` includes a local stand-in client that completes a denied call, and checks
 that the real driver rejects it. It also checks missing observations, malformed or oversized

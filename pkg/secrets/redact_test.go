@@ -158,8 +158,10 @@ func TestRedactCommitIDUnchanged(t *testing.T) {
 		"commit " + j("0123456789abcdef0123", "456789abcdef01234567"),
 		"commit " + j("0123456789abcdef0123", "456789abcdef01234567") + "\nAuthor: Alice <alice@example.com>",
 	} {
-		if got := Default().Redact(in, FormDisplay); got != in {
-			t.Errorf("Redact changed a commit id: %q", got)
+		for _, form := range []Form{FormLog, FormDisplay} {
+			if got := Default().Redact(in, form); got != in {
+				t.Errorf("form %d: Redact changed a commit id: %q", form, got)
+			}
 		}
 	}
 }

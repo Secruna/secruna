@@ -44,6 +44,7 @@ const (
 	maxLogFiles   = 400      // daily files status reads (more than the longest retention)
 	maxLogFile    = 64 << 20 // bytes of one daily file status reads
 	maxLogLine    = 1 << 20
+	maxLastError  = 500 // characters of policy.last_error in the status schema
 	untestedGap   = "untested_version"
 	trustGap      = "trust_pending"
 	hooksDisabled = "hooks_disabled"
@@ -58,25 +59,23 @@ func isDigest(s string) bool {
 	return ok && len(hex) == 64 && strings.Trim(hex, "0123456789abcdef") == ""
 }
 
-// Status is secruna.guard-status/v1, the output of secruna guard status --json (§13.1). The
-// members of an enrolled device stay absent until Control (part CBB).
+// Status is secruna.guard-status/v1, the output of secruna guard status --json (§13.1).
 type Status struct {
-	Schema         string       `json:"schema"`
-	GeneratedAt    string       `json:"generated_at"`
-	SecrunaVersion string       `json:"secruna_version"`
-	Policy         PolicyStatus `json:"policy"`
-	Device         struct {
-		Enrolled bool `json:"enrolled"`
-	} `json:"device"`
-	Binary     BinaryStatus    `json:"binary"`
-	Clients    []ClientStatus  `json:"clients"`
-	Exceptions ExceptionCounts `json:"exceptions"`
-	Pause      *PauseStatus    `json:"pause"`
-	Tamper     TamperStatus    `json:"tamper"`
-	Log        LogStatus       `json:"log"`
+	Schema         string          `json:"schema"`
+	GeneratedAt    string          `json:"generated_at"`
+	SecrunaVersion string          `json:"secruna_version"`
+	Policy         PolicyStatus    `json:"policy"`
+	Device         DeviceStatus    `json:"device"`
+	Binary         BinaryStatus    `json:"binary"`
+	Clients        []ClientStatus  `json:"clients"`
+	Exceptions     ExceptionCounts `json:"exceptions"`
+	Pause          *PauseStatus    `json:"pause"`
+	Tamper         TamperStatus    `json:"tamper"`
+	Log            LogStatus       `json:"log"`
 
 	now                         time.Time
 	unassessed                  bool // an input could not be read: never exit 0
+	revocationUnknown           bool // the enrolment record of an enrolled device could not be read
 	logUnread                   bool // the log line may miss records or failures; also unassessed
 	exceptionsKnown, pauseKnown bool
 	trust                       *TrustStatus // text form only; nil is not assessed
@@ -103,6 +102,13 @@ func (t *TrustStatus) entries() []TrustedRepo {
 	return t.Entries
 }
 
+// DeviceStatus is the device member. Revoked is nil when the enrolment record cannot be read.
+type DeviceStatus struct {
+	Enrolled bool   `json:"enrolled"`
+	DeviceID string `json:"device_id,omitempty"`
+	Revoked  *bool  `json:"revoked,omitempty"`
+}
+
 // PolicyStatus is the policy member: the effective policy and the state of each layer.
 type PolicyStatus struct {
 	Name       string `json:"name"`
@@ -111,12 +117,19 @@ type PolicyStatus struct {
 	Source     string `json:"source"`
 	// BundleVersion, BundleFetchedAt and MembershipValidUntil describe the held Control bundle (§14.5);
 	// absent for a local policy.
-	BundleVersion        *int64        `json:"bundle_version,omitempty"`
-	BundleFetchedAt      *string       `json:"bundle_fetched_at,omitempty"`
-	MembershipValidUntil *string       `json:"membership_valid_until,omitempty"`
-	Layers               []LayerStatus `json:"layers"`
-	LastError            *string       `json:"last_error"`
-	// SyncError is the last_error of the last secruna sync; shown in the text form only.
+	BundleVersion        *int64  `json:"bundle_version,omitempty"`
+	BundleFetchedAt      *string `json:"bundle_fetched_at,omitempty"`
+	MembershipValidUntil *string `json:"membership_valid_until,omitempty"`
+	// MaxAgeHours is policy.max_age_hours of the held membership, absent without a limit; Stale is nil when it is
+	// not assessed (§14.5).
+	MaxAgeHours *int          `json:"max_age_hours,omitempty"`
+	Stale       *bool         `json:"stale,omitempty"`
+	Layers      []LayerStatus `json:"layers"`
+	LastError   *string       `json:"last_error"`
+	// Age is the time since the last successful membership fetch, nil when unknown; shown in the text form only.
+	Age *time.Duration `json:"-"`
+	// SyncError is the last_error of the last secruna sync. The JSON form has it as last_error while the policy
+	// itself is assessed; it does not make status fail.
 	SyncError string `json:"-"`
 	// HookEnforced reports that the hook decides by the held Control bundle; while false the text form says
 	// that the bundle is held but not enforced.
@@ -218,6 +231,8 @@ type StatusOptions struct {
 	// Enrolled reports that the device is enrolled with Control (control/device.json is present), whether or
 	// not it holds a readable bundle.
 	Enrolled bool
+	// Device returns the id and revocation of an enrolled device; a nil Revoked is not assessed and exits 1.
+	Device func(ctx context.Context) DeviceStatus
 }
 
 // statusManifest is the part of secruna.applied/v1 that status reads.
@@ -244,6 +259,11 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 	now := o.Now().UTC()
 	s := Status{Schema: statusSchema, GeneratedAt: now.Format(stampLayout), SecrunaVersion: cmp.Or(o.Version, "0.0.0-dev"), now: now}
 	s.Policy = policyOf(ctx, o)
+	if o.Enrolled && o.Device != nil {
+		s.Device = o.Device(ctx)
+		s.revocationUnknown = s.Device.Revoked == nil
+		s.unassessed = s.revocationUnknown
+	}
 	s.Device.Enrolled = o.Enrolled
 	findings, tamperErr := []TamperFinding(nil), errors.New("not assessed")
 	if o.Tamper != nil {
@@ -338,15 +358,17 @@ func policyOf(ctx context.Context, o StatusOptions) PolicyStatus {
 		return unknown("the policy was not assessed")
 	}
 	p := o.Policy(ctx)
+	// The sync state does not depend on the policy being readable.
+	notAssessed := func(msg string) PolicyStatus {
+		u := unknown(msg)
+		u.SyncError, u.MaxAgeHours, u.Stale, u.Age = p.SyncError, p.MaxAgeHours, p.Stale, p.Age
+		return u
+	}
 	switch {
 	case p.LastError != nil:
-		u := unknown(*p.LastError)
-		u.SyncError = p.SyncError
-		return u
+		return notAssessed(*p.LastError)
 	case !isDigest(p.PolicyHash) || (p.Mode != "observe" && p.Mode != "enforce") || (p.Source != "local" && p.Source != "control"):
-		u := unknown("the policy state is not readable")
-		u.SyncError = p.SyncError
-		return u
+		return notAssessed("the policy state is not readable")
 	}
 	if p.Layers == nil {
 		p.Layers = []LayerStatus{}
@@ -586,6 +608,11 @@ func (s Status) Failed() bool {
 
 // JSON is the --json form, indented.
 func (s Status) JSON() ([]byte, error) {
+	if s.Policy.LastError == nil && s.Policy.SyncError != "" {
+		msg := []rune(s.Policy.SyncError)
+		short := string(msg[:min(len(msg), maxLastError)])
+		s.Policy.LastError = &short
+	}
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("doctor: status: %w", err)
@@ -629,10 +656,17 @@ func RenderStatus(s Status) string {
 			map[bool]string{true: " (" + l.State + ")"}[l.State == "invalid" || l.State == "expired"])
 	}
 	line("layers", "%s", cmp.Or(strings.Join(layers, "   "), "—"))
+	enrolled := "enrolled"
+	switch {
+	case s.revocationUnknown:
+		enrolled = "enrolled (revocation not assessed)"
+	case s.Device.Revoked != nil && *s.Device.Revoked:
+		enrolled = "enrolment revoked — run secruna logout, then secruna login"
+	}
 	held := p.Source == "control" && p.LastError == nil && p.BundleVersion != nil
 	switch {
 	case held:
-		line("device", "enrolled")
+		line("device", "%s", enrolled)
 		fetched, until := "fetched —", "—"
 		if p.BundleFetchedAt != nil {
 			if t, err := time.Parse(time.RFC3339Nano, *p.BundleFetchedAt); err == nil {
@@ -648,10 +682,19 @@ func RenderStatus(s Status) string {
 		}
 	case s.Device.Enrolled:
 		// Enrolled, but no bundle that verifies and compiles: say so rather than "not enrolled".
-		line("device", "enrolled")
+		line("device", "%s", enrolled)
 		line("control", "no verified bundle held")
 	default:
 		line("device", "not enrolled")
+	}
+	switch {
+	case p.Stale == nil:
+	case *p.Stale && (p.Age == nil || p.MaxAgeHours == nil):
+		line("", "policy age not assessed: treated as over the maximum age")
+	case *p.Stale:
+		line("", "policy age %d h exceeds the maximum of %d h", int(p.Age.Hours()), *p.MaxAgeHours)
+	case p.Age != nil && p.MaxAgeHours != nil:
+		line("", "policy age %d h, maximum %d h", int(p.Age.Hours()), *p.MaxAgeHours)
 	}
 	if (held || s.Device.Enrolled) && p.SyncError != "" {
 		line("", "last sync error: %s", clean(p.SyncError))

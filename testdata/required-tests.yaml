@@ -124,6 +124,12 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseVerifiesExactTagIdentity
     requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseStepsReachTheirHosts
+    requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseChecklistNamesTheJobsOfTheRelease
+    requirements: [SEC-129, NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
     test: TestCheckOfTheSigningTree
     requirements: [SEC-129]
@@ -241,11 +247,20 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCoreGate
     requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersHaveFuzzTargets
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestExportedParsersControl
+    requirements: [SEC-4]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestPatternCaps
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/pkg/policy
     test: TestOverCapValuesAreUnknown
+    requirements: [SEC-5]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestNoBacktrackingRegexpIsLinked
     requirements: [SEC-5]
   - package: github.com/secruna/secruna/tools/repo-checks/cryptolint
     test: TestLintRejectsNegativeControls
@@ -273,6 +288,9 @@ tests:
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyRefusesFixtureTestKey
+    requirements: [SEC-7]
+  - package: github.com/secruna/secruna/tools/repo-checks
+    test: TestSnapshotScansEveryReleaseBinary
     requirements: [SEC-7]
   - package: github.com/secruna/secruna/pkg/schema
     test: TestUnknownMember
@@ -680,6 +698,9 @@ tests:
     test: TestLoadCustomFileLimit
     requirements: [FR-2.13, SEC-4]
   - package: github.com/secruna/secruna/internal/scan/rules
+    test: TestLoadCustomCopies
+    requirements: [FR-2.13, SEC-4]
+  - package: github.com/secruna/secruna/internal/scan/rules
     test: TestScopeCustom
     requirements: [FR-2.13]
   - package: github.com/secruna/secruna/internal/cli
@@ -700,6 +721,12 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCustomRulesInvalid
     requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanCustomRulesPerRepository
+    requirements: [FR-2.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanPRBaseCustomRules
+    requirements: [FR-2.13, SEC-16]
   - package: github.com/secruna/secruna/internal/cli
     test: TestRulesTestCommand
     requirements: [FR-2.13]
@@ -776,8 +803,26 @@ tests:
     test: TestEvidenceVerifyBinaryProxy
     requirements: [FR-6.10, SEC-98]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyOutputFormats
+    requirements: [FR-6.10, NFR-0.13]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyUnlistedFiles
+    requirements: [FR-6.10]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyDeclaredSize
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyHostileInputs
+    requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestWrapperSelfScan
+    requirements: [FR-2.18, FR-2.20, NFR-1.2]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestPrecisionReviewList
+    requirements: [FR-2.18, FR-2.20]
   - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
     test: TestPolicyLanguageIsFrozen
     requirements: [FR-3.3, NFR-0.10]

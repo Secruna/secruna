@@ -1,0 +1,9 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+pipelines:
+  default:
+    - step:
+        name: AI review
+        image: $AGENT_IMAGE
+        script:
+          - claude -p "Review the change"

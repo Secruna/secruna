@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-601
-version: 1
+version: 2
 title: Agent runs on an untrusted trigger with secrets or a write token
 target: gha
 priority: must
@@ -16,9 +16,9 @@ severity:
       severity: high
       note: "An access gate limits who can trigger the agent."
   combined_with:
+    - { rule: SCN-602, within: job, severity: critical }
     - { rule: SCN-603, within: job, severity: critical }
     - { rule: SCN-605, within: job, severity: critical }
-    # combined_with SCN-602 is to be restored later.
 description:
   checks: "Privileged untrusted triggers with an agent and write or unknown permissions, reachable secrets, or OIDC write access."
   rationale: "The agent can read attacker-controlled content while holding job credentials, regardless of its initial prompt."
@@ -50,3 +50,4 @@ tests:
   - { case: tn-2-read, kind: true_negative, description: "Read-only permissions without secrets" }
   - { case: tn-3-no-agent, kind: true_negative, description: "No agent step" }
   - { case: tp-6-widened, kind: true_positive, description: "Widened access is critical; the issue-labelling job stays medium" }
+  - { case: tp-7-checkout, kind: true_positive, description: "Untrusted checkout in the same job is critical" }

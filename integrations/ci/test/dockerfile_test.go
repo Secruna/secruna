@@ -14,9 +14,8 @@ import (
 )
 
 // officialBase is a Docker Hub official library image (no namespace, no registry
-// host) with a tag, referenced by a SHA-256 digest. UNPINNED is the only accepted
-// stand-in for a digest that has not been resolved yet; `make snapshot` refuses it.
-var officialBase = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*:[a-z0-9][a-z0-9._-]*@sha256:(?:[0-9a-f]{64}|UNPINNED)$`)
+// host) with a tag, referenced by a SHA-256 digest.
+var officialBase = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*:[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}$`)
 
 type instruction struct {
 	keyword string
@@ -42,6 +41,27 @@ func readInstructions(t *testing.T, path string) []instruction {
 		out = append(out, instruction{keyword: strings.ToUpper(keyword), args: strings.TrimSpace(args)})
 	}
 	return out
+}
+
+// A base without a resolved digest is refused by the unit tests too, not only by `make snapshot`.
+func TestOfficialBaseNeedsAResolvedDigest(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for _, tc := range []struct {
+		ref string
+		ok  bool
+	}{
+		{"debian:trixie@sha256:" + digest, true},
+		{"debian:trixie@sha256:UNPINNED", false},
+		{"debian:trixie@sha256:" + digest[1:], false},
+		{"debian:trixie", false},
+		{"debian@sha256:" + digest, false},
+		{"acme/debian:trixie@sha256:" + digest, false},
+		{"registry.example.com/debian:trixie@sha256:" + digest, false},
+	} {
+		if officialBase.MatchString(tc.ref) != tc.ok {
+			t.Errorf("%s: accepted = %v, want %v", tc.ref, !tc.ok, tc.ok)
+		}
+	}
 }
 
 // TestCIImageDockerfile checks the CI image definition without building it: one

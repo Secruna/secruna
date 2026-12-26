@@ -4,6 +4,7 @@
 package report_test
 
 import (
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -15,11 +16,15 @@ import (
 	"github.com/secruna/secruna/pkg/policy"
 )
 
-// emitChecks is the number of random inventories of the property; check i draws from a
-// generator seeded with i, so a failure names the check that reproduces it. Each check
-// runs the whole validation with its embedded tests, so the number is kept small enough
-// for the -race run of the package.
-const emitChecks = 50
+// minEmitChecks is the default and the least number of random inventories of the property.
+// Each check runs the whole validation with its embedded tests, so the number is kept small
+// enough for the -race run of the package.
+const minEmitChecks = 50
+
+// emitChecks raises that number for a longer local run, for example with the arguments
+// -run TestEmitPolicyProperty -emitpolicy.checks 1000. Check i draws from a generator seeded
+// with i, so a failure names the check that reproduces it.
+var emitChecks = flag.Int("emitpolicy.checks", minEmitChecks, "random inventories of TestEmitPolicyProperty") //nolint:gochecknoglobals // test flag
 
 // yamlStrings matches double-quoted scalars and comments, so that what is left after
 // removing them are the keys and keywords the generator writes itself.
@@ -96,6 +101,10 @@ func randomInventory(r *rand.Rand) report.EmitPolicyInput {
 // TestEmitPolicyProperty is criterion 2: for random inventories the emitted policy
 // never holds a blocked decision and always validates (with the built-in layer).
 func TestEmitPolicyProperty(t *testing.T) {
+	t.Parallel()
+	if *emitChecks < minEmitChecks {
+		t.Fatalf("-emitpolicy.checks %d, want at least %d", *emitChecks, minEmitChecks)
+	}
 	raw, err := os.ReadFile(builtinFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +114,7 @@ func TestEmitPolicyProperty(t *testing.T) {
 		t.Fatal(err)
 	}
 	servers, rules := 0, 0
-	for i := range emitChecks {
+	for i := range *emitChecks {
 		r := rand.New(rand.NewPCG(uint64(i), 0x5eed)) //nolint:gosec // G404: deterministic test input, not a secret
 		in := randomInventory(r)
 		out, err := report.EmitPolicy(in)

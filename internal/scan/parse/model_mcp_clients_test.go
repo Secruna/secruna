@@ -612,9 +612,9 @@ func TestModelMCPReferenceDefault(t *testing.T) {
 	}
 }
 
-// addMCPSeeds adds the client fixtures and two malformed files to the corpus
+// addMCPClientSeeds adds the client fixtures and two malformed files to the corpus
 // of FuzzModelHooks, which also runs checkMCPProducers.
-func addMCPSeeds(f *testing.F) {
+func addMCPClientSeeds(f *testing.F) {
 	f.Helper()
 	for _, c := range mcpClientCases() {
 		for _, cf := range c.files {

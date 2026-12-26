@@ -282,11 +282,15 @@ func lineAgent(text string, clis []agentCLI) (agent, detail string) {
 	if err != nil {
 		detail = detailGitLabLine
 	}
-	for _, seg := range facts.Segments {
+	for i, seg := range facts.Segments {
 		if a := agentOf(append([]string{seg.Program}, seg.Args...), clis); a != "" {
 			return a, ""
 		}
-		if callsScript(seg) {
+		// The commands of a shell body that was read follow their segment, one
+		// level deeper. A body with an expansion has none; its text alone
+		// (InlineCode) does not show that it was read.
+		bodyRead := i+1 < len(facts.Segments) && facts.Segments[i+1].Depth > seg.Depth
+		if callsScript(seg, bodyRead) {
 			detail = detailGitLabScript
 		}
 	}
@@ -300,13 +304,13 @@ func lineAgent(text string, clis []agentCLI) (agent, detail string) {
 
 // callsScript reports whether a command runs code that is not in the line:
 // a program named by an expansion, a .sh file, or a shell or source with a
-// .sh file or an expansion as an argument. A script without that extension
-// is not recognised.
-func callsScript(seg classify.SegmentFacts) bool {
+// .sh file or an expansion as an argument, unless the commands of its body
+// were read (bodyRead). A script without that extension is not recognised.
+func callsScript(seg classify.SegmentFacts, bodyRead bool) bool {
 	if seg.Program == classify.ProgramDynamic || strings.HasSuffix(seg.Program, ".sh") {
 		return true
 	}
-	if seg.InlineCode != "" || (seg.Program != "." && seg.Program != "source" && !isShell(seg.Program)) {
+	if bodyRead || (seg.Program != "." && seg.Program != "source" && !isShell(seg.Program)) {
 		return false
 	}
 	return slices.ContainsFunc(seg.Args, func(a string) bool {

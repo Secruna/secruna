@@ -10,9 +10,12 @@
       "key": "/jobs/triage/steps/2"
     },
     "evidence": {
+      "workflow": ".github/workflows/triage.yml",
       "job": "triage",
       "trigger": "pull_request_target",
-      "checkout_kind": "gh_pr_checkout"
+      "checkout_kind": "gh_pr_checkout",
+      "checkout_path": null,
+      "checkout_refuses_fork": false
     }
   }
 ]

@@ -1,6 +1,7 @@
 [
   {
     "rule_id": "SCN-501",
+    "unit": "local/acme-app",
     "severity": "critical",
     "confidence": "high",
     "client": "claude-code",

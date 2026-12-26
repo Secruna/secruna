@@ -5,8 +5,10 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -156,6 +158,116 @@ func TestGuardRemoveRefusesSymlinkConfigRoot(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// guardRemoveSystem runs guard remove --scope system on the machine below sysroot as root without a terminal
+// (euid 0) or as a person (any other euid). With sudo, dev ran it through sudo: HOME is still dev's, as macOS keeps
+// it, and the account records of dev and root are below dir.
+func guardRemoveSystem(t *testing.T, dir, sysroot string, euid int, sudo bool) (int, string, string) {
+	t.Helper()
+	env := map[string]string{"HOME": filepath.Join(dir, "home")}
+	if sudo {
+		env["SUDO_USER"] = "dev"
+	}
+	homes := map[string]string{"dev": filepath.Join(dir, "home"), "root": filepath.Join(dir, "root")}
+	id := apply.Identity{GOOS: "linux", Euid: euid, Getenv: func(k string) string { return env[k] }, LookupUser: func(name string) (*user.User, error) {
+		if homes[name] == "" {
+			return nil, user.UnknownUserError(name)
+		}
+		return &user.User{Username: name, Uid: "501", Gid: "20", HomeDir: homes[name]}, nil
+	}}
+	in := typist(&codeTerm{})
+	if euid == 0 {
+		in = notTerminal()
+	}
+	var stdout, stderr bytes.Buffer
+	ctx := cli.WithSystem(cli.WithCaller(t.Context(), in, euid == 0), id, sysroot)
+	code := cli.RunGuardRemove(ctx, []string{"--scope", "system", "--client", "claude-code", "--yes"}, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+// TestGuardRemoveSystemScope: apply then remove at system scope through the commands. A caller without
+// administrator rights is refused and nothing changes. As root the drop-in goes, the system manifest is replaced
+// with mode 0644, and guard.removed is logged in root's own Guard home. Under sudo root writes nothing below the
+// home of the account that ran it: a root-owned chain head there would stop that account's hook from logging.
+func TestGuardRemoveSystemScope(t *testing.T) {
+	for _, sudo := range []bool{false, true} {
+		t.Run(map[bool]string{false: "root", true: "sudo"}[sudo], func(t *testing.T) {
+			dir, _ := guardHome(t, "enforce", "2.1.327")
+			sysroot := t.TempDir()
+			if code, _, errs := guardApplySystem(t, dir, sysroot, 0, "--scope", "system", "--client", "claude-code", "--yes"); code != cli.ExitOK {
+				t.Fatalf("apply: exit %d; stderr:\n%s", code, errs)
+			}
+			before, system := tree(t, filepath.Join(dir, "home")), tree(t, sysroot)
+
+			code, out, errs := guardRemoveSystem(t, dir, sysroot, 1000, false)
+			if want := "secruna guard remove: " + apply.ErrNeedsAdmin.Error() + "\n"; code != cli.ExitUsage || out != "" || errs != want {
+				t.Errorf("without rights: exit %d, stdout %q, stderr %q; want exit 2 and %q", code, out, errs, want)
+			}
+			if diff := cmp.Diff(system, tree(t, sysroot)); diff != "" {
+				t.Fatalf("a refused remove changed the system files (-before +after):\n%s", diff)
+			}
+
+			code, out, errs = guardRemoveSystem(t, dir, sysroot, 0, sudo)
+			if code != cli.ExitOK || errs != "" || !strings.Contains(out, "byte-identical: true") {
+				t.Fatalf("remove: exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+			}
+			if left, err := filepath.Glob(filepath.Join(sysroot, "etc", "claude-code", "managed-settings.d", "*")); err != nil || len(left) != 0 {
+				t.Errorf("managed drop-in left: %v, %v", left, err)
+			}
+			manifest := filepath.Join(sysroot, "etc", "secruna", "applied.json")
+			info, err := os.Stat(manifest)
+			if err != nil || info.Mode().Perm() != 0o644 {
+				t.Fatalf("system manifest: %v, %v; want mode 0644", info, err)
+			}
+			var m apply.Manifest
+			if data, err := os.ReadFile(manifest); err != nil || json.Unmarshal(data, &m) != nil || len(m.Installs) != 0 || m.Revision != 2 {
+				t.Errorf("system manifest after remove (%v):\n%s", err, data)
+			}
+			logHome := filepath.Join(dir, "home", ".secruna")
+			if sudo {
+				logHome = filepath.Join(dir, "root", ".secruna")
+				if diff := cmp.Diff(before, tree(t, filepath.Join(dir, "home"))); diff != "" {
+					t.Errorf("root wrote in the home of the account that ran sudo (-before +after):\n%s", diff)
+				}
+				if !strings.Contains(out, "guard.removed was logged in "+logHome) {
+					t.Errorf("the output does not say where guard.removed is:\n%s", out)
+				}
+			}
+			if log := events(t, logHome); strings.Count(log, `"type":"guard.removed"`) != 1 || !strings.Contains(log, `"scope":"system"`) {
+				t.Errorf("guard.removed not logged once in %s:\n%s", logHome, log)
+			}
+		})
+	}
+}
+
+// TestSystemLogHome: only under sudo is the log home root's own, from the account record; a root account that
+// cannot be resolved refuses, so that nothing is written in the home of the account that ran sudo.
+func TestSystemLogHome(t *testing.T) {
+	own, rootHome := filepath.Join(t.TempDir(), ".secruna"), t.TempDir()
+	account := func(home string, err error) func(string) (*user.User, error) {
+		return func(string) (*user.User, error) { return &user.User{Username: "root", HomeDir: home}, err }
+	}
+	for _, tc := range []struct {
+		name, goos, sudo string
+		lookup           func(string) (*user.User, error)
+		want             string // "": refused
+	}{
+		{"no sudo", "linux", "", nil, own},
+		{"windows", "windows", "dev", nil, own},
+		{"sudo", "darwin", "dev", account(rootHome, nil), filepath.Join(rootHome, ".secruna")},
+		{"no lookup", "linux", "dev", nil, ""},
+		{"unknown account", "linux", "dev", account(rootHome, user.UnknownUserError("root")), ""},
+		{"no home directory", "linux", "dev", account("", nil), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := apply.Identity{GOOS: tc.goos, Getenv: func(k string) string { return map[string]string{"SUDO_USER": tc.sudo}[k] }, LookupUser: tc.lookup}
+			got, err := cli.SystemLogHome(id, own)
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Errorf("log home %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
 }
 

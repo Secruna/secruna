@@ -63,6 +63,44 @@ func TestNewSetRejectsUnsafeCustom(t *testing.T) {
 	}
 }
 
+// TestNewSetErrorsDoNotEchoInput checks that no refusal repeats an expression,
+// an allow entry or an invalid pattern name: a policy author may paste a
+// secret into any of them. An expression with an unclosed \Q compiles alone but
+// not inside the group s that NewSet adds.
+func TestNewSetErrorsDoNotEchoInput(t *testing.T) {
+	t.Parallel()
+
+	const marker = "Zq7mWp2xLk9v"
+	builtins := Patterns()
+	custom := func(name, regex string) func() (*Set, error) {
+		return func() (*Set, error) { return NewSet(builtins, []Custom{{Name: name, Regex: regex}}, nil, nil) }
+	}
+	cases := map[string]func() (*Set, error){
+		"does not compile":        custom("x", marker+`(`),
+		"unclosed quote":          custom("x", `\Q`+marker),
+		"matches everything":      custom("x", `(?:`+marker+`)?`),
+		"matches a vector":        custom("x", marker+`|spn-acme-dev`),
+		"two groups s":            custom("x", `(?P<s>`+marker+`)|(?P<s>q)`),
+		"invalid name":            custom(marker+"]", `acme_[A-Z0-9]{24}`),
+		"unknown disabled name":   func() (*Set, error) { return NewSet(builtins, nil, []string{marker}, nil) },
+		"malformed allow entry":   func() (*Set, error) { return NewSet(builtins, nil, nil, []string{marker}) },
+		"broken built-in pattern": func() (*Set, error) { return NewSet([]Pattern{{ID: "b", Expr: `(?P<s>[` + marker}}, nil, nil, nil) },
+	}
+	for name, build := range cases {
+		set, err := build()
+		if set != nil || !errors.Is(err, ErrInvalidSet) {
+			t.Errorf("%s: NewSet = %v, %v; want ErrInvalidSet", name, set, err)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: the error repeats the input: %v", name, err)
+		}
+	}
+	if _, err := custom("quoted", `\Q`+marker+`\E`)(); err != nil {
+		t.Errorf("NewSet refused a closed quote: %v", err)
+	}
+}
+
 // TestCustomPattern checks that an accepted custom pattern is reported as
 // custom:<name>, is wrapped in group s when it has none, honours its minimum
 // length and entropy, and is redacted in both forms.

@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "SCN-646",
+    "severity": "low",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 10
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "AI review",
+      "kind": "pipe",
+      "reference": "acme/upload-file:0.7.1",
+      "ref_kind": "tag"
+    }
+  },
+  {
+    "rule_id": "SCN-646",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "bitbucket-pipelines.yml",
+      "start_line": 11
+    },
+    "evidence": {
+      "file": "bitbucket-pipelines.yml",
+      "pipeline": "default",
+      "step": "AI review",
+      "kind": "pipe",
+      "reference": "acme/notify",
+      "ref_kind": "none"
+    }
+  }
+]

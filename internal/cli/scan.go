@@ -469,14 +469,15 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 	if sf.scope != "repo" {
 		r, err := paths.FromProcess()
 		if err != nil {
-			return sc, internalError(stderr, "the home directory cannot be resolved")
+			// The step that engine.Scan names for the same failure (engine.FailedStep).
+			return sc, internalError(stderr, "the scan did not complete (step: resolve the user roots)")
 		}
 		sc.host.home, sc.host.user = r.Home(), r.Roots()
 	}
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
-		sel, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
+		sel, _, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -486,7 +487,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			DetectVersions: sf.detectVersions, Detector: engine.NewDetector(), Feed: fd,
 		})
 		if err != nil {
-			return sc, internalError(stderr, "the scan did not complete")
+			return sc, scanFailed(stderr, err)
 		}
 
 		if code := suppress(ctx, sf, discover.Unit{}, today, &r, &sc, stderr); code != ExitOK {
@@ -561,7 +562,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, walk, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
+		sel, walk, notLoaded, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
@@ -582,7 +583,12 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 		}
 
 		if err != nil {
-			return sc, internalError(stderr, "the scan did not complete")
+			return sc, scanFailed(stderr, err)
+		}
+
+		for _, n := range notLoaded {
+			n.Unit = u.ID
+			r.NotAssessed = append(r.NotAssessed, n)
 		}
 
 		custom := slices.DeleteFunc(slices.Clone(sel.Run), func(r *rules.Rule) bool { return r.Release != rules.CustomRelease })
@@ -761,8 +767,9 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 // repository) and applies the rule selection (scan-engine §4.12). It also
 // returns the walk settings of that configuration for the repository walk
 // (§2.5 steps 4 and 7); root "" returns none, since only a repository is
-// walked. An invalid configuration or selection exits 2.
-func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, int) {
+// walked. The not_assessed records name custom rules that the unit has and this
+// scan cannot load. An invalid configuration or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, []schema.NotAssessed, int) {
 	cfg := config.Default()
 
 	if sf.config != "" || root != "" {
@@ -780,25 +787,21 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 			var inv *config.InvalidError
 			if errors.As(err, &inv) {
 				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
-				return rules.Selected{}, config.Walk{}, ExitUsage
+				return rules.Selected{}, config.Walk{}, nil, ExitUsage
 			}
 
-			return rules.Selected{}, config.Walk{}, internalError(stderr, "the scan configuration cannot be loaded")
+			return rules.Selected{}, config.Walk{}, nil, internalError(stderr, "the scan configuration cannot be loaded")
 		}
 
 		cfg = c
 	}
 
-	// Custom rules of the unit (scan-engine §4.13); the head copies are not
-	// read on a pull request (--pr-base-dir).
-	if root != "" && !sf.ignoreRepoConf && sf.prBase == nil && (cfg.Rules.Custom == nil || *cfg.Rules.Custom) {
-		custom, err := customRules(root, cmp.Or(cfg.Rules.CustomDir, rules.CustomDir), all)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
-			return rules.Selected{}, config.Walk{}, ExitUsage
-		}
-		all = slices.Concat(all, custom)
+	custom, notLoaded, err := unitCustomRules(sf, cfg, all, root, stderr)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
+		return rules.Selected{}, config.Walk{}, nil, ExitUsage
 	}
+	all = slices.Concat(all, custom)
 
 	sel, err := rules.Select(all, rules.Selection{
 		Rules: sf.rules, SkipRules: sf.skipRules, MinSeverity: minSev, Experimental: sf.experimental,
@@ -806,7 +809,7 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
-		return rules.Selected{}, config.Walk{}, ExitUsage
+		return rules.Selected{}, config.Walk{}, nil, ExitUsage
 	}
 
 	for _, id := range sel.Deprecated {
@@ -818,7 +821,41 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 		walk = cfg.Walk
 	}
 
-	return sel, walk, ExitOK
+	return sel, walk, notLoaded, ExitOK
+}
+
+// unitCustomRules loads the custom rules of the unit at root (scan-engine
+// §4.13), none for root "". On a pull request (--pr-base-dir) they are the
+// base copies, never the head files. The base snapshot holds only
+// .secruna/rules: a rules.custom_dir elsewhere is returned as a not_assessed
+// record without its unit, so that its rules are not dropped silently.
+func unitCustomRules(sf *scanFlags, cfg *config.Config, builtin []*rules.Rule, root string, stderr io.Writer) ([]*rules.Rule, []schema.NotAssessed, error) {
+	if root == "" || (cfg.Rules.Custom != nil && !*cfg.Rules.Custom) {
+		return nil, nil, nil
+	}
+
+	dir := cmp.Or(cfg.Rules.CustomDir, rules.CustomDir)
+
+	if sf.prBase != nil {
+		dir = path.Clean(dir)
+		if dir != rules.CustomDir && !strings.HasPrefix(dir, rules.CustomDir+"/") {
+			warn(sf, stderr, "custom rules not loaded: rules.custom_dir is outside "+rules.CustomDir+", which is all that --pr-base-dir holds")
+			return nil, []schema.NotAssessed{{Path: dir, Reason: "unsupported_in_mode", Detail: "custom rules outside the pull-request base copies"}}, nil
+		}
+
+		set, err := rules.LoadCustomCopies(sf.prBase.RuleFiles(), dir, builtin, rules.BuiltinRegistry())
+		if err != nil {
+			return nil, nil, errors.New("--pr-base-dir: " + escapeErrors(err))
+		}
+		return set, nil, nil
+	}
+
+	if sf.ignoreRepoConf {
+		return nil, nil, nil
+	}
+
+	set, err := customRules(root, dir, builtin)
+	return set, nil, err
 }
 
 // suppress applies the suppressions of the repository unit u (zero for no
@@ -1192,6 +1229,17 @@ func runFlags(sf *scanFlags) []string {
 	}
 
 	return out
+}
+
+// scanFailed reports an internal error of engine.Scan with the step it
+// happened in. The text of err may carry a path and is never printed.
+func scanFailed(stderr io.Writer, err error) int {
+	what := "the scan did not complete"
+	if step := engine.FailedStep(err); step != "" {
+		what += " (step: " + step + ")"
+	}
+
+	return internalError(stderr, what)
 }
 
 func internalError(stderr io.Writer, what string) int {

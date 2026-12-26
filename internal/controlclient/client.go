@@ -54,7 +54,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || cfg.Home == "" || cfg.Now == nil || cfg.Key == nil {
 		return nil, errors.New("controlclient: invalid configuration")
 	}
-	if !regexp.MustCompile(`^dev_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(cfg.DeviceID) || cfg.DeviceID == "dev_00000000000000000000000000" {
+	if !validDeviceID(cfg.DeviceID) {
 		return nil, errors.New("controlclient: invalid device identifier")
 	}
 	for _, value := range []string{cfg.Version, cfg.OS, cfg.Arch} {
@@ -79,15 +79,8 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if json.Unmarshal(device["device_id"], &id) != nil || id != cfg.DeviceID {
 		return nil, errors.New("controlclient: enrolment mismatch")
 	}
-	if raw, ok := device["revoked_at"]; ok && string(raw) != "null" {
-		var at string
-		if json.Unmarshal(raw, &at) != nil {
-			return nil, errors.New("controlclient: invalid revocation state")
-		}
-		if _, err = time.Parse(time.RFC3339Nano, at); err != nil {
-			return nil, errors.New("controlclient: invalid revocation state")
-		}
-		c.revoked = true
+	if c.revoked, err = revokedState(device); err != nil {
+		return nil, err
 	}
 	state, err := readState(ctx, cfg.Home, "state/sync.json", true)
 	if err != nil {

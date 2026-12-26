@@ -578,7 +578,11 @@ func TestPrivateDryRunToolHelper(t *testing.T) {
 			if !hasFlag("--yes") || !hasFlag("--tlog-upload=false") || !hasFlag("--use-signing-config=false") || keyPath == "" || outSig == "" {
 				t.Fatalf("missing required private sign-blob flags: %q", args)
 			}
-			sig := ed25519.Sign(ed25519.PrivateKey(mustRead(keyPath)), mustRead(payload))
+			signed := mustRead(payload)
+			if os.Getenv("BAD_SIGNATURE") == "yes" {
+				signed = append(signed, "other content"...)
+			}
+			sig := ed25519.Sign(ed25519.PrivateKey(mustRead(keyPath)), signed)
 			mustWrite(outSig, []byte(base64.StdEncoding.EncodeToString(sig)+"\n"))
 			os.Exit(0)
 		case "verify-blob":
@@ -633,13 +637,15 @@ func TestPrivateDryRunScript(t *testing.T) {
 		_, _ = fmt.Fprintf(&sumsBuf, "%s  %s\n", hex.EncodeToString(sum[:]), name)
 	}
 	for _, tc := range []struct {
-		name, failCompare, failSBOM, acceptTamper, wantOutput string
-		wantOK                                                bool
+		name, failCompare, failSBOM, acceptTamper, badSignature, wantOutput string
+		wantOK                                                              bool
 	}{
-		{"success", "", "", "", "changed checksums refused", true},
-		{"rebuild mismatch stops before signing", "yes", "", "", "rebuild mismatch", false},
-		{"empty SBOM stops before signing", "", "yes", "", "", false},
-		{"tamper acceptance fails closed", "", "", "yes", "changed checksums were accepted", false},
+		{"success", "", "", "", "", "changed checksums refused", true},
+		{"rebuild mismatch stops before signing", "yes", "", "", "", "rebuild mismatch", false},
+		{"empty SBOM stops before signing", "", "yes", "", "", "", false},
+		{"tamper acceptance fails closed", "", "", "yes", "", "changed checksums were accepted", false},
+		// Only the verification of the unchanged checksums.txt can notice this one.
+		{"signature over other content fails closed", "", "", "", "yes", "signature mismatch", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -677,6 +683,7 @@ func TestPrivateDryRunScript(t *testing.T) {
 				"PATH=" + fakePath + ":/usr/bin:/bin", "RUNNER_TEMP=" + runnerTemp, "COSIGN_PASSWORD=",
 				"REBUILD_SUMS=0000000000000000000000000000000000000000000000000000000000000001  linux/amd64",
 				"TRACE=" + tracePath, "FAIL_COMPARE=" + tc.failCompare, "FAIL_SBOM=" + tc.failSBOM, "ACCEPT_TAMPER=" + tc.acceptTamper,
+				"BAD_SIGNATURE=" + tc.badSignature,
 			}
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tc.wantOK {

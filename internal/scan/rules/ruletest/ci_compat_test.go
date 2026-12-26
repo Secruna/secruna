@@ -25,7 +25,9 @@ func TestCICompatibility(t *testing.T) {
 	// SCN-608 v2 to low confidence (60.0% baseline) and add a boolean-check TN.
 	// Version 3 corrects fixture provenance; only rule_version changes in
 	// the rendered results, with matching and confidence unchanged.
-	const want = "7668f489989dfd2a625cc36c66678ea5f8f90e59d5b4cc25699ba383f3aa4cab"
+	// SCN-601 v2 and SCN-605 v2 add fixtures; the results of the earlier ones
+	// change only in rule_version and the note of the trusted-trigger case.
+	const want = "d8cac10dd183003aab83430ced62730c72dc4b9dbaf8224be5ed463257edd1d9"
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change.
 	const wantAdded = "ba9d4fae81cc3d4bcc5b39a541ec8757814e407e0ffb9744f4760baabd363619"

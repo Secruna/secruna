@@ -19,16 +19,20 @@ requires:
 description:
   checks: >-
     A script or after-script line of a step of bitbucket-pipelines.yml that calls an agent CLI, after anchors
-    are resolved, calls an agent CLI with a flag that disables its permission checks:
+    are resolved, calls an agent CLI with a flag that disables its permission checks, including:
     --dangerously-skip-permissions, --permission-mode bypassPermissions, --allowedTools or --allowed-tools
     with bare Bash or Bash(*), --yolo, --dangerously-bypass-approvals-and-sandbox, --sandbox
-    danger-full-access, or cursor-agent --force.
+    danger-full-access, codex -s danger-full-access, codex -c sandbox_mode=danger-full-access or
+    --config sandbox_mode=danger-full-access, gemini -y or --approval-mode yolo, cursor-agent --force,
+    or q chat --trust-all-tools. A flag in a variable that the script sets to a fixed value is read.
   rationale: >-
     The file cannot give an agent step less than every workspace and repository variable, so an agent without
     permission checks can use all of them, and any tool of the build container.
   false_positives: >-
     A step that needs a bypass mode for an unattended task. On a self-hosted runner the agent runs on a host
     that keeps its state between runs; the finding records the runner labels.
+    Not read: a script file or settings file that the step starts the agent with. An agent call with an argument
+    that the script does not decide, such as a repository variable, is not assessed.
 remediation: >-
   Give the agent an explicit tool allow-list for the task. Reserve bypass modes for steps that read no
   pull-request, comment, commit or custom-pipeline variable text and fetch no pull-request code, and keep
@@ -59,6 +63,7 @@ tests:
   - { case: tp-1-skip-permissions, kind: true_positive, description: "pull-requests pipeline: claude -p with --dangerously-skip-permissions" }
   - { case: tp-2-codex-yolo-deployment, kind: true_positive, description: "codex exec --yolo in a step with oidc, a deployment and a self-hosted runner" }
   - { case: tp-3-anchor-allowed-tools, kind: true_positive, description: "a step under definitions reused through an alias: claude with --allowedTools Bash" }
+  - { case: tp-4-flag-in-variable, kind: true_positive, description: "the flag is in a variable that the script sets and passes to claude" }
   - { case: tn-1-allow-list, kind: true_negative, description: "claude with an explicit tool allow-list and acceptEdits" }
   - { case: tn-2-flag-in-prompt, kind: true_negative, description: "the flag is text inside the quoted prompt, not an argument" }
   - { case: tn-3-force-on-git, kind: true_negative, description: "--force of git push in an agent step is no agent flag; a bypass flag in a step without an agent call" }

@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-646
-version: 1
+version: 2
 title: Agent image, pipe or install not pinned
 target: bitbucket-pipelines
 priority: should
@@ -15,6 +15,10 @@ confidence: low
 severity:
   default: medium
   cases:
+    - id: accepted-owner
+      when: { evidence: /accepted_owner, equals: true }
+      severity: low
+      note: "The account of the pipe is listed in accept_tag_pinning_for."
     - id: no-version
       when: { evidence: /ref_kind, in: [none, default_image] }
       severity: high
@@ -25,13 +29,14 @@ description:
   checks: >-
     For a step of bitbucket-pipelines.yml that calls an agent CLI: its image, its own or the top-level one,
     without a sha256 digest, or no image at all; a pipe of the step, whose tag fixes no content (a docker://
-    pipe is graded as an image); an install of an agent CLI without a version, or an install script piped into
+    pipe is graded as an image); an install of an agent CLI without an exact version (1, 1.2 and 1.x are ranges), or an install script piped into
     a shell without one.
   rationale: >-
     A tag can be moved, no tag means latest, and a step without an image runs in the default image. What the
     agent step runs receives the clone, every workspace and repository variable and the model credential.
   false_positives: >-
-    Pipes of the atlassian account or of the same workspace whose tags are not moved in practice. Whether a
+    Pipes of the atlassian account or of the same workspace whose tags are not moved in practice; an account in
+    accept_tag_pinning_for of .secruna/scan.yaml lowers the tags of its pipes to low. Whether a
     digest form of a pipe reference is accepted, and what a pipe reference without a tag resolves to, are not
     verified. Images of services are not read. An import of a shared pipeline is not graded.
 remediation: >-
@@ -63,7 +68,9 @@ report:
 tests:
   - { case: tp-1-image-tag, kind: true_positive, description: "top-level image with a version tag; the agent install names a version" }
   - { case: tp-2-default-image-install, kind: true_positive, description: "no image and npm install -g of the agent CLI without a version" }
-  - { case: tp-3-pipe-and-script, kind: true_positive, description: "a pipe by tag and an install script piped into bash" }
+  - { case: tp-3-pipe-and-script, kind: true_positive, description: "a pipe by tag, a docker pipe without a tag and an install script piped into bash" }
+  - { case: tp-4-variable-image, kind: true_positive, description: "a step image named by a variable" }
+  - { case: tp-5-accepted-pipe-account, kind: true_positive, description: "accept_tag_pinning_for lowers the tag of a pipe of that account to low, not a pipe without a tag" }
   - { case: tn-1-digest, kind: true_negative, description: "image by digest and the agent CLI installed by exact version" }
   - { case: tn-2-no-agent-step, kind: true_negative, description: "an image by tag and a pipe in a step that calls no agent" }
   - { case: tn-3-pinned-script, kind: true_negative, description: "image and docker pipe by digest, install script given a version" }

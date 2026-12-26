@@ -20,20 +20,23 @@
 #                the last 7 days; a skipped upload does not count (sdl.md §6 item 27).
 #                Reads the Actions API with the job token (actions: read), no secret.
 #   build-sign   after all of the above: the reusable workflow. Its jobs check the tag signature, the
-#                signer list and the ancestry, build on two host architectures and compare, sign,
-#                attest and create the DRAFT release that the owner publishes (see that file). The
-#                permissions below are the most its jobs may ask for; its jobs name the environment
-#                `release` themselves and read its secrets under the names this job passes.
-#   npm-publish  the npm channel, after the owner publishes the draft; verifies the identity of the
-#                signing workflow before packaging. Stated limit: it builds once more, for comparison
-#                with the rebuild only, and publishes to npm under the identity of this file, because
-#                npm trusted publishing is bound to the workflow that calls it.
-#   cask-publish the Homebrew cask: after the owner has published the draft and approved the
-#                environment `release`, commits the cask of the release to secruna/homebrew-tap.
-#   action-mirror the GitHub Action: after the owner has published the draft and approved the
-#                environment `release`, builds the tree of integrations/scan-action with the checksums
-#                of the release (cosign-verified) and every action reference at a commit, scans and tests that
-#                tree, then commits it to the action repository, creates the tag v0.X.Y once and
+#                signer list and the ancestry, build on two host architectures and compare, sign and
+#                create the DRAFT release that the owner publishes (see that file). Public mode signs
+#                keyless and attests the provenance; private mode signs checksums.txt with the release
+#                key, attests nothing and reads no tap token. The permissions below are the most its
+#                jobs may ask for; its jobs name the environment `release` themselves and read its
+#                secrets under the names this job passes.
+#   npm-publish  public mode only: the npm channel, after the owner publishes the draft; verifies the
+#                identity of the signing workflow before packaging. Stated limit: it builds once more,
+#                for comparison with the rebuild only, and publishes to npm under the identity of this
+#                file, because npm trusted publishing is bound to the workflow that calls it.
+#   cask-publish public mode only, the Homebrew cask: after the owner has published the draft and
+#                approved the environment `release`, commits the cask of the release to
+#                secruna/homebrew-tap.
+#   action-mirror public mode only, the GitHub Action: after the owner has published the draft and
+#                approved the environment `release`, builds the tree of integrations/scan-action with
+#                the checksums of the release (cosign-verified) and every action reference at a commit,
+#                scans and tests that tree, then commits it to the action repository, creates the tag v0.X.Y once and
 #                moves v0. The repository is the variable ACTION_MIRROR_REPOSITORY.
 #   ciwrappers   public mode only, after the owner publishes the draft and approves the environment
 #                `release`: one matrix job per CI wrapper (gitlab, azure, bitbucket, circleci) verifies
@@ -42,6 +45,9 @@
 #                (contents: read; id-token: write for the package signatures). No catalogue credential.
 #                Stated limit: the package signatures are made by a script of this job, so their
 #                identity is this file at the tag, not the signing workflow.
+# The mode is the repository variable RELEASE_MODE: public, or private when it is private or unset.
+# The job conditions of this file and the mode passed to build-sign read the repository value; the
+# signing workflow stops when the environment `release` holds another one.
 # Channels only (workflow_dispatch on main, inputs tag and channels): every job up to build-sign is
 # skipped, and so is build-sign; the selected channel jobs run with the code of main against the
 # already published release of the tag, whose signed checksums.txt they verify against the signing
@@ -55,8 +61,8 @@
 # cancelled(); and that no job runs gh release edit. The `reproduce workflow` step of
 # `make workflows` asserts that publishing needs the call, and in the signing workflow that
 # signing and publishing need rebuild. Permissions: the owner's release procedure (private).
-# STATUS: never run; Actions are not enabled for this repository yet, and the commit of the
-# signing workflow below is a placeholder that cannot resolve: no release until it is set.
+# STATUS: v0.1.2 to v0.1.6 were published through this workflow in public mode
+# (docs/claims-evidence/release-rehearsal/v0.1.6.txt); no private-mode release is recorded.
 name: release
 
 on:
