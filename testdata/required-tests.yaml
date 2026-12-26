@@ -284,10 +284,19 @@ tests:
     test: TestRepositoryNpmPackagesHaveNoInstallHooks
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestTemplatesHaveNoInstallScripts
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
     test: TestReleaseNpmUsesPublishedSignedArchives
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
     test: TestNpmPublicationRefusesUnpublishedOrUnknownRelease
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestNpmPublicationRefusesAnNpmWithoutTrustedPublishing
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestNpmPublicationReachesItsHosts
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
     test: TestReleaseNpmExercisesRealSnapshotInContainer
