@@ -129,7 +129,14 @@ jobs:
               *[[:cntrl:]]*|//*|*/../*|*/./*|*/.git/*) echo "names: a changed path was refused: failing closed"; exit 2 ;;
             esac
             mkdir -p "$TREE/$(dirname "$path")"
-            gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/git/blobs/$blob" >"$TREE/$path" </dev/null
+            if ! gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/git/blobs/$blob" >"$TREE/$path" </dev/null; then
+              echo "names: object $blob of the change cannot be read as a file (a submodule entry, a file above the limit of the API, or an API error): failing closed"; exit 2
+            fi
+            # all.bin only adds up the sizes: the rules for this workflow admit no shell arithmetic.
+            cat "$TREE/$path" >>"$RUNNER_TEMP/all.bin"
+            if ! [ "$(wc -c <"$TREE/$path")" -le 10485760 ] || ! [ "$(wc -c <"$RUNNER_TEMP/all.bin")" -le 52428800 ]; then
+              echo "names: object $blob is larger than 10 MB, or the changed files are larger than 50 MB in total: failing closed"; exit 2
+            fi
           done <"$RUNNER_TEMP/files.tsv"
           gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
             --jq '.[].commit | .author.name, .author.email, .committer.name, .committer.email, .message' \

@@ -239,7 +239,13 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkPrivileged(lines, runs, report)
 	}
 
-	checkRunners(lines, runs, base, report)
+	// checkRunners first: on a line that both report, its text names the job.
+	checkRunners(lines, runs, base, hostedOnly(content, base), report)
+	checkLayout(lines, content, report)
+
+	if pullRequest && !slices.ContainsFunc(violations, func(v Violation) bool { return v.Rule == RuleForkCode }) {
+		checkDecodedSecrets(content, report)
+	}
 
 	environments, err := jobEnvironments(content)
 	if err != nil {
@@ -658,12 +664,15 @@ type job struct {
 }
 
 // checkRunners applies rule W7 (ADR 0026 item 7): every job names its runner
-// in a readable runs-on line; a self-hosted label appears only there; the only
-// self-hosted runner is the ephemeral one; it is refused in release, signing
-// and deployment jobs, in jobs with services: or container:, and in jobs whose
-// own run: steps start Docker, sudo or a new namespace. What a script or a make
-// target called by a step starts is not visible to this rule.
-func checkRunners(lines []string, runs []script, base string, report func(line int, rule, text string)) {
+// in a readable runs-on of one line; a self-hosted label appears only there;
+// the only self-hosted runner is the ephemeral one; it is refused in release,
+// signing and deployment jobs, in jobs with services: or container:, and in
+// jobs whose own run: steps start Docker, sudo or a new namespace. A release
+// job is known by the name of its file or of the job, or by what it does (its
+// commands, and hosted, see hostedOnly). checkLayout refuses the job forms
+// that these lines do not show. What a script or a make target called by a
+// step starts is not visible to this rule.
+func checkRunners(lines []string, runs []script, base string, hosted map[string]string, report func(line int, rule, text string)) {
 	var (
 		current    *job
 		jobs       []*job
@@ -738,7 +747,7 @@ func checkRunners(lines []string, runs []script, base string, report func(line i
 	}
 
 	for _, current := range jobs {
-		if text := runnerProblem(current, base); text != "" {
+		if text := runnerProblem(current, base, hosted[current.id]); text != "" {
 			report(current.line, RuleRunner, "job "+current.id+": "+text)
 		}
 	}
@@ -753,7 +762,7 @@ func isRunnerSwitch(line string) bool {
 // pull request from a fork and while LINUX_RUNNER is unset, else to the owner's value (EphemeralLabels).
 const LinuxRunnerSwitch = `${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}`
 
-func runnerProblem(current *job, base string) string {
+func runnerProblem(current *job, base, hosted string) string {
 	// The switch sends a pull request from a fork to the hosted runner whatever LINUX_RUNNER says: the
 	// repository is public and the self-hosted runner never runs code from a fork (ADR 0026 amendment).
 	linuxSwitch, matrix := current.runsOn == LinuxRunnerSwitch, matrixRunner.MatchString(current.runsOn)
@@ -769,10 +778,7 @@ func runnerProblem(current *job, base string) string {
 		return "runs-on takes literal labels, ${{ matrix.<key> }} or the approved LINUX_RUNNER switch; other expressions are refused (ADR 0026)"
 	}
 
-	labels := []string{current.runsOn}
-	if strings.HasPrefix(current.runsOn, "[") && strings.HasSuffix(current.runsOn, "]") {
-		labels = strings.Split(strings.Trim(current.runsOn, "[]"), ",")
-	}
+	labels := lineLabels(current.runsOn)
 	if linuxSwitch {
 		// Check the self-hosted alternative even when the hosted fallback
 		// would be used: hosted-only jobs must never accept this switch.
@@ -782,8 +788,6 @@ func runnerProblem(current *job, base string) string {
 	selfHosted, ephemeral, other := false, false, false
 
 	for _, label := range labels {
-		label = strings.Trim(strings.TrimSpace(label), `"'`)
-
 		if !matrix && !runnerLabel.MatchString(label) {
 			return "runs-on must be one label or a flow list of plain labels on one line"
 		}
@@ -800,6 +804,8 @@ func runnerProblem(current *job, base string) string {
 		return "the only permitted self-hosted runner is [" + strings.Join(EphemeralLabels(), ", ") + "] (ADR 0026)"
 	case releaseFile.MatchString(base) || releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name) || current.releases:
 		return "release, signing, publishing and deployment jobs run on GitHub-hosted runners (ADR 0026 item 7)"
+	case hosted != "":
+		return hosted + "; release, signing, publishing and deployment jobs run on GitHub-hosted runners (ADR 0026 item 7)"
 	case current.isolated:
 		return "a job with services: or container: runs on a GitHub-hosted runner (ADR 0026 item 7)"
 	case current.privileged:

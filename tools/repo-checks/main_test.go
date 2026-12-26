@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -408,10 +409,12 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 
 // The fetch step of the fork job, executed with a gh double that serves the
 // API answers after their --jq filter: it fails closed with exit code 2 when
-// a count is absent or not a number, when the file list is incomplete and when
-// a path is refused (control characters included), and otherwise adds every
-// file to the index, those a .gitignore of the change hides as well. Git runs
-// without system and global configuration in every step of the job.
+// a count is absent or not a number, when the file list is incomplete, when a
+// path is refused (control characters included), when an entry cannot be read
+// as a file (a submodule) and when a file or the whole change is too large. It
+// otherwise adds every file to the index, those a .gitignore of the change
+// hides as well. Git runs without system and global configuration in every
+// step of the job.
 func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -427,11 +430,42 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"removed\tb3\t" + encode("gone.md"),
 	}, "\n") + "\n"
 
+	const megabyte = 1 << 20
+
+	added := func(blob string, count int) string {
+		var list strings.Builder
+		for i := range count {
+			list.WriteString("added\t" + blob + "\t" + encode("big/"+strconv.Itoa(i)) + "\n")
+		}
+
+		return list.String()
+	}
+
+	// Per case: the blobs served besides b1 and b2, by size, and what the output must explain.
+	sizes := map[string]map[string]int{
+		"file too large":      {"over": 10*megabyte + 1},
+		"change too large":    {"full": 10 * megabyte},
+		"change at the limit": {"full": 10 * megabyte},
+	}
+	explains := map[string]string{
+		"submodule entry":  "object c0ffee",
+		"file too large":   "larger than 10 MB",
+		"change too large": "50 MB in total",
+	}
+	indexed := map[string][]string{
+		"complete change":     {".gitignore", "docs/hidden.md"},
+		"change at the limit": {"big/0", "big/1", "big/2", "big/3", "big/4"},
+	}
+
 	for name, tc := range map[string]struct {
 		pull, files string
 		want        int
 	}{
 		"complete change":       {"3\n1\ntitle\n", files, 0},
+		"submodule entry":       {"1\n1\ntitle\n", "added\tc0ffee\t" + encode("vendor/dep") + "\n", 2},
+		"file too large":        {"1\n1\ntitle\n", added("over", 1), 2},
+		"change too large":      {"6\n1\ntitle\n", added("full", 6), 2},
+		"change at the limit":   {"5\n1\ntitle\n", added("full", 5), 0},
 		"count is null":         {"null\n1\ntitle\n", files, 2},
 		"count is empty":        {"\n1\ntitle\n", files, 2},
 		"commits not a number":  {"3\nmany\ntitle\n", files, 2},
@@ -455,6 +489,10 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 				writeTestFile(t, filepath.Join(dir, rel), content)
 			}
 
+			for blob, size := range sizes[name] {
+				writeTestFile(t, filepath.Join(dir, "api", "blob-"+blob), strings.Repeat("a", size))
+			}
+
 			if err := os.Chmod(filepath.Join(dir, "bin", "gh"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -472,8 +510,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			}
 
 			if tc.want != 0 {
-				if !strings.Contains(string(out), "failing closed") {
-					t.Errorf("output does not say it fails closed:\n%s", out)
+				if !strings.Contains(string(out), "failing closed") || !strings.Contains(string(out), explains[name]) {
+					t.Errorf("output does not say that it fails closed and why (%q):\n%s", explains[name], out)
 				}
 
 				return
@@ -487,8 +525,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 				t.Fatalf("git ls-files: %v", err)
 			}
 
-			if got := strings.Fields(string(listed)); !slices.Equal(got, []string{".gitignore", "docs/hidden.md"}) {
-				t.Errorf("files in the index = %q, want the two that are not removed", got)
+			if got := strings.Fields(string(listed)); !slices.Equal(got, indexed[name]) {
+				t.Errorf("files in the index = %q, want those that are not removed: %q", got, indexed[name])
 			}
 		})
 	}
