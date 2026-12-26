@@ -10,8 +10,10 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/dettest"
+	"github.com/secruna/secruna/pkg/mcpid"
 )
 
 // server is one mcp_server node of a fixture. manager "" is a server
@@ -469,6 +471,38 @@ func TestFeedMatchUnparsableRange(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantNA, na); diff != "" {
 				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestFeedMatchPyPIExtras: a listed PyPI package matches an entry that starts
+// it with extras, by its version when pinned and by its name when not.
+func TestFeedMatchPyPIExtras(t *testing.T) {
+	feed := feedOf(entry("SKB-2026-0022", rules.FeedCondition{Type: "package", Ecosystem: "pypi", Name: "acme-tool", Versions: []string{"1.0"}}))
+	cases := []struct {
+		name, spec string
+		want       []feedHit
+	}{
+		{"pinned", "acme-tool[cli]==1.0", []feedHit{{0, "SKB-2026-0022", ""}}},
+		{"unpinned", "acme-tool[cli]", []feedHit{{0, "SKB-2026-0022", "medium"}}},
+		{"other-version", "acme-tool[cli]==1.1", nil},
+		{"other-package", "acme-tools[cli]==1.0", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(`{"mcpServers": {"s": {"command": "uvx", "args": ["--from", "` + tc.spec + `", "acme-tool"]}}}`)
+			p := parse.ModelMCPServers(t.Context(), parse.UnitInput{ID: "u1", Kind: "repository"}, parse.FileInput{
+				Path: ".mcp.json", Client: "claude-code", Scope: model.ScopeProject, Format: "json", Size: int64(len(data)), Data: data,
+			}, mcpid.Context{})
+			if len(p.Nodes) != 1 {
+				t.Fatalf("%d nodes, diagnostics %v", len(p.Nodes), p.Diagnostics)
+			}
+			in := feedInput(feed)
+			in.Nodes.Add(p.Nodes[0])
+			hits, na := feedRun(t, in)
+			if diff := cmp.Diff(tc.want, hits); diff != "" || na != nil {
+				t.Errorf("hits (-want +got):\n%s\nunassessed: %v", diff, na)
 			}
 		})
 	}

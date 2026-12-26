@@ -21,6 +21,10 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan` reads the lines of PowerShell scripts (`*.ps1`) and, in user scope, PowerShell profiles as commands for SCN-702, with confidence medium at most. A line in PowerShell syntax that the shell parser does not read makes SCN-702 not assessed for the file. Before, these files were left out without a record.
 - `secruna scan` resolves scripts below `$CURSOR_PROJECT_DIR` and `${workspaceRoot}`, reads a statement that starts within the first 200 lines of a followed script to its end, and reads followed scripts of other languages (Python, JavaScript) line by line with confidence medium at most. It reads at most 12,800 commands of followed scripts per repository; the script that exceeds this is recorded as not assessed.
 
+### Fixed
+
+- SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
+
 ### Security
 
 - No security-relevant change since 0.1.8.
