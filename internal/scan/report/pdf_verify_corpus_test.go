@@ -6,8 +6,10 @@ package report_test
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -42,7 +44,8 @@ type pdfCase struct {
 var scannedCorpus []pdfCase //nolint:gochecknoglobals // test only: one corpus scan shared by the tests of a process
 
 // pdfCorpus scans every fixture of the end-to-end corpus (the real-world directory aside) and
-// returns those that plant at least one templated secret, in byte order of their names. It fails
+// returns those that plant at least one templated secret, in byte order of their names, then the
+// loose configuration fixtures (looseCases) and the rule cases (ruleCases) that plant one. It fails
 // when the redaction or the multi-client fixture is missing, so that the property is never checked
 // over an empty corpus. The scan takes most of the time of the tests that use it, so it runs once per
 // test process; its callers set the environment, so they never run in parallel, and only read the cases.
@@ -91,9 +94,220 @@ func pdfCorpus(t *testing.T) []pdfCase {
 		}
 	}
 
+	out = append(append(out, looseCases(t, all)...), ruleCases(t, all)...)
 	scannedCorpus = out
 
 	return slices.Clone(out)
+}
+
+const (
+	fixturesDir  = "../../../testdata/fixtures"
+	templateOpen = "{{secret:"
+)
+
+// looseFixtures are the scan fixtures with a templated secret that are single files of other tests:
+// the file below testdata/fixtures and the place where a client reads it, in the repository or the home.
+var looseFixtures = []struct{ file, place string }{ //nolint:gochecknoglobals // read-only test table
+	{"clients-extra/gemini-project-settings.json", "repo/.gemini/settings.json"},
+	{"discovery/mcp-clients/claude-code/dot-claude.json", "home/.claude.json"},
+	{"discovery/mcp-clients/codex/user-config.toml", "home/.codex/config.toml"},
+	{"discovery/mcp-inventory/dot-mcp.json", "repo/.mcp.json"},
+	{"skeleton/mcp-claude/dot-mcp.json", "repo/.mcp.json"},
+	{"skeleton/repo/dot-mcp.json", "repo/.mcp.json"},
+}
+
+// notScanned reports whether a fixture file with the text of a template has no scan result of its
+// own: the corpus (pdfCorpus scans it), hook payloads (input of Guard), documentation, and the Codex
+// auth.json files, whose template is no pattern and which discovery lists by name without opening.
+func notScanned(rel string) bool {
+	return strings.HasPrefix(rel, "corpus/") || strings.HasPrefix(rel, "hook-payloads/") ||
+		strings.HasSuffix(rel, ".md") || strings.HasPrefix(rel, "discovery/codex/") && strings.HasSuffix(rel, "/auth.json")
+}
+
+// unlistedFixtures returns the files with a templated secret that no part of the corpus covers.
+func unlistedFixtures(files []string) []string {
+	var out []string
+
+	for _, p := range files {
+		if !notScanned(p) && !slices.ContainsFunc(looseFixtures, func(l struct{ file, place string }) bool { return l.file == p }) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// TestPDFCorpusCoversFixtures: every fixture file with a templated secret is in the corpus or in notScanned.
+// Negative control: a new file is reported.
+func TestPDFCorpusCoversFixtures(t *testing.T) {
+	t.Parallel()
+
+	files := templatedFiles(t, fixturesDir)
+	if got := unlistedFixtures(files); len(files) == 0 || len(got) > 0 {
+		t.Errorf("%d files with a templated secret, not covered: %v", len(files), got)
+	}
+
+	if got := unlistedFixtures(append(files, "skeleton/new/dot-mcp.json")); !slices.Equal(got, []string{"skeleton/new/dot-mcp.json"}) {
+		t.Errorf("negative control: not covered: %v, want the new file", got)
+	}
+}
+
+// looseCases scans each of looseFixtures at its place in an otherwise empty repository and home. It
+// fails when a fixture file with a templated secret is neither in the table nor notScanned, so that
+// a new fixture cannot stay outside the search.
+func looseCases(t *testing.T, all []*rules.Rule) []pdfCase {
+	t.Helper()
+
+	if missing := unlistedFixtures(templatedFiles(t, fixturesDir)); len(missing) > 0 {
+		t.Fatalf("fixtures with a templated secret that are not in looseFixtures: %v", missing)
+	}
+
+	var out []pdfCase
+
+	for _, l := range looseFixtures {
+		raw, err := os.ReadFile(filepath.Join(fixturesDir, filepath.FromSlash(l.file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, values, err := ruletest.Expand(raw, l.file)
+		if err != nil || len(values) == 0 {
+			t.Fatalf("%s: %d planted secrets, error %v", l.file, len(values), err)
+		}
+
+		work := t.TempDir()
+		fx := uploadFixture{work: work, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home"), secrets: values}
+
+		for name, b := range map[string][]byte{
+			"repo/.git/config": []byte("[remote \"origin\"]\n\turl = https://github.com/acme/fixture.git\n"),
+			"home/.keep":       nil,
+			l.place:            data,
+		} {
+			target := filepath.Join(work, filepath.FromSlash(name))
+			if err := errors.Join(os.MkdirAll(filepath.Dir(target), 0o750), os.WriteFile(target, b, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		c := pdfCase{name: strings.TrimSuffix(l.file, filepath.Ext(l.file)), fx: fx, res: corpusResult(t, fx, all)}
+
+		doc, err := report.RenderJSON(c.res)
+		if _, path, _ := strings.Cut(l.place, "/"); err != nil || !bytes.Contains(doc, []byte(path)) {
+			t.Fatalf("%s: the scan did not read the file at %s (%v)", l.file, l.place, err)
+		}
+
+		out = append(out, c)
+	}
+
+	return out
+}
+
+// templatedFiles returns the files below dir that hold the text of a secret template, relative to dir
+// and with slashes.
+func templatedFiles(t *testing.T, dir string) []string {
+	t.Helper()
+
+	var out []string
+
+	err := fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		b, err := fs.ReadFile(os.DirFS(dir), p)
+		if bytes.Contains(b, []byte(templateOpen)) {
+			out = append(out, p)
+		}
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// ruleCases scans every co-located rule case that plants a templated secret, user, managed and
+// Windows cases included. The cases of a rule that this build does not run are left out: the schema of
+// a result refuses their findings. A file with a template that belongs to no rule case fails.
+func ruleCases(t *testing.T, active []*rules.Rule) []pdfCase {
+	t.Helper()
+
+	var cat rules.Catalogue
+
+	all, err := cat.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rulesDir := filepath.Join("..", "..", "..", "rules")
+	infos := make([]report.RuleInfo, 0, len(active))
+	runs := map[string]bool{}
+
+	for _, r := range active {
+		infos = append(infos, report.RuleInfo{ID: r.ID, ASI: r.ASI})
+		runs[r.ID] = true
+	}
+
+	cases := map[string]ruletest.Case{}
+
+	for _, r := range all {
+		for _, tc := range r.Tests {
+			c := ruletest.NewCase(rulesDir, r, tc)
+			cases[c.Seed] = c
+		}
+	}
+
+	var seeds []string
+
+	for _, p := range templatedFiles(t, rulesDir) {
+		parts := strings.SplitN(p, "/", 3)
+		if len(parts) < 3 {
+			t.Fatalf("%s holds a templated secret outside a rule case", p)
+		}
+
+		seeds = append(seeds, parts[0]+"/"+parts[1])
+	}
+
+	var out []pdfCase
+
+	for _, seed := range slices.Compact(seeds) { // the walk is in lexical order
+		c, ok := cases[seed]
+		if !ok {
+			t.Fatalf("%s holds a templated secret and is no case of the catalogue", seed)
+		}
+
+		if !runs[c.Rule.ID] {
+			continue
+		}
+
+		work := t.TempDir()
+
+		values, err := ruletest.Verify(t.Context(), active, c, work)
+		if err != nil || len(values) == 0 {
+			t.Fatalf("%s: %d planted secrets, error %v", seed, len(values), err)
+		}
+
+		finals, nodes, err := ruletest.ScanMaterialised(t.Context(), c, work)
+		if err != nil {
+			t.Fatalf("%s: %v", seed, err)
+		}
+
+		data, err := json.Marshal(finals)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		findings := []schema.Finding{}
+		if err := json.Unmarshal(data, &findings); err != nil {
+			t.Fatal(err)
+		}
+
+		out = append(out, pdfCase{name: "rules/" + seed, fx: uploadFixture{secrets: values}, res: assembleCase(t, findings, nodes, infos)})
+	}
+
+	return out
 }
 
 // mergedCorpus is the multi-repository result of the corpus: the results of every case merged as
@@ -116,6 +330,23 @@ func mergedCorpus(t *testing.T, cases []pdfCase) (schema.Result, []string) {
 
 		slug := strings.ReplaceAll(c.name, "/", "-")
 		data = bytes.ReplaceAll(data, []byte(`"github.com/acme/fixture"`), []byte(`"github.com/acme/`+slug+`"`))
+		data = bytes.ReplaceAll(data, []byte(`"local/acme-app"`), []byte(`"local/`+slug+`"`)) // a rule case
+
+		// The id of a finding follows its unit (scan-engine §5.1): the same problem in two cases stays two.
+		var res schema.Result
+		if err := json.Unmarshal(data, &res); err != nil {
+			t.Fatal(err)
+		}
+
+		for i, f := range res.Findings {
+			sum := sha256.Sum256([]byte(f.Unit + "\n" + f.Fingerprint))
+			res.Findings[i].ID = "f_" + hex.EncodeToString(sum[:6])
+		}
+
+		if data, err = report.RenderJSON(res); err != nil {
+			t.Fatal(err)
+		}
+
 		data = bytes.ReplaceAll(data, []byte(`"`+plantedHost+`"`), []byte(`"`+slug+"."+plantedHost+`"`))
 		inputs, secrets = append(inputs, data), append(secrets, c.fx.secrets...)
 	}
@@ -152,15 +383,26 @@ func pdfTextForms(text []byte) [][]byte {
 	return [][]byte{text, []byte(plain), []byte(joined.String())}
 }
 
-// pdfLeaks returns the indexes of the secrets that the PDF text holds 8 or more characters of,
-// outside the public prefix and suffix of their template (scan-engine §13.5).
-func pdfLeaks(text []byte, secrets []string, spans [][2]string) []int {
+// pdfLeaks returns the indexes of the secrets that the PDF text holds 8 or more characters of
+// (scan-engine §13.5). The fixed text of a template counts too: the 4-character prefix that a report
+// shows by design never fills a run of 8. Only the scheme of a secret URL is no leak, as every
+// report links to pages.
+func pdfLeaks(text []byte, secrets []string) []int {
 	var out []int
 
 	forms := pdfTextForms(text)
+	for _, f := range forms {
+		forms = append(forms, bytes.ReplaceAll(f, []byte(`\`), nil)) // JSON and PDF escapes
+	}
+
 	for i, s := range secrets {
-		if slices.ContainsFunc(forms, func(f []byte) bool { return leaked(f, s, spans) }) {
-			out = append(out, i)
+		for j := 0; j+uploadMinLeak <= len(s); j++ {
+			run := []byte(s[j : j+uploadMinLeak])
+			if string(run) != "https://" && slices.ContainsFunc(forms, func(f []byte) bool { return bytes.Contains(f, run) }) {
+				out = append(out, i)
+
+				break
+			}
 		}
 	}
 
@@ -332,6 +574,8 @@ func unredacted(c pdfCase) (schema.Result, bool) {
 // TestPDFLeakSearch is the test of the leak search: a fragment of 8 characters, a secret broken
 // across a line by a hyphen or by a cell boundary, and a secret spelt with a ligature are found;
 // the 4-character prefix that the report shows by design, 7 characters and an unrelated text are not.
+// The fixed text of a template (a long token prefix, a webhook host) is part of the secret: more than
+// its first 4 characters is a leak, the URL scheme aside.
 func TestPDFLeakSearch(t *testing.T) {
 	t.Parallel()
 
@@ -341,7 +585,6 @@ func TestPDFLeakSearch(t *testing.T) {
 	}
 
 	secret = secret[:10] + "fi" + secret[12:] // a pair that a typeset text may show as one ligature
-	spans := [][2]string{{"ghp_", ""}}
 
 	cases := []struct {
 		name string
@@ -358,8 +601,30 @@ func TestPDFLeakSearch(t *testing.T) {
 		{"unrelated", "Agent configuration assessment", nil},
 	}
 	for _, tc := range cases {
-		if got := pdfLeaks([]byte(tc.text), []string{secret}, spans); !slices.Equal(got, tc.want) {
+		if got := pdfLeaks([]byte(tc.text), []string{secret}); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: leaks %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		template, text string
+		want           []int
+	}{
+		{"github_pat", "Evidence: gith\u2026 (93 characters)", nil},
+		{"github_pat", "Evidence: github_pat_\u2026", []int{0}},
+		{"jwt", "Evidence: eyJhbGciOiJIUzI1NiJ9.\u2026", []int{0}},
+		{"private_key_pem", "Evidence: -----BEGIN\u2026", []int{0}},
+		{"private_key_pem", "Evidence: \u2026-----END", []int{0}},
+		{"slack_webhook", "see https://docs.example.com/", nil},
+		{"slack_webhook", "see https://hooks.slack.com/", []int{0}},
+	} {
+		value, err := ruletest.Synthetic(tc.template, "pdf-leak-search", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := pdfLeaks([]byte(tc.text), []string{value}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s in %q: leaks %v, want %v", tc.template, tc.text, got, tc.want)
 		}
 	}
 }
@@ -411,11 +676,11 @@ func TestPDFObjectText(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := pdfLeaks(pdfObjectText([]byte(tc.pdf)), []string{secret}, nil); !slices.Equal(got, tc.want) {
+		if got := pdfLeaks(pdfObjectText([]byte(tc.pdf)), []string{secret}); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: leaks %v, want %v", tc.name, got, tc.want)
 		}
 
-		if tc.want != nil && pdfLeaks([]byte(tc.pdf), []string{secret}, nil) != nil {
+		if tc.want != nil && pdfLeaks([]byte(tc.pdf), []string{secret}) != nil {
 			t.Errorf("%s: the raw bytes already show the secret, so the case does not test the decoding", tc.name)
 		}
 	}
@@ -428,10 +693,10 @@ func TestPDFObjectText(t *testing.T) {
 // reaches the data file. The data.json that is written for Typst from the merged result holds no
 // secret of any fixture, lateOnly included: Typst reads nothing else that comes from the result.
 func TestPDFDataCorpus(t *testing.T) {
-	cases, spans := pdfCorpus(t), publicSpans(t)
+	cases := pdfCorpus(t)
 	merged, all := mergedCorpus(t, cases)
 
-	if got := pdfLeaks(writtenPDFData(t, merged), all, spans); len(got) > 0 {
+	if got := pdfLeaks(writtenPDFData(t, merged), all); len(got) > 0 {
 		t.Errorf("merged: the written data.json holds %d of %d planted secrets", len(got), len(all))
 	}
 
@@ -459,7 +724,7 @@ func TestPDFDataCorpus(t *testing.T) {
 			t.Errorf("%s: two data files of the same result differ (%v)", c.name, err)
 		}
 
-		if got := pdfLeaks(first, c.fx.secrets, spans); len(got) > 0 && c.name != lateOnly {
+		if got := pdfLeaks(first, c.fx.secrets); len(got) > 0 && c.name != lateOnly {
 			t.Errorf("%s: the data file holds %d of %d planted secrets", c.name, len(got), len(c.fx.secrets))
 		}
 
@@ -473,7 +738,7 @@ func TestPDFDataCorpus(t *testing.T) {
 			t.Fatalf("%s: PDFData of the unredacted result: %v", c.name, err)
 		}
 
-		if got := pdfLeaks(data, c.fx.secrets, spans); len(got) != len(c.fx.secrets) {
+		if got := pdfLeaks(data, c.fx.secrets); len(got) != len(c.fx.secrets) {
 			t.Errorf("negative control %s: the search finds %d of %d secrets in the unredacted data file", c.name, len(got), len(c.fx.secrets))
 		}
 

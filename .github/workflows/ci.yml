@@ -8,7 +8,9 @@
 # `make check` therefore does not run G18. Its local form is tools/repo-checks/egress/run-linux.sh (Linux, sudo),
 # which TestEgressLocalRunner compares with the job egress.
 #
-# Job names are the status-check names of the ruleset `main-checks` (sdl.md §3.3).
+# Job names are the status-check names of the ruleset `main-checks` (sdl.md §3.3). A job blocks a merge only when
+# the ruleset applied to this repository lists its name. This repository holds no ruleset file, so nothing here shows
+# that a job is required; `pdf` must be on that list, as `make check` runs only the part of it that needs no Typst.
 # Structure enforces R1, R3, R4, R5 and R10 in the open module.
 #
 # Linux only (ADR 0026 item 6). The macOS and Windows test jobs run in platforms.yml:

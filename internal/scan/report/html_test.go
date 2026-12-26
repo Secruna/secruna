@@ -360,7 +360,7 @@ func htmlText(doc []byte) []byte {
 // 8-character fragment of any planted secret (FR-1.8). Negative control: the HTML text of the
 // scratch unredacted result holds every secret of its fixture.
 func TestHTMLCorpus(t *testing.T) {
-	cases, spans := pdfCorpus(t), publicSpans(t)
+	cases := pdfCorpus(t)
 	merged, secrets := mergedCorpus(t, cases)
 	controls := 0
 
@@ -376,7 +376,7 @@ func TestHTMLCorpus(t *testing.T) {
 		}
 
 		for _, form := range [][]byte{out.Bytes(), htmlText(out.Bytes())} {
-			if got := pdfLeaks(form, c.fx.secrets, spans); len(got) > 0 {
+			if got := pdfLeaks(form, c.fx.secrets); len(got) > 0 {
 				t.Errorf("%s: the HTML holds %d of %d planted secrets", c.name, len(got), len(c.fx.secrets))
 			}
 		}
@@ -391,7 +391,7 @@ func TestHTMLCorpus(t *testing.T) {
 			t.Fatalf("%s: RenderHTML of the unredacted result: %v", c.name, err)
 		}
 
-		if got := pdfLeaks(htmlText(leaky), c.fx.secrets, spans); len(got) != len(c.fx.secrets) {
+		if got := pdfLeaks(htmlText(leaky), c.fx.secrets); len(got) != len(c.fx.secrets) {
 			t.Errorf("negative control %s: the search finds %d of %d secrets in the unredacted HTML", c.name, len(got), len(c.fx.secrets))
 		}
 
