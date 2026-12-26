@@ -555,6 +555,11 @@ func TestCompareGate(t *testing.T) {
 
 	base := gateReport(10, 20, 8000)
 
+	// A client or event that the baseline does not know has no limit, so it must not pass.
+	newProcess, newCall := gateReport(10, 20, 8000), gateReport(10, 20, 8000)
+	newProcess.PerProcess = append(newProcess.PerProcess, processRow{Client: "codex", Event: "PreToolUse", stats: stats{N: 500, P95: 10}})
+	newCall.PerCall = append(newCall.PerCall, callRow{Client: "cursor", Event: "beforeReadFile", stats: stats{N: 500, P95: 20}})
+
 	for _, tc := range []struct {
 		name    string
 		base    report
@@ -569,6 +574,8 @@ func TestCompareGate(t *testing.T) {
 		{"RSS not measured", base, gateReport(10, 20, 0), false},
 		{"group missing", base, report{PerCall: base.PerCall, PeakRSSKiB: 8000}, false},
 		{"group unmeasured", base, gateReport(0, 20, 8000), false},
+		{"process group without baseline", base, newProcess, false},
+		{"call group without baseline", base, newCall, false},
 		{"empty baseline", report{}, gateReport(10, 20, 8000), false},
 		{"baseline without samples", gateReport(0, 0, 8000), gateReport(10, 20, 8000), false},
 	} {
