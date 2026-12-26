@@ -14,6 +14,11 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
+- The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
+
 ### Changed
 
 - The policy template `baseline` (catalogue version 5) no longer asks in an interactive session about files in the temporary directory that the file tools read or write, or about client tools that only steer the session (for Claude Code tool search, the to-do list, a wake-up, stopping a background task; for Codex the plan and a pause). In every session `golangci-lint`, `gofumpt`, `goimports`, `staticcheck`, `go tool cover` and `mktemp` run without an Ask, as `gofmt` and `go vet` already did. These tools can write files: when a command line gives one of them a path outside the repository and the temporary directory, a value known only when the command runs, or for `go tool cover` any absolute path as the output, it asks, and an unattended session blocks it. Guard does not see a path that comes from the tool's configuration, from an environment variable such as `TMPDIR` or from a brace expansion, so a tool can still write outside the repository that way without an Ask. A command may delete what lies below a temporary directory; deleting the directory itself, a path that cannot be resolved or anything else outside the repository stays blocked. `strict` and `unattended` are unchanged. A policy file you already have is not changed; `secruna guard init --force` writes the new template and keeps a copy of the old file. `secruna guard validate` prints three `POL-W013` warnings for tool names that its catalogue of client tools does not have yet. Below an organisation, system, team or trusted repository policy, the rules for temporary files and session tools have no effect and these actions still ask.
@@ -21,15 +26,13 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan` reads the lines of PowerShell scripts (`*.ps1`) and, in user scope, PowerShell profiles as commands for SCN-702, with confidence medium at most. A line in PowerShell syntax that the shell parser does not read makes SCN-702 not assessed for the file. Before, these files were left out without a record.
 - `secruna scan` resolves scripts below `$CURSOR_PROJECT_DIR` and `${workspaceRoot}`, reads a statement that starts within the first 200 lines of a followed script to its end, and reads followed scripts of other languages (Python, JavaScript) line by line with confidence medium at most. It reads at most 12,800 commands of followed scripts per repository; the script that exceeds this is recorded as not assessed.
 
-### Fixed
-
 - SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
 - SCN-503 is reported as not assessed for a container image pinned by digest when the known-bad feed lists versions of that image by tag. Before, such a server looked like one without a finding.
 - `secruna rules test` refuses an `expected.json` that is `null` or holds a finding without `rule_id`, and a `case.yaml` with more than one YAML document. Before, `null` counted as no expected finding, a finding without `rule_id` matched any finding, and the second document was ignored.
 
 ### Security
 
-- No security-relevant change since 0.1.8.
+- The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 
 ## [0.1.8] - 2026-12-26
 

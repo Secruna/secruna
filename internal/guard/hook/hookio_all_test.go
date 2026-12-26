@@ -404,7 +404,7 @@ func (h *hookIOHome) records() [][]byte {
 // define without a deciding rule. Any other type must be a decision or an outcome, which both
 // name the rule that decided the call.
 func nonDecisionTypes() []string {
-	return []string{"guard.error", "guard.tamper.detected", "guard.untrusted", "guard.resumed", "guard.input_mismatch"}
+	return []string{"guard.error", "guard.tamper.detected", "guard.untrusted", "guard.resumed", "guard.input_mismatch", "guard.grant.created", "guard.grant.consumed"}
 }
 
 // recordProblems validates the bytes actually written, unchanged, and requires a non-empty
