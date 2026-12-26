@@ -26,6 +26,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/baseline"
 	"github.com/secruna/secruna/internal/scan/config"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
@@ -916,6 +917,150 @@ func TestEveryListOrderedAcrossInputOrder(t *testing.T) {
 
 		if !slices.IsSortedFunc(keys[name], slices.Compare) {
 			t.Errorf("%s is not in §5.7 order: %v", name, keys[name])
+		}
+	}
+}
+
+// orderInput adds to in one entry of list with the given §5.7 sort key. tail
+// fills the members that break a tie after the sort key.
+func orderInput(in *report.Input, server model.Node, list string, key []string, tail string) {
+	switch list {
+	case "inventory.clients":
+		in.ConfigFiles = append(in.ConfigFiles, report.ConfigFile{Unit: key[0], Client: key[1], Scope: key[2], Path: tail})
+	case "inventory.mcp_servers":
+		n := server
+		n.Unit, n.Client, n.Scope, n.File = key[0], key[1], model.Scope(key[2]), key[4]
+		n.Fields = slices.Clone(n.Fields)
+
+		for i, m := range n.Fields {
+			switch m.Key {
+			case "name":
+				n.Fields[i].Value = model.NewString(key[3], "", model.Loc{})
+			case "key":
+				n.Fields[i].Value = model.NewString("/"+tail, "", model.Loc{})
+			case "launch_id":
+				n.Fields[i].Value = model.NewString("sl1:"+tail, "", model.Loc{})
+			}
+		}
+
+		in.Nodes = append(in.Nodes, n)
+	case "not_assessed":
+		in.NotAssessed = append(in.NotAssessed, schema.NotAssessed{RuleID: key[0], ASI: key[1], Unit: key[2], Path: key[3], Reason: key[4], Detail: tail})
+	}
+}
+
+// TestEachOrderKeyDecides: every sort key of §5.7 decides the order of two
+// entries that agree on the keys before it, although every later key and the
+// tie-breakers say the opposite. A key missing from the comparison, or
+// compared too late, swaps the pair.
+func TestEachOrderKeyDecides(t *testing.T) {
+	t.Parallel()
+
+	repo := filepath.Join(t.TempDir(), "app")
+	writeTree(t, repo, orderRepo("app"))
+
+	res, err := engine.Scan(context.Background(), engine.Options{Paths: []string{repo}})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	i := slices.IndexFunc(res.Nodes, func(n model.Node) bool { return n.Kind == "mcp_server" })
+	if i < 0 {
+		t.Fatal("the scan found no MCP server")
+	}
+
+	server := res.Nodes[i]
+
+	// For each list the sort keys in order, each with a lower and a higher value.
+	for list, keys := range map[string][][2]string{
+		"inventory.clients":     {{"u1", "u2"}, {"claude-code", "cursor"}, {"local", "project"}},
+		"inventory.mcp_servers": {{"u1", "u2"}, {"claude-code", "cursor"}, {"local", "project"}, {"alpha", "zeta"}, {"a.json", "z.json"}},
+		"not_assessed":          {{"SCN-101", "SCN-102"}, {"ASI01", "ASI02"}, {"u1", "u2"}, {"a.json", "z.json"}, {"input_unparsed", "network_disabled"}},
+	} {
+		for k := range keys {
+			t.Run(fmt.Sprintf("%s key %d", list, k+1), func(t *testing.T) {
+				t.Parallel()
+
+				var first, second []string
+				for j, v := range keys {
+					switch {
+					case j < k:
+						first, second = append(first, v[0]), append(second, v[0])
+					case j == k:
+						first, second = append(first, v[0]), append(second, v[1])
+					default:
+						first, second = append(first, v[1]), append(second, v[0])
+					}
+				}
+
+				// Repeated because the clients are collected in a map, whose
+				// random order can hide a missing key in a single run.
+				for run := range 32 {
+					in := report.Input{
+						Tool: report.Tool{Version: "0.1.0", RulesVersion: "2026.11", Feed: report.Feed{Version: 1, PublishedAt: "2026-11-01T00:00:00.000Z", Source: "embedded"}},
+						Run:  report.Run{Scope: "repo", Mode: "local", Complete: true, FailOn: "none"},
+					}
+
+					if run%2 == 0 {
+						orderInput(&in, server, list, first, "z")
+						orderInput(&in, server, list, second, "a")
+					} else {
+						orderInput(&in, server, list, second, "a")
+						orderInput(&in, server, list, first, "z")
+					}
+
+					result, err := report.Assemble(in)
+					if err != nil {
+						t.Fatalf("Assemble: %v", err)
+					}
+
+					data, err := json.Marshal(result)
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					var out orderedResult
+					if err := json.Unmarshal(data, &out); err != nil {
+						t.Fatal(err)
+					}
+
+					if diff := cmp.Diff([][]string{first, second}, out.sortKeys()[list]); diff != "" {
+						t.Fatalf("run %d: order (-want +got):\n%s", run, diff)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestFinishReordersDiagnosticsAfterPathReplacement: two diagnostics that
+// differ only in the message are ordered by the message as written, not by
+// the host path it named, so two checkouts give the same order.
+func TestFinishReordersDiagnosticsAfterPathReplacement(t *testing.T) {
+	t.Parallel()
+
+	for _, dirs := range [][2]string{{"/a", "/z"}, {"/z", "/a"}} {
+		in := assembled(t)
+		in.Diagnostics = []schema.Diagnostic{
+			{Code: "parse_error", Class: "error", Message: dirs[0] + " is zeta"},
+			{Code: "parse_error", Class: "error", Message: dirs[1] + " is beta"},
+		}
+
+		// The order Assemble leaves: by the message that still names the path.
+		slices.SortFunc(in.Diagnostics, func(a, b schema.Diagnostic) int { return strings.Compare(a.Message, b.Message) })
+
+		got, err := report.Finish(in, report.RunFacts{Deterministic: true})
+		if err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+
+		var msgs []string
+		for _, d := range got.Diagnostics {
+			msgs = append(msgs, d.Message)
+		}
+
+		if diff := cmp.Diff([]string{"<absolute path> is beta", "<absolute path> is zeta"}, msgs); diff != "" {
+			t.Errorf("paths %v: messages (-want +got):\n%s", dirs, diff)
 		}
 	}
 }
