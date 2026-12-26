@@ -106,3 +106,16 @@ func TestReachableVariableValuesListConditional(t *testing.T) {
 		t.Errorf("unparsed %v, want the pipeline marked incomplete", p.Unparsed)
 	}
 }
+
+// A named list entry may keep its value under compile-time conditions. The
+// conditions are not evaluated: each is Unknown beside the entry, so that the
+// absent value is not read as an empty one.
+func TestReachableVariableValuesConditionalValue(t *testing.T) {
+	t.Parallel()
+	p := run("variables:\n- name: TEXT\n  ${{ if eq(1, 1) }}:\n    value: $(Build.SourceVersionMessage)\n  ${{ else }}:\n    value: fixed\n- name: MODE\n  value: fast\nsteps:\n- script: x\n", nil)
+	job := first(t, p, model.KindCIJob)
+	diff(t, "if", at(job, "reachable_variables", "env", "${{ if eq(1, 1) }}"), "<unknown:input_unparsed>")
+	diff(t, "else", at(job, "reachable_variables", "env", "${{ else }}"), "<unknown:input_unparsed>")
+	diff(t, "env MODE", at(job, "reachable_variables", "env", "MODE"), `"fast"`)
+	diff(t, "vars", at(job, "reachable_variables", "vars"), `["MODE","TEXT"]`)
+}

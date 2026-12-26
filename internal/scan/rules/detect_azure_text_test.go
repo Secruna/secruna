@@ -241,6 +241,7 @@ func TestAzureTextUnknown(t *testing.T) {
 	}{
 		{"variable value", "variables:\n  TEXT: {nested: 1}\nsteps:\n- bash: claude -p review\n", []string{vars}},
 		{"conditional list entry", "variables:\n- ${{ if eq(1, 1) }}:\n  - name: TEXT\n    value: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
+		{"conditional value of a list entry", "variables:\n- name: TEXT\n  ${{ if eq(1, 1) }}:\n    value: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
 		{"conditional mapping entry", "variables:\n  ${{ if eq(1, 1) }}:\n    TEXT: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
 		{"step env", "steps:\n- bash: claude -p \"$MSG\"\n  env: [MSG]\n", []string{env}},
 		{"step env value", "steps:\n- bash: claude -p \"$MSG\"\n  env: {MSG: [x]}\n", []string{env}},

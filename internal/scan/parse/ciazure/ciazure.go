@@ -326,6 +326,12 @@ func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variab
 		}
 		add(&out.names, text(get(e, "name")))
 		value(text(get(e, "name")), get(e, "value"))
+		// A condition inside the entry may hold its value.
+		for _, m := range e.Members {
+			if strings.HasPrefix(m.Name, "${{") && b.take(&b.values, 1, maxValues) {
+				out.env = append(out.env, mb(m.Name, model.NewUnknown(reasonUnparsed, loc(e))))
+			}
+		}
 		add(&out.groups, text(get(e, "group")))
 		if g := get(e, "group"); g != nil && b.take(&b.values, 4, maxValues) {
 			name := str(g, "")
