@@ -110,7 +110,8 @@ type Options struct {
 	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
 	Scope string
 	// MaxDepth is --max-depth, the depth of the work-tree search under a
-	// PATH (scan-engine §2.6). Recorded only: the engine does not search with it.
+	// PATH (scan-engine §2.6). The caller does that search and passes each work
+	// tree it found in Paths; Scan itself does not search and ignores the value.
 	MaxDepth int
 	// Staged reads indexed repository content and excludes user scope (§2.8).
 	Staged bool
@@ -215,8 +216,10 @@ const detailBuild = "finding construction failed"
 
 // Scan runs discover, parse, model, rules and finding construction over the
 // PATH arguments (scan-engine §1.1, stages 1 to 5). It reads only: no
-// scanned file is written, executed or followed out of its unit root
-// (FR-1.20). An error wraps ErrUsage for a bad PATH; any other error is an
+// scanned file is written or executed, and no link of a repository is
+// followed out of its unit root (FR-1.20). A link of a user-scope file is
+// followed wherever it leads and recorded as symlink_followed (§2.5). An
+// error wraps ErrUsage for a bad PATH; any other error is an
 // internal error, after which the caller writes no result.
 func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Staged {
@@ -308,8 +311,34 @@ type walked struct {
 	discover.File
 
 	row discover.Row
+	// link is the symlink fact of the file node: linkNone, linkInside,
+	// linkOutside or linkUnknown.
+	link string
 	// gha is the repository's Actions configuration; zero leaves the default permission Unknown.
 	gha parse.GHAConfig
+}
+
+// The symlink facts of a file node (scan-engine §3.4). The model knows no
+// value linkUnknown, which therefore leaves the field Unknown.
+const (
+	linkNone    = "none"
+	linkInside  = "inside"
+	linkOutside = "outside"
+	linkUnknown = "unknown"
+)
+
+// repoLink is the symlink fact of a repository candidate. A link that was
+// refused because it leaves the unit root or does not resolve is Unknown,
+// never inside; the diagnostic symlink_outside_root records it.
+func repoLink(f discover.File) string {
+	switch {
+	case !f.Symlink:
+		return linkNone
+	case f.LinkTarget == discover.LinkInside:
+		return linkInside
+	}
+
+	return linkUnknown
 }
 
 // withDiscoveryRows binds each candidate to its model producers before modelling.
@@ -320,7 +349,7 @@ func withDiscoveryRows(files []discover.File, rowOf map[string]discover.Row) ([]
 		if !ok || len(row.Nodes) == 0 {
 			return nil, errors.New("engine: discovery candidate has no model producer")
 		}
-		out = append(out, walked{File: f, row: row})
+		out = append(out, walked{File: f, row: row, link: repoLink(f)})
 	}
 	return out, nil
 }
@@ -479,10 +508,15 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	}
 
 	// Links and trust paths are probed on the process file system, so an
-	// injected one records no link and leaves every trust path unknown.
-	for _, f := range wr.Files {
-		if opts.User == nil && linkFollowed(r, f.Path) {
-			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
+	// injected one leaves every link fact and every trust path unknown.
+	for i := range files {
+		files[i].link = linkUnknown
+		if opts.User == nil {
+			files[i].link = userLink(r, files[i].Path)
+		}
+
+		if files[i].link == linkInside || files[i].link == linkOutside {
+			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: files[i].Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
 	}
@@ -530,10 +564,13 @@ func addWalk(res *Result, unit string, wr discover.WalkResult) {
 	}
 }
 
-// linkFollowed reports whether the user file at the logical path was reached
-// through a symbolic link below the directory it is located from: the home
-// directory, a relocated root, or (for a system file) its own directory.
-func linkFollowed(r *paths.Resolver, logical string) bool {
+// userLink is the symlink fact of the user file at the logical path: whether
+// it was reached through a symbolic link below the directory it is located
+// from (the home directory, a relocated root, or for a system file its own
+// directory), and whether the target stays below that directory or, except
+// for a system file, below the home directory. A path that no longer resolves
+// is linkUnknown.
+func userLink(r *paths.Resolver, logical string) string {
 	dirs := []string{r.Home()}
 
 	for _, root := range r.Roots() {
@@ -551,18 +588,38 @@ func linkFollowed(r *paths.Resolver, logical string) bool {
 		}
 	}
 
+	within := []string{base, r.Home()}
 	if base == "" {
 		base, rest = filepath.Dir(filepath.FromSlash(logical)), filepath.Base(logical)
+		within = []string{base}
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
-		return false
+		return linkUnknown
 	}
 
 	realFile, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(rest)))
+	if err != nil {
+		return linkUnknown
+	}
 
-	return err == nil && realFile != filepath.Join(realBase, filepath.FromSlash(rest))
+	if realFile == filepath.Join(realBase, filepath.FromSlash(rest)) {
+		return linkNone
+	}
+
+	for _, dir := range within {
+		realDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+
+		if rel, err := filepath.Rel(realDir, realFile); err == nil && filepath.IsLocal(rel) {
+			return linkInside
+		}
+	}
+
+	return linkOutside
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
@@ -581,10 +638,7 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	for _, f := range files {
 		fi := parse.FileInput{
 			Path: f.Path, Client: f.Pattern.Client, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format,
-			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys,
-		}
-		if f.Symlink {
-			fi.Symlink = "inside"
+			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys, Symlink: f.link,
 		}
 
 		// A found file makes its client present even when it was refused or

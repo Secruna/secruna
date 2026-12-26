@@ -213,7 +213,9 @@ type run struct {
 
 // runBinary runs the binary in dir with HOME at dir/home (which need not
 // exist) and no other variable, so that --scope user and all never read the
-// home directory of the person or runner that tests.
+// home directory of the person or runner that tests. They still read the
+// managed and system locations of the host: a test whose result depends on
+// the user unit calls requireIsolatedHost first.
 func runBinary(t *testing.T, bin, dir string, args ...string) run {
 	t.Helper()
 
