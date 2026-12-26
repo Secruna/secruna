@@ -77,10 +77,10 @@ after local outputs have been written, without an upload flag. The projection co
 metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#unreleased).
 
 A device is enrolled when `$SECRUNA_HOME/control/device.json` exists. On a device that is not enrolled,
-`secruna scan` behaves as before: it contacts no host and uploads nothing, and `--upload` or
-`--upload-required` without `--workload-identity` is refused with exit 2 before the scan. The `secruna scan` row of the
-[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases,
-except an upload with `--workload-identity`, which contacts Control from a machine that is not enrolled.
+`secruna scan` without `--workload-identity` contacts no host and uploads nothing, and `--upload` or
+`--upload-required` is then refused with exit 2 before the scan. The [hosts per command](../../PRIVACY.md#hosts-per-command)
+table in `PRIVACY.md` lists the same cases in the `secruna scan` row, and an upload with `--workload-identity`, which
+contacts Control from a machine that is not enrolled, in the row "CI identity".
 
 - `--upload`: default false; explicitly request upload even when the stored preference is off.
 - `--no-upload`: default false; suppress upload for this run. Combining it with `--upload` or

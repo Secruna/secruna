@@ -497,6 +497,15 @@ tests:
     test: TestQuickStartMatchesInstallMatrix
     requirements: [NFR-1.6]
   - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestQuickStartComparisonFails
+    requirements: [NFR-1.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestPrivacyListsScanActionHosts
+    requirements: [NFR-0.1]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestPrivacyListsCIIdentityRequests
+    requirements: [NFR-0.1]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestScanGuideDocumentsEveryFlag
     requirements: [NFR-1.6]
   - package: github.com/secruna/secruna/internal/scan/parse
