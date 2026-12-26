@@ -72,7 +72,8 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 			"sending them: {\"requests\":[{\"method\",\"path\",\"body\"}]}. The prediction assumes that Control answers\n" +
 			"with the membership and the policy bundle already held. When Control returns a new one, the real sync can\n" +
 			"send more: event records projected at a higher upload detail the new membership allows, and the records\n" +
-			"it appends on applying a new document or detecting a gap.\n\n" +
+			"it appends on applying a new document or detecting a gap. Queued scan uploads are listed last, with the\n" +
+			"body uncompressed; it is sent compressed with gzip.\n\n" +
 			"With --install-timer it fetches nothing: it rewrites the five-minute scheduled sync for the secruna binary\n" +
 			"that runs now and reloads it, for example after the binary moved. The device key and the enrolment stay.",
 		Args: cobra.NoArgs,
@@ -103,7 +104,7 @@ func newSync(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) 
 		},
 	}
 	c.Flags().StringVar(&reason, "reason", "manual", "Why the sync runs: hook, session_start, immediate, timer, manual or login")
-	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default ~/.secruna)")
+	c.Flags().StringVar(&home, "home", "", "Secruna home directory (default $SECRUNA_HOME, else ~/.secruna)")
 	c.Flags().BoolVar(&background, "background", false, "Run without output, as started by the hook or the scheduled job")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "With --show: send nothing and change nothing")
 	c.Flags().BoolVar(&installTimer, "install-timer", false, "Rewrite and reload the scheduled sync for this binary; keeps the device key and enrolment")
@@ -167,6 +168,9 @@ func runSyncDryRun(ctx context.Context, home, reason string, stdout, stderr io.W
 		return ExitUsage
 	}
 	out, err := controlclient.DryRun(ctx, cfg)
+	if err == nil && scanQueueListed(ctx, home, cfg.Now()) {
+		out, err = controlclient.ScanQueue{Home: home, Now: cfg.Now}.Preview(ctx, out)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "secruna sync: %v\n", err)
 		return ExitFindings
@@ -240,6 +244,13 @@ func scanQueueDue(ctx context.Context, home string, now time.Time, err error) bo
 	}
 	until, perr := time.Parse(time.RFC3339Nano, held.Membership.ValidUntil)
 	return perr == nil && now.Before(until)
+}
+
+// scanQueueListed reports whether the dry run lists the scan queue: when it is due after a sync that succeeds. Held
+// documents that cannot be verified are fetched afresh by that sync, which then sends the queue, so it is listed.
+func scanQueueListed(ctx context.Context, home string, now time.Time) bool {
+	_, err := controlclient.ReadHeld(ctx, home)
+	return err != nil || scanQueueDue(ctx, home, now, nil)
 }
 
 // syncConfig builds the configuration of a sync run; false after a usage error was written.
