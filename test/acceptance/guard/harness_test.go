@@ -65,7 +65,7 @@ func newHome(t *testing.T, c client, mode string) *home {
 	}
 	// SECRUNA_HOME is the default $HOME/.secruna: "guard status" reads only that directory.
 	user := filepath.Join(dir, "user")
-	h := &home{c: c, dir: dir, home: filepath.Join(user, ".secruna"), user: user, repo: filepath.Join(dir, "repo")}
+	h := &home{c: c, dir: dir, home: filepath.Join(user, ".secruna"), user: user, repo: filepath.Join(dir, "projects", "github", "acme-payments-service")}
 	applied := `{"schema":"secruna.applied/v1","installs":[{"client":"` + c.installs + `","scope":"user","mode":"` + mode + `","files":[]}]}`
 	guardtest.WriteFiles(t, map[string][]byte{
 		filepath.Join(h.home, "policy.yaml"):           guardtest.Baseline(t, "../../..", mode),

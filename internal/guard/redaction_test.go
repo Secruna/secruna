@@ -417,12 +417,10 @@ func cliCommands(r *redactionRun) [][]string {
 		{"guard", "log", "--json"},
 		{"guard", "report"},
 		{"guard", "report", "--format", "json"},
-		// --repo / and the dot before the marker in --read: a redaction span that takes a slash
-		// (a long temporary path, or "/srv/<marker>") makes explain refuse (a known defect).
-		{"guard", "explain", "--shell", "git status " + m, "--repo", "/"},
-		{"guard", "explain", "--read", "/srv/app." + m, "--repo", "/"},
-		{"guard", "explain", "--mcp", "acme.create_issue", "--args", `{"title":"` + m + `"}`, "--repo", "/"},
-		{"guard", "explain", "--fetch", "https://example.com/?token=" + m, "--repo", "/"},
+		{"guard", "explain", "--shell", "git status " + m},
+		{"guard", "explain", "--read", "/srv/" + m},
+		{"guard", "explain", "--mcp", "acme.create_issue", "--args", `{"title":"` + m + `"}`},
+		{"guard", "explain", "--fetch", "https://example.com/?token=" + m},
 		{"guard", "status"},
 		{"guard", "status", "--json"},
 		{"guard", "doctor"},
