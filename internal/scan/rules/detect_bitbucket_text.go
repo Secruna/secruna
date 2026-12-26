@@ -268,7 +268,7 @@ func shellDocumentCode(seg string) bool {
 		return false
 	}
 	words := shellWords(seg[:loc[0]])
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 || !isShell(path.Base(words[0])) {
@@ -310,7 +310,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		}
 		return ""
 	}
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -469,7 +469,7 @@ func (s *textStep) cmdSource(seg string) string {
 		}
 	}
 	words := shellWords(seg)
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -627,7 +627,7 @@ func splitWords(words []string) (split, whole []string) {
 	if len(words) > 0 && words[0] == "[[" {
 		k = slices.Index(words, "]]") + 1 // 0 when it is not closed
 	} else {
-		for k < len(words) && shell().assign.MatchString(words[k]) {
+		for k < len(words) && isAssign(words[k]) {
 			k++
 		}
 	}

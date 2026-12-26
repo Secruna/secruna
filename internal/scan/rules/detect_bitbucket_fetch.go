@@ -68,7 +68,7 @@ type shellPatterns struct {
 // (guard-runtime §2.1 rule 3).
 var shellForms = sync.OnceValues(func() (*shellPatterns, error) { //nolint:gochecknoglobals // immutable, compiled once
 	return &shellPatterns{
-		assign:  regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`),
+		assign:  regexp.MustCompile(`(?s)^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`),
 		varRef:  regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`),
 		heredoc: regexp.MustCompile(`<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)['"]?`),
 	}, nil
@@ -607,14 +607,22 @@ func (j *fetchJob) wrapped(n model.Node, i int, line Location, words []string, s
 }
 
 // shellScript is the script of a shell's -c option, from its arguments:
-// the first word after the options when one of them holds c.
+// the first word after the options when one of them holds c. An option that
+// ends in o or O takes the next word (-euo pipefail).
 func shellScript(args []string) (string, bool) {
-	c := false
+	c, operand := false, false
 	for _, a := range args {
+		if operand {
+			operand = false
+			continue
+		}
 		if a == "--" || !strings.HasPrefix(a, "-") {
 			return a, c && a != "--"
 		}
-		c = c || (!strings.HasPrefix(a, "--") && strings.Contains(a, "c"))
+		if !strings.HasPrefix(a, "--") {
+			c = c || strings.Contains(a, "c")
+			operand = strings.HasSuffix(a, "o") || strings.HasSuffix(a, "O")
+		}
 	}
 	return "", false
 }
@@ -1061,7 +1069,9 @@ func startsCommand(before string) bool {
 }
 
 // shellWords splits a simple command into words at blanks outside quotes
-// and command substitutions, and removes the quotes.
+// and command substitutions, and removes the quotes. A backslash is removed
+// before a quote, and inside double quotes before the characters it escapes
+// there; elsewhere it stays.
 func shellWords(seg string) []string {
 	var (
 		out   []string
@@ -1073,6 +1083,13 @@ func shellWords(seg string) []string {
 	for k := 0; k < len(seg); k++ {
 		c := seg[k]
 		switch {
+		case c == '\\' && quote != '\'' && depth == 0 && k+1 < len(seg):
+			next := seg[k+1]
+			if next != '"' && (quote != 0 || next != '\'') && (quote == 0 || !strings.ContainsRune("\\$`", rune(next))) {
+				cur.WriteByte(c)
+			}
+			k++
+			c = next
 		case quote != 0 && c == quote && depth == 0:
 			quote = 0
 			continue
