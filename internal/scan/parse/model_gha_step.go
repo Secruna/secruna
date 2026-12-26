@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,7 +51,9 @@ type ghaAgentCLI struct {
 // agentCLIs reads the data list gha_agent_clis (definition 2), whose
 // values are "<program> <marker>", into one entry per program in list
 // order: a marker that starts with "-" is an option, otherwise the first
-// positional argument.
+// positional argument. The list has both the short and the long spelling of
+// an option (copilot -p and --prompt, amp -x and --execute): they start the
+// same non-interactive run, so reading only one would miss an agent.
 func agentCLIs() []ghaAgentCLI {
 	var out []ghaAgentCLI
 	for _, v := range scanrules.BuiltinListValues("gha_agent_clis") {
@@ -69,12 +72,24 @@ func agentCLIs() []ghaAgentCLI {
 }
 
 // ghaOIDCLogins are the actions (owner/repo) and the input that makes them
-// log in with the job's OIDC token.
+// log in with the job's OIDC token: the cloud-role logins of SCN-607.
 var ghaOIDCLogins = [][2]string{ //nolint:gochecknoglobals // immutable data list
 	{"aws-actions/configure-aws-credentials", "role-to-assume"},
 	{"azure/login", "client-id"},
 	{"google-github-actions/auth", "workload_identity_provider"},
 	{"anthropics/claude-code-action", "anthropic_federation_rule_id"},
+	{"anthropics/claude-code-base-action", "anthropic_federation_rule_id"},
+}
+
+// ghaCloudRegistries are the lower-case hosts, as path.Match patterns, of the
+// cloud providers' container registries (Amazon ECR, Azure, Google), whose
+// credentials a cloud role gives. Account, region or name may be an
+// expression. A regexp here would be compiled at every start of the binary.
+var ghaCloudRegistries = []string{ //nolint:gochecknoglobals // immutable data list
+	"*.dkr.ecr.*.amazonaws.com", "*.dkr.ecr.*.amazonaws.com.cn",
+	"*.dkr.ecr-fips.*.amazonaws.com", "public.ecr.aws",
+	"*.azurecr.io", "*.azurecr.cn", "*.azurecr.us",
+	"gcr.io", "*.gcr.io", "*-docker.pkg.dev",
 }
 
 var (
@@ -298,9 +313,7 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 	with := yamlMember(st, "with")
 	run := optional(yamlMember(st, "run"))
 	agent, isAgent, gate := sp.agentOf(e, ownerRepo, with, g.ifs)
-	login := slices.ContainsFunc(ghaOIDCLogins, func(o [2]string) bool {
-		return o[0] == ownerRepo && yamlMember(with, o[1]) != nil
-	})
+	login := loginStep(ownerRepo, with)
 	n := commonNode(sp.u, sp.f, KindStep)
 	n.Fields = []model.Member{
 		{Key: "workflow", Value: str(sp.f.Path)},
@@ -331,6 +344,34 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 		{Key: "source_file", Value: sourceFile(e.source)},
 	}
 	return n, isAgent, login
+}
+
+// loginStep reports whether a step is a cloud-role or registry login
+// (SCN-607). A registry counts when it is a cloud provider's: ghcr.io and
+// Docker Hub take a token or password that is not from the OIDC token, and a
+// registry that is only an expression is not known to be a cloud one.
+func loginStep(ownerRepo string, with *YAMLValue) bool {
+	switch ownerRepo {
+	case "aws-actions/amazon-ecr-login":
+		return true
+	case "docker/login-action":
+		registry := yamlMember(with, "registry")
+		if registry == nil || registry.Kind != YAMLString {
+			return false
+		}
+		host := strings.ToLower(strings.TrimSpace(registry.Text))
+		if _, rest, ok := strings.Cut(host, "://"); ok {
+			host = rest
+		}
+		host, _, _ = strings.Cut(host, "/")
+		return slices.ContainsFunc(ghaCloudRegistries, func(pattern string) bool {
+			ok, err := path.Match(pattern, host)
+			return err == nil && ok
+		})
+	}
+	return slices.ContainsFunc(ghaOIDCLogins, func(o [2]string) bool {
+		return o[0] == ownerRepo && yamlMember(with, o[1]) != nil
+	})
 }
 
 // agentOf applies definition 2 and, for an agent step, definition 5.

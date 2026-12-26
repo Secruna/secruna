@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Changed
+
+- SCN-607 rates an agent job with `id-token: write` high also when the job logs in to a cloud provider's container registry (`aws-actions/amazon-ecr-login`, or `docker/login-action` with an Amazon ECR, Azure or Google registry) or when `anthropics/claude-code-base-action` uses workload identity federation.
+
 ### Security
 
 - No security-relevant change since 0.1.8.

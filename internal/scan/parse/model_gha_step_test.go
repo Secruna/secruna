@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	scanrules "github.com/secruna/secruna/internal/scan/rules"
 )
 
 // stepNodes produces the nodes of one workflow file; files are the other
@@ -919,6 +920,88 @@ func TestStepCLIForms(t *testing.T) {
 			}
 			if d := cmp.Diff(want, shown(steps[0], "agent")); d != "" {
 				t.Errorf("agent (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepCLIMarkers pins gha_agent_clis: every spelling of a CLI's
+// non-interactive option, short and long, makes the step an agent step, and
+// a spelling added to or removed from the list must be changed here too.
+func TestStepCLIMarkers(t *testing.T) {
+	want := []string{
+		"claude -p", "claude --print", "codex exec", "gemini -p", "gemini --prompt", "copilot -p", "copilot --prompt",
+		"agent -p", "agent --print", "cursor-agent -p", "cursor-agent --print", "q chat", "aider --message", "aider -m",
+		"opencode run", "amp -x", "amp --execute",
+	}
+	if d := cmp.Diff(want, scanrules.BuiltinListValues("gha_agent_clis")); d != "" {
+		t.Errorf("gha_agent_clis (-want +got):\n%s", d)
+	}
+	for _, command := range want {
+		program, _, _ := strings.Cut(command, " ")
+		for run, agent := range map[string]string{
+			command + " hi":      `{"id":"` + program + `","kind":"cli"}`,
+			program + " --help":  "null",
+			program + " version": "null",
+		} {
+			wf := "on: push\njobs:\n  a:\n    steps:\n      - run: " + run + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("%s: got %d steps, want 1", run, len(steps))
+			}
+			if d := cmp.Diff(agent, shown(steps[0], "agent")); d != "" {
+				t.Errorf("%s: agent (-want +got):\n%s", run, d)
+			}
+		}
+	}
+}
+
+// TestStepLoginSteps: a cloud-role login counts with the input that makes it
+// use the job's token, a registry login when the registry is a cloud
+// provider's; a registry with its own credentials is no such login.
+func TestStepLoginSteps(t *testing.T) {
+	for _, tc := range []struct {
+		name, uses, with string
+		login            bool
+	}{
+		{"aws role", "aws-actions/configure-aws-credentials@v4", "role-to-assume: arn:aws:iam::123456789012:role/acme", true},
+		{"aws keys", "aws-actions/configure-aws-credentials@v4", "aws-region: eu-west-1", false},
+		{"azure", "azure/login@v2", "client-id: acme", true},
+		{"azure secret", "azure/login@v2", "creds: acme", false},
+		{"google", "google-github-actions/auth@v2", "workload_identity_provider: acme", true},
+		{"google key", "google-github-actions/auth@v2", "credentials_json: acme", false},
+		{"claude federation", "anthropics/claude-code-action@v1", "anthropic_federation_rule_id: acme", true},
+		{"claude base federation", "anthropics/claude-code-base-action@beta", "anthropic_federation_rule_id: acme", true},
+		{"claude", "anthropics/claude-code-action@v1", "prompt: hi", false},
+		{"ecr action", "aws-actions/amazon-ecr-login@v2", "", true},
+		{"ecr", "docker/login-action@v3", "registry: 123456789012.dkr.ecr.eu-west-1.amazonaws.com", true},
+		{"ecr expressions", "docker/login-action@v3", "registry: ${{ vars.ACCOUNT }}.dkr.ecr.${{ vars.REGION }}.amazonaws.com", true},
+		{"ecr china", "docker/login-action@v3", "registry: 123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn", true},
+		{"ecr fips", "docker/login-action@v3", "registry: 123456789012.dkr.ecr-fips.us-east-1.amazonaws.com", true},
+		{"ecr lookalike", "docker/login-action@v3", "registry: 123456789012.dkr.ecr.eu-west-1.amazonaws.com.example.com", false},
+		{"ecr public", "docker/login-action@v3", "registry: public.ecr.aws", true},
+		{"acr", "Docker/Login-Action@v3", "registry: ACME.azurecr.io", true},
+		{"gcr", "docker/login-action@v3", "registry: https://eu.gcr.io", true},
+		{"artifact registry", "docker/login-action@v3", "registry: europe-docker.pkg.dev/acme/app", true},
+		{"ghcr", "docker/login-action@v3", "registry: ghcr.io", false},
+		{"docker hub", "docker/login-action@v3", "username: acme", false},
+		{"lookalike host", "docker/login-action@v3", "registry: gcr.io.example.com", false},
+		{"lookalike suffix", "docker/login-action@v3", "registry: notgcr.io", false},
+		{"cloud name in the path", "docker/login-action@v3", "registry: example.com/acme.azurecr.io", false},
+		{"registry of an expression", "docker/login-action@v3", "registry: ${{ env.REGISTRY }}", false},
+		{"registry list", "docker/login-action@v3", "registry: [gcr.io]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := "on: push\njobs:\n  a:\n    steps:\n      - uses: " + tc.uses + "\n"
+			if tc.with != "" {
+				wf += "        with:\n          " + tc.with + "\n"
+			}
+			want := "[]"
+			if tc.login {
+				want = "[0]"
+			}
+			if d := cmp.Diff(want, shown(oneJob(t, stepNodes(t, workflowPath, wf, nil)), "oidc_login_steps")); d != "" {
+				t.Errorf("oidc_login_steps (-want +got):\n%s", d)
 			}
 		})
 	}
