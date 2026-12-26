@@ -18,10 +18,11 @@ import (
 )
 
 // goldenCases is the number of lines testdata/fingerprint_ref.py writes.
-const goldenCases = 10
+const goldenCases = 11
 
 // goldenCase is one line of testdata/fingerprint_golden.jsonl. Every expected value in it is
-// computed by testdata/fingerprint_ref.py (Python: JCS and SHA-256), not by this package.
+// computed by testdata/fingerprint_ref.py (Python: JCS and SHA-256), not by this package. The
+// test of tools/gen compares the file with the script: a package below pkg/ starts no process.
 type goldenCase struct {
 	ID          string          `json:"id"`
 	ToolInput   json.RawMessage `json:"tool_input"`
@@ -97,14 +98,15 @@ func TestFingerprintGolden(t *testing.T) {
 }
 
 // TestGoldenAgreesWithPublishedValues ties the Python reference to the numbers the design
-// publishes, not only to this package: the golden cases built from the tool inputs of two
+// publishes, not only to this package: the golden cases built from the tool inputs of three
 // design examples carry the input_sha256 those examples publish.
 func TestGoldenAgreesWithPublishedValues(t *testing.T) {
 	t.Parallel()
 
 	published := map[string]string{
-		"example-cursor-mcp-linear":      "cursor-mcp-linear-create-issue.json",
-		"example-claude-code-mcp-github": "claude-code-mcp-github-create-pr.json",
+		"example-cursor-mcp-linear":         "cursor-mcp-linear-create-issue.json",
+		"example-claude-code-mcp-github":    "claude-code-mcp-github-create-pr.json",
+		"example-claude-code-bash-git-push": "claude-code-bash-git-push.json",
 	}
 
 	seen := 0
@@ -122,9 +124,24 @@ func TestGoldenAgreesWithPublishedValues(t *testing.T) {
 			t.Fatalf("%s: %v", file, err)
 		}
 
-		if c.InputSHA256 != ex.InputSHA256 || !bytes.Equal(mustCanon(t, c.ToolInput), mustCanon(t, ex.MCP.Args)) {
-			t.Errorf("%s: golden input_sha256 %s over %s; the design publishes %s over %s",
-				c.ID, c.InputSHA256, c.ToolInput, ex.InputSHA256, ex.MCP.Args)
+		if c.InputSHA256 != ex.InputSHA256 {
+			t.Errorf("%s: golden input_sha256 %s over %s; the design publishes %s", c.ID, c.InputSHA256, c.ToolInput, ex.InputSHA256)
+		}
+
+		// An example publishes the whole input (mcp.args) or its command only.
+		if ex.MCP != nil {
+			if !bytes.Equal(mustCanon(t, c.ToolInput), mustCanon(t, ex.MCP.Args)) {
+				t.Errorf("%s: golden tool_input %s; the design publishes %s", c.ID, c.ToolInput, ex.MCP.Args)
+			}
+
+			continue
+		}
+
+		var input struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(c.ToolInput, &input); err != nil || ex.Shell == nil || input.Command != ex.Shell.Command {
+			t.Errorf("%s: golden command %q, %v; the design publishes %+v", c.ID, input.Command, err, ex.Shell)
 		}
 	}
 
@@ -133,12 +150,11 @@ func TestGoldenAgreesWithPublishedValues(t *testing.T) {
 	}
 }
 
-// TestWorkedExampleIsNotReproducible records why the worked example of conventions.md §4.2
-// (version 1, sha256:48b7…aed8) is not a golden case: the design publishes it with the
-// working directory written as "~" and with an input_sha256 that is not the digest of the
-// tool input of the matching hook example, so its inputs are not published. This test fails
-// when the design publishes inputs that reproduce the value; that case then becomes a golden
-// case and this test goes.
+// TestWorkedExampleIsNotReproducible records why the fingerprint of the worked example of
+// conventions §4.2 (version 1, sha256:48b7…aed8) is not a golden value: the design publishes
+// its working directory as "~", and the fingerprint covers the absolute directory. Its other
+// seven members are the golden case example-claude-code-bash-git-push. This test fails when the
+// design publishes the directory; the value then goes into that case and this test goes.
 func TestWorkedExampleIsNotReproducible(t *testing.T) {
 	t.Parallel()
 
@@ -149,32 +165,11 @@ func TestWorkedExampleIsNotReproducible(t *testing.T) {
 		t.Fatalf("decode the example: %v", err)
 	}
 
-	var hook struct {
-		Stdin struct {
-			ToolInput json.RawMessage `json:"tool_input"`
-		} `json:"stdin"`
-	}
-	if err := json.Unmarshal(readFile(t, hookExample), &hook); err != nil {
-		t.Fatalf("decode the hook example: %v", err)
-	}
-
-	digest, err := InputSHA256(hook.Stdin.ToolInput)
-	if err != nil {
-		t.Fatalf("InputSHA256(hook tool_input) = %v", err)
-	}
-
-	fp, err := Fingerprint(ex)
-	if err != nil {
-		t.Fatalf("Fingerprint(example) = %v", err)
-	}
-
-	if ex.Fingerprint != worked || ex.CWD != "~" || digest == ex.InputSHA256 || fp == worked {
-		t.Errorf("the published worked example changed (fingerprint %s, cwd %q, hook digest %s, example input_sha256 %s, "+
-			"recomputed %s): make it a golden case", ex.Fingerprint, ex.CWD, digest, ex.InputSHA256, fp)
+	if fp := mustFingerprint(t, ex); ex.Fingerprint != worked || ex.CWD != "~" || fp == worked {
+		t.Errorf("the published worked example changed (fingerprint %s, cwd %q, recomputed %s): make it a golden value",
+			ex.Fingerprint, ex.CWD, fp)
 	}
 }
-
-const hookExample = "../../docs/examples/guard/hook-io/claude-code-PreToolUse-ask_native.json"
 
 func readFile(t *testing.T, path string) []byte {
 	t.Helper()
@@ -377,5 +372,25 @@ func TestFingerprintWithoutInputDigest(t *testing.T) {
 
 	if err := Validate(a); err == nil {
 		t.Error("Validate = nil, want an error for an absent input_sha256")
+	}
+}
+
+// TestFingerprintSeparatesRepositoryMarkers: a repository without a remote ("<local>"), a
+// directory outside a repository ("<none>") and a remote never share a fingerprint.
+func TestFingerprintSeparatesRepositoryMarkers(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]string{}
+
+	for _, remote := range []string{RemoteLocal, RemoteNone, "github.com/acme/app"} {
+		a := minimal()
+		a.Repo.Remote = remote
+
+		fp := mustFingerprint(t, a)
+		if other, ok := seen[fp]; ok {
+			t.Errorf("%s and %s share the fingerprint %s", other, remote, fp)
+		}
+
+		seen[fp] = remote
 	}
 }
