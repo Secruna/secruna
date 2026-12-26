@@ -567,15 +567,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	logDecision := func(d schema.Decision, res Result) (event.Record, error) {
 		d.Enforced = res.Enforced
-		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
+		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
 			err = appendRecord(ctx, rec)
 		}
 		return rec, err
 	}
 	// decided is the record of the decision that a later delivery and the post-execution event read.
+	// It is dated now, not stamp: after a hold, the event's own stamp is too old to be replayed.
 	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
-		return dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
+		return dedupRecord{CreatedAt: now(), Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
 	}
 	if p.cursor != nil {
 		after := background
@@ -593,7 +594,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			return rec, err
 		}
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
+			evaluate: evaluate, resolve: resolve, log: logCursor, now: now, unreadable: unreadable, known: known, after: func() { after() },
 		})
 		out.gate = gate
 		return out

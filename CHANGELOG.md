@@ -99,6 +99,8 @@ the currently pinned v1.0.1 does not include it.
 - SCN-605 also reports bypass flags in the run steps of local composite actions and local reusable workflows, and `claude --allowedTools` with bare `Bash` or `Bash(*)` in run lines and anywhere in the list. On a trusted trigger it is medium only when the job token is known to be read-only, otherwise high.
 - SCN-601 and SCN-605 are critical when SCN-602 reports the same job.
 - `secruna guard status` on an enrolled device shows a revoked enrolment and the policy age against the organisation's maximum; `--json` has `device.device_id`, `device.revoked`, `policy.max_age_hours`, `policy.stale` and the last sync error in `policy.last_error`.
+- Two hooks that ask approvers about the same action at the same time share one approval request, also when Cursor reports the call twice and the answer took longer than 10 seconds. `secruna logout` no longer fails while an approval request that Control confirmed is stored, and stored requests that no call has used for 24 hours are removed.
+- The `guard.decision` record names the bindings that had changed when an approved action was not released (`approval.changed_bindings`).
 - `secruna scan --scope user`: a Cursor dashboard (team) hook on a pre-execution event is reported by SCN-705 as failing open even when its file sets `failClosed: true`, because Cursor takes no such option for team hooks. Before, the ignored value hid the finding.
 - `secruna scan --scope user` and `--scope all`: a configuration directory named by a variable such as `CLAUDE_CONFIG_DIR` that is itself a symbolic link is recorded as `symlink_followed`. Before, the link was followed without a record.
 - `secruna scan --scope user` and `--scope all`: a symbolic link to a directory below a user configuration directory, such as a linked skill or a linked directory of commands, is followed within the depth limits of the location. Before, its files were left out without a record. A link that leads to the home directory or above it is not followed where directories below it would be listed, and is recorded as `symlink_dir_skipped`.
@@ -121,6 +123,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
 - `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time.
 - A temporary file that a crash left beside the device record no longer blocks later changes of the record, such as a new key set.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.

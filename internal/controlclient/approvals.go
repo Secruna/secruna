@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -72,6 +75,9 @@ type ApprovalAnswer struct {
 	Comment   string    // the approver's comment (denied), redacted by Control
 	ExpiresAt time.Time // when the pending request expires (waiting)
 	Until     time.Time // the end of the emergency suspension (emergency)
+	// Mismatch is the approved request that was not consumed because the bindings had changed (§4.4
+	// step 3.5), for the guard.decision record; State is the answer of the request that replaced it.
+	Mismatch *schema.Approval
 }
 
 // Approvals is the approvals client of guard-runtime §14.6 and step 3 of the Ask resolution of §4.4.
@@ -81,6 +87,7 @@ type Approvals struct {
 	Home         string
 	Now          func() time.Time
 	Sleep        func(context.Context, time.Duration) // the pause after a failed wait; nil uses a timer
+	Jitter       func() float64                       // in [0, 1), spreads that pause; nil is the whole pause
 	NewUUID      func() string                        // the Idempotency-Key of a new request
 }
 
@@ -90,7 +97,8 @@ type Approvals struct {
 // sends them again, and the consumption compares them with the state of that moment (step 3.5).
 type approvalRecord struct {
 	IdempotencyKey string          `json:"idempotency_key"`
-	ID             string          `json:"id,omitempty"`
+	ID             string          `json:"request_id,omitempty"` // secruna logout cancels by it
+	Group          string          `json:"group"`                // the group that was asked
 	DisplayID      string          `json:"display_id,omitempty"`
 	Fingerprint    string          `json:"fingerprint"`
 	RuleID         string          `json:"rule_id"`
@@ -170,57 +178,141 @@ func (a Approvals) Resolve(ctx context.Context, q ApprovalQuery) ApprovalAnswer 
 	if q.Bind == nil {
 		return unbound("")
 	}
-	rec := a.load(ctx, q)
-	for range 2 { // a fingerprint mismatch at consume creates one new request
-		if rec != nil && rec.ID != "" { // step 3.2
-			v, ans, ok := a.wait(ctx, q, rec, 0)
-			if !ok {
-				return ans
+	var mismatch *schema.Approval
+	for try, creates := 0, 0; try < 3 && creates < 2; try++ { // a mismatch at consume creates one new request
+		rec, v, ans, ok := a.request(ctx, q)
+		if ok && v.State == "" { // a stored request: step 3.2
+			v, ans, ok = a.wait(ctx, q, rec, 0)
+			if ok && v.State != "approved" && v.State != "pending" {
+				a.drop(ctx, q, rec)
+				continue
 			}
-			if v.State == "approved" || v.State == "pending" {
-				if ans, restart := a.settle(ctx, q, rec, v); !restart {
-					return ans
-				}
-			}
-			a.remove(q.Key)
-			rec = nil
+		} else if ok {
+			creates++
+			a.prune(ctx, q)
 		}
-		fresh := rec == nil
-		if rec == nil {
-			rec = &approvalRecord{IdempotencyKey: a.NewUUID(), Fingerprint: q.Fingerprint, RuleID: q.RuleID}
-			var err error // step 3.3: the bindings and F2 of this moment; without them no request
-			if rec.F2, rec.Digest, rec.Bindings, rec.EnvNames, err = q.Bind(); err != nil || !matches(approvalHash, rec.F2) || !matches(approvalHash, rec.Digest) {
-				return unbound("")
-			}
-			if !matches(approvalUUID, rec.IdempotencyKey) || a.save(ctx, q.Key, rec) != nil {
-				return unreachable()
-			}
+		restart := false
+		if ok {
+			ans, restart = a.settle(ctx, q, rec, v)
 		}
-		v, ans, answered, ok := a.create(ctx, q, rec) // step 3.3
-		if !ok {
-			// A record without an id outlives a failed create only when the first attempt with its
-			// key got no answer: the request may exist, and the next call asks once more with the
-			// same key. After an answer, or on that one retry, the key is dropped, so a refusal
-			// that Control keeps for the key never sticks to the action.
-			if answered || !fresh {
-				a.remove(q.Key)
-			}
-			return ans
+		if ans.Mismatch != nil {
+			mismatch = ans.Mismatch
 		}
-		rec.ID, rec.DisplayID, rec.ExpiresAt = v.ID, v.DisplayID, v.ExpiresAt
-		if a.save(ctx, q.Key, rec) != nil {
-			return unreachable()
-		}
-		ans, restart := a.settle(ctx, q, rec, v)
 		if !restart {
+			ans.Mismatch = mismatch
 			return ans
 		}
-		a.remove(q.Key)
-		rec = nil
+		a.drop(ctx, q, rec)
 	}
 	// Control answered twice that the request is gone or bound to another action: a refusal, not
 	// unreachability, so the rule's on_unreachable does not apply.
-	return ApprovalAnswer{State: ApprovalRefused}
+	return ApprovalAnswer{State: ApprovalRefused, Mismatch: mismatch}
+}
+
+// request returns the stored request of q with an empty view, or creates one (step 3.3), under the
+// lock of its key: concurrent hooks of one action and rule share one request. The lock is not held
+// during the hold. Without the lock nothing is created, and the answer is a refusal: the agent can
+// cause the contention, so ask_self must not follow from it.
+func (a Approvals) request(ctx context.Context, q ApprovalQuery) (*approvalRecord, approvalView, ApprovalAnswer, bool) {
+	none := approvalView{}
+	lock, err := a.lock(ctx, q, q.Key, createLockBudget)
+	if err != nil {
+		return nil, none, ApprovalAnswer{State: ApprovalRefused}, false
+	}
+	defer func() { _ = lock.Release() }()
+	rec := a.load(ctx, q)
+	if rec != nil && rec.Group != q.Group { // the policy asks another group now: the former one releases nothing
+		a.remove(q.Key)
+		if matches(approvalID, rec.ID) {
+			_, _, _ = a.call(ctx, q, cancelLimit, "POST", "/v1/device/approvals/"+rec.ID+"/cancel", ApprovalCancel{Reason: "superseded"}, "")
+		}
+		rec = nil
+	}
+	if rec != nil && rec.ID != "" {
+		return rec, none, ApprovalAnswer{}, true
+	}
+	fresh := rec == nil
+	if fresh {
+		rec = &approvalRecord{IdempotencyKey: a.NewUUID(), Group: q.Group, Fingerprint: q.Fingerprint, RuleID: q.RuleID}
+		// The bindings and F2 of this moment; without them no request.
+		if rec.F2, rec.Digest, rec.Bindings, rec.EnvNames, err = q.Bind(); err != nil || !matches(approvalHash, rec.F2) || !matches(approvalHash, rec.Digest) {
+			return nil, none, unbound(""), false
+		}
+		if !matches(approvalUUID, rec.IdempotencyKey) || a.save(ctx, q.Key, rec) != nil {
+			return nil, none, unreachable(), false
+		}
+	}
+	v, ans, answered, ok := a.create(ctx, q, rec)
+	if !ok {
+		// A record without an id outlives a failed create only when the first attempt with its
+		// key got no answer: the request may exist, and the next call asks once more with the
+		// same key. After an answer, or on that one retry, the key is dropped, so a refusal
+		// that Control keeps for the key never sticks to the action.
+		if answered || !fresh {
+			a.remove(q.Key)
+		}
+		return nil, none, ans, false
+	}
+	rec.ID, rec.DisplayID, rec.ExpiresAt = v.ID, v.DisplayID, v.ExpiresAt
+	if a.save(ctx, q.Key, rec) != nil {
+		return nil, none, unreachable(), false
+	}
+	return rec, v, ApprovalAnswer{}, true
+}
+
+const (
+	cancelLimit      = 2 * time.Second // the total time of the cancellation of a superseded request
+	createLockBudget = 8 * time.Second // longer than a cancellation and a create of the holder
+	approvalKept     = 24 * time.Hour  // longer than any request and its grant (at most 4 h and 15 min)
+)
+
+// lock takes the lock of key, within budget and the end of the approver path. Keys share the lock
+// files by their first two digits, so there are at most 256 and none is ever removed.
+func (a Approvals) lock(ctx context.Context, q ApprovalQuery, key string, budget time.Duration) (*fslock.Lock, error) {
+	limit := q.Started.Add(holdOf(q) + holdGrace).Sub(a.Now())
+	if limit <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	dir := filepath.Join(a.Home, "state", "approvals")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, errors.New("controlclient: approvals directory unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return fslock.Acquire(ctx, filepath.Join(dir, "."+key[:2]+".lock"), fslock.Options{
+		Budget: min(budget, limit), Sleep: func(d time.Duration) { a.pause(ctx, d) },
+	})
+}
+
+// drop removes the record of a request that has ended, unless another call has replaced it since.
+// Without the lock the file stays: the next call finds the request ended and drops it.
+func (a Approvals) drop(ctx context.Context, q ApprovalQuery, rec *approvalRecord) {
+	lock, err := a.lock(ctx, q, q.Key, fslock.DefaultBudget)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Release() }()
+	if held := a.load(ctx, q); held != nil && held.IdempotencyKey == rec.IdempotencyKey {
+		a.remove(q.Key)
+	}
+}
+
+// prune removes the records, and the temporary files of interrupted writes, that no call has
+// touched for approvalKept. It looks at no more than 1,024 files; a held lock skips its file.
+func (a Approvals) prune(ctx context.Context, q ApprovalQuery) {
+	dir := filepath.Join(a.Home, "state", "approvals")
+	names, _ := fs.Glob(os.DirFS(dir), "[0-9a-f][0-9a-f]*.json*")
+	for _, name := range names[:min(len(names), 1024)] {
+		lock, err := a.lock(ctx, q, name, time.Nanosecond)
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if info, err := os.Lstat(path); err == nil && a.Now().Sub(info.ModTime()) > approvalKept {
+			_ = os.Remove(path)
+		}
+		_ = lock.Release()
+	}
 }
 
 // settle continues from a known state of the request: approved is consumed, pending is held,
@@ -235,17 +327,17 @@ func (a Approvals) settle(ctx context.Context, q ApprovalQuery, rec *approvalRec
 	case "pending":
 		return a.hold(ctx, q, rec)
 	case "denied":
-		a.remove(q.Key)
+		a.drop(ctx, q, rec)
 		ans := ApprovalAnswer{State: ApprovalDenied, RequestID: rec.DisplayID}
 		if v.Comment != nil {
 			ans.Comment = *v.Comment
 		}
 		return ans, false
 	case "expired":
-		a.remove(q.Key)
+		a.drop(ctx, q, rec)
 		return ApprovalAnswer{State: ApprovalExpired, RequestID: rec.DisplayID}, false
 	case "lapsed", "consumed", "cancelled":
-		a.remove(q.Key)
+		a.drop(ctx, q, rec)
 		return ApprovalAnswer{State: ApprovalLapsed, RequestID: rec.DisplayID}, false
 	}
 	return unreachable(), false
@@ -271,7 +363,11 @@ func (a Approvals) hold(ctx context.Context, q ApprovalQuery, rec *approvalRecor
 			if ans.State != ApprovalUnreachable {
 				return ans, false
 			}
-			a.pause(ctx, min(time.Second, deadline.Sub(a.Now())))
+			d := time.Second
+			if a.Jitter != nil { // U(0.5, 1.0) s: devices do not return together when Control recovers
+				d = time.Duration((0.5 + a.Jitter()/2) * float64(time.Second))
+			}
+			a.pause(ctx, min(d, deadline.Sub(a.Now())))
 			continue
 		}
 		reached = true
@@ -295,12 +391,15 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 		expires, _ := time.Parse(time.RFC3339Nano, rec.ExpiresAt)
 		return ApprovalAnswer{State: ApprovalWaiting, RequestID: rec.DisplayID, ExpiresAt: expires}, false
 	}
-	f2, digest, _, _, err := q.Bind()
+	f2, digest, bindings, _, err := q.Bind()
 	if err != nil || !matches(approvalHash, f2) || !matches(approvalHash, digest) {
 		return unbound(rec.DisplayID), false // the grant stays unconsumed; no new request either
 	}
+	mismatch := ApprovalAnswer{State: ApprovalUnreachable, Mismatch: &schema.Approval{
+		RequestID: rec.ID, State: "approved", ChangedBindings: changedBindings(rec.Bindings, bindings), FingerprintVersion: 2,
+	}}
 	if f2 != rec.F2 || digest != rec.Digest {
-		return unreachable(), true
+		return mismatch, true
 	}
 	body := ApprovalConsume{
 		ActionFingerprint: rec.F2, FingerprintVersion: 2, BindingsSHA256: rec.Digest,
@@ -315,17 +414,39 @@ func (a Approvals) consume(ctx context.Context, q ApprovalQuery, rec *approvalRe
 		if !boundedJSON(data, 8) || json.Unmarshal(data, &v) != nil || !matches(approvalID, v.ID) || v.ID != rec.ID || v.State != "consumed" {
 			return unreachable(), false
 		}
-		a.remove(q.Key)
+		a.drop(ctx, q, rec)
 		return ApprovalAnswer{State: ApprovalAllowed, RequestID: rec.DisplayID}, false
 	}
 	switch problem(data).Code {
 	case "approval.lapsed", "approval.consumed", "approval.not_approved":
-		a.remove(q.Key)
+		a.drop(ctx, q, rec)
 		return ApprovalAnswer{State: ApprovalLapsed, RequestID: rec.DisplayID}, false
 	case "approval.fingerprint_mismatch":
-		return unreachable(), true
+		return mismatch, true
 	}
 	return refused(status, data), false
+}
+
+// changedBindings names the bindings that differ, as changed_bindings of the event schema does.
+func changedBindings(before, after schema.Bindings) []string {
+	unbound := func(b schema.Bindings) bool { return b.FileUnbound != nil && *b.FileUnbound }
+	var names []string
+	for _, b := range []struct {
+		name string
+		same bool
+	}{
+		{"env.sha256", before.EnvSHA256 == after.EnvSHA256},
+		{"file", slices.Equal(before.FileSHA256, after.FileSHA256) && unbound(before) == unbound(after)},
+		{"git.head", before.GitHead == after.GitHead},
+		{"git.remote_url", before.GitRemoteURL == after.GitRemoteURL},
+		{"mcp.launch_id", before.MCPLaunchID == after.MCPLaunchID},
+		{"mcp.tool_hash", before.MCPToolHash == after.MCPToolHash},
+	} {
+		if !b.same {
+			names = append(names, b.name)
+		}
+	}
+	return names
 }
 
 // create is step 3.3: POST /v1/device/approvals with the stored Idempotency-Key, F2, the bindings
@@ -503,9 +624,6 @@ func (a Approvals) load(ctx context.Context, q ApprovalQuery) *approvalRecord {
 }
 
 func (a Approvals) save(ctx context.Context, key string, rec *approvalRecord) error {
-	if err := os.MkdirAll(filepath.Join(a.Home, "state", "approvals"), 0o700); err != nil {
-		return errors.New("controlclient: approvals directory unavailable")
-	}
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
