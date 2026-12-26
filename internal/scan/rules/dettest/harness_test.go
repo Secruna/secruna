@@ -144,6 +144,46 @@ func TestShuffledRunKeepsKindOrder(t *testing.T) {
 	}
 }
 
+// TestShuffledRunChangesMixedKinds: the shuffled run changes the interleaving
+// of every input with more than one kind, also when the kinds read the same
+// backwards. With one kind, model order is the only order.
+func TestShuffledRunChangesMixedKinds(t *testing.T) {
+	cases := []struct {
+		name  string
+		kinds []string
+		same  bool
+	}{
+		{"empty", nil, true},
+		{"one kind", []string{"a", "a", "a"}, true},
+		{"two kinds", []string{"a", "b"}, false},
+		{"palindrome", []string{"a", "b", "a"}, false},
+		{"palindrome, equal ends", []string{"a", "a", "b", "a", "a"}, false},
+		{"palindrome, even", []string{"a", "b", "b", "a"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ix := model.NewIndex()
+			for i, kind := range c.kinds {
+				ix.Add(model.Node{Kind: kind, File: fmt.Sprintf("f%d.json", i)})
+			}
+			got, orig := reshuffled(ix)
+			if same := slices.Equal(files(ix.Nodes()), files(got.Nodes())); same != c.same {
+				t.Errorf("order %v -> %v; want same = %v", files(ix.Nodes()), files(got.Nodes()), c.same)
+			}
+			for _, kind := range ix.Kinds() {
+				if !slices.Equal(files(ix.ByKind(kind)), files(got.ByKind(kind))) {
+					t.Errorf("ByKind(%s) = %v; want %v", kind, files(got.ByKind(kind)), files(ix.ByKind(kind)))
+				}
+			}
+			for i, n := range got.Nodes() {
+				if n.File != ix.Nodes()[orig[i]].File {
+					t.Errorf("position %d maps to %d; node is %s", i, orig[i], n.File)
+				}
+			}
+		})
+	}
+}
+
 // orderDetector reports the file of the first node in Nodes() order, which
 // depends on how kinds are interleaved; with byKind it reports the first
 // mcp_server instead, which does not.
