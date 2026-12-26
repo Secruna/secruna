@@ -244,13 +244,15 @@ func codexRules(p *CodexPlan, c *policy.Compiled) ([]prefixRule, error) {
 			if err := dec.Decode(&w); err != nil {
 				return nil, fmt.Errorf("%w: invalid native rule matcher", ErrInput)
 			}
-			if !slices.Contains(w.Kind, "shell") {
-				continue // exec policy covers shell commands only
+			// Exec policy covers shell commands only. A rule without a kind covers
+			// them too, unless it matches MCP calls.
+			if !slices.Contains(w.Kind, "shell") && (len(w.Kind) > 0 || w.MCP != nil) {
+				continue
 			}
 			rest := w
 			rest.Kind, rest.Program, rest.Subcommand = nil, nil, nil
 			if len(w.Kind) != 1 || len(w.Program) == 0 || !reflect.DeepEqual(rest, policy.When{}) {
-				// Other conditions (arguments, paths) have no argv-prefix form:
+				// Other kinds and conditions (arguments, paths) have no argv-prefix form:
 				// a prefix rule would block more than the policy does.
 				p.note(r.ID, "command has no exact native prefix form")
 				continue
