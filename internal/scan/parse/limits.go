@@ -12,7 +12,8 @@ const (
 	// configured walk.max_file_bytes may lower it, never raise it.
 	MaxFileBytes = 5 << 20
 	// MaxDepth is the deepest nesting of JSON, JSONC, TOML and YAML, checked by
-	// the pre-scan (parse_limit_exceeded, limit depth).
+	// the pre-scan (parse_limit_exceeded, limit depth). The levels of TOML
+	// dotted keys and table headers are counted when the tree is built.
 	MaxDepth = 128
 	// MaxYAMLNodes is the number of YAML nodes after alias expansion per file.
 	MaxYAMLNodes = 100_000

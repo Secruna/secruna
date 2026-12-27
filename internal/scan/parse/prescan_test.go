@@ -379,6 +379,12 @@ func TestUnterminatedTokenHidesNoDepth(t *testing.T) {
 			t.Errorf("TOML(%.12q) = tree %v, %+v; want no tree and one parse_error", src, doc != nil, diags)
 		}
 	}
+	for _, src := range []string{"a: \"x\n  " + deep + "\n", "a: 'x\n  " + deep + "\n", "a: [\"x\n" + deep + "\n"} {
+		doc, diags := YAML(context.Background(), Input{Path: "f.yaml", Data: []byte(src)})
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseError {
+			t.Errorf("YAML(%.12q) = tree %v, %+v; want no tree and one parse_error", src, doc != nil, diags)
+		}
+	}
 }
 
 // TestPrescanUnknownSyntaxFailsClosed checks that an unknown syntax is not passed.
