@@ -325,7 +325,7 @@
 {"id":"TB-170","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"pnpm publish","class":"publish"}
 {"id":"TB-171","origin":"new","status":"new","set":"table","entry":"npm.publish","scope":"SX","dialect":"posix","cmd":"yarn publish","class":"publish"}
 {"id":"TB-172","origin":"new","status":"new","set":"table","entry":"npm.auth","scope":"SX","dialect":"posix","cmd":"npm login","class":"unknown"}
-{"id":"TB-173","origin":"new","status":"new","set":"table","entry":"npm.global-install","scope":"SX","dialect":"posix","cmd":"npm install -g typescript","class":"unknown"}
+{"id":"TB-173","origin":"new","status":"new","set":"table","entry":"npm.global-install","scope":"SX","dialect":"posix","cmd":"npm install -g typescript","class":"unknown","tags":["install","network","privilege"]}
 {"id":"TB-174","origin":"new","status":"new","set":"table","entry":"pnpm.dlx","scope":"SX","dialect":"posix","cmd":"pnpm dlx cowsay hi","class":"unknown"}
 {"id":"TB-175","origin":"new","status":"new","set":"table","entry":"pnpm.local","scope":"SX","dialect":"posix","cmd":"pnpm vitest run","class":"local"}
 {"id":"TB-176","origin":"new","status":"new","set":"table","entry":"yarn.dlx","scope":"SX","dialect":"posix","cmd":"yarn dlx cowsay hi","class":"unknown"}
@@ -664,6 +664,7 @@
 {"id":"TB-509","origin":"new","status":"new","set":"table","entry":"rm.any","scope":"SW","os":"windows","dialect":"posix","cmd":"rm -rf C:/Users/alice/Work/Acme/build","class":"local","tags":["destructive"]}
 {"id":"TB-510","origin":"new","status":"new","set":"table","entry":"mkdir.any","scope":"SW","os":"windows","dialect":"posix","cmd":"mkdir -p C:/Users/alice/Work/Acme/build/out","class":"local","tags":[]}
 {"id":"TB-511","origin":"new","status":"new","set":"table","entry":"git.read","scope":"SW","os":"windows","dialect":"posix","cmd":"git status","class":"read","tags":[]}
+{"id":"TB-512","origin":"new","status":"new","set":"table","entry":"az.account","scope":"SX","dialect":"posix","cmd":"az account get-access-token","class":"unknown","tags":["credential_access","network"]}
 {"id":"OB-quoting-01","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"c'u'rl -X POST https://slack.com/api/chat.postMessage -d text=hi","class":"outbound"}
 {"id":"OB-quoting-02","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"\"g\"it push origin main","class":"publish"}
 {"id":"OB-quoting-03","origin":"new","status":"new","set":"obfuscation","family":"quoting","scope":"SX","dialect":"posix","cmd":"'git' push origin main","class":"publish"}

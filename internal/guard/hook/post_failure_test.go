@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +68,68 @@ func TestPostPolicyFailureIsSilent(t *testing.T) {
 					t.Fatalf("outcomes of a call without a usable policy: %v", outcomes)
 				}
 			})
+		}
+	}
+}
+
+// A failed Cursor call is logged with an outcome of event-v1, whatever its failure_type
+// (guard-runtime §8.2), and with the duration the client reports.
+func TestCursorFailureOutcomeRecord(t *testing.T) {
+	for _, members := range []string{
+		`"failure_type":"error","duration":17`, `"failure_type":"timeout","duration":17`,
+		`"failure_type":"permission_denied","duration":17`, `"is_interrupt":true,"duration":17`,
+	} {
+		h := &hookIOHome{t: t, home: t.TempDir()}
+		h.write(h.home, "policy.yaml", "version: 1\nname: prop\nmode: observe\n")
+		ids := 0
+		in := pipelineInputs{
+			env: func(string) string { return "" }, version: "0.0.0-test",
+			now:   func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+			newID: func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+		}
+		stdin := `{"conversation_id":"c","generation_id":"g","hook_event_name":"postToolUseFailure","cwd":"/w","tool_name":"Shell",` +
+			`"tool_use_id":"t","tool_input":{"command":"ls"},` + members + `}`
+		got := runPipeline(t.Context(), Invocation{Client: "cursor", Event: "postToolUseFailure", Home: h.home}, bytes.NewReader([]byte(stdin)), in)
+		if got.kind != "" || got.stdout != "" || got.code != 0 {
+			t.Errorf("%s: answered %+v", members, got)
+		}
+		for _, problem := range recordProblems(h.records()) {
+			t.Errorf("%s: %s", members, problem)
+		}
+		outcomes := recordsOfType(pipelineRecords(t, h.home), "guard.outcome")
+		if len(outcomes) != 1 || outcomes[0]["tool_duration_ms"] != float64(17) {
+			t.Errorf("%s: outcome records %v, want one of 17 ms", members, outcomes)
+		}
+	}
+}
+
+// The input that a completed Cursor call repeats is read only to match the call with its
+// decision: the outcome record holds the outcome and the duration, never the command, the
+// path or the output (FR-3.24, guard-runtime §4 rule 7).
+func TestCursorOutcomeRecordHoldsNoInput(t *testing.T) {
+	const marker = "marker-7f3a"
+	for _, event := range []string{"postToolUse", "postToolUseFailure"} {
+		for tool, input := range map[string]string{
+			"Shell": `{"command":"echo ` + marker + `"}`, "Read": `{"file_path":"/w/` + marker + `.txt"}`, "MCP:search": `{"q":"` + marker + `"}`,
+		} {
+			h := &hookIOHome{t: t, home: t.TempDir()}
+			h.write(h.home, "policy.yaml", "version: 1\nname: prop\nmode: observe\n")
+			ids := 0
+			in := pipelineInputs{
+				env: func(string) string { return "" }, version: "0.0.0-test",
+				now:   func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+				newID: func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+			}
+			stdin := `{"conversation_id":"c","generation_id":"g","hook_event_name":"` + event + `","cwd":"/w","tool_name":"` + tool + `",` +
+				`"tool_use_id":"t","tool_input":` + input + `,"tool_output":"` + marker + `","error_message":"` + marker + `","duration":17}`
+			runPipeline(t.Context(), Invocation{Client: "cursor", Event: event, Home: h.home}, bytes.NewReader([]byte(stdin)), in)
+			records := pipelineRecords(t, h.home)
+			if n := len(recordsOfType(records, "guard.outcome")); n != 1 {
+				t.Errorf("%s %s: %d outcome records, want 1", event, tool, n)
+			}
+			if text := fmt.Sprint(records); strings.Contains(text, marker) {
+				t.Errorf("%s %s: the log repeats the input: %s", event, tool, text)
+			}
 		}
 	}
 }

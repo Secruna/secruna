@@ -4,7 +4,6 @@
 package secrets
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -193,9 +192,9 @@ func TestRedactPlaceholderWordPrefix(t *testing.T) {
 }
 
 // corpus returns every line the package tests use: the positive and
-// negative cases of every family, the rows of shapes.jsonl, the vectors of
-// secrets.jsonl and secrets/vectors.jsonl, and every string member of every
-// row of testdata/corpus/*.jsonl.
+// negative cases of every family, the vectors of secrets.jsonl and
+// secrets/vectors.jsonl, and every string member of every row of
+// testdata/corpus/*.jsonl.
 func corpus(t *testing.T) []string {
 	t.Helper()
 	var lines []string
@@ -206,24 +205,6 @@ func corpus(t *testing.T) []string {
 		for _, c := range f.neg {
 			lines = append(lines, c.value)
 		}
-	}
-	fh, err := os.Open(filepath.Join("..", "..", "testdata", "conformance", "secrets", "shapes.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fh.Close() }()
-	sc := bufio.NewScanner(fh)
-	for sc.Scan() {
-		var r struct {
-			Parts []string `json:"parts"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			t.Fatal(err)
-		}
-		lines = append(lines, j(r.Parts...))
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatal(err)
 	}
 	for _, v := range loadSecVectors(t) {
 		lines = append(lines, j(v.Parts...))

@@ -62,7 +62,7 @@ func TestAcceptance(t *testing.T) {
 		if wired(t, help, "mcp-introspect", "write-lock", "verify-lock") {
 			problems, lines, notAssessed = criterion2Binary(t, bin, poisonedDescription(), newSearchDescription)
 		} else {
-			problems, lines, notAssessed = criterion2(t, poisonedDescription(), newSearchDescription)
+			problems, lines = criterion2(t, poisonedDescription(), newSearchDescription)
 		}
 		record(t, "criterion-2", problems, lines, notAssessed)
 	})
@@ -200,10 +200,9 @@ func criterion2Binary(t *testing.T, bin, description, newSearch string) (problem
 	if why := binaryTrust(runtime.GOOS); why != "" {
 		return strict(why), []string{why}, why
 	}
-	s := newMCPSetup(t, description, false)
-	if !s.loopback {
-		why := "not assessed: this machine refuses to bind a loopback port, and the binary needs one"
-		return strict(why), []string{why}, why
+	s, err := newMCPSetup(t, description, loopbackAddr)
+	if err != nil {
+		return []string{err.Error()}, nil, ""
 	}
 	ca := filepath.Join(t.TempDir(), "fixture-ca.pem")
 	writeFile(t, ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.srv.Certificate().Raw}))

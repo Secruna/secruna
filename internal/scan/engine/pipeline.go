@@ -151,6 +151,14 @@ type Options struct {
 	// it lowers, never raises, the repository walk's file limit; 0 keeps the
 	// default. The user unit ignores it.
 	MaxFileBytes int64
+	// AllowLists are the allow-lists of the unit's scan configuration in the
+	// form of its schema (scan-engine §7.1), read by in_config; the zero value
+	// leaves every list unknown, so that a rule whose match needs one is not
+	// assessed.
+	AllowLists model.Value
+	// UserAllowLists are AllowLists for the user unit: a repository must not
+	// lower the findings of the user's own configuration.
+	UserAllowLists model.Value
 	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
 	Scope string
 	// MaxDepth is --max-depth, the depth of the work-tree search under a
@@ -478,7 +486,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		scope = "all"
 	}
 
-	return inStep(stepRules, runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers))
+	return inStep(stepRules, runRulesWith(ctx, opts.Rules, ru, opts.AllowLists, scope, res, kinds, parsers))
 }
 
 // scanUser discovers, models and evaluates the user unit: the user,
@@ -564,7 +572,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	applyVersions(ru.Nodes, opts.detected)
 
-	return ru, inStep(stepRules, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers))
+	return ru, inStep(stepRules, runRulesWith(ctx, opts.Rules, ru, opts.UserAllowLists, opts.Scope, res, kinds, parsers))
 }
 
 // addWalk records a unit's walk: its unit entry, diagnostics and, for a
@@ -780,13 +788,19 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	return ru, nil
 }
 
-// runRules evaluates the rules over one modelled unit (stages 4 and 5). The
+// runRules is runRulesWith without a scan configuration.
+func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool, p *workPool) error {
+	return runRulesWith(ctx, rs, ru, model.Value{}, scope, res, kinds, p)
+}
+
+// runRulesWith evaluates the rules over one modelled unit (stages 4 and 5)
+// with the allow-lists of its scan configuration (Options.AllowLists). The
 // rules are independent until combined_with, so each is scored as one job on
 // the shared pool p, which bounds the workers of the whole scan; the unit is
 // only read. The results are merged in rule order, so the output does not
 // depend on the number of workers (TestRunRulesSpreadsRulesOverThePool). A
 // rule that fails or panics fails the unit: nothing is appended to res.
-func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool, p *workPool) error {
+func runRulesWith(ctx context.Context, rs []*rules.Rule, ru rules.Unit, lists model.Value, scope string, res *Result, kinds map[string]bool, p *workPool) error {
 	facts := slices.DeleteFunc(slices.Clone(ru.Scan.Members()), func(m model.Member) bool { return m.Key == "scope" })
 	facts = append(facts, model.Member{Key: "scope", Value: model.NewString(scope, "", model.Loc{})})
 	ru.Scan = model.NewMap(facts, model.Loc{})
@@ -803,7 +817,7 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 	out := make([]ruleResult, len(rs))
 	if err := p.run(ctx, len(rs), func(i int) error {
 		var err error
-		out[i].scored, out[i].notAssessed, err = scoreRule(ctx, rs[i], ru.ID, ru)
+		out[i].scored, out[i].notAssessed, err = scoreRule(ctx, rs[i], ru.ID, ru, lists)
 		return err
 	}); err != nil {
 		return err
@@ -1019,7 +1033,7 @@ func mcpCommandsUnparsed(r *rules.Rule, in []rules.UnparsedFile) []rules.Unparse
 // runRule evaluates one rule in one unit and builds its findings with the
 // final severity (stages 4 and 5); it is the single-rule form of runRules.
 func runRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]schema.Finding, []schema.NotAssessed, error) {
-	scored, na, err := scoreRule(ctx, r, unit, ru)
+	scored, na, err := scoreRule(ctx, r, unit, ru, model.Value{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1075,10 +1089,10 @@ func GroupOf(n model.Node) Group {
 // findings (stages 4 and 5, steps 1 to 4 of §4.6), leaving combined_with to
 // finishFindings. A rule whose hits cannot all be built is not assessed for
 // the unit, and yields no finding (fail closed).
-func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, lists model.Value) ([]Scored, []schema.NotAssessed, error) {
 	ru.Unparsed = mcpCommandsUnparsed(r, ru.Unparsed)
 	if planOnly(r) {
-		return scorePlan(ctx, r, unit, ru)
+		return scorePlan(ctx, r, unit, ru, lists)
 	}
 
 	ev := rules.EvaluateContext(ctx, r, ru)
@@ -1097,7 +1111,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 	// rules.EvaluateContext carry no node index, which grouping needs, so an
 	// aggregate runs on the compiled plan.
 	if r.Report.AggregateOrDefault() != rules.DefaultAggregate {
-		return scorePlan(ctx, r, unit, ru)
+		return scorePlan(ctx, r, unit, ru, lists)
 	}
 
 	raws := make([]Raw, 0, len(ev.Hits))
@@ -1129,7 +1143,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		fallback, _ := nodeValue(ev.Hits[i].Node, "parse_fallback").Bool()
 
 		scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: group, When: func(c *rules.Condition) rules.Tri {
-			return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
+			return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan, Config: lists})
 		}})
 		if err != nil {
 			return nil, nil, err
@@ -1258,13 +1272,13 @@ func compileRule(r *rules.Rule) (*rules.Plan, error) {
 // scorePlan is scoreRule for a planOnly rule and for a rule with an
 // aggregate: evaluation, aggregation, evidence and scoring as the rule-test
 // harness does them. It does not check the requires block.
-func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, lists model.Value) ([]Scored, []schema.NotAssessed, error) {
 	p, err := compileRule(r)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	env := rules.Env{Scan: ru.Scan}
+	env := rules.Env{Scan: ru.Scan, Config: lists}
 	ev := p.EvaluateContext(ctx, ru, env)
 
 	var na []schema.NotAssessed
@@ -1273,7 +1287,7 @@ func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		na = append(na, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: n.Path, Reason: reason, Detail: detail})
 	}
 
-	return scoreGroups(p, r, unit, ru, ev.Hits, na)
+	return scoreGroups(p, r, unit, ru, env, ev.Hits, na)
 }
 
 // notAssessedReason maps a rule's not_assessed reason onto the closed list of
@@ -1331,9 +1345,7 @@ func modelDiagnostic(detail string) (parse.Code, string) {
 
 // scoreGroups aggregates, builds and scores the plan hits of rule r in one
 // unit; na are the not_assessed records of the evaluation.
-func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, hits []rules.PlanHit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
-	env := rules.Env{Scan: ru.Scan}
-
+func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, env rules.Env, hits []rules.PlanHit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
 	groups := p.Aggregate(hits, env)
 	if len(groups) == 0 {
 		return nil, na, nil

@@ -4,10 +4,11 @@
 package classify
 
 import (
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DialectPowerShell names the PowerShell dialect of a shell command
@@ -46,7 +47,10 @@ const (
 // ParseError set. Like ClassifyCommand it never executes anything, never
 // fails, and applies the limits of §6.1 and §6.9. PowerShell and cmd syntax
 // is not parsed (§6.10): the result is a lower bound only for the forms the
-// rows name.
+// rows name. Not read, at least unknown: keywords and their blocks, a dash
+// other than - in a cmdlet name, the words after --%, the body of powershell
+// -Command, and in a cmd body the prefixes @, (, call, if and for. Not read
+// and still read class: a listing of a provider drive (Get-ChildItem Env:).
 func (t *Table) ClassifyDialect(dialect, command string) Result {
 	res, _ := t.ClassifyDialectWrites(dialect, command)
 	return res
@@ -64,7 +68,7 @@ func (t *Table) ClassifyDialectWrites(dialect, command string) (Result, []string
 	switch dialect {
 	case dialectPOSIX:
 		res := t.ClassifyCommand(command)
-		if !strings.Contains(strings.ToLower(command), "cmd") {
+		if !namesCmd(res) {
 			return res, nil
 		}
 		d.segs, d.hosts, d.limits = res.Segments, res.Hosts, res.Limits
@@ -152,8 +156,8 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 
 	words, v := p.words, verdict{class: ClassUnknown}
 	assigned := false
-	if !cmd {
-		words, assigned = assignmentRHS(words)
+	for more := !cmd; more; assigned = assigned || more { // also $a = $b = command
+		words, more = assignmentRHS(words)
 	}
 	row, body, call := "", false, false
 	// The call operator: & with a literal runs that program, & with anything
@@ -175,6 +179,13 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 	if len(texts) > 0 && !call {
 		args := texts[1:]
 		seg.Program, row = pieceProgram(texts[0], cmd)
+		if !cmd && row != rowPOSIX { // a program gets its words as written
+			for i, w := range words[1:] {
+				if !w.quoted || strings.Contains(w.text, ":") { // -Name:"value" is quoted in part
+					args[i] = asciiDash(w.text)
+				}
+			}
+		}
 		switch row {
 		case rowRead:
 			v.class = ClassRead
@@ -210,7 +221,7 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 			v = failClosed()
 			if text, ok := cmdBody(seg.Program, args); ok {
 				body = true
-				v.merge(d.run(text, true, depth+1))
+				v.merge(d.cmdRun(text, depth+1))
 			}
 		}
 		if slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(a, "-EncodedCommand") }) {
@@ -220,17 +231,38 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 	if assigned {
 		v.raise(ClassUnknown) // retain the RHS effects without treating assignment as read
 	}
-	if p.subst { // substitution or splatting: unknown + indirection
+	// substitution or splatting: unknown + indirection; so is --%, after which
+	// quotes are plain text and the piece may have taken in others
+	if p.subst || !cmd && slices.ContainsFunc(words, func(w dialectWord) bool { return !w.quoted && w.text == "--%" }) {
 		v.merge(failClosed())
+	}
+	// §6.6 rules 2.3 and 2.7, without the scope: a sensitive word is not read.
+	operands := append(slices.Clip(texts), p.writes...)
+	hit, credential := d.t.sensitive(envWords(operands, cmd))
+	if credential {
+		v.tags = append(v.tags, TagCredentialAccess)
+	}
+	if hit && v.class == ClassRead {
+		v.class = ClassUnknown
+	}
+	// A UNC path reaches the host it names. The text commands open no path and
+	// a listed program reads its own arguments; its own name can be a UNC path.
+	if row == rowPOSIX || row == rowShell || slices.Contains([]string{"echo", "write-output", "write-host"}, seg.Program) {
+		operands = append(slices.Clip(p.writes), texts[0])
+	}
+	if hosts := uncHosts(operands); len(hosts) > 0 {
+		d.hosts = append(d.hosts, hosts...)
+		v.raise(ClassUnknown, TagNetwork)
 	}
 	// §7.3 on the URL literals of a piece that is not read or local. A POSIX
 	// piece has the rules of ClassifyCommand and a cmd body its own pieces.
 	if v.class == ClassUnknown && row != rowPOSIX && !body {
 		urls := urlLiterals(texts)
 		for _, u := range urls {
-			d.hosts = append(d.hosts, u.host)
+			d.hosts = append(d.hosts, u.ref.Host)
 		}
-		if d.outbound(urls, d.t.dialectWriteMarker(texts)) {
+		marked := d.t.dialectWriteMarker(seg.Program, texts)
+		if d.outbound(urls, marked) || d.t.wordDestination(seg.Program, texts, slices.Contains(v.tags, TagNetwork), marked) != "" {
 			v.raise(ClassOutbound, TagNetwork)
 		}
 	}
@@ -245,26 +277,29 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 	return v
 }
 
-// assignmentRHS exposes a simple $variable = command for effect tagging.
-// It accepts whitespace around =, preserves the unknown floor at the caller,
-// and does not evaluate the variable or recursively parse expressions.
+// assignmentRHS exposes a simple $variable = command for effect tagging,
+// with a compound operator (+=, ??=) or a type before the variable too.
+// It accepts whitespace around the operator, preserves the unknown floor at
+// the caller, and does not evaluate the variable or recursively parse
+// expressions. It changes words in place.
 func assignmentRHS(words []dialectWord) ([]dialectWord, bool) {
-	if len(words) == 0 || words[0].quoted || !words[0].dynamic || !strings.HasPrefix(words[0].text, "$") {
+	if len(words) == 0 || words[0].quoted || !words[0].dynamic ||
+		!strings.HasPrefix(words[0].text, "$") && (!strings.HasPrefix(words[0].text, "[") || !strings.Contains(words[0].text, "]$")) {
 		return words, false
 	}
 	idx, eq := 0, strings.IndexByte(words[0].text, '=')
 	if eq < 0 {
-		if len(words) < 2 || words[1].quoted || !strings.HasPrefix(words[1].text, "=") {
+		if len(words) < 2 || words[1].quoted || !strings.HasPrefix(strings.TrimLeft(words[1].text, "+-*/%?"), "=") {
 			return words, false
 		}
-		idx, eq = 1, 0
+		idx, eq = 1, strings.IndexByte(words[1].text, '=')
 	}
 	rhs := words[idx].text[eq+1:]
 	if rhs == "" {
 		return words[idx+1:], true
 	}
-	first := dialectWord{text: rhs, dynamic: strings.ContainsAny(rhs, "$@({")}
-	return append([]dialectWord{first}, words[idx+1:]...), true
+	words[idx] = dialectWord{text: rhs, dynamic: strings.ContainsAny(rhs, "$@({")}
+	return words[idx:], true
 }
 
 // pieceProgram returns the first word as a program name (lower case,
@@ -322,13 +357,85 @@ func posixQuote(prog string, args []string) string {
 	return b.String()
 }
 
-// pathArgs returns the words that are not options, the members of a
-// comma-separated list one by one. The value of an option that is not a path
-// (-Value text) is included: the list errs towards more write paths.
+// asciiDash returns w with the dash U+2013, U+2014 or U+2015 at its start,
+// which PowerShell reads as the start of a parameter, replaced by -.
+func asciiDash(w string) string {
+	if len(w) > 3 && w[0] == 0xE2 && w[1] == 0x80 && w[2] >= 0x93 && w[2] <= 0x95 {
+		return "-" + w[3:]
+	}
+	return w
+}
+
+// envWords rewrites the environment references of the dialect, $env:NAME and
+// ${env:NAME} or %NAME% in a cmd body, to the $NAME that Table.sensitive reads.
+func envWords(words []string, cmd bool) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		if cmd {
+			w = strings.ReplaceAll(w, "%", "$")
+		} else if strings.Contains(w, "$") {
+			parts := strings.Split(w, "$")
+			for j, part := range parts[1:] {
+				part = strings.TrimPrefix(part, "{")
+				if len(part) > 4 && strings.EqualFold(part[:4], "env:") {
+					part = part[4:]
+				}
+				parts[j+1] = part
+			}
+			w = strings.Join(parts, "$")
+		}
+		out[i] = w
+	}
+	return out
+}
+
+// uncHosts returns the hosts of the UNC paths among words: \\host\share or
+// //host/share, also as the value of -Name:value, in a comma-separated list,
+// after a provider prefix (FileSystem::) and as \\?\UNC\host. A host that
+// cannot be read is HostUnknown.
+func uncHosts(words []string) (hosts []string) {
+	slash := func(c byte) bool { return c == '\\' || c == '/' }
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") {
+			_, w, _ = strings.Cut(w, ":")
+		}
+		for _, p := range strings.Split(w, ",") {
+			if len(p) > 0 && !slash(p[0]) {
+				_, p, _ = strings.Cut(p, "::")
+			}
+			if len(p) < 3 || !slash(p[0]) || !slash(p[1]) {
+				continue
+			}
+			p = p[2:]
+			if len(p) > 6 && (p[0] == '?' || p[0] == '.') && slash(p[1]) && strings.EqualFold(p[2:5], "UNC") && slash(p[5]) {
+				p = p[6:]
+			}
+			end := strings.IndexAny(p, `\/`)
+			if end <= 0 || p[:end] == "?" || p[:end] == "." { // no share, or a device path
+				continue
+			}
+			name, _, _ := strings.Cut(p[:end], "@") // host@SSL@port of WebDAV
+			host, ok := NormaliseHost(name)
+			if !ok {
+				host = HostUnknown
+			}
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+// pathArgs returns the words that are not options and the values attached to
+// an option (-Path:value), the members of a comma-separated list one by one.
+// The value of an option that is not a path (-Value text) is included: the
+// list errs towards more write paths.
 func pathArgs(args []string) (out []string) {
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
-			continue
+			_, a, _ = strings.Cut(a, ":")
+			if strings.EqualFold(a, "$true") || strings.EqualFold(a, "$false") { // a switch
+				continue
+			}
 		}
 		for _, p := range strings.Split(a, ",") {
 			if p != "" {
@@ -339,12 +446,11 @@ func pathArgs(args []string) (out []string) {
 	return out
 }
 
-// dialectURL is one http or https URL literal of a piece.
-type dialectURL struct{ host, path string }
-
-// urlLiterals returns the URL literals in words, in the order found. A URL
-// ends at white space or a quote.
-func urlLiterals(words []string) (out []dialectURL) {
+// urlLiterals returns the http and https URL literals in words, in the order
+// found. A URL ends at white space or a quote, without the brackets and
+// separators that follow it; one whose host cannot be read has the host
+// HostUnknown.
+func urlLiterals(words []string) (out []urlArg) {
 	for _, w := range words {
 		for off := 0; ; {
 			i := strings.Index(w[off:], "://")
@@ -363,8 +469,8 @@ func urlLiterals(words []string) (out []dialectURL) {
 			if j := strings.IndexAny(w[off:end], " \t\r\n'\"`"); j >= 0 {
 				end = off + j
 			}
-			if u, err := url.Parse(w[start:end]); err == nil && u.Hostname() != "" {
-				out = append(out, dialectURL{strings.ToLower(u.Hostname()), u.Path})
+			if u, ok := parseURL(strings.TrimRight(w[start:end], ")}],;"), SourceURL); ok {
+				out = append(out, u)
 			}
 			off = end // a URL inside a URL is a part of it; every byte is parsed once
 		}
@@ -376,14 +482,13 @@ func urlLiterals(words []string) (out []dialectURL) {
 const maxURLBytes = 2048
 
 // outbound reports whether a URL matches a host row of api_destinations
-// (§7.3): the host is the row's name, a "*." suffix glob or "*", and the path
-// matches the row's expression. A row with needs_write applies only when
-// marked. When marked, a host that a row names (not "*") is enough, whatever
-// the path: a write to a messaging or comment API host is outbound even when
-// its path is elided or unknown ("hooks.slack.com/...").
-// body_matches is not evaluated and an expression that does not compile
-// matches: both err towards outbound.
-func (d *dialectRun) outbound(urls []dialectURL, marked bool) bool {
+// (§7.3), by the rules of Table.destination with two differences. When
+// marked, a host that a row names (not "*") is enough, whatever the path: a
+// write to a messaging or comment API host is outbound even when its path is
+// elided or unknown ("hooks.slack.com/..."). body_matches is not evaluated:
+// a body is often a variable. Both err towards outbound. The path expressions
+// are compiled once per command, so the time stays linear in the URLs.
+func (d *dialectRun) outbound(urls []urlArg, marked bool) bool {
 	for _, row := range d.t.APIDestinations {
 		host, _ := row["host"].(string)
 		if needs, _ := row["needs_write"].(bool); host == "" || needs && !marked {
@@ -391,10 +496,11 @@ func (d *dialectRun) outbound(urls []dialectURL, marked bool) bool {
 		}
 		expr, _ := row["path"].(string)
 		for _, u := range urls {
-			if host != "*" && host != u.host && (!strings.HasPrefix(host, "*.") || !strings.HasSuffix(u.host, host[1:])) {
+			named := hostGlob(host, u.ref.Host)
+			if !named && (u.ref.Host != HostUnknown || expr == "") {
 				continue
 			}
-			if marked && host != "*" {
+			if named && marked && host != "*" {
 				return true
 			}
 			re, seen := d.paths[expr]
@@ -413,20 +519,30 @@ func (d *dialectRun) outbound(urls []dialectURL, marked bool) bool {
 	return false
 }
 
-// dialectWriteMarker reports whether the words carry a write marker: a word
-// or an option of the table's write_markers (POST, -d, -XPOST) or one of the
-// PowerShell parameters -Body, -InFile and -Form.
-func (t *Table) dialectWriteMarker(args []string) bool {
+// dialectWriteMarker reports whether the words of a piece carry a write
+// marker: a word or an option of the table's write_markers (POST, -d,
+// -XPOST), a method attached to a parameter (-Method:Post) or one of the
+// PowerShell parameters -Body, -InFile and -Form, also shortened to two
+// letters or more. curl and wget, which may be the programs of that name, have
+// the attached forms of attachedWriteMarker too (-sd, --data=x).
+func (t *Table) dialectWriteMarker(program string, words []string) bool {
 	wm := &t.WriteMarkers
-	for _, a := range args {
-		up := strings.ToUpper(a)
-		if slices.Contains(wm.Words, up) || slices.Contains(wm.Options, a) ||
-			slices.Contains([]string{"-BODY", "-INFILE", "-FORM"}, up) ||
-			strings.HasPrefix(a, "-X") && slices.Contains(wm.Words, up[2:]) {
+	var options []string // words without the parameters of Invoke-WebRequest
+	for _, w := range words {
+		name, value, _ := strings.Cut(strings.ToLower(w), ":")
+		param := func(p string) bool { return len(name) > 2 && strings.HasPrefix(p, name) }
+		if t.isMethod(w) || slices.Contains(wm.Options, w) || slices.ContainsFunc([]string{"-body", "-infile", "-form"}, param) ||
+			strings.HasPrefix(w, "-X") && t.isMethod(w[2:]) || strings.HasPrefix(name, "-") && t.isMethod(value) {
 			return true
 		}
+		if !slices.Contains([]string{
+			"-uri", "-method", "-outfile", "-headers", "-contenttype", "-useragent", "-usebasicparsing", "-timeoutsec",
+			"-credential", "-usedefaultcredentials", "-websession", "-sessionvariable", "-maximumredirection", "-passthru",
+		}, name) {
+			options = append(options, w)
+		}
 	}
-	return false
+	return (program == "curl" || program == "wget") && t.attachedWriteMarker(options)
 }
 
 // dialectWord is one word of a piece after quote removal.
@@ -518,6 +634,15 @@ func quoteAt(rest string, cmd bool) (q byte, n int) {
 	return 0, 0
 }
 
+// spaceLen returns the length in bytes of the white space other than a line
+// break at the start of rest; PowerShell separates words at every Unicode one.
+func spaceLen(rest string) int {
+	if r, n := utf8.DecodeRuneInString(rest); unicode.IsSpace(r) && r != '\n' && r != '\r' {
+		return n
+	}
+	return 0
+}
+
 // commentEnd returns the index after a PowerShell comment that starts at
 // text[i]: a # comment ends before the next line break, a <# … #> comment
 // after its #>. ok is false for a block comment that is not closed.
@@ -534,14 +659,48 @@ func commentEnd(text string, i int) (end int, ok bool) {
 	return len(text), false
 }
 
+// hereString reads the PowerShell here-string at the start of rest: @ and a
+// quote at the end of a line, the body, and the same quote and @ at the start
+// of a line. ok is false when rest does not begin with one. n is its length
+// in bytes; closed is false when it has no end, and body is then the rest.
+func hereString(rest string) (body string, quote byte, n int, closed, ok bool) {
+	quote, size := quoteAt(rest[1:], false)
+	if quote == 0 {
+		return "", 0, 0, false, false
+	}
+	start := 1 + size
+	for start < len(rest) && (rest[start] == ' ' || rest[start] == '\t') {
+		start++
+	}
+	if start == len(rest) || rest[start] != '\n' && rest[start] != '\r' {
+		return "", 0, 0, false, false
+	}
+	if strings.HasPrefix(rest[start:], "\r\n") {
+		start++
+	}
+	start++
+	for line := start; ; {
+		if q, size := quoteAt(rest[line:], false); q == quote && strings.HasPrefix(rest[line+size:], "@") {
+			return strings.TrimSuffix(strings.TrimSuffix(rest[start:line], "\n"), "\r"), quote, line + size + 1, true, true
+		}
+		next := strings.IndexAny(rest[line:], "\r\n")
+		if next < 0 {
+			return rest[start:], quote, len(rest), false, true
+		}
+		line += next + 1
+	}
+}
+
 // splitPieces splits text into pieces and their words (§6.10 item 1).
 // PowerShell: the separators are ;, |, &&, ||, newlines and a single & after
 // the first word of a piece (the background operator of PowerShell 7; as the
-// first word & is the call operator); '…' and "…" quote (quoteAt), a
-// backtick escapes the next character outside '…', and # and <# … #> at the
-// start of a word are comments. A cmd body: the separators are &, &&, ||, |
-// and newlines; "…" quotes and ^ escapes outside it. open reports a quote or
-// a block comment that is not closed.
+// first word & is the call operator); '…' and "…" quote (quoteAt), and so
+// does a here-string (hereString), a backtick escapes the next character
+// outside '…', and # and <# … #> at the start of a word or after a comma are
+// comments. A cmd
+// body: the separators are &, &&, ||, | and newlines; "…" quotes and ^
+// escapes outside it. An escaped line break, LF or CRLF, continues the line.
+// open reports a quote, a here-string or a block comment that is not closed.
 func splitPieces(text string, cmd bool) (pieces []dialectPiece, open bool) {
 	var s pieceScanner
 	esc := byte('`')
@@ -553,6 +712,18 @@ func splitPieces(text string, cmd bool) (pieces []dialectPiece, open bool) {
 		ch, next := text[i], byte(0)
 		if i+1 < len(text) {
 			next = text[i+1]
+		}
+		// a here-string begins a word or a value inside one: (@', =@'
+		if !cmd && quote == 0 && ch == '@' && (len(s.text) == 0 || strings.IndexByte("({=,;:[", s.text[len(s.text)-1]) >= 0) {
+			if body, q, n, closed, ok := hereString(text[i:]); ok {
+				if q == '"' && strings.Contains(body, "$") {
+					s.word.dynamic = true
+					s.cur.subst = s.cur.subst || strings.Contains(body, "$(")
+				}
+				s.text, s.has, s.word.quoted = append(s.text, body...), true, true
+				open, i = open || !closed, i+n-1
+				continue
+			}
 		}
 		q, n := quoteAt(text[i:], cmd)
 		switch {
@@ -573,16 +744,21 @@ func splitPieces(text string, cmd bool) (pieces []dialectPiece, open bool) {
 		case ch == esc && next != 0: // also "…`x…" in PowerShell
 			if quote != 0 || (next != '\n' && next != '\r') {
 				s.add(next)
+			} else if strings.HasPrefix(text[i+1:], "\r\n") {
+				i++
 			}
 			i++
 		case q != 0:
 			quote, s.has, s.word.quoted, i = q, true, true, i+n-1
-		case !cmd && !s.has && (ch == '#' || ch == '<' && next == '#'):
+		case !cmd && (!s.has || !s.word.quoted && s.text[len(s.text)-1] == ',') && (ch == '#' || ch == '<' && next == '#'):
 			end, ok := commentEnd(text, i)
 			open = open || !ok
 			i = end - 1
 		case ch == ' ' || ch == '\t':
 			s.endWord()
+		case !cmd && spaceLen(text[i:]) > 0:
+			s.endWord()
+			i += spaceLen(text[i:]) - 1
 		case ch == '\n' || ch == '\r' || (ch == ';' && !cmd):
 			s.endPiece()
 		case ch == '|' || (ch == '&' && (cmd || next == '&' || s.has || len(s.cur.words) > 0 || len(s.cur.writes) > 0)):

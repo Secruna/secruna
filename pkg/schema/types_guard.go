@@ -110,7 +110,7 @@ type Event struct {
 	PathsUnresolved     *int           `json:"paths_unresolved,omitempty"`
 	Hosts               []string       `json:"hosts,omitzero"`
 	MCP                 *EventMCP      `json:"mcp,omitempty"`
-	Secrets             []Secret       `json:"secrets,omitzero"`
+	Secrets             []EventSecret  `json:"secrets,omitzero"`
 	Decision            string         `json:"decision,omitempty"`
 	Enforced            *bool          `json:"enforced,omitempty"`
 	Route               string         `json:"route,omitempty"`
@@ -170,11 +170,19 @@ type EventMCP struct {
 	ArgKeys          []string `json:"arg_keys,omitzero"`
 }
 
-// Secret names a credential-shaped value by pattern and location, never by value.
+// EventSecret is the logged part of a Secret: it has no fingerprint, so that a
+// record cannot carry one.
+type EventSecret struct {
+	Pattern string `json:"pattern"`
+	Where   string `json:"where"`
+}
+
+// Secret names a credential-shaped value of an action by pattern and location,
+// never by value.
 type Secret struct {
 	Pattern     string `json:"pattern"`
 	Where       string `json:"where"`
-	Fingerprint string `json:"fingerprint,omitempty"` // action only; never logged
+	Fingerprint string `json:"fingerprint,omitempty"` // never logged; see EventSecret
 }
 
 // Approval is the state of an approver request.

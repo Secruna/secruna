@@ -533,7 +533,7 @@ func TestAccessMissingGroupMetadata(t *testing.T) {
 				var scored []Scored
 				var unassessed int
 				for _, r := range selected {
-					fs, na, err := scoreRule(t.Context(), r, "local/acme", rules.Unit{Nodes: p.Nodes})
+					fs, na, err := scoreRule(t.Context(), r, "local/acme", rules.Unit{Nodes: p.Nodes}, model.Value{})
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -102,15 +102,6 @@ func field(n model.Node, key string) string {
 	return ""
 }
 
-// inventoryClientID is the result schema's client id of a discovery client
-// id, as the command line renames it for the inventory.
-func inventoryClientID(id string) string {
-	if id == "gemini" {
-		return "gemini-cli"
-	}
-	return id
-}
-
 // TestClientsExtraGolden scans the clients-extra fixtures with scope all:
 // the Gemini CLI and Amazon Q Developer files in a repository, the Gemini CLI
 // user settings, Windsurf and Claude Desktop under an injected macOS home. Every
@@ -171,7 +162,7 @@ func TestClientsExtraGolden(t *testing.T) {
 	for _, n := range res.Nodes {
 		if n.Kind == "mcp_server" {
 			got.Inventory = append(got.Inventory, extraInventory{
-				Unit: n.Unit, Client: inventoryClientID(n.Client), Scope: string(n.Scope), Path: n.File,
+				Unit: n.Unit, Client: engine.SchemaClient(n.Client), Scope: string(n.Scope), Path: n.File,
 				Name: field(n, "name"), Transport: field(n, "transport"), URL: field(n, "url"),
 			})
 		}

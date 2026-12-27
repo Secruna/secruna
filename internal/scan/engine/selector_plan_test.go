@@ -4,9 +4,7 @@
 package engine_test
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -20,6 +18,7 @@ import (
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/engine/enginetest"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 )
@@ -44,13 +43,6 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 		if r.Requires != nil || r.Match.Detector != "" {
 			continue
 		}
-		// The engine gives a rule no scan configuration yet, so in_config is
-		// Unknown and a branch that needs it is reported as rule_skipped.
-		if src, err := json.Marshal(r.Match.Branches); err != nil {
-			t.Fatal(err)
-		} else if bytes.Contains(src, []byte(`"in_config"`)) {
-			continue
-		}
 		for _, tc := range r.Tests {
 			if tc.Kind != ruletest.KindTruePositive {
 				continue
@@ -61,7 +53,7 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 				if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {
 					t.Fatalf("materialise: %v", err)
 				}
-				opts := engine.Options{Rules: []*rules.Rule{r}}
+				opts := engine.Options{Rules: []*rules.Rule{r}, AllowLists: emptyAllowLists()}
 				if _, err := os.Stat(filepath.Join(work, "acme-app")); errors.Is(err, fs.ErrNotExist) {
 					userCases++
 					opts.Scope, opts.User = "user", caseUserEnv(t, c.Dir, work)
@@ -88,6 +80,9 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 		t.Errorf("%d repository and %d user cases scanned, want both", repoCases, userCases)
 	}
 }
+
+// emptyAllowLists is a scan configuration that sets no allow-list.
+func emptyAllowLists() model.Value { return model.NewMap(nil, model.Loc{}) }
 
 // caseUserEnv is the user environment of a materialised user-scope case: the
 // operating system of its case.yaml (linux by default), work/home as the

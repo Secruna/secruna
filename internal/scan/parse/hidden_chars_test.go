@@ -46,6 +46,7 @@ func TestHiddenChars(t *testing.T) {
 		}},
 		{"bidi isolates", "a\u2066b\u2067c\u2068d\u2069", []hiddenChar{{"bidi", 1, 4, "U+2066 U+2067 U+2068 U+2069"}}},
 		{"tag run decoded", "ok" + tagged("run rm -rf") + "\n", []hiddenChar{{"tag", 1, 10, "run rm -rf"}}},
+		{"subdivision flag", "\U0001F3F4" + tagged("gbsct") + "\U000E007F", []hiddenChar{{"tag", 1, 6, "gbsct"}}},
 		{"tag controls not shown", "\U000E0001" + tagged("hi") + "\U000E007F", []hiddenChar{{"tag", 1, 4, "hi"}}},
 		{"tag preview truncated", tagged(strings.Repeat("a", 300)), []hiddenChar{
 			{"tag", 1, 300, strings.Repeat("a", maxPreviewRunes)},
@@ -124,6 +125,22 @@ func TestHiddenCharsTagSecretAcrossLines(t *testing.T) {
 	}
 }
 
+// TestHiddenCharsLongTagText: the secret scan reads the whole tag text of a
+// line. A long secret that shrinks to its probe brings text from far behind
+// into the preview, and a credential there is redacted too.
+func TestHiddenCharsLongTagText(t *testing.T) {
+	const label = "PRIVATE KEY-----"
+	pem := "-----BEGIN " + label + strings.Repeat("A", 4000) + "-----END " + label
+	word := strings.Repeat("ab1", 60)
+	got := hiddenChars(tagged(pem + " https://bob:" + word + "@example.com"))
+	if len(got) != 1 {
+		t.Fatalf("%d entries, want 1", len(got))
+	}
+	if want := "<secret:private_key_pem> https://bob:<secret:basic_auth_url>@example.com"; got[0].preview != want {
+		t.Errorf("preview %q, want %q", got[0].preview, want)
+	}
+}
+
 // TestHiddenCharsCapped: past maxHiddenLines lines of one class, one last
 // entry counts the rest of the file, so that a file of hidden characters
 // cannot grow the model without bound, no character goes uncounted and the
@@ -181,6 +198,7 @@ func TestLongHTMLComments(t *testing.T) {
 		{"short fence does not close", "````md\n```\n" + long, nil},
 		{"other fence does not close", "```md\n~~~\n" + long, nil},
 		{"closing info does not close", "```md\n```text\n" + long, nil},
+		{"inline code is reported", "Use `" + long + "`.\n", []htmlComment{{1, 207}}},
 		{"invalid backtick info", "```a`b\n" + long, []htmlComment{{2, 207}}},
 		{"fence inside comment", "<!--\n```\n" + strings.Repeat("x", 200) + "-->\n" + long, []htmlComment{{1, 212}, {4, 207}}},
 		{"inline fence is not a block", "text ```\n" + long, []htmlComment{{2, 207}}},
@@ -320,9 +338,11 @@ func TestRedactSpans(t *testing.T) {
 }
 
 // FuzzHiddenChars: the scanner never panics, reports lines inside the file,
-// positive counts, and previews without control or invisible characters.
+// positive counts, and previews without control or invisible characters. An
+// agent document of the same content yields its two nodes or is Unparsed.
 func FuzzHiddenChars(f *testing.F) {
 	for _, s := range []string{
+		skillFixture, commandFixture, "---\na: [\n---\n", "---\n", "- ```!\n\n> ~~~!\n", "\ufeff---\r\na: 1\r\n...\r\n",
 		"a\u200bb", "\ufeff\ufeff", tagged("hello"), "\U0001F468\u200d\U0001F469", "\r\n\u202e\r", "\xff\U000E0041",
 		"<!--" + strings.Repeat("-", 300),
 	} {
@@ -347,6 +367,11 @@ func FuzzHiddenChars(f *testing.F) {
 			if c.line < 1 || c.line > lines || c.length <= maxHTMLCommentRunes {
 				t.Fatalf("bad comment %+v", c)
 			}
+		}
+		file := docFile(".claude/skills/s/SKILL.md", "claude-code", s)
+		out := ModelDocs(t.Context(), UnitInput{ID: "local/acme", Kind: "repository", Files: []FileInput{file}})
+		if len(out.Nodes) != 2 && len(out.Unparsed) != 1 {
+			t.Fatalf("%d nodes, %d unparsed", len(out.Nodes), len(out.Unparsed))
 		}
 	})
 }

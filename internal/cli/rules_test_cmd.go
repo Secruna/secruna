@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,13 +24,16 @@ import (
 // newRulesTest implements secruna rules test [DIR] (scan-engine §4.13
 // item 5): it loads the custom rules of DIR (default .secruna/rules) and runs
 // the co-located cases <DIR>/<id>.tests/<case>/ that their tests list. Exit
-// 0 when every case passes, 1 when a case fails or no case is listed (no
-// case is not a pass), 2 when a rule is invalid (rule_invalid) or DIR cannot
-// be read.
+// 0 when every case passes, 1 when a case fails, a case directory is not
+// listed or no case is listed (no case is not a pass), 2 when a rule is
+// invalid (rule_invalid) or DIR cannot be read.
 func newRulesTest(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Command {
 	return &cobra.Command{
 		Use:   "test [DIR]",
 		Short: "Run the co-located tests of the custom rules in DIR (default .secruna/rules)",
+		Long: "Loads the custom rules DIR/*.yaml and runs the cases that their tests list, each in its directory\n" +
+			"DIR/<id>.tests/<case>/. A case directory that no rule lists counts as a failed case.\n\n" +
+			"Exit codes: 0 every case passes; 1 a case fails, or no rule lists a case; 2 a rule is invalid or DIR cannot be read.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				return errUsage
@@ -68,6 +72,11 @@ func runRulesTest(ctx context.Context, dir string, stdout, stderr io.Writer) int
 			_, _ = fmt.Fprintf(stdout, "ok   %s/%s\n", r.ID, escapeText(tc.Case))
 		}
 	}
+	for _, msg := range unlistedCases(dir, set) {
+		cases++
+		failed++
+		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", escapeText(msg))
+	}
 	switch {
 	case cases == 0:
 		_, _ = fmt.Fprintln(stderr, "secruna rules test: no custom rule lists a test case")
@@ -78,6 +87,48 @@ func runRulesTest(ctx context.Context, dir string, stdout, stderr io.Writer) int
 	}
 	_, _ = fmt.Fprintf(stdout, "%d cases passed\n", cases)
 	return ExitOK
+}
+
+// unlistedCases names what lies in the <id>.tests directories of dir and is
+// never run: a directory that belongs to no rule of set, or a case directory
+// that the tests of its rule do not list. A regular file beside the cases is
+// ignored; a symbolic link is reported, not followed.
+func unlistedCases(dir string, set []*rules.Rule) []string {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{"the custom rule directory cannot be listed"}
+	}
+	var out []string
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".tests")
+		if !ok || e.Type().IsRegular() {
+			continue
+		}
+		i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == id })
+		if i < 0 {
+			out = append(out, e.Name()+": no custom rule has this id")
+			continue
+		}
+		if !e.IsDir() {
+			out = append(out, e.Name()+": not a directory")
+			continue
+		}
+		cases, err := os.ReadDir(filepath.Join(dir, e.Name()))
+		if err != nil {
+			out = append(out, e.Name()+": the directory cannot be listed")
+			continue
+		}
+		for _, c := range cases {
+			listed := slices.ContainsFunc(set[i].Tests, func(tc rules.Test) bool { return tc.Case == c.Name() })
+			if !listed && !c.Type().IsRegular() {
+				out = append(out, id+"/"+c.Name()+": the case directory is not listed in tests of the rule")
+			}
+		}
+	}
+	return out
 }
 
 // customRules loads the custom rules at dir (slash-separated) under the

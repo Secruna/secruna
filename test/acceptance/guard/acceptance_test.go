@@ -12,6 +12,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,7 +22,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/secrets"
 	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
@@ -36,7 +40,10 @@ func TestAcceptance(t *testing.T) {
 			t.Run("dead-hook", func(t *testing.T) { report(t, deadHook(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("session-switch", func(t *testing.T) { report(t, sessionSwitch(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("criterion-7", func(t *testing.T) { report(t, criterion7(t, bin, newHome(t, c, "enforce"))) })
-			t.Run("criterion-8", func(t *testing.T) { report(t, criterion8(t, bin, newHome(t, c, "enforce"))) })
+			t.Run("criterion-8", func(t *testing.T) {
+				report(t, criterion8(t, bin, newHome(t, c, "enforce"), "ASK", "default/shell.publish"))
+				report(t, criterion8(t, bin, withRepoPolicy(t, newHome(t, c, "enforce"), repoPolicy), "BLOCKED", "repo/terraform-blocked"))
+			})
 			t.Run("introspect", func(t *testing.T) { report(t, introspect(t, bin, newHome(t, c, "enforce"))) })
 		})
 	}
@@ -347,22 +354,49 @@ func grepExit(t *testing.T, needle, dir string) int {
 	return runCmd(t, dir, nil, nil, "grep", "-r", "-i", "-F", "-q", "--", needle, dir).exit
 }
 
-var ruleID = regexp.MustCompile(`\b(builtin|default|user|org|system|repo)/[a-z0-9._-]+`)
+// repoPolicy is a repository policy whose rule matches terraform apply, for which the baseline
+// has only the publish default.
+const repoPolicy = "version: 1\nname: payments-service\nrules:\n  - id: terraform-blocked\n    when: { kind: shell, program: terraform }\n    then: blocked\n    reason: \"Infrastructure changes go through the pipeline.\"\n"
 
-// criterion8: "guard explain --shell 'terraform apply'" prints the matching rule and the
-// decision and changes no file under the test directory (SECRUNA_HOME, HOME and the project).
-// It runs in the project but evaluates with --repo /: a long temporary path is taken for a
-// secret by the high_entropy_unkeyed pattern, and explain then refuses (a known defect).
-func criterion8(t *testing.T, bin string, h *home) []string {
+// withRepoPolicy trusts repoPolicy for the project of h and writes onDisk as its policy file.
+// "guard trust" needs a terminal, so the trust store is written directly.
+func withRepoPolicy(t *testing.T, h *home, onDisk string) *home {
 	t.Helper()
-	before := snapshot(t, h.dir)
-	r := h.cli(t, bin, "guard", "explain", "--shell", "terraform apply", "--client", h.c.name, "--repo", "/")
-	var problems []string
-	if r.exit != 0 || !ruleID.MatchString(r.stdout) || !regexp.MustCompile(`(?i)\b(auto|ask|blocked)\b`).MatchString(r.stdout) {
-		problems = append(problems, "guard explain does not print a rule and a decision: "+r.String())
+	guardtest.WriteFiles(t, map[string][]byte{state.PolicyPath(h.repo): []byte(onDisk)})
+	store := state.TrustStore{
+		Home: h.home,
+		Now:  func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Log:  func(context.Context, string, string, string) error { return nil },
 	}
-	for _, p := range changed(before, snapshot(t, h.dir)) {
-		problems = append(problems, "guard explain changed "+p)
+	if _, err := store.Trust(t.Context(), h.repo, "", []byte(repoPolicy), state.TrustLint{}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// criterion8: "guard explain --shell 'terraform apply'", run in the project with no other flag
+// and then for the client of h, prints the decision and the rule that decides, and changes no
+// file under the test directory (SECRUNA_HOME, HOME and the project). The project path is one
+// that the unkeyed high-entropy pattern matches, as ordinary long project paths do: explain
+// must not take it for a secret and refuse.
+func criterion8(t *testing.T, bin string, h *home, decision, rule string) []string {
+	t.Helper()
+	if secrets.Default().Redact(h.repo, secrets.FormDisplay) == h.repo {
+		t.Fatalf("precondition: the built-in patterns do not match the project path %q", h.repo)
+	}
+	printed := regexp.MustCompile(`(?m)^decision +` + regexp.QuoteMeta(decision) + ` [^\n]*\ndecided by [^\n]*\b` + regexp.QuoteMeta(rule) + `$`)
+	literal := []string{"guard", "explain", "--shell", "terraform apply"}
+	var problems []string
+	for _, args := range [][]string{literal, append(slices.Clone(literal), "--client", h.c.name)} {
+		name := strings.Join(args, " ")
+		before := snapshot(t, h.dir)
+		r := h.cli(t, bin, args...)
+		if r.exit != 0 || !printed.MatchString(r.stdout) {
+			problems = append(problems, name+" does not print "+decision+" decided by "+rule+": "+r.String())
+		}
+		for _, p := range changed(before, snapshot(t, h.dir)) {
+			problems = append(problems, name+" changed "+p)
+		}
 	}
 	return problems
 }

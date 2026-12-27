@@ -60,9 +60,14 @@ read; it is neither signed nor checked against that schema:
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
 instruction_file), hook, MCP, `.env` entry, workflow step, CI file, command (with tracked scripts of the repository
 unit followed) and trust entry. A discovery row that names a node kind without a producer fails the case, and so does
-a tree that is deeper or larger than the walk limits.
-Every command and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list, or
-Unknown (so not assessed) when the command was not read as text. The engine sets the field on command nodes only.
+a tree that is deeper or larger than the walk limits. A file whose discovery row names a kind that a producer makes,
+but not from that file (a pipeline kind of a client without a pipeline parser, a job without its workflow), is recorded
+as unparsed for that kind, so a rule over the kind is not assessed and its case fails instead of passing without a
+finding.
+Every command, hook and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list,
+or Unknown (so not assessed) when the command was not read as text, or null on a hook or server without a command. The
+hook and MCP producers set the field themselves; the harness adds it to command nodes only, with
+`rules.Patterns.Annotate`, as the engine does.
 The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
 logical `~`) is probed there (`home/src/app-a/dot-git/HEAD` makes `~/src/app-a` a work tree); any other path is
 never listed on the host and its `work_trees_found` is Unknown.

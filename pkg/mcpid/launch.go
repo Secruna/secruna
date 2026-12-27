@@ -14,7 +14,8 @@ import (
 )
 
 // Context carries the machine paths that path normalisation replaces by tokens
-// (scan-engine §8.2 step 3).
+// (scan-engine §8.2 step 3). As in the reference, they are compared as written, without Unicode
+// normalisation, and the root directory "/" covers every absolute path.
 type Context struct {
 	Home      string // absolute home directory of the machine that holds the configuration
 	Workspace string // absolute unit (repository) root, "" for user-scope entries
@@ -72,10 +73,10 @@ type remoteObject struct {
 
 // LaunchID computes the sl1 launch identity of e (scan-engine §8.2). It never reads the
 // file system. An entry outside the limits, with a string that is not valid UTF-8 or not known
-// to be in NFC, with an unknown transport, or without a command or URL, gives an error wrapping
-// ErrInvalidEntry.
+// to be in NFC, with an unknown transport, or without a command or URL, and a home or workspace
+// over the string limit give an error wrapping ErrInvalidEntry.
 func LaunchID(e Entry, c Context) (Launch, error) {
-	if err := validate(e); err != nil {
+	if err := validate(e, c); err != nil {
 		return Launch{}, err
 	}
 	t, err := transport(e)
@@ -105,12 +106,12 @@ func LaunchID(e Entry, c Context) (Launch, error) {
 	return Launch{ID: "sl1:" + crockford26(sum[:]), Canonical: b, Pinned: r.pinned, Package: r.coord, AutoYes: r.autoYes}, nil
 }
 
-func validate(e Entry) error {
+func validate(e Entry, c Context) error {
 	if len(e.Args) > maxArgs || len(e.EnvKeys) > maxArgs || len(e.HeaderKeys) > maxArgs {
 		return fmt.Errorf("%w: more than %d arguments or names", ErrInvalidEntry, maxArgs)
 	}
 	strs := slices.Concat([]string{e.Command, e.URL, e.Cwd}, e.Args, e.EnvKeys, e.HeaderKeys)
-	for _, s := range append(strs, e.Transport) {
+	for _, s := range append(strs, e.Transport, c.Home, c.Workspace) {
 		if len(s) > maxString {
 			return fmt.Errorf("%w: string longer than %d bytes", ErrInvalidEntry, maxString)
 		}

@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-601
-version: 2
+version: 3
 title: Agent runs on an untrusted trigger with secrets or a write token
 target: gha
 priority: must

@@ -62,3 +62,8 @@ func WithSystem(ctx context.Context, id apply.Identity, root string) context.Con
 func WithExecutable(ctx context.Context, path string) context.Context {
 	return context.WithValue(ctx, executableKey{}, path)
 }
+
+// DoctorPolicy is check 5 of guard doctor for the working directory cwd, without a system policy.
+func DoctorPolicy(ctx context.Context, home, version, cwd string) doctor.Result {
+	return checkDoctorPolicy(ctx, home, version, "", cwd)
+}

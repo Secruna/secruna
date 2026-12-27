@@ -411,6 +411,16 @@ func TestCombinedNeverRaisesManaged(t *testing.T) {
 		t.Errorf("SCN-509 = %s, SCN-506 related = %+v; want high and one reference", got["f_509"].Severity, f506.Related)
 	}
 
+	// A default that already is info is pinned too. Its entry from info to info
+	// is the only trace of the managed scope that explains why it is not raised.
+	info := *r506
+	info.Severity.Default = "info"
+	i := scored(t, Input{Finding: testFinding(&info, "506", "managed", nil), Rule: &info, When: whenBy(nil), Group: Group{Server: "github"}})
+	fi := byID(t, []Scored{i, b})["f_506"]
+	if want := []Modifier{{Modifier: "managed_scope", From: "info", To: "info", Note: noteManaged}}; fi.Severity != "info" || !reflect.DeepEqual(modifiers(fi.Finding), want) {
+		t.Errorf("managed SCN-506 with default info = %s, modifiers %+v; want info, %+v", fi.Severity, modifiers(fi.Finding), want)
+	}
+
 	// managed_scope: keep is not info because of step 4, so it is raised.
 	keep := *r506
 	keep.Severity.ManagedScope = "keep"

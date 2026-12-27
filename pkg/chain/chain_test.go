@@ -158,6 +158,40 @@ func TestAppendRefusesARecordWithoutItsDetachedMember(t *testing.T) {
 	}
 }
 
+// TestAppendRefusesARecordAboveTheLimit: Append stores a line of exactly MaxRecordBytes, which
+// verifies, and refuses one more byte without moving the head, so that it never writes a record
+// that Verify refuses for its size.
+func TestAppendRefusesARecordAboveTheLimit(t *testing.T) {
+	t.Parallel()
+
+	a, err := NewAppender(EventLog(), GenesisLink())
+	if err != nil {
+		t.Fatalf("NewAppender: %v", err)
+	}
+
+	empty, err := a.Append(map[string]any{"text": ""})
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	// The second record has the same members, and a seq of as many digits as the first.
+	fill, head := MaxRecordBytes-len(empty), a.Head()
+
+	line, err := a.Append(map[string]any{"text": strings.Repeat("a", fill+1)})
+	if !errors.Is(err, ErrSpec) || line != nil || a.Head() != head {
+		t.Fatalf("Append above the limit: %d bytes, error %v, head %+v; want ErrSpec and head %+v", len(line), err, a.Head(), head)
+	}
+
+	line, err = a.Append(map[string]any{"text": strings.Repeat("a", fill)})
+	if err != nil || len(line) != MaxRecordBytes {
+		t.Fatalf("Append at the limit: %d bytes, error %v; want %d bytes", len(line), err, MaxRecordBytes)
+	}
+
+	if got, err := verifyAll(EventLog(), GenesisLink(), [][]byte{empty, line}); err != nil || got != a.Head() {
+		t.Errorf("Verify at the limit = %+v, %v; want head %+v", got, err, a.Head())
+	}
+}
+
 func TestAppendRefusesSeqOverflow(t *testing.T) {
 	t.Parallel()
 

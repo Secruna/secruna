@@ -14,11 +14,9 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
-- The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
-- `secruna guard explain` shows an absolute path among the arguments of a command as it is; before, a long path could be redacted as a high-entropy value. For Cursor, it says when the pinned identity of an MCP server was not checked.
+- Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
 
 ### Changed
 
@@ -26,7 +24,6 @@ the currently pinned v1.0.1 does not include it.
 - SCN-607 rates an agent job with `id-token: write` high also when the job logs in to a cloud provider's container registry (`aws-actions/amazon-ecr-login`, or `docker/login-action` with an Amazon ECR, Azure or Google registry) or when `anthropics/claude-code-base-action` uses workload identity federation.
 - `secruna scan` reads the lines of PowerShell scripts (`*.ps1`) and, in user scope, PowerShell profiles as commands for SCN-702, with confidence medium at most. A line in PowerShell syntax that the shell parser does not read makes SCN-702 not assessed for the file. Before, these files were left out without a record.
 - `secruna scan` resolves scripts below `$CURSOR_PROJECT_DIR` and `${workspaceRoot}`, reads a statement that starts within the first 200 lines of a followed script to its end, and reads followed scripts of other languages (Python, JavaScript) line by line with confidence medium at most. It reads at most 12,800 commands of followed scripts per repository; the script that exceeds this is recorded as not assessed.
-
 - SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
 - SCN-503 is reported as not assessed for a container image pinned by digest when the known-bad feed lists versions of that image by tag. Before, such a server looked like one without a finding.
 - SCN-602 also finds an agent `run` step whose working directory comes from `defaults.run.working-directory` of the job or the workflow. Before, such a step counted as one at the workspace root, and an untrusted checkout into that directory was missed.
@@ -34,10 +31,40 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan` reads at most 5,000 steps of one workflow file, those of the local reusable workflows it calls included, and copies at most 100,000 YAML nodes of local actions and workflows for it. A job beyond a limit is recorded as not assessed.
 - `secruna rules test` refuses an `expected.json` that is `null` or holds a finding without `rule_id`, and a `case.yaml` with more than one YAML document. Before, `null` counted as no expected finding, a finding without `rule_id` matched any finding, and the second document was ignored.
 - `secruna scan` applies the managed scope and the severity modifiers of a rule to every finding. Before, a finding of a rule with a single selector kept its severity in a file deployed by the organisation, also when the rule rates such files `info` ("set by your organisation"); and a finding on a command that the shell parser read only in part kept confidence high, which is now at most medium.
+- SCN-605 (rule version 3) no longer reports a bypass flag that only the text of a prompt input such as `prompt` or `custom_instructions` mentions. It now also finds quoted bypass arguments, `codex-args` written as a JSON array, and the short option and configuration key that set `danger-full-access`, in the inputs of an agent action. Its fingerprints change once, so that two different bypasses in one job no longer share one: write the baseline again and renew suppressions that name them.
+- SCN-603 (rule version 2) is medium for an issue-labelling job that passes the model credential of the agent, such as `ANTHROPIC_API_KEY`, in `env`; before, it counted as another secret and the finding was high or critical. Any other secret still counts.
+- `secruna scan`: the table and the Markdown, HTML and PDF reports name the clients Gemini CLI and Windsurf; before, they printed the ids `gemini-cli` and `windsurf`.
+- `secruna report merge` keeps the publish commands of the inventories (`inventory.publish_tooling`) and the `baseline`, `fixed` and `fingerprints` members of `baselined`; before, they were dropped. The members `comparison` and `lock` are still not merged, and `run.flags` now names them (`merged_dropped_members=…`).
+- `secruna scan`: SCN-108 now also finds a code block marked `!` inside a list item or a block quote, and inline shell behind a code fence that never closes. A command file in a directory named `agents` below `.claude/commands/` is checked as a command; before, it was checked as an agent and its `allowed-tools` and inline shell were not reported.
+- `secruna scan` applies the lists `trusted_hosts`, `trusted_marketplaces`, `readonly_servers` and `trusted_helpers` of the scan configuration to SCN-102, SCN-109, SCN-506 and SCN-508; before, it read them without effect. The lists of a repository's `.secruna/scan.yaml` do not change findings of the user scope; those of `--config` do. `accept_tag_pinning_for` still has no effect.
+- `secruna scan` reports SCN-109 (plugin marketplaces and enabled plugins in repository settings); before, it listed the rule as not assessed for every repository with such settings. A Git or local marketplace source without a full commit SHA is high, so a scan that passed can now exit 1: review the source and pin it, or add it to `trusted_marketplaces`.
+
+### Fixed
+
+- `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
+- The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
+- `secruna guard explain` shows an absolute path among the arguments of a command as it is; before, a long path could be redacted as a high-entropy value. For Cursor, it says when the pinned identity of an MCP server was not checked.
+- `secruna scan`, rule SCN-301: for a finding in a repository's Codex configuration the evidence field `requirements_present` is `null`, because a repository scan cannot see whether a `requirements.toml` is present; before, it was `false`. The rule version is 2.
+- SCN-601 (rule version 3) judges an agent in a local reusable workflow by the permissions of its own job; before, it took those of the calling job, and reported a write token that the called job had given up. An agent command in a script that does not parse as shell is reported with confidence medium instead of high.
+- `secruna scan` assesses SCN-601 for a repository with a workflow of thousands of jobs; before, the rule could run into its time limit and be not assessed for the whole repository.
+- `secruna scan` reads the `type` of an MCP server in every spelling of a transport: `streamable-http` and `HTTP` are `http`, `websocket` is `ws`, `local` is `stdio`, and an empty `type` counts as absent. Before, SCN-506 did not see such a server as remote.
+- `secruna scan` of a binary built from a checkout without a version tag writes `tool.version` as `0.0.0-<commit>`; before, every JSON result was refused as invalid and the scan exited 3.
+- `secruna scan`, rule SCN-505: an MCP server whose launch command is an inline shell, or downloads and runs, decodes and runs or opens a reverse shell, is reported; before, a scan missed it without listing the rule as not assessed, and found only servers that run code from the repository. The message no longer lists the matched patterns, which a scan showed as `null`. The rule version is 2.
+- `secruna guard status` on an enrolled device lists the organisation and team layers when the hook's cache holds the stage of the held bundle; before, it always said that the hook uses the local policy layers only. When the cache holds another stage or none that can be read, it says so and names `secruna sync`.
+- `secruna guard apply` at user scope compiles the policy for the current repository into the cache that the hook reads, so the policy check of `secruna guard doctor` passes right after an apply; before, it failed until the first tool call.
+- `secruna guard explain` redacts a secret whose key and value are separate argument words, such as `Bearer` and a token; before, the text trace showed such a value unless it was recognised on its own. The text trace also names the wrappers of a program, such as `sudo`, cuts a value over 512 characters and a list over 4096 characters and says how much is missing; `--format json` is not cut.
+- `secruna guard explain` shows that an unattended session is denied when Control is unreachable, also for a rule with `on_unreachable: ask_self`; before, it showed `ask_self`, which applies to interactive sessions only.
+- `secruna rules test` reports a case directory that no rule lists under `tests`, and a `<id>.tests` directory without a rule, as a failed case (exit 1); before, it ignored them and could pass.
+- The event log records a failed Cursor tool call with the outcome `failure`, or `interrupted` when the user stopped it, and its duration; before, the record carried `error`, `timeout` or `denied`, which the schema `secruna.event/v1` does not allow, and the duration 0.
 
 ### Security
 
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
+- `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
+- `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
+- `secruna scan`: the table and the Markdown, HTML, PDF, JUnit and Code Quality reports also show line and paragraph separators (U+2028, U+2029), the soft hyphen (U+00AD) and every other invisible Unicode format character in a scanned name or value as `\u{…}` text; before, only bidirectional controls, zero-width and tag characters were shown.
+- `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.
+- `secruna guard apply`: the native deny list that it writes for Claude Code and the Cursor CLI also covers the file that a linked `secruna` resolves to, the package directories, the managed settings of every client, the repository policy, and the Cursor and Codex files that can switch the hooks off, also below a moved configuration directory of a client it installs into. Before, only the hook protected them. Run `secruna guard apply` again to get the new entries.
 
 ## [0.1.8] - 2026-12-26
 

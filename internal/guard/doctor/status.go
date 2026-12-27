@@ -131,8 +131,8 @@ type PolicyStatus struct {
 	// SyncError is the last_error of the last secruna sync. The JSON form has it as last_error while the policy
 	// itself is assessed; it does not make status fail.
 	SyncError string `json:"-"`
-	// HookEnforced reports that the hook decides by the held Control bundle; while false the text form says
-	// that the bundle is held but not enforced.
+	// HookEnforced reports that the stage in the hook's cache is that of the held Control bundle; while false the
+	// text form says that the hook is not confirmed to use the bundle: it has another stage, or none it can read.
 	HookEnforced bool `json:"-"`
 }
 
@@ -683,7 +683,7 @@ func RenderStatus(s Status) string {
 		}
 		line("control", "bundle %d, %s · membership valid until %s", *p.BundleVersion, fetched, until)
 		if !p.HookEnforced {
-			line("", "held bundle not yet enforced: hook decisions use the local policy layers")
+			line("", "not confirmed as the bundle the hook uses; run secruna sync")
 		}
 	case s.Device.Enrolled:
 		// Enrolled, but no bundle that verifies and compiles: say so rather than "not enrolled".

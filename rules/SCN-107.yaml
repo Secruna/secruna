@@ -89,4 +89,5 @@ tests:
   - { case: tp-6-tracked-script-dangerous, kind: true_positive, description: "Tracked script with download execution remains high" }
   - { case: tp-7-interpreter-tracked-script-dangerous, kind: true_positive, description: "Interpreter running a tracked script followed by download execution remains high" }
   - { case: tp-8-command-with-secret, kind: true_positive, description: "Helper command that carries a token: high, the evidence shows the redacted form only" }
+  - { case: tp-9-tracked-script-further-command, kind: true_positive, description: "Tracked script followed by a command that matches no dangerous pattern: medium" }
   - { case: tn-4-value-not-a-string, kind: true_negative, description: "Helper values that are not strings: not assessed, never no finding" }

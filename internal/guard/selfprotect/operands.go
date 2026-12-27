@@ -184,8 +184,8 @@ func MarkOperands(s *policy.Subject, paths action.PathContext, scopes *action.Sc
 	}
 	markLogin(s, segs)
 	markAgentRunners(s)
+	markUnguardedEnv(s)
 	if sh.Dialect == "posix" {
-		markUnguardedEnv(s)
 		inner := encodedSegments(segs, strings.Contains(sh.Command, "|"))
 		if slices.ContainsFunc(inner, sensitive) {
 			markUnresolved()

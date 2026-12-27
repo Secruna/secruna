@@ -3,9 +3,8 @@
 Status: pre-alpha. MCP introspection (`--mcp-introspect`) is part of Scan v0.2 and the `secruna` binary does not
 offer it yet. This page records how introspection treats the headers of a server definition, so that the rule is
 known before the flags exist. The rule is implemented and tested in `internal/scan/introspect`; the flags named
-below are not yet accepted by `secruna scan`. The remote client in the same package still has its own copy of the
-rule: it withholds the same project-scope headers, but looks the variable up before it does so, names the diagnostic
-`header_withheld`, without a reason, and compares hosts without the address and trailing-dot forms described below.
+below are not yet accepted by `secruna scan`. The remote client in the same package applies the rule, but its
+result names a withheld header with the code `header_withheld` and without the reason.
 
 ## Which configured headers are sent
 
@@ -24,6 +23,15 @@ would send a variable of your environment to a server the repository chose. Scan
 for such a header at all.
 
 A scope that Scan does not recognise is treated as project scope.
+
+A header that cannot be sent is left out at every scope, and the server is asked without it: a name that is not a
+valid header name (such as `${TOKEN}` or a name with a space), a value that contains a control character other than
+a tab after its references are resolved (such as a variable that ends in a line break), and the headers that belong
+to the connection: `Connection`, `Content-Length`, `Host`, `Keep-Alive`, `Proxy-Connection`, `Trailer`,
+`Transfer-Encoding` and `Upgrade`.
+
+These rules are for headers only. A server whose URL contains `${` is not contacted at any scope, and a redirect to
+another host is not followed, so no header reaches that host.
 
 ### Naming a host: `--allow-header-host HOST`
 
@@ -65,6 +73,7 @@ produced. The diagnostic names the server, the header name and a reason:
 |---|---|
 | `scope` | The value refers to a variable, the definition is at project or local scope, and the host was not named with `--allow-header-host` |
 | `unresolved` | The value has a reference Scan does not resolve, or a variable that is not set and has no default |
+| `invalid` | The name or the value cannot be sent as a configured header |
 
 The diagnostic carries the header name and not its value.
 

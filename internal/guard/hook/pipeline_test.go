@@ -870,7 +870,7 @@ func TestPipelineBindsApproverAsk(t *testing.T) {
 			in := pipelineInputs{
 				env: getenv, version: "0.1.0", now: goldenStart, approvals: factory,
 				newID:     func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
-				resolving: func(r Request) { requests = append(requests, r) },
+				resolving: func(_ schema.Decision, r Request) { requests = append(requests, r) },
 			}
 			runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, nil)), in)
 			if len(requests) != 1 {
@@ -925,21 +925,36 @@ func BenchmarkPipelineLargeNormalization(b *testing.B) {
 	}
 }
 
-// TestPipelineCarriesBuiltinHint: the deciding built-in rule's agent_hint travels in the decision
-// into the request (guard-runtime §3.2), so the BLOCKED message for a credential read ends
+// TestPipelineCarriesBuiltinHint: the deciding built-in rule's agent_hint travels in the
+// secruna.decision/v1 record, which stays schema-valid, into the request (guard-runtime §3.2), so the BLOCKED message for a credential read ends
 // with the hint of builtin/secrets-read.
 func TestPipelineCarriesBuiltinHint(t *testing.T) {
 	f := readHookIO(t, "cursor-beforeReadFile-deny.json")
 	c := hookIOCases()["cursor-beforeReadFile-deny.json"]
 	h := newHookIOHome(t, "", c)
+	var decisions []schema.Decision
 	var requests []Request
 	in := pipelineInputs{
 		env: func(string) string { return "" }, version: "0.1.0", now: goldenStart, newID: func() string { return fmt.Sprintf("evt_%026d", 1) },
-		resolving: func(r Request) { requests = append(requests, r) },
+		resolving: func(d schema.Decision, r Request) { decisions, requests = append(decisions, d), append(requests, r) },
 	}
 	a := runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, c.stdin)), in)
 	const hint = "If the task needs a credential, ask the user to provide it through an environment variable."
 	if len(requests) != 1 || requests[0].RuleID != "builtin/secrets-read" || requests[0].AgentHint != hint {
 		t.Fatalf("requests = %+v, answer %+v; want one for builtin/secrets-read with its agent_hint", requests, a)
+	}
+	raw, err := json.Marshal(decisions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(schema.DecisionV1, raw); err != nil {
+		t.Fatalf("the decision does not validate: %v", err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["agent_hint"] != hint {
+		t.Fatalf("agent_hint of the decision record = %v, want %q", record["agent_hint"], hint)
 	}
 }

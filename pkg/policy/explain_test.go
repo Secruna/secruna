@@ -6,10 +6,14 @@ package policy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
@@ -268,7 +272,7 @@ func TestExplainEscapesControlCharacters(t *testing.T) {
 
 // TestExplainGoldenFilesExist guards the golden directory against an accidental rename.
 func TestExplainGoldenFilesExist(t *testing.T) {
-	for _, name := range []string{"a55-git-push", "decision-ask-approvers", "decision-auto-default", "decision-blocked-final-observe", "decision-observed-would-ask"} {
+	for _, name := range []string{"a55-git-push", "decision-ask-approvers", "decision-auto-default", "decision-blocked-final-observe", "decision-observed-would-ask", "pipeline-wrappers"} {
 		if _, err := os.Stat(filepath.Join(explainDir, name+".txt")); err != nil {
 			t.Error(err)
 		}
@@ -289,12 +293,18 @@ func assertNoExplainMarker(t *testing.T, got string) {
 
 func TestExplainRejectsInvalidRecords(t *testing.T) {
 	for name, mutate := range map[string]func(*Explanation){
-		"auto without rule":        func(e *Explanation) { e.Decision.Decision, e.Decision.RuleID = "auto", "" },
-		"empty unreachable":        func(e *Explanation) { e.Decision.Ask.OnUnreachable = "" },
-		"unknown unreachable":      func(e *Explanation) { e.Decision.Ask.OnUnreachable = "allow" },
-		"invalid action":           func(e *Explanation) { e.Subject.Action.Schema = "unknown" },
-		"invalid would":            func(e *Explanation) { e.Decision.Would = &schema.Would{Decision: "auto"} },
-		"invalid matched":          func(e *Explanation) { e.Decision.MatchedRules[0].Status = "unknown" },
+		"auto without rule":    func(e *Explanation) { e.Decision.Decision, e.Decision.RuleID = "auto", "" },
+		"empty unreachable":    func(e *Explanation) { e.Decision.Ask.OnUnreachable = "" },
+		"unknown unreachable":  func(e *Explanation) { e.Decision.Ask.OnUnreachable = "allow" },
+		"missing session mode": func(e *Explanation) { e.Decision.SessionMode = "" },
+		"unknown session mode": func(e *Explanation) { e.Decision.SessionMode = "batch" },
+		"invalid action":       func(e *Explanation) { e.Subject.Action.Schema = "unknown" },
+		"invalid would":        func(e *Explanation) { e.Decision.Would = &schema.Would{Decision: "auto"} },
+		"invalid matched":      func(e *Explanation) { e.Decision.MatchedRules[0].Status = "unknown" },
+		"redacted path not absolute": func(e *Explanation) {
+			e.Subject = secretAction("file_write")
+			e.Subject.Action.Paths[0].Path = "/" + strings.Repeat(markerRandom, 2)
+		},
 		"redaction exceeds schema": func(e *Explanation) { e.Decision.Reason = strings.Repeat(marker+" ", 5) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -376,6 +386,20 @@ func TestExplainRenderingBranches(t *testing.T) {
 			"unreachable", func(e *Explanation) { e.Decision.Ask.OnUnreachable = "ask_self" },
 			"decision   ASK → approvers: payments-leads · timeout 30m · hold 90s · deny on timeout · ask_self when Control is unreachable\n",
 		},
+		{
+			"unreachable denies", func(e *Explanation) { e.Decision.Ask.OnUnreachable = "deny" },
+			"hold 90s · deny on timeout\ndecided by ",
+		},
+		// ask_self applies to interactive sessions only; an unattended session is denied.
+		{"unreachable unattended", func(e *Explanation) {
+			e.Decision.SessionMode, e.Decision.Ask.OnUnreachable = "unattended", "ask_self"
+		}, "hold 90s · deny on timeout · deny when Control is unreachable\ndecided by "},
+		{"layer not in the rule id", func(e *Explanation) {
+			e.Decision.MatchedRules = []schema.MatchedRule{
+				{RuleID: "default/other", Layer: "org", Decision: "blocked", Status: "applied"},
+				{RuleID: "team:payments/test", Layer: "team", Decision: "auto", Status: "shadowed"},
+			}
+		}, "matched    default/other (layer org)  blocked  applied\n           team:payments/test         auto     shadowed\n"},
 		{"segments", func(e *Explanation) {
 			e.Subject.Action.Shell.Segments = append(e.Subject.Action.Shell.Segments, schema.Segment{Program: "echo", Class: "read", Tags: []string{}, CWD: "/home/alice/app"})
 			e.Subject.Args = append(e.Subject.Args, []string{"done"})
@@ -470,5 +494,196 @@ func TestExplainInvalidRedactor(t *testing.T) {
 	}
 	if !strings.Contains(e.Text(), "decision   (invalid record: no decision)") {
 		t.Error("invalid redactor must refuse text")
+	}
+}
+
+// TestExplainRedactsSecretsAcrossWords checks that a secret whose key and value are different
+// argument words is redacted as it is in the command line.
+func TestExplainRedactsSecretsAcrossWords(t *testing.T) {
+	bearer, password := markerRandom[:20], markerRandom[:12]
+
+	for name, tc := range map[string]struct {
+		words []string
+		want  string
+	}{
+		"bearer":        {[]string{"push", "-H", "Authorization: Bearer", bearer, "origin"}, `args ["-H Authorization: Bearer [REDACTED:bearer_literal len=20 `},
+		"password pair": {[]string{"push", "password", "=", password}, `args ["password = [REDACTED:password_pair len=12 `},
+		"no secret":     {[]string{"push", "-H", "Accept: text/plain", "origin"}, `args [-H, "Accept: text/plain", origin]`},
+		"one word":      {[]string{"push", "TOKEN=" + marker, "origin"}, `args ["TOKEN=` + markerDisplay + `", origin]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := explainCases(t)["a55-git-push"]
+			e.Subject.Args[0] = tc.words
+			text := e.Text()
+			assertNoExplainMarker(t, text)
+
+			if strings.Contains(text, password) || !strings.Contains(text, tc.want) {
+				t.Errorf("trace lacks %q:\n%s", tc.want, text)
+			}
+		})
+	}
+}
+
+// TestExplainLimitsText checks that a huge value or list is cut in the text form, that the cut
+// is visible and that the JSON form keeps the whole action.
+func TestExplainLimitsText(t *testing.T) {
+	huge := strings.Repeat("a b ", 15000)
+
+	for name, tc := range map[string]struct {
+		mutate func(*Explanation)
+		want   string
+	}{
+		"command": {func(e *Explanation) {
+			e.Subject.Action.Shell.Segments = []schema.Segment{}
+			e.Subject.Action.Shell.Command = huge
+		}, "… (+59488 characters)\n"},
+		"word":  {func(e *Explanation) { e.Subject.Args[0] = []string{"push", huge} }, "… (+59488 characters)]\n"},
+		"words": {func(e *Explanation) { e.Subject.Args[0] = strings.Fields(huge) }, ", … (+28634 more)]\n"},
+		"segments": {func(e *Explanation) {
+			for len(e.Subject.Action.Shell.Segments) < 256 {
+				e.Subject.Action.Shell.Segments = append(e.Subject.Action.Shell.Segments, e.Subject.Action.Shell.Segments[0])
+				e.Subject.Args = append(e.Subject.Args, e.Subject.Args[0])
+			}
+		}, " more)\n"},
+		"MCP args": {func(e *Explanation) {
+			e.Subject = secretAction("mcp_call")
+			e.Subject.Action.MCP.Args = json.RawMessage(`{"body":"` + huge + `"}`)
+		}, "… (+59499 characters)\n"},
+		"url": {func(e *Explanation) {
+			e.Subject = secretAction("net_fetch")
+			e.Subject.Action.Fetch.URL = "https://example.com/" + strings.Repeat("a/", 2000)
+		}, "… (+3508 characters)\n"},
+		"note": {func(e *Explanation) { e.PerClient = []ClientNote{{Client: "codex", Note: huge}} }, "… (+59488 characters)\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := explainCases(t)["a55-git-push"]
+			tc.mutate(&e)
+
+			text := e.Text()
+			if n := utf8.RuneCountInString(text); n > 6000 || !strings.Contains(text, tc.want) {
+				t.Errorf("trace of %d characters, want at most 6000 and %q:\n%.7000s", n, tc.want, text)
+			}
+
+			if !strings.Contains(text, "\ndecided by "+e.Decision.RuleID+"\n") {
+				t.Error("cut trace does not name the deciding rule")
+			}
+
+			out, err := e.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			validJSON(t, out)
+
+			if name == "command" && !strings.Contains(string(out), huge) {
+				t.Error("JSON form does not keep the whole command")
+			}
+		})
+	}
+}
+
+// TestExplainCutsNoToken moves a secret over the limit of a value: a replacement token is shown
+// whole or not at all (guard-classification §8.4).
+func TestExplainCutsNoToken(t *testing.T) {
+	for n := 440; n <= 520; n += 3 {
+		e := explainCases(t)["decision-auto-default"]
+		e.Subject = secretAction("net_fetch")
+		e.Subject.Action.Fetch.URL = strings.Repeat("a/", n/2) + strings.Repeat("/", n%2) + "?" + marker + strings.Repeat("/b", 100)
+
+		text := e.Text()
+		assertNoExplainMarker(t, text)
+
+		if strings.Count(text, "[REDACT") != strings.Count(text, markerDisplay) || !strings.Contains(text, " characters)\n") {
+			t.Fatalf("prefix of %d characters: token cut or cut not shown:\n%s", n, text)
+		}
+	}
+}
+
+// explainLine is one line of the trace: a label or its blank column, and a value.
+var explainLine = regexp.MustCompile(`^(action|session|matched|decision|would|decided by|reason|per client|) +[^ ]`)
+
+// TestExplainProperty renders generated hostile values. Whatever they hold, the text form is
+// printable UTF-8 made of the lines of the trace, neither form shows the marker, and both
+// forms refuse the same explanations.
+func TestExplainProperty(t *testing.T) {
+	pieces := []string{
+		" " + marker + " ", " " + marker + " ", "\n", "\x1b[2J", "\x9b", "\xff", "\u202e", "\u2028", "\x00", `"`, `\`, "[", "]", ", ", " ; ", " · ",
+		"[REDACTED:", "[REDACTED:github_token]", "decision   AUTO", "ż", "…", "password", " = ", "Bearer ", "origin", "/", strings.Repeat("x ", 300),
+	}
+	g := newGen(0)
+	value := func() string {
+		var b strings.Builder
+		for range g.r.IntN(8) {
+			b.WriteString(pick(g, pieces...))
+		}
+
+		return b.String()
+	}
+	cases, shown := explainCases(t), 0
+
+	for i := range 60 {
+		e := cases["a55-git-push"]
+		e.Subject = secretAction([]string{"shell", "file_write", "mcp_call", "net_fetch"}[i%4])
+		e.Client, e.PerClient = value(), []ClientNote{{Client: value(), Note: value()}}
+
+		switch a := e.Subject.Action; a.Kind {
+		case "shell":
+			a.Shell.Segments[0].Program, a.Shell.Segments[0].Wrappers = "echo"+value(), []string{value()}
+			e.Subject.Args = [][]string{{value(), value(), value()}}
+
+			if g.chance(50) {
+				a.Shell.Command, a.Shell.Segments = value(), []schema.Segment{}
+			}
+		case "file_write":
+			a.Paths[0].Path = "/" + value()
+		case "mcp_call":
+			args, err := json.Marshal(map[string]string{"body": value(), value(): "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			a.MCP.Tool, a.MCP.Args = "t"+value(), args
+		case "net_fetch":
+			a.Fetch.URL, a.Fetch.Query = "https://example.com/"+value(), value()
+		}
+
+		text := e.Text()
+		out, err := e.JSON()
+		input := fmt.Sprintf("case %d: %+q %+q", i, e.Subject.Args, text)
+
+		if refused := strings.Contains(text, "\ndecision   (invalid record: no decision)\n"); refused != (err != nil) {
+			t.Fatalf("text refused: %t, JSON: %v; %s", refused, err, input)
+		}
+
+		if err == nil {
+			shown++
+
+			validJSON(t, out)
+		}
+
+		assertNoExplainMarker(t, text+string(out))
+
+		if !utf8.ValidString(text) || strings.IndexFunc(text, func(c rune) bool { return c != '\n' && !unicode.IsPrint(c) }) >= 0 {
+			t.Fatalf("trace is not printable: %s", input)
+		}
+
+		body, ok := strings.CutSuffix(text, "\n(no log entry written)\n")
+		if !ok {
+			t.Fatalf("trace does not end with the closing line: %s", input)
+		}
+
+		for l := range strings.SplitSeq(body, "\n") {
+			if !explainLine.MatchString(l) {
+				t.Fatalf("line %q is not a line of the trace: %s", l, input)
+			}
+		}
+
+		if t.Failed() {
+			t.Fatal(input)
+		}
+	}
+
+	if shown < 30 {
+		t.Errorf("only %d of 60 generated explanations were shown", shown)
 	}
 }

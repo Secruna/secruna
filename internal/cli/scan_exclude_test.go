@@ -61,7 +61,7 @@ func TestSelectRulesExcludePaths(t *testing.T) {
 			if code != ExitOK {
 				t.Fatalf("exit %d", code)
 			}
-			if diff := cmp.Diff(tc.want, got); diff != "" {
+			if diff := cmp.Diff(tc.want, got.walk); diff != "" {
 				t.Errorf("walk settings (-want +got):\n%s", diff)
 			}
 		})

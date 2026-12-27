@@ -461,6 +461,8 @@ func (b *builder) mcp(input []byte) {
 		}
 	}
 
+	// server_source is never inferred from a name plugin_<plugin>_<server>: a project may give its
+	// own server such a name, and trust is based on the source.
 	m := &schema.ActionMCP{
 		Server: cmp.Or(server, unknownName), ServerSource: b.p.Server.Source, Tool: tool,
 		ArgKeys: slices.Sorted(maps.Keys(b.input)), Args: input, IdentitySource: "unavailable",
@@ -470,12 +472,16 @@ func (b *builder) mcp(input []byte) {
 	// The identity: the configured definition of that name, accepted only when the payload's
 	// mcp_server.source (when present) is its source, and for a Cursor payload only when its URL
 	// or launch command is the one of the payload; else the payload alone; else none.
-	// The payload's launch command is compared argv for argv, split by the word rules of §6.1.
+	// The payload's launch command is compared argv for argv, split by the word rules of §6.1. A
+	// command that is more than an argv (a variable prefix, a redirection, a subshell) has none.
 	payloadURL := cmp.Or(b.p.URL, b.p.ServerURL)
 	def, configured := b.env.MCPServers[server]
 	var argv []string
 	if parsed, err := classify.Parse(b.p.Command); b.p.Command != "" && err == nil && len(parsed.Segments) == 1 {
-		argv = append([]string{parsed.Segments[0].Program}, parsed.Segments[0].Args...)
+		seg := parsed.Segments[0]
+		if len(seg.Assigns) == 0 && len(seg.Redirs) == 0 && seg.Depth == 0 {
+			argv = append([]string{seg.Program}, seg.Args...)
+		}
 	}
 	sameURL := payloadURL != "" && payloadURL == def.Entry.URL
 	sameCommand := argv != nil && def.Entry.Command != "" && argv[0] == def.Entry.Command && slices.Equal(argv[1:], def.Entry.Args)

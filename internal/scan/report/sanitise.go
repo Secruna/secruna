@@ -6,6 +6,7 @@ package report
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -18,8 +19,9 @@ const maxValueChars = 512
 // U+FFFD, so that no lone byte 0x80 to 0x9F reaches an 8-bit terminal. A line
 // feed becomes the text \n; every other C0 and C1 control character
 // (U+0000 to U+001F, U+007F to U+009F, which includes ESC, BEL, tab and
-// carriage return) is removed. Bidirectional controls, zero-width and tag
-// characters are shown as \u{…} text. The neutralised value is cut at 512
+// carriage return) is removed. Bidirectional controls, zero-width, tag and
+// other invisible format characters and the line and paragraph separators are
+// shown as \u{…} text. The neutralised value is cut at 512
 // characters with a visible …[+N], N being the characters removed; the cut
 // never splits a \u{…} or \n form.
 func SanitiseTerminal(s string) string {
@@ -64,14 +66,11 @@ func terminalToken(r rune) string {
 }
 
 // shownAsCode reports the bidirectional controls, zero-width and tag
-// characters of scan-engine §6.7.
+// characters of scan-engine §6.7, and with them every other format character
+// (Unicode category Cf, for example the soft hyphen U+00AD and U+180E) and
+// the separators U+2028 and U+2029, which some terminals and viewers hide or
+// show as a line break.
 func shownAsCode(r rune) bool {
-	switch {
-	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
-		return true
-	case r >= 0x200b && r <= 0x200d, r == 0x2060, r == 0xfeff:
-		return true
-	default:
-		return r >= 0xe0000 && r <= 0xe007f
-	}
+	return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) ||
+		r >= 0xe0000 && r <= 0xe007f // the tag block also has unassigned code points
 }
