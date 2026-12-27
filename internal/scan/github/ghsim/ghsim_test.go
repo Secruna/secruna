@@ -703,7 +703,7 @@ func TestUnknownOrMalformedInputIsRefused(t *testing.T) {
 		{http.MethodGet, "/repos/acme/no-such-repo/git/trees/main", "", 404},
 		{http.MethodGet, "/repos/acme/" + r + "/git/trees/0000000000000000000000000000000000000000", "", 404},
 		{http.MethodGet, "/repos/acme/" + r + "/contents/no/such/file", "", 404},
-		{http.MethodGet, "/repos/acme/" + r + "/contents/.github", "", 404},
+		{http.MethodGet, "/repos/acme/" + r + "/contents/.github?ref=no-such-branch", "", 404},
 		{http.MethodDelete, "/repos/acme/" + r + "/contents/README.md", "", 404},
 		{http.MethodGet, "/user", "", 404},
 		{http.MethodPost, "/graphql", "{", 400},
@@ -732,6 +732,10 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 		"no limit":      func(c *ghsim.Config) { c.PrimaryLimit = 0 },
 		"percent":       func(c *ghsim.Config) { c.TruncatedPercent = 101 },
 		"bad status":    func(c *ghsim.Config) { c.Inject = []ghsim.Injection{{At: 1, Status: 500, RetryAfter: 1}} },
+		"bad resource": func(c *ghsim.Config) {
+			c.Inject = []ghsim.Injection{{Resource: "x", At: 1, Status: 403, RetryAfter: 1}}
+		},
+		"bad cost": func(c *ghsim.Config) { c.ObjectsPerPoint = -1 },
 	} {
 		cfg := ghsim.Bench300(1, nil, clock)
 		mutate(&cfg)

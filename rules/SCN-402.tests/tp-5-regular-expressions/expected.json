@@ -1,0 +1,14 @@
+[
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "/^.*$/"}},
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "/.+/i"}},
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "/^/"}},
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "/(.*)/"}},
+  {"rule_id": "SCN-402", "severity": "high", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "catch-all", "value": "**"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "interpreter", "value": "/^bash\\b/"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "interpreter", "value": "/^python3?\\s.*/"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "interpreter", "value": "/^\\/bin\\/sh /"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "downloader", "value": "/^curl .*/"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "downloader", "value": "/wget/"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "publish", "value": "/^git push\\b/"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json", "key": "/chat.tools.terminal.autoApprove"}, "evidence": {"category": "publish", "value": "/^npm\\s+publish$/i"}}
+]

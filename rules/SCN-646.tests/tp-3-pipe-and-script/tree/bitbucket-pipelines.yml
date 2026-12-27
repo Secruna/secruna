@@ -12,3 +12,4 @@ pipelines:
             - pipe: acme/upload-file:0.7.1
               variables:
                 FILENAME: review.md
+            - pipe: docker://acme/notify

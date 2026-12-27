@@ -107,6 +107,7 @@ func TestDetectors(t *testing.T) {
 		// that is not visible (a file, an expansion) may be threads.
 		{"az devops invoke --area git --resource pullRequests --http-meth DELETE", ClassPublish},
 		{"az devops invoke --area git --res threads --http-m=POST", ClassOutbound},
+		{"az devops invoke --area git --res threads --http-method=POST", ClassOutbound},
 		{"az devops invoke --area git --resource @r.txt --http-method POST", ClassOutbound},
 		{"az devops invoke --area git --resource $R --http-method POST", ClassOutbound},
 		{"az devops invoke --area git --resource @r.txt --http-method GET", ClassUnknown},

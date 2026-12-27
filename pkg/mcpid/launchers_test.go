@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // TestLaunchers pins, per launcher of scan-engine §8.2 step 5, that neutral options are
@@ -69,6 +70,16 @@ func TestLaunchers(t *testing.T) {
 		{"docker combined attached value", "docker", []string{"run", "-dieGITHUB_TOKEN=x", "acme/img:1"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["-d","--env=GITHUB_TOKEN=<redacted>"],"pkg":"oci:docker.io/acme/img:1","t":"stdio"}`, "false"},
 		{"docker combined volume", "docker", []string{"run", "-itv", "/home/alice/d:/d", "acme/img:1"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["--volume=<home>/d:/d"],"pkg":"oci:docker.io/acme/img:1","t":"stdio"}`, "false"},
 		{"docker credential-looking image", "docker", []string{"run", "--rm", "GITHUB_TOKEN=x"}, `{"args":[],"cmd":"docker-run","env_keys":[],"pkg":"oci:docker.io/library/GITHUB_TOKEN=<redacted>:latest","t":"stdio"}`, "false"},
+		// uvx path and index values stay as written: only references and credentials are replaced.
+		{"uvx with-editable home", "uvx", []string{"--with-editable", "/home/alice/src/../lib", "--with-editable=./plug/", "acme==1.0"}, `{"args":[],"cmd":"uvx","env_keys":[],"launcher_args":["--with-editable=/home/alice/src/../lib","--with-editable=./plug/"],"pkg":"pypi:acme@1.0","t":"stdio"}`, "true"},
+		{"uvx with-editable windows", "uvx", []string{"--with-editable", `C:\Users\dev\src\app\plug`, "acme==1.0"}, `{"args":[],"cmd":"uvx","env_keys":[],"launcher_args":["--with-editable=C:\\Users\\dev\\src\\app\\plug"],"pkg":"pypi:acme@1.0","t":"stdio"}`, "true"},
+		{"uvx index values", "uvx", []string{"--index", "/home/alice/idx/", "--index-url=https://r.example.com/a/../simple/", "--default-index", `C:\Users\dev\src\app\idx`, "acme==1.0"}, `{"args":[],"cmd":"uvx","env_keys":[],"launcher_args":["--index=/home/alice/idx/","--index-url=https://r.example.com/a/../simple/","--default-index=C:\\Users\\dev\\src\\app\\idx"],"pkg":"pypi:acme@1.0","t":"stdio"}`, "true"},
+		{"uvx named and extra index", "uvx", []string{"--extra-index-url", "https://b.example.com/simple", "--index=internal=https://c.example.com/simple", "acme==1.0"}, `{"args":[],"cmd":"uvx","env_keys":[],"launcher_args":["--extra-index-url=https://b.example.com/simple","--index=internal=https://c.example.com/simple"],"pkg":"pypi:acme@1.0","t":"stdio"}`, "true"},
+		// container paths are normalised, in either option form and with Windows separators.
+		{"podman merged mount src", "podman", []string{"run", "--mount=type=bind,src=/home/alice/x/../y,dst=/d", "acme/img:2"}, `{"args":[],"cmd":"podman-run","env_keys":[],"launcher_args":["--mount=type=bind,src=<home>/y,dst=/d"],"pkg":"oci:docker.io/acme/img:2","t":"stdio"}`, "false"},
+		{"podman mount windows src", "podman", []string{"run", "--mount", `type=bind,src=C:\Users\dev\src\app\data,dst=/d`, "acme/img:2"}, `{"args":[],"cmd":"podman-run","env_keys":[],"launcher_args":["--mount=type=bind,src=<workspace>/data,dst=/d"],"pkg":"oci:docker.io/acme/img:2","t":"stdio"}`, "false"},
+		{"docker env-file windows workspace", "docker", []string{"run", "--env-file", `C:\Users\dev\src\app\acme.vars`, "acme/img:2"}, `{"args":[],"cmd":"docker-run","env_keys":[],"launcher_args":["--env-file=<workspace>/acme.vars"],"pkg":"oci:docker.io/acme/img:2","t":"stdio"}`, "false"},
+		{"podman env-file windows drive", "podman", []string{"run", `--env-file=D:\conf\acme.vars`, "acme/img:2"}, `{"args":[],"cmd":"podman-run","env_keys":[],"launcher_args":["--env-file=d:/conf/acme.vars"],"pkg":"oci:docker.io/acme/img:2","t":"stdio"}`, "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,5 +358,110 @@ func TestAutoYes(t *testing.T) {
 	}
 	if with.ID != without.ID || *with.Pinned != *without.Pinned {
 		t.Errorf("-y changed the identity: %s %s", with.ID, without.ID)
+	}
+}
+
+// coordinateFunc is the signature of the coordinate functions, so that the negative control can
+// hand the check a deliberately broken one.
+type coordinateFunc func(string) (string, *bool)
+
+// coordinateProblems checks spec with every coordinate function; "" when all results hold.
+func coordinateProblems(spec string) string {
+	for _, f := range []struct {
+		kinds      []string
+		coordinate coordinateFunc
+	}{
+		{[]string{"npm-file:", "npm-url:", "npm-git:", "npm:"}, npmCoordinate},
+		{[]string{"pypi-git:", "pypi:"}, pypiCoordinate},
+		{[]string{"nuget:"}, nugetCoordinate},
+		{[]string{"oci:"}, ociCoordinate},
+	} {
+		if msg := coordinateProblem(f.coordinate, f.kinds, spec); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// coordinateProblem returns "" when the coordinate of spec has one of the kinds, pinned is null
+// exactly for a local path, and pinned is true only for a full commit, a sha256 digest or a
+// version without a range. It does not use the expressions of coordinates.go.
+func coordinateProblem(coordinate coordinateFunc, kinds []string, spec string) string {
+	coord, pinned := coordinate(spec)
+	i := slices.IndexFunc(kinds, func(k string) bool { return strings.HasPrefix(coord, k) })
+	if i < 0 {
+		return "coordinate " + coord + " has an unknown kind"
+	}
+	if (pinned == nil) != (kinds[i] == "npm-file:") {
+		return "coordinate " + coord + ": pinned is null for a package or set for a local path"
+	}
+	if pinned == nil || !*pinned {
+		return ""
+	}
+	sep := "@"
+	if kinds[i] == "npm-git:" {
+		sep = "#"
+	}
+	at := strings.LastIndex(coord, sep)
+	if at < 0 {
+		return "coordinate " + coord + " is pinned without a version"
+	}
+	version := strings.TrimSuffix(coord[at+1:], "\n") // Python's $ allows one final newline
+	exact := false
+	switch kinds[i] {
+	case "npm-git:", "pypi-git:":
+		exact = isHex(version, 40) || isHex(version, 64)
+	case "oci:":
+		digest, ok := strings.CutPrefix(version, "sha256:")
+		exact = ok && isHex(digest, 64)
+	case "npm:", "pypi:", "nuget:":
+		exact = strings.IndexFunc(version, unicode.IsDigit) == 0 && !strings.ContainsAny(version, "^~<>=*|, \n")
+	}
+	if !exact {
+		return "coordinate " + coord + " is pinned without an exact version, commit or digest"
+	}
+	return ""
+}
+
+func isHex(s string, length int) bool {
+	return len(s) == length && strings.Trim(strings.ToLower(s), "0123456789abcdef") == ""
+}
+
+// TestCoordinateProblem runs the check of FuzzLaunchID over specs near the pinned border, and is
+// its negative control: a function that pins everything, or nothing with a value, is caught.
+func TestCoordinateProblem(t *testing.T) {
+	t.Parallel()
+	for _, spec := range []string{
+		"", "@", "@acme", "@acme/x@", "acme@1.2.3", "acme@^1.2.3", "acme@1.2", "acme@=v1.2.3", "acme@1.2.3\n",
+		"acme@1.2.3 || 2", "acme@1.2.3 - 2.0.0", "acme==1.0,<2", "acme==1.0 || 2",
+		"./acme", "file:acme", "https://example.com/a.tgz", "acme/x#main", "acme/x#" + strings.Repeat("a", 40),
+		"git+https://example.com/acme/x@" + strings.Repeat("B", 64), "acme[a@1,b]==1.0", "acme==1.*", "acme===", "acme@1.*",
+		"acme/x@sha256:" + strings.Repeat("c", 64), "acme/x@sha256:" + strings.Repeat("c", 63), "localhost:5000/x:1",
+	} {
+		if msg := coordinateProblems(spec); msg != "" {
+			t.Errorf("%q: %s", spec, msg)
+		}
+	}
+	for _, tc := range []struct {
+		name, coord string
+		pinned      *bool
+	}{
+		{"range", "npm:acme@^1.0.0", boolPtr(true)},
+		{"no version", "npm:acme", boolPtr(true)},
+		{"wildcard", "pypi:acme@1.*", boolPtr(true)},
+		{"branch", "npm-git:acme/x#main", boolPtr(true)},
+		{"short commit", "pypi-git:git+https://example.com/acme/x@0123abc", boolPtr(true)},
+		{"tag", "oci:docker.io/acme/x:1", boolPtr(true)},
+		{"short digest", "oci:docker.io/acme/x@sha256:abc", boolPtr(true)},
+		{"url", "npm-url:https://example.com/a.tgz", boolPtr(true)},
+		{"unknown kind", "gem:acme@1.0.0", boolPtr(false)},
+		{"null for a package", "npm:acme@1.0.0", nil},
+		{"value for a path", "npm-file:./acme", boolPtr(false)},
+	} {
+		broken := func(string) (string, *bool) { return tc.coord, tc.pinned }
+		kinds := []string{"npm-file:", "npm-url:", "npm-git:", "npm:", "pypi-git:", "pypi:", "oci:"}
+		if coordinateProblem(broken, kinds, "") == "" {
+			t.Errorf("%s: the check accepts %s", tc.name, tc.coord)
+		}
 	}
 }

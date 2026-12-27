@@ -1,0 +1,4 @@
+[
+  {"rule_id": "SCN-401", "severity": "high", "confidence": "low", "unit": "user", "scope": "user", "location": {"path": "~/.config/Code - Insiders/User/settings.json", "key": "/chat.tools.global.autoApprove"}, "evidence": {"key": "chat.tools.global.autoApprove", "value": true, "scope": "user", "environment": "workstation"}},
+  {"rule_id": "SCN-401", "severity": "high", "confidence": "low", "unit": "user", "scope": "user", "location": {"path": "~/.config/Code/User/profiles/work/settings.json", "key": "/chat.defaultConfiguration.approvals"}, "evidence": {"key": "chat.defaultConfiguration.approvals", "value": "allow-all", "scope": "user", "environment": "workstation"}}
+]

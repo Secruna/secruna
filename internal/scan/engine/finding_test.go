@@ -580,6 +580,7 @@ func TestBuildFailsClosed(t *testing.T) {
 		{"evidence from detector", func(r *rules.Rule) { r.Report.Evidence["x"] = rules.Evidence{From: "detector"} }, nil, ErrUnsupported},
 		{"evidence fn unknown", func(r *rules.Rule) { r.Report.Evidence["x"] = rules.Evidence{From: "value", Fn: "url_path"} }, nil, ErrUnsupported},
 		{"message names no evidence field", func(r *rules.Rule) { r.Report.Message = "{{nope}}" }, nil, ErrTemplate},
+		{"message holds a workflow expression", func(r *rules.Rule) { r.Report.Message = "uses ${{ github.head_ref }}" }, nil, ErrTemplate},
 		{"message reads past a string", func(r *rules.Rule) { r.Report.Message = "{{server.name}}" }, nil, ErrTemplate},
 		{"discriminator uses the secret summary", func(r *rules.Rule) {
 			r.Report.Fingerprint = &rules.Fingerprint{Discriminator: str("{{secret.sha256_8}}")}

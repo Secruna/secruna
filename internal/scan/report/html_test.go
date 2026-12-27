@@ -328,6 +328,15 @@ func TestHTMLOWASPGrid(t *testing.T) {
 	if row := asiRow(t, doc, "ASI01"); strings.Contains(row, "not assessed") {
 		t.Errorf("ASI01: row %q, want assessed", row)
 	}
+
+	// The sentence of "Not assessed" agrees with the grid: a missing or unknown entry is not
+	// counted as a category without rules.
+	sentence := "<li>ASI categories without rules in Scan 0.1.0: ASI07, ASI08, ASI10. " +
+		"ASI categories whose rules were not assessed: ASI09. " +
+		"ASI categories whose coverage is missing or not known: ASI03, ASI06.</li>"
+	if !strings.Contains(doc, sentence) {
+		t.Errorf("the section \"Not assessed\" lacks %q", sentence)
+	}
 }
 
 // TestHTMLUploadRefused: an upload projection is refused as the PDF refuses it.

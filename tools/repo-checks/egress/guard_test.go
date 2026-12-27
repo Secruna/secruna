@@ -32,26 +32,30 @@ const (
 )
 
 // fakeHook stands in for the traced hook: it checks the command line and the home that the driver prepared, records
-// the call, writes the compiled cache that a real hook leaves behind, appends record (if set) to the home's event log
-// as the real hook logs its decision, and fails the payloads named in leak the way checkTrace fails a connection.
+// the call and its stdin, writes the compiled cache that a real hook leaves behind, appends record (if set) to the
+// home's event log as the real hook logs its decision (none for an empty stdin, which the real hook refuses), and fails
+// the payloads named in leak the way checkTrace fails a connection.
 type fakeHook struct {
 	calls   []string
+	stdin   []string
 	leak    string
 	compile bool
 	record  string
 }
 
-func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy string) (string, error) {
+func (f *fakeHook) trace(_ context.Context, inv invocation, proxy string) (string, error) {
+	args := inv.args
 	if len(args) != 8 || args[0] != "guard" || args[1] != "hook" || args[2] != "--client" || args[4] != "--event" ||
-		args[6] != "--home" || expected != 0 || proxy != "" {
+		args[6] != "--home" || args[7] != inv.home || inv.code != 0 || !slices.Equal(inv.codes, []int{2}) || proxy != "" {
 		return "", fmt.Errorf("unexpected hook invocation %q", args)
 	}
-	home := args[7]
+	home := inv.home
 	policy, err := os.ReadFile(filepath.Join(home, "policy.yaml"))
 	if err != nil || len(policy) == 0 {
 		return "", errors.New("home without a policy")
 	}
 	f.calls = append(f.calls, filepath.Base(home)+" "+args[3]+"/"+args[5])
+	f.stdin = append(f.stdin, inv.stdin)
 	if f.leak != "" && len(f.calls) == 7 {
 		return "", errors.New("secruna guard hook: connection or DNS attempt: 192.0.2.53")
 	}
@@ -64,7 +68,7 @@ func (f *fakeHook) trace(_ context.Context, args []string, expected int, proxy s
 			return "", err
 		}
 	}
-	if f.record != "" {
+	if f.record != "" && inv.stdin != "" {
 		dir := filepath.Join(home, "events")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", err
@@ -99,7 +103,8 @@ func corpusFiles(t *testing.T, dir string) []string {
 }
 
 // NFR-3.2: the hook runs over every payload of the corpus with every shipped policy, none of which routes to
-// approvers; each run is traced and logged as zero connections and zero DNS queries.
+// approvers; each run gets its own payload, byte for byte, on stdin and is traced and logged as zero connections and
+// zero DNS queries.
 func TestHookCorpusZeroConnections(t *testing.T) {
 	t.Parallel()
 	payloads := corpusFiles(t, realCorpus)
@@ -116,18 +121,26 @@ func TestHookCorpusZeroConnections(t *testing.T) {
 	if err := d.hookCorpus(context.Background(), realCorpus, realPolicies); err != nil {
 		t.Fatal(err)
 	}
-	var want, lines []string
+	var want, stdin, lines []string
 	for _, p := range policies {
 		name := strings.TrimSuffix(filepath.Base(p), ".yaml")
 		for _, payload := range payloads {
 			client, rest, _ := strings.Cut(payload, "/")
 			event, _, _ := strings.Cut(rest, "/")
+			body, err := os.ReadFile(filepath.Join(realCorpus, filepath.FromSlash(payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
 			want = append(want, "hook-"+name+" "+client+"/"+event)
+			stdin = append(stdin, string(body))
 			lines = append(lines, "hook: "+name+".yaml "+payload+": "+hookNote)
 		}
 	}
 	if diff := cmp.Diff(want, hook.calls); diff != "" {
 		t.Errorf("hook calls (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(stdin, hook.stdin); diff != "" {
+		t.Errorf("payloads on stdin (-want +got):\n%s", diff)
 	}
 	lines = append(lines, fmt.Sprintf("hook corpus: %d payloads x %d policies without approver routes: 0 connections, 0 DNS queries", len(payloads), len(policies)))
 	if diff := cmp.Diff(lines, strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")); diff != "" {
@@ -142,16 +155,20 @@ func TestHookCorpusZeroConnections(t *testing.T) {
 // routes to approvers, no policy at all and a hook that never compiled its policy must each fail.
 func TestHookCorpusNegativeControls(t *testing.T) {
 	t.Parallel()
-	small := t.TempDir()
-	for i := range minHookPayloads - 1 {
-		dir := filepath.Join(small, "claude-code", "PreToolUse")
+	corpusOf := func(payloads int, body string) string {
+		corpus := t.TempDir()
+		dir := filepath.Join(corpus, "claude-code", "PreToolUse")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.json", i)), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
+		for i := range payloads {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.json", i)), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
+		return corpus
 	}
+	small, empty := corpusOf(minHookPayloads-1, "{}"), corpusOf(minHookPayloads, "")
 	policyDir := func(text string) string {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "routed.yaml"), []byte(text), 0o600); err != nil {
@@ -177,6 +194,7 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 		{"policy never compiled", realCorpus, realPolicies, "never compiled", &fakeHook{record: decisionRecord}},
 		// A hook that compiles once and then refuses every payload (invalid input, empty stdin) logs no decision.
 		{"no decision logged", realCorpus, realPolicies, "logged 0 local decisions", &fakeHook{compile: true}},
+		{"empty payloads", empty, realPolicies, "logged 0 local decisions", &fakeHook{compile: true, record: decisionRecord}},
 		// A refusal of the failure rule is logged as a decision with a failure member, not as a policy decision.
 		{"failure decisions", realCorpus, realPolicies, "unexpected hook record", &fakeHook{compile: true, record: failureRecord}},
 		// A SECRUNA_HOME that differs from --home is recorded as env_redirect tampering.
@@ -293,7 +311,7 @@ func TestGuardCommandsBehindProxy(t *testing.T) {
 				startProxy: func(context.Context) (recordingProxy, error) {
 					return recordingProxy{address: "127.0.0.1:1234", hosts: func() []string { return tc.hosts }, close: func() { closed = true }}, nil
 				},
-				traceCommand: func(_ context.Context, _ []string, _ int, proxy string) (string, error) {
+				traceCommand: func(_ context.Context, _ invocation, proxy string) (string, error) {
 					if proxy != "127.0.0.1:1234" {
 						t.Fatal("guard command traced without the recording proxy")
 					}

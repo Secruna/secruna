@@ -29,7 +29,7 @@ type Input struct {
 // CheckOptions are what Validate knows beyond the documents.
 type CheckOptions struct {
 	Checks   ValidateOptions // the options of the semantic checks; Today and Control are read by lint too
-	Merge    MergeOptions    // Validate checks a repository document whatever RepoTrusted says
+	Merge    MergeOptions    // RepoTrusted is ignored: Validate checks every supplied document
 	Builtin  *Document       // the built-in layer the embedded tests run with; nil is none
 	Enrolled bool            // the device is enrolled in Control (POL-W022)
 	Notes    []CompileNote   // compile notes for POL-I002 (guard validate --compile)
@@ -78,12 +78,12 @@ func Validate(docs []Input, opt CheckOptions) Result {
 			if errors.As(err, &pe) {
 				diags = append(diags, pe.Diagnostics...)
 			} else {
-				detail := "the document was refused"
+				message := "cannot parse: policy document could not be read"
 				if errors.Is(err, ErrUnknownLayer) {
-					detail = "the layer of the document is unknown"
+					message = "cannot parse: unknown policy layer"
 				}
 
-				diags = append(diags, Diagnostic{File: in.File, Line: 1, Column: 1, Code: CodeParse, Message: "cannot parse: " + detail})
+				diags = append(diags, Diagnostic{File: in.File, Line: 1, Column: 1, Code: CodeParse, Message: message})
 			}
 
 			continue
@@ -111,6 +111,7 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	stages := []string{StageSchema}
 
 	// Merge leaves an untrusted repository document out; validating nothing would report it valid.
+	// This local merge neither grants trust nor changes which documents runtime evaluation accepts.
 	merge := opt.Merge
 	merge.RepoTrusted = true
 	e := Merge(sources, merge)
@@ -133,7 +134,7 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	var failures []Diagnostic
 
 	for i, layer := range e.Layers {
-		if layer.Layer == LayerBuiltin {
+		if layer.Layer == LayerBuiltin || len(layer.Doc.Tests) == 0 {
 			continue
 		}
 

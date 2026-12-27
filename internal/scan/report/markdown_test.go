@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -508,6 +509,84 @@ func TestMarkdownAutolinks(t *testing.T) {
 	}
 }
 
+// checkEscaped fails when the output of md for input has Markdown syntax
+// that is not escaped, an autolink trigger or a line break, or when the text
+// it displays is not the neutralised input. It undoes the escaping itself, so
+// that it does not depend on how md is written.
+func checkEscaped(t *testing.T, input string) {
+	t.Helper()
+
+	got := md(input)
+
+	var shown strings.Builder
+
+	for i := 0; i < len(got); i++ {
+		c := got[i]
+
+		switch {
+		case c == '\\' && i+1 < len(got) && strings.IndexByte("\\`*_[]<>|#!~&", got[i+1]) >= 0:
+			i++
+			shown.WriteByte(got[i])
+		case c == '&':
+			// The only bare ampersands are the references that md writes.
+			ref := got[i:min(len(got), i+len("&#58;"))]
+			if ref != "&#58;" && ref != "&#46;" && ref != "&#64;" {
+				t.Fatalf("md(%q) = %q: bare ampersand at byte %d", input, got, i)
+			}
+
+			shown.WriteString(html.UnescapeString(ref))
+
+			i += len(ref) - 1
+		case strings.IndexByte("`*_[]<>|#!~@\n\r", c) >= 0:
+			t.Fatalf("md(%q) = %q: unescaped %q at byte %d", input, got, c, i)
+		default:
+			shown.WriteByte(c)
+		}
+	}
+
+	if lower := strings.ToLower(got); strings.Contains(lower, "://") || strings.Contains(lower, "www.") {
+		t.Fatalf("md(%q) = %q: autolink trigger left", input, got)
+	}
+
+	if want := SanitiseTerminal(input); shown.String() != want {
+		t.Fatalf("md(%q) displays %q, want %q", input, shown.String(), want)
+	}
+}
+
+// TestMarkdownEscapeProperty (SEC-14): for every sequence of up to three
+// syntax tokens, and for values around the length cut, no Markdown syntax
+// stays active and the displayed text is unchanged. The sequences are
+// enumerated, so the test needs no randomness.
+func TestMarkdownEscapeProperty(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{
+		"\\", "`", "*", "_", "[", "]", "<", ">", "|", "#", "!", "~", "&", "@", ":", "//", "www", "WwW", ".",
+		"&#58;", "\n", "\x1b", "\u202e", "\xff", "é", "a",
+	}
+
+	var extend func(prefix string, left int)
+
+	extend = func(prefix string, left int) {
+		checkEscaped(t, prefix)
+
+		if left == 0 {
+			return
+		}
+
+		for _, token := range tokens {
+			extend(prefix+token, left-1)
+		}
+	}
+	extend("", 3)
+
+	for _, token := range tokens {
+		for n := maxValueChars - 8; n <= maxValueChars+1; n++ {
+			checkEscaped(t, strings.Repeat("a", n)+strings.Repeat(token, 9))
+		}
+	}
+}
+
 func TestMarkdownCoverageStates(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"not_assessed", "unknown", ""} {
@@ -635,5 +714,39 @@ func TestMarkdownOutlineMetadataEscaping(t *testing.T) {
 	out, err := RenderMarkdown(res, MarkdownOptions{})
 	if !errors.Is(err, ErrInvalid) || out != nil {
 		t.Errorf("invalid permissions: error %v, %d output bytes", err, len(out))
+	}
+}
+
+// TestMarkdownWhy: the Why line names `secruna rules show` only for a
+// built-in rule, whose rationale that command prints (internal/cli
+// TestRulesCommands/show). The command does not know a custom rule.
+func TestMarkdownWhy(t *testing.T) {
+	t.Parallel()
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil || len(set) == 0 {
+		t.Fatalf("built-in rules: %d, %v", len(set), err)
+	}
+	why := func(id string, custom bool) string {
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings = res.Findings[:1]
+		res.Findings[0].RuleID, res.Findings[0].Custom = id, custom
+		_, line, _ := strings.Cut(section(t, renderMarkdown(t, res, MarkdownOptions{}), "## Findings"), "\n- Why: ")
+		line, _, _ = strings.Cut(line, "\n")
+		return line
+	}
+	for _, r := range set {
+		if r.Description.Rationale == "" {
+			t.Errorf("%s: the catalogue has no rationale", r.ID)
+		}
+		if got, want := why(r.ID, false), "the rationale of "+r.ID+" is shown by secruna rules show "+r.ID; got != want {
+			t.Errorf("built-in rule: got %q, want %q", got, want)
+		}
+	}
+	if got, want := why("ACME-001", true), "the rationale of ACME-001 is in the custom rule file that defines it"; got != want {
+		t.Errorf("custom rule: got %q, want %q", got, want)
+	}
+	if got, want := why("A|<b>", true), `the rationale of A\|\<b\> is in the custom rule file that defines it`; got != want {
+		t.Errorf("custom rule id not escaped: got %q, want %q", got, want)
 	}
 }

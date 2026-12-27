@@ -14,7 +14,8 @@ import (
 
 // ErrSeverity is the error of a severity, confidence, modifier,
 // managed_scope or combined_with entry that the rule format does not allow,
-// or of a rule with severity cases scored without a when evaluator. Score
+// of a rule with severity cases scored without a when evaluator, or of an
+// evidence field with the reserved name severity_modifiers. Score
 // and Combine return no finding with it: the finding (for Combine, every
 // finding of the unit) has no severity, so the caller must not report it,
 // and must not report the rule as clean either.
@@ -22,6 +23,10 @@ var ErrSeverity = errors.New("engine: severity input is not valid")
 
 // noteManaged is the note of the managed_scope step (scan-engine §4.6).
 const noteManaged = "set by your organisation"
+
+// evidenceModifiers is the evidence field that Score and Combine write; a rule
+// or detector must not use its name.
+const evidenceModifiers = "severity_modifiers"
 
 // severities returns the severity levels in ascending order
 // (scan-engine §4.6).
@@ -85,14 +90,18 @@ type Scored struct {
 // managed scope; the confidence of the rule or a case, lowered by the
 // detector and capped at medium for a parse-fallback subject. Every change
 // of severity is appended to evidence.severity_modifiers. A level, modifier
-// or managed_scope the rule format does not allow, or cases without When,
-// is ErrSeverity.
+// or managed_scope the rule format does not allow, cases without When, or an
+// evidence field that already has the name severity_modifiers is ErrSeverity.
 func Score(in Input) (Scored, error) {
 	r := in.Rule
 	if r == nil {
 		return Scored{}, fmt.Errorf("%w: no rule", ErrSeverity)
 	}
 	f := in.Finding
+	_, declared := r.Report.Evidence[evidenceModifiers]
+	if _, used := f.Evidence[evidenceModifiers]; declared || used {
+		return Scored{}, fmt.Errorf("%w: rule %s: evidence field %s is reserved", ErrSeverity, r.ID, evidenceModifiers)
+	}
 	sev, conf := r.Severity.Default, r.Confidence
 	if !slices.Contains(severities(), sev) || !slices.Contains(confidences(), conf) {
 		return Scored{}, fmt.Errorf("%w: rule %s: default level", ErrSeverity, r.ID)
@@ -181,6 +190,6 @@ func Score(in Input) (Scored, error) {
 	if f.Evidence == nil {
 		f.Evidence = map[string]any{}
 	}
-	f.Evidence["severity_modifiers"] = mods
+	f.Evidence[evidenceModifiers] = mods
 	return Scored{Finding: f, rule: r, group: in.Group, pinned: pinned}, nil
 }

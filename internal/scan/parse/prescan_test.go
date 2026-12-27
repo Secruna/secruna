@@ -311,6 +311,76 @@ func TestPrescanYAMLQuoteInPlainScalar(t *testing.T) {
 	}
 }
 
+// TestPrescanYAMLCompactNesting checks the levels that begin inside a line:
+// sequences and mappings after "- ", "? " and ": " count for the lines below
+// them, and a block scalar ends at the next key of its own mapping.
+func TestPrescanYAMLCompactNesting(t *testing.T) {
+	t.Parallel()
+
+	deep := string(nestedJSON(MaxDepth + 1))
+	dashes := func(n int) string { return strings.Repeat("- ", n) }
+	pairs := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(strings.Repeat(" ", 4*i) + "- a:\n")
+		}
+		return b.String()
+	}
+	cases := []struct {
+		name string
+		data string
+		ok   bool
+	}{
+		{"key after a block scalar in a sequence item", "- run: |\n    x\n  with: " + deep + "\n", false},
+		{"item after a nested block scalar item", "- - |\n    x\n  - " + deep + "\n", false},
+		{"levels of an earlier line", dashes(65) + "a:\n" + strings.Repeat(" ", 132) + dashes(65) + "x\n", false},
+		{"mapping in each sequence item", pairs(MaxDepth/2 + 1), false},
+		{"explicit keys", strings.Repeat("? ", MaxDepth+1) + "x\n", false},
+		{"sequence after a value indicator", "? a\n: " + dashes(MaxDepth+1) + "x\n", false},
+		{"mapping in each sequence item at the limit", pairs(MaxDepth / 2), true},
+		{"block scalar under a key of an item", "- run: |\n" + indent([]byte(indent(nestedYAMLBlock(MaxDepth+1)))) + "  b: 2\n", true},
+		{"block scalar item", "- |\n" + indent(nestedYAMLBlock(MaxDepth+1)) + "- b\n", true},
+		{"tagged block scalar item", "- !!str |\n " + strings.ReplaceAll(strings.TrimSpace(string(nestedYAMLBlock(MaxDepth+1))), "\n", "\n ") + "\n", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var n yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.data), &n); err != nil {
+				t.Fatalf("fixture is not valid YAML: %v", err)
+			}
+			d, ok := Prescan(context.Background(), Input{Path: "f.yaml", Syntax: SyntaxYAML, Data: []byte(tc.data)})
+			if ok != tc.ok {
+				t.Fatalf("Prescan ok = %v, want %v (diagnostic %+v)", ok, tc.ok, d)
+			}
+			if !ok && (d.Code != CodeParseLimitExceeded || d.Limit != LimitDepth) {
+				t.Fatalf("diagnostic = %+v, want parse_limit_exceeded with limit depth", d)
+			}
+		})
+	}
+}
+
+// TestUnterminatedTokenHidesNoDepth checks that brackets after an unterminated
+// string or comment, which the pre-scan does not count, never reach a tree:
+// the parser refuses the file at that token.
+func TestUnterminatedTokenHidesNoDepth(t *testing.T) {
+	t.Parallel()
+
+	deep := string(nestedJSON(MaxDepth + 1))
+	for _, src := range []string{`{"a": "x, b: ` + deep + "}", "{\"a\": \"x\n, " + deep + "}", "{/* " + deep + "}"} {
+		tree, diags := JSONC(context.Background(), Input{Path: "f.json", Data: []byte(src)})
+		if tree != nil || len(diags) != 1 || diags[0].Code != CodeParseError {
+			t.Errorf("JSONC(%.12q) = tree %v, %+v; want no tree and one parse_error", src, tree != nil, diags)
+		}
+	}
+	for _, src := range []string{"a = \"x\nb = " + deep + "\n", "a = 'x\nb = " + deep + "\n", "a = \"\"\"x\nb = " + deep + "\n"} {
+		doc, diags := TOML(context.Background(), Input{Path: "f.toml", Data: []byte(src)})
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseError {
+			t.Errorf("TOML(%.12q) = tree %v, %+v; want no tree and one parse_error", src, doc != nil, diags)
+		}
+	}
+}
+
 // TestPrescanUnknownSyntaxFailsClosed checks that an unknown syntax is not passed.
 func TestPrescanUnknownSyntaxFailsClosed(t *testing.T) {
 	t.Parallel()

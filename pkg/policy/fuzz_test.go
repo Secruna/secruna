@@ -24,6 +24,7 @@ const (
 	fuzzNoTime                 // the zero evaluation time
 	fuzzNoMCP                  // an MCP call without its mcp member
 	fuzzNoPolicy               // no compiled policy
+	fuzzRefused                // a shell command that the parser refused
 )
 
 // Bits of the degrade argument of FuzzEvaluate: which members of the generated policy are
@@ -131,6 +132,10 @@ func fuzzSubject(kind, mode, command, words, server string, shape uint8, g *draw
 		if shape&fuzzWrongArgs != 0 {
 			s.Args = append(s.Args, fields, nil)
 		}
+
+		if shape&fuzzRefused != 0 {
+			a.Shell.ParseError = "syntax"
+		}
 	}
 
 	if kind == "mcp_call" && shape&fuzzNoMCP == 0 {
@@ -138,6 +143,35 @@ func fuzzSubject(kind, mode, command, words, server string, shape uint8, g *draw
 	}
 
 	return s
+}
+
+// checkArgsFailClosed is the fail-closed property of args_match (SEC-3) for a fuzzed shell
+// subject under a final built-in args_match rule and a user layer that allows everything.
+// When the argument words are not known (no shell member, no segments, words that do not fit
+// the segments, a refused command or a word over the cap of SEC-5), that rule blocks with its
+// own reason and no rule that allows on args_match holds. Readable words without the word
+// guard are not blocked by it.
+func checkArgsFailClosed(t *testing.T, s Subject, words string, shape uint8) {
+	t.Helper()
+
+	p, err := NewPolicy(selfEffective(t, nil), selfSets(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := Evaluate(s, p)
+	fields := strings.Fields(words)
+	long := func(word string) bool { return len(word) > maxSubjectBytes }
+	decided := d.Decision == string(DecisionBlocked) && d.RuleID == "builtin/guard-commands" && d.Reason == selfCommandsReason && d.Enforced
+	allowed := slices.ContainsFunc(d.MatchedRules, func(m schema.MatchedRule) bool { return m.RuleID == "user/allow-status" })
+
+	if shape&(fuzzNoShell|fuzzNoSegments|fuzzWrongArgs|fuzzRefused) != 0 || slices.ContainsFunc(fields, long) {
+		if !decided || allowed {
+			t.Fatalf("unknown argument words: %s by %s, allowing args_match rule matched %t; want blocked by builtin/guard-commands", d.Decision, d.RuleID, allowed)
+		}
+	} else if decided && !slices.ContainsFunc(fields, func(word string) bool { return strings.EqualFold(word, "guard") }) {
+		t.Fatalf("readable words without the word guard are blocked by %s", d.RuleID)
+	}
 }
 
 // recordViolation says what is wrong with the record d of subject s under policy p, or is empty.
@@ -258,7 +292,8 @@ func TestRecordViolation(t *testing.T) {
 // policy that degrade makes degenerate (absent members, empty lists and blocks, degenerate time
 // blocks, fuzzed patterns) always yield a record. A policy that NewPolicy refuses is evaluated
 // as no policy, which is what a caller holds then. recordViolation is what every record must
-// satisfy, with or without an action and a policy.
+// satisfy, with or without an action and a policy. A shell subject is also checked against the
+// fail-closed property of args_match (checkArgsFailClosed).
 func FuzzEvaluate(f *testing.F) {
 	long := strings.Repeat("git push origin main ", (64<<10)/21+1)[:64<<10]
 
@@ -272,6 +307,9 @@ func FuzzEvaluate(f *testing.F) {
 	f.Add(uint16(7), "no_such_kind", "interactive", "", "", "", uint8(fuzzNoPolicy), uint8(0))
 	f.Add(uint16(8), "net_fetch", "unattended", "", "", "", uint8(0), uint8(0xff))
 	f.Add(uint16(9), "shell", "interactive", "git push", "[ *** (?", "*", uint8(0), uint8(degPatterns|degEmptyBlocks))
+	f.Add(uint16(10), "shell", "interactive", "guard status", "secruna guard status", "", uint8(fuzzRefused), uint8(0))
+	f.Add(uint16(11), "shell", "unattended", "echo x", "echo "+strings.Repeat("x", maxSubjectBytes+1), "", uint8(0), uint8(0))
+	f.Add(uint16(12), "shell", "interactive", "git status", "git status", "", uint8(fuzzWrongArgs), uint8(0))
 
 	f.Fuzz(func(t *testing.T, seed uint16, kind, mode, command, words, server string, shape, degrade uint8) {
 		g := newGen(int(seed))
@@ -282,6 +320,10 @@ func FuzzEvaluate(f *testing.F) {
 			if compiled, err := NewPolicy(Merge(pol.sources(), MergeOptions{RepoTrusted: true}), testDevice(t)); err == nil {
 				p, compiled.Hash = compiled, fixedHash
 			}
+		}
+
+		if s.Action != nil && kind == "shell" {
+			checkArgsFailClosed(t, s, words, shape)
 		}
 
 		d := Evaluate(s, p)

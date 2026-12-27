@@ -12,8 +12,8 @@ tools/go run ./tools/gen/benchrepo --seed 1 --out .cache/bench-10k
 
 The output directory must not exist; missing parents are created. The default
 output is `.cache/bench-10k`, inside the directory the repository's `.gitignore`
-excludes. Do not commit generated trees. A failed generation may leave a
-partial directory; use a new destination for the next attempt.
+excludes. Do not commit generated trees. A failed generation removes
+the directory it created; a killed process may leave a partial one.
 
 Layout: 10,000 regular files outside `.git`, `node_modules` and `vendor`. The
 `.git` directory holds `HEAD`, `config` and a SHA-256 version-2 index of
@@ -25,4 +25,5 @@ No objects or commits are created: this fixture is for worktree scans, not
 staged scans. The source tree reaches depth 8; instruction files occupy depths
 0–9, with only depths 0–3 eligible for discovery.
 
-Validation: `tools/go test ./tools/gen/benchrepo -v`.
+Validation: `tools/go test ./tools/gen/benchrepo -v`. The test writes one tree
+and compares it with a second run that keeps its files in memory.

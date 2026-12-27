@@ -154,6 +154,59 @@ func TestMergeTOMLReapplyIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestMergeTOMLFindsRealHeaders: keys go after the header that TOML defines, however it is spelled, and
+// never after a line of a value that only looks like one.
+func TestMergeTOMLFindsRealHeaders(t *testing.T) {
+	plan := tomlPlan()[1:2] // [features] hooks = true
+	block := begin + "hooks = true\n" + end
+	for name, tc := range map[string]struct{ before, after string }{
+		"header in multi-line string": {"note = \"\"\"\n[features]\n\"\"\"\n\n[features]\n", "other = false\n"},
+		"header in literal string":    {"note = '''\n[features]\n'''\n\n[features]\n", "other = false\n"},
+		"header-like array element":   {"[x]\nlist = [\n[\"features\"]\n]\n[features]\n", "other = false\n"},
+		"quoted name and comment":     {"[\"features\"] # Acme\n", "other = false\n"},
+		"spaces and quotes":           {"  [ 'features' ]  # \"x\" ]\n", "other = false\n"},
+		"escaped name":                {"[\"f\\u0065atures\"]\n", "other = false\n"},
+		"hash and bracket in a name":  {"[\"a#b]\"]\nx = 1\n[features]\n", "other = false\n"},
+		"dot in a quoted name":        {"[\"x.features\"]\ny = 1\n[x.features]\nz = 1\n[features]\n", "other = false\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := mergeTOML(t, tc.before+tc.after, plan)
+			if diff := cmp.Diff(tc.before+block+tc.after, string(got.Data)); diff != "" || len(got.Conflicts) != 0 {
+				t.Errorf("conflicts %v, data (-want +got):\n%s", got.Conflicts, diff)
+			}
+		})
+	}
+	// A quoted name with a dot is one segment: it is not the table of the same dotted spelling.
+	got := mergeTOML(t, "[\"x.y\"]\na = 1\n[x.y]\nb = 1\n", []compile.TOMLTable{{Name: "x.y", Keys: []compile.TOMLKey{{Key: "c", Value: "1"}}}})
+	if want := "[\"x.y\"]\na = 1\n[x.y]\n" + begin + "c = 1\n" + end + "b = 1\n"; string(got.Data) != want {
+		t.Errorf("got %q, want %q", got.Data, want)
+	}
+}
+
+// TestMergeTOMLInlineParent: TOML does not let a header extend an inline table, so the new table is a conflict
+// that names what is required.
+func TestMergeTOMLInlineParent(t *testing.T) {
+	for _, before := range []string{"mcp_servers = {}\n", "mcp_servers = { other = { url = \"https://other.example.com\" } }\n"} {
+		got := mergeTOML(t, before, tomlPlan()[3:])
+		want := []TOMLConflict{{Key: "mcp_servers.docs", Value: "[mcp_servers.docs]\nidentity = { url = \"https://docs.example.com/mcp\" }\n"}}
+		if diff := cmp.Diff(want, got.Conflicts); diff != "" || string(got.Data) != before {
+			t.Errorf("%q: data %q, conflicts (-want +got):\n%s", before, got.Data, diff)
+		}
+	}
+}
+
+func TestMergeTOMLQuotedServerName(t *testing.T) {
+	plan := []compile.TOMLTable{{Name: `mcp_servers."a\"b.c"`, Whole: true, Keys: []compile.TOMLKey{{Key: "identity", Value: `{ url = "https://docs.example.com/mcp" }`}}}}
+	first := mergeTOML(t, "", plan)
+	if len(first.Conflicts) != 0 || !strings.Contains(string(first.Data), plan[0].Name) {
+		t.Fatalf("not written: %q %v", first.Data, first.Conflicts)
+	}
+	unowned := strings.NewReplacer(begin, "", end, "").Replace(string(first.Data))
+	if got := mergeTOML(t, unowned, plan); len(got.Conflicts) != 1 || string(got.Data) != unowned {
+		t.Fatalf("existing table not reported: %q %v", got.Data, got.Conflicts)
+	}
+}
+
 func TestMergeTOMLRefuses(t *testing.T) {
 	for name, before := range map[string]string{
 		"unparsable":        "a = \n",
@@ -161,11 +214,11 @@ func TestMergeTOMLRefuses(t *testing.T) {
 		"redefined table":   "[x]\n[x]\n",
 		"unbalanced marker": begin + "a = 1\n",
 		"oversized":         strings.Repeat("#", 1<<20+1),
-		// A header-like line inside a multi-line string is not a table header:
-		// keys inserted after it would land in the string, so the merge refuses
-		// rather than leave the required keys unset.
-		"header in multi-line string": "note = \"\"\"\n[features]\n\"\"\"\n\n[features]\nother = false\n",
-		"header in literal string":    "note = '''\n[features]\n'''\n\n[features]\nother = false\n",
+		// Marker lines inside a value are the administrator's text, not a Guard
+		// block: removing them would delete that text.
+		"marker in multi-line string": "note = \"\"\"\n" + begin + "kept\n" + end + "\"\"\"\n",
+		"marker in literal string":    "note = '''\r\n" + strings.ReplaceAll(begin+"kept\n"+end, "\n", "\r\n") + "'''\r\n",
+		"marker in array":             "list = [\n" + begin + "1,\n" + end + "]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := MergeTOML(context.Background(), "requirements.toml", []byte(before), tomlPlan())
@@ -191,7 +244,7 @@ func conflicted(conflicts []TOMLConflict, key string) bool {
 // FuzzMergeTOML: any input is refused or merges into strictly valid TOML in
 // which every key Guard wrote resolves.
 func FuzzMergeTOML(f *testing.F) {
-	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n", "s = \"\"\"\n[features]\n\"\"\"\n[features]\n"} {
+	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n", "s = \"\"\"\n[features]\n\"\"\"\n[features]\n", "s = \"\"\"\n" + begin + end + "\"\"\"\n", "mcp_servers = {}\n"} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {

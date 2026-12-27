@@ -29,6 +29,8 @@ const (
 	maxReportBytes  = 4 << 20
 	maxRuns         = 100000
 	spawnTimeout    = 10 * time.Second // the hook's watchdog is 2 s; a process still running is killed
+	minSpawnTimeout = 3 * time.Second  // latency --timeout: above the watchdog, so that it answers first
+	maxSpawnTimeout = 10 * time.Minute
 	reportSchema    = "secruna.bench.latency/v1"
 	benchPolicy     = "gen-policy --rules 200 --scopes 20 --mcp-servers 50"
 )
@@ -65,6 +67,7 @@ type latencyConfig struct {
 	Ready                  func(home string) error               // the compiled cache of home exists
 	Spawn                  spawner                               // one hook process
 	Overhead               func(context.Context) (sample, error) // one /usr/bin/true
+	Progress               func(done, total int)                 // after each round, warm-up included; nil: none
 }
 
 // stats are nearest-rank percentiles in milliseconds; N == 0 means not measured.
@@ -110,7 +113,7 @@ type report struct {
 	HarnessOverhead stats        `json:"harness_overhead"`
 	PeakRSSKiB      int64        `json:"peak_rss_kib"`
 	Steps           []stepRow    `json:"steps,omitempty"`
-	StepsMissing    int          `json:"steps_missing,omitempty"` // measured processes without a step line
+	StepsMissing    int          `json:"steps_missing,omitempty"` // answered measured processes without a step line
 }
 
 // measure runs the benchmark of guard-runtime §20.1 items 3 and 4: cache misses on fresh
@@ -205,7 +208,9 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 				failed[g]++
 			}
 
-			if cfg.Steps { // a process without a step line (Cursor beforeReadFile today) is counted
+			// A hook that fails closed replaces its answer and drops the timings with it: it
+			// writes no step line by design and is counted in failed_closed instead.
+			if cfg.Steps && !s.failedClosed() {
 				if line, err := parseSteps(s.Stderr); err == nil {
 					steps = append(steps, line)
 				} else {
@@ -235,6 +240,10 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			if first.failedClosed() || second.failedClosed() {
 				callFailed[g]++
 			}
+		}
+
+		if cfg.Progress != nil && round >= 0 {
+			cfg.Progress(round+1, cfg.Warmup+cfg.Runs)
 		}
 	}
 
@@ -369,12 +378,14 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	corpus := fs.String("corpus", "testdata/fixtures/hook-payloads", "payload corpus <client>/<event>/*.json")
 	out := fs.String("out", "bench/latency.json", "report file")
 	withSteps := fs.Bool("steps", false, "aggregate the step timings of a benchsteps build")
+	timeout := fs.Duration("timeout", spawnTimeout, "time after which a hook process is killed and the run stops")
 	enrolled := fs.Bool("enrolled", false, "measure an enrolled device: each home holds control/device.json and an "+
 		"applied.json naming --binary, so the hook spawns secruna sync detached as it does when enrolled")
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *binary == "" ||
-		*runs < 1 || *runs > maxRuns || *warmup < 0 || *warmup > maxRuns || *missRuns < 1 || *missRuns > 1000 {
-		return fail(stderr, exitUsage, "latency: --binary is required; --runs 1-%d, --warmup 0-%d, --miss-runs 1-1000", maxRuns, maxRuns)
+		*runs < 1 || *runs > maxRuns || *warmup < 0 || *warmup > maxRuns || *missRuns < 1 || *missRuns > 1000 ||
+		*timeout < minSpawnTimeout || *timeout > maxSpawnTimeout {
+		return fail(stderr, exitUsage, "latency: --binary is required; --runs 1-%d, --warmup 0-%d, --miss-runs 1-1000, --timeout %s-%s", maxRuns, maxRuns, minSpawnTimeout, maxSpawnTimeout)
 	}
 
 	bin, err := filepath.Abs(*binary)
@@ -414,18 +425,11 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			_, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json"))
 			return err
 		},
-		Spawn: func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
-			return timeCommand(ctx, spawnTimeout, func(ctx context.Context) *exec.Cmd {
-				cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", client, "--event", event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
-				cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
-				cmd.Stdin = bytes.NewReader(payload)
-
-				return cmd
-			})
-		},
+		Spawn: hookSpawner(bin, *timeout),
 		Overhead: func(ctx context.Context) (sample, error) {
 			return timeCommand(ctx, spawnTimeout, overheadCommand)
 		},
+		Progress: progressTo(stderr),
 	}
 
 	rep, err := measure(ctx, cfg)
@@ -451,6 +455,29 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 
 	return exitOK
+}
+
+// hookSpawner runs bin as the hook, killed after timeout.
+func hookSpawner(bin string, timeout time.Duration) spawner {
+	return func(ctx context.Context, home, client, event string, payload []byte) (sample, error) {
+		return timeCommand(ctx, timeout, func(ctx context.Context) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, bin, "guard", "hook", "--client", client, "--event", event, "--home", home) //nolint:gosec // G204: the binary under test, named by the operator
+			cmd.Env = append(os.Environ(), "SECRUNA_HOME="+home)
+			cmd.Stdin = bytes.NewReader(payload)
+
+			return cmd
+		})
+	}
+}
+
+// progressTo writes about twenty lines per run to w, the last one for the last round. The
+// lines are information for the operator: a failed write does not stop the measurement.
+func progressTo(w io.Writer) func(done, total int) {
+	return func(done, total int) {
+		if done%max(total/20, 1) == 0 || done == total {
+			_, _ = fmt.Fprintf(w, "latency: %d/%d rounds\n", done, total)
+		}
+	}
 }
 
 // newHome creates a state directory of mode 0700 holding the benchmark policy as the user layer.

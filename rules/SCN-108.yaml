@@ -1,7 +1,7 @@
 # scan-rules-catalogue §4.1; v0.1 front matter and inline shell; v0.2 installed plugin hooks and manifests.
 schema: secruna.rule/v1
 id: SCN-108
-version: 3
+version: 4
 title: Project agents or skills grant themselves elevated permissions
 target: claude-code
 priority: should
@@ -24,7 +24,9 @@ description:
   checks: >-
     Agent permissionMode bypassPermissions, dontAsk or auto; non-empty agent hooks and inline
     mcpServers definitions (entries that are maps, not server names); non-empty skill and command
-    hooks, broad allowed-tools and inline shell blocks. Installed Claude Code plugins: command, http and
+    hooks, broad allowed-tools (the shell, web and publishing patterns of SCN-105, and bare Write or Edit
+    when Claude Code settings of the same repository or user configuration add a directory outside it) and
+    inline shell blocks. Installed Claude Code plugins: command, http and
     mcp_tool handlers of hooks/hooks.json, and inline hooks or mcpServers in the plugin manifest; plugin
     skills, agents and commands are checked as above.
   rationale: >-
@@ -68,9 +70,17 @@ match:
       # (TestSCN108AllowedToolsLists keeps them in step).
       where:
         any_of:
-          - { value: /**, matches: '(^|[,\s])((Bash|PowerShell)(\(\*\))?|WebFetch)([,\s]|$)' }
-          - { value: /**, matches: '(?i)(^|[,\s])(Bash|PowerShell)\((curl|wget|iwr|invoke-webrequest|bash|sh|zsh|dash|ksh|fish|source|\.|python[0-9.*]*|nodejs|node|deno|bunx|bun|ruby|perl|php|pwsh|powershell(\.exe)?|npx|pnpm dlx|yarn dlx|uvx|uv tool run|pipx run|eval|sudo|ssh)( |:)\*[^)]*\)' }
-          - { value: /**, matches: '(^|[,\s])Bash\((git push|gh pr merge|npm publish|terraform apply|kubectl apply)[^)]*\*[^)]*\)' }
+          - { value: /**, matches: '(^|[,\s])(Bash|PowerShell|WebFetch)(\(\*\))?([,\s]|$)' }
+          - { value: /**, matches: '(?i)(^|[,\s])(Bash|PowerShell)\((curl|wget|iwr|invoke-webrequest|bash|sh|zsh|dash|ksh|fish|source|\.|python[0-9.*]*|nodejs|node\*?|deno|bunx|bun|ruby|perl|php|pwsh|powershell(\.exe)?|npx|pnpm dlx|yarn dlx|uvx|uv tool run|pipx run|eval|sudo|ssh)(\s+|:)\*[^)]*\)' }
+          - { value: /**, matches: '(^|[,\s])Bash\((git push|gh pr merge|npm publish|terraform apply|kubectl apply)([\s:][^)]*)?\*[^)]*\)' }
+          # A document cannot add directories itself, so the join is over the unit, not over one file.
+          - all_of:
+              - { value: /**, matches: '(^|[,\s])(Write|Edit)([,\s]|$)' }
+              - unit_has:
+                  subject: { kind: settings, filter: { client: claude-code } }
+                  where:
+                    path: /doc/permissions/additionalDirectories/*
+                    path_class: [outside_unit, home, root, system, credentials_dir]
     - name: inline-shell
       subject:
         kind: agent_doc
@@ -126,3 +136,8 @@ tests:
   - { case: tn-5-plugin-prompt-hook, kind: true_negative, description: Plugin prompt hook runs no program }
   - { case: tn-6-plugin-manifest-paths, kind: true_negative, description: "Plugin manifest names component files by path only; the unread components are not assessed" }
   - { case: tn-7-plugin-skill-narrow, kind: true_negative, description: Plugin skill with specific git approvals }
+  - { case: tp-10-user-scope, kind: true_positive, description: User agent in bypass mode is high and a user skill with Bash is medium }
+  - { case: tp-11-write-outside, kind: true_positive, description: Bare Write and Edit beside settings that add a directory outside the repository are medium }
+  - { case: tp-12-secret-value, kind: true_positive, description: A token in a hook command is not shown in the evidence }
+  - { case: tn-7-write-inside, kind: true_negative, description: Bare Write and Edit with an added directory inside the repository }
+  - { case: tn-8-unparsed, kind: true_negative, description: "Front matter that does not parse is not assessed, never clean" }

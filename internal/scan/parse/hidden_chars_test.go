@@ -242,6 +242,59 @@ func TestLongHTMLCommentsRawHTML(t *testing.T) {
 	}
 }
 
+// TestLongHTMLCommentsContainers: a comment in a code block inside a list
+// item is shown as text and not reported. A fence of a list item never hides
+// a comment behind the end of that item, and a structure the scanner cannot
+// place keeps every later comment reported.
+func TestLongHTMLCommentsContainers(t *testing.T) {
+	long := "<!--" + strings.Repeat("x", 200) + "-->"
+	at := func(line int) []htmlComment { return []htmlComment{{line, 207}} }
+	for _, tc := range []struct {
+		name, text string
+		want       []htmlComment
+	}{
+		{"fence in bullet item", "- a\n\n  ```md\n  " + long + "\n  ```\n", nil},
+		{"fence in wide ordered item", "10. a\n\n    ```md\n    " + long + "\n    ```\n", nil},
+		{"fence in nested item", "- a\n  - b\n    ~~~\n    " + long + "\n    ~~~\n", nil},
+		{"fence on the marker line", "- ```md\n  " + long + "\n  ```\n", nil},
+		{"fence behind nested markers", "- 1. ```md\n     " + long + "\n     ```\n", nil},
+		{"tab after marker", "-\ta\n\n\t```\n\t" + long + "\n\t```\n", nil},
+		{"indented code", "text\n\n    " + long + "\n    " + long + "\n", nil},
+		{"indented code in item", "- a\n\n      " + long + "\n", nil},
+		{"front matter then fence", "---\nname: acme\n---\n```\n" + long + "\n```\n", nil},
+		{"byte-order mark then fence", "\ufeff```\n" + long + "\n```\n", nil},
+
+		{"after fence on the marker line", "- ```md\n  x\n  ```\n" + long, at(4)},
+		{"item ends inside its fence", "- a\n\n  ```\n  x\n" + long, at(5)},
+		{"item ends, second fence closed", "- a\n\n  ```\nb\n```\nx\n```\n" + long, at(8)},
+		{"outer item goes on after inner fence", "- a\n  - ```\n  " + long, at(3)},
+		{"indented continuation is not code", "a\n    " + long, at(2)},
+		{"indented continuation in item is not a fence", "- a\n      ```\n      " + long, at(3)},
+		{"lazy continuation", "- a\nb\n  ```\n" + long, at(4)},
+		{"deep lazy continuation", "- 10000000. a\n      b\n\n            c\n\n            " + long, at(6)},
+		{"item after nested item", "- a\n  - b\n- c\n\n  ```\n  " + long + "\n  ```\n", nil},
+		{"number that cannot interrupt a paragraph", "a\n2. ```\n   " + long, at(3)},
+		{"empty item", "-\n\n     ```\n  " + long, at(4)},
+		{"raw HTML in item", "- <div>\n  ```\n  " + long, at(3)},
+		{"raw HTML in item with an unknown list", "- a\nb\n- <pre>\n\nc\n\n```\n" + long, at(8)},
+		{"comment over several lines", "a <!--\n```\n-->\n```\n" + long, at(5)},
+		{"fence in front matter", "---\na: |\n  ```\n---\n" + long, at(5)},
+		{"open front matter", "---\n```\n" + long, at(3)},
+		{"footnote", "[^1]: a\n\n    " + long, at(3)},
+		{"fence in quote", "> ```\n> " + long + "\n> ```\n", at(2)},
+		{"after fence in quote", "> ```\n\n" + long, at(3)},
+	} {
+		for _, newline := range []string{"\n", "\r\n", "\r"} {
+			t.Run(fmt.Sprintf("%s/%q", tc.name, newline), func(t *testing.T) {
+				got := longHTMLComments(strings.ReplaceAll(tc.text, "\n", newline))
+				if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(htmlComment{})); diff != "" {
+					t.Errorf("(-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
 // TestRedactSpans: a span that overlaps the previous one extends the
 // redacted range instead of being skipped, so no byte of either span is
 // left in clear; a span past the end is clipped; spans need not come sorted.

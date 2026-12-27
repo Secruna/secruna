@@ -10,12 +10,16 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/canon"
 )
 
-const vectorPath = "../../testdata/conformance/mcpid/vectors.json"
+const (
+	vectorPath = "../../testdata/conformance/mcpid/vectors.json"
+	randomPath = "../../testdata/conformance/mcpid/random.json"
+)
 
 type vectorFile struct {
 	AlgorithmVersions map[string]string `json:"algorithm_versions"`
@@ -90,14 +94,19 @@ func (v launchVector) entry() (Entry, Context) {
 
 func loadVectors(tb testing.TB) vectorFile {
 	tb.Helper()
-	raw, err := os.ReadFile(vectorPath)
+	return loadVectorFile(tb, vectorPath)
+}
+
+func loadVectorFile(tb testing.TB, path string) vectorFile {
+	tb.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		tb.Fatalf("read vectors: %v", err)
 	}
 	raw = expandSecrets(tb, raw)
 	var vf vectorFile
 	if err := json.Unmarshal(raw, &vf); err != nil {
-		tb.Fatalf("decode vectors: %v", err)
+		tb.Fatalf("decode %s: %v", path, err)
 	}
 	return vf
 }
@@ -112,11 +121,34 @@ func expandSecrets(tb testing.TB, raw []byte) []byte {
 		switch sub := re.FindSubmatch(m); string(sub[1]) + ":" + string(sub[2]) {
 		case "github_token:1":
 			return []byte("gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP")
+		case "github_token:2":
+			return []byte("gh" + "p_" + strings.Repeat("Z", 36))
 		default:
 			tb.Fatalf("unknown secret template %s", m)
 			return nil
 		}
 	})
+}
+
+// TestVectorsHoldNoTokenLiteral: the committed vector files write every GitHub token as a
+// template, the rotated one included, and the two templates stand for different values.
+func TestVectorsHoldNoTokenLiteral(t *testing.T) {
+	t.Parallel()
+	token := regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`)
+	for _, path := range []string{vectorPath, randomPath} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read vectors: %v", err)
+		}
+		if n := len(token.FindAll(raw, -1)); n != 0 {
+			t.Errorf("%s holds %d literal GitHub tokens; want the {{secret:github_token:<n>}} template", path, n)
+		}
+	}
+	first, rotated := vectorByID(t, "npx-secret-arg"), vectorByID(t, "npx-env-secret-rotated")
+	a, b := first.Input.Args[4], rotated.Input.Args[4]
+	if !token.MatchString(a) || !token.MatchString(b) || a == b {
+		t.Error("the rotated vector does not carry a second token value")
+	}
 }
 
 func vectorByID(tb testing.TB, id string) launchVector {
@@ -142,7 +174,7 @@ func pinnedString(p *bool) string {
 
 // TestVectors asserts the exact canonical bytes, the launch_id and pinned of every launch_id
 // vector, and the canonical bytes, the surface_hash and every tool_hash of every surface vector
-// (scan-engine §8.4); none is skipped.
+// (scan-engine §8.4); none is skipped. The subtest random does the same for the random entries.
 func TestVectors(t *testing.T) {
 	t.Parallel()
 	vf := loadVectors(t)
@@ -166,6 +198,10 @@ func TestVectors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("random", func(t *testing.T) {
+		t.Parallel()
+		checkRandomVectors(t)
+	})
 	// The exact set of surface vectors is pinned so that a dropped vector fails here.
 	wantSurface := []string{"surface-basic", "surface-description-changed", "surface-raw-unicode"}
 	ids := make([]string, 0, len(vf.Surface))
@@ -205,6 +241,42 @@ func TestVectors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkRandomVectors compares LaunchID with the Python reference on entries that
+// tools/gen/mcpid_ref.py drew from a fixed seed. The kinds of identity that the set must reach
+// are asserted, so that a generator which draws only trivial entries fails here.
+func checkRandomVectors(t *testing.T) {
+	t.Helper()
+	vf := loadVectorFile(t, randomPath)
+	if got := vf.AlgorithmVersions["launch_id"]; got != "sl1" {
+		t.Fatalf("algorithm version = %q, want sl1", got)
+	}
+	const total = 400
+	if len(vf.LaunchID) != total {
+		t.Fatalf("got %d random vectors, want %d", len(vf.LaunchID), total)
+	}
+	missing := []string{
+		`"t":"http"`, `"t":"sse"`, `"t":"ws"`, `"url_unparsed":true`, `"cwd":`, `"cmd_dir":`, `"bin":`, `"launcher_args":`,
+		`"cmd":"npx"`, `"cmd":"pnpm-dlx"`, `"cmd":"yarn-dlx"`, `"cmd":"bunx"`, `"cmd":"uvx"`, `"cmd":"pipx-run"`, `"cmd":"dnx"`,
+		`"cmd":"docker-run"`, `"cmd":"podman-run"`, `<redacted>`, `<home>`, `<workspace>`, "pinned true", "pinned false", "pinned null",
+	}
+	for _, v := range vf.LaunchID {
+		e, c := v.entry()
+		got, err := LaunchID(e, c)
+		if err != nil {
+			t.Errorf("%s: LaunchID: %v", v.ID, err)
+			continue
+		}
+		for _, m := range vectorMismatches(got, v) {
+			t.Errorf("%s: %s", v.ID, m)
+		}
+		seen := v.Canonical + " pinned " + pinnedString(v.Pinned)
+		missing = slices.DeleteFunc(missing, func(m string) bool { return strings.Contains(seen, m) })
+	}
+	if len(missing) != 0 {
+		t.Errorf("no random vector has %q", missing)
 	}
 }
 

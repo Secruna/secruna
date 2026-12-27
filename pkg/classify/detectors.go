@@ -44,8 +44,8 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 		switch {
 		case len(methods) == 0: // GET, or no method: the class of the entry
 		case slices.ContainsFunc(azOption(args, "--resource"), func(r string) bool {
-			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments") ||
-				strings.HasPrefix(r, "@") || strings.ContainsAny(r, "$`") // read from a file or filled in at run time: it may be one of them
+			// A value az reads from a file (@file) or the shell fills in may be threads.
+			return strings.EqualFold(r, "threads") || strings.EqualFold(r, "comments") || strings.ContainsAny(r, "$`@")
 		}):
 			set(ClassOutbound)
 		case rank(m.Class) < rank(ClassPublish) && slices.ContainsFunc(methods, func(v string) bool { return !strings.ContainsAny(v, "$`") }):

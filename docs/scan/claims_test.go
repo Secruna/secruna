@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/rules"
 )
 
 // v02Claims are the claim markers of the Scan v0.2 texts, in text order. Adding or dropping a
@@ -161,6 +163,44 @@ func TestV02ReleaseNotes(t *testing.T) {
 	for _, want := range append(figures, "BenchmarkOrg300", "# Scan v0.2 performance: simulated organisation mode") {
 		if !strings.Contains(perf, want) {
 			t.Errorf("the performance evidence lacks %q", want)
+		}
+	}
+}
+
+// TestV02ReleaseNotesRuleCounts: the release notes state how many rules the binary runs and how
+// many rules of the release scan-0.2 it does not run, as the embedded catalogue has them.
+func TestV02ReleaseNotesRuleCounts(t *testing.T) {
+	var c rules.Catalogue
+	active, err := c.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := c.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := 0
+	for _, r := range all {
+		in, err := rules.InBuild(r.Release, rules.BuildRelease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !in && r.Release == "scan-0.2" {
+			later++
+		}
+	}
+	data, err := os.ReadFile("../release-notes/scan-v0.2.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(strings.Fields(string(data)), " ")
+	for _, want := range []string{
+		fmt.Sprintf("The binary runs the %d rules of the catalogue release `%s`", len(active), rules.BuildRelease),
+		fmt.Sprintf("The %d rules of the release `scan-0.2`", later),
+		fmt.Sprintf("the %d rules of `scan-0.2` are not active", later),
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("the release notes lack %q", want)
 		}
 	}
 }

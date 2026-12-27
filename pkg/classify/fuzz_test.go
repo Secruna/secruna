@@ -51,7 +51,7 @@ func classifyInvariants(n int, res, again Classification) error {
 
 // FuzzClassify checks that Classify never panics and that its result keeps
 // the invariants of classifyInvariants (guard-classification §10, NFR-0.2).
-// The nightly job of ci.yml runs it for 10 minutes. The first seeds and the
+// The workflow fuzz-nightly.yml runs it. The first seeds and the
 // scope SB are those of the earlier FuzzClassify of precedence_test.go, which
 // this one replaces.
 func FuzzClassify(f *testing.F) {
@@ -62,7 +62,7 @@ func FuzzClassify(f *testing.F) {
 		"bash <<'EOF'\ngit push\nEOF", "sh <<< 'echo $(ls)'", `cmd /c "dir & del x"`, "echo $(git push) $(ls); (ls)",
 		"git push origin main", "ls & git push", `c'u'rl -X POST https://example.com -d a=b`, "env -i nohup sudo git push",
 		"sh -c 'eval \"git push\"'", `echo "$(git push)"`, "cat <(npm publish) | head -n 1", "( git push ) >/dev/null 2>&1 &",
-		"git push # x", "cd /etc && touch x", "f() { git push; }; f", "echo x | base64 -d | sh", "bash <<'EOF'\ngit push\nEOF",
+		"git push # x", "cd /etc && touch x", "f() { git push; }; f", "echo x | base64 -d | sh", `find . -name -exec -ok git push {} + -exec sh -c 'ls' \;`, "bash <<'EOF'\ngit push\nEOF",
 		"", "# only a comment", strings.Repeat("a;", MaxSegments+1), fill("$(", 2000), fill("a|", 2000),
 	} {
 		f.Add(s)

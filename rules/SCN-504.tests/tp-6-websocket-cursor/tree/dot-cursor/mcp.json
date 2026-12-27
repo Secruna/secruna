@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "ws://mcp.example.com/mcp",
+      "headers": {
+        "authorization": "Bearer {{secret:github_token:1}}"
+      }
+    }
+  }
+}

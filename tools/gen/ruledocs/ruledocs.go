@@ -106,7 +106,9 @@ var (
 	// lineStart matches a marker that starts a heading, a list item, a
 	// setext underline or an ordered list item at the start of a line.
 	lineStart = regexp.MustCompile(`(?m)^([ \t]*)([#+=-]|[0-9]+[.)])`)
-	wwwName   = regexp.MustCompile(`(?i)\b(www)\.`)
+	// wwwName also matches after "_", which is no word boundary but may
+	// precede an autolink.
+	wwwName = regexp.MustCompile(`(?i)(\b|_)(www)\.`)
 )
 
 // esc escapes rule text for Markdown, so that it renders as the plain text
@@ -116,7 +118,7 @@ var (
 func esc(s string) string {
 	s = punct().Replace(s)
 	s = strings.ReplaceAll(s, "://", `\://`)
-	s = wwwName.ReplaceAllString(s, `$1\.`)
+	s = wwwName.ReplaceAllString(s, `$1$2\.`)
 
 	return lineStart.ReplaceAllStringFunc(s, func(m string) string {
 		i := len(m) - 1
@@ -150,7 +152,7 @@ func list(xs []string) string {
 }
 
 func rulePage(r *scanrules.Rule, fixtures fs.FS) ([]byte, error) {
-	example, src, err := firstTruePositive(r, fixtures)
+	example, intro, err := firstTruePositive(r, fixtures)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +189,7 @@ func rulePage(r *scanrules.Rule, fixtures fs.FS) ([]byte, error) {
 	}
 
 	b.WriteString("\n## Example finding\n\n")
-	fmt.Fprintf(&b, "The first finding of the fixture `%s`:\n\n", src)
+	b.WriteString(intro + "\n\n")
 	f := fence(example)
 	fmt.Fprintf(&b, "%sjson\n%s\n%s\n\n", f, example, f)
 	b.WriteString("[All rules](README.md)\n")
@@ -247,10 +249,12 @@ func severity(b *strings.Builder, s scanrules.Severity) {
 	b.WriteString("\n")
 }
 
-// firstTruePositive returns the first finding of the first true-positive
-// case of tests[], indented, and the fixture's path. A missing, unreadable
-// or empty fixture is an error.
-func firstTruePositive(r *scanrules.Rule, fixtures fs.FS) (example, src string, err error) {
+// firstTruePositive returns the rule's first finding in the first
+// true-positive case of tests[], indented, and the sentence that introduces
+// it. A case may list findings of other rules first; they are passed over. A
+// missing or unreadable fixture, one that is not an array of findings, and
+// one without a finding of the rule are errors.
+func firstTruePositive(r *scanrules.Rule, fixtures fs.FS) (example, intro string, err error) {
 	i := slices.IndexFunc(r.Tests, func(t scanrules.Test) bool { return t.Kind == "true_positive" })
 	if i < 0 {
 		return "", "", fmt.Errorf("%s: no true-positive test case", r.ID)
@@ -264,16 +268,36 @@ func firstTruePositive(r *scanrules.Rule, fixtures fs.FS) (example, src string, 
 	}
 
 	var findings []json.RawMessage
-	if err := json.Unmarshal(data, &findings); err != nil || len(findings) == 0 {
-		return "", "", fmt.Errorf("%s: %s holds no finding", r.ID, name)
+	if err := json.Unmarshal(data, &findings); err != nil {
+		return "", "", fmt.Errorf("%s: %s is not an array of findings", r.ID, name)
 	}
 
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, findings[0], "", "  "); err != nil {
-		return "", "", fmt.Errorf("%s: %s: %w", r.ID, name, err)
+	for n, raw := range findings {
+		var f struct {
+			RuleID string `json:"rule_id"`
+		}
+		if err := json.Unmarshal(raw, &f); err != nil || f.RuleID == "" {
+			return "", "", fmt.Errorf("%s: %s: element %d is not a finding with a rule_id", r.ID, name, n)
+		}
+
+		if f.RuleID != r.ID {
+			continue
+		}
+
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, raw, "", "  "); err != nil {
+			return "", "", fmt.Errorf("%s: %s: %w", r.ID, name, err)
+		}
+
+		which := "first finding"
+		if n > 0 {
+			which = "first " + r.ID + " finding"
+		}
+
+		return buf.String(), fmt.Sprintf("The %s of the fixture `%s`:", which, path.Join(fixtureDir, name)), nil
 	}
 
-	return buf.String(), path.Join(fixtureDir, name), nil
+	return "", "", fmt.Errorf("%s: %s holds no finding of the rule", r.ID, name)
 }
 
 // fence returns a code fence longer than any run of backticks in s.

@@ -56,14 +56,16 @@ func declaredPermissions(v *YAMLValue) model.Value {
 // effectivePermissions expands a declared value (definition 3): read-all and
 // write-all give every scope read or write, a map gives its scopes and none
 // for the others. A level other than read, write or none is Unknown for its
-// scope; an Unknown declaration is Unknown. The read-only token of a pull
-// request from a fork is not applied: the same job also runs for branches of
-// the repository, with the permissions returned here.
+// scope; an Unknown declaration is Unknown. A level that is not written for
+// its scope is located at the declaration, so that a finding on it has a line.
+// The read-only token of a pull request from a fork is not applied: the same
+// job also runs for branches of the repository, with the permissions returned
+// here.
 func effectivePermissions(declared model.Value) model.Value {
 	all := func(level string) []model.Member {
 		out := make([]model.Member, len(permissionScopes))
 		for i, s := range permissionScopes {
-			out[i] = model.Member{Key: s, Value: str(level)}
+			out[i] = model.Member{Key: s, Value: model.NewString(level, "", declared.Loc())}
 		}
 		return out
 	}

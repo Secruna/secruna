@@ -17,6 +17,6 @@ rebuild gate of `release.yml`.
 | `rebuild-negctl WANT=<file>` | linux/amd64 relinked with the host name, then `compare` | The comparison does not fail with exit 1 naming linux/amd64 |
 | `rebuild-local` | `snapshot SNAPSHOT_SKIP=docker`, `release-sums`, `reproduce` of that snapshot against its own list, `rebuild-negctl`: the rebuild job on one machine with the pinned GoReleaser and Docker | Any step fails, or `dist/release/metadata.json` has no version (exit 2) |
 | `reproduce VERSION=… CHECKSUMS=<file>` | clean `golang` container running `container.sh`, then `compare` | As `rebuild-compare`; Docker or the list is missing (exit 2) |
-| `workflows` | `reproduce workflow -file .github/workflows/release.yml` | rebuild does not run on `ubuntu-24.04-arm`, needs no build on `ubuntu-24.04`, runs no comparison or negative control; a job that signs or publishes does not need rebuild, runs on `always()`, or signs before `make rebuild-compare` |
+| `workflows` | `reproduce workflow -file .github/workflows/release.yml` | rebuild does not run on `ubuntu-24.04-arm`, needs no build on `ubuntu-24.04`, runs no comparison or negative control; a job that signs or publishes does not need rebuild, runs on `always()`, or signs before `make rebuild-compare`; a comparison whose failure would not stop the job, or whose `WANT` file is not printed from the `make release-sums` output of the other build, counts as absent |
 
 `checksums-unsigned.txt` has one line per target, sorted: `<sha256 in lower-case hex>  <os>/<arch>`.

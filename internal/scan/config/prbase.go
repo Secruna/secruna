@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -25,11 +26,14 @@ const (
 	prManifestPath = ".secruna-pr-base"
 	prRulesPath    = ".secruna/rules"
 	prMaxRules     = 200
+	prMaxEntries   = 1000000 // files and directories of one rules walk
+	prMaxSlashes   = 32      // in the path of a rule file
+	prDirBatch     = 256     // directory entries held at a time
 )
 
 // PRBase holds the validated base snapshot for ADR 0028 level 1 / §10.6.
-// A nil Config or Baseline means absent at base. Custom rules are compared
-// only until the Scan v0.2 custom-rule engine exists (§4.13).
+// A nil Config or Baseline means absent at base; RuleFiles
+// returns the custom rules (§4.13).
 type PRBase struct {
 	Config, Baseline []byte
 	files            map[string][]byte
@@ -105,7 +109,7 @@ func LoadPRBase(ctx context.Context, dir string) (*PRBase, error) {
 			return nil, invalid("pr-base inventory lacks the selected baseline entry")
 		}
 	}
-	names, err := prRuleFiles(ctx, root)
+	names, err := prRuleFiles(ctx, root, prMaxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +147,7 @@ func (b *PRBase) Changed(ctx context.Context, head string) ([]string, error) {
 		return nil, invalid("pr-base head directory cannot be opened")
 	}
 	defer func() { _ = root.Close() }()
-	names, err := prRuleFiles(ctx, root)
+	names, err := prRuleFiles(ctx, root, prMaxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -201,15 +205,11 @@ func prRead(ctx context.Context, root *os.Root, name string) ([]byte, error) {
 	if !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, invalid("pr-base file is nonregular or oversized")
 	}
-	f, err := root.Open(name)
+	f, err := prOpen(root, name, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err = f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, invalid("pr-base file is not regular")
-	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(data)) > limit {
 		return nil, invalid("pr-base file cannot be read within its limit")
@@ -220,34 +220,86 @@ func prRead(ctx context.Context, root *os.Root, name string) ([]byte, error) {
 	return data, nil
 }
 
-func prRuleFiles(ctx context.Context, root *os.Root) ([]string, error) {
-	var names []string
-	visited := 0
-	err := fs.WalkDir(root.FS(), prRulesPath, func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if name == prRulesPath && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return invalid("pr-base rules directory cannot be enumerated")
-		}
+// prOpen opens a regular file, or a directory when dir is set. It does not
+// block, and it checks the type of what it opened: a FIFO or another file put
+// in place after an earlier check cannot stall the scan or be read.
+func prOpen(root *os.Root, name string, dir bool) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || info.IsDir() != dir || (!dir && !info.Mode().IsRegular()) {
+		_ = f.Close()
+		return nil, invalid("pr-base file has the wrong type")
+	}
+	return f, nil
+}
+
+// prRuleFiles lists the rule files below prRulesPath, visiting at most
+// maxEntries files and directories. An absent directory has none.
+func prRuleFiles(ctx context.Context, root *os.Root, maxEntries int) ([]string, error) {
+	w := prWalk{root: root, left: maxEntries}
+	if err := w.dir(ctx, prRulesPath); err != nil {
+		return nil, err
+	}
+	// Reported last: which entry a directory lists first must not decide
+	// between this error and a limit.
+	if w.unsafe {
+		return nil, invalid("pr-base rules path is unsafe")
+	}
+	return w.names, nil
+}
+
+type prWalk struct {
+	root   *os.Root
+	left   int // entries that may still be visited
+	names  []string
+	unsafe bool
+}
+
+// dir reads the directory name in batches, so that a huge directory reaches
+// a limit before it is held in memory.
+func (w *prWalk) dir(ctx context.Context, name string) error {
+	f, err := prOpen(w.root, name, true)
+	if name == prRulesPath && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return invalid("pr-base rules directory cannot be enumerated")
+	}
+	defer func() { _ = f.Close() }()
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		visited++
-		if visited > 1000000 || strings.Count(name, "/") > 32 {
-			return invalid("pr-base rules walk limit reached")
+		entries, err := f.ReadDir(prDirBatch)
+		for _, d := range entries {
+			if err := w.entry(ctx, name+"/"+d.Name(), d.IsDir()); err != nil {
+				return err
+			}
 		}
-		if d.IsDir() {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
-		if !prRelative(name) || name == prRulesPath {
-			return invalid("pr-base rules path is unsafe")
+		if err != nil {
+			return invalid("pr-base rules directory cannot be enumerated")
 		}
-		names = append(names, name)
-		if len(names) > prMaxRules {
-			return invalid("pr-base rule file limit reached")
-		}
-		return nil
-	})
-	return names, err
+	}
+}
+
+func (w *prWalk) entry(ctx context.Context, name string, dir bool) error {
+	w.left--
+	if w.left < 0 || strings.Count(name, "/") > prMaxSlashes {
+		return invalid("pr-base rules walk limit reached")
+	}
+	if dir {
+		return w.dir(ctx, name)
+	}
+	if len(w.names) == prMaxRules {
+		return invalid("pr-base rules walk limit reached")
+	}
+	w.names = append(w.names, name)
+	w.unsafe = w.unsafe || !prRelative(name)
+	return nil
 }

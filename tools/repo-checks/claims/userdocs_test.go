@@ -78,6 +78,11 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		t.Fatalf("the check could not run: %s", stderr.String())
 	}
 
+	module, err := moduleOf("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// This backing runs both the real import graph and the read-only scan.
 	const noExecution = "test:tools/repo-checks/claims#TestScanNoExecution"
 	for _, backing := range []string{
@@ -86,7 +91,7 @@ func TestUserDocsClaimsAreListedWithBacking(t *testing.T) {
 		"test:internal/cli#TestScanE2E",
 		"test:internal/cli#TestScanE2EExecutableSentinels",
 	} {
-		if !backed("../../..", backing) || !required("../../..", defaultModule, nil, backing) {
+		if !backed("../../..", backing) || !required("../../..", module, nil, backing) {
 			t.Errorf("no-execution evidence must exist and be required: %s", backing)
 		}
 	}

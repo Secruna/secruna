@@ -131,8 +131,9 @@ func fixtureCorpus(t *testing.T) []rules.RunUnit {
 	var units []rules.RunUnit
 	for _, entry := range entries {
 		// windows-paths has no repository: it is a Windows drive that
-		// internal/cli scans through an injected operating system.
-		if !entry.IsDir() || entry.Name() == "windows-paths" {
+		// internal/cli scans through an injected operating system. A
+		// dot-directory is no fixture.
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == "windows-paths" {
 			continue
 		}
 		// realworld holds only its PENDING marker until its fixtures are

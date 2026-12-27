@@ -25,7 +25,7 @@ var circlePATMarkers = []string{"CIRCLE_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "PER
 // a shell or process name.
 func circleOwnName(name string) bool {
 	return (strings.HasPrefix(name, "CIRCLE_") && name != "CIRCLE_TOKEN") || name == "CI" || name == "BASH_ENV" ||
-		slices.Contains(bitbucketModelKeys, name) || slices.Contains(shellNames, name)
+		slices.Contains(ciModelKeys, name) || slices.Contains(shellNames, name)
 }
 
 // circleContexts returns the contexts of the job's workflow entry and how

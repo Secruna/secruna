@@ -2,7 +2,7 @@
 # (settings of Codex, profile-aware through the profile field). Co-located tests: rules/SCN-301.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-301
-version: 1
+version: 2
 title: Codex runs without approvals and without a sandbox
 target: codex
 priority: must

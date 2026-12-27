@@ -33,8 +33,10 @@ func TestConformanceJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the Python reference: %v", err)
 	}
-	if !strings.Contains(string(ref), `"testdata" / "conformance" / "mcpid" / "vectors.json"`) {
-		t.Error("the Python reference does not check testdata/conformance/mcpid/vectors.json")
+	for _, file := range []string{"vectors.json", "random.json"} {
+		if !strings.Contains(string(ref), `"testdata" / "conformance" / "mcpid" / "`+file+`"`) {
+			t.Errorf("the Python reference does not check testdata/conformance/mcpid/%s", file)
+		}
 	}
 	// The Go step selects the vector test by name and go test passes when no test matches, so a
 	// rename must fail here (at compile time) and not leave a job that tests nothing.
@@ -123,10 +125,10 @@ func jobBlock(workflow, id string) string {
 }
 
 // TestNegativeControlOneByte is the test of the vector test: changing one byte of the
-// canonical form or of a hash of any launch_id or surface vector must be reported as a mismatch.
+// canonical form or of a hash of any launch_id, random or surface vector must be reported as a mismatch.
 func TestNegativeControlOneByte(t *testing.T) {
 	t.Parallel()
-	for _, v := range loadVectors(t).LaunchID {
+	for _, v := range slices.Concat(loadVectors(t).LaunchID, loadVectorFile(t, randomPath).LaunchID) {
 		e, c := v.entry()
 		got, err := LaunchID(e, c)
 		if err != nil {

@@ -46,8 +46,9 @@ type DataList struct {
 }
 
 // DataEntry is one entry of a data list. Source, when present, names the
-// vendor or research source of the entry ("catalogue" for an entry of the
-// rule catalogue that no integration reference confirms).
+// vendor or research source of the entry: https URLs separated by a space,
+// a document, or "catalogue" for an entry of the rule catalogue that no
+// vendor reference confirms.
 type DataEntry struct {
 	Value  string  `yaml:"value"`
 	Note   *string `yaml:"note"`
@@ -68,7 +69,7 @@ func (l *DataList) Values() []string {
 // its first MaxMatchInput bytes. A cut string that does not match is U.
 func (l *DataList) test(s string) verdict {
 	if l.Kind == ListLiterals {
-		return is(slices.Contains(l.Values(), s))
+		return is(slices.ContainsFunc(l.Entries, func(e DataEntry) bool { return e.Value == s }))
 	}
 	s, cut := capped(s)
 	switch {

@@ -79,6 +79,7 @@ func TestLoginLabelKeepsHostNameOutOfRequests(t *testing.T) {
 		// test replaces only the transport and the clocks.
 		login: func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
 			cfg.Transport = sendTo(control)
+			cfg.SystemFile = filepath.Join(t.TempDir(), "control.yaml") // never the pin of the host that runs the test
 			cfg.Now = func() time.Time { return at }
 			cfg.Wait = func(context.Context, time.Duration) error { return nil }
 			return controlclient.Login(ctx, cfg)

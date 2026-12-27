@@ -46,12 +46,13 @@
 # The job bench-org-300 (scan-engine.md §11.3, NFR-2.1) runs BenchmarkOrg300 once: organisation mode scans
 # the 300 repositories of the GitHub API simulator (internal/scan/github/ghsim: 150 ms latency per request, a
 # primary limit of 5,000 requests per hour, two injected secondary-limit answers; no real GitHub and no real
-# waiting, the clock is the simulator's). It fails when the simulated total time is above 15 minutes, when a
-# request was sent while x-ratelimit-remaining was 0, when a repository was not scanned, or when the
-# benchmark printed no result line (a name that matches nothing passes otherwise). The time of the scan
-# stages is not in the simulated total: the benchmark runs a stand-in for them. Its negative controls
-# (TestOrg300...) run the same gate on 30 repositories: a 15 s latency must fail the budget, a primary limit
-# of 25 must be waited out, and answers that hide the remaining count must be reported as requests at 0.
+# waiting, the clock is the simulator's). It fails when the simulated total time plus the real time of the
+# client and of the scan stages (the engine's, with every built-in rule) is above 15 minutes, when a request
+# was sent while x-ratelimit-remaining was 0, when the primary limit was used up, when a repository was not
+# scanned, or when the benchmark printed no result line (a name that matches nothing passes otherwise). Its
+# negative controls (TestOrg300...) run the same gate on 30 repositories: a 15 s latency must fail the budget,
+# real time must count towards it, a primary limit of 25 must be waited out, and answers that hide the
+# remaining count must be reported as requests at 0.
 #
 # STATUS: GitHub Actions are disabled for this repository; this workflow has never run on a hosted runner.
 name: bench
@@ -196,6 +197,7 @@ jobs:
           set -euo pipefail
           tools/go test -count=1 ./internal/scan/github -run '^TestOrg300' -v 2>&1 | tee "$RUNNER_TEMP/org300-negctl.txt"
           grep -q -- '--- PASS: TestOrg300GateFailsAboveTheBudget ' "$RUNNER_TEMP/org300-negctl.txt"
+          grep -q -- '--- PASS: TestOrg300GateCountsRealTime ' "$RUNNER_TEMP/org300-negctl.txt"
           grep -q -- '--- PASS: TestOrg300WaitsAtZeroRemaining ' "$RUNNER_TEMP/org300-negctl.txt"
           grep -q -- '--- PASS: TestOrg300GateCatchesARequestAtZeroRemaining ' "$RUNNER_TEMP/org300-negctl.txt"
           grep -q -- '--- PASS: TestOrg300GateFailsClosed ' "$RUNNER_TEMP/org300-negctl.txt"

@@ -34,7 +34,7 @@ func applyLink(ctx context.Context, split rawIndex, format ObjectFormat, shared 
 		return nil, errLink
 	}
 	hash, rest := split.link[:hashLen], split.link[hashLen:]
-	if !slices.ContainsFunc(hash, func(b byte) bool { return b != 0 }) {
+	if allZero(hash) {
 		return split.entries, nil
 	}
 	if shared == nil {

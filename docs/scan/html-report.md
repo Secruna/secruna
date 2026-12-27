@@ -9,7 +9,10 @@ secruna report --format html scan.json -o report.html
 
 Without `-o`, `secruna report --format html` writes the page to standard output. Both commands exit with the code
 of the scan: `secruna scan` by its findings as usual, `secruna report` with the `run.exit_code` recorded in the
-result. An unreadable or invalid result, and an upload projection, are refused with exit 2.
+result. An unreadable or invalid result, and an upload projection, are refused with exit 2. Exit 3 means that the
+page was not rendered or not written; one cause is text that looks like a secret and that the last secret scan
+before writing cannot see, because the page spells `+` and quotes as character references. `secruna scan` then
+writes none of its outputs; run it without `html`.
 
 ## Sections
 
@@ -23,7 +26,7 @@ result. An unreadable or invalid result, and an upload projection, are refused w
    "no rule in this version" means this version of Scan has no rule for the category. "not assessed" is shown for
    every other case, including a result without coverage for the category.
 4. **Not assessed**: what a configuration scan cannot see, the scopes not scanned, the rules not assessed with
-   their reason, and the files that could not be read.
+   their reason, the categories for which the result has no known coverage, and the files that could not be read.
 5. **Limits of this assessment**.
 
 ## Self-contained

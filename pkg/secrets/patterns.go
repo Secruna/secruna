@@ -40,6 +40,13 @@ const (
 // keysMarker is replaced in Expr by the alternation of KeyHints.
 const keysMarker = "{{keys}}"
 
+// The expressions of the patterns with key hints. Both end in a greedy run of
+// one character class that holds no space or quote; assignmentTail relies on it.
+const (
+	passwordPairExpr = `(?i)(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*` + keysMarker + `["']?\s*(?::=|=>|=|:)\s*["']?(?P<s>[^\s"'` + "`" + `,;&|<>]{8,})`
+	highEntropyExpr  = `(?i)(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*` + keysMarker + `["']?(?:\s*(?::=|=>|=|:)\s*["']?|\s+)(?P<s>[A-Za-z0-9+/_=-]{32,})`
+)
+
 // Patterns returns the pattern table in table order. The order decides which
 // family names a merged span (§8.1 step 3).
 func Patterns() []Pattern {
@@ -71,12 +78,12 @@ func Patterns() []Pattern {
 		{ID: "jwt", Expr: `(?:^|[^A-Za-z0-9_-])(?P<s>eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*)`, Post: []string{"jwt_header_json"}},
 		{
 			ID: "basic_auth_url", Expr: `(?i)\b[a-z][a-z0-9+.-]*://[^\s:/?#@]{1,256}:(?P<s>[^\s/?#@]{1,256})@`,
-			MinLen: 1, Post: []string{"not_reference"},
+			MinLen: 1, Post: []string{"after_marker", "not_reference"},
 		},
 		{ID: "bearer_literal", Expr: `(?i)\bbearer\s+(?P<s>[A-Za-z0-9._~+/-]{20,}=*)`, MinLen: 20, Post: []string{"not_reference"}},
 		{
 			ID:     "password_pair",
-			Expr:   `(?i)(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*` + keysMarker + `["']?\s*(?::=|=>|=|:)\s*["']?(?P<s>[^\s"'` + "`" + `,;&|<>]{8,})`,
+			Expr:   passwordPairExpr,
 			MinLen: 8,
 			// api key and access key also with a space ("api key = …").
 			KeyHints: []string{"password", "passwd", "secret", "token", "api[_ -]?key", "access[_ -]?key", "private[_-]?key"},
@@ -84,7 +91,7 @@ func Patterns() []Pattern {
 		},
 		{
 			ID:       "high_entropy",
-			Expr:     `(?i)(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*` + keysMarker + `["']?(?:\s*(?::=|=>|=|:)\s*["']?|\s+)(?P<s>[A-Za-z0-9+/_=-]{32,})`,
+			Expr:     highEntropyExpr,
 			MinLen:   32,
 			KeyHints: []string{"password", "passwd", "secret", "token", "key", "credentials?", "auth", "signature", "hmac", "salt"},
 			Post:     []string{"not_reference", "not_plain_identifier", "not_uuid", "hex_digest_needs_assignment", "entropy_min:3.0"},
@@ -93,7 +100,7 @@ func Patterns() []Pattern {
 			ID: "high_entropy_unkeyed", Profile: ProfileRedact,
 			Expr:   `(?:^|[^A-Za-z0-9+/_=-])(?P<s>[A-Za-z0-9+/_-]{32,}={0,2})(?:$|[^A-Za-z0-9+/_=-])`,
 			MinLen: 32,
-			Post:   []string{"not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
+			Post:   []string{"not_key_of_marker", "not_plain_identifier", "not_uuid", "not_hex_digest", "not_digest_position", "entropy_min:3.5"},
 		},
 	}
 }

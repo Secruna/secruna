@@ -172,7 +172,7 @@ func mcpCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string, er
 		return nil, fmt.Errorf("%w: MCP server limit", ErrInput)
 	}
 	registry := c.MCP[len(c.MCP)-1]
-	tools := []string{}
+	tools, matched := []string{}, map[string]bool{}
 	for _, s := range o.Servers {
 		id, err := mcpid.LaunchID(s.Entry, s.Context)
 		if err != nil {
@@ -183,6 +183,7 @@ func mcpCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string, er
 			if reg.Identity == "" || reg.Identity != id.ID {
 				continue
 			}
+			matched[name] = true
 			weaker := false
 			for key, v := range reg.Values {
 				weaker = weaker || strings.HasPrefix(key, "tools.") && v.Then.Decision != policy.DecisionBlocked
@@ -198,6 +199,22 @@ func mcpCursor(p *CursorPlan, c *policy.Compiled, o CursorOptions) ([]string, er
 				}
 				tools = append(tools, "Mcp("+s.Name+":"+glob+")")
 			}
+		}
+	}
+	// A block without a native entry is named, never dropped silently (B.6.1 steps 3 and 5).
+	for _, name := range slices.Sorted(maps.Keys(registry)) {
+		reg, toolBlocked := registry[name], false
+		for key, v := range reg.Values {
+			toolBlocked = toolBlocked || strings.HasPrefix(key, "tools.") && v.Then.Decision == policy.DecisionBlocked
+		}
+		if reg.Values["default"].Then.Decision == policy.DecisionBlocked {
+			p.note("cursor-cli", "registry."+name, "a blocked MCP server has no Cursor CLI native form; the hook alone enforces it")
+		}
+		switch {
+		case toolBlocked && reg.Identity == "":
+			p.note("cursor-cli", "registry."+name, "server "+name+" has no identity; native tool deny not written")
+		case toolBlocked && !matched[name]:
+			p.note("cursor-cli", "registry."+name, "server "+name+" matches no Cursor MCP server known to the compiler; native tool deny not written")
 		}
 	}
 	return tools, nil

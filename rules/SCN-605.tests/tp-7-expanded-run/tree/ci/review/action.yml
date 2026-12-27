@@ -1,0 +1,8 @@
+name: review
+runs:
+  using: composite
+  steps:
+    - run: codex exec review
+      shell: bash
+    - run: claude -p review --dangerously-skip-permissions
+      shell: bash

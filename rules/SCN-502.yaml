@@ -43,7 +43,9 @@ tests:
   - { case: tp-4-docker-latest, kind: true_positive, description: "docker latest" }
   - { case: tp-5-user, kind: true_positive, description: "user scope and long yes flag" }
   - { case: tp-6-server-yes, kind: true_positive, description: "a -y of the server is not auto yes" }
+  - { case: tp-7-project-long-yes, kind: true_positive, description: "long yes flag in project scope" }
   - { case: tn-1-npx-version, kind: true_negative, description: "npx version" }
   - { case: tn-2-uvx-version, kind: true_negative, description: "uvx version" }
   - { case: tn-3-digest, kind: true_negative, description: "image digest" }
   - { case: tn-4-local, kind: true_negative, description: "local server" }
+  - { case: tn-5-malformed-args, kind: true_negative, description: "malformed arguments are not assessed" }

@@ -20,11 +20,17 @@ type output struct {
 	stdout              io.Writer
 	stderr              io.Writer
 	exit                func(code int)
-	exited              atomic.Bool      // set by the one call of exit
-	maintenanceDeadline <-chan time.Time // injected by tests; production uses a six millisecond timer
-	recordDeadline      <-chan time.Time // injected by tests; production uses failureRecordBudget
-	failures            *failures        // what the failure rule may trust; nil fails closed
+	exited              atomic.Bool         // set by the one call of exit
+	maintenanceDeadline <-chan time.Time    // injected by tests; production uses a six millisecond timer
+	recordDeadline      <-chan time.Time    // injected by tests; production uses failureRecordBudget
+	graceDeadline       <-chan time.Time    // injected by tests; production uses maintenanceGrace
+	failures            *failures           // what the failure rule may trust; nil fails closed
+	flushed             atomic.Pointer[int] // the exit code of the answer, once its bytes were flushed
 }
+
+// maintenanceGrace is what the watchdog leaves to background work that is still running at the
+// process deadline: more than the lock hold and the fsync of one append (§8.5).
+const maintenanceGrace = 50 * time.Millisecond
 
 // deliver writes the answer and exits with its code, unless an answer was
 // delivered before. It reports whether this call was the one that answered. The
@@ -76,9 +82,9 @@ func (o *output) deliverLocked(a answer) bool {
 			}
 		}
 	}
-	if a.timings != nil {
-		a.timings.mark(11)
-	}
+	flushed := code
+	o.flushed.Store(&flushed)
+	a.timings.mark(11)
 	if code != exitFailClosed && record != nil {
 		deadline := o.recordDeadline
 		if deadline == nil {
@@ -184,11 +190,28 @@ func (o *output) exitOnce(code int) {
 // (a client that does not drain the pipe blocks the write): the watchdog then
 // ends the process with the fail-closed code without writing, because exit
 // code 2 blocks on every client and needs no well-formed output (§4 rule 3).
+// When that answer is already flushed, only background work is left: it gets a
+// short grace to end the write it is in, and the process ends with the code of
+// the answer. A write that stalls longer is cut; the event log repairs a torn
+// line and a chain head that is behind on the next append (§8.6).
 func (o *output) watchdog(deadline <-chan time.Time) {
 	<-deadline
 
 	if !o.mu.TryLock() {
-		o.exitOnce(exitFailClosed)
+		code := o.flushed.Load()
+		if code == nil {
+			o.exitOnce(exitFailClosed)
+
+			return
+		}
+		grace := o.graceDeadline
+		if grace == nil {
+			timer := time.NewTimer(maintenanceGrace)
+			defer timer.Stop()
+			grace = timer.C
+		}
+		<-grace // the main goroutine ends the process itself when its work ends first
+		o.exitOnce(*code)
 
 		return
 	}

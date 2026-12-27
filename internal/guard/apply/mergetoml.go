@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 
 	"github.com/secruna/secruna/internal/guard/compile"
 )
@@ -40,7 +40,8 @@ type MergedTOML struct {
 // lines; keys of an existing table go into a block after its header line; new
 // tables go into one tail block. An existing key or table is never redefined:
 // a different value (or any existing [rules] prefix_rules or Whole table) is a
-// conflict, an equal or stricter allow-list is left alone. The file is parsed
+// conflict, as is a new table under an inline table, which TOML does not let a
+// header extend; an equal or stricter allow-list is left alone. The file is parsed
 // strictly before and after; a refused file returns ErrRefused and no data.
 // name labels the file in errors; the content is never echoed.
 func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.TOMLTable) (MergedTOML, error) {
@@ -60,7 +61,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	}
 	lines, ok := removeBlocks(strings.SplitAfter(string(body), "\n"))
 	if !ok {
-		return refuse("unbalanced Guard marker")
+		return refuse("unbalanced Guard marker, or one inside a value")
 	}
 	if n := len(lines); n > 0 && !strings.HasSuffix(lines[n-1], "\n") {
 		lines[n-1] += nl
@@ -69,7 +70,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	if err := toml.Unmarshal([]byte(strings.Join(lines, "")), &doc); err != nil {
 		return refuse("not valid TOML")
 	}
-	headers := tomlHeaders(lines)
+	headers, inline := tomlLayout(strings.Join(lines, ""))
 	var res MergedTOML
 	var wrote []tomlWrite
 	var head []string
@@ -78,7 +79,11 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	for _, t := range tables {
 		path := splitTOMLKey(t.Name)
 		existing, found := tomlLookup(doc, path)
-		if t.Name != "" && !found {
+		closed := false // below an inline table
+		for i := range path {
+			closed = closed || inline[tomlPathKey(path[:i])]
+		}
+		if t.Name != "" && !found && !closed {
 			tail = append(tail, append([]string{"[" + t.Name + "]"}, keyLines(t.Keys)...))
 			wrote = append(wrote, tomlWrite{path: path})
 			for _, k := range t.Keys {
@@ -87,7 +92,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 			continue
 		}
 		profiles := t.Name == "allowed_permission_profiles"
-		if t.Whole || (profiles && !permissionProfilesSubset(existing, t.Keys)) {
+		if t.Whole || closed || (profiles && !permissionProfilesSubset(existing, t.Keys)) {
 			res.Conflicts = append(res.Conflicts, TOMLConflict{t.Name, strings.Join(append([]string{"[" + t.Name + "]"}, keyLines(t.Keys)...), "\n") + "\n"})
 			continue
 		}
@@ -97,7 +102,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 			continue
 		}
 		table, isTable := existing.(map[string]any)
-		at, hasHeader := headers[strings.Join(path, ".")]
+		at, hasHeader := headers[tomlPathKey(path)]
 		for _, k := range t.Keys {
 			full := strings.TrimPrefix(t.Name+"."+k.Key, ".")
 			if have, ok := table[strings.Join(splitTOMLKey(k.Key), ".")]; ok {
@@ -156,8 +161,7 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	if err := toml.Unmarshal([]byte(result), &merged); err != nil {
 		return refuse("merged file is not valid TOML")
 	}
-	// Valid is not enough: a header-like line inside a multi-line string is
-	// not a header, and keys inserted after it would be string content.
+	// Valid is not enough: every key must also resolve at its own path.
 	for _, w := range wrote {
 		got, found := tomlLookup(merged, w.path)
 		_, isTable := got.(map[string]any)
@@ -174,8 +178,13 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 }
 
 // removeBlocks drops every Guard marker block, and the blank line before a
-// block that ends the file (the tail block's separator).
+// block that ends the file (the tail block's separator). It reports false for
+// a begin marker without an end and for a marker line inside a value, which is
+// not Guard's to remove.
 func removeBlocks(lines []string) ([]string, bool) {
+	if markerInValue(strings.Join(lines, "")) {
+		return nil, false
+	}
 	if n := len(lines); n > 0 && lines[n-1] == "" {
 		lines = lines[:n-1]
 	}
@@ -200,51 +209,77 @@ func removeBlocks(lines []string) ([]string, bool) {
 	return out, true
 }
 
-// tomlHeaders maps the dotted name of each [table] header to its line index.
-func tomlHeaders(lines []string) map[string]int {
-	headers := map[string]int{}
-	for i, l := range lines {
-		l = strings.TrimSpace(l)
-		if c := strings.Index(l, "#"); c >= 0 && !strings.Contains(l[:c], `"`) {
-			l = strings.TrimSpace(l[:c])
-		}
-		if !strings.HasPrefix(l, "[") || strings.HasPrefix(l, "[[") || !strings.HasSuffix(l, "]") {
+// markerInValue reports whether a line of a multi-line string or array has the
+// text of a Guard marker. Text after a syntax error is not examined.
+func markerInValue(doc string) bool {
+	var p unstable.Parser
+	p.Reset([]byte(strings.TrimPrefix(doc, bom)))
+	for p.NextExpression() {
+		e := p.Expression()
+		if e.Kind != unstable.KeyValue {
 			continue
 		}
-		key := strings.Join(splitTOMLKey(strings.TrimSpace(l[1:len(l)-1])), ".")
-		if _, seen := headers[key]; !seen {
-			headers[key] = i
+		for line := range strings.Lines(string(p.Raw(e.Raw))) {
+			if line = strings.TrimRight(line, "\r\n"); line == tomlBegin || line == tomlEnd {
+				return true
+			}
 		}
 	}
-	return headers
+	return false
 }
 
-// splitTOMLKey splits a dotted key into its segments; quoted segments are
-// unquoted. It handles the keys Guard writes and the usual header forms.
-func splitTOMLKey(key string) []string {
-	var segs []string
-	for key != "" {
-		key = strings.TrimSpace(key)
-		seg := key
-		if strings.HasPrefix(key, `"`) || strings.HasPrefix(key, "'") {
-			q := key[:1]
-			end := strings.Index(key[1:], q)
-			if end < 0 {
-				return append(segs, key)
+// tomlLayout returns the line index of each [table] header and the set of
+// paths that hold an inline table, both by tomlPathKey. doc is valid TOML.
+func tomlLayout(doc string) (headers map[string]int, inline map[string]bool) {
+	headers, inline = map[string]int{}, map[string]bool{}
+	var p unstable.Parser
+	p.Reset([]byte(doc))
+	var table []string
+	line, counted := 0, 0
+	for p.NextExpression() {
+		e := p.Expression()
+		if e.Kind == unstable.KeyValue {
+			if e.Value().Kind == unstable.InlineTable {
+				inline[tomlPathKey(slices.Concat(table, tomlKeyPath(e)))] = true
 			}
-			seg, key = key[:end+2], key[end+2:]
-			if u, err := strconv.Unquote(`"` + seg[1:len(seg)-1] + `"`); err == nil {
-				seg = u
-			}
-		} else if dot := strings.Index(key, "."); dot >= 0 {
-			seg, key = strings.TrimSpace(key[:dot]), key[dot:]
-		} else {
-			key = ""
+			continue
 		}
-		segs = append(segs, seg)
-		key = strings.TrimPrefix(strings.TrimSpace(key), ".")
+		table = tomlKeyPath(e)
+		if e.Kind == unstable.Table {
+			at := int(e.Child().Raw.Offset)
+			line += strings.Count(doc[counted:at], "\n")
+			counted = at
+			headers[tomlPathKey(table)] = line
+		}
+	}
+	return headers, inline
+}
+
+// tomlPathKey is a map key for a path; unlike the dotted form it keeps a dot
+// inside a quoted segment apart from a separator.
+func tomlPathKey(path []string) string { return fmt.Sprintf("%q", path) }
+
+// tomlKeyPath returns the unquoted key segments of a header or key-value pair.
+func tomlKeyPath(n *unstable.Node) []string {
+	var segs []string
+	for it := n.Key(); it.Next(); {
+		segs = append(segs, string(it.Node().Data))
 	}
 	return segs
+}
+
+// splitTOMLKey splits a dotted key Guard writes into its unquoted segments; ""
+// has none. Text that is not a key is returned whole.
+func splitTOMLKey(key string) []string {
+	if key == "" {
+		return nil
+	}
+	var p unstable.Parser
+	p.Reset([]byte("[" + key + "]"))
+	if !p.NextExpression() {
+		return []string{key}
+	}
+	return tomlKeyPath(p.Expression())
 }
 
 func tomlLookup(doc map[string]any, path []string) (any, bool) {

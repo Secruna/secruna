@@ -186,7 +186,13 @@ func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(idx.Entries, func(e cacheEntry) bool { return e.InputsDigest == in.digest && e.matchesHeld(idx.Held) }) {
+		if slices.ContainsFunc(idx.Entries, func(e cacheEntry) bool {
+			if e.InputsDigest != in.digest || !e.matchesHeld(idx.Held) {
+				return false
+			}
+			compiled, err := c.loadPolicy(ctx, e) // an unreadable entry, or one for another protected set, is a miss in Lookup
+			return err == nil && c.guardCurrent(compiled)
+		}) {
 			continue
 		}
 		in.held = held

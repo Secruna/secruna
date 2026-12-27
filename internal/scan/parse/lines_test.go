@@ -182,6 +182,35 @@ func TestLinesOwnBudget(t *testing.T) {
 	}
 }
 
+// countdownContext ends after its error was read a number of times, so that a
+// test places the end of the budget without reading the clock.
+type countdownContext struct {
+	context.Context
+	left int
+}
+
+func (c *countdownContext) Err() error {
+	if c.left == 0 {
+		return context.DeadlineExceeded
+	}
+	c.left--
+	return nil
+}
+
+// TestLinesBudgetInContinuation: a budget that ends inside one long chain of
+// continuation lines gives parse_timeout and no lines.
+func TestLinesBudgetInContinuation(t *testing.T) {
+	t.Parallel()
+	in := Input{Path: "a.ps1", Data: []byte(strings.Repeat("x`\n", 4*budgetCheckBytes) + "end\n")}
+	// The first two reads are before the file and before its first line.
+	doc, diags := linesWithin(context.Background(), in, func(p context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return &countdownContext{Context: p, left: 2}, func() {}
+	})
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+		t.Errorf("doc %v diags %+v, want no lines and parse_timeout", doc != nil, diags)
+	}
+}
+
 // TestLinesFile: the files the lines parser serves (scan-engine §3.1).
 func TestLinesFile(t *testing.T) {
 	t.Parallel()

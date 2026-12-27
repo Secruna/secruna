@@ -77,12 +77,13 @@ func TestAcceptance(t *testing.T) {
 			files = emitPolicies(t, fx, res)
 		}
 		problems, lines := criterion3(t, bin, files)
-		record(t, "criterion-3", problems, lines, "")
+		p, l := criterion3Hook(t, bin, files[0]) // the policy of publishRepo
+		record(t, "criterion-3", append(problems, p...), append(lines, l...), "")
 	})
 
 	t.Run("criterion-4", func(t *testing.T) {
 		fx := multiRepoFixture(t)
-		scanJSON, _ := scanFixture(t, bin, fx)
+		scanJSON, res := scanFixture(t, bin, fx)
 		data, err := os.ReadFile(scanJSON)
 		if err != nil {
 			t.Fatal(err)
@@ -95,6 +96,7 @@ func TestAcceptance(t *testing.T) {
 			}
 		}
 		problems, lines := criterion4(t, text, data, fx.secrets, why)
+		problems = append(problems, completeness(res.NotAssessed)...)
 		record(t, "criterion-4", problems, lines, why)
 	})
 
@@ -147,8 +149,10 @@ func criterion1Status() string {
 		}
 	}
 	state := "pending (the owner's organisation run has not written it yet)"
-	if _, err := os.Stat(path); err == nil { //nolint:gosec // G703: only whether the named evidence file exists
-		state = "present"
+	if info, err := os.Stat(path); err == nil { //nolint:gosec // G703: only whether the named evidence file exists
+		if state = "present"; !info.Mode().IsRegular() || info.Size() == 0 {
+			state = "pending (not a file with content)"
+		}
 	}
 	return fmt.Sprintf("criterion 1: evidence [%s](%s): %s; simulated comparison: `%s`", file, link, state, criterion1Simulated)
 }

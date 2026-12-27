@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,6 +28,7 @@ func TestPrivateSignPrerequisites(t *testing.T) {
 		{"cosign", "bin/cosign is absent"},
 		{"version", "bin/cosign is not v3.1.4"},
 		{"checksums", "no checksums.txt"},
+		{"strace", "strace is not on PATH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out := runPrivateSignPrerequisite(t, script, tc.name)
@@ -106,7 +108,11 @@ func runPrivateSignPrerequisite(t *testing.T, script []byte, missing string) (in
 		write("bin/cosign", []byte("#!/bin/sh\n[ \"$*\" = version ] || exit 99\nprintf 'GitVersion: "+version+"\\n'\n"))
 	}
 	write("integrations/ci/test/private_sign_test.sh", script)
-	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "integrations/ci/test/private_sign_test.sh"), filepath.Join(root, "dist"))
+	args := []string{filepath.Join(root, "integrations/ci/test/private_sign_test.sh"), filepath.Join(root, "dist")}
+	if missing == "strace" {
+		args = slices.Insert(args, 1, "--trace")
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", args...)
 	cmd.Env = []string{"PATH=" + path, "TMPDIR=" + filepath.Join(root, "tmp"), "LC_ALL=C"}
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError

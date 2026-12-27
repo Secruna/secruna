@@ -10,7 +10,4 @@ Operating-system differences: terminal detection.
 | Imported by | all `internal/*` |
 | Design | Design notes (private): tech-stack §3.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
-| Status | **Prototype**: the "not an agent, interactive terminal" check of guard-runtime §12.5. Windows refuses (no process tree yet) |
-
-The first task that implements this package deletes `placeholder.go` and `placeholder_test.go`, keeps `doc.go`,
-and replaces the status row.
+| Status | **Prototype**: the "not an agent, interactive terminal" check and the typed code of guard-runtime §12.5 and §10.2. On Windows the process tree gives executable names only, not command lines |

@@ -63,7 +63,16 @@ func testConcurrency(t *testing.T, hold func(n int) []time.Duration, skip int) c
 			}
 			return hold(c.N), nil
 		},
-		Verify: verifyLog(home),
+		Verify: verifyInProcess(home),
+	}
+}
+
+// verifyInProcess is the check behind "guard log --verify" without a process; the end-to-end tests
+// run the command itself.
+func verifyInProcess(home string) func(context.Context) (string, int, error) {
+	return func(ctx context.Context) (string, int, error) {
+		rep, err := eventlog.Verify(ctx, home)
+		return rep.String(), rep.ExitCode(), err
 	}
 }
 
@@ -328,5 +337,70 @@ func TestConcurrencyFlagsOutOfRangeAreUsageErrors(t *testing.T) {
 		if code := concurrencyCmd(t.Context(), args, &stdout, &stderr); code != exitUsage {
 			t.Errorf("concurrency %q: exit %d, want %d", args, code, exitUsage)
 		}
+	}
+}
+
+// TestVerifyLogRunsTheCommand: the verdict of a run comes from "secruna guard log --verify" of the
+// binary under test: intact is exit 0, a broken chain exit 1 with its position, and a log or a
+// binary that cannot be read is an error, never a verdict.
+func TestVerifyLogRunsTheCommand(t *testing.T) {
+	t.Parallel()
+
+	bin, home := benchBinary(t), t.TempDir()
+	for n := range int64(3) {
+		if err := fakeAppend(t.Context(), home, testMidnight(), n+1, "bench.verify", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	line, code, err := verifyLog(bin, home)(t.Context())
+	if err != nil || code != 0 || !strings.HasPrefix(line, "chain intact · 3 records") || strings.Contains(line, "\n") {
+		t.Fatalf("intact log: %q exit %d, %v", line, code, err)
+	}
+
+	dropSecondLine(t, home)
+	line, code, err = verifyLog(bin, home)(t.Context())
+	if err != nil || code != 1 || !strings.HasPrefix(line, "chain broken at seq 2") {
+		t.Fatalf("log without its second record: %q exit %d, %v", line, code, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(home, "state", "chain-anchor.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if line, code, err = verifyLog(bin, home)(t.Context()); err == nil {
+		t.Fatalf("unreadable anchor: %q exit %d, want an error", line, code)
+	}
+
+	if line, code, err = verifyLog(filepath.Join(home, "absent"), home)(t.Context()); err == nil {
+		t.Fatalf("absent binary: %q exit %d, want an error", line, code)
+	}
+}
+
+// TestRepoRoot: the hook build finds the repository from a directory below it and refuses to guess
+// outside of it.
+func TestRepoRoot(t *testing.T) {
+	t.Parallel()
+
+	want, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".", "testdata", filepath.Join("..", "..")} {
+		if got, err := repoRoot(dir); err != nil || got != want {
+			t.Errorf("repoRoot(%s) = %q, %v; want %q", dir, got, err, want)
+		}
+	}
+	if got, err := repoRoot(t.TempDir()); err == nil {
+		t.Errorf("repoRoot outside the repository = %q, want an error", got)
+	}
+}
+
+// TestBuildHookTimesOut: a build that does not end within its limit is an error that says so.
+func TestBuildHookTimesOut(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+	if bin, err := buildHook(t.Context(), t.TempDir(), time.Nanosecond, &stderr); err == nil || !strings.Contains(err.Error(), "within 1ns") {
+		t.Fatalf("buildHook = %q, %v; want the time limit named", bin, err)
 	}
 }

@@ -237,7 +237,7 @@ func TestDoctorCommandCarriesStatus(t *testing.T) {
 		o.Emit = nil
 		return o
 	}
-	cmd := newGuardDoctorUsing(t.Context(), &stdout, &stderr, Build{}, &code, options)
+	cmd := newGuardDoctorUsing(t.Context(), &stdout, &stderr, Build{}, &code, options, deviceTimer)
 	cmd.SetArgs(nil)
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)

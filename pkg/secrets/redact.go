@@ -67,7 +67,82 @@ func (s *Set) RedactLimit(text string, form Form, limit int) string {
 // that Redact replaces.
 func (s *Set) redactMatches(text, keyName string) []Match {
 	t, err := s.table()
-	return collectAssignments(t, err, text, keyName, func(span) bool { return true })
+	ms := collectAssignments(t, err, text, keyName, func(span) bool { return true })
+	if err != nil || t == nil {
+		return ms
+	}
+	return t.afterDigestWords(text, ms)
+}
+
+// digestPositionFilter names the post-filter that exempts a run after a digest word.
+const digestPositionFilter = "not_digest_position"
+
+// afterDigestWords adds to ms the runs that not_digest_position left out because of a digest
+// word (sha256:, git@) that a span of ms replaces: in the redacted text the word is gone and
+// the run is no digest position, so one pass must replace it too. An added run may end in the
+// digest word of the next one.
+func (t *table) afterDigestWords(text string, ms []Match) []Match {
+	var out []Match
+	add := func(m Match) {
+		if n := len(out); n > 0 && m.Start < out[n-1].End {
+			out[n-1].End = max(out[n-1].End, m.End)
+			return
+		}
+		out = append(out, m)
+	}
+	for i := 0; i <= len(ms); i++ {
+		next := len(text) + 1 // start of the next span of ms
+		if i < len(ms) {
+			next = ms[i].Start
+		}
+		var run Match
+		ok := false
+		for len(out) > 0 {
+			if run, ok = t.runAfter(text, out[len(out)-1].End); !ok || run.Start >= next {
+				break
+			}
+			add(run)
+		}
+		if i == len(ms) {
+			break
+		}
+		add(ms[i])
+		if ok && run.Start < out[len(out)-1].End {
+			add(run) // ms[i] replaces only a part of the run
+		}
+	}
+	return out
+}
+
+// runAfter returns the run that follows the span ending at end, with at most the rest of a
+// digest word and its separator between them, when a pattern with the digest-position filter
+// accepts it without the text of the span. It reads no further than the end of the run.
+func (t *table) runAfter(text string, end int) (Match, bool) {
+	sep := end
+	for sep < len(text) && sep-end < len("sha256") && (isLetter(text[sep]) || isDigit(text[sep])) {
+		sep++
+	}
+	if sep == len(text) || !strings.ContainsRune(":=@", rune(text[sep])) {
+		return Match{}, false
+	}
+	stop := sep + 1
+	for stop < len(text) && (isLetter(text[stop]) || isDigit(text[stop]) || strings.IndexByte("+/_=-", text[stop]) >= 0) {
+		stop++
+	}
+	rest := text[end:min(stop+1, len(text))]
+	for _, p := range t.patterns {
+		if !slices.Contains(p.Post, digestPositionFilter) {
+			continue
+		}
+		loc := p.re.FindStringSubmatchIndex(rest)
+		if loc == nil || loc[2*p.group] < 0 {
+			continue
+		}
+		if s, e, ok := p.accept(rest, loc[2*p.group], loc[2*p.group+1]); ok {
+			return Match{Pattern: p.ID, Start: end + s, End: end + e}, true
+		}
+	}
+	return Match{}, false
 }
 
 // redact returns the redacted text and the byte ranges of its replacement
@@ -138,6 +213,24 @@ func (t *table) isDisplayToken(text string) bool {
 		return false
 	}
 	return slices.ContainsFunc(t.patterns, func(p compiledPattern) bool { return p.ID == name })
+}
+
+// maxMarker bounds the length of a redaction marker in either form, in bytes.
+const maxMarker = 200
+
+// isMarker reports whether text starts with a complete marker that Redact could have written
+// with t, in the log or the display form.
+func (t *table) isMarker(text string) bool {
+	const open = "[REDACTED:"
+	if !strings.HasPrefix(text, open) {
+		return false
+	}
+	end := strings.IndexByte(text[:min(len(text), maxMarker)], ']')
+	if end < 0 {
+		return false
+	}
+	return slices.ContainsFunc(t.patterns, func(p compiledPattern) bool { return p.ID == text[len(open):end] }) ||
+		t.isDisplayToken(text[:end+1]+"}")
 }
 
 // replacement returns the token that replaces value, a span of pattern, in

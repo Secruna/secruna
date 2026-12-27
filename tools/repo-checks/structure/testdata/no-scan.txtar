@@ -1,4 +1,5 @@
-No package under internal/scan: rule R5 would check nothing, which is not a pass.
+No package under internal/scan: rule R5 would check nothing, which is not a pass. Neither would SEC-19, which then
+finds no renderer file.
 -- internal/cli/cli.go --
 package cli; import _ "github.com/secruna/secruna/pkg/a"
 -- internal/scan/discover/discover.go --
@@ -9,3 +10,5 @@ package cli; import _ "github.com/secruna/secruna/pkg/a"
 -- internal/scan/github/github_test.go --
 -- internal/scan/github/ghsim/ghsim.go --
 -- internal/scan/introspect/introspect.go --
+-- internal/scan/report/render.go --
+-- internal/scan/report/safewriter.go --

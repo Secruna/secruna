@@ -1,0 +1,5 @@
+SEC-36 holds: startSync of the hook passes os.StartProcess on to start secruna sync; its tests may start anything.
+-- internal/guard/hook/run.go --
+package hook; import "os"; func startSync() { spawn(os.StartProcess) }; func spawn(any) {}
+-- internal/guard/hook/run_test.go --
+package hook; import ("os"; "testing"); func TestRun(*testing.T) { _ = os.StartProcess }

@@ -111,7 +111,7 @@ func readFile(name string) ([]byte, error) {
 	if fi, err := os.Stat(name); err != nil || fi.Size() > maxFixtureBytes {
 		return nil, cmp.Or(err, errors.New("larger than 1 MiB"))
 	}
-	return os.ReadFile(name) //nolint:gosec // G304: fixture paths under the rules directory.
+	return fs.ReadFile(os.DirFS(filepath.Dir(name)), filepath.Base(name))
 }
 
 // readCaseConfig reads the optional case.yaml of dir.
@@ -128,6 +128,10 @@ func readCaseConfig(dir string) (caseConfig, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return cfg, fmt.Errorf("case.yaml: %w", err)
+	}
+	// Decode reads one document; the keys of another would be ignored.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return cfg, errors.New("case.yaml: more than one YAML document")
 	}
 	switch {
 	case slices.ContainsFunc(cfg.Flags, func(f string) bool { return f != "detect_versions" && f != "mcp_introspect" }):

@@ -33,9 +33,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err := generate(ctx, *out, *seed); err != nil {
-		_, _ = fmt.Fprintln(stderr, "benchrepo: generation failed; destination must be new; partial output may remain")
+		_, _ = fmt.Fprintln(stderr, "benchrepo: generation failed; destination must be new and writable")
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, "bench-10k generated")
+	return reportDone(stdout, stderr)
+}
+
+// reportDone reports success; a caller that cannot read it gets exit code 1.
+func reportDone(stdout, stderr io.Writer) int {
+	if _, err := fmt.Fprintln(stdout, "bench-10k generated"); err != nil {
+		_, _ = fmt.Fprintln(stderr, "benchrepo: generated, but standard output failed")
+		return 1
+	}
 	return 0
 }

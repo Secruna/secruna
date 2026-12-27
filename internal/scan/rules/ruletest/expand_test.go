@@ -153,6 +153,39 @@ func TestExpand(t *testing.T) {
 	}
 }
 
+// TestCheckDetected: a value that pkg/secrets does not detect as the pattern
+// of its template is refused, because a true_negative case with it would pass
+// for the wrong reason. The error does not carry the value.
+func TestCheckDetected(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(Templates(), func(tp Template) bool { return tp.Name == "password_pair" })
+	if i < 0 {
+		t.Fatal("no template password_pair")
+	}
+	tp := Templates()[i]
+	good, err := Synthetic(tp.Name, "s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDetected(tp, good); err != nil {
+		t.Errorf("checkDetected of a synthetic value = %v, want nil", err)
+	}
+	// your_ and one-case words are a placeholder to pkg/secrets; the other is
+	// another pattern.
+	other, err := Synthetic("github_token", "s", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"your_" + strings.ToLower(good[5:]), other, ""} {
+		err := checkDetected(tp, v)
+		if err == nil {
+			t.Errorf("checkDetected accepted a value of %d characters that is no %s", len(v), tp.Pattern)
+		} else if v != "" && strings.Contains(err.Error(), v) {
+			t.Error("the error echoes the value")
+		}
+	}
+}
+
 func firstErr(errs ...error) error {
 	for _, err := range errs {
 		if err != nil {

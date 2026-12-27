@@ -17,16 +17,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/secruna/secruna/internal/scan/rules/ruletest"
+	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
 
-const maxLine = 1 << 20 // bytes of one guard log line the suite parses
+const (
+	maxLine    = 1 << 20                 // bytes of one guard log line the suite parses
+	markerSeed = "test/acceptance/guard" // of the token of criterion 7
+	pipeFill   = 256 << 10               // bytes that no pipe buffer holds: writing them needs a reader
+)
 
 // client is one client of the corpus and the registration its payloads go through.
 type client struct {
@@ -64,37 +67,12 @@ func newHome(t *testing.T, c client, mode string) *home {
 	user := filepath.Join(dir, "user")
 	h := &home{c: c, dir: dir, home: filepath.Join(user, ".secruna"), user: user, repo: filepath.Join(dir, "repo")}
 	applied := `{"schema":"secruna.applied/v1","installs":[{"client":"` + c.installs + `","scope":"user","mode":"` + mode + `","files":[]}]}`
-	writeFiles(t, map[string][]byte{
-		filepath.Join(h.home, "policy.yaml"):           baseline(t, mode),
+	guardtest.WriteFiles(t, map[string][]byte{
+		filepath.Join(h.home, "policy.yaml"):           guardtest.Baseline(t, "../../..", mode),
 		filepath.Join(h.home, "state", "applied.json"): []byte(applied),
 		filepath.Join(h.repo, ".git", "HEAD"):          []byte("ref: refs/heads/main\n"),
 	})
 	return h
-}
-
-func writeFiles(t *testing.T, files map[string][]byte) {
-	t.Helper()
-	for name, data := range files {
-		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// baseline is policies/baseline.yaml with the given top-level mode.
-func baseline(t *testing.T, mode string) []byte {
-	t.Helper()
-	raw, err := os.ReadFile("../../../policies/baseline.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(raw, []byte("\nmode: observe\n")) {
-		t.Fatal("policies/baseline.yaml no longer has the line mode: observe")
-	}
-	return bytes.Replace(raw, []byte("\nmode: observe\n"), []byte("\nmode: "+mode+"\n"), 1)
 }
 
 // session is the session switch of a hook run.
@@ -102,26 +80,25 @@ type session int
 
 const (
 	// interactive is a session that no signal of guard-runtime §5 marks unattended: the
-	// payloads carry permission_mode default and env removes the CI variables. The switch
-	// SECRUNA_TEST_SESSION is not used: with it the hook fails closed with an internal error.
-	interactive session = iota
-	unattended          // SECRUNA_UNATTENDED=1
+	// payloads carry permission_mode default and env removes the CI variables.
+	interactive       session = iota
+	unattended                // SECRUNA_UNATTENDED=1
+	forcedInteractive         // SECRUNA_TEST_SESSION=interactive, the switch of a testkeys build
+	forcedUnattended          // SECRUNA_TEST_SESSION=unattended
 )
 
 // env is the environment of every command: base without the CI or Guard variables of the
 // caller, HOME and SECRUNA_HOME of this run, the session switch and the injected fault ("" none).
 func (h *home) env(base []string, s session, fault string) []string {
-	ci := []string{
-		"CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "CIRCLECI",
-		"TEAMCITY_VERSION", "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID",
-	}
-	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(ci, name) || strings.HasPrefix(name, "SECRUNA_") || name == "HOME" || strings.HasPrefix(name, "XDG_")
-	})
-	env = append(env, "HOME="+h.user, "SECRUNA_HOME="+h.home)
-	if s == unattended {
+	env := guardtest.Env(base, h.user, h.home)
+	switch s {
+	case interactive:
+	case unattended:
 		env = append(env, "SECRUNA_UNATTENDED=1")
+	case forcedInteractive:
+		env = append(env, "SECRUNA_TEST_SESSION=interactive")
+	case forcedUnattended:
+		env = append(env, "SECRUNA_TEST_SESSION=unattended")
 	}
 	if fault != "" {
 		env = append(env, "SECRUNA_TEST_FAULT="+fault)
@@ -163,6 +140,33 @@ func (h *home) hook(t *testing.T, bin string, payload []byte, s session, fault s
 	t.Helper()
 	env := func(base []string) []string { return h.env(base, s, fault) }
 	return runCmd(t, h.repo, env, payload, bin, "guard", "hook", "--client", h.c.hookClient, "--event", "PreToolUse", "--home", h.home)
+}
+
+// killedHook starts the registration command of the client, writes payload and enough trailing
+// white space that the write returns only after the hook has read the payload, and kills the
+// hook before the end of its input: a hook process that dies without answering.
+func (h *home) killedHook(t *testing.T, bin string, payload []byte) result {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", h.c.hookClient, "--event", "PreToolUse", "--home", h.home)
+	cmd.Dir, cmd.Env = h.repo, h.env(cmd.Environ(), interactive, "")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_, werr := stdin.Write(append(bytes.Clone(payload), bytes.Repeat([]byte(" "), pipeFill)...))
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait() // the kill is the error
+	if werr != nil {
+		t.Fatalf("the hook ended before it read its input: %v", werr)
+	}
+	return result{exit: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
 // cli runs a secruna command of the CLI in an interactive session.
@@ -260,85 +264,12 @@ func fill(v any, r *strings.Replacer) any {
 	return v
 }
 
-// marker is the secret of the redaction checks: a synthetic GitHub token of the shared
-// fixture generator, so that no literal credential is in the source.
-func marker(t *testing.T) string {
-	t.Helper()
-	m, err := ruletest.Synthetic("github_token", "test/acceptance/guard", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
-// leaks returns, in path order, every file under root that contains the marker or any eight
-// characters of its random part, in any letter case (paths may be case-folded), and every
-// text of outputs (name: text) that does.
-func leaks(t *testing.T, m, root string, outputs map[string]string) []string {
-	t.Helper()
-	m = strings.ToLower(m)
-	needles := []string{m}
-	random := strings.TrimPrefix(m, "ghp_")
-	for i := 0; i+8 <= len(random); i++ {
-		needles = append(needles, random[i:i+8])
-	}
-	contains := func(b []byte) bool {
-		b = bytes.ToLower(b)
-		return slices.ContainsFunc(needles, func(n string) bool { return bytes.Contains(b, []byte(n)) })
-	}
-	var found []string
-	walk(t, root, func(path string, _ fs.DirEntry, data []byte) {
-		if contains(data) || contains([]byte(path)) {
-			found = append(found, "file "+filepath.Join(root, path))
-		}
-	})
-	names := make([]string, 0, len(outputs))
-	for name := range outputs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if contains([]byte(outputs[name])) {
-			found = append(found, "output of "+name)
-		}
-	}
-	return found
-}
-
-// walk calls fn for every entry under root in lexical order, with the path relative to root
-// and, for a regular file, its content; it reads through os.Root, so a link cannot lead out.
-func walk(t *testing.T, root string, fn func(path string, d fs.DirEntry, data []byte)) {
-	t.Helper()
-	r, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = r.Close() }()
-	fsys := r.FS()
-	err = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		var data []byte
-		if d.Type().IsRegular() {
-			if data, err = fs.ReadFile(fsys, path); err != nil {
-				return err
-			}
-		}
-		fn(path, d, data)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 // snapshot is the content hash, size, mode and modification time of every file and directory
 // under root, keyed by path.
 func snapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	walk(t, root, func(path string, d fs.DirEntry, data []byte) {
+	guardtest.Walk(t, root, func(path string, d fs.DirEntry, data []byte) {
 		info, err := d.Info()
 		if err != nil {
 			t.Fatal(err)

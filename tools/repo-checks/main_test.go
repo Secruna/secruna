@@ -7,11 +7,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -402,10 +410,13 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 
 // The fetch step of the fork job, executed with a gh double that serves the
 // API answers after their --jq filter: it fails closed with exit code 2 when
-// a count is absent or not a number, when the file list is incomplete and when
-// a path is refused (control characters included), and otherwise adds every
-// file to the index, those a .gitignore of the change hides as well. Git runs
-// without system and global configuration in every step of the job.
+// a count is absent or not a number, when the file list is incomplete, when a
+// path is refused (control characters included), when an entry cannot be read
+// as a file (a submodule), when a file or the whole change is too large and
+// when git refuses a path. It otherwise adds every file to the index, those a
+// .gitignore of the change hides as well. Git runs without system and global
+// configuration in every step of the job, so a .gitattributes of the change
+// starts no filter program that the runner's configuration defines.
 func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -421,11 +432,44 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"removed\tb3\t" + encode("gone.md"),
 	}, "\n") + "\n"
 
+	const megabyte = 1 << 20
+
+	added := func(blob string, count int) string {
+		var list strings.Builder
+		for i := range count {
+			list.WriteString("added\t" + blob + "\t" + encode("big/"+strconv.Itoa(i)) + "\n")
+		}
+
+		return list.String()
+	}
+
+	// Per case: the blobs served besides b1 and b2, by size, and what the output must explain.
+	sizes := map[string]map[string]int{
+		"file too large":      {"over": 10*megabyte + 1},
+		"change too large":    {"full": 10 * megabyte},
+		"change at the limit": {"full": 10 * megabyte},
+	}
+	explains := map[string]string{
+		"submodule entry":  "object c0ffee",
+		"file too large":   "larger than 10 MB",
+		"change too large": "50 MB in total",
+		"path git refuses": "git cannot add",
+	}
+	indexed := map[string][]string{
+		"complete change":     {".gitignore", "docs/hidden.md"},
+		"change at the limit": {"big/0", "big/1", "big/2", "big/3", "big/4"},
+		"names a filter":      {".gitattributes", "docs/hidden.md"},
+	}
+
 	for name, tc := range map[string]struct {
 		pull, files string
 		want        int
 	}{
 		"complete change":       {"3\n1\ntitle\n", files, 0},
+		"submodule entry":       {"1\n1\ntitle\n", "added\tc0ffee\t" + encode("vendor/dep") + "\n", 2},
+		"file too large":        {"1\n1\ntitle\n", added("over", 1), 2},
+		"change too large":      {"6\n1\ntitle\n", added("full", 6), 2},
+		"change at the limit":   {"5\n1\ntitle\n", added("full", 5), 0},
 		"count is null":         {"null\n1\ntitle\n", files, 2},
 		"count is empty":        {"\n1\ntitle\n", files, 2},
 		"commits not a number":  {"3\nmany\ntitle\n", files, 2},
@@ -436,6 +480,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
 		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
+		"path git refuses":      {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.GIT/config") + "\n", 2},
+		"names a filter":        {"2\n1\ntitle\n", "added\tb4\t" + encode(".gitattributes") + "\nadded\tb2\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -443,10 +489,15 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			dir := t.TempDir()
 			for rel, content := range map[string]string{
 				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
-				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n",
+				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n", "api/blob-b4": "* filter=canary\n",
 				"bin/gh": namesGhDouble, "tmp/.keep": "",
+				".gitconfig": "[filter \"canary\"]\n\tclean = touch \\\"$HOME/filter-ran\\\" && cat\n",
 			} {
 				writeTestFile(t, filepath.Join(dir, rel), content)
+			}
+
+			for blob, size := range sizes[name] {
+				writeTestFile(t, filepath.Join(dir, "api", "blob-"+blob), strings.Repeat("a", size))
 			}
 
 			if err := os.Chmod(filepath.Join(dir, "bin", "gh"), 0o700); err != nil {
@@ -457,7 +508,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			cmd.Env = []string{
 				"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + dir,
 				"API=" + filepath.Join(dir, "api"), "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "REPO=o/r", "PR=7",
-				"GIT_CONFIG_NOSYSTEM=" + env["GIT_CONFIG_NOSYSTEM"], "GIT_CONFIG_GLOBAL=" + env["GIT_CONFIG_GLOBAL"],
+			}
+			for key, value := range env {
+				cmd.Env = append(cmd.Env, key+"="+value)
 			}
 
 			out, err := cmd.CombinedOutput()
@@ -466,11 +519,15 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			}
 
 			if tc.want != 0 {
-				if !strings.Contains(string(out), "failing closed") {
-					t.Errorf("output does not say it fails closed:\n%s", out)
+				if !strings.Contains(string(out), "failing closed") || !strings.Contains(string(out), explains[name]) {
+					t.Errorf("output does not say that it fails closed and why (%q):\n%s", explains[name], out)
 				}
 
 				return
+			}
+
+			if _, err := os.Stat(filepath.Join(dir, "filter-ran")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("git add started the filter program of the user configuration (stat: %v)", err)
 			}
 
 			list := exec.CommandContext(t.Context(), "git", "-C", filepath.Join(dir, "tmp", "change"), "ls-files")
@@ -481,8 +538,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 				t.Fatalf("git ls-files: %v", err)
 			}
 
-			if got := strings.Fields(string(listed)); !slices.Equal(got, []string{".gitignore", "docs/hidden.md"}) {
-				t.Errorf("files in the index = %q, want the two that are not removed", got)
+			if got := strings.Fields(string(listed)); !slices.Equal(got, indexed[name]) {
+				t.Errorf("files in the index = %q, want those that are not removed: %q", got, indexed[name])
 			}
 		})
 	}
@@ -731,6 +788,12 @@ func TestMakeCheckAndCIRunDependencyGates(t *testing.T) {
 		}
 	}
 
+	// DEPS_BASE comes from the environment: git must never read it as an option.
+	if _, lines := recipe(t, makefile, "deps"); strings.Count(strings.Join(lines, "\n"), `git show --end-of-options "$$base:`) != 2 ||
+		strings.Count(strings.Join(lines, "\n"), "git show") != 2 {
+		t.Errorf("target deps passes DEPS_BASE to git without --end-of-options:\n%s", strings.Join(lines, "\n"))
+	}
+
 	security, err := os.ReadFile("../../.github/workflows/security.yml")
 	if err != nil {
 		t.Fatalf("read security.yml: %v", err)
@@ -883,5 +946,336 @@ func TestDispatcherKnowsChangeGuardAndCoolingOff(t *testing.T) {
 		if code != kit.ExitCannotRun || !strings.HasPrefix(stderr.String(), check+": ") {
 			t.Errorf("run(%s) = %d, stderr %q; want 2 and the refusal of the check", check, code, stderr.String())
 		}
+	}
+}
+
+// parserPackages are the packages whose exported Parse and Decode functions
+// read input from outside the process (SEC-4). internal/scan/parse stands for
+// every package below it.
+func parserPackages(t *testing.T) []string {
+	t.Helper()
+
+	packages := []string{
+		"internal/guard/adapters/claudecode", "internal/guard/adapters/codex", "internal/guard/adapters/cursor",
+		"internal/scan/baseline", "internal/scan/config", "internal/scan/discover/gitindex", "internal/scan/feed",
+		"internal/scan/rules", "internal/scan/versions",
+		"pkg/action", "pkg/classify", "pkg/policy", "pkg/sign",
+	}
+
+	root := filepath.Join("..", "..")
+
+	err := filepath.WalkDir(filepath.Join(root, "internal", "scan", "parse"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+
+		if entry.Name() == "testdata" {
+			return filepath.SkipDir
+		}
+
+		name, err := filepath.Rel(root, path)
+		packages = append(packages, filepath.ToSlash(name))
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list the scan parsers: %v", err)
+	}
+
+	return packages
+}
+
+// notFromOutside names the exported Parse* functions of these packages that
+// read nothing from outside the process, and why.
+func notFromOutside() map[string]string {
+	return map[string]string{
+		"internal/scan/baseline ParseUnitMap":       "values of a command-line flag of the user",
+		"internal/scan/discover/gitindex ParseSpec": "test helper: the committed tree.git-index.yaml fixtures",
+		"pkg/classify ParseVectors":                 "test helper: the committed parse vectors",
+	}
+}
+
+// unfuzzed returns the exported top-level Parse* and Decode* functions that
+// the non-test files declare, and those of them that no Fuzz* function of the
+// test files reaches through the functions of the package. files maps a file
+// name to its source.
+func unfuzzed(t *testing.T, files map[string]string) (declared, missing []string) {
+	t.Helper()
+
+	uses := make(map[string][]string) // function, or "." and method, to the names its body uses
+	set := token.NewFileSet()
+
+	var queue []string
+
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		file, err := parser.ParseFile(set, name, files[name], parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+
+		test := strings.HasSuffix(name, "_test.go")
+		own := strings.TrimSuffix(file.Name.Name, "_test")
+
+		for _, decl := range file.Decls {
+			function, ok := decl.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+
+			key := function.Name.Name
+
+			switch {
+			case function.Recv != nil:
+				key = "." + key
+			case test && strings.HasPrefix(key, "Fuzz"):
+				queue = append(queue, key)
+			case !test && (strings.HasPrefix(key, "Parse") || strings.HasPrefix(key, "Decode")):
+				declared = append(declared, key)
+			}
+
+			uses[key] = append(uses[key], usedNames(function.Body, own)...)
+		}
+	}
+
+	reached := make(map[string]bool)
+
+	for ; len(queue) > 0; queue = queue[1:] {
+		if name := queue[0]; !reached[name] {
+			reached[name] = true
+			queue = append(queue, uses[name]...)
+		}
+	}
+
+	for _, name := range declared {
+		if !reached[name] {
+			missing = append(missing, name)
+		}
+	}
+
+	return declared, missing
+}
+
+// usedNames returns the names a body uses: a plain name, a name of the package
+// own, and "." with the name of a method. A name of another package
+// (time.Parse) becomes the last form and so reaches no function.
+func usedNames(body ast.Node, own string) []string {
+	var names []string
+
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.SelectorExpr:
+			if operand, ok := node.X.(*ast.Ident); ok && operand.Name == own {
+				names = append(names, node.Sel.Name)
+			} else {
+				names = append(names, "."+node.Sel.Name)
+				names = append(names, usedNames(node.X, own)...)
+			}
+
+			return false
+		case *ast.Ident:
+			names = append(names, node.Name)
+		}
+
+		return true
+	})
+
+	return names
+}
+
+// SEC-4: each exported Parse* or Decode* function of the named packages is run
+// by a native fuzz target of its package.
+func TestExportedParsersHaveFuzzTargets(t *testing.T) {
+	t.Parallel()
+
+	exempt := notFromOutside()
+	total := 0
+
+	for _, name := range parserPackages(t) {
+		dir := filepath.Join("..", "..", filepath.FromSlash(name))
+
+		sources, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read a named package: %v", err)
+		}
+
+		files := make(map[string]string)
+
+		for _, source := range sources {
+			if source.IsDir() || !strings.HasSuffix(source.Name(), ".go") {
+				continue
+			}
+
+			content, err := os.ReadFile(filepath.Join(dir, source.Name()))
+			if err != nil {
+				t.Fatalf("read a source file: %v", err)
+			}
+
+			files[source.Name()] = string(content)
+		}
+
+		declared, missing := unfuzzed(t, files)
+		total += len(declared)
+
+		for _, function := range missing {
+			key := name + " " + function
+			if _, ok := exempt[key]; !ok {
+				t.Errorf("%s: no Fuzz* function of the package runs %s", name, function)
+			}
+
+			delete(exempt, key)
+		}
+	}
+
+	for key := range exempt {
+		t.Errorf("notFromOutside names %s, which is gone or has a target: remove it", key)
+	}
+
+	// A list much shorter than today's means that the test no longer sees the parsers.
+	if total < 12 {
+		t.Errorf("%d exported Parse* and Decode* functions found, want at least 12", total)
+	}
+}
+
+// NEGATIVE CONTROL: a parser without a target, one that only a unit test
+// calls, and one whose name a target uses from another package are reported.
+func TestExportedParsersControl(t *testing.T) {
+	t.Parallel()
+
+	const source = "package acme\n\nfunc Parse(b []byte) error { return ParseInner(b) }\n" +
+		"func ParseInner([]byte) error { return nil }\nfunc DecodeEvent([]byte) error { return nil }\n"
+
+	all := []string{"Parse", "ParseInner", "DecodeEvent"}
+
+	for name, test := range map[string]struct {
+		tests string
+		want  []string
+	}{
+		"no test":          {"", all},
+		"unit test":        {"func TestParse(t *testing.T) { _ = acme.Parse(nil) }", all},
+		"other package":    {"func FuzzTime(f *testing.F) { time.Parse(``, ``) }", all},
+		"one target":       {"func FuzzParse(f *testing.F) { f.Fuzz(func(t *testing.T, b []byte) { _ = acme.Parse(b) }) }", all[2:]},
+		"through a helper": {"func FuzzAll(f *testing.F) { run(f) }\nfunc run(f *testing.F) { acme.Parse(nil); acme.DecodeEvent(nil) }", nil},
+	} {
+		declared, missing := unfuzzed(t, map[string]string{"acme.go": source, "acme_test.go": "package acme_test\n\n" + test.tests + "\n"})
+		if !slices.Equal(declared, all) || !slices.Equal(missing, test.want) {
+			t.Errorf("%s: declared %v, missing %v, want %v", name, declared, missing, test.want)
+		}
+	}
+}
+
+// SEC-5: the list of packages linked into the secruna binary of each release
+// operating system holds the RE2 engine of the standard library and none of
+// the known engines that backtrack: github.com/dlclark/regexp2 and the
+// bindings and ports of PCRE and Oniguruma.
+func TestNoBacktrackingRegexpIsLinked(t *testing.T) {
+	t.Parallel()
+
+	backtracking := regexp.MustCompile(`(?i)regexp2|pcre|onig|/rubex\b`)
+
+	for _, system := range []string{"darwin", "linux", "windows"} {
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "./cmd/secruna")
+		cmd.Dir = filepath.Join("..", "..")
+		cmd.Env = append(os.Environ(), "GOOS="+system, "CGO_ENABLED=0", "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOWORK=off")
+
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: go list -deps: %v", system, err)
+		}
+
+		linked := strings.Fields(string(out))
+		if !slices.Contains(linked, "regexp") || !slices.Contains(linked, "github.com/secruna/secruna/cmd/secruna") {
+			t.Errorf("%s: the list of %d linked packages is not that of the binary", system, len(linked))
+		}
+
+		if index := slices.IndexFunc(linked, backtracking.MatchString); index >= 0 {
+			t.Errorf("%s: the binary links the backtracking engine %s", system, linked[index])
+		}
+	}
+
+	// NEGATIVE CONTROL of the pattern.
+	for path, want := range map[string]bool{
+		"github.com/dlclark/regexp2/v2/syntax": true, "github.com/GRbit/go-pcre": true, "go.elara.ws/pcre": true,
+		"github.com/moovweb/rubex": true, "github.com/go-enry/go-oniguruma": true, "regexp": false, "regexp/syntax": false,
+	} {
+		if backtracking.MatchString(path) != want {
+			t.Errorf("backtracking engine %s: %t, want %t", path, !want, want)
+		}
+	}
+}
+
+// SEC-7: the real recipe snapshot-binaries, with a stand-in for "go version
+// -m", accepts five clean binaries and stops on a test switch in any of them,
+// on the tag testkeys and on a missing binary.
+func TestSnapshotScansEveryReleaseBinary(t *testing.T) {
+	t.Parallel()
+
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read the Makefile: %v", err)
+	}
+
+	const info = "\tbuild\t-trimpath=true\n"
+
+	binaries := []string{
+		"dist/release/secruna_darwin_amd64/secruna", "dist/release/secruna_darwin_arm64/secruna",
+		"dist/release/secruna_linux_amd64/secruna", "dist/release/secruna_linux_arm64/secruna",
+		"dist/release/secruna_windows_amd64/secruna.exe",
+	}
+
+	type scenario struct{ file, content, want string } // want is the reason of the refusal; empty: accepted
+
+	scenarios := map[string]scenario{
+		"clean": {},
+		"tag testkeys": {
+			binaries[3] + ".info", info + "\tbuild\t-tags=netgo,testkeys\n", binaries[3] + ": built with the tag testkeys",
+		},
+		"binary missing": {binaries[4], "", "4 release binaries, want 5"},
+	}
+	for _, binary := range binaries {
+		scenarios["test switch in "+binary] = scenario{
+			binary, "\x7fELF\x00\xff\xfeSECRUNA_TEST_FAULT\x00\x01", binary + ": contains SECRUNA_TEST_",
+		}
+	}
+
+	for name, test := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"Makefile": string(makefile), "go.mod": "module example.test/acme\n\ntoolchain go1.27.4\n", "feed.lock": "feed: none\n",
+				"internal/scan/feed/embedded/feed.dsse.json": "",
+				"fake-go": "#!/bin/sh\n[ \"$1 $2\" = 'version -m' ] && cat \"$3.info\"\n",
+			}
+			for _, binary := range binaries {
+				files[binary] = "\x7fELF\x00\xff\xfeSECRUNA_HOME\x00\x01"
+				files[binary+".info"] = info
+			}
+
+			if files[test.file] = test.content; test.content == "" {
+				delete(files, test.file)
+			}
+
+			dir := t.TempDir()
+			for name, content := range files {
+				writeTestFile(t, filepath.Join(dir, filepath.FromSlash(name)), content)
+			}
+
+			if err := os.Chmod(filepath.Join(dir, "fake-go"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.CommandContext(t.Context(), "make", "snapshot-binaries", "GO=./fake-go")
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "MAKEFLAGS="}
+
+			out, err := cmd.CombinedOutput()
+			if test.want == "" {
+				if err != nil || strings.Count(string(out), ": ok\n") != len(binaries) {
+					t.Errorf("five clean binaries refused: %v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(string(out), test.want) {
+				t.Errorf("accepted, or refused for another reason than %q: %v\n%s", test.want, err, out)
+			}
+		})
 	}
 }

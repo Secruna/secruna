@@ -103,8 +103,11 @@ type syncState struct {
 	AcknowledgedThroughHash string        `json:"acknowledged_through_hash"`
 	UploadGaps              []batchGap    `json:"upload_gaps"`
 	UploadBatch             *pendingBatch `json:"upload_batch"`
-	StateDigest             string        `json:"state_digest"`
-	LastStateAt             string        `json:"last_state_report_at"`
+	// ResentThroughSeq is the last record that was uploaded before the server was found to have lost records: up to
+	// here the records are sent a second time at most (resend).
+	ResentThroughSeq int64  `json:"resent_through_seq"`
+	StateDigest      string `json:"state_digest"`
+	LastStateAt      string `json:"last_state_report_at"`
 }
 
 type backoff struct {
@@ -121,6 +124,11 @@ type fetchFailure struct {
 
 func (f *fetchFailure) Error() string { return "controlclient: sync failed: " + f.code }
 
+// acquireSync takes state/sync.lock without waiting; fslock.ErrTimeout means a sync holds it.
+func acquireSync(ctx context.Context, home string) (*fslock.Lock, error) {
+	return fslock.Acquire(ctx, filepath.Join(home, "state", "sync.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+}
+
 // Sync runs steps 1 to 9 of guard-runtime §14.4: the lock, the back-off, the log fsync, the membership
 // and the bundle with verification (§14.5, policy-language C.5), the event upload, the device-state
 // report when cfg.State is set, housekeeping and sync.json.
@@ -131,7 +139,7 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	if err = os.MkdirAll(filepath.Join(cfg.Home, "state"), 0o700); err != nil {
 		return errors.New("controlclient: state directory unavailable")
 	}
-	lock, err := fslock.Acquire(ctx, filepath.Join(cfg.Home, "state", "sync.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
+	lock, err := acquireSync(ctx, cfg.Home)
 	if errors.Is(err, fslock.ErrTimeout) {
 		return ErrSyncBusy
 	}
@@ -281,7 +289,8 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	if err != nil {
 		return err
 	}
-	serverNow := now.Add(time.Duration(client.offset) * time.Millisecond).Format(syncStamp)
+	serverTime := now.Add(time.Duration(client.offset) * time.Millisecond)
+	serverNow := serverTime.Format(syncStamp)
 	if status == 304 && etag != "" {
 		// Control confirmed the held membership, which is valid for more than an hour: the clock of
 		// policy.max_age_hours (§14.5) moves on as for a fresh document.
@@ -293,6 +302,9 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			if _, err := membershipSettings(res.Membership); err != nil {
 				r = bundle.SchemaInvalid
 			}
+		}
+		if r == "" && replayed(res.Membership, held.Membership, now, serverTime) {
+			r = bundle.Rollback
 		}
 		if r != "" {
 			if err := reject(r, "membership"); err != nil {
@@ -408,6 +420,31 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 		}
 	}
 	return rejected
+}
+
+// clockTolerance is the difference between the clocks of the signer and the device that replayed accepts.
+const clockTolerance = 5 * time.Minute
+
+// replayed reports whether next was issued before the held membership, which is still valid: an earlier document would
+// restore the teams, the settings or the key set of its time. After the held one has expired any valid document is
+// newer information. The same holds for a held one issued more than clockTolerance after now and serverNow: its issue
+// time is wrong, and it must not keep out the document that replaces the keys it was signed with. The later of the two
+// clocks counts, so that neither a slow device clock nor a server time in the past lifts the check. A time of next that
+// does not parse counts as earlier.
+func replayed(next, held *bundle.Membership, now, serverNow time.Time) bool {
+	if held == nil {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339Nano, held.ValidUntil)
+	if err != nil || !now.Before(until) {
+		return false
+	}
+	have, err := time.Parse(time.RFC3339Nano, held.IssuedAt)
+	if err != nil || have.After(now.Add(clockTolerance)) && have.After(serverNow.Add(clockTolerance)) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, next.IssuedAt)
+	return err != nil || at.Before(have)
 }
 
 func teamIDs(m *bundle.Membership) []string {

@@ -124,7 +124,8 @@ func (l *Log) envelope() event.Envelope {
 }
 
 // lastLine returns the last complete line (nil if none), the size after truncation and the bytes
-// discarded from a torn last line; a torn line is an error unless truncate is set.
+// discarded from a torn last line; a torn line is an error unless truncate is set, and so is a last
+// line longer than tailWindow: neither is what a crash of an append leaves, so it is not repaired.
 func lastLine(path string, truncate bool) ([]byte, int64, int64, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // G304: a daily file of the log.
 	if err != nil {

@@ -6,12 +6,14 @@ package egress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
 	"go.yaml.in/yaml/v3"
 )
@@ -71,6 +73,9 @@ func TestCommandCases(t *testing.T) {
 				// The scripted MCP client must reach a completed scan_path,
 				// list_findings and explain_rule call, not only the handshake,
 				// so the trace covers a scan and the two tools that read it.
+				if name == "mcp serve" && !strings.Contains(out.String(), "SCN-502") {
+					t.Fatalf("scripted MCP client read no finding: %s", out.String())
+				}
 				if name == "mcp serve" && (len(command.then) != 2 || !command.complete(out.String()) || !strings.Contains(out.String(), `"id":5,"result"`)) {
 					t.Fatalf("scripted MCP client did not complete its three tool calls: %s", out.String())
 				}
@@ -183,6 +188,62 @@ func TestGuardCaseEvidence(t *testing.T) {
 	}
 }
 
+// The scan cases must read a repository that gives a finding, in every output
+// format, against a baseline and against a previous result: a trace of scans
+// that find nothing does not cover the code that evaluates and reports one.
+func TestScanCasesReportAFinding(t *testing.T) {
+	t.Parallel()
+	commands, err := cases("scan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for flags, want := range map[string]string{
+		"":                                    "HIGH · SCN-502",
+		"--output table":                      "HIGH      SCN-502",
+		"--output md":                         "HIGH · SCN-502",
+		"--output json":                       `"rule_id": "SCN-502"`,
+		"--output sarif":                      `"ruleId": "SCN-502"`,
+		"--baseline baseline.json":            "1 finding is baselined.",
+		"--compare result.json":               "HIGH · SCN-502",
+		"--compare result.json --fail-on-new": "HIGH · SCN-502",
+		"--no-upload":                         "HIGH · SCN-502",
+	} {
+		args := strings.TrimSpace("scan repo --fail-on none --today 2026-11-26 " + flags)
+		at := slices.IndexFunc(commands, func(inv invocation) bool { return strings.Join(inv.args, " ") == args })
+		if at < 0 {
+			t.Errorf("no case: secruna %s", args)
+			continue
+		}
+		if commands[at].await != want || commands[at].complete("No findings were reported.") {
+			t.Errorf("secruna %s awaits %q, want %q", args, commands[at].await, want)
+		}
+	}
+}
+
+// Help names none of these commands, so discovery cannot require their cases.
+// config unset follows set and get, so later cases scan with the default.
+func TestHiddenCommandCases(t *testing.T) {
+	t.Parallel()
+	commands, err := cases(otherInvocations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, inv := range commands {
+		if inv.await != "" && !inv.complete("some unrelated output") {
+			got = append(got, strings.Join(inv.args, " "))
+		}
+	}
+	want := []string{
+		"status", "status --format json",
+		"config", "config set control.scan_upload off", "config get control.scan_upload", "config unset control.scan_upload", "config list",
+		"guard approve d_abc234",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
 // withStdin feeds a scripted client to a command that reads os.Stdin through
 // the driver's feedStdin, which closes the pipe after the awaited response.
 func withStdin(parent context.Context, t *testing.T, command invocation, out *cappedBuffer) {
@@ -270,7 +331,7 @@ type ciStep struct {
 // egressSteps lists, per required step, the commands that must share it.
 func egressSteps() [][]string {
 	return [][]string{
-		{"command -v unshare strace ip", "chmod 0750 .cache/bin", "tools/go build -o .cache/bin/repo-checks ./tools/repo-checks", "tools/go build -o .cache/bin/secruna ./cmd/secruna", "tools/go build -tags egressleak -o .cache/bin/secruna-egressleak", "tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak"},
+		{"command -v unshare strace ip", "chmod 0750 .cache/bin", "tools/go build -o .cache/bin/repo-checks ./tools/repo-checks", "tools/go build -o .cache/bin/secruna ./cmd/secruna", "tools/go build -tags egressleak -o .cache/bin/secruna-egressleak", "tools/go build -tags hookleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress.log"},
 		{"sudo unshare --net .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress-offline.log", ".cache/bin/repo-checks egress -privacy PRIVACY.md -verify-log .cache/egress-offline.log"},
 		{"sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna-egressleak", "exit 1", "grep -F 'secruna scan' .cache/leak.log", "grep -F '192.0.2.53' .cache/leak.log"},
@@ -318,4 +379,43 @@ func egressJobProblems(workflow []byte) []string {
 		}
 	}
 	return problems
+}
+
+// The explain case explains an action in the fixture directory itself, whose
+// name the driver ends in a run of digits as here, and prints that directory.
+func TestExplainCaseRunsInTheFixtureDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secruna-egress-3141592653589793")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", filepath.Join(dir, "home"))
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("SECRUNA_HOME", filepath.Join(dir, "home", ".secruna"))
+	commands, err := cases("guard explain")
+	if err != nil || len(commands) != 1 {
+		t.Fatalf("%d explain cases, error %v; want 1", len(commands), err)
+	}
+	if slices.Contains(commands[0].args, "--repo") {
+		t.Error("the explain case names a directory other than the fixture's with --repo")
+	}
+	var out, errOut bytes.Buffer
+	args := append(slices.Clone(commands[0].args), "--format", "json")
+	if code := cli.Run(t.Context(), args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"}); code != 0 {
+		t.Fatalf("exit %d, want 0; stderr: %s", code, errOut.String())
+	}
+	var doc struct {
+		Action struct {
+			CWD string `json:"cwd"`
+		} `json:"action"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(doc.Action.CWD) != filepath.Base(dir) {
+		t.Errorf("explained directory %q, want %q", doc.Action.CWD, dir)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,7 @@ type unguardedFile struct {
 	Clients         []struct {
 		Client   string   `yaml:"client"`
 		Programs []string `yaml:"programs"`
+		Packages []string `yaml:"packages"`
 		Entries  []struct {
 			Flags   []string `yaml:"flags"`
 			Env     []string `yaml:"env"`
@@ -98,7 +100,8 @@ func TestUnguardedVectors(t *testing.T) {
 // TestUnguardedListIsVersionedData is SEC-38's "data with a version" and "covers environment
 // equivalents": the list carries a schema, a revision and the date of its last review against
 // the weekly client run; every flag entry names its environment equivalents or says why it has
-// none; and every flag and every variable of every client has a blocking vector for that client.
+// none; and every flag, every variable and every package of every client has a blocking vector
+// for that client.
 func TestUnguardedListIsVersionedData(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("unguarded.yaml")
@@ -152,6 +155,13 @@ func TestUnguardedListIsVersionedData(t *testing.T) {
 				if !covered(c.Client, "env", name) {
 					t.Errorf("%s: variable %q has no blocking vector", c.Client, name)
 				}
+			}
+		}
+		for _, pkg := range c.Packages {
+			if !slices.ContainsFunc(vs, func(v unguardedVector) bool {
+				return v.Client == c.Client && strings.Contains(v.Cmd, " "+pkg) && v.Expect.RuleID == "builtin/unguarded-agent"
+			}) {
+				t.Errorf("%s: package %q has no blocking vector", c.Client, pkg)
 			}
 		}
 		if flags == 0 || env == 0 {

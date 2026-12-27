@@ -37,7 +37,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 
 <!-- quick-start:begin -->
 ```sh
-VERSION=0.1.7
+VERSION=0.1.8
 curl -fsSLO https://github.com/secruna/secruna/releases/download/v${VERSION}/install-ci.sh
 sh install-ci.sh
 ./.secruna/bin/secruna version
@@ -172,11 +172,14 @@ Known gaps:
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows becomes tier 1 for Scan only once the Scan suites above have passed on a hosted Windows runner; no
    such run is recorded yet.
-5. The shell-profile rule SCN-702 never fires on a PowerShell profile (`Documents\PowerShell\…`,
-   `Documents\WindowsPowerShell\…`), and the report does not list these files as not assessed. Bash, zsh and fish
-   profiles in the Windows user profile are checked.
-6. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
-   simulated Windows file system, not on a Windows runner.
+5. PowerShell profiles are read only below `Documents` in the user profile
+   (`Documents\PowerShell\Microsoft.PowerShell_profile.ps1`, `Documents\PowerShell\Profile.ps1`,
+   `Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`). Scan does not read
+   `Documents\WindowsPowerShell\Profile.ps1`, the profiles for all users, or a `Documents` folder that was moved, for
+   example to OneDrive, and the report does not list them as not assessed.
+6. The Windows job has a required step that writes a fixture to the machine-wide locations (`C:\Program Files\…`,
+   `C:\ProgramData\…`) and scans it there. This step has not yet run on a hosted runner; until then these locations
+   are tested only in a directory that stands for the drive.
 7. Guard does not read the command line of the client process on Windows, so an unattended run is recognised only
    through another session signal ([Client compatibility](docs/compatibility.md#windows)).
 

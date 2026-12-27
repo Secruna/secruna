@@ -17,9 +17,14 @@
       "command_line": "./hooks/check-shell.sh",
       "url": null,
       "url_host": null,
+      "timeout_s": 30,
       "on_failure": null,
       "fail_closed": true,
+      "async": null,
       "pre_execution": true,
+      "runs_tracked_script": null,
+      "script_path": "hooks/check-shell.sh",
+      "dangerous_patterns": [],
       "source_kind": "hooks_file"
     },
     {
@@ -39,9 +44,14 @@
       "command_line": "npx prettier --write",
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": false,
+      "async": null,
       "pre_execution": false,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": [],
       "source_kind": "hooks_file"
     },
     {
@@ -61,9 +71,14 @@
       "command_line": null,
       "url": null,
       "url_host": null,
+      "timeout_s": null,
       "on_failure": null,
       "fail_closed": false,
+      "async": null,
       "pre_execution": false,
+      "runs_tracked_script": false,
+      "script_path": null,
+      "dangerous_patterns": null,
       "source_kind": "hooks_file"
     }
   ],

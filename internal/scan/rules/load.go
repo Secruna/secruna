@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,15 @@ import (
 // MaxRuleSize is the largest rule file Parse accepts, in bytes.
 const MaxRuleSize = 256 << 10
 
+// maxRuleDepth is the deepest nesting of a rule file, aliases expanded.
+const maxRuleDepth = 64
+
+// maxExpandedSize bounds what a rule file holds once its aliases are expanded:
+// one for each node and one for each byte of its scalars. The YAML library
+// limits how many nodes aliases add, not how much text they repeat. A file
+// within MaxRuleSize and without an alias stays below it.
+const maxExpandedSize = 4 * MaxRuleSize
+
 var catalogueLoads atomic.Uint64 //nolint:gochecknoglobals // process-wide lazy-load instrumentation
 
 // LoadCounts reports actual rule catalogue and embedded data-list loads.
@@ -37,14 +47,16 @@ func LoadCounts() (catalogues, dataLists uint64) {
 var (
 	ErrNotYAML  = errors.New("rules: rule file is not exactly one YAML mapping with string keys")
 	ErrTooLarge = errors.New("rules: rule file too large")
+	ErrTooDeep  = errors.New("rules: rule file nested too deeply")
+	errFileName = errors.New("rules: the rule id is not the file name")
 	errDecode   = errors.New("rules: validated rule does not decode into the rule types")
 )
 
 // Parse converts one rule file from YAML to JSON, validates it against
 // secruna.rule/v1 and decodes it (scan-engine §4.2). It returns a rule only
 // when every step succeeds; a schema fault is a *schema.ValidationError that
-// names the JSON pointer and keyword of each fault. The semantic checks of
-// §4.15 are not made here.
+// names the JSON pointer and keyword of each fault, wrapped with the lines of
+// the faulty members. The semantic checks of §4.15 are not made here.
 func Parse(data []byte) (*Rule, error) {
 	doc, err := toJSON(data)
 	if err != nil {
@@ -53,7 +65,7 @@ func Parse(data []byte) (*Rule, error) {
 
 	if !validRule(doc) {
 		if err := schema.Validate(schema.RuleV1, doc); err != nil {
-			return nil, fmt.Errorf("rules: %w", requiredMemberDetails(doc, err))
+			return nil, fmt.Errorf("rules: %w", faultLines(data, requiredMemberDetails(doc, err)))
 		}
 	}
 
@@ -118,13 +130,23 @@ func toJSON(data []byte) ([]byte, error) {
 
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
 		return nil, ErrNotYAML
 	}
 
-	var extra any
+	var extra yaml.Node
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, ErrNotYAML
+	}
+
+	budget := maxExpandedSize
+	if err := checkExpansion(&root, 0, &budget); err != nil {
+		return nil, err
+	}
+
+	var v any
+	if err := root.Decode(&v); err != nil {
 		return nil, ErrNotYAML
 	}
 
@@ -138,6 +160,103 @@ func toJSON(data []byte) ([]byte, error) {
 	}
 
 	return out, nil
+}
+
+// checkExpansion walks n as the decoder would, following aliases, and refuses
+// a document that is nested deeper than maxRuleDepth or that spends budget. An
+// alias inside its own anchor never ends and is refused by the depth.
+func checkExpansion(n *yaml.Node, depth int, budget *int) error {
+	if depth > maxRuleDepth {
+		return ErrTooDeep
+	}
+
+	if n.Kind == yaml.AliasNode {
+		return checkExpansion(n.Alias, depth+1, budget)
+	}
+
+	if *budget -= 1 + len(n.Value); *budget < 0 {
+		return ErrTooLarge
+	}
+
+	for _, c := range n.Content {
+		if err := checkExpansion(c, depth+1, budget); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// faultLines puts the lines of the faulty members of a schema fault before
+// err. A fault of the whole document, such as a missing member, has no line.
+// The original error stays intact.
+func faultLines(data []byte, err error) error {
+	var verr *schema.ValidationError
+
+	var root yaml.Node
+	if !errors.As(err, &verr) || yaml.Unmarshal(data, &root) != nil || len(root.Content) != 1 {
+		return err
+	}
+
+	var lines []int
+
+	for _, p := range verr.Problems {
+		if line := lineOf(root.Content[0], p.Pointer); line > 0 {
+			lines = append(lines, line)
+		}
+	}
+
+	if len(lines) == 0 {
+		return err
+	}
+
+	slices.Sort(lines)
+
+	var sb strings.Builder
+	for i, line := range slices.Compact(lines) {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+
+		sb.WriteString(strconv.Itoa(line))
+	}
+
+	return fmt.Errorf("at line %s: %w", sb.String(), err)
+}
+
+// lineOf returns the line of the member that the JSON pointer ptr names below
+// n: of its key in a mapping, of the item in a list. It returns 0 for the
+// document itself and for a member that is not written in place (a merge key).
+func lineOf(n *yaml.Node, ptr string) int {
+	line := 0
+
+	for _, token := range strings.Split(ptr, "/")[1:] {
+		for n.Kind == yaml.AliasNode {
+			n = n.Alias
+		}
+
+		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+
+		var next *yaml.Node
+
+		if n.Kind == yaml.MappingNode {
+			for k := 0; k+1 < len(n.Content); k += 2 {
+				if n.Content[k].Value == token {
+					line, next = n.Content[k].Line, n.Content[k+1]
+				}
+			}
+		} else if k, err := strconv.Atoi(token); err == nil && k >= 0 && k < len(n.Content) {
+			line, next = n.Content[k].Line, n.Content[k]
+		}
+
+		if next == nil {
+			return 0
+		}
+
+		n = next
+	}
+
+	return line
 }
 
 // BuildRelease is the release of the binary this build is (overview §9).
@@ -176,8 +295,8 @@ type Catalogue struct {
 }
 
 // Rules returns the rules active in a build of BuildRelease, sorted by id.
-// One file that does not load, or that names an unknown release, fails the
-// whole catalogue: no partial set is returned. A built-in rule that fails
+// One file that does not load, whose id is not its file name, or that names an
+// unknown release, fails the whole catalogue: no partial set is returned. A built-in rule that fails
 // here fails TestLoadBuiltin, so it never reaches a release.
 func (c *Catalogue) Rules() ([]*Rule, error) {
 	c.load()
@@ -262,6 +381,10 @@ func loadAll(fsys fs.FS) ([]*Rule, error) {
 	for i, err := range errs {
 		if err != nil {
 			return nil, fmt.Errorf("rules: %s: %w", names[i], err)
+		}
+
+		if out[i].ID+".yaml" != names[i] {
+			return nil, fmt.Errorf("%w: %s", errFileName, names[i])
 		}
 	}
 

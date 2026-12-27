@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,8 +63,8 @@ type Entry struct {
 	Line        int
 }
 
-// Problem is one fault of a suppress: entry: its line (0 when the file
-// itself is at fault) and a fixed reason that never quotes the file.
+// Problem is one fault of a suppress: entry or of the file: its line (0 when
+// no line is known) and a fixed reason that never quotes the file.
 type Problem struct {
 	Line   int
 	Reason string
@@ -130,11 +131,13 @@ func Parse(data []byte, source string) ([]Entry, error) {
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, fail(0, "the configuration file is not valid YAML")
+		return nil, fail(syntaxLine(err), "the configuration file is not valid YAML")
 	}
 	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fail(0, "the configuration file must contain exactly one YAML document")
+	if err := decoder.Decode(&extra); err == nil {
+		return nil, fail(extra.Line, "the configuration file must contain exactly one YAML document")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fail(syntaxLine(err), "the configuration file is not valid YAML")
 	}
 
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
@@ -176,6 +179,25 @@ func Parse(data []byte, source string) ([]Entry, error) {
 	}
 
 	return entries, nil
+}
+
+// syntaxLine returns the line that a YAML library error names, 0 when it
+// names none. For some faults the library names the line before. The rest of
+// its text is dropped: it can quote the file.
+func syntaxLine(err error) int {
+	rest, ok := strings.CutPrefix(err.Error(), "yaml: line ")
+	if !ok {
+		return 0
+	}
+
+	number, _, _ := strings.Cut(rest, ":")
+
+	line, err := strconv.Atoi(number)
+	if err != nil {
+		return 0
+	}
+
+	return line
 }
 
 // validateConfig uses the published schema, including fields unrelated to
@@ -350,8 +372,12 @@ func Apply(findings []schema.Finding, entries []Entry, today string) (Outcome, e
 			})
 		}
 
-		if e.Path == "" && e.Fingerprint == "" {
+		switch {
+		case e.Fingerprint != "":
+		case e.Path == "":
 			d(codeBroad, "warning", "the suppression has neither path nor fingerprint and hides the rule everywhere")
+		case matchesEveryPath(e.Path):
+			d(codeBroad, "warning", "the suppression has a path that matches every file and no fingerprint and hides the rule everywhere")
 		}
 
 		switch {
@@ -380,6 +406,25 @@ func matches(e Entry, f schema.Finding) bool {
 		(e.Path == "" || globMatch(strings.Split(e.Path, "/"), strings.Split(f.Location.Path, "/"))) &&
 		(e.Fingerprint == "" || e.Fingerprint == f.Fingerprint) &&
 		(e.Unit == "" || e.Unit == f.Unit)
+}
+
+// matchesEveryPath reports whether the glob, made of wildcards only, matches
+// every path: at least one "**" and at most one other segment, which any name
+// matches ("*" repeated, with at most one "?"). It does not recognise a
+// character class or a set of entries that together match every path.
+func matchesEveryPath(pattern string) bool {
+	doublestar, others := false, 0
+	for seg := range strings.SplitSeq(pattern, "/") {
+		if seg == "**" {
+			doublestar = true
+			continue
+		}
+		if strings.Trim(seg, "*?") != "" || !strings.Contains(seg, "*") || strings.Count(seg, "?") > 1 {
+			return false
+		}
+		others++
+	}
+	return doublestar && others <= 1
 }
 
 // globMatch matches /-separated segments against a doublestar pattern: "**"

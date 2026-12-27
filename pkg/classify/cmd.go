@@ -78,7 +78,8 @@ func namesCmd(res Result) bool {
 // be unwrapped is unknown + indirection.
 func (d *dialectRun) posixCmdBodies(command string) verdict {
 	text, _ := truncate(command)
-	effs, err := Unwrap(text)
+	u := unwrapper{anyWords: true} // a cmd after the word limit is read too; cmdRun counts the words of its body
+	effs, _, err := u.tree(text, 0)
 	if err != nil {
 		return failClosed()
 	}

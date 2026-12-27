@@ -20,9 +20,23 @@ REFERENCE = ROOT / "docs/examples/mcpid/mcpid_ref.py"
 NORMATIVE = ROOT / "docs/examples/mcpid/vectors.json"
 LOCAL = ROOT / "testdata/conformance/mcpid/vectors.json"
 FIELDS = ("canonical", "launch_id", "pinned")
-TEMPLATE = "{{secret:github_token:1}}"
-# Assemble the documented synthetic value only in memory.
-SYNTHETIC = "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"
+# Assemble the documented synthetic values only in memory.
+SYNTHETIC = {
+    "{{secret:github_token:1}}": "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP",
+    "{{secret:github_token:2}}": "gh" + "p_" + "Z" * 36,
+}
+
+
+def expand(text):
+    for template, value in SYNTHETIC.items():
+        text = text.replace(template, value)
+    return text
+
+
+def withhold(text):
+    for value in SYNTHETIC.values():
+        text = text.replace(value, "<expanded synthetic token>")
+    return text
 
 
 def expected(vector):
@@ -39,8 +53,8 @@ def input_diff(label, left, right):
     if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
         return [line for i, (a, b) in enumerate(zip(left, right))
                 for line in input_diff(f"{label}[{i}]", a, b)]
-    before = json.dumps(left, ensure_ascii=False).replace(SYNTHETIC, "<expanded synthetic token>")
-    after = json.dumps(right, ensure_ascii=False).replace(SYNTHETIC, "<expanded synthetic token>")
+    before = withhold(json.dumps(left, ensure_ascii=False))
+    after = withhold(json.dumps(right, ensure_ascii=False))
     return [f"  {label}: {before} -> {after}"]
 
 
@@ -49,9 +63,7 @@ class ReferenceAudit(unittest.TestCase):
     def setUpClass(cls):
         cls.normative = json.loads(NORMATIVE.read_text(encoding="utf-8"))
         cls.local = json.loads(LOCAL.read_text(encoding="utf-8"))
-        cls.expanded = json.loads(
-            LOCAL.read_text(encoding="utf-8").replace(TEMPLATE, SYNTHETIC)
-        )
+        cls.expanded = json.loads(expand(LOCAL.read_text(encoding="utf-8")))
         cls.reference = staticmethod(runpy.run_path(str(REFERENCE))["launch_id"])
 
     def test_expected_bytes_match_normative(self):

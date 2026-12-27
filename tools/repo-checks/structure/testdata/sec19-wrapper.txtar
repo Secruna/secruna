@@ -1,14 +1,22 @@
-SEC-19, positive control: the wrapper itself writes to the standard streams and to files, and a renderer
-builds its bytes in a local buffer with fmt.
+SEC-19, positive control: the methods of SafeWriter in the wrapper file write to the standard streams and to
+files, and a renderer builds its bytes in a local buffer with fmt.
 -- internal/scan/report/safewriter.go --
 package report
 
 import (
 	"fmt"
+	"io"
 	"os"
+
+	scan "github.com/secruna/secruna/pkg/secrets"
 )
 
-func Write(path string, data []byte) error {
+type SafeWriter struct{ Stdout io.Writer }
+
+func (w *SafeWriter) ToFile(path string, data []byte) error {
+	if len(scan.Detect(string(data), "")) > 0 {
+		return nil
+	}
 	if path == "" {
 		_, err := fmt.Fprint(os.Stdout, string(data))
 		return err

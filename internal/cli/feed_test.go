@@ -213,6 +213,24 @@ func TestFeedStatus(t *testing.T) {
 	}
 }
 
+// TestFeedWithoutSubcommand: "secruna feed" alone, or with an unknown subcommand, is a usage error (exit 2) that
+// prints nothing on stdout, so that a script never takes it for a feed status. Its help names both subcommands.
+func TestFeedWithoutSubcommand(t *testing.T) {
+	feedHome(t, "")
+
+	for _, args := range [][]string{{"feed"}, {"feed", "stat"}} {
+		stdout, stderr, code := runTestFeed(t, args...)
+		if code != cli.ExitUsage || stdout != "" || stderr == "" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit %d and a message on stderr only", args, code, stdout, stderr, cli.ExitUsage)
+		}
+	}
+
+	stdout, _, code := runTestFeed(t, "feed", "--help")
+	if code != cli.ExitOK || !strings.Contains(stdout, "\n  status ") || !strings.Contains(stdout, "\n  update ") {
+		t.Errorf("feed --help: exit %d, stdout\n%s\nwant exit 0 and the subcommands status and update", code, stdout)
+	}
+}
+
 // TestFeedReadsSecrunaHome: with SECRUNA_HOME set, the updated feed of feed status and of the scan is
 // $SECRUNA_HOME/feed/feed.dsse.json and never the one below ~/.secruna. The variable only names the directory: an
 // unsigned or wrongly signed feed there is feed_invalid and the embedded feed stays in use.

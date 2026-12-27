@@ -30,7 +30,10 @@ description:
   false_positives: >-
     A quoted use in a script line that does not call the agent is not matched. CI_COMMIT_REF_SLUG is not
     matched. Labels, milestones, assignees, reviewers and GITLAB_USER_* are not matched: who can set them in
-    a fork merge request is not established.
+    a fork merge request is not established. TRIGGER_PAYLOAD holds the path of a file: an agent call that
+    names it is matched, because the agent can read the file, but an unquoted $TRIGGER_PAYLOAD as a word of
+    another command is not. A job that runs a script file is reported as not assessed, because the file is
+    not read.
 remediation: >-
   Do not put merge request, commit or trigger text into an agent prompt or a script. Let the agent read that
   text through its own tools as data, quote every variable in scripts, never pass one to eval or sh -c, and
@@ -62,6 +65,7 @@ tests:
   - { case: tp-2-relayed-variable, kind: true_positive, description: "a variables: entry holds AI_FLOW_INPUT and becomes the prompt of codex exec" }
   - { case: tp-3-branch-in-shell-string, kind: true_positive, description: "the source branch name inside a bash -c string of an agent job" }
   - { case: tp-4-unquoted-commit-message, kind: true_positive, description: "the commit title expanded unquoted in a script line of an agent job" }
+  - { case: tp-5-heredoc-python, kind: true_positive, description: "the commit title expanded into a here-document that python runs, in an agent job" }
   - { case: tn-1-ref-slug, kind: true_negative, description: "CI_COMMIT_REF_SLUG in the prompt is safe as a shell word" }
   - { case: tn-2-quoted-outside-agent, kind: true_negative, description: "a quoted use in a line that does not call the agent" }
   - { case: tn-3-no-agent-job, kind: true_negative, description: "eval of the commit message in a job that runs no agent" }

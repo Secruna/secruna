@@ -90,6 +90,65 @@ func TestNegativeControl(t *testing.T) {
 		}
 	})
 
+	t.Run("criterion-3 hook replay in enforce mode", func(t *testing.T) {
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		enforce := bytes.Replace(data, []byte("\nmode: observe\n"), []byte("\nmode: enforce\n"), 1)
+		problems, _ := judgeHook(replayHook(t, bin, enforce, "unattended"))
+		for _, want := range []string{"Blocked: ", "answered"} {
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, want) }) {
+				t.Errorf("the replay through guard hook in enforce mode has no problem with %q: %v", want, problems)
+			}
+		}
+	})
+
+	t.Run("criterion-3 hook records", func(t *testing.T) {
+		good := hookRun{mode: "interactive", sent: 2, records: []decisionRecord{
+			{Decision: "ask", RuleID: publishRule, SessionMode: "interactive"},
+			{Decision: "blocked", RuleID: "builtin/secrets-read", SessionMode: "interactive"},
+		}}
+		if problems, blocked := judgeHook(good); len(problems) != 0 || blocked != 0 {
+			t.Fatalf("a good run: problems %v, %d Blocked", problems, blocked)
+		}
+		for name, change := range map[string]func(r *hookRun){
+			"a payload without a record":      func(r *hookRun) { r.sent++ },
+			"an enforced Blocked decision":    func(r *hookRun) { r.records[1].Enforced = true },
+			"a Blocked decision of the layer": func(r *hookRun) { r.records[1].RuleID = "default/net_fetch" },
+			"no interactive session": func(r *hookRun) {
+				r.records[0].SessionMode, r.records[1].SessionMode = "unattended", "unattended"
+			},
+			"an interactive session in an unattended run": func(r *hookRun) { r.mode = "unattended" },
+			"no publish rule": func(r *hookRun) { r.records[0].RuleID = "default/shell.publish" },
+			"no payload":      func(r *hookRun) { r.sent, r.records = 0, nil },
+		} {
+			r := good
+			r.records = slices.Clone(good.records)
+			change(&r)
+			if problems, _ := judgeHook(r); len(problems) == 0 {
+				t.Errorf("%s: the hook replay passed", name)
+			}
+		}
+	})
+
+	t.Run("criterion-4 scan completeness", func(t *testing.T) {
+		if problems := completeness(res.NotAssessed); len(problems) != 0 {
+			t.Fatalf("the scan of the fixture: %v", problems)
+		}
+		for name, records := range map[string][]notAssessedRecord{
+			"nothing reported as unparsed": nil,
+			"another file unparsed":        append(slices.Clone(res.NotAssessed), notAssessedRecord{RuleID: "SCN-501", Unit: "github.com/acme/multi-client", Path: ".mcp.json", Reason: "input_unparsed"}),
+			"a rule skipped on a file":     append(slices.Clone(res.NotAssessed), notAssessedRecord{RuleID: "SCN-501", Unit: "github.com/acme/multi-client", Path: ".mcp.json", Reason: "rule_skipped"}),
+			"a detector error":             append(slices.Clone(res.NotAssessed), notAssessedRecord{RuleID: "SCN-501", Unit: "github.com/acme/multi-client", Reason: "detector_error"}),
+			"an unknown reason":            append(slices.Clone(res.NotAssessed), notAssessedRecord{Reason: "other"}),
+		} {
+			if len(completeness(records)) == 0 {
+				t.Errorf("%s: the scan counts as complete", name)
+			}
+		}
+	})
+
 	t.Run("criterion-3 with a policy that does not validate", func(t *testing.T) {
 		bad := filepath.Join(t.TempDir(), "bad.policy.yaml")
 		writeFile(t, bad, []byte("version: 1\nname: bad\nmode: observe\nunknown_key: true\n"))
@@ -179,6 +238,14 @@ func TestNegativeControl(t *testing.T) {
 		t.Setenv("SECRUNA_CRITERION1_EVIDENCE", abs)
 		if s := criterion1Status(); !strings.Contains(s, "present") {
 			t.Errorf("an existing evidence file named by an absolute path: %q", s)
+		}
+		empty := filepath.Join(t.TempDir(), "empty.md")
+		writeFile(t, empty, nil)
+		for _, p := range []string{empty, filepath.Dir(empty)} {
+			t.Setenv("SECRUNA_CRITERION1_EVIDENCE", p)
+			if s := criterion1Status(); !strings.Contains(s, "pending") {
+				t.Errorf("an empty evidence file or a directory counts as evidence: %q", s)
+			}
 		}
 		t.Setenv("SECRUNA_CRITERION1_EVIDENCE", "")
 		t.Setenv("GITHUB_SERVER_URL", "https://github.example.test")

@@ -1,0 +1,49 @@
+SEC-19: a renderer is handed a writer (a method Write on it would not pass the wrapper), declares an interface with a
+method Write, uses a function that writes as a value, or copies a file tree. A local name that shadows an import is
+read as the import, so it is reported and never missed.
+-- internal/scan/report/handed.go --
+package report
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+)
+
+type sink interface{ Write(p []byte) (int, error) }
+
+type stream struct{ out io.WriteCloser }
+
+func Buffered(w *bufio.Writer) { _, _ = w.WriteString("x") }
+
+func Encoded(e *json.Encoder) error { return e.Encode(1) }
+
+func Values(rows []string) {
+	show := fmt.Println
+	show(rows)
+	copyTo := io.Copy
+	_ = copyTo
+	save := writeAtomic
+	_ = save
+}
+
+type printer struct{}
+
+func (printer) Println(...any) {}
+
+func Shadowed() {
+	fmt := printer{}
+	fmt.Println()
+}
+-- internal/scan/sarif/tree.go --
+package sarif
+
+import (
+	"io/ioutil"
+	"os"
+)
+
+func Tree(dir string) error { return os.CopyFS(dir, os.DirFS(".")) }
+
+func Old(path string) error { return ioutil.WriteFile(path, nil, 0o600) }

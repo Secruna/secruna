@@ -401,7 +401,7 @@ func (j *fetchJob) segment(n model.Node, i int, line Location, seg, stdin string
 	}
 	for len(words) > 0 {
 		head := j.define(words)
-		if head == 0 && shellKeyword(words[0]) {
+		if head == 0 && (words[0] == "}" || shellKeyword(words[0])) {
 			head = 1
 		}
 		if head == 0 {
@@ -458,7 +458,7 @@ func (j *fetchJob) segment(n model.Node, i int, line Location, seg, stdin string
 // may follow.
 func shellKeyword(w string) bool {
 	switch w {
-	case "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}":
+	case "if", "then", "else", "elif", "do", "while", "until", "!", "{":
 		return true
 	}
 	return false
@@ -964,7 +964,8 @@ func cloneDir(args []string) string {
 }
 
 // shellSegments splits a script line into simple commands at ;, &, |, &&,
-// || and newlines outside quotes and command substitutions.
+// || and newlines outside quotes and command substitutions. The operators
+// inside [[ … ]] do not end a command.
 func shellSegments(text string) []string {
 	var out []string
 	for _, c := range shellCommands(text) {
@@ -992,6 +993,8 @@ func shellCommands(text string) []shellCommand {
 		depth        int
 		prevDollarAt = -2
 		piped, next  bool
+		test         bool
+		lastTest     = strings.LastIndex(text, " ]]")
 		chained      bool
 	)
 	// after: a single | or & follows the command; an operator before it is
@@ -1027,7 +1030,13 @@ func shellCommands(text string) []shellCommand {
 			}
 		case c == '"' || c == '\'' || c == '`':
 			quote = c
+		case depth == 0 && k < lastTest && strings.HasPrefix(text[k:], "[[ ") && startsCommand(cur.String()):
+			test = true
+		case test && strings.HasPrefix(text[k:], " ]]"):
+			test = false
+		case test && depth == 0 && (c == '&' || c == '|'):
 		case depth == 0 && (c == ';' || c == '&' || c == '|' || c == '\n'):
+			test = false
 			next = c == '|' && (k+1 >= len(text) || text[k+1] != '|') && (k == 0 || text[k-1] != '|')
 			joins := c == '|' || c == '&'
 			flush(joins && (k+1 >= len(text) || text[k+1] != c))
@@ -1038,6 +1047,17 @@ func shellCommands(text string) []shellCommand {
 	}
 	flush(false)
 	return out
+}
+
+// startsCommand reports whether a command starts after the text before it:
+// nothing or only shell keywords.
+func startsCommand(before string) bool {
+	for w := range strings.FieldsSeq(before) {
+		if !beforeCommand(w) {
+			return false
+		}
+	}
+	return true
 }
 
 // shellWords splits a simple command into words at blanks outside quotes

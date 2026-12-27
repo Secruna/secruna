@@ -4,9 +4,11 @@
 package rules_test
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -96,6 +98,10 @@ func TestBitbucketTokenDetectorCases(t *testing.T) {
 	t.Parallel()
 	const head = "pipelines:\n  default:\n    - step:\n        name: s\n"
 	const script = "        script:\n"
+	const noUses = `bitbucket-pipelines.yml:3 deployment=null oidc_uses=[] relying_party_condition="not_assessed" step="s"`
+	secretView := func(pat bool, names string) string {
+		return fmt.Sprintf(`bitbucket-pipelines.yml:3 deployment=null origin="not_assessed" pat_suspected=%t repository_variables="not_assessed" secret_names=[%s] secured="not_assessed" step="s"`, pat, names)
+	}
 	oidc, secrets := rules.BitbucketOIDC{}, rules.BitbucketSecretExposure{}
 	cases := []struct {
 		name       string
@@ -157,6 +163,40 @@ func TestBitbucketTokenDetectorCases(t *testing.T) {
 			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "a script line of the step cannot be judged"}},
 		},
 		{
+			name:       "647 a redacted line may hide a login command",
+			d:          oidc,
+			file:       head + "        oidc: true\n" + script + "          - TOKEN=$(gcloud auth login --cred-file=cred.json)\n          - claude -p \"a\"\n",
+			want:       []string{noUses},
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script line of the agent step is redacted as a secret"}},
+		},
+		{
+			name:       "647 a line above the match limit may hide a login command",
+			d:          oidc,
+			file:       head + "        oidc: true\n" + script + "          - claude -p \"a\"\n          - echo " + strings.Repeat("a ", rules.MaxMatchInput/2) + "; vault login\n",
+			want:       []string{noUses},
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script line of the agent step is too long to be judged"}},
+		},
+		{
+			name:       "647 pipe variables that are no map",
+			d:          oidc,
+			file:       head + "        oidc: true\n" + script + "          - claude -p \"a\"\n          - pipe: acme/deploy:1.0.0\n            variables: [CLOUD_ROLE]\n",
+			want:       []string{noUses},
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a pipe of the agent step or its variables cannot be read"}},
+		},
+		{
+			name:       "647 a pipe that is no string",
+			d:          oidc,
+			file:       head + "        oidc: true\n" + script + "          - claude -p \"a\"\n          - pipe: [acme/deploy]\n            variables:\n              CLOUD_ROLE: x\n",
+			want:       []string{noUses},
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "input_unparsed", Detail: "a pipe of the agent step or its variables cannot be read"}},
+		},
+		{
+			name: "647 a pipe without variables",
+			d:    oidc,
+			file: head + "        oidc: true\n" + script + "          - claude -p \"a\"\n          - pipe: acme/deploy:1.0.0\n",
+			want: []string{noUses},
+		},
+		{
 			name: "648 defaults, model credentials, shell and special names are no secret; PAT words are suspected",
 			d:    secrets,
 			file: head + script + `          - claude -p "a $1 $@ $? $_ $HOME $PWD $IFS $BITBUCKET_REPO_SLUG $OPENAI_API_KEY $ANTHROPIC_API_KEY"
@@ -195,6 +235,71 @@ func TestBitbucketTokenDetectorCases(t *testing.T) {
 			d:          secrets,
 			file:       head + script + "          - TOKEN=$(gcloud auth login --cred-file=cred.json)\n          - claude -p \"a\"\n",
 			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a script line of the agent step is redacted as a secret"}},
+		},
+		{
+			name: "648 the variables of a pipe, nested values included",
+			d:    secrets,
+			file: head + script + `          - export TAG=1
+          - claude -p "a"
+          - pipe: acme/deploy:1.0.0
+            variables:
+              KEY: $DEPLOY_KEY
+              TAG: "${TAG}-$BITBUCKET_COMMIT"
+              EXTRA:
+                - name: x
+                  value: ${REGISTRY_PAT}
+`,
+			want: []string{secretView(true, `"DEPLOY_KEY","REGISTRY_PAT"`)},
+		},
+		{
+			name: "648 pipe variables with literals and defaults only, and a pipe without variables",
+			d:    secrets,
+			file: head + script + "          - claude -p \"a\"\n          - pipe: acme/a:1.0.0\n            variables:\n              REF: $BITBUCKET_COMMIT\n              DEBUG: true\n          - pipe: acme/b:1.0.0\n",
+		},
+		{
+			name:       "648 pipe variables that are no map",
+			d:          secrets,
+			file:       head + script + "          - claude -p \"a\"\n          - pipe: acme/deploy:1.0.0\n            variables: [KEY]\n",
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a pipe of the agent step or its variables cannot be read"}},
+		},
+		{
+			name:       "648 a pipe variable that the parser redacts as a secret",
+			d:          secrets,
+			file:       head + script + "          - claude -p \"a\"\n          - pipe: acme/deploy:1.0.0\n            variables:\n              RUN: TOKEN=$(gcloud auth login --cred-file=cred.json)\n",
+			unassessed: []rules.Unassessed{{Path: bbPath, Reason: "rule_skipped", Detail: "a pipe of the agent step or its variables cannot be read"}},
+		},
+		{
+			name: "648 a prefix assignment sets the name for its own command only, after the shell expanded it",
+			d:    secrets,
+			file: head + script + `          - ONE=1 make "$ONE"
+          - TWO=2 make
+          - claude -p "$TWO"
+`,
+			want: []string{secretView(false, `"ONE","TWO"`)},
+		},
+		{
+			name: "648 export or readonly without a value assigns nothing",
+			d:    secrets,
+			file: head + script + `          - export DEPLOY_KEY OWN=1; readonly SIGN_KEY
+          - claude -p "$DEPLOY_KEY $OWN $SIGN_KEY"
+`,
+			want: []string{secretView(false, `"DEPLOY_KEY","SIGN_KEY"`)},
+		},
+		{
+			name: "648 assignments behind a shell keyword",
+			d:    secrets,
+			file: head + script + `          - while IFS= read -r LINE; do ITEM=$LINE; echo "$ITEM"; done < in.txt
+          - if true; then export MODE=a; else MODE=b; fi
+          - claude -p "$MODE"
+`,
+		},
+		{
+			name: "648 an assignment in a subshell or a command substitution does not leave it",
+			d:    secrets,
+			file: head + script + `          - (SUB=1; true); echo "$(CMD=1; true)"
+          - claude -p "$SUB $CMD"
+`,
+			want: []string{secretView(false, `"CMD","SUB"`)},
 		},
 	}
 	for _, tc := range cases {

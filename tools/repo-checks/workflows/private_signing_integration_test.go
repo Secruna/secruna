@@ -6,6 +6,7 @@
 package workflows_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,40 @@ func assertKeysRemoved(t *testing.T, runnerTemp, workDir string) {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Fatalf("key material left behind: %s", gone)
 		}
+	}
+}
+
+// recordCosign writes a bin/cosign that runs the pinned binary and records the
+// payload and the result of every verify-blob. It returns the path of the record.
+func recordCosign(t *testing.T, cosign, binDir string) string {
+	t.Helper()
+	record := filepath.Join(t.TempDir(), "verifications")
+	shim := fmt.Sprintf(`#!/bin/sh
+result=accepted status=0
+%q "$@" || { status=$?; result=refused; }
+if [ "$1" = verify-blob ]; then
+	for payload; do :; done
+	printf '%%s %%s\n' "${payload##*/}" "$result" >> %q
+fi
+exit "$status"
+`, cosign, record)
+	if err := os.WriteFile(filepath.Join(binDir, "cosign"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// assertVerifications requires both checks of the dry run: the signed checksums
+// are accepted, then the changed ones are refused. The script's last line is
+// printed whether or not the checks ran, so it is no evidence.
+func assertVerifications(t *testing.T, record string) {
+	t.Helper()
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("no signature was verified: %v", err)
+	}
+	if want := "checksums.txt accepted\nchanged-checksums.txt refused\n"; string(got) != want {
+		t.Fatalf("verifications = %q, want %q", got, want)
 	}
 }
 
@@ -59,20 +94,17 @@ func TestPrivateSigningDryRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(cosign, filepath.Join(dir, "bin/cosign")); err != nil {
-		t.Fatal(err)
-	}
+	record := recordCosign(t, cosign, filepath.Join(dir, "bin"))
 	fixture := "for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do printf 'acme %s\\n' \"$target\" > \"p_$target\" && tar -czf \"dist/release/secruna_0.1.0_${target}.tar.gz\" \"p_$target\"; done\nprintf 'acme windows\\n' > p_win && tar -czf dist/release/secruna_0.1.0_windows_amd64.zip p_win\n(cd dist/release && sha256sum secruna_0.1.0_*.tar.gz secruna_0.1.0_*.zip > checksums.txt)\n"
 	cmd := exec.CommandContext(t.Context(), "bash", "-euc", fixture+full[start:])
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "COSIGN_PASSWORD=", "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "HOME=" + dir}
+	// macOS keeps sha256sum in /sbin.
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/sbin:/usr/local/bin:/opt/homebrew/bin", "COSIGN_PASSWORD=", "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "HOME=" + dir}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("private signing dry run: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "changed checksums refused") {
-		t.Fatalf("missing verification result: %s", out)
-	}
+	assertVerifications(t, record)
 	assertKeysRemoved(t, filepath.Join(dir, "tmp"), dir)
 }
 
@@ -102,15 +134,23 @@ func TestPrivateFullArtefactsDryRun(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), "git", "clone", "--no-hardlinks", repoRoot, cloneDir).CombinedOutput(); err != nil {
 		t.Fatalf("clone repo: %v\n%s", err, out)
 	}
-	if err := os.Symlink(filepath.Join(repoRoot, "bin"), filepath.Join(cloneDir, "bin")); err != nil {
+	binDir := filepath.Join(cloneDir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"goreleaser", "syft"} {
+		if err := os.Symlink(filepath.Join(repoRoot, "bin", name), filepath.Join(binDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := recordCosign(t, filepath.Join(repoRoot, "bin/cosign"), binDir)
 	cmd := exec.CommandContext(t.Context(), "bash", "-euc", localScript)
 	cmd.Dir = cloneDir
 	cmd.Env = append(os.Environ(), "COSIGN_PASSWORD=", "SYFT_CHECK_FOR_APP_UPDATE=false", "RUNNER_TEMP="+runnerTemp)
-	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "changed checksums refused") {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("full private artefacts dry run: err=%v\n%s", err, out)
 	}
+	assertVerifications(t, record)
 	if matches, err := filepath.Glob(filepath.Join(cloneDir, "dist/release/secruna_*.spdx.json")); err != nil || len(matches) != 5 {
 		t.Fatalf("expected 5 SPDX SBOMs, got %d (err=%v)", len(matches), err)
 	}

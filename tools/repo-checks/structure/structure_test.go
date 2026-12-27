@@ -520,8 +520,15 @@ func TestR3PkgImportsNoInternalNetHTTPOsExecDatabaseSQLOrUnlistedModule(t *testi
 		"r3-test-only-module": b + "pgregory.net/rapid on ",
 	})
 
+	// The allow-list covers what pkg/* imports itself, not what a listed module imports, and the output says so. The
+	// packages banned by name are followed through a listed module (r3-through-listed-module above).
+	if code, out := check(t, fixture(t, "r3-module-of-listed-module")); code != kit.ExitClean || !passed(out, "R3") ||
+		!strings.Contains(out, "or, directly, an unlisted third-party module") {
+		t.Errorf("r3-module-of-listed-module: exit code %d, want 0, R3 ok and the word directly:\n%s", code, out)
+	}
+
 	// No package under pkg/: R3 checked nothing, which is no pass. SEC-7 has no pkg/sign either.
-	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7")
+	violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7", "SEC-19")
 
 	// A file behind a sabotage tag (sabotage_*) is checked in a graph loaded with the tag.
 	if out := violates(t, "r3-sabotage-tag", "R3", b+"os/exec on "); !strings.Contains(out, " with tags sabotage_x") {
@@ -574,13 +581,22 @@ func TestR4HookReachesNetworkOnlyThroughControlclient(t *testing.T) {
 func TestSEC36HookReachesNoOsExec(t *testing.T) {
 	const hook = root + "internal/guard/hook -> "
 
+	const outside = " outside startSync of the hook (only secruna sync is started) on "
+
 	testRule(t, "SEC-36", map[string]string{
 		"sec36-os-exec":    hook + "os/exec on ",
 		"sec36-transitive": hook + root + "internal/guard/state -> os/exec on ",
+		// The call-graph half: no process start is named outside startSync, in the hook or in what it reaches.
+		"sec36-start-process":       "internal/guard/hook/run.go: os.StartProcess" + outside,
+		"sec36-start-value":         "internal/guard/hook/run.go: os.StartProcess" + outside,
+		"sec36-transitive-forkexec": "internal/guard/state/state.go: syscall.ForkExec" + outside,
+		"sec36-dot-import":          "internal/guard/hook/run.go: dot import of os hides its process starts on ",
 	})
 
-	if code, out := check(t, fixture(t, "sec36-test-file")); code != kit.ExitClean || !passed(out, "SEC-36") {
-		t.Errorf("sec36-test-file: exit code %d, want 0 and SEC-36 ok:\n%s", code, out)
+	for _, name := range []string{"sec36-test-file", "sec36-spawn"} {
+		if code, out := check(t, fixture(t, name)); code != kit.ExitClean || !passed(out, "SEC-36") {
+			t.Errorf("%s: exit code %d, want 0 and SEC-36 ok:\n%s", name, code, out)
+		}
 	}
 }
 
@@ -607,8 +623,10 @@ func TestR5ScanReachesNetworkOnlyThroughGithubIntrospectFeed(t *testing.T) {
 		// A sub-package of an exempt package has the importers of its package.
 		"r5-importer-subpackage": scan + "report -> " + scan + "github/ghsim, which only " + scan +
 			"engine may import (tech-stack.md §3.1) on ",
-		"no-scan": "no package of " + scan + "* in the import graph",
 	})
+
+	// Without internal/scan, SEC-19 checks no renderer file either, which is not a pass.
+	violates(t, "no-scan", "R5", "no package of "+scan+"* in the import graph", "SEC-19")
 }
 
 // Rule R5 (b) lets the test variant of the Scan v0.2 acceptance package, and nothing else outside the scan engine,
@@ -855,7 +873,7 @@ func TestR10HiddenIndexFlagsWithoutGeneratedFiles(t *testing.T) {
 	}
 }
 
-// Attic round 2 B/10: docs, nested testdata and symlinks must all trigger R10.
+// Documentation pages, nested testdata and symbolic links of the generated set must each trigger R10.
 func TestR10AdditionalGeneratedPaths(t *testing.T) {
 	t.Parallel()
 
@@ -1123,8 +1141,8 @@ func TestChildEnvironmentHasNoGitVariable(t *testing.T) {
 	}
 }
 
-// Attic round 3 A/11 and B/6: exercise Main -> makeGen on fixtures, including
-// deliberately broken generators that edit, delete or create generated files.
+// Main runs the real make gen on fixtures, including deliberately broken generators that edit, delete or create
+// generated files.
 func TestR10MainRunsRealGenerator(t *testing.T) {
 	for _, test := range []struct {
 		name, recipe, status string
@@ -1202,10 +1220,32 @@ func TestR10GeneratedSetIsTheMakefileRecipe(t *testing.T) {
 		// make runs the last recipe of a target defined twice; R10 refuses rather than guess.
 		"defined twice":       string(makefile) + "\ngenerated:\n\t@git diff --exit-code -- other\n",
 		"defined twice, CRLF": "generated:\r\n" + line + "generated:\r\n\t@git diff --exit-code -- other\r\n",
+		// A diff line that R10 cannot read is refused, also after one that it can: skipped, its paths would be lost.
+		"a variable in a second line": "generated:\n" + line + "\t@git diff --exit-code -- $(MORE)\n",
+		"no paths in a second line":   "generated:\n" + line + "\t@git diff --exit-code --\n",
+		"another form":                "generated:\n" + line + "\t@git diff --quiet -- other\n",
+		"behind another command":      "generated:\n" + line + "\t@cd web && git diff --exit-code -- other\n",
+		"behind an echo":              "generated:\n" + line + "\t@echo diff; git diff --exit-code -- other\n",
+		"a continued line":            "generated:\n\t@git diff --exit-code -- a \\\n\t  b\n",
+		"a command after the paths":   "generated:\n\t@git diff --exit-code -- a || true\n",
 	} {
 		if got, err := generatedSet(text); err == nil {
 			t.Errorf("%s: generatedSet = %q, want an error", name, got)
 		}
+	}
+}
+
+// Every diff line of the recipe counts, also after a blank or a comment line, which do not end a recipe for make.
+// The recipe ends at the next rule, whose diff lines do not count.
+func TestR10GeneratedSetReadsEveryDiffLineOfTheRecipe(t *testing.T) {
+	t.Parallel()
+
+	const makefile = "generated: gen\n\t@echo \"== git diff on generated paths\"\n\t@git diff --exit-code -- '*.gen.go' a\n" +
+		"\n# a comment\n\t@git diff --exit-code -- b\n\nother:\n\t@git diff --exit-code -- c\n"
+
+	want := []string{"*.gen.go", "a", "b"}
+	if got, err := generatedSet(makefile); err != nil || !slices.Equal(got, want) {
+		t.Errorf("generatedSet = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -1610,34 +1650,81 @@ func TestGoListErrorQuotesAtMost20LinesOfStderr(t *testing.T) {
 type makeRule struct{ prerequisites, recipe []string }
 
 // makeRules reads the explicit rules "target: prerequisites ## help" and their tab-indented recipes. It knows only
-// the forms the Makefile uses; a variable assignment ("NAME := value") is not a rule, and neither is a
-// target-specific assignment ("target: [export|override] NAME [:+?]= value", an "=" before any "##"), which
-// neither starts nor replaces the rule of its target.
+// the forms the Makefile uses, and those that would hide a rule: a continued line is one line, the body of a define
+// block is text, and the rules of a "target::" add up. A variable assignment ("NAME := value") is not a rule, and
+// neither is a target-specific assignment ("target: [export|override] NAME [:+?]= value", an "=" before any "#"),
+// which neither starts nor replaces the rule of its target. It does not evaluate conditionals or includes.
 func makeRules(text string) map[string]makeRule {
 	rules := map[string]makeRule{}
-	target := ""
+	target, defines := "", 0
 
-	for line := range strings.Lines(strings.ReplaceAll(text, "\r\n", "\n")) {
-		line = strings.TrimSuffix(line, "\n")
-		name, rest, isRule := strings.Cut(line, ":")
-
-		switch {
-		case strings.HasPrefix(line, "\t") && target != "":
+	for _, line := range makeLines(text) {
+		if strings.HasPrefix(line, "\t") && target != "" {
 			r := rules[target]
 			r.recipe = append(r.recipe, strings.TrimSpace(line))
 			rules[target] = r
-		case isRule && strings.Contains(strings.SplitN(rest, "##", 2)[0], "="):
-			target = ""
-		case isRule && name != "" && !strings.ContainsAny(name, " \t$#") && !strings.HasPrefix(rest, "="):
-			target = name
-			prerequisites, _, _ := strings.Cut(rest, "##")
-			rules[target] = makeRule{prerequisites: strings.Fields(prerequisites)}
+
+			continue
+		}
+
+		target = ""
+
+		code, _, _ := strings.Cut(line, "#")
+		words := strings.Fields(strings.NewReplacer("override ", "", "export ", "").Replace(code))
+
+		switch {
+		case len(words) > 0 && words[0] == "define":
+			defines++
+		case defines > 0:
+			if len(words) > 0 && words[0] == "endef" {
+				defines--
+			}
 		default:
-			target = ""
+			name, rest, isRule := strings.Cut(code, ":")
+			if !isRule || name == "" || strings.ContainsAny(name, " \t$") || strings.Contains(rest, "=") {
+				continue
+			}
+
+			prerequisites, isDouble := strings.CutPrefix(rest, ":")
+			r := makeRule{prerequisites: strings.Fields(prerequisites)}
+
+			if isDouble {
+				r.prerequisites = append(rules[name].prerequisites, r.prerequisites...)
+				r.recipe = rules[name].recipe
+			}
+
+			target, rules[name] = name, r
 		}
 	}
 
 	return rules
+}
+
+// makeLines returns the lines of a Makefile without their newline; a line that ends in an odd number of backslashes
+// is joined with the next one by a space, as make does outside recipes. In a recipe the shell joins them.
+func makeLines(text string) []string {
+	var lines []string
+
+	continued := false
+
+	for line := range strings.Lines(strings.ReplaceAll(text, "\r\n", "\n")) {
+		line = strings.TrimSuffix(line, "\n")
+		continues := (len(line)-len(strings.TrimRight(line, `\`)))%2 == 1
+
+		if continues {
+			line = strings.TrimRight(strings.TrimSuffix(line, `\`), " \t")
+		}
+
+		if continued {
+			lines[len(lines)-1] += " " + strings.TrimSpace(line)
+		} else {
+			lines = append(lines, line)
+		}
+
+		continued = continues
+	}
+
+	return lines
 }
 
 // reaches reports whether make target runs want: want is target or a prerequisite of it, at any depth.
@@ -1780,6 +1867,8 @@ func TestStructureRunsInMakeLintMakeCheckAndTheCIJob(t *testing.T) {
 		{"no structure in lint-repo", "Makefile", run, ""},
 		{"exit code ignored", "Makefile", run, "\t-@\"$(CHECKS)\" structure\n"},
 		{"exit code swallowed", "Makefile", run, "\t@\"$(CHECKS)\" structure || true\n"},
+		{"behind a continued line", "Makefile", run, "\t@true || \\\n" + run},
+		{"lint-repo only in a comment of lint", "Makefile", lintLine, strings.Replace(lintLine, " lint-repo", " # lint-repo", 1)},
 		{"go run instead of the binary", "Makefile", run, "\t@$(GO) run ./tools/repo-checks structure\n"},
 		{"binary not built", "Makefile", "lint-repo: repo-checks\n", "lint-repo:\n"},
 		{"lint without lint-repo", "Makefile", lintLine, strings.Replace(lintLine, " lint-repo", "", 1)},
@@ -1849,6 +1938,42 @@ func TestMakeRulesIgnoresTargetSpecificVariables(t *testing.T) {
 	}
 }
 
+// The forms of make beyond a one-line rule: a continued line is one line, the body of a define block is text, the
+// recipes of a "::" target all count, and a comment names no prerequisite. Read line by line, most of these texts
+// would show a prerequisite or a recipe line that make does not run.
+func TestMakeRulesReadsContinuationsDefinesAndDoubleColons(t *testing.T) {
+	t.Parallel()
+
+	const rule = "lint: a\n\t@step\n"
+
+	step := makeRule{prerequisites: []string{"a"}, recipe: []string{"@step"}}
+
+	for _, test := range []struct {
+		name, text string
+		want       makeRule
+	}{
+		{"continued prerequisites", "lint: a \\\n\tb \\\n  c ## help\n\t@step\n", makeRule{[]string{"a", "b", "c"}, []string{"@step"}}},
+		{"continued prerequisites, CRLF", "lint: a \\\r\n\tb\r\n\t@step\r\n", makeRule{[]string{"a", "b"}, []string{"@step"}}},
+		{"continued recipe line", "lint: a\n\t@true || \\\n\t@step\n\t@next\n", makeRule{[]string{"a"}, []string{"@true || @step", "@next"}}},
+		{"an escaped backslash continues nothing", "lint: a\n\t@echo \\\\\n\t@step\n", makeRule{[]string{"a"}, []string{`@echo \\`, "@step"}}},
+		{"continued comment", rule + "# old: \\\nlint: b\n\t@other\n", step},
+		{"comment after the prerequisites", "lint: a # b\n\t@step\n", step},
+		{"continued assignment", rule + "X = 1 \\\nlint: b\n", step},
+		{"define", rule + "define TEXT\nlint: b\n\t@other\nendef\n", step},
+		{"define with a modifier, nested", rule + "override define TEXT =\ndefine INNER\nendef\nlint: b\nendef # TEXT\n", step},
+		{"define without an end", rule + "define TEXT\nlint: b\n", step},
+		{"rule after a define", "define TEXT\nlint: b\nendef\n" + rule, step},
+		{"a target named like the keyword", "define: b\n" + rule, step},
+		{"double colon", "lint:: a\n\t@step\nlint:: b ## help\n\t@next\n", makeRule{[]string{"a", "b"}, []string{"@step", "@next"}}},
+		{"double-colon assignment", rule + "lint ::= b\nlint::=b\n", step},
+	} {
+		got := makeRules(test.text)["lint"]
+		if !slices.Equal(got.prerequisites, test.want.prerequisites) || !slices.Equal(got.recipe, test.want.recipe) {
+			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
 // The limits of go list, through goList: at most 10 minutes and 256 MiB; a cancelled context or the limit on time
 // stops it, and output beyond the limit fails the write, and with it the child process. The same call within the
 // limits succeeds, so each failure comes from its limit.
@@ -1890,6 +2015,72 @@ func TestGoListLimitsOnTimeAndOutput(t *testing.T) {
 	}
 }
 
+// git and make gen run within the limits of the context as well, and an error keeps the end of stderr and counts the
+// lines it leaves out. The same command within the limits succeeds, so each failure comes from its limit.
+func TestRunLimitsOnTimeAndOutput(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	makefile := "loud:\n\t@printf '%2000s' x\n\nfails:\n\t@i=0; while [ $$i -lt 30 ]; do i=$$((i+1)); echo \"line $$i.\" >&2; done; exit 1\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		limits limits
+		ok     bool
+	}{
+		{"within the limits", limits{time: timeout, output: maxOutput}, true},
+		{"1 ns", limits{time: time.Nanosecond, output: maxOutput}, false},
+		{"1 KiB", limits{time: timeout, output: 1 << 10}, false},
+	} {
+		out, err := run(withLimits(t.Context(), test.limits), dir, "make", "loud")
+		if (err == nil) != test.ok || (len(out) == 2000) != test.ok {
+			t.Errorf("%s: %d bytes, %v; want success %v", test.name, len(out), err, test.ok)
+		}
+	}
+
+	_, err := run(t.Context(), dir, "make", "fails")
+	if err == nil || !strings.Contains(err.Error(), "earlier lines left out") || !strings.Contains(err.Error(), "line 30.") ||
+		strings.Contains(err.Error(), "line 1.") || strings.Count(err.Error(), "\n")+1 > maxLines {
+		t.Errorf("run: %v; want the last lines of stderr, at most %d, and the count of the others", err, maxLines)
+	}
+}
+
+// A stopped make gen does not hold the check until the commands it started end: they inherit its output, and the
+// check waits for that only for a short time. The recipe marks its start, so that it is stopped while it runs, and
+// its end, which the check must not have waited for.
+func TestRunDoesNotWaitForTheChildrenOfAStoppedProcess(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte("gen:\n\t@: > started; sleep 60; : > ended\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				cancel()
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	_, err := run(ctx, dir, "make", "gen")
+	_, started := os.Stat(filepath.Join(dir, "started"))
+
+	if _, ended := os.Stat(filepath.Join(dir, "ended")); err == nil || started != nil || !errors.Is(ended, fs.ErrNotExist) {
+		t.Errorf("run: %v; started: %v, ended: %v; want an error before the recipe ends", err, started, ended)
+	}
+}
+
 // load, the real path, runs go list with the limits of its context, and without them with 10 minutes and 256 MiB: a
 // load with a limit of 1 ns or of 1 KiB fails, and the same load within the limits succeeds, so each failure comes
 // from its limit and load cannot pass other limits to go list.
@@ -1917,6 +2108,40 @@ func TestLoadPassesItsLimitsToGoList(t *testing.T) {
 		g, err := load(withLimits(t.Context(), test.limits), dir, "linux/amd64")
 		if (err == nil) != test.ok || (g != nil) != test.ok {
 			t.Errorf("%s: load = %v, %v; want success %v", test.name, g != nil, err, test.ok)
+		}
+	}
+}
+
+// The whole check hands the limits of its context to every load: within them the clean base passes, and with a limit
+// of 1 ns or of 1 KiB no import graph loads, on no platform, so the check exits 2 without a rule result.
+func TestCheckPassesItsLimitsToEveryLoad(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+
+	for _, test := range []struct {
+		name   string
+		limits limits
+		code   int
+	}{
+		{"within the limits", limits{time: timeout, output: maxOutput}, kit.ExitClean},
+		{"1 ns", limits{time: time.Nanosecond, output: maxOutput}, kit.ExitCannotRun},
+		{"1 KiB", limits{time: timeout, output: 1 << 10}, kit.ExitCannotRun},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := Run(withLimits(t.Context(), test.limits), dir, unchanged, &stdout, &stderr)
+		message, _, _ := strings.Cut(stderr.String(), ", so no rule was checked")
+		failed := test.code == kit.ExitCannotRun
+
+		if code != test.code || anyRule(stdout.String()) == failed {
+			t.Errorf("%s: exit code %d, want %d:\n%s%s", test.name, code, test.code, stdout.String(), stderr.String())
+		}
+
+		for _, platform := range []string{"darwin/arm64", "linux/amd64", "windows/amd64"} {
+			if strings.Contains(message, platform) != failed {
+				t.Errorf("%s: %s named as failed = %v, want %v:\n%s", test.name, platform, !failed, failed, stderr.String())
+			}
 		}
 	}
 }
@@ -1968,6 +2193,29 @@ func TestMessageLinesAreCutAt4KiB(t *testing.T) {
 	// byte of the character.
 	if got := cut(strings.Repeat("x", maxLineLen-1) + "é"); !strings.HasPrefix(got, strings.Repeat("x", maxLineLen-1)+" ... (2 bytes cut)") {
 		t.Errorf("cut splits a character: %q", got[maxLineLen-8:])
+	}
+}
+
+// A long line is cut after redaction: a cut first could split a path, and the redactor would miss the part that
+// stays. The directive holds the path of the tree over and over, so that such a cut would fall into one of the copies.
+func TestMessageLinesAreCutAfterRedaction(t *testing.T) {
+	t.Parallel()
+
+	dir := fixture(t, "base")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/secruna/secruna\n\ngo 1.27.0\n\n"+
+		strings.Repeat(dir+"x", 1000)+" y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := check(t, dir)
+	if code != kit.ExitCannotRun || !strings.Contains(out, "<work tree>x<work tree>x") || !strings.Contains(out, "bytes cut") {
+		t.Fatalf("exit code %d; want 2, the redacted path and a note of the cut:\n%.300s", code, out)
+	}
+
+	// What is left of the last copy is a part of "<work tree>x", never of the path or of the temporary directory.
+	kept, _, _ := strings.Cut(out, " ... (")
+	if tail := kept[strings.LastIndex(kept, "<work tree>x")+len("<work tree>x"):]; !strings.HasPrefix("<work tree>x", tail) {
+		t.Errorf("the cut line ends in %q, want a part of %q", tail, "<work tree>x")
 	}
 }
 

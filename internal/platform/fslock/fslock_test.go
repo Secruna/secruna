@@ -116,7 +116,10 @@ func TestAcquireTimesOut(t *testing.T) {
 
 	var slept []time.Duration
 
-	_, err = Acquire(t.Context(), path, Options{Sleep: func(d time.Duration) { slept = append(slept, d) }})
+	clk := &fakeClock{t: time.Unix(0, 0)}
+	sleep := func(d time.Duration) { slept = append(slept, d); clk.t = clk.t.Add(d) }
+
+	_, err = Acquire(t.Context(), path, Options{Sleep: sleep, Now: clk.now})
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Acquire on a held lock: %v, want ErrTimeout", err)
 	}
@@ -138,8 +141,45 @@ func TestAcquireTimesOut(t *testing.T) {
 		total += d
 	}
 
-	if total < DefaultBudget || total-slept[len(slept)-1] >= DefaultBudget {
-		t.Errorf("total back-off %v: want the first total that reaches %v", total, DefaultBudget)
+	if total != DefaultBudget {
+		t.Errorf("total back-off %v: want exactly %v, the last step cut to the budget", total, DefaultBudget)
+	}
+}
+
+// fakeClock is the injected clock of Acquire.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+// TestAcquireBudgetIsWallTime: the budget counts the time that passed, not the steps requested,
+// so a sleep that overshoots fourfold and a slow attempt do not stretch the wait beyond it.
+func TestAcquireBudgetIsWallTime(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), ".lock")
+
+	held, err := Acquire(t.Context(), path, Options{})
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	defer func() { _ = held.Release() }()
+
+	clk := &fakeClock{t: time.Unix(0, 0)}
+	start := clk.t
+	now := func() time.Time {
+		clk.t = clk.t.Add(time.Millisecond) // every attempt costs 1 ms
+
+		return clk.t
+	}
+
+	_, err = Acquire(t.Context(), path, Options{Now: now, Sleep: func(d time.Duration) { clk.t = clk.t.Add(4 * d) }})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Acquire on a held lock: %v, want ErrTimeout", err)
+	}
+
+	if waited := clk.t.Sub(start); waited > DefaultBudget+4*maxBackoff+2*time.Millisecond {
+		t.Errorf("waited %v, want at most the %v budget plus one overshot step", waited, DefaultBudget)
 	}
 }
 

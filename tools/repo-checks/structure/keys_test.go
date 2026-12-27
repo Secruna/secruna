@@ -202,7 +202,7 @@ func TestSEC7FailsClosed(t *testing.T) {
 		t.Errorf("sec7-unreadable: want 4 violations and no content of a file:\n%s", out)
 	}
 
-	out = violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7")
+	out = violates(t, "no-pkg", "R3", "no package of "+root+"pkg/* in the import graph", "SEC-7", "SEC-19")
 	if !hasLine(out, "SEC-7: no package of "+sign+" in the import graph, so the rule checked nothing") {
 		t.Errorf("no-pkg: want SEC-7 to say that it checked nothing:\n%s", out)
 	}

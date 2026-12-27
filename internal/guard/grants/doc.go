@@ -4,9 +4,9 @@
 // Package grants is responsible for the following (tech-stack, repository
 // layout).
 //
-// Local single-use grants and exceptions.
+// Local single-use grants.
 //
-// Status: prototype: pending decisions and single-use grants of §12.2; exceptions are not implemented.
+// Status: prototype: pending decisions and single-use grants of §12.2; exceptions are in internal/guard/state.
 //
 // Design notes (private): guard-runtime §12, §12.2.
 package grants

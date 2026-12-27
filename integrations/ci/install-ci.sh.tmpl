@@ -6,6 +6,10 @@ set -eu
 umask 022
 export LC_ALL=C
 die() { printf 'secruna install: %s\n' "$1" >&2; exit 1; }
+# Limits: bytes of the unpacked archive or binary, bytes of the member list, seconds of each archive command.
+max=268435456
+names_max=1048576
+seconds=120
 [ "$#" -eq 0 ] || die 'inputs must come from environment variables'
 version='@VERSION@'
 case $(uname -s) in
@@ -19,6 +23,11 @@ case $(uname -m) in
  aarch64|arm64) arch=arm64;;
  *) die 'unsupported architecture';;
 esac
+need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+need curl
+[ "$ext" = zip ] || { need gzip; need tar; }
+command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+ die 'missing command: sha256sum or shasum'
 file="secruna_${version}_${os}_${arch}.${ext}"
 want=$(awk -v f="$file" '$2 == f { print $1; n++ } END { exit n != 1 }' <<'SECRUNA_SUMS_END'
 @CHECKSUMS@
@@ -35,10 +44,55 @@ if [ "${SECRUNA_CI_INSTALL_TEST:-}" = 1 ] && [ -n "${SECRUNA_DOWNLOAD_BASE:-}" ]
 fi
 target=${SECRUNA_INSTALL_DIR:-./.secruna/bin}
 case $target in /*|./*|../*) ;; *) target=./$target;; esac
-work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-ci.XXXXXX")
-trap 'rm -rf "$work"' 0
+work='' stage='' moving=''
+# On every exit: undo a half-finished move of the two files, then remove the temporary files.
+cleanup() {
+ status=$?
+ trap '' HUP INT TERM
+ if [ -n "$moving" ]; then
+  for name in "$exe" secruna-pr-base; do
+   if [ -f "$stage/old-$name" ]; then
+    mv -f "$stage/old-$name" "$target/$name" || moving=failed
+   else
+    rm -f "$target/$name" || moving=failed
+   fi
+  done
+ fi
+ if [ "$moving" = failed ]; then
+  printf 'secruna install: cannot restore the previous files; they are in %s\n' "$stage" >&2
+ elif [ -n "$stage" ]; then
+  rm -rf "$stage"
+ fi
+ [ -z "$work" ] || rm -rf "$work"
+ exit "$status"
+}
+trap cleanup 0
 trap 'exit 1' HUP INT TERM
-archive="$work/archive"
+# limited COMMAND...: kill the command after the time limit (macOS has no timeout command).
+limited() {
+ "$@" &
+ child=$!
+ {
+  n=0
+  while [ "$n" -lt "$seconds" ] && kill -0 "$child"; do sleep 1; n=$((n + 1)); done
+  [ "$n" -lt "$seconds" ] || kill -9 "$child"
+ } >/dev/null 2>&1 &
+ wait "$child"
+}
+# bounded BYTES FILE COMMAND...: write at most BYTES + 1 bytes of output; fail when there are more
+# or when the command fails.
+bounded() {
+ bytes=$1 out=$2
+ shift 2
+ { limited "$@" || : >"$work/failed"; } | head -c "$((bytes + 1))" >"$out" || return 1
+ if [ "$(wc -c <"$out")" -gt "$bytes" ]; then
+  printf 'secruna install: output is larger than %s bytes\n' "$bytes" >&2
+  return 1
+ fi
+ [ ! -e "$work/failed" ]
+}
+work=$(mktemp -d "${TMPDIR:-/tmp}/secruna-ci.XXXXXX")
+archive="$work/archive.$ext"
 curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --max-time 300 --max-filesize 268435456 \
  ${ca:+--cacert "$ca"} -o "$archive" "$base/v$version/$file" || die 'download failed'
 # From stdin: GNU sha256sum prefixes its line with "\" when the path has a backslash (Windows TMPDIR).
@@ -58,12 +112,14 @@ if [ "$ext" = zip ] && ! command -v unzip >/dev/null 2>&1; then
  { [ -n "$wintar" ] && [ -x "$wintar" ]; } || die 'cannot read archive: no unzip and no tar.exe of Windows'
 fi
 if [ -n "$wintar" ]; then
- "$wintar" -tf "$archive" >"$work/names.raw" || die 'cannot list archive'
+ bounded "$names_max" "$work/names.raw" "$wintar" -tf "$archive" || die 'cannot list archive'
  tr -d '\r' <"$work/names.raw" >"$work/names"
 elif [ "$ext" = zip ]; then
- unzip -Z1 "$archive" >"$work/names" || die 'cannot list archive'
+ bounded "$names_max" "$work/names" unzip -Z1 "$archive" || die 'cannot list archive'
 else
- tar -tzPf "$archive" >"$work/names" || die 'cannot list archive'
+ # Unpack once, within the limit; the tar commands below read the plain file.
+ bounded "$max" "$work/archive.tar" gzip -dc "$archive" || die 'cannot decompress archive'
+ bounded "$names_max" "$work/names" tar -tPf "$work/archive.tar" || die 'cannot list archive'
 fi
 found=0
 while IFS= read -r name; do
@@ -74,25 +130,37 @@ while IFS= read -r name; do
 done <"$work/names"
 [ "$found" -eq 1 ] || die 'expected one binary'
 if [ -n "$wintar" ]; then
- { mkdir "$work/zip" && "$wintar" -xf "$archive" -C "$work/zip" "$exe" && mv -f "$work/zip/$exe" "$work/$exe"; } ||
+ # tar.exe writes the whole member before its size is checked; only the time limit stops it earlier.
+ { mkdir "$work/zip" && limited "$wintar" -xf "$archive" -C "$work/zip" "$exe" && mv -f "$work/zip/$exe" "$work/$exe"; } ||
   die 'cannot extract binary'
 elif [ "$ext" = zip ]; then
- unzip -p "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'
+ bounded "$max" "$work/$exe" unzip -p "$archive" "$exe" || die 'cannot extract binary'
 else
- tar -xzOf "$archive" "$exe" >"$work/$exe" || die 'cannot extract binary'
+ bounded "$max" "$work/$exe" tar -xOf "$work/archive.tar" "$exe" || die 'cannot extract binary'
 fi
-[ -s "$work/$exe" ] || die 'empty or non-regular binary'
+{ [ -f "$work/$exe" ] && [ ! -L "$work/$exe" ] && [ -s "$work/$exe" ]; } || die 'empty or non-regular binary'
+[ "$(wc -c <"$work/$exe")" -le "$max" ] || die "binary is larger than $max bytes"
 cat >"$work/secruna-pr-base" <<'SECRUNA_HELPER_END'
 @HELPER@
 SECRUNA_HELPER_END
 chmod 0755 "$work/$exe" "$work/secruna-pr-base"
 mkdir -p "$target"
-# Refuse destination directories and links before moving either file.
+# Refuse a destination that is a link or not a regular file before changing either file.
 for name in "$exe" secruna-pr-base; do
- if [ -d "$target/$name" ] || [ -L "$target/$name" ]; then
+ if [ -L "$target/$name" ] || { [ -e "$target/$name" ] && [ ! -f "$target/$name" ]; }; then
   die 'invalid install destination'
  fi
 done
-mv -f "$work/$exe" "$target/$exe"
-mv -f "$work/secruna-pr-base" "$target/secruna-pr-base"
+# Stage the new files and copies of the old ones on the file system of the target, so that each move is
+# a rename. cleanup restores the old files unless both moves succeed; after a kill -9, run the script again.
+stage=$(mktemp -d "$target/.secruna-install.XXXXXX")
+for name in "$exe" secruna-pr-base; do
+ mv "$work/$name" "$stage/$name"
+ [ ! -f "$target/$name" ] || cp -p "$target/$name" "$stage/old-$name"
+done
+moving=yes
+for name in "$exe" secruna-pr-base; do
+ mv -f "$stage/$name" "$target/$name" || die "cannot install $name"
+done
+moving=
 printf 'secruna install: installed %s\n' "$version"

@@ -27,7 +27,7 @@
 // guard-classification §11 item 5 hold for every record: a secret without a known shape, or
 // under a key name that does not suggest a credential, is not redacted. The package is pure: it
 // reads no clock, no file and no environment, and generates no identifier. Writing lines to the
-// daily files is the event log's (part G1B).
+// daily files is the event log's (internal/guard/eventlog).
 //
 // Design notes (private): guard-runtime §7, §8.2, §8.3, §8.4;
 // policy-language A.7; conventions §4;

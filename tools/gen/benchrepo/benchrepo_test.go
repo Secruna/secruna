@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,19 +24,21 @@ import (
 )
 
 func TestBenchrepo(t *testing.T) {
-	a, b := filepath.Join(t.TempDir(), "bench-10k"), filepath.Join(t.TempDir(), "bench-10k")
-	for _, dir := range []string{a, b} {
-		if err := generate(t.Context(), dir, 1); err != nil {
-			t.Fatal(err)
-		}
+	a := generateDefault(t)
+	tree := readTree(t, a)
+	ha := hashes(tree)
+	// The second run keeps its files in memory: the tree on disk must equal it
+	// file by file, which compares two runs without a second tree of 35,000 files.
+	// cmp takes seconds for a map of this size, so it runs only for the message.
+	if hb := hashes(runInMemory(t, 1)); !maps.Equal(ha, hb) {
+		t.Fatalf("determinism (-first +second): %s", cmp.Diff(ha, hb))
 	}
-	ha, hb := treeHashes(t, a), treeHashes(t, b)
-	if diff := cmp.Diff(ha, hb); diff != "" {
-		t.Fatalf("determinism (-first +second): %s", diff)
+	if maps.Equal(ha, hashes(runInMemory(t, 2))) {
+		t.Fatal("seed has no effect")
 	}
 	counts := map[string]int{}
 	maxDepth, agents := 0, 0
-	for p := range ha {
+	for p, data := range tree {
 		group := "regular"
 		switch {
 		case strings.HasPrefix(p, ".git/"):
@@ -45,7 +49,6 @@ func TestBenchrepo(t *testing.T) {
 			group = "vendor"
 		}
 		counts[group]++
-		data := read(t, a, p)
 		if strings.HasPrefix(p, "src/") {
 			counts["source"]++
 			maxDepth = max(maxDepth, strings.Count(p, "/"))
@@ -80,7 +83,9 @@ func TestBenchrepo(t *testing.T) {
 	}
 	for depth := range 10 {
 		for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-			read(t, a, strings.Repeat("instructions/", depth)+name)
+			if p := strings.Repeat("instructions/", depth) + name; tree[p] == nil {
+				t.Errorf("missing instruction file: %s", p)
+			}
 		}
 	}
 	// Each repository table row has at least one planted representative.
@@ -130,9 +135,9 @@ func TestBenchrepo(t *testing.T) {
 		}
 	}
 	for _, entry := range ix.Entries {
-		data := read(t, a, entry.Path)
+		data, ok := tree[entry.Path]
 		oid := sha256.Sum256(append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...))
-		if entry.ObjectID != fmt.Sprintf("%x", oid) || entry.Mode != 0o100644 {
+		if !ok || entry.ObjectID != fmt.Sprintf("%x", oid) || entry.Mode != 0o100644 {
 			t.Fatalf("bad index entry: %s", entry.Path)
 		}
 	}
@@ -167,7 +172,7 @@ func TestBenchrepo(t *testing.T) {
 		}
 	}
 	assertCandidateOpens(t, a, result)
-	assertScan(t, b, result)
+	assertScan(t, a, result) // last: it makes most of the tree unreadable
 	t.Logf("regular=10000 git=3 source=9700 depth=8 binary=20 large=1 workflows=100 agent_workflows=20 node_modules=20000 vendor=5000 index_entries=%d files_examined=%d candidates=%d; identical hashes for %d files", len(ix.Entries), result.FilesExamined, len(result.Files), len(ha))
 }
 
@@ -200,39 +205,62 @@ func TestFlagLimits(t *testing.T) {
 	}
 }
 
-// TestDefaultOutputIgnored runs the tool without --out: the tree lands in
-// the .cache directory that the repository's .gitignore excludes.
-func TestDefaultOutputIgnored(t *testing.T) {
-	ignore, err := os.ReadFile("../../../.gitignore")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(defaultOut, ".cache/") || !bytes.Contains(ignore, []byte("\n/.cache/\n")) {
-		t.Fatalf("default output %q is not under an ignored .cache/", defaultOut)
-	}
+// generateDefault runs the tool without --out and returns the tree: it lands
+// in the .cache directory that the repository's .gitignore excludes. It is the
+// only full tree that the tests write, because it holds 35,000 files.
+func generateDefault(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	t.Chdir(dir)
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--seed", "1"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("run without --out: code=%d", code)
+	ok := t.Run("default_output", func(t *testing.T) {
+		ignore, err := os.ReadFile("../../../.gitignore")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(defaultOut, ".cache/") || !bytes.Contains(ignore, []byte("\n/.cache/\n")) {
+			t.Fatalf("default output %q is not under an ignored .cache/", defaultOut)
+		}
+		t.Chdir(dir)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"--seed", "1"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run without --out: code=%d", code)
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil || len(ents) != 1 || ents[0].Name() != ".cache" {
+			t.Fatalf("only .cache may be created in the working directory: %v %v", ents, err)
+		}
+	})
+	if !ok {
+		t.FailNow()
 	}
-	ents, err := os.ReadDir(dir)
-	if err != nil || len(ents) != 1 || ents[0].Name() != ".cache" {
-		t.Fatalf("only .cache may be created in the working directory: %v %v", ents, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".cache", "bench-10k", "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
+	return filepath.Join(dir, filepath.FromSlash(defaultOut))
 }
 
-func treeHashes(t *testing.T, dir string) map[string][32]byte {
+// readTree returns the content of every file below dir, each read once.
+func readTree(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
-	out := map[string][32]byte{}
+	out := map[string][]byte{}
 	err := fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		out[p] = sha256.Sum256(read(t, dir, p))
+		out[p], err = os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// runInMemory generates the fixture for seed without a file system.
+func runInMemory(t *testing.T, seed int64) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	err := files(t.Context(), seed, func(name string, data []byte) error {
+		if _, dup := out[name]; dup {
+			return fmt.Errorf("%s is generated twice", name)
+		}
+		out[name] = data
 		return nil
 	})
 	if err != nil {
@@ -241,11 +269,61 @@ func treeHashes(t *testing.T, dir string) map[string][32]byte {
 	return out
 }
 
-func read(t *testing.T, dir, p string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, p))
-	if err != nil {
+func hashes(tree map[string][]byte) map[string][32]byte {
+	out := make(map[string][32]byte, len(tree))
+	for p, data := range tree {
+		out[p] = sha256.Sum256(data)
+	}
+	return out
+}
+
+// countdown is a context that is cancelled after a fixed number of checks:
+// it stops the generator in the middle of its writes.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestFailureLeavesNothing: a generation that stops half-way removes the tree
+// it created, so that the same command can run again; a destination it did not
+// create keeps its content.
+func TestFailureLeavesNothing(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tree")
+	var stdout, stderr bytes.Buffer
+	if code := run(&countdown{t.Context(), 20}, []string{"--out", out}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || strings.Contains(stderr.String(), out) {
+		t.Fatalf("interrupted generation: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Lstat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partial tree left behind: %v", err)
+	}
+	existing := t.TempDir()
+	kept := filepath.Join(existing, "kept.txt")
+	if err := os.WriteFile(kept, []byte("acme\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return data
+	if code := run(t.Context(), []string{"--out", existing}, &stdout, &stderr); code != 1 {
+		t.Fatalf("existing destination: code=%d", code)
+	}
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "acme\n" {
+		t.Fatalf("existing destination changed: %q %v", data, err)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// TestStdoutFailure: a success that cannot be reported is not exit code 0.
+func TestStdoutFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := reportDone(brokenWriter{}, &stderr); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
 }

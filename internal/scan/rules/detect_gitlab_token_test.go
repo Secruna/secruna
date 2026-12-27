@@ -4,6 +4,7 @@
 package rules_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -16,11 +17,21 @@ var glExtendsMissing = []rules.Unassessed{{Path: glPath, Reason: "rule_skipped",
 // glLineUnread is the record of a job with a script line Scan cannot read.
 var glLineUnread = []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: "a script line of the job cannot be read"}} //nolint:gochecknoglobals // read-only test oracle
 
+// glOIDCJob is an agent job with one ID token, open for more script lines;
+// glNoLogin is the view of its hit when no login command is read;
+// glVarUnread is the detail of a variable Scan cannot read.
+const (
+	glOIDCJob   = "review:\n  id_tokens:\n    X: {aud: https://sts.example.com}\n  script:\n    - claude -p \"a\"\n"
+	glNoLogin   = glPath + `:1 file=.gitlab-ci.yml job=review id_tokens=["X"] used_by_secrets=false login_commands=[] job_token_scope=not_assessed`
+	glVarUnread = "a variable of the agent job cannot be read"
+)
+
 // TestGitLabIDTokenCases: an agent job that declares id_tokens: (its own,
 // from default: or through extends:) is a hit at the job with exactly the
 // catalogue's evidence; a cloud or vault login command in the job is
 // recorded; a job without an agent or without an ID token is not; an
-// unresolved template, include or line is not assessed, never clean
+// unresolved template, include or line is not assessed, never clean, also
+// beside a hit whose login commands a line may hide
 // (scan-rules-catalogue SCN-627, mirror of SCN-607; FR-2.20).
 func TestGitLabIDTokenCases(t *testing.T) {
 	t.Parallel()
@@ -101,6 +112,33 @@ deploy:
 			unassessed: glLineUnread,
 		},
 		{
+			name:       "a line above the match limit may hide a login command: hit and not assessed",
+			file:       glOIDCJob + "    - echo " + strings.Repeat("a ", rules.MaxMatchInput/2) + "; vault login\n",
+			want:       []string{glNoLogin},
+			unassessed: glLineUnread,
+		},
+		{
+			name: "a login command that ends at the match limit is read",
+			file: glOIDCJob + "    - \"" + strings.Repeat("a", rules.MaxMatchInput-len("; vault login")) + "; vault login\"\n",
+			want: []string{strings.Replace(glNoLogin, "login_commands=[]", `login_commands=["vault login"]`, 1)},
+		},
+		{
+			name:       "a redacted line may hide a login command: hit and not assessed",
+			file:       glOIDCJob + "    - TOKEN=$(gcloud auth login --cred-file=cred.json)\n",
+			want:       []string{glNoLogin},
+			unassessed: glLineUnread,
+		},
+		{
+			name:       "an unread line after the agent call may hide a login command: hit and not assessed",
+			file:       glOIDCJob + "    - !reference [.login, script]\n",
+			want:       []string{glNoLogin},
+			unassessed: glLineUnread,
+		},
+		{
+			name: "a long line in an agent job without an ID token",
+			file: "review:\n  script:\n    - claude -p \"a\"\n    - echo " + strings.Repeat("a ", rules.MaxMatchInput/2) + "; vault login\n",
+		},
+		{
 			name:       "remote include: not assessed",
 			file:       "include:\n  - remote: https://example.com/ci.yml\nreview:\n  script:\n    - claude -p \"review\"\n",
 			unassessed: glNotAssessed,
@@ -113,7 +151,8 @@ deploy:
 // a predefined one or the model credential is a hit per level with exactly
 // the catalogue's evidence; access-token names set pat_suspected; the model
 // credential, predefined variables, a lone ID token and non-agent jobs are
-// not hits; an unresolved template or line is not assessed, never clean
+// not hits; an unresolved template, line or variable is not assessed, never
+// clean
 // (scan-rules-catalogue SCN-628, mirror of SCN-608; FR-2.20).
 func TestGitLabSecretExposureCases(t *testing.T) {
 	t.Parallel()
@@ -192,6 +231,17 @@ publish:
 			name:       "unread line in a job without a visible agent call: not assessed",
 			file:       "review:\n  variables:\n    T: $DEPLOY_KEY\n  script:\n    - !reference [.agent, script]\n",
 			unassessed: glLineUnread,
+		},
+		{
+			name:       "a variable that is no scalar may hold a reference: not assessed",
+			file:       "review:\n  variables:\n    T: [$DEPLOY_KEY]\n  script:\n    - claude -p \"a\"\n",
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: glVarUnread}},
+		},
+		{
+			name:       "a redacted variable may hold a reference: the other hit stands, and not assessed",
+			file:       "review:\n  variables:\n    A: $DEPLOY_KEY\n    B: TOKEN=$(gcloud auth login --cred-file=cred.json)\n  script:\n    - claude -p \"a\"\n",
+			want:       []string{glPath + `:1 file=.gitlab-ci.yml job=review level=job secret_names=["DEPLOY_KEY"] pat_suspected=false settings_variables=not_assessed`},
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "rule_skipped", Detail: glVarUnread}},
 		},
 	})
 }

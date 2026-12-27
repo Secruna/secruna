@@ -76,6 +76,8 @@ func TestReleaseImagesRejectMissingProtection(t *testing.T) {
 		{"wrong signature subject", `bin/cosign sign --yes "$ref"`, `bin/cosign sign --yes "$index"`},
 		{"missing CI image", "for image in secruna secruna-ci; do", "for image in secruna; do"},
 		{"missing convenience image", "for image in secruna secruna-ci; do", "for image in secruna-ci; do"},
+		{"draft before the images", "      - name: Publish images, sign", "      - run: gh release create \"$GITHUB_REF_NAME\" --draft\n      - name: Publish images, sign"},
+		{"draft in a job without the images", "\njobs:\n", "\njobs:\n  early-draft:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          gh release \\\n            create \"$GITHUB_REF_NAME\" --draft\n"},
 		{"skipped signature", `bin/cosign sign --yes "$ref"`, `if false; then bin/cosign sign --yes "$ref"; fi`},
 		{"commented signature", `bin/cosign sign --yes "$ref"`, `# bin/cosign sign --yes "$ref"`},
 		{"registry digest not compared with the pushed image", localDigestCheck, `# compared`},
@@ -213,6 +215,9 @@ func TestSnapshotRejectsIncompleteArchitectureCoverage(t *testing.T) {
 		{"missing image build", "          make snapshot-repro SNAPSHOT_SKIP=\n", "          echo snapshot-repro\n"},
 		{"missing image binaries", "          make image-binaries\n", "          echo image-binaries\n"},
 		{"missing smoke", "run: make snapshot-image-smoke", "run: echo snapshot-image-smoke"},
+		{"commented smoke", "        run: make snapshot-image-smoke", "        # run: make snapshot-image-smoke"},
+		{"smoke in a later job", "        run: make snapshot-image-smoke\n", "        run: echo moved\n  later:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make snapshot-image-smoke\n"},
+		{"fixed runner", "    runs-on: ${{ matrix.runner }}\n", ""},
 		{"conditional build", "      - name: Snapshot twice,", "      - if: matrix.arch == 'amd64'\n        name: Snapshot twice,"},
 		{"conditional image build", "      - name: Both images twice,", "      - if: matrix.arch == 'amd64'\n        name: Both images twice,"},
 		{"conditional smoke", "        run: make snapshot-image-smoke", "        if: matrix.arch == 'amd64'\n        run: make snapshot-image-smoke"},
@@ -247,6 +252,9 @@ func TestUnrecognisedImagePublicationIsRefused(t *testing.T) {
 		`skopeo copy docker-daemon:a docker://b`, `oras push ref file`, `regctl image copy a b`,
 		`bin/goreleaser release --clean --skip=announce`, `bin/goreleaser release --clean`,
 		`bin/goreleaser release --clean --skip announce,docker`, `bin/goreleaser publish`,
+		"docker \\\n  push ghcr.io/secruna/secruna:1.2.3", "bin/goreleaser \\\n  release --clean",
+		`docker --config "$dir" push ghcr.io/secruna/secruna:1.2.3`, `docker compose push`,
+		"echo 'a\n # b'; docker push \"$other\"", `bin/goreleaser release --clean # --skip=publish`,
 	} {
 		text := goodRelease + "  images:\n    if: " + publicCondition + "\n    needs: [platforms]\n    steps:\n      - run: " + strconv.Quote(command) + "\n"
 		if !refusedByW14(text) {
@@ -257,6 +265,8 @@ func TestUnrecognisedImagePublicationIsRefused(t *testing.T) {
 		`bin/goreleaser release --clean --skip=publish,docker,announce`,
 		`bin/goreleaser release --snapshot --clean --skip=docker`,
 		`docker buildx imagetools inspect "$tag" --format x`,
+		"bin/goreleaser release --clean \\\n  --skip=publish,docker,announce",
+		`docker image inspect "$tag"; git push origin x`, `docker run --rm "$image" --no-push`,
 	} {
 		text := goodRelease + "  images:\n    if: " + publicCondition + "\n    needs: [platforms]\n    steps:\n      - run: " + strconv.Quote(command) + "\n"
 		if refusedByW14(text) {

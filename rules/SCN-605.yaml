@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-605
-version: 1
+version: 2
 title: Agent runs with permission checks disabled in CI
 target: gha
 priority: must
@@ -16,15 +16,17 @@ severity:
         all_of:
           - { path: /workflow_triggers, length_gt: 0 }
           - { path: /workflow_triggers/*, every: true, in: [push, workflow_dispatch, repository_dispatch, schedule] }
+          - { path: /job_permissions_effective, length_gt: 0 }
+          - { path: /job_permissions_effective/*, every: true, in: [none, read] }
       severity: medium
-      note: "The workflow has only trusted triggers."
+      note: "The workflow has only trusted triggers and the job token is read-only."
   combined_with:
     - { rule: SCN-601, within: job, severity: critical }
-    # combined_with SCN-602 and its golden combination case are to be added later.
+    - { rule: SCN-602, within: job, severity: critical }
 description:
-  checks: "Agent action bypass arguments, Codex action permission inputs, and bypass flags in workflow run commands."
+  checks: "Agent action bypass arguments, Codex action permission inputs, and bypass flags in workflow run commands, including those of local composite actions and local reusable workflows."
   rationale: "An agent with disabled permission checks can use the job's accessible tools and credentials."
-  false_positives: "Trusted-trigger jobs may intentionally use bypass modes in ephemeral runners."
+  false_positives: "Trusted-trigger jobs with a read-only token may intentionally use bypass modes in ephemeral runners."
 remediation: "Give the agent an explicit tool allow-list for the task. Reserve bypass modes for jobs with no secrets, a read-only token and a trusted trigger."
 references:
   - { title: "Codex action inputs", url: "https://github.com/openai/codex-action", kind: vendor }
@@ -35,7 +37,7 @@ match:
       where:
         any_of:
           - value: ""
-            matches: '(^|\s)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo)(\s|$)|(^|\s)--permission-mode[ =]+bypassPermissions(\s|$)|(^|\s)--sandbox[ =]+danger-full-access(\s|$)|(^|\s)--allowed(Tools|-tools)[ =]+["'']?Bash(\(\*\))?(["'']|\s|$)|(^|\s)cursor-agent\s+.*--force(\s|$)'
+            matches: '(^|\s)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo)(\s|$)|(^|\s)--permission-mode[ =]+bypassPermissions(\s|$)|(^|\s)--sandbox[ =]+danger-full-access(\s|$)|(^|\s)--allowed(Tools|-tools)[\s=]+(("[^"]*"|''[^'']*''|[^\s"''-][^\s"'']*)[\s,]+)*(["''](([^"''()]|\([^"'')]*\))*[, ])?)?([^\s"'',-][^\s"'']*,)*Bash(\(\*\))?(["'',\s]|$)|(^|\s)cursor-agent\s+.*--force(\s|$)'
           - all_of:
               - { path: /agent/id, equals: openai/codex-action }
               - any_of:
@@ -50,7 +52,23 @@ match:
                       - { value: "", equals: unsafe }
     - name: run-command
       subject: { kind: command, filter: { source_kind: gha_run }, each: /command_line }
-      where: { path: "", dangerous_command: [bypass_flag] }
+      where:
+        any_of:
+          - { path: "", dangerous_command: [bypass_flag] }
+          - &all_bash_allowed
+            value: ""
+            matches: '(^|[;&|(\n]\s*)([A-Za-z_]\w*=\S*\s+)*(\S*/)?claude\s+(([^\s;&|"'']|"[^"]*"|''[^'']*'')+\s+)*--allowed(Tools|-tools)[\s=]+(("[^"]*"|''[^'']*''|[^\s"''-][^\s"'']*)[\s,]+)*(["''](([^"''()]|\([^"'')]*\))*[, ])?)?([^\s"'',-][^\s"'']*,)*Bash(\(\*\))?(["'',\s]|$)'
+    - name: expanded-run
+      # Run steps of a local composite action or reusable workflow have no command node.
+      subject: { kind: step, each: /run }
+      where:
+        all_of:
+          - any_of:
+              - { path: /composite/path, exists: true }
+              - { path: /reusable/path, exists: true }
+          - any_of:
+              - { path: /run_dangerous_patterns, dangerous_command: [bypass_flag] }
+              - *all_bash_allowed
 report:
   message: "Agent permission bypass in job {{job}} of {{workflow}}."
   location: value
@@ -66,6 +84,10 @@ tests:
   - { case: tp-1-combination, kind: true_positive, description: "Bypass and privileged untrusted trigger" }
   - { case: tp-2-trusted, kind: true_positive, description: "Action and run bypasses on push" }
   - { case: tp-3-inputs, kind: true_positive, description: "Catalogue bypass flags and Codex inputs" }
+  - { case: tp-4-checkout, kind: true_positive, description: "Bypass in a job that checks out untrusted code" }
+  - { case: tp-5-run-flags, kind: true_positive, description: "Catalogue bypass flags in run lines" }
+  - { case: tp-6-push-token, kind: true_positive, description: "A trusted trigger lowers the severity only with a read-only token" }
+  - { case: tp-7-expanded-run, kind: true_positive, description: "Bypass in a local composite action and a local reusable workflow" }
   - { case: tn-1-defaults, kind: true_negative, description: "Default permissions" }
   - { case: tn-2-constrained, kind: true_negative, description: "Constrained tool and permission modes" }
   - { case: tn-3-unrelated, kind: true_negative, description: "Unrelated action and non-agent command" }

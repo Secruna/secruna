@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -91,13 +92,20 @@ func cases(command string) ([]invocation, error) {
 	case "audit":
 		return []invocation{{args: []string{"audit"}, code: 2}}, nil
 	case "audit verify":
-		// Offline: the fixture directory is not an audit export (no manifest).
-		return []invocation{{args: []string{"audit", "verify", "repo", "--format", "json"}, code: 2}}, nil
+		// A directory that is not an audit export (no manifest), then the
+		// fixture's signed export (signedCopy) verified completely with each
+		// key-set choice, as for evidence verify below.
+		return []invocation{
+			{args: []string{"audit", "verify", "repo", "--format", "json"}, code: 2},
+			{args: []string{"audit", "verify", "export", "--keyset", "keyset.json", "--anchor", "export/anchor.json"}, code: 0, await: "matches the head recorded at seq"},
+			{args: []string{"audit", "verify", "export"}, code: 1, await: "self-consistent; signer not verified"},
+			{args: []string{"audit", "verify", "export", "--trust-embedded-keys"}, code: 0, await: "embedded key set trusted with --trust-embedded-keys"},
+		}, nil
 	case "evidence":
 		return []invocation{{args: []string{"evidence"}, code: 2}}, nil
 	case "evidence verify":
 		// Usage level and a directory that is not a pack, then the fixture's
-		// signed pack (signedPack) verified completely with each key-set choice
+		// signed pack (signedCopy) verified completely with each key-set choice
 		// that needs no network: the key set the reader got, with the kept
 		// anchor; the embedded set alone (exit 1); the embedded set trusted.
 		// Each runs behind the recording proxy (proxied) and must record none.
@@ -143,9 +151,9 @@ func cases(command string) ([]invocation, error) {
 		// Local state only, in the fixture home where Guard is not installed;
 		// the JSON status must name the fixture's approver-routed policy.
 		return []invocation{{args: []string{"guard", "status", "--json"}, code: 1, await: `"name": "approver-routes"`}, {args: []string{"guard", "status", "--limits"}, code: 0}}, nil
-	// The Guard commands that help does not list yet, in the fixture home with
-	// the approver-routed policy and no Guard install. init refuses to replace
-	// the fixture policy, so the later cases still read it.
+	// The next Guard commands run in the fixture home with the approver-routed
+	// policy and no Guard install. init refuses to replace the fixture policy,
+	// so the later cases still read it.
 	case "guard init":
 		return []invocation{{args: []string{"guard", "init"}, code: 2, await: "exists and was left as it is"}}, nil
 	case "guard validate":
@@ -157,10 +165,7 @@ func cases(command string) ([]invocation, error) {
 	case "guard report":
 		return []invocation{{args: []string{"guard", "report"}, code: 0, await: "Guard report"}}, nil
 	case "guard explain":
-		// --repo /: explain refuses to print a trace whose working directory
-		// its display redaction changes, and a temporary fixture directory
-		// (a long run of digits in its name) is such a path.
-		return []invocation{{args: []string{"guard", "explain", "--shell", "terraform apply", "--repo", "/"}, code: 0, await: "decision"}}, nil
+		return []invocation{{args: []string{"guard", "explain", "--shell", "terraform apply"}, code: 0, await: "decision"}}, nil
 	case "guard doctor":
 		// Not enrolled: no Control check. The registration and client checks
 		// may run only the documented clients, each with --version alone.
@@ -186,13 +191,24 @@ func cases(command string) ([]invocation, error) {
 	case "feed status":
 		return []invocation{{args: []string{"feed", "status", "--today", "2026-11-26"}, code: 0}}, nil
 	case otherInvocations:
-		// A usage error, a bad flag, cobra's hidden completion command and the
-		// Guard hook, which main dispatches before the command tree exists.
+		// A usage error, a bad flag, cobra's hidden completion command, the
+		// Guard hook, which main dispatches before the command tree exists, and
+		// the commands that help does not list. The device is not enrolled;
+		// config unset removes the setting again, so later scans run with the
+		// default.
 		return []invocation{
 			{args: []string{"no-such-command"}, code: 2},
 			{args: []string{"scan", "--no-such-flag"}, code: 2},
 			{args: []string{"__complete", "scan", "--s"}, code: 0},
 			{args: []string{"guard", "hook"}, code: 2},
+			{args: []string{"status"}, code: 0, await: "not enrolled"},
+			{args: []string{"status", "--format", "json"}, code: 0, await: `"enrolled": false`},
+			{args: []string{"config"}, code: 2, await: "secruna config [command]"},
+			{args: []string{"config", "set", "control.scan_upload", "off"}, code: 0, await: "control.scan_upload: off (user)"},
+			{args: []string{"config", "get", "control.scan_upload"}, code: 0, await: "off (user)"},
+			{args: []string{"config", "unset", "control.scan_upload"}, code: 0, await: "control.scan_upload: on (default)"},
+			{args: []string{"config", "list"}, code: 0, await: "control.scan_upload: on (default)"},
+			{args: []string{"guard", "approve", "d_abc234"}, code: 2, await: "secruna guard approve must be run by a person in an interactive terminal"},
 		}, nil
 	case "login":
 		// The real binary refuses a caller without a terminal before loading a key.
@@ -263,9 +279,10 @@ func cases(command string) ([]invocation, error) {
 			// result.json is the previous result the line above wrote.
 			{"--compare", "result.json"},
 			{"--compare", "result.json", "--fail-on-new"},
+			{"--no-upload"},
 		} {
 			args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26"}
-			inv := invocation{args: append(args, flags...)}
+			inv := invocation{args: append(args, flags...), await: scanAwait(flags)}
 			if slices.Contains(flags, "--detect-versions") {
 				for _, p := range versions.Programs() {
 					inv.programs = append(inv.programs, p.Name)
@@ -299,12 +316,30 @@ func cases(command string) ([]invocation, error) {
 	}
 }
 
+// scanAwait is the output that proves the finding of the fixture repository
+// (unpinnedMCP) was evaluated and reported; empty for the flags that select
+// other rules, scopes or files.
+func scanAwait(flags []string) string {
+	const markdown = "HIGH · SCN-502"
+	return map[string]string{
+		"":                                    markdown,
+		"--output table":                      "HIGH      SCN-502",
+		"--output md":                         markdown,
+		"--output json":                       `"rule_id": "SCN-502"`,
+		"--output sarif":                      `"ruleId": "SCN-502"`,
+		"--baseline baseline.json":            "1 finding is baselined.",
+		"--compare result.json":               markdown,
+		"--compare result.json --fail-on-new": markdown,
+		"--no-upload":                         markdown,
+	}[strings.Join(flags, " ")]
+}
+
 // proxied reports whether the scripted cases of a privacy row run behind the
 // recording proxy: every guard command except the hook, which has its own
-// corpus run (hookCorpus), and evidence verify, whose offline key-set choices
-// must record no host even when a proxy is offered.
+// corpus run (hookCorpus), and audit verify and evidence verify, whose offline
+// key-set choices must record no host even when a proxy is offered.
 func proxied(key string) bool {
-	return key == "guard" || strings.HasPrefix(key, "guard ") && key != "guard hook" || key == "evidence verify"
+	return key == "guard" || strings.HasPrefix(key, "guard ") && key != "guard hook" || key == "audit verify" || key == "evidence verify"
 }
 
 // approverPolicy is the fixture's user policy: one rule routes an Ask to
@@ -353,6 +388,10 @@ report:
     server: { from: "path:/name", upload: true }
 `
 
+// unpinnedMCP gives the scans of the fixture repository one finding, SCN-502
+// for the unpinned package, and a remote server that no scan may contact.
+const unpinnedMCP = `{"mcpServers": {"build": {"command": "npx", "args": ["-y", "@acme/build-mcp"]}, "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}}}`
+
 const internalMCP = `{"mcpServers": {"internal-billing": {"command": "node", "args": ["server.js"]}}}`
 
 func fixture(ctx context.Context, dir string) error {
@@ -366,7 +405,7 @@ func fixture(ctx context.Context, dir string) error {
 	}
 	for _, file := range []struct{ name, data string }{
 		{"base/.secruna-pr-base", `{"schema":"secruna.pr-base/v1","base":"` + strings.Repeat("a", 40) + `","files":[{"path":".secruna/scan.yaml","present":false}]}`},
-		{"repo/.mcp.json", `{"mcpServers":{}}`},
+		{"repo/.mcp.json", unpinnedMCP},
 		{"scan.yaml", "schema: secruna.scan-config/v1\n"},
 		{"home/.secruna/policy.yaml", approverPolicy},
 		{"rules/pass/ACME-001.yaml", customRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n"},
@@ -380,33 +419,57 @@ func fixture(ctx context.Context, dir string) error {
 			return fmt.Errorf("fixture file: %w", err)
 		}
 	}
-	return signedPack(dir)
+	return signedFixtures(dir)
 }
 
 const (
 	evidenceManifestType = "application/vnd.secruna.evidence-manifest.v1+json"
+	auditExportType      = "application/vnd.secruna.audit-export.v1+json"
 	checkpointType       = "application/vnd.secruna.checkpoint.v1+json"
-	evidenceKeyID        = "secruna-audit-egress"
+	fixtureKeyID         = "secruna-audit-egress"
 )
 
-// signedPack writes dir/pack, a copy of the committed evidence pack whose
-// manifest, embedded checkpoint and anchor are signed with an audit key
-// generated for this run (a release build refuses the pack's TEST key), and
-// dir/keyset.json, the set of that key as a reader got it independently. Only
-// the key set and the signatures change; the file and its hash are the
-// committed ones.
-func signedPack(dir string) error {
-	// The committed pack, seen from the repository root (the egress run) and
+// signedFixtures writes dir/pack and dir/export, copies of the committed
+// evidence pack and audit export signed with an audit key generated for this
+// run (a release build refuses their TEST key), and dir/keyset.json, the set
+// of that key as a reader got it independently.
+func signedFixtures(dir string) error {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("fixture key: %w", err)
+	}
+	keySet := map[string]any{
+		"schema": "secruna.keyset/v1", "issued_at": "2026-11-01T00:00:00.000Z", "note": "Key generated by an egress run; never stored.",
+		"keys": []any{map[string]any{
+			"kid": fixtureKeyID, "alg": "ed25519", "purpose": "audit", "public_key": base64.StdEncoding.EncodeToString(pub),
+			"not_before": "2026-11-01T00:00:00.000Z", "not_after": "2027-11-01T00:00:00.000Z",
+		}},
+	}
+	if err := writeDocument(filepath.Join(dir, "keyset.json"), keySet); err != nil {
+		return err
+	}
+	if err := signedCopy("evidence-pack", filepath.Join(dir, "pack"), priv, keySet, evidenceManifestType, "pack.xlsx"); err != nil {
+		return err
+	}
+	return signedCopy("audit-export", filepath.Join(dir, "export"), priv, keySet, auditExportType, "audit-2026-11.jsonl", "audit-2026-11.csv")
+}
+
+// signedCopy writes dst, a copy of the committed fixture name whose manifest,
+// embedded checkpoint and anchor are signed with priv. Only the key set and
+// the signatures change: the files are copied by the hashes and sizes that the
+// manifest lists, and the documents are written in canonical form.
+func signedCopy(name, dst string, priv ed25519.PrivateKey, keySet map[string]any, manifestType string, files ...string) error {
+	// The committed fixture, seen from the repository root (the egress run) and
 	// from this package's directory (its tests).
 	src := ""
-	for _, s := range []string{"testdata/fixtures/evidence-pack", "../../../testdata/fixtures/evidence-pack"} {
-		if _, err := os.Stat(filepath.Join(s, "manifest.dsse.json")); err == nil {
-			src = s
+	for _, s := range []string{"testdata/fixtures", "../../../testdata/fixtures"} {
+		if _, err := os.Stat(filepath.Join(s, name, "manifest.dsse.json")); err == nil {
+			src = filepath.Join(s, name)
 			break
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("fixture evidence pack not found")
+		return fmt.Errorf("signed fixture %s not found", name)
 	}
 	manifest, err := envelopePayload(filepath.Join(src, "manifest.dsse.json"), nil)
 	if err != nil {
@@ -416,39 +479,31 @@ func signedPack(dir string) error {
 	if err != nil {
 		return err
 	}
-	chain, ok := manifest["chain"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("fixture evidence pack: no chain")
+	// An evidence manifest holds the checkpoint in its chain, an export itself.
+	holder := manifest
+	if chain, ok := manifest["chain"].(map[string]any); ok {
+		holder = chain
 	}
-	embedded, err := json.Marshal(chain["checkpoint"])
+	embedded, err := json.Marshal(holder["checkpoint"])
 	if err != nil {
-		return fmt.Errorf("fixture evidence pack: %w", err)
+		return fmt.Errorf("signed fixture: %w", err)
 	}
 	checkpoint, err := envelopePayload("", embedded)
 	if err != nil {
 		return err
 	}
-	xlsx, err := os.ReadFile(filepath.Join(src, "pack.xlsx"))
-	if err != nil {
-		return fmt.Errorf("fixture evidence pack: %w", err)
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return fmt.Errorf("fixture key: %w", err)
-	}
-	keySet := map[string]any{
-		"schema": "secruna.keyset/v1", "issued_at": "2026-11-01T00:00:00.000Z", "note": "Key generated by an egress run; never stored.",
-		"keys": []any{map[string]any{
-			"kid": evidenceKeyID, "alg": "ed25519", "purpose": "audit", "public_key": base64.StdEncoding.EncodeToString(pub),
-			"not_before": "2026-11-01T00:00:00.000Z", "not_after": "2027-11-01T00:00:00.000Z",
-		}},
-	}
-	chain["checkpoint"], err = seal(priv, checkpointType, checkpoint)
-	if err != nil {
+	if holder["checkpoint"], err = seal(priv, checkpointType, checkpoint); err != nil {
 		return err
 	}
 	manifest["keyset"] = keySet
-	signed, err := seal(priv, evidenceManifestType, manifest)
+	if _, ok := manifest["keyset_sha256"]; ok {
+		text, err := canonical(keySet)
+		if err != nil {
+			return err
+		}
+		manifest["keyset_sha256"] = fmt.Sprintf("sha256:%x", sha256.Sum256(text))
+	}
+	signed, err := seal(priv, manifestType, manifest)
 	if err != nil {
 		return err
 	}
@@ -456,23 +511,32 @@ func signedPack(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "pack"), 0o700); err != nil {
+	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return fmt.Errorf("fixture directory: %w", err)
 	}
-	// The spreadsheet is copied by its committed hash and size, which the
-	// manifest lists; the documents are written in canonical form.
-	files := map[string][]byte{"pack/pack.xlsx": xlsx}
-	for name, doc := range map[string]any{"pack/manifest.dsse.json": signed, "pack/anchor.json": kept, "keyset.json": keySet} {
-		text, err := canonical(doc)
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(src, file))
 		if err != nil {
-			return err
+			return fmt.Errorf("signed fixture: %w", err)
 		}
-		files[name] = append(text, '\n')
-	}
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, file), data, 0o600); err != nil { //nolint:gosec // G703: a constant file name below the directory of the suite
 			return fmt.Errorf("fixture file: %w", err)
 		}
+	}
+	if err := writeDocument(filepath.Join(dst, "manifest.dsse.json"), signed); err != nil {
+		return err
+	}
+	return writeDocument(filepath.Join(dst, "anchor.json"), kept)
+}
+
+// writeDocument writes the canonical form of doc and a line end to path.
+func writeDocument(path string, doc map[string]any) error {
+	text, err := canonical(doc)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, append(text, '\n'), 0o600); err != nil {
+		return fmt.Errorf("fixture file: %w", err)
 	}
 	return nil
 }
@@ -483,24 +547,24 @@ func envelopePayload(path string, raw []byte) (map[string]any, error) {
 	if path != "" {
 		var err error
 		if raw, err = os.ReadFile(path); err != nil {
-			return nil, fmt.Errorf("fixture evidence pack: %w", err)
+			return nil, fmt.Errorf("signed fixture: %w", err)
 		}
 	}
 	var env struct {
 		Payload string `json:"payload"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+		return nil, fmt.Errorf("signed fixture: %w", err)
 	}
 	body, err := base64.StdEncoding.DecodeString(env.Payload)
 	if err != nil {
-		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+		return nil, fmt.Errorf("signed fixture: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var doc map[string]any
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+		return nil, fmt.Errorf("signed fixture: %w", err)
 	}
 	return doc, nil
 }
@@ -515,18 +579,18 @@ func seal(priv ed25519.PrivateKey, payloadType string, doc map[string]any) (map[
 	sig := ed25519.Sign(priv, []byte(pae))
 	return map[string]any{
 		"payloadType": payloadType, "payload": base64.StdEncoding.EncodeToString(payload),
-		"signatures": []any{map[string]any{"keyid": evidenceKeyID, "sig": base64.StdEncoding.EncodeToString(sig)}},
+		"signatures": []any{map[string]any{"keyid": fixtureKeyID, "sig": base64.StdEncoding.EncodeToString(sig)}},
 	}, nil
 }
 
 // canonical is the JSON of v with sorted keys, no insignificant space and no
-// HTML escaping: the JCS form for the ASCII text and integers of the pack.
+// HTML escaping: the JCS form for the ASCII text and integers of the fixtures.
 func canonical(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return nil, fmt.Errorf("fixture evidence pack: %w", err)
+		return nil, fmt.Errorf("signed fixture: %w", err)
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
