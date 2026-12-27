@@ -684,6 +684,48 @@ func TestParseDocumentedLimits(t *testing.T) {
 	}
 }
 
+// TestWordLimit: the 4,096 words of §6.9 bound matching, not parsing. Parse
+// returns every word of a longer command; Classify does not match it and
+// reports the limit, never a class below unknown.
+func TestWordLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		words      int
+		parseError string
+	}{
+		{4096, ""},
+		{4097, "limit:" + LimitWords},
+	} {
+		cmd := "echo" + strings.Repeat(" a", tc.words-1)
+		p, err := Parse(cmd)
+		if err != nil || len(p.Segments) != 1 || len(p.Segments[0].Args) != tc.words-1 {
+			t.Errorf("Parse(%d words): %d segments, error %v; want one complete segment", tc.words, len(p.Segments), err)
+		}
+		c := Classify(cmd, Scope{}, nil)
+		if c.ParseError != tc.parseError || c.Class != ClassUnknown && tc.parseError != "" {
+			t.Errorf("Classify(%d words): class %s, parse error %q; want parse error %q", tc.words, c.Class, c.ParseError, tc.parseError)
+		}
+	}
+}
+
+// TestClassifyFunctionBody: the body of a function counts as if it ran
+// (§6.2), whatever its name and whether or not it is called.
+func TestClassifyFunctionBody(t *testing.T) {
+	t.Parallel()
+
+	for _, cmd := range []string{
+		`f() { git push; }`,
+		`f() { git push; }; f`,
+		`ls() { git push; }; ls`,
+		`function f { git push; }; f`,
+	} {
+		if c := Classify(cmd, Scope{}, nil); c.Class != ClassPublish || c.ParseError != "" {
+			t.Errorf("%s: class %s, parse error %q; want publish", cmd, c.Class, c.ParseError)
+		}
+	}
+}
+
 // TestParsePanicContainment: a panic in the parser or in the tree walk ends
 // in a *ParserError with no segment and no tree, and the panic value is not
 // echoed.
