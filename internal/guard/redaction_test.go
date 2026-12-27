@@ -6,8 +6,9 @@
 package guard_test
 
 // The marker test of guard-runtime §22 row "Redaction" (FR-3.12, NFR-3.8, PRD §11.4
-// criterion 7, US-3.7 row 2): a synthetic token placed in every tool-input field (and the
-// working directory) of every payload template of every client appears in no hook answer,
+// criterion 7, US-3.7 row 2): a synthetic token placed in every tool-input field (every
+// value at any depth, whatever its JSON type, and a member name of every object) and in the
+// working directory of every payload template of every client appears in no hook answer,
 // no output of guard log, report, explain, status, doctor and apply --dry-run, and no file
 // under SECRUNA_HOME, which holds the event log and the pending-decision records. The test
 // first requires that every hook run exited 0 or 2, that guard log holds one guard.decision
@@ -27,8 +28,11 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/test/acceptance/guard/guardtest"
 )
@@ -118,7 +122,8 @@ type scratch struct{ file, point, broken string }
 // is checked with the hook runs over the tool-input fields alone, so that the working
 // directory, which the high_entropy_unkeyed pattern may redact on its own, does not decide
 // the result; there the CLI outputs (R7) must fail. A standard-detail record holds no tool
-// input, so with the redactor off the tool-input fields still reach no file and no hook answer.
+// input, so with the redactor off the tool-input fields still reach no file and no hook answer;
+// for the nested fields a scratch build whose hook records the tool input must fail instead.
 func TestRedactionMarkerNegativeControl(t *testing.T) {
 	m := guardtest.Marker(t, "internal/guard/redaction")
 	for _, tc := range []struct {
@@ -130,6 +135,15 @@ func TestRedactionMarkerNegativeControl(t *testing.T) {
 		name: "event writer limit, working directory",
 		off:  scratch{"pkg/event/build.go", "out = set.Redact(text, secrets.FormLog)", "out = text"},
 		keep: func(field string) bool { return field == "cwd" },
+		want: []string{"the marker is in the file ", "grep -r of the marker over SECRUNA_HOME exited 0"},
+	}, {
+		name: "hook that records the tool input, nested fields",
+		off: scratch{
+			"internal/guard/hook/pipeline.go",
+			"NativeTool: a.NativeTool, ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID",
+			"NativeTool: string(a.MCP.Args), ToolUseID: a.ToolUseID, Kind: a.Kind, SessionID",
+		},
+		keep: func(field string) bool { return strings.HasPrefix(field, "tool_input.fields.") }, // MCP calls only
 		want: []string{"the marker is in the file ", "grep -r of the marker over SECRUNA_HOME exited 0"},
 	}, {
 		name: "redactor, tool-input fields",
@@ -297,7 +311,7 @@ func exitOf(cmd *exec.Cmd) int {
 }
 
 // hooks runs, for every client, template and tool-input field (plus "cwd") that keep selects
-// (nil: all), the template with the marker appended to that field through the hook, in an
+// (nil: all), the template with the marker placed in that field through the hook, in an
 // interactive and an unattended session, and returns each answer by name. A run that exits
 // other than 0 (an answer) or 2 (a block) did not do its work and is a problem: its
 // absent records would prove no redaction.
@@ -364,24 +378,101 @@ func templateKinds(t *testing.T, client string) []string {
 	return kinds
 }
 
-// fields are "cwd" and the dotted paths of the string members of tool_input, in order.
+// memberName is the last segment of a field that stands for a new member whose name holds the
+// marker, not for the value of a member of the template.
+const memberName = "<name>"
+
+// fields are "cwd" and the dotted paths, in order, of every value of tool_input that is no
+// object or array, and of a member name in every object. An array index is a path segment.
 func fields(t *testing.T, client, kind string) []string {
 	t.Helper()
 	input, ok := loadTemplates(t, client)[kind]["tool_input"].(map[string]any)
 	if !ok {
 		t.Fatalf("%s %s has no tool_input object", client, kind)
 	}
-	out := []string{"cwd"}
-	for k, v := range input {
-		if _, ok := v.(string); ok {
-			out = append(out, "tool_input."+k)
-		}
-	}
+	out := append([]string{"cwd"}, leaves("tool_input", input)...)
 	sort.Strings(out[1:])
 	return out
 }
 
-// payload is the template with placeholders filled and " <marker>" appended to field.
+func leaves(path string, v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case map[string]any:
+		out = append(out, path+"."+memberName)
+		for k, member := range v {
+			out = append(out, leaves(path+"."+k, member)...)
+		}
+	case []any:
+		for i, element := range v {
+			out = append(out, leaves(path+"."+strconv.Itoa(i), element)...)
+		}
+	default:
+		out = append(out, path)
+	}
+	return out
+}
+
+// place puts the marker at path (the segments of a field) in v: appended to a string, in place
+// of a number, a boolean or null, or as the name of a new member. It reports whether v has path.
+func place(v any, path []string, m string) (any, bool) {
+	if len(path) == 0 {
+		switch v := v.(type) {
+		case string:
+			return v + " " + m, true
+		case map[string]any, []any:
+			return v, false
+		}
+		return m, true
+	}
+	ok := false
+	switch v := v.(type) {
+	case map[string]any:
+		if path[0] == memberName {
+			v[m] = "value"
+			return v, len(path) == 1
+		}
+		if member, has := v[path[0]]; has {
+			v[path[0]], ok = place(member, path[1:], m)
+		}
+	case []any:
+		if i, err := strconv.Atoi(path[0]); err == nil && i >= 0 && i < len(v) {
+			v[i], ok = place(v[i], path[1:], m)
+		}
+	}
+	return v, ok
+}
+
+// TestRedactionFields checks the field walk itself: it reaches nested members, array elements,
+// values that are no string and member names, and the marker is in each payload it makes.
+func TestRedactionFields(t *testing.T) {
+	const m = "synthetic-marker"
+	run := &redactionRun{marker: m, repo: "/srv/repo"}
+	for _, c := range redactionClients() {
+		got := fields(t, c.name, "mcp-nested")
+		want := []string{
+			"cwd", "tool_input.<name>", "tool_input.draft", "tool_input.fields.<name>", "tool_input.fields.links.0.<name>",
+			"tool_input.fields.links.0.url", "tool_input.fields.note", "tool_input.labels.0", "tool_input.parent", "tool_input.priority", "tool_input.title",
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("%s: fields of the nested template (-want +got):\n%s", c.name, diff)
+		}
+		for _, kind := range templateKinds(t, c.name) {
+			for _, field := range fields(t, c.name, kind) {
+				if n := bytes.Count(run.payload(t, c.name, kind, field, "toolu_x"), []byte(m)); n != 1 {
+					t.Errorf("%s %s %s: the payload holds the marker %d times, want once", c.name, kind, field, n)
+				}
+			}
+		}
+	}
+	for _, path := range [][]string{{"absent"}, {"list"}, {"list", "1"}, {"text", "below"}} {
+		if _, ok := place(map[string]any{"list": []any{"a"}, "text": "b"}, path, m); ok {
+			t.Errorf("place accepts the path %q, which names no value", path)
+		}
+	}
+}
+
+// payload is the template with placeholders filled and the marker placed in field.
 func (r *redactionRun) payload(t *testing.T, client, kind, field, id string) []byte {
 	t.Helper()
 	p := loadTemplates(t, client)[kind]
@@ -394,14 +485,9 @@ func (r *redactionRun) payload(t *testing.T, client, kind, field, id string) []b
 	if err := json.Unmarshal([]byte(repl.Replace(string(raw))), &filled); err != nil {
 		t.Fatal(err)
 	}
-	target := filled
-	name := field
-	if rest, ok := strings.CutPrefix(field, "tool_input."); ok {
-		target, _ = filled["tool_input"].(map[string]any)
-		name = rest
+	if _, ok := place(filled, strings.Split(field, "."), r.marker); !ok {
+		t.Fatalf("%s %s has no field %s", client, kind, field)
 	}
-	s, _ := target[name].(string)
-	target[name] = s + " " + r.marker
 	out, err := json.Marshal(filled)
 	if err != nil {
 		t.Fatal(err)

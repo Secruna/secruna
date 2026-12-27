@@ -36,6 +36,16 @@ token and its search, the environment without the caller's CI variables, and the
 Not covered here: what a real client does when the hook is killed or its binary is missing. The `missing-binary` scenario
 of [`test/integration/clients`](../../integration/clients/README.md) covers the missing binary and needs a real client.
 
+The marker test of `internal/guard` places the token in the working directory and in every tool-input field of
+`testdata/payloads`: every value at any depth and a member name of every object. Not covered there:
+
+- The other payload members. The event log keeps `session_id`, `tool_use_id`, `permission_mode` and the tool name as the
+  client sent them, so a token in one of them is written unredacted.
+- Upload batches: `TestAdmitDetailCapAndRedaction` of `internal/controlclient` checks that a record with a secret is
+  withheld.
+- Approval request bodies. They are sent at the level `minimal`, without a summary, paths, hosts or arguments, and no
+  test places a token in the call behind one.
+
 The suite builds the binary without an `.exe` name and shells out to `grep`, so its files carry `//go:build !windows`.
 
 `enforced` of an observed `auto` decision: the suite requires `true`, as the hook does (an `auto` decision is enforced in
