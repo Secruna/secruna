@@ -42,6 +42,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Added
 
+- `secruna scan --report assessment` adds the agent clients, the MCP servers by number of units and the workflows with agents to the roll-up in the JSON output, and the sections "Organisation summary" and "Per-repository table" to the Markdown report ([guide](docs/scan/reports.md#summary-over-several-repositories)). Before, the roll-up held only findings, and only in JSON.
 - `secruna scan --scope user` and `--scope all` read the system settings of Gemini CLI (`/etc/gemini-cli/settings.json`, on macOS `/Library/Application Support/GeminiCli/settings.json`, on Windows `C:\ProgramData\gemini-cli\settings.json`) for MCP servers, with scope `managed`, and list the agent files of Amazon Q Developer (`~/.aws/amazonq/cli-agents/*.json`) as not assessed. Before, both were left out without a record.
 - `secruna guard validate --compile --format json` prints the compile report (`secruna.compile-report/v1`) alone on standard output; the validation lines go to standard error. An invalid policy prints no report and exits 1.
 

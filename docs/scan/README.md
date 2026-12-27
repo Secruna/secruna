@@ -58,7 +58,7 @@ the report; the user scope is one more unit.
 | `--today YYYY-MM-DD` | Fix the run date used for suppression expiry and feed staleness |
 | `--strict` | Exit 2 on any error-class diagnostic (for example a file that does not parse) or an incomplete run |
 | `--detect-versions` | Run `claude`, `cursor`, `cursor-agent`, `codex`, `copilot` and `code` with `--version` (2 s each) to record client versions |
-| `--report assessment` | Add the organisation and per-unit roll-up |
+| `--report assessment` | Add the organisation and per-unit roll-up to the JSON and Markdown outputs ([example](reports.md#summary-over-several-repositories)) |
 | `--unit-label LABEL` | With `--scope user` or `all`: name the user unit `user:LABEL` |
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |

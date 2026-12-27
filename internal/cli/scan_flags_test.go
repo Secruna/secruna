@@ -1192,3 +1192,132 @@ func TestScanAssessmentInventory(t *testing.T) {
 		}
 	}
 }
+
+// TestScanAssessmentFourRepositories runs the built binary with --report
+// assessment on a directory that holds four work trees (FR-1.19): one row per
+// repository ordered by severity counts, then unit id; the MCP server that three
+// repositories start, under two names, is one entry; the suppressed finding of
+// docs and the baselined finding of app are in no count; the Markdown sections
+// come before Findings; without the flag neither output has the roll-up.
+func TestScanAssessmentFourRepositories(t *testing.T) {
+	bin := buildBinary(t)
+	work := t.TempDir()
+	projects := filepath.Join(work, "projects")
+
+	const allowShell = `{"permissions": {"allow": ["Bash(*)"]}}`
+
+	for name, server := range map[string]string{"api": "docs", "app": "docs", "docs": "", "web": "handbook"} {
+		repo := filepath.Join(projects, name)
+		gitRepo(t, repo, name)
+
+		if server != "" {
+			writeFile(t, filepath.Join(repo, ".mcp.json"), `{"mcpServers": {"`+server+`": {"command": "npx", "args": ["-y", "@acme/docs-mcp"]}}}`)
+		}
+		if name != "api" {
+			writeFile(t, filepath.Join(repo, ".claude", "settings.json"), allowShell)
+		}
+	}
+
+	writeFile(t, filepath.Join(projects, "docs", ".secruna", "scan.yaml"),
+		"schema: secruna.scan-config/v1\nsuppress:\n  - rule: SCN-105\n    reason: accepted for this repository\n")
+
+	base := filepath.Join(work, "base.json")
+	wantCode(t, runBinary(t, bin, work, "scan", filepath.Join(projects, "app"), "--rule", "SCN-105", "--fail-on", "none", "--write-baseline", base), 0)
+
+	scan := func(t *testing.T, args ...string) (map[string]any, string) {
+		t.Helper()
+
+		out := filepath.Join(t.TempDir(), "out.json")
+		got := runBinary(t, bin, work, append([]string{
+			"scan", projects, "--baseline", base, "--fail-on", "none", "--deterministic", "--today", "2026-11-20",
+			"--output", "json=" + out, "--output", "md",
+		}, args...)...)
+		wantCode(t, got, 0)
+
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("output is not JSON: %v", err)
+		}
+
+		return doc, got.stdout
+	}
+
+	sections := []string{"\n## Organisation summary\n", "\n## Per-repository table\n", "\n## Findings\n"}
+
+	t.Run("with the flag", func(t *testing.T) {
+		doc, md := scan(t, "--report", "assessment")
+
+		// The findings that must not be counted are in the result.
+		suppressed, _ := doc["suppressed"].([]any)
+		baselined, _ := doc["baselined"].(map[string]any)
+		if len(suppressed) != 1 || baselined["count"] != 1.0 {
+			t.Fatalf("%d suppressed, baselined %v; want 1 of each", len(suppressed), baselined["count"])
+		}
+
+		high := func(n float64) map[string]any {
+			return map[string]any{"critical": 0.0, "high": n, "medium": 0.0, "low": 0.0, "info": 0.0}
+		}
+		row := func(name string, n, servers float64) any {
+			return map[string]any{
+				"unit": "github.com/acme/" + name, "by_severity": high(n), "clients": []any{"claude-code"},
+				"mcp_servers": servers, "workflows_with_agents": 0.0,
+			}
+		}
+
+		got, _ := doc["assessment"].(map[string]any)
+		org, _ := got["organisation"].(map[string]any)
+		servers, _ := org["mcp_servers_by_frequency"].([]any)
+		if len(servers) != 1 {
+			t.Fatalf("mcp_servers_by_frequency = %v, want one entry", servers)
+		}
+
+		server, _ := servers[0].(map[string]any)
+		if id, _ := server["launch_id"].(string); id == "" {
+			t.Errorf("server %v has no launch_id", server)
+		}
+		delete(server, "launch_id")
+
+		want := map[string]any{
+			"organisation": map[string]any{
+				"units": 4.0, "by_severity": high(4),
+				"top_rules": []any{
+					map[string]any{"rule_id": "SCN-502", "count": 3.0, "units": 3.0},
+					map[string]any{"rule_id": "SCN-105", "count": 1.0, "units": 1.0},
+				},
+				"clients":                  []any{map[string]any{"client": "claude-code", "units": 4.0}},
+				"mcp_servers_by_frequency": []any{map[string]any{"name": "docs", "units": 3.0, "pinned": false}},
+			},
+			"per_unit": []any{row("web", 2, 1), row("api", 1, 1), row("app", 1, 1), row("docs", 0, 0)},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("assessment (-want +got):\n%s", diff)
+		}
+
+		last := -1
+		for _, s := range sections {
+			at := strings.Index(md, s)
+			if at <= last {
+				t.Errorf("Markdown section %q at %d, want it after %d:\n%s", strings.TrimSpace(s), at, last, md)
+			}
+			last = at
+		}
+	})
+
+	t.Run("without the flag", func(t *testing.T) {
+		doc, md := scan(t)
+
+		if a, ok := doc["assessment"]; ok {
+			t.Errorf("assessment = %v, want no member", a)
+		}
+		for i, s := range sections {
+			if strings.Contains(md, s) != (i == len(sections)-1) {
+				t.Errorf("Markdown holds %q = %v", strings.TrimSpace(s), strings.Contains(md, s))
+			}
+		}
+	})
+}
