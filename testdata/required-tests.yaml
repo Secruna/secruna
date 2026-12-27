@@ -509,6 +509,12 @@ tests:
     test: TestQuickStartComparisonFails
     requirements: [NFR-1.6]
   - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestReleaseVerificationMatchesSigningWorkflow
+    requirements: [SEC-145]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestReleaseVerificationComparisonFails
+    requirements: [SEC-145]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestPrivacyListsScanActionHosts
     requirements: [NFR-0.1]
   - package: github.com/secruna/secruna/tools/repo-checks/docs
