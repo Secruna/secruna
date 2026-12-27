@@ -64,7 +64,7 @@ func Main(args []string, env func(string) string, version string) {
 // The caller builds it from internal/controlclient, which this package must not link (§2.1
 // rule 2); nil leaves Control unreachable, which the rule's on_unreachable resolves.
 func MainWith(args []string, env func(string) string, version string, approvals ApprovalsFactory) {
-	timings := &stepTimes{now: time.Now, last: time.Now()}
+	timings := newStepTimes()
 	debug.SetMemoryLimit(memoryLimit)
 	debug.SetGCPercent(gcPercent)
 

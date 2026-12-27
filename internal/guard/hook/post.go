@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
 
@@ -119,6 +121,54 @@ type maintenanceState struct {
 	RetentionDay string    `json:"retention_day"`
 	Digest       string    `json:"last_digest"` // of the last findings; "" after a clean check
 	LastEvent    time.Time `json:"last_event_at,omitzero"`
+	// Checked is what the last check, or one that was cut off, learnt by hashing.
+	Checked    map[string]checkedFile `json:"checked,omitempty"`
+	Unreadable bool                   `json:"was_unreadable,omitempty"` // found by a check that was cut off
+}
+
+// checkedFile is the result for a file whose size and time differ from the manifest. It holds
+// while both stay the same, as an accepted change does.
+type checkedFile struct {
+	Size    int64  `json:"size"`
+	MtimeNS int64  `json:"mtime_ns"`
+	State   string `json:"state"` // of fileState
+}
+
+// checkSaveBytes is how much a check hashes before it saves its results. A save costs an fsync,
+// so the usual edit of a few small files causes none, and one large file fits the time bound.
+const checkSaveBytes = 256 << 10
+
+// fileChecks lets a check that is cut off go on in a later hook. Its key is a digest, because
+// the paths are not redacted. A nil *fileChecks remembers nothing.
+type fileChecks struct {
+	known   map[string]checkedFile // of earlier checks, and of this one
+	used    map[string]checkedFile // of this check only
+	unsaved int64
+	save    func(known map[string]checkedFile)
+}
+
+func (c *fileChecks) lookup(key string, info os.FileInfo) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	k, ok := c.known[key]
+	if !ok || k.Size != info.Size() || k.MtimeNS != info.ModTime().UnixNano() || k.State != "" && k.State != "modified" {
+		return "", false
+	}
+	c.used[key] = k
+	return k.State, true
+}
+
+func (c *fileChecks) add(key string, info os.FileInfo, st string) {
+	if c == nil {
+		return
+	}
+	k := checkedFile{Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), State: st}
+	c.known[key], c.used[key] = k, k
+	if c.unsaved += k.Size; c.unsaved >= checkSaveBytes {
+		c.save(c.known)
+		c.unsaved = 0
+	}
 }
 
 // Maintenance is serialized across hook processes; the output owner separately caps
@@ -149,14 +199,30 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 	if _, err := readState(ctx, filepath.Join(home, "state", maintenanceFile), &saved); err != nil {
 		// Discard even partially decoded scheduling fields: corrupt state must not
 		// suppress either the manifest check or daily retention.
-		saved = maintenanceState{}
+		saved = maintenanceState{Unreadable: true}
+	}
+	if saved.Unreadable {
 		findings = append(findings, schema.TamperFinding{Client: "secruna", Path: "state/" + maintenanceFile, State: "unreadable"})
 	}
 	next, stamp := saved, now()
+	next.Unreadable = false
+	save := func(ctx context.Context, s maintenanceState) error {
+		return writeState(ctx, filepath.Join(home, "state", maintenanceFile), s)
+	}
 	if force || due(saved.LastCheck, stamp, 10*time.Minute) {
-		findings = append(findings, tamperFindings(ctx, home)...)
+		checks := &fileChecks{known: map[string]checkedFile{}, used: map[string]checkedFile{}, save: func(known map[string]checkedFile) {
+			part := saved
+			part.LastCheck, part.Checked = time.Time{}, known // still due, also when it was forced
+			_ = gate.write(func(ctx context.Context) error { return save(ctx, part) })
+		}}
+		maps.Copy(checks.known, saved.Checked)
+		findings = append(findings, tamperFindings(ctx, home, checks)...)
 		if ctx.Err() != nil {
-			return // the check was cut off: a later hook runs it again
+			return // the check was cut off: a later hook goes on with it
+		}
+		next.LastCheck, next.Checked = stamp, nil
+		if len(checks.used) > 0 {
+			next.Checked = checks.used
 		}
 		next.Digest = ""
 		if len(findings) > 0 {
@@ -167,13 +233,23 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 			next.Digest = conversationDigest(string(raw))
 			if next.Digest != saved.Digest || due(saved.LastEvent, stamp, tamperRepeat) {
 				rec, err := event.NewTamperDetected(envelope(), schema.Tamper{Trigger: "hook", Findings: findings})
-				if err != nil || appendRecord(rec) != nil {
+				if err != nil {
 					return
 				}
 				next.LastEvent = stamp
+				if gate.write(func(ctx context.Context) error {
+					if err := log.Append(ctx, rec); err != nil {
+						return err
+					}
+					// Saved with the record, even past the time bound: without the note a later
+					// hook adds the same record again. A failure is tried again below.
+					_ = save(context.WithoutCancel(ctx), next)
+					return nil
+				}) != nil {
+					return
+				}
 			}
 		}
-		next.LastCheck = stamp
 		pruneDedup(gate, home, stamp)
 	}
 	day := stamp.UTC().Format("2006-01-02")
@@ -183,12 +259,10 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 		}
 		next.RetentionDay = day
 	}
-	if next == saved {
+	if reflect.DeepEqual(next, saved) {
 		return
 	}
-	_ = gate.write(func(ctx context.Context) error {
-		return writeState(ctx, filepath.Join(home, "state", maintenanceFile), next)
-	})
+	_ = gate.write(func(ctx context.Context) error { return save(ctx, next) })
 }
 
 // due reports whether interval has passed since last. A last in the future, after the clock was
@@ -200,7 +274,7 @@ func due(last, now time.Time, interval time.Duration) bool {
 // tamperFindings compares every file of the manifest with what apply wrote or a check of guard
 // status or sync accepted. The order of the findings does not depend on the manifest's. When ctx
 // ends, the result is incomplete and the caller must not use it.
-func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
+func tamperFindings(ctx context.Context, home string, checks *fileChecks) []schema.TamperFinding {
 	var manifest struct {
 		Schema   string `json:"schema"`
 		Installs []struct {
@@ -231,10 +305,7 @@ func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
 			client = "secruna" // the event schema knows no other client
 		}
 		for _, file := range install.Files {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if st := fileState(file.Path, file.Size, file.Mtime, file.Hash, accepted.Accepted); st != "" {
+			if st := fileState(ctx, file.Path, file.Size, file.Mtime, file.Hash, accepted.Accepted, checks); st != "" {
 				changed = append(changed, schema.TamperFinding{Client: client, Path: file.Path, State: st})
 			}
 		}
@@ -254,7 +325,8 @@ func tamperFindings(ctx context.Context, home string) []schema.TamperFinding {
 }
 
 // fileState is the finding state of one manifest file, "" when it is as written or accepted.
-func fileState(path string, size, mtime int64, hash string, accepted []state.AcceptedChange) string {
+// Only a file that must be hashed asks whether ctx has ended, and counts as unreadable then.
+func fileState(ctx context.Context, path string, size, mtime int64, hash string, accepted []state.AcceptedChange, checks *fileChecks) string {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -268,6 +340,13 @@ func fileState(path string, size, mtime int64, hash string, accepted []state.Acc
 	}):
 		return ""
 	}
+	key := conversationDigest(path + "\x00" + hash)
+	if st, ok := checks.lookup(key, info); ok {
+		return st
+	}
+	if ctx.Err() != nil {
+		return "unreadable"
+	}
 	f, err := os.Open(path) //nolint:gosec // G304: a path of the manifest that apply wrote.
 	if err != nil {
 		return "unreadable"
@@ -276,8 +355,10 @@ func fileState(path string, size, mtime int64, hash string, accepted []state.Acc
 	if cerr := f.Close(); err != nil || cerr != nil || len(raw) > 1<<20 {
 		return "unreadable"
 	}
+	st := ""
 	if policy.Digest(raw) != hash {
-		return "modified"
+		st = "modified"
 	}
-	return ""
+	checks.add(key, info, st)
+	return st
 }

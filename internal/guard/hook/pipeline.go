@@ -86,10 +86,7 @@ func pipeline(inv Invocation, env func(string) string, version string, timings *
 
 func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
 	now, newID := in.now, in.newID
-	steps := in.timings
-	if steps == nil {
-		steps = &stepTimes{now: now, last: now()}
-	}
+	steps := in.timings // nil unless the build has the tag benchsteps
 	known := in.failures
 	if known == nil {
 		known = &failures{}
@@ -119,9 +116,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if recover() != nil {
 			out = failure(FailureEvaluatorPanic)
 		}
+		steps.mark(11)
 		if spawn != "" {
 			startSync(ctx, inv.Home, spawn == "session_start", in)
 		}
+		steps.mark(12)
 		if out.kind != "" {
 			if in.failed != nil {
 				in.failed(out.kind)
@@ -142,11 +141,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			}
 			out.kind, out.stdout, out.stderr, out.code = "", "", "", 0
 		}
-		if benchstepsBuild() {
-			out.timings = steps
-		}
+		out.timings = steps
 	}()
 	known.prepare(ctx)
+	steps.mark(5)
 	raw, err := io.ReadAll(io.LimitReader(input, (8<<20)+1))
 	steps.mark(2)
 	if len(raw) > 8<<20 {
@@ -184,6 +182,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			s := *p.cursorSession
 			s.StartedAt = now()
 			_ = WriteCursorSession(ctx, inv.Home, s) // best effort: the lifecycle event answers nothing either way
+			steps.mark(4)
 		}
 		return answer{}
 	}
@@ -262,7 +261,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if p.handling == handleLog {
 			load = loadLogged
 		}
-		if rec, found, lerr := load(ctx, inv.Home, key, now()); lerr != nil {
+		rec, found, lerr := load(ctx, inv.Home, key, now())
+		steps.mark(5)
+		if lerr != nil {
 			key = ""
 			unreadable()
 		} else if found && p.handling == handleLog {
@@ -288,14 +289,15 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		pause, pauseActive = state.Pause{}, false
 		unreadable()
 	}
-	steps.mark(5)
 	account, err := user.Current()
 	if err != nil {
 		return failure(FailureStateUnreadable)
 	}
 	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
-	// The adapter performs normalization and its initial secret scan together.
-	// Attribute that work to step 3, never to policy loading.
+	steps.mark(5)
+	// The adapter performs normalization and its initial secret scan together. That is step 3,
+	// which runs in two parts: the Action carries the session mode of step 4, and a duplicate is
+	// answered from the state of step 5 without it.
 	a, err := p.action(env)
 	steps.mark(3)
 	var first *action.Action
@@ -355,6 +357,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			return answer{}
 		}
 		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, fslock.Options{}) // absent on failure
+		steps.mark(10)
 		return answer{after: background, gate: gate}
 	}
 	if p.handling == handleEvaluate && st == nil {
@@ -551,9 +554,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			}
 			return rec, err
 		}
+		last := 5 // a replay only reads the first-event record of the call
+		firstEvaluate := func() schema.Decision {
+			steps.mark(5)
+			last = 10
+			return evaluate()
+		}
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
+			evaluate: firstEvaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
 		})
+		steps.mark(last)
 		out.gate = gate
 		return out
 	}
@@ -753,13 +763,30 @@ func randomID(bytes int) string {
 	return base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
 }
 
+// stepTimes are the durations of the steps of guard-runtime §2.2 (§20.2). A step that runs in
+// parts has their sum. A nil *stepTimes, which is every build without the tag benchsteps,
+// reads no clock.
 type stepTimes struct {
 	now  func() time.Time
 	last time.Time
 	ms   [13]float64
 }
 
+// newStepTimes starts with step 0, which began before the entry of the hook.
+func newStepTimes() *stepTimes {
+	if !benchstepsBuild() {
+		return nil
+	}
+	s := &stepTimes{now: time.Now, last: time.Now()}
+	s.ms[0] = float64(sinceProcessStart()) / float64(time.Millisecond)
+	return s
+}
+
+// mark charges the time since the last mark to step n.
 func (s *stepTimes) mark(n int) {
+	if s == nil {
+		return
+	}
 	next := s.now()
 	s.ms[n] += float64(next.Sub(s.last)) / float64(time.Millisecond)
 	s.last = next
@@ -774,6 +801,8 @@ func (s *stepTimes) line() string {
 	return string(raw) + "\n"
 }
 
+// benchstepsBuild reports whether the binary was built with the tag benchsteps. Like the tag
+// benchlock (benchlockBuild), it is read from the build information.
 func benchstepsBuild() bool {
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
