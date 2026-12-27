@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -534,39 +533,29 @@ func TestExplainNoteWithoutReport(t *testing.T) {
 	}
 }
 
-// TestExplainClassifyIsTheHooks guards against drift between explainClassify and the hook's
-// classifyAction: both function bodies and signatures must print the same, comments aside.
+// TestExplainClassifyIsTheHooks: the hook, guard explain and guard replay classify a shell
+// action with policy.ClassifyAction and none of them calls the classifier itself, so the three
+// cannot drift.
 func TestExplainClassifyIsTheHooks(t *testing.T) {
-	hook := funcSource(t, filepath.Join("..", "guard", "hook", "pipeline.go"), "classifyAction")
-	mine := funcSource(t, "guard_explain.go", "explainClassify")
-	if diff := cmp.Diff(hook, mine); diff != "" {
-		t.Errorf("explainClassify differs from the hook's classifyAction (-hook +explain):\n%s", diff)
-	}
-}
-
-// funcSource is the printed signature and body of the function name in the Go file path.
-func funcSource(t *testing.T, path, name string) string {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
-			var b bytes.Buffer
-			if err := format.Node(&b, fset, fn.Type); err != nil {
-				t.Fatal(err)
+	for _, path := range []string{filepath.Join("..", "guard", "hook", "pipeline.go"), "guard_explain.go", "guard_replay.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses := map[string]int{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok {
+					uses[x.Name+"."+sel.Sel.Name]++
+				}
 			}
-			b.WriteString("\n")
-			if err := format.Node(&b, fset, fn.Body); err != nil {
-				t.Fatal(err)
-			}
-			return b.String()
+			return true
+		})
+		if uses["policy.ClassifyAction"] == 0 || uses["classify.Classify"] != 0 || uses["classify.Unwrap"] != 0 {
+			t.Errorf("%s uses policy.ClassifyAction %d times, classify.Classify %d times and classify.Unwrap %d times; want the first only",
+				path, uses["policy.ClassifyAction"], uses["classify.Classify"], uses["classify.Unwrap"])
 		}
 	}
-	t.Fatalf("%s has no function %s", path, name)
-	return ""
 }
 
 // TestExplainFailsClosed: without a policy, or with one that does not parse, no decision is

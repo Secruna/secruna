@@ -264,7 +264,8 @@ func (d unattendedLayout) policy(t *testing.T) (*policy.Policy, *policy.Effectiv
 
 // sources applies only the fixture's template customizations to the starter YAML: the
 // scopes scratch and write_roots, and the unattended rules whose id the template has (the
-// process patterns of un-process-kill). Both resulting documents go through the real parser
+// process patterns of un-process-kill). The classify entry of the fixture gets the form that
+// Compile keeps. Both resulting documents go through the real parser
 // and merge checks.
 func (d unattendedLayout) sources(t *testing.T) ([]byte, []byte) {
 	t.Helper()
@@ -396,37 +397,15 @@ func (d unattendedLayout) evaluate(t *testing.T, p *policy.Policy, e *policy.Eff
 }
 
 // classifyShell replaces the interim shell classification of pkg/action with that of
-// pkg/classify (guard-classification §6), as the policy self-test does: the built-in table
-// extended by the policy's classify entries, and the scope of §6.2 widened by the policy's
+// pkg/classify (guard-classification §6), as the policy self-test does: the table of the
+// effective policy, and the scope of §6.2 widened by the policy's
 // classify_scope. It returns the argument words and the program words as written.
 func (d unattendedLayout) classifyShell(t *testing.T, a *action.Action, e *policy.Effective) ([][]string, []string) {
 	t.Helper()
 
-	builtin, err := classify.Builtin()
+	table, err := e.ClassifyTable()
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	table := builtin.Clone()
-	byLayer := map[policy.Layer][]classify.PolicyEntry{}
-
-	var layers []policy.Layer
-
-	for _, c := range e.Classify {
-		if _, seen := byLayer[c.Layer]; !seen {
-			layers = append(layers, c.Layer)
-		}
-
-		byLayer[c.Layer] = append(byLayer[c.Layer], classify.PolicyEntry{
-			Program: c.Entry.Program, Subcommand: c.Entry.Subcommand, ArgsMatch: c.Entry.ArgsMatch,
-			Class: classify.Class(c.Entry.Class), Tags: c.Entry.Tags,
-		})
-	}
-
-	for _, l := range layers {
-		if err := table.Extend(byLayer[l], string(l)); err != nil {
-			t.Fatalf("classify entries: %v", err)
-		}
+		t.Fatalf("classify entries: %v", err)
 	}
 
 	home := func(dirs []string) []string {

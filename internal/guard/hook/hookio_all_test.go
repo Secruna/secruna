@@ -837,15 +837,18 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 				t.Errorf("an outcome without rule_id passed: %s", stripped)
 			}
 		}
-		// The records the binary really writes pass unchanged; the same record with its
-		// decision_ref in the lower case the grant store uses must fail the schema.
+		// The records the binary really writes pass unchanged; the same record with a
+		// decision_ref in the lower case the grant store uses must fail the schema. The id is a
+		// fixed one with letters: a random id may be all digits, which has no lower case.
+		const upper, lower = "d_7K2M4Q", "d_7k2m4q"
 		name := "codex-PreToolUse-deny_grant_needed.json"
 		c := cases[name]
 		f := readHookIO(t, name)
 		h := newHookIOHome(t, bin, c)
 		got := h.run(f.Client, f.Event, h.payload(f.Stdin, c.stdin), "", c.env)
 		records := h.records()
-		if problems := recordProblems(records); len(problems) != 0 {
+		printed := printedDecisionIDs.FindAllString(got.Stdout+"\n"+got.Stderr, -1)
+		if problems := slices.Concat(recordProblems(records), decisionRefProblems(records, printed)); len(problems) != 0 {
 			t.Fatalf("the written records fail unchanged: %v", problems)
 		}
 		lowered := 0
@@ -855,12 +858,16 @@ func TestHookIOAllNegativeControl(t *testing.T) {
 				continue
 			}
 			lowered++
-			broken := bytes.Replace(rec, []byte(`"`+ref+`"`), []byte(`"`+strings.ToLower(ref)+`"`), 1)
-			if len(recordProblems([][]byte{broken})) == 0 {
-				t.Errorf("a record with the lower-case decision_ref %q validated", strings.ToLower(ref))
+			valid := bytes.Replace(rec, []byte(`"`+ref+`"`), []byte(`"`+upper+`"`), 1)
+			if problems := slices.Concat(recordProblems([][]byte{valid}), decisionRefProblems([][]byte{valid}, []string{lower})); len(problems) != 0 {
+				t.Fatalf("the record with decision_ref %q fails; the control proves nothing: %v", upper, problems)
 			}
-			if len(decisionRefProblems([][]byte{broken}, printedDecisionIDs.FindAllString(got.Stdout+"\n"+got.Stderr, -1))) == 0 {
-				t.Errorf("a lower-case decision_ref %q was accepted as printed", strings.ToLower(ref))
+			broken := bytes.Replace(rec, []byte(`"`+ref+`"`), []byte(`"`+lower+`"`), 1)
+			if len(recordProblems([][]byte{broken})) == 0 {
+				t.Errorf("a record with the lower-case decision_ref %q validated", lower)
+			}
+			if len(decisionRefProblems([][]byte{broken}, []string{lower})) == 0 {
+				t.Errorf("a lower-case decision_ref %q was accepted as printed", lower)
 			}
 		}
 		if lowered == 0 {

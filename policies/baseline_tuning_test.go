@@ -167,6 +167,8 @@ func TestBaselineRoutineWork(t *testing.T) {
 		{action: shell("while :; do break; done"), want: auto, rule: "default/shell.read"},
 		{action: shell(`: "${DIR:=value}"`), want: ask, rule: unknown},
 		{action: shell("shift"), want: ask, rule: unknown},
+		{action: shell("read DIR"), want: ask, rule: unknown},
+		{action: shell("unset DIR"), want: ask, rule: unknown},
 
 		// File tools in the temporary directory.
 		{action: policy.TestAction{Write: "/tmp/notes.md"}, want: auto, rule: temp},

@@ -545,7 +545,7 @@ func found(value, where string) []schema.Secret {
 // the hosts of guard-classification §7.2 and those of its URL words. Path words
 // are normalised lexically; syntheticDevice's scope construction consults the filesystem.
 func shellAction(a *action.Action, cmd string, e *Effective) ([][]string, []string, error) {
-	table, err := effectiveTable(e)
+	table, err := e.ClassifyTable()
 	if err != nil {
 		return nil, nil, err
 	}

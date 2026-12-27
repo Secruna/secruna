@@ -196,7 +196,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		if err != nil || compiled.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}) != nil {
 			return "", refuse("the policy cannot be bound to this device; the hook would fail closed (policy_invalid).")
 		}
-		s := explainClassify(&a, paths, scopes, table, extra)
+		s := policy.ClassifyAction(&a, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		s.Now = at
 		d := compiled.Evaluate(s) // on the action exactly as the hook holds it
@@ -451,66 +451,6 @@ func explainAction(client, event string, payload []byte, env action.Env) (action
 		return action.Action{}, err
 	}
 	return p.Action(env)
-}
-
-// explainClassify is the hook's classifyAction (internal/guard/hook/pipeline.go): the shell
-// classification of a POSIX command with table and extra, the classification table and the resolved
-// classify_scope of the effective policy, and the argument words of its segments. The package cannot import the hook; TestExplainClassifyIsTheHooks fails
-// when the two bodies differ.
-func explainClassify(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra policy.ClassifyScope) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}), table)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd, Rule: seg.Rule, Wrappers: seg.Wrappers, Depth: &seg.Depth}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &ref.Exists})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
 }
 
 // explainPathSources translates classifier labels to the action schema's wire labels
