@@ -59,6 +59,7 @@ func TestDiscoveredKindsProduced(t *testing.T) {
 		"acme-app/.claude/settings.json":    `{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`,
 		"acme-app/.claude/agents/review.md": "---\nname: review\ndescription: Reviews.\n---\nReview the change.\n",
 		"acme-app/.mcp.json":                `{"mcpServers":{"acme":{"url":"https://mcp.example.com/mcp"}}}`,
+		"acme-app/.env":                     "LOG_LEVEL=debug\n",
 		"acme-app/.github/workflows/ci.yml": "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
 		"acme-app/azure-pipelines.yml":      "jobs:\n  - job: build\n    steps:\n      - script: echo hi\n",
 		"acme-app/bitbucket-pipelines.yml":  "pipelines:\n  default:\n    - step:\n        script:\n          - echo hi\n",
@@ -70,7 +71,13 @@ func TestDiscoveredKindsProduced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeGit(t.TempDir(), root); err != nil {
+	// The env_entry producer reads tracked .env files only, so the index tracks every file of the unit.
+	gitDir := t.TempDir()
+	index := "tracked: [.claude/settings.json, .claude/agents/review.md, .mcp.json, .env, .github/workflows/ci.yml, azure-pipelines.yml, bitbucket-pipelines.yml, .gitlab-ci.yml, .circleci/config.yml]\n"
+	if err := writeFile(filepath.Join(gitDir, "tree.git-index.yaml"), []byte(index)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGit(gitDir, root); err != nil {
 		t.Fatal(err)
 	}
 	units, err := scanUnits(t.Context(), work, caseConfig{Scope: "all"})

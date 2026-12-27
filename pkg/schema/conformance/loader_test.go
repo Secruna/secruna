@@ -42,7 +42,8 @@ func parse(t *testing.T, name string, lines ...string) (conformance.File, error)
 }
 
 // The sample files are the first content of testdata/conformance; every one
-// loads, and the vector counts are printed. This is also the provenance gate
+// loads, and go test -v prints the vector counts (without -v, go test drops
+// the output of a package that passes). This is also the provenance gate
 // on the real tree: make check runs it through make test, and a file without
 // its header fails it by name.
 // The home paths of action-normalise, paths and selfprotect are written as
@@ -266,6 +267,13 @@ func TestMalformedInputFails(t *testing.T) {
 		"unknown status":              {header, `{"id": "V-1", "origin": "new", "status": "` + marker + `"}`},
 		"changed without legacy":      {header, `{"id": "V-1", "origin": "v1", "status": "changed", "why": "w"}`},
 		"changed without why":         {header, `{"id": "V-1", "origin": "v1", "status": "changed", "legacy": "read"}`},
+		"new with status kept":        {header, `{"id": "V-1", "origin": "new", "status": "kept"}`},
+		"new with status changed":     {header, `{"id": "V-1", "origin": "new", "status": "changed", "legacy": "read", "why": "w"}`},
+		"new with changed form":       {header, `{"id": "V-1", "origin": "new", "status": "changed_form", "why": "w"}`},
+		"status null":                 {header, `{"id": "V-1", "origin": "new", "status": null}`},
+		"status empty":                {header, `{"id": "V-1", "origin": "new", "status": ""}`},
+		"changed form without why":    {header, `{"id": "V-1", "origin": "v1", "status": "changed_form"}`},
+		"why not a string":            {header, `{"id": "V-1", "origin": "v1", "status": "kept", "why": ["` + marker + `"]}`},
 		"parts not strings":           {header, `{"id": "V-1", "origin": "new", "parts": ["a", 1]}`},
 		"parts empty":                 {header, `{"id": "V-1", "origin": "new", "parts": []}`},
 		"member twice":                {header, `{"id": "V-1", "origin": "new", "` + marker + `": 1, "` + marker + `": 2}`},
@@ -538,15 +546,23 @@ func walk(t *testing.T, fsys fs.FS) []string {
 	return names
 }
 
-// headerless lists the *.jsonl files below the root of fsys that do not start
-// with a valid provenance header.
+// recordedResults holds the results that tools/repo-checks/langfreeze records
+// for the frozen policy language. It rejects unknown members there, so these
+// files cannot carry a header.
+const recordedResults = "policy-v1/cases/"
+
+// headerless lists the files of fsys without a valid provenance header: the
+// *.jsonl files below the root, by their first line, and every *.json file, by
+// its top-level member "provenance". LoadAll checks the *.jsonl files at the
+// root.
 func headerless(t *testing.T, fsys fs.FS) []string {
 	t.Helper()
 
 	var names []string
 
 	for _, name := range walk(t, fsys) {
-		if !strings.HasSuffix(name, ".jsonl") || !strings.Contains(name, "/") {
+		isJSON := strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, recordedResults)
+		if !isJSON && (!strings.HasSuffix(name, ".jsonl") || !strings.Contains(name, "/")) {
 			continue
 		}
 
@@ -555,9 +571,28 @@ func headerless(t *testing.T, fsys fs.FS) []string {
 			t.Fatal(err)
 		}
 
-		// The first line is judged with a vector that is known to be good,
-		// because a nested set may have another vector format.
 		first, _, _ := strings.Cut(string(raw), "\n")
+
+		if isJSON {
+			var doc struct {
+				Provenance json.RawMessage `json:"provenance"`
+			}
+
+			// A document that is not an object has no header; first stays empty.
+			first = ""
+
+			if json.Unmarshal(raw, &doc) == nil && doc.Provenance != nil {
+				var line bytes.Buffer
+				if err := json.Compact(&line, doc.Provenance); err != nil {
+					t.Fatal(err)
+				}
+
+				first = `{"provenance": ` + line.String() + `}`
+			}
+		}
+
+		// The header is judged with a vector that is known to be good, because
+		// these sets may have another vector format.
 		if _, err := parse(t, name, first, `{"id": "A", "origin": "new"}`); err != nil {
 			names = append(names, name)
 		}
@@ -566,31 +601,46 @@ func headerless(t *testing.T, fsys fs.FS) []string {
 	return names
 }
 
-// The nested vector sets below came before the header rule reached them, and
-// their readers do not skip a header yet. The list only shrinks: a new nested
-// file needs a header, and a file that gets one leaves the list.
+// The files below came before the header rule reached them, and their readers
+// do not expect a header yet. The list only shrinks: a new nested *.jsonl file
+// or a new *.json file needs a header, and a file that gets one leaves the
+// list. Other file types (YAML, Markdown, Python) are not checked.
 func TestNestedProvenanceHeaders(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
 		"canon/vectors.jsonl",
+		"evidence/status-vectors.json",
 		"fingerprint/vectors.jsonl",
+		"mcpid/vectors.json",
+		"policy-v1/frozen.json",
 		"secrets/negative/flipped.jsonl",
 		"secrets/shapes.jsonl",
 		"secrets/vectors.jsonl",
 		"sign/envelopes.jsonl",
+		"sign/keyset.json",
 		"sign/keysets.jsonl",
 	}
 	if got := headerless(t, os.DirFS(dir)); !slices.Equal(want, got) {
-		t.Errorf("nested files without a provenance header = %q, want %q", got, want)
+		t.Errorf("files without a provenance header = %q, want %q", got, want)
 	}
 
-	// Negative control: only the nested file without the header is reported.
+	// Negative control: only the files without a valid header are reported.
 	vec := `{"id": "A", "origin": "new"}` + "\n"
-	control := fstest.MapFS{"a/new.jsonl": {Data: []byte(vec)}, "a/ok.jsonl": {Data: []byte(header + "\n" + vec)}}
+	control := fstest.MapFS{
+		"a/new.jsonl":              {Data: []byte(vec)},
+		"a/ok.jsonl":               {Data: []byte(header + "\n" + vec)},
+		"a/list.json":              {Data: []byte("[" + vec + "]")},
+		"a/ok.json":                {Data: []byte(strings.TrimSuffix(header, "}") + ",\n" + `"vectors": []}`)},
+		"a/unreviewed.json":        {Data: []byte(strings.Replace(header, "true", "false", 1))},
+		"b/policy-v1/cases/x.json": {Data: []byte(vec)},
+		"policy-v1/cases/one.json": {Data: []byte(vec)},
+		"root.json":                {Data: []byte(vec)},
+	}
 
-	if got := headerless(t, control); !slices.Equal([]string{"a/new.jsonl"}, got) {
-		t.Errorf("negative control = %q, want a/new.jsonl", got)
+	wantControl := []string{"a/list.json", "a/new.jsonl", "a/unreviewed.json", "b/policy-v1/cases/x.json", "root.json"}
+	if got := headerless(t, control); !slices.Equal(wantControl, got) {
+		t.Errorf("negative control = %q, want %q", got, wantControl)
 	}
 }
 
@@ -678,6 +728,62 @@ func TestImportedVectorMembers(t *testing.T) {
 
 	if want := []string{"CLS-16", "v1", "changed", `"unknown"`, "w"}; !reflect.DeepEqual(want, got) || v.Line != 2 {
 		t.Errorf("vector = %q at line %d, want %q at line 2", got, v.Line, want)
+	}
+}
+
+// Raw and Legacy keep the text of the line: key order, spacing, numbers and
+// escapes. Only a string that holds a placeholder is written anew.
+func TestRawKeepsTheLine(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ line, raw, legacy string }{
+		"no placeholder": {
+			line:   `{"z": 1.50, "id": "V-1",  "origin": "v1", "status": "changed", "why": "w", "legacy": {"b": "<&>", "a": "\u00e9\"\\"}, "a": 12345678901234567890}`,
+			raw:    `{"z": 1.50, "id": "V-1",  "origin": "v1", "status": "changed", "why": "w", "legacy": {"b": "<&>", "a": "\u00e9\"\\"}, "a": 12345678901234567890}`,
+			legacy: `{"b": "<&>", "a": "\u00e9\"\\"}`,
+		},
+		"placeholders": {
+			line:   `{"z": "{W}/a && \"b\"", "{HOME}": ["{home}", "\u00e9"], "id": "V-1", "origin": "v1", "status": "changed", "why": "w", "legacy": ["{FS}"]}`,
+			raw:    `{"z": "/work/acme/a && \"b\"", "/Volumes/Work/Dev": ["/volumes/work/dev", "\u00e9"], "id": "V-1", "origin": "v1", "status": "changed", "why": "w", "legacy": ["/tmp/fs-1"]}`,
+			legacy: `["/tmp/fs-1"]`,
+		},
+		"escaped placeholder": {
+			line: `{"id": "V-1", "origin": "new", "cwd": "\u007bW}/a"}`,
+			raw:  `{"id": "V-1", "origin": "new", "cwd": "/work/acme/a"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, err := parse(t, "x.jsonl", header, tc.line)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+
+			if v := f.Vectors[0]; string(v.Raw) != tc.raw || string(v.Legacy) != tc.legacy {
+				t.Errorf("Raw = %s\nLegacy = %s\nwant %s\nand %s", v.Raw, v.Legacy, tc.raw, tc.legacy)
+			}
+		})
+	}
+}
+
+// A value with a quote or a backslash is escaped in Raw, so Raw decodes to the
+// value that the caller gave.
+func TestRawEscapesPlaceholderValues(t *testing.T) {
+	t.Parallel()
+
+	const home = `D:\Work "x"`
+
+	f, err := conformance.Parse("x.jsonl",
+		strings.NewReader(header+"\n"+`{"id": "V-1", "origin": "new", "home": "{HOME}"}`+"\n"),
+		conformance.Placeholders{Home: home})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	var got struct{ Home string }
+	if err := f.Vectors[0].Decode(&got); err != nil || got.Home != home {
+		t.Errorf("home = %q, %v; want %q", got.Home, err, home)
 	}
 }
 

@@ -242,6 +242,17 @@ func TestGHAInterpolationRedactedRun(t *testing.T) {
 	}
 }
 
+// TestGHAInterpolationRedactedEnv: the model keeps no text of an env value that
+// holds a secret, so an expression beside the secret cannot be read.
+func TestGHAInterpolationRedactedEnv(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	out := dettest.Run(t, rules.GHAInterpolation{}, interpolationInput(t, "issues", "",
+		"      - run: claude -p \"$BODY\"\n        env: {BODY: '"+token+" ${{ github.event.issue.body }}'}\n"))
+	if len(out.Hits) != 0 || len(out.Unassessed) != 1 {
+		t.Errorf("hits=%d unassessed=%v", len(out.Hits), out.Unassessed)
+	}
+}
+
 func TestGHAInterpolationCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

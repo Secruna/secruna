@@ -45,6 +45,7 @@ func (AzureSecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOu
 type azureScan struct {
 	out    DetectOutput
 	macros *regexp.Regexp
+	pat    *regexp.Regexp
 	clis   []agentCLI
 }
 
@@ -61,7 +62,11 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 	if err != nil {
 		return DetectOutput{}, err
 	}
-	d := azureScan{clis: clis, macros: regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_.-]*)\)`)}
+	d := azureScan{
+		clis: clis, macros: regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_.-]*)\)`),
+		// PAT ends its word: acmePat and PATToken match, PATH and dispatchKey do not.
+		pat: regexp.MustCompile(`PAT([^A-Za-z]|[A-Z][a-z]|$)|[Pp]at([^a-z]|$)`),
+	}
 	var nodes []model.Node
 	if in.Nodes != nil {
 		nodes = in.Nodes.Nodes()
@@ -273,9 +278,15 @@ func (d *azureScan) hit(subject int, n, job model.Node, ev map[string]model.Valu
 func (d *azureScan) secretHit(subject int, n, job model.Node, level string, names, groups []string) {
 	d.hit(subject, n, job, map[string]model.Value{
 		"level": bbString(level), "secret_names": strList(names), "variable_groups": strList(groups),
-		"pat_suspected":  model.NewBool(slices.ContainsFunc(names, func(n string) bool { return patSuspected(n) || strings.Contains(strings.ToUpper(n), "GITHUB_TOKEN") }), model.Loc{}),
+		"pat_suspected":  model.NewBool(slices.ContainsFunc(names, d.patSuspected), model.Loc{}),
 		"group_contents": bbString(notAssessed),
 	})
+}
+
+// patSuspected is the access-token name heuristic of the CI platforms. Azure
+// variable names also use dots, dashes and camel case between their words.
+func (d *azureScan) patSuspected(name string) bool {
+	return ciPATSuspected(name, "GITHUB_TOKEN", "GH_TOKEN", "PERSONAL", "BOT_TOKEN") || d.pat.MatchString(name)
 }
 
 func (d *azureScan) groups(subject int, job model.Node) {

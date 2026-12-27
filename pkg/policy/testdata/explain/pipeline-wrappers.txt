@@ -1,0 +1,8 @@
+action     shell · class read · program cat · args [notes.txt] ; program sort · wrappers [env, nice] · args [-r, "two words"]
+session    interactive · client claude-code · repo github.com/acme/app · team (none)
+matched    (none)
+decision   AUTO
+decided by Looking around · default/shell.read
+reason     "Reads local state only."
+per client claude-code: native allow rule
+(no log entry written)

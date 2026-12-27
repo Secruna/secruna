@@ -110,11 +110,12 @@ func Validate(docs []Input, opt CheckOptions) Result {
 
 	stages := []string{StageSchema}
 
-	// Merge leaves an untrusted repository document out; validating nothing would report it valid.
-	// This local merge neither grants trust nor changes which documents runtime evaluation accepts.
-	merge := opt.Merge
-	merge.RepoTrusted = true
-	e := Merge(sources, merge)
+	// Validation inspects the supplied sources before trust is granted: Merge leaves an untrusted
+	// repository document out, and validating nothing would report it valid. This local merge
+	// neither grants trust nor changes which documents runtime evaluation accepts.
+	mergeOpt := opt.Merge
+	mergeOpt.RepoTrusted = true
+	e := Merge(sources, mergeOpt)
 
 	// stage records that a stage ran and appends its messages, sorted, after those of the
 	// stages before it, so that the order of the stages is visible in Diagnostics.

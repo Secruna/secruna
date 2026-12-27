@@ -379,7 +379,8 @@ func TestValidateBase(t *testing.T) {
 
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 
-	// The user rule blocks the command, so the organisation's test passes only without it.
+	// A lower layer blocks an action that the higher layer's test expects to allow: the
+	// organisation's test passes only without the user rule.
 	r = Validate([]Input{
 		orgInput("tests:\n  - { action: { shell: \"git status\" }, expect: auto }\n"),
 		{
@@ -389,20 +390,13 @@ func TestValidateBase(t *testing.T) {
 		},
 	}, CheckOptions{Builtin: builtinOptions(t).Builtin})
 
-	equal(t, "counts with a stricter lower layer", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
-
-	// A lower layer blocks an action that the higher layer's test expects to allow.
-	r = Validate([]Input{
-		orgInput("tests:\n  - { action: { shell: 'git status' }, expect: auto }\n"),
-		{Data: []byte(head + "rules:\n  - { id: git, when: { kind: shell, program: git }, then: blocked, reason: r }\n" +
-			"tests:\n  - { action: { shell: 'git status' }, expect: blocked }\n"), File: "user.yaml", Layer: LayerUser},
-	}, CheckOptions{Builtin: doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))})
 	equal(t, "higher layer isolation", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 }
 
-// TestValidateUnknownLayerAmongOthers: an unknown layer next to a valid document still shows and
-// counts one error, for its own file.
-func TestValidateUnknownLayerAmongOthers(t *testing.T) {
+// TestValidateUnknownLayerAmongDocuments: Parse refuses a document of no known layer without a
+// diagnostic of its own; next to a valid document the result still shows and counts one error,
+// at the refused file.
+func TestValidateUnknownLayerAmongDocuments(t *testing.T) {
 	t.Parallel()
 
 	r := Validate([]Input{orgInput(""), {Data: []byte(head), File: "lost.yaml", Layer: "galaxy"}}, CheckOptions{})
@@ -526,16 +520,16 @@ func TestLintHigherLayerShadows(t *testing.T) {
 			[]string{},
 		},
 		{
+			"relaxed rule cannot shadow another rule", "rules:\n" +
+				"  - { id: relax, relaxes: git, when: { kind: shell, program: git }, then: auto, reason: r }\n" +
+				"  - { id: mine, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n",
+			[]string{},
+		},
+		{
 			// The matcher of git covers that of other, but git does not decide where mine relaxes it.
 			"shadowed only by a relaxed rule", "rules:\n" +
 				"  - { id: mine, relaxes: git, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n" +
 				"  - { id: other, when: { kind: shell, program: git }, then: ask, reason: r }\n",
-			[]string{},
-		},
-		{
-			"relaxed rule cannot shadow another rule", "rules:\n" +
-				"  - { id: relax, relaxes: git, when: { kind: shell, program: git }, then: auto, reason: r }\n" +
-				"  - { id: mine, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n",
 			[]string{},
 		},
 	} {

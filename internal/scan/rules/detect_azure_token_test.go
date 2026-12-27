@@ -136,12 +136,16 @@ func TestAzureExposureCases(t *testing.T) {
 	}
 }
 
-// TestAzurePATSuspected pins the name heuristic shared with the GitHub rule:
-// PAT-shaped names and GITHUB_TOKEN are suspected, other secret names are not.
+// TestAzurePATSuspected pins the name heuristic: the markers of the GitHub rule
+// and PAT at the end of a word, in any letter case, are suspected; a longer word
+// that only contains PAT, such as PATH, and other secret names are not.
 func TestAzurePATSuspected(t *testing.T) {
 	for name, want := range map[string]string{
 		"ACME_PAT": "true", "pat_token": "true", "PERSONAL_ACCESS": "true", "GH_TOKEN": "true", "BOT_TOKEN": "true",
 		"GITHUB_TOKEN": "true", "github_token_rw": "true", "DEPLOY_KEY": "false", "acmeSecret": "false", "NPM_AUTH": "false",
+		"PAT": "true", "acmePat": "true", "patToken": "true", "PATToken": "true", "GITHUBPAT": "true", "acme.pat": "true", "acme-pat-rw": "true", "pat2": "true",
+		"DEPLOY_PATH": "false", "artifactPath": "false", "path": "false", "PATTERN": "false", "DISPATCH_KEY": "false", "patchKey": "false",
+		"DEPLOY_PATH_PAT": "true",
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := dettest.Run(t, circleAgentDetector(t, "azure_secret_exposure"), azureTokenInput(t, "steps: [{script: 'claude -p $("+name+")'}]"))
@@ -244,6 +248,7 @@ func TestAzureExposureUnread(t *testing.T) {
 		{"unterminated quote", "{script: 'claude -p \"review'}"},
 		{"malformed macro in env", "{script: claude -p review, env: {VALUE: '$(DEPLOY KEY)'}}"},
 		{"runtime expression in env", "{script: claude -p review, env: {VALUE: '$[variables.key]'}}"},
+		{"script over the match limit", "{script: 'claude -p " + strings.Repeat("a", rules.MaxMatchInput) + "'}"},
 	} {
 		for _, detector := range []string{"azure_job_token", "azure_secret_exposure"} {
 			t.Run(tc.name+"/"+detector, func(t *testing.T) {
@@ -288,6 +293,15 @@ func TestAzureExposureIncompleteModel(t *testing.T) {
 			return slices.DeleteFunc(nodes, func(n model.Node) bool { return n.Kind == model.KindCIJob })
 		}},
 		{"step without a kind", "azure_job_token", set(model.KindCIStep, "kind", model.NewNull(model.Loc{}))},
+		{"step without a kind field", "azure_secret_exposure", func(nodes []model.Node) []model.Node {
+			for i := range nodes {
+				if nodes[i].Kind == model.KindCIStep {
+					nodes[i].Fields = slices.DeleteFunc(slices.Clone(nodes[i].Fields), func(m model.Member) bool { return m.Key == "kind" })
+				}
+			}
+			return nodes
+		}},
+		{"redacted script", "azure_secret_exposure", set(model.KindCIStep, "script", str("TOKEN=$(System.AccessToken) claude -p review"))},
 		{"incomplete pipeline", "azure_job_token", set(model.KindCIPipeline, "model_complete", model.NewBool(false, model.Loc{}))},
 		{"groups are no list", "azure_secret_exposure", set(model.KindCIJob, "variable_groups", str("acme-shared"))},
 		{"group without a known level", "azure_secret_exposure", set(model.KindCIJob, "variable_groups", model.NewList([]model.Value{
@@ -303,6 +317,29 @@ func TestAzureExposureIncompleteModel(t *testing.T) {
 			}
 			if len(out.Hits) != 0 {
 				t.Errorf("hits=%+v", out.Hits)
+			}
+		})
+	}
+}
+
+// TestAzureExposureNoSourceFile checks that a step without its source file
+// is located in the pipeline file, not at an empty path.
+func TestAzureExposureNoSourceFile(t *testing.T) {
+	in := azureTokenInput(t, "steps: [{script: 'claude -p $(DEPLOY_KEY) $(System.AccessToken)'}]")
+	nodes := slices.Clone(in.Nodes.Nodes())
+	for i := range nodes {
+		nodes[i].Fields = slices.DeleteFunc(slices.Clone(nodes[i].Fields), func(m model.Member) bool { return m.Key == "source_file" })
+	}
+	in.Nodes = model.NewIndex(nodes...)
+	for _, name := range []string{"azure_job_token", "azure_secret_exposure"} {
+		t.Run(name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, name), in)
+			if len(out.Hits) != 1 {
+				t.Fatalf("hits=%d", len(out.Hits))
+			}
+			h := out.Hits[0]
+			if h.Location != (rules.Location{Path: "azure-pipelines.yml", Line: 1}) || h.Evidence["file"].String() != `"azure-pipelines.yml"` {
+				t.Errorf("location=%+v file=%s", h.Location, h.Evidence["file"].String())
 			}
 		})
 	}

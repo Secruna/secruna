@@ -6,11 +6,11 @@
 // # Public API
 //
 // One pattern table (Patterns) drives both Detect and Redact, so a span that
-// Detect(text, "") reports is a span that Redact(text) replaces
-// (rule S-R1 of the earlier classifier). Redact takes no key name: a span that
-// Detect(value, keyName) finds only because of keyName is not replaced by
-// Redact(value). A caller that holds a key name redacts the keyed form
-// Redact(keyName + "=" + value), which replaces every span of
+// Detect(text, "") reports is a span that Redact(text) replaces (rule S-R1 of
+// the earlier classifier; TestDetectedNeverSurvives). Redact takes no key name:
+// a span that Detect(value, keyName) finds only because of keyName is not
+// replaced by Redact(value). A caller that holds a key name redacts the keyed
+// form Redact(keyName + "=" + value), which replaces every span of
 // Detect(value, keyName), or replaces the whole value (TestKeyedRedaction,
 // FuzzDetectRedact). Detect returns the pattern family and the byte span of
 // each secret, never the value. Patterns of the redact profile are replaced
@@ -32,18 +32,22 @@
 // What the package does not do (guard-classification §11 item 5, PR-22):
 //
 //   - It does not validate a candidate with its provider and makes no network
-//     call: a match is a shape, not a proof that the credential is live.
+//     call: a match is a shape, not a proof that the credential is live
+//     (TestNoForbiddenImports).
 //   - It does not detect a secret by entropy alone. A high-entropy run counts
 //     only when a credential-like key name precedes it in the text or is
 //     passed to Detect as keyName (TestNoEntropyOnlyDetection).
 //   - It does not find secrets of families outside the table, below the
 //     minimum length, split across values, or encoded (base64 of a token, for
-//     example).
+//     example) (TestStatedLimits).
 //   - Redact does not see key names: it does not redact a value that is a
-//     secret only because of the key that holds it. Use the keyed form above.
-//   - Redaction errs towards removing random-looking strings.
+//     secret only because of the key that holds it. Use the keyed form above
+//     (TestKeyedRedaction).
+//   - Redaction errs towards removing random-looking strings: Redact replaces
+//     a long random run that Detect does not report (TestDetect, pattern
+//     high_entropy_unkeyed).
 //   - Redact does not truncate; callers truncate its result (or use
-//     Set.RedactLimit).
+//     Set.RedactLimit) (TestStatedLimits).
 //
 // # Defects removed
 //
@@ -53,9 +57,9 @@
 //   - S1 (the redactor covered three of the five detection rules, so a
 //     detected assignment or PEM header was returned unchanged): every
 //     pattern's detected span is replaced, proved by TestDetectedNeverSurvives,
-//     TestRedactProperty and FuzzDetectRedact; the password assignment and
-//     the PEM header of the earlier classifier's vectors (SR-07, SR-08 of
-//     testdata/conformance/secrets.jsonl) redact to their exact output in
+//     TestRedactProperty and FuzzDetectRedact; the PEM header and the
+//     password assignment of the earlier classifier's vectors (SR-07 and SR-08
+//     of testdata/conformance/secrets.jsonl) redact to their exact output in
 //     TestSecretsConformance.
 //   - S2 (a temporary cloud key id, a prefixed project token, a Bearer header
 //     and URL userinfo were not detected): proved by the vectors SN-01 to
@@ -67,10 +71,12 @@
 //
 // The SN vectors of the earlier classifier live in
 // testdata/conformance/secrets/vectors.jsonl (id, name, parts, current,
-// required), which TestConformance checks in both redaction forms.
-// SN-01 to SN-13 are also in testdata/conformance/secrets/shapes.jsonl with
-// the expected pattern families, and TestShapesAgreeWithVectors keeps the two
-// in agreement. The other imported vectors (SK, SR, SI) live in
+// required), which TestConformance checks in both redaction forms and
+// TestVectorsMatchImport compares with the pinned count and digest of the
+// imported rows.
+// testdata/conformance/secrets/shapes.jsonl adds the expected pattern families
+// of SN-01 to SN-13 by id, without the value or the required result
+// (TestShapesConformance). The other imported vectors (SK, SR, SI) live in
 // testdata/conformance/secrets.jsonl. Every value is stored as parts that the
 // test joins, so that the repository holds no contiguous credential-shaped
 // literal (TestNoJoinedVectorValueInTree).

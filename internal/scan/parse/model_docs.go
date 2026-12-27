@@ -31,6 +31,8 @@ func agentDocKind(f FileInput) string {
 	base, dir := path.Base(f.Path), path.Base(path.Dir(f.Path))
 	md := strings.HasSuffix(base, ".md")
 	switch {
+	case f.Client == ClientClaudeCode && md && inCommandRoot(f.Path):
+		return "command"
 	case f.Client == ClientClaudeCode && md && dir == "agents":
 		return "agent"
 	case f.Client == ClientClaudeCode && base == "SKILL.md":
@@ -43,6 +45,13 @@ func agentDocKind(f FileInput) string {
 		return "copilot_agent"
 	}
 	return ""
+}
+
+// inCommandRoot reports whether p lies below the commands directory of a
+// repository or of the user configuration. Discovery reads that directory at
+// several levels, so a command may stand in a directory named agents.
+func inCommandRoot(p string) bool {
+	return strings.Contains("/"+p, "/.claude/commands/") || strings.HasPrefix(p, "$CLAUDE_CONFIG_DIR/commands/")
 }
 
 // instructionKind returns the doc_kind of a file in SCN-703's list: the agent
@@ -135,9 +144,9 @@ func agentDocNode(u UnitInput, f FileInput, kind string, doc *FrontMatterDoc, di
 
 // redactKeys applies producer rule 4 (scan-engine §3.4) to the map keys
 // of v at every depth: a key that secrets.Detect flags becomes
-// <secret:pattern>, or <secret:pattern>#n with the smallest n ≥ 2 that no
-// other key of the map uses, so that no member merges into another and is
-// lost. String values are already probes (model.NewString).
+// <secret:pattern>, or <secret:pattern>#n with the next n ≥ 2 that no other
+// key of the map uses, so that no member merges into another and is lost.
+// String values are already probes (model.NewString).
 func redactKeys(v model.Value) model.Value { return redactKeysOf(v, "") }
 
 // redactKeysOf is redactKeys for the value of keyName. A key without a value,
@@ -160,10 +169,12 @@ func redactKeysOf(v model.Value, keyName string) model.Value {
 				used[m.Key] = true
 			}
 		}
+		next := map[string]int{} // the last n given per redacted key
 		for i, m := range members {
 			if k := flagged[i]; k != "" {
-				for n := 2; used[k]; n++ {
+				for n := max(next[k], 1) + 1; used[k]; n++ {
 					k = flagged[i] + "#" + strconv.Itoa(n)
+					next[flagged[i]] = n
 				}
 				used[k] = true
 				members[i].Key = k
@@ -192,41 +203,46 @@ func countLines(s string) int {
 }
 
 // inlineShellCount counts the inline shell executions of a body: fenced
-// blocks whose info string starts with ! and !`…` outside fenced blocks.
+// blocks whose info string starts with ! and !`…` outside fenced blocks. What
+// a fence holds is left out only when its closing line is found: where a
+// fence that never closes was meant to end is not known.
 func inlineShellCount(body []Line) int {
-	n, fence := 0, ""
+	blocks := markdownBlocks{fresh: true}
+	n, held, last := 0, 0, 0
 	for _, l := range body {
-		if fence != "" {
-			if t := strings.TrimSpace(l.Text); strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
-				fence = ""
-			}
-			continue
+		if last > 0 && l.Number > last+1 {
+			blocks.code("", false) // the lines parser leaves out empty lines
 		}
-		if f, info, ok := fenceOpen(l.Text); ok {
-			fence = f
-			if strings.HasPrefix(info, "!") {
+		last = l.End
+		inCode := blocks.code(l.Text, false)
+		switch {
+		case blocks.closed:
+			held = 0
+		case blocks.opened:
+			// An open fence before this one ended without a closing line.
+			n, held = n+held, 0
+			if strings.HasPrefix(blocks.info, "!") {
 				n++
 			}
-			continue
+		case inCode && blocks.fence != 0:
+			held += inlineShellIn(l.Text)
+		default:
+			n, held = n+held+inlineShellIn(l.Text), 0
 		}
-		n += len(inlineShell.FindAllStringIndex(l.Text, -1))
 	}
-	return n
+	return n + held
 }
 
-// fenceOpen reports a CommonMark fence opener: up to three spaces, then three
-// or more backticks or tildes, then the info string.
-func fenceOpen(s string) (fence, info string, ok bool) {
-	t := strings.TrimLeft(s, " ")
-	if len(s)-len(t) > 3 {
-		return "", "", false
-	}
-	for _, c := range []string{"`", "~"} {
-		if k := len(t) - len(strings.TrimLeft(t, c)); k >= 3 {
-			return t[:k], strings.TrimSpace(t[k:]), true
+// inlineShellIn counts the inline shell executions that s starts, read as a
+// line outside a fence: a fence marked !, also behind block quote and list
+// markers, or every !`…`.
+func inlineShellIn(s string) int {
+	if rest := strings.TrimLeft(s, " \t>-+*.)0123456789"); rest != "" {
+		if marker, _, info := commentFence(rest); marker != 0 && strings.HasPrefix(strings.TrimLeft(info, " \t"), "!") {
+			return 1
 		}
 	}
-	return "", "", false
+	return len(inlineShell.FindAllStringIndex(s, -1))
 }
 
 func instructionNode(u UnitInput, f FileInput, kind string) model.Node {

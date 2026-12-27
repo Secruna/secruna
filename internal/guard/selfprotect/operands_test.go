@@ -238,6 +238,23 @@ func TestRepositoryLayerCannotRelax(t *testing.T) {
 	}
 }
 
+// TestLowerLayersCannotAllowIntrospection: settings.allow_agent_introspection belongs to the
+// organisation and system layers (SEC-37). The same document compiles there and is refused in
+// every layer below, so a repository cannot use the setting to relax builtin/guard-introspect.
+func TestLowerLayersCannotAllowIntrospection(t *testing.T) {
+	t.Parallel()
+	const text = "version: 1\nname: acme\nmode: enforce\nsettings: {allow_agent_introspection: true}\n"
+	for layer, valid := range map[policy.Layer]bool{
+		policy.LayerSystem: true, policy.LayerOrg: true,
+		policy.LayerTeam: false, policy.LayerRepo: false, policy.LayerUser: false,
+	} {
+		_, err := effective(policy.Input{Data: []byte(text), File: "policy", Layer: layer})
+		if (err == nil) != valid {
+			t.Errorf("%s: error %v, want valid %t", layer, err, valid)
+		}
+	}
+}
+
 // FuzzMarkOperands: any command in either dialect is split without a panic, and every operand
 // the pass reports lies in scope guard and is in the action's paths.
 func FuzzMarkOperands(f *testing.F) {

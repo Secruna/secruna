@@ -97,7 +97,7 @@ func TestBuiltinGuardScopeCoversProtectedSet(t *testing.T) {
 		"{r}/w/.secruna/policy.yaml", "{r}/w/.claude/settings.json", "{r}/w/.claude/settings.local.json",
 		"{r}/w/.cursor/hooks.json", "{r}/w/.cursor/cli.json", "{r}/w/.codex/config.toml", "{r}/w/.codex/hooks.json",
 		"{r}/opt/homebrew/Cellar/secruna/1.0.0/bin/secruna", "{r}/w/node_modules/@secruna/cli/bin/secruna",
-		"{r}/s/policy.yaml", "{r}/bin/secruna",
+		"{r}/s/policy.yaml", "{r}/b/secruna", // no real directory: /bin is a link on many Linux hosts
 	}
 	for _, tc := range []struct {
 		goos, home, root string
@@ -122,7 +122,7 @@ func TestBuiltinGuardScopeCoversProtectedSet(t *testing.T) {
 		t.Run(tc.goos, func(t *testing.T) {
 			ctx := action.PathContext{OS: tc.goos, Home: tc.home}
 			var globs []*action.Glob
-			for _, g := range builtinScopesFor(tc.goos, tc.root+"/s", tc.root+"/bin/secruna")["guard"] {
+			for _, g := range builtinScopesFor(tc.goos, tc.root+"/s", tc.root+"/b/secruna")["guard"] {
 				compiled, err := action.CompileGlob(g, ctx)
 				if err != nil {
 					t.Fatalf("glob %s: %v", g, err)
@@ -145,6 +145,81 @@ func TestBuiltinGuardScopeCoversProtectedSet(t *testing.T) {
 				if covered(probe) {
 					t.Errorf("%s is in guard apply's native deny list", probe)
 				}
+			}
+		})
+	}
+}
+
+// TestBuiltinScopesCompileToClaudeDenies: the scope sets guard apply really passes, not a test fixture, compile to
+// the native deny list: Read and Edit for every secrets glob, Read for Guard's state, Edit for Guard's own files.
+func TestBuiltinScopesCompileToClaudeDenies(t *testing.T) {
+	const text = "version: 1\nname: acme\nmode: enforce\n"
+	doc, err := policy.Parse([]byte(text), policy.Options{File: "acme", Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"acme": policy.Digest([]byte(text))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// native is the Claude Code form of a glob: // is the file system root, and C:/x is /c/x.
+	native := func(glob string) string {
+		switch {
+		case strings.HasPrefix(glob, "~/"):
+			return glob
+		case strings.HasPrefix(glob, "C:/"):
+			return "//c/" + glob[len("C:/"):]
+		case strings.HasPrefix(glob, "/"):
+			return "/" + glob
+		}
+		return "//" + glob
+	}
+	for _, tc := range []struct{ goos, user, home, exe string }{
+		{"linux", "/home/alice", "/home/alice/.secruna", "/usr/local/bin/secruna"},
+		{"darwin", "/Users/alice", "/Users/alice/.secruna", "/opt/homebrew/bin/secruna"},
+		{"windows", "C:/Users/alice", "C:/Users/alice/.secruna", "C:/Tools/secruna.exe"},
+	} {
+		t.Run(tc.goos, func(t *testing.T) {
+			scopes := builtinScopesFor(tc.goos, tc.home, tc.exe)
+			p, err := compile.ClaudeCode(c, compile.ClaudeOptions{OS: tc.goos, Scope: "user", UserHome: tc.user, BinaryPath: tc.exe, StateHome: tc.home, BuiltinScopes: scopes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want, got []string
+			// A file of two scopes, such as Cursor's cli-config.json (secrets and guard), is one entry.
+			deny := func(tool, glob string) {
+				if d := tool + "(" + native(glob) + ")"; !slices.Contains(want, d) {
+					want = append(want, d)
+				}
+			}
+			for _, g := range scopes["secrets"] {
+				deny("Read", g)
+				deny("Edit", g)
+			}
+			for _, g := range scopes["guard-state"] {
+				deny("Read", g)
+			}
+			for _, g := range scopes["guard"] {
+				deny("Edit", g)
+			}
+			for _, e := range p.Elements {
+				if strings.Join(e.Path, ".") != "permissions.deny" {
+					continue
+				}
+				var deny []string
+				if err := json.Unmarshal(e.Value, &deny); err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range deny {
+					if !strings.HasPrefix(d, "Bash(") {
+						got = append(got, d)
+					}
+				}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("native path denies (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -205,7 +280,7 @@ func TestApplyPlansProtectMovedFiles(t *testing.T) {
 	}
 }
 
-// TestBuiltinGuardScopeFailsClosed:without an absolute home there is no guard scope, which the compilers refuse.
+// TestBuiltinGuardScopeFailsClosed: without an absolute home there is no guard scope, which the compilers refuse.
 func TestBuiltinGuardScopeFailsClosed(t *testing.T) {
 	if got := builtinScopesFor("linux", "relative", "/bin/secruna")["guard"]; len(got) != 0 {
 		t.Fatalf("guard scope for a relative home: %v", got)
@@ -217,76 +292,5 @@ func TestBuiltinGuardScopeFailsClosed(t *testing.T) {
 func TestBuiltinGuardScopeLiteralPaths(t *testing.T) {
 	if got := builtinScopesFor("linux", "/srv/a[1]", "/bin/secruna")["guard"]; !slices.Contains(got, "/srv/a[1]/**") {
 		t.Fatalf("no entry for the home directory: %v", got)
-	}
-}
-
-// TestBuiltinScopesCompileToClaudeDenies: the scope sets guard apply really passes, not a test fixture, compile to
-// the native deny list: Read and Edit for every secrets glob, Read for Guard's state, Edit for Guard's own files.
-func TestBuiltinScopesCompileToClaudeDenies(t *testing.T) {
-	const text = "version: 1\nname: acme\nmode: enforce\n"
-	doc, err := policy.Parse([]byte(text), policy.Options{File: "acme", Layer: policy.LayerUser})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := policy.Compile(policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{}), policy.CompileOptions{
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: map[string]string{"acme": policy.Digest([]byte(text))},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// native is the Claude Code form of a glob: // is the file system root, and C:/x is /c/x.
-	native := func(glob string) string {
-		switch {
-		case strings.HasPrefix(glob, "~/"):
-			return glob
-		case strings.HasPrefix(glob, "C:/"):
-			return "//c/" + glob[len("C:/"):]
-		case strings.HasPrefix(glob, "/"):
-			return "/" + glob
-		}
-		return "//" + glob
-	}
-	for _, tc := range []struct{ goos, user, home, exe string }{
-		{"linux", "/home/alice", "/home/alice/.secruna", "/usr/local/bin/secruna"},
-		{"darwin", "/Users/alice", "/Users/alice/.secruna", "/opt/homebrew/bin/secruna"},
-		{"windows", "C:/Users/alice", "C:/Users/alice/.secruna", "C:/Tools/secruna.exe"},
-	} {
-		t.Run(tc.goos, func(t *testing.T) {
-			scopes := builtinScopesFor(tc.goos, tc.home, tc.exe)
-			p, err := compile.ClaudeCode(c, compile.ClaudeOptions{OS: tc.goos, Scope: "user", UserHome: tc.user, BinaryPath: tc.exe, StateHome: tc.home, BuiltinScopes: scopes})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want, got []string
-			for _, g := range scopes["secrets"] {
-				want = append(want, "Read("+native(g)+")", "Edit("+native(g)+")")
-			}
-			for _, g := range scopes["guard-state"] {
-				want = append(want, "Read("+native(g)+")")
-			}
-			for _, g := range scopes["guard"] {
-				// A path of both scopes (the Cursor CLI's settings) has one entry, that of secrets.
-				if entry := "Edit(" + native(g) + ")"; !slices.Contains(want, entry) {
-					want = append(want, entry)
-				}
-			}
-			for _, e := range p.Elements {
-				if strings.Join(e.Path, ".") != "permissions.deny" {
-					continue
-				}
-				var deny []string
-				if err := json.Unmarshal(e.Value, &deny); err != nil {
-					t.Fatal(err)
-				}
-				for _, d := range deny {
-					if !strings.HasPrefix(d, "Bash(") {
-						got = append(got, d)
-					}
-				}
-			}
-			if diff := cmp.Diff(want, got); diff != "" {
-				t.Fatalf("native path denies (-want +got):\n%s", diff)
-			}
-		})
 	}
 }

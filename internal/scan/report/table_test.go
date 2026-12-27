@@ -323,6 +323,28 @@ func TestTableEmptyExitLine(t *testing.T) {
 	}
 }
 
+// TestTableClientNames: the display names of the client ids of the result
+// schema. The id generic stands for several products and is printed as it is;
+// so is claude-desktop, as the golden file of the PDF data has it. An unknown
+// id is printed neutralised.
+func TestTableClientNames(t *testing.T) {
+	t.Parallel()
+
+	for id, want := range map[string]string{
+		"claude-code": "Claude Code", "claude-desktop": "claude-desktop", "codex": "Codex", "copilot": "GitHub Copilot",
+		"cursor": "Cursor", "gemini-cli": "Gemini CLI", "generic": "generic", "github-actions": "GitHub Actions",
+		"vscode": "VS Code", "windsurf": "Windsurf",
+	} {
+		if got := clientName(id); got != want {
+			t.Errorf("clientName(%q) = %q, want %q", id, got, want)
+		}
+	}
+
+	if got := clientName("x\x1b[1m\u202e"); got != `x[1m\u{202E}` {
+		t.Errorf("an unknown id is not neutralised: %q", got)
+	}
+}
+
 // TestWrap: hand-computed cases of the greedy word wrap, independent of the
 // golden files.
 func TestWrap(t *testing.T) {

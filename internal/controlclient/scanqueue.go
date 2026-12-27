@@ -5,6 +5,7 @@ package controlclient
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ const (
 	scanQueueBytes = 25 << 20
 	scanQueueAge   = 7 * 24 * time.Hour
 	scanItemBytes  = 2 << 20 // the device body limit of POST /v1/device/scans
+	scanPlainBytes = 5 << 20 // the uncompressed limit of an upload
 	scanNotesBytes = 64 << 10
 )
 
@@ -158,17 +160,43 @@ func (q ScanQueue) list(ctx context.Context) ([]queuedScan, error) {
 }
 
 // queuedAt is the time the limits count from: the time in the id, unless the clock was ahead when the item was
-// queued. An id from the future counts from the file time, which is set to now when it lies in the future too.
-func (q ScanQueue) queuedAt(it queuedScan, now time.Time) time.Time {
+// queued. An id from the future counts from the file time, or from now when that lies in the future too.
+func (it queuedScan) queuedAt(now time.Time) time.Time {
 	if !it.at.After(now) {
 		return it.at
 	}
 	if !it.mtime.After(now) {
 		return it.mtime
 	}
-	// Without the new file time the item stays bound by the count and the size only.
-	_ = os.Chtimes(filepath.Join(q.dir(), it.id+".json.gz"), now, now)
 	return now
+}
+
+// beyondLimits returns the items the limits drop at now, oldest first, each with its reason. It changes no file.
+func beyondLimits(items []queuedScan, now time.Time) (ids, reasons []string) {
+	items = slices.Clone(items)
+	var total int64
+	for k, it := range items {
+		total += it.size
+		items[k].at = it.queuedAt(now)
+	}
+	slices.SortStableFunc(items, func(a, b queuedScan) int { return a.at.Compare(b.at) })
+	cutoff := now.Add(-scanQueueAge)
+	for k, it := range items {
+		reason := ""
+		switch {
+		case it.at.Before(cutoff):
+			reason = "queue_age"
+		case len(items)-k > scanQueueItems:
+			reason = "queue_count"
+		case total > scanQueueBytes:
+			reason = "queue_size"
+		default:
+			return ids, reasons
+		}
+		total -= it.size
+		ids, reasons = append(ids, it.id), append(reasons, reason)
+	}
+	return ids, reasons
 }
 
 // removeInterrupted removes the temporary files of writes that were cut off; the caller holds the lock, so no
@@ -197,33 +225,19 @@ func (q ScanQueue) trim(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	now := q.Now()
-	var total int64
-	for k, it := range items {
-		total += it.size
-		items[k].at = q.queuedAt(it, now)
-	}
-	slices.SortStableFunc(items, func(a, b queuedScan) int { return a.at.Compare(b.at) })
-	cutoff := now.Add(-scanQueueAge)
-	var dropped []string
-	for k, it := range items {
-		reason := ""
-		switch {
-		case it.at.Before(cutoff):
-			reason = "queue_age"
-		case len(items)-k > scanQueueItems:
-			reason = "queue_count"
-		case total > scanQueueBytes:
-			reason = "queue_size"
-		default:
-			return dropped, nil
+	for _, it := range items {
+		if it.at.After(now) && it.mtime.After(now) {
+			// Without the new file time the item stays bound by the count and the size only.
+			_ = os.Chtimes(filepath.Join(q.dir(), it.id+".json.gz"), now, now)
 		}
-		if err := q.drop(it.id, reason); err != nil {
-			return dropped, err
-		}
-		total -= it.size
-		dropped = append(dropped, it.id)
 	}
-	return dropped, nil
+	ids, reasons := beyondLimits(items, now)
+	for k, id := range ids {
+		if err := q.drop(id, reasons[k]); err != nil {
+			return ids[:k], err
+		}
+	}
+	return ids, nil
 }
 
 // drop removes one item and records the note {at, client_scan_id, reason}; an item that is gone was sent
@@ -304,6 +318,57 @@ func (q ScanQueue) Drain(ctx context.Context, send func(context.Context, ScanUpl
 		}
 	}
 	return sent, nil
+}
+
+// Preview adds the requests the next Drain would send to dryRun, the output of DryRun, in the order they are sent
+// and with the body uncompressed. Items a drain would drop are not listed. It takes no lock and changes no file. An
+// item whose body cannot be shown is an error: a drain sends the queued bytes as they are.
+func (q ScanQueue) Preview(ctx context.Context, dryRun []byte) ([]byte, error) {
+	var doc struct {
+		Requests []dryRequest `json:"requests"`
+	}
+	if err := json.Unmarshal(dryRun, &doc); err != nil {
+		return nil, errors.New("controlclient: dry-run output unavailable")
+	}
+	items, err := q.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dropped, _ := beyondLimits(items, q.Now())
+	for _, it := range items {
+		if slices.Contains(dropped, it.id) {
+			continue
+		}
+		data, err := readQueued(filepath.Join(q.dir(), it.id+".json.gz"))
+		if err != nil {
+			continue // sent meanwhile, or dropped by the drain as unreadable
+		}
+		body, err := plainScan(data)
+		if err != nil {
+			return nil, err
+		}
+		doc.Requests = append(doc.Requests, dryRequest{Method: http.MethodPost, Path: "/v1/device/scans", Body: body})
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false) // as DryRun prints the bodies
+	if err := enc.Encode(doc); err != nil {
+		return nil, errors.New("controlclient: dry-run output unavailable")
+	}
+	return out.Bytes(), nil
+}
+
+// plainScan is the JSON body of a queued request, at most the uncompressed limit of an upload.
+func plainScan(data []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, errors.New("controlclient: a queued scan upload cannot be shown")
+	}
+	body, err := io.ReadAll(io.LimitReader(zr, scanPlainBytes+1))
+	if err != nil || len(body) > scanPlainBytes || !json.Valid(body) {
+		return nil, errors.New("controlclient: a queued scan upload cannot be shown")
+	}
+	return body, nil
 }
 
 // readQueued reads one queued file of at most the device body limit.

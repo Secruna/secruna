@@ -206,7 +206,8 @@ func newReportMerge(ctx context.Context, stdout, stderr io.Writer, code *int) *c
 			"renamed user:<run.host>, or user:<n> by argument position when the result has no host; collect with " +
 			"--unit-label to choose the name. Unit ids must be unique, and results of another major schema version, " +
 			"mode or --fail-on are refused (exit 2). So are more than 10000 files, a file larger than 64 MiB and " +
-			"files that are together larger than 1 GiB.",
+			"files that are together larger than 1 GiB. A --compare result and a lock check are not merged; run.flags " +
+			"names them as merged_dropped_members.",
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return usage("merge takes at least one result file")

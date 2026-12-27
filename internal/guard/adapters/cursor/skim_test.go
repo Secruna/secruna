@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // repeatReader yields pattern repeatedly until n bytes have been read, without allocating.
@@ -154,6 +155,37 @@ func TestSkimRefuses(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "/w/") {
 			t.Errorf("%s: the error echoes the input: %v", name, err)
+		}
+	}
+}
+
+// TestSkimAcrossBuffers: a skipped string gives the same result wherever its escapes, its end or
+// a forbidden control character fall relative to the read buffer, and however the input is cut.
+func TestSkimAcrossBuffers(t *testing.T) {
+	t.Parallel()
+
+	head := `{"workspace_roots":["/w"],"content":"`
+	for n := 4080 - len(head); n < 4112-len(head); n++ {
+		fill := strings.Repeat("x", n)
+		for _, tt := range []struct {
+			tail string
+			ok   bool
+		}{
+			{`","file_path":"/w/a"}`, true},
+			{`\"\\","file_path":"/w/a"}`, true},
+			{`é` + strings.Repeat("y", 5000) + `\n","file_path":"/w/a"}`, true},
+			{"\n" + `","file_path":"/w/a"}`, false},
+			{`\q","file_path":"/w/a"}`, false},
+			{`\`, false},
+			{``, false},
+		} {
+			stdin := head + fill + tt.tail
+			for name, r := range map[string]io.Reader{"whole": strings.NewReader(stdin), "byte by byte": iotest.OneByteReader(strings.NewReader(stdin))} {
+				p, err := Decode(EventBeforeReadFile, r)
+				if (err == nil) != tt.ok || (tt.ok && !bytes.Contains(p.doc, []byte(`"/w/a"`))) {
+					t.Fatalf("%d bytes then %.12q, %s: error %v, want success %v", n, tt.tail, name, err, tt.ok)
+				}
+			}
 		}
 	}
 }

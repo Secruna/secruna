@@ -17,8 +17,9 @@
 // (groups) and the values of the named variables: entries (env), scoped
 // pipeline, stage, job and template, an inner entry overriding an outer one;
 // a value that is not a scalar, or a conditional entry, is Unknown and a
-// credential-shaped one is redacted. Group values, queue-time values and task.setvariable are not in
-// the file. A ResourceTrigger lists the names of the webhook resources.
+// credential-shaped one is redacted. When a template file holds one of the
+// values, env_files names the file of that value and of each later one. Group
+// values, queue-time values and task.setvariable are not in the file. A ResourceTrigger lists the names of the webhook resources.
 //
 // Design notes (private): scan-engine §3; the Azure Pipelines integration
 // reference.

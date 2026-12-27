@@ -589,6 +589,139 @@ jobs:
 	}
 }
 
+// TestGHACheckoutRunText: a run step is read command by command: the
+// directory of cd, git -C and a subshell, a fetch in one step and its
+// checkout in a later one, and the directory in which the agent is started.
+// A directory or a ref that cannot be read is not assessed.
+func TestGHACheckoutRunText(t *testing.T) {
+	t.Parallel()
+	const (
+		skipped = "rule_skipped"
+		base    = "uses: actions/checkout@v4"
+		basePR  = "{uses: actions/checkout@v4, with: {path: pr}}"
+		action  = "uses: anthropics/claude-code-action@v1"
+		claude  = "run: claude -p review"
+		inPR    = "{run: claude -p review, working-directory: pr}"
+		fetch   = "run: git fetch origin pull/1/head"
+	)
+	run := func(lines ...string) string {
+		return "run: |\n          " + strings.Join(lines, "\n          ")
+	}
+	cases := []struct {
+		name   string
+		steps  []string
+		want   []string // "<agent step> <checkout step> <checkout_path>"
+		reason string
+	}{
+		{"cd into a second repository", []string{base, basePR, run("cd pr", "gh pr checkout 1"), claude}, nil, ""},
+		{"cd into a second repository, agent there", []string{base, basePR, run("cd pr && gh pr checkout 1"), inPR}, []string{"3 2 pr"}, ""},
+		{"cd into a directory of the repository", []string{base, run("cd docs", "gh pr checkout 1"), action}, []string{"2 1 null"}, ""},
+		{"working directory inside the repository", []string{base, "{run: gh pr checkout 1, working-directory: docs}", action}, []string{"2 1 null"}, ""},
+		{"cd back with ..", []string{run("cd pr", "cd ..", "gh pr checkout 1"), claude}, []string{"1 0 null"}, ""},
+		{"cd in a subshell", []string{base, basePR, run("(cd pr && make)", "gh pr checkout 1"), claude}, []string{"3 2 null"}, ""},
+		{"pushd and popd", []string{run("pushd pr", "make", "popd", "gh pr checkout 1"), claude}, []string{"1 0 null"}, ""},
+		{"cd to the workspace", []string{run(`cd "$GITHUB_WORKSPACE/pr"`, `cd ${{ github.workspace }}`, "gh pr checkout 1"), claude}, []string{"1 0 null"}, ""},
+		{"cd to a variable", []string{run(`cd "$DIR"`, "gh pr checkout 1"), claude}, nil, skipped},
+		{"cd in a child shell", []string{base, basePR, run(`bash -c "cd pr && gh pr checkout 1"`), claude}, nil, ""},
+		{"checkout in a child shell", []string{run(`bash -c "gh pr checkout 1"`), claude}, []string{"1 0 null"}, ""},
+		{"git -C fetch and checkout", []string{base, basePR, run("git -C pr fetch origin pull/1/head", "git -C pr checkout FETCH_HEAD"), claude}, nil, ""},
+		{"git -C fetch and checkout, agent there", []string{base, basePR, run("git -C pr fetch origin pull/1/head", "git -C pr checkout FETCH_HEAD"), inPR}, []string{"3 2 pr"}, ""},
+		{"git -C the workspace", []string{run(`git -C "${{ github.workspace }}" fetch origin pull/1/head`, "git checkout FETCH_HEAD"), claude}, []string{"1 0 null"}, ""},
+		{"git -C a variable", []string{run(`git -C "$DIR" fetch origin pull/1/head`, `git -C "$DIR" checkout FETCH_HEAD`), claude}, nil, skipped},
+		{"git options before the command", []string{run("git -c protocol.version=2 fetch origin pull/1/head", "git --no-pager checkout FETCH_HEAD"), claude}, []string{"1 0 null"}, ""},
+		{"fetch and checkout of two repositories", []string{base, basePR, run("git -C pr fetch origin pull/1/head", "git checkout main"), claude}, nil, ""},
+		{"clone, then checkout in the clone", []string{base, run("git clone https://example.com/acme/app.git pr", "cd pr", "gh pr checkout 1"), claude}, nil, ""},
+		{"fetch with an operator in its expression", []string{run("git fetch origin pull/${{ inputs.pr || github.event.number }}/head", "git checkout FETCH_HEAD"), claude}, []string{"1 0 null"}, ""},
+		{"fetch over two lines", []string{run("git fetch origin \\", "  pull/1/head", "git checkout FETCH_HEAD"), claude}, []string{"1 0 null"}, ""},
+		{"commands in a comment", []string{run("# don't gh pr checkout 1", "make"), claude}, nil, ""},
+		{"command after a comment with a quote", []string{run("# don't trust it", "gh pr checkout 1"), claude}, []string{"1 0 null"}, ""},
+		{"fetch and checkout of FETCH_HEAD in two steps", []string{fetch, "run: git checkout FETCH_HEAD", claude}, []string{"2 1 null"}, ""},
+		{"fetch and checkout of its branch in two steps", []string{fetch + ":pr-1", "run: git switch pr-1", claude}, []string{"2 1 null"}, ""},
+		{"fetch and checkout of its remote branch in two steps", []string{fetch + ":refs/remotes/origin/pr", "run: git checkout origin/pr", claude}, []string{"2 1 null"}, ""},
+		{"fetch and checkout of another branch in two steps", []string{fetch + ":pr-1", "run: git checkout main", claude}, nil, ""},
+		{"fetch and checkout of a variable in two steps", []string{fetch + ":pr-1", `run: git checkout "$REF"`, claude}, nil, skipped},
+		{"unread fetch of another branch after a fetch", []string{fetch + ":pr-1", run(`cd "$DIR"`, "git fetch origin pull/2/head:pr-2"), "run: git switch pr-1", claude}, []string{"3 2 null"}, ""},
+		{"agent after cd into the checkout", []string{base, "{uses: actions/checkout@v4, with: {ref: refs/pull/1/merge, path: pr}}", run("cd pr", "claude -p review")}, []string{"2 1 pr"}, ""},
+		{"agent output after cd into the checkout", []string{"{uses: actions/checkout@v4, with: {ref: refs/pull/1/merge, path: pr}}", run("cd pr", `out="$(claude -p review)"`)}, []string{"1 0 pr"}, ""},
+		{"agent after cd out of the checkout", []string{"run: gh pr checkout 1", basePR, run("cd pr", "claude -p review")}, nil, ""},
+		{"agent after cd to a variable", []string{"run: gh pr checkout 1", run(`cd "$DIR"`, "claude -p review")}, nil, skipped},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := detectCheckout(t, "on: pull_request_target\njobs:\n  review:\n    steps:\n      - "+strings.Join(tc.steps, "\n      - ")+"\n")
+			var got []string
+			for _, h := range out.Hits {
+				step := func(l rules.Location) string { return l.Pointer[strings.LastIndex(l.Pointer, "/")+1:] }
+				dir := "null"
+				if s, ok := h.Evidence["checkout_path"].Str(); ok {
+					dir = s
+				}
+				got = append(got, step(h.Location)+" "+step(h.Related[0])+" "+dir)
+			}
+			if d := cmp.Diff(tc.want, got); d != "" {
+				t.Errorf("hits (-want +got):\n%s", d)
+			}
+			var want []rules.Unassessed
+			if tc.reason != "" {
+				want = []rules.Unassessed{{Path: wfPath, Reason: tc.reason}}
+			}
+			if d := cmp.Diff(want, out.Unassessed, cmpopts.IgnoreFields(rules.Unassessed{}, "Detail")); d != "" {
+				t.Errorf("unassessed (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestGHACheckoutUnknownCaller: the triggers of a workflow that starts on
+// workflow_call are those of its caller. Without a caller in the unit, a job
+// that would be a hit is not assessed; a caller in the unit is judged with
+// its own triggers.
+func TestGHACheckoutUnknownCaller(t *testing.T) {
+	t.Parallel()
+	const (
+		called = ".github/workflows/called.yml"
+		steps  = "\njobs:\n  review:\n    steps:\n      - run: gh pr checkout 1\n      - uses: anthropics/claude-code-action@v1\n"
+		calls  = "\njobs:\n  call:\n    uses: ./" + called + "\n"
+	)
+	notAssessed := []rules.Unassessed{{Path: called, Reason: "rule_skipped"}}
+	for name, tc := range map[string]struct {
+		called, caller string
+		hits           int
+		want           []rules.Unassessed
+	}{
+		"no caller":                        {called: "on: workflow_call" + steps, want: notAssessed},
+		"no caller, other trigger":         {called: "on: [push, workflow_call]" + steps, want: notAssessed},
+		"no caller, own trigger":           {called: "on: [pull_request_target, workflow_call]" + steps, hits: 1},
+		"no caller, nothing to assess":     {called: "on: workflow_call\njobs:\n  review:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"},
+		"caller with a trusted trigger":    {called: "on: workflow_call" + steps, caller: "on: push" + calls},
+		"caller with an untrusted trigger": {called: "on: workflow_call" + steps, caller: "on: pull_request_target" + calls, hits: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var nodes []model.Node
+			for _, f := range [][2]string{{called, tc.called}, {wfPath, tc.caller}} {
+				if f[1] == "" {
+					continue
+				}
+				p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme-app"}, parse.FileInput{
+					Path: f[0], Client: "github-actions", Parsed: true, Format: "yaml", Data: []byte(f[1]),
+				}, parse.StepInput{ReadFile: func(string, int64) ([]byte, error) { return []byte(tc.called), nil }})
+				nodes = append(nodes, p.Nodes...)
+			}
+			out := dettest.Run(t, rules.GHAUntrustedCheckout{}, rules.DetectInput{
+				Unit: "local/acme-app", Nodes: model.NewIndex(nodes...), Params: checkoutParams(), Lists: checkoutLists(),
+			})
+			if len(out.Hits) != tc.hits {
+				t.Errorf("hits = %d, want %d", len(out.Hits), tc.hits)
+			}
+			if d := cmp.Diff(tc.want, out.Unassessed, cmpopts.IgnoreFields(rules.Unassessed{}, "Detail")); d != "" {
+				t.Errorf("unassessed (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
 // TestSCN602IsTheWorkedExample proves that rules/SCN-602.yaml is the worked
 // example of scan-engine §4.2 (testdata/examples/SCN-602.yaml, a copy of
 // examples/scan/rules/SCN-602.yaml): every field equal, cases appended only.
@@ -644,6 +777,24 @@ func TestGHACheckoutParams(t *testing.T) {
 	}
 	if d.Name() != "gha_untrusted_checkout" || d.Version() < 1 || len(d.Kinds()) == 0 {
 		t.Errorf("Name, Version, Kinds = %q, %d, %v", d.Name(), d.Version(), d.Kinds())
+	}
+}
+
+// TestBuiltinListsShared: every call returns the same lists, and a caller
+// that changes what Get returned does not change them for the next one.
+func TestBuiltinListsShared(t *testing.T) { // not parallel: AllocsPerRun
+	const name = "gha_head_ref_contexts"
+	items, ok := rules.BuiltinLists().Get(name)
+	if !ok || len(items) == 0 {
+		t.Fatalf("Get(%s) = %v, %t", name, items, ok)
+	}
+	items[0] = "changed"
+	again, _ := rules.BuiltinLists().Get(name)
+	if d := cmp.Diff(rules.BuiltinListValues(name), again); d != "" {
+		t.Errorf("list after a caller changed its copy (-want +got):\n%s", d)
+	}
+	if n := testing.AllocsPerRun(10, func() { rules.BuiltinLists() }); n != 0 {
+		t.Errorf("BuiltinLists allocates %v times per call, want 0", n)
 	}
 }
 

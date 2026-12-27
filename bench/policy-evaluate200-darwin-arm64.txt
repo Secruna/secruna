@@ -1,11 +1,13 @@
+# Apple M4 under load (1-minute load average about 15), not the M1 reference machine of NFR-3.1:
+# the times are indicative. TestEvaluate200Baseline in pkg/policy reads p95-ms and allocs/op.
 goos: darwin
 goarch: arm64
 pkg: github.com/secruna/secruna/pkg/policy
 cpu: Apple M4
-BenchmarkEvaluate200-10    	    4002	    251416 ns/op	         0.1240 p50-ms	         0.8400 p95-ms	         2.057 p99-ms	  226715 B/op	    1177 allocs/op
-BenchmarkEvaluate200-10    	    7580	    406152 ns/op	         0.1370 p50-ms	         1.012 p95-ms	         4.453 p99-ms	  226193 B/op	    1177 allocs/op
-BenchmarkEvaluate200-10    	    5239	    319061 ns/op	         0.1290 p50-ms	         0.8810 p95-ms	         2.873 p99-ms	  226023 B/op	    1177 allocs/op
-BenchmarkEvaluate200-10    	    5233	    235269 ns/op	         0.1340 p50-ms	         0.8190 p95-ms	         1.638 p99-ms	  226058 B/op	    1177 allocs/op
-BenchmarkEvaluate200-10    	    4688	    482753 ns/op	         0.1380 p50-ms	         1.062 p95-ms	         8.179 p99-ms	  226116 B/op	    1177 allocs/op
+BenchmarkEvaluate200-3   	    4867	    268223 ns/op	         0.2150 p50-ms	         0.8070 p95-ms	         1.145 p99-ms	  315598 B/op	    2384 allocs/op
+BenchmarkEvaluate200-3   	    4029	    288075 ns/op	         0.2080 p50-ms	         0.8320 p95-ms	         1.696 p99-ms	  314814 B/op	    2384 allocs/op
+BenchmarkEvaluate200-3   	    4305	    256375 ns/op	         0.2050 p50-ms	         0.7800 p95-ms	         1.140 p99-ms	  315042 B/op	    2384 allocs/op
+BenchmarkEvaluate200-3   	    4862	    304677 ns/op	         0.2160 p50-ms	         0.9070 p95-ms	         1.612 p99-ms	  314807 B/op	    2384 allocs/op
+BenchmarkEvaluate200-3   	    5706	    291535 ns/op	         0.2250 p50-ms	         0.8890 p95-ms	         1.308 p99-ms	  315131 B/op	    2384 allocs/op
 PASS
-ok  	github.com/secruna/secruna/pkg/policy	14.162s
+ok  	github.com/secruna/secruna/pkg/policy	9.884s

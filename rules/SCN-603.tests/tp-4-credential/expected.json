@@ -1,0 +1,1 @@
+[{"rule_id":"SCN-603","severity":"medium","confidence":"high","evidence":{"job":"credential"}},{"rule_id":"SCN-603","severity":"high","confidence":"high","evidence":{"job":"extra"}}]

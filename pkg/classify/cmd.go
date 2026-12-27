@@ -75,10 +75,11 @@ func namesCmd(res Result) bool {
 // command, at any nesting level, one level below its segment. The segments
 // of the bodies are appended after those of the command. ClassifyCommand
 // has classified the cmd segment itself; a command that names cmd and cannot
-// be unwrapped is unknown + indirection.
+// be unwrapped is unknown + indirection. The words after MaxWords are searched
+// too: a body there can only raise the class of the command.
 func (d *dialectRun) posixCmdBodies(command string) verdict {
 	text, _ := truncate(command)
-	u := unwrapper{anyWords: true} // a cmd after the word limit is read too; cmdRun counts the words of its body
+	u := unwrapper{allWords: true}
 	effs, _, err := u.tree(text, 0)
 	if err != nil {
 		return failClosed()

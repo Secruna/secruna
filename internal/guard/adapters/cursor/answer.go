@@ -6,8 +6,11 @@ package cursor
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/secruna/secruna/pkg/action"
 )
 
 // Outcome is an outcome of guard-runtime §3.1.
@@ -132,7 +135,8 @@ type Resolved struct {
 type Call struct {
 	Event    string
 	Found    *Record                // the fresh record under the call's key; nil when none
-	CanDefer bool                   // rule 4 (a) and (b) hold: see Deferrable
+	CanDefer bool                   // a native install and a co-firing row: see Deferrable
+	Followed bool                   // the specific event of the call is registered: see Followed
 	Evaluate func() Verdict         // evaluation, step 8 of §2.2
 	Resolve  func(Verdict) Resolved // Ask resolution and outcome, step 9; it sees the event
 	Replay   func(Record) string    // the message of a recorded outcome; nil gives none
@@ -152,8 +156,8 @@ type Turn struct {
 //     without a log record (rule 2). A recorded ask_native, which only a specific event records
 //     and which that event enforces, is allow on an event that cannot ask.
 //   - Otherwise this event is the first: it evaluates. On preToolUse an Ask with route self is
-//     deferred when CanDefer holds: allow, no log, a deferred record (rule 4). blocked and auto
-//     are never deferred.
+//     deferred when CanDefer and Followed hold: allow, no log, a deferred record (rule 4). A
+//     caller that does not set Followed defers nothing. blocked and auto are never deferred.
 //   - Otherwise it resolves, logs and answers, and stores the decision unless it failed closed.
 //     Ask on preToolUse resolves to the grant or the approver path, because Resolve sees the
 //     event and no native-prompt row names preToolUse (rule 3); Render turns an ask_native on
@@ -174,7 +178,7 @@ func Run(c Call) Turn {
 		return Turn{Output: Render(c.Event, c.Found.Outcome, message)}
 	}
 	v := c.Evaluate()
-	if c.CanDefer && c.Event == EventPreToolUse && v.Decision == "ask" && v.Route == "self" {
+	if c.CanDefer && c.Followed && c.Event == EventPreToolUse && v.Decision == "ask" && v.Route == "self" {
 		return Turn{Output: Render(c.Event, NoObjection, ""), Save: &Record{Deferred: true}}
 	}
 	r := c.Resolve(v)
@@ -215,13 +219,41 @@ type CofiringRow struct {
 // co-firing, so there is none and no Ask is deferred.
 func DefaultCofiring() []CofiringRow { return nil }
 
-// Deferrable reports rule 4 (a) and (b) of guard-runtime §4.2 for a preToolUse call of a tool
-// kind: the manifest has a native Cursor install (an import-only installation has none), and a
-// row lists the surface and the client version as firing the kind's specific event after
+// specificEvent returns the permission event that Cursor fires for a tool kind beside
+// preToolUse, or "" for a kind that has none.
+func specificEvent(kind string) string {
+	switch kind {
+	case "shell":
+		return EventBeforeShell
+	case "mcp_call":
+		return EventBeforeMCP
+	case "file_read":
+		return EventBeforeReadFile
+	}
+	return ""
+}
+
+// Followed reports the part of rule 4 (a) of guard-runtime §4.2 that depends on the call: among
+// registered, the events that the native Cursor install of the manifest registers, is the
+// specific event of this preToolUse call. It is false for a call that no specific event can be
+// matched with: a tool that fires only preToolUse although its kind has a specific event (Grep),
+// a read without a usable path, and a call without a key. A deferral of such a call would be an
+// allow that nothing decides.
+func Followed(registered []string, p Payload, a action.Action) bool {
+	event := specificEvent(a.Kind)
+	if p.Event != EventPreToolUse || event == "" || !slices.Contains(registered, event) {
+		return false
+	}
+	return CallKey(p, a) != "" && (a.Kind != "file_read" || !a.PathsUnresolved)
+}
+
+// Deferrable reports rule 4 (b) of guard-runtime §4.2 for a preToolUse call of a tool kind, on
+// a manifest that has a native Cursor install (an import-only installation has none): a row
+// lists the surface and the client version as firing the kind's specific event after
 // preToolUse. An unknown surface matches only "any"; an unknown or unparsable version matches
-// only "any".
+// only "any". Whether that event is registered and follows this call is Followed.
 func Deferrable(rows []CofiringRow, nativeInstall bool, surface, version, kind string) bool {
-	event := map[string]string{"shell": EventBeforeShell, "mcp_call": EventBeforeMCP, "file_read": EventBeforeReadFile}[kind]
+	event := specificEvent(kind)
 	if !nativeInstall || event == "" {
 		return false
 	}

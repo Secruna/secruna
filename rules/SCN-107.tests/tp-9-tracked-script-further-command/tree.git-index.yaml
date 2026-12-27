@@ -1,0 +1,4 @@
+# The settings file and the script are committed; the command after the script matches no dangerous pattern
+tracked:
+  - .claude/settings.json
+  - scripts/status.sh

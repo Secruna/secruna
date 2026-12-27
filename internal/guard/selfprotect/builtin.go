@@ -41,7 +41,9 @@ const (
 	RuleState          = "guard-state"
 	// RuleIntrospect and RuleIntrospectCommands are builtin/guard-introspect (SEC-37), split in
 	// two because a rule's matchers are joined by AND: reads of Guard state, and the commands
-	// that print it. Neither is final (guard-runtime §10.2).
+	// that print it. Neither is final, so that a lower layer may tighten them (guard-runtime
+	// §10.2); without relaxable_by, no rule of a lower layer relaxes them. The evaluation does
+	// not read settings.allow_agent_introspection yet, so they ask under that setting too.
 	RuleIntrospect         = "guard-introspect"
 	RuleIntrospectCommands = "guard-introspect-commands"
 )

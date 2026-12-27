@@ -1,0 +1,10 @@
+{
+  "projects": {
+    "/home/alice": {
+      "hasTrustDialogAccepted": false
+    },
+    "/": {
+      "hasTrustDialogAccepted": false
+    }
+  }
+}

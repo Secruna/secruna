@@ -131,8 +131,9 @@ type Diagnostic struct {
 	Limit Limit `json:"-"`
 }
 
-// Location is where a diagnostic applies. Path is relative to the unit or a
-// logical user path (scan-engine §5.3), never an absolute machine path.
+// Location is where a diagnostic applies. Path is a path of scan-engine §5.3:
+// relative to the unit, a logical user path, or the fixed absolute path of a
+// system file. The caller renders it; NewDiagnostic cleans only the message.
 type Location struct {
 	Unit   string
 	Path   string
@@ -146,8 +147,10 @@ type Location struct {
 const MaxMessageRunes = 500
 
 // NewDiagnostic builds a diagnostic of the code at the location. The message is
-// the parser's error text with quoted values, absolute paths and control
-// characters removed, so that no file content or secret material reaches it.
+// the parser's error text with quoted values, code points (U+0062), absolute
+// paths and control characters removed. A JSON pointer is removed like a path.
+// A bare word of the file cannot be told from the parser's own words: a caller
+// whose parser prints one must drop it first.
 func NewDiagnostic(code Code, at Location, parserErr string) Diagnostic {
 	return Diagnostic{
 		Code: code, Class: code.Class(),
@@ -251,6 +254,21 @@ func isAbsPath(s string) bool {
 	}
 }
 
+// hasCodePoint reports whether a word is, or holds after punctuation, a
+// character written as a code point (U+0062), which names file content.
+func hasCodePoint(w string) bool {
+	for i := range len(w) {
+		if !strings.HasPrefix(w[i:], "U+") || (i > 0 && isWordRune(rune(w[i-1]))) {
+			continue
+		}
+		digits := w[i+2:]
+		if len(digits) >= 4 && strings.Trim(digits[:4], "0123456789ABCDEFabcdef") == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func cleanMessage(code Code, s string) string {
 	s = strings.ToValidUTF8(s, "")
 	s = removeQuoted(s)
@@ -264,8 +282,11 @@ func cleanMessage(code Code, s string) string {
 	}, s)
 	words := strings.Fields(s)
 	for i, w := range words {
-		if hasAbsPath(w) {
+		switch {
+		case hasAbsPath(w):
 			words[i] = pathPlaceholder
+		case hasCodePoint(w):
+			words[i] = valuePlaceholder
 		}
 	}
 	s = strings.Join(words, " ")

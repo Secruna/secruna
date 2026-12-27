@@ -3,7 +3,7 @@
 The hook appends one record per decision, and records for errors, pauses and other Guard events, to daily files
 under `~/.secruna/events/`. Each record carries a sequence number and the hash of the previous record, so that a
 changed, inserted or removed record breaks the chain. Values that look like secrets are redacted before a record
-is written.
+is written: the record names the kind of secret and where it was found, not its value.
 
 ## Reading the log
 

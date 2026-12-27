@@ -168,19 +168,47 @@ func TestFrontMatterSizeLimit(t *testing.T) {
 }
 
 // TestFrontMatterYAMLError: front matter that the yaml parser rejects gives
-// its parse_error at the file line and no tree; the body is still returned.
-// A scanner error is used because yaml.v3 reports it at the exact line.
+// one parse_error that names the file and the file line, and no tree; the body
+// is still returned. The library counts the lines of its scanner errors from 1
+// and those of its parser errors from 0; both kinds are covered. An error
+// inside a collection is at the line where the collection starts.
 func TestFrontMatterYAMLError(t *testing.T) {
 	t.Parallel()
-	doc, diags := parseFrontMatterOK(t, "---\nname: x\nallowed-tools: a: b\n---\nbody\n")
-	if doc.Front != nil {
-		t.Errorf("front matter returned for invalid YAML")
-	}
-	if len(diags) != 1 || diags[0].Code != CodeParseError || diags[0].Class != ClassError || diags[0].Line != 3 {
-		t.Fatalf("diagnostics = %+v, want one parse_error at line 3", diags)
-	}
-	if got := bodyKeys(doc.Body); !reflect.DeepEqual(got, []string{"line:5 body"}) {
-		t.Errorf("body = %q", got)
+	const prefix = "front matter is not valid YAML: "
+	for name, tc := range map[string]struct {
+		front   string
+		line    int
+		message string // after prefix
+	}{
+		"colon in value":     {"name: x\ndescription: Use when: acme asks", 3, "mapping values are not allowed in this context; quote a value that contains a colon followed by a space"},
+		"open quote":         {"name: x\ndescription: 'acme", 3, "found unexpected end of stream"},
+		"unknown anchor":     {"name: x\ndescription: *acme", 0, "unknown anchor <value> referenced"},
+		"open sequence":      {"name: x\ntools: [Bash\nmodel: acme", 3, "did not find expected <value> or <value>"},
+		"open mapping":       {"name: x\nenv: {A: b\nmodel: acme", 3, "did not find expected <value> or <value>"},
+		"stray bracket":      {"name: x\ntools: ]", 3, "did not find expected node content"},
+		"text after quote":   {"# acme\nname: \"x\"y", 3, "did not find expected key"},
+		"key in sequence":    {"# acme\n- x\nname: y", 3, "did not find expected <value> indicator"},
+		"tag handle":         {"name: x\ntools: !e!acme y", 3, "found undefined tag handle"},
+		"no document start":  {"%YAML 1.1\nacme", 3, "did not find expected <document start>"},
+		"YAML version":       {"# acme\n%YAML 2.0", 3, "found incompatible YAML document"},
+		"two YAML versions":  {"%YAML 1.1\n%YAML 1.1", 3, "found duplicate %YAML directive"},
+		"two TAG directives": {"%TAG ! acme\n%TAG ! b", 3, "found duplicate %TAG directive"},
+	} {
+		doc, diags := parseFrontMatterOK(t, "---\n"+tc.front+"\n---\nbody\n")
+		if doc.Front != nil {
+			t.Errorf("%s: front matter returned for invalid YAML", name)
+		}
+		want := []Diagnostic{{
+			Code: CodeParseError, Class: ClassError, Path: ".claude/skills/release/SKILL.md",
+			Line: tc.line, Message: prefix + tc.message,
+		}}
+		if !reflect.DeepEqual(diags, want) {
+			t.Errorf("%s: diagnostics = %+v, want %+v", name, diags, want)
+		}
+		bodyLine := strings.Count(tc.front, "\n") + 4
+		if got := bodyKeys(doc.Body); !reflect.DeepEqual(got, []string{fmt.Sprintf("line:%d body", bodyLine)}) {
+			t.Errorf("%s: body = %q", name, got)
+		}
 	}
 }
 
@@ -234,6 +262,12 @@ func TestFrontMatterUnicodeBreaks(t *testing.T) {
 		doc, diags := parseFrontMatterOK(t, "---\n# a"+br+"# b\nallowed-tools: a: b\n---\nbody\n")
 		if doc.Front != nil || len(diags) != 1 || diags[0].Code != CodeParseError || diags[0].Line != 3 {
 			t.Errorf("%s: front %v diagnostics %+v, want one parse_error at line 3", name, doc.Front != nil, diags)
+		}
+
+		// A parser error, which the library counts from line 0.
+		doc, diags = parseFrontMatterOK(t, "---\n# a"+br+"# b\nname: x\ntools: [Bash\nmodel: y\n---\nbody\n")
+		if doc.Front != nil || len(diags) != 1 || diags[0].Code != CodeParseError || diags[0].Line != 4 {
+			t.Errorf("%s: front %v diagnostics %+v, want one parse_error at line 4", name, doc.Front != nil, diags)
 		}
 
 		// The pre-scan counts the lines of the file itself.

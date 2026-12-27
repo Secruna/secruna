@@ -147,6 +147,20 @@ func TestBitbucketFetchCases(t *testing.T) {
 			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
 		},
 		{
+			name: "fetch inside bash with an option that takes a value",
+			file: custom + `            - bash -euo pipefail -c 'git fetch origin "$BRANCH"'
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
+			name: "fetch inside sh -c with escaped quotes",
+			file: custom + `            - sh -c "git fetch origin \"$BRANCH\""
+            - claude -p "review"
+`,
+			want: []string{bbPath + ":10 fetch@9 pipeline=custom/ai-review step=review agent=claude source=custom_variable dir=null cmd=git fetch origin \"$BRANCH\" ref=$BRANCH"},
+		},
+		{
 			name: "cd inside sh -c does not move the step",
 			file: custom + `            - sh -c 'cd pr && git fetch origin "$BRANCH"'
             - claude -p "review"

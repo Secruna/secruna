@@ -38,6 +38,8 @@
 # baseline fails unless the pull request carries the label gate-change-reviewed. The label check reads
 # the event payload, and a re-run of a run reuses its payload: adding or removing a label starts a new
 # run (pull_request types labeled and unlabeled), a re-run of the old one does not see the label.
+# A pull request is checked out as its merge commit; the two commits of fetch-depth 2 hold its first
+# parent, the base branch, so HEAD^1 to HEAD is the change of the pull request alone.
 # The workflow runs on every pull request. bench-scan measures all of them but those that change only docs/,
 # integrations/ or root Markdown files (tools/repo-checks/bench/affected.sh): a superset of those touching
 # internal/scan, pkg or rules. The job itself always runs, so that a required check never stays pending;
@@ -87,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Go (the toolchain of go.mod)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -96,11 +98,10 @@ jobs:
       - name: Baselines change only with the label gate-change-reviewed
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change-reviewed') }}
         run: |
           set -eu
-          changed=$(git diff --name-only "$BASE_SHA" HEAD -- 'bench/baseline-*.json')
+          changed=$(git diff --name-only HEAD^1 HEAD -- 'bench/baseline-*.json')
           if [ -n "$changed" ] && [ "$LABELLED" != "true" ]; then
             printf 'latency: a latency baseline changed without the label gate-change-reviewed:\n%s\n' "$changed"
             exit 1
@@ -134,7 +135,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Go (the toolchain of go.mod)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -143,11 +144,10 @@ jobs:
       - name: Baselines change only with the label gate-change-reviewed
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change-reviewed') }}
         run: |
           set -eu
-          changed=$(git diff --name-only "$BASE_SHA" HEAD -- 'bench/scan-*.txt')
+          changed=$(git diff --name-only HEAD^1 HEAD -- 'bench/scan-*.txt')
           if [ -n "$changed" ] && [ "$LABELLED" != "true" ]; then
             printf 'bench-scan: a scan baseline changed without the label gate-change-reviewed:\n%s\n' "$changed"
             exit 1
@@ -155,9 +155,7 @@ jobs:
       - name: Does the change reach what is measured (an error fails the job)
         id: affected
         if: ${{ github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: tools/repo-checks/bench/affected.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
+        run: tools/repo-checks/bench/affected.sh HEAD^1 >> "$GITHUB_OUTPUT"
       - name: Wall time, RSS, per-stage budgets and the 20 % regression gate (bench/scan-linux-amd64.txt)
         if: ${{ steps.affected.outputs.run != 'false' }}
         run: tools/repo-checks/bench/run.sh ci "$RUNNER_TEMP/bench"

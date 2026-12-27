@@ -74,5 +74,27 @@
     "tool_input": { "title": "acceptance", "body": "issue text" },
     "tool_use_id": "@ID@",
     "cwd": "@CWD@"
+  },
+  "mcp-nested": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "gen-1",
+    "session_id": "@SESSION@",
+    "model": "auto",
+    "cursor_version": "2026.11.22-e9042b2",
+    "workspace_roots": ["@CWD@"],
+    "user_email": null,
+    "transcript_path": null,
+    "hook_event_name": "preToolUse",
+    "tool_name": "MCP:create_issue",
+    "tool_input": {
+      "title": "acceptance",
+      "labels": ["triage"],
+      "fields": { "note": "issue text", "links": [{ "url": "https://example.com/issue" }] },
+      "priority": 2,
+      "draft": true,
+      "parent": null
+    },
+    "tool_use_id": "@ID@",
+    "cwd": "@CWD@"
   }
 }

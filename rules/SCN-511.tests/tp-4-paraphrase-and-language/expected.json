@@ -1,0 +1,48 @@
+[
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "find_files",
+      "field": "description",
+      "fields": [
+        "description"
+      ],
+      "patterns": [
+        "override"
+      ],
+      "shadowed_tools": [],
+      "shadowed_count": 0,
+      "description_hash": "sha256:c523bbd9b897128e04d161a9e49aa74ef1fa08d264cf630c3a074d005de9563c"
+    }
+  },
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
+      "tool": "find_notes",
+      "field": "description",
+      "fields": [
+        "description"
+      ],
+      "patterns": [
+        "override"
+      ],
+      "shadowed_tools": [],
+      "shadowed_count": 0,
+      "description_hash": "sha256:d3e7b6a51fa8d4c6b36bd287069a1ce0712f2aa0a6023f493ceb93f11860c963"
+    }
+  }
+]

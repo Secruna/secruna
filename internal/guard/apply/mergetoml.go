@@ -177,8 +177,10 @@ func MergeTOML(ctx context.Context, name string, data []byte, tables []compile.T
 	return res, nil
 }
 
-// removeBlocks drops every Guard marker block, and the blank line before a
-// block that ends the file (the tail block's separator). It reports false for
+// removeBlocks drops every Guard marker block, and the separator of a tail block
+// that ends the file: the empty line directly before it, which MergeTOML writes
+// only when other lines precede it. Only a tail block starts with a table
+// header; any other blank line is the administrator's. It reports false for
 // a begin marker without an end and for a marker line inside a value, which is
 // not Guard's to remove.
 func removeBlocks(lines []string) ([]string, bool) {
@@ -201,7 +203,8 @@ func removeBlocks(lines []string) ([]string, bool) {
 		if j == len(lines) {
 			return nil, false
 		}
-		if j == len(lines)-1 && len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+		tail := j == len(lines)-1 && strings.HasPrefix(lines[i+1], "[")
+		if tail && i > 1 && strings.TrimRight(lines[i-1], "\r\n") == "" {
 			out = out[:len(out)-1]
 		}
 		i = j

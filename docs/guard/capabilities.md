@@ -23,6 +23,34 @@ A client whose version cannot be read is treated as the lowest column of its cli
 | User-scope hook needs trust | no | no | no | no | no | yes |
 | Gap codes | `below_minimum_version` | `fail_open_on_hook_failure` | none | `ask_not_enforced_on_preToolUse`, `ask_not_available_on_beforeReadFile`, `no_session_mode_field` | `ask_not_enforced_on_preToolUse`, `ask_not_available_on_beforeReadFile`, `no_session_mode_field`, `cli_hooks_unverified` | `no_native_ask`, `hook_failure_does_not_block`, `hosted_tools_not_covered`, `trust_pending` |
 
+## Gap codes
+
+A gap code names something that Guard cannot do, or has not verified, on a client. These codes follow from the
+client and its version:
+
+| Gap code | Meaning | Columns |
+| --- | --- | --- |
+| `below_minimum_version` | The client version is below the minimum to install, or cannot be read. `secruna guard apply` refuses the client. | Claude Code < 2.1.274 |
+| `fail_open_on_hook_failure` | The client runs the call when the hook fails. Enforce mode needs `--allow-fail-open`. | Claude Code 2.1.274–2.1.294 |
+| `ask_not_enforced_on_preToolUse` | The client accepts the answer Ask on this event but does not act on it. Guard blocks the call and uses a [local grant](approve.md) instead. | Cursor IDE ≥ 3.0.0, Cursor CLI |
+| `ask_not_available_on_beforeReadFile` | This event has no answer Ask. Guard blocks the read and uses a [local grant](approve.md) instead. | Cursor IDE ≥ 3.0.0, Cursor CLI |
+| `no_session_mode_field` | The hook input does not state the permission mode. Guard infers the session mode from other signals ([Unattended mode](unattended.md)). | Cursor IDE ≥ 3.0.0, Cursor CLI |
+| `cli_hooks_unverified` | Which hook events the client sends depends on its build and is not verified. | Cursor CLI |
+| `no_native_ask` | A hook cannot make the client prompt the user. Guard blocks the call and uses a [local grant](approve.md) instead. | Codex ≥ 0.166.0 |
+| `hook_failure_does_not_block` | The client runs the call when the hook fails, and has no option to change this. | Codex ≥ 0.166.0 |
+| `hosted_tools_not_covered` | Tools that run at the vendor, such as web search, send no hook event. Guard does not see them. | Codex ≥ 0.166.0 |
+| `trust_pending` | The client does not run user-scope hooks until the user trusts them (in Codex with `/hooks`). `secruna guard status` shows the code until the hook has recorded a decision. | Codex ≥ 0.166.0 |
+
+`secruna guard status` adds these codes from what it finds on the machine:
+
+| Gap code | Meaning |
+| --- | --- |
+| `discarded_by_managed_precedence` | A managed setting of higher precedence overrides the settings that Guard wrote, or the managed settings cannot be read. |
+| `blocked_by_managed_hooks_only` | A managed setting permits managed hooks only, or cannot be read. Guard's user-scope hooks do not run. |
+| `hooks_disabled` | A settings file of the client turns hooks off, or cannot be parsed. |
+| `untested_version` | The client version is newer than the highest version that passed the compatibility job, or cannot be read, or no version has passed ([Client compatibility](../compatibility.md)). |
+| `scan_only` | Guard does not support this client. Only `secruna scan` reads its configuration. |
+
 ## Minimum client versions
 
 Below the minimum to install, `secruna guard apply` refuses the client and prints the upgrade instruction.

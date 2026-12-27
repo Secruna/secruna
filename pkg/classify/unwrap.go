@@ -113,7 +113,7 @@ type unwrapper struct {
 	segments int
 	words    int
 	quick    bool // parseTree may report a syntax error without its position
-	anyWords bool // MaxWords does not apply: the caller matches no words of the segments
+	allWords bool // no MaxWords; the other limits still bound the work
 }
 
 // tree parses s, whose segments start at depth base, unwraps them and
@@ -136,7 +136,7 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 		if u.segments++; u.segments > MaxSegments {
 			return nil, nil, &LimitError{Limit: LimitSegments, Max: MaxSegments}
 		}
-		if u.words += 1 + len(seg.Args); u.words > MaxWords && !u.anyWords {
+		if u.words += 1 + len(seg.Args); u.words > MaxWords && !u.allWords {
 			return nil, nil, &LimitError{Limit: LimitWords, Max: MaxWords}
 		}
 		e, err := u.segment(seg, words[i])

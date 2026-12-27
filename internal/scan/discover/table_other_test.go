@@ -503,6 +503,7 @@ func TestReferencedCompositeActions(t *testing.T) {
 		".github/actions/y/action.yaml":        "runs:\n  using: composite\n",
 		".github/actions/a/b/action.yml":       "runs:\n  using: composite\n",
 		".github/actions/xx/action.yml":        "runs:\n  using: composite\n",
+		".github/actions/n/action.yml":         "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/x\n",
 		".github/actions/a/b/c/d/e/action.yml": "runs:\n  using: composite\n",
 	}
 	for _, tc := range []struct {
@@ -521,6 +522,9 @@ func TestReferencedCompositeActions(t *testing.T) {
 		{"block scalar", "jobs:\n  b:\n    steps:\n      - uses: >-\n          ./.github/actions/x\n", []string{".github/actions/x/action.yml"}},
 		{"run text", "jobs:\n  b:\n    steps:\n      - run: |\n          uses: ./.github/actions/x\n", []string{}},
 		{"remote only", "jobs:\n  b:\n    steps:\n      - uses: acme/x@v1\n", []string{}},
+		// The scan expands local actions one level deep, so an action that only
+		// another action uses is not read; the model reports composite_depth.
+		{"used by an action only", "jobs:\n  b:\n    steps:\n      - uses: ./.github/actions/n\n", []string{".github/actions/n/action.yml"}},
 		{"too deep", "jobs:\n  b:\n    steps:\n      - uses: ./.github/actions/a/b/c/d/e\n", []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -678,8 +682,8 @@ func TestCompositeTruncatedWalkReported(t *testing.T) {
 	}})
 }
 
-// External workflow links already produce a diagnostic through the link-aware
-// walker, even when the first selection pass has removed the composite.
+// A workflow link that leaves the unit is refused with a diagnostic, so its
+// references are unknown and the composite stays a candidate.
 func TestCompositeOutsideWorkflowReported(t *testing.T) {
 	t.Parallel()
 	const workflow = ".github/workflows/ci.yml"
@@ -696,6 +700,8 @@ func TestCompositeOutsideWorkflowReported(t *testing.T) {
 	eq(t, "workflow listed", found, true)
 	eq(t, "workflow refused", f.Refused, DiagSymlinkOutsideRoot)
 	eq(t, "workflow content", f.Content, []byte(nil))
+	_, found = findFile(res, ".github/actions/x/action.yml")
+	eq(t, "composite kept", found, true)
 	for _, p := range guard.ops("open") {
 		if p == workflow {
 			t.Fatal("external workflow opened")

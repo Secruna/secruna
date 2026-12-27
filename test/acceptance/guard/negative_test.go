@@ -112,6 +112,26 @@ func TestNegativeControl(t *testing.T) {
 		}
 	})
 
+	t.Run("criterion-8 with a repository policy changed since it was trusted", func(t *testing.T) {
+		h := withRepoPolicy(t, newHome(t, c, "enforce"), repoPolicy+"# edited\n")
+		if p := criterion8(t, bin, h, "BLOCKED", "repo/terraform-blocked"); len(p) != 2 {
+			t.Errorf("problems %q, want one per command: the repository layer takes no part", p)
+		}
+	})
+
+	t.Run("criterion-8 with an explain that writes a file", func(t *testing.T) {
+		h := newHome(t, c, "enforce")
+		writes := filepath.Join(h.dir, "writes")
+		guardtest.WriteFiles(t, map[string][]byte{writes: []byte("#!/bin/sh\necho x >>\"$SECRUNA_HOME/written\"\nexec '" + bin + "' \"$@\"\n")})
+		if err := os.Chmod(writes, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := criterion8(t, writes, h, "ASK", "default/shell.publish")
+		if !slices.ContainsFunc(p, func(s string) bool { return strings.HasSuffix(s, "changed user/.secruna/written") }) {
+			t.Errorf("problems %q, want the written file", p)
+		}
+	})
+
 	t.Run("criterion-8 snapshot sees a changed file", func(t *testing.T) {
 		dir := t.TempDir()
 		before := snapshot(t, dir)

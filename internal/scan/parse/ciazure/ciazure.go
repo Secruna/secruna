@@ -60,11 +60,12 @@ type src struct {
 
 // variables are the variable names and groups of the YAML, down to one
 // scope, the values of the named entries in document order (an inner entry
-// overrides an outer one of the same name; group values are settings), and
-// each group declaration with its level and source file.
+// overrides an outer one of the same name; group values are settings), the
+// file of each value from the first one that a template file holds, and each
+// group declaration with its level and source file.
 type variables struct {
 	names, groups []string
-	env           []model.Member
+	env, files    []model.Member
 	declarations  []model.Value
 }
 
@@ -72,7 +73,7 @@ type variables struct {
 func (v variables) scoped() variables {
 	return variables{
 		names: slices.Clip(v.names), groups: slices.Clip(v.groups), env: slices.Clip(v.env),
-		declarations: slices.Clip(v.declarations),
+		files: slices.Clip(v.files), declarations: slices.Clip(v.declarations),
 	}
 }
 
@@ -291,6 +292,9 @@ func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variab
 				key = ""
 			}
 			out.env = append(out.env, mb(name, str(v, key)))
+			if (s.file != b.f.Path || len(out.files) > 0) && b.take(&b.values, 1, maxValues) {
+				out.files = append(out.files, mb(name, model.NewString(s.file, "", loc(v))))
+			}
 		}
 	}
 	if v.Kind == parse.YAMLMap {
@@ -326,6 +330,12 @@ func (b *builder) variables(v *parse.YAMLValue, s src, level string, out *variab
 		}
 		add(&out.names, text(get(e, "name")))
 		value(text(get(e, "name")), get(e, "value"))
+		// A condition inside the entry may hold its value.
+		for _, m := range e.Members {
+			if strings.HasPrefix(m.Name, "${{") && b.take(&b.values, 1, maxValues) {
+				out.env = append(out.env, mb(m.Name, model.NewUnknown(reasonUnparsed, loc(e))))
+			}
+		}
 		add(&out.groups, text(get(e, "group")))
 		if g := get(e, "group"); g != nil && b.take(&b.values, 4, maxValues) {
 			name := str(g, "")
@@ -349,7 +359,7 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 	if get(j, "job") != nil || get(j, "deployment") != nil {
 		b.variables(get(j, "variables"), s, "job", &vars)
 	}
-	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+4*len(vars.declarations)+b.hooks, maxValues) {
+	if !b.spend() || !b.take(&b.values, len(vars.names)+len(vars.groups)+len(vars.env)+len(vars.files)+4*len(vars.declarations)+b.hooks, maxValues) {
 		return
 	}
 	tr = tr.narrow(get(j, "condition"))
@@ -379,14 +389,18 @@ func (b *builder) job(j *parse.YAMLValue, s src, stage *parse.YAMLValue, tr scop
 		}
 		return model.NewList(items, loc(j))
 	}
+	reachable := []model.Member{
+		mb("env", model.NewMap(vars.env, loc(j))), mb("vars", sorted(vars.names)), mb("groups", sorted(vars.groups)),
+	}
+	if len(vars.files) > 0 {
+		reachable = append(reachable, mb("env_files", model.NewMap(vars.files, loc(j))))
+	}
 	b.nodes[slot] = model.CINode(b.base, model.KindCIJob, loc(j),
 		mb("job_index", model.NewInt(int64(slot), loc(j))), mb("variable_groups", model.NewList(vars.declarations, loc(j))),
 		mb("id", str(id, "")), mb("stage", str(stage, "")), mb("source_file", model.NewString(s.file, "", model.Loc{})),
 		mb("condition", str(get(j, "condition"), "")), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.value(loc(j))), mb("reachable_secrets", model.NewUnknown(reasonSecrets, loc(j))),
-		mb("reachable_variables", model.NewMap([]model.Member{
-			mb("env", model.NewMap(vars.env, loc(j))), mb("vars", sorted(vars.names)), mb("groups", sorted(vars.groups)),
-		}, loc(j))),
+		mb("reachable_variables", model.NewMap(reachable, loc(j))),
 		mb("token_scope", model.NewUnknown(reasonScope, loc(j))), mb("image", image),
 		mb("external_references", model.NewList(refs, loc(j))), mb("agent_steps", model.NewUnknown(reasonAgents, loc(j))))
 }

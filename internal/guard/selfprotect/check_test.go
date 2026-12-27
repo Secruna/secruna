@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -833,6 +835,29 @@ func TestCheckLogShortcut(t *testing.T) {
 	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated"))
 }
 
+// An unchanged check does not read the log again: with both stamps equal, a last record that would
+// be a finding is not seen; with a new mtime it is.
+func TestCheckLogNotReadWhenUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.installClaude()
+	log := filepath.Join(f.guard, "events", "2026-11-22.jsonl")
+	f.write(log, `{"seq":2}`+"\n")
+	f.write(filepath.Join(f.guard, "state", "chain-head.json"), `{"seq":2,"file":"2026-11-22.jsonl"}`)
+	stamp := func(at time.Time) {
+		if err := os.Chtimes(log, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp(t0())
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	f.write(log, `{"seq":1}`+"\n")
+	stamp(t0())
+	wantFindings(t, f.check(selfprotect.TriggerStatus))
+	stamp(t0().Add(time.Second))
+	wantFindings(t, f.check(selfprotect.TriggerStatus), finding("secruna", "~/.secruna/state/chain-head.json", "", "log_truncated"))
+}
+
 func TestCheckHookSettingsCache(t *testing.T) {
 	f := newFixture(t)
 	f.installClaude()
@@ -954,6 +979,60 @@ func TestCheckConcurrentRecordsOnce(t *testing.T) {
 				t.Errorf("state %+v, want digest %s recorded at %s", st, res.Digest, start.Add(time.Second))
 			}
 		})
+	}
+}
+
+// Checks that run at once and all read tamper.json before any of them records: one record.
+func TestCheckParallelRecordsOnce(t *testing.T) {
+	t.Parallel()
+	const checks = 8
+	f := newFixture(t)
+	f.installClaude()
+	f.write(f.path(".claude/settings.json"), `{}`)
+	var (
+		mu           sync.Mutex
+		events       int
+		loaded, done sync.WaitGroup
+		results      [checks]selfprotect.Result
+		errs         [checks]error
+	)
+	loaded.Add(checks)
+	overlap := make(chan struct{}) // closed when a second check waits for the lock or records too
+	second := sync.OnceFunc(func() { close(overlap) })
+	for i := range checks {
+		o := f.options(selfprotect.TriggerStatus)
+		o.Managed = func(context.Context) ([]schema.TamperFinding, error) { // after the read of tamper.json
+			loaded.Done()
+			loaded.Wait()
+			return nil, nil
+		}
+		o.Append = func(context.Context, schema.Event) error {
+			mu.Lock()
+			events++
+			n := events
+			mu.Unlock()
+			if n > 1 {
+				second()
+			}
+			<-overlap // tamper.json is saved only after another check has got this far
+			return nil
+		}
+		// A clock that stands still: a check waits for the lock as long as it takes.
+		o.LockOptions = fslock.Options{Now: t0, Sleep: func(time.Duration) { second(); runtime.Gosched() }}
+		done.Go(func() { results[i], errs[i] = selfprotect.Check(t.Context(), o) })
+	}
+	done.Wait()
+	recorded := 0
+	for i, res := range results {
+		if errs[i] != nil || len(res.Findings) == 0 || res.ExitCode() != 1 {
+			t.Errorf("check %d: %+v, %v; want findings and exit 1", i, res, errs[i])
+		}
+		if res.Recorded {
+			recorded++
+		}
+	}
+	if events != 1 || recorded != 1 {
+		t.Errorf("events %d, checks that recorded %d; want 1 and 1", events, recorded)
 	}
 }
 

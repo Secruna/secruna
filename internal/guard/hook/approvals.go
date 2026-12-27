@@ -68,6 +68,7 @@ type ApprovalAnswer struct {
 	Comment   string
 	ExpiresAt time.Time
 	Until     time.Time
+	Mismatch  *schema.Approval // the approved request whose bindings had changed; nil when none
 }
 
 // ApprovalFunc runs steps 3.2 to 3.7 of §4.4 against Control: the only network access of the

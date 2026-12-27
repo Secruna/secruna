@@ -68,6 +68,8 @@ type auditSummary struct {
 	KeyID          string `json:"key_id"`
 	KeySet         string `json:"keyset"` // supplied, embedded_trusted or embedded
 	KeySetSHA256   string `json:"keyset_sha256"`
+	// ManifestKeySetSHA256 is the fingerprint of the key set in the manifest, when another one was supplied.
+	ManifestKeySetSHA256 string `json:"manifest_keyset_sha256,omitempty"`
 }
 
 // auditResult is the outcome of audit verify: ok, self_consistent (signer not verified) or failed with the
@@ -102,6 +104,8 @@ type auditManifest struct {
 	RecordCount   int             `json:"record_count"`
 	Files         []auditFile     `json:"files"`
 	Checkpoint    json.RawMessage `json:"checkpoint"`
+	KeySet        json.RawMessage `json:"keyset"`
+	KeySetSHA256  *string         `json:"keyset_sha256"` // optional in the schema
 }
 
 type auditFile struct {
@@ -134,6 +138,7 @@ func newAudit(stdout, stderr io.Writer, code *int) *cobra.Command {
 		Long: "Verifies an audit export offline: the manifest signature, each file's hash and size, the record chain (seq,\n" +
 			"prev_hash, hash, payload digest; an absent payload is reported as erased), the count and last hash, the\n" +
 			"embedded checkpoint and, with --anchor, a checkpoint you kept. The command makes no network call.\n" +
+			"The fingerprint of the key set is printed, and also that of the key set in the export when it is another one.\n" +
 			"Exit 0 only when the signer is verified against a key set you supplied with --keyset, or with\n" +
 			"--trust-embedded-keys. With only the key set embedded in the export the result is \"self-consistent;\n" +
 			"signer not verified\" and the exit code is 1; with --trust-embedded-keys a warning that the signer is not\n" +
@@ -242,6 +247,16 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 		return auditResult{}, auditInputError("the file is not the JSON Lines file that the manifest in its directory lists")
 	}
 
+	// The manifest's own statement about the key set it carries.
+	manifestKeySet, err := fingerprint(m.KeySet)
+
+	switch {
+	case err != nil:
+		return auditFail("keyset_fingerprint"), nil
+	case m.KeySetSHA256 != nil && *m.KeySetSHA256 != manifestKeySet:
+		return auditFail("keyset_sha256_mismatch"), nil
+	}
+
 	// (2) each file's hash and size.
 	for _, file := range m.Files {
 		ok, err := fileMatches(dir, file)
@@ -310,6 +325,10 @@ func auditVerify(target string, f auditVerifyFlags) (auditResult, error) {
 
 	if sum.KeySetSHA256, err = fingerprint(keySetText); err != nil {
 		return auditFail("keyset_fingerprint"), nil
+	}
+
+	if sum.KeySetSHA256 != manifestKeySet {
+		sum.ManifestKeySetSHA256 = manifestKeySet
 	}
 
 	status := auditOK
@@ -857,6 +876,10 @@ func (r auditResult) rows() (string, [][2]string) {
 		[2]string{"signature", signature},
 		[2]string{"key set", s.KeySetSHA256},
 	)
+
+	if s.ManifestKeySetSHA256 != "" {
+		rows = append(rows, [2]string{"in export", s.ManifestKeySetSHA256 + " (another key set)"})
+	}
 
 	if r.Status == auditOK {
 		return "chain intact", rows

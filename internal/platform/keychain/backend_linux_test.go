@@ -355,6 +355,20 @@ func TestLinuxSecretService(t *testing.T) {
 			t.Fatalf("Load after service starts: %s, %v", storage, err)
 		}
 	})
+	t.Run("store after service startup removes the file", func(t *testing.T) {
+		if storage, err := Store(t.Context(), fallback, testKey()); err != nil || storage != StorageOS {
+			t.Fatalf("Store over a key file: %s, %v", storage, err)
+		}
+		if _, err := os.Lstat(keyFile(fallback)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the older key file is left: %v", err)
+		}
+		if key, storage, err := Load(t.Context(), PurposeSync, fallback); err != nil || storage != StorageOS || !key.Equal(testKey()) {
+			t.Fatalf("Load after the move: %s, %v", storage, err)
+		}
+		if err := Delete(t.Context(), fallback); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("stored in Secret Service", func(t *testing.T) {
 		var warning bytes.Buffer
 		o := options(t, nil, "", &warning)

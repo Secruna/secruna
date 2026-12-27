@@ -259,47 +259,6 @@ func cursorInstalled(d versions.Result) (surface, version string) {
 	return "any", found["cursor"]
 }
 
-// precompile compiles the effective policy of the working directory's repository into the hook's cache (§11.1 step
-// 9, §2.3 step 4), with the inputs of the hook: the manifest just written is part of the protected set that the
-// policy embeds. The repository layer takes part only while the trust store holds its hash.
-func precompile(ctx context.Context, home, version string) error {
-	account, err := user.Current()
-	if err != nil {
-		return err
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, home, tty.System(nil, nil).Getenv)
-	if err != nil {
-		return err
-	}
-	builtin, err := selfprotect.Embedded(host)
-	if err != nil {
-		return err
-	}
-	cache := runtimecache.Cache{
-		Home: home, Version: version, Builtin: builtin, Now: time.Now, Downgrades: policy.BuiltinDowngrades,
-		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
-		Trusted: func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
-			e, ok, err := (state.TrustStore{Home: home}).Lookup(ctx, r.Root)
-			return err == nil && ok && e.PolicySHA256 == sum, nil
-		},
-		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
-			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
-				return event.NewError(env, schema.EventError{Code: e.Code})
-			})
-		},
-	}
-	id := action.RepoIdentity(cwd)
-	res, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(id.Root, cwd), Remote: id.Remote})
-	if err == nil && res.LastGood {
-		err = errors.New("the effective policy does not compile")
-	}
-	return err
-}
-
 // verifyWithDoctor is §11.1 step 10 for one plan: the checks of guard doctor on the install and its live round trip
 // (§13.2). It leaves out what step 10 does not ask for: the policy and version checks that apply made itself, the
 // Control probe, the managed configuration and the guard.error records.
@@ -350,6 +309,47 @@ func verificationOf(client string, lines []doctor.Line) apply.Verification {
 		}
 	}
 	return apply.Verification{Status: "ok", Notes: notes}
+}
+
+// precompile compiles the effective policy of the working directory's repository into the hook's cache (§11.1 step
+// 9, §2.3 step 4), with the inputs of the hook: the manifest just written is part of the protected set that the
+// policy embeds. The repository layer takes part only while the trust store holds its hash.
+func precompile(ctx context.Context, home, version string) error {
+	account, err := user.Current()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	host, err := selfprotect.DeviceHost(runtime.GOOS, account.HomeDir, home, tty.System(nil, nil).Getenv)
+	if err != nil {
+		return err
+	}
+	builtin, err := selfprotect.Embedded(host)
+	if err != nil {
+		return err
+	}
+	cache := runtimecache.Cache{
+		Home: home, Version: version, Builtin: builtin, Now: time.Now, Downgrades: policy.BuiltinDowngrades,
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
+		Trusted: func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
+			e, ok, err := (state.TrustStore{Home: home}).Lookup(ctx, r.Root)
+			return err == nil && ok && e.PolicySHA256 == sum, nil
+		},
+		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
+			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
+				return event.NewError(env, schema.EventError{Code: e.Code})
+			})
+		},
+	}
+	id := action.RepoIdentity(cwd)
+	res, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(id.Root, cwd), Remote: id.Remote})
+	if err == nil && res.LastGood {
+		err = errors.New("the effective policy does not compile")
+	}
+	return err
 }
 
 // applyTarget is where the plans install: the target OS, the state directory, the binary the hooks run, the file it

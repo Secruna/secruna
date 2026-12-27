@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -35,6 +36,11 @@ const (
 	maxRelated      = 10
 	maxTags         = 10
 	maxValue        = 512 // SEC-14: one value from scanned content
+
+	// maxEvidenceDepth is the deepest nesting of properties.evidence, the limit
+	// the parser sets on a scanned file; tooDeep stands for what lies deeper.
+	maxEvidenceDepth = 128
+	tooDeep          = "…[nested too deep]"
 )
 
 // CodeUnreadable is the code of the notification that a member of the result
@@ -480,7 +486,7 @@ func result(it item, ruleIndex int, items []item, user bool) (Result, error) {
 		},
 		Properties: ResultProperties{
 			Confidence: f.Confidence, ASI: f.ASI, Scope: f.Scope, GitTracked: f.GitTracked,
-			SecrunaSeverity: f.Severity, SecuritySeverity: lv[1], Unit: f.Unit, FindingID: f.ID,
+			SecrunaSeverity: f.Severity, SecuritySeverity: lv[1], Unit: cut(f.Unit, maxValue), FindingID: f.ID,
 			Evidence: evidence,
 		},
 	}
@@ -682,7 +688,7 @@ func withoutSecretSummaries(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, errors.New("sarif: evidence is not JSON")
 	}
 
-	v, _ = clean(v)
+	v, _ = clean(v, 0)
 
 	out, err := json.Marshal(v)
 	if err != nil {
@@ -692,8 +698,11 @@ func withoutSecretSummaries(raw json.RawMessage) (json.RawMessage, error) {
 	return out, nil
 }
 
-// clean returns v without secret summaries; keep is false when v itself is one.
-func clean(v any) (any, bool) {
+// clean returns v, which lies in depth objects and arrays, without secret
+// summaries and with every key and string neutralised; keep is false when v
+// itself is a secret summary. An object or array beyond maxEvidenceDepth is
+// replaced by tooDeep, unread.
+func clean(v any, depth int) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		if _, ok := x["prefix4"]; ok {
@@ -704,24 +713,20 @@ func clean(v any) (any, bool) {
 			return nil, false
 		}
 
-		m := make(map[string]any, len(x))
-
-		for k, e := range x {
-			if k == "secret_summary" {
-				continue
-			}
-
-			if c, keep := clean(e); keep {
-				m[k] = c
-			}
+		if depth >= maxEvidenceDepth {
+			return tooDeep, true
 		}
 
-		return m, true
+		return cleanObject(x, depth), true
 	case []any:
+		if depth >= maxEvidenceDepth {
+			return tooDeep, true
+		}
+
 		s := make([]any, 0, len(x))
 
 		for _, e := range x {
-			if c, keep := clean(e); keep {
+			if c, keep := clean(e, depth+1); keep {
 				s = append(s, c)
 			}
 		}
@@ -732,6 +737,37 @@ func clean(v any) (any, bool) {
 	default:
 		return v, true
 	}
+}
+
+// cleanObject is clean for the members of an object. Keys that are equal once
+// neutralised are told apart by " (2)", " (3)" and so on, in the order of the
+// original keys, so no member is lost.
+func cleanObject(x map[string]any, depth int) map[string]any {
+	m := make(map[string]any, len(x))
+	count := map[string]int{}
+
+	for _, k := range slices.Sorted(maps.Keys(x)) {
+		if k == "secret_summary" {
+			continue
+		}
+
+		c, keep := clean(x[k], depth+1)
+		if !keep {
+			continue
+		}
+
+		name := scanned(k)
+		unique := name
+
+		for _, taken := m[unique]; taken; _, taken = m[unique] {
+			count[name]++
+			unique = fmt.Sprintf("%s (%d)", name, count[name]+1)
+		}
+
+		m[unique] = c
+	}
+
+	return m
 }
 
 // scanned neutralises one string from scanned content for SARIF (SEC-14,

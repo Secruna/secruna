@@ -26,7 +26,7 @@ func errSkim() error {
 	return fmt.Errorf("%w: not one well-formed JSON object within the limits", ErrPayload)
 }
 
-// skimmer reads one JSON object byte by byte. A value of a member that is not kept is checked
+// skimmer reads one JSON object as a stream. A value of a member that is not kept is checked
 // for its structure and discarded as it is read; only kept members are copied.
 type skimmer struct {
 	r    *bufio.Reader
@@ -154,6 +154,9 @@ func (s *skimmer) container(dst *[]byte, open byte, depth int) bool {
 // str reads the rest of a string after its opening quote; limit > 0 bounds its length.
 func (s *skimmer) str(dst *[]byte, limit int) bool {
 	for n := 0; limit == 0 || n < limit; n++ {
+		if dst == nil && !s.skipPlain() {
+			return false
+		}
 		b, err := s.r.ReadByte()
 		if err != nil || b < 0x20 || !s.put(dst, b) {
 			return false
@@ -169,6 +172,18 @@ func (s *skimmer) str(dst *[]byte, limit int) bool {
 		}
 	}
 	return false
+}
+
+// skipPlain discards the buffered bytes of a skipped string up to the next quote, backslash or
+// control character, which str checks; content is mostly such bytes.
+func (s *skimmer) skipPlain() bool {
+	buf, _ := s.r.Peek(s.r.Buffered()) // never more than is buffered: no read, no error
+	n := 0
+	for n < len(buf) && buf[n] != '"' && buf[n] != '\\' && buf[n] >= 0x20 {
+		n++
+	}
+	_, err := s.r.Discard(n)
+	return err == nil
 }
 
 // scalar reads a number or a literal that starts with first.

@@ -1,12 +1,12 @@
 [
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "bash"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "sh"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "curl"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "wget"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "python"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "node"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "npx"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "git push"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "npm publish"}},
-  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"value": "terraform apply"}}
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "interpreter", "value": "bash"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "interpreter", "value": "sh"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "downloader", "value": "curl"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "downloader", "value": "wget"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "interpreter", "value": "python"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "interpreter", "value": "node"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "interpreter", "value": "npx"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "publish", "value": "git push"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "publish", "value": "npm publish"}},
+  {"rule_id": "SCN-402", "severity": "medium", "confidence": "low", "scope": "project", "location": {"path": ".vscode/settings.json"}, "evidence": {"category": "publish", "value": "terraform apply"}}
 ]
