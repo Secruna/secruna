@@ -25,7 +25,8 @@ const (
 )
 
 // reasonUnresolvedPath is the Unknown reason of runs_tracked_script when the
-// script path holds an expansion that the producer does not resolve.
+// script path holds an expansion that the producer does not resolve, or a
+// wrapper hides the path or its directory.
 const reasonUnresolvedPath = "script_path_unresolved"
 
 // scriptInterpreters are the interpreters producer rule 2 skips before the
@@ -77,6 +78,50 @@ func programToken(seg classify.Segment) string {
 		}
 	}
 	return ""
+}
+
+// unwrapped returns the first segment of command, parsed as seg, without the
+// wrappers that pkg/classify removes (env, sudo, nohup and the like).
+// movesDir is true when a wrapper changes the directory that a relative path
+// resolves from. ok is false when a wrapper hides what it starts; a command
+// that parses but does not unwrap is taken as written when that names a
+// script.
+func unwrapped(command string, seg classify.Segment) (_ classify.Segment, movesDir, ok bool) {
+	effective, err := classify.Unwrap(command)
+	if err != nil || len(effective) == 0 {
+		return seg, false, programToken(seg) != ""
+	}
+	e := effective[0]
+	if e.Form == classify.FormAlone && slices.Contains(e.Tags, classify.TagIndirection) {
+		return seg, false, false
+	}
+	if len(e.Wrappers) == 0 {
+		return seg, false, true
+	}
+	return classify.Segment{Program: e.Word, Args: e.Args}, wrapperMovesDir(e), true
+}
+
+// wrapperMovesDir reports whether an option of a removed env or sudo changes
+// the directory: -C and --chdir of env, -D, -R, -i and their long forms of
+// sudo. It reads the words before the program, or all words when env -S has
+// rewritten them; a value that looks like such an option counts as one.
+func wrapperMovesDir(e classify.Effective) bool {
+	env, sudo := slices.Contains(e.Wrappers, "env"), slices.Contains(e.Wrappers, "sudo")
+	words := e.Source.Args
+	if n := len(words) - len(e.Args) - 1; n >= 0 && words[n] == e.Word && slices.Equal(words[n+1:], e.Args) {
+		words = words[:n]
+	} else {
+		words = strings.Fields(strings.Join(words, " "))
+	}
+	return slices.ContainsFunc(words, func(w string) bool {
+		switch {
+		case strings.HasPrefix(w, "--"):
+			return (env || sudo) && strings.HasPrefix(w, "--ch") || sudo && w == "--login"
+		case strings.HasPrefix(w, "-"):
+			return env && strings.Contains(w, "C") || sudo && strings.ContainsAny(w, "DRi")
+		}
+		return false
+	})
 }
 
 // sourcedFile is the file operand of source or .; an option other than --
@@ -156,9 +201,10 @@ func interpreterOption(base, arg string) (inline bool, values int) {
 // runs_tracked_script and the unit-relative script path ("" when the command
 // runs no script inside the unit root). The path resolves from s.dir; an
 // absolute or home path, or one that leaves the root, is outside (false).
-// Unknown when the command does not parse, the path or the directory it
-// resolves from holds an unresolved expansion, or the index is unknown (no
-// index, a user unit, an index that cannot answer).
+// Unknown when the command does not parse, a wrapper hides what it starts or
+// changes the directory, the path or the directory it resolves from holds an
+// unresolved expansion, or the index is unknown (no index, a user unit, an
+// index that cannot answer).
 func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 	l := model.Loc{Line: s.line}
 	no := model.NewBool(false, l)
@@ -169,9 +215,16 @@ func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 	if len(parsed.Segments) == 0 {
 		return no, ""
 	}
-	tok, dir := programToken(parsed.Segments[0]), s.dir
+	seg, movesDir, ok := unwrapped(s.text, parsed.Segments[0])
+	if !ok {
+		return model.NewUnknown(reasonUnresolvedPath, l), ""
+	}
+	tok, dir := programToken(seg), s.dir
 	if tok == "" {
 		return no, ""
+	}
+	if movesDir {
+		dir = unknownDir
 	}
 	for _, root := range rootDirs {
 		if rest, ok := strings.CutPrefix(tok, root+"/"); ok {

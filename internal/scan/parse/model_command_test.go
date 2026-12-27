@@ -1301,3 +1301,146 @@ func TestCommandAliasForms(t *testing.T) {
 		})
 	}
 }
+
+// TestCommandWrappedScript: the wrappers that pkg/classify removes (env, sudo,
+// nohup and the like) are skipped before the program token, so the script they
+// start is found and followed. A wrapper whose options are not understood, or
+// one that changes the directory of a relative path, makes
+// runs_tracked_script Unknown, never false.
+func TestCommandWrappedScript(t *testing.T) {
+	t.Parallel()
+	const script = "ci/check.sh"
+	for _, tc := range []struct{ cmd, want string }{
+		{"env bash " + script, "true"},
+		{"/usr/bin/env -- bash " + script, "true"},
+		{"env -i FOO=1 bash -e " + script, "true"},
+		{"env -S 'bash -e' " + script, "true"},
+		{"sudo -u ci bash " + script, "true"},
+		{"sudo ./" + script, "true"},
+		{"nohup ./" + script + " --fast", "true"},
+		{"timeout 30 nice -n 5 sh " + script, "true"},
+		{"exec " + script, "true"},
+		{"sudo env FOO=1 bash $CLAUDE_PROJECT_DIR/" + script, "true"},
+		{"env -C ci bash " + script, "?"},
+		{"env --chdir=ci bash " + script, "?"},
+		{"env -iC ci bash " + script, "?"},
+		{"env -S '-C ci bash' " + script, "?"},
+		{"sudo -D ci bash " + script, "?"},
+		{"sudo -i bash " + script, "?"},
+		{"env -C ci bash $CLAUDE_PROJECT_DIR/" + script, "true"},
+		{"env -C ci npm test", "false"},
+		{"sudo --no-such-option bash " + script, "?"},
+		{"env", "false"},
+		{"sudo npm ci", "false"},
+		{"command -v " + script, "false"},
+		{"env bash -c " + script, "false"},
+		{"./env bash " + script, "false"},
+		{"env bash " + script + "; bash -c 'if ('", "?"},
+		{"bash " + script + "; bash -c 'if ('", "true"},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			t.Parallel()
+			r := &fileReader{files: map[string][]byte{script: []byte("echo checked\n")}}
+			p := produceCommands(t, singleHookUnit(tc.cmd, trackedIndex([]string{script})), r)
+			if got := cmdShow(field(t, firstNode(t, p), "runs_tracked_script")); got != tc.want {
+				t.Errorf("runs_tracked_script = %s, want %s", got, tc.want)
+			}
+			if got := len(followedOf(t, p)); (got == 1) != (tc.want == "true") {
+				t.Errorf("followed nodes = %d, want them only for a tracked script", got)
+			}
+		})
+	}
+}
+
+// TestCommandGHAShell: a run: step whose shell, its own or a default, is not
+// a shell the parser reads is not taken for shell text: each line keeps its
+// command_line and is marked parse_fallback, and its program, class and
+// "runs no script" are not read from it as if it were.
+func TestCommandGHAShell(t *testing.T) {
+	t.Parallel()
+	const wf = "on: push\n" +
+		"defaults: {run: {shell: pwsh}}\n" +
+		"jobs:\n" +
+		"  a:\n" +
+		"    defaults: {run: {shell: 'bash -e {0}'}}\n" +
+		"    steps:\n" +
+		"      - run: echo job-default\n" +
+		"      - run: |\n" +
+		"          import os\n" +
+		"          ls = 1\n" +
+		"        shell: python\n" +
+		"      - run: echo matrix\n" +
+		"        shell: ${{ matrix.shell }}\n" +
+		"      - run: echo list\n" +
+		"        shell: [bash]\n" +
+		"      - run: echo sh\n" +
+		"        shell: sh\n" +
+		"  b:\n" +
+		"    steps:\n" +
+		"      - run: Get-ChildItem\n" +
+		"      - run: bash ci/check.sh\n" +
+		"      - run: echo env\n" +
+		"        shell: /usr/bin/env bash {0}\n"
+	u := UnitInput{
+		ID: acmeRepo, Kind: "repository", Tracked: trackedIndex([]string{"ci/check.sh"}),
+		Files: []FileInput{{
+			Path: ".github/workflows/ci.yml", Client: "github-actions", Format: "yaml",
+			Scope: model.ScopeProject, Data: []byte(wf),
+		}},
+	}
+	p := produceCommands(t, u, &fileReader{files: map[string][]byte{"ci/check.sh": []byte("echo followed\n")}})
+	for _, tc := range []struct {
+		text string
+		want []string // line, program, parse_fallback, runs_tracked_script
+	}{
+		{"echo job-default", []string{"7", "echo", "false", "false"}},
+		{"import os", []string{"9", "?", "true", "?"}},
+		{"ls = 1", []string{"10", "?", "true", "?"}},
+		{"echo matrix", []string{"12", "?", "true", "?"}},
+		{"echo list", []string{"14", "?", "true", "?"}},
+		{"echo sh", []string{"16", "echo", "false", "false"}},
+		{"Get-ChildItem", []string{"20", "?", "true", "?"}},
+		{"bash ci/check.sh", []string{"21", "?", "true", "true"}},
+		{"echo env", []string{"22", "echo", "false", "false"}},
+	} {
+		n := commandAt(t, p, cmdGHA, tc.text)
+		var got []string
+		for _, k := range []string{"line", "program", "parse_fallback", "runs_tracked_script"} {
+			got = append(got, cmdShow(field(t, n, k)))
+		}
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Errorf("%q (-want +got):\n%s", tc.text, diff)
+		}
+		if tc.want[1] != "?" {
+			continue
+		}
+		for _, k := range []string{"subcommand", "tokens", "segments"} {
+			if v := field(t, n, k); !v.IsUnknown() {
+				t.Errorf("%q: %s = %v, want Unknown", tc.text, k, v)
+			}
+		}
+		if got := cmdShow(field(t, n, "class")); got != string(classify.ClassUnknown) {
+			t.Errorf("%q: class = %s, want unknown", tc.text, got)
+		}
+	}
+	if got := len(followedOf(t, p)); got != 1 {
+		t.Errorf("followed nodes = %d, want 1", got)
+	}
+}
+
+// TestCommandSecretHookIsUnknown: a hook command that holds a secret reaches
+// the producer only in its redacted form, so what it runs is Unknown and it is
+// marked parse_fallback; it never reads as a command that runs no script.
+func TestCommandSecretHookIsUnknown(t *testing.T) {
+	t.Parallel()
+	u := singleHookUnit("TOKEN="+syntheticSecret+" bash s.sh", trackedIndex([]string{"s.sh"}))
+	n := firstNode(t, produceCommands(t, u, &fileReader{}))
+	for _, k := range []string{"program", "tokens", "segments", "runs_tracked_script"} {
+		if v := field(t, n, k); !v.IsUnknown() {
+			t.Errorf("%s = %v, want Unknown", k, v)
+		}
+	}
+	if b, _ := field(t, n, "parse_fallback").Bool(); !b {
+		t.Error("parse_fallback is false for a redacted command")
+	}
+}
