@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io/fs"
 	"math"
@@ -18,7 +19,8 @@ import (
 // random rule YAML yields either a load error or a complete plan, never both,
 // never neither and never a panic, within one second per input and with the
 // heap below 300 MB after it. The seeds are the built-in rule files and a few
-// malformed documents.
+// malformed documents. Each input also exercises evaluator refinement and
+// exact numeric comparison (scan-engine §4.4–4.5).
 func FuzzRuleFile(f *testing.F) {
 	names, err := fs.Glob(builtin.Files, "SCN-*.yaml")
 	if err != nil || len(names) == 0 {
@@ -40,6 +42,9 @@ func FuzzRuleFile(f *testing.F) {
 	} {
 		f.Add([]byte(seed))
 	}
+
+	seedEvalRefinement(f)
+	seedExactNumberComparison(f)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		type result struct {
@@ -78,7 +83,31 @@ func FuzzRuleFile(f *testing.F) {
 				t.Fatalf("Compile returned no error and an incomplete plan: %s", problem)
 			}
 		}
+		var encoded [32]byte
+		copy(encoded[:], data)
+		var input evaluationFuzzInput
+		if _, err := binary.Decode(encoded[:], binary.LittleEndian, &input); err != nil {
+			t.Fatal(err)
+		}
+		checkEvalRefinement(t, input.Seed)
+		checkExactNumberComparison(t, input.Value, input.Coefficient, input.Exponent)
 	})
+}
+
+// evaluationFuzzInput keeps independent mutable inputs for both properties.
+// Short inputs are zero-padded; longer inputs still reach the rule parser whole.
+type evaluationFuzzInput struct {
+	Seed                         uint64
+	Value, Coefficient, Exponent int64
+}
+
+func addEvaluationSeed(f *testing.F, input evaluationFuzzInput) {
+	f.Helper()
+	var encoded [32]byte
+	if _, err := binary.Encode(encoded[:], binary.LittleEndian, input); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(encoded[:])
 }
 
 // maxHeap is the heap bound of the parser fuzz targets (scan-engine §13.4).

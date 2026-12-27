@@ -13,6 +13,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -355,21 +356,60 @@ func numberTest(raw Raw, rel func(int) bool) (opTest, bool, bool) {
 	if !ok {
 		return nil, false, false
 	}
-	f, err := n.Float64()
-	if err != nil {
-		return nil, false, false
-	}
-	i, intErr := n.Int64()
 	return boolTest(func(v model.Value) bool {
 		x, isInt := v.Int()
-		if !isInt {
-			return false
-		}
-		if intErr == nil {
-			return rel(cmp.Compare(x, i))
-		}
-		return rel(cmp.Compare(float64(x), f))
+		return isInt && rel(compareNumber(x, n))
 	}), false, true
+}
+
+// compareNumber compares an integer with a validated JSON number exactly.
+// Decimal digits avoid rounding fractional operands onto adjacent integers.
+// Exponents are clamped beyond any order that could overlap an int64, so
+// enormous exponents never allocate their implied sequence of zeroes.
+func compareNumber(i int64, n json.Number) int {
+	if j, err := n.Int64(); err == nil {
+		return cmp.Compare(i, j)
+	}
+	s, negative := strings.CutPrefix(string(n), "-")
+	exponent := int64(0)
+	if at := strings.IndexAny(s, "eE"); at >= 0 {
+		// ParseInt saturates on range errors. JSON validation already rules
+		// out syntax errors; clamp even saturated results before adding.
+		exponent, _ = strconv.ParseInt(s[at+1:], 10, 64)
+		bound := int64(len(s)) + 32
+		exponent = max(-bound, min(bound, exponent))
+		s = s[:at]
+	}
+	whole, fraction, _ := strings.Cut(s, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return cmp.Compare(i, int64(0))
+	}
+	if negative && i >= 0 {
+		return 1
+	}
+	if !negative && i <= 0 {
+		return -1
+	}
+	left := strings.TrimPrefix(strconv.FormatInt(i, 10), "-")
+	sign := cmp.Compare(i, int64(0))
+	order := int64(len(digits)-len(fraction)) + exponent
+	if c := cmp.Compare(int64(len(left)), order); c != 0 {
+		return sign * c
+	}
+	for j := range max(len(left), len(digits)) {
+		a, b := byte('0'), byte('0')
+		if j < len(left) {
+			a = left[j]
+		}
+		if j < len(digits) {
+			b = digits[j]
+		}
+		if c := cmp.Compare(a, b); c != 0 {
+			return sign * c
+		}
+	}
+	return 0
 }
 
 // lengthTest is length_gt and length_lt: a string (in code points), list or
@@ -615,11 +655,7 @@ func among(v model.Value, want []any) bool {
 			return ok && s == x
 		case json.Number:
 			i, ok := v.Int()
-			if n, err := x.Int64(); err == nil {
-				return ok && n == i
-			}
-			f, err := x.Float64()
-			return ok && err == nil && f == float64(i)
+			return ok && compareNumber(i, x) == 0
 		}
 		return false
 	})
