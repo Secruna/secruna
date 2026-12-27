@@ -6,9 +6,11 @@ package eventlog
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var errInjected = errors.New("injected fault")
@@ -157,4 +159,115 @@ func TestAppendDayChangeSyncFails(t *testing.T) {
 	verifyIntact(t, home, 1)
 	mustAppend(t, l, clk, day(25), "test.c")
 	verifyIntact(t, home, 2)
+}
+
+// TestAppendWriteCutShort: a write that fails after a part of the line reached the file (a full disk)
+// is log_not_writable; the next append discards the part, records log.torn_tail and the chain
+// verifies.
+func TestAppendWriteCutShort(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	whole := readHead(t, home).OffsetEnd
+
+	// The split write of the benchlock instrumentation, with the file closed between the halves.
+	faulty := openLog(t, home, clk, func(c *Config) { c.TearPause = time.Millisecond })
+	faulty.recordHolds = true
+
+	var daily *os.File
+
+	open := faulty.open
+	faulty.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		f, err := open(name, flag, perm)
+		if strings.HasSuffix(name, fileSuffix) {
+			daily = f
+		}
+
+		return f, err
+	}
+	faulty.sleep = func(time.Duration) { _ = daily.Close() }
+
+	err := faulty.Append(t.Context(), record(t, clk, day(24), "test.b"))
+	if !errors.Is(err, ErrNotWritable) || !errors.Is(err, os.ErrClosed) || errors.Is(err, ErrNotDurable) {
+		t.Errorf("Append = %v, want ErrNotWritable with the write error", err)
+	}
+
+	info, err := os.Stat(filepath.Join(home, "events", "2026-11-24.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Size() <= whole {
+		t.Fatalf("the file has %d bytes, want a part of a line after %d", info.Size(), whole)
+	}
+
+	mustAppend(t, l, clk, day(24), "test.c")
+	wantCodes(t, home, "test.a", "log.torn_tail", "test.c")
+
+	if torn := lines(t, home, "2026-11-24.jsonl")[1].Error; torn.BytesDiscarded == nil || *torn.BytesDiscarded != info.Size()-whole {
+		t.Errorf("log.torn_tail = %+v, want %d bytes discarded", torn, info.Size()-whole)
+	}
+
+	verifyIntact(t, home, 3)
+}
+
+// TestAppendRecoveryRecordFails: a failure after the recovery record is written, but before the
+// caller's, is log_not_writable: the caller's record is not in the log. The next append continues
+// after the recovery record.
+func TestAppendRecoveryRecordFails(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	f, err := os.OpenFile(filepath.Join(home, "events", "2026-11-24.jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.WriteString(`{"seq":2,`)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	faulty := openLog(t, home, clk, nil)
+	faulty.stat = func(*os.File) (os.FileInfo, error) { return nil, errInjected }
+
+	err = faulty.Append(t.Context(), record(t, clk, day(24), "test.b"))
+	if !errors.Is(err, ErrNotWritable) || !errors.Is(err, errInjected) || errors.Is(err, ErrNotDurable) {
+		t.Errorf("Append = %v, want ErrNotWritable with the injected fault", err)
+	}
+
+	wantCodes(t, home, "test.a", "log.torn_tail")
+
+	mustAppend(t, l, clk, day(24), "test.c")
+	wantCodes(t, home, "test.a", "log.torn_tail", "test.c")
+	verifyIntact(t, home, 3)
+}
+
+// wantCodes compares the error codes of the records of 2026-11-24, in file order.
+func wantCodes(t *testing.T, home string, want ...string) {
+	t.Helper()
+
+	var got []string
+
+	for _, r := range lines(t, home, "2026-11-24.jsonl") {
+		if r.Error == nil {
+			t.Fatalf("record %d is not a guard.error record", r.Seq)
+		}
+
+		got = append(got, r.Error.Code)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("records %v, want %v", got, want)
+	}
 }
