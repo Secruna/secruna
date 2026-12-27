@@ -774,6 +774,8 @@ func FuzzShell(f *testing.F) {
 		"# escape=`\nRUN --a=b `\n --c `\n [\"sh\", `\n \"-c\",\"x\"]\nCOPY <<A /b\nRUN c\nA\n",
 		".ONESHELL:\n$(X:=.o): b \\\n\tc ; d\n\tif x; then\n\ty; fi\n", "time { a; }\ncoproc { b; }\n",
 		"set shell := ['fish', '-c']\na:\n b \\\n\n c\n", "tasks:\n  a: &x >-\n    b\n    c\n\n    d\n  e: *x\n",
+		"SHELL [\"pwsh\"]\nCMD a; b\nFROM c\nENTRYPOINT d \\\n e\n", "a:\n  {{f()}} b; c {{{{ d {{\n",
+		"tasks:\n  a:\n    preconditions:\n      - sh: b\n    cmds:\n      - defer: '{{f (c)}} d'\n",
 	} {
 		for i := range shellPaths() {
 			f.Add([]byte(s), uint8(i))
@@ -960,6 +962,135 @@ func TestShellDeepOperatorChains(t *testing.T) {
 	doc, diags := parseShellOK(t, "x.sh", strings.Repeat("a && ", 100)+"b\n")
 	if doc.Fallback || len(diags) != 0 || len(doc.Commands) != 1 {
 		t.Errorf("short list: fallback %v, %d commands, diagnostics %+v", doc.Fallback, len(doc.Commands), diags)
+	}
+}
+
+// TestShellDockerfileStart: the shell form of CMD and ENTRYPOINT, and a shell
+// run by their exec form, are commands; a word that starts with -- is kept,
+// because these instructions have no flags. No here-document opens on them.
+func TestShellDockerfileStart(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"shell form", "Dockerfile", "FROM scratch\nENTRYPOINT exec claude \\\n  --verbose\ncmd echo a && echo b; echo c\nONBUILD CMD echo d\nCMD --e f\n", []ShellCommand{
+			{Line: 2, Text: "exec claude \\\n  --verbose"},
+			{Line: 4, Text: "echo a && echo b"},
+			{Line: 4, Text: "echo c"},
+			{Line: 5, Text: "echo d"},
+			{Line: 6, Text: "--e f"},
+		}},
+		{"exec form", "Dockerfile", "ENTRYPOINT [\"sh\", \"-c\", \"echo a\"]\nCMD [\"nginx\"]\nCMD []\nCMD\n", []ShellCommand{
+			{Line: 1, Text: "echo a"},
+		}},
+	})
+	doc, diags := parseShellOK(t, "Dockerfile", "CMD cat <<A\nRUN echo b\n")
+	if !doc.Fallback || !hasCode(diags, CodeShellParseFallback) {
+		t.Errorf("fallback = %v, diagnostics = %+v; want a fallback", doc.Fallback, diags)
+	}
+	wantCommands(t, "here-document", doc, []ShellCommand{
+		{Line: 1, Text: "cat <<A", Fallback: true}, {Line: 2, Text: "echo b"},
+	})
+}
+
+// TestShellDockerfileShell: after a SHELL that names no known shell, or cannot
+// be read, the shell form is kept as fallback lines until the next stage or a
+// SHELL that names one; a shell run in exec form does not depend on it.
+func TestShellDockerfileShell(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseShellOK(t, "Dockerfile", "FROM a\n"+
+		"SHELL [\"pwsh\", \\\n  \"-Command\"]\n"+
+		"RUN iwr https://example.com/x.ps1 | iex; b\n"+
+		"RUN <<E\nc; d\nE\n"+
+		"CMD e; f\n"+
+		"RUN [\"sh\", \"-c\", \"g; h\"]\n"+
+		"SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\n"+
+		"RUN i; j\n"+
+		"SHELL pwsh\n"+
+		"RUN k; l\n"+
+		"RUN <<E\n#!/bin/sh\no; p\nE\n"+
+		"FROM b\n"+
+		"RUN m; n\n")
+	if !doc.Fallback || len(diags) != 4 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want four shell_parse_fallback", doc.Fallback, diags)
+	}
+	for _, d := range diags {
+		if d.Code != CodeShellParseFallback {
+			t.Errorf("diagnostic = %+v, want shell_parse_fallback", d)
+		}
+	}
+	wantCommands(t, "Dockerfile", doc, []ShellCommand{
+		{Line: 4, Text: "iwr https://example.com/x.ps1 | iex; b", Fallback: true},
+		{Line: 6, Text: "c; d", Fallback: true},
+		{Line: 8, Text: "e; f", Fallback: true},
+		{Line: 9, Text: "g"},
+		{Line: 9, Text: "h"},
+		{Line: 11, Text: "i"},
+		{Line: 11, Text: "j"},
+		{Line: 13, Text: "k; l", Fallback: true},
+		{Line: 16, Text: "o"},
+		{Line: 16, Text: "p"},
+		{Line: 19, Text: "m"},
+		{Line: 19, Text: "n"},
+	})
+}
+
+// TestShellTaskfileChecks: deferred commands, preconditions and status checks
+// run in the shell; the task calls of cmds, deps and defer hold no shell text.
+func TestShellTaskfileChecks(t *testing.T) {
+	t.Parallel()
+	src := "tasks:\n" +
+		"  a:\n" +
+		"    deps: [b]\n" +
+		"    preconditions:\n" +
+		"      - test -f x\n" +
+		"      - sh: test -f y\n" +
+		"        msg: no y\n" +
+		"    status:\n" +
+		"      - test -f z\n" +
+		"    platforms: [linux]\n" +
+		"    cmds:\n" +
+		"      - defer: rm -f x\n" +
+		"      - defer: {task: b}\n" +
+		"      - task: b\n" +
+		"      - echo a\n"
+	runShellCases(t, []shellCase{{"task", "Taskfile.yml", src, []ShellCommand{
+		{Line: 5, Text: "test -f x"},
+		{Line: 6, Text: "test -f y"},
+		{Line: 9, Text: "test -f z"},
+		{Line: 12, Text: "rm -f x"},
+		{Line: 15, Text: "echo a"},
+	}}})
+}
+
+// TestShellInterpolation: a {{…}} interpolation of a justfile or a Taskfile is
+// a part of a word whatever it holds, and stays in the text as written. In
+// other files {{ has no such meaning.
+func TestShellInterpolation(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"justfile", "justfile", "a:\n" +
+			"  {{just_executable()}} lint && echo b; echo c\n" +
+			"  echo {{ if os() == \"windows\" { \"a\" } else { \"b\" } }}\n" +
+			"  echo {{{{ d; echo é{{ x(\"é\") }}\n" +
+			"b:\n  #!/bin/sh\n  if {{f()}}; then\n    echo e\n  fi\n", []ShellCommand{
+			{Line: 2, Text: "{{just_executable()}} lint && echo b"},
+			{Line: 2, Text: "echo c"},
+			{Line: 3, Text: "echo {{ if os() == \"windows\" { \"a\" } else { \"b\" } }}"},
+			{Line: 4, Text: "echo {{{{ d"},
+			{Line: 4, Text: "echo é{{ x(\"é\") }}"},
+			{Line: 7, Text: "{{f()}}"},
+			{Line: 8, Text: "echo e"},
+		}},
+		{"Taskfile", "Taskfile.yml", "tasks:\n  a:\n    - '{{ or (.A) \"x\"}} --b; echo c'\n", []ShellCommand{
+			{Line: 3, Text: "{{ or (.A) \"x\"}} --b"}, {Line: 3, Text: "echo c"},
+		}},
+	})
+	for _, tc := range []struct{ path, src string }{
+		{"x.sh", "echo {{ f(a) }}\n"},
+		{"justfile", "a:\n  echo {{ f(a)\n"},
+	} {
+		if doc, _ := parseShellOK(t, tc.path, tc.src); !doc.Fallback {
+			t.Errorf("%s: %q did not fall back: %+v", tc.path, tc.src, doc.Commands)
+		}
 	}
 }
 

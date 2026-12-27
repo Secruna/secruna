@@ -4,6 +4,7 @@
 package parse
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"regexp"
@@ -13,10 +14,10 @@ import (
 
 // The extractors of the shell parser (scan-engine §3.1)
 // find the shell text inside container files: package.json script values,
-// Makefile and justfile recipe lines, Taskfile commands, Dockerfile RUN
-// lines in shell form, devcontainer.json lifecycle commands and compose
-// service commands. Every other file is one script. Each script keeps the
-// source line of each of its lines.
+// Makefile and justfile recipe lines, Taskfile commands, Dockerfile RUN, CMD
+// and ENTRYPOINT lines in shell form, devcontainer.json lifecycle commands and
+// compose service commands. Every other file is one script. Each script keeps
+// the source line of each of its lines.
 
 // extractScripts returns the scripts of one file chosen by its name, whose
 // text has LF line breaks and no BOM. ok is false when a container file
@@ -328,6 +329,10 @@ func justScripts(text string) []Script {
 		}
 	}
 	var out []Script
+	add := func(s Script) {
+		s.templated = true
+		out = append(out, s)
+	}
 	script, scriptShell := false, false // the script attribute before a header
 	for i := 0; i < len(lines); i++ {
 		if strings.HasPrefix(lines[i], "[") {
@@ -360,7 +365,7 @@ func justScripts(text string) []Script {
 		if isScript || !shell {
 			if s := joinLines(lines, start, i+1); !isScript || scriptShell {
 				s.raw = !isScript
-				out = append(out, s)
+				add(s)
 			}
 			continue
 		}
@@ -375,7 +380,7 @@ func justScripts(text string) []Script {
 			}
 			s := joinLines(lines, first, k+1)
 			s.Text = strings.TrimLeft(s.Text, "@-")
-			out = append(out, s)
+			add(s)
 		}
 	}
 	return out
@@ -445,8 +450,12 @@ func shellName(program string) bool {
 }
 
 // taskScripts returns the commands of a Taskfile: tasks.<name> as a string
-// or a list, and its cmd and cmds entries as strings or {cmd: …} maps. A
-// scalar that several aliases reach is one script.
+// or a list, and its cmd, cmds, preconditions and status entries as strings or
+// {cmd: …}, {defer: …} and {sh: …} maps. A scalar that several aliases reach
+// is one script. The tasks named by deps, task: and defer: {task: …} are read
+// where they are defined; platforms is ignored. Not handled: the sh: variables
+// of vars and env, and the files named by includes, which are read only when
+// they are named as a Taskfile.
 func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagnostic, bool) {
 	y := in
 	y.Data = []byte(text)
@@ -462,11 +471,13 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 	seen := map[YAMLPos]bool{}
 	add := func(v *YAMLValue) {
 		if v != nil && v.Kind == YAMLMap {
-			v = v.child("cmd")
+			v = cmp.Or(v.child("cmd"), v.child("defer"), v.child("sh"))
 		}
 		if v != nil && v.Kind == YAMLString && !seen[v.Pos] {
 			seen[v.Pos] = true
-			out = append(out, src.script(v))
+			s := src.script(v)
+			s.templated = true
+			out = append(out, s)
 		}
 	}
 	addAll := func(v *YAMLValue) {
@@ -483,11 +494,15 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 		return nil, diags, true
 	}
 	for _, m := range tasks.Members {
-		if t := m.Value; t.Kind == YAMLMap {
-			add(t.child("cmd"))
-			addAll(t.child("cmds"))
-		} else {
-			addAll(t)
+		if m.Value.Kind != YAMLMap {
+			addAll(m.Value)
+			continue
+		}
+		for _, f := range m.Value.Members {
+			switch f.Name {
+			case "cmd", "cmds", "preconditions", "status":
+				addAll(f.Value)
+			}
 		}
 	}
 	return out, diags, true
@@ -615,14 +630,18 @@ var dockerDocPatterns = sync.OnceValues(func() (opener, tabs *regexp.Regexp) { /
 	return regexp.MustCompile(`^[0-9]*<<(-?)([^<]+)$`), regexp.MustCompile(`(?m)^\t+`)
 })
 
-// dockerScripts returns the RUN instructions of a Dockerfile, also those of
-// ONBUILD: shell form, a shell with -c in exec form ([...]), and the body of a
-// here-document that is the whole command. The instruction word (any case) and
-// its --flags are removed, continuation lines are kept as shell continuation
-// lines whatever the escape parser directive says, and blank and comment lines
-// inside a continuation are dropped. The bodies of the here-documents of a
-// file instruction are skipped; one that does not end makes the rest of the
-// file a raw script. Other programs in exec form are not shell text.
+// dockerScripts returns the RUN, CMD and ENTRYPOINT instructions of a
+// Dockerfile, also those of ONBUILD: shell form, a shell with -c in exec form
+// ([...]), and the body of a here-document that is the whole RUN command. The
+// instruction word (any case) and the --flags of RUN are removed, continuation
+// lines are kept as shell continuation lines whatever the escape parser
+// directive says, and blank and comment lines inside a continuation are
+// dropped. The bodies of the here-documents of a file instruction are skipped;
+// one that does not end makes the rest of the file a raw script. After a SHELL
+// that does not name a known shell, the shell form is raw until the next SHELL
+// or FROM. Not handled: a SHELL inherited from the image or stage that a stage
+// starts from, or set by ONBUILD, and HEALTHCHECK. Other programs in exec form
+// are not shell text.
 func dockerScripts(text string) []Script {
 	lines := strings.Split(text, "\n")
 	directive, backtick := dockerDirectives()
@@ -636,6 +655,7 @@ func dockerScripts(text string) []Script {
 		}
 	}
 	var out []Script
+	otherShell := false
 	for i := 0; i < len(lines); i++ {
 		if t := strings.TrimLeft(lines[i], " \t"); t == "" || t[0] == '#' {
 			continue
@@ -652,19 +672,32 @@ func dockerScripts(text string) []Script {
 		}
 		s := Script{Text: strings.Join(parts, "\n"), Lines: nums}
 		word := s.cutWord()
-		if word == "ONBUILD" {
+		switch word {
+		case "FROM":
+			otherShell = false
+		case "SHELL":
+			var args []string
+			err := json.Unmarshal([]byte(strings.ReplaceAll(s.Text, "\\\n", "")), &args)
+			otherShell = err != nil || !shellName(runProgram(args))
+		case "ONBUILD":
 			word = s.cutWord()
 		}
-		if word != "RUN" && word != "COPY" && word != "ADD" {
+		starts := word == "CMD" || word == "ENTRYPOINT" // what the container runs
+		if word != "RUN" && word != "COPY" && word != "ADD" && !starts {
 			continue
 		}
-		for strings.HasPrefix(s.Text, "--") {
+		for !starts && strings.HasPrefix(s.Text, "--") {
 			s.cutWord()
 		}
 		if arg, ok := dockerExec(s); ok {
-			if arg != nil && word == "RUN" {
+			if arg != nil && (word == "RUN" || starts) {
 				out = append(out, *arg)
 			}
+			continue
+		}
+		s.raw = otherShell && strings.TrimSpace(s.Text) != ""
+		if starts {
+			out = append(out, s)
 			continue
 		}
 		docs, words := dockerHeredocs(s.Text)
@@ -689,9 +722,12 @@ func dockerScripts(text string) []Script {
 				_, tabs := dockerDocPatterns()
 				s.Text = tabs.ReplaceAllString(s.Text, "")
 			}
-			if first, _, _ := strings.Cut(s.Text, "\n"); strings.HasPrefix(first, "#!") && !shellShebang(first) {
+			first, _, _ := strings.Cut(s.Text, "\n")
+			shebang := strings.HasPrefix(first, "#!")
+			if shebang && !shellShebang(first) {
 				continue
 			}
+			s.raw = otherShell && !shebang && strings.TrimSpace(s.Text) != ""
 		case len(docs) > 0:
 			for n := start; n <= i; n++ {
 				s.Lines = append(s.Lines, n+1)
