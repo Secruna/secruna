@@ -67,7 +67,7 @@ func fullEvent() Event {
 		MCP: &EventMCP{
 			Server: "files", ServerIdentity: "sl1:" + testID26, IdentityMismatch: ptr(false), Tool: "read", ArgKeys: []string{"path"},
 		},
-		Secrets:  []Secret{{Pattern: "github_token", Where: "command"}},
+		Secrets:  []EventSecret{{Pattern: "github_token", Where: "command"}},
 		Decision: "ask", Enforced: ptr(false), Route: "self", RuleID: "user/push", Reason: "A push needs a confirmation.",
 		MatchedRules: []MatchedRule{fullMatchedRule()}, ExceptionID: "exc_1", DefaultUsed: "shell.outbound", PolicyHash: testSHA256,
 		BundleVersion: ptr(1), Mode: "enforce", Paused: ptr(false), ActionFingerprint: testSHA256, CompileNotes: []string{"hook"},

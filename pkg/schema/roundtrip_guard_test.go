@@ -187,38 +187,41 @@ func TestEventSeq11Fixture(t *testing.T) {
 	}
 }
 
-// TestEventSecretFingerprintRefused: Event.Secrets reuses Secret, whose
-// fingerprint must never be logged. Until an event-only type closes that path
-// (the writer is pkg/event), event-v1
-// is the guard: a record whose secret carries a fingerprint is refused at
-// /secrets/0/fingerprint.
-func TestEventSecretFingerprintRefused(t *testing.T) {
-	t.Parallel()
+// secretRecord returns record 1 of the design file with one secret whose
+// members are given.
+func secretRecord(t *testing.T, secret map[string]any) []byte {
+	t.Helper()
 
 	first, _, _ := bytes.Cut(readFile(t, guardExamplesDir+"/events-2026-11-22.jsonl"), []byte("\n"))
 
-	var ev Event
-	if err := json.Unmarshal(first, &ev); err != nil {
+	var rec map[string]any
+	if err := json.Unmarshal(first, &rec); err != nil {
 		t.Fatalf("decode record 1: %v", err)
 	}
 
-	ev.Secrets = []Secret{{Pattern: "github_token", Where: "command"}}
+	rec["secrets"] = []any{secret}
 
-	clean, err := json.Marshal(ev)
+	doc, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 
+	return doc
+}
+
+// TestEventSecretFingerprintRefused: event-v1 refuses a record whose secret
+// carries a fingerprint, at /secrets/0/fingerprint.
+func TestEventSecretFingerprintRefused(t *testing.T) {
+	t.Parallel()
+
+	clean := secretRecord(t, map[string]any{"pattern": "github_token", "where": "command"})
 	if err := Validate(EventV1, clean); err != nil {
 		t.Fatalf("Validate(secret without fingerprint) = %v, want nil", err)
 	}
 
-	ev.Secrets[0].Fingerprint = "sha256:" + strings.Repeat("0", 64)
-
-	leaked, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
+	leaked := secretRecord(t, map[string]any{
+		"pattern": "github_token", "where": "command", "fingerprint": "sha256:" + strings.Repeat("0", 64),
+	})
 
 	var verr *ValidationError
 	if err := Validate(EventV1, leaked); !errors.As(err, &verr) {
@@ -228,5 +231,27 @@ func TestEventSecretFingerprintRefused(t *testing.T) {
 	want := Problem{Pointer: "/secrets/0/fingerprint", Keyword: "additionalProperties"}
 	if !slices.Contains(verr.Problems, want) {
 		t.Errorf("problems = %+v, want to contain %+v", verr.Problems, want)
+	}
+}
+
+// TestEventCannotCarrySecretFingerprint: the Event type has no member for the
+// fingerprint of a secret, so a writer that does not validate cannot log one.
+func TestEventCannotCarrySecretFingerprint(t *testing.T) {
+	t.Parallel()
+
+	var ev Event
+	if err := json.Unmarshal(secretRecord(t, map[string]any{
+		"pattern": "github_token", "where": "command", "fingerprint": "sha256:" + strings.Repeat("0", 64),
+	}), &ev); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	out, err := json.Marshal(ev.Secrets)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	if want := `[{"pattern":"github_token","where":"command"}]`; string(out) != want {
+		t.Errorf("secrets of the event = %s, want %s", out, want)
 	}
 }
