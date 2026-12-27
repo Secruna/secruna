@@ -198,3 +198,126 @@ func TestCaskStepAuditsTheRenderedCaskOrFails(t *testing.T) {
 		})
 	}
 }
+
+// publishStep returns the script of the step of the job cask-publish in
+// release.yml whose name starts with prefix.
+func publishStep(t *testing.T, prefix string) string {
+	t.Helper()
+
+	for _, step := range releaseModeWorkflow(t).Jobs["cask-publish"].Steps {
+		if strings.HasPrefix(step.Name, prefix) {
+			return step.Run
+		}
+	}
+
+	t.Fatalf("the job cask-publish has no step %q", prefix)
+
+	return ""
+}
+
+// releaseDouble answers `gh release view` with FOUND and DRAFT and
+// `gh release download` with the files of ASSETS.
+const releaseDouble = `#!/bin/sh
+case "$1 $2 $5" in
+  "release view tagName") echo "$FOUND" ;;
+  "release view isDraft") echo "$DRAFT" ;;
+  "release download "*) cp "$ASSETS"/* . ;;
+  *) exit 2 ;;
+esac
+`
+
+// runPublishStep runs a script of the job cask-publish with releaseDouble as
+// gh and the given release files.
+func runPublishStep(t *testing.T, script string, assets map[string]string, env ...string) (string, error) {
+	t.Helper()
+
+	bin, files := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(releaseDouble), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, content := range assets {
+		if err := os.WriteFile(filepath.Join(files, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return runSnapshotStep(t, script, "", append([]string{"PATH=" + bin + ":/usr/bin:/bin", "ASSETS=" + files}, env...)...)
+}
+
+// The tap gets a cask only of a published vX.Y.Z release: the first script of
+// cask-publish refuses a pre-release tag, a draft, a release that is not there
+// and a run on another ref.
+func TestCaskPublishRefusesAnythingButAPublishedRelease(t *testing.T) {
+	t.Parallel()
+
+	script := publishStep(t, "Refuse anything but a published vX.Y.Z release")
+
+	for _, tc := range []struct {
+		name, tag, event, ref, found, draft string
+		ok                                  bool
+	}{
+		{"published, tag push", "v1.2.3", "push", "refs/tags/v1.2.3", "v1.2.3", "false", true},
+		{"published, dispatch on main", "v1.2.3", "workflow_dispatch", "refs/heads/main", "v1.2.3", "false", true},
+		{"release candidate", "v1.2.3-rc.1", "push", "refs/tags/v1.2.3-rc.1", "v1.2.3-rc.1", "false", false},
+		{"release candidate, dispatch", "v1.2.3-rc.1", "workflow_dispatch", "refs/heads/main", "v1.2.3-rc.1", "false", false},
+		{"build metadata", "v1.2.3+1", "push", "refs/tags/v1.2.3+1", "v1.2.3+1", "false", false},
+		{"no tag", "", "workflow_dispatch", "refs/heads/main", "", "false", false},
+		{"draft", "v1.2.3", "push", "refs/tags/v1.2.3", "v1.2.3", "true", false},
+		{"draft state unknown", "v1.2.3", "push", "refs/tags/v1.2.3", "v1.2.3", "", false},
+		{"no such release", "v1.2.3", "push", "refs/tags/v1.2.3", "", "false", false},
+		{"push of another ref", "v1.2.3", "push", "refs/tags/v1.2.4", "v1.2.3", "false", false},
+		{"dispatch on a branch", "v1.2.3", "workflow_dispatch", "refs/heads/topic", "v1.2.3", "false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := runPublishStep(t, script, nil,
+				"TAG="+tc.tag, "EVENT="+tc.event, "REF="+tc.ref, "FOUND="+tc.found, "DRAFT="+tc.draft)
+			if (err == nil) != tc.ok {
+				t.Fatalf("err = %v, want ok = %v; output:\n%s", err, tc.ok, out)
+			}
+		})
+	}
+}
+
+// The second script of cask-publish accepts a cask with four SHA-256 values
+// that are all sums of archives in checksums.txt, and nothing else.
+func TestCaskPublishRefusesACaskWithAnUnlistedArchive(t *testing.T) {
+	t.Parallel()
+
+	script := publishStep(t, "The cask of the published release")
+
+	var cask, sums strings.Builder
+
+	for i, platform := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"} {
+		sum := strings.Repeat(string(rune('a'+i)), 64)
+		cask.WriteString("    sha256 \"" + sum + "\"\n")
+		sums.WriteString(sum + "  secruna_1.2.3_" + platform + ".tar.gz\n")
+	}
+
+	first := strings.Repeat("a", 64)
+
+	for _, tc := range []struct {
+		name, cask, sums, draft string
+		ok                      bool
+	}{
+		{"every archive listed", cask.String(), sums.String(), "false", true},
+		{"draft", cask.String(), sums.String(), "true", false},
+		{"one sum not listed", strings.Replace(cask.String(), first, strings.Repeat("0", 64), 1), sums.String(), "false", false},
+		{"sum of another file", cask.String(), strings.Replace(sums.String(), first+"  secruna_", first+"  other_", 1), "false", false},
+		{"three sums", strings.Replace(cask.String(), first, "", 1), sums.String(), "false", false},
+		{"no sum", caskFixture, sums.String(), "false", false},
+		{"empty checksums.txt", cask.String(), "", "false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := runPublishStep(t, script, map[string]string{"secruna.rb": tc.cask, "checksums.txt": tc.sums},
+				"TAG=v1.2.3", "DRAFT="+tc.draft)
+			if (err == nil) != tc.ok {
+				t.Fatalf("err = %v, want ok = %v; output:\n%s", err, tc.ok, out)
+			}
+		})
+	}
+}
