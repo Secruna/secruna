@@ -23,7 +23,7 @@ const (
 
 // ciModelKeys are the model credentials of an agent step on Azure Pipelines,
 // Bitbucket Pipelines and CircleCI. GitLab CI has a longer list of its own,
-// gitlabModelKeys.
+// gitlabModelKeys; SCN-638 adds those of ghaCLICredentialEnv.
 var ciModelKeys = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} //nolint:gochecknoglobals // immutable table
 
 // shellNames are the shell and process variables that a workspace or
