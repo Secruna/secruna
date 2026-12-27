@@ -655,7 +655,8 @@ func checkMCPProducers(t *testing.T, data []byte) {
 }
 
 // TestModelMCPWrongFieldTypes: a field of the wrong type is Unknown, never
-// absent: Codex env_vars, Copilot tools, Codex enabled.
+// absent: the Codex variable names, enabled and approval keys, and Copilot
+// tools.
 func TestModelMCPWrongFieldTypes(t *testing.T) {
 	t.Parallel()
 	codex := mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}
@@ -668,7 +669,15 @@ func TestModelMCPWrongFieldTypes(t *testing.T) {
 		{"env_vars", "/env_var_names", codex, "[mcp_servers.a]\ncommand = \"x\"\nenv_vars = \"A\""},
 		{"env_vars launch", "/launch_id", codex, "[mcp_servers.a]\ncommand = \"x\"\nenv_vars = [1]"},
 		{"enabled", "/enabled", codex, "[mcp_servers.a]\ncommand = \"x\"\nenabled = \"yes\""},
+		{"bearer launch", "/launch_id", codex, "[mcp_servers.a]\nurl = \"https://mcp.example.com\"\nbearer_token_env_var = 1"},
+		{"env headers", "/env_var_names", codex, "[mcp_servers.a]\nurl = \"https://mcp.example.com\"\nenv_http_headers = \"A\""},
+		{"env headers launch", "/launch_id", codex, "[mcp_servers.a]\nurl = \"https://mcp.example.com\"\nenv_http_headers = { X = 1 }"},
+		{"approval mode", "/approval/mode", codex, "[mcp_servers.a]\ncommand = \"x\"\ndefault_tools_approval_mode = 1"},
+		{"codex tools", "/approval", codex, "[mcp_servers.a]\ncommand = \"x\"\ntools = [\"search\"]"},
+		{"codex tool", "/approval", codex, "[mcp_servers.a]\ncommand = \"x\"\ntools = { search = \"approve\" }"},
+		{"codex tool mode", "/approval/tools/0/mode", codex, "[mcp_servers.a]\ncommand = \"x\"\ntools = { search = { approval_mode = 1 } }"},
 		{"tools", "/approval", copilot, `{"mcpServers": {"a": {"command": "x", "tools": "*"}}}`},
+		{"tool", "/approval", copilot, `{"mcpServers": {"a": {"command": "x", "tools": ["search", 1]}}}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -680,6 +689,82 @@ func TestModelMCPWrongFieldTypes(t *testing.T) {
 				t.Errorf("%s status %v, want unknown", c.ptr, r.Status())
 			}
 		})
+	}
+}
+
+// TestModelMCPCodexLaunchIdentity: the launch identity of a Codex entry holds
+// the names its variable keys set: env_vars are environment keys,
+// bearer_token_env_var is the header Authorization, and env_http_headers are
+// header names. The variables that fill headers are no part of it. The same
+// server written with literal env and headers in a .mcp.json has one launch_id.
+func TestModelMCPCodexLaunchIdentity(t *testing.T) {
+	t.Parallel()
+	codex := mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}
+	for _, c := range []struct{ name, toml, twin, canonical string }{
+		{
+			"stdio", "command = \"acme-mcp\"\nenv = { KEY = \"value\" }\nenv_vars = [\"LOCAL_TOKEN\", \"KEY\"]",
+			`{"command": "acme-mcp", "env": {"LOCAL_TOKEN": "x", "KEY": "y"}}`,
+			`{"args":[],"cmd":"acme-mcp","env_keys":["KEY","LOCAL_TOKEN"],"t":"stdio"}`,
+		},
+		{
+			"remote", "url = \"https://mcp.example.com/mcp\"\nbearer_token_env_var = \"REMOTE_TOKEN\"\n" +
+				"http_headers = { \"X-Org\" = \"acme\" }\nenv_http_headers = { \"X-Api-Key\" = \"API_KEY_ENV\" }",
+			`{"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "x", "X-Api-Key": "y", "X-Org": "z"}}`,
+			`{"header_keys":["authorization","x-api-key","x-org"],"t":"http","url":"https://mcp.example.com/mcp"}`,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := produceServers(codex, "[mcp_servers.s]\n"+c.toml+"\n")
+			if len(p.Nodes) != 1 {
+				t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+			}
+			got, err := field(t, p.Nodes[0], "launch_canonical").MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(c.canonical, string(got)); diff != "" {
+				t.Errorf("launch_canonical (-want +got):\n%s", diff)
+			}
+			twin := oneServer(t, projectMCP(), "s", c.twin)
+			if a, b := strAt(t, p.Nodes[0], "/launch_id"), strAt(t, twin, "/launch_id"); a != b {
+				t.Errorf("launch_id %q, want %q of the .mcp.json entry", a, b)
+			}
+		})
+	}
+}
+
+// TestModelMCPCodexUnmappedKeys: the Codex keys without a model field (tool
+// lists, timeouts, required and the OAuth flow settings) change no field and
+// no identity, and a tool table without approval_mode is no approval.
+func TestModelMCPCodexUnmappedKeys(t *testing.T) {
+	t.Parallel()
+	codex := mcpClientFile{path: "~/.codex/config.toml", client: "codex", format: "toml", scope: model.ScopeUser}
+	const entry = "[mcp_servers.s]\nurl = \"https://mcp.example.com/mcp\"\noauth = { client_id = \"acme-client\" }\n"
+	const unmapped = `required = true
+enabled_tools = ["search"]
+disabled_tools = ["delete"]
+startup_timeout_sec = 10
+tool_timeout_sec = 60
+auth = "oauth"
+scopes = ["read"]
+oauth_resource = "https://mcp.example.com"
+tools = { search = { enabled = true } }
+`
+	render := func(src string) string {
+		p := produceServers(codex, src)
+		if len(p.Nodes) != 1 || len(p.Diagnostics) != 0 {
+			t.Fatalf("nodes %d, diagnostics %v", len(p.Nodes), p.Diagnostics)
+		}
+		b, err := p.Nodes[0].Root().MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	withCallback := strings.Replace(entry, " }", `, callback_url = "http://127.0.0.1/cb", callback_port = 8080 }`, 1)
+	if diff := cmp.Diff(render(entry), render(withCallback+unmapped)); diff != "" {
+		t.Errorf("node (-without +with the unmapped keys):\n%s", diff)
 	}
 }
 
