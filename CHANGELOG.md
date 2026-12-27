@@ -25,6 +25,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard hook`: on macOS a working directory under the home directory and outside a repository is logged with `~`; before, it was logged with the home directory in lower case, and `secruna sync` withheld the record from Control.
 - `secruna scan`: a tracked `.env` file that was not read (over the size limit, binary, or not permitted) is not assessed for SCN-706 (`input_unparsed`); before, only a diagnostic named it.
 - `secruna scan`: a local action is read when a workflow that is a symbolic link inside the repository uses it; before, it was left out. A local action that no workflow uses is no longer opened, and neither it nor a `CODEOWNERS` file that GitHub ignores leaves a diagnostic.
+- `secruna scan`: a local action under `.github/actions` is read when the workflows that may use it were not reached: the scanned path is `.github/actions` or below it, the workflow directory cannot be listed or is a symbolic link, or a walk limit stopped the scan; before, it was left out. With `--staged` and such a path it is still left out.
 - `secruna scan`: a symbolic link out of the repository that is named like a credential store or `.env` file is listed only when git tracks the link or its git state is unknown.
 - `secruna scan --scope user`: the 512 KiB limit for scripts of skills and plugins also holds in the user scope; before, such a script was read up to 5 MiB.
 

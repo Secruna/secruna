@@ -4,12 +4,16 @@
 package discover
 
 import (
+	"encoding/json"
 	"io/fs"
+	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
@@ -64,6 +68,106 @@ func TestSelectedRefusalsAreReportedInWalkOrder(t *testing.T) {
 		diags = append(diags, WalkDiagnostic{Code: DiagBinaryFile, Path: p})
 	}
 	eq(t, "diagnostics", res.Diagnostics, diags)
+}
+
+// Workflows that the walk did not reach cannot show that an action is unused:
+// a PATH beside the workflow directory, a workflow directory that cannot be
+// listed, and a walk that a limit stopped keep every action. A PATH that holds
+// the workflows still selects by them.
+func TestCompositeKeptWhenWorkflowsWereNotWalked(t *testing.T) {
+	t.Parallel()
+	const flows = ".github/workflows"
+	for _, tc := range []struct {
+		name, path, denied string
+		maxEntries         int
+		want               []string
+	}{
+		{name: "whole unit", want: []string{compositeX, selectionFlow}},
+		{name: "path holds the workflows", path: ".github", want: []string{compositeX, selectionFlow}},
+		{name: "path is the workflows", path: flows, want: []string{selectionFlow}},
+		{name: "path is the actions", path: ".github/actions", want: []string{compositeX, compositeY}},
+		{name: "path is one action", path: ".github/actions/y", want: []string{compositeY}},
+		{name: "workflows denied", denied: flows, want: []string{compositeX, compositeY}},
+		{name: "walk limit", maxEntries: 7, want: []string{compositeX, compositeY}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, err := NewWalker(WalkConfig{Patterns: RepoPatterns(Table()), maxEntries: tc.maxEntries})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &countingFS{denied: map[string]bool{tc.denied: true}, inner: unitOf(map[string]string{
+				compositeX: compositeBody, compositeY: compositeBody,
+				selectionFlow: "jobs: {b: {steps: [{uses: ./.github/actions/x}]}}",
+			})}
+			res, err := w.walk(t.Context(), c, Unit{Root: "repo", Path: tc.path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq(t, "files", paths0(res.Files), tc.want)
+			eq(t, "complete", res.Complete, tc.maxEntries == 0)
+			for _, f := range res.Files {
+				if f.Content == nil {
+					t.Errorf("%s was kept but not read", f.Path)
+				}
+			}
+		})
+	}
+}
+
+// A linked workflow directory is not followed, so its references are unknown.
+func TestCompositeKeptWhenWorkflowDirectoryIsALink(t *testing.T) {
+	t.Parallel()
+	dir := buildLinkFixture(t, linkFixture{
+		Files: map[string]string{"ci/ci.yml": "jobs: {b: {steps: [{uses: ./.github/actions/x}]}}", compositeX: compositeBody},
+		Links: map[string]string{".github/workflows": "../ci"},
+	})
+	res, _ := walkGuarded(t, WalkConfig{Patterns: RepoPatterns(Table())}, dir)
+	eq(t, "files", paths0(res.Files), []string{compositeX})
+	eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic{{Code: DiagSymlinkDirSkipped, Path: ".github/workflows"}})
+}
+
+// Any workflow, malformed or not, yields clean relative references, the same
+// ones every time. A string is a reference as the value of uses and never as
+// the text of run.
+func TestWorkflowRefsProperties(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{
+		"jobs: {b: {steps: [{uses: ./.github/actions/x}]}}",
+		"jobs:\n  b:\n    steps:\n      - run: |\n          uses: ./.github/actions/x\n",
+		"a: &a {uses: ./x}\nb: *a", "a: 1\n---\nb: 2", "uses: []", "uses: !!binary Li94", "? [uses]\n: ./x", "jobs: [",
+		"./.github/actions/x", "./../x", "./x\nuses: ./y", "\x00", "\xff", "",
+	} {
+		refs, again := map[string]bool{}, map[string]bool{}
+		if workflowRefs([]byte(s), refs) != workflowRefs([]byte(s), again) || !maps.Equal(refs, again) {
+			t.Errorf("two readings of %q differ", s)
+		}
+		for r := range refs {
+			if path.Clean(r) != r || path.IsAbs(r) {
+				t.Errorf("reference %q of %q is no clean relative path", r, s)
+			}
+		}
+		// U+0085 is a line break in YAML, which folds it, and not in JSON.
+		if !utf8.ValidString(s) || strings.Contains(s, "\u0085") {
+			continue
+		}
+		text, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := map[string]bool{}
+		workflowRefs([]byte(`{"run": `+string(text)+`}`), run)
+		if len(run) > 0 {
+			t.Errorf("run text %q yields references %v", s, run)
+		}
+		uses, want := map[string]bool{}, map[string]bool{}
+		if strings.HasPrefix(s, "./") {
+			want[path.Clean(s)] = true
+		}
+		if workflowRefs([]byte(`{"uses": `+string(text)+`}`), uses) && !maps.Equal(uses, want) {
+			t.Errorf("uses %q yields references %v, want %v", s, uses, want)
+		}
+	}
 }
 
 // Links inside the unit count for the selection: a linked workflow

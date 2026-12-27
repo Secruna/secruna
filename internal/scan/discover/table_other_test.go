@@ -503,6 +503,7 @@ func TestReferencedCompositeActions(t *testing.T) {
 		".github/actions/y/action.yaml":        "runs:\n  using: composite\n",
 		".github/actions/a/b/action.yml":       "runs:\n  using: composite\n",
 		".github/actions/xx/action.yml":        "runs:\n  using: composite\n",
+		".github/actions/n/action.yml":         "runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/x\n",
 		".github/actions/a/b/c/d/e/action.yml": "runs:\n  using: composite\n",
 	}
 	for _, tc := range []struct {
@@ -521,6 +522,9 @@ func TestReferencedCompositeActions(t *testing.T) {
 		{"block scalar", "jobs:\n  b:\n    steps:\n      - uses: >-\n          ./.github/actions/x\n", []string{".github/actions/x/action.yml"}},
 		{"run text", "jobs:\n  b:\n    steps:\n      - run: |\n          uses: ./.github/actions/x\n", []string{}},
 		{"remote only", "jobs:\n  b:\n    steps:\n      - uses: acme/x@v1\n", []string{}},
+		// The scan expands local actions one level deep, so an action that only
+		// another action uses is not read; the model reports composite_depth.
+		{"used by an action only", "jobs:\n  b:\n    steps:\n      - uses: ./.github/actions/n\n", []string{".github/actions/n/action.yml"}},
 		{"too deep", "jobs:\n  b:\n    steps:\n      - uses: ./.github/actions/a/b/c/d/e\n", []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

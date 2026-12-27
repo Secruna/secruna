@@ -338,7 +338,7 @@ func (w *Walker) scan(ctx context.Context, fsys walkFS, u Unit) (*walkState, err
 // follow, which shows the target of a link inside the root.
 func (w *Walker) finish(st *walkState, follow walkFS) (WalkResult, error) {
 	res := st.res
-	files, diags := selectFiles(res.Files, res.Diagnostics, w.patterns)
+	files, diags := selectFiles(res.Files, res.Diagnostics, w.patterns, workflowsUnseen(st))
 	res.Files = files[:0:0]
 	refused := false
 	for _, f := range files {
