@@ -674,6 +674,62 @@ func TestSnapshotSignaturesAreDetached(t *testing.T) {
 	}
 }
 
+// The pipe is built on the CI image of both architectures. A rehearsal host that lacks one is refused
+// before keys, trees or packages exist, and nothing is pulled in its place.
+func TestRehearsalNeedsBothImageArchitectures(t *testing.T) {
+	script, err := filepath.Abs("rehearse.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := "ghcr.io/secruna/secruna-ci@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct{ name, loaded, missing string }{
+		{"no image", "none", "amd64"},
+		{"amd64 only", "linux/amd64", "arm64"},
+		{"arm64 only", "linux/arm64", "amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, stubs, temp := t.TempDir(), t.TempDir(), t.TempDir()
+			log, out := filepath.Join(stubs, "calls"), filepath.Join(work, "trees")
+			// create succeeds only for the loaded platform; every other call succeeds.
+			double := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$TEST_CALLS\"\n" +
+				"[ \"$1\" = create ] || exit 0\n" +
+				"case \"$*\" in *\"--platform $TEST_LOADED \"*) echo acme;; *) exit 1;; esac\n"
+			if err := os.Mkdir(filepath.Join(work, "bin"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(stubs, "docker"), filepath.Join(work, "bin/cosign")} {
+				write(t, path, []byte(double))
+				if err := os.Chmod(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", script, t.TempDir(), "v0.2.0", image, out)
+			cmd.Dir = work
+			cmd.Env = []string{"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR=" + temp, "TEST_CALLS=" + log, "TEST_LOADED=" + tc.loaded}
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != "ciwrappers: the CI image is not loaded for linux/"+tc.missing+"; load both architectures by digest first\n" {
+				t.Fatalf("rehearsal = %v: %s", err, output)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				if !strings.HasPrefix(line, "docker create --pull=never ") && line != "docker rm acme" {
+					t.Errorf("unexpected call before the refusal: %s", line)
+				}
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Error("refused rehearsal left trees")
+			}
+			if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+				t.Errorf("refused rehearsal left temporary files: %v %v", left, err)
+			}
+		})
+	}
+}
+
 // packageWithDoubles runs package.sh in public mode for one system on a rendered tree, with doubles
 // for docker, the pinned tools and the harnesses, and returns their calls and the script's output.
 func packageWithDoubles(t *testing.T, system string, env ...string) (string, string, error) {
