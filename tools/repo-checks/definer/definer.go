@@ -42,7 +42,7 @@ type patterns struct {
 	create, alter, definer, alterRisk, path, anyPath, relation, comment, entry, schema *regexp.Regexp
 	security, invoker, quotedDefiner, quotedPath, digest                               *regexp.Regexp
 	cte, columns, dynamic, dynamicObject, rowType, test, literal                       *regexp.Regexp
-	rowLock, cursor, fromCall, fromWord                                                *regexp.Regexp
+	rowLock, cursor, fromCall, fromWord, reset, setting                                *regexp.Regexp
 }
 
 func compile() patterns {
@@ -52,7 +52,9 @@ func compile() patterns {
 		definer: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b`),
 		// A parameter name is case-insensitive, quoted or not.
 		anyPath:   regexp.MustCompile(`(?i)\bSET\s+(?:search_path\b|"search_path")`),
-		alterRisk: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b|\bRESET\b|\bSET\s+(?:search_path\b|"search_path")`),
+		alterRisk: regexp.MustCompile(`(?i)\bSECURITY\s+DEFINER\b|\bSET\s+(?:search_path\b|"search_path")`),
+		reset:     regexp.MustCompile(`(?i)\bRESET\b`),
+		setting:   regexp.MustCompile(`^\s+([A-Za-z_][A-Za-z0-9_$.]*)(?:\s|$)`),
 		// In a body or a literal: the definer keyword, or SECURITY other than SECURITY INVOKER and ROW LEVEL
 		// SECURITY, which is how dynamic SQL assembles the attribute from pieces; and any mention of search_path.
 		security:      regexp.MustCompile(`(?i)\bSECURITY\b`),
@@ -364,7 +366,7 @@ func (p patterns) inspect(s statement, seen *inventory, at definition) (int, []s
 
 	switch {
 	case m == nil && p.alter.MatchString(s.bare):
-		if p.alterRisk.MatchString(s.bare) {
+		if p.alterRisk.MatchString(s.bare) || p.resetsPath(s.bare) {
 			texts = append(texts, "ALTER changes SECURITY DEFINER or search_path; declare both in CREATE OR REPLACE FUNCTION")
 		}
 
@@ -429,6 +431,19 @@ func (p patterns) inspect(s statement, seen *inventory, at definition) (int, []s
 	}
 
 	return 1, texts
+}
+
+// resetsPath reports whether an ALTER statement may reset search_path: every RESET counts except one that is followed
+// by the plain, unquoted name of another setting.
+func (p patterns) resetsPath(alter string) bool {
+	for _, at := range p.reset.FindAllStringIndex(alter, -1) {
+		m := p.setting.FindStringSubmatch(alter[at[1]:])
+		if m == nil || strings.EqualFold(m[1], "all") || strings.EqualFold(m[1], "search_path") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // pinned reports whether a search_path value lists at least one schema and then pg_temp, as unquoted names,

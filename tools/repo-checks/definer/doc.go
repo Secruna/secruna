@@ -9,7 +9,8 @@
 // entry's sha256 list; one whose header does not have exactly one SET
 // search_path clause listing unquoted schemas that end in pg_temp, matched
 // outside string literals; a top-level ALTER that sets
-// SECURITY DEFINER or sets or resets search_path; a quoted body or literal
+// SECURITY DEFINER or sets or resets search_path (RESET ALL and a quoted
+// name included, RESET of another plainly named setting not); a quoted body or literal
 // (a DO block, dynamic SQL) that names DEFINER, SECURITY other than
 // INVOKER or ROW LEVEL SECURITY, or search_path; and a stale allow-list
 // entry or hash, so that the list and the migrations match one to one.
