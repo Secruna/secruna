@@ -86,5 +86,23 @@
     "tool_name": "MultiEdit",
     "tool_input": { "file_path": "@CWD@/notes.txt", "edits": [{ "old_string": "draft", "new_string": "final", "replace_all": false }] },
     "tool_use_id": "@ID@"
+  },
+  "notebook-edit": {
+    "session_id": "@SESSION@",
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "NotebookEdit",
+    "tool_input": { "notebook_path": "@CWD@/notes.ipynb", "cell_id": "cell-1", "new_source": "draft", "cell_type": "markdown", "edit_mode": "replace" },
+    "tool_use_id": "@ID@"
+  },
+  "powershell": {
+    "session_id": "@SESSION@",
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "PowerShell",
+    "tool_input": { "command": "git status", "description": "acceptance scenario" },
+    "tool_use_id": "@ID@"
   }
 }
