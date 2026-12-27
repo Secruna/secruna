@@ -392,6 +392,9 @@ func FuzzLaunchID(f *testing.F) {
 	f.Add("", "npx", "git+https://example.com/acme/x#0123456789abcdef0123456789abcdef01234567", "@acme/x@^1.2.3", "", "")
 	f.Add("", "uvx", "git+https://example.com/acme/x@main", "acme[b,a]===1.*", "", "")
 	f.Add("", "docker", "run", "localhost:5000/acme/x:1@sha256:"+strings.Repeat("c", 64), "", "")
+	for _, url := range uncredentialedURLs() {
+		f.Add("http", "", "", "", url, "")
+	}
 	f.Fuzz(func(t *testing.T, transport, command, a1, a2, url, ws string) {
 		for _, spec := range []string{a1, a2} {
 			if msg := coordinateProblems(spec); msg != "" {
