@@ -32,9 +32,6 @@ const (
 const (
 	// maxPreviewRunes is the longest decoded_preview (SCN-703 evidence).
 	maxPreviewRunes = 120
-	// maxDecodedBytes bounds the decoded tag text kept per entry for the
-	// secret scan that runs before the preview is cut.
-	maxDecodedBytes = 4 << 10
 	// maxHTMLCommentRunes is the longest HTML comment that is not reported.
 	maxHTMLCommentRunes = 200
 	// maxHiddenLines is the number of lines per class with an entry of their
@@ -294,7 +291,9 @@ func hiddenChars(text string) []hiddenChar {
 			if !strings.ContainsRune(string(a.points), r) {
 				a.points = append(a.points, r)
 			}
-		} else if c := r - 0xE0000; c >= 0x20 && c <= 0x7E && len(a.ascii) < maxDecodedBytes {
+		} else if c := r - 0xE0000; c >= 0x20 && c <= 0x7E {
+			// All of it is kept for the secret scan that runs before the
+			// preview is cut; MaxFileBytes bounds it.
 			a.ascii = append(a.ascii, byte(c))
 		}
 	}
@@ -462,11 +461,16 @@ type markdownBlocks struct {
 	// length and base the content column of the list item that holds it.
 	fence       byte
 	width, base int
+	// opened and closed report whether the last line read opened or closed a
+	// fence; info is the info string of the fence opened last.
+	opened, closed bool
+	info           string
 }
 
 // code reads the next line, without its line break, and reports whether it
 // belongs to a code block. first marks the first line of the text.
 func (m *markdownBlocks) code(line string, first bool) bool {
+	m.opened, m.closed = false, false
 	col, rest := indentation(line, 0)
 	if rest == "" {
 		m.fresh = m.fresh || m.fence == 0
@@ -510,7 +514,7 @@ func (m *markdownBlocks) inFence(col int, rest string) bool {
 	}
 	marker, n, tail := commentFence(rest)
 	if marker == m.fence && n >= m.width && col-m.base <= 3 && strings.Trim(tail, " \t") == "" {
-		m.fence, m.fresh = 0, true
+		m.fence, m.fresh, m.closed = 0, true, true
 	}
 	return true
 }
@@ -543,8 +547,9 @@ func (m *markdownBlocks) block(col int, rest string, fresh bool) bool {
 			m.opaque = !fresh && rest[0] == '<'
 			return fresh
 		}
-		if marker, n, _ := commentFence(rest); marker != 0 {
+		if marker, n, info := commentFence(rest); marker != 0 {
 			m.fence, m.width, m.base = marker, n, m.column()
+			m.opened, m.info = true, strings.Trim(info, " \t")
 			return true
 		}
 		content, after, interrupts, item := listMarker(rest, col)

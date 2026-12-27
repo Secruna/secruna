@@ -24,6 +24,7 @@ the currently pinned v1.0.1 does not include it.
 - SCN-603 (rule version 2) is medium for an issue-labelling job that passes the model credential of the agent, such as `ANTHROPIC_API_KEY`, in `env`; before, it counted as another secret and the finding was high or critical. Any other secret still counts.
 - `secruna scan`: the table and the Markdown, HTML and PDF reports name the clients Gemini CLI and Windsurf; before, they printed the ids `gemini-cli` and `windsurf`.
 - `secruna report merge` keeps the publish commands of the inventories (`inventory.publish_tooling`) and the `baseline`, `fixed` and `fingerprints` members of `baselined`; before, they were dropped. The members `comparison` and `lock` are still not merged, and `run.flags` now names them (`merged_dropped_members=…`).
+- `secruna scan`: SCN-108 now also finds a code block marked `!` inside a list item or a block quote, and inline shell behind a code fence that never closes. A command file in a directory named `agents` below `.claude/commands/` is checked as a command; before, it was checked as an agent and its `allowed-tools` and inline shell were not reported.
 - `secruna scan` applies the lists `trusted_hosts`, `trusted_marketplaces`, `readonly_servers` and `trusted_helpers` of the scan configuration to SCN-102, SCN-109, SCN-506 and SCN-508; before, it read them without effect. The lists of a repository's `.secruna/scan.yaml` do not change findings of the user scope; those of `--config` do. `accept_tag_pinning_for` still has no effect.
 - `secruna scan` reports SCN-109 (plugin marketplaces and enabled plugins in repository settings); before, it listed the rule as not assessed for every repository with such settings. A Git or local marketplace source without a full commit SHA is high, so a scan that passed can now exit 1: review the source and pin it, or add it to `trusted_marketplaces`.
 
@@ -33,6 +34,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
 - `secruna scan`: the table and the Markdown, HTML, PDF, JUnit and Code Quality reports also show line and paragraph separators (U+2028, U+2029), the soft hyphen (U+00AD) and every other invisible Unicode format character in a scanned name or value as `\u{…}` text; before, only bidirectional controls, zero-width and tag characters were shown.
 - `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.
 
