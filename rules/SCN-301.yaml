@@ -53,11 +53,18 @@ match:
     kind: settings
     filter: { client: codex }
     each: /doc/approval_policy
+  # requirements.toml lies outside every repository, so a repository unit cannot tell whether one is present: the
+  # binding is then Unknown and the evidence null, never false. The second query brings that about: a client node is
+  # not a file, so its git_tracked is always Unknown, and only the client nodes of a repository have scope project.
   let:
     requirements:
-      unit_has:
-        subject: { kind: client, filter: { name: codex } }
-        where: { path: /requirements_present, equals: true }
+      any_of:
+        - unit_has:
+            subject: { kind: client, filter: { name: codex } }
+            where: { path: /requirements_present, equals: true }
+        - unit_has:
+            subject: { kind: client, filter: { name: codex, scope: project } }
+            where: { path: /git_tracked, equals: true }
   where:
     all_of:
       - { value: "", equals: never }
@@ -77,7 +84,7 @@ report:
     environment: { from: "scan:/environment", upload: true }
     scope: { from: "path:/scope", upload: true }
 tests:
-  - { case: tp-1-project-full-access, kind: true_positive, description: "approval_policy never and sandbox_mode danger-full-access in .codex/config.toml: critical, and no SCN-302 finding" }
+  - { case: tp-1-project-full-access, kind: true_positive, description: "approval_policy never and sandbox_mode danger-full-access in .codex/config.toml: critical, requirements_present null (not visible from a repository), and no SCN-302 finding" }
   - { case: tp-2-user-profile-ci, kind: true_positive, description: "The profile file ~/.codex/ci.config.toml with the combination: high, profile ci, requirements.toml present" }
   - { case: tp-3-default-permissions-ci, kind: true_positive, description: "default_permissions :danger-full-access with approval_policy never on a CI runner: low" }
   - { case: tp-4-container, kind: true_positive, description: "The combination in a container: low" }

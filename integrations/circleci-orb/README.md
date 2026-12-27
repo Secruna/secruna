@@ -4,19 +4,24 @@ Apache-2.0 packaging; scan decisions belong in the binary.
 The Orb Development Kit layout is `src/@orb.yml`, `commands/`, `executors/`,
 `jobs/`, and `scripts/`. No external orbs or libraries are imported.
 
-Prototype tooling (Python 3, POSIX shell and CircleCI CLI release `0.1.31151+591d7b2`;
-`tool.sh` refuses any other `circleci version` output):
+Prototype tooling (Python 3, POSIX shell and CircleCI CLI release `1.23.0`;
+`tool.sh` refuses any `circleci version` output but `circleci 1.23.0 (<commit>)`):
 
 ```sh
 # Supply verified release values via the environment before rendering.
 python3 integrations/circleci-orb/render.py .cache/circleci-orb-src
 sh integrations/circleci-orb/tool.sh pack .cache/circleci-orb-src > .cache/circleci-orb.yml
-# Online validation; this command contacts CircleCI.
+# Online validation; this command contacts CircleCI and needs an API token in CIRCLE_TOKEN.
 sh integrations/circleci-orb/tool.sh validate .cache/circleci-orb.yml
 ```
 
 `tool.sh` compares the version output only and downloads nothing. Install the CLI from its release archive after
-checking the archive's SHA-256; the `ciwrappers` job of `.github/workflows/release.yml` pins it for linux/amd64.
+checking the archive's SHA-256, as the `ciwrappers` job of `.github/workflows/release.yml` does for the linux/amd64
+archive it installs.
+
+`tool.sh` hands `CIRCLE_TOKEN` to `validate` only. It drops every other `CIRCLE*` variable and
+points the CLI at empty configuration directories, so a developer's own CLI settings are not used.
+`test/validate_test.sh` runs render, pack and validate in one step; without a token it exits 2.
 
 Required render variables: `SECRUNA_CI_IMAGE` (the CI repository plus `@sha256:`
 and 64 lowercase hex characters) and `SECRUNA_VERSION` (without a leading `v`).

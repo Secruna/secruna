@@ -351,8 +351,9 @@ func codeowners(root string) (string, *parse.Codeowners) {
 // with trust) over the candidates; the command producer
 // follows tracked scripts under workspace (none when it is ""). A candidate
 // that was not read is unparsed for the kinds of its row other than file, and
-// its file node says parsed false. The harness runs no other producer yet, so
-// a read file of another kind counts as parsed and yields only its file node.
+// its file node says parsed false. A candidate that was read is unparsed for
+// the kinds of its row that no producer reads from it (unproduced), so that a
+// rule over them is not assessed rather than without a finding.
 func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, workspace string, trust parse.TrustEnv) rules.Unit {
 	ru := rules.Unit{ID: ui.ID, Workspace: workspace}
 	type input struct {
@@ -370,6 +371,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 			ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: c.path, Kinds: kinds})
 		} else {
 			fi.Parsed, fi.Settings, fi.Data = true, slices.Contains(c.row.Nodes, parse.KindSettings), c.Content
+			if kinds := unproduced(c.Pattern.Client, c.row.Nodes); len(kinds) > 0 {
+				ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: c.path, Kinds: kinds})
+			}
 		}
 		ui.Files = append(ui.Files, fi)
 		inputs = append(inputs, input{file: fi, kinds: c.row.Nodes})
@@ -437,6 +441,24 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 	add(cmds)
 	add(parse.ModelTrust(ctx, ui, trust))
 	return ru
+}
+
+// unproduced returns the kinds of a discovery row of client that no producer
+// of modelUnit reads from its files: jobs and steps come only with their
+// workflow, pipeline kinds only from the clients with a pipeline parser.
+func unproduced(client string, kinds []string) []string {
+	return slices.DeleteFunc(slices.Clone(kinds), func(k string) bool {
+		switch k {
+		case parse.KindFile, parse.KindSettings, parse.KindPermissionRule, parse.KindHook, parse.KindCommand, parse.KindMCPServer,
+			parse.KindAgentDoc, parse.KindInstructionFile, parse.KindTrustEntry, parse.KindWorkflow:
+			return true
+		case parse.KindJob, parse.KindStep:
+			return slices.Contains(kinds, parse.KindWorkflow)
+		case model.KindCIPipeline, model.KindCIJob, model.KindCIStep:
+			return slices.Contains([]string{discover.ClientAzurePipelines, cibitbucket.Client, cicircleci.Client, cigitlab.Client}, client)
+		}
+		return false
+	})
 }
 
 // readUnder returns a reader of unit-relative files through an os.Root at

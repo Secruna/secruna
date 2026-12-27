@@ -64,6 +64,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan`, rule SCN-505: an MCP server whose launch command is an inline shell, or downloads and runs, decodes and runs or opens a reverse shell, is reported; before, a scan missed it without listing the rule as not assessed, and found only servers that run code from the repository. The message no longer lists the matched patterns, which a scan showed as `null`. The rule version is 2.
+- `secruna guard status` on an enrolled device lists the organisation and team layers when the hook's cache holds the stage of the held bundle; before, it always said that the hook uses the local policy layers only. When the cache holds another stage or none that can be read, it says so and names `secruna sync`.
+- `secruna guard apply` at user scope compiles the policy for the current repository into the cache that the hook reads, so the policy check of `secruna guard doctor` passes right after an apply; before, it failed until the first tool call.
 - `secruna guard explain` redacts a secret whose key and value are separate argument words, such as `Bearer` and a token; before, the text trace showed such a value unless it was recognised on its own. The text trace also names the wrappers of a program, such as `sudo`, cuts a value over 512 characters and a list over 4096 characters and says how much is missing; `--format json` is not cut.
 - `secruna guard explain` shows that an unattended session is denied when Control is unreachable, also for a rule with `on_unreachable: ask_self`; before, it showed `ask_self`, which applies to interactive sessions only.
 - `secruna rules test` reports a case directory that no rule lists under `tests`, and a `<id>.tests` directory without a rule, as a failed case (exit 1); before, it ignored them and could pass.
@@ -147,6 +150,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna guard apply`: the native deny list that it writes for Claude Code and the Cursor CLI also covers the file that a linked `secruna` resolves to, the package directories, the managed settings of every client, the repository policy, and the Cursor and Codex files that can switch the hooks off, also below a moved configuration directory of a client it installs into. Before, only the hook protected them. Run `secruna guard apply` again to get the new entries.
 - `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time.
 - A temporary file that a crash left beside the device record no longer blocks later changes of the record, such as a new key set.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.

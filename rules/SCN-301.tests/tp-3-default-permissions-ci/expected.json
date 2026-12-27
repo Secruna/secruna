@@ -10,6 +10,7 @@
     "evidence": {
       "approval_policy": "never",
       "default_permissions": ":danger-full-access",
+      "requirements_present": null,
       "environment": "ci",
       "severity_modifiers": [
         {
