@@ -26,7 +26,8 @@ const apProcessArg = "secruna-approver-process-helper"
 // TestApprovalHookProcessGolden runs a whole hook process with its real timers, from the payload on
 // standard input to the bytes on standard output, with this client over the fake Control's
 // transport, and compares it with the hook-io examples. Only the display id and the expiry minute
-// are the fake's own. With hold_s 1, an answer that comes after the local deadline of 2 s is heard,
+// are the fake's own, and the unreachable example has the difference that the hook's
+// TestApproverHookIOUnreachableGolden pins. With hold_s 1, an answer that comes after the local deadline of 2 s is heard,
 // and a transport that never returns is ended by the watchdog at hold_s + 5 s (SEC-22).
 func TestApprovalHookProcessGolden(t *testing.T) {
 	self, err := os.Executable()
@@ -42,7 +43,10 @@ func TestApprovalHookProcessGolden(t *testing.T) {
 		{"claude-code-PreToolUse-deny_waiting", "", "90s", "0s", 0},
 		{"claude-code-PreToolUse-deny_approver_denied", "denied", "1s", "1200ms", 2400 * time.Millisecond},
 		{"claude-code-PreToolUse-deny_waiting", "", "1s", "1h", 6 * time.Second}, // a payload that asks; the watchdog answers
+		{"claude-code-PreToolUse-deny_unreachable", "down", "90s", "0s", 0},
 		{"codex-PreToolUse-allow_by_grant", "approved", "90s", "0s", 0},
+		{"codex-PreToolUse-deny_waiting", "", "90s", "0s", 0},
+		{"cursor-preToolUse-allow_by_grant", "approved", "90s", "0s", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "guard", "hook-io", tc.name+".json"))
@@ -60,6 +64,14 @@ func TestApprovalHookProcessGolden(t *testing.T) {
 			if err := json.Unmarshal(raw, &f); err != nil {
 				t.Fatal(err)
 			}
+			if tc.decision == "down" {
+				pinned := strings.Replace(f.Expected.Stdout, "approvers cannot be reached (rule team:payments/push-to-main-needs-lead)",
+					"the approvers are unreachable at the moment (rule user/push-to-main-needs-lead)", 1)
+				if pinned == f.Expected.Stdout {
+					t.Fatal("the pinned difference no longer occurs in the example; compare it byte for byte")
+				}
+				f.Expected.Stdout = pinned
+			}
 			if tc.delay == "1h" {
 				f.Expected.Stdout, f.Expected.ExitCode = "", 2
 				f.Expected.Stderr = "Secruna Guard: BLOCKED — internal error, failing closed. Tell the user to run \"secruna guard doctor\".\n"
@@ -69,7 +81,8 @@ func TestApprovalHookProcessGolden(t *testing.T) {
 			for file, data := range map[string]string{
 				"policy.yaml": "version: 1\nname: process\nmode: enforce\nrules:\n" +
 					"  - {id: push-to-main-needs-lead, when: {kind: shell, class: publish}, " + then + "Push to a protected branch.}\n" +
-					"  - {id: mcp-needs-lead, when: {kind: mcp_call}, " + then + "Calls to this tool need a lead.}\n",
+					"  - {id: mcp-needs-lead, when: {kind: mcp_call}, " + then + "Calls to this tool need a lead.}\n" +
+					"  - {id: ci-needs-lead, when: {kind: file_write, path_glob: [\"**/.github/workflows/**\"], path_not_in: guard}, " + then + "Writing CI definitions needs a lead.}\n",
 			} {
 				if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(home, file)), 0o700), os.WriteFile(filepath.Join(home, file), []byte(data), 0o600)); err != nil {
 					t.Fatal(err)
@@ -79,7 +92,8 @@ func TestApprovalHookProcessGolden(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, self, "-test.run=^TestApprovalHookProcessHelper$", "--", apProcessArg, f.Client, f.Event, home, tc.decision, tc.delay)
 			cmd.Env = append(cmd.Environ(), "TMPDIR="+t.TempDir()) // the helper exits without its clean-up
-			cmd.Stdin = strings.NewReader(strings.ReplaceAll(string(f.Stdin), `"~"`, `"`+filepath.ToSlash(s.root)+`"`))
+			root := filepath.ToSlash(s.root)
+			cmd.Stdin = strings.NewReader(strings.NewReplacer(`"file_path": "~"`, `"file_path": "`+root+`/.github/workflows/ci.yml"`, `"~"`, `"`+root+`"`).Replace(string(f.Stdin)))
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			start := time.Now()
@@ -121,6 +135,7 @@ func TestApprovalHookProcessHelper(t *testing.T) {
 	}
 	f, a := newApprovalControl(t)
 	f.home, f.now, a.Home = args[2], time.Now(), args[2]
+	f.down = args[3] == "down"
 	f.plan = []apPlan{{after: 500 * time.Millisecond, decision: args[3], comment: "Not before the release review."}}
 	cfg := config(t)
 	cfg.Now, cfg.Transport = f.Now, apSlow{f, delay}

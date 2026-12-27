@@ -20,6 +20,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard hook`: an answer that is already written keeps its exit code when the 2-second deadline passes during the maintenance after it; before, an allowed call on a busy machine could be blocked without a message.
+- `secruna guard hook`: a call that the client delivers twice is logged once also when other hooks keep the event log busy for more than half a second; before, it could be decided and logged again.
 - `secruna scan`: a tracked `.env` file that was not read (over the size limit, binary, or not permitted) is not assessed for SCN-706 (`input_unparsed`); before, only a diagnostic named it.
 - `secruna scan`: a local action is read when a workflow that is a symbolic link inside the repository uses it; before, it was left out. A local action that no workflow uses is no longer opened, and neither it nor a `CODEOWNERS` file that GitHub ignores leaves a diagnostic.
 - `secruna scan`: a symbolic link out of the repository that is named like a credential store or `.env` file is listed only when git tracks the link or its git state is unknown.

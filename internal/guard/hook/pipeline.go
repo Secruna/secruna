@@ -116,6 +116,14 @@ func lockBudget(left time.Duration) time.Duration {
 	return left - lockMargin
 }
 
+// logLock is how a record that a later event of the call reads waits for the log's lock: as long as an append does.
+func (in pipelineInputs) logLock() fslock.Options {
+	if in.lockBudget == nil {
+		return fslock.Options{}
+	}
+	return fslock.Options{Budget: in.lockBudget()}
+}
+
 func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
 	now, newID := in.now, in.newID
 	steps := in.timings
@@ -389,7 +397,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if st != nil {
 			return answer{}
 		}
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, in.logLock()) // absent on failure
 		return answer{after: background, gate: gate}
 	}
 	if p.handling == handleEvaluate && st == nil {
@@ -586,7 +594,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			if err == nil && inv.Event == cursor.EventPreToolUse && p.toolUseID != "" {
 				after = func() {
 					_ = gate.write(func(ctx context.Context) error {
-						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), fslock.Options{})
+						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), in.logLock())
 					})
 					background()
 				}
@@ -606,7 +614,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), in.logLock()) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)

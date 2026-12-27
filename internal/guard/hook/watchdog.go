@@ -20,10 +20,11 @@ type output struct {
 	stdout              io.Writer
 	stderr              io.Writer
 	exit                func(code int)
-	exited              atomic.Bool      // set by the one call of exit
-	maintenanceDeadline <-chan time.Time // injected by tests; production uses a six millisecond timer
-	recordDeadline      <-chan time.Time // injected by tests; production uses failureRecordBudget
-	failures            *failures        // what the failure rule may trust; nil fails closed
+	exited              atomic.Bool         // set by the one call of exit
+	written             atomic.Pointer[int] // the exit code of the answer, once all its bytes are out
+	maintenanceDeadline <-chan time.Time    // injected by tests; production uses a six millisecond timer
+	recordDeadline      <-chan time.Time    // injected by tests; production uses failureRecordBudget
+	failures            *failures           // what the failure rule may trust; nil fails closed
 }
 
 // deliver writes the answer and exits with its code, unless an answer was
@@ -76,6 +77,8 @@ func (o *output) deliverLocked(a answer) bool {
 			}
 		}
 	}
+	written := code
+	o.written.Store(&written)
 	if a.timings != nil {
 		a.timings.mark(11)
 	}
@@ -180,15 +183,20 @@ func (o *output) exitOnce(code int) {
 // watchdog enforces the hook's own deadline (SEC-22): when the deadline fires
 // before the main goroutine has answered, it answers with failure kind
 // deadline_exceeded. It runs in its own goroutine. When the main goroutine
-// holds the output mutex at the deadline, its answer is still being written
-// (a client that does not drain the pipe blocks the write): the watchdog then
-// ends the process with the fail-closed code without writing, because exit
-// code 2 blocks on every client and needs no well-formed output (§4 rule 3).
+// holds the output mutex at the deadline, the watchdog ends the process without
+// writing. An answer that is still being written (a client that does not drain
+// the pipe blocks the write) ends with the fail-closed code, because exit
+// code 2 blocks on every client and needs no well-formed output (§4 rule 3). An
+// answer that is out, with only the work after it left, keeps its own code.
 func (o *output) watchdog(deadline <-chan time.Time) {
 	<-deadline
 
 	if !o.mu.TryLock() {
-		o.exitOnce(exitFailClosed)
+		code := exitFailClosed
+		if written := o.written.Load(); written != nil {
+			code = *written
+		}
+		o.exitOnce(code)
 
 		return
 	}

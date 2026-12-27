@@ -91,3 +91,90 @@ func TestPipelineCacheUsesLockBudget(t *testing.T) {
 		t.Error("the wait for the compiled policy did not ask for the budget")
 	}
 }
+
+// TestPipelineReplayRecordWaitsForLog: the record that a second delivery replays waits for the log's lock for the
+// budget of the pipeline too. With a fixed budget it was dropped on a busy log, and the second delivery of one call
+// was evaluated and logged again.
+func TestPipelineReplayRecordWaitsForLog(t *testing.T) {
+	t.Parallel()
+
+	home := permissiveHome(t)
+	// Another hook takes the lock as soon as this one has logged its record, and keeps it until this one asks how
+	// long it may wait.
+	var other *fslock.Lock
+	contended := false
+	release := func() {
+		if other != nil {
+			if err := other.Release(); err != nil {
+				t.Error(err)
+			}
+			other = nil
+		}
+	}
+	in := pipelineInputs{env: testNowEnv(""), version: "0.0.0-test", newID: eventlog.NewEventID}
+	in.lockBudget = func() time.Duration { release(); return LocalDeadline }
+	in.now = func() time.Time {
+		if !contended && len(pipelineRecords(t, home)) > 0 {
+			if lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{Budget: 1}); err == nil {
+				other, contended = lock, true
+			}
+		}
+		return realNow()
+	}
+	inv, payload := Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, fmt.Sprintf(envOutboundPayload, 1)
+	first := runPipeline(t.Context(), inv, strings.NewReader(payload), in)
+	release()
+	if !contended {
+		t.Fatal("the lock was never contended")
+	}
+	second := runPipeline(t.Context(), inv, strings.NewReader(payload), in)
+
+	if first.stdout != second.stdout || first.stderr != second.stderr || first.code != second.code {
+		t.Errorf("answers differ: (%q, %q, %d), (%q, %q, %d)", first.stdout, first.stderr, first.code, second.stdout, second.stderr, second.code)
+	}
+	if recs := pipelineRecords(t, home); len(recs) != 1 {
+		t.Errorf("%d records for two deliveries, want 1", len(recs))
+	}
+}
+
+// TestPipelineLaterRecordsUseLockBudget: the record that keeps a repeated post-execution event out of the log, and the
+// one that links Cursor's post-execution event to its decision, ask for the budget of the pipeline after the append.
+func TestPipelineLaterRecordsUseLockBudget(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ client, event, payload string }{
+		{"claude-code", "PostToolUse", `{"session_id":"acme","cwd":"/tmp","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":""},"tool_use_id":"call-1"}`},
+		{"cursor", "preToolUse", `{"conversation_id":"acme","generation_id":"gen-1","cursor_version":"3.21.18","workspace_roots":["/tmp"],"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"git status","working_directory":"/tmp"},"tool_use_id":"call-1","cwd":"/tmp"}`},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			t.Parallel()
+
+			home, asked := permissiveHome(t), 0
+			// Another hook does the maintenance, whose own appends ask for the budget too.
+			if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "state", "maintenance.lock"), fslock.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Release() }()
+
+			in := pipelineInputs{env: testNowEnv(""), version: "0.0.0-test", now: realNow, newID: eventlog.NewEventID}
+			in.lockBudget = func() time.Duration {
+				if len(pipelineRecords(t, home)) > 0 {
+					asked++
+				}
+				return time.Second
+			}
+			out := runPipeline(t.Context(), Invocation{Client: tc.client, Event: tc.event, Home: home}, strings.NewReader(tc.payload), in)
+			if out.after != nil {
+				out.after()
+			}
+
+			if recs := pipelineRecords(t, home); len(recs) != 1 || asked != 1 {
+				t.Errorf("%d records, budget asked %d times after the append; want 1 and 1", len(recs), asked)
+			}
+		})
+	}
+}
