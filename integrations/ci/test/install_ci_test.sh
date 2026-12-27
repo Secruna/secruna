@@ -48,6 +48,8 @@ for case in ['good','mismatch','parent','absolute']:
     open(release+'/checksums.txt','w').writelines(lines)
     open(release+'/checksums.txt.sigstore.json','w').write('fixture bundle')
 PY
+# The bytes of the binary in every fixture archive: an installed binary must equal them.
+printf '#!/bin/sh\necho fixture\n' >"$work/binary"
 # Controlled verifier substitute for transport tests, never a production verification bypass.
 printf '#!/bin/sh\nexit 0\n' >"$work/cosign"
 chmod +x "$work/cosign"
@@ -165,6 +167,7 @@ for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT
    [[ $status == 0 ]] || { cat "$work/output"; exit 1; }
    exe=secruna; [[ $platform != MINGW* ]] || exe=secruna.exe
    [[ -x $target/$exe && -x $target/secruna-pr-base && ! -e $target/NOTICE ]]
+   cmp "$work/binary" "$target/$exe"
    cmp integrations/ci/secruna-pr-base "$target/secruna-pr-base"
   else
    [[ $status != 0 && ! -e $target && ! -e $work/escape ]]
@@ -197,6 +200,7 @@ run Linux:x86_64 good "$good" "$on"
 cd "$root"
 [[ $status == 0 && -x $work/checkout/.secruna/bin/secruna && -x $work/checkout/.secruna/bin/secruna-pr-base ]] ||
  fail 'default directory'
+cmp "$work/binary" "$work/checkout/.secruna/bin/secruna"
 printf 'ok default directory\n'
 
 for spec in 'FreeBSD:x86_64 unsupported OS' 'Linux:riscv64 unsupported architecture' 'Linux:i686 unsupported architecture'; do
@@ -251,6 +255,7 @@ chmod +x "$work/winroot/System32/tar.exe" "$work/no-unzip/cygpath"
 wintar=(SYSTEMROOT="$work/winroot" PATH="$work/no-unzip")
 run MINGW64_NT:AMD64 good "$good" "$on" SECRUNA_INSTALL_DIR="$work/wintar" "${wintar[@]}"
 [[ $status == 0 && -x $work/wintar/secruna.exe && -x $work/wintar/secruna-pr-base ]] || fail 'tar.exe'
+cmp "$work/binary" "$work/wintar/secruna.exe"
 printf 'ok tar.exe\n'
 run MINGW64_NT:AMD64 parent "$work/parent/install-ci.sh" "$on" SECRUNA_INSTALL_DIR="$work/wintar-parent" "${wintar[@]}"
 refused 'tar.exe parent' 'unsafe path' "$work/wintar-parent"
@@ -315,6 +320,7 @@ for fault in fail signal; do
   # The recovery is to run the installer again.
   run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
   [[ $status == 0 && -x $target/secruna && -x $target/secruna-pr-base ]] || fail "$fault $before: rerun"
+  cmp "$work/binary" "$target/secruna"
   printf 'ok move %s, previous files %s\n' "$fault" "$before"
  done
 done
@@ -327,7 +333,7 @@ printf 'old helper\n' >"$target/secruna-pr-base"
 run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
 [[ $status == 0 ]] || fail 'replace'
 cmp integrations/ci/secruna-pr-base "$target/secruna-pr-base"
-grep -q fixture "$target/secruna"
+cmp "$work/binary" "$target/secruna"
 [[ $(find "$target" -mindepth 1 | wc -l) -eq 2 ]] || fail 'replace: files left behind'
 printf 'ok replace\n'
 for kind in link directory; do
