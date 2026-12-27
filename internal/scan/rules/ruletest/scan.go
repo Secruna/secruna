@@ -699,9 +699,9 @@ func ScanMaterialised(ctx context.Context, c Case, work string) ([]engine.Final,
 	if err != nil {
 		return nil, nil, err
 	}
-	// As Verify: only the records the case expects; any other is an error.
-	if len(na) > 0 && checkNotAssessed(na, cfg.ExpectedNotAssessed) != nil {
-		return nil, nil, fmt.Errorf("not assessed: %s", strings.Join(na, "; "))
+	// As Verify: exactly the records the case expects.
+	if err := checkNotAssessed(na, cfg.ExpectedNotAssessed); err != nil {
+		return nil, nil, err
 	}
 	var nodes []model.Node
 	for _, u := range units {

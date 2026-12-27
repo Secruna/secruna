@@ -122,12 +122,18 @@ func TestVerifyNotAssessed(t *testing.T) {
 	} {
 		t.Run(tc.test.Case, func(t *testing.T) {
 			t.Parallel()
-			_, err := Verify(t.Context(), set, NewCase("testdata", r, tc.test), t.TempDir())
-			switch {
-			case tc.want == "" && err != nil:
-				t.Errorf("Verify = %v, want nil", err)
-			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Errorf("Verify = %v, want an error naming %q", err, tc.want)
+			c, work := NewCase("testdata", r, tc.test), t.TempDir()
+			_, verr := Verify(t.Context(), set, c, work)
+			// Verify left the tree in work; the second scan must judge the
+			// records the same way.
+			_, _, serr := ScanMaterialised(t.Context(), c, work)
+			for name, err := range map[string]error{"Verify": verr, "ScanMaterialised": serr} {
+				switch {
+				case tc.want == "" && err != nil:
+					t.Errorf("%s = %v, want nil", name, err)
+				case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+					t.Errorf("%s = %v, want an error naming %q", name, err, tc.want)
+				}
 			}
 		})
 	}
