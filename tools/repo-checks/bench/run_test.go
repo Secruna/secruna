@@ -43,7 +43,23 @@ func runScript(t *testing.T, args ...string) (root, calls, output string, code i
 // toolchain, which fails every call that contains fail (none when it is
 // empty), and returns the tree, the logged go calls, the output and the exit
 // code.
+//
+// The tests run in parallel, and a sibling test that forks while this one
+// still holds tools/go open for writing hands that descriptor to its child
+// until the child calls exec. Linux then refuses to run tools/go with
+// "Text file busy" (golang/go#22315). That says nothing about run.sh, so
+// such a run is repeated in a new work tree.
 func runScriptFailing(t *testing.T, fail string, args ...string) (root, calls, output string, code int) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		root, calls, output, code = runScriptOnce(t, fail, args...)
+		if !strings.Contains(output, "Text file busy") || attempt == 5 {
+			return root, calls, output, code
+		}
+	}
+}
+
+func runScriptOnce(t *testing.T, fail string, args ...string) (root, calls, output string, code int) {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
