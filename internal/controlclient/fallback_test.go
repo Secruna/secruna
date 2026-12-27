@@ -361,3 +361,103 @@ func TestReportRuntimeFailureKeepsOtherError(t *testing.T) {
 		t.Fatalf("last_error without another error = %v, %v; want runtime_failure", none.Policy.LastError, err)
 	}
 }
+
+// TestSyncAfterRuntimeRejection: while Control still offers the version that failed at runtime, every sync keeps the
+// previous bundle and the rejection as last_error, but it is not a failed sync: Control answered and nothing is new.
+// A document that fails verification in the same run is still an error.
+func TestSyncAfterRuntimeRejection(t *testing.T) {
+	h, control, held, accepted := fallbackHome(t)
+	if reverted, err := threeFailures(t, h, h.fallback(), accepted); err != nil || !reverted {
+		t.Fatalf("revert: %v, %v", reverted, err)
+	}
+	success := h.state().LastSuccessAt
+	h.logs = nil
+	for i := 3; i <= 5; i++ {
+		if err := h.sync("manual", accepted.Add(time.Duration(i)*time.Hour), serveBoth(notModified(), ok200(control.bundle))); err != nil {
+			t.Fatalf("sync %d with the rejected version still offered: %v", i, err)
+		}
+		st := h.state()
+		if !bytes.Equal(h.file(bundleFile), held) || st.LastSuccessAt != success || st.BundleEtag != "" || !strings.Contains(string(h.file("state/sync.json")), "bundle rejected: "+RejectionRuntimeFailure) {
+			t.Fatalf("sync %d: state %+v; want the previous bundle, the rejection and last_success_at %s", i, st, success)
+		}
+	}
+	if len(h.logs) != 0 {
+		t.Fatalf("events = %+v; want none: the rejection was logged at the revert", h.logs)
+	}
+	forged := sealWith(t, kidStranger, bundle.MembershipPayloadType, payloadOf[bundle.Membership](t, control.membership))
+	if err := h.sync("manual", accepted.Add(6*time.Hour), serveBoth(ok200(forged), ok200(control.bundle))); !errors.Is(err, ErrRejected) {
+		t.Fatalf("sync with a forged membership = %v; want ErrRejected", err)
+	}
+}
+
+// TestFallbackInterrupted: a revert that stops after any of its steps leaves a state that the next evaluation or the
+// next sync completes. The version that failed is never accepted again once the previous bundle is in place, and the
+// rejection is logged.
+func TestFallbackInterrupted(t *testing.T) {
+	recovered := func(t *testing.T, h *syncHome, held []byte, previousHash string) {
+		t.Helper()
+		f, err := readFailures(t.Context(), h.home)
+		if err != nil || f.RejectedBundleVersion != 12 || f.Count != 0 || f.BundleReceivedAt != "" {
+			t.Fatalf("runtime failures = %+v, %v; want version 12 rejected and nothing pending", f, err)
+		}
+		if st := h.state(); st.PolicyHash != previousHash || st.BundleEtag != "" || !bytes.Equal(h.file(bundleFile), held) || len(h.file(previousBundleFile)) != 0 {
+			t.Fatalf("state = %+v; want the previous bundle in force with hash %s", st, previousHash)
+		}
+		if len(h.logs) != 1 || h.logs[0].Rejection != RejectionRuntimeFailure || h.logs[0].Version != 12 {
+			t.Fatalf("events = %+v; want one runtime_failure for version 12", h.logs)
+		}
+	}
+	for _, by := range []string{"evaluation", "sync"} {
+		for _, step := range []string{"marked", "bundle replaced", "state written"} {
+			t.Run(step+", then "+by, func(t *testing.T) {
+				// The hash of the previous policy, from a revert that is not interrupted.
+				h, _, held, accepted := fallbackHome(t)
+				if reverted, err := threeFailures(t, h, h.fallback(), accepted); err != nil || !reverted {
+					t.Fatalf("revert: %v, %v", reverted, err)
+				}
+				previousHash := h.state().PolicyHash
+
+				h, control, _, accepted := fallbackHome(t)
+				hash := h.state().PolicyHash
+				h.logs, h.now = nil, accepted.Add(2*time.Hour)
+				f, err := readFailures(t.Context(), h.home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.PolicyHash, f.Count, f.RejectedBundleVersion = hash, fallbackThreshold, 12
+				if err = writeFailures(t.Context(), h.home, f); err != nil {
+					t.Fatal(err)
+				}
+				if step != "marked" {
+					if err = os.Rename(filepath.Join(h.home, previousBundleFile), filepath.Join(h.home, bundleFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if step == "state written" {
+					// The log is the step after the state: its failure stops the revert there.
+					cfg := h.fallback()
+					cfg.Log = func(context.Context, func(event.Envelope) (event.Record, error)) error {
+						return errors.New("log unavailable")
+					}
+					if _, err = RecordEvaluation(t.Context(), cfg, hash, FailureEvaluatorPanic); err == nil {
+						t.Fatal("a rejection that was not logged is reported as done")
+					}
+				}
+				if by == "sync" {
+					if err = h.sync("manual", h.now, serveBoth(notModified(), ok200(control.bundle))); err != nil {
+						t.Fatalf("Sync: %v", err)
+					}
+					if step == "marked" { // nothing was replaced: the held version stays until it fails again
+						if refused, e := runtimeRejected(t.Context(), h.home, 12); e != nil || refused || !bytes.Equal(h.file(bundleFile), control.bundle) {
+							t.Fatalf("refused = %v, %v; want version 12 still in force", refused, e)
+						}
+						return
+					}
+				} else if reverted, e := RecordEvaluation(t.Context(), h.fallback(), hash, FailureEvaluatorPanic); e != nil || !reverted {
+					t.Fatalf("next failure: reverted = %v, %v", reverted, e)
+				}
+				recovered(t, h, held, previousHash)
+			})
+		}
+	}
+}

@@ -34,7 +34,8 @@ type FallbackConfig struct {
 	Compile func(context.Context, Held) (string, error)
 }
 
-// runtimeFailures is state/runtime-failures.json.
+// runtimeFailures is state/runtime-failures.json. A rejected version together with a reception time marks a revert
+// that has not finished: sync clears the version when it accepts a bundle, and a finished revert clears the time.
 type runtimeFailures struct {
 	PolicyHash            string `json:"policy_hash"`
 	Count                 int    `json:"count"`
@@ -50,9 +51,14 @@ type runtimeFailures struct {
 // less than 24 hours ago and a previous verified bundle exists, the previous bundle replaces the held one, the
 // effective policy is recompiled, the rejected version is recorded and guard.bundle.rejected is logged with
 // runtime_failure; RecordEvaluation then returns true. Otherwise the failure rule of guard-runtime §9 applies.
+// It first completes a revert that was interrupted and then returns true too, without counting this outcome, which
+// belongs to the rejected bundle.
 func RecordEvaluation(ctx context.Context, cfg FallbackConfig, policyHash, failure string) (bool, error) {
 	if cfg.Home == "" || cfg.Now == nil || cfg.Log == nil || cfg.Compile == nil {
 		return false, errors.New("controlclient: invalid fallback configuration")
+	}
+	if resumed, err := resumeRevert(ctx, cfg); err != nil || resumed {
+		return resumed, err
 	}
 	f, err := readFailures(ctx, cfg.Home)
 	if err != nil {
@@ -78,13 +84,14 @@ func RecordEvaluation(ctx context.Context, cfg FallbackConfig, policyHash, failu
 	if f.Count >= fallbackThreshold {
 		reverted, revertErr = revert(ctx, cfg, &f)
 	}
-	// The count is kept also when the revert failed: the held bundle and its state are unchanged then.
+	// The count is kept also when the revert failed before it replaced the held bundle, which is unchanged then.
 	return reverted, errors.Join(revertErr, writeFailures(ctx, cfg.Home, f))
 }
 
 // revert switches the device to the previous verified bundle when the rule allows it. The previous bundle is
 // verified against the pinned key set and compiled before anything is replaced: when it fails, the held bundle,
-// its state and the previous-bundle file stay as they are.
+// its state and the previous-bundle file stay as they are. The rejection is written first and the previous bundle is
+// then renamed over the held one, so that a crash at any step leaves a state that resumeRevert completes.
 func revert(ctx context.Context, cfg FallbackConfig, f *runtimeFailures) (bool, error) {
 	held, err := ReadHeld(ctx, cfg.Home)
 	if err != nil || held.Bundle == nil {
@@ -95,49 +102,80 @@ func revert(ctx context.Context, cfg FallbackConfig, f *runtimeFailures) (bool, 
 	if err != nil || cfg.Now().Sub(received) >= fallbackWindow {
 		return false, nil
 	}
-	previous, err := readFile(ctx, cfg.Home, previousBundleFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
 	rejected := held.Bundle.BundleVersion
 	now, err := readHeld(ctx, cfg.Home, previousBundleFile)
-	if err != nil || now.Bundle == nil || now.Bundle.BundleVersion >= rejected {
+	if err != nil {
+		return false, errors.New("controlclient: previous bundle not verified")
+	}
+	if now.Bundle == nil { // no previous bundle
+		return false, nil
+	}
+	if now.Bundle.BundleVersion >= rejected {
 		return false, errors.New("controlclient: previous bundle not verified")
 	}
 	hash, err := cfg.Compile(ctx, now)
 	if err != nil {
 		return false, errors.New("controlclient: previous bundle does not compile")
 	}
-	if err = writeFile(ctx, cfg.Home, bundleFile, previous); err != nil {
+	f.RejectedBundleVersion = rejected
+	if err = writeFailures(ctx, cfg.Home, *f); err == nil {
+		err = renameFile(cfg.Home, previousBundleFile, bundleFile)
+	}
+	if err != nil {
+		f.RejectedBundleVersion = 0
 		return false, err
 	}
-	// The previous bundle is now the held one; it is not a fallback for itself.
-	if err = removeFile(cfg.Home, previousBundleFile); err != nil {
-		return false, err
-	}
-	f.PolicyHash, f.Count, f.RejectedBundleVersion, f.BundleReceivedAt = hash, 0, rejected, ""
+	return true, finishRevert(ctx, cfg, f, hash)
+}
+
+// finishRevert records the policy hash of the previous bundle, which is now the held one, logs the rejection and
+// then clears the mark of the unfinished revert. A repeated call logs the rejection again, never loses it.
+func finishRevert(ctx context.Context, cfg FallbackConfig, f *runtimeFailures, hash string) error {
 	state, err := readState(ctx, cfg.Home, "state/sync.json", true)
 	if err != nil {
-		return false, err
+		return err
 	}
 	for k, v := range map[string]any{"policy_hash": hash, "bundle_etag": "", "last_error": "bundle rejected: " + RejectionRuntimeFailure} {
 		if state[k], err = json.Marshal(v); err != nil {
-			return false, err
+			return err
 		}
 	}
 	data, err := json.Marshal(state)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = writeFile(ctx, cfg.Home, "state/sync.json", data); err != nil {
+		return err
+	}
+	if err = cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
+		return event.NewBundleRejected(env, RejectionRuntimeFailure, int(f.RejectedBundleVersion))
+	}); err != nil {
+		return err
+	}
+	f.PolicyHash, f.Count, f.BundleReceivedAt = hash, 0, ""
+	return writeFailures(ctx, cfg.Home, *f)
+}
+
+// resumeRevert completes a revert that was interrupted, and reports whether it did. When the held bundle was not
+// replaced yet, only the mark is cleared: the version is still in force and its next failure reverts it.
+func resumeRevert(ctx context.Context, cfg FallbackConfig) (bool, error) {
+	f, err := readFailures(ctx, cfg.Home)
+	if err != nil || f.RejectedBundleVersion == 0 || f.BundleReceivedAt == "" {
 		return false, err
 	}
-	return true, cfg.Log(ctx, func(env event.Envelope) (event.Record, error) {
-		return event.NewBundleRejected(env, RejectionRuntimeFailure, int(rejected))
-	})
+	held, err := ReadHeld(ctx, cfg.Home)
+	if err != nil || held.Bundle == nil {
+		return false, err
+	}
+	if held.Bundle.BundleVersion >= f.RejectedBundleVersion {
+		f.RejectedBundleVersion = 0
+		return false, writeFailures(ctx, cfg.Home, f)
+	}
+	hash, err := cfg.Compile(ctx, held)
+	if err != nil {
+		return false, errors.New("controlclient: previous bundle does not compile")
+	}
+	return true, finishRevert(ctx, cfg, &f, hash)
 }
 
 // keepPrevious copies the held bundle to the previous-bundle file before a higher version replaces it.
@@ -208,14 +246,14 @@ func writeFailures(ctx context.Context, home string, f runtimeFailures) error {
 	return writeFile(ctx, home, runtimeFailuresFile, data)
 }
 
-func removeFile(home, name string) error {
+func renameFile(home, from, to string) error {
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return errors.New("controlclient: state root unavailable")
 	}
 	defer func() { _ = root.Close() }()
-	if err = root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.New("controlclient: state removal failed")
+	if err = root.Rename(from, to); err != nil {
+		return errors.New("controlclient: state replacement failed")
 	}
 	return nil
 }

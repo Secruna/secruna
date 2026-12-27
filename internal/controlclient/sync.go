@@ -38,6 +38,9 @@ var ErrSyncBusy = errors.New("controlclient: another sync is running")
 // ErrRejected means a fetched membership or bundle failed verification; the held documents stay in force.
 var ErrRejected = errors.New("controlclient: a fetched document was rejected")
 
+// errRuntimeRejected means that the only document refused was a bundle version that failed here at runtime.
+var errRuntimeRejected = errors.New("controlclient: the bundle version failed at runtime")
+
 const (
 	membershipFile = "control/membership.dsse.json"
 	bundleFile     = "control/bundle.dsse.json"
@@ -150,6 +153,13 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	run, cancel := context.WithTimeout(ctx, cmp.Or(cfg.Deadline, DefaultSyncDeadline))
 	defer cancel()
 
+	// An interrupted runtime fallback is completed before its state is read. A failure does not stop the fetch, which
+	// can bring a newer bundle or replace a held document that is no longer verified.
+	_, resumeErr := resumeRevert(ctx, FallbackConfig{Home: cfg.Home, Now: cfg.Now, Log: cfg.Log, Compile: cfg.Compile})
+	if errors.Is(resumeErr, errHeldUnverified) {
+		resumeErr = nil
+	}
+	defer func() { err = errors.Join(err, resumeErr) }()
 	st, err := loadSync(ctx, cfg.Home)
 	if err != nil {
 		return err
@@ -162,6 +172,12 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 		st.LastError = ptr("log.fsync")
 	}
 	fetchErr := fetchAll(run, cfg, client, device, &st, now)
+	// Control still offers the version that failed here at runtime. That was logged at the revert and is reported in
+	// the device state; it is not a failure of this run.
+	stillOffered := errors.Is(fetchErr, errRuntimeRejected)
+	if stillOffered {
+		fetchErr = nil
+	}
 	var sendErr error
 	if fetchErr == nil || errors.Is(fetchErr, ErrRejected) {
 		// Steps 6 and 7: the event upload, then the device-state report.
@@ -187,6 +203,8 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 				return event.NewError(env, schema.EventError{Code: failure.code})
 			})
 		}
+	case fetchErr == nil && stillOffered:
+		st.Backoff = backoff{} // last_error keeps the rejection and last_success_at its time, as for ErrRejected
 	case fetchErr == nil:
 		st.Backoff, st.LastError = backoff{}, nil
 		st.LastSuccessAt = now.Format(syncStamp)
@@ -366,10 +384,11 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			}
 			// A version that failed at runtime on this device is not accepted again (policy-language C.5 rule 9).
 			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused {
-				st.LastError, rejected = ptr("bundle rejected: "+RejectionRuntimeFailure), ErrRejected
+				st.LastError = ptr("bundle rejected: " + RejectionRuntimeFailure)
 				if e != nil {
 					return e
 				}
+				rejected = cmp.Or(rejected, errRuntimeRejected)
 				break
 			}
 			next := held
