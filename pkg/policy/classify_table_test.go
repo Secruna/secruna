@@ -116,7 +116,7 @@ func TestClassifyTableAppliesPermittedDowngrades(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		tested, err := effectiveTable(e)
+		tested, err := e.ClassifyTable()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

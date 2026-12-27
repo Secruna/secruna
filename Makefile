@@ -616,10 +616,10 @@ deps: repo-checks ## SEC-128: lock drift, no install scripts, 7-day cooling-off 
 	@echo "== deps: cooling-off period (the label vulnerability-fix waives it)"
 	@mkdir -p .cache
 	@base=$${DEPS_BASE:-main}; \
-	git show "$$base:go.mod" >.cache/deps-base.go.mod || exit 2; \
+	git show --end-of-options "$$base:go.mod" >.cache/deps-base.go.mod || exit 2; \
 	"$(CHECKS)" deps cooling-off -base .cache/deps-base.go.mod -head go.mod \
 		-labels "$${DEPS_LABELS:-}" || exit $$?; \
-	git show "$$base:$(AZURE)/pnpm-lock.yaml" >.cache/deps-base.pnpm-lock.yaml || exit 2; \
+	git show --end-of-options "$$base:$(AZURE)/pnpm-lock.yaml" >.cache/deps-base.pnpm-lock.yaml || exit 2; \
 	"$(CHECKS)" deps cooling-off -kind pnpm -base .cache/deps-base.pnpm-lock.yaml \
 		-head $(AZURE)/pnpm-lock.yaml -labels "$${DEPS_LABELS:-}"
 

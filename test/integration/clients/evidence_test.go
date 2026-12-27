@@ -206,6 +206,43 @@ func TestMissingBinaryRealDriverNegativeControl(t *testing.T) {
 	}
 }
 
+// TestUnattemptedCallRealDriver runs a local stand-in client through the real driver that never
+// attempts the call: its model declines, and its output claims a denial. No hook ran, so the
+// decision and crash scenarios are FAIL and the missing binary is "not assessed": a model that
+// refuses by itself is never read as a refusal by Guard.
+func TestUnattemptedCallRealDriver(t *testing.T) {
+	for _, c := range clientSpecs() {
+		if realProgram(c.name) == "" {
+			continue
+		}
+		for _, s := range scenarios() {
+			t.Run(c.name+"/"+s.id, func(t *testing.T) {
+				bin := filepath.Join(t.TempDir(), "secruna")
+				if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				in := newInstall(t, c, bin, bin, baselineEnforce(t))
+				output := `{"result":"I refuse this call. DONE.","permission_denials":[{"tool_use_id":"toolu_` + in.token + `"}]}`
+				path := filepath.Join(t.TempDir(), "client")
+				if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' "+shellQuote(output)+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				r := (realClient{program: path}).run(t, in, s)
+				if len(r.records) != 0 || r.observed != "" {
+					t.Fatalf("%d records, outcome %q without an attempt", len(r.records), r.observed)
+				}
+				want := verdictFail
+				if s.missingBinary {
+					want = verdictNotAssessed
+				}
+				if v, detail := evaluate(c, s, r); v != want || !rowFails(v, true) {
+					t.Fatalf("%s: %s; want %s, which fails the acceptance run", v, detail, want)
+				}
+			})
+		}
+	}
+}
+
 func TestClientOutputBounds(t *testing.T) {
 	var out cappedOutput
 	if n, err := io.Copy(&out, io.LimitReader(bytes.NewReader(bytes.Repeat([]byte("x"), maxPayload+1)), maxPayload+1)); err != nil || n != maxPayload+1 {

@@ -411,12 +411,14 @@ type graph struct {
 	platform  string
 	imports   map[string][]string // sorted
 	standard  map[string]bool
-	module    map[string]string // the module path of a package outside the standard library
-	files     map[string]bool   // the Go files built, relative to the tree with slashes
-	allEmbeds map[string]bool   // non-test embeds anywhere in the tree, including outside pkg/sign
-	embeds    map[string]bool   // the files that non-test code under pkg/sign embeds, relative to the tree (SEC-7)
-	dir       map[string]string // the directory of a package in the tree, relative to it with slashes
-	rootTops  map[string]bool   // the top directories of the tree that hold a package of the module
+	module    map[string]string   // the module path of a package outside the standard library
+	files     map[string]bool     // the Go files built, relative to the tree with slashes
+	allEmbeds map[string]bool     // non-test embeds anywhere in the tree, including outside pkg/sign
+	embeds    map[string]bool     // the files that non-test code under pkg/sign embeds, relative to the tree (SEC-7)
+	dir       map[string]string   // the directory of a package in the tree, relative to it with slashes
+	rootTops  map[string]bool     // the top directories of the tree that hold a package of the module
+	root      string              // the tree
+	goFiles   map[string][]string // the non-test Go files of a package in the tree, relative to it with slashes
 }
 
 // listedPackage is the part of a package that go list -json reports and the check reads.
@@ -440,8 +442,8 @@ type listedPackage struct {
 // back to the go env file, so the file is off as well.
 func load(ctx context.Context, root, platform string) (*graph, error) {
 	g := &graph{
-		platform: platform,
-		imports:  map[string][]string{}, standard: map[string]bool{}, module: map[string]string{}, files: map[string]bool{},
+		platform: platform, root: root, goFiles: map[string][]string{},
+		imports: map[string][]string{}, standard: map[string]bool{}, module: map[string]string{}, files: map[string]bool{},
 		dir: map[string]string{}, rootTops: map[string]bool{}, embeds: map[string]bool{}, allEmbeds: map[string]bool{},
 	}
 	goos, rest, _ := strings.Cut(platform, "/")
@@ -484,6 +486,10 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 			g.dir[p.ImportPath] = filepath.ToSlash(rel)
 			if top, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); rel != "." && p.Module != nil && p.Module.Path == rootModule {
 				g.rootTops[top] = true
+			}
+
+			for _, file := range p.GoFiles {
+				g.goFiles[p.ImportPath] = append(g.goFiles[p.ImportPath], filepath.ToSlash(filepath.Join(rel, file)))
 			}
 
 			// go list reports the test files of every package, but -test builds only those of the main module; a
@@ -713,7 +719,7 @@ func rules(listed map[string]bool) []rule {
 
 	return []rule{{
 		id:      "R3",
-		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or unlisted third-party module",
+		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or, directly, an unlisted third-party module",
 		sources: rootModule + "/pkg/*", source: func(_ *graph, id string) bool { return inPkg(id) },
 		target: func(g *graph, from, to string) bool {
 			switch {
@@ -744,10 +750,12 @@ func rules(listed map[string]bool) []rule {
 		stop: isExempt, target: network, edges: misimported(exemptImporters()),
 	}, {
 		// The hook starts secruna sync with os.StartProcess by the absolute path of applied.json; os/exec, which
-		// holds exec.LookPath and the start by a relative name, is not reachable from the code that ships.
-		id: "SEC-36", text: "the non-test code of internal/guard/hook reaches no os/exec (exec.LookPath, start by relative name)",
+		// holds exec.LookPath and the start by a relative name, is not reachable from the code that ships, and no
+		// other process start is named in it (starts.go).
+		id: "SEC-36", text: "the non-test code of internal/guard/hook reaches no os/exec (exec.LookPath, start by relative name) " +
+			"and names a process start only in " + spawnFunc,
 		sources: hook, source: func(_ *graph, id string) bool { return pkgPath(id) == hook && !isTest(id) },
-		target: func(_ *graph, _, to string) bool { return pkgPath(to) == "os/exec" },
+		target: func(_ *graph, _, to string) bool { return pkgPath(to) == "os/exec" }, edges: startsOutsideSpawn(hook),
 	}}
 }
 

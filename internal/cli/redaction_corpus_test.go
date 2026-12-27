@@ -121,7 +121,12 @@ func plantedSecrets(t *testing.T, fixture string, positions []redactionPosition)
 				t.Fatalf("%s: unknown template %s", pos.file, m[1])
 			}
 
-			v, err := ruletest.Synthetic(tpls[i].Name, filepath.ToSlash(path), pos.n)
+			seed, err := fixtureSeed(filepath.Dir(path), filepath.Base(path))
+			if err != nil {
+				t.Fatalf("%s: %v", pos.file, err)
+			}
+
+			v, err := ruletest.Synthetic(tpls[i].Name, seed, pos.n)
 			if err != nil {
 				t.Fatalf("%s: expand %s: %v", pos.file, tpls[i].Name, err)
 			}

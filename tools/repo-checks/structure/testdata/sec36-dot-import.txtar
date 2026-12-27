@@ -1,0 +1,3 @@
+SEC-36: a dot import of os hides the process starts of the hook.
+-- internal/guard/hook/run.go --
+package hook; import . "os"; var _ = Getpid

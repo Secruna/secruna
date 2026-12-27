@@ -29,9 +29,10 @@ classify_scope:
   writable: ["~/scratch", "~/src/briefs", "~/src/app/apps/client/out/release"]
   read_only: ["~/src/app", "~/Library/Application Support/Acme"]
 
-# The project scripts an unattended run may start (rule U-R3 of the earlier classifier).
+# The project scripts an unattended run may start (rule U-R3 of the earlier classifier). The names
+# are sub-commands: args_match would accept them anywhere in the line, as in "pnpm create dist".
 classify:
-  - { program: pnpm, args_match: ["e2e", "dist", "dist:verify"], class: local }
+  - { program: pnpm, subcommand: ["e2e", "dist", "dist:verify"], class: local }
 
 unattended:
   rules:

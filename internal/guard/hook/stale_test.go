@@ -112,7 +112,7 @@ func staleHarness(t *testing.T, home string, now *time.Time) func(command string
 		clock := func() time.Time { return *now }
 		in := pipelineInputs{env: env, version: "0.0.0-test", now: clock, newID: func() string { return fmt.Sprintf("evt_%026d", calls) }}
 		out := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, strings.NewReader(string(raw)), in)
-		recs := pipelineRecords(t, home)
+		recs := recordsOfType(pipelineRecords(t, home), "guard.decision")
 		if len(recs) == 0 {
 			return staleRun{out: out}
 		}

@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 script=${1:?Usage: feed-ceremony_test.sh ABSOLUTE-CEREMONY-SCRIPT}
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 refuse() {
   local expected=$1; shift
   local output
@@ -28,6 +29,28 @@ ln -s "$PWD/tools" "$stub/link"
 refuse 'key directory inside git' --key-dir "$stub/link/ceremony-keys" --date 2026-12-01
 refuse 'without parent references' --key-dir "$stub/link/../ceremony-keys" --date 2026-12-01 < /dev/null
 [[ ! -e $PWD/ceremony-keys ]] || { echo 'FAIL: key directory created inside git'; exit 1; }
+# These variables name a work tree or a git directory that the path check cannot see.
+for name in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY; do
+  (export "$name=$stub"; refuse "unset $name" --key-dir "$stub/keys" --date 2026-12-01 < /dev/null)
+done
+# Only the signing helper may read the passwords. A copy of the script runs against stand-ins that log
+# their standard input; the last one, gitleaks, ends the run.
+tree=$stub/tree
+mkdir -p "$tree/tools/release" "$tree/secruna/tools" "$tree/secruna/bin"
+cp "$script" "$tree/tools/release/feed-ceremony.sh"
+log='{ echo "[${0##*/}]"; cat; } >> "$STDIN_LOG"'
+printf '#!/bin/sh\n%s\n' "$log" > "$tree/secruna/tools/pins.sh"
+printf '#!/bin/sh\n%s\nexit 1\n' "$log" > "$tree/secruna/bin/gitleaks"
+printf '#!/bin/sh\n%s\ncp "$SIGNER" "$3"\n' "$log" > "$tree/tools/workspace-go"
+printf '#!/bin/sh\nread -r root; read -r feed\n{ echo "[${0##*/}]"; echo "$root"; echo "$feed"; } >> "$STDIN_LOG"\n' > "$stub/signer"
+chmod 700 "$tree/secruna/tools/pins.sh" "$tree/secruna/bin/gitleaks" "$tree/tools/workspace-go" "$stub/signer"
+if printf '%s\n' '{{secret:ceremony:1}}' '{{secret:ceremony:2}}' surplus |
+  STDIN_LOG=$stub/stdin.log SIGNER=$stub/signer "$tree/tools/release/feed-ceremony.sh" --key-dir "$stub/keys" --date 2026-12-01; then
+  echo 'FAIL: the failure of the last stand-in was ignored'; exit 1
+fi
+want=$(printf '%s\n' '[pins.sh]' '[workspace-go]' '[feedsign]' '{{secret:ceremony:1}}' '{{secret:ceremony:2}}' '[gitleaks]')
+got=$(cat "$stub/stdin.log")
+[[ "$got" == "$want" ]] || { printf 'FAIL: a command other than the signing helper read the passwords:\n%s\n' "$got"; exit 1; }
 refuse 'root validity' --dry-run --root-days 1827
 refuse 'root validity' --dry-run --root-days 1826
 # Each maximum must independently pass validation and reach the OpenSSL preflight.
@@ -74,4 +97,4 @@ for key in root feed; do
   fi
 done
 [[ "$(git status --porcelain --untracked-files=all)" == "$before" ]] || { echo 'FAIL: owner tree changed'; exit 1; }
-echo 'PASS: refusals, OpenSSL preflight, both ceremony modes, separate passwords, public-only status, gitleaks, owner tree unchanged'
+echo 'PASS: refusals, passwords read by the signing helper only, OpenSSL preflight, both ceremony modes, separate passwords, public-only status, gitleaks, owner tree unchanged'

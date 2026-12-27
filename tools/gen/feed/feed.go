@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,9 @@ const (
 	envelopeFile = "feed.gen.dsse.json"
 )
 
+// maxPayload bounds the replaced payload; "secruna feed update" accepts no larger feed.
+const maxPayload = 5 << 20
+
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err := generate(ctx, os.Stdout)
@@ -52,6 +56,9 @@ func generate(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := checkReplaced(os.DirFS(outputDir), payload); err != nil {
+		return err
+	}
 	envelope, err := seal(payload)
 	if err != nil {
 		return err
@@ -63,6 +70,56 @@ func generate(ctx context.Context, stdout io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(stdout, "feed: schema validated; test-key signature verified; generated payload and envelope")
+	return nil
+}
+
+// checkReplaced compares payload with the generated payload in dir that it replaces. Changed content needs a
+// higher feed_version, because a device ignores a feed whose version it already has, and an entry is withdrawn,
+// never removed, so that a newer feed explains why a match disappeared. A client advisory may be removed: the
+// format has no withdrawn state for it. Without a readable replaced payload nothing can be compared: refuse.
+func checkReplaced(dir fs.FS, payload []byte) error {
+	invalid := errors.New("feed: replaced payload is absent or invalid; restore the committed file")
+	f, err := dir.Open(payloadFile)
+	if err != nil {
+		return invalid
+	}
+	defer func() { _ = f.Close() }()
+	replaced, err := io.ReadAll(io.LimitReader(f, maxPayload+1))
+	if err != nil || len(replaced) > maxPayload || schema.Validate(schema.FeedV1, replaced) != nil {
+		return invalid
+	}
+	if bytes.Equal(replaced, payload) {
+		return nil
+	}
+	type content struct {
+		Version   int64  `json:"feed_version"`
+		Published string `json:"published_at"`
+		Entries   []struct {
+			ID string `json:"id"`
+		} `json:"entries"`
+	}
+	var before, after content
+	if json.Unmarshal(replaced, &before) != nil {
+		return invalid
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		return errors.New("feed: cannot read the new payload")
+	}
+	if after.Version <= before.Version {
+		return errors.New("feed: content changed without a higher feed_version")
+	}
+	if after.Published < before.Published { // one fixed-width UTC format, enforced by the schema
+		return errors.New("feed: published_at is earlier than in the replaced feed")
+	}
+	kept := map[string]bool{}
+	for _, e := range after.Entries {
+		kept[e.ID] = true
+	}
+	for _, e := range before.Entries {
+		if !kept[e.ID] {
+			return errors.New("feed: an entry was removed; withdraw it with status: withdrawn")
+		}
+	}
 	return nil
 }
 

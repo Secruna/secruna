@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
@@ -24,12 +25,13 @@ import (
 
 // The MCP-P vectors of SG-5 (SEC-27; guard-classification §3.4): every path-like or URL
 // string in the arguments of an MCP call reaches paths or hosts, and the path and host rules,
-// including the built-in self-protection and secrets rules, decide on it.
+// including the built-in self-protection and secrets rules, decide on it. The built-in layer
+// and the protected set are the ones the hook ships (selfprotect.Builtin and Protected), not a
+// copy, so a change to the shipped self-protection shows here.
 const (
-	mcpArgsDir     = "../../../../testdata/conformance"
-	mcpArgsFile    = "action/mcpargs.jsonl"
-	mcpArgsPolicy  = mcpArgsDir + "/policies/mcpargs-fixture.yaml"
-	mcpArgsBuiltin = "../../../../pkg/policy/testdata/selftest/builtin.yaml"
+	mcpArgsDir    = "../../../../testdata/conformance"
+	mcpArgsFile   = "action/mcpargs.jsonl"
+	mcpArgsPolicy = mcpArgsDir + "/policies/mcpargs-fixture.yaml"
 )
 
 type mcpArgsVector struct {
@@ -72,29 +74,33 @@ func mcpArgsHome(t *testing.T) string {
 
 func mcpArgsCompiled(t testing.TB, ctx action.PathContext, roots []string) *policy.Compiled {
 	t.Helper()
-	parse := func(name string, layer policy.Layer) (*policy.Document, []byte) {
-		text, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := policy.Parse(text, policy.Options{File: filepath.Base(name), Layer: layer})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		return doc, text
+	host := selfprotect.Host{OS: ctx.OS, Home: ctx.Home, GuardHome: ctx.Home + "/.secruna"}
+	builtin, err := selfprotect.Builtin(host)
+	if err != nil {
+		t.Fatal(err)
 	}
-	builtin, builtinText := parse(mcpArgsBuiltin, policy.LayerBuiltin)
-	user, userText := parse(mcpArgsPolicy, policy.LayerUser)
+	guard, err := selfprotect.Protected(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(mcpArgsPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := policy.Parse(text, policy.Options{File: filepath.Base(mcpArgsPolicy), Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatalf("%s: %v", mcpArgsPolicy, err)
+	}
 	e := policy.Merge([]policy.Source{{Doc: builtin}, {Doc: user}}, policy.MergeOptions{RepoTrusted: true})
 	c, err := policy.Compile(e, policy.CompileOptions{
 		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
-		Digests:    map[string]string{builtin.File: policy.Digest(builtinText), user.File: policy.Digest(userText)},
+		Digests:    map[string]string{user.File: policy.Digest(text)},
 		CompiledAt: "2026-11-28T12:00:00Z",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopes, err := action.NewScopes(ctx, roots, []string{ctx.Home + "/.secruna/**"})
+	scopes, err := action.NewScopes(ctx, roots, guard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +127,12 @@ func TestMCPArgsConformance(t *testing.T) {
 		Time: &schema.ActionTime{Local: "2026-11-28T12:00:00", Weekday: "sat"},
 	}
 	compiled := mcpArgsCompiled(t, action.PathContext{OS: env.OS, Home: home}, []string{home + "/src/app"})
-	fold := func(s string) string { return strings.ToLower(s) } // case folding by OS (§4.2 step 9)
+	// The expected path is folded where NormalisePath folds (§4.2 step 9: macOS and Windows);
+	// the path found is compared as it is, so a wrong case fails on Linux.
+	fold := func(s string) string { return s }
+	if env.OS == "darwin" || env.OS == "windows" {
+		fold = strings.ToLower
+	}
 
 	for _, line := range f.Vectors {
 		t.Run(line.ID, func(t *testing.T) {
@@ -154,7 +165,7 @@ func TestMCPArgsConformance(t *testing.T) {
 			type hostRef struct{ Host, Scheme, Source string }
 			gotPaths, wantPaths := []pathRef{}, []pathRef{}
 			for _, r := range a.Paths {
-				gotPaths = append(gotPaths, pathRef{fold(r.Path), r.Op, r.ArgPointer, r.Source})
+				gotPaths = append(gotPaths, pathRef{r.Path, r.Op, r.ArgPointer, r.Source})
 			}
 			for _, r := range v.Expect.Paths {
 				wantPaths = append(wantPaths, pathRef{fold(r.Path), r.Op, r.ArgPointer, "mcp_argument"})

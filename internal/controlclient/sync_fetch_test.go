@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -592,35 +593,36 @@ func TestSyncLock(t *testing.T) {
 	}
 }
 
-// TestSyncDeadline ends a run that Control holds open at the self-deadline and records the failure.
+// TestSyncDeadline ends a run that Control holds open at the self-deadline and records the failure. It runs on the
+// synthetic clock of synctest, so the load of the machine cannot change its result.
 func TestSyncDeadline(t *testing.T) {
-	vs := syncVectors(t)
-	v := vs["BV-01"]
-	h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
-	h.now = at(t, v.Now)
-	cfg := h.config("manual")
-	// One second, not less: under a loaded -race run the local steps before the first request took longer than
-	// 50 ms, the context ended before the transport ran, and no deadline was seen.
-	cfg.Deadline = time.Second
-	var deadline time.Time
-	cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		deadline, _ = r.Context().Deadline()
-		<-r.Context().Done()
-		return nil, r.Context().Err()
-	})
-	start := time.Now()
-	if err := Sync(t.Context(), cfg); err == nil {
-		t.Fatal("a run past its deadline reported success")
-	}
-	if deadline.IsZero() || deadline.Sub(start) > 2*time.Second || time.Since(start) > 10*time.Second {
-		t.Fatalf("deadline %v not applied", deadline.Sub(start))
-	}
-	if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil {
-		t.Fatalf("sync.json = %+v", s)
-	}
 	if DefaultSyncDeadline != 120*time.Second {
 		t.Fatalf("self-deadline %s, want 120 s", DefaultSyncDeadline)
 	}
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	synctest.Test(t, func(t *testing.T) {
+		h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
+		h.now = at(t, v.Now)
+		cfg := h.config("manual")
+		cfg.Deadline = 10 * time.Second // below the 30 seconds of one request, so that only the self-deadline ends it
+		held := false
+		cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			held = true
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		start := time.Now()
+		if err := Sync(t.Context(), cfg); err == nil {
+			t.Fatal("a run past its deadline reported success")
+		}
+		if took := time.Since(start); !held || took != cfg.Deadline {
+			t.Fatalf("request held = %v, run ended after %s; want %s", held, took, cfg.Deadline)
+		}
+		if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil {
+			t.Fatalf("sync.json = %+v", s)
+		}
+	})
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

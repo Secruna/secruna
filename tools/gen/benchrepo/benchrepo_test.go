@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,17 +24,21 @@ import (
 )
 
 func TestBenchrepo(t *testing.T) {
-	a, b := generateDefault(t), filepath.Join(t.TempDir(), "bench-10k")
-	if err := generate(t.Context(), b, 1); err != nil {
-		t.Fatal(err)
+	a := generateDefault(t)
+	tree := readTree(t, a)
+	ha := hashes(tree)
+	// The second run keeps its files in memory: the tree on disk must equal it
+	// file by file, which compares two runs without a second tree of 35,000 files.
+	// cmp takes seconds for a map of this size, so it runs only for the message.
+	if hb := hashes(runInMemory(t, 1)); !maps.Equal(ha, hb) {
+		t.Fatalf("determinism (-first +second): %s", cmp.Diff(ha, hb))
 	}
-	ha, hb := treeHashes(t, a), treeHashes(t, b)
-	if diff := cmp.Diff(ha, hb); diff != "" {
-		t.Fatalf("determinism (-first +second): %s", diff)
+	if maps.Equal(ha, hashes(runInMemory(t, 2))) {
+		t.Fatal("seed has no effect")
 	}
 	counts := map[string]int{}
 	maxDepth, agents := 0, 0
-	for p := range ha {
+	for p, data := range tree {
 		group := "regular"
 		switch {
 		case strings.HasPrefix(p, ".git/"):
@@ -44,7 +49,6 @@ func TestBenchrepo(t *testing.T) {
 			group = "vendor"
 		}
 		counts[group]++
-		data := read(t, a, p)
 		if strings.HasPrefix(p, "src/") {
 			counts["source"]++
 			maxDepth = max(maxDepth, strings.Count(p, "/"))
@@ -79,7 +83,9 @@ func TestBenchrepo(t *testing.T) {
 	}
 	for depth := range 10 {
 		for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-			read(t, a, strings.Repeat("instructions/", depth)+name)
+			if p := strings.Repeat("instructions/", depth) + name; tree[p] == nil {
+				t.Errorf("missing instruction file: %s", p)
+			}
 		}
 	}
 	// Each repository table row has at least one planted representative.
@@ -129,9 +135,9 @@ func TestBenchrepo(t *testing.T) {
 		}
 	}
 	for _, entry := range ix.Entries {
-		data := read(t, a, entry.Path)
+		data, ok := tree[entry.Path]
 		oid := sha256.Sum256(append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...))
-		if entry.ObjectID != fmt.Sprintf("%x", oid) || entry.Mode != 0o100644 {
+		if !ok || entry.ObjectID != fmt.Sprintf("%x", oid) || entry.Mode != 0o100644 {
 			t.Fatalf("bad index entry: %s", entry.Path)
 		}
 	}
@@ -166,7 +172,7 @@ func TestBenchrepo(t *testing.T) {
 		}
 	}
 	assertCandidateOpens(t, a, result)
-	assertScan(t, b, result)
+	assertScan(t, a, result) // last: it makes most of the tree unreadable
 	t.Logf("regular=10000 git=3 source=9700 depth=8 binary=20 large=1 workflows=100 agent_workflows=20 node_modules=20000 vendor=5000 index_entries=%d files_examined=%d candidates=%d; identical hashes for %d files", len(ix.Entries), result.FilesExamined, len(result.Files), len(ha))
 }
 
@@ -200,8 +206,8 @@ func TestFlagLimits(t *testing.T) {
 }
 
 // generateDefault runs the tool without --out and returns the tree: it lands
-// in the .cache directory that the repository's .gitignore excludes. It is one
-// of the two trees of TestBenchrepo, because each holds 35,000 files.
+// in the .cache directory that the repository's .gitignore excludes. It is the
+// only full tree that the tests write, because it holds 35,000 files.
 func generateDefault(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -229,14 +235,32 @@ func generateDefault(t *testing.T) string {
 	return filepath.Join(dir, filepath.FromSlash(defaultOut))
 }
 
-func treeHashes(t *testing.T, dir string) map[string][32]byte {
+// readTree returns the content of every file below dir, each read once.
+func readTree(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
-	out := map[string][32]byte{}
+	out := map[string][]byte{}
 	err := fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		out[p] = sha256.Sum256(read(t, dir, p))
+		out[p], err = os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// runInMemory generates the fixture for seed without a file system.
+func runInMemory(t *testing.T, seed int64) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	err := files(t.Context(), seed, func(name string, data []byte) error {
+		if _, dup := out[name]; dup {
+			return fmt.Errorf("%s is generated twice", name)
+		}
+		out[name] = data
 		return nil
 	})
 	if err != nil {
@@ -245,13 +269,12 @@ func treeHashes(t *testing.T, dir string) map[string][32]byte {
 	return out
 }
 
-func read(t *testing.T, dir, p string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, p))
-	if err != nil {
-		t.Fatal(err)
+func hashes(tree map[string][]byte) map[string][32]byte {
+	out := make(map[string][32]byte, len(tree))
+	for p, data := range tree {
+		out[p] = sha256.Sum256(data)
 	}
-	return data
+	return out
 }
 
 // countdown is a context that is cancelled after a fixed number of checks:

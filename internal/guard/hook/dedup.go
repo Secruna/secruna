@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/grants"
 	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
@@ -39,10 +41,17 @@ func dedupKey(client, toolID, event, generation, input string) string {
 
 func loadDedup(ctx context.Context, home, key string, now time.Time) (dedupRecord, bool, error) {
 	rec, fresh, err := loadLogged(ctx, home, key, now)
-	if err == nil && rec.EventID != "" && len(OutcomeResolutions(rec.Result.Outcome)) == 0 {
+	if err == nil && rec.EventID != "" && !rec.replayable() {
 		return rec, false, errors.New("invalid duplicate record")
 	}
 	return rec, fresh, err
+}
+
+// replayable reports whether the hook can have stored rec as a decision: it names its rule, the
+// outcome can carry the resolution (§3.1), and a refusal that waits for a grant names its decision.
+func (rec dedupRecord) replayable() bool {
+	return rec.RuleID != "" && slices.Contains(OutcomeResolutions(rec.Result.Outcome), rec.Result.Resolution) &&
+		(rec.Result.Outcome != DenyGrantNeeded || grants.ValidDecisionID(rec.Result.DecisionID))
 }
 
 // loadLogged is loadDedup for a post-execution event, whose record names the guard.outcome

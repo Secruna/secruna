@@ -398,14 +398,23 @@ func TestTestKeyFiles(t *testing.T) {
 	t.Logf("feed.dsse.json verified with key id %s, certified by %s", keyID, rootKeyID)
 }
 
-// TestEmbeddedFeedKeys: a build without the tag testkeys embeds no key set and verifies nothing; a build with
-// the tag (tools/go test -tags testkeys ./pkg/sign) embeds the test key files and verifies the feed example.
+// TestEmbeddedFeedKeys: a build without the tag testkeys embeds release key sets that list no test key, or no key
+// set, and rejects the test-signed feed example either way; a build with the tag
+// (tools/go test -tags testkeys ./pkg/sign) embeds the test key files and verifies the feed example.
 func TestEmbeddedFeedKeys(t *testing.T) {
 	t.Parallel()
 	fk, err := EmbeddedFeedKeys()
 	if !keysets.TestKeys && keysets.FeedRoot() != "" {
 		if err != nil || fk == nil {
 			t.Fatalf("release certification: %v", err)
+		}
+		for name, ks := range map[string]*KeySet{"root": fk.root, "feed": fk.feed} {
+			if err := CheckRelease(ks); err != nil {
+				t.Errorf("release %s key set: %v, want no test key", name, err)
+			}
+		}
+		if payload, _, err := openFeed(fk, readFile(t, exampleDir+"feed.dsse.json")); payload != nil || !errors.Is(err, ErrUnknownKey) {
+			t.Errorf("the test-signed feed example in a release build: payload %v, error %v; want none and %v", payload != nil, err, ErrUnknownKey)
 		}
 		return
 	}

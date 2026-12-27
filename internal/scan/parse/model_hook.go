@@ -102,12 +102,19 @@ func hookSource(f FileInput) (string, bool) {
 		}
 		return sourceInlineTOML, f.Client == clientCodex
 	case "markdown":
-		if f.Client == ClientClaudeCode && (dir == "agents" || base == "SKILL.md") ||
+		if f.Client == ClientClaudeCode && (dir == "agents" && !isNestedClaudeMD(f) || base == "SKILL.md") ||
 			f.Client == clientCopilot && strings.HasSuffix(base, ".agent.md") {
 			return sourceFrontMatter, true
 		}
 	}
 	return "", false
+}
+
+// isNestedClaudeMD reports whether f is a CLAUDE.md of a repository directory
+// outside .claude/. Its discovery row lists no hook, even when the directory
+// is named agents: it is an instruction file, not a subagent.
+func isNestedClaudeMD(f FileInput) bool {
+	return f.Scope == model.ScopeProject && path.Base(f.Path) == "CLAUDE.md" && !strings.HasPrefix(f.Path, ".claude/")
 }
 
 // hookDoc parses f into a model value and indexes the host of every url

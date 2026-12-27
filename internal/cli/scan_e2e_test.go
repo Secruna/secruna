@@ -235,10 +235,15 @@ func copyFixtureTree(t *testing.T, src, dst string) []string {
 			return err
 		}
 
-		// Synthetic {{secret:…}} values only (CLAUDE.md rule 6); the seed is
-		// the fixture path, so the materialised bytes are stable.
+		// Synthetic {{secret:…}} values only; the seed is the fixture path in
+		// the module, so the materialised bytes are stable.
+		seed, err := fixtureSeed(src, p)
+		if err != nil {
+			return err
+		}
+
 		var values []string
-		if data, values, err = ruletest.Expand(data, filepath.ToSlash(filepath.Join(src, p))); err != nil {
+		if data, values, err = ruletest.Expand(data, seed); err != nil {
 			return err
 		}
 		secrets = append(secrets, values...)
@@ -255,6 +260,55 @@ func copyFixtureTree(t *testing.T, src, dst string) []string {
 	}
 
 	return secrets
+}
+
+// TestFixtureSeed: the seed of a synthetic secret is the path of the fixture
+// file in the module, however the caller spells the directory, so moving a test
+// to another package does not change the values. A directory outside the module
+// has no seed.
+func TestFixtureSeed(t *testing.T) {
+	const want = "testdata/fixtures/corpus/multi-client/tree/dot-mcp.json"
+
+	src := filepath.Join(corpusDir, "multi-client", "tree")
+
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{src, abs, "../cli/" + src} {
+		if got, err := fixtureSeed(dir, "dot-mcp.json"); err != nil || got != want {
+			t.Errorf("fixtureSeed(%s) = %q, %v; want %q", dir, got, err, want)
+		}
+	}
+
+	if got, err := fixtureSeed(t.TempDir(), "dot-mcp.json"); err == nil {
+		t.Errorf("fixtureSeed outside the module = %q, want an error", got)
+	}
+}
+
+// fixtureSeed returns the slash path of file p of the fixture directory src
+// relative to the module root, the nearest parent of src that holds go.mod.
+func fixtureSeed(src, p string) (string, error) {
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		return "", fmt.Errorf("fixture directory: %w", err)
+	}
+
+	for root := abs; ; root = filepath.Dir(root) {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			rel, err := filepath.Rel(root, filepath.Join(abs, p))
+			if err != nil {
+				return "", fmt.Errorf("fixture path: %w", err)
+			}
+
+			return filepath.ToSlash(rel), nil
+		}
+
+		if root == filepath.Dir(root) {
+			return "", fmt.Errorf("fixture directory %s is not in a module", src)
+		}
+	}
 }
 
 // materialiseCorpus writes fixture name under work: repo/ with .git/config

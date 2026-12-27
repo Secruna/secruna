@@ -1,0 +1,28 @@
+SEC-19: the wrapper file scans in SafeWriter, but it holds other code that writes past it: a logger import, a plain
+function that prints and a method of another type that writes a file. Only the methods of SafeWriter may write.
+-- internal/scan/report/safewriter.go --
+package report
+
+import (
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/secruna/secruna/pkg/secrets"
+)
+
+type SafeWriter struct{}
+
+func (SafeWriter) ToStdout(data []byte) {
+	if len(secrets.Detect(string(data), "")) == 0 {
+		_, _ = os.Stdout.Write(data)
+	}
+}
+
+func Dump(data []byte) { fmt.Println(string(data)) }
+
+type other struct{}
+
+func (*other) Save(path string, data []byte) error { return os.WriteFile(path, data, 0o600) }
+
+var _ = log.Flags

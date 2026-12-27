@@ -559,7 +559,7 @@ func (b *builtBinary) cleanup() {
 func secrunaBinary(t *testing.T) string {
 	t.Helper()
 	builtOnce.once.Do(func() {
-		builtOnce.dir, builtOnce.err = os.MkdirTemp("", "t276-secruna-")
+		builtOnce.dir, builtOnce.err = os.MkdirTemp("", "clients-secruna-")
 		if builtOnce.err != nil {
 			return
 		}

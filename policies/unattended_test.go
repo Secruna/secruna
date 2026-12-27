@@ -264,7 +264,8 @@ func (d unattendedLayout) policy(t *testing.T) (*policy.Policy, *policy.Effectiv
 
 // sources applies only the fixture's template customizations to the starter YAML: the
 // scopes scratch and write_roots, and the unattended rules whose id the template has (the
-// process patterns of un-process-kill). Both resulting documents go through the real parser
+// process patterns of un-process-kill). The classify entry of the fixture gets the form that
+// Compile keeps. Both resulting documents go through the real parser
 // and merge checks.
 func (d unattendedLayout) sources(t *testing.T) ([]byte, []byte) {
 	t.Helper()
@@ -396,37 +397,15 @@ func (d unattendedLayout) evaluate(t *testing.T, p *policy.Policy, e *policy.Eff
 }
 
 // classifyShell replaces the interim shell classification of pkg/action with that of
-// pkg/classify (guard-classification §6), as the policy self-test does: the built-in table
-// extended by the policy's classify entries, and the scope of §6.2 widened by the policy's
+// pkg/classify (guard-classification §6), as the policy self-test does: the table of the
+// effective policy, and the scope of §6.2 widened by the policy's
 // classify_scope. It returns the argument words and the program words as written.
 func (d unattendedLayout) classifyShell(t *testing.T, a *action.Action, e *policy.Effective) ([][]string, []string) {
 	t.Helper()
 
-	builtin, err := classify.Builtin()
+	table, err := e.ClassifyTable()
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	table := builtin.Clone()
-	byLayer := map[policy.Layer][]classify.PolicyEntry{}
-
-	var layers []policy.Layer
-
-	for _, c := range e.Classify {
-		if _, seen := byLayer[c.Layer]; !seen {
-			layers = append(layers, c.Layer)
-		}
-
-		byLayer[c.Layer] = append(byLayer[c.Layer], classify.PolicyEntry{
-			Program: c.Entry.Program, Subcommand: c.Entry.Subcommand, ArgsMatch: c.Entry.ArgsMatch,
-			Class: classify.Class(c.Entry.Class), Tags: c.Entry.Tags,
-		})
-	}
-
-	for _, l := range layers {
-		if err := table.Extend(byLayer[l], string(l)); err != nil {
-			t.Fatalf("classify entries: %v", err)
-		}
+		t.Fatalf("classify entries: %v", err)
 	}
 
 	home := func(dirs []string) []string {
@@ -631,6 +610,136 @@ func TestUnattendedDebtRegressions(t *testing.T) {
 	}
 }
 
+// TestUnattendedUnresolvedWrites exercises what the template's comments say about write
+// targets: a write that the classifier recognises, to a target that is unresolved or outside
+// the classification roots, makes the command unknown, and the default for unknown blocks it.
+// The deciding rule is compared, so a block for another reason does not pass. The limit cases
+// pin where the comments say more than the classifier does: such a command stays local and
+// runs. A limit case that starts to fail as blocked is an improvement; move it up then.
+// Every command is evaluated twice: as an embedded test of the template, and with the fixture
+// through the path normalisation of the hook.
+func TestUnattendedUnresolvedWrites(t *testing.T) {
+	const (
+		unknown     = "default/shell.unknown"
+		local       = "default/shell.local"
+		destructive = "user/un-destructive-in-scratch"
+		writeRoots  = "user/un-writes-in-write-roots"
+	)
+	shell := func(cmd string) policy.TestAction { return policy.TestAction{Shell: cmd} }
+	cases := []struct {
+		name   string
+		action policy.TestAction
+		want   policy.Decision
+		by     string
+	}{
+		// Built from a value that is known only when the command runs.
+		{"redirect-variable", shell("echo x > $OUT"), policy.DecisionBlocked, unknown},
+		{"redirect-variable-directory", shell(`echo x > "$OUT/a.txt"`), policy.DecisionBlocked, unknown},
+		{"append-variable", shell("echo x >> ${OUT}"), policy.DecisionBlocked, unknown},
+		{"redirect-stderr-variable", shell("echo x 2> $OUT"), policy.DecisionBlocked, unknown},
+		{"redirect-substitution", shell("echo x > $(cat name)"), policy.DecisionBlocked, unknown},
+		{"redirect-assigned-variable", shell("OUT=/etc/hosts; echo x > $OUT"), policy.DecisionBlocked, unknown},
+		{"redirect-loop-variable", shell("for f in *; do echo x > $f; done"), policy.DecisionBlocked, unknown},
+		{"redirect-other-home", shell("echo x > ~bob/a"), policy.DecisionBlocked, unknown},
+		{"tee-variable", shell("echo x | tee $OUT"), policy.DecisionBlocked, unknown},
+		{"copy-variable", shell("cp a $OUT"), policy.DecisionBlocked, unknown},
+		{"move-variable", shell("mv a $OUT"), policy.DecisionBlocked, unknown},
+		{"link-variable", shell("ln -s a $OUT"), policy.DecisionBlocked, unknown},
+		{"mkdir-variable", shell("mkdir -p $OUT"), policy.DecisionBlocked, unknown},
+		{"sed-in-place-variable", shell("sed -i s/a/b/ $OUT"), policy.DecisionBlocked, unknown},
+		{"dd-variable", shell("dd if=a of=$OUT"), policy.DecisionBlocked, unknown},
+		{"extract-variable", shell("tar -xf a.tar -C $OUT"), policy.DecisionBlocked, unknown},
+		// A relative target after a cd to an unresolved directory.
+		{"redirect-after-cd-variable", shell("cd $DIR && echo x > a"), policy.DecisionBlocked, unknown},
+		{"touch-after-cd-variable", shell("cd $DIR && touch a"), policy.DecisionBlocked, unknown},
+		// A glob, inside and outside the directory the command runs in.
+		{"redirect-glob", shell("echo x > *.txt"), policy.DecisionBlocked, unknown},
+		{"redirect-glob-outside", shell("echo x > /etc/*.conf"), policy.DecisionBlocked, unknown},
+		{"touch-glob-outside", shell("touch /etc/*.conf"), policy.DecisionBlocked, unknown},
+		{"copy-glob-outside", shell("cp a /etc/*.d"), policy.DecisionBlocked, unknown},
+		{"sed-in-place-glob-outside", shell("sed -i s/a/b/ /etc/*.conf"), policy.DecisionBlocked, unknown},
+		// A resolved target outside the classification roots.
+		{"redirect-outside", shell("echo x > /etc/hosts"), policy.DecisionBlocked, unknown},
+		{"redirect-parent", shell("echo x > ../../other/a"), policy.DecisionBlocked, unknown},
+		{"redirect-home", shell("echo x > ~/a"), policy.DecisionBlocked, unknown},
+		{"mkdir-outside", shell("mkdir -p /opt/x"), policy.DecisionBlocked, unknown},
+		// Work-losing commands: with no resolved path the default decides, with one the rule does.
+		{"remove-variable", shell("rm -rf $OUT"), policy.DecisionBlocked, unknown},
+		{"remove-glob-outside", shell("rm -rf /etc/*"), policy.DecisionBlocked, unknown},
+		{"remove-resolved-and-variable", shell("rm -rf build $OUT"), policy.DecisionBlocked, destructive},
+		// The file tools.
+		{"file-tool-outside", policy.TestAction{Write: "/opt/x"}, policy.DecisionBlocked, writeRoots},
+		// The same commands with a resolved target in the run's own folder run.
+		{"touch-inside", shell("touch a"), policy.DecisionAuto, local},
+		{"remove-inside", shell("rm -rf build"), policy.DecisionAuto, local},
+
+		// Limits: the classifier does not take these words as write targets.
+		{"limit-build-output-variable", shell("go build -o $OUT ./..."), policy.DecisionAuto, local},
+		{"limit-build-output-outside", shell("go build -o /etc/x ./..."), policy.DecisionAuto, local},
+		{"limit-formatter-variable", shell("gofmt -w $OUT"), policy.DecisionAuto, local},
+		{"limit-formatter-glob-outside", shell("gofmt -w /etc/*.go"), policy.DecisionAuto, local},
+		{"limit-archive-variable", shell("tar -cf $OUT a"), policy.DecisionAuto, local},
+		{"limit-git-directory-variable", shell("git -C $DIR stash"), policy.DecisionAuto, local},
+		{"limit-git-checkout-variable", shell("git checkout -- $F"), policy.DecisionAuto, local},
+	}
+	doc, _ := parseEmbedded(t, "unattended.yaml")
+	doc.Mode = policy.ModeEnforce
+	options := policy.TestOptions{Builtin: loadBuiltin(t)}
+	d := newUnattendedLayout(t, t.TempDir())
+	p, e := d.policy(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := *doc
+			probe.Tests = []policy.Test{{Name: tc.name, Session: "unattended", Action: tc.action, Expect: policy.Expect{Decision: tc.want}}}
+			if rec := runTemplateTests(t, &probe, options)[0].Record; rec.RuleID != tc.by {
+				t.Errorf("%s by %s, want %s", rec.Decision, rec.RuleID, tc.by)
+			}
+			if tc.action.Shell == "" {
+				return
+			}
+			input, err := json.Marshal(map[string]string{"command": tc.action.Shell})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := d.evaluate(t, p, e, unattendedVector{Client: "claude-code", NativeTool: "Bash", Cwd: d.home + "/scratch/app", ToolInput: input})
+			if rec.Decision != string(tc.want) || rec.RuleID != tc.by {
+				t.Errorf("with the paths of the hook: %s by %s, want %s by %s", rec.Decision, rec.RuleID, tc.want, tc.by)
+			}
+		})
+	}
+}
+
+// TestUnattendedUnresolvedHookPaths covers unresolved write targets that only the path
+// normalisation of the hook recognises: an embedded test of a policy takes such a word as a
+// file name in its synthetic workspace.
+func TestUnattendedUnresolvedHookPaths(t *testing.T) {
+	const (
+		unknown    = "default/shell.unknown"
+		writeRoots = "user/un-writes-in-write-roots"
+	)
+	d := newUnattendedLayout(t, t.TempDir())
+	p, e := d.policy(t)
+	for _, tc := range []struct{ name, tool, input, by string }{
+		{"file-tool-variable", "Write", `{"file_path":"$OUT/a.txt","content":"x"}`, writeRoots},
+		{"file-tool-other-home", "Write", `{"file_path":"~bob/a.txt","content":"x"}`, writeRoots},
+		{"file-tool-no-path", "Write", `{"content":"x"}`, writeRoots},
+		{"touch-brace-expansion", "Bash", `{"command":"touch {a,/etc/b}"}`, unknown},
+		{"copy-brace-expansion", "Bash", `{"command":"cp a {b,/etc/c}"}`, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, a := d.evaluate(t, p, e, unattendedVector{
+				Client: "claude-code", NativeTool: tc.tool, Cwd: d.home + "/scratch/app", ToolInput: json.RawMessage(tc.input),
+			})
+			if !a.PathsUnresolved {
+				t.Errorf("paths %+v are resolved; the case tests nothing", a.Paths)
+			}
+			if rec.Decision != "blocked" || rec.RuleID != tc.by {
+				t.Errorf("%s by %s, want blocked by %s", rec.Decision, rec.RuleID, tc.by)
+			}
+		})
+	}
+}
+
 // shellWriteRule limits the write targets that a shell command names to write_roots. The
 // template does not have it: write_roots governs the file tools, and a shell write follows the
 // classification roots. A user who narrows write_roots adds it.
@@ -723,6 +832,65 @@ func TestUnattendedFixtureCommandBoundary(t *testing.T) {
 	})
 	if record.Decision != "blocked" {
 		t.Fatalf("newline in copy exception: got %s by %s, want blocked", record.Decision, record.RuleID)
+	}
+}
+
+// TestUnattendedProjectScripts holds the fixture's classify entry to the project scripts it
+// names: a script name elsewhere in a pnpm line neither makes an unrecognised command local nor
+// removes the built-in install tag. The limit cases pin what the entry still accepts; one that
+// starts to fail as blocked is an improvement.
+func TestUnattendedProjectScripts(t *testing.T) {
+	const (
+		unknown = "default/shell.unknown"
+		local   = "default/shell.local"
+		network = "user/un-no-network"
+		install = "user/un-no-install"
+	)
+	d := newUnattendedLayout(t, t.TempDir())
+	p, e := d.policy(t)
+	for _, tc := range []struct {
+		command, decision, by string
+		matched               string // a further rule that matches, "" for none
+	}{
+		{"pnpm e2e", "auto", local, ""},
+		{"pnpm dist", "auto", local, ""},
+		{"pnpm dist:verify", "auto", local, ""},
+		{"pnpm --filter @acme/client dist", "auto", local, ""},
+
+		// A package with the name of a script.
+		{"pnpm add dist", "blocked", network, install},
+		{"pnpm add -D e2e", "blocked", network, install},
+		{"pnpm add dist:verify", "blocked", network, install},
+		{"pnpm install dist", "blocked", network, install},
+		{"pnpm update dist", "blocked", network, install},
+		{"pnpm dlx dist", "blocked", network, install},
+		{"pnpm add dist && pnpm dist", "blocked", network, install},
+
+		// A script name as the argument of a command that nothing recognises.
+		{"pnpm other dist", "blocked", unknown, ""},
+		{"pnpm create dist", "blocked", unknown, ""},
+		{"pnpm deploy dist", "blocked", unknown, ""},
+		{"pnpm fetch dist", "blocked", unknown, ""},
+		{"pnpm release:publish dist", "blocked", unknown, ""},
+		{"pnpm --filter @acme/client other e2e", "blocked", unknown, ""},
+
+		// Limit: the classifier does not know that --filter takes a value, so the value can
+		// stand for the script.
+		{"pnpm --filter dist add left-pad", "auto", local, ""},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": tc.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, a := d.evaluate(t, p, e, unattendedVector{Client: "claude-code", NativeTool: "Bash", Cwd: d.home + "/scratch/app", ToolInput: input})
+			if rec.Decision != tc.decision || rec.RuleID != tc.by {
+				t.Errorf("%s by %s (class %s, tags %v), want %s by %s", rec.Decision, rec.RuleID, a.Shell.Class, a.Shell.Tags, tc.decision, tc.by)
+			}
+			if tc.matched != "" && !slices.ContainsFunc(rec.MatchedRules, func(m schema.MatchedRule) bool { return m.RuleID == tc.matched }) {
+				t.Errorf("matched %+v, want %s among them", rec.MatchedRules, tc.matched)
+			}
+		})
 	}
 }
 

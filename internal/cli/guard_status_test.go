@@ -362,6 +362,26 @@ func TestGuardStatusTrustFromTheTree(t *testing.T) {
 	}
 }
 
+// TestGuardStatusHelpNamesTrustAndTamper: the help says that status shows the trusted repository
+// policies, that it removes the entries of repositories that no longer exist (its one change to the
+// trust store), and what the tampered line means.
+func TestGuardStatusHelpNamesTrustAndTamper(t *testing.T) {
+	code, out, errOut := runTree(t, "guard", "status", "--help")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	text := strings.Join(strings.Fields(out), " ")
+	for _, want := range []string{
+		"trusted repository policies",
+		"Removes the trust entries of repositories that no longer exist",
+		"The tampered line names the clients whose Guard registrations were changed or removed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guard status --help does not say %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestGuardStatusExpiredExceptionFromTheTree: one expired exception is reported as
 // "1 expired exception" by guard status run through the command tree (fake clock of synctest).
 func TestGuardStatusExpiredExceptionFromTheTree(t *testing.T) {
