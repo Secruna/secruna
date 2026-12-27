@@ -11,9 +11,11 @@
 // Update is secruna feed update (§8.8, "secruna feed update protocol"), the only network path of Scan
 // v0.1: one HTTPS GET of the latest release feed from github.com, redirects only to github.com,
 // objects.githubusercontent.com and release-assets.githubusercontent.com, verified as in selection before
-// anything is written, no downgrade, atomic write to $SECRUNA_HOME/feed/feed.dsse.json. Only the feed update
-// command calls it; secruna scan never does. The highest accepted feed_version (§8.8 step 4) is
-// not kept yet: Update compares with the feeds that are present.
+// anything is written, no downgrade, atomic write to $SECRUNA_HOME/feed/feed.dsse.json. Update compares with the
+// feeds that are present. UpdateInUseWith, which the feed update command calls, first fetches the key set beside the
+// feed from the same hosts and also refuses a feed_version below the highest accepted one (§8.8 step 4), which it
+// keeps in $SECRUNA_HOME/feed/state.json. Neither writes through a symbolic link in place of the feed directory.
+// secruna scan calls neither.
 //
 // Design notes (private): scan-engine §8.8.
 package feed

@@ -69,8 +69,11 @@ func secrunaExecImporters() map[string]string {
 	}
 }
 
-// linkViolations reads the output of
-// go list -deps -f '{{.ImportPath}} {{.Imports}}' and returns the number of
+// moduleMark stands first in the imports of a package outside the standard
+// library in the output of goListGraph. No import path contains a parenthesis.
+const moduleMark = "(module)"
+
+// linkViolations reads the output of goListGraph and returns the number of
 // packages it listed and one message per violation: a forbidden package in
 // the graph, or a package outside the exact network/execution import allowances.
 //
@@ -78,7 +81,8 @@ func secrunaExecImporters() map[string]string {
 // Otherwise it is the exact list of packages outside the
 // standard library that may import net, net/http or crypto/tls directly:
 // net/http and crypto/tls are then allowed in the graph, the standard library
-// may import them, and every other importer is a violation.
+// (isStandard, and without moduleMark) may import them, and every other
+// importer is a violation.
 func linkViolations(binary, listing string, networkImporters map[string]string) (int, []string) {
 	// forbiddenDeps can open a connection or start a process; neither
 	// version binary may link any of them.
@@ -150,7 +154,10 @@ func linkViolations(binary, listing string, networkImporters map[string]string) 
 			problems = append(problems, binary+" links "+importPath+": it could contact a host; update PRIVACY.md and docs/claims.md")
 		}
 
-		for _, imp := range strings.Fields(strings.Trim(imports, "[]")) {
+		imported := strings.Fields(strings.Trim(imports, "[]"))
+		standard := isStandard(importPath) && (len(imported) == 0 || imported[0] != moduleMark)
+
+		for _, imp := range imported {
 			if imp == "os/exec" && allowExec {
 				if _, ok := execImporters[importPath]; ok {
 					execAllowed = true
@@ -167,7 +174,7 @@ func linkViolations(binary, listing string, networkImporters map[string]string) 
 			switch {
 			case listed:
 				importerSeen = true
-			case networkImporters != nil && isStandard(importPath):
+			case networkImporters != nil && standard:
 				// the standard library under net/http and crypto/tls
 			case imp == "net" && netImporterAllowList[importPath]:
 				netAllowed = true
@@ -192,23 +199,28 @@ func linkViolations(binary, listing string, networkImporters map[string]string) 
 	return count, problems
 }
 
-// isStandard reports whether the import path is in the standard library: its
-// first element has no dot (vendor/golang.org/x/... included).
+// isStandard reports whether the import path can be in the standard library:
+// its first element has no dot (vendor/golang.org/x/... included). A module
+// path can also have no dot, so linkViolations refuses moduleMark as well.
 func isStandard(importPath string) bool {
 	first, _, _ := strings.Cut(importPath, "/")
 
 	return !strings.Contains(first, ".")
 }
 
-// goListGraph returns the output of go list -deps -f '{{.ImportPath}}
-// {{.Imports}}' for pkg, read offline.
+// goListGraph returns one line "path [imports]" for pkg and each package that
+// it links, read offline with go list -deps. The go command itself says which
+// packages are outside the standard library; their imports start with
+// moduleMark.
 func goListGraph(t *testing.T, dir, pkg string) string {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}} {{.Imports}}", pkg)
+	const format = `{{.ImportPath}} [{{if not .Standard}}` + moduleMark + ` {{end}}{{join .Imports " "}}]`
+
+	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-f", format, pkg)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly")
 
@@ -416,6 +428,7 @@ func TestLinkViolations(t *testing.T) {
 		{"other first-party importer refused", feedImporter, feedGraph + "github.com/secruna/secruna/internal/cli [net/http]\n", "net/http through github.com/secruna/secruna/internal/cli"},
 		{"other tls importer refused", feedImporter, feedGraph + "example.com/other [crypto/tls]\n", "crypto/tls through example.com/other"},
 		{"other net importer refused", feedImporter, feedGraph + "example.com/other [net]\n", "net through example.com/other"},
+		{"importer without a dot is not standard", feedImporter, feedGraph + "acme/net [(module) net/http]\n", "net/http through acme/net"},
 		{"process still forbidden", feedImporter, feedGraph + "os/exec []\n", "links os/exec"},
 		{"http without the feed importer", feedImporter, "net []\nnet/http [net]\ngithub.com/spf13/pflag [net]\n", "no first-party importer was read"},
 	}
