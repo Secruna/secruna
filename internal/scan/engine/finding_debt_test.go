@@ -408,3 +408,105 @@ func TestRefusedHitLeavesRuleNotAssessed(t *testing.T) {
 		t.Errorf("with the decoy: %d findings, %v; not_assessed (-want +got):\n%s", len(fs), err, diff)
 	}
 }
+
+// TestMessageTruncationKeepsMarkersWhole: a cut of a message or of a value in
+// it never goes through a redaction marker (guard-classification §8.4); the
+// text ends before the marker instead.
+func TestMessageTruncationKeepsMarkersWhole(t *testing.T) {
+	t.Parallel()
+	const lead = "caf\u00e9 "
+	marker := secrets.Redact(token(2))
+	if !strings.HasPrefix(marker, "[REDACTED:github_token ") {
+		t.Fatalf("the token is not detected: %q", marker)
+	}
+	whole := []rune(lead + marker + " end")
+	start, stop := len([]rune(lead)), len([]rune(lead+marker))
+	for limit := 1; limit <= len(whole); limit++ {
+		want := string(whole[:limit])
+		if limit > start && limit < stop {
+			want = lead
+		}
+		if got := cutMessage(string(whole), limit); got != want {
+			t.Errorf("limit %d: %q, want %q", limit, got, want)
+		}
+	}
+
+	for _, m := range []string{marker, "[REDACTED:password_pair]", "<secret:github_token>"} {
+		fill := strings.Repeat("- ", maxMessageValue/2-5)
+		if got, err := expand("{{v}}|", map[string]any{"v": fill + m}, maxMessageValue, true); err != nil || got != fill+"|" {
+			t.Errorf("message value = %q, %v; want %q", got, err, fill+"|")
+		}
+	}
+
+	r := lineRule()
+	fill := strings.Repeat("- ", maxMessage/2-5)
+	r.Report.Message = fill + token(2)
+	got, err := Build(r, []Raw{lineRaw("x")})
+	if err != nil || len(got) != 1 || got[0].Message != fill {
+		t.Errorf("Build() = %+v, %v; want one finding whose message ends before the marker", got, err)
+	}
+
+	// Text that only resembles a marker is cut like any other text.
+	for _, s := range []string{"[REDACTED:no closing bracket", "[REDACTED:two words]", "<secret:>"} {
+		if got := cutMessage(s, 5); got != s[:5] {
+			t.Errorf("cutMessage(%q, 5) = %q, want %q", s, got, s[:5])
+		}
+	}
+}
+
+// TestMessageNamesPatternInsideList: the probe form in a list or map that a
+// message renders as JSON keeps its pattern name, as it does on its own.
+func TestMessageNamesPatternInsideList(t *testing.T) {
+	t.Parallel()
+	r := scn501Rule(t)
+	r.Report.Message = "{{env}}"
+	r.Report.Evidence = map[string]rules.Evidence{"env": {From: "path:/env", Fn: "redact"}}
+	got, err := Build(r, []Raw{skeletonRaw(t, r)})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Build() = %d findings, %v; want 1", len(got), err)
+	}
+	if want := `{"GITHUB_TOKEN":"[REDACTED:github_token]"}`; got[0].Message != want {
+		t.Errorf("message = %q, want %q", got[0].Message, want)
+	}
+}
+
+// TestDiscriminatorRenderingIsFixed: a list or map in a discriminator keeps
+// the JSON escapes that existing fingerprints were computed with.
+func TestDiscriminatorRenderingIsFixed(t *testing.T) {
+	t.Parallel()
+	got, err := expand("{{v}}", map[string]any{"v": []any{"a<b>&c"}}, 0, false)
+	if want := `["a\u003cb\u003e\u0026c"]`; err != nil || got != want {
+		t.Errorf("expand() = %q, %v; want %q", got, err, want)
+	}
+}
+
+// TestBuiltinMessagesAreNotRedactedAsProse: the redaction of a whole message
+// (scan-engine §5.4 step 3) leaves the words of every built-in template
+// alone, so that a sentence such as "token: ..." is found here and reworded
+// instead of being shown with a hole.
+func TestBuiltinMessagesAreNotRedactedAsProse(t *testing.T) {
+	t.Parallel()
+	all, err := new(rules.Catalogue).Rules()
+	if err != nil || len(all) == 0 {
+		t.Fatalf("Rules() = %d rules, %v", len(all), err)
+	}
+	for _, r := range all {
+		for _, value := range []string{"acme", "example-value", "null"} {
+			ev := map[string]any{}
+			for name, def := range r.Report.Evidence {
+				ev[name] = value
+				if def.Fn == "secret_summary" {
+					ev[name] = secrets.Summary{Pattern: "github_token", Prefix4: "ghp_", Length: 32, SHA256Prefix: "0123abcd"}
+				}
+			}
+			msg, err := expand(r.Report.Message, ev, maxMessageValue, true)
+			if err != nil {
+				t.Errorf("%s: %v", r.ID, err)
+				continue
+			}
+			if got := redactMessage(msg); got != msg {
+				t.Errorf("%s: message %q is redacted to %q", r.ID, msg, got)
+			}
+		}
+	}
+}
