@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
@@ -101,12 +102,12 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	// Events that never answer and always exit 0 (§4 rule 1).
 	silent := postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange"
-	// recordFailure records a failure that observe lets through in an unattended session (§9.1).
+	// recordFailure records a failure that observe lets through (§9.1).
 	// Until the action is known the event schema has no decision to write: guard.error names it.
 	var recordFailure func(FailureKind)
 	if !silent {
 		recordFailure = func(kind FailureKind) {
-			if known.observedUnattended() {
+			if known.observed() {
 				recordSilentFailure(ctx, inv.Home, in, kind)
 			}
 		}
@@ -323,14 +324,17 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if a.CWD != "" || a.Repo.Root != "" {
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
 	}
-	// The record of a failure that observe answered in an unattended session (§9.1, observe
-	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
-	policyHash := "" // of the loaded policy; written before the watchdog can see the recorder
+	// The record of a failure that observe answered (§9.1, observe wins). The watchdog runs it
+	// after its answer with its own context (deadline_exceeded), also while the policy is loaded.
+	var policyHash atomic.Pointer[string] // of the loaded policy
 	recordObserved := failureRecorder(func(ctx context.Context, kind FailureKind) {
-		if !known.observedUnattended() {
+		if !known.observed() {
 			return
 		}
-		hash := policyHash
+		hash := ""
+		if h := policyHash.Load(); h != nil {
+			hash = *h
+		}
 		if hash == "" { // no policy loaded: only the built-in layer is in force
 			hash, _ = policy.Hash(engine(), nil) // "" on failure, which NewDecision refuses
 		}
@@ -363,6 +367,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	if p.handling == handleEvaluate && st == nil {
 		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
+		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
 	}
 	if p.handling == handleLog {
 		if m, err := inputMismatch(ctx, inv.Home, p, a); err != nil {
@@ -435,11 +440,17 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	cache.Trusted = func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
 		return trust.Trusted(ctx, r.Root, sum)
 	}
-	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(a.Repo.Root, a.CWD), Remote: a.Repo.Remote})
+	root := cmp.Or(a.Repo.Root, a.CWD)
+	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: root, Remote: a.Repo.Remote})
 	if err != nil {
+		// Known gap: a directory that is no path of this operating system cannot be looked up, and
+		// an interactive call from it that observe lets through leaves no record.
+		if !filepath.IsAbs(root) && session.Mode != ModeUnattended {
+			recordFailure = nil
+		}
 		return failure(FailurePolicyInvalid)
 	}
-	policyHash = loaded.Policy.PolicyHash
+	policyHash.Store(&loaded.Policy.PolicyHash)
 	if loaded.Policy.TopLayer == "" { // the built-in layer only: no policy although installed
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "policy.missing"}); err == nil {
 			_ = appendRecord(ctx, rec)
@@ -452,9 +463,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
-	if p.handling == handleEvaluate {
-		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
-	}
 
 	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD}
 	scopes, err := action.NewScopes(paths, a.WorkspaceRoots, guardSet)

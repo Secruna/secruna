@@ -174,7 +174,8 @@ jobs:
 
   windows:
     # Scan is tier 1 on Windows (FR-2.12, NFR-0.3): the step "Scan: rule-fixture and end-to-end
-    # suites" fails this job. Guard and the other packages stay tier 2 (reported, not blocking).
+    # suites" fails this job, and so does the Scan acceptance suite at its end. Guard and the other
+    # packages stay tier 2 (reported, not blocking).
     # The Go tests run without the race detector and without make.
     name: test (windows)
     needs: plan
@@ -437,6 +438,47 @@ jobs:
           cat "$RUNNER_TEMP/table-b.txt"
           { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      # The Scan acceptance suite reads the PDF report on this runner. Typst is pinned as in the job
+      # `pdf` of ci.yml: a pin that is empty or malformed, or a missing tool, fails the job here; the
+      # value is recorded by the first commit made with access to the release assets.
+      - name: "Scan acceptance: install the pinned Typst and require pdftotext"
+        id: pdf_tools
+        shell: bash
+        env:
+          TYPST_VERSION: 0.15.1
+          TYPST_SHA256: "" # SHA-256 of typst-x86_64-pc-windows-msvc.zip of v0.15.1 (not recorded yet)
+        run: |
+          set -euo pipefail
+          if ! command -v pdftotext; then echo "Job setup: pdftotext is not on PATH."; exit 1; fi
+          if ! [[ "$TYPST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$TYPST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Job setup: the Typst pin (TYPST_VERSION, TYPST_SHA256) is empty or malformed."; exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 67108864 --output typst.zip \
+            "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-pc-windows-msvc.zip"
+          printf '%s  %s\n' "$TYPST_SHA256" typst.zip | sha256sum --check --strict
+          mkdir -p typst
+          unzip -j typst.zip typst-x86_64-pc-windows-msvc/typst.exe -d typst
+          ./typst/typst.exe --version
+          echo "$RUNNER_TEMP/typst" >> "$GITHUB_PATH"
+      # Required. It also runs when the setup above failed, so that the criteria that need no PDF tool
+      # are still reported; the strict switch makes a criterion that is not assessed a failure.
+      - name: "Scan: acceptance suite against the built binary (required)"
+        if: ${{ !cancelled() && steps.pdf_tools.outcome != 'skipped' }}
+        shell: bash
+        env:
+          SECRUNA_ACCEPTANCE_STRICT: "1"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-acceptance.log"
+          go test -count=1 -timeout 20m -v ./test/acceptance/scan-v02 2>&1 | tee "$log"
+          for name in TestAcceptance TestNegativeControl; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
 
   # Guard on Linux and macOS. The package suites: the public packages (the classifier and its
   # conformance vectors), internal/guard and internal/platform, on this operating system. The

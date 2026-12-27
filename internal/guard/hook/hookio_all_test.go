@@ -472,14 +472,14 @@ func countType(records [][]byte, typ string) int {
 }
 
 // wantRecords is how many guard.decision and guard.outcome records the run of a hook-io file
-// appends: a permission event that is evaluated writes exactly one decision, a post-execution
-// event one outcome, and a session start, a replay of a recorded decision and a fault of the
-// evaluator in a home without an install manifest (no watchdog snapshot) write neither.
+// appends: a permission event that is evaluated, or that observe lets through after a fault of the
+// evaluator, writes exactly one decision, a post-execution event one outcome, and a session start,
+// a replay of a recorded decision and a fault that fails closed write neither.
 func wantRecords(name string, f hookIOFile) (decisions, outcomes int) {
 	switch {
 	case strings.Contains(name, "-log_only") && strings.Contains(strings.ToLower(f.Event), "posttooluse"):
 		return 0, 1
-	case strings.Contains(name, "-log_only"), strings.Contains(name, "-fail_closed"), strings.Contains(name, "-fail_open"),
+	case strings.Contains(name, "-log_only"), strings.Contains(name, "-fail_closed"),
 		f.Expected.LogAppended != nil && !*f.Expected.LogAppended:
 		return 0, 0
 	}
