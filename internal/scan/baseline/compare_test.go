@@ -452,6 +452,79 @@ func TestReadPreviousRefuses(t *testing.T) {
 	}
 }
 
+// TestReadPreviousDuplicateKeys refuses ambiguous identities within and across
+// reported and suppressed findings, even when their severities agree.
+func TestReadPreviousDuplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	for _, placement := range []string{"reported", "suppressed", "both"} {
+		for _, variant := range []string{"identical", "different severity", "different unit", "different fingerprint"} {
+			t.Run(placement+"/"+variant, func(t *testing.T) {
+				t.Parallel()
+
+				res := readPrevious(t, lastFile)
+				a := res.Findings[0]
+				b := a
+				duplicate := true
+
+				switch variant {
+				case "different severity":
+					b.Severity = "info"
+					if a.Severity == b.Severity {
+						b.Severity = "critical"
+					}
+				case "different unit":
+					b.Unit = "github.com/acme/distinct"
+					duplicate = false
+				case "different fingerprint":
+					b.Fingerprint = fpN('9')
+					duplicate = false
+				}
+
+				suppression := res.Suppressed[0].Suppression
+				res.Findings, res.Suppressed = []schema.Finding{}, []schema.Suppressed{}
+
+				switch placement {
+				case "reported":
+					res.Findings = []schema.Finding{a, b}
+				case "suppressed":
+					res.Suppressed = []schema.Suppressed{{Finding: a, Suppression: suppression}, {Finding: b, Suppression: suppression}}
+				case "both":
+					res.Findings = []schema.Finding{a}
+					res.Suppressed = []schema.Suppressed{{Finding: b, Suppression: suppression}}
+				}
+
+				data, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if err := schema.Validate(schema.ScanV1, data); err != nil {
+					t.Fatalf("fixture must pass schema validation: %v", err)
+				}
+
+				got, err := baseline.ReadPrevious(bytes.NewReader(data))
+				if !duplicate {
+					if err != nil {
+						t.Fatalf("distinct keys refused: %v", err)
+					}
+
+					return
+				}
+
+				var pe *baseline.PreviousError
+				if !errors.As(err, &pe) || pe.ExitCode() != 2 || pe.Error() != "compare_invalid: the previous result has duplicate finding keys" {
+					t.Fatalf("duplicate keys: err = %v, want fixed PreviousError with exit 2", err)
+				}
+
+				if diff := cmp.Diff(schema.Result{}, got); diff != "" {
+					t.Errorf("refused result (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
 // TestReadPreviousSize: a result of exactly MaxPreviousBytes is read, and one
 // byte more is refused as too large, not as a mismatch with the schema.
 func TestReadPreviousSize(t *testing.T) {
