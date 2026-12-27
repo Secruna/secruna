@@ -24,6 +24,12 @@ the currently pinned v1.0.1 does not include it.
 - SCN-603 (rule version 2) is medium for an issue-labelling job that passes the model credential of the agent, such as `ANTHROPIC_API_KEY`, in `env`; before, it counted as another secret and the finding was high or critical. Any other secret still counts.
 - `secruna scan`: the table and the Markdown, HTML and PDF reports name the clients Gemini CLI and Windsurf; before, they printed the ids `gemini-cli` and `windsurf`.
 - `secruna report merge` keeps the publish commands of the inventories (`inventory.publish_tooling`) and the `baseline`, `fixed` and `fingerprints` members of `baselined`; before, they were dropped. The members `comparison` and `lock` are still not merged, and `run.flags` now names them (`merged_dropped_members=…`).
+- `secruna scan` applies the lists `trusted_hosts`, `trusted_marketplaces`, `readonly_servers` and `trusted_helpers` of the scan configuration to SCN-102, SCN-109, SCN-506 and SCN-508; before, it read them without effect. The lists of a repository's `.secruna/scan.yaml` do not change findings of the user scope; those of `--config` do. `accept_tag_pinning_for` still has no effect.
+- `secruna scan` reports SCN-109 (plugin marketplaces and enabled plugins in repository settings); before, it listed the rule as not assessed for every repository with such settings. A Git or local marketplace source without a full commit SHA is high, so a scan that passed can now exit 1: review the source and pin it, or add it to `trusted_marketplaces`.
+
+### Fixed
+
+- `secruna scan` of a binary built from a checkout without a version tag writes `tool.version` as `0.0.0-<commit>`; before, every JSON result was refused as invalid and the scan exited 3.
 
 ### Security
 
