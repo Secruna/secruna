@@ -145,6 +145,54 @@ func TestNpmPublicationRefusesAnNpmWithoutTrustedPublishing(t *testing.T) {
 	}
 }
 
+// The runner blocks every host that the job does not list, so a missing one
+// fails the publication after the release is public.
+func TestNpmPublicationReachesItsHosts(t *testing.T) {
+	t.Parallel()
+
+	var lists []string
+	publishes := false
+	for _, step := range npmWorkflowJob(t, "npm-publish").Steps {
+		if strings.HasPrefix(step.Uses, "step-security/harden-runner@") {
+			if step.With["egress-policy"] != "block" {
+				t.Errorf("egress policy %q, want block", step.With["egress-policy"])
+			}
+			lists = append(lists, step.With["allowed-endpoints"])
+		}
+		publishes = publishes || strings.Contains(step.Run, "npm publish --provenance")
+	}
+	if len(lists) != 1 || !publishes {
+		t.Fatalf("npm-publish: %d endpoint lists, publishes with provenance: %t; want 1 and true", len(lists), publishes)
+	}
+	if missing := missingPublishHosts(lists[0]); len(missing) != 0 {
+		t.Errorf("npm publish needs hosts that the runner blocks: %q", missing)
+	}
+
+	// Negative control: a list without the token host is reported.
+	const oidcHost = "*.actions.githubusercontent.com:443"
+	if got := missingPublishHosts(strings.ReplaceAll(lists[0], oidcHost, "")); !slices.Equal(got, []string{oidcHost}) {
+		t.Errorf("list without the token host: missing = %q, want %q", got, oidcHost)
+	}
+}
+
+// missingPublishHosts returns the hosts of npm publish --provenance that the
+// endpoint list lacks.
+func missingPublishHosts(endpoints string) []string {
+	allowed := strings.Fields(endpoints)
+	var missing []string
+	for _, host := range []string{
+		"*.actions.githubusercontent.com:443", // the job's OIDC token (ACTIONS_ID_TOKEN_REQUEST_URL)
+		"registry.npmjs.org:443",              // the token exchange and the upload
+		"fulcio.sigstore.dev:443",             // the certificate of the provenance signature
+		"rekor.sigstore.dev:443",              // its transparency log entry
+	} {
+		if !slices.Contains(allowed, host) {
+			missing = append(missing, host)
+		}
+	}
+	return missing
+}
+
 func TestReleaseNpmExercisesRealSnapshotInContainer(t *testing.T) {
 	t.Parallel()
 
@@ -198,8 +246,10 @@ type npmJob struct {
 	Needs []string
 	Steps []struct {
 		Name string
+		Uses string
 		Run  string
 		If   string
+		With map[string]string
 	}
 }
 

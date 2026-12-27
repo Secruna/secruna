@@ -485,9 +485,9 @@ func TestPipelineDuplicateStampedBeforeHolder(t *testing.T) {
 		return ""
 	}
 	holder := pipelineInputs{env: env, version: "0.0.0-test", now: func() time.Time { return start }, newID: func() string { return "evt_00000000000000000000000001" }}
-	// The duplicate reads its clock six times up to and including the stamp (step timings,
-	// the self-test probe, the stamp), all before the holder's record exists.
-	const beforeLock = 6
+	// The duplicate reads its clock twice up to and including the stamp (the self-test probe,
+	// the stamp), both before the holder's record exists.
+	const beforeLock = 2
 	calls := 0
 	duplicate := pipelineInputs{env: env, version: "0.0.0-test", newID: func() string { return "evt_00000000000000000000000002" }, now: func() time.Time {
 		calls++

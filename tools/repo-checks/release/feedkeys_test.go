@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,23 +17,28 @@ import (
 
 // TestFeedKeysOutlive400Days (ADR 0022 decision 5, SEC-18): the release gate fails
 // when an embedded feed signing key expires more than 400 days after the release date, passes at exactly 400
-// days, and cannot run (never passes) without a date, without a key set, or with one that does not parse.
+// days, and cannot run (never passes) without a date, without a key set, or with one that does not parse. The
+// subtest "this release" is the gate over this tree: the required-tests job of the release workflow runs it on the
+// tagged commit, whose newest dated section of CHANGELOG.md is the release.
 func TestFeedKeysOutlive400Days(t *testing.T) {
 	t.Parallel()
 
-	read := func(name string) string {
-		data, err := os.ReadFile("testdata/" + name)
+	readFile := func(name string) string {
+		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		return string(data)
 	}
+	read := func(name string) string { return readFile("testdata/" + name) }
 
 	envelope := func(payload string) string {
 		return `{"payloadType":"` + sign.KeySetPayloadType + `","payload":"` + base64.StdEncoding.EncodeToString([]byte(payload)) + `"}`
 	}
 	date := []string{"-date", "2026-12-01"}
+	// The release key set is read as a file, so that a build with the tag testkeys checks it too.
+	changelog, releaseKeySet := readFile("../../../CHANGELOG.md"), readFile("../../../pkg/sign/keysets/feed.dsse.json")
 
 	for _, tc := range []struct {
 		name, keySet string
@@ -55,6 +61,9 @@ func TestFeedKeysOutlive400Days(t *testing.T) {
 		{"no key", envelope(`{"keys":[]}`), date, kit.ExitCannotRun, "no key of purpose feed"},
 		{"no feed key", envelope(`{"keys":[{"kid":"a","purpose":"feed-root","not_after":"2026-12-02T00:00:00.000Z"}]}`), date, kit.ExitCannotRun, "no key of purpose feed"},
 		{"feed key without not_after", envelope(`{"keys":[{"kid":"a","purpose":"feed"}]}`), date, kit.ExitCannotRun, "not_after is not a timestamp"},
+		{"this release", releaseKeySet, newestRelease(changelog), kit.ExitClean, ""},
+		{"newest release is too early", read("feed-keyset-401d.dsse.json"), newestRelease("## [Unreleased]\n\n## [0.2.0] - 2026-12-01\n\n## [0.1.0] - 2026-11-01\n"), kit.ExitViolation, "release date 2026-12-01"},
+		{"no release in the changelog", releaseKeySet, newestRelease("## [Unreleased]\n"), kit.ExitCannotRun, "-date"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,4 +78,15 @@ func TestFeedKeysOutlive400Days(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newestRelease returns the arguments of Main for the newest dated section of a changelog, whose order the changelog
+// check asserts. Without one it returns none, and Main cannot run.
+func newestRelease(changelog string) []string {
+	section := regexp.MustCompile(`(?m)^## \[[0-9.]+\] - ([0-9-]+)$`).FindStringSubmatch(changelog)
+	if section == nil {
+		return nil
+	}
+
+	return []string{"-date", section[1]}
 }

@@ -47,7 +47,9 @@ func guardStatusCommand(ctx context.Context, stdout, stderr io.Writer, b Build, 
 		Use:   "status",
 		Short: "Show the policy, each client's hook state and capability gaps, tamper findings and the log",
 		Long: "Reads only local state (no network) and runs the tamper check. Prints the policy, each client's version, scope,\n" +
-			"mode, hook state, last decision and capability gaps, exceptions, pause, tamper findings and the log line.\n" +
+			"mode, hook state, last decision and capability gaps, the trusted repository policies, exceptions, pause,\n" +
+			"tamper findings and the log line. Removes the trust entries of repositories that no longer exist.\n" +
+			"The tampered line names the clients whose Guard registrations were changed or removed.\n" +
 			"--json prints secruna.guard-status/v1. Exits 1 when an installed client is not ok or its recorded\n" +
 			"verification failed, a tamper finding is open, or a part of the state cannot be read. A verification that\n" +
 			"did not run is shown and does not change the exit code. --limits prints Guard's stated limits and nothing else.\n" +

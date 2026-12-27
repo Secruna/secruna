@@ -12,6 +12,8 @@ Use --dry-run for local preparation; there is no publication command. For isolat
 snapshot rehearsals only, --snapshot-key selects an ephemeral public key and .sig
 files instead of Sigstore bundles. Never use that mode for release publication.
 Packaging uses package.sh, the existing Azure dependency lock and local Docker.
+rehearse.sh pulls nothing: it stops before any output unless the CI image is loaded by
+digest for linux/amd64 and linux/arm64. It needs GNU tar.
 No wrapper runtime imports this generator. No network is used by unit tests.
 rehearse_integration_test.go (build tag integration) runs the snapshot rehearsal with the
 pinned cosign and doubles for Docker, syft, Node and the CircleCI CLI; it builds no image.

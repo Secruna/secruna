@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -48,7 +49,7 @@ func TestCursorNativePromptGolden(t *testing.T) {
 			row := NativePromptRow{Client: f.Client, Surface: "any", Versions: cursorGoldenVersions, Event: f.Event, PermissionModes: []string{"any"}}
 			resolve := func(row NativePromptRow, req Request) []string {
 				r := Resolver{
-					Grants:       localGrants{home: h.home, now: goldenStart},
+					Grants:       newLocalGrants(h.home, goldenStart, action.Action{}, "", new([]grantEvent)),
 					NativePrompt: askingRows([]NativePromptRow{row}, req.Client, req.Event),
 				}
 				out := renderResult(f.Client, f.Event, r.Resolve(t.Context(), req))

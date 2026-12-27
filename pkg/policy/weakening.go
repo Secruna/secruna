@@ -95,8 +95,8 @@ func WeakeningSummary(prev, next WeakeningSide) []Weakening {
 		if o.mode == ModeEnforce && n.mode == ModeObserve && (!stageFlip || n.rule.Mode != "") {
 			add(WeakRuleModeObserve, id, string(o.mode), string(n.mode), "Rule mode of")
 		}
-		if what := loosened(o.rule.Then, n.rule.Then); what != "" {
-			add(WeakRuleLoosened, id, thenText(o.rule.Then), thenText(n.rule.Then), "Rule ("+what+")")
+		if what, from, to := loosened(o.rule.Then, n.rule.Then); what != "" {
+			add(WeakRuleLoosened, id, from, to, "Rule ("+what+")")
 		}
 		if !o.rule.Then.SkipNativePrompt && n.rule.Then.SkipNativePrompt {
 			add(WeakSkipNativePrompt, id, thenText(o.rule.Then), thenText(n.rule.Then), "Rule")
@@ -311,39 +311,41 @@ func decisionRank(d Decision) int {
 	return slices.Index([]Decision{DecisionAuto, DecisionAsk, DecisionBlocked}, d)
 }
 
-// loosened names what makes then n less strict than o, or returns "".
-func loosened(o, n Then) string {
+// loosened names what makes then n less strict than o, with the text of both sides, or returns "". Between two
+// asks of approvers the texts carry every option that became less strict, with its effective value.
+func loosened(o, n Then) (what, from, to string) {
+	from, to = thenText(o), thenText(n)
 	if decisionRank(n.Decision) < decisionRank(o.Decision) {
-		return "decision"
+		return "decision", from, to
 	}
 	if o.Decision != DecisionAsk || n.Decision != DecisionAsk {
-		return ""
+		return "", "", ""
 	}
 	oa, na := o.Ask, n.Ask
-	contexts := []string{"minimal", "redacted", "full"}
-	duration := func(d *Duration, def Duration) Duration {
-		if d == nil {
-			return def
+	if oa.Approvers != "" && na.Approvers == "" {
+		return "route to self", from, to
+	}
+	var names []string
+	option := func(looser bool, name, ov, nv string) {
+		if looser {
+			names = append(names, name)
+			from += ", " + name + " " + ov
+			to += ", " + name + " " + nv
 		}
-		return *d
 	}
-	switch {
-	case oa.Approvers != "" && na.Approvers == "":
-		return "route to self"
-	case oa.TwoPerson && !na.TwoPerson:
-		return "two_person"
-	case !oa.AllowSelfApproval && na.AllowSelfApproval:
-		return "allow_self_approval"
-	case cmp.Or(oa.OnUnreachable, "deny") == "deny" && na.OnUnreachable == "ask_self":
-		return "on_unreachable"
-	case slices.Index(contexts, cmp.Or(na.Context, "redacted")) < slices.Index(contexts, cmp.Or(oa.Context, "redacted")):
-		return "context"
-	case duration(na.Timeout, DefaultTimeout) > duration(oa.Timeout, DefaultTimeout):
-		return "timeout"
-	case duration(na.GrantValidity, DefaultGrantValidity) > duration(oa.GrantValidity, DefaultGrantValidity):
-		return "grant_validity"
+	option(oa.TwoPerson && !na.TwoPerson, "two_person", "true", "false")
+	option(!oa.AllowSelfApproval && na.AllowSelfApproval, "allow_self_approval", "false", "true")
+	option(cmp.Or(oa.OnUnreachable, "deny") == "deny" && na.OnUnreachable == "ask_self", "on_unreachable", "deny", "ask_self")
+	contexts := []string{"minimal", "redacted", "full"}
+	oc, nc := cmp.Or(oa.Context, "redacted"), cmp.Or(na.Context, "redacted")
+	option(slices.Index(contexts, nc) < slices.Index(contexts, oc), "context", oc, nc)
+	longer := func(name string, ov, nv *Duration, def Duration) {
+		od, nd := *cmp.Or(ov, &def), *cmp.Or(nv, &def)
+		option(nd > od, name, duration(int(od)), duration(int(nd)))
 	}
-	return ""
+	longer("timeout", oa.Timeout, na.Timeout, DefaultTimeout)
+	longer("grant_validity", oa.GrantValidity, na.GrantValidity, DefaultGrantValidity)
+	return strings.Join(names, ", "), from, to
 }
 
 func thenText(t Then) string {

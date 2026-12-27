@@ -1,7 +1,7 @@
 # Fixture of testdata/conformance/action/mcpargs.jsonl (SG-5, SEC-27; guard-classification.md §3.4):
 # the defaults of policies/baseline.yaml in enforce mode plus one host rule, so that a host found in an
 # MCP argument is evaluated by a host matcher. The built-in layer (secrets-read, guard-files-write)
-# comes from pkg/policy/testdata/selftest/builtin.yaml. Hosts are synthetic: a link-local metadata
+# is the one the hook ships (internal/guard/selfprotect). Hosts are synthetic: a link-local metadata
 # address and the reserved .test domain.
 version: 1
 name: mcpargs-fixture

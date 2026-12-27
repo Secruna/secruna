@@ -10,7 +10,8 @@ import "fmt"
 const ProgramNone = "<none>"
 
 // Limits of guard-classification §6.9 that Parse enforces. Exceeding one
-// returns a *LimitError and no segment.
+// returns a *LimitError and no segment. MaxWords is not among them: it bounds
+// the matching of words, so Unwrap and the classifiers enforce it.
 const (
 	MaxInputBytes = 65536 // §6.1 (1)
 	MaxDepth      = 3     // nesting of substitutions and subshells
@@ -83,10 +84,12 @@ type Redir struct {
 	Body string
 }
 
-// LimitError reports that the input exceeded one of the §6.9 limits. It
-// never contains the input.
+// LimitError reports that the input exceeded a limit. It never contains the
+// input.
 type LimitError struct {
-	Limit string // one of LimitInputBytes, LimitDepth, LimitSegments
+	// Limit is LimitInputBytes, LimitDepth, LimitSegments or LimitNesting from
+	// Parse; Unwrap adds LimitWords and LimitWrappers.
+	Limit string
 	Max   int
 }
 

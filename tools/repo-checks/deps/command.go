@@ -300,7 +300,8 @@ func licencesGate(_ context.Context, args []string, out, errOut *kit.Printer, _ 
 	return violations(len(offences))
 }
 
-// notices writes the third-party Go modules of the go.mod files and the
+// notices writes the third-party Go modules that the go.mod files build with
+// (the target of a replace directive, not the replaced module) and the
 // production packages of the pnpm lock file to the notices file.
 func notices(_ context.Context, args []string, out, errOut *kit.Printer, _ Env) int {
 	goMods, pnpm, target, err := repeated("deps notices", args)
@@ -315,15 +316,15 @@ func notices(_ context.Context, args []string, out, errOut *kit.Printer, _ Env) 
 	for _, name := range append(goMods, pnpm) {
 		content, err := readFile(name)
 
-		var required []Module
+		var mod GoMod
 
 		switch {
 		case err != nil:
 		case name == pnpm:
 			pnpmPackages, err = PnpmProduction(content)
 		default:
-			required, err = ParseGoMod(content)
-			for _, m := range required {
+			mod, err = ParseGoModFile(content)
+			for _, m := range mod.Built() {
 				if m.Path != "github.com/secruna/secruna" && !strings.HasPrefix(m.Path, "github.com/secruna/secruna/") {
 					goModules = append(goModules, Component{Name: m.Path, Version: m.Version})
 				}

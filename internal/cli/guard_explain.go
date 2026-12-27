@@ -196,7 +196,7 @@ func guardExplain(ctx context.Context, o guardExplainOptions, dev explainDevice)
 		if err != nil || compiled.Bind(policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}) != nil {
 			return "", refuse("the policy cannot be bound to this device; the hook would fail closed (policy_invalid).")
 		}
-		s := explainClassify(&a, paths, scopes, table, extra)
+		s := policy.ClassifyAction(&a, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		s.Now = at
 		d := compiled.Evaluate(s) // on the action exactly as the hook holds it
@@ -453,66 +453,6 @@ func explainAction(client, event string, payload []byte, env action.Env) (action
 	return p.Action(env)
 }
 
-// explainClassify is the hook's classifyAction (internal/guard/hook/pipeline.go): the shell
-// classification of a POSIX command with table and extra, the classification table and the resolved
-// classify_scope of the effective policy, and the argument words of its segments. The package cannot import the hook; TestExplainClassifyIsTheHooks fails
-// when the two bodies differ.
-func explainClassify(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra policy.ClassifyScope) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}), table)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd, Rule: seg.Rule, Wrappers: seg.Wrappers, Depth: &seg.Depth}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &ref.Exists})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
-}
-
 // explainPathSources translates classifier labels to the action schema's wire labels
 // after evaluation, preserving the hook's classification and policy inputs.
 func explainPathSources(a *action.Action) {
@@ -572,11 +512,11 @@ func explainSets(custom []policy.CustomSecret) (full, paths *secrets.Set, err er
 // explainShown prepares e for display. An ordinary absolute path such as
 // /Users/name/dev/projects/service is one run of 32 or more characters of the unkeyed
 // high-entropy pattern; redacted whole it no longer satisfies abs_path and the trace was
-// refused. So every string of the action other than its path members, the argument words, the
-// decision and the notes are display-redacted here with the full set of explainSets, and e then
-// redacts with that set minus the unkeyed high-entropy pattern: paths keep their form and
-// remain subject to every keyed, token and custom pattern (a path that is no longer absolute
-// after that fails abs_path, and the trace is refused).
+// refused. So every string of the action other than its path members, the argument words other
+// than those paths, the decision and the notes are display-redacted here with the full set of
+// explainSets, and e then redacts with that set minus the unkeyed high-entropy pattern: paths
+// keep their form and remain subject to every keyed, token and custom pattern (a path that is no
+// longer absolute after that fails abs_path, and the trace is refused).
 func explainShown(e policy.Explanation, custom []policy.CustomSecret) (policy.Explanation, error) {
 	full, set, err := explainSets(custom)
 	if err != nil || e.Subject.Action == nil {
@@ -608,13 +548,21 @@ func explainShown(e policy.Explanation, custom []policy.CustomSecret) (policy.Ex
 	if err != nil {
 		return e, err
 	}
-	for _, ws := range append(slices.Clone(e.Subject.Args), e.Subject.Written) {
+	for n, ws := range append(slices.Clone(e.Subject.Args), e.Subject.Written) {
 		for i := range ws {
-			ws[i] = full.Redact(ws[i], secrets.FormDisplay)
+			if !explainPathWord(e.Subject.Action.Shell, n, ws[i]) {
+				ws[i] = full.Redact(ws[i], secrets.FormDisplay)
+			}
 		}
 	}
 	e.Subject.Action, e.Decision, e.PerClient, e.Redactor = &a, d, notes, set
 	return e, nil
+}
+
+// explainPathWord reports whether word, an argument of segment n, is an absolute path that the
+// action holds as a path member of that segment: it is then redacted as that member is.
+func explainPathWord(sh *schema.ActionShell, n int, word string) bool {
+	return sh != nil && n < len(sh.Segments) && slices.ContainsFunc(sh.Segments[n].Paths, func(p schema.PathRef) bool { return p.Path == word })
 }
 
 // explainRedact display-redacts every string and member name of the decoded JSON value v,
@@ -699,6 +647,11 @@ func explainNote(report *compile.Report, run explained, shown schema.Decision) s
 		note += " (waits for Control)"
 	case e != nil && len(e.Notes) > 0:
 		note += " (" + e.Notes[0] + ")"
+	}
+	// Only Cursor's payload carries the launch command or URL that identifies the server; the
+	// hook has no identity for the other clients either.
+	if run.client == "cursor" && slices.Contains(run.d.CompileNotes, "identity_mismatch") {
+		note += "; server identity not checked: Cursor sends the command or URL of the server only with a real call"
 	}
 	if d := run.d; d.Decision != shown.Decision || d.Route != shown.Route || d.RuleID != shown.RuleID {
 		note = strings.ToUpper(d.Decision) + " by " + d.RuleID + "; " + note

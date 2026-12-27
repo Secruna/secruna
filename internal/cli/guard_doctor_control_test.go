@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,14 +35,18 @@ func TestDoctorControlCheck(t *testing.T) {
 	}
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		down   bool
-		skew   time.Duration
-		status string
+		name       string
+		down       bool
+		skew       time.Duration
+		membership int // the status of every request but /healthz; 0: 200
+		status     string
+		detail     string // a fragment the result's Detail carries
+		remedy     string // a fragment the result's Remedy carries; "": no remedy
 	}{
-		{name: "Control up", status: doctor.StatusOK},
-		{name: "Control down", down: true, status: doctor.StatusFail},
-		{name: "clock 2 minutes off", skew: 2 * time.Minute, status: doctor.StatusFail},
+		{name: "Control up", status: doctor.StatusOK, detail: "clock within 30 s"},
+		{name: "Control down", down: true, status: doctor.StatusFail, detail: "GET /healthz", remedy: "whether Control is up"},
+		{name: "clock 2 minutes off", skew: 2 * time.Minute, status: doctor.StatusFail, detail: "more than 30 s", remedy: "automatic date and time"},
+		{name: "membership refused", membership: http.StatusInternalServerError, status: doctor.StatusFail, detail: "did not return 200 or 304", remedy: "run secruna sync"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := controlCheck(t.Context(), home, "0.1.0", syncDeps{
@@ -54,11 +59,15 @@ func TestDoctorControlCheck(t *testing.T) {
 						return nil, errors.New("connection refused")
 					}
 					h := http.Header{"Date": {now.Add(tc.skew).Format(http.TimeFormat)}}
-					return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader([]byte("{}"))), Request: r}, nil
+					code := http.StatusOK
+					if tc.membership != 0 && r.URL.Path != "/healthz" {
+						code = tc.membership
+					}
+					return &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(bytes.NewReader([]byte("{}"))), Request: r}, nil
 				}),
 			})
-			if got.Status != tc.status || (tc.status == doctor.StatusFail) != (got.Remedy != "") {
-				t.Fatalf("check 9: %+v, want status %s and a remedy only when failing", got, tc.status)
+			if got.Status != tc.status || !strings.Contains(got.Detail, tc.detail) || (tc.remedy == "") != (got.Remedy == "") || !strings.Contains(got.Remedy, tc.remedy) {
+				t.Fatalf("check 9: %+v, want status %s, detail with %q and remedy with %q", got, tc.status, tc.detail, tc.remedy)
 			}
 		})
 	}

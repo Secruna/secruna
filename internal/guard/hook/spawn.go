@@ -50,7 +50,7 @@ func spawnSync(ctx context.Context, s syncSpawn) bool {
 	if err != nil {
 		return false
 	}
-	won := s.due(stamp, now) && publish(stamp)
+	won := s.due(stamp, now) && publish(stamp, now)
 	_ = lock.Release()
 	if !won {
 		return false
@@ -92,6 +92,8 @@ func spawnSync(ctx context.Context, s syncSpawn) bool {
 }
 
 // due reports whether the stamp allows a spawn: absent, or older than 60 s (any age above 1 s for a session start).
+// A stamp more than 60 s in the future is stale: the clock was set back after it, and waiting for the clock to
+// catch up would stop every sync until then.
 func (s syncSpawn) due(stamp string, now time.Time) bool {
 	info, err := os.Stat(stamp)
 	if errors.Is(err, os.ErrNotExist) {
@@ -101,11 +103,11 @@ func (s syncSpawn) due(stamp string, now time.Time) bool {
 		return false
 	}
 	age := now.Sub(info.ModTime())
-	return age >= syncRaceGuard && (s.Session || age >= syncSpacing)
+	return age < -syncSpacing || (age >= syncRaceGuard && (s.Session || age >= syncSpacing))
 }
 
-// publish replaces the stamp atomically with a fresh one and confirms that it is still ours.
-func publish(stamp string) bool {
+// publish replaces the stamp atomically with a fresh one dated now and confirms that it is still ours.
+func publish(stamp string, now time.Time) bool {
 	token := randomID(16)
 	if token == "" {
 		return false
@@ -114,6 +116,7 @@ func publish(stamp string) bool {
 	if err := os.WriteFile(tmp, []byte(token), 0o600); err != nil {
 		return false
 	}
+	_ = os.Chtimes(tmp, now, now) // the time due compares against; left at the write time when it fails
 	if err := os.Rename(tmp, stamp); err != nil {
 		_ = os.Remove(tmp)
 		return false

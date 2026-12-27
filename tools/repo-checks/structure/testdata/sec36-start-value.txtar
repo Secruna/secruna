@@ -1,0 +1,3 @@
+SEC-36: a renamed os import hands os.StartProcess on as a value outside startSync, in a package-level variable.
+-- internal/guard/hook/run.go --
+package hook; import sys "os"; var start = sys.StartProcess

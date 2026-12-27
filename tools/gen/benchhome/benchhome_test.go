@@ -78,6 +78,23 @@ func TestBenchhome(t *testing.T) {
 			t.Fatalf("project %s is too small: servers=%d tools=%d history=%d", name, len(p.MCPServers), len(p.AllowedTools), len(p.History))
 		}
 	}
+	// A server name that a project also uses is a conflict finding per project:
+	// the benchmark would then time those findings instead of the reading.
+	pluginData, err := os.ReadFile(filepath.Join(dirs[0], ".claude", "plugins", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plugin struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(pluginData, &plugin); err != nil || len(plugin.MCPServers) != clientServers {
+		t.Fatalf("plugin servers=%d: %v", len(plugin.MCPServers), err)
+	}
+	for name := range plugin.MCPServers {
+		if _, ok := doc.Projects["/bench/acme/project-000"].MCPServers[name]; ok {
+			t.Errorf("plugin server %s has the name of a project server", name)
+		}
+	}
 	// Every readable home-relative table row, including OS variants. System
 	// policy locations and explicitly never-read account state are excluded.
 	for _, goos := range []string{"linux", "darwin", "windows"} {

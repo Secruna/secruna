@@ -378,8 +378,11 @@ func TestCodexShellPrefixRule(t *testing.T) {
 			noted[n.RuleID] = true
 		}
 	}
-	// user/no-destructive-outside-workspace is the baseline's path-scoped shell rule.
-	if diff := cmp.Diff(map[string]bool{"user/odd": true, "user/no-rm-rf": true, "user/any-kind": true, "user/two-kinds": true, "user/no-destructive-outside-workspace": true}, noted); diff != "" {
+	// The rules user/no-destructive-* are the baseline's path-scoped shell rules.
+	if diff := cmp.Diff(map[string]bool{
+		"user/odd": true, "user/no-rm-rf": true, "user/any-kind": true, "user/two-kinds": true,
+		"user/no-destructive-outside-workspace": true, "user/no-destructive-temp-directory": true,
+	}, noted); diff != "" {
 		t.Errorf("blocking shell rules without a prefix form (-want +got):\n%s", diff)
 	}
 	rules := string(file(t, p, "owned_file").Data)

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -133,21 +134,76 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		var ack struct {
 			Seq  *int64 `json:"acknowledged_through_seq"`
 			Hash string `json:"acknowledged_through_hash"`
+			// discontinuity_recorded: the batch does not continue what the server holds.
+			Chain string `json:"chain_status"`
 		}
 		if !boundedJSON(body, 8) || json.Unmarshal(body, &ack) != nil || ack.Seq == nil || *ack.Seq < b.LastSeq {
 			return queue, &fetchFailure{code: "sync.events_response"}
 		}
+		sent := queue[0].Seq
+		lost := ack.Chain == "discontinuity_recorded" && continuesAcknowledged(queue[:n], st)
 		st.UploadedThroughSeq, st.AcknowledgedThroughSeq, st.AcknowledgedThroughHash = queue[n-1].Seq, *ack.Seq, ack.Hash
 		st.UploadGaps, st.UploadBatch = nil, nil
 		for _, s := range b.Skipped { // R6: each withheld record is also recorded in the log
+			if s.Seq <= st.ResentThroughSeq {
+				continue // logged when it was withheld the first time
+			}
 			g := schema.Gap{FromSeq: s.Seq, ToSeq: s.Seq, Count: 1, LastHash: s.Hash, Reason: s.Reason}
 			if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) { return event.NewSyncGap(env, g) }); err != nil {
 				return queue[n:], err
 			}
 		}
+		if lost {
+			if queue, err = resend(ctx, cfg, st, sent, now); err != nil {
+				return queue, err
+			}
+			continue
+		}
 		queue = queue[n:]
 	}
 	return queue, nil
+}
+
+// continuesAcknowledged reports whether sent, the records of a batch, continue the position that the server
+// acknowledged last and link to each other. When the server records a discontinuity all the same, it no longer holds
+// what it acknowledged: it was restored from a backup. It is false for records sent again after such a loss.
+func continuesAcknowledged(sent []eventlog.Stored, st *syncState) bool {
+	if sent[0].Seq <= st.ResentThroughSeq || sent[0].Seq != st.AcknowledgedThroughSeq+1 {
+		return false
+	}
+	prev := st.AcknowledgedThroughHash
+	for _, r := range sent {
+		if r.PrevHash != prev {
+			return false
+		}
+		prev = r.Hash
+	}
+	return true
+}
+
+// resend moves the upload cursor back to the oldest record that the offline limits (dropOldest) allow and returns the
+// queue from there. sent is the first record of the batch that showed the loss: without an older one the cursor
+// stays. The server counts the records that it still holds as duplicates.
+func resend(ctx context.Context, cfg SyncConfig, st *syncState, sent int64, now time.Time) ([]eventlog.Stored, error) {
+	cutoff := now.Add(-maxQueueAge)
+	all, err := eventlog.Read(ctx, cfg.Home, 0, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	first, size := len(all), int64(0)
+	for first > 0 && !all[first-1].TS.Before(cutoff) && size+all[first-1].Size <= maxQueueBytes {
+		first--
+		size += all[first].Size
+	}
+	st.ResentThroughSeq = st.UploadedThroughSeq
+	if first < len(all) && all[first].Seq < sent {
+		st.UploadedThroughSeq = all[first].Seq - 1
+	}
+	at := slices.IndexFunc(all, func(r eventlog.Stored) bool { return r.Seq > st.UploadedThroughSeq })
+	if at < 0 {
+		return nil, nil
+	}
+	return all[at:], nil
 }
 
 // dropOldest applies the offline limits (§14.4.1 step 2, FR-4.5): the oldest records leave the queue

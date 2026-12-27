@@ -136,6 +136,9 @@ func nativeClaude(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) error {
 		}
 	}
 	p.add([]string{"permissions", "deny"}, unique, true)
+	if o.OS == "windows" && slices.ContainsFunc(unique, func(d string) bool { return strings.Contains(d, "(///") }) {
+		p.note("claude_unc_paths_unverified", "network paths are written as ///server/share patterns; not verified on a real client, the hook decides the same paths")
+	}
 	if c.Native.LockBypassModes && o.Scope != "project" {
 		p.add([]string{"permissions", "disableBypassPermissionsMode"}, "disable", false)
 	}
@@ -169,15 +172,16 @@ func nativeBlocked(c *policy.Compiled, r policy.CompiledRule) bool {
 	}
 	// A final rule in a higher layer can shadow this deny, including only in
 	// unattended sessions. Without a proof of disjoint matchers, keep it hook-only.
-	// Mode follows EffMode (A.5.3): only observe takes no part, an unset mode enforces.
-	// Built-in rules are final. Rules of the same layer combine by strictness and
-	// cannot lower a block (A.5.3 steps 2 and 4).
+	// Mode follows EffMode (A.5.3): only observe takes no part, an unset mode enforces,
+	// and a built-in rule has the policy mode. A rule that is not final, built-in or
+	// not, combines by strictness and cannot lower a block (A.5.3 steps 2 and 4).
 	for _, layer := range c.Layers {
 		if slices.ContainsFunc(layer.Rules, func(other policy.CompiledRule) bool { return other.ID == r.ID }) {
 			break
 		}
 		for _, other := range layer.Rules {
-			if (other.Final || layer.Layer == policy.LayerBuiltin) && other.Mode != policy.ModeObserve && other.Then.Decision != policy.DecisionBlocked {
+			if other.Final && (other.Mode != policy.ModeObserve || layer.Layer == policy.LayerBuiltin) &&
+				other.Then.Decision != policy.DecisionBlocked && !disjointKinds(r, other) {
 				return false
 			}
 		}
@@ -195,6 +199,20 @@ func nativeBlocked(c *policy.Compiled, r policy.CompiledRule) bool {
 		}
 	}
 	return true
+}
+
+// disjointKinds reports whether no action can match both the blocking rule r and other: an
+// action has one kind, and both rules name theirs. The client may apply a path deny to the
+// files of a shell command as well, so a path rule is not disjoint from a shell rule.
+func disjointKinds(r, other policy.CompiledRule) bool {
+	var a, b policy.When
+	if json.Unmarshal(r.When, &a) != nil || json.Unmarshal(other.When, &b) != nil || len(a.Kind) == 0 || len(b.Kind) == 0 {
+		return false
+	}
+	if slices.Contains(b.Kind, "shell") && (slices.Contains(a.Kind, "file_read") || slices.Contains(a.Kind, "file_write")) {
+		return false
+	}
+	return !slices.ContainsFunc(a.Kind, func(k string) bool { return slices.Contains(b.Kind, k) })
 }
 
 func allKinds(kinds []string, first, second string) bool {

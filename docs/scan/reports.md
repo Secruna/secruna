@@ -1,8 +1,9 @@
 # Comparing, merging and rendering scan results
 
-Status: pre-alpha. This page describes `secruna scan --compare` and `--fail-on-new`, `secruna report merge` and
-`secruna report --format md|pdf`. The docs test `docs/scan/examples_test.go` runs each command of the console examples
-here on a fixture repository, in the order of the page, and checks the exit code and the output lines shown.
+Status: pre-alpha. This page describes `secruna scan` with `--compare`, `--fail-on-new` and `--report assessment`,
+`secruna report merge` and `secruna report --format md|pdf`. The docs test `docs/scan/examples_test.go` runs each
+command of the console examples here on a fixture repository, in the order of the page, and checks the exit code
+and the output lines shown.
 
 ## Comparing with a previous result
 
@@ -50,6 +51,34 @@ New       HIGH  SCN-105  example.com/acme/app  .claude/settings.json
 
 A previous finding counts as fixed only if this run assessed it: the run is complete, the rule ran on the unit and
 the file parsed. Otherwise the comparison counts it as not assessed now, never as fixed.
+
+## Summary over several repositories
+
+`--report assessment` adds a roll-up over all scanned units. Give the directory that holds the repositories, for
+example `~/src`, or name several paths ([how paths are searched](README.md#running-a-scan)). In the fixture
+repository of this page the roll-up has one unit:
+
+```console
+$ secruna scan --deterministic --fail-on none --report assessment --output md .
+## Organisation summary
+1 unit was assessed.
+| SCN-502 | 1 | 1 |
+## Per-repository table
+| example.com/acme/app | 0 | 2 | 0 | 0 | 0 | Claude Code | 1 | 0 |
+```
+
+The Markdown report gets two sections before "Findings"; JSON gets the member `assessment` with the same data:
+
+- **Organisation summary** (`organisation`): the number of units, the findings by severity, the five rules with the
+  most findings, the agent clients by number of units, and the MCP servers by number of units. A server that
+  several repositories start in the same way is one entry, under its most common name.
+- **Per-repository table** (`per_unit`): one row per unit with its findings by severity, agent clients, number of
+  MCP servers and number of workflows with agents. The unit with the most critical findings is first, then by
+  high, medium and low findings and by unit id.
+
+Only reported findings are counted; suppressed and baselined findings, and findings hidden by `--min-severity`,
+are not. A row without findings does not mean that every rule ran: see "Not assessed" in the same report. The
+other output formats do not show the roll-up.
 
 ## Merging results
 
