@@ -1267,3 +1267,191 @@ jobs:
 		t.Errorf("env of the agent steps (-want +got):\n%s", d)
 	}
 }
+
+// TestStepDefaultWorkingDirectory: a run step without a working-directory has
+// that of defaults.run of its job, else of its workflow. A step with uses and
+// a step of a composite action do not take the default, and a default that
+// cannot be read is Unknown, never the workspace root.
+func TestStepDefaultWorkingDirectory(t *testing.T) {
+	const run = "run: claude -p hi"
+	dir := func(indent, d string) string {
+		return indent + "defaults:\n" + indent + "  run:\n" + indent + "    working-directory: " + d + "\n"
+	}
+	for _, tc := range []struct{ name, workflow, job, step, want string }{
+		{"none", "", "", run, "null"},
+		{"job", "", dir("    ", "pr"), run, `"pr"`},
+		{"workflow", dir("", "app"), "", run, `"app"`},
+		{"job before workflow", dir("", "app"), dir("    ", "pr"), run, `"pr"`},
+		{"job without a directory", dir("", "app"), "    defaults: {run: {shell: bash}}\n", run, `"app"`},
+		{"step before job", "", dir("    ", "pr"), run + "\n        working-directory: own", `"own"`},
+		{"empty step value", "", dir("    ", "pr"), run + "\n        working-directory: ''", `"pr"`},
+		{"expression", "", dir("    ", "${{ matrix.dir }}"), run, `"${{ matrix.dir }}"`},
+		{"action", "", dir("    ", "pr"), "uses: acme/setup@v1", "null"},
+		{"defaults not a mapping", dir("", "app"), "    defaults: [run]\n", run, "unknown"},
+		{"run not a mapping", dir("", "app"), "    defaults: {run: x}\n", run, "unknown"},
+		{"null defaults", dir("", "app"), "    defaults:\n", run, `"app"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := "on: push\n" + tc.workflow + "jobs:\n  a:\n" + tc.job + "    steps:\n      - " + tc.step + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d steps, want 1", len(steps))
+			}
+			if d := cmp.Diff(tc.want, shown(steps[0], "working_directory")); d != "" {
+				t.Errorf("working_directory (-want +got):\n%s", d)
+			}
+		})
+	}
+	wf := "on: push\n" + dir("", "app") + "jobs:\n  a:\n    steps:\n      - uses: ./act\n  b:\n    uses: ./called.yml\n    with: {dir: pr}\n"
+	p := stepNodes(t, workflowPath, wf, map[string]string{
+		"act/action.yml": "runs:\n  using: composite\n  steps:\n    - " + run + "\n",
+		"called.yml":     "on: workflow_call\n" + dir("", "${{ inputs.dir }}") + "jobs:\n  run:\n    steps:\n      - " + run + "\n",
+	})
+	var got []string
+	for _, n := range nodesOf(p, KindStep) {
+		got = append(got, shown(n, "working_directory"))
+	}
+	if d := cmp.Diff([]string{"null", "null", `"pr"`}, got); d != "" {
+		t.Errorf("working_directory of caller, composite step, called step (-want +got):\n%s", d)
+	}
+}
+
+// TestStepParseFallback: an agent found by reading the lines of a script that
+// does not parse is marked parse_fallback, which lowers the confidence of its
+// findings: the text may be part of a string or a here-document.
+func TestStepParseFallback(t *testing.T) {
+	for _, tc := range []struct{ run, agent, fallback string }{
+		{"claude -p hi", "true", "false"},
+		{"echo hi", "false", "false"},
+		{"claude -p hi\necho \"unterminated", "true", "true"},
+		{"cat <<EOF\nclaude -p hi", "true", "true"},
+		{"echo \"unterminated", "false", "false"},
+		{"x=$(claude -p hi", "unknown", "false"},
+	} {
+		t.Run(tc.run, func(t *testing.T) {
+			wf := "on: push\njobs:\n  a:\n    steps:\n      - run: " + strconv.Quote(tc.run) + "\n"
+			steps := nodesOf(stepNodes(t, workflowPath, wf, nil), KindStep)
+			if len(steps) != 1 {
+				t.Fatalf("got %d steps, want 1", len(steps))
+			}
+			got := []string{shown(steps[0], "is_agent"), shown(steps[0], "parse_fallback")}
+			if d := cmp.Diff([]string{tc.agent, tc.fallback}, got); d != "" {
+				t.Errorf("is_agent, parse_fallback (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestStepGHAwLastStep: without a step agentic_execution the last step of the
+// agent job of a gh-aw lock file is its agent step.
+func TestStepGHAwLastStep(t *testing.T) {
+	const wf = "# gh-aw-metadata: {}\non: issues\njobs:\n  agent:\n    steps:\n      - run: echo a\n      - run: ./run-agent\n"
+	got := stepViews(stepNodes(t, ".github/workflows/triage.lock.yml", wf, nil))
+	want := []string{`"agent" 0 false null null`, `"agent" 1 true {"id":"gh-aw","kind":"gh_aw"} "none"`}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("steps (-want +got):\n%s", d)
+	}
+}
+
+// TestStepLocalCopiesCapped: small files whose steps, calls or inherited
+// variables multiply beyond the limits are not expanded, and the job is then
+// Unknown.
+func TestStepLocalCopiesCapped(t *testing.T) {
+	steps := func(indent string, n int) string { return strings.Repeat(indent+"- run: echo hi\n", n) }
+	var env, inputs, calls strings.Builder
+	for i := range 5000 {
+		env.WriteString("V" + strconv.Itoa(i) + ": x, ")
+		inputs.WriteString("i" + strconv.Itoa(i) + ": {default: x}, ")
+	}
+	for i := range 300 {
+		calls.WriteString("  j" + strconv.Itoa(i) + ":\n    uses: ./called.yml\n")
+	}
+	const composite = "runs:\n  using: composite\n  steps:\n"
+	const called = "on: workflow_call\n"
+	flow := func(key string, b *strings.Builder) string { return key + ": {" + b.String() + "}\n" }
+	for _, tc := range []struct {
+		name, jobs, action, called string
+		first                      string // agent_steps of the first job
+	}{
+		{"own steps", "  b:\n    steps:\n" + steps("      ", 1) + "  a:\n    steps:\n" + steps("      ", 5000), "", "", "[]"},
+		{"called steps", calls.String(), "", called + "jobs:\n  run:\n    steps:\n" + steps("      ", 200), "[]"},
+		{"called nodes", calls.String(), "", called + "x: [" + strings.Repeat("1, ", 1000) + "]\njobs:\n  run:\n    steps:\n" + steps("      ", 1), "[]"},
+		{"workflow env", "  a:\n    uses: ./called.yml\n", "", called + flow("env", &env) + "jobs:\n  run:\n    steps:\n" + steps("      ", 50), "unknown"},
+		{"step env", "  a:\n    steps:\n      - uses: ./act\n" + flow("        env", &env), composite + steps("    ", 50), "", "unknown"},
+		{"inputs", "  a:\n    steps:\n" + strings.Repeat("      - uses: ./act\n", 300), flow("inputs", &inputs) + composite + steps("    ", 1), "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := stepNodes(t, workflowPath, "on: push\njobs:\n"+tc.jobs, map[string]string{"act/action.yml": tc.action, "called.yml": tc.called})
+			jobs := nodesOf(p, KindJob)
+			if len(jobs) == 0 {
+				t.Fatal("no job")
+			}
+			got := []string{shown(jobs[0], "agent_steps"), shown(jobs[len(jobs)-1], "agent_steps")}
+			if d := cmp.Diff([]string{tc.first, "unknown"}, got); d != "" {
+				t.Errorf("agent_steps of the first and last job (-want +got):\n%s", d)
+			}
+			if n := len(nodesOf(p, KindStep)); n > maxListedSteps {
+				t.Errorf("%d step nodes, want at most %d", n, maxListedSteps)
+			}
+		})
+	}
+}
+
+// fuzzCaller uses ./x as a composite action and ./x.yml as a reusable
+// workflow; fuzzCalled is such a workflow, with a script that does not parse.
+const (
+	fuzzCaller = `on: issue_comment
+jobs:
+  a:
+    if: github.actor == 'Alice'
+    steps:
+      - uses: ./x
+        with: {prompt: "${{ github.event.comment.body }}"}
+      - run: claude -p hi
+  agent:
+    uses: ./x.yml
+    with: {prompt: hi}
+    secrets: inherit
+`
+	fuzzCalled = `on: {workflow_call: {inputs: {prompt: {default: x}}}}
+env: {A: 1}
+defaults: {run: {working-directory: pr}}
+jobs:
+  b:
+    permissions: {contents: read}
+    steps:
+      - run: codex exec "${{ inputs.prompt }}
+      - uses: ./x
+`
+)
+
+// checkWorkflowSteps is the property of the step producer that
+// FuzzYAMLWorkflow checks: for any workflow and any local file that it uses,
+// as a composite action or a reusable workflow, the producer does not panic,
+// every step has is_agent true, false or Unknown, and agent_steps of its job
+// lists the agent steps or is Unknown, which it is when a step is.
+func checkWorkflowSteps(t *testing.T, workflow, local []byte) {
+	t.Helper()
+	p := ModelWorkflowSteps(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: workflow},
+		StepInput{ReadFile: func(string, int64) ([]byte, error) { return local, nil }})
+	agents, unknown := map[string][]int{}, map[string]bool{}
+	for _, n := range nodesOf(p, KindStep) {
+		job := shown(n, "job")
+		index, _ := nodeField(n, "index").Int()
+		switch agent := shown(n, "is_agent"); agent {
+		case "true":
+			agents[job] = append(agents[job], int(index))
+		case "false":
+		case "unknown":
+			unknown[job] = true
+		default:
+			t.Fatalf("is_agent = %s", agent)
+		}
+	}
+	for _, n := range nodesOf(p, KindJob) {
+		id, got := shown(n, "id"), shown(n, "agent_steps")
+		if want := show(intList(agents[id])); got != "unknown" && (unknown[id] || got != want) {
+			t.Fatalf("job %s: agent_steps = %s, want %s (unknown step: %t)", id, got, want, unknown[id])
+		}
+	}
+}
