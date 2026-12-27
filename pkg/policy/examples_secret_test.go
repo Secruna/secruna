@@ -315,7 +315,7 @@ func example7Literals() []struct {
 		{"value 2 (row 2)", stripeLiteral(), nil},
 		{"value 3 (row 5)", dbPassword(), []string{
 			"pkg/secrets/hardening_test.go", "testdata/conformance/policy-example-rows.md",
-			"testdata/conformance/secrets/shapes.jsonl", "testdata/conformance/secrets/vectors.jsonl",
+			"testdata/conformance/secrets/vectors.jsonl",
 		}},
 		{"value 4 (rows 7, 8)", acmeLiteral(), []string{"testdata/conformance/policy-example-rows.md"}},
 		{"value 5 (row 6 dummy)", example7Dummy(), nil},
