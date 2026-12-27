@@ -10,8 +10,11 @@
 //
 // Validation errors name the JSON pointer and the keyword of each failing
 // value and never the value itself (SEC-4). Configuration documents
-// (scan-config, rule, baseline) are closed schemas and refuse an unknown
+// (scan-config, rule, baseline, lock) are closed schemas and refuse an unknown
 // member (SEC-9); the scan result is an open record (conventions §6).
+//
+// A "format" of a schema (a calendar date, a time, a UUID) is enforced, except in
+// policy-v1: the policy language v1 is frozen without it.
 //
 // Design notes (private): tech-stack §3.1, §5; conventions §6;
 // scan-engine §5.1, §5.2, §13.8.
