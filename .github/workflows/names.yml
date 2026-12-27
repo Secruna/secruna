@@ -142,7 +142,9 @@ jobs:
             --jq '.[].commit | .author.name, .author.email, .committer.name, .committer.email, .message' \
             >>"$RUNNER_TEMP/pull.txt"
           git -C "$TREE" init -q
-          git -C "$TREE" add -f -A
+          if ! git -C "$TREE" add -f -A; then
+            echo "names: git cannot add the changed files (a path or an encoding it refuses): failing closed"; exit 2
+          fi
       - name: Changed files, their names, commit messages, title and description against the deny-list
         env:
           SECRUNA_DENYLIST: ${{ secrets.SECRUNA_DENYLIST }}

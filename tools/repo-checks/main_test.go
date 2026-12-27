@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -411,10 +412,11 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 // API answers after their --jq filter: it fails closed with exit code 2 when
 // a count is absent or not a number, when the file list is incomplete, when a
 // path is refused (control characters included), when an entry cannot be read
-// as a file (a submodule) and when a file or the whole change is too large. It
-// otherwise adds every file to the index, those a .gitignore of the change
-// hides as well. Git runs without system and global configuration in every
-// step of the job.
+// as a file (a submodule), when a file or the whole change is too large and
+// when git refuses a path. It otherwise adds every file to the index, those a
+// .gitignore of the change hides as well. Git runs without system and global
+// configuration in every step of the job, so a .gitattributes of the change
+// starts no filter program that the runner's configuration defines.
 func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -451,10 +453,12 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"submodule entry":  "object c0ffee",
 		"file too large":   "larger than 10 MB",
 		"change too large": "50 MB in total",
+		"path git refuses": "git cannot add",
 	}
 	indexed := map[string][]string{
 		"complete change":     {".gitignore", "docs/hidden.md"},
 		"change at the limit": {"big/0", "big/1", "big/2", "big/3", "big/4"},
+		"names a filter":      {".gitattributes", "docs/hidden.md"},
 	}
 
 	for name, tc := range map[string]struct {
@@ -476,6 +480,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
 		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
+		"path git refuses":      {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.GIT/config") + "\n", 2},
+		"names a filter":        {"2\n1\ntitle\n", "added\tb4\t" + encode(".gitattributes") + "\nadded\tb2\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -483,8 +489,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			dir := t.TempDir()
 			for rel, content := range map[string]string{
 				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
-				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n",
+				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n", "api/blob-b4": "* filter=canary\n",
 				"bin/gh": namesGhDouble, "tmp/.keep": "",
+				".gitconfig": "[filter \"canary\"]\n\tclean = touch \\\"$HOME/filter-ran\\\" && cat\n",
 			} {
 				writeTestFile(t, filepath.Join(dir, rel), content)
 			}
@@ -501,7 +508,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			cmd.Env = []string{
 				"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + dir,
 				"API=" + filepath.Join(dir, "api"), "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "REPO=o/r", "PR=7",
-				"GIT_CONFIG_NOSYSTEM=" + env["GIT_CONFIG_NOSYSTEM"], "GIT_CONFIG_GLOBAL=" + env["GIT_CONFIG_GLOBAL"],
+			}
+			for key, value := range env {
+				cmd.Env = append(cmd.Env, key+"="+value)
 			}
 
 			out, err := cmd.CombinedOutput()
@@ -515,6 +524,10 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 				}
 
 				return
+			}
+
+			if _, err := os.Stat(filepath.Join(dir, "filter-ran")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("git add started the filter program of the user configuration (stat: %v)", err)
 			}
 
 			list := exec.CommandContext(t.Context(), "git", "-C", filepath.Join(dir, "tmp", "change"), "ls-files")
