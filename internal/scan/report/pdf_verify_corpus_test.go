@@ -101,27 +101,59 @@ func pdfCorpus(t *testing.T) []pdfCase {
 }
 
 const (
-	fixturesDir  = "../../../testdata/fixtures"
+	moduleDir    = "../../.."
 	templateOpen = "{{secret:"
 )
 
+// fixtureRoots are the directories below the module whose fixture files a scan can read. The rule cases
+// have their own check (ruleCases).
+var fixtureRoots = []string{"testdata/fixtures", "internal/scan/report/testdata", "integrations/ci/test/fixtures"} //nolint:gochecknoglobals // read-only test table
+
+// templatedFixtures returns the files of fixtureRoots with a templated secret, relative to the module.
+func templatedFixtures(t *testing.T) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, root := range fixtureRoots {
+		files := templatedFiles(t, filepath.Join(moduleDir, filepath.FromSlash(root)))
+		if len(files) == 0 {
+			t.Fatalf("%s holds no file with a templated secret", root)
+		}
+
+		for _, f := range files {
+			out = append(out, root+"/"+f)
+		}
+	}
+
+	return out
+}
+
 // looseFixtures are the scan fixtures with a templated secret that are single files of other tests:
-// the file below testdata/fixtures and the place where a client reads it, in the repository or the home.
+// the file below the module and the place where a client reads it, in the repository or the home.
 var looseFixtures = []struct{ file, place string }{ //nolint:gochecknoglobals // read-only test table
-	{"clients-extra/gemini-project-settings.json", "repo/.gemini/settings.json"},
-	{"discovery/mcp-clients/claude-code/dot-claude.json", "home/.claude.json"},
-	{"discovery/mcp-clients/codex/user-config.toml", "home/.codex/config.toml"},
-	{"discovery/mcp-inventory/dot-mcp.json", "repo/.mcp.json"},
-	{"skeleton/mcp-claude/dot-mcp.json", "repo/.mcp.json"},
-	{"skeleton/repo/dot-mcp.json", "repo/.mcp.json"},
+	{"integrations/ci/test/fixtures/weakening/dot-claude/settings.json", "repo/.claude/settings.json"},
+	{"internal/scan/report/testdata/emitpolicy/dot-claude.json", "home/.claude.json"},
+	{"internal/scan/report/testdata/emitpolicy/dot-mcp.json", "repo/.mcp.json"},
+	{"internal/scan/report/testdata/emitpolicy/scripts/deploy.sh", "repo/scripts/deploy.sh"},
+	{"testdata/fixtures/clients-extra/gemini-project-settings.json", "repo/.gemini/settings.json"},
+	{"testdata/fixtures/discovery/mcp-clients/claude-code/dot-claude.json", "home/.claude.json"},
+	{"testdata/fixtures/discovery/mcp-clients/codex/user-config.toml", "home/.codex/config.toml"},
+	{"testdata/fixtures/discovery/mcp-inventory/dot-mcp.json", "repo/.mcp.json"},
+	{"testdata/fixtures/skeleton/mcp-claude/dot-mcp.json", "repo/.mcp.json"},
+	{"testdata/fixtures/skeleton/repo/dot-mcp.json", "repo/.mcp.json"},
 }
 
 // notScanned reports whether a fixture file with the text of a template has no scan result of its
 // own: the corpus (pdfCorpus scans it), hook payloads (input of Guard), documentation, and the Codex
-// auth.json files, whose template is no pattern and which discovery lists by name without opening.
+// auth.json files, whose template is no pattern and which discovery lists by name without opening, and
+// the Python test programs beside the CI fixtures.
 func notScanned(rel string) bool {
-	return strings.HasPrefix(rel, "corpus/") || strings.HasPrefix(rel, "hook-payloads/") ||
-		strings.HasSuffix(rel, ".md") || strings.HasPrefix(rel, "discovery/codex/") && strings.HasSuffix(rel, "/auth.json")
+	p := strings.TrimPrefix(rel, "testdata/fixtures/")
+
+	return strings.HasPrefix(p, "corpus/") || strings.HasPrefix(p, "hook-payloads/") ||
+		strings.HasSuffix(p, ".md") || strings.HasPrefix(p, "discovery/codex/") && strings.HasSuffix(p, "/auth.json") ||
+		strings.HasPrefix(p, "integrations/ci/test/fixtures/") && strings.HasSuffix(p, ".py")
 }
 
 // unlistedFixtures returns the files with a templated secret that no part of the corpus covers.
@@ -142,12 +174,12 @@ func unlistedFixtures(files []string) []string {
 func TestPDFCorpusCoversFixtures(t *testing.T) {
 	t.Parallel()
 
-	files := templatedFiles(t, fixturesDir)
+	files := templatedFixtures(t)
 	if got := unlistedFixtures(files); len(files) == 0 || len(got) > 0 {
 		t.Errorf("%d files with a templated secret, not covered: %v", len(files), got)
 	}
 
-	if got := unlistedFixtures(append(files, "skeleton/new/dot-mcp.json")); !slices.Equal(got, []string{"skeleton/new/dot-mcp.json"}) {
+	if got := unlistedFixtures(append(files, "testdata/fixtures/skeleton/new/dot-mcp.json")); !slices.Equal(got, []string{"testdata/fixtures/skeleton/new/dot-mcp.json"}) {
 		t.Errorf("negative control: not covered: %v, want the new file", got)
 	}
 }
@@ -158,14 +190,14 @@ func TestPDFCorpusCoversFixtures(t *testing.T) {
 func looseCases(t *testing.T, all []*rules.Rule) []pdfCase {
 	t.Helper()
 
-	if missing := unlistedFixtures(templatedFiles(t, fixturesDir)); len(missing) > 0 {
+	if missing := unlistedFixtures(templatedFixtures(t)); len(missing) > 0 {
 		t.Fatalf("fixtures with a templated secret that are not in looseFixtures: %v", missing)
 	}
 
 	var out []pdfCase
 
 	for _, l := range looseFixtures {
-		raw, err := os.ReadFile(filepath.Join(fixturesDir, filepath.FromSlash(l.file)))
+		raw, err := os.ReadFile(filepath.Join(moduleDir, filepath.FromSlash(l.file)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -410,9 +442,10 @@ func pdfLeaks(text []byte, secrets []string) []int {
 }
 
 // pdfObjectText returns the text of the objects of a PDF, which pdftotext does not show: the file
-// outside its streams and every stream that inflates (object streams, XMP metadata), each followed by
-// its literal and hex strings decoded (escapes, UTF-16BE). It covers the outline, the Info and XMP
-// metadata, /Alt and /ActualText of the tags, annotations and Flate-encoded attachments.
+// outside its streams and every stream, inflated where it inflates and as it is otherwise, each followed
+// by its literal and hex strings decoded (escapes, UTF-16BE). It covers the outline, the Info and XMP
+// metadata, /Alt and /ActualText of the tags, annotations and attachments, Flate-encoded or not. A
+// stream coded with another filter (ASCII85, LZW) is searched in its coded form only.
 func pdfObjectText(pdf []byte) []byte {
 	var skeleton []byte
 
@@ -431,15 +464,17 @@ func pdfObjectText(pdf []byte) []byte {
 
 		end := bytes.Index(body, []byte("endstream"))
 		if end < 0 {
-			break
+			end = len(body) // a stream without an end is searched to the end of the file
 		}
 
 		if zr, err := zlib.NewReader(bytes.NewReader(body[:end])); err == nil {
 			b, _ := io.ReadAll(io.LimitReader(zr, 64<<20)) // a truncated stream still gives its start
 			bufs = append(bufs, b)
+		} else {
+			bufs = append(bufs, body[:end]) // not compressed, or coded with a filter that is not undone
 		}
 
-		rest = body[end+len("endstream"):]
+		rest = bytes.TrimPrefix(body[end:], []byte("endstream"))
 	}
 
 	bufs[0] = skeleton
@@ -671,6 +706,8 @@ func TestPDFObjectText(t *testing.T) {
 		{"UTF-16BE hex title", head + "2 0 obj << /Title <" + utf16hex + "> >> endobj\n", []int{0}},
 		{"octal-escaped literal", head + "2 0 obj << /ActualText (" + escaped + ") >> endobj\n", []int{0}},
 		{"compressed object stream", head + "2 0 obj << /Filter /FlateDecode >>\nstream\n" + z.String() + "\nendstream\nendobj\n", []int{0}},
+		{"uncompressed attachment", head + "2 0 obj << /Type /EmbeddedFile >>\nstream\n<" + utf16hex + ">\nendstream\nendobj\n", []int{0}},
+		{"stream without an end", head + "2 0 obj << /Type /Metadata >>\nstream\n<" + utf16hex + ">\n", []int{0}},
 		{"prefix only", head + "2 0 obj << /Title (" + secret[:4] + "...) >> endobj\n", nil},
 		{"no string", head, nil},
 	}
@@ -750,6 +787,57 @@ func TestPDFDataCorpus(t *testing.T) {
 	}
 }
 
+// TestPDFLateRedactionWarns: when the secret scan of the writer of data.json removes a secret, the
+// render warns with secret_redacted_late on the standard error stream, without the secret, although
+// WriteDir returns no diagnostics. Negative control: a result without a late redaction gives no warning.
+func TestPDFLateRedactionWarns(t *testing.T) {
+	seen := map[bool]int{}
+
+	for _, c := range pdfCorpus(t) {
+		if c.name != lateOnly && c.name != "redaction" {
+			continue
+		}
+
+		file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stderr := os.Stderr
+		os.Stderr = file
+
+		func() {
+			defer func() { os.Stderr = stderr }()
+
+			writtenPDFData(t, c.res)
+		}()
+
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		late := c.name == lateOnly
+		if warned := bytes.Contains(got, []byte("warning: "+report.CodeSecretRedactedLate+": ")); warned != late {
+			t.Errorf("%s: late redaction warned %t, want %t", c.name, warned, late)
+		}
+
+		if len(pdfLeaks(got, c.fx.secrets)) > 0 {
+			t.Errorf("%s: the warning holds a planted secret", c.name)
+		}
+
+		seen[late]++
+	}
+
+	if seen[true] != 1 || seen[false] != 1 {
+		t.Fatalf("cases with and without a late redaction: %v, want one of each", seen)
+	}
+}
+
 // writtenPDFData returns the data.json that the report command hands to Typst for res.
 func writtenPDFData(t *testing.T, res schema.Result) []byte {
 	t.Helper()
@@ -819,6 +907,8 @@ func TestPDFVerifyJob(t *testing.T) {
 		`[ "$(printf '%s' "$VERAPDF_DIGEST" | grep -Ec '^sha256:[0-9a-f]{64}$')" -eq 1 ]`,
 		`image="$VERAPDF_IMAGE@$VERAPDF_DIGEST"`,
 		"sha256sum --check --strict",
+		// the one member of the archive that is unpacked: tar fails, and with it the step, when it is absent
+		`--strip-components=1 typst-x86_64-unknown-linux-musl/typst`,
 		`go test -tags integration -count=1 -v -run "^(TestPDFVerify|TestRenderPDFTypst)" ./internal/scan/report`,
 		"apt-get install -q -y --no-install-recommends poppler-utils strace",
 		`test -z "$(ip -o link show up)"`,
@@ -848,6 +938,17 @@ func TestPDFVerifyJob(t *testing.T) {
 		if !strings.Contains(job, want) {
 			t.Errorf("job pdf does not run %q", want)
 		}
+	}
+
+	// The pins are values in the workflow file, so that a pin changes only by a reviewed commit.
+	for _, pin := range []string{`TYPST_VERSION: [0-9]+\.[0-9]+\.[0-9]+`, `TYPST_SHA256: "[0-9a-f]{64}"`, `VERAPDF_DIGEST: "sha256:[0-9a-f]{64}"`} {
+		if !regexp.MustCompile(`(?m)^      ` + pin + `(\s|$)`).MatchString(job) {
+			t.Errorf("job pdf has no literal pin %s", pin)
+		}
+	}
+
+	if strings.Contains(job, "vars.") {
+		t.Error("job pdf reads a repository variable")
 	}
 
 	// The install and veraPDF steps stop at the first failed command and refuse an unset variable.
