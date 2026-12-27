@@ -30,10 +30,12 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan` reads the `type` of an MCP server in every spelling of a transport: `streamable-http` and `HTTP` are `http`, `websocket` is `ws`, `local` is `stdio`, and an empty `type` counts as absent. Before, SCN-506 did not see such a server as remote.
 - `secruna scan` of a binary built from a checkout without a version tag writes `tool.version` as `0.0.0-<commit>`; before, every JSON result was refused as invalid and the scan exited 3.
 
 ### Security
 
+- `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
 - `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
 - `secruna scan`: the table and the Markdown, HTML, PDF, JUnit and Code Quality reports also show line and paragraph separators (U+2028, U+2029), the soft hyphen (U+00AD) and every other invisible Unicode format character in a scanned name or value as `\u{…}` text; before, only bidirectional controls, zero-width and tag characters were shown.
 - `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` earlier in the command line, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`). Not read: `[Environment]::SetEnvironmentVariable` and PowerShell script blocks.
