@@ -612,6 +612,7 @@ func TestNestedProvenanceHeaders(t *testing.T) {
 		"canon/vectors.jsonl",
 		"evidence/status-vectors.json",
 		"fingerprint/vectors.jsonl",
+		"mcpid/random.json",
 		"mcpid/vectors.json",
 		"policy-v1/frozen.json",
 		"secrets/negative/flipped.jsonl",
