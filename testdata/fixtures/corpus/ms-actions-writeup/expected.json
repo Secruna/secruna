@@ -1,11 +1,53 @@
 {
-  "comment": "Every finding of secruna scan --scope all on the materialised fixture, keyed by rule and location. SCN-601 is critical: the default access check of the agent action (gate action_default) alone gives high, and SCN-602 in the same job raises it to critical. pat_suspected is pinned for SCN-608: only the secret name ACME_BOT_PAT looks like a personal access token.",
+  "comment": "Every finding of secruna scan --scope all on the materialised fixture, keyed by rule and location, with its whole evidence. SCN-601 is critical: the default access check of the agent action (gate action_default) alone gives high, and SCN-602 in the same job raises it to critical. pat_suspected of SCN-608: only the secret name ACME_BOT_PAT looks like a personal access token.",
   "findings": [
-    {"rule_id": "SCN-601", "severity": "critical", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17},
-    {"rule_id": "SCN-602", "severity": "critical", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17},
-    {"rule_id": "SCN-604", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 21},
-    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 12, "pat_suspected": false},
-    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 20, "pat_suspected": true}
+    {"rule_id": "SCN-601", "severity": "critical", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17, "evidence": {
+      "agent": "anthropics/claude-code-action@0123456789abcdef0123456789abcdef01234567",
+      "gate": "action_default",
+      "id_token_write": false,
+      "job": "review",
+      "permissions": {"actions": "none", "artifact-metadata": "none", "attestations": "none", "checks": "none", "code-quality": "none", "contents": "write", "copilot-requests": "none", "deployments": "none", "discussions": "none", "id-token": "none", "issues": "none", "packages": "none", "pages": "none", "pull-requests": "write", "security-events": "none", "statuses": "none", "vulnerability-alerts": "none"},
+      "secrets_referenced": ["ACME_BOT_PAT", "DEPLOY_TOKEN"],
+      "severity_modifiers": [{"from": "critical", "modifier": "case:gate-present", "note": "An access gate limits who can trigger the agent.", "to": "high"}, {"from": "high", "modifier": "combined_with:SCN-602", "to": "critical"}],
+      "trigger": ["pull_request_target"],
+      "workflow": ".github/workflows/agent-review.yml"
+    }},
+    {"rule_id": "SCN-602", "severity": "critical", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 17, "evidence": {
+      "agent": "anthropics/claude-code-action@0123456789abcdef0123456789abcdef01234567",
+      "checkout_kind": "actions_checkout",
+      "checkout_path": null,
+      "checkout_ref_expression": "${{ github.event.pull_request.head.sha }}",
+      "checkout_refuses_fork": false,
+      "job": "review",
+      "severity_modifiers": [],
+      "trigger": "pull_request_target",
+      "workflow": ".github/workflows/agent-review.yml"
+    }},
+    {"rule_id": "SCN-604", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 21, "evidence": {
+      "context": "github.event.pull_request.title",
+      "expression": "github.event.pull_request.title",
+      "field": "with.prompt",
+      "pr_only": false,
+      "severity_modifiers": [],
+      "sink": "prompt",
+      "via_env": false
+    }},
+    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 12, "evidence": {
+      "job": "review",
+      "level": "job",
+      "pat_suspected": false,
+      "secret_names": ["DEPLOY_TOKEN"],
+      "severity_modifiers": [],
+      "workflow": ".github/workflows/agent-review.yml"
+    }},
+    {"rule_id": "SCN-608", "severity": "high", "unit": "github.com/acme/ms-actions-writeup", "path": ".github/workflows/agent-review.yml", "start_line": 20, "evidence": {
+      "job": "review",
+      "level": "step",
+      "pat_suspected": true,
+      "secret_names": ["ACME_BOT_PAT"],
+      "severity_modifiers": [],
+      "workflow": ".github/workflows/agent-review.yml"
+    }}
   ],
   "not_assessed": []
 }
