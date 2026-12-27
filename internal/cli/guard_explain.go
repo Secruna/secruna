@@ -512,11 +512,11 @@ func explainSets(custom []policy.CustomSecret) (full, paths *secrets.Set, err er
 // explainShown prepares e for display. An ordinary absolute path such as
 // /Users/name/dev/projects/service is one run of 32 or more characters of the unkeyed
 // high-entropy pattern; redacted whole it no longer satisfies abs_path and the trace was
-// refused. So every string of the action other than its path members, the argument words, the
-// decision and the notes are display-redacted here with the full set of explainSets, and e then
-// redacts with that set minus the unkeyed high-entropy pattern: paths keep their form and
-// remain subject to every keyed, token and custom pattern (a path that is no longer absolute
-// after that fails abs_path, and the trace is refused).
+// refused. So every string of the action other than its path members, the argument words other
+// than those paths, the decision and the notes are display-redacted here with the full set of
+// explainSets, and e then redacts with that set minus the unkeyed high-entropy pattern: paths
+// keep their form and remain subject to every keyed, token and custom pattern (a path that is no
+// longer absolute after that fails abs_path, and the trace is refused).
 func explainShown(e policy.Explanation, custom []policy.CustomSecret) (policy.Explanation, error) {
 	full, set, err := explainSets(custom)
 	if err != nil || e.Subject.Action == nil {
@@ -548,13 +548,21 @@ func explainShown(e policy.Explanation, custom []policy.CustomSecret) (policy.Ex
 	if err != nil {
 		return e, err
 	}
-	for _, ws := range append(slices.Clone(e.Subject.Args), e.Subject.Written) {
+	for n, ws := range append(slices.Clone(e.Subject.Args), e.Subject.Written) {
 		for i := range ws {
-			ws[i] = full.Redact(ws[i], secrets.FormDisplay)
+			if !explainPathWord(e.Subject.Action.Shell, n, ws[i]) {
+				ws[i] = full.Redact(ws[i], secrets.FormDisplay)
+			}
 		}
 	}
 	e.Subject.Action, e.Decision, e.PerClient, e.Redactor = &a, d, notes, set
 	return e, nil
+}
+
+// explainPathWord reports whether word, an argument of segment n, is an absolute path that the
+// action holds as a path member of that segment: it is then redacted as that member is.
+func explainPathWord(sh *schema.ActionShell, n int, word string) bool {
+	return sh != nil && n < len(sh.Segments) && slices.ContainsFunc(sh.Segments[n].Paths, func(p schema.PathRef) bool { return p.Path == word })
 }
 
 // explainRedact display-redacts every string and member name of the decoded JSON value v,
@@ -639,6 +647,11 @@ func explainNote(report *compile.Report, run explained, shown schema.Decision) s
 		note += " (waits for Control)"
 	case e != nil && len(e.Notes) > 0:
 		note += " (" + e.Notes[0] + ")"
+	}
+	// Only Cursor's payload carries the launch command or URL that identifies the server; the
+	// hook has no identity for the other clients either.
+	if run.client == "cursor" && slices.Contains(run.d.CompileNotes, "identity_mismatch") {
+		note += "; server identity not checked: Cursor sends the command or URL of the server only with a real call"
 	}
 	if d := run.d; d.Decision != shown.Decision || d.Route != shown.Route || d.RuleID != shown.RuleID {
 		note = strings.ToUpper(d.Decision) + " by " + d.RuleID + "; " + note
