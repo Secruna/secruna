@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -278,6 +279,119 @@ func TestAnAnswerThatCannotBeWrittenFailsClosed(t *testing.T) {
 			if !out.deliver(a) {
 				t.Fatal("deliver = false, want true for the first answer")
 			}
+
+			if codes := rec.codes(); !slices.Equal(codes, []int{exitFailClosed}) {
+				t.Errorf("exit codes = %v, want exactly [%d]", codes, exitFailClosed)
+			}
+		})
+	}
+}
+
+// pieceWriter is a stream that takes at most step bytes per write and refuses
+// every byte after room. A write that takes less than it was given returns err.
+type pieceWriter struct {
+	got        bytes.Buffer
+	step, room int
+	err        error
+}
+
+func (w *pieceWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.step, w.room)
+	w.room -= n
+	w.got.Write(p[:n])
+
+	if n < len(p) {
+		return n, w.err
+	}
+
+	return n, nil
+}
+
+// TestAShortWriteIsCompleted: a stream that takes the answer in pieces still
+// gets the whole answer once, with the code of the answer (SEC-22).
+func TestAShortWriteIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	for name, err := range map[string]error{"with an error": io.ErrShortWrite, "without an error": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec, out := newRecorder()
+			stdout, stderr := &pieceWriter{step: 3, room: 1 << 10, err: err}, &pieceWriter{step: 3, room: 1 << 10, err: err}
+			out.stdout, out.stderr = stdout, stderr
+			a := answer{stdout: `{"permission":"allow"}` + "\n", stderr: "a note\n"}
+
+			out.deliver(a)
+
+			if codes := rec.codes(); !slices.Equal(codes, []int{0}) {
+				t.Errorf("exit codes = %v, want exactly [0]", codes)
+			}
+
+			if stdout.got.String() != a.stdout || stderr.got.String() != a.stderr {
+				t.Errorf("output = (%q, %q), want the whole answer (%q, %q)", stdout.got.String(), stderr.got.String(), a.stdout, a.stderr)
+			}
+		})
+	}
+}
+
+// TestAnAnswerCutInTheMiddleFailsClosed: bytes that are out cannot be taken
+// back. When the rest cannot follow, the process says so on standard error, in
+// place of the answer's own note, exits fail closed and runs no later work.
+func TestAnAnswerCutInTheMiddleFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, err := range map[string]error{"with an error": errors.New("write failed"), "without an error": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec, out := newRecorder()
+			stdout := &pieceWriter{step: 4, room: 10, err: err}
+			out.stdout = stdout
+
+			out.deliver(answer{stdout: `{"permission":"allow"}` + "\n", stderr: "a note\n", after: func() {
+				t.Error("the work after the answer ran although the answer is not out")
+			}})
+
+			if codes := rec.codes(); !slices.Equal(codes, []int{exitFailClosed}) {
+				t.Errorf("exit codes = %v, want exactly [%d]", codes, exitFailClosed)
+			}
+
+			if got := stdout.got.String(); got != `{"permissi` {
+				t.Errorf("stdout = %q, want only the bytes the stream took, each once", got)
+			}
+
+			if got := rec.stderr.String(); got != failClosedText+"\n" {
+				t.Errorf("stderr = %q, want exactly %q", got, failClosedText+"\n")
+			}
+		})
+	}
+}
+
+// miscountingWriter reports a fixed count and error, whatever it is given.
+type miscountingWriter struct {
+	count int
+	err   error
+}
+
+func (w miscountingWriter) Write([]byte) (int, error) { return w.count, w.err }
+
+// TestAStreamThatCannotBeTrustedFailsClosed: a count outside the text, or an
+// error with the whole text, is not a delivered answer.
+func TestAStreamThatCannotBeTrustedFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for name, w := range map[string]miscountingWriter{
+		"more than given":         {count: 4},
+		"less than nothing":       {count: -1},
+		"everything and an error": {count: 3, err: errors.New("write failed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec, out := newRecorder()
+			out.stdout = w
+
+			out.deliver(answer{stdout: "{}\n"})
 
 			if codes := rec.codes(); !slices.Equal(codes, []int{exitFailClosed}) {
 				t.Errorf("exit codes = %v, want exactly [%d]", codes, exitFailClosed)
