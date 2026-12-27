@@ -183,7 +183,7 @@ func (e Explanation) session() string {
 	return orNone(escaped(e.Decision.SessionMode)) + " · client " + client + " · repo " + repo + " · team " + teams
 }
 
-// matched is the rows of matched_rules in a table: rule id, decision, status.
+// matched is the rows of matched_rules in a table: rule id with its layer, decision, status.
 func (e Explanation) matched() []string {
 	rules := e.Decision.MatchedRules
 	if len(rules) == 0 {
@@ -194,7 +194,7 @@ func (e Explanation) matched() []string {
 	idW, decW := 0, 0
 
 	for i, r := range rules {
-		ids[i], decisions[i] = escaped(r.RuleID), spaced(escaped(r.Decision))
+		ids[i], decisions[i] = layered(r), spaced(escaped(r.Decision))
 		idW, decW = max(idW, len([]rune(ids[i]))), max(decW, len([]rune(decisions[i])))
 	}
 
@@ -204,6 +204,18 @@ func (e Explanation) matched() []string {
 	}
 
 	return rows
+}
+
+// layered is the rule id of a matched rule. The qualifier of the id is its layer; an id that
+// does not start with the layer, such as the default/mcp.<server>.<key> of an organisation's
+// registry entry, has the layer after it.
+func layered(r schema.MatchedRule) string {
+	qualifier, _, _ := strings.Cut(r.RuleID, "/")
+	if layer, _, _ := strings.Cut(qualifier, ":"); layer == r.Layer {
+		return escaped(r.RuleID)
+	}
+
+	return escaped(r.RuleID) + " (" + escaped(r.Layer) + ")"
 }
 
 // spaced writes a matched_rules decision as the trace shows it: ask(approvers:g) becomes
@@ -219,7 +231,8 @@ func spaced(d string) string {
 	return "ask (" + strings.ReplaceAll(inner, ",", ", ") + ")"
 }
 
-// status is the status column of a matched rule.
+// status is the status column of a matched rule. The record says that a relaxation was
+// rejected, not which rule or default rejected it, so the text names no layer.
 func status(r schema.MatchedRule) string {
 	switch r.Status {
 	case statusRejected:
@@ -235,7 +248,9 @@ func status(r schema.MatchedRule) string {
 	return orNone(escaped(r.Status))
 }
 
-// decision is the decision line: the word, the route and the resolved ask options.
+// decision is the decision line: the word, the route and the resolved ask options. Of
+// on_unreachable only a value other than the default deny is shown (A.5.5); display has
+// refused a record without a valid value.
 func (e Explanation) decision() string {
 	d := e.Decision
 	out := upper(d.Decision, d.Route)
