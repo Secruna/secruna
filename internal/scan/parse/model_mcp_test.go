@@ -468,6 +468,154 @@ func TestModelMCPWrongEntryTypes(t *testing.T) {
 	}
 }
 
+// TestModelMCPSecretPlaces: a secret in any string of an entry is a probe,
+// and its value is nowhere in the model. A value that only its key name marks
+// as a secret is found too: after a flag in args, and as a number or inside an
+// array in env. The launch identity stays known.
+func TestModelMCPSecretPlaces(t *testing.T) {
+	t.Parallel()
+	const plain, digits = "acme-plain-1", "908172635445"
+	for _, c := range []struct {
+		name, entry, value string
+		probes             []string
+	}{
+		{"argument", `{"command": "x", "args": ["serve", "@SECRET@"]}`, syntheticSecret, []string{"/command_line", "/args/1"}},
+		{"flag=value", `{"command": "x", "args": ["--token=@SECRET@"]}`, plain, []string{"/command_line", "/args/0"}},
+		{"flag value", `{"command": "x", "args": ["--api-key", "@SECRET@", "serve"]}`, plain, []string{"/command_line", "/args/1"}},
+		{"flag value with a dash", `{"command": "x", "args": ["--api-key", "-@SECRET@"]}`, plain, []string{"/command_line", "/args/1"}},
+		{"url query", `{"url": "https://mcp.example.com/mcp?token=@SECRET@"}`, plain, []string{"/url"}},
+		{"url password", `{"url": "https://alice:@SECRET@@mcp.example.com/mcp"}`, plain, []string{"/url"}},
+		{"url path", `{"url": "https://mcp.example.com/@SECRET@/mcp"}`, syntheticSecret, []string{"/url"}},
+		{"env string", `{"command": "x", "env": {"API_KEY": "@SECRET@"}}`, plain, []string{"/env/API_KEY"}},
+		{"env number", `{"command": "x", "env": {"PASSWORD": @SECRET@}}`, digits, []string{"/env/PASSWORD"}},
+		{"env array", `{"command": "x", "env": {"API_KEY": ["@SECRET@"]}}`, plain, []string{"/env/API_KEY/0"}},
+		{"env object", `{"command": "x", "env": {"A": {"API_KEY": [@SECRET@]}}}`, digits, []string{"/env/A/API_KEY/0"}},
+		{"header number", `{"url": "https://mcp.example.com/mcp", "headers": {"X-Token": @SECRET@}}`, digits, []string{"/headers/X-Token"}},
+		{"flag without a secret", `{"command": "x", "args": ["--from", "@SECRET@", "--token-file", "/run/acme/token"]}`, plain, nil},
+		{"flag after a flag", `{"command": "x", "args": ["--token", "--@SECRET@"]}`, plain, nil},
+		{"flag with a reference", `{"command": "x", "args": ["--token", "${ACME_TOKEN}", "@SECRET@"]}`, plain, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			n := nodeByName(t, claudeMCP(t, `{"mcpServers": {"a": `+strings.ReplaceAll(c.entry, "@SECRET@", c.value)+`}}`), "a")
+			if diff := cmp.Diff(c.probes, probes(n.Root(), "")); diff != "" {
+				t.Errorf("probes (-want +got):\n%s", diff)
+			}
+			if out := renderProduced(t, Produced{Nodes: []model.Node{n}}); c.probes != nil && bytes.Contains(out, []byte(c.value)) {
+				t.Errorf("the model holds the secret: %s", out)
+			}
+			if id := field(t, n, "launch_id"); id.IsUnknown() {
+				t.Error("launch_id is unknown")
+			}
+		})
+	}
+}
+
+// TestModelMCPEnvValueTypes: an env value that is not a string keeps its
+// value; only the names of env enter the launch identity.
+func TestModelMCPEnvValueTypes(t *testing.T) {
+	t.Parallel()
+	n := nodeByName(t, claudeMCP(t, `{"mcpServers": {"a": {"command": "x", "env": {"A": 8080, "B": true, "C": null, "D": 1.50, "E": {"F": "x"}, "G": ["x", 1]}}}}`), "a")
+	l, err := mcpid.LaunchID(mcpid.Entry{Command: "x", EnvKeys: []string{"A", "B", "C", "D", "E", "G"}}, testIDContext())
+	if err != nil {
+		t.Fatalf("mcpid: %v", err)
+	}
+	want := map[string]string{
+		"env":       `{"A":8080,"B":true,"C":null,"D":"1.50","E":{"F":"x"},"G":["x",1]}`,
+		"env_keys":  `["A","B","C","D","E","G"]`,
+		"launch_id": strconv.Quote(l.ID),
+	}
+	if diff := cmp.Diff(want, showFields(t, n, "env", "env_keys", "launch_id")); diff != "" {
+		t.Errorf("fields (-want +got):\n%s", diff)
+	}
+}
+
+// TestModelMCPTruncatedValues: a string cut to MaxStringBytes is Unknown,
+// never its prefix, a value_truncated diagnostic names it, and the launch
+// identity is Unknown when it depends on the string.
+func TestModelMCPTruncatedValues(t *testing.T) {
+	t.Parallel()
+	long := syntheticSecret + strings.Repeat("a", MaxStringBytes)
+	for _, c := range []struct {
+		ptr, entry string
+		launch     bool // the launch identity is known
+	}{
+		{"/env/A", `{"command": "x", "env": {"A": "` + long + `"}}`, true},
+		{"/args/1", `{"command": "x", "args": ["--token", "` + long + `"]}`, false},
+		{"/url", `{"url": "https://mcp.example.com/` + long + `"}`, false},
+		{"/headers/A", `{"url": "https://mcp.example.com/mcp", "headers": {"A": "` + long + `"}}`, true},
+	} {
+		t.Run(c.ptr, func(t *testing.T) {
+			t.Parallel()
+			p := claudeMCP(t, `{"mcpServers": {"a": `+c.entry+`}}`)
+			n := nodeByName(t, p, "a")
+			if r, err := n.Resolve(c.ptr); err != nil || r.Status() != model.StatusUnknown {
+				t.Errorf("%s status %v, err %v, want unknown", c.ptr, r.Status(), err)
+			}
+			if known := !field(t, n, "launch_id").IsUnknown(); known != c.launch {
+				t.Errorf("launch_id known %v, want %v", known, c.launch)
+			}
+			if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeValueTruncated || p.Diagnostics[0].Key != "/mcpServers/a"+c.ptr {
+				t.Errorf("diagnostics = %v, want one value_truncated at %s", codes(p.Diagnostics), c.ptr)
+			}
+			if bytes.Contains(renderProduced(t, p), []byte(syntheticSecret)) {
+				t.Error("the model or a diagnostic holds the start of the string")
+			}
+		})
+	}
+}
+
+// TestModelMCPInvalidUTF8: a file that is not UTF-8 yields no node, one
+// invalid_utf8 diagnostic at the bad byte and the unparsed record.
+func TestModelMCPInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	p := claudeMCP(t, "{\"mcpServers\": {\n\"a\": {\"command\": \"\xff\"}}}")
+	if len(p.Nodes) != 0 || len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeInvalidUTF8 || p.Diagnostics[0].Line != 2 {
+		t.Fatalf("nodes %d, diagnostics %v, want none and invalid_utf8 on line 2", len(p.Nodes), p.Diagnostics)
+	}
+	want := []Unparsed{{Unit: "u", Path: ".mcp.json", Kinds: []string{KindMCPServer}}}
+	if diff := cmp.Diff(want, p.Unparsed); diff != "" {
+		t.Errorf("unparsed (-want +got):\n%s", diff)
+	}
+}
+
+// TestModelMCPTransport: transport is one of stdio, http, sse and ws, the
+// transport of the launch identity, for every spelling of type that has one;
+// an empty type counts as absent, and any other type is Unknown.
+func TestModelMCPTransport(t *testing.T) {
+	t.Parallel()
+	const command, remote = `"command": "x"`, `"url": "https://mcp.example.com/mcp"`
+	for _, c := range []struct{ typ, rest, want string }{
+		{"stdio", command, `"stdio"`},
+		{"local", command, `"stdio"`},
+		{"", command, `"stdio"`},
+		{"http", remote, `"http"`},
+		{"HTTP", remote, `"http"`},
+		{"streamable-http", remote, `"http"`},
+		{"streamableHttp", remote, `"http"`},
+		{"", remote, `"http"`},
+		{"sse", remote, `"sse"`},
+		{"ws", remote, `"ws"`},
+		{"websocket", remote, `"ws"`},
+		{"grpc", remote, "unknown"},
+	} {
+		t.Run(c.typ+" "+c.want, func(t *testing.T) {
+			t.Parallel()
+			n := oneServer(t, projectMCP(), "a", `{"type": "`+c.typ+`", `+c.rest+`}`)
+			if got := show(field(t, n, "transport")); got != c.want {
+				t.Errorf("transport = %s, want %s", got, c.want)
+			}
+			launch := "unknown"
+			if v, _ := field(t, n, "launch_canonical").Get("t"); !field(t, n, "launch_canonical").IsUnknown() {
+				launch = show(v)
+			}
+			if launch != c.want {
+				t.Errorf("transport of the launch identity = %s, want %s", launch, c.want)
+			}
+		})
+	}
+}
+
 // TestModelMCPBombs: a file over a parser limit yields no node, a
 // parse_limit_exceeded diagnostic and the unparsed record.
 func TestModelMCPBombs(t *testing.T) {

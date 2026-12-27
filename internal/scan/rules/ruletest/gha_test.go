@@ -14,6 +14,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/model"
 
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 )
@@ -108,6 +109,37 @@ func TestSCN607MissingPermissionsContract(t *testing.T) {
 				if d := cmp.Diff([]any{"actions", "packages"}, got[0].Evidence["unexpected_scopes"]); d != "" {
 					t.Error(d)
 				}
+			}
+		})
+	}
+}
+
+// TestEvaluateMissingDetectorEvidence: an evidence field that the rule
+// declares and the detector does not supply leaves the rule not assessed, as in
+// a scan, also when the message does not name the field.
+func TestEvaluateMissingDetectorEvidence(t *testing.T) {
+	const workflow = "on: issue_comment\njobs:\n  audit:\n    permissions: {contents: write}\n    steps: [{run: claude -p audit}]\n"
+	u := ghaTree(t, map[string]string{".github/workflows/audit.yml": workflow})
+	for _, tc := range []struct {
+		name, field string
+		findings    int
+		na          []string
+	}{
+		{"supplied", "gate", 1, nil},
+		{"not supplied", "not_supplied", 0, []string{"SCN-601: finding construction failed: engine: rule SCN-601: " + engine.ErrEvidence.Error() + ": field not supplied by the detector"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := ghaPlan(t, "SCN-601")
+			p.Rule.Report.Evidence[tc.field] = rules.Evidence{From: "detector"}
+			got, na, err := evaluate(t.Context(), []*rules.Plan{p}, []caseUnit{{unit: u, env: rules.Env{Config: scanConfig(caseConfig{})}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != tc.findings {
+				t.Errorf("findings = %d, want %d", len(got), tc.findings)
+			}
+			if d := cmp.Diff(tc.na, na); d != "" {
+				t.Errorf("not assessed (-want +got):\n%s", d)
 			}
 		})
 	}

@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/pkg/action"
 )
 
 // companion builds the payload of the other permission event of the same call: the specific
@@ -71,15 +74,76 @@ func companion(t *testing.T, event string, raw []byte) (string, []byte, bool) {
 
 // fired is one event of a call in a firing order, with the key its payload gives.
 type fired struct {
-	event string
-	key   string
+	event    string
+	key      string
+	p        Payload
+	a        action.Action
+	canDefer bool // Deferrable in the world of the order
+	followed bool // Followed in the world of the order
 }
 
 // firedOf decodes and normalises a payload once and keeps its call key.
 func firedOf(t *testing.T, event string, payload []byte) fired {
 	t.Helper()
 	p, a := decodeAction(t, event, payload)
-	return fired{event, CallKey(p, a)}
+	return fired{event: event, key: CallKey(p, a), p: p, a: a}
+}
+
+// world is an installation and a client: the events Guard registers and whether the client
+// fires the specific event of a kind after preToolUse.
+type world struct {
+	name       string
+	native     bool     // the manifest has a native Cursor install
+	registered []string // the events that install registers
+	cofires    bool     // the client build is one the co-firing rows list
+}
+
+// worlds are an import-only installation, a complete native install and native installs that
+// lack one specific event, each on a client that the co-firing rows list and on another one.
+func worlds() []world {
+	var out []world
+	for _, cofires := range []bool{false, true} {
+		out = append(out,
+			world{"import only", false, nil, cofires},
+			world{"native", true, permissionEvents(), cofires})
+		for _, missing := range []string{EventBeforeShell, EventBeforeMCP, EventBeforeReadFile} {
+			registered := slices.DeleteFunc(permissionEvents(), func(e string) bool { return e == missing })
+			out = append(out, world{"native without " + missing, true, registered, cofires})
+		}
+	}
+	return out
+}
+
+// rows are co-firing rows for every kind that has a specific event; they list the client
+// version of the corpus only when the client of the world co-fires.
+func (w world) rows() []CofiringRow {
+	versions := ">=3.22.0"
+	if w.cofires {
+		versions = ">=3.21.0, <3.22.0"
+	}
+	var rows []CofiringRow
+	for _, r := range [][2]string{{"shell", EventBeforeShell}, {"mcp_call", EventBeforeMCP}, {"file_read", EventBeforeReadFile}} {
+		rows = append(rows, CofiringRow{Surface: "any", Versions: versions, ToolKind: r[0], SpecificEvent: r[1], Order: OrderPreToolUseFirst})
+	}
+	return rows
+}
+
+// orders returns the sequences of events that Guard can receive in the world for one call. spec
+// is nil for a call that has no specific event. An event that is not registered never reaches
+// Guard; on a client that co-fires, a registered specific event always follows preToolUse.
+// preToolUse twice is a native and an imported registration of the same call (rule 6).
+func (w world) orders(pre fired, spec *fired) map[string][]fired {
+	pre.canDefer = Deferrable(w.rows(), w.native, "", pre.p.CursorVersion, pre.a.Kind)
+	pre.followed = Followed(w.registered, pre.p, pre.a)
+	if spec == nil || !slices.Contains(w.registered, spec.event) {
+		return map[string][]fired{"pre": {pre}, "pre,pre": {pre, pre}}
+	}
+	if w.cofires {
+		return map[string][]fired{"pre,specific": {pre, *spec}, "pre,pre,specific": {pre, pre, *spec}}
+	}
+	return map[string][]fired{
+		"pre": {pre}, "pre,pre": {pre, pre}, "pre,specific": {pre, *spec}, "specific,pre": {*spec, pre}, "specific": {*spec},
+	}
 }
 
 // scenario is a decision and the conditions of one simulated call.
@@ -89,7 +153,6 @@ type scenario struct {
 	grant      bool     // a local grant for the call exists
 	native     bool     // native ask is permitted on the specific event (§4.4)
 	askAny     bool     // a faulty resolver: native ask on every event, preToolUse and beforeReadFile too
-	canDefer   bool     // rule 4 (a) and (b): a co-firing row and a native install
 }
 
 // simulate runs the events of one call through the first-event rule with one record store, as
@@ -107,7 +170,7 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 			found = &rec
 		}
 		turn := Run(Call{
-			Event: f.event, Found: found, CanDefer: sc.canDefer && f.event == EventPreToolUse,
+			Event: f.event, Found: found, CanDefer: f.canDefer, Followed: f.followed,
 			Evaluate: func() Verdict {
 				if sc.preVerdict != nil && f.event == EventPreToolUse {
 					return *sc.preVerdict
@@ -130,7 +193,7 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 			},
 			Replay: func(Record) string { return "Secruna Guard: replayed" },
 		})
-		if turn.Save != nil {
+		if turn.Save != nil && key != "" {
 			store[key] = *turn.Save
 		}
 		logged = logged || turn.Log
@@ -139,90 +202,105 @@ func simulate(t *testing.T, order []fired, sc scenario) ([]string, bool) {
 	return answers, logged
 }
 
-// TestNoSilentAllowWhicheverEventsFire: for every payload of the corpus that has a companion
-// event, every firing order (preToolUse only, preToolUse then the specific event, the specific
-// event then preToolUse, the specific event only) and every decision, no call whose decision
-// is Ask or Blocked ends with every event answering allow while no decision was logged; a
-// Blocked call is never allowed by any event (guard-runtime §4.2 rules 2 to 6; acceptance
-// criterion 5). A deferral is simulated only where its co-firing row holds: the specific event
-// follows preToolUse. preToolUse only is also an imported Claude Code registration; preToolUse
-// twice is a native and an imported registration of the same call (rule 6). Once an event of a
-// call answers deny, no later event of it answers allow, even when the resolver wrongly returns
-// a native ask on an event that cannot ask. Only the payloads of refusedPayloads and
-// unnormalisedPayloads are left out.
+// TestNoSilentAllowWhicheverEventsFire: for every payload of the corpus, every world, every
+// sequence of events Guard can receive there and every decision, no call whose decision is Ask
+// or Blocked ends with every event answering allow while no decision was logged; a Blocked call
+// is never allowed by any event (guard-runtime §4.2 rules 2 to 6; acceptance criterion 5).
+// Whether preToolUse may defer follows from the payload, the rows and the registered events, so
+// a call that no specific event follows (Write, Grep, WebFetch and the rest) shows a deferral as
+// a silent allow. Once an event of a call answers deny, no later event of it answers allow, even
+// when the resolver wrongly returns a native ask on an event that cannot ask. A payload that
+// cannot be used, those of refusedPayloads and unnormalisedPayloads, is answered by fail_closed.
 func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 	t.Parallel()
 
 	verdicts := []Verdict{{Decision: "auto"}, {Decision: "ask", Route: "self"}, {Decision: "ask", Route: "approvers:leads"}, {Decision: "blocked"}}
 	refused, unnormalised := refusedPayloads(), unnormalisedPayloads()
 	payloads := corpus(t)
-	calls := 0
+	calls, alone := 0, 0
+	deferred := map[string]bool{}
 	for _, name := range sortedKeys(payloads) {
 		event, raw := eventOf(name), payloads[name]
 		p, err := Decode(event, bytes.NewReader(raw))
 		if (err != nil) != refused[name] {
 			t.Errorf("%s: Decode error %v; expected to fail: %v", name, err, refused[name])
 		}
-		if err != nil || p.Handling != Evaluate {
-			continue // the hook fails closed on a payload it cannot use
+		if err == nil {
+			if _, err = p.Action(testEnv()); (err != nil) != unnormalised[name] {
+				t.Errorf("%s: Action error %v; expected to fail: %v", name, err, unnormalised[name])
+			}
 		}
-		if _, err := p.Action(testEnv()); (err != nil) != unnormalised[name] {
-			t.Errorf("%s: Action error %v; expected to fail: %v", name, err, unnormalised[name])
-		} else if err != nil {
+		if err != nil {
+			if got := checkSchema(t, event, Render(event, FailClosed, "")); got != "" {
+				t.Errorf("%s: a payload that cannot be used is answered %q", name, got)
+			}
 			continue
 		}
-		next, other, ok := companion(t, event, raw)
-		if !ok {
+		pre := firedOf(t, event, raw)
+		var spec *fired
+		if next, other, ok := companion(t, event, raw); ok {
+			second := firedOf(t, next, other)
+			spec = &second
+			if event != EventPreToolUse {
+				pre, second = second, pre
+			}
+			if pre.key == "" || pre.key != spec.key {
+				t.Errorf("%s: preToolUse key %q, %s key %q; want one non-empty key for the call", name, pre.key, spec.event, spec.key)
+			}
+		} else {
+			alone++
+		}
+		if pre.event != EventPreToolUse {
+			t.Errorf("%s: no preToolUse payload for the call", name)
 			continue
 		}
-		pre, spec := firedOf(t, event, raw), firedOf(t, next, other)
-		if event != EventPreToolUse {
-			pre, spec = spec, pre
-		}
-		if pre.key == "" || pre.key != spec.key {
-			t.Errorf("%s: preToolUse key %q, %s key %q; want one non-empty key for the call", name, pre.key, spec.event, spec.key)
-		}
-		orders := map[string][]fired{"pre": {pre}, "pre,pre": {pre, pre}, "pre,specific": {pre, spec}, "specific,pre": {spec, pre}, "specific": {spec}}
-		for orderName, order := range orders {
-			for _, v := range verdicts {
-				for mask := range 16 {
-					sc := scenario{verdict: v, grant: mask&1 != 0, native: mask&2 != 0, canDefer: mask&4 != 0, askAny: mask&8 != 0}
-					if sc.canDefer && orderName != "pre,specific" {
-						continue // a co-firing row states that the specific event follows preToolUse
-					}
-					answers, logged := simulate(t, order, sc)
-					calls++
-					allAllow := true
-					for _, a := range answers {
-						allAllow = allAllow && a == "allow"
-					}
-					if v.Decision != "auto" && allAllow && !logged {
-						t.Errorf("%s, %s, %+v: silent allow %v", name, orderName, sc, answers)
-					}
-					for i, a := range answers {
-						if v.Decision == "blocked" && a == "allow" {
-							t.Errorf("%s, %s: blocked call allowed by event %d", name, orderName, i)
+		for _, w := range worlds() {
+			for orderName, order := range w.orders(pre, spec) {
+				if order[0].canDefer && order[0].followed {
+					deferred[order[0].a.Kind] = true
+				}
+				for _, v := range verdicts {
+					for mask := range 8 {
+						sc := scenario{verdict: v, grant: mask&1 != 0, native: mask&2 != 0, askAny: mask&4 != 0}
+						answers, logged := simulate(t, order, sc)
+						calls++
+						allAllow := true
+						for _, a := range answers {
+							allAllow = allAllow && a == "allow"
 						}
-						if i > 0 && answers[i-1] == "deny" && a != "deny" {
-							t.Errorf("%s, %s, %+v: event %d answers %q after a deny %v", name, orderName, sc, i, a, answers)
+						if v.Decision != "auto" && allAllow && !logged {
+							t.Errorf("%s, %s, cofires %v, %s, %+v: silent allow %v", name, w.name, w.cofires, orderName, sc, answers)
+						}
+						for i, a := range answers {
+							if v.Decision == "blocked" && a == "allow" {
+								t.Errorf("%s, %s, %s: blocked call allowed by event %d", name, w.name, orderName, i)
+							}
+							if i > 0 && answers[i-1] == "deny" && a != "deny" {
+								t.Errorf("%s, %s, %s, %+v: event %d answers %q after a deny %v", name, w.name, orderName, sc, i, a, answers)
+							}
 						}
 					}
 				}
 			}
 		}
-		if spec.event == EventBeforeMCP {
+		if spec != nil && spec.event == EventBeforeMCP {
 			// preToolUse names no MCP server: an allow decided there is decided again by
 			// beforeMCPExecution, which knows the server (guard-classification §3.2).
 			for _, v := range verdicts[1:] {
-				answers, _ := simulate(t, []fired{pre, spec}, scenario{verdict: v, preVerdict: &verdicts[0]})
+				answers, _ := simulate(t, []fired{pre, *spec}, scenario{verdict: v, preVerdict: &verdicts[0]})
 				if answers[0] != "allow" || answers[1] == "allow" {
 					t.Errorf("%s: preToolUse auto, beforeMCPExecution %+v: answers %v, want allow then not allow", name, v, answers)
 				}
 			}
 		}
 	}
-	if calls < 1000 {
-		t.Errorf("only %d simulated calls", calls)
+	if calls < 1000 || alone == 0 {
+		t.Errorf("only %d simulated calls, %d payloads without a specific event", calls, alone)
+	}
+	for _, kind := range []string{"shell", "mcp_call", "file_read"} {
+		if !deferred[kind] {
+			t.Errorf("no %s call was deferred: the property says nothing about a deferral", kind)
+		}
 	}
 	t.Logf("%d simulated calls", calls)
 }
@@ -342,6 +420,40 @@ func TestDeferrable(t *testing.T) {
 	}
 }
 
+// TestFollowed: rule 4 (a) holds only for a preToolUse call whose specific event is registered
+// and has the key of the call; a deferral without it is an allow that nothing decides.
+func TestFollowed(t *testing.T) {
+	t.Parallel()
+
+	all := permissionEvents()
+	shell, read, mcp := preToolUse("Shell", `{"command":"ls"}`), preToolUse("Read", `{"file_path":"a"}`), preToolUse("MCP:search", `{"q":"x"}`)
+	tests := []struct {
+		name, event, stdin string
+		registered         []string
+		want               bool
+	}{
+		{"shell", EventPreToolUse, shell, all, true},
+		{"read", EventPreToolUse, read, all, true},
+		{"MCP", EventPreToolUse, mcp, all, true},
+		{"import only", EventPreToolUse, shell, nil, false},
+		{"shell without its event", EventPreToolUse, shell, []string{EventPreToolUse, EventBeforeMCP, EventBeforeReadFile}, false},
+		{"read without its event", EventPreToolUse, read, []string{EventPreToolUse, EventBeforeShell, EventBeforeMCP}, false},
+		{"MCP without its event", EventPreToolUse, mcp, []string{EventPreToolUse, EventBeforeShell, EventBeforeReadFile}, false},
+		{"Grep is a file_read without a specific event", EventPreToolUse, preToolUse("Grep", `{"pattern":"x","path":"a"}`), all, false},
+		{"Read without a path", EventPreToolUse, preToolUse("Read", `{"limit":1}`), all, false},
+		{"Write", EventPreToolUse, preToolUse("Write", `{"file_path":"a"}`), all, false},
+		{"unknown tool", EventPreToolUse, preToolUse("Other", `{}`), all, false},
+		{"unknown conversation", EventPreToolUse, `{"workspace_roots":["/w"],"tool_name":"Shell","tool_input":{"command":"ls"}}`, all, false},
+		{"the specific event itself", EventBeforeShell, `{"conversation_id":"c","generation_id":"g","cwd":"/w","command":"ls"}`, all, false},
+	}
+	for _, tt := range tests {
+		p, a := decodeAction(t, tt.event, []byte(tt.stdin))
+		if got := Followed(tt.registered, p, a); got != tt.want {
+			t.Errorf("%s: Followed = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestCofiringTableMatchesData: DefaultCofiring mirrors cursor_cofiring of
 // internal/guard/adapters/nativeprompt.yaml, which this package cannot embed.
 func TestCofiringTableMatchesData(t *testing.T) {
@@ -397,9 +509,11 @@ func TestReplay(t *testing.T) {
 		{"ask replayed on beforeShellExecution", Call{Event: EventBeforeShell, Found: &Record{Outcome: AskNative}, Evaluate: never}, "ask", false},
 		{"unknown record fails closed", Call{Event: EventBeforeShell, Found: &Record{Outcome: "bogus"}, Evaluate: never}, "", false},
 		{"deferred record decides", Call{Event: EventBeforeShell, Found: &Record{Deferred: true}, Evaluate: func() Verdict { return Verdict{Decision: "blocked"} }, Resolve: resolveDeny}, "deny", true},
-		{"no defer for blocked", Call{Event: EventPreToolUse, CanDefer: true, Evaluate: func() Verdict { return Verdict{Decision: "blocked"} }, Resolve: resolveDeny}, "deny", true},
-		{"no defer for approvers", Call{Event: EventPreToolUse, CanDefer: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "approvers:x"} }, Resolve: resolveDeny}, "deny", true},
-		{"no defer on specific event", Call{Event: EventBeforeShell, CanDefer: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "self"} }, Resolve: resolveDeny}, "deny", true},
+		{"no defer without the specific event", Call{Event: EventPreToolUse, CanDefer: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "self"} }, Resolve: resolveDeny}, "deny", true},
+		{"no defer without a co-firing row", Call{Event: EventPreToolUse, Followed: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "self"} }, Resolve: resolveDeny}, "deny", true},
+		{"no defer for blocked", Call{Event: EventPreToolUse, CanDefer: true, Followed: true, Evaluate: func() Verdict { return Verdict{Decision: "blocked"} }, Resolve: resolveDeny}, "deny", true},
+		{"no defer for approvers", Call{Event: EventPreToolUse, CanDefer: true, Followed: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "approvers:x"} }, Resolve: resolveDeny}, "deny", true},
+		{"no defer on specific event", Call{Event: EventBeforeShell, CanDefer: true, Followed: true, Evaluate: func() Verdict { return Verdict{Decision: "ask", Route: "self"} }, Resolve: resolveDeny}, "deny", true},
 	}
 	for _, tt := range tests {
 		if tt.call.Replay == nil {

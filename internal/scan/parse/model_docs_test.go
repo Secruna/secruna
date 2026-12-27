@@ -5,7 +5,9 @@ package parse
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,6 +123,18 @@ func TestModelDocsGolden(t *testing.T) {
 				`"front_matter":{"permissionMode":"default"},"inline_shell_count":0}`,
 			`instruction_file .claude/agents/reviewer.md {"doc_kind":"agent","hidden":[],` +
 				`"long_html_comments":[{"length":257,"line":5}]}`,
+		}},
+		{"command in a directory named agents", docFile(".claude/commands/agents/review.md", "claude-code", "Run !`git status`\n"), []string{
+			`agent_doc .claude/commands/agents/review.md {"body_lines":1,"doc_kind":"command","front_matter":{},"inline_shell_count":1}`,
+			`instruction_file .claude/commands/agents/review.md {"doc_kind":"command",` + noFindings + `}`,
+		}},
+		{"command below a relocated configuration directory", docFile("$CLAUDE_CONFIG_DIR/commands/agents/a.md", "claude-code", "x\n"), []string{
+			`agent_doc $CLAUDE_CONFIG_DIR/commands/agents/a.md {"body_lines":1,"doc_kind":"command","front_matter":{},"inline_shell_count":0}`,
+			`instruction_file $CLAUDE_CONFIG_DIR/commands/agents/a.md {"doc_kind":"command",` + noFindings + `}`,
+		}},
+		{"agent of a plugin named commands", docFile("~/.claude/plugins/commands/agents/a.md", "claude-code", "x\n"), []string{
+			`agent_doc ~/.claude/plugins/commands/agents/a.md {"body_lines":1,"doc_kind":"agent","front_matter":{},"inline_shell_count":0}`,
+			`instruction_file ~/.claude/plugins/commands/agents/a.md {"doc_kind":"agent",` + noFindings + `}`,
 		}},
 		{"cursor rule", docFile(".cursor/rules/style.mdc", "cursor", "---\nalwaysApply: true\n---\nUse tabs.\n"), []string{
 			`agent_doc .cursor/rules/style.mdc {"body_lines":1,"doc_kind":"cursor_rule",` +
@@ -341,5 +355,103 @@ func TestModelDocsPreviewRedacted(t *testing.T) {
 	}
 	if strings.Contains(string(b), syntheticSecret) || !strings.Contains(string(b), "<secret:") {
 		t.Errorf("preview not redacted: %s", b)
+	}
+}
+
+// TestModelDocsInlineShellFences: inline shell in a closed code fence is text;
+// a fence marked ! counts wherever it stands. Text that may lie outside a
+// fence, or in a fence that never closes, is counted and not dropped.
+func TestModelDocsInlineShellFences(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		want       int64
+	}{
+		{"closed plain fence", "```\n!`a`\n```\n", 0},
+		{"tab before the text of a fence", "```\n\t!`a`\n```\t\n!`b`\n", 1},
+		{"longer fence holds a marked one", "````md\n```!\na\n```\n````\n", 0},
+		{"plain fence in a list item", "- a\n\n  ```\n  !`a`\n  ```\n", 0},
+		{"marked fence in a list item", "- a\n\n  ```!\n  a\n  ```\n", 1},
+		{"marked fence in a wide list item", "10. a\n\n    ```!\n    a\n    ```\n", 1},
+		{"marked fence on the marker line", "- ```!\n  a\n  ```\n", 1},
+		{"marked fence behind a tab", "-\ta\n\n\t```!\n\ta\n\t```\n", 1},
+		{"marked fence in a block quote", "> ```!\n> a\n> ```\n", 1},
+		{"marked fence in a quoted list item", "> - ```! bash\n>   a\n>   ```\n", 1},
+		{"marked fence after raw HTML", "<div>\n```!\na\n```\n", 1},
+		{"unclosed fence", "```\nx\n!`a`\n\ny !`b`\n", 2},
+		{"unclosed fence holds a marked one", "````\n```!\na\n```\n", 1},
+		{"unclosed marked fence", "~~~!\na\n", 1},
+		{"list item ends inside its fence", "- a\n\n  ```\n  x\nb !`a`\n", 1},
+		{"fence after an unclosed one in a list item", "- ```\n  !`a`\n```!\nb\n```\n", 2},
+		{"fence behind an indented one", "a\n    ```\n!`a`\n    ```\n", 1},
+		{"backtick in the info string is no fence", "```a`b\n!`a`\n```\n", 1},
+		{"indented code", "a\n\n    !`a`\n", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := modelDocs(t, docFile(".claude/skills/s/SKILL.md", "claude-code", "---\nname: s\n---\n"+c.body))
+			if len(out.Nodes) != 2 {
+				t.Fatalf("nodes %v", out.Nodes)
+			}
+			if got, want := docView(t, out.Nodes[0]), fmt.Sprintf(`"inline_shell_count":%d}`, c.want); !strings.HasSuffix(got, want) {
+				t.Errorf("body %q: got %s, want %s", c.body, got, want)
+			}
+		})
+	}
+}
+
+// TestModelDocsBombs: front matter over a parser limit is Unknown with a
+// diagnostic, and a body built to blow up the model yields bounded nodes. The
+// bodies stay small: TestBombs measures the heap of the same test process.
+func TestModelDocsBombs(t *testing.T) {
+	aliases := "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+	for i := 1; i < 10; i++ {
+		ref := fmt.Sprintf("*a%d", i-1)
+		aliases += fmt.Sprintf("a%d: &a%d [%s]\n", i, i, strings.Join(slices.Repeat([]string{ref}, 10), ", "))
+	}
+	for _, c := range []struct {
+		name, data   string
+		unknownFront bool
+		hidden       int
+	}{
+		{"alias expansion", "---\n" + aliases + "---\nBody.\n", true, 0},
+		{"front matter nesting", "---\na: " + strings.Repeat("[", MaxDepth+1) + strings.Repeat("]", MaxDepth+1) + "\n---\n", true, 0},
+		{"front matter over its size limit", "---\na: " + strings.Repeat("x", MaxFrontMatterBytes) + "\n---\n", true, 0},
+		{"hidden character on every line", strings.Repeat("\u200b\n", 50*maxHiddenLines), false, maxHiddenLines + 1},
+		{"list markers on one line", strings.Repeat("- ", 100_000), false, 0},
+		{"open comments", strings.Repeat("<!--\n", 50_000), false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := modelDocs(t, docFile(".claude/agents/a.md", "claude-code", c.data))
+			if len(out.Nodes) != 2 || len(out.Unparsed) != 0 {
+				t.Fatalf("%d nodes, unparsed %v", len(out.Nodes), out.Unparsed)
+			}
+			if v, _ := out.Nodes[0].Root().Get("front_matter"); v.IsUnknown() != c.unknownFront {
+				t.Errorf("front_matter Unknown = %t, want %t", v.IsUnknown(), c.unknownFront)
+			}
+			if c.unknownFront && len(out.Diagnostics) == 0 {
+				t.Error("no diagnostic")
+			}
+			if v, _ := out.Nodes[1].Root().Get("hidden"); len(v.Items()) != c.hidden {
+				t.Errorf("%d hidden entries, want %d", len(v.Items()), c.hidden)
+			}
+		})
+	}
+}
+
+// TestRedactKeysLinear: numbering the redacted keys of one map costs a bounded
+// amount per key, so that a manifest full of secret keys cannot stall a scan.
+func TestRedactKeysLinear(t *testing.T) {
+	perKey := func(n int) float64 {
+		members := make([]model.Member, n)
+		for i := range members {
+			members[i] = model.Member{Key: syntheticToken() + strconv.Itoa(i), Value: model.NewNull(model.Loc{})}
+		}
+		return testing.AllocsPerRun(1, func() {
+			if got := len(redactKeys(model.NewMap(members, model.Loc{})).Members()); got != n {
+				t.Errorf("%d members, want %d", got, n)
+			}
+		}) / float64(n)
+	}
+	if small, large := perKey(100), perKey(2000); large > 2*small {
+		t.Errorf("%.0f allocations per key for 2000 keys, %.0f for 100", large, small)
 	}
 }

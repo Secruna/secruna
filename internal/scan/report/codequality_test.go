@@ -301,7 +301,7 @@ func TestCIValueLimit(t *testing.T) {
 }
 
 func TestCITextDisplayControls(t *testing.T) {
-	controls := []rune{'\u061c', '\u200e', '\u200f', '\u2060', '\ufeff'}
+	controls := []rune{'\u061c', '\u200e', '\u200f', '\u2060', '\ufeff', '\u00ad', '\u180e', '\u2028', '\u2029'}
 	for _, span := range [][2]rune{{0x202a, 0x202e}, {0x2066, 0x2069}, {0x200b, 0x200d}, {0xe0000, 0xe007f}} {
 		for r := span[0]; r <= span[1]; r++ {
 			controls = append(controls, r)

@@ -305,7 +305,9 @@ func TestScopeCustom(t *testing.T) {
 // repository, never panics; it returns rules or an error, never both and
 // never neither for a set with a rule file, and every rule it returns is a
 // declarative custom rule. Like FuzzRuleFile it returns within one second
-// per input, with the heap below maxHeap after it.
+// per input, with the heap below maxHeap after it. A short run spends its
+// time minimising new inputs, which are not counted as executions (it
+// reports 0/sec); -fuzzminimizetime=200x, as in CI, shows the throughput.
 func FuzzCustomRule(f *testing.F) {
 	f.Add([]byte(customRule), []byte("schema: secruna.rule/v1\n"))
 	f.Add(custom(f, "ACME-001", "SCN-999"), []byte(customRule))

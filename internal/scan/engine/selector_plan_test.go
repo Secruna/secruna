@@ -4,27 +4,23 @@
 package engine_test
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"testing"
 	"testing/fstest"
 
-	gocmp "github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/engine/enginetest"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
-	"github.com/secruna/secruna/pkg/schema"
 )
 
 // TestScanAssessesSelectorJoinRules: a built-in rule without a requires
@@ -34,32 +30,18 @@ import (
 // SCN-103 and others) and branch rules, with or without let bindings, joins
 // and severity cases, run on their plan, as the rule-test harness runs them
 // (scan-engine §4.3). A user-scope case is scanned through the injected
-// operating system of its case.yaml. A branch rule that reads the scan
-// configuration must leave a rule_skipped record instead of a silent clean
-// result; configSkipped names those rules.
+// operating system of its case.yaml. No rule id is special-cased.
 func TestScanAssessesSelectorJoinRules(t *testing.T) {
 	var cat rules.Catalogue
 	set, err := cat.Rules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The engine gives a rule no scan configuration yet, so in_config is
-	// Unknown and a branch that needs it cannot be decided.
-	configSkipped := []string{"SCN-109"}
-	var readConfig []string
 	var repoCases, userCases int
 	for _, r := range set {
 		// A requires block stays with rules.EvaluateContext, which checks it.
 		if r.Requires != nil || r.Match.Detector != "" {
 			continue
-		}
-		src, err := json.Marshal(r.Match.Branches)
-		if err != nil {
-			t.Fatal(err)
-		}
-		needsConfig := bytes.Contains(src, []byte(`"in_config"`))
-		if needsConfig {
-			readConfig = append(readConfig, r.ID)
 		}
 		for _, tc := range r.Tests {
 			if tc.Kind != ruletest.KindTruePositive {
@@ -71,7 +53,7 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 				if _, err := ruletest.Verify(t.Context(), set, c, work); err != nil {
 					t.Fatalf("materialise: %v", err)
 				}
-				opts := engine.Options{Rules: []*rules.Rule{r}}
+				opts := engine.Options{Rules: []*rules.Rule{r}, AllowLists: emptyAllowLists()}
 				if _, err := os.Stat(filepath.Join(work, "acme-app")); errors.Is(err, fs.ErrNotExist) {
 					userCases++
 					opts.Scope, opts.User = "user", caseUserEnv(t, c.Dir, work)
@@ -82,12 +64,6 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 				res, err := engine.Scan(t.Context(), opts)
 				if err != nil {
 					t.Fatal(err)
-				}
-				if needsConfig {
-					if !slices.ContainsFunc(res.NotAssessed, func(n schema.NotAssessed) bool { return n.RuleID == r.ID && n.Reason == "rule_skipped" }) {
-						t.Errorf("%s has no rule_skipped record although it reads a configuration it was not given", r.ID)
-					}
-					return
 				}
 				if len(res.Findings) == 0 {
 					t.Errorf("%s reports nothing on its true positive", r.ID)
@@ -100,13 +76,13 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 			})
 		}
 	}
-	if diff := gocmp.Diff(configSkipped, readConfig); diff != "" {
-		t.Errorf("branch rules left not assessed for want of a scan configuration (-want +got):\n%s", diff)
-	}
 	if repoCases == 0 || userCases == 0 {
 		t.Errorf("%d repository and %d user cases scanned, want both", repoCases, userCases)
 	}
 }
+
+// emptyAllowLists is a scan configuration that sets no allow-list.
+func emptyAllowLists() model.Value { return model.NewMap(nil, model.Loc{}) }
 
 // caseUserEnv is the user environment of a materialised user-scope case: the
 // operating system of its case.yaml (linux by default), work/home as the

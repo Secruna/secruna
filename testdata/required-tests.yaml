@@ -1023,6 +1023,9 @@ tests:
     test: TestEvidenceVerifyHostileInputs
     requirements: [SEC-4]
   - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyHostileSignedMembers
+    requirements: [SEC-4, SEC-109]
+  - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]
   - package: github.com/secruna/secruna/integrations/ci/test

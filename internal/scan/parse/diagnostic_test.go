@@ -147,6 +147,13 @@ func TestMessageRemovesQuotedValues(t *testing.T) {
 		{"slash inside a word kept", "expected key/value and/or a table", "expected key/value and/or a table"},
 		{"control characters", "bad\nvalue 'MARKER-VALUE-2'\x1b[31m end", ""},
 		{"several quotes", `a "x" b 'MARKER-VALUE-2' c "y"`, "a <value> b <value> c <value>"},
+		// A code point names a character of the file, as a quoted one does.
+		{"code point", "expected newline but got U+0062 'b'", "expected newline but got <value> <value>"},
+		{"code point of a control character", "unexpected character U+0007 at start of value", "unexpected character <value> at start of value"},
+		{"code point after punctuation", "bad character (U+1F600), stop", "bad character <value> stop"},
+		{"no code point", "expected U+ or U+12 or U+00zz or MENU+0062x", "expected U+ or U+12 or U+00zz or MENU+0062x"},
+		// A JSON pointer holds keys of the file; it is removed like a path.
+		{"json pointer", "duplicate member at /mcpServers/MARKER-VALUE-2", "duplicate member at <path>"},
 		// A quote directly after a word is still a quote.
 		{"quote after a word", "key'MARKER-VALUE-2' is invalid", "key<value> is invalid"},
 		{"quote after a digit", "line 3'MARKER-VALUE-2'", "line 3<value>"},

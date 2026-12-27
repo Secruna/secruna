@@ -22,6 +22,7 @@ import (
 	"github.com/secruna/secruna/internal/guard"
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
@@ -306,9 +307,9 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	if held.Membership != nil {
 		p.MembershipValidUntil = &held.Membership.ValidUntil
 	}
-	// The org and team layers are listed only while the hook decides by them, so that status never presents an
-	// organisation rule as enforced that is not.
-	if p.HookEnforced = heldStaged(ctx, home); p.HookEnforced {
+	// The org and team layers are listed only when the stage in the hook's cache is the held one, so that status
+	// never presents an organisation rule as in force that the hook does not apply.
+	if p.HookEnforced = hookUsesHeld(ctx, home, held); p.HookEnforced {
 		p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "org", State: "active"})
 		for _, d := range held.Stage.Overlays {
 			p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "team", Name: d.TeamName, State: "active"})
@@ -322,64 +323,18 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	return p
 }
 
-// heldStaged reports whether the stage that sync recorded for the hook comes from the held bundle and membership.
-// The caller has verified both; anything absent, unreadable or different counts as not staged.
-func heldStaged(ctx context.Context, home string) bool {
-	var index struct {
-		Held struct {
-			File       string `json:"file_sha256"`
-			Bundle     string `json:"bundle"`
-			Membership string `json:"membership"`
-		} `json:"held"`
-	}
-	raw, err := readStateFile(ctx, home, "state/compiled/index.json")
-	if err != nil || json.Unmarshal(raw, &index) != nil {
+// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: the same
+// bundle version, mode and documents. A stage that is absent, unreadable or another one is not.
+func hookUsesHeld(ctx context.Context, home string, held controlclient.Held) bool {
+	staged, err := (&runtimecache.Cache{Home: home}).Staged(ctx)
+	if err != nil || staged == nil || held.Bundle == nil || held.Stage == nil {
 		return false
 	}
-	digest := func(name string) (string, bool) {
-		raw, err := readStateFile(ctx, home, name)
-		if errors.Is(err, os.ErrNotExist) {
-			return "", true
-		}
-		var envelope struct {
-			Payload []byte `json:"payload"`
-		}
-		if err != nil || json.Unmarshal(raw, &envelope) != nil {
-			return "", false
-		}
-		return policy.Digest(envelope.Payload), true
-	}
-	bundleSum, bundleOK := digest("control/bundle.dsse.json")
-	memberSum, memberOK := digest("control/membership.dsse.json")
-	if !bundleOK || !memberOK || bundleSum == "" || index.Held.Bundle != bundleSum || index.Held.Membership != memberSum {
-		return false
-	}
-	sum, ok := strings.CutPrefix(index.Held.File, "sha256:")
-	if !ok || strings.ContainsAny(sum, `/\`) {
-		return false
-	}
-	stage, err := readStateFile(ctx, home, "state/compiled/held-"+sum+".json")
-	return err == nil && policy.Digest(stage) == index.Held.File
-}
-
-// readStateFile reads a file below home, at most 4 MiB, without following a link out of home.
-func readStateFile(ctx context.Context, home, name string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Stat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
-		return nil, errors.New("state file unreadable or too large")
-	}
-	return root.ReadFile(name)
+	docs := append([]bundle.Document{held.Stage.OrgPolicy}, held.Stage.Overlays...)
+	return int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
+		slices.EqualFunc(staged.Docs, docs, func(in policy.Input, d bundle.Document) bool {
+			return in.File == d.ID && in.Team == d.TeamName && string(in.Data) == d.Content
+		})
 }
 
 func guardMinimumStatus(version string, membership *bundle.Membership) string {

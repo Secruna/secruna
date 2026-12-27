@@ -21,6 +21,7 @@ import (
 
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
+	"github.com/secruna/secruna/internal/scan/rules"
 )
 
 func TestStagedIndexRejectsMultiplePaths(t *testing.T) {
@@ -276,6 +277,81 @@ func TestStagedWalkDirectorySkippedOnDisk(t *testing.T) {
 			}
 			if len(got.Files) != 1 || got.Files[0].Path != c.file || string(got.Files[0].Content) != "{}" {
 				t.Errorf("candidates = %+v, want the staged content of %s", got.Files, c.file)
+			}
+		})
+	}
+}
+
+// stagedIndex is the git index of one staged file with the given content. The
+// synthesised index names its object after the path; the blob id takes its
+// place and the checksum is renewed.
+func stagedIndex(t *testing.T, name, content string) []byte {
+	t.Helper()
+	files, err := gitindex.Synthesize(gitindex.Spec{Tracked: []string{name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid, err := hex.DecodeString(testBlobID(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathSum := sha1.Sum([]byte(name)) //nolint:gosec // G401: git object names are SHA-1 in SHA-1 repositories.
+	if bytes.Count(files.Index, pathSum[:]) != 1 {
+		t.Fatal("the synthesised index does not name its object after the path")
+	}
+	body := bytes.Replace(files.Index[:len(files.Index)-sha1.Size], pathSum[:], oid, 1)
+	sum := sha1.Sum(body) //nolint:gosec // G401: the index checksum is SHA-1 in SHA-1 repositories.
+	return append(body, sum[:]...)
+}
+
+// TestScanStagedPackedNotAssessed: a scan maps a staged object that is not
+// loose to not_assessed input_unparsed for the file, beside the
+// staged_object_packed diagnostic. The working copy is clean, so a fallback
+// to it would show as a clean rule; the loose object is the control.
+func TestScanStagedPackedNotAssessed(t *testing.T) {
+	const (
+		name    = ".mcp.json"
+		staged  = `{"mcpServers":{"acme":{"url":"http://mcp.example.com"}}}`
+		working = `{"mcpServers":{"acme":{"url":"https://mcp.example.com"}}}`
+	)
+	index := stagedIndex(t, name, staged)
+	for _, c := range []struct {
+		name        string
+		loose       bool
+		findings    []string
+		notAssessed []string
+		diagnostics []string
+	}{
+		{name: "loose", loose: true, findings: []string{"SCN-504 .mcp.json"}},
+		{name: "packed", notAssessed: []string{"SCN-504 .mcp.json input_unparsed"}, diagnostics: []string{"staged_object_packed warning .mcp.json"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo := writeRepo(t, map[string]string{name: working, ".git/index": string(index)})
+			if c.loose {
+				writeObject(t, filepath.Join(repo, ".git"), testBlobID(staged), "blob "+strconv.Itoa(len(staged))+"\x00"+staged)
+			}
+			res, err := Scan(t.Context(), Options{Paths: []string{repo}, Staged: true, Rules: []*rules.Rule{builtinRule(t, "SCN-504")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var findings, notAssessed, diagnostics []string
+			for _, f := range res.Findings {
+				findings = append(findings, f.RuleID+" "+f.Location.Path)
+			}
+			for _, n := range res.NotAssessed {
+				notAssessed = append(notAssessed, n.RuleID+" "+n.Path+" "+n.Reason)
+			}
+			for _, d := range res.Diagnostics {
+				diagnostics = append(diagnostics, d.Code+" "+d.Class+" "+d.Path)
+			}
+			if diff := cmp.Diff(c.findings, findings); diff != "" {
+				t.Errorf("findings (-want +got): %s", diff)
+			}
+			if diff := cmp.Diff(c.notAssessed, notAssessed); diff != "" {
+				t.Errorf("not assessed (-want +got): %s", diff)
+			}
+			if diff := cmp.Diff(c.diagnostics, diagnostics); diff != "" {
+				t.Errorf("diagnostics (-want +got): %s", diff)
 			}
 		})
 	}

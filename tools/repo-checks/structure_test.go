@@ -5,12 +5,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,11 +43,14 @@ func guardPackages() []string {
 // lintBase is a clean module: every Guard package and an internal package, with what the rules must not flag.
 // pkg/policy imports net/url, which does not import net; pkg/classify has a method named init; internal/ reads the
 // clock, which only pkg/* may not; a test file of pkg/sign imports net and net/http, which only non-test files may not.
-// The module golang.org/x/net is a local stand-in under xnet/, so that the fixture resolves it offline.
+// The modules golang.org/x/net and github.com/jackc/pgx/v5 are local stand-ins under xnet/ and pgx/, so that the
+// fixture resolves them offline.
 func lintBase() map[string]string {
 	files := map[string]string{
-		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n\nrequire golang.org/x/net v0.0.0\n\n" +
-			"replace golang.org/x/net => ./xnet\n",
+		"go.mod": "module github.com/secruna/secruna\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/jackc/pgx/v5 v5.0.0\n" +
+			"\tgolang.org/x/net v0.0.0\n)\n\nreplace (\n\tgithub.com/jackc/pgx/v5 => ./pgx\n\tgolang.org/x/net => ./xnet\n)\n",
+		"pgx/go.mod":       "module github.com/jackc/pgx/v5\n\ngo 1.27.0\n",
+		"pgx/doc.go":       "// Package pgx is a fixture.\npackage pgx\n",
 		"xnet/go.mod":      "module golang.org/x/net\n\ngo 1.27.0\n",
 		"xnet/html/doc.go": "// Package html is a fixture.\npackage html\n",
 		"pkg/sign/net_test.go": "package sign\n\nimport (\n\t_ \"net\"      // fixture: allowed in a test file\n" +
@@ -86,7 +94,11 @@ func violations() []violation {
 	vs := []violation{
 		{"pkg/policy/leak.go", blankImport("policy", "net/http"), []string{"import 'net/http' " + r3 + "net/http (depguard)"}},
 		{"pkg/action/leak.go", blankImport("action", "os/exec"), []string{"import 'os/exec' " + r3 + "os/exec (depguard)"}},
-		{"pkg/chain/leak.go", blankImport("chain", "database/sql"), []string{r3 + "database driver (depguard)"}},
+		{"pkg/chain/leak.go", blankImport("chain", "database/sql"), []string{"import 'database/sql' " + r3 + "database driver (depguard)"}},
+		{
+			"pkg/chain/pgx.go", blankImport("chain", "github.com/jackc/pgx/v5"),
+			[]string{"import 'github.com/jackc/pgx/v5' " + r3 + "database driver (depguard)"},
+		},
 		{
 			"pkg/event/leak.go", blankImport("event", "github.com/secruna/secruna/internal/platform/paths"),
 			[]string{r3 + "internal/* (depguard)"},
@@ -284,8 +296,12 @@ func TestLintNegativeControlBrokenConfigCatchesNothing(t *testing.T) {
 	}
 }
 
-// guardRule is the depguard rule of .golangci.yaml that bans network packages from the Guard packages.
-const guardRule = "r3-guard-packages-no-network"
+const (
+	// pureRule is the depguard rule of .golangci.yaml that keeps every package under pkg/ pure.
+	pureRule = "r3-pkg-is-pure"
+	// guardRule is the depguard rule of .golangci.yaml that bans network packages from the Guard packages.
+	guardRule = "r3-guard-packages-no-network"
+)
 
 // depguardRule is the part of a depguard rule that the tests read.
 type depguardRule struct {
@@ -336,6 +352,24 @@ func TestGuardRuleNamesEveryGuardPackage(t *testing.T) {
 
 	if diff(strings.Replace(config(t), "**/pkg/classify/**", "**/pkg/classifier/**", 1)) == "" {
 		t.Error("negative control: a renamed entry is not noticed")
+	}
+}
+
+// TestPureRuleCoversEveryPublicPackage pins the files entries of the rule for pkg/*: every package under pkg/, and test
+// files as the only exemption.
+func TestPureRuleCoversEveryPublicPackage(t *testing.T) {
+	t.Parallel()
+
+	diff := func(config string) string {
+		return cmp.Diff([]string{"!$test", "**/pkg/**"}, slices.Sorted(slices.Values(depguardRules(t, config)[pureRule].Files)))
+	}
+
+	if d := diff(config(t)); d != "" {
+		t.Errorf("files of %s (-want +got):\n%s", pureRule, d)
+	}
+
+	if diff(strings.Replace(config(t), `["**/pkg/**", "!$test"]`, `["**/pkg/**", "!$test", "!**/pkg/mcpid/**"]`, 1)) == "" {
+		t.Error("negative control: an added exemption is not noticed")
 	}
 }
 
@@ -443,6 +477,193 @@ func TestGuardProblemsNegativeControl(t *testing.T) {
 	}
 }
 
+// allowedSyscalls are the names of package syscall that a Guard package may use: a flag and an error number, no call.
+func allowedSyscalls() []string { return []string{"ENOTDIR", "O_NONBLOCK"} }
+
+// sourcePackage is the part of a package that go list -json reports and nativeProblems reads.
+type sourcePackage struct {
+	ImportPath, Dir string
+	Standard        bool
+
+	GoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles, SwigFiles, SwigCXXFiles, SysoFiles []string
+}
+
+// nativeProblems names what the import graph cannot show in a Guard package of the module in dir, and in every package
+// outside the standard library that one reaches: cgo, assembly and other files that are not Go, an import of unsafe
+// (which go:linkname needs), and a use of package syscall beyond allowedSyscalls. It also names each init function of
+// the three packages of Guard classification rule 2, which the linter sees on the platform it runs on only.
+func nativeProblems(t *testing.T, dir, goos, goarch string) []string {
+	t.Helper()
+
+	args := []string{"list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles," +
+		"FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles"}
+	for _, p := range guardPackages() {
+		args = append(args, "./pkg/"+p+"/...")
+	}
+
+	var stdout, stderr bytes.Buffer
+
+	// With CGO_ENABLED=0 go list leaves a file that imports "C" out, so cgo is on; go list compiles nothing.
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=1", "GOWORK=off", "GOPROXY=off",
+		"GOFLAGS=-mod=readonly")
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list on %s/%s: %v\n%s", goos, goarch, err, stderr.String())
+	}
+
+	var problems []string
+
+	checked := 0
+
+	for dec := json.NewDecoder(&stdout); dec.More(); {
+		var p sourcePackage
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+
+		if p.Standard {
+			continue
+		}
+
+		name := strings.TrimPrefix(p.ImportPath, modulePath+"/")
+
+		for _, file := range slices.Concat(p.CgoFiles, p.CFiles, p.CXXFiles, p.MFiles, p.HFiles, p.FFiles, p.SFiles,
+			p.SwigFiles, p.SwigCXXFiles, p.SysoFiles) {
+			problems = append(problems, name+"/"+file+" is native code")
+		}
+
+		noInit := slices.ContainsFunc([]string{"action", "classify", "secrets"}, func(pkg string) bool {
+			return strings.HasPrefix(name+"/", "pkg/"+pkg+"/")
+		})
+
+		for _, file := range p.GoFiles {
+			checked++
+
+			for _, use := range nativeUses(t, filepath.Join(p.Dir, file), noInit) {
+				problems = append(problems, name+"/"+file+" "+use)
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatalf("no Go file of a Guard package on %s/%s, so nothing was checked", goos, goarch)
+	}
+
+	slices.Sort(problems)
+
+	return problems
+}
+
+// nativeUses returns what one Go file does that nativeProblems reports. A dot import of syscall is reported as a
+// whole, because its names cannot be told from those of the package.
+func nativeUses(t *testing.T, path string, noInit bool) []string {
+	t.Helper()
+
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var uses []string
+
+	local := map[string]bool{} // the names under which the file imports syscall
+
+	for _, spec := range file.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		switch {
+		case imported == "unsafe":
+			uses = append(uses, "imports unsafe")
+		case imported == "syscall" && spec.Name == nil:
+			local["syscall"] = true
+		case imported == "syscall" && spec.Name.Name == ".":
+			uses = append(uses, "dot-imports syscall")
+		case imported == "syscall":
+			local[spec.Name.Name] = true
+		}
+	}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if noInit && n.Recv == nil && n.Name.Name == "init" {
+				uses = append(uses, "declares init")
+			}
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && local[x.Name] && !slices.Contains(allowedSyscalls(), n.Sel.Name) {
+				uses = append(uses, "uses syscall."+n.Sel.Name)
+			}
+		}
+
+		return true
+	})
+
+	return uses
+}
+
+// TestGuardPackagesHoldNoNativeCode closes what an import rule leaves open: a socket opened through package syscall,
+// cgo or assembly imports no network package.
+func TestGuardPackagesHoldNoNativeCode(t *testing.T) {
+	t.Parallel()
+
+	for _, goos := range platforms() {
+		for _, goarch := range []string{"amd64", "arm64"} {
+			if problems := nativeProblems(t, workTree, goos, goarch); len(problems) > 0 {
+				t.Errorf("on %s/%s:\n%s", goos, goarch, strings.Join(problems, "\n"))
+			}
+		}
+	}
+}
+
+// TestNativeProblemsNegativeControl is the test of the test: each way around the import rules is reported, also in a
+// package that a Guard package reaches and in a file of another platform, and the clean base with the allowed names of
+// syscall and a method named init is not.
+func TestNativeProblemsNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	files := lintBase()
+	files["pkg/action/flags.go"] = "package action\n\nimport \"syscall\"\n\n// Flags is a fixture.\n" +
+		"func Flags() (int, error) { return syscall.O_NONBLOCK, syscall.ENOTDIR }\n"
+
+	if problems := nativeProblems(t, writeTree(t, files), "linux", "amd64"); len(problems) > 0 {
+		t.Errorf("the clean base has problems: %q", problems)
+	}
+
+	files["pkg/action/socket.go"] = "package action\n\nimport sys \"syscall\"\n\n// Socket is a fixture.\n" +
+		"func Socket() (int, error) { return sys.Socket(sys.AF_INET, sys.SOCK_STREAM, 0) }\n"
+	files["pkg/chain/dot.go"] = "package chain\n\nimport . \"syscall\"\n\n// Pid is a fixture.\nfunc Pid() int { return Getpid() }\n"
+	files["pkg/classify/init_windows.go"] = "package classify\n\nfunc init() {}\n"
+	files["pkg/event/event.go"] = blankImport("event", modulePath+"/pkg/canon")
+	files["pkg/canon/canon.go"] = blankImport("canon", "unsafe")
+	files["pkg/policy/cgo.go"] = "package policy\n\nimport \"C\"\n"
+	files["pkg/sign/sock_arm64.s"] = "// fixture\n"
+
+	dir := writeTree(t, files)
+	everywhere := []string{
+		"pkg/action/socket.go uses syscall.AF_INET",
+		"pkg/action/socket.go uses syscall.SOCK_STREAM",
+		"pkg/action/socket.go uses syscall.Socket",
+		"pkg/canon/canon.go imports unsafe",
+		"pkg/chain/dot.go dot-imports syscall",
+		"pkg/policy/cgo.go is native code",
+	}
+
+	for _, tc := range []struct{ goos, goarch, more string }{
+		{"linux", "arm64", "pkg/sign/sock_arm64.s is native code"},
+		{"windows", "amd64", "pkg/classify/init_windows.go declares init"},
+	} {
+		want := slices.Sorted(slices.Values(append(slices.Clone(everywhere), tc.more)))
+		if diff := cmp.Diff(want, nativeProblems(t, dir, tc.goos, tc.goarch)); diff != "" {
+			t.Errorf("problems on %s/%s (-want +got):\n%s", tc.goos, tc.goarch, diff)
+		}
+	}
+}
+
 // undenied returns the packages of the standard library that reach net on goos and that no entry of deny matches. An
 // entry matches as in depguard: a prefix, or the whole path if it ends in "$". Internal and vendored packages, which
 // no other module can import, are left out.
@@ -479,7 +700,7 @@ func TestGuardRuleDeniesEveryStandardNetworkPackage(t *testing.T) {
 	var deny []string
 
 	rules := depguardRules(t, config(t))
-	for _, name := range []string{"r3-pkg-is-pure", guardRule} {
+	for _, name := range []string{pureRule, guardRule} {
 		for _, d := range rules[name].Deny {
 			deny = append(deny, d.Pkg)
 		}

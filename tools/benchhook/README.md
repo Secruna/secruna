@@ -40,10 +40,11 @@ its native event, but the log keeps no generation, workspace roots, sandbox flag
 directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
 A Cursor record without a member that its event needs is skipped and counted.
 
-`latency` prints its progress in rounds to standard error. A hook process still running after `--timeout`
-(3 s to 10 min, default 10 s) is killed and stops the run. `--steps` needs a binary built with
-`-tags benchsteps`. `compare` exits with 1 when a p95 (per hook
-process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
+`latency` builds nothing: `--binary` names the program under test. Build it with
+`tools/go build -o dist/secruna ./cmd/secruna`, adding `-tags benchsteps` for `--steps`. `latency` prints its
+progress in rounds to standard error. A hook process still running after `--timeout` (3 s to 10 min, default
+10 s) is killed and stops the run. `compare` exits with 1 when a p95 (per hook process or per Cursor tool
+call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 
 Without `--binary`, `concurrency` and `kill` build `secruna` with `-tags benchlock,testkeys` into a

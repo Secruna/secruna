@@ -1,7 +1,7 @@
 # Built-in rule from scan-rules-catalogue §4.5 SCN-505.
 schema: secruna.rule/v1
 id: SCN-505
-version: 1
+version: 2
 title: MCP server starts a shell, an inline script or repository code
 target: mcp
 priority: must
@@ -13,7 +13,7 @@ severity:
   default: high
   cases:
     - id: execution-pattern
-      when: { path: /dangerous_patterns, dangerous_command: [download_exec, decode_exec, reverse_shell] }
+      when: { path: /command_line, dangerous_command: [download_exec, decode_exec, reverse_shell] }
       severity: critical
       note: "The launch matches a download-and-execute, decode-and-execute or reverse-shell pattern."
 description:
@@ -37,17 +37,19 @@ references:
     url: https://www.catonetworks.com/blog/curxecute-rce
     kind: incident
 match:
+  # The conditions classify command_line itself: a full scan sets
+  # dangerous_patterns on command nodes only, not on mcp_server nodes.
   branches:
     - name: dangerous-command
       subject: { kind: mcp_server, filter: { transport: stdio } }
-      where: { path: /dangerous_patterns, dangerous_command: [inline_interpreter, download_exec, decode_exec, reverse_shell] }
+      where: { path: /command_line, dangerous_command: [inline_interpreter, download_exec, decode_exec, reverse_shell] }
     - name: repository-code
       subject: { kind: mcp_server, filter: { scope: project } }
       where: { path: /repo_local, equals: true }
 report:
-  # The schema has one message per rule, so the text names the branch and the
-  # matched patterns and explains each kind of launch.
-  message: 'MCP server "{{server}}" ({{branch}}, patterns {{pattern}}) runs unpinned code. Download, decode or reverse-shell patterns run what a remote host or encoded text supplies; inline code runs as written; repository code runs whatever the branch contains at that path, now and after every pull.'
+  # The schema has one message per rule, so the text names the branch and
+  # explains each kind of launch.
+  message: 'MCP server "{{server}}" ({{branch}}) runs unpinned code. Download, decode or reverse-shell patterns run what a remote host or encoded text supplies; inline code runs as written; repository code runs whatever the branch contains at that path, now and after every pull.'
   location: subject
   evidence:
     server: { from: "path:/server", upload: true }

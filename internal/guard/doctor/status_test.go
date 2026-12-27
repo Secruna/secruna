@@ -496,7 +496,7 @@ func TestStatusDeviceLines(t *testing.T) {
 		{"enrolled, bundle not staged", true, func(p PolicyStatus) PolicyStatus {
 			p.Source, p.BundleVersion, p.BundleFetchedAt = "control", &version, &fetched
 			return p
-		}, []string{"control       bundle 13, fetched 10 min ago", "held bundle not in use by the hook: run secruna sync\n"}, false},
+		}, []string{"control       bundle 13, fetched 10 min ago", "not confirmed as the bundle the hook uses; run secruna sync\n"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := statusInstalls(t, "ok")

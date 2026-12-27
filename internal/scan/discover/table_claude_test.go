@@ -531,7 +531,12 @@ func TestClaudeRowParsersAndNodes(t *testing.T) {
 		if p == "" {
 			p = r.Path.Windows
 		}
-		got[p] = strings.Join(append([]string{r.Parser}, r.Nodes...), " ")
+		v := strings.Join(append([]string{r.Parser}, r.Nodes...), " ")
+		// The .claude.json rows of macOS and Linux and of Windows share a path.
+		if prev, ok := got[p]; ok && prev != v {
+			t.Errorf("rows of %s differ: %q and %q", p, prev, v)
+		}
+		got[p] = v
 	}
 	eq(t, "parser and nodes", got, want)
 }

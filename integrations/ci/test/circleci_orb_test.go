@@ -56,7 +56,7 @@ func TestCircleCIOrb(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	double := "#!/bin/sh\ncase \"$2 ${3:-}\" in\n'version ') echo '" + pinnedCLI(t, root) + " (release)' ;;\n" +
+	double := "#!/bin/sh\ncase \"$1 ${2:-}\" in\n'version ') echo 'circleci " + pinnedCLI(t, root) + " (0a1b2c3)' ;;\n" +
 		"'orb pack') cat '" + filepath.Join(dir, "orb.yml") + "' ;;\n*) exit 2 ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "circleci"), []byte(double), 0o700); err != nil {
 		t.Fatal(err)

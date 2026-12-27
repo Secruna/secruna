@@ -67,12 +67,53 @@ type mergeIn struct {
 	tool      toolJSON
 	run       runJSON
 	units     []unitJSON
-	inv       inventoryJSON
+	inv       mergeInventory
 	cov       map[string]CoverageEntry
 	sum       summaryJSON
-	baselined struct {
-		Count      int            `json:"count"`
-		BySeverity map[string]int `json:"by_severity,omitempty"`
+	baselined mergeBaselined
+}
+
+// mergeInventory is the inventory with the publish commands, which a scan
+// does not write but a valid result may carry.
+type mergeInventory struct {
+	inventoryJSON
+	Publish []PublishTool `json:"publish_tooling,omitempty"`
+}
+
+// mergeBaselined is the baselined member with every member of the schema.
+type mergeBaselined struct {
+	Baseline     string         `json:"baseline,omitempty"`
+	Count        int            `json:"count"`
+	BySeverity   map[string]int `json:"by_severity,omitempty"`
+	Fixed        *int           `json:"fixed,omitempty"` // nil when the result does not record it
+	Fingerprints []string       `json:"fingerprints,omitempty"`
+}
+
+// add adds the counts and fingerprints of b, one fingerprint per baselined
+// finding. The baseline file name stays only when it is the same in both.
+func (m *mergeBaselined) add(b mergeBaselined) {
+	if b.Baseline != m.Baseline {
+		m.Baseline = ""
+	}
+
+	m.Count += b.Count
+	m.Fingerprints = append(m.Fingerprints, b.Fingerprints...)
+
+	if b.Fixed != nil {
+		fixed := *b.Fixed
+		if m.Fixed != nil {
+			fixed += *m.Fixed
+		}
+
+		m.Fixed = &fixed
+	}
+
+	for k, v := range b.BySeverity {
+		if m.BySeverity == nil {
+			m.BySeverity = map[string]int{}
+		}
+
+		m.BySeverity[k] += v
 	}
 }
 
@@ -285,8 +326,10 @@ func unassessedRules(rules, ruleUnits map[string][]string, total int, notAssesse
 // are recomputed (summary fail_on_count is the sum of the inputs' counts);
 // run.mode is the common mode. The tool member is that of the first input;
 // different rule versions and different binary versions are recorded in
-// run.flags as merged_rules_versions and merged_tool_versions. Refusals
-// wrap ErrMergeRefused; an internal failure wraps ErrInvalid.
+// run.flags as merged_rules_versions and merged_tool_versions. A comparison
+// and a lock check speak for one run and are not merged; run.flags names
+// them as merged_dropped_members. Refusals wrap ErrMergeRefused; an
+// internal failure wraps ErrInvalid.
 func Merge(inputs [][]byte) (schema.Result, error) {
 	ins, err := decodeMergeInputs(inputs)
 	if err != nil {
@@ -309,16 +352,13 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 		suppressed  = []schema.Suppressed{}
 		notAssessed = []schema.NotAssessed{}
 		diags       = []schema.Diagnostic{}
-		inv         = inventoryJSON{Clients: []clientJSON{}, MCPServers: []MCPServerRecord{}, Workflows: []workflowJSON{}, ConfigRoots: []configRootJSON{}}
+		inv         = mergeInventory{inventoryJSON: inventoryJSON{Clients: []clientJSON{}, MCPServers: []MCPServerRecord{}, Workflows: []workflowJSON{}, ConfigRoots: []configRootJSON{}}}
 		rules       = map[string][]string{} // rule id: its categories
 		ruleUnits   = map[string][]string{} // rule id: the units of the inputs that have it
 		hidden      int
 		failOn      int
 		room        = maxScopedNotAssessed
-		baselined   struct {
-			Count      int            `json:"count"`
-			BySeverity map[string]int `json:"by_severity,omitempty"`
-		}
+		baselined   = mergeBaselined{Baseline: ins[0].baselined.Baseline}
 	)
 
 	for i, in := range ins {
@@ -366,6 +406,11 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 			inv.Workflows = append(inv.Workflows, w)
 		}
 
+		for _, p := range in.inv.Publish {
+			p.Unit = rename(p.Unit, n)
+			inv.Publish = append(inv.Publish, p)
+		}
+
 		for _, c := range in.inv.ConfigRoots {
 			if !slices.Contains(inv.ConfigRoots, c) {
 				inv.ConfigRoots = append(inv.ConfigRoots, c)
@@ -392,15 +437,7 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 
 		hidden += in.sum.Hidden
 		failOn += in.sum.FailOnCount
-		baselined.Count += in.baselined.Count
-
-		for k, v := range in.baselined.BySeverity {
-			if baselined.BySeverity == nil {
-				baselined.BySeverity = map[string]int{}
-			}
-
-			baselined.BySeverity[k] += v
-		}
+		baselined.add(in.baselined)
 	}
 
 	// Each input is already in the order of scan-engine §5.7 and unit ids
@@ -409,6 +446,7 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 	slices.SortStableFunc(inv.Clients, func(a, b clientJSON) int { return byUnit(a.Unit, b.Unit) })
 	slices.SortStableFunc(inv.MCPServers, func(a, b MCPServerRecord) int { return byUnit(a.Unit, b.Unit) })
 	slices.SortStableFunc(inv.Workflows, func(a, b workflowJSON) int { return byUnit(a.Unit, b.Unit) })
+	slices.SortStableFunc(inv.Publish, func(a, b PublishTool) int { return byUnit(a.Unit, b.Unit) })
 	slices.SortFunc(inv.ConfigRoots, func(a, b configRootJSON) int {
 		return cmp.Or(strings.Compare(a.Client, b.Client), strings.Compare(a.Root, b.Root),
 			strings.Compare(a.Variable, b.Variable), strings.Compare(strconv.FormatBool(a.Active), strconv.FormatBool(b.Active)))
@@ -417,6 +455,7 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 	slices.SortStableFunc(suppressed, func(a, b schema.Suppressed) int { return compareFinding(a.Finding, b.Finding) })
 	slices.SortFunc(notAssessed, compareNotAssessed)
 	slices.SortFunc(diags, compareDiagnostic)
+	slices.Sort(baselined.Fingerprints)
 
 	findings, err = sortedFindings(findings)
 	if err != nil {
@@ -434,7 +473,7 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 	}
 
 	r.Units = len(units)
-	m := members{tool: ins[0].tool, run: r, units: units, inventory: inv, summary: summary(findings, hidden)}
+	m := members{tool: ins[0].tool, run: r, units: units, inventory: inv.inventoryJSON, summary: summary(findings, hidden)}
 	m.summary.Suppressed = len(suppressed)
 	m.summary.Baselined = baselined.Count
 	// counts_for_fail_on is optional on a finding, so each input's own
@@ -453,6 +492,10 @@ func Merge(inputs [][]byte) (schema.Result, error) {
 
 	if err := m.encode(&res); err != nil {
 		return schema.Result{}, err
+	}
+
+	if res.Inventory, err = json.Marshal(inv); err != nil {
+		return schema.Result{}, fmt.Errorf("%w: encode inventory: %w", ErrInvalid, err)
 	}
 
 	if res.Baselined, err = json.Marshal(baselined); err != nil {
@@ -521,8 +564,30 @@ func mergeRun(ins []mergeIn) (runJSON, error) {
 
 	r.Flags = append(r.Flags, versionsFlag("merged_rules_versions", rulesVersions)...)
 	r.Flags = append(r.Flags, versionsFlag("merged_tool_versions", toolVersions)...)
+	r.Flags = append(r.Flags, droppedFlag(ins)...)
 
 	return r, nil
+}
+
+// droppedFlag is the run.flags entry that names the members an input has and
+// the merged result lacks, or none: a comparison names new findings without
+// their unit, and a lock check has one path and one status.
+func droppedFlag(ins []mergeIn) []string {
+	var names []string
+
+	if slices.ContainsFunc(ins, func(in mergeIn) bool { return len(in.res.Comparison) != 0 }) {
+		names = append(names, "comparison")
+	}
+
+	if slices.ContainsFunc(ins, func(in mergeIn) bool { return len(in.res.Lock) != 0 }) {
+		names = append(names, "lock")
+	}
+
+	if len(names) == 0 {
+		return nil
+	}
+
+	return []string{"merged_dropped_members=" + strings.Join(names, ",")}
 }
 
 // versionsFlag is the run.flags entry name=<versions> in sorted order, or

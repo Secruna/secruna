@@ -47,5 +47,24 @@
     "tool_name": "mcp__acme__create_issue",
     "tool_use_id": "@ID@",
     "tool_input": { "title": "acceptance", "body": "issue text" }
+  },
+  "mcp-nested": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-6-luna",
+    "permission_mode": "default",
+    "turn_id": "turn-1",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_use_id": "@ID@",
+    "tool_input": {
+      "title": "acceptance",
+      "labels": ["triage"],
+      "fields": { "note": "issue text", "links": [{ "url": "https://example.com/issue" }] },
+      "priority": 2,
+      "draft": true,
+      "parent": null
+    }
   }
 }

@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-605
-version: 2
+version: 3
 title: Agent runs with permission checks disabled in CI
 target: gha
 priority: must
@@ -36,8 +36,13 @@ match:
       subject: { kind: step, filter: { is_agent: true }, each: /with/* }
       where:
         any_of:
-          - value: ""
-            matches: '(^|\s)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo)(\s|$)|(^|\s)--permission-mode[ =]+bypassPermissions(\s|$)|(^|\s)--sandbox[ =]+danger-full-access(\s|$)|(^|\s)--allowed(Tools|-tools)[\s=]+(("[^"]*"|''[^'']*''|[^\s"''-][^\s"'']*)[\s,]+)*(["''](([^"''()]|\([^"'')]*\))*[, ])?)?([^\s"'',-][^\s"'']*,)*Bash(\(\*\))?(["'',\s]|$)|(^|\s)cursor-agent\s+.*--force(\s|$)'
+          # The text of a prompt is not an argument: a flag that it mentions is no bypass.
+          # An argument input is a shell string or, for codex-args, also a JSON array.
+          - all_of:
+              - none_of:
+                  - { each_key: true, matches: '(?i)^(prompt|direct_prompt|override_prompt|custom_instructions|system_prompt|append_system_prompt)$' }
+              - value: ""
+                matches: '(^|[\s"''\[,])(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo)([\s"''\],]|$)|(^|[\s"''\[,])--permission-mode[\s=,"'']+bypassPermissions([\s"''\],]|$)|(^|[\s"''\[,])(--sandbox|-s|sandbox_mode)[\s=,"'']+danger-full-access([\s"''\],]|$)|(^|\s)--allowed(Tools|-tools)[\s=]+(("[^"]*"|''[^'']*''|[^\s"''-][^\s"'']*)[\s,]+)*(["''](([^"''()]|\([^"'')]*\))*[, ])?)?([^\s"'',-][^\s"'']*,)*Bash(\(\*\))?(["'',\s]|$)|(^|\s)cursor-agent\s+.*--force(\s|$)'
           - all_of:
               - { path: /agent/id, equals: openai/codex-action }
               - any_of:
@@ -79,7 +84,8 @@ report:
     trigger: { from: "path:/workflow_triggers" }
     permissions: { from: "path:/job_permissions_effective" }
     note: { from: "literal:run-gemini-cli invokes its CLI with --yolo; review its settings input." }
-  fingerprint: { discriminator: "{{job}}" }
+  # The steps of a job share one key shape: the text of the bypass tells its findings apart.
+  fingerprint: { discriminator: "{{job}}|{{flag_or_input}}" }
 tests:
   - { case: tp-1-combination, kind: true_positive, description: "Bypass and privileged untrusted trigger" }
   - { case: tp-2-trusted, kind: true_positive, description: "Action and run bypasses on push" }
@@ -88,6 +94,8 @@ tests:
   - { case: tp-5-run-flags, kind: true_positive, description: "Catalogue bypass flags in run lines" }
   - { case: tp-6-push-token, kind: true_positive, description: "A trusted trigger lowers the severity only with a read-only token" }
   - { case: tp-7-expanded-run, kind: true_positive, description: "Bypass in a local composite action and a local reusable workflow" }
+  - { case: tp-8-arguments, kind: true_positive, description: "Quoted bypass arguments, a JSON array of arguments and two bypasses in one job" }
   - { case: tn-1-defaults, kind: true_negative, description: "Default permissions" }
   - { case: tn-2-constrained, kind: true_negative, description: "Constrained tool and permission modes" }
   - { case: tn-3-unrelated, kind: true_negative, description: "Unrelated action and non-agent command" }
+  - { case: tn-4-prompt, kind: true_negative, description: "A prompt that names bypass flags" }

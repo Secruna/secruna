@@ -48,7 +48,7 @@ func TestScorePlanOnlyPredicates(t *testing.T) {
 				t.Error("planOnly = false, want true")
 			}
 
-			got, na, err := scoreRule(t.Context(), r, acme, ru)
+			got, na, err := scoreRule(t.Context(), r, acme, ru, model.Value{})
 			if err != nil {
 				t.Fatal(err)
 			}

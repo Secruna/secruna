@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +20,9 @@ import (
 	"github.com/secruna/secruna/pkg/schema/conformance"
 )
 
-// The labelled corpus of guard-classification §9.4 (NFR-3.3): the format
-// of shell-class.jsonl plus set, and two members this gate needs: family (set
+// The labelled corpus of guard-classification §9.4 (NFR-3.3). commands.jsonl
+// is the source: it is edited by hand, one reviewed label per line, and no
+// generator writes it. Its format is that of shell-class.jsonl plus set, and two members this gate needs: family (set
 // obfuscation) and entry (set table: the id of the table entry or
 // api_destinations row the command is written for).
 const (
@@ -118,10 +122,22 @@ func corpusRunsCmd(command string) bool {
 func corpusUnreached() map[string]string {
 	return map[string]string{
 		"aws.sns-ses":        "aws.write comes first: aws sns publish is publish, not outbound",
-		"az.account":         "az.read comes first: its last_sub_word list has show, list and get-*",
+		"az.account":         "az.read comes first: its last_sub_word list has show, list and get-*, so its credential_if_word is not applied",
 		"bun.x":              "bun is an interpreter too: form:file takes x for a script file before the alias row is read",
 		"graph.chat":         "graph.mail comes first: its path /messages(/|$) matches every chat message",
 		"npm.global-install": "npm.install comes first: npm install -g is local, not unknown",
+	}
+}
+
+// corpusTagGaps are the lines whose stated tags the classifier does not give,
+// because the entry that carries the tag is not reached (corpusUnreached).
+// Such a line states the tags that the command really has; the check fails
+// when a line that is not listed here lacks a tag, and when a listed line
+// gets its tags (the list is then stale).
+func corpusTagGaps() map[string]string {
+	return map[string]string{
+		"TB-173": "npm.install comes first: npm install -g lacks privilege",
+		"TB-512": "az.read comes first: az account get-access-token lacks credential_access",
 	}
 }
 
@@ -270,8 +286,13 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 		}
 		if l.Tags != nil {
 			r.Tagged++
-			if g, w := sortedSet(tags), sortedSet(*l.Tags); !slices.Equal(g, w) {
+			g, w := sortedSet(tags), sortedSet(*l.Tags)
+			_, listed := corpusTagGaps()[l.ID]
+			switch equal := slices.Equal(g, w); {
+			case !equal && !listed:
 				fail("tags: %s: labelled %v, classified %v: %s", l.ID, w, g, l.Cmd)
+			case equal && listed:
+				fail("tags: %s: listed as a tag gap, and the command gets its tags: %s", l.ID, l.Cmd)
 			}
 		}
 		switch l.Set {
@@ -328,6 +349,11 @@ func corpusCheck(lines []corpusLine, vectors []shellClassVector, scopes map[stri
 	for _, s := range corpusSystems() {
 		if systems[s] < corpusMinOS {
 			fail("sets: os %s has %d commands in set table, want at least %d", s, systems[s], corpusMinOS)
+		}
+	}
+	for id := range corpusTagGaps() {
+		if !slices.ContainsFunc(lines, func(l corpusLine) bool { return l.ID == id && l.Tags != nil }) {
+			fail("tags: %s: listed as a tag gap, and no line with this id states its tags", id)
 		}
 	}
 	for _, tag := range corpusTags() {
@@ -633,9 +659,168 @@ func TestCorpus(t *testing.T) {
 	for _, m := range r.Misses {
 		t.Logf("miss: %s", m)
 	}
+	for _, id := range slices.Sorted(maps.Keys(corpusTagGaps())) {
+		t.Logf("tag gap: %s: %s", id, corpusTagGaps()[id])
+	}
 	for _, p := range r.Problems {
 		t.Error(p)
 	}
+	corpusContexts(t, lines, scopes, tab)
+}
+
+// corpusContexts runs the corpus in the contexts that a line does not state:
+// every scope of scopes.json, a policy with classify entries and a repository
+// with a remote.
+func corpusContexts(t *testing.T, lines []corpusLine, scopes map[string]vectorScope, tab *Table) {
+	t.Helper()
+	t.Run("every scope", func(t *testing.T) {
+		runs, problems := corpusScopeProblems(lines, scopes, func(l corpusLine) (Class, bool) {
+			class, _, _, ok := corpusRun(l, scopes, tab)
+			return class, ok
+		})
+		t.Logf("%d runs in %d scopes", runs, len(scopes))
+		for _, p := range problems {
+			t.Error(p)
+		}
+	})
+	t.Run("policy classify entries", func(t *testing.T) {
+		for _, layer := range []string{"org", "system", "team", "repo", "user"} {
+			for _, class := range []Class{ClassRead, ClassLocal} {
+				lowered, problems := corpusPolicyProblems(lines, scopes, tab, corpusPolicyTable(t, tab, layer, class))
+				t.Logf("%s, %s: %d commands labelled publish or outbound are unknown to the table and get the policy class", layer, class, lowered)
+				for _, p := range problems {
+					t.Errorf("%s, %s: %s", layer, class, p)
+				}
+			}
+		}
+	})
+	t.Run("git remote", func(t *testing.T) {
+		named, problems := corpusGitProblems(lines, tab.NetworkCommand, corpusGit())
+		t.Logf("%d commands name the host of the git remote", named)
+		for _, p := range problems {
+			t.Error(p)
+		}
+	})
+}
+
+// corpusScopeProblems runs every POSIX command in every scope: in none may a
+// command labelled publish or outbound be read or local, or a command of set
+// obfuscation be anything but its label or unknown.
+func corpusScopeProblems(lines []corpusLine, scopes map[string]vectorScope, run func(corpusLine) (Class, bool)) (runs int, problems []string) {
+	for _, name := range slices.Sorted(maps.Keys(scopes)) {
+		for _, l := range lines {
+			if l.Dialect == DialectPowerShell { // §6.10: classified without a scope
+				continue
+			}
+			runs++
+			l.Scope = json.RawMessage(strconv.Quote(name))
+			got, ok := run(l)
+			switch {
+			case !ok:
+				problems = append(problems, fmt.Sprintf("scope %s: %s: not classified", name, l.ID))
+			case classRank(l.Class) >= classRank(ClassPublish) && classRank(got) <= classRank(ClassLocal),
+				l.Set == setObfuscation && got != l.Class && got != ClassUnknown:
+				problems = append(problems, fmt.Sprintf("scope %s: %s: labelled %s, classified %s: %s", name, l.ID, l.Class, got, l.Cmd))
+			}
+		}
+	}
+	if runs == 0 {
+		problems = append(problems, "scope: no command ran")
+	}
+	return runs, problems
+}
+
+// corpusPolicyTable returns a copy of tab in which layer classifies every
+// program as class.
+func corpusPolicyTable(t *testing.T, tab *Table, layer string, class Class) *Table {
+	t.Helper()
+	out := tab.Clone()
+	if err := out.Extend([]PolicyEntry{{Program: []string{"*"}, Class: class}}, layer); err != nil {
+		t.Fatalf("Extend(%s): %v", layer, err)
+	}
+	return out
+}
+
+// corpusPolicyProblems compares the corpus under the table policy, a copy of
+// plain with classify entries, with its result under plain (§6.8): a publish
+// or outbound result stays as it is, and no tag is lost. lowered counts the
+// commands labelled publish or outbound that plain calls unknown and policy
+// calls read or local; rule 2 protects publish and outbound results only.
+func corpusPolicyProblems(lines []corpusLine, scopes map[string]vectorScope, plain, policy *Table) (lowered int, problems []string) {
+	kept, changed := 0, 0
+	for _, l := range lines {
+		was, tags, _, okWas := corpusRun(l, scopes, plain)
+		got, gotTags, _, okGot := corpusRun(l, scopes, policy)
+		if !okWas || !okGot {
+			problems = append(problems, fmt.Sprintf("policy: %s: not classified", l.ID))
+			continue
+		}
+		if got != was {
+			changed++
+		}
+		switch {
+		case classRank(was) >= classRank(ClassPublish):
+			kept++
+			if got != was {
+				problems = append(problems, fmt.Sprintf("policy: %s: %s without the policy, %s with it: %s", l.ID, was, got, l.Cmd))
+			}
+		case classRank(l.Class) >= classRank(ClassPublish) && classRank(got) <= classRank(ClassLocal):
+			lowered++
+		}
+		for _, tag := range tags {
+			if !slices.Contains(gotTags, tag) {
+				problems = append(problems, fmt.Sprintf("policy: %s: lost the tag %s: %s", l.ID, tag, l.Cmd))
+			}
+		}
+	}
+	if kept == 0 || changed == 0 {
+		problems = append(problems, fmt.Sprintf("policy: the check is vacuous: publish or outbound results %t, changed results %t", kept > 0, changed > 0))
+	}
+	return lowered, problems
+}
+
+const corpusGitHost = "git.example.com"
+
+// corpusGit is a repository on branch main whose remote origin is on
+// corpusGitHost.
+func corpusGit() GitInfo {
+	return GitInfo{Config: "[remote \"origin\"]\n\turl = https://" + corpusGitHost + "/acme/app.git\n", Branch: "main"}
+}
+
+// corpusGitProblems compares the network verdicts of the POSIX commands with
+// and without the repository git: it gives the host of the remote and changes
+// nothing else. named counts the commands that name that host. Every line of
+// entry git.push must, except git -C, which runs in another repository, and
+// git.exe, which the table does not know.
+func corpusGitProblems(lines []corpusLine, run func(string, GitInfo) ([]NetMatch, error), git GitInfo) (named int, problems []string) {
+	for _, l := range lines {
+		if l.Dialect == DialectPowerShell {
+			continue
+		}
+		without, errWithout := run(l.Cmd, GitInfo{})
+		with, errWith := run(l.Cmd, git)
+		if (errWithout == nil) != (errWith == nil) || len(without) != len(with) {
+			problems = append(problems, fmt.Sprintf("git: %s: assessed only with or only without the repository: %s", l.ID, l.Cmd))
+			continue
+		}
+		found := false
+		for i := range with {
+			found = found || slices.ContainsFunc(with[i].Hosts, func(h HostRef) bool { return h.Host == corpusGitHost })
+			with[i].Hosts, without[i].Hosts = nil, nil
+			if !reflect.DeepEqual(with[i], without[i]) {
+				problems = append(problems, fmt.Sprintf("git: %s: the repository changes more than the hosts: %s", l.ID, l.Cmd))
+			}
+		}
+		if found {
+			named++
+		} else if l.Entry == "git.push" && !strings.Contains(l.Cmd, "git -C ") && !strings.HasPrefix(l.Cmd, "git.exe ") {
+			problems = append(problems, fmt.Sprintf("git: %s: does not name the host of the remote: %s", l.ID, l.Cmd))
+		}
+	}
+	if named == 0 {
+		problems = append(problems, "git: no command names the host of the remote")
+	}
+	return named, problems
 }
 
 // TestCorpusCatchesBrokenInput is the negative control of TestCorpus: each
@@ -780,6 +965,8 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		{"a dialect line that has cmd /c only as arguments", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "echo cmd /c dir" }), builtin, noClock},
 		{"a dialect line that runs cmd without a body", "line: DL-36: a line of set dialect", edit("DL-36", func(l *corpusLine) { l.Cmd = "cmd dir" }), builtin, noClock},
 		{"a missing tag", "tags: TB-040: labelled [network], classified [destructive history_rewrite network]: git push --force", edit("TB-040", func(l *corpusLine) { l.Tags = &[]string{"network"} }), builtin, noClock},
+		{"a tag gap that is closed", "tags: TB-173: listed as a tag gap, and the command gets its tags", edit("TB-173", func(l *corpusLine) { l.Tags = &[]string{"install", "network"} }), builtin, noClock},
+		{"a tag gap without its tags", "tags: TB-173: listed as a tag gap, and no line with this id states its tags", edit("TB-173", func(l *corpusLine) { l.Tags = nil }), builtin, noClock},
 		{"a tag on a command that has none", "tags: TB-001: labelled [network], classified []: git status", edit("TB-001", func(l *corpusLine) { l.Tags = &[]string{"network"} }), builtin, noClock},
 		{
 			"the tags of git push --force reduced in a copy of the table", "tags: TB-040: labelled [destructive history_rewrite network], classified [network]", lines,
@@ -805,6 +992,72 @@ func TestCorpusCatchesBrokenInput(t *testing.T) {
 		case has(clean):
 			t.Errorf("%s: the unbroken corpus already has the problem %q", c.name, c.want)
 		case !has(corpusCheck(c.lines, vectors, scopes, c.tab, c.elapsed).Problems):
+			t.Errorf("%s: the check does not report %q", c.name, c.want)
+		}
+	}
+	corpusContextsCatch(t, lines, scopes, builtin, downgraded(
+		`"edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop"], class: publish, tags: [network]}`,
+		`"edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop"], class: publish}`))
+}
+
+// corpusContextsCatch is the negative control of corpusContexts: each check
+// must report a classifier that is broken in its context only. untagged is a
+// copy of the table in which gh issue close has lost its tag.
+func corpusContextsCatch(t *testing.T, lines []corpusLine, scopes map[string]vectorScope, tab, untagged *Table) {
+	t.Helper()
+	brokenInSA := func(class Class, ok bool) []string {
+		_, problems := corpusScopeProblems(lines, scopes, func(l corpusLine) (Class, bool) {
+			if string(l.Scope) == `"SA"` {
+				return class, ok
+			}
+			got, _, _, known := corpusRun(l, scopes, tab)
+			return got, known
+		})
+		return problems
+	}
+	_, noScope := corpusScopeProblems(lines, nil, nil)
+	underPolicy := func(policy *Table) []string {
+		_, problems := corpusPolicyProblems(lines, scopes, tab, policy)
+		return problems
+	}
+	permitted := corpusPolicyTable(t, tab, "repo", ClassLocal)
+	if err := permitted.AllowDowngrade("org", "git.push", "repo"); err != nil {
+		t.Fatal(err)
+	}
+	// inRepository edits the verdicts of the runs that have a repository.
+	inRepository := func(edit func([]NetMatch) []NetMatch) []string {
+		_, problems := corpusGitProblems(lines, func(cmd string, git GitInfo) ([]NetMatch, error) {
+			ms, err := tab.NetworkCommand(cmd, git)
+			if git.Config != "" {
+				ms = edit(ms)
+			}
+			return ms, err
+		}, corpusGit())
+		return problems
+	}
+	_, noRemote := corpusGitProblems(lines, tab.NetworkCommand, GitInfo{})
+	for _, c := range []struct {
+		name, want string
+		problems   []string
+	}{
+		{"everything is local in one scope", "scope SA: CLS-17: labelled publish, classified local", brokenInSA(ClassLocal, true)},
+		{"an obfuscated read is publish in one scope", "scope SA: OB-quoting-13: labelled read, classified publish", brokenInSA(ClassPublish, true)},
+		{"one scope is not classified", "scope SA: CLS-17: not classified", brokenInSA("", false)},
+		{"no scope", "scope: no command ran", noScope},
+		{"a permitted downgrade", "policy: CLS-17: publish without the policy, local with it: git push origin main", underPolicy(permitted)},
+		{"a lost tag", "policy: TB-070: lost the tag network: gh issue close 5", underPolicy(corpusPolicyTable(t, untagged, "repo", ClassLocal))},
+		{"a policy without entries", "policy: the check is vacuous: publish or outbound results true, changed results false", underPolicy(tab.Clone())},
+		{"a repository without a remote", "git: no command names the host", noRemote},
+		{"a push that does not name its remote", "git: TB-043: does not name the host", noRemote},
+		{"a repository that lowers a class", "git: CLS-17: the repository changes more than the hosts", inRepository(func(ms []NetMatch) []NetMatch {
+			for i := range ms {
+				ms[i].Class = ClassLocal
+			}
+			return ms
+		})},
+		{"a repository that loses the verdicts", "git: CLS-17: assessed only with or only without", inRepository(func([]NetMatch) []NetMatch { return nil })},
+	} {
+		if !slices.ContainsFunc(c.problems, func(p string) bool { return strings.HasPrefix(p, c.want) }) {
 			t.Errorf("%s: the check does not report %q", c.name, c.want)
 		}
 	}
