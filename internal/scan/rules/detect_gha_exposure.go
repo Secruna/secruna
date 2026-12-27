@@ -6,18 +6,21 @@ package rules
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/pkg/classify"
 )
 
 // ghaExposure joins the workflow model of scan-engine §4.10.
 type ghaExposure struct{}
 
 func (ghaExposure) Name() string    { return "gha_agent_exposure" }
-func (ghaExposure) Version() int    { return 1 }
+func (ghaExposure) Version() int    { return 2 }
 func (ghaExposure) Kinds() []string { return []string{"workflow", "job", "step"} }
 func (ghaExposure) CheckParams(params map[string]any, _ DataLists) error {
 	if len(params) != 0 {
@@ -34,8 +37,24 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 	if in.Nodes == nil {
 		return out, nil
 	}
+	expression, err := ghaRunExpression()
+	if err != nil {
+		return out, err
+	}
 	unknown := func(path string) {
 		out.Unassessed = append(out.Unassessed, Unassessed{Path: path, Reason: reasonUnparsed})
+	}
+	type jobKey struct{ file, id string }
+	nodes := in.Nodes.Nodes()
+	jobs, steps := map[string][]model.Node{}, map[jobKey][]int{}
+	for i, n := range nodes {
+		switch n.Kind {
+		case "job":
+			jobs[n.File] = append(jobs[n.File], n)
+		case "step":
+			k := jobKey{n.File, ghaText(ghaField(n.Root(), "job"))}
+			steps[k] = append(steps[k], i)
+		}
 	}
 	for _, wf := range in.Nodes.ByKind("workflow") {
 		classes := ghaField(wf.Root(), "trigger_classes")
@@ -46,40 +65,37 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 		if !slices.ContainsFunc(classes.Items(), func(v model.Value) bool { return ghaText(v) == "priv_untrusted" }) {
 			continue
 		}
-		for _, job := range in.Nodes.ByKind("job") {
-			if job.File != wf.File {
-				continue
-			}
+		for _, job := range jobs[wf.File] {
 			j := job.Root()
 			id := ghaField(j, "id")
 			if ghaField(j, "agent_steps").IsUnknown() {
 				unknown(job.File)
 			}
-			perms, names := ghaField(j, "permissions_effective"), ghaField(j, "reachable_secrets")
+			names := ghaField(j, "reachable_secrets")
 			if inherit, _ := ghaField(j, "secrets_inherit").Bool(); inherit {
 				names = model.NewList([]model.Value{ghaString("*")}, model.Loc{})
 			}
-			write, known := ghaField(j, "has_write").Bool()
 			if names.IsUnknown() {
 				unknown(job.File)
 			}
-			if known && !write && !perms.IsUnknown() && names.Len() == 0 {
-				continue
-			}
-			for i, step := range in.Nodes.Nodes() {
+			for _, i := range steps[jobKey{wf.File, ghaText(id)}] {
 				if err := ctx.Err(); err != nil {
 					return DetectOutput{}, err
 				}
+				step := nodes[i]
 				s := step.Root()
-				if step.Kind != "step" || step.File != wf.File || ghaText(ghaField(s, "job")) != ghaText(id) {
-					continue
-				}
 				isAgent, ok := ghaField(s, "is_agent").Bool()
 				if !ok {
 					unknown(step.File)
 					continue
 				}
 				if !isAgent {
+					continue
+				}
+				// A job of a called workflow can have less than the calling job.
+				perms := ghaField(s, "job_permissions_effective")
+				write, known := ghaWrites(perms)
+				if known && !write && names.Len() == 0 {
 					continue
 				}
 				agent := ghaField(s, "agent")
@@ -94,10 +110,10 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 					"agent": ghaString(name), "permissions": perms, "secrets_referenced": names,
 					"gate": ghaField(s, "access_gate"), "id_token_write": ghaIDTokenWrite(perms),
 				}}
-				if perms.IsUnknown() || !known {
+				if !known || ghaShellFallback(s, expression) {
 					h.Confidence = "medium"
 				}
-				if perms.IsUnknown() {
+				if perms.Kind() != model.KindMap {
 					h.Evidence["permissions"] = ghaString("unknown (repository default)")
 				}
 				out.Hits = append(out.Hits, h)
@@ -110,11 +126,50 @@ func (ghaExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 	return out, nil
 }
 
+// ghaWriteScopes are the scopes whose write level counts as write access
+// (scan-engine §4.10 definition 3); the model's has_write uses the same.
+var ghaWriteScopes = []string{ //nolint:gochecknoglobals // immutable data list
+	"contents", "pull-requests", "issues", "actions", "discussions", "packages", "deployments", "statuses", "checks",
+	"id-token",
+}
+
+// ghaWrites reports whether the permissions give write access; known is false
+// when they are not a map, or no scope is write and one is Unknown.
+func ghaWrites(perms model.Value) (write, known bool) {
+	known = perms.Kind() == model.KindMap
+	for _, scope := range ghaWriteScopes {
+		level, status := perms.Get(scope)
+		if ghaText(level) == "write" {
+			return true, true
+		}
+		known = known && status != model.StatusUnknown
+	}
+	return false, known
+}
+
+// ghaShellFallback reports whether the agent of step s was found in the words
+// of a script that does not parse as shell, which caps the confidence at
+// medium (scan-engine §4.7). The expression pattern is ghaRunExpression.
+func ghaShellFallback(s model.Value, expression *regexp.Regexp) bool {
+	if ghaText(ghaField(ghaField(s, "agent"), "kind")) != "cli" {
+		return false
+	}
+	_, err := classify.Parse(expression.ReplaceAllString(ghaText(ghaField(s, "run")), "GHA_EXPR"))
+	return err != nil
+}
+
+// ghaRunExpression matches an expression of a script, which the runner
+// replaces before the shell reads it. It is compiled on first use, not at
+// initialisation.
+var ghaRunExpression = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.Compile(`\$\{\{[\s\S]*?\}\}`)
+})
+
 // ghaIDTokenWrite reports whether the permissions give id-token: write;
 // Unknown when the permissions or the level of that scope are Unknown.
 func ghaIDTokenWrite(perms model.Value) model.Value {
 	level, status := perms.Get("id-token")
-	if perms.IsUnknown() || status == model.StatusUnknown {
+	if perms.Kind() != model.KindMap || status == model.StatusUnknown {
 		return model.NewUnknown(reasonUnparsed, model.Loc{})
 	}
 	return model.NewBool(ghaText(level) == "write", model.Loc{})

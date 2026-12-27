@@ -744,6 +744,47 @@ func TestUploadRetentionGap(t *testing.T) {
 	}
 }
 
+// TestUploadPrunedDuringRun: retention may delete a daily file between two batches of a run. The run ends with
+// an error, the cursor stays at the last acknowledged record, and the next run declares the deleted range.
+func TestUploadPrunedDuringRun(t *testing.T) {
+	h := newUploadHome(t, "")
+	for d := range 3 { // seq 1..6, two a day
+		for i := range 2 {
+			h.decision(epoch().Add(time.Duration(d)*24*time.Hour+time.Duration(i)*time.Hour), "", "interactive", "default", "")
+		}
+	}
+	h.control.answer = func(n int, _ EventUpload) (int, error, bool) {
+		switch n {
+		case 0:
+			return http.StatusRequestEntityTooLarge, nil, false // the next batch holds seq 1..3
+		case 1:
+			for _, day := range []string{"2026-11-01", "2026-11-02"} {
+				if err := os.Remove(filepath.Join(h.home, "events", day+".jsonl")); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return http.StatusOK, nil, true
+	}
+	now := epoch().Add(3 * 24 * time.Hour)
+	if err := h.run("timer", now); err == nil {
+		t.Fatal("Sync with a queued record deleted: no error")
+	}
+	if got := h.uploaded(); got != 3 || len(h.control.seen()) != 2 {
+		t.Fatalf("uploaded_through_seq = %d after %d batches, want 3 after 2", got, len(h.control.seen()))
+	}
+	if err := h.run("timer", now.Add(time.Hour)); err != nil {
+		t.Fatalf("next run: %v", err)
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{1, 2, 3, 5, 6}, c.seqs); diff != "" {
+		t.Errorf("records the server stored (-want +got):\n%s", diff)
+	}
+	if c.gaps != 1 || c.breaks != 0 || h.uploaded() != 6 {
+		t.Errorf("server: %d gaps, %d breaks; uploaded_through_seq %d; want 1, 0, 6", c.gaps, c.breaks, h.uploaded())
+	}
+}
+
 // TestUploadReconnectAfterTwoDays: two days of failed runs, then the queue uploads in order and
 // the server records no gap and no break (US-4.7).
 func TestUploadReconnectAfterTwoDays(t *testing.T) {

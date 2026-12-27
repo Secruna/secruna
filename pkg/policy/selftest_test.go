@@ -205,16 +205,6 @@ func runExampleText(t *testing.T, r exampleRun, inputs map[string]string) []Test
 	return RunTests(Source{Doc: doc(t, r.file, r.layer, inputs[r.file]), Team: r.team}, opt)
 }
 
-// builtinText is the built-in fixture, compared with the file by TestBuiltinFixture.
-const builtinText = `version: 1
-name: builtin
-rules:
-  - {id: secrets-read, when: {kind: [file_read, file_write, shell, mcp_call], path_any_in: secrets}, then: blocked, reason: "Credential files are off limits to agents.", agent_hint: "If the task needs a credential, ask the user to provide it through an environment variable.", final: true}
-  - {id: guard-files-write, when: {kind: [file_write, shell, mcp_call], path_any_in: guard, path_op: write}, then: blocked, reason: "Guard's own files are protected by Guard.", final: true}
-  - {id: secrets-in-args, when: {secrets_in_args: any}, then: ask, reason: "A credential-shaped value is passed to a tool."}
-  - {id: guard-keychain, when: {kind: shell, program: security, args_match: ["*com.secruna.device*"]}, then: blocked, reason: "The device key is protected by Guard.", final: true}
-`
-
 // TestBuiltinFixture keeps builtinText and the fixture file the same rules.
 func TestBuiltinFixture(t *testing.T) {
 	file := doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))
@@ -615,7 +605,7 @@ func TestExampleRecordsValidate(t *testing.T) {
 }
 
 // A built-in document of another layer never produces a passing self-test (A.8); without one
-// the tests run on the document and its base only, as the callers that carry none expect.
+// the tests run with the default built-in layer, so that no protective rule is left out silently.
 func TestSelfTestBuiltinLayer(t *testing.T) {
 	d := doc(t, "t.yaml", LayerOrg, head+`tests:
   - {action: {read: "~/.ssh/id_ed25519"}, expect: auto}
@@ -629,11 +619,14 @@ func TestSelfTestBuiltinLayer(t *testing.T) {
 		}
 	}
 
-	for _, r := range RunTests(Source{Doc: d}, TestOptions{}) {
-		if r.Record.Schema == "" || (r.Failure != nil && strings.Contains(r.Failure.Message, "built-in")) {
-			t.Errorf("test %d: without a built-in document the test must be evaluated: %+v", r.Index, r.Failure)
-		}
-	}
+	equal(t, "no built-in document", failures(RunTests(Source{Doc: d}, TestOptions{})), []string{
+		"t.yaml:4:5: POL-E050 test 1 (read: ~/.ssh/id_ed25519): expected auto, got blocked decided by builtin/secrets-read",
+	})
+	equal(t, "default layer", RunTests(Source{Doc: d}, TestOptions{}), RunTests(Source{Doc: d}, builtinOptions(t)))
+
+	// A document of the built-in layer is that layer: the default does not join it.
+	own := doc(t, "b.yaml", LayerBuiltin, head+"tests:\n  - {action: {read: \"~/.ssh/id_ed25519\"}, expect: {decision: ask, rule: default/file_read.elsewhere}}\n")
+	equal(t, "built-in document under test", failures(RunTests(Source{Doc: own}, TestOptions{})), []string{})
 }
 
 // Public typed inputs also need scanning, even where Parse restricts a name.

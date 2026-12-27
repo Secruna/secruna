@@ -123,7 +123,7 @@ type mcpDialect struct {
 // probe from a summary yet (known follow-up).
 func values(n *Node, outcomes bool) model.Value {
 	if !outcomes || n == nil || n.Kind != KindObject {
-		return object(n)
+		return credentials(n)
 	}
 	members := make([]model.Member, len(n.Members))
 	for i, m := range n.Members {
@@ -555,17 +555,6 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		launchEnv, hdrKeys = appendNew(slices.Clone(envKeys), envVars...), appendNew(hdrKeys, hdrNames...)
 	}
 
-	typ := e.Get("type")
-	transport := scalar(typ, "type")
-	if s, _ := plainString(typ); typ == nil {
-		def := "http"
-		if cmd != nil {
-			def = "stdio"
-		}
-		transport = model.NewString(def, "type", none)
-	} else if d.copilot && s == "local" {
-		transport = model.NewString("stdio", "type", loc(typ))
-	}
 	cmdBase := model.NewNull(none)
 	if s, ok := plainString(cmd); ok {
 		cmdBase = model.NewString(s[strings.LastIndexAny(s, `/\`)+1:], "command", loc(cmd))
@@ -607,7 +596,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 	launchID, pinned, pkg, autoYes := launchFields(e, d.urlKey(e), launchEnv, hdrKeys, namesOK, ids)
 	line := model.NewNull(none)
 	if cmd != nil {
-		line = commandLine(str("command"), scalar(cmd, "command"), list(args))
+		line = commandLine(str("command"), scalar(cmd, "command"), argList(args))
 	}
 
 	name := model.NewString(m.Name, "name", model.Loc{Line: m.NameStart.Line, Col: m.NameStart.Column, Offset: m.NameStartOffset, End: m.NameEndOffset})
@@ -615,12 +604,12 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		{Key: "name", Value: name},
 		{Key: "server", Value: name},
 		{Key: "key", Value: keyValue(e.Pointer)},
-		{Key: "transport", Value: transport},
+		{Key: "transport", Value: transportOf(e)},
 		{Key: "command", Value: scalar(cmd, "command")},
 		{Key: "command_line", Value: line},
 		{Key: "dangerous_patterns", Value: hookPatterns(line)},
 		{Key: "command_base", Value: cmdBase},
-		{Key: "args", Value: list(args)},
+		{Key: "args", Value: argList(args)},
 		{Key: "cwd", Value: scalar(e.Get("cwd"), "cwd")},
 		{Key: "env", Value: values(envMap, d.outcomes)},
 		{Key: "env_keys", Value: names(envKeys)},
@@ -651,7 +640,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 	}
 	envFile, auth := model.NewNull(none), model.NewMap(nil, none)
 	if d.cursor {
-		envFile, auth = scalar(e.Get("envFile"), "envFile"), object(e.Get("auth"))
+		envFile, auth = scalar(e.Get("envFile"), "envFile"), credentials(e.Get("auth"))
 	}
 	return append(fields,
 		model.Member{Key: "env_var_names", Value: vars},
@@ -661,6 +650,41 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		model.Member{Key: "approval", Value: approvalOf(e, d)},
 		model.Member{Key: "enabled", Value: enabledOf(e, d)},
 	)
+}
+
+// transportOf is the transport field: stdio, http, sse or ws for the spellings
+// of type that pkg/mcpid maps to it. Without a type, or with an empty one, it
+// is stdio when the entry has a command, else http. A type that names no
+// transport is Unknown, as the launch identity then is.
+func transportOf(e *Node) model.Value {
+	typ, at := e.Get("type"), model.Loc{}
+	s, ok := plainString(typ)
+	if typ != nil {
+		at = loc(typ)
+	}
+	name := ""
+	switch strings.ToLower(s) {
+	case "stdio", "local":
+		name = "stdio"
+	case "http", "streamable-http", "streamablehttp":
+		name = "http"
+	case "sse":
+		name = "sse"
+	case "ws", "websocket":
+		name = "ws"
+	case "":
+		if typ != nil && !ok {
+			break // not a complete string
+		}
+		name = "http"
+		if e.Get("command") != nil {
+			name = "stdio"
+		}
+	}
+	if name == "" {
+		return model.NewUnknown(reasonUnparsed, at)
+	}
+	return model.NewString(name, "type", at)
 }
 
 // keyValue is the key field: the pointer of an entry, or the probe of the
@@ -801,6 +825,63 @@ func list(n *Node) model.Value {
 		items[i] = treeValue(it, "")
 	}
 	return model.NewList(items, loc(n))
+}
+
+// argList converts args. The argument after a flag is checked under the name
+// of the flag, so that --token VALUE is a secret where --token=VALUE is one;
+// an argument that starts with -- is a flag of its own, not a value.
+func argList(n *Node) model.Value {
+	if n == nil || n.Kind != KindArray {
+		return list(n)
+	}
+	items, flag := make([]model.Value, len(n.Elements)), ""
+	for i, it := range n.Elements {
+		s, _ := plainString(it)
+		if strings.HasPrefix(s, "--") {
+			flag = ""
+		}
+		items[i] = credential(it, flag)
+		flag = ""
+		if strings.HasPrefix(s, "-") && !strings.Contains(s, "=") {
+			flag = strings.TrimLeft(s, "-")
+		}
+	}
+	return model.NewList(items, loc(n))
+}
+
+// credentials converts a map field whose values may be credentials: object,
+// with every value converted by credential.
+func credentials(n *Node) model.Value {
+	if n == nil || n.Kind != KindObject {
+		return object(n)
+	}
+	members := make([]model.Member, len(n.Members))
+	for i, m := range n.Members {
+		members[i] = model.Member{Key: m.Name, Value: credential(m.Value, m.Name)}
+	}
+	return model.NewMap(members, loc(n))
+}
+
+// credential is treeValue that also checks a number and the elements of an
+// array under keyName: a client may read "PASSWORD": 12345678 as a string.
+func credential(n *Node, keyName string) model.Value {
+	switch n.Kind {
+	case KindNumber:
+		v := model.NewString(n.Number, keyName, loc(n))
+		if _, ok := v.Secret(); ok {
+			return v
+		}
+	case KindArray:
+		items := make([]model.Value, len(n.Elements))
+		for i, it := range n.Elements {
+			items[i] = credential(it, keyName)
+		}
+		return model.NewList(items, loc(n))
+	case KindObject:
+		return credentials(n)
+	case KindNull, KindBool, KindString:
+	}
+	return treeValue(n, keyName)
 }
 
 // object converts a map field: empty when absent, Unknown when not an object.

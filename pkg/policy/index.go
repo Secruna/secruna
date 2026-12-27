@@ -53,67 +53,46 @@ type indexed struct {
 	rule       Rule
 }
 
-// index finds the candidate rules of an action. A rule has an ordinal: its position in the
-// order of the layers, the rules of a layer before its unattended rules. The index only
-// leaves out rules that cannot match, so the evaluation over the candidates gives the record
-// of the evaluation over every rule.
-type index struct {
-	rules     []indexed
-	always    []int            // rules without kind and literal program, and relaxation targets
-	byKind    map[string][]int // rules with that kind and without literal programs
-	byProgram map[string][]int // rules with that literal program
+// indexedException is one exception of the policy with its layer.
+type indexedException struct {
+	layer     int
+	exception Exception
 }
 
-// newIndex indexes the rules of an effective policy. A rule that a relaxation or an
-// exception names is always a candidate: step 3 of A.5.3 reads its final and relaxable_by
-// even when it does not match the action.
-func newIndex(e *Effective) *index {
-	ix := &index{byKind: map[string][]int{}, byProgram: map[string][]int{}}
-	targets := map[string]bool{}
-
-	for _, l := range e.Layers {
-		lists := ruleLists(l.Doc)
-		for _, r := range slices.Concat(lists[0], lists[1]) {
-			targets[r.Relaxes] = true
-		}
-
-		for _, x := range l.Doc.Exceptions {
-			targets[x.Relaxes] = true
-		}
-	}
-
-	for i, l := range e.Layers {
-		for n, list := range ruleLists(l.Doc) {
-			for _, r := range list {
-				ordinal := len(ix.rules)
-				ix.rules = append(ix.rules, indexed{layer: i, unattended: n == 1, rule: r})
-
-				switch key := indexOf(r.When); {
-				case targets[r.ID] || len(key.Kinds)+len(key.Programs) == 0:
-					ix.always = append(ix.always, ordinal)
-				case len(key.Programs) > 0:
-					for _, program := range key.Programs {
-						ix.byProgram[program] = append(ix.byProgram[program], ordinal)
-					}
-				default:
-					for _, kind := range key.Kinds {
-						ix.byKind[kind] = append(ix.byKind[kind], ordinal)
-					}
-				}
-			}
-		}
-	}
-
-	return ix
+// postings finds the entries of a list, by ordinal, whose when block can match an action.
+type postings struct {
+	always    []int            // entries without kind and literal program, and relaxation targets
+	byKind    map[string][]int // entries with that kind and without literal programs
+	byProgram map[string][]int // entries with that literal program
 }
 
-// candidates returns the ordinals of the rules that can match a, ascending and distinct.
-func (ix *index) candidates(a *action.Action) []int {
-	out := slices.Concat(ix.always, ix.byKind[a.Kind])
+func newPostings() postings {
+	return postings{byKind: map[string][]int{}, byProgram: map[string][]int{}}
+}
+
+// add indexes the entry with the ordinal; always makes it a candidate for every action.
+func (ps *postings) add(ordinal int, w When, always bool) {
+	switch key := indexOf(w); {
+	case always || len(key.Kinds)+len(key.Programs) == 0:
+		ps.always = append(ps.always, ordinal)
+	case len(key.Programs) > 0:
+		for _, program := range key.Programs {
+			ps.byProgram[program] = append(ps.byProgram[program], ordinal)
+		}
+	default:
+		for _, kind := range key.Kinds {
+			ps.byKind[kind] = append(ps.byKind[kind], ordinal)
+		}
+	}
+}
+
+// candidates returns the ordinals of the entries that can match a, ascending and distinct.
+func (ps *postings) candidates(a *action.Action) []int {
+	out := slices.Concat(ps.always, ps.byKind[a.Kind])
 
 	if a.Shell != nil {
 		for _, seg := range a.Shell.Segments {
-			out = append(out, ix.byProgram[seg.Program]...)
+			out = append(out, ps.byProgram[seg.Program]...)
 		}
 	}
 
@@ -122,8 +101,53 @@ func (ix *index) candidates(a *action.Action) []int {
 	return slices.Compact(out)
 }
 
-// view returns p with the candidate rules of a as the only rules of its layers. Exceptions,
-// defaults, registry and matchers are those of p.
+// index finds the candidate rules and exceptions of an action. A rule has an ordinal: its
+// position in the order of the layers, the rules of a layer before its unattended rules; so
+// has an exception. The index only leaves out what cannot match, so the evaluation over the
+// candidates gives the record of the evaluation over every rule and exception.
+type index struct {
+	postings // of rules
+
+	rules        []indexed
+	exceptions   []indexedException
+	exceptionsBy postings
+}
+
+// newIndex indexes the rules and exceptions of an effective policy. A rule that a relaxation
+// or an exception names is always a candidate: step 3 of A.5.3 reads its final and
+// relaxable_by even when it does not match the action. Nothing names an exception.
+func newIndex(e *Effective) *index {
+	ix := &index{postings: newPostings(), exceptionsBy: newPostings()}
+	targets := map[string]bool{}
+
+	for i, l := range e.Layers {
+		lists := ruleLists(l.Doc)
+		for _, r := range slices.Concat(lists[0], lists[1]) {
+			targets[r.Relaxes] = true
+		}
+
+		for _, x := range l.Doc.Exceptions {
+			targets[x.Relaxes] = true
+
+			ix.exceptionsBy.add(len(ix.exceptions), x.When, false)
+			ix.exceptions = append(ix.exceptions, indexedException{layer: i, exception: x})
+		}
+	}
+
+	for i, l := range e.Layers {
+		for n, list := range ruleLists(l.Doc) {
+			for _, r := range list {
+				ix.add(len(ix.rules), r.When, targets[r.ID])
+				ix.rules = append(ix.rules, indexed{layer: i, unattended: n == 1, rule: r})
+			}
+		}
+	}
+
+	return ix
+}
+
+// view returns p with the candidate rules and exceptions of a as the only ones of its layers.
+// Defaults, registry and matchers are those of p.
 func (ix *index) view(p *Policy, a *action.Action) *Policy {
 	layers := p.Effective.Layers
 	docs, unattended := make([]Document, len(layers)), make([]Unattended, len(layers))
@@ -132,7 +156,7 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 
 	for i, l := range layers {
 		docs[i] = *l.Doc
-		docs[i].Rules, docs[i].Unattended = nil, &unattended[i]
+		docs[i].Rules, docs[i].Unattended, docs[i].Exceptions = nil, &unattended[i], nil
 		e.Layers[i].Doc = &docs[i]
 	}
 
@@ -145,15 +169,20 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 		}
 	}
 
+	for _, ordinal := range ix.exceptionsBy.candidates(a) {
+		x := &ix.exceptions[ordinal]
+		docs[x.layer].Exceptions = append(docs[x.layer].Exceptions, x.exception)
+	}
+
 	v.Effective = &e
 
 	return &v
 }
 
 // Evaluate is Evaluate of A.5.3 over a decoded and bound policy. It visits only the rules
-// that the index gives as candidates for the action, and the record is the one that the
-// evaluation over every rule gives. A policy that is not bound has no rules to trust: the
-// record is blocked, as for Evaluate without a policy.
+// and exceptions that the index gives as candidates for the action, and the record is the one
+// that the evaluation over all of them gives. A policy that is not bound has no rules to
+// trust: the record is blocked, as for Evaluate without a policy.
 func (c *Compiled) Evaluate(s Subject) schema.Decision {
 	switch {
 	case c == nil || c.policy == nil || c.index == nil:

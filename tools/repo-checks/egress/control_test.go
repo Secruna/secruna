@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/controlclient/bundletest"
 	"github.com/secruna/secruna/pkg/event"
 )
 
@@ -161,6 +162,7 @@ func TestControlRequestRecording(t *testing.T) {
 		t.Fatalf("missing logout recording: %v", paths)
 	}
 	recordSync(t, rows, home, origin, key, now)
+	recordConditionalSync(t, rows, origin, key)
 }
 
 // recordSync runs a real sync of an enrolled device with no held documents:
@@ -168,7 +170,6 @@ func TestControlRequestRecording(t *testing.T) {
 // document that fails verification, so nothing is applied.
 func recordSync(t *testing.T, rows map[string][]string, home, origin string, key ed25519.PrivateKey, now time.Time) {
 	t.Helper()
-	documentedHeaders := []string{"Content-Digest", "If-None-Match", "Signature", "Signature-Input", "User-Agent"}
 	var paths []string
 	err := controlclient.Sync(t.Context(), controlclient.SyncConfig{
 		Home: home, Version: "0.1.0", OS: "linux", Arch: "amd64", Reason: "manual", GuardVersion: "0.1.0",
@@ -183,7 +184,7 @@ func recordSync(t *testing.T, rows map[string][]string, home, origin string, key
 				t.Fatal("unsigned or conditional fetch without a held document")
 			}
 			for name := range r.Header {
-				if !slices.Contains(documentedHeaders, name) {
+				if !slices.Contains(documentedSyncHeaders(), name) {
 					t.Fatalf("undocumented header %s", name)
 				}
 			}
@@ -208,6 +209,69 @@ func recordSync(t *testing.T, rows map[string][]string, home, origin string, key
 			t.Fatal("a rejected document was written")
 		}
 	}
+}
+
+// recordConditionalSync runs two real syncs with the signed documents of the
+// shared vectors: the first stores them with their entity tags, the second
+// sends exactly those tags in If-None-Match and nothing else that PRIVACY.md
+// does not name.
+func recordConditionalSync(t *testing.T, rows map[string][]string, origin string, key ed25519.PrivateKey) {
+	t.Helper()
+	vectors := bundletest.Vectors(t, "../../..")
+	documents := map[string][]byte{"/v1/device/membership": vectors["BV-04"].Envelope, "/v1/device/bundle": vectors["BV-01"].Envelope}
+	tags := map[string]string{"/v1/device/membership": `"m1"`, "/v1/device/bundle": `"b1"`}
+	home := t.TempDir()
+	if err := controlclient.SaveDevice(t.Context(), home, controlclient.Device{Schema: "secruna.device/v1", Label: "acme", Keyset: vectors["BV-01"].KeySet, DeviceID: bundletest.DeviceID, OrgID: bundletest.OrgID, ControlURL: origin}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC)
+	for _, conditional := range []bool{false, true} {
+		var paths []string
+		err := controlclient.Sync(t.Context(), controlclient.SyncConfig{
+			Home: home, Version: "0.1.0", OS: "linux", Arch: "amd64", Reason: "manual", GuardVersion: "0.1.0",
+			Now: func() time.Time { return now }, Jitter: func() float64 { return 0 },
+			Key: func(context.Context) (ed25519.PrivateKey, error) { return key, nil },
+			Transport: controlRecorder(func(r *http.Request) (*http.Response, error) {
+				if err := checkControlDestination(rows, "sync", origin, r.URL.String()); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, r.Method+" "+r.URL.Path)
+				want := ""
+				if conditional {
+					want = tags[r.URL.Path]
+				}
+				if got := r.Header.Get("If-None-Match"); got != want {
+					t.Fatalf("%s: If-None-Match %q, want %q", r.URL.Path, got, want)
+				}
+				for name := range r.Header {
+					if !slices.Contains(documentedSyncHeaders(), name) {
+						t.Fatalf("undocumented header %s", name)
+					}
+				}
+				if conditional {
+					return controlResponse(http.StatusNotModified, ""), nil
+				}
+				response := controlResponse(http.StatusOK, string(documents[r.URL.Path]))
+				response.Header = http.Header{"Etag": {tags[r.URL.Path]}}
+				return response, nil
+			}),
+			Log: func(context.Context, func(event.Envelope) (event.Record, error)) error { return nil },
+			Compile: func(context.Context, controlclient.Held) (string, error) {
+				return "sha256:" + strings.Repeat("0", 64), nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("sync (conditional %t): %v", conditional, err)
+		}
+		if !reflect.DeepEqual(paths, []string{"GET /v1/device/membership", "GET /v1/device/bundle"}) {
+			t.Fatalf("missing sync recording (conditional %t): %v", conditional, paths)
+		}
+	}
+}
+
+// documentedSyncHeaders are the request headers of the row secruna sync in PRIVACY.md.
+func documentedSyncHeaders() []string {
+	return []string{"Content-Digest", "If-None-Match", "Signature", "Signature-Input", "User-Agent"}
 }
 
 type controlRecorder func(*http.Request) (*http.Response, error)

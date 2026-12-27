@@ -98,6 +98,7 @@ func TestGHAInterpolation(t *testing.T) {
 			{ctxBody, ctxBody, "run", "prompt", true, false},
 			{"github.event.issue.title", "github.event.issue.title", "run", "prompt", false, false},
 		}},
+		{"same context direct and env", "issues", "", "      - run: claude -p \"" + body + " $BODY\"\n        env: {BODY: '" + body + "'}\n", hit("run", "prompt", false, false)},
 		{"trusted", "workflow_dispatch", "", action + "        with: {prompt: '" + body + "'}\n", nil},
 		{"trusted sha", "issues", "", action + "        with: {prompt: '${{ github.sha }}'}\n", nil},
 		{"no agent", "issues", "", "      - run: echo '" + body + "'\n", nil},

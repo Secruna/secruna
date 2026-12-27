@@ -4,10 +4,13 @@
 package introspect
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -421,6 +424,42 @@ func TestHeaderDecisions(t *testing.T) {
 			want:    map[string]string{"X-Key": "literal"}, wantDiags: withheld("x-key", ReasonScope),
 		},
 		{
+			name: "a name that is not a header name is withheld at every scope", scope: ScopeUser,
+			headers: map[string]string{"": "a", "${TOKEN}": "${TOKEN}", "X Key": "b", "X-Key:": "c", "X-Schl\u00fcssel": "d", "X-Client": "scan"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{"X-Client": "scan"},
+			wantDiags: []HeaderDiagnostic{
+				{Code: CodeHeaderWithheld, Server: "s", Header: "", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "${TOKEN}", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X Key", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-Key:", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-Schl\u00fcssel", Reason: ReasonInvalid},
+			},
+		},
+		{
+			name: "a written or resolved value with a control character is withheld", scope: ScopeUser,
+			headers: map[string]string{"X-A": "a\r\nX-Injected: 1", "X-B": "Bearer ${LINES}", "X-C": "${UNSET:-a\x00}", "X-D": "a\tb"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{"X-D": "a\tb"},
+			wantDiags: []HeaderDiagnostic{
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-A", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-B", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "X-C", Reason: ReasonInvalid},
+			},
+		},
+		{
+			name: "a header that the HTTP client sets for the connection is withheld", scope: ScopeUser,
+			headers: map[string]string{"host": "other.example.com", "Content-Length": "1", "transfer-encoding": "chunked", "Upgrade": "h2c"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{},
+			wantDiags: []HeaderDiagnostic{
+				{Code: CodeHeaderWithheld, Server: "s", Header: "Content-Length", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "Upgrade", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "host", Reason: ReasonInvalid},
+				{Code: CodeHeaderWithheld, Server: "s", Header: "transfer-encoding", Reason: ReasonInvalid},
+			},
+		},
+		{
 			name: "a default is for a variable that is not set, not for an empty one", scope: ScopeUser,
 			headers: map[string]string{"X-A": "a${EMPTY:-d}", "X-B": "b${UNSET:-d}", "X-C": "c${UNSET:-}", "X-D": "d${EMPTY}"},
 			opts:    HeaderOptions{WithConfigHeaders: true},
@@ -436,7 +475,7 @@ func TestHeaderDecisions(t *testing.T) {
 			opts := tc.opts
 
 			if !tc.noEnv {
-				opts.LookupEnv, _ = environment(map[string]string{"TOKEN": token, "EMPTY": ""})
+				opts.LookupEnv, _ = environment(map[string]string{"TOKEN": token, "EMPTY": "", "LINES": token + "\n"})
 			}
 
 			d := definition{Server{Name: "s", Scope: tc.scope, Headers: tc.headers}, "https://mcp.example.com/mcp"}
@@ -458,6 +497,161 @@ func TestHeaderDecisions(t *testing.T) {
 				t.Errorf("diagnostics (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestHeaderBytes compares the name and value checks with the HTTP client of
+// the standard library for every byte: a header that the client refuses would
+// fail the whole server, so it must be withheld, and no other header is.
+func TestHeaderBytes(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeMCP{}
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errDialed
+	}}
+
+	for i := range 256 {
+		text := "a" + string([]byte{byte(i)}) + "b"
+
+		for name, value := range map[string]string{text: "v", "X-Key": text} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://mcp.example.com/mcp", http.NoBody)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+
+			req.Header[name] = []string{value}
+
+			resp, err := transport.RoundTrip(req)
+			if err == nil {
+				_ = resp.Body.Close()
+
+				t.Fatal("the transport answered without a connection")
+			}
+
+			accepted := errors.Is(err, errDialed)
+			d := definition{Server{Name: "s", Scope: ScopeUser, Headers: map[string]string{name: value}}, "https://mcp.example.com/mcp"}
+			diags := initialize(t, fake, d, HeaderOptions{WithConfigHeaders: true})
+
+			if sent := len(diags) == 0; sent != accepted {
+				t.Errorf("header %q: %q: sent = %t, the HTTP client accepts it = %t", name, value, sent, accepted)
+			}
+		}
+	}
+}
+
+// errDialed is the answer of a transport that got as far as connecting.
+var errDialed = errors.New("dialed")
+
+// TestRunWithheldInvalidHeaders: a header that cannot be sent is left out
+// and named, with its invisible characters escaped, and the server is still
+// introspected; the value is in no output.
+func TestRunWithheldInvalidHeaders(t *testing.T) {
+	t.Parallel()
+
+	f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+	lookup := func(string) (string, bool) { return token + "\n", true }
+	res, got := run(t, f, Options{
+		Servers: []Target{remote(map[string]string{
+			"Authorization": "Bearer ${TOKEN}", "Host": "other.example.com", "X-Client": "scan", "X\u202e\x1b[31m": "v",
+		})},
+		WithConfigHeaders: true, Env: lookup,
+	})
+
+	if got.Status != StatusIntrospected {
+		t.Fatalf("server = %+v, diagnostics %v", got, details(res))
+	}
+
+	for _, r := range f.requests() {
+		if r.Host != "mcp.example.com" || r.Header.Get("X-Client") != "scan" || r.Header.Get("Authorization") != "" {
+			t.Errorf("%s: host %q, headers of %d names", r.Method, r.Host, len(r.Header))
+		}
+	}
+
+	var withheld []string
+	for _, d := range res.Diagnostics {
+		withheld = append(withheld, d.Code+" "+d.Header)
+	}
+
+	want := []string{
+		CodeHeaderNotSent + " Authorization", CodeHeaderNotSent + " Host", CodeHeaderNotSent + ` X\u{202E}\u{1B}[31m`,
+	}
+	if diff := cmp.Diff(want, withheld); diff != "" {
+		t.Errorf("withheld (-want +got):\n%s", diff)
+	}
+
+	if strings.Contains(fmt.Sprintf("%+v", res), token) {
+		t.Error("the result carries the value of the variable")
+	}
+}
+
+// TestRunSendsNoVariableInURL: a server URL with a variable reference is not
+// contacted at any scope and the environment is not read for it, also when
+// the user named its host.
+func TestRunSendsNoVariableInURL(t *testing.T) {
+	t.Parallel()
+
+	for _, scope := range []string{ScopeProject, ScopeLocal, ScopeUser, ScopeManaged} {
+		for _, url := range []string{"https://mcp.example.com/${TOKEN}", "https://mcp.example.com/mcp?k=${TOKEN:-x}"} {
+			f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+			lookup, asked := environment(map[string]string{"TOKEN": token})
+			target := remote(map[string]string{"X-Key": "${TOKEN}"})
+			target.Scope, target.URL = scope, url
+
+			_, got := run(t, f, Options{
+				Servers: []Target{target}, WithConfigHeaders: true, AllowHeaderHosts: []string{"mcp.example.com"}, Env: lookup,
+			})
+
+			if got.Status != StatusNotIntrospected || got.Reason != DetailBadURL {
+				t.Errorf("%s scope, %s: %s", scope, url, got.Listing())
+			}
+
+			if len(f.requests()) != 0 || len(*asked) != 0 {
+				t.Errorf("%s scope, %s: %d requests, environment read for %v", scope, url, len(f.requests()), *asked)
+			}
+		}
+	}
+}
+
+// TestRunRedirectDoesNotCarryHeaders: a configured header that was sent to
+// the server's host does not follow a redirect to another host, also when the
+// user named that host as well.
+func TestRunRedirectDoesNotCarryHeaders(t *testing.T) {
+	t.Parallel()
+
+	f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+	f.intercept = func(w http.ResponseWriter, r *http.Request, _ rpcMsg) bool {
+		if r.Host != "mcp.example.com" {
+			return false
+		}
+
+		w.Header().Set("Location", "https://other.example.net/mcp")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+
+		return true
+	}
+	lookup, _ := environment(map[string]string{"TOKEN": token})
+	_, got := run(t, f, Options{
+		Servers:           []Target{remote(map[string]string{"X-Api-Key": "${TOKEN}"})},
+		WithConfigHeaders: true, AllowHeaderHosts: []string{"other.example.net"}, Env: lookup,
+	})
+
+	if got.Status != StatusFailed || got.Reason != DetailRedirect {
+		t.Errorf("server = %s", got.Listing())
+	}
+
+	carried := false
+
+	for _, r := range f.requests() {
+		if r.Host != "mcp.example.com" {
+			t.Errorf("request to %s", r.Host)
+		}
+
+		carried = carried || r.Header.Get("X-Api-Key") == token
+	}
+
+	if !carried {
+		t.Error("the header was not sent to the server's own host; the check above proved nothing")
 	}
 }
 

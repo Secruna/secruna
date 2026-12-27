@@ -16,7 +16,7 @@ import (
 func TestValidatorMatchesValidate(t *testing.T) {
 	t.Parallel()
 
-	scanConfig := readFile(t, "testdata/scan.json")
+	scanConfig := scanConfigExample(t)
 
 	docs := map[string][]byte{
 		"valid":          scanConfig,
@@ -64,7 +64,7 @@ func TestValidatorFailsClosed(t *testing.T) {
 
 	var none *Validator
 	for name, v := range map[string]*Validator{"nil": none, "zero": {}} {
-		if err := v.Validate(readFile(t, "testdata/scan.json")); !errors.Is(err, ErrUnknownSchema) {
+		if err := v.Validate(scanConfigExample(t)); !errors.Is(err, ErrUnknownSchema) {
 			t.Errorf("%s Validator: Validate = %v, want %v", name, err, ErrUnknownSchema)
 		}
 	}

@@ -6,6 +6,9 @@ package secrets
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,6 +196,82 @@ func checkMarker(form Form, pattern, marker string) error {
 	return errors.New("the marker does not name the pattern family")
 }
 
+// The row count and the digest (importDigest) of the vectors as imported from
+// the earlier classifier. That source is not in this repository, so the pins
+// detect a change of vectors.jsonl, not a change of the source: a new import
+// updates both.
+const (
+	importedRows   = 18
+	importedDigest = "6f0d9be78bd95b27c90ade522258b006ed7edeeb826eceff16f2b7fe6ef824d5"
+)
+
+// importDigest returns the hexadecimal SHA-256 of vs, one JSON object per
+// line. It covers every field in file order, and so also current, which no
+// other check compares.
+func importDigest(vs []vector) (string, error) {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, v := range vs {
+		if err := enc.Encode(v); err != nil {
+			return "", fmt.Errorf("%s: %w", v.ID, err)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// checkImport returns an error unless vs are the imported vectors: the same
+// rows, in the same order, with the same content.
+func checkImport(vs []vector) error {
+	if len(vs) != importedRows {
+		return fmt.Errorf("%d vectors, want the %d imported rows", len(vs), importedRows)
+	}
+	got, err := importDigest(vs)
+	if err != nil {
+		return err
+	}
+	if got != importedDigest {
+		return fmt.Errorf("the vectors differ from the imported rows: digest %s, want %s", got, importedDigest)
+	}
+	return nil
+}
+
+// TestVectorsMatchImport checks that vectors.jsonl still holds the rows that
+// were imported. A dropped, added, reordered or edited row is the negative
+// control.
+func TestVectorsMatchImport(t *testing.T) {
+	t.Parallel()
+
+	vs := loadVectors(t, "vectors.jsonl")
+	if err := checkImport(vs); err != nil {
+		t.Fatal(err)
+	}
+
+	last := len(vs) - 1
+	edit := func(f func(v *vector)) []vector {
+		out := slices.Clone(vs)
+		f(&out[last])
+		return out
+	}
+	flip := func(b *bool) *bool { f := !*b; return &f }
+	swapped := slices.Clone(vs)
+	swapped[0], swapped[last] = swapped[last], swapped[0]
+	for name, changed := range map[string][]vector{
+		"no rows":          nil,
+		"last row dropped": vs[:last],
+		"row added":        append(slices.Clone(vs), vector{ID: "SN-19", Parts: []string{"a"}, Current: new(bool), Required: new(bool)}),
+		"rows swapped":     swapped,
+		"name changed":     edit(func(v *vector) { v.Name += "x" }),
+		"part changed":     edit(func(v *vector) { v.Parts = append(slices.Clone(v.Parts), "x") }),
+		"parts joined":     edit(func(v *vector) { v.Parts = []string{v.value()} }),
+		"current flipped":  edit(func(v *vector) { v.Current = flip(v.Current) }),
+		"required flipped": edit(func(v *vector) { v.Required = flip(v.Required) }),
+	} {
+		if checkImport(changed) == nil {
+			t.Errorf("%s: checkImport did not catch it", name)
+		}
+	}
+}
+
 // TestConformance checks every vector of the earlier classifier that carries
 // current and required against its required result (S2, S3), and that each
 // detected span is redacted (S1).
@@ -335,7 +414,8 @@ func TestNoEntropyOnlyDetection(t *testing.T) {
 
 // TestDocRecordsRemovedDefects checks that doc.go records each removed defect
 // S1 to S3 of the earlier classifier as a list item that names at least one test,
-// and that every test doc.go names is declared in this package.
+// that every stated limit names one too, and that every test doc.go names is
+// declared in this package.
 func TestDocRecordsRemovedDefects(t *testing.T) {
 	t.Parallel()
 
@@ -390,6 +470,66 @@ func TestDocRecordsRemovedDefects(t *testing.T) {
 			t.Errorf("doc.go names %s, which is not declared in the tests of this package", name)
 		}
 	}
+	limits := statedLimits(text)
+	if len(limits) == 0 {
+		t.Error("doc.go states no limits")
+	}
+	for i, l := range limits {
+		if !testName.MatchString(l) {
+			t.Errorf("stated limit %d of doc.go names no test", i+1)
+		}
+	}
+	control := statedLimits("# Stated limits\n\n  - One\n    (TestOne).\n  - Two.\n\n# Next\n\n  - Three (TestThree).\n")
+	if len(control) != 2 || !testName.MatchString(control[0]) || testName.MatchString(control[1]) {
+		t.Errorf("negative control: limits %q, want one with a test and one without", control)
+	}
+}
+
+// statedLimits returns the list items of the section "Stated limits" of text,
+// a package documentation.
+func statedLimits(text string) []string {
+	_, section, _ := strings.Cut(text, "# Stated limits\n")
+	section, _, _ = strings.Cut(section, "\n# ")
+	var items []string
+	for _, line := range strings.Split(section, "\n") {
+		switch {
+		case strings.HasPrefix(strings.TrimSpace(line), "- "):
+			items = append(items, line)
+		case len(items) > 0:
+			items[len(items)-1] += "\n" + line
+		}
+	}
+	return items
+}
+
+// TestStatedLimits checks the limits of doc.go that no other test covers: a
+// token of a family outside the table, below the minimum length, split across
+// values or encoded is not reported, and Redact does not truncate. A token
+// that is reported is the control.
+func TestStatedLimits(t *testing.T) {
+	t.Parallel()
+
+	secret := j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx")
+	if len(Detect(secret, "")) != 1 {
+		t.Fatal("the control token is not detected")
+	}
+	for name, value := range map[string]string{
+		"family outside the table": j("hf", "_", run24()),
+		"below the minimum length": secret[:12],
+		"split, first value":       secret[:len(secret)/2],
+		"split, second value":      secret[len(secret)/2:],
+		"encoded":                  base64.StdEncoding.EncodeToString([]byte(secret)),
+	} {
+		if ms := Detect(value, ""); len(ms) != 0 {
+			t.Errorf("%s: Detect reports %s; update doc.go", name, formatSpans(ms))
+		}
+	}
+	long := strings.Repeat("plain words ", 30_000)
+	for _, form := range []Form{FormLog, FormDisplay} {
+		if got := Default().Redact(long, form); got != long {
+			t.Errorf("form %d: Redact returns %d bytes of a clean text of %d", form, len(got), len(long))
+		}
+	}
 }
 
 // TestMarkerNamesFamily checks that checkMarker accepts the token of every
@@ -427,87 +567,128 @@ func TestMarkerNamesFamily(t *testing.T) {
 	}
 }
 
-// shapeRow is the part of a row of shapes.jsonl that vectors.jsonl also
-// holds.
-type shapeRow struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Parts    []string `json:"parts"`
-	Required *bool    `json:"required"`
+// shape is one row of shapes.jsonl: the pattern families that the vector of
+// vectors.jsonl with the same id must give. The value and the required result
+// are only in vectors.jsonl, so the two files cannot drift.
+type shape struct {
+	ID      string   `json:"id"`
+	Origin  string   `json:"origin"`
+	Status  string   `json:"status"`
+	Pattern string   `json:"pattern"`
+	Expect  []string `json:"expect"`
+	Why     string   `json:"why"`
 }
 
-// compareShapes returns an error unless every row of shapes has the id, name,
-// parts and required result of a vector of vs, and no id repeats.
-func compareShapes(shapes []shapeRow, vs []vector) error {
-	if len(shapes) == 0 {
-		return errors.New("no shapes")
-	}
-	byID := map[string]vector{}
+// parseShapes reads rows of shapes.jsonl for the vectors vs. It fails closed:
+// an unparsable row, an unknown field (a value or a result copied from
+// vectors.jsonl), an id that repeats or that no vector has, a missing expect,
+// an expect that contradicts the required result, and an empty file are
+// errors. No error echoes the content of a line.
+func parseShapes(r io.Reader, vs []vector) ([]shape, error) {
+	required := map[string]bool{}
 	for _, v := range vs {
-		byID[v.ID] = v
+		required[v.ID] = *v.Required
 	}
+	var out []shape
 	seen := map[string]bool{}
-	for _, s := range shapes {
-		v, ok := byID[s.ID]
+	sc := bufio.NewScanner(r)
+	for n := 1; sc.Scan(); n++ {
+		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		dec.DisallowUnknownFields()
+		var s shape
+		if err := dec.Decode(&s); err != nil {
+			return nil, fmt.Errorf("line %d: not a shape: %w", n, err)
+		}
+		want, ok := required[s.ID]
 		switch {
-		case seen[s.ID]:
-			return fmt.Errorf("%s repeats in shapes.jsonl", s.ID)
+		case dec.More():
+			return nil, fmt.Errorf("line %d: data after the shape", n)
 		case !ok:
-			return fmt.Errorf("%s is in shapes.jsonl but not in vectors.jsonl", s.ID)
-		case s.Required == nil:
-			return fmt.Errorf("%s: shapes.jsonl has no required result", s.ID)
-		case s.Name != v.Name || !slices.Equal(s.Parts, v.Parts) || *s.Required != *v.Required:
-			return fmt.Errorf("%s differs between shapes.jsonl and vectors.jsonl", s.ID)
+			return nil, fmt.Errorf("line %d: the id is not in vectors.jsonl", n)
+		case seen[s.ID]:
+			return nil, fmt.Errorf("line %d: duplicate id %s", n, s.ID)
+		case s.Expect == nil:
+			return nil, fmt.Errorf("line %d (%s): no expect", n, s.ID)
+		case (len(s.Expect) > 0) != want:
+			return nil, fmt.Errorf("line %d (%s): expect contradicts the required result", n, s.ID)
 		}
 		seen[s.ID] = true
+		out = append(out, s)
 	}
-	return nil
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("read shapes: %w", err)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no shapes")
+	}
+	return out, nil
 }
 
-// TestShapesAgreeWithVectors checks that the rows SN-01 to SN-13 that
-// TestShapesConformance reads from shapes.jsonl agree with vectors.jsonl, so
-// that the two files cannot drift. Drifted copies are the negative control.
-func TestShapesAgreeWithVectors(t *testing.T) {
+// TestShapesConformance checks that the vectors SN-01 to SN-13 give exactly
+// the pattern families that shapes.jsonl expects.
+func TestShapesConformance(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "conformance", "secrets", "shapes.jsonl"))
+	vs := loadVectors(t, "vectors.jsonl")
+	f, err := os.Open(filepath.Join("..", "..", "testdata", "conformance", "secrets", "shapes.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shapes []shapeRow
-	for n, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		var s shapeRow
-		if err := json.Unmarshal([]byte(line), &s); err != nil {
-			t.Fatalf("shapes.jsonl line %d: not a row", n+1)
+	defer func() { _ = f.Close() }()
+	shapes, err := parseShapes(f, vs)
+	if err != nil {
+		t.Fatalf("shapes.jsonl: %v", err)
+	}
+	values := map[string]string{}
+	for _, v := range vs {
+		values[v.ID] = v.value()
+	}
+	var seen []string
+	for _, s := range shapes {
+		seen = append(seen, s.ID)
+		var got []string
+		for _, m := range Detect(values[s.ID], "") {
+			got = append(got, m.Pattern)
 		}
-		shapes = append(shapes, s)
+		if !slices.Equal(got, s.Expect) {
+			t.Errorf("%s: detected %v, want %v", s.ID, got, s.Expect)
+		}
 	}
-	vs := loadVectors(t, "vectors.jsonl")
-	if err := compareShapes(shapes, vs); err != nil {
-		t.Error(err)
+	want := make([]string, 0, 13)
+	for i := 1; i <= 13; i++ {
+		want = append(want, fmt.Sprintf("SN-%02d", i))
 	}
+	if !slices.Equal(seen, want) {
+		t.Errorf("rows = %v, want %v", seen, want)
+	}
+}
 
-	edit := func(f func(ss []shapeRow) []shapeRow) []shapeRow {
-		ss := make([]shapeRow, len(shapes))
-		for i, s := range shapes {
-			req := *s.Required
-			s.Parts, s.Required = slices.Clone(s.Parts), &req
-			ss[i] = s
-		}
-		return f(ss)
+// TestParseShapesFailsClosed feeds parseShapes broken files, among them rows
+// that copy a value or a result from vectors.jsonl: each must be an error.
+func TestParseShapesFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	yes, no := true, false
+	vs := []vector{{ID: "X-01", Parts: []string{"a"}, Required: &yes}, {ID: "X-02", Parts: []string{"b"}, Required: &no}}
+	ok := `{"id": "X-01", "pattern": "p", "expect": ["p"]}` + "\n" + `{"id": "X-02", "pattern": "p", "expect": []}`
+	if ss, err := parseShapes(strings.NewReader(ok), vs); err != nil || len(ss) != 2 {
+		t.Fatalf("valid rows: got %d shapes, %v", len(ss), err)
 	}
-	drifted := map[string][]shapeRow{
-		"empty":            nil,
-		"part changed":     edit(func(ss []shapeRow) []shapeRow { ss[0].Parts[0] += "x"; return ss }),
-		"name changed":     edit(func(ss []shapeRow) []shapeRow { ss[0].Name += "x"; return ss }),
-		"required flipped": edit(func(ss []shapeRow) []shapeRow { *ss[0].Required = !*ss[0].Required; return ss }),
-		"required missing": edit(func(ss []shapeRow) []shapeRow { ss[0].Required = nil; return ss }),
-		"unknown id":       edit(func(ss []shapeRow) []shapeRow { ss[0].ID = "SN-99"; return ss }),
-		"repeated id":      edit(func(ss []shapeRow) []shapeRow { return append(ss, ss[0]) }),
-	}
-	for name, ss := range drifted {
-		if compareShapes(ss, vs) == nil {
-			t.Errorf("%s: compareShapes did not catch it", name)
+	for name, c := range map[string]struct{ in, want string }{
+		"empty file":        {"", "no shapes"},
+		"not json":          {"{", "line 1: not a shape"},
+		"parts copied":      {`{"id": "X-01", "parts": ["a"], "expect": ["p"]}`, `unknown field "parts"`},
+		"required copied":   {`{"id": "X-01", "required": true, "expect": ["p"]}`, `unknown field "required"`},
+		"trailing data":     {`{"id": "X-01", "expect": ["p"]} {}`, "line 1: data after the shape"},
+		"unknown id":        {`{"id": "X-03", "expect": []}`, "line 1: the id is not in vectors.jsonl"},
+		"duplicate id":      {ok + "\n" + `{"id": "X-01", "expect": ["p"]}`, "line 3: duplicate id X-01"},
+		"no expect":         {`{"id": "X-02"}`, "line 1 (X-02): no expect"},
+		"expect is empty":   {`{"id": "X-01", "expect": []}`, "line 1 (X-01): expect contradicts"},
+		"expect is present": {`{"id": "X-02", "expect": ["p"]}`, "line 1 (X-02): expect contradicts"},
+	} {
+		_, err := parseShapes(strings.NewReader(c.in), vs)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %v does not report %q", name, err, c.want)
 		}
 	}
 }

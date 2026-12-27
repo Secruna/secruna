@@ -152,6 +152,15 @@ func TestBitbucketAgentDetectorCases(t *testing.T) {
 			want: []string{`bitbucket-pipelines.yml:8 kind="pipe" ref_kind="none" reference="docker://acme/notify" step="s"`},
 		},
 		{
+			name: "646 malformed digest is no tag",
+			d:    unpinned,
+			file: head + "        image: node:20@sha256:abc\n" + script + "          - claude -p \"a\"\n          - pipe: docker://acme/notify@sha256:" + strings.Repeat("cd", 31) + "\n",
+			want: []string{
+				`bitbucket-pipelines.yml:3 kind="image" ref_kind="none" reference="node:20@sha256:abc" step="s"`,
+				`bitbucket-pipelines.yml:8 kind="pipe" ref_kind="none" reference="docker://acme/notify@sha256:` + strings.Repeat("cd", 31) + `" step="s"`,
+			},
+		},
+		{
 			name: "646 pipe by variable",
 			d:    unpinned,
 			file: head + "        image: " + digest + "\n" + script + "          - claude -p \"a\"\n          - pipe: $PIPE\n",
@@ -291,6 +300,146 @@ func TestBitbucketBypassVariables(t *testing.T) {
 			t.Errorf("unassessed (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// TestBitbucketNestedAgentCalls: the commands of sh -c, eval and a
+// here-document are read like the commands of the script line that holds
+// them, and a here-document that an agent reads is its prompt.
+func TestBitbucketNestedAgentCalls(t *testing.T) {
+	t.Parallel()
+	const (
+		claude  = "6 --dangerously-skip-permissions"
+		install = "6 install @openai/codex"
+	)
+	unknown := []string{"a variable of an agent call may hold a bypass flag"}
+	cases := []struct {
+		name, script     string // one block scalar
+		bypass, unpinned []string
+		unassessed       []string // of both detectors, without repeats
+	}{
+		{name: "sh -c", script: `sh -c 'claude -p a --dangerously-skip-permissions'`, bypass: []string{claude}},
+		{name: "escaped quotes", script: `bash -lc "claude -p \"fix it\" --dangerously-skip-permissions"`, bypass: []string{claude}},
+		{name: "option with a value before -c", script: `bash -euo pipefail -c 'claude -p a --dangerously-skip-permissions'`, bypass: []string{claude}},
+		{name: "eval", script: `eval "claude -p a --dangerously-skip-permissions"`, bypass: []string{claude}},
+		{name: "variable of the step in the string", script: "F=--dangerously-skip-permissions\nsh -c \"claude -p a $F\"", bypass: []string{claude}},
+		{name: "exported variable", script: "export F=--dangerously-skip-permissions\nsh -c 'claude -p a $F'", bypass: []string{claude}},
+		{name: "unknown variable in the string", script: `sh -c "claude -p a $F"`, unassessed: unknown},
+		{name: "assignment in the child stays there", script: "sh -c 'F=--dangerously-skip-permissions'\nclaude -p a $F", unassessed: unknown},
+		{name: "flag in the prompt of a nested call", script: `sh -c "claude -p \"never use --dangerously-skip-permissions\""`},
+		{name: "string of another program", script: "claude -p a\necho -c 'claude -p a --dangerously-skip-permissions'"},
+		{name: "install and agent", script: `sh -c "npm i -g @openai/codex && codex exec a"`, unpinned: []string{install}},
+		{name: "here-document of a shell", script: "bash <<'EOF'\nnpm i -g @openai/codex\nclaude -p a --dangerously-skip-permissions\nEOF", bypass: []string{claude}, unpinned: []string{install}},
+		{name: "after a here-document with an apostrophe", script: "cat > notes.md <<EOF\nDon't push\nEOF\nclaude -p a --dangerously-skip-permissions", bypass: []string{claude}},
+		{name: "here-document as the prompt", script: "claude -p <<EOF\ngemini -p a --yolo\nnpm i -g @openai/codex\nEOF"},
+		{name: "here-document piped into the agent", script: "cat <<EOF | claude -p\ngemini -p a --yolo\nEOF"},
+		{name: "here-document of a shell piped into the agent", script: "bash <<'EOF' | claude -p\ngemini -p a --yolo\nEOF", bypass: []string{"6 --yolo"}},
+		{name: "here-document that is not closed", script: "cat <<EOF\nclaude -p a --dangerously-skip-permissions", bypass: []string{claude}},
+		{name: "same call twice on one line", script: "claude -p a --dangerously-skip-permissions; claude -p b --dangerously-skip-permissions", bypass: []string{claude}},
+		{name: "nested as deep as is read", script: strings.Repeat("eval ", 4) + "claude -p a --dangerously-skip-permissions", bypass: []string{claude}},
+		{name: "nested too deep", script: strings.Repeat("eval ", 5) + "claude -p a", unassessed: []string{"a script line of the step cannot be judged"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			file := "image: node@sha256:" + strings.Repeat("ab", 32) + "\npipelines:\n  default:\n    - step:\n        script:\n          - |\n            " +
+				strings.ReplaceAll(tc.script, "\n", "\n            ") + "\n"
+			in := fetchInput(t, file)
+			var bypass, unpinned, unassessed []string
+			out := dettest.Run(t, rules.BitbucketBypass{}, in)
+			for _, h := range out.Hits {
+				flag, _ := h.Evidence["flag"].Str()
+				bypass = append(bypass, fmt.Sprintf("%d %s", h.Location.Line, flag))
+			}
+			for _, u := range out.Unassessed {
+				unassessed = append(unassessed, u.Detail)
+			}
+			out = dettest.Run(t, rules.BitbucketUnpinned{}, in)
+			for _, h := range out.Hits {
+				kind, _ := h.Evidence["kind"].Str()
+				ref, _ := h.Evidence["reference"].Str()
+				unpinned = append(unpinned, fmt.Sprintf("%d %s %s", h.Location.Line, kind, ref))
+			}
+			for _, u := range out.Unassessed {
+				unassessed = append(unassessed, u.Detail)
+			}
+			if diff := cmp.Diff(tc.bypass, bypass); diff != "" {
+				t.Errorf("bitbucket_bypass (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unpinned, unpinned); diff != "" {
+				t.Errorf("bitbucket_unpinned (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unassessed, slices.Compact(unassessed)); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestBitbucketBypassPipes: a pipe of an agent step may hand its variables to
+// an agent, so one that holds a bypass flag, or cannot be read, leaves the
+// step not assessed.
+func TestBitbucketBypassPipes(t *testing.T) {
+	t.Parallel()
+	const agent = "          - claude -p a\n"
+	// Assembled so that no credential-shaped literal is in the source.
+	token := "glpat-" + strings.Repeat("aB3dE6gH", 3)[:20]
+	record := func(reason string) []rules.Unassessed {
+		return []rules.Unassessed{{Path: bbPath, Reason: reason, Detail: "a pipe of the agent step may pass a bypass flag"}}
+	}
+	cases := []struct {
+		name, lines string
+		want        []rules.Unassessed
+	}{
+		{name: "no variables", lines: agent + "          - pipe: acme/run:1.0.0\n"},
+		{name: "other variables", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              TOKEN: $TOKEN\n              ARGS: --verbose\n"},
+		{name: "flag", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              ARGS: '--model x --yolo'\n", want: record("rule_skipped")},
+		{name: "flag with a value in a list", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              ARGS: [--sandbox, danger-full-access]\n", want: record("rule_skipped")},
+		{name: "command", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              COMMAND: 'npm test -- a && q chat \"--trust-all-tools\"'\n", want: record("rule_skipped")},
+		{name: "tool list", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              ARGS: --allowedTools Read,Bash\n", want: record("rule_skipped")},
+		{name: "variable that cannot be read", lines: agent + "          - pipe: acme/run:1.0.0\n            variables:\n              COMMAND: run " + token + " --yolo\n", want: record("rule_skipped")},
+		{name: "step without an agent call", lines: "          - pipe: acme/run:1.0.0\n            variables:\n              ARGS: --yolo\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.BitbucketBypass{}, fetchInput(t, "pipelines:\n  default:\n    - step:\n        script:\n"+tc.lines))
+			if len(out.Hits) != 0 {
+				t.Errorf("%d hits, want none", len(out.Hits))
+			}
+			if diff := cmp.Diff(tc.want, out.Unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestBitbucketAgentAliases: a named step used twice in one pipeline is one
+// finding, and a step used in two pipelines is one finding for each, because
+// the pipelines differ in who starts them.
+func TestBitbucketAgentAliases(t *testing.T) {
+	t.Parallel()
+	in := fetchInput(t, `definitions:
+  steps:
+    - step: &review
+        name: review
+        script:
+          - claude -p a --dangerously-skip-permissions
+pipelines:
+  default:
+    - step: *review
+    - step: *review
+  pull-requests:
+    '**':
+      - step: *review
+`)
+	var got []string
+	for _, h := range dettest.Run(t, rules.BitbucketBypass{}, in).Hits {
+		pipeline, _ := h.Evidence["pipeline"].Str()
+		got = append(got, fmt.Sprintf("%d %s", h.Location.Line, pipeline))
+	}
+	if diff := cmp.Diff([]string{"6 default", "6 pull-requests/**"}, got); diff != "" {
+		t.Errorf("hits (-want +got):\n%s", diff)
+	}
 }
 
 // TestBitbucketUnpinnedAcceptedOwner: accept_tag_pinning_for accepts the tag

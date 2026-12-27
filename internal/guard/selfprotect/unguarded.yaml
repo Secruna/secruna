@@ -1,14 +1,15 @@
 # The client flags and settings that start an agent without hooks or permissions: the data of
 # builtin/unguarded-agent (guard-runtime §10.2, SEC-38). Builtin turns every flag into an
 # argument pattern and every variable into the pattern NAME=*; the operand pass appends a
-# non-empty NAME=value assignment of a listed variable (prefix, env wrapper, or export earlier
-# in the command line) to the argument words of a segment that starts a listed client, so that
-# the rule matches it. A client is started by one of its programs, or by one of its packages: the
+# non-empty NAME=value assignment of a listed variable (prefix, env wrapper with its split
+# string, or an assignment earlier in the command line) to the argument words of a segment that
+# starts a listed client, so that the rule matches it. A client is started by one of its programs, or by one of its packages: the
 # name in the npm registry, given to a package runner (npx, npm exec, pnpm dlx, bunx, …) or run
 # as a script below node_modules/<package>. A client without packages is not published there.
 # One rule covers the union: a flag of one client blocks the other clients' programs as well
 # (fail closed). The hook runs the operand pass on every shell action, so both forms are matched
-# there; the variables are matched in the POSIX shell dialect only.
+# there. In PowerShell the variables are matched as $env:NAME = value and as an item of the drive
+# env:, in cmd as set NAME=value; [Environment]::SetEnvironmentVariable and script blocks are not read.
 #
 # Review: at every release, against the weekly client compatibility run (SDL,
 # release checklist item 7). Raise revision when an entry changes; set last_review to the date

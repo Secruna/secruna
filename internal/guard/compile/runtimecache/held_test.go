@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
@@ -340,6 +342,30 @@ func TestStagedFileOfEarlierVersion(t *testing.T) {
 	}
 }
 
+// TestStaged: the stage the hook decides by is reported as sync recorded it; without a bundle there is none, and a
+// bundle that no sync recorded is an error, not an absent one.
+func TestStaged(t *testing.T) {
+	c, _, _ := fixture(t)
+	reader := &Cache{Home: c.Home}
+	if h, err := reader.Staged(t.Context()); h != nil || err != nil {
+		t.Fatalf("without a bundle: %v, %v", h, err)
+	}
+	want := writeHeld(t, c.Home, heldCase{})
+	if h, err := reader.Staged(t.Context()); h != nil || !errors.Is(err, ErrPolicyInvalid) {
+		t.Fatalf("unstaged bundle: %v, %v", h, err)
+	}
+	if err := c.Precompile(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Staged(t.Context())
+	if diff := cmp.Diff(want, got); err != nil || diff != "" {
+		t.Fatalf("staged (-want +got), %v:\n%s", err, diff)
+	}
+	if h, err := (&Cache{Home: "relative"}).Staged(t.Context()); h != nil || !errors.Is(err, ErrInput) {
+		t.Fatalf("relative home: %v, %v", h, err)
+	}
+}
+
 // Corrupt staging must never be treated as an absent organisation policy.
 func TestHeldStageCorruption(t *testing.T) {
 	for _, damage := range []string{"missing", "changed", "oversized", "index"} {
@@ -366,6 +392,9 @@ func TestHeldStageCorruption(t *testing.T) {
 			}
 			if r, err := c.Lookup(t.Context(), repo); err == nil || r.Policy != nil {
 				t.Fatalf("corrupt held stage yielded a policy: %v", err)
+			}
+			if h, err := c.Staged(t.Context()); err == nil || h != nil {
+				t.Fatalf("corrupt held stage reported as staged: %v", err)
 			}
 		})
 	}

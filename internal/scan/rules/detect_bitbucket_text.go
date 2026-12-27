@@ -8,6 +8,7 @@ import (
 	"context"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -80,6 +81,9 @@ type textPlatform struct {
 	// named is the source of the contributor text that a variable of the
 	// platform holds; "" when none.
 	named func(name string) string
+	// varRef matches a variable reference, with the name in group 1 or 2; nil
+	// is shell().varRef.
+	varRef *regexp.Regexp
 	// printed: git log, git show and the pull-request API print
 	// contributor text.
 	printed bool
@@ -93,6 +97,14 @@ type textPlatform struct {
 	paths []string
 	// hit is the hit of the command seg of the step node n (position i).
 	hit func(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit
+}
+
+// refs is the pattern of a variable reference.
+func (p textPlatform) refs() *regexp.Regexp {
+	if p.varRef != nil {
+		return p.varRef
+	}
+	return shell().varRef
 }
 
 // textStep is the state of one step (ci_job) while its lines are walked.
@@ -268,7 +280,7 @@ func shellDocumentCode(seg string) bool {
 		return false
 	}
 	words := shellWords(seg[:loc[0]])
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 || !isShell(path.Base(words[0])) {
@@ -310,7 +322,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		}
 		return ""
 	}
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -403,7 +415,7 @@ func (s *textStep) override(c shellCommand) {
 	if len(s.fixed) == 0 {
 		return
 	}
-	rest := shell().varRef.ReplaceAllString(c.text, "")
+	rest := s.p.refs().ReplaceAllString(c.text, "")
 	maps.DeleteFunc(s.fixed, func(name string, _ bool) bool { return strings.Contains(rest, name) })
 }
 
@@ -436,7 +448,7 @@ func (s *textStep) taintOf(text string) string {
 			return src
 		}
 	}
-	for _, m := range shell().varRef.FindAllStringSubmatch(text, -1) {
+	for _, m := range s.p.refs().FindAllStringSubmatch(text, -1) {
 		name := cmp.Or(m[1], m[2])
 		if src := s.p.named(name); src != "" && !s.fixed[name] {
 			return src
@@ -469,7 +481,7 @@ func (s *textStep) cmdSource(seg string) string {
 		}
 	}
 	words := shellWords(seg)
-	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+	for len(words) > 0 && isAssign(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -627,7 +639,7 @@ func splitWords(words []string) (split, whole []string) {
 	if len(words) > 0 && words[0] == "[[" {
 		k = slices.Index(words, "]]") + 1 // 0 when it is not closed
 	} else {
-		for k < len(words) && shell().assign.MatchString(words[k]) {
+		for k < len(words) && isAssign(words[k]) {
 			k++
 		}
 	}

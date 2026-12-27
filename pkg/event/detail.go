@@ -85,9 +85,9 @@ func (e Envelope) describe(rec *Record, local Level, c Call, input bool) {
 		l.CWD, l.RepoRoot, l.Branch = limit(set, c.CWD, maxPath), limit(set, c.RepoRoot, maxPath), limit(set, c.RepoBranch, 256)
 	}
 
-	rec.Secrets = make([]schema.Secret, 0, min(len(c.Secrets), 64))
+	rec.Secrets = make([]schema.EventSecret, 0, min(len(c.Secrets), 64))
 	for _, s := range c.Secrets[:min(len(c.Secrets), 64)] {
-		rec.Secrets = append(rec.Secrets, schema.Secret{Pattern: s.Pattern, Where: limit(set, s.Where, 256)})
+		rec.Secrets = append(rec.Secrets, schema.EventSecret{Pattern: s.Pattern, Where: limit(set, s.Where, 256)})
 	}
 
 	if c.Shell != nil {

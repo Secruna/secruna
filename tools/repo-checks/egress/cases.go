@@ -124,10 +124,29 @@ func cases(command string) ([]invocation, error) {
 			{args: []string{"evidence", "verify", "pack", "--trust-embedded-keys"}, code: 0, await: "embedded key set trusted with --trust-embedded-keys"},
 		}, nil
 	case "report":
-		// Offline: the fixture directory is not a scan result.
-		return []invocation{{args: []string{"report"}, code: 2}, {args: []string{"report", "--format", "md", "repo"}, code: 2}}, nil
+		// Usage level and a directory that is not a result, then the finding of
+		// the fixture repository, saved by a scan and rendered in each format
+		// that needs no Typst; TestReportPDFOffline traces the PDF report.
+		return []invocation{
+			{args: []string{"report"}, code: 2},
+			{args: []string{"report", "--format", "md", "repo"}, code: 2},
+			{args: savedScan("scan.json")},
+			{args: []string{"report", "--format", "md", "scan.json"}, await: "HIGH · SCN-502"},
+			{args: []string{"report", "--format", "html", "scan.json"}, await: "SCN-502"},
+		}, nil
 	case "report merge":
-		return []invocation{{args: []string{"report", "merge", "repo"}, code: 2}}, nil
+		// A directory that is not a result, then the results of the fixture
+		// repository and of the user configuration merged into a file, whose
+		// report must name the finding, and to standard output, which must name
+		// the user unit.
+		return []invocation{
+			{args: []string{"report", "merge", "repo"}, code: 2},
+			{args: savedScan("repo.json")},
+			{args: savedScan("user.json", "--scope", "user", "--unit-label", "acme")},
+			{args: []string{"report", "merge", "repo.json", "user.json", "-o", "merged.json"}},
+			{args: []string{"report", "merge", "repo.json", "user.json"}, await: `"id": "user:acme"`},
+			{args: []string{"report", "--format", "md", "merged.json"}, await: "HIGH · SCN-502"},
+		}, nil
 	case "guard":
 		return []invocation{{args: []string{"guard"}, code: 2}}, nil
 	case "guard apply":
@@ -314,6 +333,13 @@ func cases(command string) ([]invocation, error) {
 	default:
 		return nil, fmt.Errorf("command has no scripted case: %s", command)
 	}
+}
+
+// savedScan is the command line of a scan of the fixture repository that saves
+// its JSON result to file, with flags.
+func savedScan(file string, flags ...string) []string {
+	args := []string{"scan", "repo", "--fail-on", "none", "--today", "2026-11-26", "--output", "json=" + file}
+	return append(args, flags...)
 }
 
 // scanAwait is the output that proves the finding of the fixture repository

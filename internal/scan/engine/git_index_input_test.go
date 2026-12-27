@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -83,7 +84,7 @@ func TestScanGitIndexInput(t *testing.T) {
 // length limit has an Unknown value, so SCN-706 is not_assessed input_unparsed
 // for the file, never clean, and a credential on another line of the file is
 // still reported. The value is the subject of the rule, so this holds for a
-// variable outside agent_credential_env too.
+// variable outside agent_credential_env too, and for a file that was not read.
 func TestScanEnvValueCutAtLimit(t *testing.T) {
 	all, err := new(rules.Catalogue).Rules()
 	if err != nil {
@@ -105,6 +106,9 @@ func TestScanEnvValueCutAtLimit(t *testing.T) {
 		{"listed variable", "ANTHROPIC_API_KEY=" + long, nil},
 		{"listed variable beside a credential", "OPENAI_API_KEY=" + long + "GITHUB_COPILOT_TOKEN=" + token(0) + "\n", []int{2}},
 		{"other variable", "APP_BANNER=" + long, nil},
+		// A file that the walk refuses is not a file without a credential.
+		{"file over the size limit", strings.Repeat("A=1\n", discover.MaxCandidateBytes/4+1), nil},
+		{"binary file", "A=\x00\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()

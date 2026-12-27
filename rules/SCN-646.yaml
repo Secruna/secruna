@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-646
-version: 2
+version: 3
 title: Agent image, pipe or install not pinned
 target: bitbucket-pipelines
 priority: should
@@ -22,7 +22,7 @@ severity:
     - id: no-version
       when: { evidence: /ref_kind, in: [none, default_image] }
       severity: high
-      note: "No tag, the default image or an install without a version: the content can change with every run."
+      note: "No tag, a malformed digest, the default image or an install without a version: the content can change with every run."
 requires:
   inputs: [local_filesystem]
 description:
@@ -30,7 +30,8 @@ description:
     For a step of bitbucket-pipelines.yml that calls an agent CLI: its image, its own or the top-level one,
     without a sha256 digest, or no image at all; a pipe of the step, whose tag fixes no content (a docker://
     pipe is graded as an image); an install of an agent CLI without an exact version (1, 1.2 and 1.x are ranges), or an install script piped into
-    a shell without one.
+    a shell without one. Installs inside sh -c, eval and a here-document are read. A reference with an @ but no
+    well-formed sha256 digest is graded as one without a tag.
   rationale: >-
     A tag can be moved, no tag means latest, and a step without an image runs in the default image. What the
     agent step runs receives the clone, every workspace and repository variable and the model credential.
@@ -71,6 +72,7 @@ tests:
   - { case: tp-3-pipe-and-script, kind: true_positive, description: "a pipe by tag, a docker pipe without a tag and an install script piped into bash" }
   - { case: tp-4-variable-image, kind: true_positive, description: "a step image named by a variable" }
   - { case: tp-5-accepted-pipe-account, kind: true_positive, description: "accept_tag_pinning_for lowers the tag of a pipe of that account to low, not a pipe without a tag" }
+  - { case: tp-6-malformed-digest, kind: true_positive, description: "an image reference whose sha256 digest is not 64 hex digits is graded as no version, not as a tag" }
   - { case: tn-1-digest, kind: true_negative, description: "image by digest and the agent CLI installed by exact version" }
   - { case: tn-2-no-agent-step, kind: true_negative, description: "an image by tag and a pipe in a step that calls no agent" }
   - { case: tn-3-pinned-script, kind: true_negative, description: "image and docker pipe by digest, install script given a version" }

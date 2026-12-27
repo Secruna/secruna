@@ -4,6 +4,7 @@
 package tty
 
 import (
+	"errors"
 	"io"
 	"os"
 	"syscall"
@@ -16,7 +17,24 @@ func isTerminal(fd uintptr) bool {
 	return syscall.GetConsoleMode(syscall.Handle(fd), &mode) == nil
 }
 
-// openControlling opens the console input of this process.
+// console is the console of this process: Windows has one handle to read it and one to write it.
+type console struct{ in, out *os.File }
+
+func (c console) Read(p []byte) (int, error)  { return c.in.Read(p) }
+func (c console) Write(p []byte) (int, error) { return c.out.Write(p) }
+func (c console) Close() error                { return errors.Join(c.in.Close(), c.out.Close()) }
+
+// openControlling opens the console input and the console output of this process, whatever its
+// standard streams are.
 func openControlling() (io.ReadWriteCloser, error) {
-	return os.OpenFile("CONIN$", os.O_RDWR, 0)
+	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0) // Go reads the console mode to write text
+	if err != nil {
+		_ = in.Close()
+		return nil, err
+	}
+	return console{in: in, out: out}, nil
 }

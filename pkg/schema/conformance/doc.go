@@ -12,8 +12,10 @@
 //	 "reviewed_for_client_names": true, "reviewed_for_confidential_content": true}}
 //
 // Every further line is one vector with "id" (unique in the file), "origin"
-// ("v1", imported from the earlier classifier, or "new") and, for imported vectors, "status" with "legacy" and
-// "why" when the status is "changed". A secret-shaped value is stored only as
+// ("v1", imported from the earlier classifier, or "new") and, for imported
+// vectors, "status": "kept", "changed" with "legacy" and "why", or
+// "changed_form" with "why". A new vector has the status "new" or none: it has
+// no earlier result to compare with. A secret-shaped value is stored only as
 // "parts" and presented to tests joined ([Vector.Joined]). The placeholders
 // {HOME}, {home}, {W} and {FS} are substituted in every string and object key
 // before a test sees it. {home} is the case-folded Home, the form of an

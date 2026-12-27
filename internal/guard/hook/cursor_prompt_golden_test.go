@@ -10,6 +10,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // The Cursor versions that the preconditions of the golden files name. No shipped capability row
@@ -26,7 +27,7 @@ func cursorPromptRequest(t *testing.T, name string) (hookIOFile, *hookIOHome, Re
 	in := pipelineInputs{
 		env: func(string) string { return "" }, version: "0.1.0", now: goldenStart,
 		newID:     func() string { return fmt.Sprintf("evt_%026d", 1) },
-		resolving: func(r Request) { requests = append(requests, r) },
+		resolving: func(_ schema.Decision, r Request) { requests = append(requests, r) },
 	}
 	runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, c.stdin)), in)
 	if len(requests) != 1 {
@@ -80,8 +81,8 @@ func TestCursorNativePromptGolden(t *testing.T) {
 }
 
 // TestCursorDeferralGolden compares the Cursor deferral file byte for byte in process: the
-// decision and route are the pipeline's, and only the co-firing row and the native install are
-// the test's. A deferral logs nothing, resolves nothing and stores a deferred record.
+// decision and route are the pipeline's, and only the co-firing row, the native install and
+// its registered events are the test's. A deferral logs nothing, resolves nothing and stores a deferred record.
 func TestCursorDeferralGolden(t *testing.T) {
 	f, _, req := cursorPromptRequest(t, "cursor-preToolUse-deferred.json")
 	run := func(versions string, req Request) (cursor.Turn, bool) {
@@ -93,6 +94,7 @@ func TestCursorDeferralGolden(t *testing.T) {
 		turn := cursor.Run(cursor.Call{
 			Event:    f.Event,
 			CanDefer: cursor.Deferrable(rows, true, "", req.ClientVersion, req.Kind),
+			Followed: true,
 			Evaluate: func() cursor.Verdict { return cursor.Verdict{Decision: req.Decision, Route: req.Route} },
 			Resolve: func(cursor.Verdict) cursor.Resolved {
 				resolved = true

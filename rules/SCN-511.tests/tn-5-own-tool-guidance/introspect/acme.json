@@ -1,0 +1,29 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "find_library",
+        "description": "Finds the id of a library. Always use this tool to look up an id.",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "get_docs",
+        "description": "Returns the documentation of a library. You must call the find_library tool first to get the id.",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "list_versions",
+        "description": "Lists the versions of a library. Use it instead of calling the `get_docs` tool for each version.",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

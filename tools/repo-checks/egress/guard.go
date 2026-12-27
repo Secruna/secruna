@@ -29,6 +29,10 @@ const (
 	minHookPayloads = 180
 	// hookNote is the transcript verdict of one traced hook process.
 	hookNote = "0 connections, 0 DNS queries, 0 subsequent program executions"
+	// hookRouteLine is the transcript line of the approver-routed call.
+	hookRouteLine = "hook approver route on a device that is not enrolled: " + hookNote
+	// routedPayload is a call that the install rule of approverPolicy decides.
+	routedPayload = `{"session_id":"egress","cwd":"/home/alice/src/acme-app","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm install left-pad"},"tool_use_id":"toolu_egress"}`
 )
 
 var hookSummary = regexp.MustCompile(`^hook corpus: ([0-9]+) payloads x ([0-9]+) policies without approver routes: 0 connections, 0 DNS queries$`)
@@ -96,12 +100,46 @@ func (d driver) hookCorpus(ctx context.Context, corpus, policies string) error {
 		if err != nil {
 			return fmt.Errorf("hook log of policy %s: %w", name, err)
 		}
-		if decisions < minHookPayloads {
-			return fmt.Errorf("hook logged %d local decisions under policy %s, fewer than %d", decisions, name, minHookPayloads)
+		if len(decisions) < minHookPayloads {
+			return fmt.Errorf("hook logged %d local decisions under policy %s, fewer than %d", len(decisions), name, minHookPayloads)
 		}
 	}
 	_, err = fmt.Fprintf(d.out, "hook corpus: %d payloads x %d policies without approver routes: 0 connections, 0 DNS queries\n", len(payloads), len(files))
 	return err
+}
+
+// hookRouted traces one hook call that approverPolicy routes to approvers, in a
+// home that is not enrolled: the hook must leave the decision to a local grant
+// and contact nothing. The event log must hold exactly that decision, so a hook
+// that never reaches the route fails. The CI job egress-enrolled traces the
+// route on an enrolled device.
+func (d driver) hookRouted(ctx context.Context) error {
+	home := filepath.Join(d.dir, "hook-routed")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return fmt.Errorf("hook home: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte(approverPolicy), 0o600); err != nil {
+		return fmt.Errorf("hook policy: %w", err)
+	}
+	quiet := d
+	quiet.out, quiet.scripted = io.Discard, false
+	if _, err := quiet.trace(ctx, hookInvocation("claude-code", "PreToolUse", home, routedPayload), ""); err != nil {
+		return fmt.Errorf("approver-routed hook call: %w", err)
+	}
+	decisions, err := hookDecisions(ctx, home)
+	if err != nil {
+		return fmt.Errorf("approver-routed hook call: %w", err)
+	}
+	if len(decisions) != 1 {
+		return fmt.Errorf("approver-routed hook call logged %d decisions, want 1", len(decisions))
+	}
+	if got := decisions[0]; got.Decision != "ask" || got.Route != "approvers:release" || got.Resolution != "local_grant_pending" {
+		return fmt.Errorf("hook call not decided by the approver route: %+v", got)
+	}
+	if _, err := fmt.Fprintln(d.out, hookRouteLine); err != nil {
+		return fmt.Errorf("write log: %w", err)
+	}
+	return nil
 }
 
 // routesToApprovers parses a policy with pkg/policy and reports whether any
@@ -148,32 +186,40 @@ func hookInvocation(client, event, home, payload string) invocation {
 	}
 }
 
-// hookDecisions counts the policy decisions in the event log of a hook home.
+// hookDecision is what the gate reads of one logged policy decision.
+type hookDecision struct {
+	Decision   string `json:"decision"`
+	Route      string `json:"route"`
+	Resolution string `json:"resolution"`
+}
+
+// hookDecisions returns the policy decisions in the event log of a hook home.
 // Every record must be a guard.decision without a failure member: a failure
 // rule answer, an env_redirect finding, an error or an unparsable line fails.
-func hookDecisions(ctx context.Context, home string) (int, error) {
+func hookDecisions(ctx context.Context, home string) ([]hookDecision, error) {
 	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
 	if err != nil {
-		return 0, fmt.Errorf("event log: %w", err)
+		return nil, fmt.Errorf("event log: %w", err)
 	}
-	decisions := 0
+	var decisions []hookDecision
 	for _, file := range files {
 		text, err := readBounded(ctx, file)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 			var rec struct {
 				Type    string          `json:"type"`
 				Failure json.RawMessage `json:"failure"`
+				hookDecision
 			}
 			if line == "" {
 				continue
 			}
 			if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Type != "guard.decision" || rec.Failure != nil {
-				return 0, fmt.Errorf("unexpected hook record in %s", filepath.Base(file))
+				return nil, fmt.Errorf("unexpected hook record in %s", filepath.Base(file))
 			}
-			decisions++
+			decisions = append(decisions, rec.hookDecision)
 		}
 	}
 	return decisions, nil
@@ -234,6 +280,20 @@ func verifyHookLog(lines []string) error {
 	}
 	if len(seen) != payloads*policies {
 		return fmt.Errorf("hook corpus has %d traced runs, want %d", len(seen), payloads*policies)
+	}
+	return nil
+}
+
+// verifyHookRoute requires exactly one approver-routed call in the transcript.
+func verifyHookRoute(lines []string) error {
+	calls := 0
+	for _, line := range lines {
+		if line == hookRouteLine {
+			calls++
+		}
+	}
+	if calls != 1 {
+		return fmt.Errorf("missing or repeated approver-routed hook call")
 	}
 	return nil
 }

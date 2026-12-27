@@ -11,6 +11,8 @@ tags: [supply-chain, gha]
 confidence: high
 severity:
   default: medium
+  # The first matching case wins: accept_tag_pinning_for accepts tag pinning, so
+  # the branch case comes before the accepted-owner case and a branch stays high.
   cases:
     - id: branch
       when: {path: /uses/ref_kind, equals: branch}

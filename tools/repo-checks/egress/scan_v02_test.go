@@ -141,7 +141,8 @@ func v02Rows(doc string, offered bool) []string {
 }
 
 // enrolledJob returns what the job egress-enrolled of the workflow lacks: the traced scans of an enrolled device,
-// with and without the upload, and the comparison that fails on an address other than the Control origin of the
+// with and without the upload, its traced hook calls, one decided locally and one routed to approvers, with the log
+// records that prove those decisions, and the comparisons that fail on an address other than the Control origin of the
 // fixture. It reads the text of the job; the job itself runs on Linux in CI only.
 func enrolledJob(workflow string) []string {
 	_, job, found := strings.Cut(workflow, "\n  egress-enrolled:\n")
@@ -164,7 +165,12 @@ func enrolledJob(workflow string) []string {
 		"trace automatic", "trace no-upload --no-upload", "trace staged --staged", "trace setting-off",
 		`grep -qE 'AF_INET6?' "$h/automatic.trace"`,
 		`if grep -E 'AF_INET6?' "$h/automatic.trace" | grep -vF 'sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")'; then`,
-		"for name in no-upload staged setting-off; do",
+		"for name in no-upload staged setting-off hook-local; do",
+		"hook hook-local 'git status'", "hook hook-approvers 'npm install left-pad'",
+		`grep -qE 'AF_INET6?' "$h/hook-approvers.trace"`,
+		`if grep -E 'AF_INET6?' "$h/hook-approvers.trace" | grep -vF 'sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")'; then`,
+		`grep -hF '"decision":"auto"' "$h"/.secruna/events/*.jsonl | grep -qF '"native_event":"PreToolUse"'`,
+		`grep -hF '"route":"approvers:release"' "$h"/.secruna/events/*.jsonl | grep -qF '"resolution":"unreachable_denied"'`,
 	} {
 		if !slices.Contains(lines, want) {
 			bad = append(bad, "the job egress-enrolled lacks the line "+want)
@@ -375,11 +381,20 @@ func TestEnrolledJobCheckCanFail(t *testing.T) {
 	workflow := strings.ReplaceAll(string(raw), "\r\n", "\n")
 
 	for name, tc := range map[string]struct{ old, replacement, want string }{
-		"no job":                {"\n  egress-enrolled:\n", "\n  another:\n", "no job egress-enrolled"},
-		"no automatic scan":     {"          trace automatic\n", "", "lacks the line trace automatic"},
-		"a scan in a comment":   {"          trace staged --staged\n", "          # trace staged --staged\n", "lacks the line trace staged --staged"},
-		"another address":       {`inet_addr("127.0.0.1")'; then`, `inet_addr("127.0.0.2")'; then`, `lacks the line if grep -E 'AF_INET6?' "$h/automatic.trace"`},
-		"a scan in another job": {"          trace setting-off\n", "\n  another:\n          trace setting-off\n", "lacks the line trace setting-off"},
+		"no job":                       {"\n  egress-enrolled:\n", "\n  another:\n", "no job egress-enrolled"},
+		"no automatic scan":            {"          trace automatic\n", "", "lacks the line trace automatic"},
+		"a scan in a comment":          {"          trace staged --staged\n", "          # trace staged --staged\n", "lacks the line trace staged --staged"},
+		"another address":              {`inet_addr("127.0.0.1")'; then`, `inet_addr("127.0.0.2")'; then`, `lacks the line if grep -E 'AF_INET6?' "$h/automatic.trace"`},
+		"no approver-routed hook call": {"          hook hook-approvers 'npm install left-pad'\n", "", "lacks the line hook hook-approvers"},
+		"a local hook call that may connect": {
+			"staged setting-off hook-local; do", "staged setting-off; do", "lacks the line for name in no-upload staged setting-off hook-local; do",
+		},
+		"another address of the hook": {
+			`"$h/hook-approvers.trace" | grep -vF 'sin_port=htons(8443), sin_addr=inet_addr("127.0.0.1")'`,
+			`"$h/hook-approvers.trace" | grep -vF 'sin_addr=inet_addr'`, `lacks the line if grep -E 'AF_INET6?' "$h/hook-approvers.trace"`,
+		},
+		"a hook that never asked Control": {`'"resolution":"unreachable_denied"'`, `'"resolution":'`, `lacks the line grep -hF '"route":"approvers:release"'`},
+		"a scan in another job":           {"          trace setting-off\n", "\n  another:\n          trace setting-off\n", "lacks the line trace setting-off"},
 	} {
 		broken := strings.Replace(workflow, tc.old, tc.replacement, 1)
 		if broken == workflow {

@@ -153,7 +153,7 @@ func TestAskProperty(t *testing.T) {
 		}
 		resolved, decided := pick(r, outcomes...), false
 		turn := cursor.Run(cursor.Call{
-			Event: event, Found: found, CanDefer: r.IntN(2) == 0,
+			Event: event, Found: found, CanDefer: r.IntN(2) == 0, Followed: r.IntN(2) == 0,
 			Evaluate: func() cursor.Verdict {
 				return cursor.Verdict{Decision: pick(r, "auto", "ask", "blocked"), Route: pick(r, "self", "approvers:leads")}
 			},

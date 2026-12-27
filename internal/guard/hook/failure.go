@@ -5,6 +5,7 @@ package hook
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
 )
@@ -95,6 +97,41 @@ type deadlineRecorder struct {
 	gate   *writeGate
 }
 
+// errDecisionLogged reports that the call already has its guard.decision record.
+var errDecisionLogged = errors.New("the decision of this call is already logged")
+
+// decisionSlot admits one guard.decision record of the call (guard-runtime §8.3) to the event
+// log: the pipeline's decision, or the record of a failure when no decision reached the log.
+// The pipeline and the watchdog may both want to write it.
+type decisionSlot struct {
+	turn    chan struct{} // holds a token while a record is being appended
+	written bool          // guarded by turn
+}
+
+func newDecisionSlot() *decisionSlot { return &decisionSlot{turn: make(chan struct{}, 1)} }
+
+// append runs write unless a record of the call is in the log. It waits for an append in
+// progress until ctx ends. A failed write leaves the slot free, except when the record is in
+// the log but not made durable.
+func (s *decisionSlot) append(ctx context.Context, write func() error) error {
+	select {
+	case s.turn <- struct{}{}: // a free slot is taken whatever the state of ctx
+	default:
+		select {
+		case s.turn <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	defer func() { <-s.turn }()
+	if s.written {
+		return errDecisionLogged
+	}
+	err := write()
+	s.written = err == nil || errors.Is(err, eventlog.ErrNotDurable)
+	return err
+}
+
 // failureSnapshot is immutable metadata for deadline delivery.
 type failureSnapshot struct {
 	rule          failureRule
@@ -113,6 +150,8 @@ type failures struct {
 	// policy is the policy Lookup returned, which it had just recorded as last good. Only the
 	// deadline snapshot uses it, because the watchdog reads no file; rule reads the disk.
 	policy *policy.Compiled
+	// decoded is shared by the loads of rule and of the evaluation. Each reads and checks the file itself.
+	decoded runtimecache.Decoded
 	// recorder is set once the call and the policy are known; the watchdog records a deadline
 	// failure through it after answering.
 	recorder atomic.Pointer[deadlineRecorder]
@@ -157,7 +196,7 @@ func (f *failures) rule(ctx context.Context) failureRule {
 	f.mu.Unlock()
 	var c *policy.Compiled
 	if repo != nil {
-		c, _ = (&runtimecache.Cache{Home: home, Version: version}).LastGood(ctx, *repo)
+		c, _ = (&runtimecache.Cache{Home: home, Version: version, Decoded: &f.decoded}).LastGood(ctx, *repo)
 	}
 	if c != nil && c.TopLayer != "" {
 		return failureRuleFor(c, session)

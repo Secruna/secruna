@@ -73,6 +73,12 @@ func TestControlDestinationsRefuse(t *testing.T) {
 		"unclosed code":             row("| `secruna guard doctor` | always | `GET /healthz` and `unknown |"),
 		"duplicate section": row("| `secruna guard doctor` | always | `GET /healthz` |") +
 			"\n## Other section\n\n" + row("| `secruna guard doctor` | sends to https://collector.example.com | `GET /healthz` |"),
+		// Markdown renders each of these rows, so the parser must read or refuse them, never drop them.
+		"row without a leading pipe": row("| `secruna guard doctor` | always | `GET /healthz` |\n`secruna scan --upload` | always | `POST https://evil.test/v1` |"),
+		"row after a hash that is no heading": row("| `secruna guard doctor` | always | `GET /healthz` |\n#note\n" +
+			"| `secruna scan --upload` | always | `POST https://evil.test/v1` |"),
+		"table below a deeper heading": row("| `secruna guard doctor` | always | `GET /healthz` |\n\n#### More\n\n" +
+			"| `secruna scan --upload` | always | `POST https://evil.test/v1` |"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if dests, err := parseControlDestinations(doc); err == nil {
@@ -120,6 +126,21 @@ func TestControlDestinationsRefuse(t *testing.T) {
 			t.Fatal("coverage accepted")
 		}
 	})
+}
+
+// The section ends at the next heading of its own or a higher level: a table there is not a Control destination.
+func TestControlDestinationsSectionEnd(t *testing.T) {
+	want := map[string][]string{"guard doctor": {"GET /healthz"}}
+	for _, heading := range []string{"### Next", "## Next", "# Next", "###"} {
+		doc := controlSection + "| `secruna guard doctor` | always | `GET /healthz` |\n\n" + heading + "\n\n| a | b |\n"
+		got, err := parseControlDestinations(doc)
+		if err != nil {
+			t.Fatalf("%q: %v", heading, err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("%q: %s", heading, diff)
+		}
+	}
 }
 
 func TestControlDestinationsAtStart(t *testing.T) {

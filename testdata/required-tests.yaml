@@ -266,6 +266,9 @@ tests:
     test: TestControlDestinationsRefuse
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestControlDestinationsSectionEnd
+    requirements: [NFR-0.1, SEC-10]
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestEnrolledDeviceRequests
     requirements: [NFR-0.1, SEC-10]
   - package: github.com/secruna/secruna/tools/repo-checks/egress
@@ -277,6 +280,12 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/egress
     test: TestGuardPlatformReport
     requirements: [NFR-0.6]
+# The hosted jobs `keychain (macos)` and `keychain (windows)` of platforms.yml run
+# internal/platform/keychain#TestOSRoundTrip (FR-4.3, NFR-3.7). Only the tag keychain_os compiles it, so no report
+# of this gate holds it; the next test fails when its source is deleted, renamed, retagged or skipped.
+  - package: github.com/secruna/secruna/tools/repo-checks/egress
+    test: TestKeychainRoundTripSource
+    requirements: [FR-4.3, NFR-3.7]
   - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
     test: TestCheckRefusesInstallHooks
     requirements: [NFR-0.6]
@@ -532,6 +541,21 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestQuickStartMatchesInstallMatrix
     requirements: [NFR-1.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestQuickStartComparisonFails
+    requirements: [NFR-1.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestReleaseVerificationMatchesSigningWorkflow
+    requirements: [SEC-145]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestReleaseVerificationComparisonFails
+    requirements: [SEC-145]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestPrivacyListsScanActionHosts
+    requirements: [NFR-0.1]
+  - package: github.com/secruna/secruna/tools/repo-checks/docs
+    test: TestPrivacyListsCIIdentityRequests
+    requirements: [NFR-0.1]
   - package: github.com/secruna/secruna/tools/repo-checks/docs
     test: TestScanGuideDocumentsEveryFlag
     requirements: [NFR-1.6]
@@ -859,7 +883,7 @@ tests:
     requirements: [SEC-37]
   - package: github.com/secruna/secruna/test/acceptance/guard
     test: TestAcceptance
-    requirements: [FR-3.9, FR-3.12, FR-3.17, SEC-37]
+    requirements: [FR-3.9, FR-3.11, FR-3.12, FR-3.17, FR-3.21, SEC-37]
   - package: github.com/secruna/secruna/test/acceptance/guard
     test: TestNegativeControl
     requirements: [FR-3.9, FR-3.12, FR-3.17, SEC-37]
@@ -998,6 +1022,9 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyHostileInputs
     requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyHostileSignedMembers
+    requirements: [SEC-4, SEC-109]
   - package: github.com/secruna/secruna/internal/cli
     test: TestAuditVerifyForeignKeySetRefusedResigned
     requirements: [SEC-98]

@@ -154,6 +154,39 @@ func TestMergeTOMLReapplyIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestMergeTOMLKeepsBlankLines: removing earlier blocks gives back the administrator's file exactly. Only the
+// separator Guard wrote before the tail block goes; a blank line of the administrator stays.
+func TestMergeTOMLKeepsBlankLines(t *testing.T) {
+	plans := map[string][]compile.TOMLTable{"head": tomlPlan()[:1], "tail": tomlPlan()[1:2], "head and tail": tomlPlan()[:2]}
+	for _, before := range []string{
+		"", "\n", "\n\n", "  \n", "# Acme\n", "# Acme\n\n", "# Acme\r\n\r\n", "# Acme\n\n\n", "# Acme\n \t\n",
+		"a = 1\n", "a = 1\n\n", "a = 1\n\n\n", "a = 1\n  \n", "[features]\n", "[features]\n\n",
+	} {
+		for name, plan := range plans {
+			first := mergeTOML(t, before, plan)
+			if second := mergeTOML(t, string(first.Data), plan); string(second.Data) != string(first.Data) {
+				t.Errorf("%s, %q: re-apply changed %q to %q", name, before, first.Data, second.Data)
+			}
+			lines, ok := removeBlocks(strings.SplitAfter(string(first.Data), "\n"))
+			if got := strings.Join(lines, ""); !ok || got != before {
+				t.Errorf("%s: removal gives %q, want %q", name, got, before)
+			}
+		}
+	}
+	// The administrator edited around a tail block, which now has no separator of its own.
+	head, tail := begin+"a = 1\n"+end, begin+"[features]\nhooks = true\n"+end
+	for before, want := range map[string]string{
+		"\n" + tail:                "\n",
+		"a = 1\n \t\n" + tail:      "a = 1\n \t\n",
+		"# Acme\n\n" + head + tail: "# Acme\n\n",
+	} {
+		lines, ok := removeBlocks(strings.SplitAfter(before, "\n"))
+		if got := strings.Join(lines, ""); !ok || got != want {
+			t.Errorf("%q: removal gives %q, want %q", before, got, want)
+		}
+	}
+}
+
 // TestMergeTOMLFindsRealHeaders: keys go after the header that TOML defines, however it is spelled, and
 // never after a line of a value that only looks like one.
 func TestMergeTOMLFindsRealHeaders(t *testing.T) {

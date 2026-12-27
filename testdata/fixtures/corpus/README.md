@@ -22,14 +22,16 @@ A path segment that starts with `dot-` stands for one that starts with a dot. Sy
   name.
 
 Incident fixtures (`internal/cli/corpus_test.go`), each with an `expected.json` holding every finding
-of `secruna scan --scope all`, keyed by rule and location, and any not_assessed record an incident rule must keep:
+of `secruna scan --scope all`, keyed by rule and location, with its whole evidence, and any not_assessed record an
+incident rule must keep. The same file is the expectation of `--scope repo` and `--scope user` (the findings of
+their units) and of the SARIF and markdown reports (rule, severity, unit, path and line):
 
 - `cve-2025-59536/`: committed hook running a tracked script with a download-and-execute line (after an `exit`, so
   running it leaves only a sentinel), a redirected API base URL and an `.mcp.json` server approved from the
   repository (SCN-101, 102, 103, 701).
 - `ms-actions-writeup/`: `pull_request_target`, checkout of the pull-request head, the agent action with a
   personal-access-token-like secret and a job-level secret (SCN-601, 602, 604, 608).
-  `expected.json` also pins the `pat_suspected` evidence of each SCN-608 finding.
+  `TestCorpusInterpolationViaEnv` appends a step that reads event text through `env` (SCN-604 at medium).
 
 `windows-paths/` has no `tree/` or `home/`: `drive/C/` is a Windows drive (home `C:\Profiles\alice`, with Claude
 Desktop and VS Code under `AppData\Roaming` and Claude Code managed settings under `Program Files`).

@@ -420,6 +420,8 @@ func TestBitbucketTextShellDocuments(t *testing.T) {
 		{"data for python", "python3 <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
 		{"data for command string", "sh -c cat <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
 		{"data for script file", "bash script.sh <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"assignment of two lines before the agent", "P=\"a\nb\" claude -p \"$PR_TITLE\"", []string{"prompt"}},
+		{"value of two lines", "TITLE=\"Review:\n$PR_TITLE\"\nclaude -p \"$TITLE\"", []string{"prompt"}},
 		{"child assignment stays local", "bash <<'EOF'\nTITLE=$PR_TITLE\nEOF\nclaude -p \"$TITLE\"", nil},
 		{"child overwrite stays local", "TITLE=$PR_TITLE\nbash <<'EOF'\nTITLE=fixed\nEOF\nclaude -p \"$TITLE\"", []string{"prompt"}},
 	} {

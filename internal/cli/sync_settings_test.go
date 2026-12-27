@@ -19,6 +19,7 @@ import (
 
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/controlclient/bundletest"
 )
 
 // stateAnswer is the complete answer of Control to a device-state report.
@@ -85,21 +86,7 @@ func settingsSyncHome(t *testing.T) (string, ed25519.PrivateKey) {
 // conformanceMembership is the signed membership BV-04 of the shared vectors, valid at 2026-11-22T15:00:00Z.
 func conformanceMembership(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../../testdata/conformance/bundle-verify.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for line := range bytes.SplitSeq(raw, []byte("\n")) {
-		var v struct {
-			ID       string          `json:"id"`
-			Envelope json.RawMessage `json:"envelope"`
-		}
-		if json.Unmarshal(line, &v) == nil && v.ID == "BV-04" {
-			return v.Envelope
-		}
-	}
-	t.Fatal("BV-04 absent")
-	return nil
+	return bundletest.Vectors(t, "../..")["BV-04"].Envelope
 }
 
 // TestSyncReportsWithoutVerifiedSettings: when no membership copy verifies and Control has nothing new, secruna
