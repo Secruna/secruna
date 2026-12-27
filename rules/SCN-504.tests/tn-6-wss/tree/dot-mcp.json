@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "wss://mcp.example.com/mcp"
+    }
+  }
+}
