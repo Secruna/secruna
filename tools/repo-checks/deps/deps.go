@@ -52,13 +52,6 @@ type Finding struct {
 	Waived bool
 }
 
-// ParseGoMod returns the requirements of a go.mod file, sorted by path.
-func ParseGoMod(content []byte) ([]Module, error) {
-	mod, err := ParseGoModFile(content)
-
-	return mod.Require, err
-}
-
 // Replace is one replace directive; New.Version is empty when the target is
 // a directory, and Old.Version is empty when every version is replaced.
 type Replace struct{ Old, New Module }
@@ -300,10 +293,93 @@ func ParsePackument(body []byte, version string) (Info, error) {
 	return Info{Version: version, Time: published}, nil
 }
 
+// topLevelKey matches a line of a pnpm lock file with a plain, unquoted key.
+var topLevelKey = regexp.MustCompile(`^[A-Za-z]+:( |$)`)
+
+// lockLine splits a trimmed "key: value" or "key:" line and drops quotes;
+// every other line gives ok == false.
+func lockLine(line string) (key, value string, ok bool) {
+	key, ok = strings.CutSuffix(line, ":")
+	if !ok {
+		key, value, ok = strings.Cut(line, ": ")
+	}
+
+	return strings.Trim(key, `'"`), strings.Trim(value, `'"`), ok
+}
+
+// checkLayout refuses a pnpm lock file whose sections importers, packages and
+// snapshots are not in the block layout that pnpm writes: two spaces per
+// level, and "{}" as the only flow map where the checks read a level. YAML in
+// another form would be read as an absent entry. What a package entry holds
+// (level 4 and deeper) is not read, and not checked.
+func checkLayout(lock []byte) error {
+	var (
+		top, section string
+		previous     int
+	)
+
+	for number, raw := range strings.Split(string(lock), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		if raw == "---" {
+			top, previous = "", 0
+
+			continue
+		}
+
+		key, value, ok := lockLine(line)
+		empty := value == "" || value == "{}"
+		indent := len(raw) - len(strings.TrimLeft(raw, " "))
+
+		if indent == 0 {
+			top, section = key, ""
+			ok = ok && topLevelKey.MatchString(line)
+		}
+
+		read := top == "importers" || top == "packages" || top == "snapshots"
+
+		switch {
+		case indent == 0:
+			ok = ok && (empty || !read)
+		case !read || top == "packages" && indent >= 4 && previous >= 2:
+			ok = true
+		case indent%2 != 0 || indent > previous+2:
+			ok = false
+		case strings.HasPrefix(line, "- "):
+			ok = indent >= 6
+		case key == "<<" || strings.Contains(key, `\`):
+			ok = false
+		case indent == 2:
+			ok = ok && empty
+		case indent == 4:
+			section = key
+			ok = ok && (empty || !slices.Contains(lockSections(), key))
+		case indent == 6 && top == "importers" && slices.Contains(lockSections(), section):
+			ok = ok && value == ""
+		}
+
+		if !ok {
+			return fmt.Errorf("pnpm-lock.yaml line %d: not in the block layout that pnpm writes", number+1)
+		}
+
+		previous = indent
+	}
+
+	return nil
+}
+
 // LockPackages returns, sorted, the name@version keys of the "packages"
 // sections of every document of a pnpm lock file. A lock file without such a
-// section, or a key that is not name@version, is an error.
+// section or in another layout (checkLayout), or a key that is not
+// name@version, is an error.
 func LockPackages(lock []byte) ([]Module, error) {
+	if err := checkLayout(lock); err != nil {
+		return nil, err
+	}
+
 	var (
 		list  []Module
 		top   string
@@ -321,8 +397,7 @@ func LockPackages(lock []byte) ([]Module, error) {
 			top, _, _ = strings.Cut(line, ":")
 			found = found || top == "packages"
 		case indent == 2 && top == "packages":
-			key, _, _ := strings.Cut(line, ": ")
-			key = strings.Trim(strings.TrimSuffix(key, ":"), `'"`)
+			key, _, _ := lockLine(line)
 
 			at := strings.LastIndex(key, "@")
 			if at <= 0 || at == len(key)-1 {
@@ -464,33 +539,50 @@ func parseGoList(out []byte) (Info, error) {
 // DriftGo returns the module versions that go.mod builds with (requirements
 // after replace directives) and that go.sum lacks a checksum for: of the
 // module's go.mod or of the module's content (the "h1:" line without
-// "/go.mod").
+// "/go.mod"), and the versions that go.sum has two different checksums for.
+// Only "h1:" checksums count. A line that is not "module version hash" is an
+// error, as it is for the go command. Checksums that no build needs are not
+// reported: only "go mod tidy" can tell.
 func DriftGo(goMod, goSum []byte) ([]string, error) {
 	mod, err := ParseGoModFile(goMod)
 	if err != nil {
 		return nil, err
 	}
 
-	required := mod.Built()
-
-	sums := make(map[string]bool)
-
-	for _, line := range strings.Split(string(goSum), "\n") {
-		if fields := strings.Fields(line); len(fields) == 3 {
-			sums[fields[0]+" "+fields[1]] = true
-		}
-	}
-
 	var problems []string
 
-	for _, module := range required {
+	sums := make(map[string]string)
+
+	for number, line := range strings.Split(string(goSum), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("go.sum line %d: a checksum line is \"module version hash\"", number+1)
+		}
+
+		if !strings.HasPrefix(fields[2], "h1:") {
+			continue
+		}
+
+		id := fields[0] + " " + fields[1]
+		if known := sums[id]; known != "" && known != fields[2] {
+			problems = append(problems, fmt.Sprintf("%q: go.sum has two different checksums", fields[0]+"@"+fields[1]))
+		}
+
+		sums[id] = fields[2]
+	}
+
+	for _, module := range mod.Built() {
 		var missing []string
 
-		if !sums[module.Path+" "+module.Version+"/go.mod"] {
+		if sums[module.Path+" "+module.Version+"/go.mod"] == "" {
 			missing = append(missing, "its go.mod")
 		}
 
-		if !sums[module.Path+" "+module.Version] {
+		if sums[module.Path+" "+module.Version] == "" {
 			missing = append(missing, "its content")
 		}
 
@@ -655,9 +747,13 @@ type lockFile struct {
 }
 
 // parseLock reads the last YAML document of a pnpm lock file. It reads only
-// the block layout that pnpm writes (two spaces per level), not YAML in
-// general, and fails when the importer "." is missing.
+// the block layout that pnpm writes, refuses any other (checkLayout), and
+// fails when the importer "." is missing.
 func parseLock(lock []byte) (lockFile, error) {
+	if err := checkLayout(lock); err != nil {
+		return lockFile{}, err
+	}
+
 	text := string(lock)
 	if i := strings.LastIndex(text, "\n---\n"); i >= 0 {
 		text = text[i+len("\n---\n"):]
@@ -670,16 +766,11 @@ func parseLock(lock []byte) (lockFile, error) {
 
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 
-		key, value := strings.TrimSuffix(line, ":"), ""
-		if !strings.HasSuffix(line, ":") {
-			key, value, _ = strings.Cut(line, ": ")
-		}
-
-		key, value = strings.Trim(key, `'"`), strings.Trim(value, `'"`)
+		key, value, _ := lockLine(line)
 		inRoot := top == "importers" && second == "."
 		inSection := slices.Contains(lockSections(), section)
 

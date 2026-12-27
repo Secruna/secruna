@@ -136,8 +136,9 @@ func TestAssessmentMCPFrequency(t *testing.T) {
 }
 
 // TestAssessmentReportedOnly: criterion 3, the suppressed critical finding
-// of docs and the baselined finding are not counted; moving a reported
-// finding to suppressed removes it from the roll-up.
+// of docs and the baselined finding are not counted, and adding more of
+// both changes nothing. SCN-708 (two findings, one unit) comes before
+// SCN-501: the top rules rank by findings, not by units.
 func TestAssessmentReportedOnly(t *testing.T) {
 	t.Parallel()
 
@@ -159,8 +160,8 @@ func TestAssessmentReportedOnly(t *testing.T) {
 		t.Errorf("top_rules (-want +got):\n%s", diff)
 	}
 
-	// Suppressed and baselined findings carry severities, rule ids and
-	// units of their own; the roll-up must not change when they are added.
+	// Suppressed findings carry a severity, a rule id and a unit, and the
+	// baselined member its counts by severity; none may reach the roll-up.
 	res := loadResult(t, fourReposResult)
 	res.Baselined = json.RawMessage(`{"count": 5, "by_severity": {"critical": 5, "high": 0, "medium": 0, "low": 0, "info": 0}}`)
 

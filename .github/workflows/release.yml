@@ -19,6 +19,11 @@
 #   sarif-fresh  refuses the release unless job upload of sarif-upload.yml succeeded on main within
 #                the last 7 days; a skipped upload does not count (sdl.md §6 item 27).
 #                Reads the Actions API with the job token (actions: read), no secret.
+#   binaries     `make snapshot` without the images on the release commit: a snapshot build of the
+#                five binaries has no test key, no test switch and no VCS stamp, is built with
+#                -trimpath and embeds the pinned feed (SEC-7).
+#   security-gates refuses the release unless the latest run of security.yml on main for the release
+#                commit succeeded (vulnerabilities, licences, secrets, dependencies, workflows).
 #   build-sign   after all of the above: the reusable workflow. Its jobs check the tag signature, the
 #                signer list and the ancestry, build on two host architectures and compare, sign and
 #                create the DRAFT release that the owner publishes (see that file). Public mode signs
@@ -31,8 +36,9 @@
 #                for comparison with the rebuild only, and publishes to npm under the identity of this
 #                file, because npm trusted publishing is bound to the workflow that calls it.
 #   cask-publish public mode only, the Homebrew cask: after the owner has published the draft and
-#                approved the environment `release`, commits the cask of the release to
-#                secruna/homebrew-tap.
+#                approved the environment `release`, verifies the signature of checksums.txt, compares
+#                the cask of the release with the template tools/release/secruna.rb.tmpl filled from it,
+#                and commits the cask to secruna/homebrew-tap.
 #   action-mirror public mode only, the GitHub Action: after the owner has published the draft and
 #                approved the environment `release`, builds the tree of integrations/scan-action with
 #                the checksums of the release (cosign-verified) and every action reference at a commit,
@@ -57,7 +63,8 @@
 # The environment `release` is named in this file and in the signing workflow only; this file starts
 # on a tag or on a dispatch only and the signing workflow only when this file calls it: no job that a
 # pull request starts can read its secrets (rule W12, which also confines a dispatch to the channel
-# jobs). Rule W11 asserts that every publishing job needs the
+# jobs, and refuses here a call of any other repository's workflow and `secrets: inherit`).
+# Rule W11 asserts that every publishing job needs the
 # platforms call and the call of the signing workflow, and never runs on always(), failure() or
 # cancelled(); and that no job runs gh release edit. The `reproduce workflow` step of
 # `make workflows` asserts that publishing needs the call, and in the signing workflow that
@@ -313,6 +320,89 @@ jobs:
       - name: Job upload succeeded on main within 7 days; a skipped upload does not count
         run: go run ./tools/repo-checks/sarifupload/cmd/sarifupload fresh -jobs "$RUNNER_TEMP/jobs.json" -now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+  # SEC-7 on what the release commit builds. The signing workflow builds the published binaries itself,
+  # from the same commit with the same flags and another version string; this job checks a snapshot.
+  binaries:
+    if: github.event_name == 'push'
+    name: binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+      - name: Check out (full history, for the commit time and the version)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The toolchain line of go.mod (setup-go reads the go line, which is older)
+        id: toolchain
+        run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: false
+      - name: Install the pinned GoReleaser
+        run: make tools TOOLS=goreleaser
+      - name: Snapshot of the five binaries; no test key, test switch or VCS stamp, the pinned feed (SEC-7)
+        run: make snapshot SNAPSHOT_SKIP=docker
+
+  # security.yml runs on every push to main. Tag the commit after that run has finished, or re-run
+  # this job then: a commit without a run, a running one and a failed one are refused alike.
+  security-gates:
+    if: github.event_name == 'push'
+    name: security-gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the runs of security.yml
+      contents: read # actions/checkout of this repository
+    steps:
+      - name: Harden the runner (block egress)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The latest run of security.yml on main for the release commit succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --verify 'HEAD^{commit}')
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/security.yml/runs?branch=main&head_sha=$commit&per_page=100" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | "\(.created_at) \(.status)/\(.conclusion) \(.html_url)"' > "$RUNNER_TEMP/runs.txt"
+          latest=$(LC_ALL=C sort "$RUNNER_TEMP/runs.txt" | tail -n 1)
+          echo "latest run of security.yml for $commit: ${latest:-none}"
+          case "$latest" in
+            *' completed/success '*) ;;
+            *) echo "::error::the latest run of security.yml on main for the release commit did not succeed, or there is none"; exit 1 ;;
+          esac
+
   platforms:
     if: github.event_name == 'push'
     name: platforms
@@ -331,7 +421,7 @@ jobs:
   # themselves, read from it. Not `secrets: inherit`: nothing else of this repository is handed over.
   build-sign:
     name: build-sign
-    needs: [changelog, self-scan, required-tests, claims, platforms, sarif-fresh]
+    needs: [changelog, self-scan, required-tests, binaries, security-gates, claims, platforms, sarif-fresh]
     uses: Secruna/release-workflows/.github/workflows/build-sign.yml@568618db4799c3a41bd37827baf38d784466b2f1 # v1.0.1
     permissions:
       contents: write # the draft release and its assets
@@ -490,12 +580,13 @@ jobs:
     name: cask-publish
     needs: [self-scan, required-tests, platforms, sarif-fresh, build-sign]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read # read the published release; the tap is written with the tap token
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      GOTOOLCHAIN: local
     steps:
       - name: Harden the runner (block egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -506,6 +597,13 @@ jobs:
             api.github.com:443
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            go.dev:443
+            dl.google.com:443
+            storage.googleapis.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            tuf-repo-cdn.sigstore.dev:443
       - name: Refuse anything but a published vX.Y.Z release; a dispatch runs only on main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -517,31 +615,56 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then test "$REF" = refs/heads/main; else test "$REF" = "refs/tags/$TAG"; fi
           test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
-      - name: The cask of the published release; every archive it names is in checksums.txt
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the pinned cosign
+        run: make tools TOOLS=cosign
+      - name: The cask, checksums.txt and its signature bundle from the published release (refuses a draft)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        working-directory: ${{ runner.temp }}
         run: |
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
-          gh release download "$TAG" --pattern secruna.rb --pattern checksums.txt
-          sums=$(sed -n 's/^ *sha256 "\([0-9a-f]\{64\}\)"$/\1/p' secruna.rb)
-          test "$(printf '%s\n' "$sums" | grep -c .)" -eq 4
-          for sum in $sums; do
-            grep -q "^$sum  secruna_" checksums.txt
-          done
+          gh release download "$TAG" --dir "$RUNNER_TEMP/cask" \
+            --pattern secruna.rb --pattern checksums.txt --pattern checksums.txt.sigstore.json
+      - name: Verify the checksum signature from the reusable signing workflow
+        id: cask-signature
+        run: |
+          bin/cosign verify-blob --bundle "$RUNNER_TEMP/cask/checksums.txt.sigstore.json" \
+            --certificate-identity-regexp '^https://github\.com/Secruna/release-workflows/\.github/workflows/build-sign\.yml@[0-9a-f]{40}$' \
+            --certificate-github-workflow-repository Secruna/secruna --certificate-github-workflow-ref "refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$RUNNER_TEMP/cask/checksums.txt"
+      # secruna.rb is not in checksums.txt and has no signature: only the cask that the template and
+      # the verified checksums give is committed.
+      - name: The cask equals the template filled from the verified checksums.txt
+        id: cask-check
+        run: tools/release/cask-check.sh "$RUNNER_TEMP/cask/secruna.rb" "$RUNNER_TEMP/cask/checksums.txt" "${TAG#v}" "$TAG"
       - name: Commit the cask to secruna/homebrew-tap (fine-grained token limited to the tap)
+        id: cask-commit
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        working-directory: ${{ runner.temp }}
+        working-directory: ${{ runner.temp }}/cask
         run: |
-          test -n "$GH_TOKEN"
+          if [ -z "$GH_TOKEN" ]; then echo "::error::the secret HOMEBREW_TAP_TOKEN is not set"; exit 1; fi
           file=repos/secruna/homebrew-tap/contents/Casks/secruna.rb
-          content=$(base64 -w0 secruna.rb)
-          if sha=$(gh api "$file" --jq .sha); then
+          content=$(base64 < secruna.rb | tr -d '\n')
+          if sha=$(gh api "$file" --jq .sha 2> "$RUNNER_TEMP/tap-error.txt"); then
+            if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::the tap named no blob for the cask"; exit 1; fi
             gh api --silent --method PUT "$file" -f message="secruna $TAG" -f content="$content" -f sha="$sha"
-          else
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/tap-error.txt"; then
             gh api --silent --method PUT "$file" -f message="secruna $TAG" -f content="$content"
+          else
+            cat "$RUNNER_TEMP/tap-error.txt"
+            echo "::error::the tap cannot be read: HOMEBREW_TAP_TOKEN may have expired; replace it, then run this workflow on main with the tag and channels: cask-publish"
+            exit 1
           fi
 
   # The GitHub Action channel (tech-stack.md §8, sdl.md §5.5). The token is read by the

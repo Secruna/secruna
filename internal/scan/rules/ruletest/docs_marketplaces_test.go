@@ -136,6 +136,69 @@ func scanRule(t *testing.T, id string, files map[string]string) (finals []engine
 	return finals, na
 }
 
+// TestSCN105AllowRuleLists: every entry of the data lists behind the
+// interpreter, downloader and publish branches is a finding of its category
+// when a wildcard follows it, after a space or attached to the name, in any
+// letter case and in the legacy colon form; the same programs with a
+// specific command are not.
+func TestSCN105AllowRuleLists(t *testing.T) {
+	want := map[string]string{
+		"Bash(python* *)": "interpreter", "Bash(node* *)": "interpreter", "Bash(python3.11 *)": "interpreter",
+		"Bash(eval *)": "interpreter", "Bash(sudo *)": "interpreter", "Bash(ssh *)": "interpreter",
+		"Bash(eval*)": "interpreter", "Bash(sudo*)": "interpreter", "Bash(ssh*)": "interpreter",
+		"Bash(python3.11*)": "interpreter", "Bash(curl* *)": "downloader",
+		"PowerShell(Invoke-WebRequest *)": "downloader",
+	}
+	narrow := []string{
+		"Bash(pnpm run test *)", "Bash(pnpm dlx cowsay *)", "Bash(pipx list *)", "Bash(uv tool list *)",
+		"Bash(python scripts/gen.py *)", "Bash(python3.11 scripts/gen.py *)", "Bash(pythonic *)",
+		"Bash(curl https://api.example.com/*)", "Bash(git pushd *)", "Bash(git push)",
+		"Bash(nodemon*)", "Bash(shellcheck*)", "Bash(ssh-keygen*)", "Bash(pnpm run*)", "Bash(./scripts/*)",
+	}
+	for list, category := range map[string]string{
+		"interpreter_programs": "interpreter", "package_runners": "interpreter", "downloader_programs": "downloader",
+	} {
+		for _, v := range rules.BuiltinListValues(list) {
+			want["Bash("+v+" *)"], want["Bash("+v+":*)"] = category, category
+			want["Bash("+v+"*)"], want["PowerShell("+strings.ToUpper(v)+"*)"] = category, category
+			want["PowerShell("+strings.ToUpper(v)+" *)"] = category
+			narrow = append(narrow, "Bash("+v+" ./acme.txt)")
+		}
+	}
+	for _, v := range rules.BuiltinListValues("publish_command_prefixes") {
+		want["Bash("+v+"*)"], want["Bash("+v+":*)"], want["Bash("+v+" --force *)"] = "publish", "publish", "publish"
+		narrow = append(narrow, "Bash("+v+")")
+	}
+	allow, err := json.Marshal(append(slices.Sorted(maps.Keys(want)), narrow...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	finals, na := scanRule(t, "SCN-105", map[string]string{
+		".claude/settings.json": `{"permissions": {"allow": ` + string(allow) + `}}`,
+	})
+	if len(na) > 0 {
+		t.Fatalf("not assessed: %v", na)
+	}
+	got := map[string]string{}
+	for _, f := range finals {
+		data, err := json.Marshal(f.Evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev struct{ Rule, Category string }
+		if err := json.Unmarshal(data, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if _, dup := got[ev.Rule]; dup {
+			t.Errorf("%s has more than one finding", ev.Rule)
+		}
+		got[ev.Rule] = ev.Category
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("rule to category (-want +got):\n%s", diff)
+	}
+}
+
 // TestDocumentRulesNotAssessed: a document or settings file that does not
 // parse, or is over the size limit and so not read, is not assessed, never a
 // silent pass.

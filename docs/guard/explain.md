@@ -27,4 +27,9 @@ secruna guard explain --shell "npm install" --mode unattended
 `explain` writes no event, creates no grant and uses no network. Use it to check a rule before you switch to
 enforce, and to understand a Blocked or Ask decision reported by `secruna guard log`.
 
+The trace is the decision of the policy. An active pause and a grant given with `secruna guard approve` are not
+taken into account; `secruna guard status` shows an active pause. For Cursor, the identity that a policy pins for
+an MCP server is not checked, because Cursor sends the command or URL of the server only with a real call; the
+Cursor note says so.
+
 The output is redacted for display: values that look like secrets are replaced before they are printed.

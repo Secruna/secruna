@@ -64,7 +64,7 @@ type KnownBadFeed struct{}
 func (KnownBadFeed) Name() string { return "feed_match" }
 
 // Version implements Detector.
-func (KnownBadFeed) Version() int { return 2 }
+func (KnownBadFeed) Version() int { return 3 }
 
 // Kinds implements Detector.
 func (KnownBadFeed) Kinds() []string { return []string{"mcp_server"} }
@@ -330,11 +330,16 @@ func (c FeedCondition) judgePackage(s feedServer) feedVerdict {
 	}
 	compare := versionComparator(c.Ecosystem)
 	if compare == nil {
-		if len(c.Affected) == 0 {
-			return feedVerdict{}
-		}
 		// OCI has digests only; no other ecosystem has an ordering.
-		return feedVerdict{unassessed: "ecosystem has no version ordering"}
+		if len(c.Affected) > 0 {
+			return feedVerdict{unassessed: "ecosystem has no version ordering"}
+		}
+		// Two digests differ or not; a listed tag says nothing about the
+		// pinned digest.
+		if slices.ContainsFunc(c.Versions, func(v string) bool { return !strings.HasPrefix(v, "sha256:") }) {
+			return feedVerdict{unassessed: "version not comparable"}
+		}
+		return feedVerdict{}
 	}
 	// Exact versions by the ecosystem's equality (SemVer build metadata
 	// ignored, PEP 440 and NuGet normalised), then ranges. A match wins;

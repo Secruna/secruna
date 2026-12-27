@@ -198,6 +198,74 @@ func TestLockPackages(t *testing.T) {
 	}
 }
 
+// The lock parser reads the block layout that pnpm writes. Other YAML that
+// means the same (flow maps, another indentation, merge keys, escaped keys) is
+// refused: read as an empty section it would leave nothing to check.
+func TestLockLayoutIsRefused(t *testing.T) {
+	t.Parallel()
+
+	manifest, lock := read(t, "drift/package.json"), string(read(t, "drift/pnpm-lock.yaml"))
+
+	const (
+		packages = "packages:\n\n  react@19.3.1:\n    resolution: {integrity: sha512-BBBB}\n"
+		root     = "  .:\n    dependencies:\n      react:\n        specifier: 19.3.1\n        version: 19.3.1\n"
+		snapshot = "  react@19.3.1:\n    dependencies:\n      scheduler: 0.28.0\n"
+	)
+
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"flow map of packages", packages, "packages: {react@19.3.1: {resolution: {integrity: sha512-BBBB}}}\n"},
+		{"flow map of one package", packages, "packages:\n\n  react@19.3.1: {resolution: {integrity: sha512-BBBB}}\n"},
+		{"flow map on the next line", packages, "packages:\n  {react@19.3.1: {resolution: {integrity: sha512-BBBB}}}\n"},
+		{"four spaces", packages, "packages:\n    react@19.3.1:\n        resolution: {integrity: sha512-BBBB}\n"},
+		{"one space", packages, "packages:\n react@19.3.1:\n  resolution: {integrity: sha512-BBBB}\n"},
+		{"tab", packages, "packages:\n\treact@19.3.1:\n"},
+		{"anchor", packages, "packages: &all\n\n  react@19.3.1:\n    resolution: {integrity: sha512-BBBB}\n"},
+		{"flow document", "\n---\nlockfileVersion: '9.0'\n", "\n---\n{lockfileVersion: '9.0'}\n"},
+		{"document marker with content", "\n---\nlockfileVersion: '9.0'\n", "\n--- # next\nlockfileVersion: '9.0'\n"},
+		{"escaped section name", packages, strings.Replace(packages, "packages", `"p\u0061ckages"`, 1)},
+		{"quoted section name", packages, strings.Replace(packages, "packages", `"packages"`, 1)},
+		{"flow map of dependencies", root, "  .:\n    dependencies: {react: {specifier: 19.3.1, version: 19.3.1}}\n"},
+		{"flow map of one dependency", root, "  .:\n    dependencies:\n      react: {specifier: 19.3.1, version: 19.3.1}\n"},
+		{"flow map of a snapshot", snapshot, "  react@19.3.1:\n    dependencies: {scheduler: 0.28.0}\n"},
+		{"snapshot indented further", snapshot, "  react@19.3.1:\n      dependencies:\n        scheduler: 0.28.0\n"},
+		{"merge key in a snapshot", snapshot, "  react@19.3.1:\n    <<: *shared\n"},
+		{"escaped key in a snapshot", snapshot, "  react@19.3.1:\n    \"d\\u0065pendencies\":\n      scheduler: 0.28.0\n"},
+	} {
+		if !strings.Contains(lock, tc.old) {
+			t.Fatalf("%s: the fixture has no %q", tc.name, tc.old)
+		}
+
+		changed := []byte(strings.Replace(lock, tc.old, tc.replacement, 1))
+
+		if list, err := deps.LockPackages(changed); err == nil {
+			t.Errorf("%s: LockPackages = %v, want an error", tc.name, list)
+		}
+
+		if problems, err := deps.DriftPnpm(manifest, changed); err == nil {
+			t.Errorf("%s: DriftPnpm = %q, want an error", tc.name, problems)
+		}
+
+		if list, err := deps.PnpmProduction(changed); err == nil {
+			t.Errorf("%s: PnpmProduction = %v, want an error", tc.name, list)
+		}
+	}
+
+	// What pnpm does write stays readable: empty sections, a deprecation text
+	// over several lines, and comments.
+	for name, change := range map[string][2]string{
+		"text block": {packages, packages + "    deprecated: |-\n      Use another package\n\n         {see: the notes}\n"},
+		"comment":    {packages, "# a comment\n" + strings.Replace(packages, "packages:\n", "packages:\n# a comment\n", 1)},
+	} {
+		if problems, err := deps.DriftPnpm(manifest, []byte(strings.Replace(lock, change[0], change[1], 1))); err != nil || len(problems) != 0 {
+			t.Errorf("%s: problems %q, err %v; want none", name, problems, err)
+		}
+	}
+
+	if list, err := deps.LockPackages([]byte("lockfileVersion: '9.0'\n\npackages: {}\n")); err != nil || len(list) != 0 {
+		t.Errorf("an empty packages section: %v, %v; want an empty list", list, err)
+	}
+}
+
 // A registry answer without the version, without a readable time, or that is
 // not JSON is an error, so that the cooling-off check refuses the version.
 func TestParsePackument(t *testing.T) {
@@ -268,7 +336,7 @@ func TestMissingSettings(t *testing.T) {
 	}
 }
 
-func TestParseGoMod(t *testing.T) {
+func TestParseGoModRequirements(t *testing.T) {
 	t.Parallel()
 
 	got := modules(t, "cooling/head.go.mod")
@@ -279,11 +347,11 @@ func TestParseGoMod(t *testing.T) {
 	}
 
 	if !slices.Equal(got, want) {
-		t.Fatalf("ParseGoMod = %v, want %v (replace targets are not requirements)", got, want)
+		t.Fatalf("Built = %v, want %v (replace targets are not requirements)", got, want)
 	}
 
-	if _, err := deps.ParseGoMod([]byte("require (\n\texample.com/acme/lib\n)\n")); err == nil {
-		t.Error("ParseGoMod accepted a requirement without a version")
+	if _, err := deps.ParseGoModFile([]byte("require (\n\texample.com/acme/lib\n)\n")); err == nil {
+		t.Error("ParseGoModFile accepted a requirement without a version")
 	}
 }
 
@@ -557,6 +625,29 @@ func TestMainNotices(t *testing.T) {
 	}
 }
 
+// The notices name what is distributed: the target of a replace directive, not
+// the module that it replaces.
+func TestMainNoticesReplace(t *testing.T) {
+	t.Parallel()
+
+	out := filepath.Join(t.TempDir(), "NOTICES")
+	args := []string{"notices", "-go", "testdata/cooling/bump-head.go.mod", "-pnpm", "testdata/drift/pnpm-lock.yaml", "-out", out}
+
+	var stdout, stderr bytes.Buffer
+	if code := deps.Main(context.Background(), args, &stdout, &stderr, deps.Env{}); code != kit.ExitClean {
+		t.Fatalf("notices: exit %d, stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+
+	content, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if text := string(content); !strings.Contains(text, "  example.com/acme/bumped v1.1.0\n  example.com/acme/fork v0.0.1\n") || strings.Contains(text, "example.com/acme/lib") {
+		t.Errorf("notices = %s\nwant the fork in place of the module that it replaces", text)
+	}
+}
+
 // A lock file that does not match its manifest fails
 // the drift check; the matching one passes.
 func TestDriftPnpm(t *testing.T) {
@@ -670,6 +761,9 @@ func TestDriftGo(t *testing.T) {
 		{"other version", bytes.ReplaceAll(goSum, []byte("v1.0.0"), []byte("v0.9.0")), 1},
 		{"no hash of the module zip", []byte("example.com/acme/lib v1.0.0/go.mod h1:BBBB=\n"), 1},
 		{"no hash of the go.mod", []byte("example.com/acme/lib v1.0.0 h1:AAAA=\n"), 1},
+		{"unknown hash algorithm", bytes.ReplaceAll(goSum, []byte("h1:"), []byte("h9:")), 1},
+		{"the same line twice", slices.Concat(goSum, goSum), 0},
+		{"two hashes of one version", slices.Concat(goSum, []byte("example.com/acme/lib v1.0.0 h1:EEEE=\n")), 1},
 	} {
 		problems, err := deps.DriftGo(goMod, tc.sum)
 		if err != nil || len(problems) != tc.want {
@@ -679,6 +773,13 @@ func TestDriftGo(t *testing.T) {
 
 	if problems, err := deps.DriftGo([]byte("module example.com/acme/app\n"), nil); err != nil || len(problems) != 0 {
 		t.Errorf("no requirement and no go.sum: problems %q, err %v", problems, err)
+	}
+
+	// The go command refuses a line that is not "module version hash"; so does the check.
+	for _, line := range []string{"example.com/acme/lib v1.0.0\n", "example.com/acme/lib v1.0.0 h1:AAAA= x\n"} {
+		if problems, err := deps.DriftGo(goMod, slices.Concat(goSum, []byte(line))); err == nil {
+			t.Errorf("DriftGo accepted the go.sum line %q: problems %q", line, problems)
+		}
 	}
 
 	// A replaced module is built from its target: go.sum must hold the target.
@@ -966,7 +1067,6 @@ func FuzzParsers(f *testing.F) {
 	}
 
 	f.Fuzz(func(_ *testing.T, input []byte) {
-		_, _ = deps.ParseGoMod(input)
 		_, _ = deps.LockPackages(input)
 		_, _ = deps.ParsePackument(input, "1.0.0")
 

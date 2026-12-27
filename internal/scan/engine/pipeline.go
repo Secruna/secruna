@@ -1121,22 +1121,27 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		if MissingJobGroup(ev.Hits[i].Node) {
 			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
 		}
-		// Score applies the cases of a detector hit itself.
+
+		confidence := ""
 		if d := ev.Hits[i].Detector; d != nil {
-			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
-				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
-			}})
-			if err != nil {
-				return nil, nil, err
-			}
+			confidence = d.Confidence
+		}
+		fallback, _ := nodeValue(ev.Hits[i].Node, "parse_fallback").Bool()
 
-			out = append(out, scored)
-
-			continue
+		scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: group, When: func(c *rules.Condition) rules.Tri {
+			return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
+		}})
+		if err != nil {
+			return nil, nil, err
 		}
 
-		applyCases(r, ev.Hits[i], ru, &f)
-		out = append(out, Scored{Finding: f, rule: r, group: group})
+		// A selector hit whose severity no step changed keeps the evidence
+		// fields of its rule only; a detector hit records the empty list.
+		if mods, ok := scored.Finding.Evidence[evidenceModifiers].([]Modifier); ok && len(mods) == 0 && ev.Hits[i].Detector == nil {
+			delete(scored.Finding.Evidence, evidenceModifiers)
+		}
+
+		out = append(out, scored)
 	}
 
 	return out, notAssessed, nil
@@ -1468,48 +1473,6 @@ func originOf(n model.Node) Origin {
 	}
 
 	return o
-}
-
-// applyCases applies the severity and confidence cases of the rule
-// (scan-engine §4.6 step 2): the first case with a severity whose when is
-// T sets the severity, likewise for confidence; a case that is U does not
-// apply. Standard modifiers, managed scope and combined_with are not built
-// yet.
-func applyCases(r *rules.Rule, h rules.Hit, ru rules.Unit, f *Finding) {
-	// []Modifier, so that combined_with appends to it (Combine).
-	var mods []Modifier
-
-	sevSet, confSet := false, false
-	ph := rules.PlanHit{Hit: h}
-
-	for _, c := range r.Severity.Cases {
-		if ph.When(&c.When, ru, rules.Env{Scan: ru.Scan}) != rules.True {
-			continue
-		}
-
-		if c.Severity != "" && !sevSet {
-			sevSet = true
-
-			if c.Severity != f.Severity {
-				m := Modifier{Modifier: "case:" + c.ID, From: f.Severity, To: c.Severity}
-				if c.Note != nil {
-					m.Note = *c.Note
-				}
-
-				mods = append(mods, m)
-				f.Severity = c.Severity
-			}
-		}
-
-		if c.Confidence != "" && !confSet {
-			confSet = true
-			f.Confidence = c.Confidence
-		}
-	}
-
-	if len(mods) > 0 {
-		f.Evidence["severity_modifiers"] = mods
-	}
 }
 
 // schemaFinding converts a finding to the record of secruna.scan/v1.

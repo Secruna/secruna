@@ -210,6 +210,55 @@ func TestHookFailsClosed(t *testing.T) {
 	}
 }
 
+// TestHookFrontMatterUnread: front matter that cannot be read leaves hook
+// unparsed for the files that can define hooks. A CLAUDE.md in a repository
+// directory named agents is an instruction file, not a subagent: it defines
+// no hook, so it yields neither a node nor an Unparsed record.
+func TestHookFrontMatterUnread(t *testing.T) {
+	t.Parallel()
+	const (
+		unterminated = "---\nname: a\n"
+		rejected     = "---\nname: [a\n---\nbody\n"
+		hooks        = "---\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./check\n---\nbody\n"
+	)
+	for _, tc := range []struct {
+		path, client string
+		scope        model.Scope
+		defines      bool
+	}{
+		{".claude/agents/review.md", "claude-code", model.ScopeProject, true},
+		{".claude/agents/CLAUDE.md", "claude-code", model.ScopeProject, true},
+		{".claude/commands/agents/CLAUDE.md", "claude-code", model.ScopeProject, true},
+		{".claude/skills/deploy/SKILL.md", "claude-code", model.ScopeProject, true},
+		{".github/agents/review.agent.md", "copilot", model.ScopeProject, true},
+		{"~/.claude/agents/CLAUDE.md", "claude-code", model.ScopeUser, true},
+		{"~/.claude/plugins/acme/agents/CLAUDE.md", "claude-code", model.ScopeUser, true},
+		{"agents/CLAUDE.md", "claude-code", model.ScopeProject, false},
+		{"src/agents/CLAUDE.md", "claude-code", model.ScopeProject, false},
+		{"src/CLAUDE.md", "claude-code", model.ScopeProject, false},
+	} {
+		run := func(data string) Produced {
+			return ModelHooks(context.Background(), UnitInput{ID: acmeRepo, Kind: "repository", Files: []FileInput{{
+				Path: tc.path, Client: tc.client, Scope: tc.scope, Format: "markdown", Data: []byte(data),
+			}}})
+		}
+		var want []Unparsed
+		nodes := 0
+		if tc.defines {
+			want, nodes = []Unparsed{{Unit: acmeRepo, Path: tc.path, Kinds: []string{KindHook}}}, 1
+		}
+		for _, data := range []string{unterminated, rejected} {
+			p := run(data)
+			if diff := cmp.Diff(want, p.Unparsed); diff != "" || len(p.Nodes) != 0 || (len(p.Diagnostics) > 0) != tc.defines {
+				t.Errorf("%s %q: nodes %d, diagnostics %d, unparsed (-want +got):\n%s", tc.path, data, len(p.Nodes), len(p.Diagnostics), diff)
+			}
+		}
+		if p := run(hooks); len(p.Nodes) != nodes || len(p.Unparsed) != 0 {
+			t.Errorf("%s: nodes %d, unparsed %v; want %d nodes", tc.path, len(p.Nodes), p.Unparsed, nodes)
+		}
+	}
+}
+
 // TestHookBooleanEventFailsClosed: a boolean where a hook event's list
 // belongs is a malformed file, not "no hooks", for every client; only Codex
 // requirements' allow_managed_hooks_only is a boolean setting.

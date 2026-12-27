@@ -431,7 +431,7 @@ func TestMCPNativeRefusedServers(t *testing.T) {
 }
 
 // TestMCPNativeExceptionPermit: an exception that permits an MCP call, or whose matcher
-// cannot be read, keeps every MCP decision in the hook.
+// cannot be read, may permit an unlisted server: no allowlist is written.
 func TestMCPNativeExceptionPermit(t *testing.T) {
 	for _, when := range []string{`{"kind":["mcp_call"]}`, `{`} {
 		c, o := claudeFixture(t, "strict")
@@ -443,7 +443,7 @@ func TestMCPNativeExceptionPermit(t *testing.T) {
 		if hasClaude(p, "allowedMcpServers") {
 			t.Error("allowlist ignores an exception", when)
 		}
-		if !slices.Contains(p.Notes, policy.CompileNote{RuleID: "user/except", Client: claudeClient, Note: "MCP exceptions may permit calls; native MCP settings omitted"}) {
+		if !slices.Contains(p.Notes, policy.CompileNote{RuleID: "user/except", Client: claudeClient, Note: "MCP exceptions may permit calls; native MCP allowlist omitted"}) {
 			t.Error("missing compile note", when, p.Notes)
 		}
 	}

@@ -16,10 +16,10 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
-// tunedRules are the rules that only baseline has, in file order: the limit of the classified
-// tools, then the auto rules.
+// tunedRules are the rules that only baseline has, in file order: the block on a temporary
+// directory itself, the limit of the classified tools, then the auto rules.
 func tunedRules() []string {
-	return []string{"routine-tools-outside-repository", "temp-files", "harness-tools-claude-code", "harness-tools-codex"}
+	return []string{"no-destructive-temp-directory", "routine-tools-outside-repository", "temp-files", "harness-tools-claude-code", "harness-tools-codex"}
 }
 
 // tunedClassify are the classify entries that only baseline has: routine commands without a
@@ -43,13 +43,14 @@ func tunedClassify() []policy.ClassifyEntry {
 	}
 }
 
-// untuned is baseline without its tuning for routine work: the scope temp_items with its use
-// in no-destructive-outside-workspace, the entries of tunedClassify and the rules of
-// tunedRules. It fails when a part is absent or different, so nothing else can hide behind it.
+// untuned is baseline without its tuning for routine work: the scope temp in
+// no-destructive-outside-workspace, the entries of tunedClassify and the rules of tunedRules.
+// It fails when a part is absent or different, so nothing else can hide behind it, and when
+// baseline defines a scope: baseline in two layers would then be refused.
 func untuned(t *testing.T, doc policy.Document) *policy.Document {
 	t.Helper()
-	if diff := cmp.Diff(map[string][]string{"temp_items": {"${temp}/*/**"}}, doc.Scopes); diff != "" {
-		t.Fatalf("baseline scopes (-want +got):\n%s", diff)
+	if len(doc.Scopes) != 0 {
+		t.Fatalf("baseline defines the scopes %v, want none", doc.Scopes)
 	}
 	if diff := cmp.Diff(tunedClassify(), doc.Classify); diff != "" {
 		t.Fatalf("baseline classify (-want +got):\n%s", diff)
@@ -63,8 +64,8 @@ func untuned(t *testing.T, doc policy.Document) *policy.Document {
 			t.Fatalf("baseline rule %d is %s, want %s", n+i, doc.Rules[n+i].ID, id)
 		}
 	}
-	doc.Scopes, doc.Classify, doc.Rules = nil, nil, slices.Clone(doc.Rules[:n])
-	if diff := cmp.Diff(policy.OneOrMore{"workspace", "temp_items"}, doc.Rules[0].When.PathNotIn); diff != "" {
+	doc.Classify, doc.Rules = nil, slices.Clone(doc.Rules[:n])
+	if diff := cmp.Diff(policy.OneOrMore{"workspace", "temp"}, doc.Rules[0].When.PathNotIn); diff != "" {
 		t.Fatalf("%s path_not_in (-want +got):\n%s", doc.Rules[0].ID, diff)
 	}
 	doc.Rules[0].When.PathNotIn = policy.OneOrMore{"workspace"}
@@ -87,6 +88,7 @@ func TestBaselineRoutineWork(t *testing.T) {
 		auto, ask, blocked = policy.DecisionAuto, policy.DecisionAsk, policy.DecisionBlocked
 
 		local, outside  = "default/shell.local", "user/no-destructive-outside-workspace"
+		tempDir         = "user/no-destructive-temp-directory"
 		unknown         = "default/shell.unknown"
 		tools           = "user/routine-tools-outside-repository"
 		temp, elsewhere = "user/temp-files", "default/file_write.elsewhere"
@@ -107,7 +109,12 @@ func TestBaselineRoutineWork(t *testing.T) {
 		// and a path that cannot be resolved stay blocked.
 		{action: shell("rm -rf /tmp/build-1"), want: auto, rule: local},
 		{action: shell("rm -rf /tmp/build-1/out dist"), want: auto, rule: local},
-		{action: shell("rm -rf /tmp"), want: blocked, rule: outside},
+		{action: shell("rm -rf /tmp"), want: blocked, rule: tempDir},
+		{action: shell("rm -rf /tmp/"), want: blocked, rule: tempDir},
+		{action: shell("rm -rf /tmp/build-1 /tmp"), want: blocked, rule: tempDir},
+		{action: shell("rm -rf /tmp/build-1/.."), want: blocked, rule: tempDir},
+		{action: shell("cd /tmp && rm -rf ."), want: blocked, rule: tempDir},
+		{action: shell("rm -rf /var/tmp"), want: blocked, rule: tempDir},
 		{action: shell("rm -rf /tmp/*"), want: blocked, rule: outside},
 		{action: shell("rm -rf /tmp/../etc"), want: blocked, rule: outside},
 		{action: shell("rm -rf /tmp/build-1 ~/old-project"), want: blocked, rule: outside},
@@ -160,6 +167,8 @@ func TestBaselineRoutineWork(t *testing.T) {
 		{action: shell("while :; do break; done"), want: auto, rule: "default/shell.read"},
 		{action: shell(`: "${DIR:=value}"`), want: ask, rule: unknown},
 		{action: shell("shift"), want: ask, rule: unknown},
+		{action: shell("read DIR"), want: ask, rule: unknown},
+		{action: shell("unset DIR"), want: ask, rule: unknown},
 
 		// File tools in the temporary directory.
 		{action: policy.TestAction{Write: "/tmp/notes.md"}, want: auto, rule: temp},
@@ -225,6 +234,24 @@ func TestBaselineBelowAnotherPolicy(t *testing.T) {
 				if r.Failure != nil {
 					t.Error(r.Failure.String())
 				}
+			}
+		})
+	}
+}
+
+// TestBaselineInTwoLayers: baseline is valid, with all of its embedded tests passing, as the user
+// policy below an organisation, a system or a trusted repository policy that is baseline too, as
+// guard init --scope project makes it. A name that both layers define would be refused.
+func TestBaselineInTwoLayers(t *testing.T) {
+	doc, raw := parseEmbedded(t, "baseline.yaml")
+	for _, layer := range []policy.Layer{policy.LayerOrg, policy.LayerSystem, policy.LayerRepo} {
+		t.Run(string(layer), func(t *testing.T) {
+			res := policy.Validate([]policy.Input{
+				{Data: raw, File: "upper.yaml", Layer: layer},
+				{Data: raw, File: "baseline.yaml", Layer: policy.LayerUser},
+			}, policy.CheckOptions{Builtin: loadBuiltin(t), Merge: policy.MergeOptions{RepoTrusted: true}})
+			if !res.Valid || res.TestsPassed != 2*len(doc.Tests) {
+				t.Errorf("valid %v, %d of %d tests passed: %v", res.Valid, res.TestsPassed, 2*len(doc.Tests), res.Diagnostics)
 			}
 		})
 	}

@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/model"
@@ -119,7 +121,8 @@ type Origin struct {
 	// secrets are replaced and is never stored.
 	Line string
 	// Home is the home directory when the file is ~/.claude.json, whose
-	// project keys are absolute paths; otherwise "".
+	// project keys are absolute paths; otherwise "". Without it such a key
+	// stays absolute in the anchor and in location.key.
 	Home string
 	// Source is the content of the file. It is read only to turn the byte
 	// span of Loc into the end line and column, and is never stored or
@@ -245,7 +248,7 @@ func draft(r *rules.Rule, raw Raw) (Finding, identity, error) {
 	}
 	f := Finding{
 		RuleID: r.ID, RuleVersion: r.Version, Severity: r.Severity.Default, Confidence: r.Confidence,
-		Title: r.Title, Message: cut(redactMessage(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
+		Title: r.Title, Message: cutMessage(redactMessage(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
 		Unit: n.Unit, Client: n.Client, Location: loc, Scope: string(n.Scope),
 		Evidence: ev, Remediation: r.Remediation, References: []string{}, RelatedLocations: related,
 	}
@@ -281,6 +284,11 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	path, err := locationPath(raw.Hit.Node.File, raw.Hit.Node.Scope)
 	if err != nil {
 		return Location{}, "", err
+	}
+	if len(raw.Origin.Base) == 0 && raw.Origin.KeyFormat != KeyLine && strings.HasPrefix(sourceString(raw.Hit.Node.Root(), "key"), "/") {
+		// The node states its place in the file and the origin does not: the
+		// key would be relative to the node.
+		return Location{}, "", fmt.Errorf("%w: no base", ErrLocation)
 	}
 	segs, span := slices.Clone(raw.Origin.Base), raw.Origin.Loc
 	switch mode {
@@ -340,7 +348,7 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	}
 	anchor, err := keyAnchor(segs, raw.Origin.Home)
 	for _, s := range fileSegments(raw.Hit.Node, segs) {
-		loc.Key += "/" + escape(s.Name)
+		loc.Key += "/" + escape(belowHome(s.Name, raw.Origin.Home))
 	}
 	if loc.Key != "" {
 		loc.KeyFormat = KeyJSONPointer
@@ -693,10 +701,36 @@ func cut(s string, limit int) string {
 	return s
 }
 
+// markerPatterns match a redaction marker: a token that secrets.Redact writes,
+// in the log or the display form, and the probe form <secret:pattern>.
+var markerPatterns = sync.OnceValues(func() (token, probe *regexp.Regexp) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.MustCompile(`\[REDACTED:[A-Za-z0-9_.:-]{1,80}(?: (?:[^\s\]]{1,4}… )?len=[0-9]+ sha256:[0-9a-f]{8})?\]`),
+		regexp.MustCompile(`<secret:[A-Za-z0-9_.:-]{1,80}>`)
+})
+
+// cutMessage is cut for a message and the values in it: a cut that would go
+// through a redaction marker is made before the marker (guard-classification
+// §8.4). Evidence fields use cut, as rules.Plan.Fields does.
+func cutMessage(s string, limit int) string {
+	short := cut(s, limit)
+	if len(short) == len(s) {
+		return s
+	}
+	token, probe := markerPatterns()
+	for _, re := range []*regexp.Regexp{token, probe} {
+		for _, m := range re.FindAllStringIndex(s, -1) {
+			if m[0] < len(short) && len(short) < m[1] {
+				return s[:m[0]]
+			}
+		}
+	}
+	return short
+}
+
 // expand replaces every {{field}} and {{field.member}} of a template by the
-// evidence field, cut to limit characters. A secret summary is refused when
-// secretOK is false: a discriminator never holds secret material.
-func expand(tmpl string, ev map[string]any, limit int, secretOK bool) (string, error) {
+// evidence field, cut to limit characters. The template is a message or a
+// discriminator, which text renders differently.
+func expand(tmpl string, ev map[string]any, limit int, message bool) (string, error) {
 	var b strings.Builder
 	for {
 		i := strings.Index(tmpl, "{{")
@@ -712,21 +746,26 @@ func expand(tmpl string, ev map[string]any, limit int, secretOK bool) (string, e
 		if !ok {
 			return "", fmt.Errorf("%w: unknown field", ErrTemplate)
 		}
-		s, err := text(v, member, secretOK)
+		s, err := text(v, member, message)
 		if err != nil {
 			return "", err
 		}
-		b.WriteString(tmpl[:i] + cut(s, limit))
+		b.WriteString(tmpl[:i] + cutMessage(s, limit))
 		tmpl = tmpl[i+j+2:]
 	}
 	return b.String() + tmpl, nil
 }
 
-// text renders an evidence field, or one member of it, for a template.
-func text(v any, member string, secretOK bool) (string, error) {
+// text renders an evidence field, or one member of it, for a template: a
+// string as it is, any other value as JSON. A secret summary is refused unless
+// the template is a message: a discriminator never holds secret material. The
+// JSON of a message has no HTML escapes, so that redactMessage recognises the
+// probe form <secret:pattern> in a list; that of a discriminator has them,
+// because existing fingerprints were computed with them.
+func text(v any, member string, message bool) (string, error) {
 	if s, ok := v.(secrets.Summary); ok {
 		fields := map[string]string{"pattern": s.Pattern, "prefix4": s.Prefix4, "length": strconv.Itoa(s.Length), "sha256_8": s.SHA256Prefix}
-		if out, ok := fields[member]; ok && secretOK {
+		if out, ok := fields[member]; ok && message {
 			return out, nil
 		}
 		return "", fmt.Errorf("%w: secret summary", ErrTemplate)
@@ -741,22 +780,24 @@ func text(v any, member string, secretOK bool) (string, error) {
 	if s, ok := v.(string); ok {
 		return s, nil
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(!message)
+	if err := enc.Encode(v); err != nil {
 		return "", fmt.Errorf("%w: field does not render", ErrTemplate)
 	}
-	return string(b), nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // detectorLocation returns the location of a detector hit and the anchor of
-// its fingerprint. home is anchored as ~ in a project key of ~/.claude.json,
-// as in locate, so that the fingerprint does not depend on the machine.
+// its fingerprint. home is written as ~ in a project key of ~/.claude.json,
+// as in locate, so that neither depends on the machine.
 func detectorLocation(at rules.Location, home string) (Location, string, error) {
 	path, err := locationPath(at.Path, model.ScopeUser)
 	if err != nil {
 		return Location{}, "", err
 	}
-	loc := Location{Path: path, StartLine: at.Line, Key: at.Pointer}
+	loc := Location{Path: path, StartLine: at.Line}
 	if at.Pointer == "" {
 		return loc, anchorFile, nil
 	}
@@ -766,7 +807,9 @@ func detectorLocation(at rules.Location, home string) (Location, string, error) 
 	loc.KeyFormat = KeyJSONPointer
 	var segs []Segment
 	for _, tok := range strings.Split(at.Pointer[1:], "/") {
-		segs = append(segs, Segment{Name: strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")})
+		name := strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		segs = append(segs, Segment{Name: name})
+		loc.Key += "/" + escape(belowHome(name, home))
 	}
 	anchor, err := keyAnchor(segs, home)
 	return loc, anchor, err

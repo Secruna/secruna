@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,24 +31,34 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 	if len(c.Defaults) == 0 || len(c.UnattendedDefaults) == 0 || len(c.MCP) == 0 {
 		return nil, nil, nil, fmt.Errorf("%w: absent MCP policy", ErrInput)
 	}
-	// Native MCP settings cannot represent rule precedence or conditional
-	// permits. Preserve those decisions in the hook instead of over-blocking.
+	if c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && o.Scope != "project" {
+		allowed = []claudeNativeServer{}
+	}
+	// Native MCP settings cannot represent rule precedence or conditional permits. A
+	// blocked registry entry is an implicit final rule (A.4.4): only another final rule can
+	// shadow it, and then every decision stays in the hook. Any other permit can still lift
+	// mcp.unlisted, which is a default, so it only rules out the allowlist.
 	for _, layer := range c.Layers {
 		for _, r := range layer.Rules {
-			if mcpMayPermit(r) {
+			if r.Final && mcpMayPermit(r) {
 				p.note(r.ID, "MCP rules may permit calls; native MCP settings omitted")
 				return nil, nil, nil, nil
 			}
 		}
 	}
-	for _, x := range c.Exceptions {
-		if mcpMayPermit(x.CompiledRule) {
-			p.note(x.ID, "MCP exceptions may permit calls; native MCP settings omitted")
-			return nil, nil, nil, nil
+	for _, layer := range c.Layers {
+		for _, r := range layer.Rules {
+			if allowed != nil && mcpMayPermit(r) {
+				p.note(r.ID, "MCP rules may permit calls; native MCP allowlist omitted")
+				allowed = nil
+			}
 		}
 	}
-	if c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] == policy.DecisionBlocked && o.Scope != "project" {
-		allowed = []claudeNativeServer{}
+	for _, x := range c.Exceptions {
+		if allowed != nil && mcpMayPermit(x.CompiledRule) {
+			p.note(x.ID, "MCP exceptions may permit calls; native MCP allowlist omitted")
+			allowed = nil
+		}
 	}
 	// The last entry of MCP and of both default lists is the fold over every layer
 	// (policy.Compiled), not one layer. The registry has no unattended values.
@@ -91,11 +102,9 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 			}
 			matched[name] = true
 			fullBlock := reg.Values["default"].Then.Decision == policy.DecisionBlocked
-			weakerTool := false
 			for key, v := range reg.Values {
 				if strings.HasPrefix(key, "tools.") && v.Then.Decision != policy.DecisionBlocked {
 					fullBlock = false
-					weakerTool = true
 				}
 			}
 			switch {
@@ -114,9 +123,10 @@ func mcpNative(p *ClaudePlan, c *policy.Compiled, o ClaudeOptions) (allowed, den
 				if !ok || reg.Values[key].Then.Decision != policy.DecisionBlocked {
 					continue
 				}
-				// Exact tools beat globs in the policy registry. A weaker exact entry (or
-				// overlapping weaker glob) prevents translating a wildcard deny safely.
-				if !mcpToolLiteral(s.Name, false) || !mcpToolLiteral(glob, true) || strings.Contains(glob, "*") && weakerTool {
+				// Exact tools beat globs in the policy registry, so a weaker exact entry that
+				// the wildcard matches prevents translating it safely. Among matching globs
+				// the strictest wins, so a weaker glob does not.
+				if !mcpToolLiteral(s.Name, false) || !mcpToolLiteral(glob, true) || weakerExactTool(reg, glob) {
 					p.note("registry."+name, "tool has no unconditional native deny form")
 					continue
 				}
@@ -149,6 +159,23 @@ func mayPermitServer(reg policy.CompiledServer) bool {
 	return false
 }
 
+// weakerExactTool reports whether the wildcard glob matches a tool that reg names exactly
+// with a decision weaker than blocked. glob has passed mcpToolLiteral; letter case is
+// ignored, because the comparison of the client is not known.
+func weakerExactTool(reg policy.CompiledServer, glob string) bool {
+	if !strings.Contains(glob, "*") {
+		return false
+	}
+	re, err := regexp.Compile(`(?is)^` + strings.ReplaceAll(regexp.QuoteMeta(glob), `\*`, `.*`) + `$`)
+	for key, v := range reg.Values {
+		tool, ok := strings.CutPrefix(key, "tools.")
+		if ok && v.Then.Decision != policy.DecisionBlocked && !strings.ContainsAny(tool, `*?[]{}\`) && (err != nil || re.MatchString(tool)) {
+			return true
+		}
+	}
+	return false
+}
+
 func appendNative(dst []claudeNativeServer, e claudeNativeServer) []claudeNativeServer {
 	for _, v := range dst {
 		if v.URL == e.URL && slices.Equal(v.Command, e.Command) {
@@ -175,8 +202,10 @@ func mcpToolLiteral(s string, wildcard bool) bool {
 // expansion characters. Package mcpdiscover validates its roots with it.
 func AbsoluteRoot(goos, p string) bool { return absoluteClaude(goos, p) }
 
+// mcpMayPermit reports whether r can give an MCP call a decision weaker than blocked. Only
+// observe takes no part; an unset mode enforces (EffMode, A.5.3).
 func mcpMayPermit(r policy.CompiledRule) bool {
-	if r.Mode != policy.ModeEnforce || r.Then.Decision == policy.DecisionBlocked {
+	if r.Mode == policy.ModeObserve || r.Then.Decision == policy.DecisionBlocked {
 		return false
 	}
 	var w policy.When

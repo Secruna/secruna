@@ -42,14 +42,14 @@ type Output struct {
 	Findings []schema.Finding // optional: the findings of the result, read only to name the rule of a late redaction
 }
 
-// SafeWriter is the last line of defence of scan-engine §5.4 step 5, meant
-// to be the only writer of scan output. That is not yet so: WriteJSON in
-// json.go writes the JSON result without this wrapper (recorded debt). The
-// structure rule SEC-19 of tools/repo-checks lets only tests call it. The rule
-// reads the syntax only: in this package and in internal/scan/sarif it refuses
-// the standard streams, the file functions of os, fmt.Print*, and fmt, io and
-// encoding/json writes to anything but a local buffer, but not a method Write
-// on a writer that a renderer is handed. Before the bytes are written they are
+// SafeWriter is the last line of defence of scan-engine §5.4 step 5 and the
+// only code of this package and of internal/scan/sarif that writes to a
+// stream or a file; WriteJSON writes through it. The structure rule SEC-19 of
+// tools/repo-checks checks that. It reads the syntax only: it refuses the
+// standard streams, the file functions of os, fmt.Print*, the types of writers
+// that a renderer could be handed, and fmt, io and encoding/json writes to
+// anything but a local buffer; a writer that a function of another package
+// returns is not seen. Before the bytes are written they are
 // scanned with secrets.Detect; each hit is replaced by <redacted:pattern> and
 // reported as a diagnostic secret_redacted_late that names the output format,
 // the pattern and, where a finding holds the text, its rule. The diagnostics
@@ -220,7 +220,9 @@ type lateMatch struct {
 }
 
 // lateMatches returns the spans of data that look like a secret, in order
-// and without overlap.
+// and without overlap. secrets.Detect has no error result: when its pattern
+// table is broken it reports the whole text as one span of the pattern
+// secrets.InvalidTable, so nothing unscanned is written.
 // In a JSON document a span never leaves the string token it is found in,
 // and a string value is scanned with the member name that holds it as key
 // name (for an element of an array, the member name that holds the array),

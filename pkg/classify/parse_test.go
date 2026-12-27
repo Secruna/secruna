@@ -617,44 +617,41 @@ func TestParseDynamicProgram(t *testing.T) {
 	}
 }
 
-// TestParsePOSIXFallback: input the Bash dialect rejects is parsed as POSIX;
-// when both fail, the Bash error is returned with no segment.
-func TestParsePOSIXFallback(t *testing.T) {
+// TestParseBashOnly: input the Bash dialect rejects is a syntax error with no
+// segment, also when the POSIX dialect accepts it. Bash runs the lines before
+// a syntax error, and the POSIX tree of those lines can hide a command: in the
+// first case Bash ends $'\” at the third quote and runs rm, POSIX reads rm as
+// quoted text.
+func TestParseBashOnly(t *testing.T) {
 	t.Parallel()
 
-	// "function x" without a body is a Bash syntax error; in POSIX,
-	// "function" is an ordinary command word.
-	const in = "function x; echo done"
-	if _, err := parseShell(in, syntax.LangBash); err == nil {
-		t.Fatalf("Bash parses %q; the case does not reach the fallback", in)
-	}
-	p, err := Parse(in)
+	tb, err := Builtin()
 	if err != nil {
-		t.Fatalf("Parse: unexpected error %v", err)
+		t.Fatal(err)
 	}
-	want := []seg{{"function", a("x"), 0}, {"echo", a("done"), 0}}
-	if got := compact(p); !reflect.DeepEqual(got, want) {
-		t.Errorf("segments\n got: %#v\nwant: %#v", got, want)
-	}
-
-	var langs []syntax.LangVariant
-	bashErr := &SyntaxError{Line: 1, Col: 2}
-	failing := func(_ string, lang syntax.LangVariant) (*syntax.File, error) {
-		langs = append(langs, lang)
-		if lang == syntax.LangBash {
-			return nil, bashErr
+	for _, in := range []string{
+		"echo $'\\'' ; rm -rf /tmp/x #'\nfunction x;",
+		"a[ # ]=1; rm -rf /tmp/x\nfunction x;",
+		"function x; echo done",
+		"[[ a",
+		"[[ a && rm -rf /tmp/x",
+	} {
+		if _, err := parseShell(in, syntax.LangPOSIX); err != nil {
+			t.Errorf("POSIX rejects %q (%v); the case does not tell the dialects apart", in, err)
 		}
-		return nil, &SyntaxError{Line: 9, Col: 9}
-	}
-	p, _, err = parseTreeWith("a b", false, failing)
-	if !errors.Is(err, bashErr) { // pointer identity: the POSIX error is another value
-		t.Errorf("error = %v, want the Bash error %v", err, bashErr)
-	}
-	if p.Segments != nil {
-		t.Errorf("segments returned with the error: %#v", p.Segments)
-	}
-	if want := []syntax.LangVariant{syntax.LangBash, syntax.LangPOSIX}; !reflect.DeepEqual(langs, want) {
-		t.Errorf("dialects tried = %v, want %v", langs, want)
+		_, bashErr := parseShell(in, syntax.LangBash)
+		p, err := Parse(in)
+		var se *SyntaxError
+		if !errors.As(err, &se) || !reflect.DeepEqual(err, bashErr) {
+			t.Errorf("Parse(%q): error = %v, want the Bash error %v", in, err, bashErr)
+		}
+		if p.Segments != nil {
+			t.Errorf("Parse(%q): segments returned: %#v", in, compact(p))
+		}
+		c := Classify(in, Scope{}, tb)
+		if c.Class != ClassUnknown || c.ParseError != "syntax" || !reflect.DeepEqual(c.Tags, []string{TagIndirection}) {
+			t.Errorf("Classify(%q) = %v %v, parse error %q; want unknown, indirection, syntax", in, c.Class, c.Tags, c.ParseError)
+		}
 	}
 }
 
@@ -687,6 +684,48 @@ func TestParseDocumentedLimits(t *testing.T) {
 	}
 }
 
+// TestWordLimit: the 4,096 words of §6.9 bound matching, not parsing. Parse
+// returns every word of a longer command; Classify does not match it and
+// reports the limit, never a class below unknown.
+func TestWordLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		words      int
+		parseError string
+	}{
+		{4096, ""},
+		{4097, "limit:" + LimitWords},
+	} {
+		cmd := "echo" + strings.Repeat(" a", tc.words-1)
+		p, err := Parse(cmd)
+		if err != nil || len(p.Segments) != 1 || len(p.Segments[0].Args) != tc.words-1 {
+			t.Errorf("Parse(%d words): %d segments, error %v; want one complete segment", tc.words, len(p.Segments), err)
+		}
+		c := Classify(cmd, Scope{}, nil)
+		if c.ParseError != tc.parseError || c.Class != ClassUnknown && tc.parseError != "" {
+			t.Errorf("Classify(%d words): class %s, parse error %q; want parse error %q", tc.words, c.Class, c.ParseError, tc.parseError)
+		}
+	}
+}
+
+// TestClassifyFunctionBody: the body of a function counts as if it ran
+// (§6.2), whatever its name and whether or not it is called.
+func TestClassifyFunctionBody(t *testing.T) {
+	t.Parallel()
+
+	for _, cmd := range []string{
+		`f() { git push; }`,
+		`f() { git push; }; f`,
+		`ls() { git push; }; ls`,
+		`function f { git push; }; f`,
+	} {
+		if c := Classify(cmd, Scope{}, nil); c.Class != ClassPublish || c.ParseError != "" {
+			t.Errorf("%s: class %s, parse error %q; want publish", cmd, c.Class, c.ParseError)
+		}
+	}
+}
+
 // TestParsePanicContainment: a panic in the parser or in the tree walk ends
 // in a *ParserError with no segment and no tree, and the panic value is not
 // echoed.
@@ -695,13 +734,7 @@ func TestParsePanicContainment(t *testing.T) {
 
 	const secret = "untrusted input must never be echoed"
 	tests := map[string]func(string, syntax.LangVariant) (*syntax.File, error){
-		"bash": func(string, syntax.LangVariant) (*syntax.File, error) { panic(secret) },
-		"posix": func(_ string, lang syntax.LangVariant) (*syntax.File, error) {
-			if lang == syntax.LangBash {
-				return nil, &SyntaxError{}
-			}
-			panic(secret)
-		},
+		"parse": func(string, syntax.LangVariant) (*syntax.File, error) { panic(secret) },
 		"walk": func(string, syntax.LangVariant) (*syntax.File, error) {
 			return &syntax.File{Stmts: []*syntax.Stmt{nil}}, nil // invalid tree
 		},
@@ -788,8 +821,8 @@ func FuzzParse(f *testing.F) {
 
 // TestPipeAtEndNeverParses is the property behind the shortcut of parseTree:
 // a command that pipeAtEnd accepts parses in neither dialect, so
-// skipping the POSIX parse (Parse) or both parses (Classify) changes no
-// result. The commands are random sequences of shell tokens, with every
+// skipping the parse (Classify) or the POSIX parse (ClassifyCommand) changes
+// no result. The commands are random sequences of shell tokens, with every
 // construct that could leave a final | or && open, ending in such an
 // operator.
 func TestPipeAtEndNeverParses(t *testing.T) {

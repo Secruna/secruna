@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/sarif"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -173,21 +174,62 @@ func lateReported(diags []schema.Diagnostic, format, rule string) bool {
 	return found
 }
 
-// TestLateRedactionRenderedCleanUnchanged checks clean input for the
-// normalised views: the Markdown and table renderings of the samples, which
-// hold no secret, pass the strict late writer unchanged byte for byte.
+// TestLateRedactionRenderedCleanUnchanged checks clean input with the real
+// renderers and the labels they print: the renderings of the samples, and of
+// one result that every renderer accepts, hold no secret and pass the strict
+// late writer unchanged byte for byte. As a control, each of them with a
+// secret appended is refused, so a writer that checks nothing does not pass.
 func TestLateRedactionRenderedCleanUnchanged(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range []string{sampleMarkdownResult, sampleTableResult, hostileResult} {
-		for name, out := range renderedOutputs(t, loadResult(t, path)) {
-			var stdout bytes.Buffer
+	r := rand.New(rand.NewPCG(61, 12)) //nolint:gosec // G404: deterministic test input, not a secret
+	secret, _ := synthetic(r, "github_token")
 
-			diags, err := (SafeWriter{Stdout: &stdout, StrictLate: true}).ToStdout(t.Context(), out)
-			if err != nil || len(diags) != 0 || !bytes.Equal(stdout.Bytes(), out.Data) {
-				t.Errorf("%s, %s: error %v, %d diagnostics, unchanged %t; want none, 0, true",
-					path, name, err, len(diags), bytes.Equal(stdout.Bytes(), out.Data))
-			}
+	full, selected := ciFixture(t)
+	outs := map[string]Output{}
+
+	for i := range full.Findings {
+		full.Findings[i].Target = skeletonInput().Findings[0].Target // RenderJSON checks the schema
+	}
+
+	for source, res := range map[string]schema.Result{
+		"markdown sample": loadResult(t, sampleMarkdownResult), "table sample": loadResult(t, sampleTableResult),
+		"hostile names": loadResult(t, hostileResult), "full": full,
+	} {
+		for name, out := range renderedOutputs(t, res) {
+			outs[source+", "+name] = out
+		}
+	}
+
+	for format, render := range map[string]func() ([]byte, error){
+		"json":        func() ([]byte, error) { return RenderJSON(full) },
+		"sarif":       func() ([]byte, error) { return sarif.Render(&full, sarif.Options{}) },
+		"html":        func() ([]byte, error) { return RenderHTML(full) },
+		"junit":       func() ([]byte, error) { return RenderJUnit(full, selected) },
+		"codequality": func() ([]byte, error) { return RenderCodeQuality(full) },
+	} {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+
+		outs["full, "+format] = Output{Format: format, Data: data}
+	}
+
+	for name, out := range outs {
+		var stdout bytes.Buffer
+
+		w := SafeWriter{Stdout: &stdout, StrictLate: true}
+
+		diags, err := w.ToStdout(t.Context(), out)
+		if err != nil || len(diags) != 0 || len(out.Data) == 0 || !bytes.Equal(stdout.Bytes(), out.Data) {
+			t.Errorf("%s: error %v, %d diagnostics, %d bytes, unchanged %t; want none, 0, some, true",
+				name, err, len(diags), len(out.Data), bytes.Equal(stdout.Bytes(), out.Data))
+		}
+
+		out.Data = append(bytes.Clone(out.Data), "\n"+secret+"\n"...)
+		if _, err := w.ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) {
+			t.Errorf("%s with a secret appended: error %v, want ErrLateRedaction", name, err)
 		}
 	}
 }

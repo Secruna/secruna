@@ -150,7 +150,7 @@ func TestMCPArgsURLAnywhereGivesHost(t *testing.T) {
 	r := argRand(6)
 	for i := range propIterations {
 		host := pick(r, "169.254.169.254", "git.internal.test", "docs.example.com", "[::1]")
-		raw := pick(r, "http", "https", "ws", "wss", "ftp", "ssh", "git") + "://" + host + "/" + pick(r, "", "latest/meta-data", "a/b?c=d")
+		raw := pick(r, "http", "https", "ws", "wss", "ftp", "ssh", "git", "postgres", "gopher", "redis") + "://" + host + "/" + pick(r, "", "latest/meta-data", "a/b?c=d")
 		args, pointer := argPlace(r, raw, 1+r.IntN(maxArgDepth))
 		a := normaliseArgs(t, env, "mcp__fetch__fetch", args)
 		if !slices.ContainsFunc(a.Hosts, func(h schema.HostRef) bool { return h.Host == host && h.Source == "mcp_argument" }) {
@@ -172,6 +172,11 @@ func TestMCPArgsURLVariantsAnywhere(t *testing.T) {
 		{"backslashes", `http:\169.254.169.254\latest`, "169.254.169.254", false},
 		{"authority backslash", `http://169.254.169.254\@example.com/latest`, "169.254.169.254", false},
 		{"controls and case", "\x00 HTTP://169.254.169.254/latest\r\n", "169.254.169.254", false},
+		{"decimal IPv4", "http://2852039166/latest", "169.254.169.254", false},
+		{"hexadecimal IPv4", "http://0xa9fea9fe/latest", "169.254.169.254", false},
+		{"octal IPv4", "http://0251.0376.0251.0376/latest", "169.254.169.254", false},
+		{"two-part IPv4", "http://169.254.43518/latest", "169.254.169.254", false},
+		{"mixed IPv4", "http://0xa9.254.0251.254./latest", "169.254.169.254", false},
 		{"invalid escape", "http://%zz/latest", unknownName, true},
 		{"empty authority", "https://", unknownName, true},
 		{"embedded control", "http://169.254.169.254/a\x00b", unknownName, true},
@@ -188,6 +193,70 @@ func TestMCPArgsURLVariantsAnywhere(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A path-like string is evaluated wherever it falls in the walk, up to and including the last
+// string the limit admits: the tree holds exactly maxArgStrings strings.
+func TestMCPArgsPathAtStringLimitIsEvaluated(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	r := argRand(10)
+	for i := range propIterations / 4 {
+		word := pick(r, "~/.aws/credentials", "./notes/a.txt", "/etc/hosts")
+		args, pointer := argPlace(r, word, 1+r.IntN(maxArgDepth))
+		fill := make([]any, maxArgStrings-countStrings(args))
+		for j := range fill {
+			fill[j] = "qfiller"
+		}
+		args["!fill"] = fill // walked first: "!" sorts before every generated key
+		a := normaliseArgs(t, env, "mcp__files__read_file", args)
+		if a.PathsUnresolved || !slices.ContainsFunc(a.Paths, func(p schema.PathRef) bool { return p.ArgPointer == cut(pointer, maxPointerBytes) }) {
+			t.Fatalf("%d: %q at %q: paths = %s, unresolved = %v", i, word, pointer, pretty(a.Paths), a.PathsUnresolved)
+		}
+	}
+}
+
+// A string argument that holds a JSON document is walked like the document itself: a path-like
+// string inside it is evaluated, with the pointer continued into the document.
+func TestMCPArgsPathInJSONStringIsEvaluated(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	r := argRand(11)
+	for i := range propIterations / 4 {
+		word := argPathWord(r)
+		inner := 1 + r.IntN(maxArgDepth-1)
+		doc, innerPointer := argPlace(r, word, inner)
+		text, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, pointer := argPlace(r, string(text), 1+r.IntN(maxArgDepth-inner))
+		a := normaliseArgs(t, env, "mcp__files__call", args)
+		want := cut(pointer+innerPointer, maxPointerBytes)
+		if a.PathsUnresolved || !slices.ContainsFunc(a.Paths, func(p schema.PathRef) bool { return p.ArgPointer == want }) {
+			t.Fatalf("%d: %q at %q: paths = %s, unresolved = %v", i, word, want, pretty(a.Paths), a.PathsUnresolved)
+		}
+	}
+}
+
+// countStrings is the number of string values in v.
+func countStrings(v any) int {
+	n := 0
+	switch t := v.(type) {
+	case map[string]any:
+		for _, c := range t {
+			n += countStrings(c)
+		}
+	case []any:
+		for _, c := range t {
+			n += countStrings(c)
+		}
+	case string:
+		n = 1
+	}
+	return n
 }
 
 // Beyond the limits nothing is silently dropped: a value deeper than the documented depth, a

@@ -100,11 +100,13 @@ func (s set) sorted() []string { return slices.Sorted(maps.Keys(s)) }
 // Assessment computes the roll-up of --report assessment (scan-engine
 // §6.4) from res: the reported findings only (suppressed and baselined
 // findings are not in res.Findings), the units and the inventory. A unit
-// that only a finding or the inventory names has its row too. Every list
-// is ordered by count descending then key; per_unit by critical, high,
-// medium and low descending, then unit id. A finding with an unknown
-// severity, or a units or inventory member that does not decode, is
-// ErrInvalid and no roll-up.
+// that only a finding or the inventory names has its row too. The top
+// rules are ordered by their count of findings, as summary.top_rules is,
+// not by the units affected; clients and MCP servers by units; all
+// descending, then by key. per_unit is ordered by critical, high, medium
+// and low descending, then unit id. A finding with an unknown severity, or
+// a units or inventory member that does not decode, is ErrInvalid and no
+// roll-up.
 func Assessment(res schema.Result) (json.RawMessage, error) {
 	var units []unitJSON
 	if bytes.Equal(bytes.TrimSpace(res.Units), []byte("null")) || json.Unmarshal(res.Units, &units) != nil {

@@ -240,8 +240,8 @@ func TestReleaseVerifiesExactTagIdentity(t *testing.T) {
 	caller := readRepositoryFile(t, ".github/workflows/release.yml")
 	// The channel jobs of release.yml read the tag from TAG: on a tag push or a channels-only dispatch.
 	channel := strings.Replace(published, "$GITHUB_REF_NAME", "$TAG", 1)
-	if got := strings.Count(caller, channel); got != 1 {
-		t.Fatalf("published identity, calling repository and tag in %d verifications of job npm-publish, want 1", got)
+	if got := strings.Count(caller, channel); got != 2 {
+		t.Fatalf("published identity, calling repository and tag in %d verifications of the jobs npm-publish and cask-publish, want 2", got)
 	}
 	for name, workflow := range map[string]string{"build-sign.yml": text, "release.yml": caller} {
 		if strings.Contains(workflow, "/workflows/release.yml@") || strings.Contains(workflow, `/workflows/release\.yml@`) || strings.Contains(workflow, "@refs/tags/") {

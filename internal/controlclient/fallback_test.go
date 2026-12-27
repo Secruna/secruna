@@ -8,15 +8,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy/bundle"
 )
@@ -52,17 +57,93 @@ func (c *stateControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	return reply(404, []byte(`{"code":"not_found"}`))
 }
 
-// injectedPanic is the fault of the test build: an evaluation that panics, recovered as the hook recovers it
-// (guard-runtime §9.2) and reported as an evaluator_panic failure.
-func injectedPanic() (failure string) {
-	defer func() {
-		if recover() != nil {
-			failure = FailureEvaluatorPanic
+// faultHook is a build of the secruna binary with the tag testkeys, the only build that reads SECRUNA_TEST_FAULT,
+// with a state directory of its own: the baseline policy, installed for claude-code in observe mode.
+type faultHook struct {
+	bin, home, repo string
+	calls           int
+}
+
+func newFaultHook(t *testing.T) *faultHook {
+	t.Helper()
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../tools/go"
+	if runtime.GOOS == "windows" { // tools/go is a POSIX shell script
+		bin, goTool = bin+".exe", "go"
+	}
+	build := exec.CommandContext(t.Context(), goTool, "build", "-ldflags=-X main.version=0.0.0-test", "-tags=testkeys", "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	f := &faultHook{bin: bin, home: t.TempDir(), repo: t.TempDir()}
+	baseline, err := os.ReadFile("../../policies/baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = errors.Join(
+		os.Mkdir(filepath.Join(f.repo, ".git"), 0o700),
+		root.Mkdir("state", 0o700),
+		root.WriteFile("policy.yaml", baseline, 0o600),
+		root.WriteFile("state/applied.json", []byte(`{"schema":"secruna.applied/v1","installs":[{"client":"claude-code","mode":"observe","files":[]}]}`), 0o600),
+		root.Close(),
+	); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// evaluate runs the hook once with fault injected into the evaluator ("" for none) and returns the failure kind of
+// the decision it logged: what the hook itself recovered, "" for an evaluation that succeeded.
+func (f *faultHook) evaluate(t *testing.T, fault string) string {
+	t.Helper()
+	f.calls++
+	id := fmt.Sprintf("toolu_%02d", f.calls)
+	payload, err := json.Marshal(map[string]any{
+		"session_id": "acme-session", "cwd": f.repo, "permission_mode": "default", "hook_event_name": "PreToolUse",
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "git status"}, "tool_use_id": id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), f.bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", f.home)
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "SECRUNA_") })
+	cmd.Env = append(cmd.Env, "SECRUNA_HOME="+f.home, "SECRUNA_UNATTENDED=1", "SECRUNA_TEST_FAULT="+fault)
+	cmd.Stdin = bytes.NewReader(payload)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hook with fault %q: %v: %s", fault, err, out)
+	}
+	files, err := filepath.Glob(filepath.Join(f.home, "events", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	var evaluate func()
-	evaluate() // a nil function: the panic a broken evaluator raises
-	return ""
+		for line := range bytes.Lines(raw) {
+			var rec struct {
+				Type    string `json:"type"`
+				Failure struct {
+					Kind string `json:"kind"`
+				} `json:"failure"`
+			}
+			if err := json.Unmarshal(line, &rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Type == "guard.decision" {
+				kinds = append(kinds, rec.Failure.Kind)
+			}
+		}
+	}
+	if len(kinds) != f.calls {
+		t.Fatalf("%d decisions logged after %d calls", len(kinds), f.calls)
+	}
+	return kinds[len(kinds)-1]
 }
 
 // fallbackHome is an enrolled home that held bundle version 11 and accepted version 12 at accepted.
@@ -88,18 +169,23 @@ func (h *syncHome) fallback() FallbackConfig {
 	return FallbackConfig{Home: h.home, Now: cfg.Now, Log: cfg.Log, Compile: cfg.Compile}
 }
 
-// TestFallbackThreeFailures: three consecutive evaluator panics under a bundle received less than 24 hours ago
-// revert the device to the previous verified bundle, log guard.bundle.rejected with runtime_failure, and the next
-// sync reports runtime_failure to Control and does not accept the rejected version again.
+// TestFallbackThreeFailures: three consecutive panics injected into the evaluator of a test build of the hook, under
+// a bundle received less than 24 hours ago revert the device to the previous verified bundle, log
+// guard.bundle.rejected with runtime_failure, and the next sync reports runtime_failure to Control and does not accept
+// the rejected version again. The hook does not call RecordEvaluation yet: the test passes it the kind the hook logged.
 func TestFallbackThreeFailures(t *testing.T) {
 	h, control, held, accepted := fallbackHome(t)
 	hash := h.state().PolicyHash
 	h.logs = nil
 	h.now = accepted.Add(2 * time.Hour)
+	hook := newFaultHook(t)
+	if failure := hook.evaluate(t, ""); failure != "" {
+		t.Fatalf("an evaluation without a fault failed: %q", failure)
+	}
 	for i := 1; i <= 3; i++ {
-		failure := injectedPanic()
+		failure := hook.evaluate(t, FailureEvaluatorPanic)
 		if failure != FailureEvaluatorPanic {
-			t.Fatalf("the injected panic was not recovered as %s: %q", FailureEvaluatorPanic, failure)
+			t.Fatalf("the hook logged the injected panic as %q; want %s", failure, FailureEvaluatorPanic)
 		}
 		reverted, err := RecordEvaluation(t.Context(), h.fallback(), hash, failure)
 		if err != nil {
@@ -332,6 +418,113 @@ func TestFallbackRecoversAtNewerVersion(t *testing.T) {
 	}
 	if sent.Policy.RuntimeFailure != nil || sent.Policy.LastError != nil {
 		t.Fatalf("report after recovery: runtime_failure = %+v, last_error = %v; want neither", sent.Policy.RuntimeFailure, sent.Policy.LastError)
+	}
+}
+
+// TestFallbackSecondFailingVersion: when the version that follows a rejected one fails at runtime too, the device
+// reverts to the same previous verified bundle, and the new version is the rejected one.
+func TestFallbackSecondFailingVersion(t *testing.T) {
+	h, control, held, accepted := fallbackHome(t)
+	if reverted, err := threeFailures(t, h, h.fallback(), accepted); err != nil || !reverted {
+		t.Fatalf("revert of version 12: %v, %v", reverted, err)
+	}
+	b := payloadOf[bundle.Bundle](t, control.bundle)
+	b.BundleVersion = 13
+	control.bundle = sealWith(t, kidPinned, bundle.BundlePayloadType, b)
+	again := accepted.Add(3 * time.Hour)
+	reportAfterSync(t, h, control, again)
+	if !bytes.Equal(h.file(bundleFile), control.bundle) || !bytes.Equal(h.file(previousBundleFile), held) {
+		t.Fatal("version 13 was not accepted with version 11 kept as the previous bundle")
+	}
+	if reverted, err := threeFailures(t, h, h.fallback(), again); err != nil || !reverted {
+		t.Fatalf("revert of version 13: %v, %v", reverted, err)
+	}
+	if !bytes.Equal(h.file(bundleFile), held) {
+		t.Fatal("after version 13 failed the device does not hold version 11")
+	}
+	if refused, err := runtimeRejected(t.Context(), h.home, 13); err != nil || !refused {
+		t.Fatalf("version 13 would be accepted again: refused = %v, err = %v", refused, err)
+	}
+}
+
+// TestFallbackConcurrentFailures: hook processes that fail at the same time lose no count. On a loaded machine a call
+// can wait longer than the lock's budget; it then returns an error and has counted nothing, so it is made again.
+func TestFallbackConcurrentFailures(t *testing.T) {
+	h, _, _, accepted := fallbackHome(t)
+	// Without a previous bundle nothing reverts, so the count shows every failure.
+	if err := os.Remove(filepath.Join(h.home, previousBundleFile)); err != nil {
+		t.Fatal(err)
+	}
+	h.now = accepted.Add(time.Hour)
+	cfg, hash := h.fallback(), h.state().PolicyHash
+	const rounds, parallel = 5, 8
+	for range rounds {
+		start, errs := make(chan struct{}), make(chan error, parallel)
+		for range parallel {
+			go func() {
+				<-start
+				_, err := RecordEvaluation(context.Background(), cfg, hash, FailureEvaluatorPanic)
+				for err != nil && err.Error() == "controlclient: runtime failure lock unavailable" {
+					_, err = RecordEvaluation(context.Background(), cfg, hash, FailureEvaluatorPanic)
+				}
+				errs <- err
+			}()
+		}
+		close(start)
+		for range parallel {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if f, err := readFailures(t.Context(), h.home); err != nil || f.Count != rounds*parallel {
+		t.Fatalf("failure count = %d, %v; want %d", f.Count, err, rounds*parallel)
+	}
+}
+
+// TestFallbackWaitsForSync: while a sync runs, which writes the same bundle files and state/sync.json at its end,
+// the device does not revert. The count is kept, and the next failure after the sync reverts.
+func TestFallbackWaitsForSync(t *testing.T) {
+	h, _, held, accepted := fallbackHome(t)
+	current, before, hash := h.file(bundleFile), h.file("state/sync.json"), h.state().PolicyHash
+	lock, err := fslock.Acquire(t.Context(), filepath.Join(h.home, "state", "sync.lock"), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reverted, err := threeFailures(t, h, h.fallback(), accepted)
+	if err != nil || reverted {
+		t.Errorf("third failure during a sync: reverted = %v, err = %v; want neither", reverted, err)
+	}
+	if !bytes.Equal(h.file(bundleFile), current) || !bytes.Equal(h.file("state/sync.json"), before) || len(h.logs) != 0 {
+		t.Errorf("the fallback changed the state of a running sync; events = %+v", h.logs)
+	}
+	if err = lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if reverted, err = RecordEvaluation(t.Context(), h.fallback(), hash, FailureEvaluatorPanic); err != nil || !reverted {
+		t.Fatalf("failure after the sync: reverted = %v, err = %v; want the revert", reverted, err)
+	}
+	if !bytes.Equal(h.file(bundleFile), held) {
+		t.Fatal("after the sync the device does not hold the previous bundle")
+	}
+}
+
+// TestFallbackNewVersionStartsCount: failures counted before sync accepted a new version do not count against it,
+// also when its effective policy, and so its policy_hash, is the same.
+func TestFallbackNewVersionStartsCount(t *testing.T) {
+	h, _, _, accepted := fallbackHome(t)
+	h.now = accepted.Add(time.Hour)
+	hash := h.state().PolicyHash
+	for range 2 {
+		if _, err := RecordEvaluation(t.Context(), h.fallback(), hash, FailureEvaluatorPanic); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := markReceived(t.Context(), h.home, h.now); err != nil {
+		t.Fatal(err)
+	}
+	if reverted, err := RecordEvaluation(t.Context(), h.fallback(), hash, FailureEvaluatorPanic); err != nil || reverted {
+		t.Fatalf("first failure under the new version: reverted = %v, err = %v", reverted, err)
 	}
 }
 
