@@ -261,7 +261,7 @@ func TestSyncTimerAndProjection(t *testing.T) {
 
 // constructedSecrets passes found through the decision constructor and returns
 // what the record holds.
-func constructedSecrets(t *testing.T, found []schema.Secret) []schema.Secret {
+func constructedSecrets(t *testing.T, found []schema.Secret) []schema.EventSecret {
 	t.Helper()
 	call := event.Call{Client: "claude-code", NativeEvent: "PreToolUse", NativeTool: "Bash", Kind: "shell", SessionModeSource: "default", Summary: "git status", Secrets: found}
 	d := schema.Decision{Decision: "auto", Mode: "enforce", RuleID: "default/shell.read", Reason: "Reads local state only.", PolicyHash: "sha256:" + strings.Repeat("7", 64), SessionMode: "interactive", ActionFingerprint: "sha256:" + strings.Repeat("0", 64)}
@@ -280,14 +280,24 @@ func TestSecretFingerprintIsNotUploaded(t *testing.T) {
 	found := []schema.Secret{{Pattern: "slack_token", Where: "command", Fingerprint: "sha256:" + strings.Repeat("f", 64)}}
 	for _, tc := range []struct {
 		name    string
-		secrets []schema.Secret
+		secrets any
 		ok      bool
 	}{
 		{"constructed", constructedSecrets(t, found), true},
 		{"fingerprint kept", found, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(event.Record{Schema: "secruna.event/v1", Detail: "standard", Secrets: tc.secrets})
+			base, err := json.Marshal(event.Record{Schema: "secruna.event/v1", Detail: "standard"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// event.Record cannot hold a fingerprint: set the member in the JSON object.
+			var fields map[string]any
+			if err = json.Unmarshal(base, &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["secrets"] = tc.secrets
+			raw, err := json.Marshal(fields)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -311,8 +321,6 @@ func TestWireFromInternalRecord(t *testing.T) {
 	rec.Detail = "standard"
 	// Seal refuses export-only identities; populate every device-writable field.
 	rec.DeviceID, rec.UserID = "", ""
-	// No constructor writes the fingerprint of a secret: take the member from one.
-	rec.Secrets = constructedSecrets(t, rec.Secrets)
 	rec.Local.ArgsRedacted = "local-marker"
 	original, err := json.Marshal(rec)
 	if err != nil {
