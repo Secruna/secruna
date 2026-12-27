@@ -52,6 +52,17 @@ stages:
 	}
 }
 
+// Values read from a template file name that file; a later entry of the same
+// name names its own file. Without variable templates the field is absent.
+func TestReachableVariableValueFiles(t *testing.T) {
+	t.Parallel()
+	m := &memFiles{files: map[string]string{"t/vars.yml": "variables:\n  A: x\n  B: y\n"}}
+	p := run("variables:\n- name: FIRST\n  value: z\n- template: t/vars.yml\n- name: B\n  value: z\nsteps:\n- script: x\n", m)
+	diff(t, "env_files", at(first(t, p, model.KindCIJob), "reachable_variables", "env_files"), `{"A":"t/vars.yml","B":"azure-pipelines.yml"}`)
+	p = run("variables:\n  A: x\nsteps:\n- script: x\n", nil)
+	diff(t, "no template", at(first(t, p, model.KindCIJob), "reachable_variables", "env_files"), "<missing>")
+}
+
 // A credential-shaped variable value is redacted in the model.
 func TestReachableVariableValuesAreRedacted(t *testing.T) {
 	t.Parallel()
