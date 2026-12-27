@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,61 @@ func TestDryRunShowMatchesRealSync(t *testing.T) {
 	}
 	if len(want) == 4 && (!bytes.Contains(want[2].Body, []byte(`"reason":"path_recheck"`)) || bytes.Contains(want[2].Body, []byte("acme-tester"))) {
 		t.Error("the compared batch does not show the path re-check")
+	}
+}
+
+// TestDryRunFollowsBundleSchedule (SEC-153): the dry run decides by the rule of a real sync whether
+// the bundle is due. With both documents held, a timer run a minute after the last bundle check
+// asks for the membership only, and the dry run lists just that.
+func TestDryRunFollowsBundleSchedule(t *testing.T) {
+	vs := syncVectors(t)
+	now := at(t, vs["BV-01"].Now)
+	for _, tc := range []struct {
+		name, reason string
+		since        time.Duration
+		want         []string
+	}{
+		{"timer run inside the interval", "timer", time.Minute, []string{"GET /v1/device/membership"}},
+		{"timer run after the interval", "timer", time.Hour, []string{"GET /v1/device/membership", "GET /v1/device/bundle"}},
+		{"manual run inside the interval", "manual", time.Minute, []string{"GET /v1/device/membership", "GET /v1/device/bundle"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUploadHome(t, `{"last_bundle_check_at":"`+now.Add(-tc.since).Format(syncStamp)+`"}`)
+			for name, data := range map[string][]byte{membershipFile: vs["BV-04"].Envelope, bundleFile: vs["BV-01"].Envelope} {
+				if err := os.WriteFile(filepath.Join(h.home, name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.now = now
+			printed, err := DryRun(t.Context(), h.config(tc.reason))
+			if err != nil {
+				t.Fatalf("DryRun: %v", err)
+			}
+			var shown struct {
+				Requests []shownRequest `json:"requests"`
+			}
+			if err := json.Unmarshal(printed, &shown); err != nil {
+				t.Fatal(err)
+			}
+			sent := &recordingTransport{inner: h.control}
+			h.configure = func(c *SyncConfig) { c.Transport = sent }
+			if err := h.run(tc.reason, now); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			lines := func(list []shownRequest) []string {
+				var out []string
+				for _, r := range list {
+					out = append(out, r.Method+" "+r.Path)
+				}
+				return out
+			}
+			if diff := cmp.Diff(tc.want, lines(sent.seen)); diff != "" {
+				t.Errorf("requests of the real sync (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(lines(sent.seen), lines(shown.Requests)); diff != "" {
+				t.Errorf("the dry run differs from the real sync (-sync +dry run):\n%s", diff)
+			}
+		})
 	}
 }
 

@@ -797,7 +797,12 @@ func TestPipelineRecordsHomePathForm(t *testing.T) {
 	}
 	local, _ := recs[0]["local"].(map[string]any)
 	abs, _ := local["paths_abs"].(map[string]any)
-	if want := secrets.Default().RedactLimit(cwd, secrets.FormLog, 4096); abs["cwd"] != want {
+	// The absolute form is the normalised working directory: lower-case on macOS and Windows.
+	normal, info := action.NormalisePath(cwd, action.PathContext{OS: runtime.GOOS, Home: account.HomeDir})
+	if info.Unresolved {
+		t.Fatal("the working directory cannot be normalised")
+	}
+	if want := secrets.Default().RedactLimit(normal, secrets.FormLog, 4096); abs["cwd"] != want {
 		t.Errorf("local.paths_abs.cwd = %v, want %s", abs["cwd"], want)
 	}
 }

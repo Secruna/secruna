@@ -708,6 +708,24 @@ func TestLabelReplacesHostName(t *testing.T) {
 	}
 }
 
+// TestUploadsNameNoGranter (SEC-152): the granted_by of an exception is the operating-system user
+// name. It stays in the exceptions file of the device: the uploads of a sync carry the exception
+// by its id and have no member for the person.
+func TestUploadsNameNoGranter(t *testing.T) {
+	seen := false
+	for _, typ := range []reflect.Type{reflect.TypeFor[UploadEvent](), reflect.TypeFor[DeviceState]()} {
+		for _, name := range jsonNames(typ) {
+			seen = seen || name == "exception_id"
+			if n := strings.ToLower(name); strings.Contains(n, "granted_by") || strings.Contains(n, "user_name") || strings.Contains(n, "username") {
+				t.Errorf("%s has a member %q for the person", typ, name)
+			}
+		}
+	}
+	if !seen {
+		t.Error("the member exception_id was not visited: the check does not reach the lifecycle members")
+	}
+}
+
 // jsonNames returns the JSON member names of a struct type and of its nested structs.
 func jsonNames(t reflect.Type) []string {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {

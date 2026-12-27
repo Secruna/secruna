@@ -468,7 +468,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	// back to the last good policy there (guard-runtime §2.3 steps 3 and 5).
 	// The repository layer takes part only while its content hash is trusted (§12.1, PR-31).
 	trust := state.TrustStore{Home: inv.Home, Now: now, Log: func(ctx context.Context, _, root, sum string) error {
-		rec, err := event.NewUntrusted(envelope(), state.DisplayRoot(env.Home, root), sum)
+		rec, err := event.NewUntrusted(envelope(), event.PathForm(env.Home, "", root), sum)
 		if err != nil {
 			return err
 		}
