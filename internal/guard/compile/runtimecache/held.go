@@ -163,7 +163,7 @@ func (c *Cache) Precompile(ctx context.Context, held *Held) error {
 			return err
 		}
 	}
-	if err := c.saveIndex(ctx, idx); err != nil {
+	if err := c.saveIndex(ctx, idx, ""); err != nil {
 		return err
 	}
 	c.removeStale(idx.Held)
