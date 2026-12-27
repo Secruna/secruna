@@ -30,6 +30,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan`, rule SCN-301: for a finding in a repository's Codex configuration the evidence field `requirements_present` is `null`, because a repository scan cannot see whether a `requirements.toml` is present; before, it was `false`. The rule version is 2.
 - SCN-601 (rule version 3) judges an agent in a local reusable workflow by the permissions of its own job; before, it took those of the calling job, and reported a write token that the called job had given up. An agent command in a script that does not parse as shell is reported with confidence medium instead of high.
 - `secruna scan` assesses SCN-601 for a repository with a workflow of thousands of jobs; before, the rule could run into its time limit and be not assessed for the whole repository.
 - `secruna scan` reads the `type` of an MCP server in every spelling of a transport: `streamable-http` and `HTTP` are `http`, `websocket` is `ws`, `local` is `stdio`, and an empty `type` counts as absent. Before, SCN-506 did not see such a server as remote.
