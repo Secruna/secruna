@@ -13,12 +13,13 @@ confidence: low
 severity:
   default: medium
   cases:
-    - id: accepted-owner
-      when: { evidence: /accepted_owner, equals: true }
-      severity: low
+    # The first matching case applies: an accepted owner covers version pins only.
     - id: moving
       when: { evidence: /moving, equals: true }
       severity: high
+    - id: accepted-owner
+      when: { evidence: /accepted_owner, equals: true }
+      severity: low
 requires:
   inputs: [local_filesystem]
 description:
@@ -28,7 +29,7 @@ description:
     UNVERIFIED: CircleCI jobs hold project environment variables and their contexts.
     Mutable references can change the code run with those credentials.
   false_positives: >-
-    Full production orb versions and dated machine images are excluded (UNVERIFIED). Named image owners and orb namespaces in accept_tag_pinning_for lower literal references to low. Images pulled by scripts are excluded.
+    Full production orb versions and dated machine images are excluded (UNVERIFIED). Named image owners and orb namespaces in accept_tag_pinning_for lower image tags and minor orb ranges to low; moving references remain high. Images pulled by scripts are excluded.
     Unresolved parameters, inline or registry orb content and generated configuration remain not assessed.
     Vendor verification is required before external release.
 remediation: >-

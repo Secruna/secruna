@@ -86,7 +86,7 @@ func (CircleCIOIDC) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 		return DetectOutput{}, err
 	}
 	nodes := circleNodes(in)
-	return runCircleAgents(ctx, in, func(c circleJob, at int, _ []agentLine, out *DetectOutput) {
+	return runCircleAgents(ctx, in, false, func(c circleJob, at int, _ []agentLine, out *DetectOutput) {
 		contexts, n := circleContexts(c, out)
 		if n == 0 {
 			return
@@ -122,7 +122,7 @@ func (CircleCISecretExposure) Name() string { return "circleci_secret_exposure" 
 // Detect reports each agent job that holds additional secrets.
 func (CircleCISecretExposure) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	nodes := circleNodes(in)
-	return runCircleAgents(ctx, in, func(c circleJob, at int, _ []agentLine, out *DetectOutput) {
+	return runCircleAgents(ctx, in, false, func(c circleJob, at int, _ []agentLine, out *DetectOutput) {
 		contexts, n := circleContexts(c, out)
 		names, ssh := c.secretNames(nodes, out)
 		if n == 0 && len(names) == 0 && !ssh {
