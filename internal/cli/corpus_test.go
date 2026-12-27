@@ -756,6 +756,37 @@ func TestCorpusRealWorldNegativeControls(t *testing.T) {
 	})
 }
 
+// TestCorpusRealWorldUnit pins the unit a real-world fixture must name in its
+// expected.json: the harness keeps the nested fixture name, so the unit is
+// github.com/acme/realworld/<fixture>. It scans an incident fixture copied to
+// that place; the same expectation without the directory is the negative
+// control and must fail.
+func TestCorpusRealWorldUnit(t *testing.T) {
+	const (
+		incident = "cve-2025-59536"
+		name     = realworldDir + "/fx"
+	)
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, filepath.FromSlash(name)), os.DirFS(filepath.Join(corpusDir, incident))); err != nil {
+		t.Fatal(err)
+	}
+	res := scanCorpusAll(t, buildBinary(t), materialiseCorpusFrom(t, dir, name, t.TempDir()))
+
+	expect := func(unit string) corpusExpectation {
+		want := readExpectation(t, incident)
+		for i := range want.Findings {
+			want.Findings[i].Unit = unit
+		}
+		return want
+	}
+	for _, p := range corpusProblems(name, expect("github.com/acme/"+name), res) {
+		t.Error(p)
+	}
+	if len(corpusProblems(name, expect("github.com/acme/fx"), res)) == 0 {
+		t.Error("an expectation with the wrong unit passed")
+	}
+}
+
 // TestCorpusRealWorldPending is the test of the PENDING marker: alone it
 // gives the reason to skip, beside a fixture or without saying what the
 // fixtures are owed by it fails, and without it the full inventory applies

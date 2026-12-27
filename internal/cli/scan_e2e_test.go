@@ -263,7 +263,14 @@ func copyFixtureTree(t *testing.T, src, dst string) []string {
 func materialiseCorpus(t *testing.T, name, work string) corpusFixture {
 	t.Helper()
 
-	src := filepath.Join(corpusDir, name)
+	return materialiseCorpusFrom(t, corpusDir, name, work)
+}
+
+// materialiseCorpusFrom is materialiseCorpus for a fixture of the corpus in dir.
+func materialiseCorpusFrom(t *testing.T, dir, name, work string) corpusFixture {
+	t.Helper()
+
+	src := filepath.Join(dir, name)
 	fx := corpusFixture{work: work, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home"), out: filepath.Join(work, "out")}
 
 	fx.secrets = append(copyFixtureTree(t, filepath.Join(src, "tree"), fx.repo), copyFixtureTree(t, filepath.Join(src, "home"), fx.home)...)
