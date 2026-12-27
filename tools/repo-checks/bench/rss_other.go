@@ -6,11 +6,14 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"os"
+	"io"
 )
 
-// peakRSS is not implemented here: no RSS is no measurement, so the gate fails.
-func peakRSS(*os.ProcessState) (int64, error) {
-	return 0, errors.New("the peak RSS is read on linux and darwin only")
+// launchRun is not implemented here: no RSS is no measurement, so the gate fails.
+func launchRun(context.Context, []string, []string, io.Writer) (run, error) {
+	return run{}, errors.New("the peak RSS is read on linux and darwin only")
 }
+
+func launch(context.Context, []string) int { return 2 }

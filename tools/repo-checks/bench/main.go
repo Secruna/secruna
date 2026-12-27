@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -31,6 +30,9 @@ const runTimeout = 2 * time.Minute
 // is not the measured case.
 const benchRepoFiles = 10000
 
+// launchArg makes this program the launcher of one measured run (launchRun).
+const launchArg = "launch"
+
 // maxReportBytes bounds the JSON report read from one scan run.
 const maxReportBytes = 64 << 20
 
@@ -41,6 +43,9 @@ func main() { os.Exit(runMain(context.Background(), os.Args[1:], os.Stdout, os.S
 func runMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "negctl" {
 		return runNegctl(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == launchArg {
+		return launch(ctx, args[1:])
 	}
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -154,15 +159,12 @@ func measureRuns(ctx context.Context, argv, env []string, n int, check func([]by
 	out := make([]run, 0, n)
 	for i := range n {
 		rctx, cancel := context.WithTimeout(ctx, runTimeout)
-		cmd := exec.CommandContext(rctx, argv[0], argv[1:]...)
 		var stdout cappedBuffer
-		cmd.Env, cmd.Stdout, cmd.Stderr = env, io.Discard, io.Discard
+		w := io.Discard
 		if check != nil {
-			cmd.Stdout = &stdout
+			w = &stdout
 		}
-		start := time.Now()
-		err := cmd.Run()
-		wall := time.Since(start)
+		r, err := launchRun(rctx, argv, env, w)
 		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("run %d did not exit 0", i+1)
@@ -175,11 +177,7 @@ func measureRuns(ctx context.Context, argv, env []string, n int, check func([]by
 				return nil, fmt.Errorf("run %d: %w", i+1, err)
 			}
 		}
-		rss, err := peakRSS(cmd.ProcessState)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, run{wall: wall, rss: rss})
+		out = append(out, r)
 	}
 	return out, nil
 }
