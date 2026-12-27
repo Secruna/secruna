@@ -18,6 +18,10 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // TestCorpusForOS keeps fixture paths absolute on Windows, including nested tool
@@ -106,7 +110,12 @@ func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload 
 		exit = 2
 	}
 
-	return sample{MS: ms, RSSKiB: 7000, Exit: exit, Stderr: []byte(stepLine(ms / 13))}, nil
+	rss := int64(7000)
+	if event == "preToolUse" {
+		rss = 8000
+	}
+
+	return sample{MS: ms, RSSKiB: rss, Exit: exit, Stderr: []byte(stepLine(ms / 13))}, nil
 }
 
 func stepLine(each float64) string {
@@ -159,7 +168,8 @@ func TestMeasureReportsEveryFigure(t *testing.T) {
 	}
 
 	// Acceptance 5: the per-call p95 of Cursor is the sum of the two processes of one call.
-	wantCall := []callRow{{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 10, P50: 10, P95: 10, P99: 10, Max: 10}}}
+	// Its peak RSS is the larger of the two processes, here the preToolUse one.
+	wantCall := []callRow{{Client: "cursor", Event: "beforeShellExecution", stats: stats{N: 10, P50: 10, P95: 10, P99: 10, Max: 10}, PeakRSSKiB: 8000}}
 	if diff := cmp.Diff(wantCall, rep.PerCall, cmp.AllowUnexported(callRow{})); diff != "" {
 		t.Errorf("per call (-want +got):\n%s", diff)
 	}
@@ -242,6 +252,66 @@ func TestMeasureMakesEveryCallUnique(t *testing.T) {
 
 	if pairs == 0 {
 		t.Error("no Cursor pair was replayed")
+	}
+}
+
+// TestCursorPairIsOneCallForTheHook: the preToolUse payload built for a corpus payload gets the
+// call key of the specific event, so the second process of a pair replays the decision of the
+// first as it does in the client. Another key would measure two full evaluations instead.
+func TestCursorPairIsOneCallForTheHook(t *testing.T) {
+	t.Parallel()
+
+	groups, err := loadCorpus("../../testdata/fixtures/hook-payloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key := func(event string, payload []byte) (string, error) {
+		p, err := cursor.Decode(event, bytes.NewReader(payload))
+		if err != nil {
+			return "", err
+		}
+
+		a, err := p.Action(action.Env{
+			OS: "linux", Home: "/home/alice", Mode: "interactive", ModeSource: "default",
+			Time: &schema.ActionTime{Local: "2026-11-22T14:31:05", Weekday: "sun"},
+		})
+		if err != nil {
+			return "", err
+		}
+
+		return cursor.CallKey(p, a), nil
+	}
+
+	same := map[string]int{}
+
+	for _, g := range groups {
+		if g.Client != "cursor" || g.Event == "preToolUse" {
+			continue
+		}
+
+		for i, payload := range g.Payloads {
+			specific := unique(payload, i+1)
+
+			want, err := key(g.Event, specific)
+			if err != nil {
+				continue // refused by design: the hook fails closed on it and the pair counts as failed
+			}
+
+			got, err := key("preToolUse", cursorPair(specific, g.Event))
+			if err != nil || want == "" || got != want {
+				t.Errorf("%s payload %d: preToolUse key %q (%v), specific key %q", g.Event, i+1, got, err, want)
+				continue
+			}
+
+			same[g.Event]++
+		}
+	}
+
+	for _, event := range []string{"beforeShellExecution", "beforeMCPExecution", "beforeReadFile"} {
+		if same[event] < 20 {
+			t.Errorf("%s: only %d pairs compared", event, same[event])
+		}
 	}
 }
 
@@ -670,7 +740,7 @@ func TestLatencyEndToEnd(t *testing.T) {
 	}
 
 	for _, row := range rep.PerCall {
-		if row.Client != "cursor" || row.N != 2 || row.P95 <= 0 {
+		if row.Client != "cursor" || row.N != 2 || row.P95 <= 0 || (rssMeasured && row.PeakRSSKiB < 1024) {
 			t.Errorf("unmeasured per call %+v", row)
 		}
 	}
