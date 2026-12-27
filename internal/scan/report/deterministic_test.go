@@ -579,6 +579,9 @@ func TestFinishRedactsAbsoluteDiagnosticPaths(t *testing.T) {
 		{"single quoted spaces", `read 'C:\acme project\config.json'`, "", `read '<absolute path>'`},
 		{"backticks", "read `/data/acme project/config.json`", "", "read `<absolute path>`"},
 		{"root", "read /", "", "read <absolute path>"},
+		{"joined to an option", "run cc -I/data/acme/include", "", "run cc -I<absolute path>"},
+		{"option first", `-ID:\acme\include is not read`, "", "-I<absolute path> is not read"},
+		{"option-like name", "read lib-I/include and --I/include", "", "read lib-I/include and --I/include"},
 		{"pointer", "key /home/config~1path", "/home/config~1path", "key /home/config~1path"},
 		{"pointer and path", "key /home/config; read /home/config", "/home/config", "key /home/config; read <absolute path>"},
 		{"unlabelled path", "read /home/config", "/home/config", "read <absolute path>"},
@@ -602,6 +605,38 @@ func TestFinishRedactsAbsoluteDiagnosticPaths(t *testing.T) {
 				t.Errorf("input mutated (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestFinishKeepsFindingText: Finish replaces paths in diagnostic messages
+// only. The text of a finding is that of the scanned file, so a path in it is
+// evidence and the same in every checkout; Assemble has already replaced the
+// host roots of the run.
+func TestFinishKeepsFindingText(t *testing.T) {
+	t.Parallel()
+
+	input := assembled(t)
+	input.Findings = []schema.Finding{{
+		Title: "Hook runs /opt/acme/hook.sh", Message: "The hook runs /opt/acme/hook.sh.",
+		Location: schema.Location{Path: ".claude/settings.json", Key: "/hooks/PreToolUse/0"},
+		Evidence: json.RawMessage(`{"command_redacted":"/opt/acme/hook.sh"}`),
+	}}
+	input.Suppressed = []schema.Suppressed{{Finding: input.Findings[0]}}
+	input.NotAssessed = []schema.NotAssessed{{RuleID: "SCN-101", Reason: "input_unparsed", Detail: "text /opt/acme"}}
+
+	got, err := report.Finish(input, report.RunFacts{Deterministic: true})
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	for _, d := range []string{
+		cmp.Diff(input.Findings, got.Findings),
+		cmp.Diff(input.Suppressed, got.Suppressed),
+		cmp.Diff(input.NotAssessed, got.NotAssessed),
+	} {
+		if d != "" {
+			t.Errorf("Finish changed scanned text (-want +got):\n%s", d)
+		}
 	}
 }
 
