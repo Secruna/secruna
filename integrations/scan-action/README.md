@@ -59,7 +59,7 @@ Replace `<full commit SHA>` with the 40-character commit SHA of the action tag i
 |---|---|---|
 | `path` | `.` | Paths to scan, separated by blanks; each must be inside a git work tree |
 | `fail-on` | `high` | `--fail-on`: the action fails when a finding is at or above this level |
-| `format` | `sarif` | Extra outputs, comma-separated, among `sarif`, `json` and `md`, written to `${RUNNER_TEMP}/secruna/scan.<ext>`. The Markdown report is always written |
+| `format` | `sarif` | Extra outputs, comma-separated (blanks around a comma are allowed), among `sarif`, `json` and `md`, written to `${RUNNER_TEMP}/secruna/scan.<ext>`. The Markdown report is always written |
 | `baseline` | empty | Path of a baseline file in the repository (`--baseline`); on a pull request its content comes from the base commit |
 | `allow-privileged-trigger` | `false` | `true` lets the action run on `pull_request_target` and `workflow_run`. Set it only in a job without secrets and with a read-only token; the head commit of the pull request must then be checked out |
 | `upload` | `false` | `true` uploads scan metadata to Control with the identity of the CI job; it is separate from `upload-sarif` |
