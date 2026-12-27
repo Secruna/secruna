@@ -68,13 +68,15 @@ type hostFS struct {
 // matched on: absolute, forward slashes, no trailing slash, symbolic links resolved, and
 // case-folded on macOS and Windows (guard-classification §4.2, steps 1 to 9). A path that
 // cannot be normalised is unresolved (§4.3): ~user, a variable outside the allow-list or
-// absent from ctx.Env, a substitution, a glob character, a drive-relative form, a relative
-// path without a tracked directory, more than MaxLinkHops links, a file-system error other
-// than "does not exist", and a string that is not known to be in NFC.
+// absent from ctx.Env, a substitution, a glob or brace character, a drive-relative form, a
+// relative path without a tracked directory, more than MaxLinkHops links, a file-system error
+// other than "does not exist", and a string that is not known to be in NFC.
 //
-// The only I/O is one lstat per component and one readlink per link, and only when ctx.OS is
-// the operating system of this process and the path is local: a path of another system and a
-// network (UNC) path are normalised lexically, with PathInfo.Exists false.
+// The only I/O is one lstat per component of the path and of every link target followed, and
+// one readlink per link. There is none when ctx.OS is not the operating system of this process
+// or the path is a network (UNC) path: such a path is normalised lexically, with
+// PathInfo.Exists false. Each lstat passes the whole name so far, so the cost of a long path
+// grows with the square of its length, up to MaxPathBytes or the shorter limit of the system.
 func NormalisePath(p string, ctx PathContext) (string, PathInfo) {
 	return normalisePath(p, ctx, hostFS{os: runtime.GOOS, lstat: osLstat, readlink: os.Readlink})
 }
@@ -123,15 +125,23 @@ func normalisePath(p string, ctx PathContext, host hostFS) (string, PathInfo) {
 
 	s, unc := slashed(expanded, windows)
 
-	// Step 4.
-	if !isAbsPath(s) {
+	// Step 4. A backslash root without a drive is on the drive or share of the tracked
+	// directory. A root written with a slash (/c/…) stays as given (step 5).
+	rooted := windows && isRooted(expanded)
+	if rooted || !isAbsPath(s) {
 		if len(ctx.Cwd) > MaxPathBytes-len(s)-1 {
 			return "", unresolved
 		}
 
 		cwd, cwdUNC := slashed(ctx.Cwd, windows)
-		if hasDrive(s) || !isAbsPath(cwd) {
+		if hasDrive(s) || !isAbsPath(cwd) || (windows && isRooted(ctx.Cwd)) {
 			return "", unresolved
+		}
+
+		if rooted {
+			if cwd, _, ok = splitRoot(cwd, cwdUNC); !ok || cwd == "/" {
+				return "", unresolved
+			}
 		}
 
 		s, unc = cwd+"/"+s, cwdUNC
@@ -299,6 +309,12 @@ func hasDrive(s string) bool { return len(s) >= 2 && isLetter(s[0]) && s[1] == '
 // drive-relative form "C:foo" is not.
 func isAbsPath(s string) bool {
 	return strings.HasPrefix(s, "/") || hasDrive(s) && (len(s) == 2 || s[2] == '/')
+}
+
+// isRooted reports whether a Windows path as written begins with a single backslash: a root
+// without a drive (\Temp), and not a network or device path (\\server, \\?\).
+func isRooted(s string) bool {
+	return strings.HasPrefix(s, `\`) && (len(s) == 1 || s[1] != '\\' && s[1] != '/')
 }
 
 // slashed is step 1: on Windows, and for a string that begins with a drive letter or "\\",

@@ -96,6 +96,10 @@ func TestLoadSamples(t *testing.T) {
 			date = "2026-12-02"
 		}
 
+		if f.Name == "paths.jsonl" {
+			date = "2026-12-23"
+		}
+
 		if f.Header.Origin == "" || f.Header.Date != date {
 			t.Errorf("%s: header = %+v, want an origin and the date", f.Name, f.Header)
 		}
