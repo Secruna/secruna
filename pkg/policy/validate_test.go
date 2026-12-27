@@ -61,20 +61,29 @@ func TestValidateUnknownMatcher(t *testing.T) {
 	equal(t, "stages", r.Stages, []string{StageSchema})
 }
 
-// TestValidateUnknownLayer covers Parse errors that do not carry diagnostics.
+// TestValidateUnknownLayer: Parse refuses a document of no known layer without a diagnostic of
+// its own; the result still shows and counts one error for it, also beside a valid document.
 func TestValidateUnknownLayer(t *testing.T) {
 	t.Parallel()
 
-	for _, layer := range []Layer{"", "unknown"} {
-		t.Run(string(layer), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		layer Layer
+		valid []Input
+	}{
+		{"no layer", "", nil},
+		{"unknown layer", "unknown", nil},
+		{"beside a valid document", "galaxy", []Input{orgInput("")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			in := orgInput("")
-			in.Layer = layer
-			r := Validate([]Input{in}, CheckOptions{})
+
+			in := append(slices.Clone(tc.valid), Input{Data: []byte(head), File: "lost.yaml", Layer: tc.layer})
+			r := Validate(in, CheckOptions{})
 			equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
 			equal(t, "stages", r.Stages, []string{StageSchema})
 			equal(t, "diagnostics", r.Diagnostics, []Diagnostic{{
-				File: "org.yaml", Line: 1, Column: 1, Code: CodeParse,
+				File: "lost.yaml", Line: 1, Column: 1, Code: CodeParse,
 				Message: "cannot parse: unknown policy layer",
 			}})
 		})
@@ -379,13 +388,36 @@ func TestValidateBase(t *testing.T) {
 
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 
-	// A lower layer blocks an action that the higher layer's test expects to allow.
+	// The user rule blocks the command, so the organisation's test passes only without it.
 	r = Validate([]Input{
-		orgInput("tests:\n  - { action: { shell: 'git status' }, expect: auto }\n"),
-		{Data: []byte(head + "rules:\n  - { id: git, when: { kind: shell, program: git }, then: blocked, reason: r }\n" +
-			"tests:\n  - { action: { shell: 'git status' }, expect: blocked }\n"), File: "user.yaml", Layer: LayerUser},
-	}, CheckOptions{Builtin: doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))})
-	equal(t, "higher layer isolation", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
+		orgInput("tests:\n  - { action: { shell: \"git status\" }, expect: auto }\n"),
+		{
+			Data: []byte(head + "rules:\n  - { id: git, when: { kind: shell, program: git }, then: blocked, reason: r }\n" +
+				"tests:\n  - { action: { shell: \"git status\" }, expect: blocked }\n"),
+			File: "user.yaml", Layer: LayerUser,
+		},
+	}, CheckOptions{Builtin: builtinOptions(t).Builtin})
+
+	equal(t, "counts with a stricter lower layer", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
+}
+
+// TestValidateUntrustedRepository: trust decides whether a repository document takes part in
+// decisions, not whether it is checked. Without RepoTrusted its errors, warnings and failed
+// tests are reported all the same, instead of a valid result over nothing.
+func TestValidateUntrustedRepository(t *testing.T) {
+	t.Parallel()
+
+	in := []Input{{
+		Data: []byte(head + "rules:\n  - { id: a, when: { kind: shell, command_regex: \"(?=x)\" }, then: blocked, reason: r }\n" +
+			"tests:\n  - { action: { shell: \"ls\" }, expect: blocked }\n"),
+		File: "repo.yaml", Layer: LayerRepo,
+	}}
+
+	r := Validate(in, CheckOptions{})
+
+	equal(t, "counts", countsOf(r), counts{SchemaOK: true, Errors: 1, Warnings: 1, TestsFailed: 1, ExitCode: 1})
+	equal(t, "codes", codesOf(r), []string{CodeRegex, CodeRegexMatcher, CodeTest})
+	equal(t, "trusted", Validate(in, CheckOptions{Merge: MergeOptions{RepoTrusted: true}}), r)
 }
 
 // TestValidateDeterministic: the result does not depend on the order of the inputs.
@@ -484,6 +516,13 @@ func TestLintHigherLayerShadows(t *testing.T) {
 			"relaxed rule cannot shadow another rule", "rules:\n" +
 				"  - { id: relax, relaxes: git, when: { kind: shell, program: git }, then: auto, reason: r }\n" +
 				"  - { id: mine, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n",
+			[]string{},
+		},
+		{
+			// The matcher of git covers that of other, but git does not decide where mine relaxes it.
+			"shadowed only by a relaxed rule", "rules:\n" +
+				"  - { id: mine, relaxes: git, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n" +
+				"  - { id: other, when: { kind: shell, program: git }, then: ask, reason: r }\n",
 			[]string{},
 		},
 	} {
