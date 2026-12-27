@@ -266,6 +266,13 @@ func TestMalformedInputFails(t *testing.T) {
 		"unknown status":              {header, `{"id": "V-1", "origin": "new", "status": "` + marker + `"}`},
 		"changed without legacy":      {header, `{"id": "V-1", "origin": "v1", "status": "changed", "why": "w"}`},
 		"changed without why":         {header, `{"id": "V-1", "origin": "v1", "status": "changed", "legacy": "read"}`},
+		"new with status kept":        {header, `{"id": "V-1", "origin": "new", "status": "kept"}`},
+		"new with status changed":     {header, `{"id": "V-1", "origin": "new", "status": "changed", "legacy": "read", "why": "w"}`},
+		"new with changed form":       {header, `{"id": "V-1", "origin": "new", "status": "changed_form", "why": "w"}`},
+		"status null":                 {header, `{"id": "V-1", "origin": "new", "status": null}`},
+		"status empty":                {header, `{"id": "V-1", "origin": "new", "status": ""}`},
+		"changed form without why":    {header, `{"id": "V-1", "origin": "v1", "status": "changed_form"}`},
+		"why not a string":            {header, `{"id": "V-1", "origin": "v1", "status": "kept", "why": ["` + marker + `"]}`},
 		"parts not strings":           {header, `{"id": "V-1", "origin": "new", "parts": ["a", 1]}`},
 		"parts empty":                 {header, `{"id": "V-1", "origin": "new", "parts": []}`},
 		"member twice":                {header, `{"id": "V-1", "origin": "new", "` + marker + `": 1, "` + marker + `": 2}`},
@@ -651,6 +658,62 @@ func TestImportedVectorMembers(t *testing.T) {
 
 	if want := []string{"CLS-16", "v1", "changed", `"unknown"`, "w"}; !reflect.DeepEqual(want, got) || v.Line != 2 {
 		t.Errorf("vector = %q at line %d, want %q at line 2", got, v.Line, want)
+	}
+}
+
+// Raw and Legacy keep the text of the line: key order, spacing, numbers and
+// escapes. Only a string that holds a placeholder is written anew.
+func TestRawKeepsTheLine(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ line, raw, legacy string }{
+		"no placeholder": {
+			line:   `{"z": 1.50, "id": "V-1",  "origin": "v1", "status": "changed", "why": "w", "legacy": {"b": "<&>", "a": "\u00e9\"\\"}, "a": 12345678901234567890}`,
+			raw:    `{"z": 1.50, "id": "V-1",  "origin": "v1", "status": "changed", "why": "w", "legacy": {"b": "<&>", "a": "\u00e9\"\\"}, "a": 12345678901234567890}`,
+			legacy: `{"b": "<&>", "a": "\u00e9\"\\"}`,
+		},
+		"placeholders": {
+			line:   `{"z": "{W}/a && \"b\"", "{HOME}": ["{home}", "\u00e9"], "id": "V-1", "origin": "v1", "status": "changed", "why": "w", "legacy": ["{FS}"]}`,
+			raw:    `{"z": "/work/acme/a && \"b\"", "/Volumes/Work/Dev": ["/volumes/work/dev", "\u00e9"], "id": "V-1", "origin": "v1", "status": "changed", "why": "w", "legacy": ["/tmp/fs-1"]}`,
+			legacy: `["/tmp/fs-1"]`,
+		},
+		"escaped placeholder": {
+			line: `{"id": "V-1", "origin": "new", "cwd": "\u007bW}/a"}`,
+			raw:  `{"id": "V-1", "origin": "new", "cwd": "/work/acme/a"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, err := parse(t, "x.jsonl", header, tc.line)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+
+			if v := f.Vectors[0]; string(v.Raw) != tc.raw || string(v.Legacy) != tc.legacy {
+				t.Errorf("Raw = %s\nLegacy = %s\nwant %s\nand %s", v.Raw, v.Legacy, tc.raw, tc.legacy)
+			}
+		})
+	}
+}
+
+// A value with a quote or a backslash is escaped in Raw, so Raw decodes to the
+// value that the caller gave.
+func TestRawEscapesPlaceholderValues(t *testing.T) {
+	t.Parallel()
+
+	const home = `D:\Work "x"`
+
+	f, err := conformance.Parse("x.jsonl",
+		strings.NewReader(header+"\n"+`{"id": "V-1", "origin": "new", "home": "{HOME}"}`+"\n"),
+		conformance.Placeholders{Home: home})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	var got struct{ Home string }
+	if err := f.Vectors[0].Decode(&got); err != nil || got.Home != home {
+		t.Errorf("home = %q, %v; want %q", got.Home, err, home)
 	}
 }
 
