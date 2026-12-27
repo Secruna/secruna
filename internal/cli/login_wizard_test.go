@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -856,6 +857,85 @@ func TestLoginWizardApplyBoundary(t *testing.T) {
 	settings, err := os.ReadFile(fx.settings)
 	if err != nil || string(settings) != "{\n  \"model\": \"opus\"\n}\n" {
 		t.Errorf("client settings changed without apply: %s (%v)", settings, err)
+	}
+}
+
+func TestLoginWizardGuardErrorPrivacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"path", &os.PathError{Op: "open", Path: "/home/Alice/.claude/settings.json", Err: os.ErrPermission}},
+		{"terminal controls", errors.New("\x1b[2J\n{{secret:token:1}}")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			ops := fx.ops(t)
+			ops.guard = func(context.Context, string, []string) error { return tc.err }
+			var out, errOut bytes.Buffer
+			ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+			code := runLoginWith(ctx, loginFlags{origin: hostedControl, label: "laptop-a", yes: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+			_, choices := fx.device(t)
+			if code != ExitOK || choices.Guard != "failed" || fx.guardApplied(t) {
+				t.Fatalf("exit %d, Guard choice %q", code, choices.Guard)
+			}
+			want := "secruna: Guard was not applied; run secruna guard apply later\n"
+			if !strings.Contains(errOut.String(), want) || strings.Contains(errOut.String()+out.String()+fx.term.written(), tc.err.Error()) {
+				t.Error("Guard failure must give retry guidance without exposing the underlying error")
+			}
+		})
+	}
+}
+
+// TestLoginWizardTerminalChild runs inside the real terminal supplied by the external PTY test.
+// Only the caller ancestry and environment are replaced; terminal detection and /dev/tty are real.
+func TestLoginWizardTerminalChild(t *testing.T) {
+	if flag.NArg() != 2 || flag.Arg(0) != "login-terminal-child" {
+		return
+	}
+	scenario := flag.Arg(1)
+	fx := newWizardFixture(t)
+	in, person := tty.System(os.Stdin, os.Stdout), scriptedPerson(fx.term, true)
+	in.Getenv, in.Processes, in.Parent = person.Getenv, person.Processes, person.Parent
+	if !in.StdinTerminal || !in.StdoutTerminal {
+		t.Fatalf("PTY descriptors: stdin %t, stdout %t", in.StdinTerminal, in.StdoutTerminal)
+	}
+	terminal, err := in.Open()
+	if err != nil {
+		t.Fatalf("open controlling terminal: %v", err)
+	}
+	_ = terminal.Close()
+	ctx := withCaller(t.Context(), in, false)
+	f := loginFlags{label: "laptop-a"}
+	if scenario == "flags" || scenario == "blind yes" {
+		f.origin, f.guard, f.noTimer, f.noScanUpload, f.yes = hostedControl, "skip", true, true, true
+	}
+	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, fx.ops(t))
+	if scenario == "blind yes" {
+		if code != ExitUsage || len(fx.requests) != 0 {
+			t.Fatalf("unconfirmed login: exit %d, requests %d", code, len(fx.requests))
+		}
+		if _, err := os.Stat(filepath.Join(fx.home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unconfirmed device record: %v", err)
+		}
+		return
+	}
+	if code != ExitOK {
+		t.Fatalf("login exit %d", code)
+	}
+	d, choices := fx.device(t)
+	wantScan, wantGuard, wantTimer := "on (default)", "applied", true
+	if scenario == "no scan" || scenario == "flags" || scenario == "decline all" {
+		wantScan = "off (user)"
+	}
+	if scenario == "flags" || scenario == "decline all" {
+		wantGuard, wantTimer = "declined", false
+	}
+	if d.OrgName != "acme" || d.ControlURL != hostedControl || fx.browsedAt < 0 {
+		t.Fatal("enrolment did not confirm the expected organisation and Control")
+	}
+	if fx.scanUpload(t) != wantScan || choices.ScanUpload != strings.Fields(wantScan)[0] || choices.Guard != wantGuard || fx.guardApplied(t) != (wantGuard == "applied") || fx.installed != wantTimer {
+		t.Fatalf("choices %+v, scan %s, timer %t", choices, fx.scanUpload(t), fx.installed)
 	}
 }
 

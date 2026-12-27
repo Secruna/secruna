@@ -141,7 +141,7 @@ func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWri
 			c.Guard = "applied"
 			if err := ops.guard(ctx, home, c.GuardClients); err != nil {
 				c.Guard = "failed"
-				_, _ = fmt.Fprintf(errOut, "secruna: Guard was not applied (%v); run secruna guard apply later\n", err)
+				_, _ = fmt.Fprintln(errOut, "secruna: Guard was not applied; run secruna guard apply later")
 			} else {
 				_, _ = fmt.Fprintf(term, "✓ Guard applied (%s).\n", names)
 			}
