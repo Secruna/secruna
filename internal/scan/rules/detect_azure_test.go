@@ -138,6 +138,11 @@ func TestAzureAgentExposureCases(t *testing.T) {
 			want: []string{azPath + ":11 job=review agent=claude pr=absent hooks=[] groups=[acme-ai] secrets=[KEY] token=false"},
 		},
 		{
+			name: "predefined mappings are no secret",
+			file: azHead + "      - script: claude -p \"review\"\n        env:\n          OUT: $(Common.TestResultsDirectory)\n          CI: $(TF_BUILD)\n          TRY: $(Checks.StageAttempt)\n",
+			want: []string{azPath + ":7 job=review agent=claude pr=absent hooks=[] groups=[] secrets=[] token=false"},
+		},
+		{
 			name: "the token macro in the script text",
 			file: "pr: none\n" + azHead + "      - bash: codex exec \"triage with the token $(System.AccessToken)\"\n",
 			want: []string{azPath + ":8 job=review agent=codex pr=none hooks=[] groups=[] secrets=[] token=true"},

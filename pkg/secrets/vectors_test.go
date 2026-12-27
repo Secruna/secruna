@@ -13,17 +13,15 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
-
-// vectorsWant is the number of rows of the earlier classifier's secret
-// vectors that carry both current and required (SN-01 to SN-18).
-const vectorsWant = 18
 
 // vector is one conformance row. The value is stored as parts that are joined
 // at test time, so that the fixture holds no contiguous credential-shaped
@@ -41,6 +39,9 @@ func (v vector) value() string { return strings.Join(v.Parts, "") }
 
 // logRedact is Redact in the log form.
 func logRedact(s string) string { return Default().Redact(s, FormLog) }
+
+// displayRedact is Redact in the display form.
+func displayRedact(s string) string { return Default().Redact(s, FormDisplay) }
 
 // parseVectors reads conformance vectors in JSON Lines form. It fails closed:
 // an empty line, an unparsable or unknown field, a missing id, parts, current
@@ -162,6 +163,9 @@ func checkRedaction(in string, ms []Match, out string, form Form) error {
 		}
 		rest = rest[len(keep):]
 		marker := replacement(form, m.Pattern, in[m.Start:m.End])
+		if err := checkMarker(form, m.Pattern, marker); err != nil {
+			return fmt.Errorf("match %d (%s): %w", i, m.Pattern, err)
+		}
 		if !strings.HasPrefix(rest, marker) || marker == in[m.Start:m.End] {
 			return fmt.Errorf("match %d (%s): the detected span survives redaction", i, m.Pattern)
 		}
@@ -173,6 +177,22 @@ func checkRedaction(in string, ms []Match, out string, form Form) error {
 	return nil
 }
 
+// checkMarker returns an error unless marker is the token of form for
+// pattern. It spells the tokens out without replacement, so a replacement
+// that drops, swaps or merges the family names is caught:
+// "[REDACTED:<pattern>]" in the log form, "[REDACTED:<pattern> …]" in the
+// display form.
+func checkMarker(form Form, pattern, marker string) error {
+	head := "[REDACTED:" + pattern
+	switch {
+	case form == FormDisplay && strings.HasPrefix(marker, head+" ") && strings.HasSuffix(marker, "]"):
+		return nil
+	case form == FormLog && marker == head+"]":
+		return nil
+	}
+	return errors.New("the marker does not name the pattern family")
+}
+
 // TestConformance checks every vector of the earlier classifier that carries
 // current and required against its required result (S2, S3), and that each
 // detected span is redacted (S1).
@@ -180,22 +200,19 @@ func TestConformance(t *testing.T) {
 	t.Parallel()
 
 	vs := loadVectors(t, "vectors.jsonl")
-	t.Logf("loaded %d vectors from testdata/conformance/secrets/vectors.jsonl (earlier classifier: %d rows)", len(vs), vectorsWant)
-	ids := make([]string, 0, len(vs))
-	for _, v := range vs {
-		ids = append(ids, v.ID)
-	}
-	want := make([]string, 0, vectorsWant)
-	for i := 1; i <= vectorsWant; i++ {
-		want = append(want, fmt.Sprintf("SN-%02d", i))
-	}
-	if !slices.Equal(ids, want) {
-		t.Fatalf("vector ids = %v, want %v", ids, want)
+	t.Logf("loaded %d vectors from testdata/conformance/secrets/vectors.jsonl", len(vs))
+	for i, v := range vs {
+		if want := fmt.Sprintf("SN-%02d", i+1); v.ID != want {
+			t.Fatalf("vector %d has id %s, want %s", i+1, v.ID, want)
+		}
 	}
 	for _, v := range vs {
 		t.Run(v.ID, func(t *testing.T) {
 			t.Parallel()
 			if err := checkVector(v, FormLog, Detect, logRedact); err != nil {
+				t.Error(err)
+			}
+			if err := checkVector(v, FormDisplay, Detect, displayRedact); err != nil {
 				t.Error(err)
 			}
 		})
@@ -265,23 +282,27 @@ func TestParseVectorsFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	ok := `{"id": "X-01", "name": "n", "parts": ["a"], "current": false, "required": false}`
-	cases := map[string]string{
-		"empty file":          "",
-		"empty line":          ok + "\n\n" + ok,
-		"not json":            "{",
-		"unknown field":       `{"id": "X-01", "parts": ["a"], "current": false, "required": false, "expect": []}`,
-		"trailing data":       ok + " {}",
-		"no id":               `{"parts": ["a"], "current": false, "required": false}`,
-		"duplicate id":        ok + "\n" + ok,
-		"no parts":            `{"id": "X-01", "parts": [], "current": false, "required": false}`,
-		"no required":         `{"id": "X-01", "parts": ["a"], "current": false}`,
-		"no current":          `{"id": "X-01", "parts": ["a"], "required": false}`,
-		"required not a bool": `{"id": "X-01", "parts": ["a"], "current": false, "required": "yes"}`,
-		"contiguous literal":  `{"id": "X-01", "parts": ["use ` + j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx") + `"], "current": true, "required": true}`,
+	cases := map[string]struct{ in, want string }{
+		"empty file":          {"", "no vectors"},
+		"empty line":          {ok + "\n\n" + ok, "line 2: empty line"},
+		"not json":            {"{", "line 1: not a vector"},
+		"unknown field":       {`{"id": "X-01", "parts": ["a"], "current": false, "required": false, "expect": []}`, `unknown field "expect"`},
+		"trailing data":       {ok + " {}", "line 1: data after the vector"},
+		"no id":               {`{"parts": ["a"], "current": false, "required": false}`, "line 1: no id"},
+		"duplicate id":        {ok + "\n" + ok, "line 2: duplicate id X-01"},
+		"no parts":            {`{"id": "X-01", "parts": [], "current": false, "required": false}`, "line 1 (X-01): no parts"},
+		"no required":         {`{"id": "X-01", "parts": ["a"], "current": false}`, "line 1 (X-01): current and required must both be present"},
+		"no current":          {`{"id": "X-01", "parts": ["a"], "required": false}`, "line 1 (X-01): current and required must both be present"},
+		"required not a bool": {`{"id": "X-01", "parts": ["a"], "current": false, "required": "yes"}`, "line 1: not a vector"},
+		"contiguous literal":  {`{"id": "X-01", "parts": ["use ` + j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx") + `"], "current": true, "required": true}`, "line 1 (X-01): the line holds a contiguous github_token literal"},
 	}
-	for name, in := range cases {
-		if vs, err := parseVectors(strings.NewReader(in)); err == nil {
+	for name, c := range cases {
+		vs, err := parseVectors(strings.NewReader(c.in))
+		switch {
+		case err == nil:
 			t.Errorf("%s: parseVectors accepted it (%d vectors)", name, len(vs))
+		case !strings.Contains(err.Error(), c.want):
+			t.Errorf("%s: error %q does not report the injected fault %q", name, err, c.want)
 		}
 	}
 	if vs, err := parseVectors(strings.NewReader(ok)); err != nil || len(vs) != 1 {
@@ -368,5 +389,209 @@ func TestDocRecordsRemovedDefects(t *testing.T) {
 		if !declared[name] {
 			t.Errorf("doc.go names %s, which is not declared in the tests of this package", name)
 		}
+	}
+}
+
+// TestMarkerNamesFamily checks that checkMarker accepts the token of every
+// pattern in both forms, and, as its negative control, that it refuses a
+// token without the family, with another family, in lower case, with the
+// family only as a prefix, or in the other form.
+func TestMarkerNamesFamily(t *testing.T) {
+	t.Parallel()
+
+	value := j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx")
+	for _, p := range Patterns() {
+		for _, form := range []Form{FormLog, FormDisplay} {
+			if err := checkMarker(form, p.ID, replacement(form, p.ID, value)); err != nil {
+				t.Errorf("%s, form %d: %v", p.ID, form, err)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		form   Form
+		marker string
+	}{
+		"log, no family":            {FormLog, "[REDACTED]"},
+		"log, other family":         {FormLog, "[REDACTED:gitlab_token]"},
+		"log, lower case":           {FormLog, "[redacted]"},
+		"log, family as prefix":     {FormLog, "[REDACTED:github_tokens]"},
+		"log, display form":         {FormLog, "[REDACTED:github_token len=40 sha256:00000000]"},
+		"display, no family":        {FormDisplay, "[REDACTED len=40 sha256:00000000]"},
+		"display, other family":     {FormDisplay, "[REDACTED:gitlab_token len=40 sha256:00000000]"},
+		"display, family as prefix": {FormDisplay, "[REDACTED:github_tokens len=40 sha256:00000000]"},
+		"display, log form":         {FormDisplay, "[REDACTED:github_token]"},
+	} {
+		if checkMarker(c.form, "github_token", c.marker) == nil {
+			t.Errorf("%s: checkMarker accepted it", name)
+		}
+	}
+}
+
+// shapeRow is the part of a row of shapes.jsonl that vectors.jsonl also
+// holds.
+type shapeRow struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Parts    []string `json:"parts"`
+	Required *bool    `json:"required"`
+}
+
+// compareShapes returns an error unless every row of shapes has the id, name,
+// parts and required result of a vector of vs, and no id repeats.
+func compareShapes(shapes []shapeRow, vs []vector) error {
+	if len(shapes) == 0 {
+		return errors.New("no shapes")
+	}
+	byID := map[string]vector{}
+	for _, v := range vs {
+		byID[v.ID] = v
+	}
+	seen := map[string]bool{}
+	for _, s := range shapes {
+		v, ok := byID[s.ID]
+		switch {
+		case seen[s.ID]:
+			return fmt.Errorf("%s repeats in shapes.jsonl", s.ID)
+		case !ok:
+			return fmt.Errorf("%s is in shapes.jsonl but not in vectors.jsonl", s.ID)
+		case s.Required == nil:
+			return fmt.Errorf("%s: shapes.jsonl has no required result", s.ID)
+		case s.Name != v.Name || !slices.Equal(s.Parts, v.Parts) || *s.Required != *v.Required:
+			return fmt.Errorf("%s differs between shapes.jsonl and vectors.jsonl", s.ID)
+		}
+		seen[s.ID] = true
+	}
+	return nil
+}
+
+// TestShapesAgreeWithVectors checks that the rows SN-01 to SN-13 that
+// TestShapesConformance reads from shapes.jsonl agree with vectors.jsonl, so
+// that the two files cannot drift. Drifted copies are the negative control.
+func TestShapesAgreeWithVectors(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "conformance", "secrets", "shapes.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shapes []shapeRow
+	for n, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		var s shapeRow
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("shapes.jsonl line %d: not a row", n+1)
+		}
+		shapes = append(shapes, s)
+	}
+	vs := loadVectors(t, "vectors.jsonl")
+	if err := compareShapes(shapes, vs); err != nil {
+		t.Error(err)
+	}
+
+	edit := func(f func(ss []shapeRow) []shapeRow) []shapeRow {
+		ss := make([]shapeRow, len(shapes))
+		for i, s := range shapes {
+			req := *s.Required
+			s.Parts, s.Required = slices.Clone(s.Parts), &req
+			ss[i] = s
+		}
+		return f(ss)
+	}
+	drifted := map[string][]shapeRow{
+		"empty":            nil,
+		"part changed":     edit(func(ss []shapeRow) []shapeRow { ss[0].Parts[0] += "x"; return ss }),
+		"name changed":     edit(func(ss []shapeRow) []shapeRow { ss[0].Name += "x"; return ss }),
+		"required flipped": edit(func(ss []shapeRow) []shapeRow { *ss[0].Required = !*ss[0].Required; return ss }),
+		"required missing": edit(func(ss []shapeRow) []shapeRow { ss[0].Required = nil; return ss }),
+		"unknown id":       edit(func(ss []shapeRow) []shapeRow { ss[0].ID = "SN-99"; return ss }),
+		"repeated id":      edit(func(ss []shapeRow) []shapeRow { return append(ss, ss[0]) }),
+	}
+	for name, ss := range drifted {
+		if compareShapes(ss, vs) == nil {
+			t.Errorf("%s: compareShapes did not catch it", name)
+		}
+	}
+}
+
+// skipDir reports whether name is a directory of a work tree that holds no
+// committed files.
+func skipDir(name string) bool {
+	switch name {
+	case ".git", ".cache", "bin", "dist", "node_modules", "coverage":
+		return true
+	}
+	return false
+}
+
+// findJoined returns "path: id" for every regular file of fsys that holds the
+// value of id in values, in walk order. It never returns a value.
+func findJoined(fsys fs.FS, values map[string]string) ([]string, error) {
+	ids := make([]string, 0, len(values))
+	for id := range values {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var found []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p != "." && skipDir(d.Name()):
+			return fs.SkipDir
+		case !d.Type().IsRegular():
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if bytes.Contains(data, []byte(values[id])) {
+				found = append(found, p+": "+id)
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+// TestNoJoinedVectorValueInTree is the tree check of the acceptance criteria
+// until the secret rules of Scan exist: no file of the repository holds the
+// joined value of a multi-part vector that must be detected. A multi-part
+// vector that must not be detected is left out, and must stay undetected. A
+// planted file is the negative control.
+func TestNoJoinedVectorValueInTree(t *testing.T) {
+	t.Parallel()
+
+	values := map[string]string{}
+	for _, v := range loadVectors(t, "vectors.jsonl") {
+		switch {
+		case len(v.Parts) < 2:
+		case *v.Required:
+			values[v.ID] = v.value()
+		case len(Detect(v.value(), "")) > 0:
+			t.Errorf("%s is left out of the search but is detected", v.ID)
+		}
+	}
+	if len(values) == 0 {
+		t.Fatal("no multi-part vector to search for")
+	}
+	found, err := findJoined(os.DirFS(filepath.Join("..", "..")), values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("searched the tree for the joined values of %d multi-part vectors: %d found", len(values), len(found))
+	if len(found) > 0 {
+		t.Errorf("joined vector values in the tree: %v", found)
+	}
+
+	planted := fstest.MapFS{
+		"clean.txt":                 {Data: []byte("nothing here")},
+		"a/planted.txt":             {Data: []byte("x " + values["SN-03"] + " y")},
+		"node_modules/skipped.txt":  {Data: []byte(values["SN-03"])},
+		"a/node_modules/inner.json": {Data: []byte(values["SN-01"])},
+	}
+	got, err := findJoined(planted, values)
+	if want := []string{"a/planted.txt: SN-03"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("negative control: found %v, %v; want %v", got, err, want)
 	}
 }

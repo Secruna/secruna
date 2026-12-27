@@ -9,9 +9,12 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/secruna/secruna/internal/cli"
@@ -27,14 +30,14 @@ func TestRealHelpDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var visited []string
-	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, args []string, expected int, _ string) (string, error) {
+	d := driver{out: io.Discard, traceCommand: func(ctx context.Context, inv invocation, _ string) (string, error) {
 		var out, errOut bytes.Buffer
-		code := cli.Run(ctx, args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
-		t.Logf("secruna %s (exit %d)\n%s%s", strings.Join(args, " "), code, &out, &errOut)
-		if code != expected {
-			t.Fatalf("exit %d, want %d", code, expected)
+		code := cli.Run(ctx, inv.args, &out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})
+		t.Logf("secruna %s (exit %d)\n%s%s", strings.Join(inv.args, " "), code, &out, &errOut)
+		if code != inv.code {
+			t.Fatalf("exit %d, want %d", code, inv.code)
 		}
-		name := strings.Join(args[:len(args)-1], " ")
+		name := strings.Join(inv.args[:len(inv.args)-1], " ")
 		if name == "" {
 			name = "--help"
 		}
@@ -57,6 +60,51 @@ func TestRealHelpDiscovery(t *testing.T) {
 			err := d.discover(context.Background(), missing, nil, 0)
 			if err == nil || !strings.Contains(err.Error(), "command not documented: "+name) {
 				t.Fatalf("missing row accepted: %v", err)
+			}
+		})
+	}
+}
+
+// The proxy's record is bounded: a flood of requests ends in one marker that no
+// privacy row can allow, and so does a request that is not a CONNECT. Every
+// request is refused.
+func TestProxyRecorder(t *testing.T) {
+	t.Parallel()
+	const documented = "example.com:443"
+	for _, tc := range []struct {
+		name, method string
+		requests     int
+		last         string
+		recorded     int
+		want         string
+	}{
+		{"one", http.MethodConnect, 1, documented, 1, ""},
+		{"at the limit", http.MethodConnect, 32, documented, 32, ""},
+		{"over the limit", http.MethodConnect, 33, "recording limit", 33, "undocumented proxy host"},
+		{"flood", http.MethodConnect, 1000, "recording limit", 33, "undocumented proxy host"},
+		{"not a CONNECT", http.MethodGet, 1, "invalid request", 1, "undocumented proxy host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var rec recorder
+			var wg sync.WaitGroup
+			for range tc.requests {
+				wg.Go(func() {
+					w := httptest.NewRecorder()
+					rec.ServeHTTP(w, &http.Request{Method: tc.method, Host: documented})
+					if w.Code != http.StatusBadGateway {
+						t.Errorf("status %d, want %d", w.Code, http.StatusBadGateway)
+					}
+				})
+			}
+			wg.Wait()
+			hosts := rec.hosts()
+			if len(hosts) != tc.recorded || hosts[len(hosts)-1] != tc.last {
+				t.Fatalf("recorded %d hosts %q, want %d ending in %q", len(hosts), hosts, tc.recorded, tc.last)
+			}
+			err := checkHosts(hosts, []string{"example.com"})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}
@@ -86,8 +134,8 @@ func TestFeedDriver(t *testing.T) {
 				startProxy: func(context.Context) (recordingProxy, error) {
 					return recordingProxy{address: "127.0.0.1:1234", hosts: func() []string { return tc.hosts }, close: func() { closed = true }}, nil
 				},
-				traceCommand: func(_ context.Context, args []string, expected int, proxy string) (string, error) {
-					if strings.Join(args, " ") != "feed update" || expected != 1 || proxy != "127.0.0.1:1234" {
+				traceCommand: func(_ context.Context, inv invocation, proxy string) (string, error) {
+					if strings.Join(inv.args, " ") != "feed update" || inv.code != 1 || proxy != "127.0.0.1:1234" {
 						t.Fatal("incorrect proxy invocation")
 					}
 					traced = true

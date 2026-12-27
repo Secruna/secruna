@@ -299,6 +299,13 @@ jobs:
           test -s dist/release/homebrew/Casks/secruna.rb
           cat dist/release/homebrew/Casks/secruna.rb
           echo "::warning::notarisation skipped: snapshot (the darwin binaries of this build are neither signed nor notarised)"
+      # cask-publish of release.yml commits only a cask that passes this comparison.
+      - name: The cask equals the template filled from checksums.txt
+        id: cask-check
+        run: |
+          version=$(jq -er .version dist/release/metadata.json)
+          tag=$(jq -er .tag dist/release/metadata.json)
+          tools/release/cask-check.sh dist/release/homebrew/Casks/secruna.rb dist/release/checksums.txt "$version" "$tag"
       # GitHub-hosted runner only (matrix.runner). Homebrew is where the ubuntu image installs it,
       # off PATH; without it the job fails. brew style installs the gems of Homebrew's own lock file.
       - name: The cask passes brew style and brew audit --cask in a throwaway tap
@@ -520,6 +527,8 @@ jobs:
             cat "$report"
             test "$status" -eq 0
           done
+      - name: Self-scan of the CI wrappers and the docs/ci recipes; nothing above info (SCN-621 to SCN-659)
+        run: go test -count=1 -run '^TestWrapperSelfScan$' ./integrations/ci/test
       - name: Negative control, an agent step on pull_request_target must fail the scan
         run: |
           set -eu
@@ -620,7 +629,7 @@ jobs:
           CGO_ENABLED=0 tools/go build -o .cache/bin/repo-checks ./tools/repo-checks
           CGO_ENABLED=0 tools/go build -o .cache/bin/secruna ./cmd/secruna
           CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-egressleak ./tools/repo-checks/egress/testdata/egressleak
-          CGO_ENABLED=0 tools/go build -tags egressleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
+          CGO_ENABLED=0 tools/go build -tags hookleak -o .cache/bin/secruna-hookleak ./tools/repo-checks/egress/testdata/hookleak
       - name: Trace every command and record feed hosts
         run: |
           sudo .cache/bin/repo-checks egress -binary .cache/bin/secruna -privacy PRIVACY.md > .cache/egress.log

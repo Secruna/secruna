@@ -71,7 +71,7 @@ func escape(s string) string {
 
 // keyAnchor returns key: and the shape pointer of segs: array indices become
 // *, and a segment that is home or lies below it (a project key of
-// ~/.claude.json) starts with ~ instead. home is "" when there is none.
+// ~/.claude.json) starts with ~ instead (belowHome).
 func keyAnchor(segs []Segment, home string) (string, error) {
 	var b strings.Builder
 	b.WriteString("key:")
@@ -85,12 +85,28 @@ func keyAnchor(segs []Segment, home string) (string, error) {
 		if !nfcKnown(n) {
 			return "", ErrNotNFC
 		}
-		if home != "" && (n == home || strings.HasPrefix(n, home+"/")) {
-			n = "~" + n[len(home):]
-		}
-		b.WriteString(escape(n))
+		b.WriteString(escape(belowHome(n, home)))
 	}
 	return b.String(), nil
+}
+
+// belowHome returns name with a leading home directory replaced by ~, and
+// name itself when it is not home and does not lie below it. home is "" when
+// there is none; a trailing separator does not count. Below a Windows home
+// (C:\ or \\server) the separators / and \ are the same, as is the case of the
+// letters, and the result has / separators.
+func belowHome(name, home string) string {
+	n, equal := name, func(a, b string) bool { return a == b }
+	if strings.HasPrefix(home, `\\`) || (len(home) > 1 && home[1] == ':') {
+		n, home, equal = strings.ReplaceAll(name, `\`, "/"), strings.ReplaceAll(home, `\`, "/"), strings.EqualFold
+	}
+	if len(home) > 1 {
+		home = strings.TrimRight(home, "/")
+	}
+	if home == "" || len(n) < len(home) || !equal(n[:len(home)], home) || (len(n) > len(home) && n[len(home)] != '/') {
+		return name
+	}
+	return "~" + n[len(home):]
 }
 
 // lineAnchor returns line: and the SHA-256 of the normalised snippet of a
@@ -141,7 +157,8 @@ type identity struct {
 
 // canonical returns the JCS object that is hashed. occurrence is 0 for the
 // first finding with this identity in its unit and n for the n-th duplicate,
-// which gets #n appended to its discriminator.
+// which gets #n appended to its discriminator; build skips an n that gives
+// the identity of another finding.
 func (i identity) canonical(occurrence int) ([]byte, error) {
 	d := i.Discriminator
 	if occurrence > 0 {

@@ -5,5 +5,6 @@
 
 package eventlog
 
-// Race instrumentation is for correctness checks, not lock latency measurements.
-const enforceLockHoldBudget = false
+// raceBuild reports whether the race detector instruments the test binary, which distorts lock
+// latency measurements.
+const raceBuild = true

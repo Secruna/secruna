@@ -47,8 +47,8 @@ const (
 // pull_request_target (requirement SEC-127, sdl.md §2.3 "Triggers").
 func privilegedWorkflows() []string { return []string{"guard.yml", "names.yml", "review.yml"} }
 
-// ephemeralLabels is the one self-hosted runner that is permitted (ADR 0026).
-func ephemeralLabels() []string {
+// EphemeralLabels are the labels of the one self-hosted runner that is permitted (ADR 0026).
+func EphemeralLabels() []string {
 	return []string{"self-hosted", "linux", "x64", "secruna-ephemeral"}
 }
 
@@ -95,7 +95,11 @@ var (
 	matrixRunner   = regexp.MustCompile(`^\$\{\{\s*matrix\.[A-Za-z0-9_-]+\s*\}\}$`)
 	jobKey         = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
 	jobName        = regexp.MustCompile(`^    name:\s*(.*)$`)
+	jobLine        = regexp.MustCompile(`^ {0,2}["']?([A-Za-z0-9_-]+)`)
 	jobRunsOn      = regexp.MustCompile(`^    runs-on:(.*)$`)
+	jobStrategy    = regexp.MustCompile(`^    strategy:`)
+	runnerLabel    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	hostedCommand  = regexp.MustCompile(`^((exec|time|xargs(\s+-\S+)*)\s+)*(docker|podman|sudo|unshare|nsenter)(\s|$)`)
 	jobIsolated    = regexp.MustCompile(`^    (services|container):`)
 	releaseFile    = regexp.MustCompile(`^(release|deploy|platforms)`)
 	releaseJob     = regexp.MustCompile(`(?i)release|deploy|sign|publish`)
@@ -235,7 +239,13 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 		checkPrivileged(lines, runs, report)
 	}
 
-	checkRunners(lines, base, report)
+	// checkRunners first: on a line that both report, its text names the job.
+	checkRunners(lines, runs, base, hostedOnly(content, base), report)
+	checkLayout(lines, content, report)
+
+	if pullRequest && !slices.ContainsFunc(violations, func(v Violation) bool { return v.Rule == RuleForkCode }) {
+		checkDecodedSecrets(content, report)
+	}
 
 	environments, err := jobEnvironments(content)
 	if err != nil {
@@ -253,10 +263,13 @@ func check(file, content string, allowed []string, signingTree bool) []Violation
 
 		if base == "release.yml" {
 			checkDispatch(content, report)
+			checkReleaseCalls(content, report)
 		}
 	} else {
 		checkTrustAnchor(runs, report)
 	}
+
+	checkAnchorSettings(content, report)
 
 	checkRehearsal(base, content, report)
 
@@ -641,19 +654,32 @@ func split(text string) []segment {
 
 type job struct {
 	id, name   string
-	runsOnLine int
+	line       int // of the job key, then of runs-on once it is read
 	runsOn     string
+	calls      bool // calls a reusable workflow, which names its own runners
+	strategy   bool
+	expression bool // the strategy block holds an expression
 	isolated   bool
+	privileged bool // a step starts Docker, sudo or a new namespace
+	releases   bool // a step releases, publishes or signs
 }
 
-// checkRunners applies rule W7 (ADR 0026 item 7): a self-hosted label appears
-// only in a job-level runs-on of one line; the only self-hosted runner is the
-// ephemeral one; it is refused in release, signing and deployment jobs and in
-// jobs with services: or container:.
-func checkRunners(lines []string, base string, report func(line int, rule, text string)) {
+// checkRunners applies rule W7 (ADR 0026 item 7): every job names its runner
+// in a readable runs-on of one line; a self-hosted label appears only there;
+// the only self-hosted runner is the ephemeral one; it is refused in release,
+// signing and deployment jobs, in jobs with services: or container:, and in
+// jobs whose own run: steps start Docker, sudo or a new namespace. A release
+// job is known by the name of its file or of the job, or by what it does (its
+// commands, and hosted, see hostedOnly). checkLayout refuses the job forms
+// that these lines do not show. What a script or a make target called by a
+// step starts is not visible to this rule.
+func checkRunners(lines []string, runs []script, base string, hosted map[string]string, report func(line int, rule, text string)) {
 	var (
-		jobs   []*job
-		inJobs bool
+		current    *job
+		jobs       []*job
+		starts     []int
+		inJobs     bool
+		inStrategy bool
 	)
 
 	for index, raw := range lines {
@@ -662,26 +688,45 @@ func checkRunners(lines []string, base string, report func(line int, rule, text 
 
 		if raw != "" && !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "#") {
 			inJobs = strings.HasPrefix(raw, "jobs:")
+			current = nil
+
+			if inJobs {
+				continue
+			}
 		}
 
-		if match := jobKey.FindStringSubmatch(line); inJobs && match != nil {
-			jobs = append(jobs, &job{id: match[1]})
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+
+		if inJobs && strings.TrimSpace(line) != "" && (indent <= 2 || current == nil) {
+			id := ""
+			if match := jobLine.FindStringSubmatch(line); match != nil {
+				id = match[1]
+			}
+
+			if jobKey.MatchString(line) {
+				current, inStrategy = &job{id: id, line: number}, false
+				jobs, starts = append(jobs, current), append(starts, number)
+			} else {
+				report(number, RuleRunner, "job "+id+": a job is a plain key at column 2 with its fields below it; its runner is not readable")
+			}
 
 			continue
 		}
 
-		var current *job
-		if inJobs && len(jobs) > 0 {
-			current = jobs[len(jobs)-1]
+		if current != nil && strings.TrimSpace(line) != "" {
+			if indent <= 4 {
+				inStrategy = jobStrategy.MatchString(line)
+				current.strategy = current.strategy || inStrategy
+			}
+
+			current.expression = current.expression || inStrategy && strings.Contains(line, "${{")
+			current.calls = current.calls || jobUses.MatchString(line)
+			current.releases = current.releases || signingStep.MatchString(line)
 		}
 
 		switch match := jobRunsOn.FindStringSubmatch(line); {
 		case current != nil && match != nil:
-			current.runsOnLine, current.runsOn = number, strings.TrimSpace(match[1])
-
-			if current.runsOn == "" {
-				report(number, RuleRunner, "runs-on must be one label or a flow list on one line; runner groups are not permitted")
-			}
+			current.line, current.runsOn = number, strings.TrimSpace(match[1])
 		case strings.Contains(line, "self-hosted") || strings.Contains(line, "secruna-ephemeral"):
 			report(number, RuleRunner, "a self-hosted label may appear only in the runs-on line of a job")
 		case current != nil && jobName.MatchString(line):
@@ -691,57 +736,81 @@ func checkRunners(lines []string, base string, report func(line int, rule, text 
 		}
 	}
 
+	for _, run := range runs {
+		after := sort.SearchInts(starts, run.line)
+		if after == 0 {
+			continue
+		}
+
+		current := jobs[after-1]
+		current.privileged = current.privileged || slices.ContainsFunc(commands(run.text), hostedCommand.MatchString)
+		current.releases = current.releases || publishCommand.MatchString(run.text) || releaseBuild.MatchString(run.text)
+	}
+
 	for _, current := range jobs {
-		if text := runnerProblem(current, base); text != "" {
-			report(current.runsOnLine, RuleRunner, "job "+current.id+": "+text)
+		if text := runnerProblem(current, base, hosted[current.id]); text != "" {
+			report(current.line, RuleRunner, "job "+current.id+": "+text)
 		}
 	}
 }
 
-// isRunnerSwitch reports whether line is a job's runs-on line holding exactly linuxRunnerSwitch.
+// isRunnerSwitch reports whether line is a job's runs-on line holding exactly LinuxRunnerSwitch.
 func isRunnerSwitch(line string) bool {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "runs-on:")) == linuxRunnerSwitch
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "runs-on:")) == LinuxRunnerSwitch
 }
 
-// linuxRunnerSwitch is the only runs-on expression permitted besides matrix keys.
-const linuxRunnerSwitch = `${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}`
+// LinuxRunnerSwitch is the only runs-on expression permitted besides matrix keys. It resolves to ubuntu-24.04 for a
+// pull request from a fork and while LINUX_RUNNER is unset, else to the owner's value (EphemeralLabels).
+const LinuxRunnerSwitch = `${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LINUX_RUNNER || '"ubuntu-24.04"') }}`
 
-func runnerProblem(current *job, base string) string {
+func runnerProblem(current *job, base, hosted string) string {
 	// The switch sends a pull request from a fork to the hosted runner whatever LINUX_RUNNER says: the
 	// repository is public and the self-hosted runner never runs code from a fork (ADR 0026 amendment).
-	linuxSwitch := current.runsOn == linuxRunnerSwitch
-	if strings.Contains(current.runsOn, "${{") && !matrixRunner.MatchString(current.runsOn) && !linuxSwitch {
+	linuxSwitch, matrix := current.runsOn == LinuxRunnerSwitch, matrixRunner.MatchString(current.runsOn)
+
+	switch {
+	case current.runsOn == "" && current.calls:
+		return ""
+	case current.runsOn == "":
+		return "runs-on must be one label or a flow list on one line; runner groups are not permitted"
+	case matrix && (!current.strategy || current.expression):
+		return "a runner from the matrix needs a strategy: block of literal values, without expressions"
+	case strings.Contains(current.runsOn, "${{") && !matrix && !linuxSwitch:
 		return "runs-on takes literal labels, ${{ matrix.<key> }} or the approved LINUX_RUNNER switch; other expressions are refused (ADR 0026)"
 	}
 
-	labels := []string{current.runsOn}
-	if strings.HasPrefix(current.runsOn, "[") && strings.HasSuffix(current.runsOn, "]") {
-		labels = strings.Split(strings.Trim(current.runsOn, "[]"), ",")
-	}
+	labels := lineLabels(current.runsOn)
 	if linuxSwitch {
 		// Check the self-hosted alternative even when the hosted fallback
 		// would be used: hosted-only jobs must never accept this switch.
-		labels = ephemeralLabels()
+		labels = EphemeralLabels()
 	}
 
 	selfHosted, ephemeral, other := false, false, false
 
 	for _, label := range labels {
-		label = strings.Trim(strings.TrimSpace(label), `"'`)
+		if !matrix && !runnerLabel.MatchString(label) {
+			return "runs-on must be one label or a flow list of plain labels on one line"
+		}
+
 		selfHosted = selfHosted || label == "self-hosted" || label == "secruna-ephemeral"
 		ephemeral = ephemeral || label == "secruna-ephemeral"
-		other = other || !contains(ephemeralLabels(), label)
+		other = other || !contains(EphemeralLabels(), label)
 	}
 
 	switch {
 	case !selfHosted:
 		return ""
 	case !ephemeral || other:
-		return "the only permitted self-hosted runner is [" + strings.Join(ephemeralLabels(), ", ") + "] (ADR 0026)"
-	case releaseFile.MatchString(base) || releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name):
+		return "the only permitted self-hosted runner is [" + strings.Join(EphemeralLabels(), ", ") + "] (ADR 0026)"
+	case releaseFile.MatchString(base) || releaseJob.MatchString(current.id) || releaseJob.MatchString(current.name) || current.releases:
 		return "release, signing, publishing and deployment jobs run on GitHub-hosted runners (ADR 0026 item 7)"
+	case hosted != "":
+		return hosted + "; release, signing, publishing and deployment jobs run on GitHub-hosted runners (ADR 0026 item 7)"
 	case current.isolated:
 		return "a job with services: or container: runs on a GitHub-hosted runner (ADR 0026 item 7)"
+	case current.privileged:
+		return "a job that starts Docker, sudo or a new namespace runs on a GitHub-hosted runner (ADR 0026 item 7)"
 	default:
 		return ""
 	}
@@ -817,7 +886,7 @@ var (
 	// Any status function suppresses the implicit success() guard. Even
 	// success() can allow failure when combined with an alternative condition.
 	statusFunction = regexp.MustCompile(`(?i)\b(always|success|failure|cancelled)\s*\(`)
-	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\bnpm\s+publish\b|\bcosign\s+sign`)
+	publishCommand = regexp.MustCompile(`\bgh\s+release\s+(create|upload|edit)\b|\b(p?npm|yarn(\s+npm)?|bun)\s+publish\b|\bcosign\s+sign`)
 	releaseCreate  = regexp.MustCompile(`\bgh\s+release\s+create\b`)
 	releaseEdit    = regexp.MustCompile(`\bgh\s+release\s+edit\b`)
 	draftFlag      = regexp.MustCompile(`\s--draft(\s|$)`)
@@ -1167,16 +1236,38 @@ type jobEnvironment struct {
 func jobEnvironments(content string) ([]jobEnvironment, error) {
 	var environments []jobEnvironment
 
+	err := eachJobKey(content, func(key, value *yaml.Node) {
+		if !strings.EqualFold(key.Value, "environment") {
+			return
+		}
+
+		environment := jobEnvironment{line: key.Line}
+		if value.Kind == yaml.ScalarNode && environmentName.MatchString(value.Value) {
+			environment.name = value.Value
+		}
+
+		environments = append(environments, environment)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return environments, nil
+}
+
+// eachJobKey calls visit for every key and value of every job, in every
+// document of the file.
+func eachJobKey(content string, visit func(key, value *yaml.Node)) error {
 	for decoder := yaml.NewDecoder(strings.NewReader(content)); ; {
 		var document yaml.Node
 
 		err := decoder.Decode(&document)
 		if errors.Is(err, io.EOF) {
-			return environments, nil
+			return nil
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("parse the workflow: %w", err)
+			return fmt.Errorf("parse the workflow: %w", err)
 		}
 
 		for _, root := range document.Content {
@@ -1185,22 +1276,32 @@ func jobEnvironments(content string) ([]jobEnvironment, error) {
 					return
 				}
 
-				eachPair(jobs, func(_, job *yaml.Node) {
-					eachPair(job, func(key, value *yaml.Node) {
-						if !strings.EqualFold(key.Value, "environment") {
-							return
-						}
-
-						environment := jobEnvironment{line: key.Line}
-						if value.Kind == yaml.ScalarNode && environmentName.MatchString(value.Value) {
-							environment.name = value.Value
-						}
-
-						environments = append(environments, environment)
-					})
-				})
+				eachPair(jobs, func(_, job *yaml.Node) { eachPair(job, visit) })
 			})
 		}
+	}
+}
+
+// checkReleaseCalls applies rule W12 to the reusable workflows that release.yml
+// calls. A called job that names the environment release reads its secrets, all
+// of them under secrets: inherit. The workflows of this repository cannot name
+// it (checkEnvironment); of another repository only the signing workflow at a
+// commit is called; and every call passes its secrets by name.
+func checkReleaseCalls(content string, report func(line int, rule, text string)) {
+	err := eachJobKey(content, func(key, value *yaml.Node) {
+		switch strings.ToLower(key.Value) {
+		case "uses":
+			if value.Kind != yaml.ScalarNode || !strings.HasPrefix(value.Value, "./") && !signingTarget.MatchString(value.Value) {
+				report(key.Line, RuleEnvironment, "release.yml calls no reusable workflow of another repository except "+SigningWorkflow+" at a commit: a called job may name the environment release")
+			}
+		case "secrets":
+			if value.Kind != yaml.MappingNode {
+				report(key.Line, RuleEnvironment, "release.yml passes secrets to a called workflow by name, never with secrets: inherit")
+			}
+		}
+	})
+	if err != nil {
+		report(1, RuleEnvironment, "the calls of release.yml cannot be checked: invalid workflow")
 	}
 }
 
@@ -1229,7 +1330,8 @@ func eachPair(node *yaml.Node, visit func(key, value *yaml.Node)) {
 // in this repository) is refused as well; the one
 // exception is the call of the rehearsal signer at a commit in RehearsalFile,
 // which rule W16 confines. Anything else is a violation. checkDispatch
-// confines a dispatch to the channel jobs.
+// confines a dispatch to the channel jobs, checkReleaseCalls the calls of
+// release.yml.
 func checkEnvironment(lines []string, environments []jobEnvironment, onLines map[int]bool, base string, signer bool, report func(line int, rule, text string)) {
 	for _, environment := range environments {
 		switch {

@@ -542,3 +542,116 @@ func TestWriteOutputsReportsAMissingDirectory(t *testing.T) {
 		t.Fatal("a failed write was not reported")
 	}
 }
+
+// TestGenerateChecksTheReplacedFeed: the generated payload is compared with the one it replaces, so that a change
+// without a new version, a version that goes back and a deleted entry are refused before anything is written.
+func TestGenerateChecksTheReplacedFeed(t *testing.T) {
+	const absent = "\x00absent"
+	files := inputs(entry, advisory)
+	current, err := assemble(t.Context(), files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// previous returns the current payload after edit.
+	previous := func(edit func(doc map[string]any)) string {
+		var doc map[string]any
+		if err := json.Unmarshal(current, &doc); err != nil {
+			t.Fatal(err)
+		}
+		edit(doc)
+		data, err := canon.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	// extra appends a copy of the first item of list with another identifier.
+	extra := func(doc map[string]any, list, key, id string) {
+		items := doc[list].([]any)
+		item := map[string]any{}
+		for k, v := range items[0].(map[string]any) {
+			item[k] = v
+		}
+		item[key] = id
+		doc[list] = append(items, item)
+	}
+	const (
+		versionError = "feed: content changed without a higher feed_version"
+		dateError    = "feed: published_at is earlier than in the replaced feed"
+		removedError = "feed: an entry was removed; withdraw it with status: withdrawn"
+		invalidError = "feed: replaced payload is absent or invalid; restore the committed file"
+	)
+	for _, tc := range []struct{ name, previous, want string }{
+		{"unchanged", string(current), ""},
+		{"older version", previous(func(d map[string]any) { d["feed_version"] = feedVersion - 1 }), ""},
+		{"new entry", previous(func(d map[string]any) { d["feed_version"] = feedVersion - 1; d["entries"] = []any{} }), ""},
+		{"changed entry", previous(func(d map[string]any) {
+			d["feed_version"] = feedVersion - 1
+			d["entries"].([]any)[0].(map[string]any)["status"] = "withdrawn"
+		}), ""},
+		// The format has no withdrawn state for an advisory: removing it is the only way to take it back.
+		{"removed advisory", previous(func(d map[string]any) {
+			d["feed_version"] = feedVersion - 1
+			extra(d, "client_advisories", "advisory_id", "CVE-2025-12340")
+		}), ""},
+		{"removed entry", previous(func(d map[string]any) {
+			d["feed_version"] = feedVersion - 1
+			extra(d, "entries", "id", "SKB-2024-0001")
+		}), removedError},
+		{"same version", previous(func(d map[string]any) {
+			d["entries"].([]any)[0].(map[string]any)["status"] = "withdrawn"
+		}), versionError},
+		{"higher version", previous(func(d map[string]any) { d["feed_version"] = feedVersion + 1 }), versionError},
+		{"later date", previous(func(d map[string]any) {
+			d["feed_version"] = feedVersion - 1
+			d["published_at"] = "2999-01-01T00:00:00.000Z"
+		}), dateError},
+		{"absent", absent, invalidError},
+		{"empty", "", invalidError},
+		{"not JSON", "{", invalidError},
+		{"other schema", previous(func(d map[string]any) { d["schema"] = "secruna.feed/v2" }), invalidError},
+		{"oversized", string(current) + strings.Repeat(" ", 5<<20), invalidError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			if err := os.CopyFS("feed", files); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(outputDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(outputDir, payloadFile)
+			if tc.previous != absent {
+				if err := os.WriteFile(target, []byte(tc.previous), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := generate(t.Context(), &bytes.Buffer{})
+			if tc.want == "" {
+				// Only a build with the test keys signs; every other build must get as far as the signature.
+				if keysets.TestKeys && err != nil {
+					t.Fatal(err)
+				}
+				if !keysets.TestKeys && (err == nil || !strings.Contains(err.Error(), "signing requires")) {
+					t.Fatalf("got error %v, want the refusal to sign", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("the replaced feed was not checked")
+			}
+			if diff := cmp.Diff(tc.want, err.Error()); diff != "" {
+				t.Fatal(diff)
+			}
+			got, err := os.ReadFile(target)
+			if tc.previous == absent {
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("a refused run wrote a payload (%v)", err)
+				}
+			} else if err != nil || string(got) != tc.previous {
+				t.Fatalf("a refused run changed the payload (%v)", err)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -418,5 +419,224 @@ func TestPrecommitAuxiliaryContent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// installPrecommitHook installs the shipped entry as the native hook of repo.
+func installPrecommitHook(t *testing.T, repo string) {
+	t.Helper()
+	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
+	writeFile(t, hook, "#!/bin/sh\nexec "+precommitEntry(t)+" --fail-on high --output table\n")
+	if err := os.Chmod(hook, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPrecommitCandidateNotInWorkingTree: what the commit records decides,
+// also when the working tree no longer holds the staged file.
+func TestPrecommitCandidateNotInWorkingTree(t *testing.T) {
+	bin := buildBinary(t)
+	type change struct {
+		name  string
+		apply func(name string) error
+	}
+	changes := []change{
+		{"deleted", os.Remove},
+		{"replaced by directory", func(name string) error { return errors.Join(os.Remove(name), os.Mkdir(name, 0o700)) }},
+	}
+	if runtime.GOOS != "windows" { // creating a link needs a privilege there
+		changes = append(changes, change{"replaced by link", func(name string) error {
+			return errors.Join(os.Remove(name), os.Symlink("clean.json", name))
+		}})
+	}
+	for _, c := range changes {
+		for content, blocked := range map[string]bool{precommitToken(t): true, `{}`: false} {
+			name := c.name + "/clean"
+			if blocked {
+				name = c.name + "/token"
+			}
+			t.Run(name, func(t *testing.T) {
+				repo := precommitRepo(t, bin)
+				writeFile(t, filepath.Join(repo, ".mcp.json"), content)
+				writeFile(t, filepath.Join(repo, "clean.json"), `{}`)
+				mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+				if err := c.apply(filepath.Join(repo, ".mcp.json")); err != nil {
+					t.Fatal(err)
+				}
+				installPrecommitHook(t, repo)
+				out, err := precommitGit(t, repo, bin, "commit", "-m", "test: staged file not in work tree")
+				if (err != nil) != blocked || strings.Contains(out, "SCN-501") != blocked {
+					t.Fatalf("commit blocked=%v, want %v; output:\n%s", err != nil, blocked, out)
+				}
+			})
+		}
+	}
+}
+
+// TestPrecommitRepositoryLayouts commits in repositories whose objects or
+// work tree are laid out differently from a plain clone.
+func TestPrecommitRepositoryLayouts(t *testing.T) {
+	bin := buildBinary(t)
+	token := precommitToken(t)
+	blocked := func(t *testing.T, repo, dir string, want bool) {
+		t.Helper()
+		out, err := precommitGit(t, repo, bin, "-C", dir, "commit", "-m", "test: repository layout")
+		if (err != nil) != want || strings.Contains(out, "SCN-501") != want {
+			t.Fatalf("commit blocked=%v, want %v; output:\n%s", err != nil, want, out)
+		}
+	}
+	t.Run("sha256", func(t *testing.T) {
+		repo := t.TempDir()
+		mustPrecommitGit(t, repo, bin, "init", "--template=", "--initial-branch=main", "--object-format=sha256")
+		installPrecommitHook(t, repo)
+		writeFile(t, filepath.Join(repo, ".mcp.json"), token)
+		mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+		writeFile(t, filepath.Join(repo, ".mcp.json"), `{}`)
+		blocked(t, repo, repo, true)
+		mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+		writeFile(t, filepath.Join(repo, ".mcp.json"), token)
+		blocked(t, repo, repo, false)
+	})
+	t.Run("linked work tree", func(t *testing.T) {
+		repo := precommitRepo(t, bin)
+		writeFile(t, filepath.Join(repo, ".mcp.json"), `{}`)
+		mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+		mustPrecommitGit(t, repo, bin, "commit", "-m", "test: initial content")
+		linked := filepath.Join(t.TempDir(), "linked")
+		mustPrecommitGit(t, repo, bin, "worktree", "add", "-q", linked)
+		installPrecommitHook(t, repo)
+		writeFile(t, filepath.Join(linked, ".mcp.json"), token)
+		mustPrecommitGit(t, repo, bin, "-C", linked, "add", ".mcp.json")
+		writeFile(t, filepath.Join(linked, ".mcp.json"), `{}`)
+		blocked(t, repo, linked, true)
+	})
+	t.Run("sparse checkout", func(t *testing.T) {
+		repo := precommitRepo(t, bin)
+		writeFile(t, filepath.Join(repo, ".mcp.json"), token)
+		writeFile(t, filepath.Join(repo, "README.md"), "initial\n")
+		mustPrecommitGit(t, repo, bin, "add", ".mcp.json", "README.md")
+		mustPrecommitGit(t, repo, bin, "commit", "-m", "test: initial content")
+		mustPrecommitGit(t, repo, bin, "sparse-checkout", "set", "--no-cone", "/README.md")
+		if _, err := os.Lstat(filepath.Join(repo, ".mcp.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the file is still checked out: %v", err)
+		}
+		installPrecommitHook(t, repo)
+		writeFile(t, filepath.Join(repo, "README.md"), "changed\n")
+		mustPrecommitGit(t, repo, bin, "add", "README.md")
+		blocked(t, repo, repo, true)
+	})
+}
+
+// TestPrecommitStagedSelection: which CODEOWNERS file applies and which local
+// actions are referenced follow from the staged files, not the working ones.
+func TestPrecommitStagedSelection(t *testing.T) {
+	repo := precommitRepo(t, "")
+	workflow := "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - "
+	writeFile(t, filepath.Join(repo, ".github/workflows/check.yml"), workflow+"uses: ./.github/actions/check\n")
+	writeFile(t, filepath.Join(repo, ".github/actions/check/action.yml"), "name: check\nruns:\n  using: composite\n  steps: []\n")
+	writeFile(t, filepath.Join(repo, "CODEOWNERS"), "* @acme/security\n")
+	mustPrecommitGit(t, repo, "", "add", ".")
+	writeFile(t, filepath.Join(repo, ".github/workflows/check.yml"), workflow+"run: echo working\n")
+	writeFile(t, filepath.Join(repo, ".github/CODEOWNERS"), "* @acme/untracked\n")
+	res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{repo}, Staged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range res.ConfigFiles {
+		got = append(got, f.Path)
+	}
+	slices.Sort(got)
+	if diff := cmp.Diff([]string{".github/actions/check/action.yml", ".github/workflows/check.yml", "CODEOWNERS"}, slices.Compact(got)); diff != "" {
+		t.Errorf("staged candidates (-want +got): %s", diff)
+	}
+	if len(res.Units) != 1 || res.Units[0].FilesExamined != 3 {
+		t.Errorf("units = %+v, want one with the 3 indexed files examined", res.Units)
+	}
+}
+
+// TestPrecommitAuxiliaryUnavailable: a followed script or local action whose
+// staged object cannot be read is named in the report, once.
+func TestPrecommitAuxiliaryUnavailable(t *testing.T) {
+	repo := precommitRepo(t, "")
+	writeFile(t, filepath.Join(repo, ".mcp.json"), `{"mcpServers":{"acme":{"command":"sh","args":["./scripts/check.sh"]}}}`)
+	writeFile(t, filepath.Join(repo, "scripts/check.sh"), "echo staged")
+	writeFile(t, filepath.Join(repo, ".github/workflows/check.yml"), "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./actions/check\n      - uses: ./actions/check\n")
+	writeFile(t, filepath.Join(repo, "actions/check/action.yml"), "name: check\nruns:\n  using: composite\n  steps: []\n")
+	mustPrecommitGit(t, repo, "", "add", ".")
+	for _, e := range gitindex.Load(t.Context(), repo).Entries {
+		if e.Path != "scripts/check.sh" && e.Path != "actions/check/action.yml" {
+			continue
+		}
+		if err := os.Remove(filepath.Join(repo, ".git", "objects", e.ObjectID[:2], e.ObjectID[2:])); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(repo, e.Path), "working")
+	}
+	res, err := engine.Scan(t.Context(), engine.Options{Paths: []string{repo}, Staged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range res.Diagnostics {
+		if d.Code == "staged_object_packed" {
+			got = append(got, d.Path)
+		}
+	}
+	if diff := cmp.Diff([]string{"actions/check/action.yml", "scripts/check.sh"}, got); diff != "" {
+		t.Errorf("staged_object_packed paths (-want +got): %s", diff)
+	}
+}
+
+// TestPrecommitWorkingTreeConfiguration pins what docs/scan/pre-commit.md
+// says: the scan configuration is a control input that is read from the
+// working tree, staged or not.
+func TestPrecommitWorkingTreeConfiguration(t *testing.T) {
+	bin := buildBinary(t)
+	repo := precommitRepo(t, bin)
+	writeFile(t, filepath.Join(repo, ".mcp.json"), precommitToken(t))
+	mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+	args := []string{"scan", "--staged", "--fail-on", "high", "--output", "json"}
+	wantCode(t, runBinary(t, bin, repo, args...), 1)
+	writeFile(t, filepath.Join(repo, ".secruna/scan.yaml"), "schema: secruna.scan-config/v1\nwalk:\n  exclude_paths: [\".mcp.json\"]\n")
+	wantCode(t, runBinary(t, bin, repo, args...), 0)
+	wantCode(t, runBinary(t, bin, repo, append(args, "--ignore-repo-config")...), 1)
+}
+
+// TestContributorConfiguration checks the optional hooks of this repository:
+// each runs an installed tool, and only gitleaks waits for the push.
+func TestContributorConfiguration(t *testing.T) {
+	data, err := os.ReadFile("../../.pre-commit-config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type hook struct {
+		ID, Entry, Language string
+		Stages              []string
+	}
+	var got struct {
+		DefaultStages []string `yaml:"default_stages"`
+		Repos         []struct {
+			Repo  string
+			Hooks []hook
+		}
+	}
+	if err := yaml.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []hook{
+		{"gofumpt", "bin/gofumpt -w", "system", nil},
+		{"golangci-lint", "bin/golangci-lint run --fast-only", "system", nil},
+		{"secruna-scan", precommitEntry(t), "system", nil},
+		{"gitleaks", "bin/gitleaks git --no-banner --redact --exit-code 1 .", "system", []string{"pre-push"}},
+	}
+	if len(got.Repos) != 1 || got.Repos[0].Repo != "local" {
+		t.Fatalf("repos = %+v, want one local", got.Repos)
+	}
+	if diff := cmp.Diff(want, got.Repos[0].Hooks); diff != "" {
+		t.Errorf("hooks (-want +got): %s", diff)
+	}
+	if diff := cmp.Diff([]string{"pre-commit"}, got.DefaultStages); diff != "" {
+		t.Errorf("default stages (-want +got): %s", diff)
 	}
 }

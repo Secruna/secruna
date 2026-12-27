@@ -18,6 +18,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/rules"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // A missing discovery row must fail before a readable or refused candidate
@@ -138,5 +141,108 @@ func TestBuildKeepsOneFindingPerHitInInputOrder(t *testing.T) {
 	fps := []string{got[0].Fingerprint, got[1].Fingerprint, got[2].Fingerprint}
 	if distinct := slices.Compact(slices.Sorted(slices.Values(fps))); len(distinct) != 3 {
 		t.Errorf("fingerprints %v: a repeated identity must be numbered, not merged", fps)
+	}
+}
+
+// TestRunRulesBuildFailureIsNotAssessed injects a hit that Build refuses (its
+// path leaves the unit) into both plan paths of scoreRule: a unit aggregate
+// and a rule that runs only on its plan. The rule is recorded as not assessed
+// for the unit and never as clean; the other rule keeps its finding.
+func TestRunRulesBuildFailureIsNotAssessed(t *testing.T) {
+	aggregate := builtinRule(t, "SCN-704")
+
+	planned := *aggregate
+	planned.Requires = nil
+	planned.Report.Aggregate = ""
+	planned.Severity.Modifiers = []string{"git_tracked"}
+	if !planOnly(&planned) || planOnly(aggregate) {
+		t.Fatal("the rules do not cover both plan paths")
+	}
+
+	other := scn501Rule(t)
+	good := mcpRaws(t, other, ".mcp.json", render(skeletonDoc(token(1)), "", "\n"))[0].Hit.Node
+
+	for _, tc := range []struct {
+		name string
+		rule *rules.Rule
+	}{{"unit aggregate", aggregate}, {"plan only", &planned}} {
+		for _, file := range []string{"settings.json", "../settings.json"} {
+			t.Run(tc.name+"/"+file, func(t *testing.T) {
+				bad := model.Node{Kind: "file", Unit: acme, File: file, Scope: model.ScopeProject, Fields: []model.Member{
+					{Key: "agent_config", Value: model.NewBool(true, model.Loc{})},
+					{Key: "codeowners_owned", Value: model.NewBool(false, model.Loc{})},
+				}}
+				ru := rules.Unit{ID: acme, Nodes: []model.Node{good, bad}, Facts: rules.Facts{Inputs: []string{"codeowners"}}}
+
+				p := newPool()
+				defer p.close()
+
+				res := Result{}
+				if err := runRules(t.Context(), []*rules.Rule{other, tc.rule}, ru, "repo", &res, map[string]bool{}, p); err != nil {
+					t.Fatal(err)
+				}
+
+				wantIDs := []string{other.ID, tc.rule.ID}
+				var wantNA []schema.NotAssessed
+				if file != "settings.json" {
+					wantIDs = wantIDs[:1]
+					wantNA = []schema.NotAssessed{{RuleID: tc.rule.ID, Unit: acme, Reason: "rule_skipped", Detail: detailBuild}}
+				}
+
+				var ids []string
+				for _, f := range res.Findings {
+					ids = append(ids, f.RuleID)
+				}
+				if diff := cmp.Diff(wantIDs, ids); diff != "" {
+					t.Errorf("findings (-want +got):\n%s", diff)
+				}
+				if diff := cmp.Diff(wantNA, res.NotAssessed); diff != "" {
+					t.Errorf("not assessed (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
+
+// TestFailedStep: an internal error of Scan names the step it happened in
+// with a fixed text and stays unwrappable; a usage error and an error from
+// elsewhere name none.
+func TestFailedStep(t *testing.T) {
+	repo := writeRepo(t, map[string]string{".mcp.json": `{"mcpServers":{}}`})
+
+	broken := *scn501Rule(t)
+	broken.Match = rules.Match{Branches: []rules.Branch{{Name: "none"}}}
+	broken.Severity.Modifiers = []string{"no_such_modifier"}
+
+	_, evaluate := Scan(t.Context(), Options{Paths: []string{repo}, Rules: []*rules.Rule{&broken}, Scope: "repo"})
+	_, noUnit := Scan(t.Context(), Options{Paths: []string{t.TempDir()}, Scope: "repo"})
+
+	t.Setenv("HOME", "relative")
+	t.Setenv("USERPROFILE", "relative")
+	_, home := Scan(t.Context(), Options{Scope: "user"})
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rule that does not compile", evaluate, "evaluate the rules"},
+		{"no home directory", home, "resolve the user roots"},
+		{"usage error", noUnit, ""},
+		{"foreign error", errors.New("open " + repo), ""},
+		{"wrapped", fmt.Errorf("outer: %w", inStep(stepWalk, fs.ErrPermission)), "walk the unit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FailedStep(tc.err); got != tc.want {
+				t.Errorf("FailedStep(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+
+	if evaluate == nil || home == nil || !errors.Is(noUnit, ErrUsage) {
+		t.Errorf("errors = %v, %v, %v; want two internal errors and a usage error", evaluate, home, noUnit)
+	}
+	if !errors.Is(inStep(stepWalk, fs.ErrPermission), fs.ErrPermission) {
+		t.Error("inStep hides the error it wraps")
 	}
 }

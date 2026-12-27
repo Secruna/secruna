@@ -24,6 +24,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/versions"
@@ -94,6 +95,10 @@ type guardApplyFlags struct {
 // systemKey is the context key of the identity and root prefix that the package's tests inject.
 type systemKey struct{}
 
+// executableKey is the context key of the binary that the package's tests let guard apply register in place of the
+// running test binary.
+type executableKey struct{}
+
 type systemSeam struct {
 	id    apply.Identity
 	root  string // prefix of every system path; "" on a real machine
@@ -162,6 +167,9 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		return "", err
 	}
 	exe, err := os.Executable()
+	if path, ok := ctx.Value(executableKey{}).(string); ok && path != "" {
+		exe = path
+	}
 	resolved, rerr := filepath.EvalSymlinks(exe)
 	data, derr := os.ReadFile(resolved)
 	if err != nil || rerr != nil || derr != nil {
@@ -174,6 +182,7 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		Now: now, NewID: installID, Redact: secrets.Redact,
 	}
 	if sys == nil { // A system apply does not log yet: root would create the invoking user's event files.
+		opt.Verify = verifyWithDoctor(home, now)
 		opt.Log = func(ctx context.Context, a event.Applied) error { // §11.1 step 11; guard.applied carries the chain id
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				env.ChainID, env.OS = eventlog.HomeChainID(home), runtime.GOOS
@@ -212,6 +221,58 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		res, err = apply.Apply(ctx, opt, plans)
 	}
 	return res.Output, err
+}
+
+// verifyWithDoctor is §11.1 step 10 for one plan: the checks of guard doctor on the install and its live round trip
+// (§13.2). It leaves out what step 10 does not ask for: the policy and version checks that apply made itself, the
+// Control probe, the managed configuration and the guard.error records.
+func verifyWithDoctor(home string, now func() time.Time) func(context.Context, apply.InstallPlan) apply.Verification {
+	return func(ctx context.Context, p apply.InstallPlan) apply.Verification {
+		managed := doctorOptions(home, nil, "").Managed
+		return verificationOf(p.Client, doctor.Run(ctx, doctor.Options{Home: home, Clients: []string{p.Client}, Now: now, Managed: managed}))
+	}
+}
+
+// verificationOf turns the doctor lines of client into the status of the manifest, the most definite failure first,
+// with one note per line that is not ok. Only when every check ran and passed is the status ok.
+func verificationOf(client string, lines []doctor.Line) apply.Verification {
+	missing := []string{doctor.CheckHome, doctor.CheckBinary, doctor.CheckRegistration, doctor.CheckManaged, doctor.CheckRoundTrip, doctor.CheckFailurePath}
+	needed := slices.Clone(missing)
+	found := map[string]bool{}
+	var notes []string
+	for _, l := range lines {
+		if l.Client != client || !slices.Contains(needed, l.Check) {
+			continue
+		}
+		missing = slices.DeleteFunc(missing, func(c string) bool { return c == l.Check })
+		if l.Status == doctor.StatusOK {
+			continue
+		}
+		note := []rune(l.Check + ": " + l.Detail + "; " + l.Remedy)
+		notes = append(notes, string(note[:min(len(note), 512)])) // the schema's limit
+		switch gap := l.Detail[strings.LastIndex(l.Detail, " ")+1:]; {
+		case l.Check != doctor.CheckManaged:
+			found["round_trip_failed"] = found["round_trip_failed"] || l.Status != doctor.StatusWarn
+		case gap == apply.GapDiscarded:
+			found["managed_precedence_discards"] = true
+		case gap == apply.GapManagedHooksOnly || gap == apply.GapHooksDisabled:
+			found["managed_hooks_only_blocks"] = true
+		case gap == apply.GapTrustPending:
+			found["trust_pending"] = true
+		default:
+			found["not_verifiable"] = true
+		}
+	}
+	if len(missing) > 0 {
+		found["not_verifiable"] = true
+		notes = append(notes, "not assessed: "+strings.Join(missing, ", ")+"; run secruna guard doctor")
+	}
+	for _, status := range []string{"managed_precedence_discards", "managed_hooks_only_blocks", "round_trip_failed", "not_verifiable", "trust_pending"} {
+		if found[status] {
+			return apply.Verification{Status: status, Notes: notes}
+		}
+	}
+	return apply.Verification{Status: "ok", Notes: notes}
 }
 
 // applyTarget is where the plans install: the target OS, the state directory, the binary the hooks run and, for

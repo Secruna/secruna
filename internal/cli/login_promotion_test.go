@@ -83,12 +83,13 @@ func TestLoginKeyPromotion(t *testing.T) {
 				store.refuse = device.DeviceID
 			}
 			// A directory at a file's path makes the write of that file fail.
-			for path, block := range map[string]bool{"control/device.key": tc.blockFile, "control/device.json.tmp": tc.blockSave} {
-				if block {
-					if err := os.MkdirAll(filepath.Join(home, path), 0o700); err != nil {
-						t.Fatal(err)
-					}
+			block := func(path string) {
+				if err := os.MkdirAll(filepath.Join(home, path), 0o700); err != nil {
+					t.Fatal(err)
 				}
+			}
+			if tc.blockFile {
+				block("control/device.key")
 			}
 			released := false
 			ops := loginOperations{
@@ -96,6 +97,9 @@ func TestLoginKeyPromotion(t *testing.T) {
 				newKey:  func() (ed25519.PrivateKey, error) { return promotionKey(), nil },
 				facts:   func(context.Context) (string, []controlclient.LoginClient) { return "1", nil },
 				login: func(context.Context, controlclient.LoginConfig) (controlclient.Device, error) {
+					if tc.blockSave { // not before: login refuses a home that already has a device record
+						block("control/device.json")
+					}
 					return device, nil
 				},
 				release: func(_ context.Context, _ string, d controlclient.Device, key ed25519.PrivateKey) error {

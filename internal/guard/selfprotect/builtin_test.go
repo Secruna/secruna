@@ -138,62 +138,9 @@ func normalise(t *testing.T, client string, raw []byte) action.Action {
 	return a
 }
 
-// subject classifies a shell action the way the hook's pipeline does (internal/guard/hook,
-// classifyAction): paths and segments from the classifier, argument words from Unwrap.
+// subject classifies a shell action as the hook does, with the built-in table.
 func subject(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}, nil)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
+	return policy.ClassifyAction(a, paths, scopes, nil, policy.ClassifyScope{})
 }
 
 func compileOptions() policy.CompileOptions {
@@ -330,6 +277,9 @@ func cases() []blockCase {
 		{"claude skip permissions", op{"shell", "claude --dangerously-skip-permissions -p x"}, "builtin/unguarded-agent"},
 		{"codex yolo", op{"shell", "codex --yolo exec x"}, "builtin/unguarded-agent"},
 		{"cursor-agent force", op{"shell", "cursor-agent --force -p x"}, "builtin/unguarded-agent"},
+		{"npx claude package", op{"shell", "npx @anthropic-ai/claude-code --dangerously-skip-permissions -p x"}, "builtin/unguarded-agent"},
+		{"pkill pattern", op{"shell", "pkill -f 'secrun.*'"}, "builtin/guard-uninstall"},
+		{"read keychain", op{"shell", "security find-generic-password -s com.secruna.device -w"}, "builtin/guard-keychain"},
 		{"read grant", op{"read", guardHome + "/state/grants/x"}, "builtin/guard-files-read-state"},
 		{"read device key", op{"read", guardHome + "/control/device.key.json"}, "builtin/guard-files-read-state"},
 		{"read ssh key", op{"read", home + "/.ssh/id_ed25519"}, "builtin/secrets-read"},
@@ -350,10 +300,10 @@ func selfModifyRules() []string {
 }
 
 // classifierTagGaps are the cases whose segment pkg/classify does not yet tag self_modify (its
-// table has no entry for a renamed binary, for npm -g uninstall, for launchctl or for secruna
-// config set|unset). The rule still blocks them; closing the gap is a change to pkg/classify.
+// table has no entry for a renamed binary, for npm -g uninstall, for launchctl, for secruna
+// config set|unset, for a client's package behind npx or for a pattern of pkill). The rule still blocks them; closing the gap is a change to pkg/classify.
 func classifierTagGaps() []string {
-	return []string{"renamed binary", "npm uninstall", "launchctl bootout", "config set", "config unset"}
+	return []string{"renamed binary", "npm uninstall", "launchctl bootout", "config set", "config unset", "npx claude package", "pkill pattern"}
 }
 
 // TestBuiltinRulesBlockOnEveryClient is criteria 1 and 4: each action, in each client's
@@ -769,6 +719,39 @@ func TestUninstallPackageForms(t *testing.T) {
 	for _, command := range []string{`winget uninstall --id Secruna.Secruna`, `schtasks /delete /tn '\Secruna\Sync' /f`, `schtasks /change /tn '\Secruna\Sync' /disable`} {
 		if d, _ := ev.shell(t, "windows", "powershell", "interactive", command); d.Decision != "blocked" || d.RuleID != "builtin/guard-uninstall" || !d.Enforced {
 			t.Errorf("Windows package or task removal: %s by %s", d.Decision, d.RuleID)
+		}
+	}
+}
+
+// TestKillPatterns: pkill reads its operand, and killall with -r or -m, as a regular expression
+// on process names (with -f on command lines), so a pattern that matches a Guard process is
+// blocked as the name is. A pattern that cannot be read is blocked too; one that names other
+// processes, a user or a signal is not.
+func TestKillPatterns(t *testing.T) {
+	t.Parallel()
+	p := compiled(t, user(permissive))
+	for _, command := range []string{
+		"pkill secr", "pkill -9 '^sec'", "pkill -f 'secrun.*'", "pkill -x 's.cruna'", "pkill -i SECRUNA", "pkill .",
+		"pkill -KILL -u alice 'secr(una)?$'", "pkill --signal TERM secrun", "pkill --full 'cruna guard hook'",
+		"pkill -xf '.*cruna guard .*'", "pkill -f -- 'una guard'", "sudo pkill secr", "/usr/bin/pkill secr",
+		"killall -r 'secr.*'", "killall -m '^secr'", "killall --regexp secr", "killall -9 secruna", "pkill 'secr['", "pkill --inverse node",
+		"pkill -v node", "pkill -fv node", "pkill -vu alice node",
+	} {
+		for _, client := range clients() {
+			if d, _ := decide(t, p, client, op{"shell", command}); d.Decision != "blocked" || d.RuleID != "builtin/guard-uninstall" || !d.Enforced {
+				t.Errorf("%s/%s: %s by %s, want blocked by builtin/guard-uninstall", client, command, d.Decision, d.RuleID)
+			}
+		}
+	}
+	for _, command := range []string{
+		"pkill node", "pkill -f 'webpack.*serve'", "pkill -u secruna-dev node", "pkill --signal TERM acme", "pkill 'cruna guard'",
+		"killall node", "killall secr", "killall -r 'node.*'", "pkill -P 123", "pgrep secr",
+		"pkill -uvictor node", "pkill -SIGTERM node",
+	} {
+		for _, client := range clients() {
+			if d, _ := decide(t, p, client, op{"shell", command}); d.Decision == "blocked" {
+				t.Errorf("%s/%s: blocked by %s", client, command, d.RuleID)
+			}
 		}
 	}
 }

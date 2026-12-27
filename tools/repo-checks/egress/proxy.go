@@ -45,36 +45,50 @@ type recordingProxy struct {
 	close   func()
 }
 
+// recorder refuses every request and keeps the authorities of the first 32.
+// Neither of its two markers has a port, so checkHosts refuses both.
+type recorder struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (c *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	if len(c.seen) < 32 {
+		if r.Method == http.MethodConnect {
+			c.seen = append(c.seen, r.Host)
+		} else {
+			c.seen = append(c.seen, "invalid request")
+		}
+	} else if len(c.seen) == 32 {
+		c.seen = append(c.seen, "recording limit")
+	}
+	c.mu.Unlock()
+	w.WriteHeader(http.StatusBadGateway)
+}
+
+func (c *recorder) hosts() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.seen)
+}
+
 func openProxy(ctx context.Context) (recordingProxy, error) {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return recordingProxy{}, fmt.Errorf("recording proxy: %w", err)
 	}
-	var mu sync.Mutex
-	var seen []string
+	rec := &recorder{}
 	server := &http.Server{
 		ReadHeaderTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second, MaxHeaderBytes: 8192,
 		BaseContext: func(net.Listener) context.Context { return ctx },
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			if len(seen) < 32 {
-				if r.Method == http.MethodConnect {
-					seen = append(seen, r.Host)
-				} else {
-					seen = append(seen, "invalid request")
-				}
-			} else if len(seen) == 32 {
-				seen = append(seen, "recording limit")
-			}
-			mu.Unlock()
-			w.WriteHeader(http.StatusBadGateway)
-		}),
+		Handler:     rec,
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	return recordingProxy{
 		address: listener.Addr().String(),
-		hosts:   func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(seen) },
+		hosts:   rec.hosts,
 		close:   func() { _ = server.Close(); <-done },
 	}, nil
 }

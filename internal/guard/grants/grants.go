@@ -22,7 +22,8 @@ import (
 // Validity is the lifetime of a pending decision and of a grant (FR-3.10, SEC-29).
 const Validity = 300 * time.Second
 
-// Retention is how long a consumed grant is kept for guard log before it is pruned.
+// Retention is how long a consumed grant is kept for guard log, counted from its approval,
+// before it is pruned.
 const Retention = 7 * 24 * time.Hour
 
 // The event types this package reports (guard-runtime §8.3).
@@ -67,9 +68,10 @@ type Record struct {
 // EventFunc records one event of type typ about rec; an error fails the operation closed.
 type EventFunc func(ctx context.Context, typ string, rec Record) error
 
-// Store is the store of pending decisions and grants under Home/state/grants.
+// Store is the store of pending decisions and grants under Home/state/grants. Without a Home or
+// a Now every operation is an error.
 type Store struct {
-	Home string           // $SECRUNA_HOME, absolute
+	Home string           // required: $SECRUNA_HOME, absolute
 	Now  func() time.Time // required
 	Rand io.Reader        // nil: crypto/rand
 	Log  EventFunc        // nil: no events are recorded
@@ -91,6 +93,14 @@ func validEventID(s string) bool {
 	return s != "" && len(s) <= 64 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
+// usable refuses a store that lacks a required member.
+func (s Store) usable() error {
+	if s.Home == "" || s.Now == nil {
+		return errors.New("grants: the store needs a home and a clock")
+	}
+	return nil
+}
+
 func (s Store) dir(name string) string { return filepath.Join(s.Home, "state", "grants", name) }
 
 func (s Store) log(ctx context.Context, typ string, rec Record) error {
@@ -108,6 +118,9 @@ func (s Store) log(ctx context.Context, typ string, rec Record) error {
 // file is linked into place, so an existing decision is never overwritten; a collision draws a
 // new id, at most 8 times.
 func (s Store) CreatePending(ctx context.Context, rec Record) (string, error) {
+	if err := s.usable(); err != nil {
+		return "", err
+	}
 	if rec.ActionFingerprint == "" || rec.RuleID == "" {
 		return "", errors.New("grants: a pending decision needs a fingerprint and a rule id")
 	}
@@ -141,6 +154,9 @@ func (s Store) CreatePending(ctx context.Context, rec Record) (string, error) {
 // consumed/; false when there is none or a concurrent caller consumed it first. An unreadable
 // grant, and a failure to record the event, are errors: the caller must not allow.
 func (s Store) Consume(ctx context.Context, fingerprint, ruleID, eventID string) (bool, error) {
+	if err := s.usable(); err != nil {
+		return false, err
+	}
 	if !validEventID(eventID) {
 		return false, errors.New("grants: invalid event id")
 	}
@@ -156,8 +172,8 @@ func (s Store) Consume(ctx context.Context, fingerprint, ruleID, eventID string)
 	if rec.ActionFingerprint != fingerprint || rec.RuleID != ruleID || !s.Now().Before(rec.GrantExpiresAt) {
 		return false, nil
 	}
-	if err := os.MkdirAll(s.dir("consumed"), 0o700); err != nil {
-		return false, errors.New("grants: store not writable")
+	if err := makeDir(s.dir("consumed")); err != nil {
+		return false, err
 	}
 	// Of concurrent renames of one file exactly one succeeds; the others find no source.
 	if err := os.Rename(path, filepath.Join(s.dir("consumed"), key+"."+eventID+".json")); err != nil {
@@ -175,6 +191,9 @@ func (s Store) Consume(ctx context.Context, fingerprint, ruleID, eventID string)
 // Pending loads the pending decision did. An expired one is deleted, reported as EventExpired
 // and returned as ErrExpired; an absent one is ErrNoPending.
 func (s Store) Pending(ctx context.Context, did string) (Record, error) {
+	if err := s.usable(); err != nil {
+		return Record{}, err
+	}
 	if !ValidDecisionID(did) {
 		return Record{}, ErrNoPending
 	}
@@ -221,6 +240,9 @@ func (s Store) expire(ctx context.Context, path string, rec Record) error {
 // ErrExpired. The grant's path is derived from the fingerprint and the rule, never from the
 // recorded key.
 func (s Store) Approve(ctx context.Context, rec Record) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
 	if !ValidDecisionID(rec.DecisionRef) || rec.ActionFingerprint == "" || rec.RuleID == "" {
 		return errors.New("grants: invalid pending decision")
 	}
@@ -229,8 +251,8 @@ func (s Store) Approve(ctx context.Context, rec Record) error {
 	if !now.Before(pendingExpiry(rec)) {
 		return s.expire(ctx, pendingPath, rec)
 	}
-	if err := os.MkdirAll(s.dir("consumed"), 0o700); err != nil {
-		return errors.New("grants: store not writable")
+	if err := makeDir(s.dir("consumed")); err != nil {
+		return err
 	}
 	// A claim left behind by a crash is pruned with the consumed grants.
 	claim := filepath.Join(s.dir("consumed"), rec.DecisionRef+".approving.json")
@@ -252,8 +274,12 @@ func (s Store) Approve(ctx context.Context, rec Record) error {
 }
 
 // Prune deletes expired pending decisions and grants, reporting each as EventExpired, and
-// consumed grants older than Retention. It continues past a failure and returns the first.
+// consumed grants older than Retention. It continues past a failure and returns the first; a
+// record that cannot be read is kept.
 func (s Store) Prune(ctx context.Context) error {
+	if err := s.usable(); err != nil {
+		return err
+	}
 	now := s.Now()
 	var first error
 	keep := func(err error) {
@@ -267,17 +293,22 @@ func (s Store) Prune(ctx context.Context) error {
 			keep(errors.New("grants: store not readable"))
 		}
 		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				keep(err)
+				return first
+			}
 			path := filepath.Join(s.dir(name), e.Name())
-			if ctx.Err() != nil || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
+			if !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
 			if name == "consumed" {
-				if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > Retention {
-					keep(os.Remove(path))
-				}
+				keep(pruneConsumed(ctx, path, now))
 				continue
 			}
 			rec, err := read(ctx, path)
+			if errors.Is(err, fs.ErrNotExist) { // consumed, approved or pruned meanwhile
+				continue
+			}
 			if err != nil {
 				keep(err)
 				continue
@@ -292,4 +323,32 @@ func (s Store) Prune(ctx context.Context) error {
 		}
 	}
 	return first
+}
+
+// pruneConsumed deletes the consumed grant at path when Retention has passed since its approval;
+// for a claim that a crash left behind, since its creation. A record without a usable time, or
+// with one in the future, is judged by the modification time of its file.
+func pruneConsumed(ctx context.Context, path string, now time.Time) error {
+	rec, err := read(ctx, path)
+	since := rec.ApprovedAt
+	if since.IsZero() {
+		since = rec.CreatedAt
+	}
+	if err != nil || since.IsZero() || since.After(now) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return errors.New("grants: store not readable")
+		}
+		since = info.ModTime()
+	}
+	if now.Sub(since) <= Retention {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("grants: store not writable")
+	}
+	return nil
 }

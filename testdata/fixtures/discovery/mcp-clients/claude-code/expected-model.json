@@ -15,6 +15,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -64,6 +65,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -112,6 +114,7 @@
       "transport": "stdio",
       "command": "npx",
       "command_line": "npx -y @acme/mcp-files@1.4.2",
+      "dangerous_patterns": [],
       "command_base": "npx",
       "args": [
         "-y",
@@ -161,6 +164,7 @@
       "transport": "stdio",
       "command": "/work/acme/bin/tracker-mcp",
       "command_line": "/work/acme/bin/tracker-mcp --root /work/acme",
+      "dangerous_patterns": [],
       "command_base": "tracker-mcp",
       "args": [
         "--root",
@@ -209,6 +213,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,
@@ -248,6 +253,7 @@
       "transport": "http",
       "command": null,
       "command_line": null,
+      "dangerous_patterns": null,
       "command_base": null,
       "args": [],
       "cwd": null,

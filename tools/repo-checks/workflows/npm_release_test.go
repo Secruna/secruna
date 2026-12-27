@@ -40,6 +40,8 @@ func TestNPMSignedTagDependency(t *testing.T) {
 		{"no supported publication", "npm-publish", "npm publish --provenance", "./publish-packages --provenance"},
 		{"early npm publication", "npm-publish", "    steps:\n", "    steps:\n      - run: npm publish\n"},
 		{"early pnpm publication", "npm-publish", "    steps:\n", "    steps:\n      - run: pnpm publish dist/npm\n"},
+		{"early yarn publication", "npm-publish", "    steps:\n", "    steps:\n      - run: yarn npm publish\n"},
+		{"early bun publication", "npm-publish", "    steps:\n", "    steps:\n      - run: bun publish\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broken := replaceJobText(t, caller, tc.job, tc.old, tc.replacement)

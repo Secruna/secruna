@@ -194,6 +194,59 @@ func TestCorruptedChecksum(t *testing.T) {
 	}
 }
 
+// withoutHash zeroes the trailing checksum, as git writes it with
+// index.skipHash=true.
+func withoutHash(data []byte, format ObjectFormat) []byte {
+	out := slices.Clone(data)
+	clear(out[len(out)-format.size():])
+	return out
+}
+
+// TestSkippedHash: an all-zero trailing checksum means that git did not
+// compute one, so the index is read; everything else is still checked.
+func TestSkippedHash(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, format := range formats {
+		for _, version := range []uint32{2, 3, 4} {
+			files, err := Synthesize(Spec{Tracked: []string{".mcp.json", "src/a.go"}, ObjectFormat: format, Version: version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := withoutHash(files.Index, format)
+			ix := Load(ctx, writeRepo(t, Files{Index: data, Config: files.Config}))
+			if ix.State != StateRead || ix.Tracked("src/a.go") != TrackedTrue || ix.Tracked("b") != TrackedFalse {
+				t.Errorf("%s v%d: state %q reason %q", format, version, ix.State, ix.Reason)
+			}
+
+			// One non-zero byte is a checksum again, and a wrong one.
+			partial := slices.Clone(data)
+			partial[len(partial)-1] = 1
+			// Structural damage is found without the checksum.
+			count := slices.Clone(data)
+			binary.BigEndian.PutUint32(count[8:12], 3)
+			cut := withoutHash(data[:len(data)-8], format)
+			for name, bad := range map[string][]byte{"partial hash": partial, "entry count": count, "truncated": cut} {
+				if ix := Parse(ctx, bad, format); ix.State != StateUnreadable || ix.Tracked(".mcp.json") != TrackedUnknown {
+					t.Errorf("%s v%d %s: state %q", format, version, name, ix.State)
+				}
+			}
+
+			// The wrong object format still fails closed, with and without entries.
+			other := SHA256
+			if format == SHA256 {
+				other = SHA1
+			}
+			empty := withoutHash(encode(version, format, nil, nil), format)
+			for name, wrong := range map[string][]byte{"entries": data, "no entries": empty} {
+				if ix := Parse(ctx, wrong, other); ix.State != StateUnreadable {
+					t.Errorf("%s v%d read as %s, %s: state %q", format, version, other, name, ix.State)
+				}
+			}
+		}
+	}
+}
+
 // Criterion 4: an index claiming 2^31 entries returns a diagnostic within
 // 1 s and allocates less than 16 MiB. Not parallel: it reads the global
 // allocation counter.
@@ -405,14 +458,51 @@ func TestFlags(t *testing.T) {
 	}
 }
 
-// Split and sparse indexes (scan-engine §2.7 step 5) are read; see
-// split_test.go and sparse_test.go.
-func TestUnknownExtensionSkipped(t *testing.T) {
+// TestExtensions: an extension whose signature starts with A to Z is optional
+// and skipped; any other one that the reader does not know is required to
+// understand the index, so the index is git_index_unsupported.
+func TestExtensions(t *testing.T) {
 	t.Parallel()
-	// An unknown extension of any other name is skipped.
-	other := encode(2, SHA1, []synthEntry{{path: "a"}}, [][]byte{extension("TREE", []byte("x"))})
-	if ix := Parse(context.Background(), other, SHA1); ix.State != StateRead {
-		t.Errorf("TREE: state %q reason %q", ix.State, ix.Reason)
+	for sig, want := range map[string]Index{
+		"TREE": {State: StateRead}, "ZZZZ": {State: StateRead}, "sdir": {State: StateRead},
+		"abcd": {State: StateUnreadable, Code: CodeUnsupported},
+		"1abc": {State: StateUnreadable, Code: CodeUnsupported},
+		"Link": {State: StateRead},
+	} {
+		data := encode(2, SHA1, []synthEntry{{path: "a"}}, [][]byte{extension(sig, []byte("x"))})
+		ix := Parse(context.Background(), data, SHA1)
+		if ix.State != want.State || ix.Code != want.Code {
+			t.Errorf("%s: state %q code %q, want %q %q", sig, ix.State, ix.Code, want.State, want.Code)
+		}
+		if tracked := ix.Tracked("a"); (tracked == TrackedTrue) != (want.State == StateRead) {
+			t.Errorf("%s: Tracked = %v", sig, tracked)
+		}
+	}
+}
+
+// TestImpossiblePaths: git refuses to add a path that is absolute or has an
+// empty, "." or ".." component, so an index holding one is malformed.
+func TestImpossiblePaths(t *testing.T) {
+	t.Parallel()
+	for _, version := range []uint32{2, 3, 4} {
+		for path, want := range map[string]State{
+			"/etc/x": StateUnreadable, "../x": StateUnreadable, "a/../x": StateUnreadable, "a/..": StateUnreadable,
+			"./x": StateUnreadable, "a/./x": StateUnreadable, "a//x": StateUnreadable, "a/": StateUnreadable,
+			"..x/...": StateRead, ".x": StateRead, "a\\..\\x": StateRead, "\xff": StateRead,
+		} {
+			data := encode(version, SHA1, []synthEntry{{path: path}, {path: "z"}}, nil)
+			ix := Parse(context.Background(), data, SHA1)
+			if ix.State != want || (want == StateUnreadable && (ix.Code != CodeUnreadable || ix.Tracked("z") != TrackedUnknown)) {
+				t.Errorf("v%d %q: state %q code %q, want %q", version, path, ix.State, ix.Code, want)
+			}
+		}
+		if version < 3 {
+			continue
+		}
+		data := encode(version, SHA1, []synthEntry{{path: "a/../b/", dir: true, skipWorktree: true}}, nil)
+		if ix := Parse(context.Background(), data, SHA1); ix.State != StateUnreadable || ix.SparseDirs != nil {
+			t.Errorf("v%d sparse directory: state %q", version, ix.State)
+		}
 	}
 }
 
@@ -534,6 +624,22 @@ func TestObjectFormatFromConfig(t *testing.T) {
 	}
 }
 
+// git reads extensions.objectformat from the config file itself and does not
+// follow includes for it, so an included value has no effect here either.
+func TestObjectFormatIgnoresIncludes(t *testing.T) {
+	t.Parallel()
+	files, err := Synthesize(Spec{Tracked: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files.Config = []byte("[include]\n\tpath = extra\n[includeIf \"gitdir:/\"]\n\tpath = extra\n")
+	root := writeRepo(t, files)
+	mustWrite(t, filepath.Join(root, ".git", "extra"), "[extensions]\n\tobjectformat = sha256\n")
+	if ix := Load(context.Background(), root); ix.State != StateRead || ix.Format != SHA1 {
+		t.Errorf("state %q format %q reason %q, want read sha1", ix.State, ix.Format, ix.Reason)
+	}
+}
+
 func TestParseSpec(t *testing.T) {
 	t.Parallel()
 	got, err := ParseSpec([]byte("# git state\nversion: 4\nobject_format: sha256\ntracked:\n  - .mcp.json\n  - \"src/a b.go\"\n  - 'c.go'\nsparse_dirs: []\n"))
@@ -544,7 +650,7 @@ func TestParseSpec(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseSpec = %+v, want %+v", got, want)
 	}
-	got, err = ParseSpec([]byte("tracked: [a, b/c]\nversion: 3\nsparse_dirs:\n  - vendor\n"))
+	got, err = ParseSpec([]byte("tracked: [a, b/c]\nversion: \"3\"\nsparse_dirs:\n  - vendor\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,6 +661,13 @@ func TestParseSpec(t *testing.T) {
 	for _, bad := range []string{
 		"unknown: 1\n", "version: 5\n", "object_format: md5\n", "tracked: a\n", "  - orphan\n", "tracked:\n  - \n",
 		"tracked: [a, a]\n",
+		// YAML outside the subset is refused, not read as part of a path.
+		"tracked:\n  - a # note\n", "tracked:\n  - \"a\n", "tracked:\n  - \"a\\tb\"\n", "tracked:\n  - &x a\n",
+		"tracked: [\"a,b\"]\n", "tracked: [a, , b]\n", "tracked: [a, [b]]\n",
+		"version: x\n", "version:\n", "tracked: [a]\ntracked: [b]\n", "version: 3\nversion: 4\n", "object_format:\n",
+		// Paths that git never writes.
+		"tracked: [/a]\n", "tracked: [../a]\n", "tracked: [./a]\n", "tracked: [a//b]\n", "tracked: [a/]\n",
+		"version: 3\nsparse_dirs: [v/../w]\n", "version: 3\nsparse_dirs: [v, v/]\n",
 	} {
 		if _, err := ParseSpec([]byte(bad)); err == nil {
 			t.Errorf("ParseSpec(%q) accepted", bad)
@@ -624,6 +737,7 @@ func FuzzGitIndex(f *testing.F) {
 				{path: "a/b", intentToAdd: version > 2}, {path: "a/c"}, {path: "d", stage: 2},
 			}, [][]byte{extension("TREE", []byte("x"))})
 			f.Add(data, format == SHA256, false)
+			f.Add(withoutHash(data, format), format == SHA256, false)
 		}
 	}
 	if names, err := filepath.Glob(filepath.Join("testdata", "real", "*.index")); err == nil {

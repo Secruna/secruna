@@ -122,6 +122,17 @@ var builtinPlans = sync.OnceValues(func() ([]*rules.Plan, error) { //nolint:goch
 	return rules.LoadPlans(nil, rules.BuiltinRegistry())
 })
 
+// CheckLoaded fails unless r is a built-in rule whose file passed the
+// load-time checks (scan-engine §4.15) and compiled to a plan. It shares the
+// plans that Verify evaluates.
+func CheckLoaded(r *rules.Rule) error {
+	if r == nil {
+		return errNoRule
+	}
+	_, err := selectPlans([]*rules.Rule{r}, nil)
+	return err
+}
+
 // selectPlans returns the built-in plan of each rule of rs, then of each
 // other rule id in ids. The harness evaluates plans (match.branches and joins
 // need them), and a plan is compiled from the rule file, so a rule of rs that
@@ -193,7 +204,9 @@ func checkSubjects(r *rules.Rule, units []caseUnit) error {
 	return fmt.Errorf("the case yields no %s node, so the scan tested nothing", strings.Join(slices.Compact(slices.Sorted(slices.Values(kinds))), "/"))
 }
 
-// readExpected reads expected.json: a JSON array of finding subsets.
+// readExpected reads expected.json: a JSON array of finding subsets, each
+// naming its rule_id. null is no array and an object without a rule matches
+// any finding, so both are refused: they would assert less than they show.
 func readExpected(dir string) ([]any, error) {
 	data, err := readFile(filepath.Join(dir, "expected.json"))
 	if err != nil {
@@ -202,6 +215,15 @@ func readExpected(dir string) ([]any, error) {
 	var want []any
 	if err := json.Unmarshal(data, &want); err != nil {
 		return nil, fmt.Errorf("expected.json is not a JSON array: %w", err)
+	}
+	if want == nil {
+		return nil, errors.New("expected.json is not a JSON array; write [] for no finding")
+	}
+	for i, w := range want {
+		m, _ := w.(map[string]any)
+		if id, _ := m["rule_id"].(string); id == "" {
+			return nil, fmt.Errorf("expected.json: finding %d names no rule_id", i+1)
+		}
 	}
 	return want, nil
 }
@@ -236,8 +258,33 @@ func compare(c Case, want, got []any) error {
 	return errors.Join(errs...)
 }
 
-// subset reports where got differs from want: objects member by member,
-// arrays and scalars exactly.
+// absentKey is the member of an expected object that lists the members the
+// finding's object must not have.
+const absentKey = "$absent"
+
+// checkAbsent fails when got has a member that list, the value of absentKey,
+// names. A list that names nothing is refused: it would assert nothing.
+func checkAbsent(list any, got map[string]any, at string) error {
+	names, ok := list.([]any)
+	if !ok || len(names) == 0 {
+		return fmt.Errorf("%s.%s: not a list of member names", at, absentKey)
+	}
+	var errs []error
+	for _, n := range names {
+		name, ok := n.(string)
+		if !ok {
+			return fmt.Errorf("%s.%s: not a list of member names", at, absentKey)
+		}
+		if _, present := got[name]; present {
+			errs = append(errs, fmt.Errorf("%s.%s: present, want absent", at, name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// subset reports where got differs from want: objects member by member
+// (absentKey names members that got must not have), arrays and scalars
+// exactly.
 func subset(want, got any, at string) error {
 	wm, ok := want.(map[string]any)
 	if !ok {
@@ -254,6 +301,10 @@ func subset(want, got any, at string) error {
 	}
 	var errs []error
 	for _, k := range slices.Sorted(maps.Keys(wm)) {
+		if k == absentKey {
+			errs = append(errs, checkAbsent(wm[k], gm, at))
+			continue
+		}
 		g, present := gm[k]
 		if !present {
 			errs = append(errs, fmt.Errorf("%s.%s: missing", at, k))

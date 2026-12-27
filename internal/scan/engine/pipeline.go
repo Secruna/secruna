@@ -51,6 +51,50 @@ var ErrExcludePaths = errors.New("engine: walk.exclude_paths holds too many entr
 // text never carries the path; the caller exits with code 3 (FR-1.10).
 var errResolve = errors.New("engine: PATH could not be resolved")
 
+// The steps an internal error of Scan names (FailedStep). They are fixed
+// texts, so that a caller can print them.
+const (
+	stepVersionRoots = "resolve the version exclusion roots"
+	stepTable        = "compile the discovery table"
+	stepWalk         = "walk the unit"
+	stepRows         = "match the discovery rows"
+	stepOpenRoot     = "open the unit root"
+	stepUserRoots    = "resolve the user roots"
+	stepUserWalk     = "discover the user unit"
+	stepModel        = "model the unit"
+	stepRules        = "evaluate the rules"
+)
+
+// stepError is an internal error of Scan and the step it happened in. The
+// wrapped error may carry a path, so only the step is fit for output.
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e *stepError) Error() string { return "engine: " + e.step + ": " + e.err.Error() }
+
+func (e *stepError) Unwrap() error { return e.err }
+
+// inStep wraps err with the step it happened in; nil stays nil.
+func inStep(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &stepError{step: step, err: err}
+}
+
+// FailedStep returns the step in which Scan failed with err, one of the fixed
+// texts above, or "" when err names none. It never returns text of err.
+func FailedStep(err error) string {
+	if e, ok := errors.AsType[*stepError](err); ok {
+		return e.step
+	}
+
+	return ""
+}
+
 // ResolveUnit resolves PATH p to its unit (discover.Resolve) and classifies a
 // failure: an error wrapping ErrUsage when p does not exist, is no directory
 // or lies in no git work tree; the context error when the run was cancelled;
@@ -219,8 +263,8 @@ const detailBuild = "finding construction failed"
 // scanned file is written or executed, and no link of a repository is
 // followed out of its unit root (FR-1.20). A link of a user-scope file is
 // followed wherever it leads and recorded as symlink_followed (§2.5). An
-// error wraps ErrUsage for a bad PATH; any other error is an
-// internal error, after which the caller writes no result.
+// error wraps ErrUsage for a bad PATH; any other error is an internal error,
+// after which the caller writes no result; FailedStep names its step.
 func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Staged {
 		if opts.GitIndexFile != "" && len(opts.Paths) > 1 {
@@ -271,7 +315,7 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.DetectVersions && (opts.Scope == "user" || opts.Scope == "all") {
 		r, _, err := userRoots(opts)
 		if err != nil {
-			return Result{}, fmt.Errorf("engine: resolve version exclusion roots: %w", err)
+			return Result{}, inStep(stepVersionRoots, err)
 		}
 		for _, root := range r.Roots() {
 			roots = append(roots, root.Dir)
@@ -400,42 +444,48 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 
 	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, MaxFileBytes: opts.MaxFileBytes, Tracked: idx.Tracked})
 	if err != nil {
-		return fmt.Errorf("engine: compile the discovery table: %w", err)
+		return inStep(stepTable, err)
 	}
 
 	wr, err := w.WalkWithLinks(ctx, u)
 	if err != nil {
-		return fmt.Errorf("engine: walk unit: %w", err)
+		return inStep(stepWalk, err)
 	}
+
+	root, err := os.OpenRoot(u.Root)
+	if err != nil {
+		return inStep(stepOpenRoot, err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	read := readUnder(root)
 	if opts.Staged {
-		wr = w.Staged(ctx, u, idx, wr)
+		read = workingRegular(root, read)
+		if wr, err = stagedWalk(ctx, w, u, idx, wr, read); err != nil {
+			return inStep(stepWalk, err)
+		}
 	}
 
 	addWalk(res, u.ID, wr)
 
 	files, err := withDiscoveryRows(wr.Files, rowOf)
 	if err != nil {
-		return err
+		return inStep(stepRows, err)
 	}
 
-	root, err := os.OpenRoot(u.Root)
-	if err != nil {
-		return fmt.Errorf("engine: open unit root: %w", err)
-	}
-
-	defer func() { _ = root.Close() }()
-
-	read := readUnder(root)
 	ui := parse.UnitInput{ID: u.ID, Kind: "repository", OS: runtime.GOOS, Mode: "local", Environment: environment(), Tracked: idx.Tracked}
+	var refused refusals
 	if opts.Staged {
 		ui.Mode = "staged"
-		read = readStaged(ctx, w, u, idx, read)
+		read = readStaged(ctx, w, u, idx, read, &refused)
 	}
 	ui.CodeownersFile, ui.Codeowners = codeowners(files)
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: opts.Home, Workspace: u.Root}, parse.TrustEnv{Home: opts.Home}, read, res, parsers)
 	if err != nil {
-		return err
+		return inStep(stepModel, err)
 	}
+	addRefusals(res, u.ID, wr.Diagnostics, refused.codes)
 	ru.Workspace, ru.UserNodes, ru.UserUnparsed, ru.Facts, ru.Feed = u.Root, user, userUnparsed, runFacts(opts), opts.Feed
 	ru.ConfigChanged = opts.ConfigChanged
 	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
@@ -456,7 +506,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		scope = "all"
 	}
 
-	return runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers)
+	return inStep(stepRules, runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers))
 }
 
 // scanUser discovers, models and evaluates the user unit: the user,
@@ -467,7 +517,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	unit := userUnitID(opts)
 	r, goos, err := userRoots(opts)
 	if err != nil {
-		return rules.Unit{}, fmt.Errorf("engine: resolve the user roots: %w", err)
+		return rules.Unit{}, inStep(stepUserRoots, err)
 	}
 
 	for _, d := range r.Diagnostics() {
@@ -476,14 +526,17 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	rows := discover.Table()
 
-	var wr discover.UserResult
-	if opts.User == nil {
-		wr, err = discover.WalkUser(ctx, r, goos, rows)
-	} else {
-		wr, err = discover.WalkUserFS(ctx, opts.User.FS, r, goos, rows)
+	// Links and trust paths are probed on the process file system, so an
+	// injected one leaves every link fact and every trust path unknown.
+	links := newLinkFS(r)
+	var fsys discover.UserFS = links
+	if opts.User != nil {
+		fsys = opts.User.FS
 	}
+
+	wr, err := discover.WalkUserFS(ctx, fsys, r, goos, rows)
 	if err != nil {
-		return rules.Unit{}, fmt.Errorf("engine: discover the user unit: %w", err)
+		return rules.Unit{}, inStep(stepUserWalk, err)
 	}
 
 	addWalk(res, unit, wr.WalkResult)
@@ -504,19 +557,20 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	files, err := withDiscoveryRows(wr.Files, rowOf)
 	if err != nil {
-		return rules.Unit{}, err
+		return rules.Unit{}, inStep(stepRows, err)
 	}
 
-	// Links and trust paths are probed on the process file system, so an
-	// injected one leaves every link fact and every trust path unknown.
-	for i := range files {
-		files[i].link = linkUnknown
-		if opts.User == nil {
-			files[i].link = userLink(r, files[i].Path)
+	for i, f := range files {
+		// A path that no access resolved, and every path of an injected file
+		// system, has no fact.
+		fact, noted := links.facts[f.Path]
+		if !noted {
+			fact = linkUnknown
 		}
 
-		if files[i].link == linkInside || files[i].link == linkOutside {
-			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: files[i].Path}, "")
+		files[i].link = fact
+		if fact == linkInside || fact == linkOutside {
+			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
 	}
@@ -539,14 +593,14 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	ui := parse.UnitInput{ID: unit, Kind: "user", OS: goos, Mode: "local", Environment: env}
 	ru, err := modelUnit(ctx, ui, files, mcpid.Context{Home: r.Home()}, parse.TrustEnv{Home: r.Home(), Probe: probe}, nil, res, parsers)
 	if err != nil {
-		return rules.Unit{}, err
+		return rules.Unit{}, inStep(stepModel, err)
 	}
 
 	ru.Facts, ru.Feed = runFacts(opts), opts.Feed
 	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	applyVersions(ru.Nodes, opts.detected)
 
-	return ru, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers)
+	return ru, inStep(stepRules, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers))
 }
 
 // addWalk records a unit's walk: its unit entry, diagnostics and, for a
@@ -564,62 +618,148 @@ func addWalk(res *Result, unit string, wr discover.WalkResult) {
 	}
 }
 
-// userLink is the symlink fact of the user file at the logical path: whether
-// it was reached through a symbolic link below the directory it is located
-// from (the home directory, a relocated root, or for a system file its own
-// directory), and whether the target stays below that directory or, except
-// for a system file, below the home directory. A path that no longer resolves
-// is linkUnknown.
-func userLink(r *paths.Resolver, logical string) string {
-	dirs := []string{r.Home()}
+// addRefusals records the refusals of auxiliary files that the walk of the
+// unit has not already reported for the same file as a candidate.
+func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes map[string]string) {
+	for p, code := range codes {
+		if !slices.ContainsFunc(walk, func(d discover.WalkDiagnostic) bool { return d.Path == p && d.Code == code }) {
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(parse.NewDiagnostic(parse.Code(code), parse.Location{Unit: unit, Path: p}, "")))
+		}
+	}
+}
+
+// linkFS is the process file system of the user unit (discover.UserFS). It
+// follows links and notes, while a file is looked up and opened, whether its
+// path went through one and where that led, so the record describes the
+// access itself.
+type linkFS struct {
+	r *paths.Resolver
+	// dirs are the directories a user file is located from: the home
+	// directory and each relocated root.
+	dirs []linkDir
+	// facts holds the symlink fact of each logical path that was reached:
+	// linkNone, linkInside or linkOutside.
+	facts map[string]string
+}
+
+// linkDir is a directory that holds user files and the base below which a
+// link on their path counts. The base of a relocated root is its parent, so
+// that the root itself may be the link; it applies to files of that root only.
+type linkDir struct{ dir, base string }
+
+func newLinkFS(r *paths.Resolver) *linkFS {
+	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, facts: map[string]string{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
-			dirs = append(dirs, root.Dir, filepath.Dir(root.Dir))
+			l.dirs = append(l.dirs, linkDir{root.Dir, filepath.Dir(root.Dir)})
 		}
 	}
 
-	base, rest := "", ""
+	return l
+}
 
-	for _, d := range dirs {
-		k := r.Logical(d)
-		if tail, ok := strings.CutPrefix(logical, k); ok && (tail == "" || tail[0] == '/') && len(d) > len(base) {
-			base, rest = d, strings.TrimPrefix(tail, "/")
+func (l *linkFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	defer func() { _ = d.Close() }()
+
+	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+// Lstat reports the link target, as discover.UserFS requires.
+func (l *linkFS) Lstat(name string) (fs.FileInfo, error) {
+	fi, err := os.Stat(name)
+	if err == nil {
+		l.note(name)
+	}
+
+	return fi, err //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (l *linkFS) Open(name string) (io.ReadCloser, error) {
+	f, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	l.note(name)
+
+	return f, nil
+}
+
+// note records the symlink fact of name: whether a link lies below the
+// outermost base it is located from, and whether the target stays below a
+// directory it is located from or below the home directory. A file outside
+// all of them (a system file) is judged by its own name and directory only,
+// because a system directory may be a link by design. Of several accesses the
+// one that led furthest counts; a path that does not resolve adds nothing.
+func (l *linkFS) note(name string) {
+	base, rest := filepath.Dir(name), filepath.Base(name)
+
+	var within []linkDir
+
+	for _, d := range l.dirs {
+		if in, err := filepath.Rel(d.dir, name); err != nil || !filepath.IsLocal(in) {
+			continue
+		}
+
+		within = append(within, d)
+
+		if rel, err := filepath.Rel(d.base, name); err == nil && len(rel) > len(rest) {
+			base, rest = d.base, rel
 		}
 	}
 
-	within := []string{base, r.Home()}
-	if base == "" {
-		base, rest = filepath.Dir(filepath.FromSlash(logical)), filepath.Base(logical)
-		within = []string{base}
+	if within == nil {
+		within = []linkDir{{base, base}}
+	} else {
+		within = append(within, linkDir{l.r.Home(), l.r.Home()})
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
 	if err != nil {
-		return linkUnknown
+		return
 	}
 
-	realFile, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(rest)))
+	target, err := filepath.EvalSymlinks(name)
 	if err != nil {
-		return linkUnknown
+		return
 	}
 
-	if realFile == filepath.Join(realBase, filepath.FromSlash(rest)) {
-		return linkNone
-	}
-
-	for _, dir := range within {
-		realDir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			continue
-		}
-
-		if rel, err := filepath.Rel(realDir, realFile); err == nil && filepath.IsLocal(rel) {
-			return linkInside
+	fact, logical := linkNone, l.r.Logical(name)
+	if target != filepath.Join(realBase, rest) {
+		fact = linkOutside
+		if slices.ContainsFunc(within, func(d linkDir) bool { return d.holds(target) }) {
+			fact = linkInside
 		}
 	}
 
-	return linkOutside
+	if old := l.facts[logical]; old == "" || old == linkNone || fact == linkOutside {
+		l.facts[logical] = fact
+	}
+}
+
+// holds reports whether the resolved path target is below d.dir. Only links
+// at or above d.base are followed: a relocated root that is itself a link
+// does not hold its target.
+func (d linkDir) holds(target string) bool {
+	realBase, err := filepath.EvalSymlinks(d.base)
+	if err != nil {
+		return false
+	}
+
+	below, err := filepath.Rel(d.base, d.dir)
+	if err != nil {
+		return false
+	}
+
+	rel, err := filepath.Rel(filepath.Join(realBase, below), target)
+
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
@@ -1061,21 +1201,27 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		if MissingJobGroup(ev.Hits[i].Node) {
 			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
 		}
-		applyCases(r, ev.Hits[i], ru, &f)
+
+		confidence := ""
 		if d := ev.Hits[i].Detector; d != nil {
-			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
-				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
-			}})
-			if err != nil {
-				return nil, nil, err
-			}
+			confidence = d.Confidence
+		}
+		fallback, _ := nodeValue(ev.Hits[i].Node, "parse_fallback").Bool()
 
-			out = append(out, scored)
-
-			continue
+		scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: group, When: func(c *rules.Condition) rules.Tri {
+			return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
+		}})
+		if err != nil {
+			return nil, nil, err
 		}
 
-		out = append(out, Scored{Finding: f, rule: r, group: group})
+		// A selector hit whose severity no step changed keeps the evidence
+		// fields of its rule only; a detector hit records the empty list.
+		if mods, ok := scored.Finding.Evidence[evidenceModifiers].([]Modifier); ok && len(mods) == 0 && ev.Hits[i].Detector == nil {
+			delete(scored.Finding.Evidence, evidenceModifiers)
+		}
+
+		out = append(out, scored)
 	}
 
 	return out, notAssessed, nil
@@ -1161,7 +1307,9 @@ func compileBuiltin(id string, source []byte) (builtinPlan, error) {
 
 // compileRule compiles a rule to its plan. A built-in rule is compiled from
 // its source, which keeps the source order of its let bindings, and its plan
-// is shared; a rule given only as a struct must have independently bound lets.
+// is shared. A rule that has no embedded source, or differs from it, is
+// compiled from the struct: its lets are bound in name order, and a reference
+// to a later one is an error (rules.ErrLetRef).
 func compileRule(r *rules.Rule) (*rules.Plan, error) {
 	data, err := json.Marshal(r)
 	if err != nil {
@@ -1405,48 +1553,6 @@ func originOf(n model.Node) Origin {
 	}
 
 	return o
-}
-
-// applyCases applies the severity and confidence cases of the rule
-// (scan-engine §4.6 step 2): the first case with a severity whose when is
-// T sets the severity, likewise for confidence; a case that is U does not
-// apply. Standard modifiers, managed scope and combined_with are not built
-// yet.
-func applyCases(r *rules.Rule, h rules.Hit, ru rules.Unit, f *Finding) {
-	// []Modifier, so that combined_with appends to it (Combine).
-	var mods []Modifier
-
-	sevSet, confSet := false, false
-	ph := rules.PlanHit{Hit: h}
-
-	for _, c := range r.Severity.Cases {
-		if ph.When(&c.When, ru, rules.Env{Scan: ru.Scan}) != rules.True {
-			continue
-		}
-
-		if c.Severity != "" && !sevSet {
-			sevSet = true
-
-			if c.Severity != f.Severity {
-				m := Modifier{Modifier: "case:" + c.ID, From: f.Severity, To: c.Severity}
-				if c.Note != nil {
-					m.Note = *c.Note
-				}
-
-				mods = append(mods, m)
-				f.Severity = c.Severity
-			}
-		}
-
-		if c.Confidence != "" && !confSet {
-			confSet = true
-			f.Confidence = c.Confidence
-		}
-	}
-
-	if len(mods) > 0 {
-		f.Evidence["severity_modifiers"] = mods
-	}
 }
 
 // schemaFinding converts a finding to the record of secruna.scan/v1.

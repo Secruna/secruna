@@ -36,6 +36,12 @@ to a state report must say whether the device is revoked (`sync.state_response` 
 the device as `403 device.revoked` does. Its `outdated` and `min_guard_version` are not used: the minimum in force
 is the one of the signed membership.
 
+When the answer says `chain_status: discontinuity_recorded` to a batch that continues the acknowledged position
+and is not broken itself, the server lost records that it had acknowledged: it was restored from a backup. The
+same run then moves the cursor back and sends the records of the last 7 days (at most 52,428,800 bytes) again;
+the server counts those it still holds as duplicates. `resent_through_seq` in `state/sync.json` keeps the end of
+that range, so it is sent a second time only once. A loss that no new record follows is not noticed.
+
 `Sync` takes `state/sync.lock` without waiting (`ErrSyncBusy` when held) and runs under a 120-second
 self-deadline. It honours the back-off of `state/sync.json`, fetches the membership (conditionally while
 the held one is valid for more than an hour) and, when due, the bundle. It verifies both with

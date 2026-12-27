@@ -4,11 +4,13 @@
 package classify
 
 import (
+	"fmt"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Inline is the inline code of an interpreter and what the detectors of
@@ -40,7 +42,9 @@ type interpSpec struct {
 	version  []string // --version alone
 	evalSub  string   // deno eval '<code>'
 	evalVals []string // options of evalSub that take a value
+	evalOpts []string // options of evalSub without a value of their own
 	runVals  []string // options before a file or a package script that take a value
+	table    []string // first words that the table decides (bun install)
 	detector string
 	tags     []string // extra tags of inline code
 }
@@ -63,16 +67,24 @@ func interpreterFor(prog string) (interpSpec, bool) {
 		return node, true
 	case prog == "bun":
 		node.runVals = []string{"--cwd", "--preload", "--env-file", "--filter", "-F", "--config", "--conditions", "--port"}
+		// The package commands that bun shares with npm, whose table entries it
+		// has. bun run and bun x run a file or a package and stay FormFile.
+		node.table = []string{"install", "i", "add", "remove", "rm", "update", "link", "publish"}
 		return node, true
 	case prog == "deno":
 		node.evalSub = "eval"
 		node.evalVals = []string{
 			"--ext", "-c", "--config", "--import-map", "--cert", "--location", "--seed", "-L", "--log-level",
 		}
+		// -p prints the result of the code rather than carrying code itself.
+		node.evalOpts = []string{
+			"-p", "--print", "--check", "--no-check", "--no-config", "--no-lock", "--no-npm", "--no-remote",
+			"--cached-only", "-q", "--quiet",
+		}
 		return node, true
 	case prog == "perl":
 		return interpSpec{
-			inline: []string{"-e", "-E"}, values: []string{"-I"}, flags: "acdfgnpsStTuUwWX", digits: "0l",
+			inline: []string{"-e", "-E"}, values: []string{"-I", "-M", "-m"}, flags: "acdfgnpsStTuUwWX", digits: "0l",
 			version: []string{"-v", "--version"}, detector: "perl_inline",
 		}, true
 	case prog == "ruby":
@@ -126,26 +138,33 @@ func (s interpSpec) takesNext(w string) bool {
 }
 
 // evalCode splits the words after evalSub into its options and the code, the
-// first operand.
-func (s interpSpec) evalCode(args []string) (opts []string, code string) {
+// first operand; the code is empty when there is none. ok is false after an
+// option that is not known, because the next word could be its value: the code
+// then stays opaque.
+func (s interpSpec) evalCode(args []string) (opts []string, code string, ok bool) {
 	for i := 0; i < len(args); i++ {
 		w := args[i]
-		if w == "--" && i+1 < len(args) {
-			return args[:i], args[i+1]
-		}
-		if !strings.HasPrefix(w, "-") {
-			return args[:i], w
-		}
-		if slices.Contains(s.evalVals, w) {
-			i++
+		name, _, attached := strings.Cut(w, "=")
+		switch {
+		case w == "--" && i+1 < len(args):
+			return args[:i], args[i+1], true
+		case w == "--":
+		case !strings.HasPrefix(w, "-"):
+			return args[:i], w, true
+		case slices.Contains(s.evalVals, name):
+			if !attached {
+				i++
+			}
+		case !slices.Contains(s.evalOpts, name):
+			return args[:i], "", false
 		}
 	}
-	return args, ""
+	return args, "", true
 }
 
 // inlineAt reports whether ws[0] carries inline code: -c CODE, -cCODE,
-// --eval=CODE, a cluster that ends in such an option (perl -ne CODE), or
-// node -pe CODE.
+// --eval=CODE, a cluster that ends in such an option (python -uc CODE, perl
+// -lne CODE), or node -pe CODE.
 func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	w := ws[0]
 	next := ""
@@ -169,7 +188,7 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 		return o, rest, true
 	}
 	if len(w) > 2 && w[0] == '-' && w[1] != '-' && slices.Contains(s.inline, w[:2]) {
-		if len(w) == 3 && slices.Contains(s.inline, "-"+w[2:]) {
+		if w == "-pe" && s.detector == "node_inline" {
 			return w, next, true
 		}
 		return w[:2], w[2:], true
@@ -230,6 +249,9 @@ func (e *Effective) interpreter(s interpSpec) error {
 		e.Form = FormVersion
 		return nil
 	}
+	if len(args) > 0 && slices.Contains(s.table, args[0]) {
+		return nil // an ordinary program: FormPlain
+	}
 	var opts []string
 	for i := 0; i < len(args); i++ {
 		w := args[i]
@@ -238,8 +260,17 @@ func (e *Effective) interpreter(s interpSpec) error {
 		}
 		switch {
 		case s.evalSub != "" && w == s.evalSub && len(opts) == 0:
-			evalOpts, code := s.evalCode(args[i+1:])
+			evalOpts, code, ok := s.evalCode(args[i+1:])
+			if !ok {
+				e.Form = FormFile
+				e.Tags = append(e.Tags, TagIndirection)
+				return nil
+			}
 			return e.inlineCode(s, w, code, evalOpts)
+		case w == "--":
+			e.Form = FormFile
+			e.Tags = append(e.Tags, TagIndirection)
+			return nil
 		case w == "-" || isStdinPath(w):
 			e.Form = FormStdin
 			e.Tags = append(e.Tags, TagIndirection)
@@ -296,7 +327,7 @@ func (e *Effective) inlineCode(s interpSpec, opt, code string, opts []string) er
 	if s.detector == "" {
 		return nil
 	}
-	d, err := compileDetector(s.detector)
+	d, err := detectorFor(s.detector)
 	if err != nil {
 		return err
 	}
@@ -325,6 +356,33 @@ func (e *Effective) inlineCode(s interpSpec, opt, code string, opts []string) er
 type detector struct {
 	network, credential, writes []*regexp.Regexp
 	hosts                       *regexp.Regexp
+}
+
+// detectors holds the compiled detectors of §6.5 by name. It is immutable
+// after the first call; an error makes every inline hit fail closed.
+var detectors = sync.OnceValues(func() (map[string]detector, error) { //nolint:gochecknoglobals // immutable compiled detectors, built once on first use
+	out := map[string]detector{}
+	for _, name := range []string{"python_inline", "node_inline", "perl_inline", "ruby_inline", "generic_inline"} {
+		d, err := compileDetector(name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = d
+	}
+	return out, nil
+})
+
+// detectorFor returns the compiled detector name.
+func detectorFor(name string) (detector, error) {
+	ds, err := detectors()
+	if err != nil {
+		return detector{}, err
+	}
+	d, ok := ds[name]
+	if !ok {
+		return detector{}, fmt.Errorf("classify: no inline detector %q", name)
+	}
+	return d, nil
 }
 
 // compileDetector compiles one detector of §6.5. The expressions are RE2,
@@ -358,7 +416,8 @@ func compileDetector(name string) (detector, error) {
 	case "perl_inline":
 		net = []string{`\b(LWP|HTTP::Tiny|IO::Socket|Net::)\b`, `-M(LWP|HTTP|IO::Socket)`}
 		cred = []string{`\$ENV\{`}
-		writes = []string{`open\(\s*[^,]+,\s*['"][>+]`}
+		// The path is in the mode string (">out") or in the word after it.
+		writes = []string{`open\(\s*[^,]+,\s*['"](?:\+?>{1,2}|\+<)\s*(?::[^'"]*)?(?:['"]\s*,\s*['"])?\s*([^'"\s:>][^'"]*)['"]`}
 	case "ruby_inline":
 		net = []string{`\brequire\s*['"](net/http|open-uri|socket|httparty|faraday)['"]`, `\bNet::HTTP\b`}
 		cred = []string{`\bENV\[`}
@@ -430,7 +489,7 @@ func matchAny(res []*regexp.Regexp, s string) bool {
 // urlHosts returns the hosts (hostOf) of the http and https URL literals
 // in text, in the order found.
 func urlHosts(text string) []string {
-	d, err := compileDetector("generic_inline")
+	d, err := detectorFor("generic_inline")
 	if err != nil {
 		return nil
 	}

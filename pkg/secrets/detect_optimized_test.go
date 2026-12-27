@@ -13,6 +13,7 @@ import (
 )
 
 // The oracle retains the original whole-suffix search and group-end resume.
+// A rejected jwt match resumes at its second segment instead.
 // With overlap it also includes assignment contexts extending past an earlier
 // raw match, as keyed redaction requires, without the window/literal optimizations.
 func originalFind(tab *table, text string, from int, keyed, overlap bool) []span {
@@ -54,6 +55,9 @@ func originalScan(tab *table, text string, from int, keyed, overlap bool) []span
 						out = append(out, span{idx: i, start: ns, end: ne})
 					} else if ok && e > from {
 						next = s // the key name was taken for the secret
+					}
+					if !ok && p.ID == "jwt" {
+						next = s + strings.Index(text[s:e], ".")
 					}
 				}
 				lastEnd = max(lastEnd, e)

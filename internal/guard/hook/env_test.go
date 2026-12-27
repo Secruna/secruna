@@ -510,7 +510,7 @@ func TestTamperDetectsDroppedHome(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "state", "applied.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := tamperFindings(t.Context(), home); len(got) != 0 {
+	if got := tamperFindings(t.Context(), home, nil); len(got) != 0 {
 		t.Fatalf("intact registration reported: %+v", got)
 	}
 	edited := strings.Replace(registered, `,"--home","`+home+`"`, "", 1)
@@ -524,7 +524,7 @@ func TestTamperDetectsDroppedHome(t *testing.T) {
 	if err := os.Chtimes(settings, later, later); err != nil {
 		t.Fatal(err)
 	}
-	got := tamperFindings(t.Context(), home)
+	got := tamperFindings(t.Context(), home, nil)
 	if len(got) != 1 || got[0].State != "modified" || got[0].Client != "claude-code" {
 		t.Fatalf("dropped --home not reported as modified: %+v", got)
 	}

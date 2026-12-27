@@ -6,6 +6,8 @@ package compile_test
 import (
 	"encoding/json"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/secruna/secruna/internal/guard/apply"
@@ -86,6 +88,33 @@ func TestWindowsCursorPowerShell(t *testing.T) {
 	o.BinaryPath = `C:\Users\Alice's\secruna.exe`
 	if _, err := compile.Cursor(c, o); err == nil {
 		t.Error("a path with a single quote was accepted for PowerShell")
+	}
+}
+
+// TestWindowsCursorCLIGlobs: on Windows the Cursor CLI denies carry home globs as
+// absolute drive paths with forward slashes, without "~" or a back slash. No real
+// client has confirmed that form, so the plan says so; other systems get no such note.
+func TestWindowsCursorCLIGlobs(t *testing.T) {
+	const note = "path patterns with a Windows drive are not verified on a real Cursor CLI; the hook decides the same paths"
+	c, o := cursorFixture(t, "enforce", "user")
+	if got := cursorNotes(mustCursor(t, c, o), "native"); slices.Contains(got, note) {
+		t.Errorf("Windows note on %s", o.OS)
+	}
+	o.OS, o.UserHome, o.StateHome, o.BinaryPath = "windows", `C:\Users\Alice`, winHome, winBinary
+	p := mustCursor(t, c, o)
+	deny := cliDeny(t, p)
+	for _, want := range []string{"Read(C:/Users/Alice/.ssh/**)", "Write(C:/Users/Alice/.ssh/**)", "Write(C:/Users/Alice/.secruna/**)", "Read(**/.env)"} {
+		if !slices.Contains(deny, want) {
+			t.Errorf("missing %s in %v", want, deny)
+		}
+	}
+	for _, d := range deny {
+		if strings.ContainsAny(d, `~\`) {
+			t.Errorf("entry with a tilde or a back slash: %s", d)
+		}
+	}
+	if got := cursorNotes(p, "native"); !slices.Contains(got, note) {
+		t.Errorf("no note on the unverified Windows form: %v", got)
 	}
 }
 

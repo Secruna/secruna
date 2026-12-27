@@ -132,9 +132,23 @@ type e2eResult struct {
 func corpusFixtures(t *testing.T) []string {
 	t.Helper()
 
-	ents, err := os.ReadDir(corpusDir)
+	names, err := corpusFixtureNames(corpusDir)
 	if err != nil {
 		t.Fatalf("read corpus: %v", err)
+	}
+
+	if len(names) == 0 {
+		t.Fatal("the corpus has no fixture")
+	}
+
+	return names
+}
+
+// corpusFixtureNames returns the names of the repository fixtures below dir.
+func corpusFixtureNames(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("list fixtures: %w", err)
 	}
 
 	var names []string
@@ -143,17 +157,36 @@ func corpusFixtures(t *testing.T) []string {
 		// The Windows layouts have no repository; TestCorpusWindows scans
 		// them in-process through the injected operating system. The
 		// real-world fixtures are a directory of fixtures, scanned by
-		// TestCorpusRealWorld.
-		if e.IsDir() && e.Name() != windowsFixture && e.Name() != realworldDir {
+		// TestCorpusRealWorld. A dot-directory is no fixture.
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && e.Name() != windowsFixture && e.Name() != realworldDir {
 			names = append(names, e.Name())
 		}
 	}
 
-	if len(names) == 0 {
-		t.Fatal("the corpus has no fixture")
+	return names, nil
+}
+
+// TestCorpusFixtureNames: a directory whose name starts with a dot, such as one
+// that a local tool leaves in the work tree, is no fixture; a stored fixture path
+// spells a leading dot as "dot-".
+func TestCorpusFixtureNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b", "a", "dot-c", ".cache", windowsFixture, realworldDir} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	return names
+	got, err := corpusFixtureNames(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"a", "b", "dot-c"}, got); diff != "" {
+		t.Errorf("fixtures (-want +got):\n%s", diff)
+	}
 }
 
 // undot restores dot-prefixed paths and synthetic instruction-file names.
@@ -202,10 +235,15 @@ func copyFixtureTree(t *testing.T, src, dst string) []string {
 			return err
 		}
 
-		// Synthetic {{secret:…}} values only (CLAUDE.md rule 6); the seed is
-		// the fixture path, so the materialised bytes are stable.
+		// Synthetic {{secret:…}} values only; the seed is the fixture path in
+		// the module, so the materialised bytes are stable.
+		seed, err := fixtureSeed(src, p)
+		if err != nil {
+			return err
+		}
+
 		var values []string
-		if data, values, err = ruletest.Expand(data, filepath.ToSlash(filepath.Join(src, p))); err != nil {
+		if data, values, err = ruletest.Expand(data, seed); err != nil {
 			return err
 		}
 		secrets = append(secrets, values...)
@@ -222,6 +260,55 @@ func copyFixtureTree(t *testing.T, src, dst string) []string {
 	}
 
 	return secrets
+}
+
+// TestFixtureSeed: the seed of a synthetic secret is the path of the fixture
+// file in the module, however the caller spells the directory, so moving a test
+// to another package does not change the values. A directory outside the module
+// has no seed.
+func TestFixtureSeed(t *testing.T) {
+	const want = "testdata/fixtures/corpus/multi-client/tree/dot-mcp.json"
+
+	src := filepath.Join(corpusDir, "multi-client", "tree")
+
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{src, abs, "../cli/" + src} {
+		if got, err := fixtureSeed(dir, "dot-mcp.json"); err != nil || got != want {
+			t.Errorf("fixtureSeed(%s) = %q, %v; want %q", dir, got, err, want)
+		}
+	}
+
+	if got, err := fixtureSeed(t.TempDir(), "dot-mcp.json"); err == nil {
+		t.Errorf("fixtureSeed outside the module = %q, want an error", got)
+	}
+}
+
+// fixtureSeed returns the slash path of file p of the fixture directory src
+// relative to the module root, the nearest parent of src that holds go.mod.
+func fixtureSeed(src, p string) (string, error) {
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		return "", fmt.Errorf("fixture directory: %w", err)
+	}
+
+	for root := abs; ; root = filepath.Dir(root) {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			rel, err := filepath.Rel(root, filepath.Join(abs, p))
+			if err != nil {
+				return "", fmt.Errorf("fixture path: %w", err)
+			}
+
+			return filepath.ToSlash(rel), nil
+		}
+
+		if root == filepath.Dir(root) {
+			return "", fmt.Errorf("fixture directory %s is not in a module", src)
+		}
+	}
 }
 
 // materialiseCorpus writes fixture name under work: repo/ with .git/config
@@ -1498,6 +1585,117 @@ func TestScanE2EUserModels(t *testing.T) {
 	}
 }
 
+// TestScanClientsExtraResult runs the scan command on the clients-extra
+// fixtures and compares the assembled JSON result with their expected.json:
+// every MCP server is in the inventory under the result schema's client id
+// (gemini-cli, not discovery's gemini) with its scope, the literal token yields
+// SCN-501, and the output does not contain the token.
+func TestScanClientsExtraResult(t *testing.T) {
+	const fixtures = "../../testdata/fixtures/clients-extra"
+	// The value of {{secret:github_token:1}}, assembled so that no
+	// secret-shaped literal is stored.
+	secret := "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"
+	clearRelocation(t)
+	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "app")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	files := map[string]string{
+		filepath.Join(repo, ".gemini", "settings.json"):                                               "gemini-project-settings.json",
+		filepath.Join(repo, ".amazonq", "mcp.json"):                                                   "amazonq-mcp.json",
+		filepath.Join(home, ".gemini", "settings.json"):                                               "gemini-user-settings.json",
+		filepath.Join(home, ".codeium", "windsurf", "mcp_config.json"):                                "windsurf-mcp-config.json",
+		filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"): "claude-desktop-config.json",
+	}
+	for dst, src := range files {
+		data, err := os.ReadFile(filepath.Join(fixtures, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, bytes.ReplaceAll(data, []byte("{{secret:github_token:1}}"), []byte(secret)), 0o600); err != nil { //nolint:gosec // G703: a file of the test's own temporary home or repository
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	type server struct{ Unit, Client, Scope, Path, Name, Transport string }
+	type finding struct {
+		Rule, Severity, Unit, Client, Scope, Path string
+		Line                                      int
+	}
+	var want struct {
+		Inventory []server
+		Findings  []finding
+	}
+	data, err := os.ReadFile(filepath.Join(fixtures, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	// Claude Desktop has a macOS path in the fixture home; the other systems
+	// do not read it.
+	if runtime.GOOS != "darwin" {
+		want.Inventory = slices.DeleteFunc(want.Inventory, func(s server) bool { return s.Client == "claude-desktop" })
+	}
+
+	stdout, stderr, code := runCLI(t, "scan", repo, "--scope", "all", "--output", "json")
+	if code > 1 || stderr != "" {
+		t.Fatalf("scan: exit %d, stderr %s", code, stderr)
+	}
+	for _, leak := range secretLeaks(stdout, []string{secret}) {
+		t.Error(leak)
+	}
+	var res struct {
+		Inventory struct {
+			MCPServers []struct {
+				Unit, Client, Scope, Name, Transport string
+				Path                                 string `json:"config_path"`
+			} `json:"mcp_servers"`
+		}
+		Findings []struct {
+			RuleID                        string `json:"rule_id"`
+			Severity, Unit, Client, Scope string
+			Location                      struct {
+				Path      string
+				StartLine int `json:"start_line"`
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var servers []server
+	for _, s := range res.Inventory.MCPServers {
+		// The managed files of the host are read too; only the fixture's count.
+		if s.Scope != "managed" {
+			servers = append(servers, server{s.Unit, s.Client, s.Scope, s.Path, s.Name, s.Transport})
+		}
+	}
+	slices.SortFunc(servers, func(a, b server) int {
+		return strings.Compare(a.Unit+"\x00"+a.Path, b.Unit+"\x00"+b.Path)
+	})
+	if diff := cmp.Diff(want.Inventory, servers); diff != "" {
+		t.Errorf("inventory (-want +got):\n%s", diff)
+	}
+	var findings []finding
+	for _, f := range res.Findings {
+		if strings.HasPrefix(f.RuleID, "SCN-5") && f.Scope != "managed" {
+			findings = append(findings, finding{f.RuleID, f.Severity, f.Unit, f.Client, f.Scope, f.Location.Path, f.Location.StartLine})
+		}
+	}
+	if diff := cmp.Diff(want.Findings, findings); diff != "" {
+		t.Errorf("SCN-5xx findings (-want +got):\n%s", diff)
+	}
+}
+
 // These built-ins are not assessed in a clean unit because a requirement of
 // theirs is unmet. Keep the exceptions explicit: a clean severity result does
 // not mean they passed. Require their records as well, so bypassing rule
@@ -1520,8 +1718,10 @@ func assessmentViolations(r e2eResult, skippedRules func(user bool) []string) []
 		"Codex MDM preferences and cloud requirements",
 		"MDM and registry policy sources",
 		"Cursor MDM and Group Policy sources",
+		"VS Code registry policies",
 		"Cursor IDE run mode and auto-run allow-lists",
 		"OpenClaw MCP configuration",
+		"Amazon Q Developer agent files",
 	}
 	// SCN-106 and SCN-706 require the git_index input, which the engine
 	// provides only to a repository unit whose index was read. The clean
@@ -1982,11 +2182,6 @@ func TestScanE2EUserUnitLabel(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("the unlabelled run has no user finding to compare")
 	}
-	// Known gap: the shadowing detector recognises the user unit by the bare
-	// id only, so with a label it is not assessed (fail closed, never clean).
-	// Pinned so that a fix, or any other difference, fails here.
-	want = append(want, "SCN-507 not_assessed scope_not_scanned ")
-	slices.Sort(want)
 	if diff := cmp.Diff(want, userRuleFingerprints(labelled, "user:"+label)); diff != "" {
 		t.Errorf("user findings changed by the label (-unlabelled +labelled):\n%s", diff)
 	}

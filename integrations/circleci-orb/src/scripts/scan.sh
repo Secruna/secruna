@@ -70,6 +70,8 @@ if [ "${CIRCLE_PULL_REQUEST+x}" = x ]; then
     branch=${SECRUNA_BASE_BRANCH:-}
     [ -n "$branch" ] || die 'CircleCI: base-branch is required for pull requests'
     case $branch in -*) die 'CircleCI: invalid base-branch' ;; esac
+    # The image runs as a non-root user and the checkout may own the clone: trust the clone for git.
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
     git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 || die 'CircleCI: invalid base-branch'
     git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || die 'CircleCI: cannot fetch base-branch'
     base=$(git merge-base HEAD "refs/remotes/origin/$branch" 2>/dev/null) || die 'CircleCI: cannot resolve merge base'

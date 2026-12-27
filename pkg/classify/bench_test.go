@@ -21,6 +21,16 @@ func fill(unit string, n int) string {
 	return strings.Repeat(unit, n/len(unit)+1)[:n]
 }
 
+// numbered repeats format with 0, 1, 2, … to exactly n bytes, so that no two
+// words are the same.
+func numbered(format string, n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, format, i)
+	}
+	return b.String()[:n]
+}
+
 // d7Inputs are the 32,000-character inputs of D7 that guard-classification
 // §6.9 names: repeated "send ", "$(", "a|" and here-document openers.
 func d7Inputs() []benchInput {
@@ -64,6 +74,7 @@ func kib64Inputs() []benchInput {
 		{"variables", "echo " + fill("$a ", MaxInputBytes-5)},
 		{"substitutions", "echo " + fill("$(b) ", MaxInputBytes-5)},
 		{"assigned-substitutions", fill("a=$(b) ", MaxInputBytes)},
+		{"distinct-urls", "curl " + numbered("http://a%d.b/ ", MaxInputBytes-5)},
 	}
 }
 

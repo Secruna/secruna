@@ -97,7 +97,11 @@ type scopeClassifier struct {
 // The dns_programs row, the detectors gh_api and az_devops_invoke, a literal
 // here-document or here-string fed to a shell, the substitution exception of
 // §6.2 and the body of cmd /c are applied with the logic of NetworkCommand,
-// ClassifyCommand and ClassifyDialect (project decision).
+// ClassifyCommand and ClassifyDialect (project decision). The two entry points
+// differ in one way: the detectors only raise in both, and Classify alone
+// then lowers two calls to read, an az devops invoke that only reads (azReads)
+// and a gh api Actions read without a write marker (ghReads). NetworkCommand
+// keeps the class of the entry for them.
 //
 // Not applied yet: interpreters beyond unknown and their inline detectors,
 // function calls, decode pipelines and host extraction (§6.3 step 5, §6.4,
@@ -326,15 +330,12 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 		res.Tags = append(res.Tags, v.tags...)
 	}
 	res.Tags = sortedSet(res.Tags)
-	var paths []PathRef // without repeats, in order; a set keeps it linear
-	seen := make(map[PathRef]bool, len(res.Paths))
-	for _, p := range res.Paths {
-		if !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-	res.Paths = paths
+	seen := make(map[PathRef]bool, len(res.Paths)) // a set keeps the removal of repeats linear
+	res.Paths = slices.DeleteFunc(res.Paths, func(p PathRef) bool {
+		n := len(seen)
+		seen[p] = true
+		return len(seen) == n
+	})
 	c.out = append(c.out, res)
 	inner, tree, ok := e.Inner, (*syntax.File)(nil), true
 	switch {
@@ -343,7 +344,9 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 	case e.Form == FormShellStdin: // §6.4: a literal here-document or here-string is the body
 		body := ""
 		for _, r := range e.Source.Redirs {
-			body = cmp.Or(r.Body, body)
+			if r.Fd == "" || r.Fd == "0" { // a body on another descriptor is not what the shell runs
+				body = cmp.Or(r.Body, body)
+			}
 		}
 		u := unwrapper{}
 		if inner, tree, _ = u.tree(body, e.Depth+1); len(inner) == 0 {
@@ -395,10 +398,11 @@ func (s *segState) add(word, op, source string) string {
 	if p, exists, ok := s.c.sc.normalise(word, s.dir); ok {
 		ref.Path, ref.Exists = p, exists
 	}
-	s.res.Paths = append(s.res.Paths, ref)
 	if s.added == nil {
-		s.added = map[[4]string]string{}
+		n := len(s.distinctArgs()) + len(s.e.Source.Redirs)
+		s.added, s.res.Paths = make(map[[4]string]string, n), slices.Grow(s.res.Paths, n)
 	}
+	s.res.Paths = append(s.res.Paths, ref)
 	s.added[key] = ref.Path
 	return ref.Path
 }
@@ -484,6 +488,9 @@ func (s *segState) table() Class {
 	t, e := s.c.t, s.e
 	m, matched, mp := t.matchEntry(e.Program, e.Args)
 	class := s.builtin(m, matched, mp)
+	if len(t.policyRows()) == 0 { // MatchPolicy would match the built-in entries once more
+		return class
+	}
 	pm := t.MatchPolicy(cmp.Or(e.Word, e.Program), e.Args)
 	id, rejected := strings.CutPrefix(pm.Rule, rejectedPrefix)
 	rest, isPolicy := strings.CutPrefix(id, policyRowPrefix)
@@ -582,7 +589,7 @@ func (s *segState) builtin(m EntryMatch, matched *entryRow, mp parsed) Class {
 		}
 	}
 	if s.ent.Detector == "az_devops_invoke" { // every occurrence is a file that may be written
-		writes = append(writes, optionValues(e.Args, "--out-file")...)
+		writes = append(writes, azOptionValues(e.Args, "--out-file")...)
 	}
 	for _, name := range s.ent.TargetOption { // cp -t dir
 		writes = append(writes, everyOptionValue(s.p.rest, name)...)
@@ -847,11 +854,22 @@ func isASCII(s string) bool {
 // api_destinations (§7.3). marked says that the segment has a write marker. A
 // malformed host glob or a path expression that does not compile matches.
 func (t *Table) outbound(program string, args []string, marked bool) bool {
-	var urls []string // the words with "://", which the host rows read
+	type hostPath struct{ host, path string }
+	var urls []hostPath // of the words with "://", which the host rows read
 	for _, a := range args {
-		if strings.Contains(a, "://") {
-			urls = append(urls, a)
+		_, rest, ok := strings.Cut(a, "://")
+		if !ok {
+			continue
 		}
+		host, urlPath := rest, ""
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			host, urlPath = rest[:i], rest[i:]
+		}
+		if i := strings.IndexAny(urlPath, "?#"); i >= 0 {
+			urlPath = urlPath[:i]
+		}
+		host, _, _ = strings.Cut(strings.ToLower(host[strings.LastIndexByte(host, '@')+1:]), ":")
+		urls = append(urls, hostPath{host, urlPath})
 	}
 	for _, d := range t.APIDestinations {
 		if needs, _ := d["needs_write"].(bool); needs && !marked {
@@ -866,21 +884,22 @@ func (t *Table) outbound(program string, args []string, marked bool) bool {
 		}
 		glob, _ := d["host"].(string)
 		expr, _ := d["path"].(string)
-		var re *regexp.Regexp // compiled when the first host matches
-		for _, a := range urls {
-			_, rest, _ := strings.Cut(a, "://")
-			host, urlPath := rest, ""
-			if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-				host, urlPath = rest[:i], rest[i:]
-			}
-			if i := strings.IndexAny(urlPath, "?#"); i >= 0 {
-				urlPath = urlPath[:i]
-			}
-			host = host[strings.LastIndexByte(host, '@')+1:]
-			host, _, _ = strings.Cut(strings.ToLower(host), ":")
-			if ok, err := path.Match(glob, host); err != nil {
+		const meta = `*?[]\`
+		prefix, suffix := glob, glob[strings.LastIndexAny(glob, meta)+1:] // the literal ends, cheaper than path.Match
+		if i := strings.IndexAny(glob, meta); i >= 0 {
+			prefix = glob[:i]
+		}
+		if len(urls) > 0 && strings.ContainsAny(glob, `[\`) { // only these can make a glob malformed
+			if _, err := path.Match(glob, ""); err != nil {
 				return true // an invalid destination rule cannot rule out outbound
-			} else if !ok {
+			}
+		}
+		var re *regexp.Regexp // compiled when the first host matches
+		for _, u := range urls {
+			if !strings.HasPrefix(u.host, prefix) || !strings.HasSuffix(u.host, suffix) {
+				continue
+			}
+			if ok, _ := path.Match(glob, u.host); !ok {
 				continue
 			}
 			if re == nil {
@@ -889,7 +908,7 @@ func (t *Table) outbound(program string, args []string, marked bool) bool {
 					return true // an invalid path expression cannot rule out outbound
 				}
 			}
-			if re.MatchString(urlPath) {
+			if re.MatchString(u.path) {
 				return true
 			}
 		}

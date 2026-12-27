@@ -1,0 +1,19 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "/bin/bash": true,
+    "python3": true,
+    "python3.12 -c": true,
+    "./tools/node --eval": true,
+    "\"bash\" -c": true,
+    "sudo sh -c": true,
+    "/usr/bin/env python3": true,
+    "bash*": true,
+    "bash\tscript": true,
+    "/usr/bin/curl -s": true,
+    "sudo wget": true,
+    "C:\\tools\\curl.exe": true,
+    "git  push origin": true,
+    "git push*": true,
+    "sudo terraform apply -auto-approve": true
+  }
+}

@@ -1,0 +1,3 @@
+SEC-19: the renderer packages hold no Go file, so the rule would check nothing: not a pass.
+-- internal/scan/report/render.go --
+-- internal/scan/report/safewriter.go --

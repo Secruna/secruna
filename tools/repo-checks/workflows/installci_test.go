@@ -65,10 +65,68 @@ func TestInstallerVerificationCommand(t *testing.T) {
 		{"prebuilt generator equals", "./gen --cosign=/tmp/verifier", privateCondition, true},
 		{"generator build", "go build -o /tmp/gen ./tools/gen/installci", privateCondition, true},
 		{"generator by package name", "cd tools/gen && go run ./installci --release ../../dist/release", privateCondition, true},
+		{"generator path with a dot segment", "tools/go run ./tools/gen/./installci --dry-run --release dist/release --cosign /tmp/stub", "", true},
+		{"generator in its parent directory", "cd tools/gen && go run ./installci --dry-run --release ../../dist/release --cosign /tmp/stub", "", true},
+		{"generator name in quotes", `tools/go run ./tools/gen/install""ci --release dist/release`, privateCondition, true},
+		{"generator name with a backslash", `tools/go run ./tools/gen/install\ci --release dist/release`, privateCondition, true},
+		{"generator name over two lines", "tools/go run ./tools/gen/install\\\nci --release dist/release", privateCondition, true},
+		{"generator by glob", "tools/go run ./tools/gen/inst* --release dist/release", privateCondition, true},
+		{"generator by glob after a flag", "tools/go run -trimpath ./tools/gen/i?stallc? --release dist/release", privateCondition, true},
+		{"generator by variable", `tools/go run "./tools/gen/$NAME" --release dist/release`, privateCondition, true},
+		{"generator package in a variable", `tools/go run "$PACKAGE" --release dist/release`, privateCondition, true},
+		{"generator build by glob", "go -C tools/gen build -o /tmp/gen ./inst*", privateCondition, true},
+		{"literal package of another tool", `tools/go build -trimpath -o "$RUNNER_TEMP/build/secruna" ./cmd/secruna`, privateCondition, false},
+		{"exported setting before the generator", "export GOENV=/tmp/env\n" + private, privateCondition, true},
+		{"directory change before the generator", "cd /tmp/tree\n" + private, privateCondition, true},
 		{"dry run is a rehearsal", strings.Replace(private, "installci ", "installci --dry-run ", 1), privateCondition, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if refused := installerRefused(t, tc.condition, tc.command); refused != tc.refused {
+				t.Fatalf("W13 refused=%v, want %v", refused, tc.refused)
+			}
+		})
+	}
+}
+
+// The fixed command proves nothing when the step, its job or the workflow changes what its relative
+// paths, the Go toolchain or the shell resolve to.
+func TestInstallerStepContext(t *testing.T) {
+	const (
+		top   = "\njobs:\n"
+		steps = "    steps:\n      - id: installer\n"
+		step  = "      - id: installer\n"
+	)
+	base := strings.TrimSuffix(goodRelease, "\n") + "\n  installer:\n" + steps + "        if: " + privateCondition + "\n        run: " + installerPrivate + "\n"
+	for _, tc := range []struct {
+		name, old, new string
+		refused        bool
+	}{
+		{"fixed step", "", "", false},
+		{"step name and time limit", step, step + "        name: Render\n        timeout-minutes: 5\n", false},
+		{"step environment", step, step + "        env:\n          GOFLAGS: -overlay=/tmp/overlay.json\n", true},
+		{"step working directory", step, step + "        working-directory: /tmp/tree\n", true},
+		{"step shell", step, step + "        shell: bash /tmp/wrapper {0}\n", true},
+		{"step failure ignored", step, step + "        continue-on-error: true\n", true},
+		{"job environment of the release", steps, "    env:\n      GOTOOLCHAIN: local\n      SYFT_CHECK_FOR_APP_UPDATE: \"false\"\n" + steps, false},
+		{"job environment", steps, "    env:\n      GOENV: /tmp/env\n" + steps, true},
+		{"job search path", steps, "    env:\n      PATH: /tmp/bin\n" + steps, true},
+		{"job defaults", steps, "    defaults:\n      run:\n        working-directory: /tmp/tree\n" + steps, true},
+		{"job container", steps, "    container: example.com/image\n" + steps, true},
+		{"workflow environment", top, "\nenv:\n  BASH_ENV: /tmp/env\n" + top, true},
+		{"workflow defaults", top, "\ndefaults:\n  run:\n    shell: bash /tmp/wrapper {0}\n" + top, true},
+		{"environment file", steps, "    steps:\n      - run: echo GOENV=/tmp/env >> \"$GITHUB_ENV\"\n" + step, true},
+		{"search path file", steps, "    steps:\n      - run: echo /tmp/bin >> \"$GITHUB_PATH\"\n" + step, true},
+		{"environment of another job", top, top + "  other:\n    env:\n      GOENV: /tmp/env\n    steps:\n      - run: \"true\"\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.old != "" && strings.Count(base, tc.old) != 1 {
+				t.Fatalf("the fixture holds %q %d times, want once", tc.old, strings.Count(base, tc.old))
+			}
+			refused := false
+			for _, v := range workflows.Check("release.yml", strings.Replace(base, tc.old, tc.new, 1), nil) {
+				refused = refused || v.Rule == workflows.RulePrivate
+			}
+			if refused != tc.refused {
 				t.Fatalf("W13 refused=%v, want %v", refused, tc.refused)
 			}
 		})

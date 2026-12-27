@@ -430,15 +430,19 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 	if doc == nil {
 		return nil, diags, false
 	}
+	if strings.ContainsAny(text, yamlOnlyBreaks) {
+		newYAMLLines(text).correct(doc, diags)
+	}
+	src := newYAMLSource(text)
 	var out []Script
-	lines, seen := strings.Split(text, "\n"), map[YAMLPos]bool{}
+	seen := map[YAMLPos]bool{}
 	add := func(v *YAMLValue) {
 		if v != nil && v.Kind == YAMLMap {
 			v = v.child("cmd")
 		}
 		if v != nil && v.Kind == YAMLString && !seen[v.Pos] {
 			seen[v.Pos] = true
-			out = append(out, yamlScript(v, lines))
+			out = append(out, src.script(v))
 		}
 	}
 	addAll := func(v *YAMLValue) {
@@ -572,39 +576,6 @@ func joinWordLines(s string) string {
 		b.WriteByte(c)
 	}
 	return b.String()
-}
-
-// yamlScript returns the script of a YAML string of the file with the lines.
-// A block scalar starts on the next line; any other scalar is on its own
-// line. A line of a folded scalar has the number of the first source line that
-// was folded into it.
-func yamlScript(v *YAMLValue, lines []string) Script {
-	if !v.blockScalar {
-		return NewScript(v.Text, v.Pos.Line, false)
-	}
-	s := NewScript(v.Text, v.Pos.Line+1, true)
-	nums, rest := []int{s.Lines[0]}, s.Text
-	for i := v.Pos.Line; i < len(lines); i++ {
-		content := strings.Trim(lines[i], " \t")
-		if content == "" {
-			continue
-		}
-		for rest != "" && strings.IndexByte(" \t\n", rest[0]) >= 0 {
-			if rest[0] == '\n' {
-				nums = append(nums, i+1)
-			}
-			rest = rest[1:]
-		}
-		if rest == "" {
-			break
-		}
-		if !strings.HasPrefix(rest, content) {
-			return s // not the source text of the scalar: number it as literal
-		}
-		rest = rest[len(content):]
-	}
-	s.Lines = nums
-	return s
 }
 
 // dockerDirectives match a parser directive, and one that makes the backtick

@@ -40,8 +40,10 @@ type junitSkip struct {
 
 // RenderJUnit implements ADR 0028's per-unit, per-rule test results. Selected
 // contains the rules actually selected for each unit (including rules with
-// no findings). Missing selection evidence is skipped, never passed. The
-// caller must send the returned bytes through SafeWriter before writing.
+// no findings). Missing selection evidence is skipped, never passed.
+// A failure follows the severity of the finding alone: a finding that
+// counts_for_fail_on leaves out of the exit code (low confidence, or known
+// with --fail-on-new) is still a failure here. The caller must send the returned bytes through SafeWriter before writing.
 // A secret pattern that only the serialised text forms, across fields that
 // are redacted one by one, is ErrLateRedaction and no output: the marker
 // SafeWriter would write is raw markup and would break the document.
@@ -68,6 +70,9 @@ func RenderJUnit(res schema.Result, selected map[string][]RuleInfo) ([]byte, err
 	for _, u := range units {
 		rules := map[string]RuleInfo{}
 		for _, r := range selected[u.ID] {
+			if r.ID == "" {
+				return nil, fmt.Errorf("%w: JUnit rule without id", ErrInvalid)
+			}
 			rules[r.ID] = r
 		}
 		for _, f := range findings {

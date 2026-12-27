@@ -107,8 +107,8 @@ func parseControlDestinations(doc string) (map[string][]string, error) {
 	// slash would instead supply an authority when resolved against an origin.
 	request := regexp.MustCompile(`^(?:GET|POST|PUT|PATCH|DELETE) /(?:[A-Za-z0-9{}_.-][A-Za-z0-9/{}_.-]*)?$`)
 	// Inspect prose too: Markdown quoting cannot decide whether a destination
-	// is accepted. Dotted names, URI schemes, ports and IP literals are refused.
-	host := regexp.MustCompile(`(?i)[a-z0-9-]+\.[a-z0-9-]+|[a-z][a-z0-9+.-]*:[^\s]|//|:[0-9]|\[[0-9a-f:]+\]|\blocalhost\b`)
+	// is accepted. Dotted names of any script, URI schemes, ports and IP literals are refused.
+	host := regexp.MustCompile(`(?i)[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+|[a-z][a-z0-9+.-]*:[^\s]|//|:[0-9]|\[[0-9a-f:]+\]|\blocalhost\b`)
 	dests := map[string][]string{}
 	for _, line := range lines[start:] {
 		line = strings.TrimSpace(line)
@@ -287,7 +287,12 @@ func checkTrace(trace, proxy string) error {
 			delete(pending, pid)
 			continue
 		}
-		if strings.HasPrefix(line, "connect(") || strings.HasPrefix(line, "sendto(") || strings.HasPrefix(line, "sendmsg(") {
+		// A ring can connect and send without a further system call, so its
+		// creation already fails, whether or not the kernel allowed it.
+		if strings.HasPrefix(line, "io_uring_setup(") {
+			return fmt.Errorf("connection or DNS attempt: io_uring (operations not visible)")
+		}
+		if strings.HasPrefix(line, "connect(") || strings.HasPrefix(line, "sendto(") || strings.HasPrefix(line, "sendmsg(") || strings.HasPrefix(line, "sendmmsg(") {
 			addr, p := ip.FindStringSubmatch(line), port.FindStringSubmatch(line)
 			if proxy != "" && strings.HasPrefix(line, "connect(") && len(addr) == 2 && len(p) == 2 && net.JoinHostPort(addr[1], p[1]) == proxy {
 				if strings.HasSuffix(line, "<unfinished ...>") {

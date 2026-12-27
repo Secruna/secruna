@@ -31,10 +31,14 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil {
 		return
 	} // W13 reports invalid YAML.
-	imageBuilds, publications := 0, 0
+	imageBuilds, publications, earlyDrafts := 0, 0, 0
 	for _, id := range slices.Sorted(maps.Keys(workflow.Jobs)) {
 		job := workflow.Jobs[id]
+		published := false
 		for _, step := range job.Steps {
+			if !published && slices.ContainsFunc(logicalLines(step.Run), releaseCreate.MatchString) {
+				earlyDrafts++
+			}
 			if step.ID != "publish-images" {
 				if publishesImage(step.Run) || publishingAction(step.Uses, step.With) {
 					report(1, RuleImages, "image publication must use the checked publish-images protocol")
@@ -46,6 +50,7 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 				continue
 			}
 			publications++
+			published = true
 			lines := strings.Split(step.Run, "\n")
 			// Every signing and SBOM command must be an executable whole line, in the
 			// prescribed order, inside the loops covering both repositories and platforms.
@@ -107,14 +112,19 @@ func checkReleaseImages(content string, report func(int, string, string)) {
 			}
 		}
 	}
+	// The draft names the image digests, so they are signed and verified before it exists.
+	if publications > 0 && earlyDrafts > 0 {
+		report(1, RuleImages, "gh release create must follow publish-images in the same job")
+	}
 	if imageBuilds > 1 || (publications > 0 && imageBuilds != 1) {
 		report(1, RuleImages, "the images are built in exactly one step, the one compared with rebuild")
 	}
 }
 
-// Publication outside publish-images, in any spelling the check knows; whitespace is
-// normalised first, so a tab or a double space does not hide a push.
-var imagePush = regexp.MustCompile(`\b(docker|podman|buildah|nerdctl)( image| manifest)? push\b|` +
+// Publication outside publish-images, in any spelling the check knows; continued lines are
+// joined and whitespace is normalised first, so neither hides a push. The word push anywhere
+// in the arguments of a container client counts, whatever options or subcommand precede it.
+var imagePush = regexp.MustCompile(`\b(docker|podman|buildah|nerdctl)( [^;&|]*)? push\b|` +
 	`\bimagetools create\b|--push\b|\bpush=true\b|\btype=registry\b|` +
 	`(^|[ /;&|(])(crane|gcrane|skopeo|oras|regctl)( |$)`)
 
@@ -123,9 +133,20 @@ var goreleaserRun = regexp.MustCompile(`(^|[ /;&|(])goreleaser(\$\w+|\.exe)? (re
 
 var goreleaserSkip = regexp.MustCompile(`--skip[= ]([A-Za-z0-9_,-]+)`)
 
+// commandLines returns the lines of a script with continued lines joined and whitespace
+// normalised, once with and once without comments: a "#" inside a quoted text of several
+// lines must not hide a command, and a comment must not lend an option to one.
+func commandLines(run string) []string {
+	lines := strings.Split(strings.ReplaceAll(run, "\\\n", " "), "\n")
+	lines = append(lines, logicalLines(run)...)
+	for i, line := range lines {
+		lines[i] = strings.Join(strings.Fields(line), " ")
+	}
+	return lines
+}
+
 func publishesImage(run string) bool {
-	for _, raw := range strings.Split(run, "\n") {
-		line := strings.Join(strings.Fields(raw), " ")
+	for _, line := range commandLines(run) {
 		if imagePush.MatchString(line) {
 			return true
 		}
@@ -154,8 +175,7 @@ func goreleaserSkips(args string) []string {
 
 // buildsImages reports a non-snapshot GoReleaser run that does not skip docker.
 func buildsImages(run string) bool {
-	for _, raw := range strings.Split(run, "\n") {
-		line := strings.Join(strings.Fields(raw), " ")
+	for _, line := range commandLines(run) {
 		for _, m := range goreleaserRun.FindAllStringSubmatch(line, -1) {
 			if m[3] == "release" && !strings.Contains(m[4], "--snapshot") && !slices.Contains(goreleaserSkips(m[4]), "docker") {
 				return true

@@ -1,0 +1,20 @@
+SEC-19: a renderer copies or encodes its output with io or encoding/json (also under another import name) to a
+writer it is handed instead of a local buffer. The same calls into the address of a local buffer are allowed.
+-- internal/scan/report/render.go --
+package report
+
+import (
+	"bytes"
+	"encoding/json"
+	stdio "io"
+)
+
+func Render(w stdio.Writer, r stdio.Reader, v any) error {
+	var buf bytes.Buffer
+	_, _ = stdio.Copy(&buf, r)
+	_ = json.NewEncoder(&buf).Encode(v)
+	_, _ = stdio.Copy(w, r)
+	_, _ = stdio.WriteString(w, buf.String())
+	_, _ = stdio.CopyN(w, r, 1)
+	return json.NewEncoder(w).Encode(v)
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -407,6 +408,24 @@ func TestHeaderDecisions(t *testing.T) {
 			opts:    HeaderOptions{WithConfigHeaders: true},
 			want:    map[string]string{"X-Dollar": "cost $5"}, wantDiags: withheld("authorization", ReasonScope),
 		},
+		{
+			name: "of two names that differ only in case the later in byte order is sent", scope: ScopeUser,
+			headers: map[string]string{"x-key": "lower ${TOKEN}", "X-KEY": "upper", "X-Key": "mixed"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{"X-Key": "lower " + token},
+		},
+		{
+			name: "a withheld name leaves the literal value of its other spelling", scope: ScopeProject,
+			headers: map[string]string{"x-key": "${TOKEN}", "X-Key": "literal"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{"X-Key": "literal"}, wantDiags: withheld("x-key", ReasonScope),
+		},
+		{
+			name: "a default is for a variable that is not set, not for an empty one", scope: ScopeUser,
+			headers: map[string]string{"X-A": "a${EMPTY:-d}", "X-B": "b${UNSET:-d}", "X-C": "c${UNSET:-}", "X-D": "d${EMPTY}"},
+			opts:    HeaderOptions{WithConfigHeaders: true},
+			want:    map[string]string{"X-A": "a", "X-B": "bd", "X-C": "c", "X-D": "d"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -417,7 +436,7 @@ func TestHeaderDecisions(t *testing.T) {
 			opts := tc.opts
 
 			if !tc.noEnv {
-				opts.LookupEnv, _ = environment(map[string]string{"TOKEN": token})
+				opts.LookupEnv, _ = environment(map[string]string{"TOKEN": token, "EMPTY": ""})
 			}
 
 			d := definition{Server{Name: "s", Scope: tc.scope, Headers: tc.headers}, "https://mcp.example.com/mcp"}
@@ -439,6 +458,134 @@ func TestHeaderDecisions(t *testing.T) {
 				t.Errorf("diagnostics (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestAllowedHostForms pins which spellings of a host an entry of
+// --allow-header-host names. Two spellings match only when a request to
+// either goes to the same host; the HTTP client maps the dotted capital I to
+// another name than "i".
+func TestAllowedHostForms(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		entry, url string
+		want       bool
+	}{
+		{"2001:db8::1", "https://[2001:db8::1]/mcp", true},
+		{"[2001:db8::1]", "https://[2001:db8::1]:8443/mcp", true},
+		{"2001:DB8:0:0:0:0:0:1", "https://[2001:db8::1]/mcp", true},
+		{"[2001:db8::1]", "https://[2001:0DB8:0::0001]/mcp", true},
+		{"[2001:db8::1]:443", "https://[2001:db8::1]/mcp", false},
+		{"[2001:db8::1", "https://[2001:db8::1]/mcp", false},
+		{"2001:db8::2", "https://[2001:db8::1]/mcp", false},
+		{"fe80::1", "https://[fe80::1%25eth0]/mcp", false},
+		{"fe80::1%eth0", "https://[fe80::1%25eth0]/mcp", true},
+		{"192.0.2.7", "https://192.0.2.7/mcp", true},
+		{"[192.0.2.7]", "https://192.0.2.7/mcp", false},
+		{"192.0.2.7", "https://[::ffff:192.0.2.7]/mcp", false},
+		{"mcp.example.com", "https://mcp.example.com./mcp", true},
+		{"mcp.example.com", "https://mcp.example.com../mcp", false},
+		{"bücher.example.com", "https://bücher.example.com/mcp", true},
+		{"BüCHER.example.com", "https://bücher.EXAMPLE.com/mcp", true},
+		{"BÜCHER.example.com", "https://bücher.example.com/mcp", false},
+		{"xn--bcher-kva.example.com", "https://bücher.example.com/mcp", false},
+		{"bücher.example.com", "https://xn--bcher-kva.example.com/mcp", false},
+		{"mcpi.example.com", "https://mcp\u0130.example.com/mcp", false},
+		{"mcpi.example.com", "https://mcp%C4%B0.example.com/mcp", false},
+	}
+
+	for _, tc := range tests {
+		fake := &fakeMCP{}
+		lookup, _ := environment(map[string]string{"TOKEN": token})
+		d := definition{Server{Name: "s", Scope: ScopeProject, Headers: map[string]string{"X-Key": "${TOKEN}"}}, tc.url}
+
+		initialize(t, fake, d, HeaderOptions{WithConfigHeaders: true, AllowHeaderHosts: []string{tc.entry}, LookupEnv: lookup})
+
+		if got := only(t, fake).Header.Get("X-Key") == token; got != tc.want {
+			t.Errorf("entry %q, URL %q: the header was sent = %t, want %t", tc.entry, tc.url, got, tc.want)
+		}
+	}
+}
+
+// reference is the grammar of the references that resolve accepts, written
+// as one expression: the oracle of TestResolveEveryShortValue.
+var reference = regexp.MustCompile(`\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(:-[^${}]*)?\}`)
+
+// TestResolveEveryShortValue compares resolve with the oracle on every
+// sequence of up to five pieces, shortest first, so that the first failure is
+// also a smallest one: a value resolves exactly when nothing that opens a
+// reference is left beside the references of the grammar and each of them
+// has a value, and the text of a variable is never expanded again.
+func TestResolveEveryShortValue(t *testing.T) {
+	t.Parallel()
+
+	pieces := []string{"${", "}", ":-", "env:", "SET", "UNSET", "$", "{", " "}
+	vars := map[string]string{"SET": "${SET}"}
+	lookup := func(name string) (string, bool) { v, ok := vars[name]; return v, ok }
+
+	oracle := func(value string) (string, bool) {
+		if !strings.Contains(value, "${") {
+			return value, true
+		}
+
+		if strings.Contains(reference.ReplaceAllString(value, "\x00"), "${") {
+			return "", false
+		}
+
+		ok := true
+		out := reference.ReplaceAllStringFunc(value, func(ref string) string {
+			m := reference.FindStringSubmatch(ref)
+			if v, set := vars[m[1]]; set {
+				return v
+			}
+
+			ok = ok && m[2] != ""
+
+			return strings.TrimPrefix(m[2], ":-")
+		})
+
+		if !ok {
+			return "", false
+		}
+
+		return out, true
+	}
+
+	resolved, refused := 0, 0
+	values := []string{""}
+
+	for range 5 {
+		next := make([]string, 0, len(values)*len(pieces))
+
+		for _, v := range values {
+			for _, p := range pieces {
+				next = append(next, v+p)
+			}
+		}
+
+		values = next
+
+		for _, value := range values {
+			got, ok := resolve(value, lookup)
+
+			want, wantOK := oracle(value)
+			if got != want || ok != wantOK {
+				t.Fatalf("resolve(%q) = %q, %t; want %q, %t", value, got, ok, want, wantOK)
+			}
+
+			if strings.Contains(value, "${") {
+				if ok {
+					resolved++
+				} else {
+					refused++
+				}
+			}
+		}
+	}
+
+	if resolved < 100 || refused < 100 {
+		t.Fatalf("%d values with a reference resolved and %d were refused; both must occur often", resolved, refused)
 	}
 }
 

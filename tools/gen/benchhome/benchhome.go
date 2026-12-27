@@ -7,13 +7,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
 
-func generate(ctx context.Context, out string, seed int64) error {
+// generate writes the fixture to the new directory out. After a failure it
+// removes the directory again; a destination it did not create stays as it is.
+func generate(ctx context.Context, out string, seed int64) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -23,6 +27,11 @@ func generate(ctx context.Context, out string, seed int64) error {
 	if err := os.Mkdir(out, 0o750); err != nil {
 		return fmt.Errorf("create fixture: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(out))
+		}
+	}()
 	root, err := os.OpenRoot(out)
 	if err != nil {
 		return fmt.Errorf("open fixture: %w", err)
@@ -32,18 +41,9 @@ func generate(ctx context.Context, out string, seed int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data := []byte("# Benchmark fixture\n")
-		switch filepath.Ext(p) {
-		case ".json":
-			data = fmt.Appendf(nil, "{\"benchmarkSeed\":%d}\n", seed)
-		case ".toml":
-			data = []byte("approval_policy = \"on-request\"\n")
-		}
-		if p == ".claude.json" {
-			data, err = projects(seed)
-			if err != nil {
-				return err
-			}
+		data, err := content(p, seed)
+		if err != nil {
+			return err
 		}
 		name := filepath.FromSlash(p)
 		if err := root.MkdirAll(filepath.Dir(name), 0o750); err != nil {
@@ -59,6 +59,103 @@ func generate(ctx context.Context, out string, seed int64) error {
 // claudeJSONBytes is the size of the generated ~/.claude.json (§11.3).
 const claudeJSONBytes = 2 << 20
 
+// clientServers is the number of MCP servers in every other client file that
+// lists servers; clientHooks the number of hooks in every hook file but the plugin's, which
+// has one.
+const (
+	clientServers = 10
+	clientHooks   = 6
+)
+
+// content returns the payload of one file: servers, permissions and hooks in
+// the format of the client that owns the path.
+func content(p string, seed int64) ([]byte, error) {
+	name := path.Base(p)
+	doc := map[string]any{"benchmarkSeed": seed}
+	switch {
+	case p == ".claude.json":
+		return projects(seed)
+	case path.Ext(p) == ".toml":
+		return codexConfig(seed), nil
+	case name == "SKILL.md" || path.Base(path.Dir(p)) == "agents":
+		return []byte("---\nname: acme\ndescription: Benchmark fixture\n---\n" + strings.Repeat("Run the tests of the changed package.\n", 50)), nil
+	case path.Ext(p) != ".json":
+		return []byte("# Benchmark fixture\n"), nil
+	case path.Base(path.Dir(p)) == "hooks" || name == "hooks.json":
+		doc["version"], doc["hooks"] = 1, hooks(p)
+	case p == ".claude/settings.json":
+		doc["permissions"], doc["hooks"] = permissions("Bash"), hooks(p)
+	case name == "cli-config.json":
+		doc["version"], doc["permissions"] = 1, permissions("Shell")
+	case name == "mcp.json" && strings.Contains(p, "/User/"):
+		doc["servers"] = servers("tool", clientServers, 0)
+	case strings.Contains(name, "mcp") || name == "claude_desktop_config.json" || p == ".gemini/settings.json":
+		doc["mcpServers"] = servers("tool", clientServers, 0)
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", p, err)
+	}
+	return append(data, '\n'), nil
+}
+
+// servers returns n pinned stdio servers named after prefix; minor varies
+// their version.
+func servers(prefix string, n, minor int) map[string]any {
+	out := map[string]any{}
+	for k := range n {
+		out[fmt.Sprintf("%s-%d", prefix, k)] = map[string]any{"type": "stdio", "command": "npx", "args": []string{"-y", fmt.Sprintf("@acme/server-%d@1.%d.0", k, minor)}, "env": map[string]string{"ACME_HOST": "api.example.com"}}
+	}
+	return out
+}
+
+// permissions returns 20 narrow rules for tool, one broad rule that the scan
+// reports, and one deny rule.
+func permissions(tool string) map[string]any {
+	allow := []string{tool + "(curl:*)"}
+	for k := range 20 {
+		allow = append(allow, fmt.Sprintf("%s(make target-%02d:*)", tool, k))
+	}
+	return map[string]any{"allow": allow, "deny": []string{"Read(.env*)"}}
+}
+
+// hooks returns the hooks of one event: matcher groups for Claude Code
+// and Codex, plain handlers for Cursor and Copilot. The event follows the tool
+// call: a hook before it is a finding each, and the benchmark would then time
+// the findings instead of the reading.
+func hooks(p string) map[string]any {
+	event, key, grouped, n := "PostToolUse", "command", true, clientHooks
+	switch {
+	case strings.HasPrefix(p, ".claude/plugins/"):
+		n = 1 // a plugin's hook is a finding on every event
+	case strings.HasPrefix(p, ".cursor/"):
+		event, grouped = "afterShellExecution", false
+	case strings.HasPrefix(p, ".copilot/"):
+		event, key, grouped = "postToolUse", "bash", false
+	}
+	entries := make([]any, n)
+	for k := range entries {
+		handler := map[string]any{"type": "command", key: fmt.Sprintf("~/bin/acme-check-%d.sh", k)}
+		entries[k] = handler
+		if grouped {
+			entries[k] = map[string]any{"matcher": "Bash", "hooks": []any{handler}}
+		}
+	}
+	return map[string]any{event: entries}
+}
+
+// codexConfig returns a Codex configuration with servers and trusted projects.
+func codexConfig(seed int64) []byte {
+	b := fmt.Appendf(nil, "# benchmark seed %d\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n", seed)
+	for k := range clientServers {
+		b = fmt.Appendf(b, "\n[mcp_servers.tool-%d]\ncommand = \"npx\"\nargs = [\"-y\", \"@acme/server-%d@1.0.0\"]\n", k, k)
+	}
+	for k := range 20 {
+		b = fmt.Appendf(b, "\n[projects.\"/bench/acme/project-%03d\"]\ntrust_level = \"trusted\"\n", k)
+	}
+	return b
+}
+
 // projects builds ~/.claude.json with 500 projects of real content: MCP
 // servers, allowed tools and prompt history. History entries have one fixed
 // encoded length, so their count fills the file to within one entry of
@@ -70,10 +167,6 @@ func projects(seed int64) ([]byte, error) {
 	encode := func(history func(int) int) ([]byte, error) {
 		projects := map[string]any{}
 		for i := range 500 {
-			servers := map[string]any{}
-			for k := range 4 {
-				servers[fmt.Sprintf("acme-%d", k)] = map[string]any{"type": "stdio", "command": "npx", "args": []string{"-y", fmt.Sprintf("@acme/server-%d@1.%d.0", k, i)}, "env": map[string]string{"ACME_HOST": "api.example.com"}}
-			}
 			tools := make([]string, 20)
 			for k := range tools {
 				tools[k] = fmt.Sprintf("Bash(make target-%02d:*)", k)
@@ -82,7 +175,7 @@ func projects(seed int64) ([]byte, error) {
 			for j := range entries {
 				entries[j] = historyEntry(i, j)
 			}
-			projects[fmt.Sprintf("/bench/acme/project-%03d", i)] = map[string]any{"hasTrustDialogAccepted": true, "mcpServers": servers, "allowedTools": tools, "history": entries, "benchmarkSeed": seed}
+			projects[fmt.Sprintf("/bench/acme/project-%03d", i)] = map[string]any{"hasTrustDialogAccepted": true, "mcpServers": servers("acme", 4, i), "allowedTools": tools, "history": entries, "benchmarkSeed": seed}
 		}
 		data, err := json.Marshal(map[string]any{"projects": projects, "mcpServers": map[string]any{}})
 		if err != nil {

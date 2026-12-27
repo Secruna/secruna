@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # the base commit of a pull request
-      - uses: secruna/scan-action@<full commit SHA> # v0.1.7
+      - uses: secruna/scan-action@<full commit SHA> # v0.1.8
         with:
           fail-on: high
           upload-sarif: true
@@ -65,7 +65,7 @@ Replace `<full commit SHA>` with the 40-character commit SHA of the action tag i
 | `upload` | `false` | `true` uploads scan metadata to Control with the identity of the CI job; it is separate from `upload-sarif` |
 | `upload-sarif` | `false` | `true` uploads the SARIF file with `github/codeql-action/upload-sarif`; without `sarif` in `format`, or with a value other than `true` or `false`, the action fails with exit code 2 before the scan |
 | `sarif-category` | `secruna-scan` | Category of the upload and prefix of `automationDetails.id` |
-| `version` | `0.1.7` | Secruna release; it must be listed in the action's `checksums.txt` |
+| `version` | `0.1.8` | Secruna release; it must be listed in the action's `checksums.txt` |
 | `args` | empty | Extra arguments for `secruna scan`, for example `--skip-rule SCN-704` |
 
 Every input reaches the scripts as an environment variable. `path` and `args` are split into words at blanks,

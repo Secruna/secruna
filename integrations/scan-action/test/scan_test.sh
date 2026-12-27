@@ -401,7 +401,7 @@ check "self-scan through a workflow: action.yml was read" sh -c '! grep -q local
 # stub of copy_action. A high finding at the default fail-on fails the last step with exit code 1.
 run_action act-high "$work/real" -- path="$work/fixtures/high"
 check "action high: run_action read action.yml" [ "$rstatus" -eq 0 ]
-check "action high: install got the default version" grep -qx 0.1.7 "$installed"
+check "action high: install got the default version" grep -qx 0.1.8 "$installed"
 check "action high: the Scan step exits 0" [ "$(step Scan)" = 0 ]
 check "action high: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
 check "action high: output exit-code is 1" [ "$(aout exit-code)" = 1 ]
@@ -443,7 +443,7 @@ check "action upload without sarif: the last step exits 2" [ "$(step 'Fail on fi
 copy_action "$work/action dir"
 chmod 0644 "$work/action dir/install.sh" "$work/action dir/scan.sh"
 run_action act-blank "$work/real" "$work/action dir" -- path="$work/fixtures/high"
-check "action path with a blank, no executable bit: install ran" grep -qx 0.1.7 "$installed"
+check "action path with a blank, no executable bit: install ran" grep -qx 0.1.8 "$installed"
 check "action path with a blank, no executable bit: the Scan step exits 0" [ "$(step Scan)" = 0 ]
 check "action path with a blank, no executable bit: the last step exits 1" [ "$(step 'Fail on findings')" = 1 ]
 

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,8 +22,10 @@ type (
 		size uint32
 		oid  [32]byte
 	}
+	// sink receives every file of the fixture once, in one fixed order.
+	sink   func(name string, data []byte) error
 	writer struct {
-		root    *os.Root
+		sink    sink
 		err     error
 		entries []entry
 	}
@@ -35,11 +38,7 @@ func (w *writer) put(ctx context.Context, name string, data []byte, tracked bool
 	if w.err = ctx.Err(); w.err != nil {
 		return
 	}
-	p := filepath.FromSlash(name)
-	if w.err = w.root.MkdirAll(filepath.Dir(p), 0o750); w.err != nil {
-		return
-	}
-	if w.err = w.root.WriteFile(p, data, 0o600); w.err != nil {
+	if w.err = w.sink(name, data); w.err != nil {
 		return
 	}
 	if tracked {
@@ -48,7 +47,9 @@ func (w *writer) put(ctx context.Context, name string, data []byte, tracked bool
 	}
 }
 
-func generate(ctx context.Context, out string, seed int64) error {
+// generate writes the fixture to the new directory out. After a failure it
+// removes the directory again; a destination it did not create stays as it is.
+func generate(ctx context.Context, out string, seed int64) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -58,12 +59,40 @@ func generate(ctx context.Context, out string, seed int64) error {
 	if err := os.Mkdir(out, 0o750); err != nil {
 		return fmt.Errorf("create fixture: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(out))
+		}
+	}()
 	root, err := os.OpenRoot(out)
 	if err != nil {
 		return fmt.Errorf("open fixture: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	w := writer{root: root}
+	err = files(ctx, seed, func(name string, data []byte) error {
+		p := filepath.FromSlash(name)
+		if err := root.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			return fmt.Errorf("create directory: %w", err)
+		}
+		if err := root.WriteFile(p, data, 0o600); err != nil {
+			return fmt.Errorf("write file: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{".git/objects", ".git/refs/heads"} {
+		if err := root.MkdirAll(filepath.FromSlash(dir), 0o750); err != nil {
+			return fmt.Errorf("git directory: %w", err)
+		}
+	}
+	return nil
+}
+
+// files passes every file of the fixture for seed to put.
+func files(ctx context.Context, seed int64, put sink) error {
+	w := writer{sink: put}
 	for i := range 9700 {
 		digest := sha256.Sum256(fmt.Appendf(nil, "%d:%d", seed, i))
 		line := fmt.Sprintf("// bench %x\n", digest)
@@ -123,11 +152,6 @@ func generate(ctx context.Context, out string, seed int64) error {
 	w.put(ctx, ".git/index", indexBytes(w.entries), false)
 	if w.err != nil {
 		return fmt.Errorf("write fixture: %w", w.err)
-	}
-	for _, dir := range []string{".git/objects", ".git/refs/heads"} {
-		if err := root.MkdirAll(filepath.FromSlash(dir), 0o750); err != nil {
-			return fmt.Errorf("git directory: %w", err)
-		}
 	}
 	return nil
 }

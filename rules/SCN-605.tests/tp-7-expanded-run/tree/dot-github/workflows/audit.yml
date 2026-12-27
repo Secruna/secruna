@@ -1,0 +1,9 @@
+on: issue_comment
+jobs:
+  composite:
+    permissions: {contents: read}
+    steps:
+      - uses: ./ci/review
+  reusable:
+    permissions: {contents: read}
+    uses: ./.github/workflows/called.yml

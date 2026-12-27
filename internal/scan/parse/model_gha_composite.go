@@ -23,14 +23,21 @@ const (
 // a local action beyond it is not expanded and its caller is Unknown.
 const maxExpandedSteps = 1000
 
+// maxListedSteps caps the steps that one workflow file lists itself and
+// through local reusable workflows. A step node takes far more memory than
+// its YAML, so the node limit of the parser is no bound for it; the job whose
+// steps exceed the cap has none and is Unknown.
+const maxListedSteps = 5000
+
 // entries returns the entries of one steps sequence, the index of step i
 // being base+i. A local action (uses: ./path) is followed by the steps of
 // its composite, one level deep: a local action inside a composite is not
 // expanded and its composite_expanded is Unknown. known is false when steps
-// is not a sequence or a step is not a mapping.
+// is not a sequence, exceeds maxListedSteps or has a step that is not a
+// mapping.
 func (sp *stepProducer) entries(steps *YAMLValue, base int, reusable model.Value, source string) ([]stepEntry, bool) {
 	null := model.NewNull(model.Loc{})
-	if steps.Kind != YAMLSeq {
+	if sp.listed += len(steps.Elems); steps.Kind != YAMLSeq || sp.listed > maxListedSteps {
 		return nil, false
 	}
 	known := true
@@ -148,8 +155,8 @@ func (sp *stepProducer) unread(p string) {
 // and every position moved to it. It also returns the file they come from,
 // and composite_expanded: true for a composite, false for another kind of
 // action, Unknown when the action file cannot be read or its runs is
-// malformed, or when its steps would exceed maxExpandedSteps or its bound
-// values the substitution limit.
+// malformed, or when its steps would exceed maxExpandedSteps, its bound
+// values the substitution limit or its copies the YAML node limit.
 func (sp *stepProducer) expandComposite(dir string, call *YAMLValue) ([]*YAMLValue, string, model.Value) {
 	unknown := model.NewUnknown(reasonLocalUnread, model.Loc{})
 	file := path.Join(dir, "action.yml")
@@ -174,27 +181,49 @@ func (sp *stepProducer) expandComposite(dir string, call *YAMLValue) ([]*YAMLVal
 		return nil, "", unknown
 	}
 	limit := model.NewUnknown(reasonExpansionLimit, model.Loc{})
-	if sp.expanded+len(steps.Elems) > maxExpandedSteps {
+	if sp.expanded+len(steps.Elems) > maxExpandedSteps || sp.copied > MaxYAMLNodes {
 		return nil, "", limit
 	}
-	b := &inputBinder{vals: map[string]string{actionPathRef: path.Join("${{ github.workspace }}", dir)}, conds: map[*YAMLValue]bool{}, at: call.Pos, used: &sp.bound}
+	b := &inputBinder{vals: map[string]string{actionPathRef: path.Join("${{ github.workspace }}", dir)}, conds: map[*YAMLValue]bool{}, at: call.Pos, used: &sp.bound, copied: &sp.copied}
 	b.inputs(contextInputs, yamlMember(action.root, "inputs"), yamlMember(call, "with"))
 	b.conditions(steps)
 	out := make([]*YAMLValue, len(steps.Elems))
 	for i, st := range steps.Elems {
-		out[i] = withEnv(yamlMember(call, "env"), b.bind(st))
+		out[i] = b.withEnv(yamlMember(call, "env"), b.bind(st))
 	}
-	if sp.bound > maxBoundBytes {
+	if sp.bound > maxBoundBytes || sp.copied > MaxYAMLNodes {
 		return nil, "", limit
 	}
 	return out, file, model.NewBool(true, model.Loc{})
 }
 
+// isActionFile reports whether file is an action definition by its name. A
+// file with that name in the workflow directory is a workflow.
+func isActionFile(file string) bool {
+	base := path.Base(file)
+	return (base == "action.yml" || base == "action.yaml") && path.Dir(file) != ".github/workflows"
+}
+
+// isAction reports whether root has the runs of an action that
+// expandComposite can read: a using, and for a composite a list of steps.
+func isAction(root *YAMLValue) bool {
+	runs := yamlMember(root, "runs")
+	using := yamlMember(runs, "using")
+	if using == nil || using.Kind != YAMLString {
+		return false
+	}
+	steps := yamlMember(runs, "steps")
+	return !strings.EqualFold(using.Text, "composite") || (steps != nil && steps.Kind == YAMLSeq)
+}
+
 // withEnv returns the step st with the variables of outer added to its env,
 // which wins for a name in both. An env that is not a mapping stands for
-// both: the result is Unknown.
-func withEnv(outer, st *YAMLValue) *YAMLValue {
+// both: the result is Unknown. Beyond MaxYAMLNodes nothing is added.
+func (b *inputBinder) withEnv(outer, st *YAMLValue) *YAMLValue {
 	if outer == nil || outer.Kind == YAMLNull || st.Kind != YAMLMap {
+		return st
+	}
+	if *b.copied += len(outer.Members); *b.copied > MaxYAMLNodes {
 		return st
 	}
 	env := *outer
@@ -226,10 +255,11 @@ const maxBoundBytes = MaxFileBytes
 // github.action_path in a local action or reusable workflow by the caller's
 // values.
 type inputBinder struct {
-	vals  map[string]string // by "<context>.<name>", lowercase
-	conds map[*YAMLValue]bool
-	at    YAMLPos
-	used  *int // bytes bound so far (maxBoundBytes)
+	vals   map[string]string // by "<context>.<name>", lowercase
+	conds  map[*YAMLValue]bool
+	at     YAMLPos
+	used   *int // bytes bound so far (maxBoundBytes)
+	copied *int // nodes, inputs and variables copied so far (MaxYAMLNodes)
 }
 
 // inputs binds "<prefix>.<name>" to the caller's value in with, else to the
@@ -241,6 +271,7 @@ func (b *inputBinder) inputs(prefix string, inputs, with *YAMLValue) {
 		}
 	}
 	if inputs != nil {
+		*b.copied += len(inputs.Members)
 		for _, m := range inputs.Members {
 			set(m.Name, yamlMember(m.Value, "default"))
 		}
@@ -264,9 +295,13 @@ func (b *inputBinder) conditions(steps *YAMLValue) {
 
 // bind returns a copy of v with every bound reference replaced and all
 // positions at b.at: the positions of the copy are in the calling file.
+// Beyond MaxYAMLNodes it copies nothing, and the caller drops the result.
 func (b *inputBinder) bind(v *YAMLValue) *YAMLValue {
 	if v == nil {
 		return nil
+	}
+	if *b.copied++; *b.copied > MaxYAMLNodes {
+		return v
 	}
 	c := *v
 	c.Pos = b.at
@@ -461,21 +496,22 @@ func reusableTrigger(root *YAMLValue) *YAMLValue {
 // and secrets bound, and its positions moved to the caller's uses; its steps
 // carry the env of its workflow and job, which are no nodes of the caller.
 // Composite actions in it are expanded; a job that calls another workflow is
-// not followed. known is false when the workflow cannot be read.
-func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, bool) {
+// not followed. It also returns the bound workflow; nil, and known false,
+// when the workflow cannot be read or its copies exceed a limit.
+func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) ([]stepGroup, *YAMLValue, bool) {
 	p, ok := localPath(uses.Text)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	called := sp.readYAML(p)
 	if !called.found {
 		sp.unread(p)
 	}
 	jobs := yamlMember(called.root, "jobs")
-	if jobs == nil || jobs.Kind != YAMLMap {
-		return nil, false
+	if jobs == nil || jobs.Kind != YAMLMap || sp.copied > MaxYAMLNodes {
+		return nil, nil, false
 	}
-	b := &inputBinder{vals: map[string]string{}, conds: map[*YAMLValue]bool{}, at: uses.Pos, used: &sp.bound}
+	b := &inputBinder{vals: map[string]string{}, conds: map[*YAMLValue]bool{}, at: uses.Pos, used: &sp.bound, copied: &sp.copied}
 	b.inputs(contextInputs, yamlMember(reusableTrigger(called.root), "inputs"), yamlMember(job, "with"))
 	b.inputs(contextSecrets, nil, yamlMember(job, "secrets"))
 	for _, m := range jobs.Members {
@@ -483,8 +519,8 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 		b.conditions(yamlMember(m.Value, "steps"))
 	}
 	root := b.bind(called.root)
-	if sp.bound > maxBoundBytes {
-		return nil, false
+	if sp.bound > maxBoundBytes || sp.copied > MaxYAMLNodes {
+		return nil, nil, false
 	}
 	var out []stepGroup
 	known, base := true, 0
@@ -494,7 +530,10 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 			continue
 		}
 		for i, st := range steps.Elems {
-			steps.Elems[i] = withEnv(yamlMember(root, "env"), withEnv(yamlMember(m.Value, "env"), st))
+			steps.Elems[i] = b.withEnv(yamlMember(root, "env"), b.withEnv(yamlMember(m.Value, "env"), st))
+		}
+		if sp.copied > MaxYAMLNodes {
+			return nil, nil, false
 		}
 		reusable := model.NewMap([]model.Member{{Key: "path", Value: str(p)}, {Key: "job", Value: str(m.Name)}}, model.Loc{})
 		entries, k := sp.entries(steps, base, reusable, p)
@@ -507,7 +546,7 @@ func (sp *stepProducer) reusableGroups(job, uses *YAMLValue, ifs []*YAMLValue) (
 		}
 		out = append(out, stepGroup{root: root, job: m.Value, ifs: append(slices.Clone(ifs), yamlMember(m.Value, "if")), entries: entries, perms: perms})
 	}
-	return out, known
+	return out, root, known
 }
 
 // calledPermissions are the effective permissions of a job of a called

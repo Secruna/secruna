@@ -618,6 +618,7 @@ func serverFields(m Member, d mcpDialect, ids mcpid.Context, evidence bool) []mo
 		{Key: "transport", Value: transport},
 		{Key: "command", Value: scalar(cmd, "command")},
 		{Key: "command_line", Value: line},
+		{Key: "dangerous_patterns", Value: hookPatterns(line)},
 		{Key: "command_base", Value: cmdBase},
 		{Key: "args", Value: list(args)},
 		{Key: "cwd", Value: scalar(e.Get("cwd"), "cwd")},
@@ -741,7 +742,8 @@ func imageRef(pkg model.Value) model.Value {
 }
 
 // urlParts returns url_host (lower case) and url_scheme of a url value: null
-// when there is no url, Unknown when it is not an absolute URL with a host.
+// when there is no url, Unknown when it is not an absolute URL with a host or
+// when the host holds a reference: net/url refuses ${VAR} but accepts $VAR.
 func urlParts(n *Node) (host, scheme model.Value) {
 	if n == nil {
 		return model.NewNull(model.Loc{}), model.NewNull(model.Loc{})
@@ -752,7 +754,7 @@ func urlParts(n *Node) (host, scheme model.Value) {
 		return unknown, unknown
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || strings.Contains(u.Hostname(), "$") {
 		return unknown, unknown
 	}
 	return model.NewString(strings.ToLower(u.Hostname()), "url_host", loc(n)), model.NewString(u.Scheme, "url_scheme", loc(n))

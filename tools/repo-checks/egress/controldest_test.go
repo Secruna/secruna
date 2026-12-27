@@ -81,7 +81,7 @@ func TestControlDestinationsRefuse(t *testing.T) {
 		})
 	}
 	// An address must be refused in either cell, whether Markdown quotes it or not.
-	for _, address := range []string{"https://collector.example.com", "collector.example.com", "localhost:9000", "[::1]:443", "http:evil.test", "//collector.example.com/v1/x", "192.0.2.1:443"} {
+	for _, address := range []string{"https://collector.example.com", "collector.example.com", "localhost:9000", "[::1]:443", "http:evil.test", "//collector.example.com/v1/x", "192.0.2.1:443", "пример.рф"} {
 		for _, quote := range []string{"", "`"} {
 			for _, when := range []bool{false, true} {
 				t.Run(fmt.Sprintf("address/%s/quoted=%t/when=%t", address, quote != "", when), func(t *testing.T) {

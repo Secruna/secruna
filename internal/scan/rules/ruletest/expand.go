@@ -9,11 +9,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 // Template is one name of {{secret:<name>:<n>}}: the pkg/secrets pattern its
@@ -107,7 +110,9 @@ func Synthetic(name, seed string, n int) (string, error) {
 	for block := uint32(0); len(stream) < 512; block++ {
 		h := sha256.New()
 		for _, s := range []string{seed, name, strconv.Itoa(n)} {
-			_ = binary.Write(h, binary.BigEndian, uint32(len(s))) //nolint:gosec // G115: lengths of short strings.
+			// The length as four big-endian bytes, so that the parts cannot run
+			// into each other.
+			h.Write(big.NewInt(int64(len(s))).FillBytes(make([]byte, 4)))
 			h.Write([]byte(s))
 		}
 		_ = binary.Write(h, binary.BigEndian, block)
@@ -124,8 +129,23 @@ func Synthetic(name, seed string, n int) (string, error) {
 	return b.String(), nil
 }
 
+// checkDetected fails unless pkg/secrets detects v, in the context of the
+// template, as the template's pattern over the whole value. A drawn value may
+// look like a placeholder; a true_negative case with it would then pass for
+// the wrong reason. The error never carries the value.
+func checkDetected(tp Template, v string) error {
+	start, end := len(tp.Before), len(tp.Before)+len(v)
+	if v != "" && slices.ContainsFunc(secrets.Detect(tp.Before+v+tp.After, tp.Key), func(m secrets.Match) bool {
+		return m.Pattern == tp.Pattern && m.Start <= start && m.End >= end
+	}) {
+		return nil
+	}
+	return fmt.Errorf("ruletest: the synthetic value is not detected as %s; use another n", tp.Pattern)
+}
+
 // Expand replaces every {{secret:<name>:<n>}} of data and returns the result
-// and the distinct values. A bad template is an error that omits the input.
+// and the distinct values. A bad template, or a value that pkg/secrets does
+// not detect, is an error that omits the input.
 func Expand(data []byte, seed string) ([]byte, []string, error) {
 	var (
 		values []string
@@ -135,10 +155,15 @@ func Expand(data []byte, seed string) ([]byte, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	tpls := Templates()
 	out := re.ReplaceAllFunc(data, func(m []byte) []byte {
 		sub := re.FindSubmatch(m)
 		n, convErr := strconv.Atoi(string(sub[2]))
-		v, synErr := Synthetic(string(sub[1]), seed, n)
+		name := string(sub[1])
+		v, synErr := Synthetic(name, seed, n)
+		if i := slices.IndexFunc(tpls, func(t Template) bool { return t.Name == name }); synErr == nil && i >= 0 {
+			synErr = checkDetected(tpls[i], v)
+		}
 		if e := errors.Join(convErr, synErr); e != nil {
 			err = errors.Join(err, e)
 			return nil

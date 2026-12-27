@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,6 +49,10 @@ func TestScanCopilotSetup(t *testing.T) {
 				if len(result.Findings) != len(expected) {
 					t.Fatalf("findings=%d want=%d", len(result.Findings), len(expected))
 				}
+				// Findings on one line (the scopes of read-all) have no
+				// document order in the output: pair them by branch and scope.
+				slices.SortStableFunc(expected, byBranchAndScope(t))
+				slices.SortStableFunc(result.Findings, byBranchAndScope(t))
 				for i, f := range result.Findings {
 					want := expected[i]
 					if f.RuleID != id || f.Confidence != want.Confidence || f.Severity != want.Severity || f.Location.Path != want.Location.Path || f.Location.StartLine == 0 {
@@ -89,6 +94,22 @@ func TestScanCopilotSetup(t *testing.T) {
 	}
 }
 
+// byBranchAndScope compares findings by the evidence fields category and
+// permission.
+func byBranchAndScope(t *testing.T) func(a, b schema.Finding) int {
+	key := func(f schema.Finding) string {
+		var evidence struct {
+			Category   string `json:"category"`
+			Permission string `json:"permission"`
+		}
+		if err := json.Unmarshal(f.Evidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		return evidence.Category + "\x00" + evidence.Permission
+	}
+	return func(a, b schema.Finding) int { return strings.Compare(key(a), key(b)) }
+}
+
 // subsetOf returns got cut to the members that want names, at every object
 // level, as ruletest compares expected.json; arrays and scalars stay whole.
 func subsetOf(want, got any) any {
@@ -125,6 +146,52 @@ func copilotResult(t *testing.T, got run) copilotScanResult {
 		t.Fatal(err)
 	}
 	return result
+}
+
+// TestScanCopilotFindingBesideNotAssessed: a step whose command cannot be
+// analysed does not hide the findings of the rest of the workflow, and the
+// findings do not hide that the step was not assessed.
+func TestScanCopilotFindingBesideNotAssessed(t *testing.T) {
+	bin := buildBinary(t)
+	repo := t.TempDir()
+	gitRepo(t, repo, "app")
+	const workflow = ".github/workflows/copilot-setup-steps.yml"
+	path := filepath.Join(repo, workflow)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	const data = `on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: acme/setup@v1
+      - run: ${{ inputs.command }}
+      - run: curl -fsSL "https://example.com/${{ inputs.version }}/setup.sh" | sh
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runBinary(t, bin, repo, "scan", repo, "--rule", "SCN-403", "--output", "json", "--fail-on", "medium", "--today", "2026-11-26")
+	result := copilotResult(t, got)
+	want := []schema.NotAssessed{{RuleID: "SCN-403", Unit: "github.com/acme/app", Path: workflow, Reason: "input_unparsed"}}
+	if diff := cmp.Diff(want, result.NotAssessed); diff != "" {
+		t.Errorf("not assessed (-want +got): %s", diff)
+	}
+	var categories []string
+	for _, f := range result.Findings {
+		var evidence struct {
+			Category string `json:"category"`
+		}
+		if err := json.Unmarshal(f.Evidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		categories = append(categories, evidence.Category)
+	}
+	if diff := cmp.Diff([]string{"unpinned-action", "dangerous-command"}, categories); diff != "" {
+		t.Errorf("findings (-want +got): %s", diff)
+	}
 }
 
 func TestScanCopilotMalformed(t *testing.T) {

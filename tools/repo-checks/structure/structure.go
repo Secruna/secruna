@@ -35,6 +35,7 @@ const (
 	rootModule  = "github.com/secruna/secruna"
 	timeout     = 10 * time.Minute // per child process (go list, git, make gen)
 	maxOutput   = 256 << 20        // bytes read from one child process
+	waitDelay   = 5 * time.Second  // wait for the output of the children that a stopped or ended child process leaves
 	maxHeader   = 64 << 10         // bytes of a Go file read for its build constraints
 	maxMakefile = 1 << 20          // bytes of the Makefile that R10 reads for the generated set
 	maxLines    = 20               // lines that a message of the check writes to stderr
@@ -410,12 +411,14 @@ type graph struct {
 	platform  string
 	imports   map[string][]string // sorted
 	standard  map[string]bool
-	module    map[string]string // the module path of a package outside the standard library
-	files     map[string]bool   // the Go files built, relative to the tree with slashes
-	allEmbeds map[string]bool   // non-test embeds anywhere in the tree, including outside pkg/sign
-	embeds    map[string]bool   // the files that non-test code under pkg/sign embeds, relative to the tree (SEC-7)
-	dir       map[string]string // the directory of a package in the tree, relative to it with slashes
-	rootTops  map[string]bool   // the top directories of the tree that hold a package of the module
+	module    map[string]string   // the module path of a package outside the standard library
+	files     map[string]bool     // the Go files built, relative to the tree with slashes
+	allEmbeds map[string]bool     // non-test embeds anywhere in the tree, including outside pkg/sign
+	embeds    map[string]bool     // the files that non-test code under pkg/sign embeds, relative to the tree (SEC-7)
+	dir       map[string]string   // the directory of a package in the tree, relative to it with slashes
+	rootTops  map[string]bool     // the top directories of the tree that hold a package of the module
+	root      string              // the tree
+	goFiles   map[string][]string // the non-test Go files of a package in the tree, relative to it with slashes
 }
 
 // listedPackage is the part of a package that go list -json reports and the check reads.
@@ -439,8 +442,8 @@ type listedPackage struct {
 // back to the go env file, so the file is off as well.
 func load(ctx context.Context, root, platform string) (*graph, error) {
 	g := &graph{
-		platform: platform,
-		imports:  map[string][]string{}, standard: map[string]bool{}, module: map[string]string{}, files: map[string]bool{},
+		platform: platform, root: root, goFiles: map[string][]string{},
+		imports: map[string][]string{}, standard: map[string]bool{}, module: map[string]string{}, files: map[string]bool{},
 		dir: map[string]string{}, rootTops: map[string]bool{}, embeds: map[string]bool{}, allEmbeds: map[string]bool{},
 	}
 	goos, rest, _ := strings.Cut(platform, "/")
@@ -485,6 +488,10 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 				g.rootTops[top] = true
 			}
 
+			for _, file := range p.GoFiles {
+				g.goFiles[p.ImportPath] = append(g.goFiles[p.ImportPath], filepath.ToSlash(filepath.Join(rel, file)))
+			}
+
 			// go list reports the test files of every package, but -test builds only those of the main module; a
 			// module nested in the tree and brought in by a replace directive is not one.
 			built := p.GoFiles
@@ -526,7 +533,7 @@ func load(ctx context.Context, root, platform string) (*graph, error) {
 	return nil, errors.New(strings.ReplaceAll(quote(problems), root+string(filepath.Separator), ""))
 }
 
-// limits bound one child process of load: its run time and the bytes it may write on each of stdout and stderr.
+// limits bound one child process (go list, git, make gen): its run time and the bytes it may write on each of stdout and stderr.
 type limits struct {
 	time   time.Duration
 	output int
@@ -534,7 +541,7 @@ type limits struct {
 
 type limitsKey struct{}
 
-// withLimits returns a context whose loads run go list within l instead of timeout and maxOutput.
+// withLimits returns a context whose child processes run within l instead of timeout and maxOutput.
 func withLimits(ctx context.Context, l limits) context.Context {
 	return context.WithValue(ctx, limitsKey{}, l)
 }
@@ -548,10 +555,18 @@ func limitsOf(ctx context.Context) limits {
 	return limits{time: timeout, output: maxOutput}
 }
 
-// goList runs go list in dir with the variables env added, within the limits of ctx. An error carries the last
-// lines of its stderr in the order go wrote them, where go names the cause: at most maxLines-3 and a line that counts
-// the earlier ones, so that quote keeps them all under the first line of the message.
+// goList runs go list in dir with the variables env added, within the limits of ctx.
 func goList(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return child(ctx, dir, func(environ []string) []string { return append(environ, env...) },
+		"go", append([]string{"list"}, args...)...)
+}
+
+// child runs a child process in dir within the limits of ctx, in the environment that env makes of the inherited
+// one, and returns its stdout. An error carries the last lines of its stderr in the order the process wrote them,
+// where it names the cause: at most maxLines-3 and a line that counts the earlier ones, so that quote keeps them all
+// under the first line of the message. Processes that the child leaves behind can hold its output open: after
+// waitDelay the check stops waiting for them, and that is an error too.
+func child(ctx context.Context, dir string, env func([]string) []string, name string, args ...string) ([]byte, error) {
 	l := limitsOf(ctx)
 
 	ctx, cancel := context.WithTimeout(ctx, l.time)
@@ -559,9 +574,9 @@ func goList(ctx context.Context, dir string, env []string, args ...string) ([]by
 
 	stdout, stderr := capped{max: l.output}, capped{max: l.output}
 
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
-	cmd.Env = append(cmd.Environ(), env...)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = dir, &stdout, &stderr, waitDelay
+	cmd.Env = env(cmd.Environ())
 
 	if err := cmd.Run(); err != nil {
 		lines := strings.Split(strings.TrimSpace(stderr.buf.String()), "\n")
@@ -569,7 +584,7 @@ func goList(ctx context.Context, dir string, env []string, args ...string) ([]by
 			lines = append([]string{fmt.Sprintf("(%d earlier lines left out)", len(lines)-keep)}, lines[len(lines)-keep:]...)
 		}
 
-		return nil, fmt.Errorf("go list: %w: %s", err, strings.Join(lines, "\n"))
+		return nil, fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.Join(lines, "\n"))
 	}
 
 	return stdout.buf.Bytes(), nil
@@ -704,7 +719,7 @@ func rules(listed map[string]bool) []rule {
 
 	return []rule{{
 		id:      "R3",
-		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or unlisted third-party module",
+		text:    "pkg/* imports no internal/*, net/http, os/exec, database/sql or, directly, an unlisted third-party module",
 		sources: rootModule + "/pkg/*", source: func(_ *graph, id string) bool { return inPkg(id) },
 		target: func(g *graph, from, to string) bool {
 			switch {
@@ -735,10 +750,12 @@ func rules(listed map[string]bool) []rule {
 		stop: isExempt, target: network, edges: misimported(exemptImporters()),
 	}, {
 		// The hook starts secruna sync with os.StartProcess by the absolute path of applied.json; os/exec, which
-		// holds exec.LookPath and the start by a relative name, is not reachable from the code that ships.
-		id: "SEC-36", text: "the non-test code of internal/guard/hook reaches no os/exec (exec.LookPath, start by relative name)",
+		// holds exec.LookPath and the start by a relative name, is not reachable from the code that ships, and no
+		// other process start is named in it (starts.go).
+		id: "SEC-36", text: "the non-test code of internal/guard/hook reaches no os/exec (exec.LookPath, start by relative name) " +
+			"and names a process start only in " + spawnFunc,
 		sources: hook, source: func(_ *graph, id string) bool { return pkgPath(id) == hook && !isTest(id) },
-		target: func(_ *graph, _, to string) bool { return pkgPath(to) == "os/exec" },
+		target: func(_ *graph, _, to string) bool { return pkgPath(to) == "os/exec" }, edges: startsOutsideSpawn(hook),
 	}}
 }
 
@@ -884,31 +901,49 @@ func readFile(name string, limit int) (string, error) {
 	return string(data), nil
 }
 
-// generatedSet reads the generated set of G17 from the recipe of the Makefile target "generated", the paths of its
-// line "git diff --exit-code -- <paths>", so that R10 and the target never drift. Any other form is an error, and so
-// is a second rule for the target: make runs the last recipe, so the set would depend on which one R10 reads.
+// generatedSet reads the generated set of G17 from the recipe of the Makefile target "generated", the paths of all
+// its lines "git diff --exit-code -- <paths>", so that R10 and the target never drift. A git diff in any other form
+// is an error, and so is a second rule for the target: make runs the last recipe, so the set would depend on which
+// one R10 reads. The recipes of the prerequisites are not read.
 func generatedSet(makefile string) ([]string, error) {
 	text := "\n" + strings.ReplaceAll(makefile, "\r\n", "\n")
 	if strings.Count(text, "\ngenerated:") > 1 {
 		return nil, errors.New("R10: the Makefile defines the target generated (G17) more than once, so the generated set is ambiguous")
 	}
 
-	_, recipe, found := strings.Cut(text, "\ngenerated:")
+	_, recipe, _ := strings.Cut(text, "\ngenerated:")
 
-	lines := strings.Split(recipe, "\n")
-	for _, line := range lines[1:] { // lines[0] is the rest of the target line
-		if !found || !strings.HasPrefix(line, "\t") {
+	var set []string
+
+	for _, line := range strings.Split(recipe, "\n")[1:] { // the first line is the rest of the target line
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			continue // neither ends a recipe for make
+		} else if !strings.HasPrefix(line, "\t") {
 			break
 		}
 
-		_, paths, ok := strings.Cut(line, "git diff --exit-code -- ")
-		if fields := strings.Fields(strings.ReplaceAll(paths, "'", "")); ok && len(fields) > 0 && !strings.Contains(paths, "$") {
-			return fields, nil
+		command := strings.TrimLeft(line, "\t @")
+		if !strings.Contains(command, "git diff") || strings.HasPrefix(command, "echo ") && !strings.ContainsAny(command, ";&|") {
+			continue
 		}
+
+		paths, ok := strings.CutPrefix(command, "git diff --exit-code -- ")
+		fields := strings.Fields(strings.ReplaceAll(paths, "'", ""))
+
+		if !ok || len(fields) == 0 || strings.ContainsAny(paths, "$`\\\"|&;<>()#") {
+			return nil, errors.New(`R10: a git diff in the recipe of the Makefile target generated (G17) is not of the form ` +
+				`"git diff --exit-code -- <paths>" without variables and shell operators, so the generated set is unknown`)
+		}
+
+		set = append(set, fields...)
 	}
 
-	return nil, errors.New(`R10: the Makefile target generated (G17) has no recipe line "git diff --exit-code -- <paths>" ` +
-		"without variables, so the generated set is unknown")
+	if len(set) == 0 {
+		return nil, errors.New(`R10: the Makefile target generated (G17) has no recipe line "git diff --exit-code -- <paths>", ` +
+			"so the generated set is unknown")
+	}
+
+	return set, nil
 }
 
 // checkGenerated runs rule R10: the files git lists, and ignored files of the generated set, are copied as they are
@@ -1325,31 +1360,15 @@ func makeGen(ctx context.Context, root, dir string) error {
 	return err
 }
 
-// run runs a child process in dir, at most timeout long and with at most maxOutput bytes on each of stdout and
-// stderr, and without the git variables that would point git at another repository, index or work tree. An error
-// carries the last lines of its stderr.
+// run runs a child process in dir within the limits of ctx, without the git variables that would point git at
+// another repository, index or work tree.
 func run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	stdout, stderr := capped{max: maxOutput}, capped{max: maxOutput}
-
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
-	cmd.Env = childEnv(cmd.Environ(), abs)
-
-	if err := cmd.Run(); err != nil {
-		lines := strings.Split(strings.TrimSpace(stderr.buf.String()), "\n")
-
-		return nil, fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.Join(lines[max(0, len(lines)-maxLines+2):], "\n"))
-	}
-
-	return stdout.buf.Bytes(), nil
+	return child(ctx, dir, func(environ []string) []string { return childEnv(environ, abs) }, name, args...)
 }
 
 // childEnv is environ for a child process in the absolute directory dir, without any git variable: not only GIT_DIR,

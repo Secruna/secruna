@@ -5,7 +5,9 @@ package introspect
 
 import (
 	"net/http"
+	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -52,9 +54,10 @@ type HeaderOptions struct {
 	// configured header is sent.
 	WithConfigHeaders bool
 	// AllowHeaderHosts are the hosts of --allow-header-host: bare host
-	// names, compared with the request's host without case and without a
-	// trailing dot. An entry with a scheme, a port, a path or a wildcard
-	// matches no host.
+	// names, compared with the request's host without ASCII case and without
+	// a trailing dot, or IP addresses. A name with other letters is compared
+	// as written and not with its Punycode form. An entry with a scheme, a
+	// port, a path or a wildcard matches no host.
 	AllowHeaderHosts []string
 	// LookupEnv reads a variable of Scan's environment. Without it no
 	// reference resolves.
@@ -75,7 +78,8 @@ var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ApplyConfigHeaders sets on req the configured headers of server that may
 // be sent to the host of req, and returns one diagnostic per header it
-// withheld, in header-name order.
+// withheld, in header-name order. Of two configured names that differ only in
+// case, the later one in byte order that may be sent sets the header.
 //
 // A value without "${" is sent as written. A value with "${" is resolved
 // from the environment and sent only when the definition is at user or
@@ -134,22 +138,39 @@ func ApplyConfigHeaders(req *http.Request, server Server, opts HeaderOptions) []
 
 // hostNamed reports whether host is one of the hosts the user named.
 func hostNamed(host string, allowed []string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "" {
-		return false
+	host = hostKey(host)
+
+	return host != "" && slices.ContainsFunc(allowed, func(a string) bool { return hostKey(a) == host })
+}
+
+// hostKey returns the form in which two hosts are compared: an IPv6 address,
+// with or without brackets, in its canonical text, and any other host without
+// one trailing dot and with ASCII letters in lower case. Other letters stay
+// as written: the HTTP client maps them by the IDNA rules, which differ from
+// Unicode lower case (U+0130 does not become "i"), so folding them could
+// match a host that the request does not go to.
+func hostKey(host string) string {
+	bare := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		bare = host[1 : len(host)-1]
 	}
 
-	for _, a := range allowed {
-		if strings.ToLower(strings.TrimSuffix(a, ".")) == host {
-			return true
+	if ip, err := netip.ParseAddr(bare); err == nil && ip.Is6() {
+		return ip.String()
+	}
+
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
 		}
-	}
 
-	return false
+		return r
+	}, strings.TrimSuffix(host, "."))
 }
 
 // resolve replaces every ${NAME}, ${env:NAME} and ${NAME:-default} of value
-// by the variable or, when it is not set, by the default. It reports false
+// by the variable or, when it is not set, by the default; a variable that is
+// set and empty is replaced by the empty text. It reports false
 // when a reference has another form, is not closed, has a default that
 // contains "$" or "{" (such as a nested reference), or names a variable that
 // is not set and has no default. A resolved value is not expanded again.

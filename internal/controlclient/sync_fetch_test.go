@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -592,35 +593,36 @@ func TestSyncLock(t *testing.T) {
 	}
 }
 
-// TestSyncDeadline ends a run that Control holds open at the self-deadline and records the failure.
+// TestSyncDeadline ends a run that Control holds open at the self-deadline and records the failure. It runs on the
+// synthetic clock of synctest, so the load of the machine cannot change its result.
 func TestSyncDeadline(t *testing.T) {
-	vs := syncVectors(t)
-	v := vs["BV-01"]
-	h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
-	h.now = at(t, v.Now)
-	cfg := h.config("manual")
-	// One second, not less: under a loaded -race run the local steps before the first request took longer than
-	// 50 ms, the context ended before the transport ran, and no deadline was seen.
-	cfg.Deadline = time.Second
-	var deadline time.Time
-	cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		deadline, _ = r.Context().Deadline()
-		<-r.Context().Done()
-		return nil, r.Context().Err()
-	})
-	start := time.Now()
-	if err := Sync(t.Context(), cfg); err == nil {
-		t.Fatal("a run past its deadline reported success")
-	}
-	if deadline.IsZero() || deadline.Sub(start) > 2*time.Second || time.Since(start) > 10*time.Second {
-		t.Fatalf("deadline %v not applied", deadline.Sub(start))
-	}
-	if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil {
-		t.Fatalf("sync.json = %+v", s)
-	}
 	if DefaultSyncDeadline != 120*time.Second {
 		t.Fatalf("self-deadline %s, want 120 s", DefaultSyncDeadline)
 	}
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	synctest.Test(t, func(t *testing.T) {
+		h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, "")
+		h.now = at(t, v.Now)
+		cfg := h.config("manual")
+		cfg.Deadline = 10 * time.Second // below the 30 seconds of one request, so that only the self-deadline ends it
+		held := false
+		cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			held = true
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		start := time.Now()
+		if err := Sync(t.Context(), cfg); err == nil {
+			t.Fatal("a run past its deadline reported success")
+		}
+		if took := time.Since(start); !held || took != cfg.Deadline {
+			t.Fatalf("request held = %v, run ended after %s; want %s", held, took, cfg.Deadline)
+		}
+		if s := h.state(); s.Backoff.Failures != 1 || s.LastError == nil {
+			t.Fatalf("sync.json = %+v", s)
+		}
+	})
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -764,5 +766,39 @@ func TestSyncStatusFailures(t *testing.T) {
 	}
 	if err := h.sync("manual", now.Add(time.Minute), serveBoth(notModified(), notModified())); !errors.Is(err, ErrRevoked) || len(h.fake.seen()) != 1 {
 		t.Fatalf("Sync of a revoked device = %v, requests %v", err, h.fake.seen())
+	}
+}
+
+// TestSyncRetryAfter reads Retry-After as seconds and as an HTTP date: at most a day, and a value that is past, not
+// positive or unreadable leaves the computed back-off of 15 s in force.
+func TestSyncRetryAfter(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	date := func(d time.Duration) string { return now.Add(d).Format(http.TimeFormat) }
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"seconds", "600", 10 * time.Minute},
+		{"seconds at the cap", "86400", 24 * time.Hour},
+		{"seconds above the cap", "86401", 24 * time.Hour},
+		{"date", date(10 * time.Minute), 10 * time.Minute},
+		{"date above the cap", date(48 * time.Hour), 24 * time.Hour},
+		{"date in the past", date(-time.Hour), 15 * time.Second},
+		{"negative seconds", "-600", 15 * time.Second},
+		{"seconds beyond an integer", "99999999999999999999", 15 * time.Second},
+		{"unreadable", "tomorrow", 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, v.KeySet, []byte(vs["BV-04"].Envelope), v.Envelope, `{"last_bundle_check_at":"2026-11-22T14:59:00.000Z"}`)
+			unavailable := reply{status: 503, header: http.Header{"Retry-After": {tc.value}}}
+			if err := h.sync("timer", now, serveBoth(unavailable, notModified())); err == nil {
+				t.Fatal("a 503 reported success")
+			}
+			if got, want := h.state().Backoff.NextAttemptAt, now.Add(tc.want).Format(stampLayout); got != want {
+				t.Errorf("next_attempt_at = %s, want %s", got, want)
+			}
+		})
 	}
 }

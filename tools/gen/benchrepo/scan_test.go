@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -99,6 +100,18 @@ func assertScan(t *testing.T, dir string, result discover.WalkResult) {
 	}
 	if d := denied(rep); len(d) != 0 {
 		t.Fatalf("the scan opened non-candidates: %v", d)
+	}
+	// Every diagnostic is planted: the binary files and the oversize file.
+	wantDiags := map[string]int{".claude/commands/large.md " + discover.DiagFileTooLarge: 1}
+	for i := range 20 {
+		wantDiags[fmt.Sprintf(".claude/agents/binary-%02d.md %s", i, discover.DiagBinaryFile)] = 1
+	}
+	gotDiags := map[string]int{}
+	for _, d := range rep.Diagnostics {
+		gotDiags[d.Path+" "+d.Code]++
+	}
+	if diff := cmp.Diff(wantDiags, gotDiags); diff != "" {
+		t.Fatalf("scan diagnostics (-want +got): %s", diff)
 	}
 	var configFiles, agentWorkflows []string
 	for _, c := range rep.Inventory.Clients {

@@ -10,8 +10,10 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -332,7 +334,7 @@ func TestPropertyRecordsValidate(t *testing.T) {
 
 // TestPropertyAllEventTypesValidate checks the same corpus as the overhead test, including
 // every lifecycle and error constructor at every level pair, with and without a file header.
-// Those payloads are fixed builder examples; decisions and outcomes also have generated inputs.
+// Those payloads are fixed builder examples; TestPropertyPayloadsValidate generates them.
 func TestPropertyAllEventTypesValidate(t *testing.T) {
 	t.Parallel()
 
@@ -359,6 +361,241 @@ func TestPropertyAllEventTypesValidate(t *testing.T) {
 		}
 	}
 	t.Logf("validated %d records across %d event types; missing-timestamp controls rejected", len(lines), len(seen))
+}
+
+// genRef returns a random decision_ref.
+func genRef(r *rand.Rand) string {
+	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+	b := []byte("d_")
+	for range 6 {
+		b = append(b, alphabet[r.IntN(len(alphabet))])
+	}
+
+	return string(b)
+}
+
+func genHash(r *rand.Rand) string { return testHash(pick(r, "0", "1", "a", "b", "f")) }
+
+func genClients(r *rand.Rand) []string {
+	return pick(r, []string{"claude-code"}, []string{"cursor", "codex"}, []string{"claude-code", "cursor", "codex"})
+}
+
+func genGrant(r *rand.Rand) Grant {
+	return Grant{
+		DecisionRef: genRef(r), ActionFingerprint: genHash(r), RuleID: pick(r, "org/no-push", "default/mcp.unlisted"),
+		Client: pick(r, "", "claude-code", "cursor", "codex"), ExpiresAt: pick(r, time.Time{}, testTime().Add(time.Duration(r.IntN(1e6))*time.Second)),
+	}
+}
+
+func genTamper(r *rand.Rand) schema.Tamper {
+	tamper := schema.Tamper{Trigger: pick(r, "", "hook", "status", "doctor", "sync", "apply")}
+	for range 1 + r.IntN(5) {
+		tamper.Findings = append(tamper.Findings, schema.TamperFinding{
+			Client: pick(r, "claude-code", "cursor", "codex", "secruna"), Path: "~/" + genText(r, genSize(r)),
+			Key: pick(r, "", "/hooks/"+genText(r, r.IntN(400))),
+			State: pick(r, "modified", "removed", "unreadable", "hooks_disabled", "managed_precedence_discards",
+				"log_truncated", "binary_missing", "env_redirect", "state_owner_mismatch"),
+		})
+	}
+
+	return tamper
+}
+
+func genGap(r *rand.Rand) schema.Gap {
+	from, count, size := 1+r.Int64N(1e9), 1+r.Int64N(1e6), r.Int64N(1e9)
+
+	return schema.Gap{
+		FromSeq: from, ToSeq: from + count - 1, Count: count, Bytes: pick(r, nil, &size), LastHash: pick(r, "", genHash(r)),
+		Reason: pick(r, "queue_age", "queue_size", "retention", "redaction_recheck", "path_recheck"),
+	}
+}
+
+// payloadTypes are the types other than decision and outcome, whose inputs genCall describes.
+func payloadTypes() []Type {
+	return slices.DeleteFunc(Types(), func(typ Type) bool { return typ == TypeDecision || typ == TypeOutcome })
+}
+
+// genPayload returns a record of type typ with a random payload. text gives the members that the
+// constructors redact and cut: lifecycle.reason, lifecycle.repo_root, error.message and the
+// native_tool of an input mismatch. Every other member stays within its schema bounds.
+func genPayload(r *rand.Rand, env Envelope, typ Type, text func() string) (Record, error) {
+	version := r.IntN(9)
+	exception := Exception{ID: fmt.Sprintf("exc-%d", r.IntN(1e6)), Expires: "2026-12-01", RuleID: pick(r, "org/no-push", "org/no-outbound")}
+
+	switch typ {
+	case TypeApplied:
+		return NewApplied(env, Applied{
+			Clients: genClients(r), Scope: pick(r, "user", "project", "system"), ManifestSHA256: genHash(r),
+			FilesChanged: r.IntN(50), PolicyHash: genHash(r),
+		})
+	case TypeRemoved:
+		return NewRemoved(env, Removed{Clients: genClients(r), Scope: pick(r, "user", "project", "system"), ByteIdentical: r.IntN(2) == 0})
+	case TypePaused:
+		return NewPaused(env, testTime().Add(time.Duration(r.IntN(1e6))*time.Second), text())
+	case TypeResumed:
+		return NewResumed(env, pick(r, "command", "expiry"))
+	case TypeTrusted:
+		return NewTrusted(env, text(), genHash(r))
+	case TypeUntrusted:
+		return NewUntrusted(env, text(), genHash(r))
+	case TypeGrantCreated:
+		return NewGrantCreated(env, genGrant(r))
+	case TypeGrantConsumed:
+		return NewGrantConsumed(env, genGrant(r))
+	case TypeGrantExpired:
+		return NewGrantExpired(env, genGrant(r))
+	case TypeExceptionAdded:
+		return NewExceptionAdded(env, exception)
+	case TypeExceptionRemoved:
+		return NewExceptionRemoved(env, exception)
+	case TypeTamperDetected:
+		return NewTamperDetected(env, genTamper(r))
+	case TypePolicyUpdated:
+		return NewPolicyUpdated(env, PolicyUpdate{
+			PreviousPolicyHash: genHash(r), PolicyHash: genHash(r), BundleVersion: version, Source: pick(r, "local", "control"),
+		})
+	case TypeBundleRejected:
+		return NewBundleRejected(env, pick(r, "signature_invalid", "unknown_key", "rollback", "schema_invalid",
+			"membership_expired", "device_mismatch", "org_mismatch", "hash_mismatch", "policy_invalid",
+			"unsupported_version", "too_large", "runtime_failure"), version)
+	case TypeSyncGap:
+		return NewSyncGap(env, genGap(r))
+	case TypeError:
+		discarded := r.Int64N(1e9)
+
+		return NewError(env, schema.EventError{
+			Code: pick(r, "log.torn_tail", "guard.internal"), Message: text(), BytesDiscarded: pick(r, nil, &discarded),
+		})
+	case TypeInputMismatch:
+		return NewInputMismatch(env, pick(r, "claude-code", "cursor", "codex"), text(), schema.InputMismatch{
+			DecisionEventID: testID, EvaluatedFingerprint: testHash("a"), ExecutedFingerprint: testHash(pick(r, "b", "c", "d")),
+		})
+	case TypeDecision, TypeOutcome: // genRecords
+	}
+
+	return Record{}, fmt.Errorf("no payload generator for %s", typ)
+}
+
+// TestPropertyPayloadsValidate is the first property for the types that describe no tool call
+// (§22, §8.3): generated lifecycle, tamper, gap, error and mismatch payloads give records that
+// match event-v1 at every level pair, and the marker secret in each redacted text member of
+// them never reaches the record (FR-3.12, PR-25).
+func TestPropertyPayloadsValidate(t *testing.T) {
+	t.Parallel()
+
+	secret, types := markerSecret(t), payloadTypes()
+
+	var (
+		checked, redacted atomic.Int64
+		combos            sync.Map
+	)
+
+	// 17 types and 9 level pairs have no common factor: 1,000 inputs reach every combination.
+	forChunks(t, 2263, func(t *testing.T, r *rand.Rand, i int, lv [2]Level) {
+		typ := types[i%len(types)]
+		text := func() string {
+			if r.IntN(2) == 0 {
+				return "x" + genText(r, genSize(r))
+			}
+
+			return markedText(r, secret)
+		}
+
+		env := testEnv(lv[0], lv[1])
+		env.FirstOfFile = r.IntN(10) == 0
+		line := sealedLine(t, must(t)(genPayload(r, env, typ, text)))
+
+		if err := checkLine(line); err != nil {
+			t.Fatalf("input %d, log %q, cap %q, %s: %v", i, lv[0], lv[1], typ, err)
+		}
+
+		if leaks(line, secret) > 0 {
+			t.Errorf("input %d, log %q, cap %q, %s: the record carries the marker secret", i, lv[0], lv[1], typ)
+		}
+
+		combos.Store([2]int{i % len(types), i % len(levelPairs())}, true)
+		checked.Add(1)
+
+		if strings.Contains(string(line), tokenStart) {
+			redacted.Add(1)
+		}
+	})
+
+	t.Cleanup(func() {
+		t.Logf("%d records of %d types, %d with a redacted member", checked.Load(), len(types), redacted.Load())
+
+		if checked.Load() != propertyRuns {
+			t.Errorf("checked %d records, want %d", checked.Load(), propertyRuns)
+		}
+
+		reached := 0
+		combos.Range(func(any, any) bool { reached++; return true })
+
+		if want := len(types) * len(levelPairs()); reached != want {
+			t.Errorf("reached %d combinations of type and level pair, want %d", reached, want)
+		}
+
+		// 5 of the 17 types have a redacted text member; about half of their inputs hold the marker.
+		if redacted.Load() < propertyRuns/10 {
+			t.Errorf("only %d records had something to redact", redacted.Load())
+		}
+	})
+}
+
+// TestPropertyPayloadsNegativeControl is the test of the test: a payload outside the schema and a
+// text member that bypassed redaction are reported for every type that has one.
+func TestPropertyPayloadsNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	secret := markerSecret(t)
+	broken := map[Type]struct{ invalid, leaking func(rec *Record) }{
+		TypePaused: {
+			func(rec *Record) { rec.Lifecycle.Until = "tomorrow" },
+			func(rec *Record) { rec.Lifecycle.Reason = secret },
+		},
+		TypeTrusted: {
+			func(rec *Record) { rec.Lifecycle.PolicySHA256 = "sha256:short" },
+			func(rec *Record) { rec.Lifecycle.RepoRoot = "~/" + secret },
+		},
+		TypeUntrusted: {
+			func(rec *Record) { rec.Lifecycle.RepoRoot = strings.Repeat("x", maxPath+1) },
+			func(rec *Record) { rec.Lifecycle.RepoRoot = "~/" + secret },
+		},
+		TypeError: {
+			func(rec *Record) { rec.Error.Message = strings.Repeat("x", maxReason+1) },
+			func(rec *Record) { rec.Error.Message = secret },
+		},
+		TypeInputMismatch: {
+			func(rec *Record) { rec.Mismatch.ExecutedFingerprint = "none" },
+			func(rec *Record) { rec.NativeTool = secret },
+		},
+		TypeTamperDetected: {invalid: func(rec *Record) { rec.Tamper.Findings[0].State = "fine" }},
+		TypeSyncGap:        {invalid: func(rec *Record) { rec.Gap.Reason = "unknown" }},
+		TypeBundleRejected: {invalid: func(rec *Record) { rec.Lifecycle.Rejection = "unknown" }},
+	}
+
+	for typ, c := range broken {
+		build := func() Record { return must(t)(builders()[typ](testEnv(Standard, ""))) }
+
+		rec := build()
+		c.invalid(&rec)
+
+		if checkLine(sealedLine(t, rec)) == nil {
+			t.Errorf("%s: a payload outside the schema was accepted", typ)
+		}
+
+		if c.leaking == nil {
+			continue
+		}
+
+		rec = build()
+		c.leaking(&rec)
+
+		if leaks(sealedLine(t, rec), secret) == 0 {
+			t.Errorf("%s: an unredacted member was not reported", typ)
+		}
+	}
 }
 
 // TestPropertyMarkerSecretAbsent is the second property (FR-3.12, PR-25, NFR-3.8): a marker

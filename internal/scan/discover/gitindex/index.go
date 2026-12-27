@@ -251,7 +251,8 @@ func locateGitDir(root string) (string, bool, error) {
 
 // readObjectFormat reads extensions.objectformat from the config of the git
 // directory, or of its common directory for a linked work tree. A missing
-// config means SHA-1; a wrong guess fails the checksum and so fails closed.
+// config means SHA-1; a wrong guess fails the checksum, or the entry checks if
+// git skipped the checksum, and so fails closed.
 func readObjectFormat(gitDir string) (ObjectFormat, error) {
 	configDir := gitDir
 	data, err := readLimited(filepath.Join(gitDir, "commondir"), maxGitFileBytes)
@@ -279,7 +280,7 @@ func readObjectFormat(gitDir string) (ObjectFormat, error) {
 
 // objectFormat scans a git config for extensions.objectformat. Section and
 // key names are case-insensitive; the last value wins, as in git. Includes
-// are not followed.
+// are not followed: git does not follow them for the repository format either.
 func objectFormat(config []byte) (ObjectFormat, bool) {
 	format, section := SHA1, ""
 	for raw := range strings.Lines(string(config)) {
@@ -339,8 +340,9 @@ func parse(ctx context.Context, data []byte, format ObjectFormat, shared sharedR
 			return failed(CodeUnreadable, err.Error())
 		}
 	}
-	// An empty name is valid only for a replacement entry of a split index.
-	if slices.ContainsFunc(entries, func(e Entry) bool { return e.Path == "" }) {
+	// Checked after the merge: an empty name is valid only for a replacement
+	// entry of a split index.
+	if slices.ContainsFunc(entries, func(e Entry) bool { return !validEntryPath(e) }) {
 		return failed(CodeUnreadable, errMalformed.Error())
 	}
 	entries, dirs := splitSparse(entries)
@@ -349,6 +351,26 @@ func parse(ctx context.Context, data []byte, format ObjectFormat, shared sharedR
 	slices.SortStableFunc(entries, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
 	entries = slices.CompactFunc(entries, func(a, b Entry) bool { return a.Path == b.Path })
 	return Index{State: StateRead, Format: format, Version: raw.version, Entries: slices.Clip(entries), SparseDirs: dirs}
+}
+
+// validEntryPath reports whether git could have written the path of e. A sparse
+// directory entry ends in /.
+func validEntryPath(e Entry) bool {
+	if e.Mode&modeTypeMask == modeTypeDir {
+		return validPath(strings.TrimSuffix(e.Path, "/"))
+	}
+	return validPath(e.Path)
+}
+
+// validPath reports whether p is relative and has no empty, "." or ".."
+// component; git refuses to add any other path.
+func validPath(p string) bool {
+	for part := range strings.SplitSeq(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // rawIndex is a decoded index file: its entries in file order (names may be
@@ -371,7 +393,9 @@ func decode(ctx context.Context, data []byte, format ObjectFormat) (rawIndex, In
 		return rawIndex{}, failed(CodeUnsupported, "index version not 2, 3 or 4")
 	}
 	body := data[:len(data)-hashLen]
-	if !bytes.Equal(format.sum(body), data[len(body):]) {
+	// An all-zero checksum means that git did not compute one
+	// (index.skipHash=true); git accepts it too.
+	if sum := data[len(body):]; !allZero(sum) && !bytes.Equal(format.sum(body), sum) {
 		return rawIndex{}, failed(CodeUnreadable, "index checksum mismatch")
 	}
 	count := binary.BigEndian.Uint32(data[8:12])
@@ -393,7 +417,10 @@ func decode(ctx context.Context, data []byte, format ObjectFormat) (rawIndex, In
 		raw.entries = append(raw.entries, e)
 	}
 	link, err := p.extensions()
-	if err != nil {
+	switch {
+	case errors.Is(err, errRequiredExtension):
+		return rawIndex{}, failed(CodeUnsupported, err.Error())
+	case err != nil:
 		return rawIndex{}, failed(CodeUnreadable, err.Error())
 	}
 	raw.link = link
@@ -404,6 +431,8 @@ var (
 	errTruncated = errors.New("index truncated")
 	errMalformed = errors.New("index entry malformed")
 	errTooLarge  = errors.New("gitindex: file too large")
+	// errRequiredExtension is an unknown extension that is not optional.
+	errRequiredExtension = errors.New("index needs an extension that is not supported")
 	// errNotRegular is a git file that is a FIFO, device or directory.
 	errNotRegular = errors.New("gitindex: not a regular file")
 	// errUnknownFormat is an extensions.objectformat other than sha1 or sha256.
@@ -535,8 +564,10 @@ func (p *decoder) varint() (int, error) {
 }
 
 // extensions walks the extensions between the entries and the checksum.
-// It returns the data of a split index's link extension (nil without one);
-// sdir and the others are skipped.
+// It returns the data of a split index's link extension (nil without one).
+// sdir only announces sparse directory entries and is skipped, as is every
+// optional extension (signature starting with A to Z); any other extension is
+// errRequiredExtension.
 func (p *decoder) extensions() ([]byte, error) {
 	var link []byte
 	for p.off < len(p.data) {
@@ -548,14 +579,21 @@ func (p *decoder) extensions() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if string(hdr[:4]) == "link" {
+		switch sig := string(hdr[:4]); {
+		case sig == "link":
 			if link != nil {
 				return nil, errMalformed
 			}
 			link = data
+		case sig != "sdir" && (sig[0] < 'A' || sig[0] > 'Z'):
+			return nil, errRequiredExtension
 		}
 	}
 	return link, nil
+}
+
+func allZero(b []byte) bool {
+	return !slices.ContainsFunc(b, func(c byte) bool { return c != 0 })
 }
 
 func existingDir(base, p string) (string, error) {

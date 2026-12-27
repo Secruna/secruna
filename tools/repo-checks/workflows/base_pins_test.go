@@ -64,6 +64,17 @@ func TestSnapshotBasePinsEveryStage(t *testing.T) {
 	}
 }
 
+// The committed release Dockerfiles pass the guard, so an unresolved digest fails here and not
+// only on a Docker host.
+func TestReleaseDockerfilesArePinned(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "make", "-s", "snapshot-base-pins", "PINS=true")
+	cmd.Dir = "../../.."
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 // The snapshot runs the guard before any image build, unless archives only were requested.
 func TestSnapshotRunsBasePinGuard(t *testing.T) {
 	makefile, err := os.ReadFile("../../../Makefile")

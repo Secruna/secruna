@@ -39,14 +39,18 @@ type GitLabUntrustedText struct{ gitlabDetector }
 func (GitLabUntrustedText) Name() string { return "gitlab_untrusted_text" }
 
 // Detect walks the lines of each GitLab job in model order. A job that
-// calls no agent yields no hit; a line the model does not hold leaves the
-// job not assessed.
+// calls no agent yields no hit; a line the model does not hold, or a script
+// file that the job runs, leaves the job not assessed.
 func (d GitLabUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
 	return d.detect(ctx, in, func(g gitlabJob, nodes []model.Node, clis []agentCLI, out *DetectOutput) {
 		s := &textStep{job: g.root, files: map[string]string{}, p: gitlabText(g)}
 		s.walk(nodes, g.steps, clis)
 		if s.unparsed != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: s.unparsed, Detail: detailGitLabLine})
+		}
+		// The file may hold the agent call as well as the sink.
+		if s.script {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabScriptFile})
 		}
 		if s.agent {
 			out.Hits = append(out.Hits, s.hits...)
@@ -82,6 +86,10 @@ func gitlabText(g gitlabJob) textPlatform {
 		named:    func(name string) string { return cmp.Or(direct(name), held[name]) },
 		shellOf:  func(phase string) string { return cmp.Or(map[string]string{"before_script": "script"}[phase], phase) },
 		unquoted: true,
+		// GitLab writes the webhook body to a file and sets the variable to
+		// its path. An agent call that names the path stays a hit: the agent
+		// can read the file.
+		paths: []string{"$TRIGGER_PAYLOAD", "${TRIGGER_PAYLOAD}"},
 		hit: func(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
 			return DetectHit{
 				Subject:  i,

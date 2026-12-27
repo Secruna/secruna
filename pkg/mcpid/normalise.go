@@ -59,15 +59,12 @@ func nfcInert(s string) bool {
 }
 
 func nfcInertRune(r rune) bool {
-	if unicode.Is(unicode.M, r) ||
-		!unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf, unicode.Co) {
+	// Marks (M), surrogates and unassigned code points are in none of these categories.
+	if !unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf, unicode.Co) {
 		return false
 	}
-	// Hangul jamo, and supersets of the NFC_QC=No and composing-letter code points.
+	// Hangul jamo, and supersets of the NFC_QC=No and composing-letter code points, ascending.
 	for _, rg := range [...][2]rune{
-		{0x1100, 0x11FF},
-		{0xA960, 0xA97F},
-		{0xD7B0, 0xD7FF},
 		{0x0374, 0x0374},
 		{0x037E, 0x037E},
 		{0x0387, 0x0387},
@@ -78,12 +75,15 @@ func nfcInertRune(r rune) bool {
 		{0x0A59, 0x0A5E},
 		{0x0B5C, 0x0B5D},
 		{0x0F43, 0x0FB9},
+		{0x1100, 0x11FF},
 		{0x1F00, 0x1FFF},
 		{0x2000, 0x2001},
 		{0x2126, 0x2126},
 		{0x212A, 0x212B},
 		{0x2329, 0x232A},
 		{0x2ADC, 0x2ADC},
+		{0xA960, 0xA97F},
+		{0xD7B0, 0xD7FF},
 		{0xF900, 0xFAFF},
 		{0xFB1D, 0xFB4F},
 		{0x16D40, 0x16D7F},
@@ -91,8 +91,8 @@ func nfcInertRune(r rune) bool {
 		{0x1D1BB, 0x1D1C0},
 		{0x2F800, 0x2FA1F},
 	} {
-		if r >= rg[0] && r <= rg[1] {
-			return false
+		if r <= rg[1] {
+			return r < rg[0]
 		}
 	}
 	return true
@@ -118,6 +118,9 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 
 // normaliseRefs rewrites the client-specific variable syntaxes into one form (step 2).
 func normaliseRefs(s string) string {
+	if !strings.ContainsAny(s, "$%~") {
+		return s // no reference to rewrite; the usual case
+	}
 	s = refBraceRe.ReplaceAllStringFunc(s, func(m string) string {
 		inner := strings.TrimPrefix(m[2:len(m)-1], "env:")
 		switch inner {
@@ -288,6 +291,9 @@ func isSystemDir(d string) bool {
 	case "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin",
 		"/opt/local/bin", "/snap/bin", "<home>/.local/bin", "<home>/.cargo/bin", "<home>/.bun/bin", "<home>/go/bin":
 		return true
+	}
+	if !strings.Contains(dl, ":/") {
+		return false // not a drive path, so the replacer below is not built
 	}
 	// Python's re.IGNORECASE also matches U+0130 and U+0131 to "i".
 	return winSysDirRe.MatchString(strings.NewReplacer("\u0130", "i", "\u0131", "i").Replace(dl))

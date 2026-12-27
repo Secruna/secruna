@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits of the simulator's inputs.
@@ -26,6 +28,8 @@ const (
 	maxGraphQLBody    = 1 << 20
 	maxGraphQLObjects = 100
 	maxBlobText       = 512 << 10
+	maxListing        = 1000 // entries of a directory listing
+	maxTrees          = 8    // trees kept in memory; a client has 4 repositories in flight
 	window            = time.Hour
 )
 
@@ -64,8 +68,10 @@ type File struct {
 // Injection answers authenticated request number At (1-based; requests
 // refused for a missing Authorization header do not count) with
 // a secondary-limit Status (403 or 429) and retry-after RetryAfter seconds;
-// requests before the retry-after has passed get the same answer.
+// requests before the retry-after has passed get the same answer. With a
+// Resource, only the requests of that resource are counted and refused.
 type Injection struct {
+	Resource   string // core or graphql; empty for both
 	At         int
 	Status     int
 	RetryAfter int
@@ -83,6 +89,7 @@ type Config struct {
 	ForkPercent        int
 	Latency            time.Duration // added to the clock before every answer
 	PrimaryLimit       int           // requests per hour, per resource (core, graphql)
+	ObjectsPerPoint    int           // objects of a GraphQL query one point pays for; 0: a query costs 1
 	Inject             []Injection
 	Files              []File // catalogue files, planted by seed
 	Clock              *Clock
@@ -134,6 +141,15 @@ type Entry struct {
 type bucket struct {
 	remaining int
 	reset     time.Time
+	seq       int       // authenticated requests of the resource
+	blocked   time.Time // end of the secondary limit
+	status    int       // answer until then
+}
+
+// injectKey is a request number, of one resource or, when empty, of both.
+type injectKey struct {
+	resource string
+	at       int
 }
 
 // Server is the simulator; it is an http.Handler and safe for concurrent use.
@@ -141,27 +157,38 @@ type Server struct {
 	cfg     Config
 	repos   []*repo
 	byName  map[string]*repo
-	inject  map[int]Injection
+	inject  map[injectKey]Injection
 	reRepo  *regexp.Regexp
 	reObj   *regexp.Regexp
 	mu      sync.Mutex
 	seq     int
-	authSeq int // authenticated requests, the numbering of Injection.At
+	authSeq int // authenticated requests, the numbering of an Injection for both resources
 	log     []Entry
 	buckets map[string]*bucket
-	blocked time.Time
-	status  int
-	cached  *repo // the repository whose tree is in nodes; one, to bound memory
-	nodes   []node
+	trees   []cachedTree // most recently used first, at most maxTrees
 }
 
-// treeOf returns the tree of rp, built at most once in a row per repository.
+type cachedTree struct {
+	rp    *repo
+	nodes []node
+}
+
+// treeOf returns the tree of rp from the cache, or builds it and drops the
+// tree that was not used for the longest time.
 func (s *Server) treeOf(rp *repo) []node {
-	if s.cached != rp {
-		s.cached, s.nodes = rp, rp.tree(s.cfg.Seed)
+	var t cachedTree
+
+	if i := slices.IndexFunc(s.trees, func(c cachedTree) bool { return c.rp == rp }); i >= 0 {
+		t = s.trees[i]
+		s.trees = slices.Delete(s.trees, i, i+1)
+	} else {
+		t = cachedTree{rp, rp.tree(s.cfg.Seed)}
+		s.trees = s.trees[:min(len(s.trees), maxTrees-1)]
 	}
 
-	return s.nodes
+	s.trees = slices.Insert(s.trees, 0, t)
+
+	return t.nodes
 }
 
 // New validates cfg and generates the organisation.
@@ -177,12 +204,12 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("ghsim: tree entries must be 10 <= min <= max <= 100000")
 	case !pct(cfg.TruncatedPercent) || !pct(cfg.ArchivedPercent) || !pct(cfg.ForkPercent):
 		return nil, errors.New("ghsim: percentages must be 0 to 100")
-	case cfg.PrimaryLimit < 1 || cfg.Latency < 0:
-		return nil, errors.New("ghsim: primary limit must be positive and latency not negative")
+	case cfg.PrimaryLimit < 1 || cfg.Latency < 0 || cfg.ObjectsPerPoint < 0:
+		return nil, errors.New("ghsim: primary limit must be positive, latency and objects per point not negative")
 	}
 
 	s := &Server{
-		cfg: cfg, byName: map[string]*repo{}, inject: map[int]Injection{},
+		cfg: cfg, byName: map[string]*repo{}, inject: map[injectKey]Injection{},
 		reRepo: regexp.MustCompile(`(?:(\w+)\s*:\s*)?repository\s*\(\s*owner\s*:\s*"([^"\\]*)"\s*,\s*name\s*:\s*"([^"\\]*)"\s*\)`),
 		reObj:  regexp.MustCompile(`(?:(\w+)\s*:\s*)?object\s*\(\s*expression\s*:\s*"([^"\\]*)"\s*\)`),
 	}
@@ -192,7 +219,11 @@ func New(cfg Config) (*Server, error) {
 			return nil, errors.New("ghsim: an injection needs At >= 1, RetryAfter >= 1 and status 403 or 429")
 		}
 
-		s.inject[in.At] = in
+		if in.Resource != "" && in.Resource != "core" && in.Resource != "graphql" {
+			return nil, errors.New("ghsim: the resource of an injection is core, graphql or empty")
+		}
+
+		s.inject[injectKey{in.Resource, in.At}] = in
 	}
 
 	reset := cfg.Clock.Now().Add(window)
@@ -231,11 +262,19 @@ func (s *Server) Log() []Entry {
 // is the server reaches it without a socket.
 func (s *Server) RoundTrip(r *http.Request) (*http.Response, error) {
 	in := r.Clone(r.Context())
-	if in.Host = r.URL.Host; r.Body != nil {
-		body, _ := io.ReadAll(r.Body)
+	in.Host, in.Body = r.URL.Host, http.NoBody
+
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
+
+		if err != nil {
+			return nil, fmt.Errorf("ghsim: read the request body: %w", err)
+		}
+
 		in.Body = io.NopCloser(bytes.NewReader(body))
 	}
+
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, in)
 	return rec.Result(), nil
@@ -316,14 +355,22 @@ func (s *Server) serve(r *http.Request, now time.Time, e *Entry) reply {
 	var res reply
 
 	s.authSeq++
-	if in, ok := s.inject[s.authSeq]; ok {
-		s.blocked, s.status = now.Add(time.Duration(in.RetryAfter)*time.Second), in.Status
+	b.seq++
+
+	if in, ok := s.inject[injectKey{"", s.authSeq}]; ok {
+		for _, each := range s.buckets {
+			each.block(now, in)
+		}
+	}
+
+	if in, ok := s.inject[injectKey{e.Resource, b.seq}]; ok {
+		b.block(now, in)
 	}
 
 	switch {
-	case now.Before(s.blocked):
-		res = message(s.status, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.")
-		res.header.Set("Retry-After", strconv.FormatInt(int64((s.blocked.Sub(now)+time.Second-1)/time.Second), 10))
+	case now.Before(b.blocked):
+		res = message(b.status, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.")
+		res.header.Set("Retry-After", strconv.FormatInt(int64((b.blocked.Sub(now)+time.Second-1)/time.Second), 10))
 	case b.remaining == 0:
 		res = message(http.StatusForbidden, "API rate limit exceeded")
 	default:
@@ -342,6 +389,8 @@ func (s *Server) serve(r *http.Request, now time.Time, e *Entry) reply {
 		}
 	}
 
+	// used is limit less remaining on every answer: a 304 and a refusal are
+	// not charged, so they repeat the count of the answer before.
 	e.Remaining = b.remaining
 	res.header.Set("X-RateLimit-Limit", strconv.Itoa(s.cfg.PrimaryLimit))
 	res.header.Set("X-RateLimit-Remaining", strconv.Itoa(b.remaining))
@@ -350,6 +399,11 @@ func (s *Server) serve(r *http.Request, now time.Time, e *Entry) reply {
 	res.header.Set("X-RateLimit-Resource", e.Resource)
 
 	return res
+}
+
+// block refuses the requests of b from now until the retry-after of in.
+func (b *bucket) block(now time.Time, in Injection) {
+	b.blocked, b.status = now.Add(time.Duration(in.RetryAfter)*time.Second), in.Status
 }
 
 // route dispatches an admitted request; b is its primary-limit bucket.
@@ -379,7 +433,7 @@ func (s *Server) route(r *http.Request, b *bucket) reply {
 		return notFound
 	case len(p) == 6 && p[3] == "git" && p[4] == "trees":
 		res = s.tree(r, rp, p[5])
-	case p[3] == "contents" && len(p) > 4:
+	case p[3] == "contents":
 		res = s.contents(r, rp, strings.Join(p[4:], "/"))
 	case len(p) == 6 && p[3] == "actions" && p[4] == "permissions" && p[5] == "workflow":
 		res, perm = jsonReply(http.StatusOK, map[string]any{
@@ -437,6 +491,8 @@ func (s *Server) list(r *http.Request) reply {
 	}
 
 	out := []repoJSON{}
+	last := max(1, (len(s.repos)+per-1)/per)
+	page = min(page, last+1) // every page past the end is empty
 
 	for i := (page - 1) * per; i < min(page*per, len(s.repos)); i++ {
 		rp := s.repos[i]
@@ -453,15 +509,28 @@ func (s *Server) list(r *http.Request) reply {
 	}
 
 	res := jsonReply(http.StatusOK, out)
-	last := max(1, (len(s.repos)+per-1)/per)
 	link := func(p int, rel string) string {
 		q.Set("page", strconv.Itoa(p))
 
 		return fmt.Sprintf(`<%s%s?%s>; rel=%q`, base(r), r.URL.Path, q.Encode(), rel)
 	}
 
+	var rels []string
+
+	if page > 1 {
+		rels = append(rels, link(page-1, "prev"))
+	}
+
 	if page < last {
-		res.header.Set("Link", link(page+1, "next")+", "+link(last, "last"))
+		rels = append(rels, link(page+1, "next"), link(last, "last"))
+	}
+
+	if page > 1 {
+		rels = append(rels, link(1, "first"))
+	}
+
+	if len(rels) > 0 {
+		res.header.Set("Link", strings.Join(rels, ", "))
 	}
 
 	return res
@@ -500,8 +569,9 @@ type entryJSON struct {
 }
 
 // tree answers GET /repos/{o}/{r}/git/trees/{ref}[?recursive=1]. The
-// recursive root tree of a truncated repository lists only the top-level
-// entries, with truncated: true; their subtree SHAs reach the rest.
+// recursive root tree of a truncated repository is the start of the whole
+// list, with truncated: true; the subtree SHAs of the non-recursive root tree
+// reach the rest.
 func (s *Server) tree(r *http.Request, rp *repo, ref string) reply {
 	nodes := s.treeOf(rp)
 
@@ -514,6 +584,10 @@ func (s *Server) tree(r *http.Request, rp *repo, ref string) reply {
 	truncated := recursive && dir == "" && rp.Truncated
 	prefix := ""
 
+	if truncated {
+		nodes = nodes[:s.cut(rp, nodes)]
+	}
+
 	if dir != "" {
 		prefix = dir + "/"
 	}
@@ -522,7 +596,7 @@ func (s *Server) tree(r *http.Request, rp *repo, ref string) reply {
 
 	for _, n := range nodes {
 		rel, ok := strings.CutPrefix(n.path, prefix)
-		if !ok || ((!recursive || truncated) && strings.Contains(rel, "/")) {
+		if !ok || (!recursive && strings.Contains(rel, "/")) {
 			continue
 		}
 
@@ -541,14 +615,34 @@ func (s *Server) tree(r *http.Request, rp *repo, ref string) reply {
 	})
 }
 
-// blob returns the file at p on ref (empty, main or the commit).
-func (s *Server) blob(rp *repo, ref, p string) (node, bool) {
+// cut returns how many entries the truncated list of rp has: at least one
+// and not all. By seed, the cut falls among the entries before the filler
+// directory, where most catalogue files are, or anywhere in the list.
+func (s *Server) cut(rp *repo, nodes []node) int {
+	end := len(nodes)
+
+	if rnd(s.cfg.Seed, "cut-early", rp.Name)%2 == 0 {
+		if i := slices.IndexFunc(nodes, func(n node) bool { return n.path == fillerDir }); i > 1 {
+			end = i
+		}
+	}
+
+	return 1 + below(rnd(s.cfg.Seed, "cut", rp.Name), end-1)
+}
+
+// find returns the entry at p on ref (empty, main or the commit); the empty
+// path is the root directory.
+func (s *Server) find(rp *repo, ref, p string) (node, bool) {
 	if ref != "" && ref != "main" && ref != rp.Commit {
 		return node{}, false
 	}
 
+	if p == "" {
+		return node{dir: true}, true
+	}
+
 	for _, n := range s.treeOf(rp) {
-		if n.path == p && !n.dir {
+		if n.path == p {
 			return n, true
 		}
 	}
@@ -556,12 +650,54 @@ func (s *Server) blob(rp *repo, ref, p string) (node, bool) {
 	return node{}, false
 }
 
-// contents answers GET /repos/{o}/{r}/contents/{path}: raw bytes when Accept
-// asks for raw, else JSON with base64 content. Directories are not served.
+type contentJSON struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+	SHA  string `json:"sha"`
+	Size int    `json:"size"`
+}
+
+// listing returns the direct entries of the directory dir, at most 1,000.
+func (s *Server) listing(rp *repo, dir string) reply {
+	out := []contentJSON{}
+
+	for _, n := range s.treeOf(rp) {
+		name, ok := strings.CutPrefix(n.path, dir)
+		if ok && dir != "" {
+			name, ok = strings.CutPrefix(name, "/")
+		}
+
+		if !ok || strings.Contains(name, "/") {
+			continue
+		}
+
+		if len(out) == maxListing {
+			break
+		}
+
+		c := contentJSON{Type: "file", Name: name, Path: n.path, SHA: n.sha, Size: len(n.content)}
+		if n.dir {
+			c.Type = "dir"
+		}
+
+		out = append(out, c)
+	}
+
+	return jsonReply(http.StatusOK, out)
+}
+
+// contents answers GET /repos/{o}/{r}/contents/{path}: for a file, raw bytes
+// when Accept asks for raw, else JSON with base64 content; for a directory, a
+// JSON listing whatever Accept asks for.
 func (s *Server) contents(r *http.Request, rp *repo, p string) reply {
-	n, ok := s.blob(rp, r.URL.Query().Get("ref"), p)
+	n, ok := s.find(rp, r.URL.Query().Get("ref"), p)
 	if !ok {
 		return message(http.StatusNotFound, "Not Found")
+	}
+
+	if n.dir {
+		return s.listing(rp, p)
 	}
 
 	if strings.Contains(r.Header.Get("Accept"), "raw") {
@@ -587,7 +723,11 @@ type blobJSON struct {
 // graphql answers the subset of queries organisation mode sends:
 // ALIAS: repository(owner: "O", name: "R") { ALIAS: object(expression:
 // "REF:PATH") { ... on Blob { ... } } ... } and rateLimit { ... }. Every
-// field of a blob is returned whatever the selection; a query costs 1.
+// field of a blob is returned whatever the selection. A query costs 1, the
+// minimum of GitHub's formula, which counts connections and finds none here,
+// unless ObjectsPerPoint is set; one that costs more than what remains is
+// answered and leaves 0. Answers have no ETag: conditional requests are part
+// of the REST API.
 func (s *Server) graphql(r *http.Request, b *bucket) reply {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
 	if err != nil {
@@ -610,9 +750,18 @@ func (s *Server) graphql(r *http.Request, b *bucket) reply {
 	repos := s.reRepo.FindAllStringSubmatchIndex(q, -1)
 	withRate := strings.Contains(q, "rateLimit")
 
-	if (len(repos) == 0 && !withRate) || len(s.reObj.FindAllStringIndex(q, -1)) > maxGraphQLObjects {
+	objects := len(s.reObj.FindAllStringIndex(q, -1))
+
+	if (len(repos) == 0 && !withRate) || objects > maxGraphQLObjects {
 		return jsonReply(http.StatusBadRequest, map[string]any{"errors": []map[string]string{{"message": "unsupported query"}}})
 	}
+
+	cost := 1
+	if per := s.cfg.ObjectsPerPoint; per > 0 {
+		cost = max(1, (objects+per-1)/per)
+	}
+
+	b.remaining = max(0, b.remaining-(cost-1)) // the request itself is charged already
 
 	data := map[string]any{}
 
@@ -644,8 +793,8 @@ func (s *Server) graphql(r *http.Request, b *bucket) reply {
 
 			ref, p, _ := strings.Cut(o[2], ":")
 
-			n, ok := s.blob(rp, ref, p)
-			if !ok {
+			n, ok := s.find(rp, ref, p)
+			if !ok || n.dir {
 				objs[oalias] = nil
 
 				continue
@@ -654,8 +803,15 @@ func (s *Server) graphql(r *http.Request, b *bucket) reply {
 			bl := blobJSON{ByteSize: len(n.content), IsBinary: bytes.IndexByte(n.content, 0) >= 0}
 			bl.IsTruncated = !bl.IsBinary && len(n.content) > maxBlobText
 
-			if !bl.IsBinary && !bl.IsTruncated {
-				text := string(n.content)
+			if !bl.IsBinary {
+				end := len(n.content)
+				if bl.IsTruncated { // only the first part, cut between two characters
+					for end = maxBlobText; end > maxBlobText-utf8.UTFMax && !utf8.RuneStart(n.content[end]); {
+						end--
+					}
+				}
+
+				text := string(n.content[:end])
 				bl.Text = &text
 			}
 
@@ -666,7 +822,7 @@ func (s *Server) graphql(r *http.Request, b *bucket) reply {
 	}
 
 	if withRate {
-		data["rateLimit"] = map[string]any{"cost": 1, "remaining": b.remaining, "resetAt": b.reset.UTC().Format(time.RFC3339)}
+		data["rateLimit"] = map[string]any{"cost": cost, "remaining": b.remaining, "resetAt": b.reset.UTC().Format(time.RFC3339)}
 	}
 
 	return jsonReply(http.StatusOK, map[string]any{"data": data})

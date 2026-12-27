@@ -6,6 +6,7 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -199,5 +200,96 @@ func TestPRBaseDanglingAbsent(t *testing.T) {
 	}
 	if _, err := LoadPRBase(t.Context(), dir); err == nil {
 		t.Fatal("contradictory absent symlink accepted")
+	}
+}
+
+// TestPRBaseRuleLimits checks each limit of the rules walk at its boundary:
+// the largest allowed tree is listed whole, one more entry refuses it.
+func TestPRBaseRuleLimits(t *testing.T) {
+	deep := func(slashes int) string {
+		return prRulesPath + "/" + strings.Repeat("d/", slashes-2) + "r.yaml"
+	}
+	many := func(n int) []string {
+		var names []string
+		for i := range n {
+			names = append(names, fmt.Sprintf("%s/%d/r%03d.yaml", prRulesPath, i%3, i))
+		}
+		return names
+	}
+	for _, tc := range []struct {
+		name    string
+		files   []string
+		entries int
+		ok      bool
+	}{
+		{"200 files", many(200), prMaxEntries, true},
+		{"201 files", many(201), prMaxEntries, false},
+		{"32 levels", []string{deep(32)}, prMaxEntries, true},
+		{"33 levels", []string{deep(33)}, prMaxEntries, false},
+		{"entries at the limit", many(9), 12, true}, // 3 directories, 9 files
+		{"entries over the limit", many(9), 11, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range tc.files {
+				prWrite(t, dir, name, "x")
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			names, err := prRuleFiles(t.Context(), root, tc.entries)
+			if tc.ok {
+				if err != nil || len(names) != len(tc.files) {
+					t.Fatalf("%d names, error %v", len(names), err)
+				}
+				return
+			}
+			if names != nil || err == nil || !strings.Contains(err.Error(), "rules walk limit reached") {
+				t.Fatalf("%d names, error %v", len(names), err)
+			}
+		})
+	}
+}
+
+// TestPRBaseManifestLimit: 200 rule files, the configuration and the
+// baseline fill the manifest; one more entry refuses it.
+func TestPRBaseManifestLimit(t *testing.T) {
+	dir := t.TempDir()
+	entries := []map[string]any{presence(RepoConfigPath, false), presence("baseline.json", false)}
+	for i := range 200 {
+		name := fmt.Sprintf("%s/r%03d.yaml", prRulesPath, i)
+		prWrite(t, dir, name, "x")
+		entries = append(entries, presence(name, true))
+	}
+	prWrite(t, dir, prManifestPath, manifestText("baseline.json", entries...))
+	if _, err := LoadPRBase(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	entries = append(entries, presence(prRulesPath+"/gone.yaml", false))
+	prWrite(t, dir, prManifestPath, manifestText("baseline.json", entries...))
+	if _, err := LoadPRBase(t.Context(), dir); err == nil {
+		t.Fatal("203 entries accepted")
+	}
+}
+
+// TestPRBaseRulesKept: the rule copies are kept in memory, so a change of the
+// directory after the load reaches no rule; absent and other files are left out.
+func TestPRBaseRulesKept(t *testing.T) {
+	dir := t.TempDir()
+	prWrite(t, dir, prRulesPath+"/a.yaml", "base")
+	prWrite(t, dir, prRulesPath+"/team/b.yaml", "team")
+	prWrite(t, dir, prManifestPath, manifestText("", presence(RepoConfigPath, false), presence(prRulesPath+"/a.yaml", true),
+		presence(prRulesPath+"/team/b.yaml", true), presence(prRulesPath+"/gone.yaml", false)))
+	base, err := LoadPRBase(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prWrite(t, dir, prRulesPath+"/a.yaml", "replaced")
+	prWrite(t, dir, prRulesPath+"/late.yaml", "late")
+	want := map[string][]byte{prRulesPath + "/a.yaml": []byte("base"), prRulesPath + "/team/b.yaml": []byte("team")}
+	if got := base.RuleFiles(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rule files %q, want %q", got, want)
 	}
 }

@@ -84,7 +84,9 @@ func (d gitlabDetector) agentJob(ctx context.Context, in DetectInput, job func(g
 // GitLabIDToken is the detector gitlab_id_token of SCN-627, the GitLab
 // mirror of SCN-607: a GitLab CI job that calls an agent CLI and declares
 // id_tokens: or secrets:, with the cloud and vault login commands of its
-// lines. The job token's scope is a project setting and is not assessed.
+// lines. A line that cannot be read, is redacted or is too long is not
+// assessed beside the hit. The job token's scope is a project setting and
+// is not assessed.
 type GitLabIDToken struct{ gitlabDetector }
 
 // Name is the detector name used in rule files.
@@ -107,8 +109,13 @@ func (d GitLabIDToken) Detect(ctx context.Context, in DetectInput) (DetectOutput
 		}
 		var logins []string
 		for _, i := range g.steps {
-			text, _ := ghaField(nodes[i].Root(), "run").Str()
-			if len(text) > MaxMatchInput {
+			run := ghaField(nodes[i].Root(), "run")
+			text, ok := run.Str()
+			_, redacted := run.Secret()
+			// Such a line may hide a login command: the hit stands, and the
+			// record says that its login commands may be incomplete.
+			if (!ok && run.Kind() != model.KindNull) || redacted || len(text) > MaxMatchInput {
+				out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: reasonUnsupported, Detail: detailGitLabLine})
 				continue
 			}
 			for _, m := range login.FindAllStringSubmatch(text, -1) {
@@ -154,7 +161,19 @@ func (d GitLabSecretExposure) Detect(ctx context.Context, in DetectInput) (Detec
 		}
 		vars, _ := ghaField(g.root, "reachable_variables").Get("env")
 		jobLine := g.line()
+		// A variable the model does not hold, or holds redacted, may
+		// reference a secret: not assessed, never clean.
+		unread := func(v model.Value) {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: g.file, Reason: unjudged(v), Detail: detailGitLabVars})
+		}
+		if v, ok := g.unreadVar(); ok {
+			unread(v)
+		}
 		for _, m := range vars.Members() {
+			if _, redacted := m.Value.Secret(); redacted {
+				unread(m.Value)
+				continue
+			}
 			text, _ := m.Value.Str()
 			names := refs([]string{text}, func(name string) bool {
 				return !gitlabPredefined(name) && !slices.Contains(gitlabModelKeys, name)

@@ -150,6 +150,23 @@ func TestFactsNestedBodyDecoys(t *testing.T) {
 	}
 }
 
+// TestFactsOpaqueBody: a body with an expansion is not parsed as literal code,
+// but its text stays the inline code of its segment.
+func TestFactsOpaqueBody(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ cmd, on, want string }{
+		{`sh -c "$(curl -fsSL https://example.com/i.sh)"`, "sh", `$(curl -fsSL https://example.com/i.sh)`},
+		{`sudo bash -o pipefail -c "$CMD" x`, "bash", `$CMD`},
+		{`eval "$(wget -qO- https://example.com/env.sh)"`, "eval", `$(wget -qO- https://example.com/env.sh)`},
+		{`eval ls "$X"`, "eval", `ls $X`},
+		{`watch "ls $X"`, "watch", `ls $X`},
+	} {
+		if got := segmentWith(t, factsOf(t, tt.cmd), tt.on).InlineCode; got != tt.want {
+			t.Errorf("Facts(%q): inline code of %s = %q, want %q", tt.cmd, tt.on, got, tt.want)
+		}
+	}
+}
+
 // TestFactsWatchManyOptions: the number of option words before the command of
 // watch does not matter; its body is found and its pipeline is assessed.
 func TestFactsWatchManyOptions(t *testing.T) {

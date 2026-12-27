@@ -159,10 +159,23 @@ func Protected(h Host) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// literal normalises an absolute path of h and returns it as glob text: on Linux and macOS
-// the glob metacharacters are escaped; a Windows glob has no escape (pkg/policy does the
-// same for ${home}).
+// literal normalises an absolute path of h and returns it as glob text: the glob
+// metacharacters are escaped. A Windows glob has no escape character, so there "[" and "{"
+// become a class of one character; "]" and "}" that close nothing are text, and a Windows
+// name holds no "*" or "?".
 func (h Host) literal(p string) (string, error) {
+	p, err := h.normal(p)
+	if err != nil {
+		return "", err
+	}
+	if h.OS == "windows" {
+		return strings.NewReplacer(`[`, `[[]`, `{`, `[{]`).Replace(p), nil
+	}
+	return escapeWordGlob(p), nil
+}
+
+// normal normalises an absolute path of h with h.Resolve, without a separator at its end.
+func (h Host) normal(p string) (string, error) {
 	if !absolute(h.OS, p) {
 		return "", fmt.Errorf("%w: a directory or file is not absolute", ErrProtected)
 	}
@@ -173,11 +186,7 @@ func (h Host) literal(p string) (string, error) {
 		}
 		p = n
 	}
-	p = strings.TrimRight(p, `/\`)
-	if h.OS != "windows" {
-		p = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`, `{`, `\{`, `}`, `\}`).Replace(p)
-	}
-	return p, nil
+	return strings.TrimRight(p, `/\`), nil
 }
 
 // absolute reports whether p is an absolute path of the operating system: "/" first, or on

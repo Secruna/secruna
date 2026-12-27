@@ -8,10 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 // TamperSchema is the schema member of state/tamper.json.
@@ -133,6 +136,16 @@ func SaveTamper(ctx context.Context, home string, st TamperState) error {
 		return ErrTamperStore
 	}
 	return nil
+}
+
+// LockTamper takes state/tamper.lock, which serialises the checks that write tamper.json, and
+// returns its release.
+func LockTamper(ctx context.Context, home string, opt fslock.Options) (func(), error) {
+	lock, err := fslock.Acquire(ctx, filepath.Join(home, "state", "tamper.lock"), opt)
+	if err != nil {
+		return nil, fmt.Errorf("state: tamper state busy: %w", err)
+	}
+	return func() { _ = lock.Release() }, nil
 }
 
 // TouchTamper records a check at the time at without rewriting the file: a hook check that

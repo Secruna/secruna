@@ -1,7 +1,12 @@
 # Built-in rule: scan-rules-catalogue SCN-402; scan-engine §4.7, §12.2.
+# An entry is a command prefix or a regular expression between slashes. The program patterns accept a path, a
+# version suffix, quotes and the wrappers sudo, env, command, exec and nohup; the branch name is the category.
+# first_token is Unknown for an entry that looks like a secret or is empty: its text cannot be read, so it is not
+# assessed.
+# The pattern of the case catch-all is the one of the branch: keep the two in step.
 schema: secruna.rule/v1
 id: SCN-402
-version: 1
+version: 2
 title: Terminal auto-approval rules too broad
 target: copilot
 priority: should
@@ -12,13 +17,13 @@ severity:
   default: medium
   cases:
     - id: catch-all
-      when: { value: "", in: ["*", "/.*/"] }
+      when: { value: "", matches: '^(?:\*+|/(?:\^|\^?\(?\.[*+]\??\)?\$?)/[a-z]*)$' }
       severity: high
       note: "The terminal approval entry is a catch-all pattern."
 description:
   checks: >-
-    VS Code terminal auto-approval entries for catch-alls, interpreters, downloaders
-    and publishing commands; chat.agent.sandbox.enabled set to false or
+    VS Code terminal auto-approval entries, as command prefixes or regular expressions,
+    for catch-alls, interpreters, downloaders and publishing commands; chat.agent.sandbox.enabled set to false or
     chat.agent.sandbox.allowUnsandboxedCommands set to true.
   rationale: >-
     These settings indicate broad terminal approval or reduced containment. Their primary
@@ -31,37 +36,74 @@ remediation: Auto-approve read-only commands only. Leave interpreters, downloade
 references:
   - { title: 'VS Code agent security', url: 'https://code.visualstudio.com/docs/copilot/security', kind: vendor }
 match:
-  subject:
-    kind: [permission_rule, settings]
-    filter: { client: vscode }
-    each: [/raw, /doc/chat.agent.sandbox.enabled, /doc/chat.agent.sandbox.allowUnsandboxedCommands]
-  where:
-    any_of:
-      - all_of:
-          - { path: /list, equals: auto_approve }
+  branches:
+    - name: catch-all
+      subject: { kind: permission_rule, filter: { client: vscode, list: auto_approve }, each: [/raw] }
+      where:
+        all_of:
           - { path: /approve, not_equals: false }
+          - { path: /first_token, exists: true }
+          - { value: "", matches: '^(?:\*+|/(?:\^|\^?\(?\.[*+]\??\)?\$?)/[a-z]*)$' }
+    - name: interpreter
+      subject: { kind: permission_rule, filter: { client: vscode, list: auto_approve }, each: [/raw] }
+      where:
+        all_of:
+          - { path: /approve, not_equals: false }
+          - { path: /first_token, exists: true }
           - any_of:
-              - { value: "", in: ["*", "/.*/"] }
-              - { path: /first_token, in: [bash, sh, curl, wget, python, node, npx] }
-              - { value: "", matches: '^(git\s+push|npm\s+publish|terraform\s+apply)(\s|$)' }
-      - all_of:
-          - { each_key: true, equals: chat.agent.sandbox.enabled }
-          - { value: "", equals: false }
-      - all_of:
-          - { each_key: true, equals: chat.agent.sandbox.allowUnsandboxedCommands }
-          - { value: "", equals: true }
+              - { value: "", matches: '^\s*["'']?(?:(?:[^\s"'']*[/\\])?(?:sudo|env|command|exec|nohup)\s+)*["'']?(?:[^\s"'']*[/\\])?(?:bash|sh|python[0-9.]*|node[0-9.]*|npx)(?:\.exe)?["'']?(?:[\s*]|$)' }
+              - { value: "", matches: '^/\^?(?:sudo(?:\s|\\s[+*]?)+)*(?:\S*\\/)?(?:bash|sh|python[0-9.]*|node[0-9.]*|npx)(?:[^\w/-].*)?/[a-z]*$' }
+    - name: downloader
+      subject: { kind: permission_rule, filter: { client: vscode, list: auto_approve }, each: [/raw] }
+      where:
+        all_of:
+          - { path: /approve, not_equals: false }
+          - { path: /first_token, exists: true }
+          - any_of:
+              - { value: "", matches: '^\s*["'']?(?:(?:[^\s"'']*[/\\])?(?:sudo|env|command|exec|nohup)\s+)*["'']?(?:[^\s"'']*[/\\])?(?:curl|wget)(?:\.exe)?["'']?(?:[\s*]|$)' }
+              - { value: "", matches: '^/\^?(?:sudo(?:\s|\\s[+*]?)+)*(?:\S*\\/)?(?:curl|wget)(?:[^\w/-].*)?/[a-z]*$' }
+    - name: publish
+      subject: { kind: permission_rule, filter: { client: vscode, list: auto_approve }, each: [/raw] }
+      where:
+        all_of:
+          - { path: /approve, not_equals: false }
+          - { path: /first_token, exists: true }
+          - any_of:
+              - { value: "", matches: '^\s*["'']?(?:(?:[^\s"'']*[/\\])?(?:sudo|env|command|exec|nohup)\s+)*(?:git\s+push|npm\s+publish|terraform\s+apply)(?:[\s*"'']|$)' }
+              - { value: "", matches: '^/\^?(?:sudo(?:\s|\\s[+*]?)+)*(?:git(?:\s|\\s[+*]?)+push|npm(?:\s|\\s[+*]?)+publish|terraform(?:\s|\\s[+*]?)+apply)(?:[^\w/-].*)?/[a-z]*$' }
+    - name: sandbox
+      subject:
+        kind: settings
+        filter: { client: vscode }
+        each: [/doc/chat.agent.sandbox.enabled, /doc/chat.agent.sandbox.allowUnsandboxedCommands]
+      where:
+        any_of:
+          - all_of:
+              - { each_key: true, equals: chat.agent.sandbox.enabled }
+              - { value: "", equals: false }
+          - all_of:
+              - { each_key: true, equals: chat.agent.sandbox.allowUnsandboxedCommands }
+              - { value: "", equals: true }
 report:
-  message: "VS Code {{scope}} settings contain a broad terminal approval or containment setting."
+  message: "VS Code {{scope}} settings contain a broad terminal approval or containment setting ({{category}})."
   location: value
   evidence:
-    category: { from: each_key, upload: true }
+    category: { from: branch, upload: true }
     key: { from: each_key, upload: true }
     value: { from: value }
     scope: { from: "path:/scope", upload: true }
+  # Every entry has the key of the map: the entry text tells the findings of one file apart, whatever their order.
+  fingerprint:
+    discriminator: "{{value}}"
 tests:
   - { case: tp-1-catch-alls-jsonc, kind: true_positive, description: "catch alls jsonc" }
   - { case: tp-2-risky-commands, kind: true_positive, description: "risky commands" }
   - { case: tp-3-sandbox-settings, kind: true_positive, description: "sandbox settings" }
+  - { case: tp-4-paths-versions-wrappers, kind: true_positive, description: "paths, versions, quotes, wrappers and arguments" }
+  - { case: tp-5-regular-expressions, kind: true_positive, description: "regular expression entries" }
+  - { case: tp-6-user-settings, kind: true_positive, description: "user settings" }
   - { case: tn-1-narrow-commands, kind: true_negative, description: "narrow commands" }
   - { case: tn-2-disabled-entries, kind: true_negative, description: "disabled entries" }
   - { case: tn-3-contained, kind: true_negative, description: "contained" }
+  - { case: tn-4-lookalikes, kind: true_negative, description: "names that only contain a listed program" }
+  - { case: tn-5-unread-entries, kind: true_negative, description: "unreadable entries: not_assessed input_unparsed, not no finding" }

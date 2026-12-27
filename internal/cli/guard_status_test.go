@@ -362,6 +362,26 @@ func TestGuardStatusTrustFromTheTree(t *testing.T) {
 	}
 }
 
+// TestGuardStatusHelpNamesTrustAndTamper: the help says that status shows the trusted repository
+// policies, that it removes the entries of repositories that no longer exist (its one change to the
+// trust store), and what the tampered line means.
+func TestGuardStatusHelpNamesTrustAndTamper(t *testing.T) {
+	code, out, errOut := runTree(t, "guard", "status", "--help")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	text := strings.Join(strings.Fields(out), " ")
+	for _, want := range []string{
+		"trusted repository policies",
+		"Removes the trust entries of repositories that no longer exist",
+		"The tampered line names the clients whose Guard registrations were changed or removed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guard status --help does not say %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestGuardStatusExpiredExceptionFromTheTree: one expired exception is reported as
 // "1 expired exception" by guard status run through the command tree (fake clock of synctest).
 func TestGuardStatusExpiredExceptionFromTheTree(t *testing.T) {
@@ -473,5 +493,33 @@ func TestGuardStatusUnreadableTrustFromTheTree(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestGuardStatusUnreadableStoresFromTheTree: an exceptions or pause store that cannot be read is
+// shown as not assessed and makes guard status exit 1, in the text and the JSON form.
+func TestGuardStatusUnreadableStoresFromTheTree(t *testing.T) {
+	for _, tc := range []struct{ label, file string }{
+		{"exceptions", "exceptions.yaml"}, {"pause", filepath.Join("state", "pause.json")},
+	} {
+		for _, scenario := range []string{"malformed", "directory"} {
+			t.Run(tc.label+" "+scenario, func(t *testing.T) {
+				home, _ := statusInstalledHome(t)
+				t.Chdir(t.TempDir())
+				path := filepath.Join(home, ".secruna", tc.file)
+				if scenario == "malformed" {
+					statusWrite(t, path, []byte("{"))
+				} else if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				code, out, errOut := runTree(t, "guard", "status")
+				if code != ExitFindings || errOut != "" || !regexp.MustCompile(`(?m)^`+tc.label+`\s+not assessed$`).MatchString(out) {
+					t.Errorf("exit %d, stderr %q; want exit 1 and %s not assessed:\n%s", code, errOut, tc.label, out)
+				}
+				if code, out, _ := runTree(t, "guard", "status", "--json"); code != ExitFindings {
+					t.Errorf("--json: exit %d; want 1:\n%s", code, out)
+				}
+			})
+		}
 	}
 }

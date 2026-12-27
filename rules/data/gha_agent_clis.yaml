@@ -1,23 +1,23 @@
 # Data list (scan-engine §4.11): agent CLIs with their non-interactive marker (§4.10 definition 2, difference
 # D-8). value: "<program> <marker>"; a marker that starts with "-" is an option (also --option=value), otherwise
-# it is the first positional argument. An entry source names a section of an integration note (design notes, private)
-# and the ids of that file's Sources table; "catalogue" marks the catalogue-only entries of D-8.
+# it is the first positional argument. An entry source holds the vendor pages, separated by a space;
+# "catalogue" marks the catalogue-only entries of D-8.
 list: gha_agent_clis
 version: 1
 kind: literals
 source: docs/architecture/integrations/github-actions.md §3, §4
 entries:
-  - {value: claude -p, source: "claude-code.md §2.6 [S10]"}
-  - {value: claude --print, source: "claude-code.md §2.6 [S10]"}
-  - {value: codex exec, source: "codex.md §7 [X15]; github-actions.md §4 SGA-012"}
-  - {value: gemini -p, source: "github-actions.md §4 SGA-012"}
-  - {value: gemini --prompt, source: "github-actions.md §4 SGA-012"}
-  - {value: copilot -p, source: "github-actions.md §3.6 [S43][S45]"}
-  - {value: copilot --prompt, source: "github-actions.md §3.6 [S45]"}
-  - {value: agent -p, source: "cursor.md §3.3 [C14]; github-actions.md §3.9 [S49]"}
-  - {value: agent --print, source: "cursor.md §3.3 [C14]"}
-  - {value: cursor-agent -p, source: "cursor.md §3.3 [C14]"}
-  - {value: cursor-agent --print, source: "cursor.md §3.3 [C14]"}
+  - {value: claude -p, source: "https://code.claude.com/docs/en/cli-reference.md"}
+  - {value: claude --print, source: "https://code.claude.com/docs/en/cli-reference.md"}
+  - {value: codex exec, source: "https://learn.chatgpt.com/docs/github-action.md"}
+  - {value: gemini -p, note: short form of --prompt; no vendor page recorded, source: "github-actions.md §4 SGA-012"}
+  - {value: gemini --prompt, source: "https://github.com/google-github-actions/run-gemini-cli/blob/main/action.yml"}
+  - {value: copilot -p, source: "https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-with-actions https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference"}
+  - {value: copilot --prompt, source: "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference"}
+  - {value: agent -p, source: "https://cursor.com/docs/cli/reference/parameters.md https://cursor.com/docs/cli/github-actions.md"}
+  - {value: agent --print, source: "https://cursor.com/docs/cli/reference/parameters.md"}
+  - {value: cursor-agent -p, source: "https://cursor.com/docs/cli/reference/parameters.md"}
+  - {value: cursor-agent --print, source: "https://cursor.com/docs/cli/reference/parameters.md"}
   - {value: q chat, source: catalogue}
   - {value: aider --message, source: catalogue}
   - {value: aider -m, source: catalogue}

@@ -175,7 +175,8 @@ type UserResult struct {
 // WalkUser discovers the user, managed and system rows of rows for goos
 // with the roots of r. Files are opened by their exact path or through the
 // bounded glob of their row; the home directory is never listed. User-scope
-// symbolic links are followed (scan-engine §2.5, last paragraph).
+// symbolic links to files and directories are followed (scan-engine §2.5, last
+// paragraph). A goos other than the one r was resolved for is an error.
 func WalkUser(ctx context.Context, r *paths.Resolver, goos string, rows []Row) (UserResult, error) {
 	return walkUser(ctx, osFS{}, r, goos, rows)
 }
@@ -220,15 +221,20 @@ func (osFS) Lstat(name string) (fs.FileInfo, error) { return os.Stat(name) }
 func (osFS) Open(name string) (io.ReadCloser, error) { return os.Open(filepath.Clean(name)) }
 
 type userWalk struct {
-	st     *walkState
-	w      *Walker
-	r      *paths.Resolver
-	sep    string
-	pat    Pattern
+	st  *walkState
+	w   *Walker
+	r   *paths.Resolver
+	sep string
+	pat Pattern
+	// top is the directory in which the wildcards of the current row start.
+	top    string
 	listed map[string][]fs.DirEntry
 }
 
 func walkUser(ctx context.Context, fsys walkFS, r *paths.Resolver, goos string, rows []Row) (UserResult, error) {
+	if resolved := resolvedOS(r); goos != resolved {
+		return UserResult{}, fmt.Errorf("discover: user walk for %q with the roots of %q", goos, resolved)
+	}
 	st := &walkState{ctx: ctx, fsys: fsys, res: WalkResult{Files: []File{}, Complete: true}}
 	u := &userWalk{st: st, w: &Walker{maxFile: MaxCandidateBytes}, r: r, sep: "/", listed: map[string][]fs.DirEntry{}}
 	if goos == "windows" {
@@ -255,6 +261,10 @@ func walkUser(ctx context.Context, fsys walkFS, r *paths.Resolver, goos string, 
 			AlsoReadBy: row.AlsoReadBy,
 		}
 		for _, base := range bases {
+			u.top = base
+			for _, seg := range segs[:max(slices.IndexFunc(segs, isGlob), 0)] {
+				u.top = u.join(u.top, seg)
+			}
 			if err := u.visit(base, segs, row.MaxDepth); err != nil {
 				return UserResult{}, err
 			}
@@ -262,6 +272,21 @@ func walkUser(ctx context.Context, fsys walkFS, r *paths.Resolver, goos string, 
 	}
 	out.WalkResult = st.res
 	return out, nil
+}
+
+// resolvedOS returns the GOOS value r was resolved for: only a Windows home
+// does not start with "/", and only macOS has the VS Code user directory under
+// Library without a variable that relocates it.
+func resolvedOS(r *paths.Resolver) string {
+	if !strings.HasPrefix(r.Home(), "/") {
+		return "windows"
+	}
+	for _, root := range r.Roots() {
+		if root.Name == paths.RootVSCodeUser && root.Var == "" && strings.HasSuffix(root.Dir, "/Library/Application Support/Code") {
+			return "darwin"
+		}
+	}
+	return "linux"
 }
 
 // start returns the directories a row's glob starts in, in reading order,
@@ -339,6 +364,11 @@ func (u *userWalk) roots(name paths.RootName) []string {
 
 func (u *userWalk) join(dir, name string) string { return dir + u.sep + name }
 
+// parent returns the directory of p; "" is above the first separator.
+func (u *userWalk) parent(p string) string { return p[:max(strings.LastIndex(p, u.sep), 0)] }
+
+func isGlob(seg string) bool { return strings.ContainsAny(seg, `*?[\`) }
+
 // visit matches segs below dir. A "**" spans at most budget directories;
 // a literal segment is never listed, only a wildcard segment's directory.
 func (u *userWalk) visit(dir string, segs []string, budget int) error {
@@ -355,15 +385,15 @@ func (u *userWalk) visit(dir string, segs []string, budget int) error {
 			return err
 		}
 		for _, e := range ents {
-			if e.IsDir() {
-				if err := u.visit(u.join(dir, e.Name()), segs, budget-1); err != nil {
+			if p := u.join(dir, e.Name()); u.isDir(p, e, true) {
+				if err := u.visit(p, segs, budget-1); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	if !strings.ContainsAny(seg, `*?[\`) {
+	if !isGlob(seg) {
 		p := u.join(dir, seg)
 		if len(rest) == 0 {
 			return u.file(p)
@@ -382,7 +412,7 @@ func (u *userWalk) visit(dir string, segs []string, budget int) error {
 		switch {
 		case len(rest) == 0 && !e.IsDir():
 			err = u.file(p)
-		case len(rest) > 0 && e.IsDir():
+		case len(rest) > 0 && u.isDir(p, e, slices.ContainsFunc(rest, isGlob)):
 			err = u.visit(p, rest, budget)
 		}
 		if err != nil {
@@ -390,6 +420,62 @@ func (u *userWalk) visit(dir string, segs []string, budget int) error {
 		}
 	}
 	return nil
+}
+
+// isDir reports whether the glob continues below the entry e at p. A link to
+// a directory is followed (scan-engine §2.5), except, when directories below it
+// would be listed, a link to a directory that holds the link or the home
+// directory: that is a loop, or it would list the home directory. A loop within
+// the directory of the glob hides no file; any other skipped link is recorded.
+func (u *userWalk) isDir(p string, e fs.DirEntry, lists bool) bool {
+	if e.Type()&fs.ModeSymlink == 0 {
+		return e.IsDir()
+	}
+	fi, err := u.st.fsys.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	case errors.Is(err, fs.ErrPermission):
+		u.denied(p)
+		return false
+	case err != nil:
+		u.diag(DiagSymlinkOutsideRoot, p, string(LinkDangling))
+		return false
+	case !fi.IsDir() || !lists:
+		return fi.IsDir()
+	}
+	for _, d := range []string{u.parent(p), u.r.Home()} {
+		for {
+			// The separator makes the first component the root directory.
+			if dfi, err := u.st.fsys.Lstat(d + u.sep); err == nil && os.SameFile(dfi, fi) {
+				if !strings.HasPrefix(d, u.top) {
+					u.diag(DiagSymlinkDirSkipped, p, "")
+				}
+				return false
+			}
+			if d == "" {
+				break
+			}
+			d = u.parent(d)
+		}
+	}
+	return true
+}
+
+// diag records a diagnostic at the logical path of p, once although several
+// rows may pass p.
+func (u *userWalk) diag(code, p, detail string) {
+	if d := (WalkDiagnostic{Code: code, Path: u.r.Logical(p), Detail: detail}); !slices.Contains(u.st.res.Diagnostics, d) {
+		u.st.diag(d.Code, d.Path, d.Detail)
+	}
+}
+
+// denied records that the rows below p are not read: never a complete result.
+func (u *userWalk) denied(p string) {
+	u.diag(DiagPermissionDenied, p, "")
+	u.st.res.Complete = false
+	u.st.res.IncompleteReason = DiagPermissionDenied
+	u.st.res.NotAssessed = NotAssessedTreeTruncated
 }
 
 // list reads a directory once per run, in byte order of names. A missing
@@ -404,11 +490,7 @@ func (u *userWalk) list(dir string) ([]fs.DirEntry, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		ents = nil
 	case errors.Is(err, fs.ErrPermission):
-		// The rows below dir are not read: never a complete result.
-		u.st.diag(DiagPermissionDenied, u.r.Logical(dir), "")
-		u.st.res.Complete = false
-		u.st.res.IncompleteReason = DiagPermissionDenied
-		u.st.res.NotAssessed = NotAssessedTreeTruncated
+		u.denied(dir)
 		ents = nil
 	case err != nil && !errors.Is(err, io.EOF):
 		return nil, u.wrap("read user directory", dir, err)
@@ -447,6 +529,10 @@ func (u *userWalk) wrap(what, p string, err error) error {
 func (u *userWalk) file(p string) error {
 	files, diags := len(u.st.res.Files), len(u.st.res.Diagnostics)
 	if err := u.w.candidate(u.st, p, u.pat); err != nil {
+		// The walker's own text names the absolute path; its cause is kept.
+		if cause := errors.Unwrap(err); cause != nil {
+			err = cause
+		}
 		return u.wrap("read user file", p, err)
 	}
 	logical := u.r.Logical(p)

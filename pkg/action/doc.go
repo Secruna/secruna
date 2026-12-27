@@ -23,20 +23,21 @@
 //
 // Who maps payloads (ADR 0027 (proposed), decision 2). The documents place the per-client mapping both here (guard-classification
 // §1, §3) and in the adapters (tech-stack §3.1). This package owns the mapping as data,
-// clientmap.yaml (§3.5), with its format, its loader and the unknown-tool row. The rows per
-// client and the decoding of each client's payload are filled by the adapter tasks of part G1B;
-// until then clientmap.yaml holds the rows the conformance vectors need, and one reader takes
-// the payload members of all three clients.
+// clientmap.yaml (§3.5), with its format, its loader and the unknown-tool row. The adapters of
+// the clients (internal/guard/adapters) decode the payload envelope, call Normalise and complete
+// the fields that the file cannot express; its header lists them.
 //
 // Import direction (decision W5-17; ADR 0027 decision 1). This package imports pkg/classify;
 // pkg/classify does not import this package. Path normalisation and the built-in scopes reach
 // the classifier as functions in classify.Scope.
 //
-// Interim: the shell member is built from classify.Unwrap, and its hosts, network tags and API
-// destinations from the classification table (classify.Table.NetworkCommand). Normalise does not
-// call classify.Classify, which needs the scopes of the policy: the hook calls it on the Action
-// and replaces the class, the tags, the segments and the paths, but not the hosts. Until then a
-// segment without the network is class unknown, never read or local (cd excepted).
+// Interim: Normalise does not call classify.Classify, which needs the scopes of the policy. It
+// builds the shell member from classify.Unwrap, and its hosts, network tags and API destinations
+// from the classification table (classify.Table.NetworkCommand); a segment without the network is
+// class unknown, never read or local (cd excepted). For a POSIX command that is not truncated, the
+// hook and guard explain then replace the class, tags, programs, segments and paths by the result
+// of classify.Classify before they evaluate the policy; the hosts stay those of Normalise. Another
+// caller that needs the class of a command has to do the same.
 //
 // I/O: Normalise only reads. It resolves paths (NormalisePath), finds the repository
 // (RepoIdentity) and reads <repository root>/.git/config for the remotes of git commands. A

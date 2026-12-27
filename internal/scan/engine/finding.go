@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/internal/scan/model"
@@ -51,6 +53,8 @@ const (
 	maxMessage      = 600
 	maxMessageValue = 120
 	maxEvidence     = 512
+	// autoApproveKey is the VS Code settings key of the auto_approve entries.
+	autoApproveKey = "chat.tools.terminal.autoApprove"
 	// maxEvidenceItems bounds the items of a list and the members of a map in
 	// an evidence field; the first ones in document order are kept.
 	maxEvidenceItems = 100
@@ -97,6 +101,9 @@ type Finding struct {
 	Fingerprint     string         `json:"fingerprint"`
 	commandSource   commandSource
 	commandPatterns []any
+	// runsScript is the tracked script that the originating command runs;
+	// followedScript is the script whose line an SCN-701 finding reports.
+	runsScript, followedScript string
 }
 
 // Origin is what the model builder knows about the source of a subject node
@@ -114,7 +121,8 @@ type Origin struct {
 	// secrets are replaced and is never stored.
 	Line string
 	// Home is the home directory when the file is ~/.claude.json, whose
-	// project keys are absolute paths; otherwise "".
+	// project keys are absolute paths; otherwise "". Without it such a key
+	// stays absolute in the anchor and in location.key.
 	Home string
 	// Source is the content of the file. It is read only to turn the byte
 	// span of Loc into the end line and column, and is never stored or
@@ -144,7 +152,8 @@ type Raw struct {
 
 // Build turns the hits of rule r in one unit, in document order, into
 // findings in the same order (scan-engine §5.1, §5.5). Findings with the
-// same identity are numbered in that order. Build fails closed: when one hit
+// same identity are numbered in that order; a number that would give the
+// identity of another finding is skipped. Build fails closed: when one hit
 // cannot be turned into a complete finding it returns an error and no finding
 // at all, and the caller reports the rule as not assessed for the unit.
 func Build(r *rules.Rule, raws []Raw) ([]Finding, error) {
@@ -158,8 +167,12 @@ func build(r *rules.Rule, raws []Raw) ([]Finding, [][]byte, error) {
 		return nil, nil, fmt.Errorf("%w: no rule", ErrUnsupported)
 	}
 	fs := make([]Finding, 0, len(raws))
+	ids := make([]identity, 0, len(raws))
 	canonicals := make([][]byte, 0, len(raws))
-	seen := map[string]int{}
+	// own holds the canonical object of every hit before duplicates are
+	// numbered, by unit. A number never yields one of them: a rendered
+	// discriminator may itself end in #n, and its finding keeps it.
+	own := map[string]bool{}
 	for _, raw := range raws {
 		f, id, err := draft(r, raw)
 		if err != nil {
@@ -169,16 +182,25 @@ func build(r *rules.Rule, raws []Raw) ([]Finding, [][]byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("engine: rule %s: %w", r.ID, err)
 		}
-		key := f.Unit + "\n" + string(c)
-		if n := seen[key]; n > 0 {
-			if c, err = id.canonical(n); err != nil {
+		own[f.Unit+"\n"+string(c)] = true
+		fs, ids, canonicals = append(fs, f), append(ids, id), append(canonicals, c)
+	}
+	last := map[string]int{} // the last number given to an identity
+	for i := range fs {
+		unit := fs[i].Unit + "\n"
+		key := unit + string(canonicals[i])
+		n, duplicate := last[key]
+		for taken := duplicate; taken; {
+			n++
+			c, err := ids[i].canonical(n)
+			if err != nil {
 				return nil, nil, fmt.Errorf("engine: rule %s: %w", r.ID, err)
 			}
+			canonicals[i], taken = c, own[unit+string(c)]
 		}
-		seen[key]++
-		f.Fingerprint = fingerprintOf(c)
-		f.ID = findingID(f.Unit, f.Fingerprint)
-		fs, canonicals = append(fs, f), append(canonicals, c)
+		last[key] = n
+		fs[i].Fingerprint = fingerprintOf(canonicals[i])
+		fs[i].ID = findingID(fs[i].Unit, fs[i].Fingerprint)
 	}
 	return fs, canonicals, nil
 }
@@ -226,7 +248,7 @@ func draft(r *rules.Rule, raw Raw) (Finding, identity, error) {
 	}
 	f := Finding{
 		RuleID: r.ID, RuleVersion: r.Version, Severity: r.Severity.Default, Confidence: r.Confidence,
-		Title: r.Title, Message: cut(redactMessage(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
+		Title: r.Title, Message: cutMessage(redactMessage(msg), maxMessage), Target: r.Target, ASI: append([]string{}, r.ASI...),
 		Unit: n.Unit, Client: n.Client, Location: loc, Scope: string(n.Scope),
 		Evidence: ev, Remediation: r.Remediation, References: []string{}, RelatedLocations: related,
 	}
@@ -242,7 +264,7 @@ func draft(r *rules.Rule, raw Raw) (Finding, identity, error) {
 			f.Confidence = d.Confidence
 		}
 	}
-	f.commandSource, f.commandPatterns = commandProvenance(raw)
+	commandProvenance(&f, raw)
 	if b, ok := n.GitTracked.Bool(); ok {
 		f.GitTracked = &b
 	}
@@ -263,12 +285,22 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	if err != nil {
 		return Location{}, "", err
 	}
+	if len(raw.Origin.Base) == 0 && raw.Origin.KeyFormat != KeyLine && strings.HasPrefix(sourceString(raw.Hit.Node.Root(), "key"), "/") {
+		// The node states its place in the file and the origin does not: the
+		// key would be relative to the node.
+		return Location{}, "", fmt.Errorf("%w: no base", ErrLocation)
+	}
 	segs, span := slices.Clone(raw.Origin.Base), raw.Origin.Loc
 	switch mode {
 	case "", "value":
 		rel, err := segments(raw.Hit.Node.Root(), raw.Hit.Pointer)
 		if err != nil {
 			return Location{}, "", err
+		}
+		if sourceString(raw.Hit.Node.Root(), "list") == "auto_approve" {
+			// The entry is a member name of the map; its text stays out of
+			// location.key, as evidence that is not uploaded.
+			rel = []Segment{{Name: autoApproveKey}}
 		}
 		segs = append(segs, rel...)
 		if l := raw.Hit.Value.Loc(); l != (model.Loc{}) {
@@ -314,19 +346,25 @@ func locate(mode string, raw Raw) (Location, string, error) {
 	if len(segs) == 0 {
 		return loc, anchorFile, nil
 	}
-	// A settings node holds its file under /doc, which is not in the file:
-	// the key leaves it out. The anchor keeps it, because the fingerprints in
-	// existing baselines and suppressions were computed with it.
-	inFile := segs
-	if raw.Hit.Node.Kind == parse.KindSettings && segs[0].Name == "doc" {
-		inFile = segs[1:]
-	}
-	for _, s := range inFile {
-		loc.KeyFormat = KeyJSONPointer
-		loc.Key += "/" + escape(s.Name)
-	}
 	anchor, err := keyAnchor(segs, raw.Origin.Home)
+	for _, s := range fileSegments(raw.Hit.Node, segs) {
+		loc.Key += "/" + escape(belowHome(s.Name, raw.Origin.Home))
+	}
+	if loc.Key != "" {
+		loc.KeyFormat = KeyJSONPointer
+	}
 	return loc, anchor, err
+}
+
+// fileSegments is segs without the doc member of a settings node, which
+// holds the whole file: the key as the file has it. The anchor keeps the
+// model pointer: the fingerprints in existing baselines and suppressions were
+// computed with it.
+func fileSegments(n model.Node, segs []Segment) []Segment {
+	if n.Kind == parse.KindSettings && len(segs) > 0 && segs[0].Name == "doc" {
+		return segs[1:]
+	}
+	return segs
 }
 
 // maxRelated is the most related locations of a finding (scan-engine §5.1).
@@ -379,9 +417,14 @@ func end(span model.Loc, src []byte) (line, col int) {
 
 // locationPath returns location.path (scan-engine §5.3): / separators and
 // no leading ./. Only a managed file may have an absolute path, and no path
-// leaves its root.
+// leaves its root. Discovery reports paths with / separators on every
+// system, so a backslash is a character of a POSIX file name and is kept,
+// except in an absolute Windows path (C:\ or \\server).
 func locationPath(file string, scope model.Scope) (string, error) {
-	p := strings.ReplaceAll(file, `\`, "/")
+	p := file
+	if strings.HasPrefix(p, `\\`) || (len(p) > 1 && p[1] == ':') {
+		p = strings.ReplaceAll(p, `\`, "/")
+	}
 	for strings.HasPrefix(p, "./") {
 		p = p[2:]
 	}
@@ -433,7 +476,14 @@ func evidence(fields map[string]rules.Evidence, raw Raw) (map[string]any, error)
 		e := fields[name]
 		v, err := source(e.From, raw)
 		if e.From == "detector" && raw.Hit.Detector != nil {
-			v, err = raw.Hit.Detector.Evidence[name], nil
+			// An Unknown field is null; one the detector did not supply is a
+			// broken contract between the rule and the detector.
+			var supplied bool
+			if v, supplied = raw.Hit.Detector.Evidence[name]; supplied {
+				err = nil
+			} else {
+				err = fmt.Errorf("%w: field not supplied by the detector", ErrEvidence)
+			}
 		}
 		if err == nil {
 			out[name], err = apply(e.Fn, v, cmp.Or(e.MaxLength, maxEvidence))
@@ -471,28 +521,33 @@ func source(from string, raw Raw) (model.Value, error) {
 		if err != nil {
 			return model.Value{}, fmt.Errorf("%w: path", ErrEvidence)
 		}
-		if len(res.Hits) == 0 {
-			return model.NewNull(none), nil
-		}
-		return res.Hits[0].Value, nil
+		return resolved(res), nil
 	case strings.HasPrefix(from, "scan:"):
 		res, err := model.Resolve(raw.Scan, strings.TrimPrefix(from, "scan:"))
 		if err != nil {
 			return model.Value{}, fmt.Errorf("%w: scan pointer", ErrEvidence)
 		}
-		if len(res.Unknown) > 0 || len(res.Hits) == 0 {
-			return model.NewNull(none), nil
-		}
-		if len(res.Hits) == 1 {
-			return res.Hits[0].Value, nil
-		}
-		values := make([]model.Value, len(res.Hits))
-		for i, h := range res.Hits {
-			values[i] = h.Value
-		}
-		return model.NewList(values, none), nil
+		return resolved(res), nil
 	}
 	return model.Value{}, fmt.Errorf("%w: evidence source", ErrUnsupported)
+}
+
+// resolved is the evidence value of a pointer, as rules.Plan.Fields has it:
+// the one value it reaches, the list of several, and null when it reaches
+// none or also an Unknown, so that a partial list is never shown as whole.
+func resolved(res model.Resolution) model.Value {
+	var none model.Loc
+	if len(res.Unknown) > 0 || len(res.Hits) == 0 {
+		return model.NewNull(none)
+	}
+	if len(res.Hits) == 1 {
+		return res.Hits[0].Value
+	}
+	values := make([]model.Value, len(res.Hits))
+	for i, h := range res.Hits {
+		values[i] = h.Value
+	}
+	return model.NewList(values, none)
 }
 
 // truthy is fn bool, truthiness as rules.Plan.Fields (scan-engine §4.4):
@@ -550,8 +605,7 @@ func apply(fn string, v model.Value, limit int) (any, error) {
 		if !isSecret {
 			return nil, nil
 		}
-		sum := probe.Summary()
-		return secrets.Summary{Pattern: sum.Pattern, Prefix4: sum.Prefix4, Length: sum.Length, SHA256Prefix: sum.SHA256Prefix}, nil
+		return probe.Summary(), nil
 	case "sha256":
 		// The full digest of a secret is never output (scan-engine §5.4).
 		if !text {
@@ -647,10 +701,36 @@ func cut(s string, limit int) string {
 	return s
 }
 
+// markerPatterns match a redaction marker: a token that secrets.Redact writes,
+// in the log or the display form, and the probe form <secret:pattern>.
+var markerPatterns = sync.OnceValues(func() (token, probe *regexp.Regexp) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.MustCompile(`\[REDACTED:[A-Za-z0-9_.:-]{1,80}(?: (?:[^\s\]]{1,4}… )?len=[0-9]+ sha256:[0-9a-f]{8})?\]`),
+		regexp.MustCompile(`<secret:[A-Za-z0-9_.:-]{1,80}>`)
+})
+
+// cutMessage is cut for a message and the values in it: a cut that would go
+// through a redaction marker is made before the marker (guard-classification
+// §8.4). Evidence fields use cut, as rules.Plan.Fields does.
+func cutMessage(s string, limit int) string {
+	short := cut(s, limit)
+	if len(short) == len(s) {
+		return s
+	}
+	token, probe := markerPatterns()
+	for _, re := range []*regexp.Regexp{token, probe} {
+		for _, m := range re.FindAllStringIndex(s, -1) {
+			if m[0] < len(short) && len(short) < m[1] {
+				return s[:m[0]]
+			}
+		}
+	}
+	return short
+}
+
 // expand replaces every {{field}} and {{field.member}} of a template by the
-// evidence field, cut to limit characters. A secret summary is refused when
-// secretOK is false: a discriminator never holds secret material.
-func expand(tmpl string, ev map[string]any, limit int, secretOK bool) (string, error) {
+// evidence field, cut to limit characters. The template is a message or a
+// discriminator, which text renders differently.
+func expand(tmpl string, ev map[string]any, limit int, message bool) (string, error) {
 	var b strings.Builder
 	for {
 		i := strings.Index(tmpl, "{{")
@@ -666,21 +746,26 @@ func expand(tmpl string, ev map[string]any, limit int, secretOK bool) (string, e
 		if !ok {
 			return "", fmt.Errorf("%w: unknown field", ErrTemplate)
 		}
-		s, err := text(v, member, secretOK)
+		s, err := text(v, member, message)
 		if err != nil {
 			return "", err
 		}
-		b.WriteString(tmpl[:i] + cut(s, limit))
+		b.WriteString(tmpl[:i] + cutMessage(s, limit))
 		tmpl = tmpl[i+j+2:]
 	}
 	return b.String() + tmpl, nil
 }
 
-// text renders an evidence field, or one member of it, for a template.
-func text(v any, member string, secretOK bool) (string, error) {
+// text renders an evidence field, or one member of it, for a template: a
+// string as it is, any other value as JSON. A secret summary is refused unless
+// the template is a message: a discriminator never holds secret material. The
+// JSON of a message has no HTML escapes, so that redactMessage recognises the
+// probe form <secret:pattern> in a list; that of a discriminator has them,
+// because existing fingerprints were computed with them.
+func text(v any, member string, message bool) (string, error) {
 	if s, ok := v.(secrets.Summary); ok {
 		fields := map[string]string{"pattern": s.Pattern, "prefix4": s.Prefix4, "length": strconv.Itoa(s.Length), "sha256_8": s.SHA256Prefix}
-		if out, ok := fields[member]; ok && secretOK {
+		if out, ok := fields[member]; ok && message {
 			return out, nil
 		}
 		return "", fmt.Errorf("%w: secret summary", ErrTemplate)
@@ -695,22 +780,24 @@ func text(v any, member string, secretOK bool) (string, error) {
 	if s, ok := v.(string); ok {
 		return s, nil
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(!message)
+	if err := enc.Encode(v); err != nil {
 		return "", fmt.Errorf("%w: field does not render", ErrTemplate)
 	}
-	return string(b), nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // detectorLocation returns the location of a detector hit and the anchor of
-// its fingerprint. home is anchored as ~ in a project key of ~/.claude.json,
-// as in locate, so that the fingerprint does not depend on the machine.
+// its fingerprint. home is written as ~ in a project key of ~/.claude.json,
+// as in locate, so that neither depends on the machine.
 func detectorLocation(at rules.Location, home string) (Location, string, error) {
 	path, err := locationPath(at.Path, model.ScopeUser)
 	if err != nil {
 		return Location{}, "", err
 	}
-	loc := Location{Path: path, StartLine: at.Line, Key: at.Pointer}
+	loc := Location{Path: path, StartLine: at.Line}
 	if at.Pointer == "" {
 		return loc, anchorFile, nil
 	}
@@ -720,7 +807,9 @@ func detectorLocation(at rules.Location, home string) (Location, string, error) 
 	loc.KeyFormat = KeyJSONPointer
 	var segs []Segment
 	for _, tok := range strings.Split(at.Pointer[1:], "/") {
-		segs = append(segs, Segment{Name: strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")})
+		name := strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		segs = append(segs, Segment{Name: name})
+		loc.Key += "/" + escape(belowHome(name, home))
 	}
 	anchor, err := keyAnchor(segs, home)
 	return loc, anchor, err
@@ -779,19 +868,31 @@ func normalSource(s commandSource) commandSource {
 }
 
 // commandProvenance carries invoked_by through Build, independently of the
-// rule's public evidence. Commands supplies patterns for hook/settings hits.
-func commandProvenance(raw Raw) (commandSource, []any) {
+// rule's public evidence. Commands supplies the patterns and the script of a
+// hit on another node: a hook, a settings key or an MCP entry.
+func commandProvenance(f *Finding, raw Raw) {
 	n := raw.Hit.Node
 	if n.Kind == "command" {
-		patterns, _ := n.Root().Get("dangerous_patterns")
-		values, _ := plain(patterns, maxEvidence).([]any)
-		return commandNodeSource(n), values
+		f.commandSource = commandNodeSource(n)
+		f.commandFacts(n)
+		return
 	}
 	s := commandSource{unit: n.Unit, client: n.Client, file: n.File}
 	switch n.Kind {
 	case "hook":
 		command, _ := n.Root().Get("command_line")
 		s.kind, s.line, s.column = "hook", command.Loc().Line, command.Loc().Col
+	case "mcp_server":
+		// An entry has a launch and a helper command; the rule decides which
+		// of them its finding is about.
+		s.kind, s.ref = "mcp_server", sourceString(n.Root(), "key")
+		if f.RuleID == "SCN-508" {
+			helpers, _ := n.Root().Get("helper_commands")
+			if len(helpers.Items()) == 0 || s.ref == "" {
+				return
+			}
+			s.kind, s.ref = "helper", s.ref+"/"+sourceString(helpers.Items()[0], "key")
+		}
 	case "settings":
 		s.ref = strings.TrimPrefix(raw.Hit.Pointer, "/doc")
 		switch {
@@ -802,23 +903,39 @@ func commandProvenance(raw Raw) (commandSource, []any) {
 		case strings.HasSuffix(s.ref, "/command") && strings.HasPrefix(s.ref, "/mcp_servers/"):
 			s.kind, s.ref = "mcp_server", strings.TrimSuffix(s.ref, "/command")
 		default:
-			return commandSource{}, nil
+			return
 		}
 	default:
-		return commandSource{}, nil
+		return
 	}
-	s = normalSource(s)
+	f.commandSource = normalSource(s)
+	if f.commandSource == (commandSource{}) {
+		return
+	}
 	for _, command := range raw.Commands {
 		if command.Kind != "command" || sourceString(command.Root(), "source_kind") == "followed_script" {
 			continue
 		}
-		if s != (commandSource{}) && s == commandNodeSource(command) {
-			patterns, _ := command.Root().Get("dangerous_patterns")
-			values, _ := plain(patterns, maxEvidence).([]any)
-			return s, values
+		if f.commandSource == commandNodeSource(command) {
+			f.commandFacts(command)
+			return
 		}
 	}
-	return s, nil
+}
+
+// commandFacts sets the patterns and the scripts of the command node n.
+func (f *Finding) commandFacts(n model.Node) {
+	root := n.Root()
+	patterns, _ := root.Get("dangerous_patterns")
+	f.commandPatterns, _ = plain(patterns, maxEvidence).([]any)
+	if sourceString(root, "source_kind") == "followed_script" {
+		f.followedScript = n.File
+		return
+	}
+	tracked, _ := root.Get("runs_tracked_script")
+	if runs, ok := tracked.Bool(); ok && runs {
+		f.runsScript = sourceString(root, "script_path")
+	}
 }
 
 func collectingRule(id string) bool {
@@ -830,8 +947,16 @@ func collectingRule(id string) bool {
 	}
 }
 
-func sameCommand(a, b Finding) bool {
-	return a.commandSource != (commandSource{}) && a.commandSource == b.commandSource
+// sameCommand reports whether the SCN-701 finding danger comes from the entry
+// that collector reports: the same command, or a line of the tracked script
+// that the entry runs. The model follows a script once per unit and names only
+// its first invoker, so every other invoker is matched by the script.
+func sameCommand(collector, danger Finding) bool {
+	if collector.commandSource == (commandSource{}) || danger.commandSource == (commandSource{}) {
+		return false
+	}
+	return collector.commandSource == danger.commandSource ||
+		(danger.followedScript != "" && collector.Unit == danger.Unit && collector.runsScript == danger.followedScript)
 }
 
 // linkCommandSources adds SCN-701's directional provenance and merges the

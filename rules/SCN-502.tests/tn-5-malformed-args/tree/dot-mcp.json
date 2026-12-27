@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "acme": {
+      "command": "npx",
+      "args": "-y pkg"
+    }
+  }
+}

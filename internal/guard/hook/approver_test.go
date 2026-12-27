@@ -76,11 +76,11 @@ func TestApproverOutcomes(t *testing.T) {
 			Message: "Secruna Guard: DENIED — this secruna version is below the organisation's minimum, so approvals are unavailable (rule " + approverRule + "). Tell the user to update secruna.",
 		}},
 		{ApprovalAnswer{State: ApprovalEmergency, Until: time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)}, Result{
-			Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied,
+			Outcome: Deny, Enforced: true, Resolution: ResolutionNone,
 			Message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation until 18:00 UTC (rule " + approverRule + "). Do not retry.",
 		}},
 		{ApprovalAnswer{State: ApprovalEmergency}, Result{
-			Outcome: Deny, Enforced: true, Resolution: ResolutionUnreachableDenied,
+			Outcome: Deny, Enforced: true, Resolution: ResolutionNone,
 			Message: "Secruna Guard: BLOCKED — approvals are suspended by your organisation (rule " + approverRule + "). Do not retry.",
 		}},
 		{ApprovalAnswer{State: ApprovalRefused}, Result{

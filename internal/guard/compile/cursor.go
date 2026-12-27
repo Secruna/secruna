@@ -88,6 +88,10 @@ func Cursor(c *policy.Compiled, o CursorOptions) (CursorPlan, error) {
 	}
 	p.note("cursor-ide", "native", "the Cursor IDE has no native deny list in files (its permissions.json has no deny list, integrations/cursor.md §3.2); no IDE native setting is written and the hook alone enforces")
 	if !enforce {
+		if cli != "" {
+			// The plan holds no CLI file, so applying it cannot take out entries written before.
+			p.note("cursor-cli", "native", "observe writes no Cursor CLI native setting and leaves any denies of an earlier enforce install in "+cli+"; run secruna guard remove before the change to observe, or delete them by hand")
+		}
 		return p, nil
 	}
 	if cli == "" {
@@ -97,6 +101,9 @@ func Cursor(c *policy.Compiled, o CursorOptions) (CursorPlan, error) {
 	deny, err := nativeCursor(&p, c, o)
 	if err != nil {
 		return CursorPlan{}, err
+	}
+	if o.OS == "windows" {
+		p.note("cursor-cli", "native", "path patterns with a Windows drive are not verified on a real Cursor CLI; the hook decides the same paths")
 	}
 	p.CLI = &CursorFile{Path: cli, Strategy: "merge_json"}
 	p.CLI.add([]string{"permissions", "deny"}, deny, true)

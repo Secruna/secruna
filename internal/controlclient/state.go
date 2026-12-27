@@ -75,6 +75,42 @@ func readState(ctx context.Context, home, name string, optional bool) (map[strin
 	return state, nil
 }
 
+func validDeviceID(id string) bool {
+	return regexp.MustCompile(`^dev_[0-7][0-9a-hjkmnp-tv-z]{25}$`).MatchString(id) && id != "dev_00000000000000000000000000"
+}
+
+// revokedState reports whether device.json records a revocation; a revoked_at that is not a time is an error.
+func revokedState(device map[string]json.RawMessage) (bool, error) {
+	raw, ok := device["revoked_at"]
+	if !ok || string(raw) == "null" {
+		return false, nil
+	}
+	var at string
+	if json.Unmarshal(raw, &at) != nil {
+		return false, errors.New("controlclient: invalid revocation state")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+		return false, errors.New("controlclient: invalid revocation state")
+	}
+	return true, nil
+}
+
+// ReadRevocation returns the device id of home's enrolment and whether Control revoked it (guard-runtime §14.3).
+// A record that cannot be read or is invalid is an error, never "not revoked".
+func ReadRevocation(ctx context.Context, home string) (deviceID string, revoked bool, err error) {
+	device, err := readState(ctx, home, "control/device.json", false)
+	if err != nil {
+		return "", false, err
+	}
+	if json.Unmarshal(device["device_id"], &deviceID) != nil || !validDeviceID(deviceID) {
+		return "", false, errors.New("controlclient: invalid device identifier")
+	}
+	if revoked, err = revokedState(device); err != nil {
+		return "", false, err
+	}
+	return deviceID, revoked, nil
+}
+
 // LastScanUpload is the outcome of the latest scan upload attempt, kept in state/scan-upload.json for
 // secruna status and the device-state report (ADR 0033 item 4): its time (RFC 3339, UTC), the scn_ id Control
 // stored it under (sent only) and its status: sent, queued or failed.

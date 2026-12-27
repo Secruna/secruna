@@ -183,6 +183,26 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 		}
 	}
 
+	requireWindowsRows(t, drive, func(b discover.Base) bool { return b != discover.BaseSystem })
+
+	var got []string
+	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
+		got = append(got, f.RuleID)
+	}
+
+	slices.Sort(got)
+
+	if diff := cmp.Diff(readRuleIDs(t, "windows"), got); diff != "" {
+		t.Errorf("rule ids of the simulated Windows home (-expected-rule-ids.txt +got):\n%s", diff)
+	}
+}
+
+// requireWindowsRows checks that every row of the discovery table that Scan
+// reads on Windows outside a repository, and whose base is selected, finds a
+// file on drive.
+func requireWindowsRows(t *testing.T, drive fs.FS, selected func(discover.Base) bool) {
+	t.Helper()
+
 	d := enginetest.DriveFS{FS: drive}
 
 	r, err := paths.New(paths.Env{
@@ -192,19 +212,11 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// PowerShell profiles are found but give neither a finding nor an inventory
-	// entry, so a native run cannot show that they were read (README, "Windows
-	// support").
-	silent := map[string]bool{
-		"Documents/PowerShell/Microsoft.PowerShell_profile.ps1":        true,
-		"Documents/PowerShell/Profile.ps1":                             true,
-		"Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1": true,
-	}
 	rows := 0
 
 	for _, row := range discover.Table() {
 		p := row.Path.For("windows")
-		if p == "" || row.NotRead != "" || row.Base == discover.BaseRepo || row.Base == discover.BaseSystem || silent[p] {
+		if p == "" || row.NotRead != "" || row.Base == discover.BaseRepo || !selected(row.Base) {
 			continue
 		}
 
@@ -221,18 +233,7 @@ func TestWindowsPathsFixtureCoversTable(t *testing.T) {
 	}
 
 	if rows == 0 {
-		t.Fatal("the discovery table has no user-scope Windows row")
-	}
-
-	var got []string
-	for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
-		got = append(got, f.RuleID)
-	}
-
-	slices.Sort(got)
-
-	if diff := cmp.Diff(readRuleIDs(t, "windows"), got); diff != "" {
-		t.Errorf("rule ids of the simulated Windows home (-expected-rule-ids.txt +got):\n%s", diff)
+		t.Fatal("the discovery table has no such Windows row")
 	}
 }
 
@@ -319,7 +320,8 @@ func fixtureLocations(t *testing.T, trees ...string) []string {
 // function with a prefix of scanTier1Prefixes, the two-roots determinism and version-detection
 // tests, and each test of this package that testdata/required-tests.yaml registers for a Scan
 // requirement (FR-1.x, FR-2.x). A Scan test left out would run only in the tier-2 step and its
-// Windows failure would not block a release (FR-2.12, NFR-0.3).
+// Windows failure would not block a release (FR-2.12, NFR-0.3). Both steps also write the list of
+// passed tests with the same command: a change to one of them alone would make equal runs differ.
 func TestWindowsTier1Selection(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
 	if err != nil {
@@ -331,6 +333,13 @@ func TestWindowsTier1Selection(t *testing.T) {
 	}
 	if !bytes.Equal(found[0][1], found[1][1]) {
 		t.Fatalf("the Windows and Linux selections differ:\n%s\n%s", found[0][1], found[1][1])
+	}
+	lists := regexp.MustCompile(`(?m)^ +grep -hE '"Action":"pass".*\\\r?\n.* > "\$out/passed\.txt"\r?$`).FindAll(workflow, -1)
+	if len(lists) != 2 {
+		t.Fatalf("want the list of passed tests in the Windows step and in its Linux comparison, found %d", len(lists))
+	}
+	if !bytes.Equal(lists[0], lists[1]) {
+		t.Fatalf("the Windows and Linux lists of passed tests are written differently:\n%s\n%s", lists[0], lists[1])
 	}
 	selection, err := regexp.Compile(string(found[0][1]))
 	if err != nil {
@@ -387,6 +396,55 @@ func TestWindowsTier1Selection(t *testing.T) {
 		if !selection.MatchString(name) {
 			t.Errorf("the tier-1 selection %q does not select the Scan test %s", selection, name)
 		}
+	}
+}
+
+// TestWindowsSmokeRequired: the Windows job of platforms.yml runs TestWindowsSmoke in a step that
+// cannot be skipped or fail without failing the job, and that demands the PASS line of the test.
+// The smoke test is built on Windows only, so the required-tests manifest, which is checked on
+// Linux, cannot list it; without this test its removal would show in no Linux run (NFR-1.5).
+func TestWindowsSmokeRequired(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "platforms.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow = bytes.ReplaceAll(workflow, []byte("\r\n"), []byte("\n")) // a Windows checkout may convert line ends
+
+	_, job, ok := strings.Cut(string(workflow), "\n  windows:\n")
+	if !ok {
+		t.Fatal("platforms.yml has no job windows")
+	}
+	if next := regexp.MustCompile(`(?m)^  \w+:$`).FindStringIndex(job); next != nil {
+		job = job[:next[0]]
+	}
+	_, step, ok := strings.Cut(job, "\n      - name: \"Scan: end-to-end smoke test (required)\"\n")
+	if !ok {
+		t.Fatal("the Windows job has no smoke test step")
+	}
+	step, _, _ = strings.Cut(step, "\n      - ")
+
+	for _, want := range []string{
+		"          set -euo pipefail\n",
+		"          go test -count=1 -v -run '^(TestWindowsSmoke|TestWindowsPathsFixture)$' ./internal/cli ",
+		"          for name in TestWindowsSmoke TestWindowsPathsFixture; do\n" +
+			"            if ! grep -qE \"^--- PASS: $name \\\\(\" \"$log\"; then\n" +
+			"              echo \"Required $name pass evidence is missing.\"\n" +
+			"              exit 1\n",
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("the smoke test step lacks %q", want)
+		}
+	}
+	if m := regexp.MustCompile(`(?m)^        (if|continue-on-error):.*$`).FindString(step); m != "" {
+		t.Errorf("the smoke test step is conditional or tolerates a failure: %q", m)
+	}
+
+	src, err := os.ReadFile("windows_smoke_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^func TestWindowsSmoke\(t \*testing\.T\)`).Match(src) {
+		t.Error("windows_smoke_test.go does not declare TestWindowsSmoke")
 	}
 }
 

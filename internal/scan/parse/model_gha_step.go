@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,7 +51,9 @@ type ghaAgentCLI struct {
 // agentCLIs reads the data list gha_agent_clis (definition 2), whose
 // values are "<program> <marker>", into one entry per program in list
 // order: a marker that starts with "-" is an option, otherwise the first
-// positional argument.
+// positional argument. The list has both the short and the long spelling of
+// an option (copilot -p and --prompt, amp -x and --execute): they start the
+// same non-interactive run, so reading only one would miss an agent.
 func agentCLIs() []ghaAgentCLI {
 	var out []ghaAgentCLI
 	for _, v := range scanrules.BuiltinListValues("gha_agent_clis") {
@@ -69,12 +72,24 @@ func agentCLIs() []ghaAgentCLI {
 }
 
 // ghaOIDCLogins are the actions (owner/repo) and the input that makes them
-// log in with the job's OIDC token.
+// log in with the job's OIDC token: the cloud-role logins of SCN-607.
 var ghaOIDCLogins = [][2]string{ //nolint:gochecknoglobals // immutable data list
 	{"aws-actions/configure-aws-credentials", "role-to-assume"},
 	{"azure/login", "client-id"},
 	{"google-github-actions/auth", "workload_identity_provider"},
 	{"anthropics/claude-code-action", "anthropic_federation_rule_id"},
+	{"anthropics/claude-code-base-action", "anthropic_federation_rule_id"},
+}
+
+// ghaCloudRegistries are the lower-case hosts, as path.Match patterns, of the
+// cloud providers' container registries (Amazon ECR, Azure, Google), whose
+// credentials a cloud role gives. Account, region or name may be an
+// expression. A regexp here would be compiled at every start of the binary.
+var ghaCloudRegistries = []string{ //nolint:gochecknoglobals // immutable data list
+	"*.dkr.ecr.*.amazonaws.com", "*.dkr.ecr.*.amazonaws.com.cn",
+	"*.dkr.ecr-fips.*.amazonaws.com", "public.ecr.aws",
+	"*.azurecr.io", "*.azurecr.cn", "*.azurecr.us",
+	"gcr.io", "*.gcr.io", "*-docker.pkg.dev",
 }
 
 var (
@@ -129,10 +144,14 @@ type stepProducer struct {
 	triggers model.Value
 	// reads caches readYAML by path; expanded counts the composite steps
 	// expanded so far (maxExpandedSteps) and bound the bytes of the input
-	// values bound in them (maxBoundBytes).
+	// values bound in them (maxBoundBytes), copied the YAML nodes, input
+	// definitions and inherited variables copied for them (MaxYAMLNodes), and
+	// listed the steps outside composite actions (maxListedSteps).
 	reads    map[string]localFile
+	listed   int
 	expanded int
 	bound    int
+	copied   int
 	// diags are the diagnostics of the local files.
 	diags []Diagnostic
 }
@@ -152,12 +171,13 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 		out.Unparsed[i].Kinds = append(out.Unparsed[i].Kinds, KindStep)
 	}
 	doc, _ := YAML(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data})
+	bodies := map[string][]*YAMLValue{}
 	defer func() {
 		var root *YAMLValue
 		if doc != nil {
 			root = doc.Root
 		}
-		out = addCIWorkflow(out, root)
+		out = addCIWorkflow(out, root, bodies)
 	}()
 	if doc == nil || doc.Root == nil || doc.Root.Kind != YAMLMap || len(out.Nodes) == 0 {
 		return out
@@ -181,7 +201,8 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 		if !ok || m.Value.Kind != YAMLMap {
 			continue
 		}
-		groups, known := sp.jobGroups(doc.Root, m.Value)
+		groups, called, known := sp.jobGroups(doc.Root, m.Value)
+		bodies[m.Name] = localBodies(called, groups)
 		if lock && m.Name == "agent" && len(groups) == 1 {
 			markGHAw(groups[0].entries)
 		}
@@ -220,24 +241,41 @@ func ModelWorkflowSteps(ctx context.Context, u UnitInput, f FileInput, in StepIn
 }
 
 // jobGroups returns the step groups of one job: its own steps, or the jobs
-// of the local reusable workflow it calls. known is false when a step or
-// the called workflow could not be read.
-func (sp *stepProducer) jobGroups(root, job *YAMLValue) ([]stepGroup, bool) {
+// of the local reusable workflow it calls, and that workflow (nil without
+// one). known is false when a step or the called workflow could not be read.
+func (sp *stepProducer) jobGroups(root, job *YAMLValue) ([]stepGroup, *YAMLValue, bool) {
 	null := model.NewNull(model.Loc{})
 	ifs := []*YAMLValue{yamlMember(job, "if")}
 	if uses := yamlMember(job, "uses"); uses != nil {
 		if uses.Kind != YAMLString || !strings.HasPrefix(uses.Text, "./") {
-			return nil, uses.Kind == YAMLString // remote: not fetched
+			return nil, nil, uses.Kind == YAMLString // remote: not fetched
 		}
 		return sp.reusableGroups(job, uses, ifs)
 	}
 	steps := yamlMember(job, "steps")
 	if steps == nil {
-		return nil, true
+		return nil, nil, true
 	}
 	entries, known := sp.entries(steps, 0, null, "")
 	analyse(root, job, entries)
-	return []stepGroup{{root: root, job: job, ifs: ifs, entries: entries}}, known
+	return []stepGroup{{root: root, job: job, ifs: ifs, entries: entries}}, nil, known
+}
+
+// localBodies returns the YAML that a job runs from other local files: the
+// called workflow and the composite steps of its groups, inputs bound.
+func localBodies(called *YAMLValue, groups []stepGroup) []*YAMLValue {
+	var out []*YAMLValue
+	if called != nil {
+		out = append(out, called)
+	}
+	for _, g := range groups {
+		for _, e := range g.entries {
+			if e.composite.Kind() == model.KindMap {
+				out = append(out, e.v)
+			}
+		}
+	}
+	return out
 }
 
 // analyse fills the expression analysis of each entry, with the env scope
@@ -278,10 +316,8 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 	uses, ownerRepo := usesValue(yamlMember(st, "uses"))
 	with := yamlMember(st, "with")
 	run := optional(yamlMember(st, "run"))
-	agent, isAgent, gate := sp.agentOf(e, ownerRepo, with, g.ifs)
-	login := slices.ContainsFunc(ghaOIDCLogins, func(o [2]string) bool {
-		return o[0] == ownerRepo && yamlMember(with, o[1]) != nil
-	})
+	agent, isAgent, gate, fallback := sp.agentOf(e, ownerRepo, with, g.ifs)
+	login := loginStep(ownerRepo, with)
 	n := commonNode(sp.u, sp.f, KindStep)
 	n.Fields = []model.Member{
 		{Key: "workflow", Value: str(sp.f.Path)},
@@ -291,14 +327,16 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 		{Key: "name", Value: optional(yamlMember(st, "name"))},
 		{Key: "if", Value: optional(yamlMember(st, "if"))},
 		{Key: "uses", Value: uses},
+		{Key: "unpinned_actions", Value: unpinnedActions(uses)},
 		{Key: "with", Value: envMap(with)},
 		{Key: "env", Value: envMap(yamlMember(st, "env"))},
 		{Key: "run", Value: run},
 		{Key: "run_dangerous_patterns", Value: workflowRunPatterns(run)},
-		{Key: "working_directory", Value: optional(yamlMember(st, "working-directory"))},
+		{Key: "working_directory", Value: workingDirectory(g, e)},
 		{Key: "is_agent", Value: isAgent},
 		{Key: "agent", Value: agent},
 		{Key: "access_gate", Value: gate},
+		{Key: "parse_fallback", Value: model.NewBool(fallback, l)},
 		{Key: "expressions", Value: expressionList(e.exprs, l)},
 		{Key: "secrets_referenced", Value: secretNames(e.exprs)},
 		{Key: "job_permissions_effective", Value: calledPermissions(nodeField(job, "permissions_effective"), g.perms)},
@@ -313,12 +351,70 @@ func (sp *stepProducer) stepNode(jobID string, job model.Node, g stepGroup, e st
 	return n, isAgent, login
 }
 
-// agentOf applies definition 2 and, for an agent step, definition 5.
-func (sp *stepProducer) agentOf(e stepEntry, ownerRepo string, with *YAMLValue, ifs []*YAMLValue) (agent, isAgent, gate model.Value) {
+// workingDirectory is the working-directory of a step. A run step without one
+// has that of defaults.run of its job, else of its workflow; GitHub applies
+// the defaults neither to a step with uses nor inside a composite action.
+// Defaults that are not a mapping are Unknown.
+func workingDirectory(g stepGroup, e stepEntry) model.Value {
+	set := func(v *YAMLValue) bool {
+		return v != nil && v.Kind != YAMLNull && (v.Kind != YAMLString || v.Text != "")
+	}
+	own := yamlMember(e.v, "working-directory")
+	if set(own) || yamlMember(e.v, "run") == nil || e.composite.Kind() == model.KindMap {
+		return optional(own)
+	}
+	for _, level := range []*YAMLValue{g.job, g.root} {
+		defaults := yamlMember(level, "defaults")
+		run := yamlMember(defaults, "run")
+		for _, v := range []*YAMLValue{defaults, run} {
+			if set(v) && v.Kind != YAMLMap {
+				return model.NewUnknown(reasonUnparsed, model.Loc{Line: v.Pos.Line, Col: v.Pos.Column})
+			}
+		}
+		if dir := yamlMember(run, "working-directory"); set(dir) {
+			return optional(dir)
+		}
+	}
+	return optional(own)
+}
+
+// loginStep reports whether a step is a cloud-role or registry login
+// (SCN-607). A registry counts when it is a cloud provider's: ghcr.io and
+// Docker Hub take a token or password that is not from the OIDC token, and a
+// registry that is only an expression is not known to be a cloud one.
+func loginStep(ownerRepo string, with *YAMLValue) bool {
+	switch ownerRepo {
+	case "aws-actions/amazon-ecr-login":
+		return true
+	case "docker/login-action":
+		registry := yamlMember(with, "registry")
+		if registry == nil || registry.Kind != YAMLString {
+			return false
+		}
+		host := strings.ToLower(strings.TrimSpace(registry.Text))
+		if _, rest, ok := strings.Cut(host, "://"); ok {
+			host = rest
+		}
+		host, _, _ = strings.Cut(host, "/")
+		return slices.ContainsFunc(ghaCloudRegistries, func(pattern string) bool {
+			ok, err := path.Match(pattern, host)
+			return err == nil && ok
+		})
+	}
+	return slices.ContainsFunc(ghaOIDCLogins, func(o [2]string) bool {
+		return o[0] == ownerRepo && yamlMember(with, o[1]) != nil
+	})
+}
+
+// agentOf applies definition 2 and, for an agent step, definition 5. fallback
+// is parse_fallback: the agent was read from the lines of a run script that
+// does not parse, where a line may be part of a string or a here-document, so
+// that a finding on the step has confidence medium at most.
+func (sp *stepProducer) agentOf(e stepEntry, ownerRepo string, with *YAMLValue, ifs []*YAMLValue) (agent, isAgent, gate model.Value, fallback bool) {
 	null := model.NewNull(model.Loc{})
 	if e.expanded.IsUnknown() {
 		u := model.NewUnknown(e.expanded.UnknownReason(), model.Loc{})
-		return u, u, u
+		return u, u, u, false
 	}
 	kind, id := "", ""
 	switch {
@@ -330,21 +426,21 @@ func (sp *stepProducer) agentOf(e stepEntry, ownerRepo string, with *YAMLValue, 
 		if run := yamlMember(e.v, "run"); run != nil {
 			if run.Kind == YAMLMap || run.Kind == YAMLSeq {
 				u := model.NewUnknown(reasonUnparsed, model.Loc{})
-				return u, u, u
+				return u, u, u, false
 			}
 			var known bool
 			kind = agentCLI
-			if id, known = cliAgent(run.Text); !known {
+			if id, known, fallback = cliAgent(run.Text); !known {
 				u := model.NewUnknown(reasonUnparsed, model.Loc{})
-				return u, u, u
+				return u, u, u, false
 			}
 		}
 	}
 	if id == "" {
-		return null, model.NewBool(false, model.Loc{}), null
+		return null, model.NewBool(false, model.Loc{}), null, false
 	}
 	agent = model.NewMap([]model.Member{{Key: "kind", Value: str(kind)}, {Key: "id", Value: str(id)}}, model.Loc{})
-	return agent, model.NewBool(true, model.Loc{}), str(accessGate(kind, ownerRepo, with, append(slices.Clone(ifs), yamlMember(e.v, "if"))))
+	return agent, model.NewBool(true, model.Loc{}), str(accessGate(kind, ownerRepo, with, append(slices.Clone(ifs), yamlMember(e.v, "if")))), fallback
 }
 
 // accessGate is definition 5 for one agent step.
@@ -549,13 +645,15 @@ var agentPackages = map[string]string{ //nolint:gochecknoglobals // immutable da
 // non-interactive marker, or "". Expressions are replaced by a word before
 // the shell parse, and wrappers (sudo, env, sh -c) are removed; a script that
 // does not parse is split into lines and words. known is false when no agent
-// CLI is found but the script names one where it could not be read.
-func cliAgent(run string) (id string, known bool) {
+// CLI is found but the script names one where it could not be read; fallback is
+// true when the CLI was found in such a split.
+func cliAgent(run string) (id string, known, fallback bool) {
 	text := ghaExpression.ReplaceAllString(run, "GHA_EXPR")
 	clis := agentCLIs()
 	effective, err := classify.Unwrap(text)
 	if err == nil {
-		return effectiveAgent(clis, effective)
+		id, known = effectiveAgent(clis, effective)
+		return id, known, false
 	}
 	var segs [][]string
 	if parsed, err := classify.Parse(text); err == nil {
@@ -563,6 +661,7 @@ func cliAgent(run string) (id string, known bool) {
 			segs = append(segs, append([]string{s.Program}, s.Args...))
 		}
 	} else {
+		fallback = true
 		for _, line := range strings.Split(text, "\n") {
 			if w := strings.Fields(line); len(w) > 0 {
 				segs = append(segs, w)
@@ -571,10 +670,10 @@ func cliAgent(run string) (id string, known bool) {
 	}
 	for _, s := range segs {
 		if id := invokedAgent(clis, s); id != "" {
-			return id, true
+			return id, true, fallback
 		}
 	}
-	return "", !namesAgent(clis, text)
+	return "", !namesAgent(clis, text), false
 }
 
 // effectiveAgent is cliAgent for unwrapped commands. A wrapper whose options
@@ -737,6 +836,36 @@ func usesValue(v *YAMLValue) (model.Value, string) {
 		refV, kind = str(ref), refKind(ref)
 	}
 	return mk(owner, repo, p, refV, kind), ownerRepo
+}
+
+// unpinnedActions is unpinned_actions: a list with the step's uses unless it
+// is pinned, which a commit SHA, a local path (./path) and an image digest
+// are. It is null without uses and Unknown when uses is.
+func unpinnedActions(uses model.Value) model.Value {
+	if uses.Kind() != model.KindMap {
+		return uses // null or Unknown
+	}
+	text := func(key string) string {
+		v, _ := uses.Get(key)
+		s, _ := v.Str()
+		return s
+	}
+	kind := text("ref_kind")
+	if kind == "sha" || kind == "local" || kind == "docker" && hasImageDigest(text("path")) {
+		return model.NewList(nil, uses.Loc())
+	}
+	return model.NewList([]model.Value{uses}, uses.Loc())
+}
+
+// hasImageDigest reports whether an image reference ends in @sha256: and 64
+// lower-case hexadecimal characters.
+func hasImageDigest(image string) bool {
+	i := strings.LastIndex(image, "@sha256:")
+	if i < 0 {
+		return false
+	}
+	digest := image[i+len("@sha256:"):]
+	return len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 // refKind is producer rule 1.

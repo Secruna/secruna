@@ -1,7 +1,5 @@
 SEC-19: a renderer writes its output to a file itself, without the wrapper of
 internal/scan/report/safewriter.go, so the output is not scanned for secrets before it is written.
--- internal/scan/report/safewriter.go --
-package report
 -- internal/scan/sarif/sarif.go --
 package sarif
 

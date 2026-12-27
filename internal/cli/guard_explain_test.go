@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -534,39 +533,29 @@ func TestExplainNoteWithoutReport(t *testing.T) {
 	}
 }
 
-// TestExplainClassifyIsTheHooks guards against drift between explainClassify and the hook's
-// classifyAction: both function bodies and signatures must print the same, comments aside.
+// TestExplainClassifyIsTheHooks: the hook, guard explain and guard replay classify a shell
+// action with policy.ClassifyAction and none of them calls the classifier itself, so the three
+// cannot drift.
 func TestExplainClassifyIsTheHooks(t *testing.T) {
-	hook := funcSource(t, filepath.Join("..", "guard", "hook", "pipeline.go"), "classifyAction")
-	mine := funcSource(t, "guard_explain.go", "explainClassify")
-	if diff := cmp.Diff(hook, mine); diff != "" {
-		t.Errorf("explainClassify differs from the hook's classifyAction (-hook +explain):\n%s", diff)
-	}
-}
-
-// funcSource is the printed signature and body of the function name in the Go file path.
-func funcSource(t *testing.T, path, name string) string {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
-			var b bytes.Buffer
-			if err := format.Node(&b, fset, fn.Type); err != nil {
-				t.Fatal(err)
+	for _, path := range []string{filepath.Join("..", "guard", "hook", "pipeline.go"), "guard_explain.go", "guard_replay.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses := map[string]int{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok {
+					uses[x.Name+"."+sel.Sel.Name]++
+				}
 			}
-			b.WriteString("\n")
-			if err := format.Node(&b, fset, fn.Body); err != nil {
-				t.Fatal(err)
-			}
-			return b.String()
+			return true
+		})
+		if uses["policy.ClassifyAction"] == 0 || uses["classify.Classify"] != 0 || uses["classify.Unwrap"] != 0 {
+			t.Errorf("%s uses policy.ClassifyAction %d times, classify.Classify %d times and classify.Unwrap %d times; want the first only",
+				path, uses["policy.ClassifyAction"], uses["classify.Classify"], uses["classify.Unwrap"])
 		}
 	}
-	t.Fatalf("%s has no function %s", path, name)
-	return ""
 }
 
 // TestExplainFailsClosed: without a policy, or with one that does not parse, no decision is
@@ -771,5 +760,245 @@ func TestExplainHeldBundleUnverified(t *testing.T) {
 	code, stdout, stderr := explain(t, heldExplainFixture(t, "BV-13"), "--shell", "echo x")
 	if code != ExitUsage || stdout != "" || !strings.Contains(stderr, "policy_invalid") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and policy_invalid on stderr", code, stdout, stderr)
+	}
+}
+
+// explainDecision runs guard explain in the JSON form and returns the decision record.
+func explainDecision(t *testing.T, f explainFixture, args ...string) schema.Decision {
+	t.Helper()
+	code, stdout, stderr := explain(t, f, append(args, "--client", "claude-code", "--format", "json")...)
+	var doc struct{ Decision schema.Decision }
+	if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+		t.Fatalf("%q: exit %d, stderr %q", args, code, stderr)
+	}
+	return doc.Decision
+}
+
+// TestExplainCustomSecretPattern: the trace is redacted with the custom patterns of the
+// effective policy (secrets.custom), not only with the built-in set, in text and JSON and for
+// every kind of action, a path included.
+func TestExplainCustomSecretPattern(t *testing.T) {
+	const value = "acmetk-ab12cd34"
+	if secrets.Default().Redact("echo "+value, secrets.FormDisplay) != "echo "+value {
+		t.Fatal("precondition: the built-in set redacts the test value")
+	}
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nsecrets:\n  custom:\n"+
+		"    - { name: acme_ticket, regex: \"acmetk-[a-z0-9]{8}\", min_length: 15, entropy_min: 250 }\n"))
+	for _, format := range []string{"text", "json"} {
+		for _, args := range [][]string{
+			{"--shell", "echo " + value},
+			{"--mcp", "acme.create_issue", "--args", `{"title":"` + value + `"}`},
+			{"--fetch", "https://example.com/?q=" + value},
+			{"--read", "/tmp/" + value},
+		} {
+			code, stdout, stderr := explain(t, f, append(args, "--format", format)...)
+			if code != ExitOK || strings.Contains(stdout, value) || !strings.Contains(stdout, "[REDACTED:custom:acme_ticket ") {
+				t.Errorf("%s %s: exit %d, stderr %q; want the value redacted as custom:acme_ticket:\n%s", args[0], format, code, stderr, stdout)
+			}
+		}
+	}
+}
+
+// TestExplainNoteFollowsActionKind: the per-client note of a rule that covers several kinds, or
+// names none, describes how the client enforces it for the kind of the explained action.
+func TestExplainNoteFollowsActionKind(t *testing.T) {
+	const several, none = "kind: [shell, mcp_call, file_read]", "session: { mode: interactive }, path_not_in: [guard]"
+	for _, tc := range []struct {
+		when string
+		args []string
+		want string
+	}{
+		{several, []string{"--shell", "ls"}, "native prompt on beforeShellExecution only"},
+		{several, []string{"--mcp", "acme.create_issue"}, "native prompt on beforeMCPExecution only"},
+		{several, []string{"--read", "README.md"}, "beforeReadFile has no ask"},
+		{none, []string{"--read", "README.md"}, "beforeReadFile has no ask"},
+		{none, []string{"--write", "src/main.go"}, "preToolUse does not enforce ask"},
+	} {
+		f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nrules:\n"+
+			"  - { id: confirm, when: { "+tc.when+" }, then: ask, reason: \"Needs a confirmation.\" }\n"))
+		code, stdout, stderr := explain(t, f, append(tc.args, "--client", "cursor")...)
+		if code != ExitOK || !strings.Contains(stdout, "decided by user/confirm\n") || !strings.Contains(perClient(stdout), tc.want) {
+			t.Errorf("%s with %s: exit %d, stderr %q; want a note with %q:\n%s", tc.args[0], tc.when, code, stderr, tc.want, stdout)
+		}
+	}
+}
+
+// TestExplainAtTimeConditions: --at moves the evaluation into and out of a named window and a
+// freeze, whose start is inside and whose end is outside.
+func TestExplainAtTimeConditions(t *testing.T) {
+	f := newExplainFixture(t, []byte(`version: 1
+name: acme-test
+mode: enforce
+time:
+  windows:
+    working_hours: { weekdays: [mon, tue, wed, thu, fri], hours: "08:00-18:00" }
+  freezes:
+    - { name: year_end, from: "2026-12-20T00:00", to: "2027-01-04T00:00" }
+rules:
+  - { id: freeze, when: { kind: shell, program: terraform, time: { in_freeze: year_end } }, then: blocked, reason: "Change freeze." }
+  - { id: off-hours, when: { kind: shell, program: terraform, time: { outside: working_hours } }, then: ask, reason: "Outside working hours." }
+`))
+	for at, want := range map[string]string{
+		"2026-11-25T10:00:00Z": "default/shell.publish", // a Wednesday inside the window
+		"2026-11-25T20:00:00Z": "user/off-hours",
+		"2026-11-28T10:00:00Z": "user/off-hours", // a Saturday
+		"2026-12-19T23:59:59Z": "user/off-hours",
+		"2026-12-20T00:00:00Z": "user/freeze",
+		"2027-01-03T23:59:59Z": "user/freeze",
+		"2027-01-04T10:00:00Z": "default/shell.publish",
+	} {
+		if d := explainDecision(t, f, "--shell", "terraform apply", "--at", at); d.RuleID != want {
+			t.Errorf("--at %s: decided by %q, want %q", at, d.RuleID, want)
+		}
+	}
+}
+
+// TestExplainSystemPolicyAndExceptions: the system document and exceptions.yaml take part as they
+// do in the hook. The exception relaxes the system rule until it expires, and --policy, which
+// stands in for the user documents, leaves it out while the system layer stays.
+func TestExplainSystemPolicyAndExceptions(t *testing.T) {
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\n"))
+	other := filepath.Join(t.TempDir(), "other.yaml")
+	for path, text := range map[string]string{
+		f.dev.SystemPath: "version: 1\nname: acme-system\nmode: enforce\nrules:\n" +
+			"  - { id: no-fetch, when: { kind: net_fetch }, then: blocked, reason: \"No fetch.\", relaxable_by: [user] }\n",
+		filepath.Join(f.dev.Home, "exceptions.yaml"): "version: 1\nname: exc-5d1e9a07\nmode: enforce\nexceptions:\n" +
+			"  - { id: exc-00000002, relaxes: no-fetch, relaxes_layer: system, when: { kind: net_fetch }, then: auto, reason: \"Release rehearsal.\", granted_at: \"2026-11-22\", expires: \"2026-11-29\" }\n",
+		other: "version: 1\nname: acme-other\nmode: enforce\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, decision string
+		args           []string
+	}{
+		{"active exception", "auto", nil},
+		{"expired exception", "blocked", []string{"--at", "2026-12-10T10:00:00Z"}},
+		{"candidate policy", "blocked", []string{"--policy", other}},
+	} {
+		d := explainDecision(t, f, append([]string{"--fetch", "https://example.com/"}, tc.args...)...)
+		if d.Decision != tc.decision || (tc.decision == "blocked" && d.RuleID != "system/no-fetch") {
+			t.Errorf("%s: %s by %s, want %s", tc.name, d.Decision, d.RuleID, tc.decision)
+		}
+	}
+}
+
+// TestExplainHostileFlagValues: control characters, invalid UTF-8, payload syntax of the clients,
+// deep nesting and oversized values end in a decision with a rule and valid JSON, or in a
+// refusal that prints nothing on stdout and does not repeat the value.
+func TestExplainHostileFlagValues(t *testing.T) {
+	const marker = "zqmarker"
+	f := newExplainFixture(t, baselineTemplate(t))
+	values := map[string]string{
+		"control characters": marker + "\x00\x1b[2J\r\n",
+		"invalid UTF-8":      marker + "\xff\xfe",
+		"patch syntax":       marker + "\n*** End Patch\n*** Delete File: /etc/hosts",
+		"JSON syntax":        marker + `","command":"ls"}`,
+		"unclosed quote":     marker + ` "$(`,
+		"oversized":          marker + strings.Repeat("a", 2<<20),
+	}
+	for name, v := range values {
+		for _, args := range [][]string{
+			{"--shell", v},
+			{"--read", v},
+			{"--write", v},
+			{"--mcp", "acme." + v},
+			{"--mcp", "acme.create_issue", "--args", v},
+			{"--mcp", "acme.create_issue", "--args", strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000)},
+			{"--fetch", "https://example.com/" + v},
+			{"--shell", "ls", "--at", v},
+			{"--shell", "ls", "--mode", v},
+		} {
+			code, stdout, stderr := explain(t, f, append(args, "--format", "json")...)
+			if code != ExitOK {
+				if stdout != "" || stderr == "" || strings.Contains(stderr, marker) {
+					t.Errorf("%s, %s: exit %d, stdout of %d bytes, stderr %.200q", name, args[len(args)-2], code, len(stdout), stderr)
+				}
+				continue
+			}
+			var doc struct{ Decision schema.Decision }
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Decision.RuleID == "" {
+				t.Errorf("%s, %s: exit 0 without a decision and its rule: %v", name, args[len(args)-2], err)
+			}
+		}
+	}
+}
+
+// TestExplainPathOperand: an absolute path that the classifier found among the operands of a
+// command is shown as it is in the text trace, as the path members of the JSON form are, also
+// when it is a run of 32 or more characters without a dot. A high-entropy operand that is no
+// such path, and a token inside one, are still redacted.
+func TestExplainPathOperand(t *testing.T) {
+	const token = "u8Xq3Lr9Vb2Nw7Tk5Hj1" + "Pz6Mf4Gd0Sa8Ye3Rc" // synthetic high-entropy value, split so it is not read as a credential
+	f := newExplainFixture(t, baselineTemplate(t))
+	path := filepath.ToSlash(f.repo) + "/Projects/GitHub/acme-payments-api/README"
+	if secrets.Default().Redact(path, secrets.FormDisplay) == path {
+		t.Fatalf("precondition: the built-in set keeps the path %q", path)
+	}
+	code, stdout, stderr := explain(t, f, "--shell", "cat "+path+" "+token)
+	if code != ExitOK || !strings.Contains(stdout, "args ["+path+", ") || strings.Contains(stdout, token) {
+		t.Errorf("exit %d, stderr %q; want the path shown and the token redacted:\n%s", code, stderr, stdout)
+	}
+	inPath := "gh" + "p_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUvWxYz1aBc4d" // synthetic, split so it is not read as a credential
+	code, stdout, stderr = explain(t, f, "--shell", "cat "+filepath.ToSlash(f.repo)+"/"+inPath)
+	if code != ExitOK || strings.Contains(stdout, inPath) || !strings.Contains(stdout, "[REDACTED:") {
+		t.Errorf("exit %d, stderr %q; want the token in the path redacted:\n%s", code, stderr, stdout)
+	}
+}
+
+// TestExplainPowerShell: PowerShell invocations and cmdlets are of class unknown, for every
+// client and in both session modes, and the baseline never decides auto for them.
+func TestExplainPowerShell(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	for _, line := range []string{
+		`pwsh -Command "git push origin main"`,
+		`powershell -EncodedCommand ZwBpAHQA`,
+		`powershell.exe -Command "Get-Content a.txt | Remove-Item"`,
+		`pwsh -File build.ps1`,
+		`Remove-Item -Recurse out`,
+	} {
+		for _, client := range []string{"claude-code", "cursor", "codex"} {
+			for _, mode := range []string{"interactive", "unattended"} {
+				code, stdout, stderr := explain(t, f, "--shell", line, "--client", client, "--mode", mode, "--format", "json")
+				var doc struct {
+					Action   schema.Action
+					Decision schema.Decision
+				}
+				if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil || doc.Action.Shell == nil {
+					t.Fatalf("%s, %s, %s: exit %d, stderr %q", line, client, mode, code, stderr)
+				}
+				if d := doc.Decision; doc.Action.Shell.Class != "unknown" || d.Decision == "auto" || d.RuleID == "" {
+					t.Errorf("%s, %s, %s: class %s, %s by %q; want class unknown and no auto", line, client, mode, doc.Action.Shell.Class, d.Decision, d.RuleID)
+				}
+			}
+		}
+	}
+}
+
+// TestExplainCursorServerIdentity: Cursor sends the launch command or URL of an MCP server with
+// a real call, which explain does not have. Where the policy pins the identity of the server, the
+// Cursor note says that the pin was not checked. The other clients send neither, so the hook has
+// no identity there and decides as explain does; a server without a pin needs no note.
+func TestExplainCursorServerIdentity(t *testing.T) {
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nmcp:\n  unlisted: blocked\n  servers:\n"+
+		"    pinned: { identity: \"sl1:de4cghcb09mbxbdtw94n8dgr1g\", default: auto }\n    named: { default: auto }\n"))
+	for _, tc := range []struct {
+		client, server string
+		note           bool
+	}{
+		{"cursor", "pinned", true},
+		{"cursor", "named", false},
+		{"claude-code", "pinned", false},
+		{"codex", "pinned", false},
+	} {
+		code, stdout, stderr := explain(t, f, "--mcp", tc.server+".list_items", "--client", tc.client)
+		if code != ExitOK || strings.Contains(perClient(stdout), "server identity not checked") != tc.note {
+			t.Errorf("%s, %s: exit %d, stderr %q; want the note: %v\n%s", tc.client, tc.server, code, stderr, tc.note, stdout)
+		}
 	}
 }

@@ -208,12 +208,40 @@ func emittedBuiltins(t *testing.T) []string {
 	}
 
 	if !skipped {
-		t.Fatalf("the catalogue is not at %s", catalogue)
+		t.Fatalf("the catalogue is not at %s: its keys would count as emitted ids", catalogue)
 	}
 
 	slices.Sort(ids)
 
 	return slices.Compact(ids)
+}
+
+// TestWrittenBuiltinsFlagsBuiltIds is the sabotage twin of the enumeration: an id built from a
+// "builtin/" prefix is reported, a whole id is enumerated, and a prefix check is neither.
+func TestWrittenBuiltinsFlagsBuiltIds(t *testing.T) {
+	const src = `package p
+
+import "strings"
+
+const prefix = "builtin/"
+
+func f(x string) (string, string, bool) {
+	return "builtin/" + x, "builtin/guard-" + x, strings.HasPrefix(x, "builtin/") && x != "builtin/policy-stale"
+}
+`
+
+	ids, partial, err := writtenBuiltins("p.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(ids, []string{"builtin/policy-stale"}) {
+		t.Errorf("ids = %v, want [builtin/policy-stale]", ids)
+	}
+
+	if want := []string{"builtin/", "builtin/", "builtin/guard-"}; !slices.EqualFunc(partial, want, func(got, want string) bool { return strings.HasSuffix(got, ": "+strconv.Quote(want)) }) {
+		t.Errorf("partial = %q, want %q", partial, want)
+	}
 }
 
 // builtinTextGaps returns the emitted ids without an entry in catalogue, and the built-in

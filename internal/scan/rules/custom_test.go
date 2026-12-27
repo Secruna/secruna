@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -203,6 +204,60 @@ func TestLoadCustomFileLimit(t *testing.T) {
 	}
 }
 
+// TestLoadCustomCopies: copies read earlier load like the files of a
+// directory: only *.yaml directly in dir, each fault names its file, and the
+// file number and size limits hold.
+func TestLoadCustomCopies(t *testing.T) {
+	const dir = ".secruna/rules"
+	builtin := builtinSet(t)
+	got, err := LoadCustomCopies(map[string][]byte{
+		dir + "/b.yaml":                       custom(t, "ACME-001", "ACME-002"),
+		dir + "/a.yaml":                       custom(t),
+		dir + "/README.md":                    []byte("text"),
+		dir + "/ACME-001.tests/tp/case.yaml":  []byte("scope: repo\n"),
+		".secruna/scan.yaml":                  []byte("schema: secruna.scan-config/v1\n"),
+		dir + "/ACME-001.tests/tp/other.yaml": []byte("["),
+	}, dir, builtin, BuiltinRegistry())
+	if err != nil {
+		t.Fatalf("LoadCustomCopies: %v", err)
+	}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if diff := cmp.Diff([]string{"ACME-001", "ACME-002"}, ids); diff != "" {
+		t.Errorf("rule ids (-want +got):\n%s", diff)
+	}
+
+	tooMany := map[string][]byte{}
+	for i := range MaxCustomFiles + 1 {
+		tooMany[fmt.Sprintf("%s/r%03d.yaml", dir, i)] = []byte("[")
+	}
+	for name, tc := range map[string]struct {
+		files map[string][]byte
+		check Check
+		file  string
+	}{
+		"empty file":     {map[string][]byte{dir + "/a.yaml": {}}, "", dir + "/a.yaml"},
+		"yml":            {map[string][]byte{dir + "/a.yml": custom(t)}, CheckCustomLimit, dir + "/a.yml"},
+		"SCN id":         {map[string][]byte{dir + "/a.yaml": custom(t, "ACME-001", "SCN-999")}, CheckSchema, dir + "/a.yaml"},
+		"duplicate":      {map[string][]byte{dir + "/a.yaml": custom(t), dir + "/b.yaml": custom(t)}, CheckUniqueID, dir + "/b.yaml"},
+		"oversized":      {map[string][]byte{dir + "/a.yaml": make([]byte, MaxCustomFileSize+1)}, CheckCustomLimit, dir + "/a.yaml"},
+		"too many files": {tooMany, CheckCustomLimit, dir + "/r200.yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := LoadCustomCopies(tc.files, dir, builtin, BuiltinRegistry())
+			var v *ValidationError
+			if got != nil || !errors.As(err, &v) {
+				t.Fatalf("LoadCustomCopies = %v, %v; want no rule and a *ValidationError", got, err)
+			}
+			if v.File != tc.file || tc.check != "" && v.Check != tc.check {
+				t.Errorf("fault %s in %s, want %s in %s", v.Check, v.File, tc.check, tc.file)
+			}
+		})
+	}
+}
+
 // TestLoadCustomNamesEscaped: a file name with control characters is
 // written escaped in the error, never raw.
 func TestLoadCustomNamesEscaped(t *testing.T) {
@@ -249,7 +304,8 @@ func TestScopeCustom(t *testing.T) {
 // FuzzCustomRule: the custom-rule loader, whose files come from the scanned
 // repository, never panics; it returns rules or an error, never both and
 // never neither for a set with a rule file, and every rule it returns is a
-// declarative custom rule.
+// declarative custom rule. Like FuzzRuleFile it returns within one second
+// per input, with the heap below maxHeap after it.
 func FuzzCustomRule(f *testing.F) {
 	f.Add([]byte(customRule), []byte("schema: secruna.rule/v1\n"))
 	f.Add(custom(f, "ACME-001", "SCN-999"), []byte(customRule))
@@ -258,7 +314,23 @@ func FuzzCustomRule(f *testing.F) {
 	set := builtinSet(f)
 	reg := BuiltinRegistry()
 	f.Fuzz(func(t *testing.T, a, b []byte) {
-		got, err := LoadCustom(mapFS(map[string][]byte{"a.yaml": a, "b.yaml": b}), ".", set, reg)
+		var (
+			got []*Rule
+			err error
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, err = LoadCustom(mapFS(map[string][]byte{"a.yaml": a, "b.yaml": b}), ".", set, reg)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("LoadCustom did not return within one second")
+		}
+		if heap := heapBytes(); heap > maxHeap {
+			t.Fatalf("heap is %d bytes after LoadCustom, above %d", heap, maxHeap)
+		}
 		if (err == nil) == (got == nil) {
 			t.Fatalf("LoadCustom = %d rules, %v; want exactly one of rules and error", len(got), err)
 		}

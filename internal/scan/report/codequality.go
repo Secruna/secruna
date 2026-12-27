@@ -83,8 +83,11 @@ func ciInputs(res schema.Result) ([]unitJSON, []schema.Finding, error) {
 	}
 	for i := range findings {
 		f := &findings[i]
+		if f.RuleID == "" || f.Title == "" || f.Fingerprint == "" {
+			return nil, nil, fmt.Errorf("%w: CI finding without rule id, title or fingerprint", ErrInvalid)
+		}
 		p := f.Location.Path
-		if strings.HasPrefix(f.Unit, "user") {
+		if f.Unit == "user" || strings.HasPrefix(f.Unit, "user:") {
 			p = strings.TrimPrefix(p, "~/")
 		}
 		p = strings.TrimPrefix(p, "./")

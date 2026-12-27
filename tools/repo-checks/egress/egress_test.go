@@ -5,11 +5,13 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -54,6 +56,11 @@ func TestTraceNegativeControls(t *testing.T) {
 		{"ipv4", `12 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 ENETUNREACH` + "\n12 +++ exited with 0 +++\n", "", "192.0.2.1"},
 		{"ipv6 DNS", `12 connect(3, {sa_family=AF_INET6, sin6_port=htons(53), inet_pton(AF_INET6, "::1", &sin6_addr)}, 28) = -1 ECONNREFUSED` + "\n12 +++ exited with 0 +++\n", "", "::1"},
 		{"DNS send", `12 sendto(3, "private payload", 15, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 15` + "\n12 +++ exited with 0 +++\n", "", "127.0.0.53"},
+		{"DNS batch send", `12 sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.53")}, msg_iov=[{iov_base="private payload"}]}}], 1, 0) = 1` + "\n12 +++ exited with 0 +++\n", "", "192.0.2.53"},
+		{"connected batch send", "12 sendmmsg(3, [{msg_hdr={msg_name=NULL}}], 1, 0) = 1\n12 +++ exited with 0 +++\n", "", "unparsed address"},
+		{"batch send behind the proxy", `12 sendmmsg(3, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(1234), sin_addr=inet_addr("127.0.0.1")}}}], 1, 0) = 1` + "\n12 +++ exited with 0 +++\n", "127.0.0.1:1234", "127.0.0.1"},
+		{"io_uring", "12 io_uring_setup(8, {flags=0, sq_thread_cpu=0, sq_thread_idle=0}) = 3\n12 +++ exited with 0 +++\n", "", "io_uring"},
+		{"refused io_uring", "12 io_uring_setup(8, {flags=0}) = -1 EPERM (Operation not permitted)\n12 +++ exited with 0 +++\n", "127.0.0.1:1234", "io_uring"},
 		{"connected send", "12 sendmsg(3, {msg_name=NULL}, 0) = 4\n12 +++ exited with 0 +++\n", "", "unparsed address"},
 		{"resolver cache", `12 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT` + "\n12 +++ exited with 0 +++\n", "", "AF_UNIX"},
 		{"proxy", `12 connect(3, {sa_family=AF_INET, sin_port=htons(1234), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS` + "\n12 +++ exited with 2 +++\n", "127.0.0.1:1234", ""},
@@ -148,7 +155,7 @@ func TestHelpCoverage(t *testing.T) {
 func TestStraceArgv(t *testing.T) {
 	t.Parallel()
 	got := straceArgv("/bin/secruna", "/tmp/trace", []string{"scan", "--help"})
-	want := []string{"-f", "-q", "-s", "256", "-o", "/tmp/trace", "-e", "trace=connect,sendto,sendmsg,execve,execveat", "--", "/bin/secruna", "scan", "--help"}
+	want := []string{"-f", "-q", "-s", "256", "-o", "/tmp/trace", "-e", "trace=connect,sendto,sendmsg,sendmmsg,io_uring_setup,execve,execveat", "--", "/bin/secruna", "scan", "--help"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatal(diff)
 	}
@@ -198,6 +205,25 @@ func TestNamespaceIsolation(t *testing.T) {
 		if err := checkInterfaces(tc.set); (err == nil) != tc.good {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+// A command that outlives its time limit is reported as stopped, whatever its
+// exit code and trace say, and the outer worker outlasts the inner one, which
+// has to end its traced command first.
+func TestTraceTimeLimit(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	d := driver{binary: "/nonexistent", dir: t.TempDir(), out: &out, tracer: "false", timeout: time.Nanosecond}
+	_, err := d.trace(context.Background(), invocation{args: []string{"version"}, code: 1}, "")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "secruna version: stopped before it ended") {
+		t.Fatalf("got %v, want the time limit of secruna version", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("zero-connection line written: %s", out.String())
+	}
+	if inner, outer := suiteLimit(true), suiteLimit(false); outer <= inner {
+		t.Fatalf("outer limit %s does not outlast the inner limit %s", outer, inner)
 	}
 }
 

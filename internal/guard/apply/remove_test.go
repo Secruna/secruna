@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -440,6 +441,307 @@ func TestSystemRoots(t *testing.T) {
 	} {
 		if diff := cmp.Diff(tc.want, SystemRoots(tc.client, tc.goos)); diff != "" {
 			t.Errorf("SystemRoots(%s, %s) (-want +got):\n%s", tc.client, tc.goos, diff)
+		}
+	}
+}
+
+// TestRemoveUnparsableResultRestores: acceptance 3 without an injected fault. The file was edited so that it no
+// longer parses once Guard's blocks are cut; the client's parser catches that and the pre-remove bytes come back.
+// The same edit in a form that parses is removed, so the refusal comes from the parser alone.
+func TestRemoveUnparsableResultRestores(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no installed Codex parser participates in unit tests
+	for _, tc := range []struct {
+		name, edit string
+		ok         bool
+	}{
+		{"parsable", "[mine]\na = 1\n", true},
+		{"unparsable", "[mine]\na = 1\na = 2\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			p := clientPlan(t, f, "codex-toml")
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{p}); err != nil {
+				t.Fatal(err)
+			}
+			last := p.Files[len(p.Files)-1]
+			if last.Strategy != "merge_toml" {
+				t.Fatalf("%s has strategy %s, want merge_toml", last.Path, last.Strategy)
+			}
+			edited := append(readFile(t, last.Path), tc.edit...)
+			if err := os.WriteFile(last.Path, edited, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, manifest := snapshot(t, last.Root), readFile(t, f.manifestPath())
+			_, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{last.Root} }})
+			if tc.ok {
+				if got := string(readFile(t, last.Path)); err != nil || got != tc.edit {
+					t.Fatalf("remove: %v; file %q, want only the edit %q", err, got, tc.edit)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRemoveRolledBack) || !strings.Contains(err.Error(), "validation after remove") {
+				t.Fatalf("err = %v, want ErrRemoveRolledBack from the validation", err)
+			}
+			if diff := cmp.Diff(before, snapshot(t, last.Root)); diff != "" {
+				t.Errorf("pre-remove files not restored (-before +after):\n%s", diff)
+			}
+			if !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+				t.Error("a failed remove changed the manifest")
+			}
+		})
+	}
+}
+
+// TestRemoveEditedThenDeleted: a file that existed before apply and that the user deleted since is not brought back
+// from the backup: remove reports it as absent and not byte-identical, and the install leaves the manifest.
+func TestRemoveEditedThenDeleted(t *testing.T) {
+	f := newFixture(t)
+	applyFixture(t, f)
+	if err := os.Remove(f.settings); err != nil {
+		t.Fatal(err)
+	}
+	var logged []event.Removed
+	res, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, Log: func(_ context.Context, r event.Removed) error {
+		logged = append(logged, r)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, f.settings+": absent; nothing to remove") || res.ByteIdentical || res.Removed != 1 {
+		t.Errorf("remove: %+v; want the absent message and byte-identical false", res)
+	}
+	if diff := cmp.Diff([]event.Removed{{Clients: []string{"claude-code"}, Scope: "user", ByteIdentical: false}}, logged); diff != "" {
+		t.Errorf("guard.removed (-want +got):\n%s", diff)
+	}
+	if _, err := os.Lstat(f.settings); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the deleted file came back: %v", err)
+	}
+	if m, err := loadManifest(f.manifestPath()); err != nil || len(m.Installs) != 0 {
+		t.Errorf("manifest after remove: %+v, %v; want no install", m, err)
+	}
+}
+
+// fakeOwner reports the owner uid for the entry named name and the real owner for every other one.
+func fakeOwner(name string, uid int) func(fs.FileInfo) (int, bool) {
+	return func(info fs.FileInfo) (int, bool) {
+		if info.Name() == name {
+			return uid, true
+		}
+		return fileOwner(info)
+	}
+}
+
+// TestRemoveOtherOwner: §11.3 with §11.1 step 7.1 (SEC-33). At system scope a managed directory, a state directory
+// or a manifest that belongs to another user refuses the remove; so does, at user scope, a directory that became a
+// link to another user's directory inside the configuration root. Nothing changes.
+func TestRemoveOtherOwner(t *testing.T) {
+	stranger := os.Geteuid() + 4242
+	for _, name := range []string{"managed-settings.d", "state", "applied.json"} {
+		t.Run("system/"+name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "fs")
+			ip := roundTripPlan(t, root, "claude-code", "system")
+			f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+				t.Fatal(err)
+			}
+			applied := snapshot(t, root)
+			opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }, owner: fakeOwner(name, stranger)}
+			if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not owned by root") {
+				t.Fatalf("err = %v, want the ownership refusal", err)
+			}
+			if diff := cmp.Diff(applied, snapshot(t, root)); diff != "" {
+				t.Errorf("a refused remove changed a file (-before +after):\n%s", diff)
+			}
+			opt.owner = nil
+			if res, err := Remove(t.Context(), opt); err != nil || !res.ByteIdentical {
+				t.Fatalf("remove with the real owners: %+v, %v", res, err)
+			}
+		})
+	}
+	t.Run("user/linked directory", func(t *testing.T) {
+		f := newFixture(t)
+		applied := applyFixture(t, f)
+		moved := filepath.Join(f.dir, "user", "shared")
+		if err := errors.Join(os.Rename(f.cfg, moved), os.Symlink(moved, f.cfg)); err != nil {
+			t.Fatal(err)
+		}
+		opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, owner: fakeOwner("shared", stranger)}
+		if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not owned by you") {
+			t.Fatalf("err = %v, want the ownership refusal", err)
+		}
+		if !bytes.Equal(readFile(t, filepath.Join(moved, "settings.json")), applied) {
+			t.Error("a refused remove changed the file")
+		}
+	})
+}
+
+// TestRemoveRechecksBeforeWrite: §11.1 steps 7.5 and 7.6 for remove. When the directory becomes a link out of the
+// configuration root, or the file changes, after the first check and before the file is replaced or deleted, remove
+// refuses: the outside file and the concurrent edit stay as they are, and no temporary file is left.
+func TestRemoveRechecksBeforeWrite(t *testing.T) {
+	for _, created := range []bool{false, true} {
+		for _, race := range []string{"directory", "content"} {
+			t.Run(map[bool]string{false: "restore", true: "delete"}[created]+"/"+race, func(t *testing.T) {
+				f := newFixture(t)
+				if created {
+					if err := os.Remove(f.settings); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := applyFixture(t, f)
+				dir := f.cfg
+				manifest := readFile(t, f.manifestPath())
+				opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, fault: func(step, path string) error {
+					if step != stepRename || path != f.settings {
+						return nil
+					}
+					if race == "content" {
+						want = append(bytes.Clone(want), '\n')
+						return os.WriteFile(f.settings, want, 0o600)
+					}
+					dir = filepath.Join(f.dir, "elsewhere")
+					return errors.Join(os.Rename(f.cfg, dir), os.Symlink(dir, f.cfg))
+				}}
+				if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !errors.Is(err, ErrRemoveRolledBack) {
+					t.Fatalf("err = %v, want ErrRefused and ErrRemoveRolledBack", err)
+				}
+				if got := readFile(t, filepath.Join(dir, "settings.json")); !bytes.Equal(got, want) {
+					t.Errorf("the file was written after it changed or moved:\n%s", got)
+				}
+				if diff := cmp.Diff([]string{"/settings.json"}, entries(t, dir)); diff != "" {
+					t.Errorf("configuration directory (-want +got):\n%s", diff)
+				}
+				if !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+					t.Error("a refused remove changed the manifest")
+				}
+			})
+		}
+	}
+}
+
+// TestRemoveDeleteFaultKeepsFile: a step that fails before a created file is deleted leaves the file in place.
+func TestRemoveDeleteFaultKeepsFile(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Remove(f.settings); err != nil {
+		t.Fatal(err)
+	}
+	applied := applyFixture(t, f)
+	_, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, fault: func(step, path string) error {
+		if step == stepRename && path == f.settings {
+			return errors.New("injected: the file cannot be deleted")
+		}
+		return nil
+	}})
+	if !errors.Is(err, ErrRemoveRolledBack) {
+		t.Fatalf("err = %v, want ErrRemoveRolledBack", err)
+	}
+	if got, err := os.ReadFile(f.settings); err != nil || !bytes.Equal(got, applied) {
+		t.Errorf("the created file is gone or changed after a failed remove: %v", err)
+	}
+}
+
+// TestRemoveMirrorFailureRestores: when the copy of the manifest cannot be written, the files and the manifest are
+// as before the remove, so that the manifest still describes what is installed; a second remove then succeeds.
+func TestRemoveMirrorFailureRestores(t *testing.T) {
+	f := newFixture(t)
+	original := readFile(t, f.settings)
+	applied := applyFixture(t, f)
+	manifest := readFile(t, f.manifestPath())
+	opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: f.roots, Mirror: filepath.Join(f.dir, "absent", "applied.json")}
+	if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRemoveRolledBack) {
+		t.Fatalf("err = %v, want ErrRemoveRolledBack", err)
+	}
+	if !bytes.Equal(readFile(t, f.settings), applied) {
+		t.Error("the settings were not restored")
+	}
+	if !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+		t.Error("the manifest no longer describes the installed files")
+	}
+	opt.Mirror = filepath.Join(f.dir, "applied.json")
+	if res, err := Remove(t.Context(), opt); err != nil || !res.ByteIdentical || !bytes.Equal(readFile(t, opt.Mirror), res.Manifest) {
+		t.Fatalf("remove: %+v, %v; want the manifest copied to the mirror", res, err)
+	}
+	if !bytes.Equal(readFile(t, f.settings), original) {
+		t.Error("the settings were not restored to the original")
+	}
+}
+
+// TestStripOwnedKeepsComments: §11.3 step 3. Removing a Guard-owned member from an edited file keeps every comment
+// the user wrote around it, and a container Guard created stays when it holds a comment.
+func TestStripOwnedKeepsComments(t *testing.T) {
+	member := func(ptr, value string) Owned {
+		return Owned{Pointer: ptr, Kind: "member", Prior: "absent", ValueSHA256: "sha256:" + sha256Hex([]byte(value))}
+	}
+	for _, tc := range []struct{ name, in, want string }{
+		{"no comment", "{\n  \"a\": 1,\n  \"g\": true\n}\n", "{\n  \"a\": 1\n}\n"},
+		{"line before, last", "{\n  \"a\": 1,\n  // mine, kept\n  \"g\": true\n}\n", "{\n  \"a\": 1\n  // mine, kept\n}\n"},
+		{"line before, middle", "{\n  \"a\": 1,\n  // mine\n  \"g\": true,\n  \"b\": 2\n}\n", "{\n  \"a\": 1,\n  // mine\n  \"b\": 2\n}\n"},
+		{"line after, first", "{\n  \"g\": true, // mine\n  \"b\": 2\n}\n", "{\n // mine\n  \"b\": 2\n}\n"},
+		{"block before, one line", `{"a": 1, /* mine, kept */ "g": true}`, `{"a": 1 /* mine, kept */}`},
+		{"only member", "{\r\n  // mine\r\n  \"g\": true\r\n}\r\n", "{\r\n  // mine\r\n}\r\n"},
+		{"trailing comma", "{\n  // mine\n  \"g\": true,\n}\n", "{\n  // mine\n}\n"},
+		{"container", "{\n  \"c\": {\n    // mine\n    \"g\": true\n  }\n}\n", "{\n  \"c\": {\n    // mine\n  }\n}\n"},
+		{"container without a comment", `{"a": 1, "c": {"g": true}}`, `{"a": 1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := File{Path: "settings.json", Strategy: "merge_json", Owned: []Owned{member("/c", `{"other":1}`), member("/c/g", "true"), member("/g", "true")}}
+			got, err := stripOwned(t.Context(), f, []byte(tc.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, string(got)); diff != "" {
+				t.Errorf("-want +got:\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestRemoveSystemManagedDirectory: §11.1 step 7.1 at system scope. With the client's managed directory of B.2 as
+// the root, apply then remove is byte-identical for every client; the managed directory of another client is not a
+// root for it, so the remove is refused although every directory passes the ownership check.
+func TestRemoveSystemManagedDirectory(t *testing.T) {
+	for client, other := range map[string]string{"claude-code": "cursor", "cursor": "codex", "codex": "claude-code"} {
+		for _, dir := range []string{corpusCases(t, client)[0], "absent"} {
+			t.Run(client+"/"+filepath.Base(dir), func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "fs")
+				managed := func(client string) func(Install) []string {
+					return func(Install) []string {
+						var roots []string
+						for _, r := range SystemRoots(client, "linux") {
+							roots = append(roots, filepath.Join(root, filepath.FromSlash(r)))
+						}
+						return roots
+					}
+				}
+				ip := roundTripPlan(t, root, client, "system")
+				if err := os.MkdirAll(managed(other)(Install{})[0], 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if dir != "absent" {
+					placeCase(t, ip, dir, false)
+				}
+				before := snapshot(t, root)
+				f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+				if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+					t.Fatal(err)
+				}
+				applied := snapshot(t, root)
+				opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: managed(other)}
+				if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "outside the configuration root") {
+					t.Fatalf("root of %s: err = %v, want the root refusal", other, err)
+				}
+				if diff := cmp.Diff(applied, snapshot(t, root)); diff != "" {
+					t.Fatalf("a refused remove changed a file (-before +after):\n%s", diff)
+				}
+				opt.Roots = managed(client)
+				if res, err := Remove(t.Context(), opt); err != nil || !res.ByteIdentical {
+					t.Fatalf("remove: %+v, %v", res, err)
+				}
+				if diff := cmp.Diff(before, snapshot(t, root)); diff != "" {
+					t.Errorf("apply then remove is not byte-identical (-before +after):\n%s", diff)
+				}
+			})
 		}
 	}
 }

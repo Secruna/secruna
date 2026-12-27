@@ -11,6 +11,7 @@ import (
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // maxLayerClassify is the number of classify entries that one layer may hold, all its documents
@@ -83,9 +84,13 @@ func (c *Compiled) ClassifyTable() (*classify.Table, error) {
 	return table, nil
 }
 
-// effectiveTable is ClassifyTable for the embedded tests, which evaluate an effective policy
-// without compiling it: the entries are those that Compile keeps.
-func effectiveTable(e *Effective) (*classify.Table, error) {
+// ClassifyTable is Compiled.ClassifyTable for the embedded tests, which evaluate an effective
+// policy without compiling it: the entries are those that Compile keeps.
+func (e *Effective) ClassifyTable() (*classify.Table, error) {
+	if e == nil {
+		return nil, errClassify
+	}
+
 	list := make([]compiledClassify, 0, len(e.Classify))
 	for _, x := range e.Classify {
 		list = append(list, compiledClassify(x))
@@ -97,6 +102,68 @@ func effectiveTable(e *Effective) (*classify.Table, error) {
 	}
 
 	return (&Compiled{Classify: list, AllowClassifyDowngrade: e.AllowClassifyDowngrade}).ClassifyTable()
+}
+
+// ClassifyAction classifies the POSIX shell command of a with table and extra, the classification
+// table and the resolved classify_scope of the policy that decides, and returns the subject to
+// evaluate: it sets the shell member and the paths of a, and takes the argument words from the
+// same unwrapping. When the words do not line up with the segments the subject has none, and
+// neither args_match nor args_match_none holds. An action without a complete POSIX command stays
+// as it is. The hook, guard explain and guard replay all classify here.
+func ClassifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra ClassifyScope) Subject {
+	s := Subject{Action: a}
+	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
+		return s
+	}
+	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
+		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
+		Normalise: func(word, cwd string) (string, bool, bool) {
+			paths.Cwd = cwd
+			p, info := action.NormalisePath(word, paths)
+			return p, info.Exists, !info.Unresolved
+		},
+	}), table)
+	sh := a.Shell
+	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
+	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
+	for _, seg := range c.Segments {
+		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd, Rule: seg.Rule, Wrappers: seg.Wrappers, Depth: &seg.Depth}
+		for _, ref := range seg.Paths {
+			if ref.Path == "" {
+				a.PathsUnresolved = true
+				continue
+			}
+			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &ref.Exists})
+		}
+		a.Paths = append(a.Paths, out.Paths...)
+		sh.Segments = append(sh.Segments, out)
+	}
+	effective, err := classify.Unwrap(sh.Command)
+	if err != nil {
+		return s
+	}
+	var flat []classify.Effective
+	var walk func([]classify.Effective)
+	walk = func(es []classify.Effective) {
+		for _, e := range es {
+			flat = append(flat, e)
+			walk(e.Inner)
+		}
+	}
+	walk(effective)
+	if len(flat) != len(c.Segments) {
+		return s
+	}
+	for i, e := range flat {
+		if e.Program != c.Segments[i].Program {
+			return s
+		}
+	}
+	for _, e := range flat {
+		s.Args = append(s.Args, e.Args)
+		s.Written = append(s.Written, e.Word)
+	}
+	return s
 }
 
 // Resolve returns s with every directory in the form resolve gives it. A read_roots or writable

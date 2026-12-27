@@ -120,7 +120,7 @@ func RuleTexts() map[string]RuleText {
 			"Asking the system keychain for the entry in which Guard keeps the device key.",
 		},
 		"builtin/guard-unresolved-operand": {
-			"Unresolved command target",
+			"Command target not worked out",
 			"A command whose target Guard could not resolve, for example because it is computed while the command runs. Guard blocks it because the target might be its own files.",
 		},
 		"builtin/policy-stale": {

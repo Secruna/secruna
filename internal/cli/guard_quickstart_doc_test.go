@@ -30,11 +30,18 @@ import (
 // person at a terminal who types the code back (typist). In the test binary under its own
 // name it does nothing. Arguments after "--" are passed on to guard apply.
 func TestGuardQuickstartApplyChild(t *testing.T) {
-	if self, err := os.Executable(); err != nil || filepath.Base(self) != "secruna" {
+	self, err := os.Executable()
+	if err != nil || filepath.Base(self) != "secruna" {
 		return
 	}
 	args := append([]string{"guard", "apply"}, flag.Args()...)
-	code := cli.Run(cli.WithCaller(t.Context(), typist(&codeTerm{}), false), args, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
+	ctx := cli.WithCaller(t.Context(), typist(&codeTerm{}), false)
+	// guard apply registers and verifies the built binary that its caller names beside this copy, as an installed
+	// binary registers itself: this test binary cannot answer the round trip that guard apply records.
+	if built, err := os.ReadFile(filepath.Join(filepath.Dir(self), "registered-binary")); err == nil {
+		ctx = cli.WithExecutable(ctx, string(built))
+	}
+	code := cli.Run(ctx, args, os.Stdout, os.Stderr, cli.Build{Version: "0.1.0"})
 	os.Exit(code)
 }
 
@@ -46,6 +53,9 @@ func TestGuardQuickstartApplyChild(t *testing.T) {
 func TestGuardQuickstartSteps(t *testing.T) {
 	bin := buildBinary(t)
 	applyBin := copyTestBinary(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(applyBin), "registered-binary"), []byte(bin), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +111,10 @@ func TestGuardQuickstartSteps(t *testing.T) {
 			exit, out = run(bin, payload, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", filepath.Join(user, ".secruna"))
 		case slices.Equal(s.args, []string{"guard", "apply"}):
 			exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
+			for retry := 0; retry < 2 && exit == 0 && slowApply(user); retry++ {
+				t.Logf("quickstart.md:%d: a round trip exceeded the budget; guard apply again", s.line)
+				exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
+			}
 		default:
 			exit, out = run(bin, "", s.args...)
 		}
@@ -309,3 +323,43 @@ func copyTestBinary(t *testing.T) string {
 	}
 	return bin
 }
+
+// slowApply reports whether the manifest under home records a verification that failed only because a round trip took
+// longer than the doctor's budget. One hook start can exceed it on a loaded CI host although nothing is wrong (owner
+// decision 2026-12-07, as in the doctor's own timed tests); the quick start's remedy for it is to run guard apply again.
+func slowApply(home string) bool {
+	data, err := os.ReadFile(filepath.Join(home, ".secruna", "state", "applied.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Installs []struct {
+			Verification struct {
+				Status string   `json:"status"`
+				Notes  []string `json:"notes"`
+			} `json:"verification"`
+		} `json:"installs"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return false
+	}
+	slow := false
+	for _, in := range m.Installs {
+		v := in.Verification
+		if v.Status == "ok" {
+			continue
+		}
+		if v.Status != "round_trip_failed" || len(v.Notes) == 0 {
+			return false
+		}
+		for _, n := range v.Notes {
+			if !slowNote.MatchString(n) {
+				return false
+			}
+		}
+		slow = true
+	}
+	return slow
+}
+
+var slowNote = regexp.MustCompile(`^round_trip: \w+: \d+ ms, more than \d+ ms;`)

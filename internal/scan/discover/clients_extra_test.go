@@ -51,6 +51,16 @@ func extraAppConfig(goos string) string {
 	return map[string]string{"darwin": "Library/Application Support", "linux": ".config", "windows": "AppData/Roaming"}[goos]
 }
 
+// geminiSystemSettings is the absolute path of the Gemini CLI settings that
+// an administrator deploys on goos.
+func geminiSystemSettings(goos string) string {
+	return map[string]string{
+		"darwin":  "/Library/Application Support/GeminiCli/settings.json",
+		"linux":   "/etc/gemini-cli/settings.json",
+		"windows": "C:/ProgramData/gemini-cli/settings.json",
+	}[goos]
+}
+
 // extraDecoys are files next to the client files that discovery must never
 // open, stat or list: credentials, state and unlisted configuration.
 func extraDecoys(goos string) []string {
@@ -75,6 +85,7 @@ func extraHome(goos string) memUserFS {
 	} {
 		m[home+"/"+p] = &fstest.MapFile{Data: []byte(extraMCP)}
 	}
+	m[memUserFS{}.key(geminiSystemSettings(goos))] = &fstest.MapFile{Data: []byte(extraMCP)}
 	for _, p := range extraDecoys(goos) {
 		m[home+"/"+p] = &fstest.MapFile{Data: []byte(extraMCP)}
 	}
@@ -122,7 +133,9 @@ func walkExtraUser(t *testing.T, goos string) (UserResult, *countingFS) {
 // TestExtraClientUserPathsPerOS: the user-scope files of Gemini CLI,
 // Windsurf, Amazon Q Developer and Claude Desktop are found at the paths of
 // each operating system with their client and scope; Claude Desktop has no
-// Linux path; OpenClaw is listed, not read, and reported as a gap.
+// Linux path. The Gemini CLI system settings have scope managed. OpenClaw and
+// the agent files of Amazon Q Developer are listed, not read, and reported as
+// gaps.
 func TestExtraClientUserPathsPerOS(t *testing.T) {
 	t.Parallel()
 	for _, goos := range []string{"darwin", "linux", "windows"} {
@@ -133,13 +146,17 @@ func TestExtraClientUserPathsPerOS(t *testing.T) {
 			want := []otherFound{
 				u("gemini", "~/.gemini/settings.json"),
 				u("windsurf", "~/.codeium/windsurf/mcp_config.json"),
+				{geminiSystemSettings(goos), "gemini", FindingManaged, "json", false},
 				u("generic", "~/.aws/amazonq/mcp.json"),
 			}
 			if goos != "linux" {
 				want = slices.Insert(want, 0, u("claude-desktop", "~/"+extraAppConfig(goos)+"/Claude/claude_desktop_config.json"))
 			}
 			eq(t, "files", summariseOther(res.Files), want)
-			eq(t, "not assessed", res.NotAssessedRecords, []NotAssessedRecord{{Reason: ReasonUnsupportedInMode, Detail: "OpenClaw MCP configuration"}})
+			eq(t, "not assessed", res.NotAssessedRecords, []NotAssessedRecord{
+				{Reason: ReasonUnsupportedInMode, Detail: "Amazon Q Developer agent files"},
+				{Reason: ReasonUnsupportedInMode, Detail: "OpenClaw MCP configuration"},
+			})
 			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
 			eq(t, "complete", res.Complete, true)
 		})
@@ -158,6 +175,7 @@ func TestExtraClientUserExactPaths(t *testing.T) {
 			home := strings.ReplaceAll(fixtureHome(goos), `\`, "/")
 			allowed := []string{
 				home + "/.gemini/settings.json", home + "/.codeium/windsurf/mcp_config.json", home + "/.aws/amazonq/mcp.json",
+				geminiSystemSettings(goos),
 			}
 			if goos != "linux" {
 				allowed = append(allowed, home+"/"+extraAppConfig(goos)+"/Claude/claude_desktop_config.json")
@@ -213,8 +231,8 @@ func TestExtraClientRepoExactPaths(t *testing.T) {
 func TestExtraClientRowsModelMCP(t *testing.T) {
 	t.Parallel()
 	rows := extraRowsOfTable()
-	if len(rows) != 7 {
-		t.Fatalf("more-clients rows = %d, want 7", len(rows))
+	if len(rows) != 10 {
+		t.Fatalf("more-clients rows = %d, want 10", len(rows))
 	}
 	for _, r := range rows {
 		if r.NotRead != "" {

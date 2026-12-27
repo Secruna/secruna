@@ -10,7 +10,8 @@ import "fmt"
 const ProgramNone = "<none>"
 
 // Limits of guard-classification §6.9 that Parse enforces. Exceeding one
-// returns a *LimitError and no segment.
+// returns a *LimitError and no segment. MaxWords is not among them: it bounds
+// the matching of words, so Unwrap and the classifiers enforce it.
 const (
 	MaxInputBytes = 65536 // §6.1 (1)
 	MaxDepth      = 3     // nesting of substitutions and subshells
@@ -39,8 +40,11 @@ type Parsed struct {
 //
 // Not represented: the let and time keywords are no segment (the walk visits
 // their operands, so a substitution in a let expression and the timed command
-// are segments), an append assignment NAME+=value has no append flag, and
-// $'…' text is not decoded.
+// are segments), an append assignment NAME+=value has no append flag, and an
+// array value NAME=(…) is kept as source text. $'…' text is decoded except in
+// the program word and where it holds an escape that shells or locales read
+// differently (\c, NUL, a byte or character above 0x7f); it then keeps its
+// source text.
 type Segment struct {
 	// Program is the first word after quote removal; ProgramNone when the
 	// segment has no command word. A word with an expansion keeps the source
@@ -62,9 +66,10 @@ type Segment struct {
 	Depth int
 }
 
-// Assign is one environment assignment NAME=value.
+// Assign is one assignment NAME=value or NAME[index]=value.
 type Assign struct {
 	Name  string
+	Index string // source text of the array index; empty without one
 	Value string
 }
 
@@ -79,10 +84,12 @@ type Redir struct {
 	Body string
 }
 
-// LimitError reports that the input exceeded one of the §6.9 limits. It
-// never contains the input.
+// LimitError reports that the input exceeded a limit. It never contains the
+// input.
 type LimitError struct {
-	Limit string // one of LimitInputBytes, LimitDepth, LimitSegments
+	// Limit is LimitInputBytes, LimitDepth, LimitSegments or LimitNesting from
+	// Parse; Unwrap adds LimitWords and LimitWrappers.
+	Limit string
 	Max   int
 }
 

@@ -3,7 +3,10 @@
 
 package parse
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // The frontmatter parser of scan-engine §3.1: agent,
 // skill, command, rule and instruction files (*.md, *.mdc). Front matter is
@@ -53,6 +56,13 @@ func frontMatterWithin(ctx context.Context, in Input, withTimeout withTimeoutFun
 		y := in
 		y.Data, y.Syntax = []byte(front), SyntaxYAML
 		doc.Front, diags = YAML(ctx, y)
+		if strings.ContainsAny(front, yamlOnlyBreaks) {
+			// The pre-scan counts the lines of the file; only positions of
+			// the yaml library need the correction.
+			if _, scanned := Prescan(ctx, y); scanned {
+				newYAMLLines(front).correct(doc.Front, diags)
+			}
+		}
 		bodyOff, bodyLine = off, line
 	case opened:
 		where := at
@@ -86,4 +96,69 @@ func splitFrontMatter(s string) (front string, bodyOff, bodyLine int, opened, cl
 		off = next
 	}
 	return "", 0, 1, true, false
+}
+
+// yamlOnlyBreaks are NEL, LS and PS: the yaml library ends a line at them, the
+// line numbers of a file do not count them.
+const yamlOnlyBreaks = "\u0085\u2028\u2029"
+
+// yamlLines maps the lines of the yaml library to the file: element i is the
+// file line that holds the start of yaml line i+1, and the number of code
+// points before that start on the file line.
+type yamlLines []YAMLPos
+
+// newYAMLLines builds the map for the text given to the yaml parser.
+func newYAMLLines(front string) yamlLines {
+	at := YAMLPos{Line: 1}
+	starts := yamlLines{at}
+	for i, r := range front {
+		at.Column++
+		switch {
+		case r == '\r' && strings.HasPrefix(front[i+1:], "\n"):
+			continue // the LF of the pair ends the line
+		case r == '\r' || r == '\n':
+			at = YAMLPos{Line: at.Line + 1}
+		case !strings.ContainsRune(yamlOnlyBreaks, r):
+			continue
+		}
+		starts = append(starts, at)
+	}
+	return starts
+}
+
+// file converts one position; a zero line or column means unknown and stays.
+func (l yamlLines) file(p YAMLPos) YAMLPos {
+	if p.Line < 1 || p.Line > len(l) {
+		return p
+	}
+	start := l[p.Line-1]
+	if p.Column > 0 {
+		p.Column += start.Column
+	}
+	p.Line = start.Line
+	return p
+}
+
+// correct converts the positions of a tree and its diagnostics in place.
+func (l yamlLines) correct(doc *YAMLDoc, diags []Diagnostic) {
+	for i := range diags {
+		p := l.file(YAMLPos{Line: diags[i].Line, Column: diags[i].Column})
+		diags[i].Line, diags[i].Column = p.Line, p.Column
+	}
+	if doc != nil && doc.Root != nil {
+		l.correctValue(doc.Root)
+	}
+}
+
+// correctValue visits every value once: the yaml parser copies the values
+// that an alias or a merge key repeats.
+func (l yamlLines) correctValue(v *YAMLValue) {
+	v.Pos = l.file(v.Pos)
+	for i := range v.Members {
+		v.Members[i].KeyPos = l.file(v.Members[i].KeyPos)
+		l.correctValue(v.Members[i].Value)
+	}
+	for _, e := range v.Elems {
+		l.correctValue(e)
+	}
 }

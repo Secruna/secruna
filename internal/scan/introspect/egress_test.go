@@ -141,9 +141,11 @@ func (e *egressRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
 // arm replaces, until the test ends, the two ways around the configured transport that the
 // standard library offers: http.DefaultTransport, which http.Get and a client without a
 // transport use, and net.DefaultResolver, which every dial of a host name asks. Both record
-// and refuse. A test that arms them does not run in parallel with others.
+// and refuse. A test that arms them does not run in parallel with others: arm panics in a
+// parallel test.
 func (e *egressRecorder) arm(t *testing.T) {
 	t.Helper()
+	t.Setenv("SECRUNA_TEST_TRIPWIRES", "1") // nothing reads it: Setenv panics in a parallel test
 
 	transport, resolver := http.DefaultTransport, net.DefaultResolver
 	t.Cleanup(func() { http.DefaultTransport, net.DefaultResolver = transport, resolver })
@@ -547,6 +549,23 @@ func TestAllowExecOpensNoConnectionFromScan(t *testing.T) {
 				tc.network, strings.Join(runs, "; "))
 		})
 	}
+}
+
+// TestTripwiresRefuseAParallelTest: arm replaces process-wide values, so a parallel test that
+// calls it panics before anything is replaced.
+func TestTripwiresRefuseAParallelTest(t *testing.T) {
+	t.Parallel()
+
+	transport, resolver := http.DefaultTransport, net.DefaultResolver
+	defer func() {
+		if recover() == nil {
+			t.Error("the tripwires were set in a parallel test")
+		}
+		if http.DefaultTransport != transport || net.DefaultResolver != resolver {
+			t.Error("the tripwires replaced a process-wide value before the refusal")
+		}
+	}()
+	(&egressRecorder{}).arm(t)
 }
 
 // TestIntrospectionEgressCheckCanFail is the negative control of the two egress runs: a build

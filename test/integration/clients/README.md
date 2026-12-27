@@ -44,7 +44,7 @@ Each row has one of three results:
 | Result | Meaning |
 |---|---|
 | `pass` | every piece of evidence the criterion names is present and matches |
-| `FAIL` | some evidence contradicts the scenario, a record or event is missing, or `guard log --json` failed |
+| `FAIL` | some evidence contradicts the scenario, a record or event is missing, or `guard log --json` failed or printed a line that is not a JSON object |
 | `not assessed` | the named evidence is absent: no observed client outcome, or a missing-binary row without a real client |
 
 The default run (`make check`) fails on `FAIL` only and lists the `not assessed` rows in the summary. The run
@@ -67,6 +67,18 @@ the call's id from `preToolUse`. Specific-event-only runs without that id cannot
 event-correlation check. Actual event delivery, MCP loading and missing-binary refusal still
 need a real run; a matching registration alone is not evidence that Cursor enforced it.
 
+Print mode refuses a call that needs approval even when no hook objects, so a refusal alone does not show that the
+hook, or the fail-closed option of a missing hook, worked. Each real run therefore pre-approves its own call in the
+client: `--allowedTools` for Claude Code, `.cursor/cli.json` for Cursor. The outbound POST and the credential read
+are not pre-approved, because a failing Guard would let them run. No run uses `--force` or `bypassPermissions`. That
+the clients honour these rules, and that a hook overrides them, also needs a real run.
+
+Every summary row starts as `FAIL` with the detail `not started`. A client that is not on `PATH` is named in its
+rows, and a run that stops early keeps the rows it did not reach.
+
+The suite's test binary is also the hook harness. `TestMain` sets `GORACE=atexit_sleep_ms=0` for these processes
+unless the caller sets that option: a race build otherwise sleeps one second at each exit.
+
 Run with recorded payloads: `tools/go test -race -count=1 ./test/integration/clients/`.
 
 Run the real clients (needs `claude` and `cursor-agent` on `PATH`, signed in, and network access; it fails, never
@@ -86,15 +98,32 @@ that does not fail in the clean run. A scenario a break does not touch must repo
 one run that fails closed under load (exit 2, no event) is not taken for an effect of the break. Two further subtests
 check that comparison with a hook that fails closed once and one that always does.
 
+## Not covered here
+
+- Codex as a real client: every Codex row is `client(modelled)`, and its missing-binary row is `not assessed`, so the
+  acceptance run fails on that row until a real Codex driver exists.
+- The Cursor IDE, and Claude Code outside print mode. A native prompt that a person answers is therefore never
+  observed; the suite only shows that a scripted run gets the out-of-band grant.
+- An imported Claude Code registration in Cursor: the suite registers the native Cursor hooks only.
+- Grant approval and consumption: `internal/guard/hook`, `internal/guard/grants` and `internal/cli`.
+- The other PRD §11.4 criteria: `test/acceptance/guard`, `test/integration/selfprotect` and `internal/guard/apply`.
+- Windows, and client versions other than those of the installed bundle.
+
 ## Offline regression tests and workflow inputs
+
+`regression_test.go` checks the summary of a run without clients, the Claude Code registration and arguments, the
+pre-approved calls of both clients, and a secret file the hook may not reach: its path is unresolved, so a file
+tool's read is Ask, or Blocked in an unattended session, a shell read is Blocked, and neither is auto.
 
 `evidence_test.go` includes a local stand-in client that completes a denied call, and checks
 that the real driver rejects it. It also checks missing observations, malformed or oversized
 client output, and that the acceptance run fails on `not assessed`. `harness_test.go` checks that a failing or
-empty `guard log --json` is `FAIL` even when a matching event file is present, and runs one interactive (forced)
+empty `guard log --json` is `FAIL` even when a matching event file is present, that one malformed line of its
+output is `FAIL` even beside a matching event, and runs one interactive (forced)
 and one unattended scenario per client over recorded payloads, checking the session of each decision event. A second stand-in client runs the missing-binary
 registration through the real driver and either refuses the call or runs it. That row fails
-on Claude Code and Cursor when the call ran, and on Codex when it was refused.
+on Claude Code and Cursor when the call ran, and on Codex when it was refused. A third never attempts the call and
+claims a denial: no row passes, because a refusal by the model is not a refusal by Guard.
 `install_test.go` runs the workflow installation step against a local download double,
 including a corrupt archive and absent or invalid digest pins. These tests use no client API.
 

@@ -61,6 +61,74 @@ func TestValidateUnknownMatcher(t *testing.T) {
 	equal(t, "stages", r.Stages, []string{StageSchema})
 }
 
+// TestValidateUnknownLayer covers Parse errors that do not carry diagnostics.
+func TestValidateUnknownLayer(t *testing.T) {
+	t.Parallel()
+
+	for _, layer := range []Layer{"", "unknown"} {
+		t.Run(string(layer), func(t *testing.T) {
+			t.Parallel()
+			in := orgInput("")
+			in.Layer = layer
+			r := Validate([]Input{in}, CheckOptions{})
+			equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
+			equal(t, "stages", r.Stages, []string{StageSchema})
+			equal(t, "diagnostics", r.Diagnostics, []Diagnostic{{
+				File: "org.yaml", Line: 1, Column: 1, Code: CodeParse,
+				Message: "cannot parse: unknown policy layer",
+			}})
+		})
+	}
+}
+
+// TestValidateRepository checks supplied documents even before repository trust is granted.
+func TestValidateRepository(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body string
+		want       counts
+		codes      []string
+	}{
+		{
+			"semantic", "rules:\n  - { id: a, when: { kind: shell, program: '{' }, then: ask, reason: r }\n",
+			counts{SchemaOK: true, Errors: 1, ExitCode: 1},
+			[]string{CodeGlob},
+		},
+		{
+			"lint", "rules:\n  - { id: a, when: { kind: shell, program: git, native_tool: Bash }, then: ask, reason: r }\n",
+			counts{SchemaOK: true, Warnings: 1, Valid: true},
+			[]string{CodeNativeTool},
+		},
+		{
+			"test fails", "tests:\n  - { action: { shell: 'git status' }, expect: blocked }\n",
+			counts{SchemaOK: true, TestsFailed: 1, ExitCode: 1},
+			[]string{CodeTest},
+		},
+		{
+			"test passes", "tests:\n  - { action: { shell: 'git status' }, expect: auto }\n",
+			counts{SchemaOK: true, TestsPassed: 1, Valid: true},
+			[]string{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := Input{Data: []byte(head + tc.body), File: "repo.yaml", Layer: LayerRepo}
+			opt := CheckOptions{Builtin: doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))}
+			r := Validate([]Input{in}, opt)
+			equal(t, "counts", countsOf(r), tc.want)
+			equal(t, "codes", codesOf(r), tc.codes)
+			opt.Merge.RepoTrusted = true
+			equal(t, "trust does not change validation", Validate([]Input{in}, opt), r)
+
+			d := doc(t, "repo.yaml", LayerRepo, string(in.Data))
+			e := Merge([]Source{{Doc: d}}, MergeOptions{})
+			equal(t, "runtime still skips untrusted repository", e.RepoSkipped, true)
+			equal(t, "runtime layers", len(e.Layers), 0)
+		})
+	}
+}
+
 // TestValidateNativeTools covers the second condition of POL-W013 (A.9): a literal
 // native tool name unknown for the stated client. Globs and dynamic MCP names are
 // not enumerated; absence of client retains POL-W012 instead.
@@ -107,6 +175,44 @@ func TestValidateNativeTools(t *testing.T) {
 	}
 }
 
+// TestValidateKindNamesEveryKey: POL-W013 gives one message for each kind that can never match,
+// and the message names every key that excludes the kind, not only the first.
+func TestValidateKindNamesEveryKey(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, when string
+		want       []string
+	}{
+		{"one key", "kind: [net_fetch, shell], program: git", []string{
+			"a never matches kind net_fetch: program applies to shell only",
+		}},
+		{"two keys", "kind: [net_fetch, shell], program: git, path_any_in: workspace", []string{
+			"a never matches kind net_fetch: program applies to shell only; path_any_in applies to shell, file_read, file_write only",
+		}},
+		{"each kind names its own keys", "kind: [file_read, net_fetch, shell], program: git, path_any_in: workspace", []string{
+			"a never matches kind file_read: program applies to shell only",
+			"a never matches kind net_fetch: program applies to shell only; path_any_in applies to shell, file_read, file_write only",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := Validate([]Input{orgInput("rules:\n  - { id: a, when: { " + tc.when + " }, then: ask, reason: r }\n")}, CheckOptions{})
+			equal(t, "counts", countsOf(r), counts{SchemaOK: true, Warnings: len(tc.want), Valid: true})
+			positioned(t, r.Diagnostics)
+
+			got := []string{}
+			for _, d := range r.Diagnostics {
+				equal(t, "code", d.Code, CodeKindNever)
+				got = append(got, d.Message)
+			}
+
+			equal(t, "messages", got, tc.want)
+		})
+	}
+}
+
 // TestValidateConflict: acceptance criterion 4. Two rules of one layer with the same when and
 // different decisions give POL-W016 naming both ids, a warning that does not fail.
 func TestValidateConflict(t *testing.T) {
@@ -128,7 +234,8 @@ func TestValidateConflict(t *testing.T) {
 
 // TestValidateUnattendedObserve: acceptance criterion 5 (guard-runtime §9.1). An unattended
 // section with a rule whose effective mode is observe is warned about, even when another
-// unattended rule enforces; mode enforce on the document or on every unattended rule is not.
+// unattended rule enforces. §9.1 names mode: enforce on the unattended rules as the remedy,
+// so an observe document is not warned about only when every unattended rule enforces.
 func TestValidateUnattendedObserve(t *testing.T) {
 	t.Parallel()
 
@@ -271,6 +378,14 @@ func TestValidateBase(t *testing.T) {
 	}, CheckOptions{Builtin: builtinOptions(t).Builtin})
 
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
+
+	// A lower layer blocks an action that the higher layer's test expects to allow.
+	r = Validate([]Input{
+		orgInput("tests:\n  - { action: { shell: 'git status' }, expect: auto }\n"),
+		{Data: []byte(head + "rules:\n  - { id: git, when: { kind: shell, program: git }, then: blocked, reason: r }\n" +
+			"tests:\n  - { action: { shell: 'git status' }, expect: blocked }\n"), File: "user.yaml", Layer: LayerUser},
+	}, CheckOptions{Builtin: doc(t, builtinFile, LayerBuiltin, string(readFile(t, builtinFile)))})
+	equal(t, "higher layer isolation", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 }
 
 // TestValidateDeterministic: the result does not depend on the order of the inputs.
@@ -363,6 +478,12 @@ func TestLintHigherLayerShadows(t *testing.T) {
 		},
 		{
 			"relaxing rule", "rules:\n  - { id: mine, relaxes: git, when: { kind: shell, program: git }, then: ask, reason: r }\n",
+			[]string{},
+		},
+		{
+			"relaxed rule cannot shadow another rule", "rules:\n" +
+				"  - { id: relax, relaxes: git, when: { kind: shell, program: git }, then: auto, reason: r }\n" +
+				"  - { id: mine, when: { kind: shell, program: git, branch: [main] }, then: ask, reason: r }\n",
 			[]string{},
 		},
 	} {

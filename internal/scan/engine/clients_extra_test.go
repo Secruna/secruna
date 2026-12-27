@@ -223,3 +223,44 @@ func TestClientsExtraGolden(t *testing.T) {
 		t.Errorf("user files opened (-want +got):\n%s", diff)
 	}
 }
+
+// TestGeminiSystemSettingsModel: the Gemini CLI settings an administrator
+// deploys give MCP servers with scope managed, and a literal token in them
+// yields SCN-501.
+func TestGeminiSystemSettingsModel(t *testing.T) {
+	const home, path = "Volumes/Data/alice", "Library/Application Support/GeminiCli/settings.json"
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := enginetest.DriveFS{FS: fstest.MapFS{
+		home: {Mode: fs.ModeDir | 0o755},
+		path: {Data: extraFixture(t, "gemini-project-settings.json")},
+	}}
+	res, err := engine.Scan(t.Context(), engine.Options{
+		Scope: "user", Rules: set, Home: "/" + home,
+		User: &engine.UserEnv{
+			Env: paths.Env{OS: "darwin", Home: "/" + home, LookupEnv: func(string) (string, bool) { return "", false }, Exists: fsys.IsDir},
+			FS:  fsys,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range res.Nodes {
+		if n.Kind == "mcp_server" {
+			got = append(got, strings.Join([]string{n.Client, string(n.Scope), n.File, field(n, "name")}, " "))
+		}
+	}
+	for _, f := range res.Findings {
+		if f.RuleID == "SCN-501" {
+			got = append(got, strings.Join([]string{f.RuleID, f.Client, f.Scope, f.Location.Path}, " "))
+		}
+	}
+	want := []string{"gemini managed /" + path + " issues", "SCN-501 gemini-cli managed /" + path}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("managed Gemini CLI servers and findings (-want +got):\n%s", diff)
+	}
+}
