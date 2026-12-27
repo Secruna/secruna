@@ -173,6 +173,9 @@ func TestConcurrentPauseHookHelper(t *testing.T) {
 		env: func(string) string { return "" }, version: "0.0.0-test",
 		now:   func() time.Time { return time.Date(2026, 11, 20, 9, 1, 0, 0, time.UTC) },
 		newID: func() string { ids++; return fmt.Sprintf("evt_%s%025d", index, ids) },
+		// The two hooks start together on a cold cache, and one waits for the other's compile; the default lock
+		// budget of a hook is no part of this test and runs out on a loaded machine.
+		lockBudget: func() time.Duration { return 30 * time.Second },
 	}
 	got := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, os.Stdin, in)
 	if got.kind != "" || got.code != 0 {
