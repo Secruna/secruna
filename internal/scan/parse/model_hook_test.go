@@ -690,7 +690,8 @@ func TestHookSecretRedacted(t *testing.T) {
 // FuzzModelHooks: any content, read as a JSON, TOML and Markdown hooks file,
 // yields nodes or an Unparsed record, never both, and never panics. The same
 // content, read as an MCP server file, holds the properties of checkMCPContent
-// and, read as an MCP file of each client, those of checkMCPProducers.
+// and, read as an MCP file of each client, those of checkMCPProducers. Read as
+// each file type of a Claude Code plugin, it holds those of checkPluginContent.
 func FuzzModelHooks(f *testing.F) {
 	addMCPSeeds(f)
 	for _, c := range hookCases() {
@@ -701,6 +702,9 @@ func FuzzModelHooks(f *testing.F) {
 		}
 	}
 	addMCPClientSeeds(f)
+	for _, data := range pluginSeeds(f) {
+		f.Add(data)
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, fi := range []FileInput{
 			{Path: ".cursor/hooks.json", Client: "cursor", Format: "json", Data: data},
@@ -713,5 +717,6 @@ func FuzzModelHooks(f *testing.F) {
 		}
 		checkMCPContent(t, data)
 		checkMCPProducers(t, data)
+		checkPluginContent(t, data)
 	})
 }

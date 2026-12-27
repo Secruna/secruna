@@ -95,8 +95,12 @@ match:
         filter: { client: claude-code, source_kind: plugin }
         each: /handler_type
       # A command, http or mcp_tool handler of an installed plugin runs on every matching event, like a
-      # repository hook (SCN-101); prompt and agent handlers run no program.
-      where: { value: "", in: [command, http, mcp_tool] }
+      # repository hook (SCN-101); prompt and agent handlers run no program. The branch plugin-manifest
+      # reports the inline hooks of a manifest, once per manifest.
+      where:
+        all_of:
+          - { value: "", in: [command, http, mcp_tool] }
+          - { path: /file, not_matches: '/\.claude-plugin/plugin\.json$' }
     - name: plugin-manifest
       subject:
         kind: agent_doc

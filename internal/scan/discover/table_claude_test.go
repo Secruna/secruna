@@ -513,7 +513,7 @@ func TestClaudeRowParsersAndNodes(t *testing.T) {
 		"/etc/claude-code/managed-settings.json": settings, "/etc/claude-code/managed-settings.d/*.json": settings,
 		"/etc/claude-code/managed-mcp.json": mcp,
 		// Scan v0.2 plugin and skill-script rows (plugins.go).
-		"plugins/**/.claude-plugin/plugin.json": "jsonc file agent_doc", "plugins/**/hooks/hooks.json": "jsonc file hook command",
+		"plugins/**/.claude-plugin/plugin.json": "jsonc file agent_doc hook command", "plugins/**/hooks/hooks.json": "jsonc file hook command",
 		"plugins/**/.mcp.json": mcp, "plugins/**/skills/*/SKILL.md": doc, "plugins/**/agents/*.md": doc,
 		"plugins/**/commands/*.md": doc, "skills/*/**/*.sh": script, "skills/*/**/*.bash": script,
 		"plugins/**/skills/*/*.sh": script, "plugins/**/skills/*/*.bash": script,
