@@ -111,7 +111,7 @@ func TestGuardQuickstartSteps(t *testing.T) {
 			exit, out = run(bin, payload, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", filepath.Join(user, ".secruna"))
 		case slices.Equal(s.args, []string{"guard", "apply"}):
 			exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
-			for retry := 0; retry < 2 && exit == 0 && slowApply(user); retry++ {
+			for retry := 0; retry < slowApplyRetries && exit == 0 && slowApply(user); retry++ {
 				t.Logf("quickstart.md:%d: a round trip exceeded the budget; guard apply again", s.line)
 				exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
 			}
@@ -323,6 +323,10 @@ func copyTestBinary(t *testing.T) string {
 	}
 	return bin
 }
+
+// slowApplyRetries is how often the quick start applies again after a round trip over the 150 ms budget. A busy
+// check machine ran three slow round trips in a row; the steps, not the speed of one call, are what this test checks.
+const slowApplyRetries = 6
 
 // slowApply reports whether the manifest under home records a verification that failed only because a round trip took
 // longer than the doctor's budget. One hook start can exceed it on a loaded CI host although nothing is wrong (owner
