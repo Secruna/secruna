@@ -803,18 +803,20 @@ func FuzzGitIndex(f *testing.F) {
 			data := encode(version, format, []synthEntry{
 				{path: "a/b", intentToAdd: version > 2}, {path: "a/c"}, {path: "d", stage: 2},
 			}, [][]byte{extension("TREE", []byte("x"))})
-			f.Add(data, format == SHA256, false)
-			f.Add(withoutHash(data, format), format == SHA256, false)
+			f.Add(data, format == SHA256, false, []byte(nil), uint8(0))
+			f.Add(withoutHash(data, format), format == SHA256, false, []byte(nil), uint8(0))
+			f.Add(data, format == SHA256, true, slices.Concat(ewah(3, 0), ewah(3, 1, 2)), uint8(2))
+			f.Add(data, format == SHA256, true, ewahRun(), uint8(0))
 		}
 	}
 	if names, err := filepath.Glob(filepath.Join("testdata", "real", "*.index")); err == nil {
 		for _, name := range names {
 			if data, err := os.ReadFile(name); err == nil {
-				f.Add(data, strings.Contains(name, "256"), false)
+				f.Add(data, strings.Contains(name, "256"), false, slices.Concat(ewah(1, 0), ewah(1)), uint8(0))
 			}
 		}
 	}
-	f.Fuzz(func(t *testing.T, data []byte, useSHA256, fixChecksum bool) {
+	f.Fuzz(func(t *testing.T, data []byte, useSHA256, fixChecksum bool, bitmaps []byte, replacements uint8) {
 		format := SHA1
 		if useSHA256 {
 			format = SHA256
@@ -864,5 +866,6 @@ func FuzzGitIndex(f *testing.F) {
 		default:
 			t.Fatalf("unknown state %q", ix.State)
 		}
+		checkSplit(t, data, bitmaps, int(replacements), format)
 	})
 }

@@ -11,7 +11,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"hash/adler32"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -304,11 +307,16 @@ func TestStagedFailsClosed(t *testing.T) {
 		}
 	}
 
-	// A symbolic link in the index whose working-tree file is regular.
-	u = stagedRepo(t, map[string]string{".mcp.json": mcpHTTPS}, []stagedEntry{{path: ".mcp.json", staged: "target", mode: 0o120000, loose: true}})
-	res, _ = walkStaged(t, u)
-	if f := mcpFile(t, res); f.Content != nil || !f.Unread {
-		t.Errorf("symlink entry: content %q unread %v", f.Content, f.Unread)
+	// A symbolic link or a submodule in the index whose working-tree file is
+	// regular, also when that file has the object id of the entry.
+	for name, mode := range map[string]uint32{"symlink": 0o120000, "submodule": 0o160000} {
+		for _, work := range []string{mcpHTTPS, mcpHTTP} {
+			u = stagedRepo(t, map[string]string{".mcp.json": work}, []stagedEntry{{path: ".mcp.json", staged: mcpHTTP, mode: mode, loose: true}})
+			res, _ = walkStaged(t, u)
+			if f := mcpFile(t, res); f.Content != nil || !f.Unread {
+				t.Errorf("%s entry: content %q unread %v", name, f.Content, f.Unread)
+			}
+		}
 	}
 
 	// An index that cannot be read: every candidate is listed unread.
@@ -539,6 +547,75 @@ func TestStagedBelowSparseDirectoryUnread(t *testing.T) {
 	}
 }
 
+// fixedHuffman is a zlib stream of data in one block of the fixed Huffman
+// code without matches: 9 bits for a byte of 144 or more, the longest code of
+// a literal.
+func fixedHuffman(data []byte) []byte {
+	out := []byte{0x78, 0x01}
+	acc, n := uint64(0), 0
+	put := func(v uint64, width int) { // least significant bit first
+		acc |= v << n
+		for n += width; n >= 8; n -= 8 {
+			out = append(out, byte(acc&0xff))
+			acc >>= 8
+		}
+	}
+	put(1|1<<1, 3) // the last block, fixed code
+	for _, b := range data {
+		code, width := uint16(b)+0x30, 8
+		if b >= 144 {
+			code, width = uint16(b)-144+0x190, 9
+		}
+		put(uint64(bits.Reverse16(code)>>(16-width)), width)
+	}
+	put(0, 7) // end of block
+	put(0, 7) // pad to a byte
+	return binary.BigEndian.AppendUint32(out, adler32.Checksum(data))
+}
+
+// The compressed input of a loose object is bounded by what an encoder needs
+// for the largest accepted object: incompressible content of exactly the limit
+// is accepted however it was compressed, and a stream of empty blocks, which
+// inflates to nothing, is not read to its end.
+func TestLooseCompressedInputBound(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int64{0, 1, 100, 4096, 1 << 20} {
+		content := make([]byte, limit)
+		for i := range content {
+			content[i] = byte(144 + (i*i+i/7)%112)
+		}
+		obj, oid := testBlob(string(content))
+		streams := map[string][]byte{"fixed Huffman code": fixedHuffman(obj)}
+		for _, level := range []int{zlib.NoCompression, zlib.BestSpeed, zlib.DefaultCompression, zlib.HuffmanOnly} {
+			var b bytes.Buffer
+			zw, err := zlib.NewWriterLevel(&b, level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = zw.Write(obj)
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			streams["level "+strconv.Itoa(level)] = b.Bytes()
+		}
+		for name, stream := range streams {
+			got, err := looseObject(bytes.NewReader(stream), gitindex.SHA1, oid, limit)
+			if err != nil || !bytes.Equal(got, content) {
+				t.Errorf("limit %d, %s: %d bytes, err %v", limit, name, len(got), err)
+			}
+		}
+
+		empty := append([]byte{0x78, 0x01}, bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, 1<<20)...)
+		cr := &countingReader{r: bytes.NewReader(empty)}
+		if _, err := looseObject(cr, gitindex.SHA1, oid, limit); !errors.Is(err, errLooseCorrupt) {
+			t.Errorf("limit %d: empty blocks: err %v, want %v", limit, err, errLooseCorrupt)
+		}
+		if most := maxLooseCompressed(limit); cr.n > most {
+			t.Errorf("limit %d: %d compressed bytes read, want at most %d", limit, cr.n, most)
+		}
+	}
+}
+
 // countingReader counts the bytes read through it.
 type countingReader struct {
 	r io.Reader
@@ -553,7 +630,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 // FuzzLooseObject: the loose-object reader never panics, never returns more
 // than the limit, and never inflates more than the header bound plus the
-// limit plus one byte, whatever the stream says (scan-engine §2.8 step 3).
+// limit plus one byte or reads more than maxLooseCompressed, whatever the
+// stream says (scan-engine §2.8 step 3).
 func FuzzLooseObject(f *testing.F) {
 	const limit = 4096
 	for _, s := range []string{"", "blob 0\x00", "blob 3\x00abc", "blob 3\x00abcd", "tree 3\x00abc", "blob 99999999999999999999\x00", "blob 03\x00abc", "blob \x00", "blob 5000\x00"} {
@@ -581,7 +659,11 @@ func FuzzLooseObject(f *testing.F) {
 		if compress {
 			in = deflate(t, data)
 		}
-		out, err = looseObject(bytes.NewReader(in), gitindex.SHA1, oid, limit)
+		cr = &countingReader{r: bytes.NewReader(in)}
+		out, err = looseObject(cr, gitindex.SHA1, oid, limit)
+		if cr.n > maxLooseCompressed(limit) {
+			t.Fatalf("read %d compressed bytes, bound %d", cr.n, maxLooseCompressed(limit))
+		}
 		if err == nil && len(out) > limit {
 			t.Fatalf("accepted %d bytes", len(out))
 		}
