@@ -194,8 +194,10 @@ type hookDecision struct {
 }
 
 // hookDecisions returns the policy decisions in the event log of a hook home.
-// Every record must be a guard.decision without a failure member: a failure
-// rule answer, an env_redirect finding, an error or an unparsable line fails.
+// Every record must be a guard.decision without a failure member, or the
+// guard.grant.created record of a local grant that a decision left pending: a
+// failure rule answer, an env_redirect finding, an error or an unparsable line
+// fails.
 func hookDecisions(ctx context.Context, home string) ([]hookDecision, error) {
 	files, err := filepath.Glob(filepath.Join(home, "events", "*.jsonl"))
 	if err != nil {
@@ -215,6 +217,9 @@ func hookDecisions(ctx context.Context, home string) ([]hookDecision, error) {
 			}
 			if line == "" {
 				continue
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err == nil && rec.Type == "guard.grant.created" && len(decisions) > 0 {
+				continue // what a pending decision is about, written after that decision
 			}
 			if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Type != "guard.decision" || rec.Failure != nil {
 				return nil, fmt.Errorf("unexpected hook record in %s", filepath.Base(file))
