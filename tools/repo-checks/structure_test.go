@@ -5,12 +5,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -469,6 +474,193 @@ func TestGuardProblemsNegativeControl(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, guardProblems(t, writeTree(t, files), "linux")); diff != "" {
 		t.Errorf("problems (-want +got):\n%s", diff)
+	}
+}
+
+// allowedSyscalls are the names of package syscall that a Guard package may use: a flag and an error number, no call.
+func allowedSyscalls() []string { return []string{"ENOTDIR", "O_NONBLOCK"} }
+
+// sourcePackage is the part of a package that go list -json reports and nativeProblems reads.
+type sourcePackage struct {
+	ImportPath, Dir string
+	Standard        bool
+
+	GoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles, SwigFiles, SwigCXXFiles, SysoFiles []string
+}
+
+// nativeProblems names what the import graph cannot show in a Guard package of the module in dir, and in every package
+// outside the standard library that one reaches: cgo, assembly and other files that are not Go, an import of unsafe
+// (which go:linkname needs), and a use of package syscall beyond allowedSyscalls. It also names each init function of
+// the three packages of Guard classification rule 2, which the linter sees on the platform it runs on only.
+func nativeProblems(t *testing.T, dir, goos, goarch string) []string {
+	t.Helper()
+
+	args := []string{"list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles," +
+		"FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles"}
+	for _, p := range guardPackages() {
+		args = append(args, "./pkg/"+p+"/...")
+	}
+
+	var stdout, stderr bytes.Buffer
+
+	// With CGO_ENABLED=0 go list leaves a file that imports "C" out, so cgo is on; go list compiles nothing.
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=1", "GOWORK=off", "GOPROXY=off",
+		"GOFLAGS=-mod=readonly")
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list on %s/%s: %v\n%s", goos, goarch, err, stderr.String())
+	}
+
+	var problems []string
+
+	checked := 0
+
+	for dec := json.NewDecoder(&stdout); dec.More(); {
+		var p sourcePackage
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+
+		if p.Standard {
+			continue
+		}
+
+		name := strings.TrimPrefix(p.ImportPath, modulePath+"/")
+
+		for _, file := range slices.Concat(p.CgoFiles, p.CFiles, p.CXXFiles, p.MFiles, p.HFiles, p.FFiles, p.SFiles,
+			p.SwigFiles, p.SwigCXXFiles, p.SysoFiles) {
+			problems = append(problems, name+"/"+file+" is native code")
+		}
+
+		noInit := slices.ContainsFunc([]string{"action", "classify", "secrets"}, func(pkg string) bool {
+			return strings.HasPrefix(name+"/", "pkg/"+pkg+"/")
+		})
+
+		for _, file := range p.GoFiles {
+			checked++
+
+			for _, use := range nativeUses(t, filepath.Join(p.Dir, file), noInit) {
+				problems = append(problems, name+"/"+file+" "+use)
+			}
+		}
+	}
+
+	if checked == 0 {
+		t.Fatalf("no Go file of a Guard package on %s/%s, so nothing was checked", goos, goarch)
+	}
+
+	slices.Sort(problems)
+
+	return problems
+}
+
+// nativeUses returns what one Go file does that nativeProblems reports. A dot import of syscall is reported as a
+// whole, because its names cannot be told from those of the package.
+func nativeUses(t *testing.T, path string, noInit bool) []string {
+	t.Helper()
+
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var uses []string
+
+	local := map[string]bool{} // the names under which the file imports syscall
+
+	for _, spec := range file.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		switch {
+		case imported == "unsafe":
+			uses = append(uses, "imports unsafe")
+		case imported == "syscall" && spec.Name == nil:
+			local["syscall"] = true
+		case imported == "syscall" && spec.Name.Name == ".":
+			uses = append(uses, "dot-imports syscall")
+		case imported == "syscall":
+			local[spec.Name.Name] = true
+		}
+	}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if noInit && n.Recv == nil && n.Name.Name == "init" {
+				uses = append(uses, "declares init")
+			}
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && local[x.Name] && !slices.Contains(allowedSyscalls(), n.Sel.Name) {
+				uses = append(uses, "uses syscall."+n.Sel.Name)
+			}
+		}
+
+		return true
+	})
+
+	return uses
+}
+
+// TestGuardPackagesHoldNoNativeCode closes what an import rule leaves open: a socket opened through package syscall,
+// cgo or assembly imports no network package.
+func TestGuardPackagesHoldNoNativeCode(t *testing.T) {
+	t.Parallel()
+
+	for _, goos := range platforms() {
+		for _, goarch := range []string{"amd64", "arm64"} {
+			if problems := nativeProblems(t, workTree, goos, goarch); len(problems) > 0 {
+				t.Errorf("on %s/%s:\n%s", goos, goarch, strings.Join(problems, "\n"))
+			}
+		}
+	}
+}
+
+// TestNativeProblemsNegativeControl is the test of the test: each way around the import rules is reported, also in a
+// package that a Guard package reaches and in a file of another platform, and the clean base with the allowed names of
+// syscall and a method named init is not.
+func TestNativeProblemsNegativeControl(t *testing.T) {
+	t.Parallel()
+
+	files := lintBase()
+	files["pkg/action/flags.go"] = "package action\n\nimport \"syscall\"\n\n// Flags is a fixture.\n" +
+		"func Flags() (int, error) { return syscall.O_NONBLOCK, syscall.ENOTDIR }\n"
+
+	if problems := nativeProblems(t, writeTree(t, files), "linux", "amd64"); len(problems) > 0 {
+		t.Errorf("the clean base has problems: %q", problems)
+	}
+
+	files["pkg/action/socket.go"] = "package action\n\nimport sys \"syscall\"\n\n// Socket is a fixture.\n" +
+		"func Socket() (int, error) { return sys.Socket(sys.AF_INET, sys.SOCK_STREAM, 0) }\n"
+	files["pkg/chain/dot.go"] = "package chain\n\nimport . \"syscall\"\n\n// Pid is a fixture.\nfunc Pid() int { return Getpid() }\n"
+	files["pkg/classify/init_windows.go"] = "package classify\n\nfunc init() {}\n"
+	files["pkg/event/event.go"] = blankImport("event", modulePath+"/pkg/canon")
+	files["pkg/canon/canon.go"] = blankImport("canon", "unsafe")
+	files["pkg/policy/cgo.go"] = "package policy\n\nimport \"C\"\n"
+	files["pkg/sign/sock_arm64.s"] = "// fixture\n"
+
+	dir := writeTree(t, files)
+	everywhere := []string{
+		"pkg/action/socket.go uses syscall.AF_INET",
+		"pkg/action/socket.go uses syscall.SOCK_STREAM",
+		"pkg/action/socket.go uses syscall.Socket",
+		"pkg/canon/canon.go imports unsafe",
+		"pkg/chain/dot.go dot-imports syscall",
+		"pkg/policy/cgo.go is native code",
+	}
+
+	for _, tc := range []struct{ goos, goarch, more string }{
+		{"linux", "arm64", "pkg/sign/sock_arm64.s is native code"},
+		{"windows", "amd64", "pkg/classify/init_windows.go declares init"},
+	} {
+		want := slices.Sorted(slices.Values(append(slices.Clone(everywhere), tc.more)))
+		if diff := cmp.Diff(want, nativeProblems(t, dir, tc.goos, tc.goarch)); diff != "" {
+			t.Errorf("problems on %s/%s (-want +got):\n%s", tc.goos, tc.goarch, diff)
+		}
 	}
 }
 
