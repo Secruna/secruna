@@ -118,8 +118,11 @@ func workflowRefs(data []byte, refs map[string]bool) bool {
 }
 
 // selectFiles applies the Select rules of the patterns to files, keeping
-// walk order. Refused or ambiguous workflows retain discovered composites.
-func selectFiles(files []File, patterns []Pattern) []File {
+// walk order, and drops the diagnostic of a dropped file that was refused. A
+// link that was not followed keeps its diagnostic, which does not depend on
+// its being a candidate. Refused or ambiguous workflows retain discovered
+// composites.
+func selectFiles(files []File, diags []WalkDiagnostic, patterns []Pattern) ([]File, []WalkDiagnostic) {
 	refs := map[string]bool{}
 	uncertain := false
 	first := -1
@@ -136,20 +139,28 @@ func selectFiles(files []File, patterns []Pattern) []File {
 		}
 	}
 	out := files[:0:0]
+	dropped := map[WalkDiagnostic]bool{}
 	for _, f := range files {
+		keep := true
 		switch f.Pattern.Select {
 		case SelectFirstFound:
-			if patternIndex(patterns, f.Pattern) != first {
-				continue
-			}
+			keep = patternIndex(patterns, f.Pattern) == first
 		case SelectReferenced:
-			if !uncertain && !refs[path.Dir(f.Path)] {
-				continue
-			}
+			keep = uncertain || refs[path.Dir(f.Path)]
 		}
-		out = append(out, f)
+		if keep {
+			out = append(out, f)
+		} else if f.Refused != "" && f.Refused != DiagSymlinkOutsideRoot {
+			dropped[WalkDiagnostic{Code: f.Refused, Path: f.Path}] = true
+		}
 	}
-	return out
+	var kept []WalkDiagnostic
+	for _, d := range diags {
+		if !dropped[d] {
+			kept = append(kept, d)
+		}
+	}
+	return out, kept
 }
 
 // patternIndex returns the table position of p, matched by its glob (a

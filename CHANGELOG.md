@@ -14,11 +14,20 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Changed
+
+- `secruna scan`: `also_read_by` of the MCP servers of `.mcp.json` and of its client names `copilot`, because the Copilot runtime reads the file too.
+
+### Fixed
+
+- `secruna scan`: a tracked `.env` file that was not read (over the size limit, binary, or not permitted) is not assessed for SCN-706 (`input_unparsed`); before, only a diagnostic named it.
+- `secruna scan`: a local action is read when a workflow that is a symbolic link inside the repository uses it; before, it was left out. A local action that no workflow uses is no longer opened, and neither it nor a `CODEOWNERS` file that GitHub ignores leaves a diagnostic.
+- `secruna scan`: a symbolic link out of the repository that is named like a credential store or `.env` file is listed only when git tracks the link or its git state is unknown.
+- `secruna scan --scope user`: the 512 KiB limit for scripts of skills and plugins also holds in the user scope; before, such a script was read up to 5 MiB.
+
 ### Added
 
 - Not named in the notes of 0.1.0: the [Claude Code plugin](integrations/claude-plugin/README.md) in `integrations/claude-plugin` with the command `/secruna:scan`, which asks Claude Code to scan the current project with the installed `secruna` and present the findings. The plugin has no hooks, MCP servers or agents.
-
-### Changed
 
 - `secruna mcp serve`: a page of `list_findings` holds at most 128 KiB of finding records, so it can end before `limit`; `next_cursor` continues it. A single larger record is returned alone.
 

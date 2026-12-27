@@ -52,6 +52,10 @@ const (
 	NotAssessedTreeTruncated = "tree_truncated"
 )
 
+// ReasonGitStateUnknown is the not_assessed reason of a file whose git state
+// is needed and unknown (scan-engine §2.7).
+const ReasonGitStateUnknown = "git_state_unknown"
+
 // WalkDiagnostic is a diagnostic of the walk. It names a unit-relative path
 // and never carries file content.
 type WalkDiagnostic struct {
@@ -94,7 +98,15 @@ type File struct {
 	// deliberately not read: a name-only row, or a tracked-only row while
 	// the git state is unknown.
 	Unread bool
+	// NotAssessed is ReasonGitStateUnknown when the file is unread and the
+	// git state that decides about it is unknown: a tracked-only row, or a
+	// staged walk. It is empty for a name-only file that git tracks.
+	NotAssessed string
 }
+
+// deferred reports a candidate that waits for the selection (finish): neither
+// read, nor refused, nor unread by design.
+func (f File) deferred() bool { return f.Content == nil && f.Refused == "" && !f.Unread }
 
 // WalkResult is the outcome of walking one unit.
 type WalkResult struct {
@@ -261,6 +273,9 @@ type walkState struct {
 	// or changes type before it is read fails the unit.
 	start  string
 	listed bool
+	// selected reports that the selection was made, so that the candidates
+	// of SelectReferenced rows are read; before, they are only listed.
+	selected bool
 }
 
 // errChanged is a candidate that changed between the listing and the read.
@@ -297,16 +312,61 @@ func (st *walkState) limit(p, which string) {
 }
 
 func (w *Walker) walk(ctx context.Context, fsys walkFS, u Unit) (WalkResult, error) {
+	st, err := w.scan(ctx, fsys, u)
+	if err != nil {
+		return WalkResult{}, err
+	}
+	return w.finish(st, fsys)
+}
+
+// scan walks the directories of u. Its result still holds the files that the
+// Select rules drop, and the candidates of SelectReferenced rows unread.
+func (w *Walker) scan(ctx context.Context, fsys walkFS, u Unit) (*walkState, error) {
 	st := &walkState{ctx: ctx, fsys: fsys, res: WalkResult{Files: []File{}, Complete: true}, start: ".", listed: true}
 	depth := 0
 	if u.Path != "" {
 		st.start, depth = u.Path, strings.Count(u.Path, "/")+1
 	}
 	if _, err := w.dir(st, st.start, depth); err != nil {
-		return WalkResult{}, err
+		return nil, err
 	}
-	st.res.Files = selectFiles(st.res.Files, w.patterns)
-	return st.res, nil
+	return st, nil
+}
+
+// finish applies the Select rules to the result of st and reads the selected
+// candidates that were deferred: regular files through st.fsys, links through
+// follow, which shows the target of a link inside the root.
+func (w *Walker) finish(st *walkState, follow walkFS) (WalkResult, error) {
+	res := st.res
+	files, diags := selectFiles(res.Files, res.Diagnostics, w.patterns)
+	res.Files = files[:0:0]
+	refused := false
+	for _, f := range files {
+		if !f.deferred() {
+			res.Files = append(res.Files, f)
+			continue
+		}
+		one := &walkState{ctx: st.ctx, fsys: st.fsys, listed: true, selected: true}
+		if f.Symlink {
+			one.fsys = follow
+		}
+		if err := w.candidate(one, f.Path, f.Pattern); err != nil {
+			return WalkResult{}, err
+		}
+		for _, r := range one.res.Files {
+			if f.Symlink {
+				r.Symlink, r.LinkTarget, r.Mode = true, f.LinkTarget, f.Mode
+			}
+			res.Files = append(res.Files, r)
+		}
+		refused = refused || len(one.res.Diagnostics) > 0
+		diags = append(diags, one.res.Diagnostics...)
+	}
+	if refused {
+		sort.SliceStable(diags, func(i, j int) bool { return walkBefore(diags[i].Path, diags[j].Path) })
+	}
+	res.Diagnostics = diags
+	return res, nil
 }
 
 func join(dir, name string) string {
@@ -393,18 +453,31 @@ func (w *Walker) gitTracked(p string) gitindex.Tracked {
 	return w.tracked(p)
 }
 
+// untracked reports a file that is no candidate of pat, because pat takes
+// tracked files only and git does not track p. An unknown state is not that.
+func (w *Walker) untracked(p string, pat Pattern) bool {
+	return pat.TrackedOnly && w.gitTracked(p) == gitindex.TrackedFalse
+}
+
 // candidate reads one candidate through the root (steps 7 and 8). An
 // untracked file of a tracked-only row is no candidate; a name-only row, and
-// a tracked-only row while the git state is unknown, is listed unread.
+// a tracked-only row while the git state is unknown, is listed unread. A file
+// of a SelectReferenced row is only listed here; finish reads it when it is
+// selected.
 func (w *Walker) candidate(st *walkState, p string, pat Pattern) error {
 	if err := st.ctx.Err(); err != nil {
 		return err
 	}
-	tracked := gitindex.TrackedTrue
-	if pat.TrackedOnly {
-		if tracked = w.gitTracked(p); tracked == gitindex.TrackedFalse {
-			return nil
-		}
+	if w.untracked(p, pat) {
+		return nil
+	}
+	if pat.Select == SelectReferenced && !st.selected {
+		st.res.Files = append(st.res.Files, File{Candidate: Candidate{Path: p, Pattern: pat}})
+		return nil
+	}
+	unknown := ""
+	if pat.TrackedOnly && w.gitTracked(p) != gitindex.TrackedTrue {
+		unknown = ReasonGitStateUnknown
 	}
 	fi, err := st.fsys.Lstat(p)
 	if err != nil {
@@ -417,8 +490,8 @@ func (w *Walker) candidate(st *walkState, p string, pat Pattern) error {
 		}
 		return nil
 	}
-	if pat.NameOnly || tracked != gitindex.TrackedTrue {
-		st.res.Files = append(st.res.Files, File{Candidate: c, Unread: true})
+	if pat.NameOnly || unknown != "" {
+		st.res.Files = append(st.res.Files, File{Candidate: c, Unread: true, NotAssessed: unknown})
 		return nil
 	}
 	maxFile := w.maxFile

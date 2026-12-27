@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -455,9 +456,10 @@ func TestClaudeLegacyWindowsPathNotRead(t *testing.T) {
 	if len(legacy) != 1 || legacy[0].NotRead == "" || legacy[0].Scope != FindingManaged {
 		t.Fatalf("want one managed not-read row for C:/ProgramData/ClaudeCode, got %+v", legacy)
 	}
+	// The walk has the Claude Code rows only, so nothing below ProgramData.
 	_, c := walkFixtureUser(t, "windows", nil)
 	for _, call := range c.calls {
-		if strings.Contains(call, `ProgramData\ClaudeCode`) {
+		if strings.Contains(call, "ProgramData") {
 			t.Errorf("legacy path touched: %s", call)
 		}
 	}
@@ -755,34 +757,19 @@ func TestClaudeUserScopeOpensOnlyTablePaths(t *testing.T) {
 		t.Run(goos, func(t *testing.T) {
 			t.Parallel()
 			res, c := walkFixtureUser(t, goos, nil)
-			home := fixtureHome(goos)
-			sep := "/"
-			if goos == "windows" {
-				sep = `\`
-			}
-			claude := home + sep + ".claude"
-			managed := strings.ReplaceAll(managedDir(goos), "/", sep)
-			listable := []string{
-				claude + sep + "agents", claude + sep + "skills", claude + sep + "commands", claude + sep + "plugins",
-				managed + sep + "managed-settings.d",
-			}
-			// The bounded globs of the other rows (scan-engine §2.2.4 to §2.2.6), present in Table().
-			for _, d := range otherListable(goos) {
-				listable = append(listable, strings.ReplaceAll(d, "/", sep))
-			}
+			// The walk has the Claude Code rows only. Whole paths, not prefixes:
+			// a directory below a listed one needs a glob of its own.
+			listable := slices.DeleteFunc(otherListable(goos), func(p string) bool {
+				return !strings.Contains(p, "/.claude/") && p != managedDir(goos)+"/managed-settings.d"
+			})
 			for _, call := range c.calls {
 				if strings.Contains(strings.ToLower(call), "marker") || strings.Contains(call, "unlisted") {
 					t.Errorf("file outside the table touched: %s", call)
 				}
 			}
 			for _, d := range c.ops("readdir") {
-				ok := false
-				for _, l := range listable {
-					// countingFS records host-slashed names (filepath.ToSlash).
-					l = filepath.ToSlash(l)
-					ok = ok || d == l || strings.HasPrefix(d, l+filepath.ToSlash(sep))
-				}
-				if !ok {
+				d = strings.ReplaceAll(d, `\`, "/")
+				if !slices.ContainsFunc(listable, func(p string) bool { ok, err := path.Match(p, d); return err == nil && ok }) {
 					t.Errorf("directory listed that no bounded glob names: %s", d)
 				}
 			}

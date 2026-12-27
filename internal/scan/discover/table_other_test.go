@@ -678,8 +678,8 @@ func TestCompositeTruncatedWalkReported(t *testing.T) {
 	}})
 }
 
-// External workflow links already produce a diagnostic through the link-aware
-// walker, even when the first selection pass has removed the composite.
+// A workflow link that leaves the unit is refused with a diagnostic, so its
+// references are unknown and the composite stays a candidate.
 func TestCompositeOutsideWorkflowReported(t *testing.T) {
 	t.Parallel()
 	const workflow = ".github/workflows/ci.yml"
@@ -696,6 +696,8 @@ func TestCompositeOutsideWorkflowReported(t *testing.T) {
 	eq(t, "workflow listed", found, true)
 	eq(t, "workflow refused", f.Refused, DiagSymlinkOutsideRoot)
 	eq(t, "workflow content", f.Content, []byte(nil))
+	_, found = findFile(res, ".github/actions/x/action.yml")
+	eq(t, "composite kept", found, true)
 	for _, p := range guard.ops("open") {
 		if p == workflow {
 			t.Fatal("external workflow opened")
