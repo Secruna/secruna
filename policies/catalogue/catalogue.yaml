@@ -21,8 +21,14 @@ policies:
     name: "Unattended sessions"
     description: "Fail-closed rules for runs with no person to answer a prompt."
     kind: add-on
-    version: 1
+    version: 2
     file: unattended.yaml
+  - id: unattended
+    name: "Unattended sessions"
+    description: "Fail-closed rules for runs with no person to answer a prompt."
+    kind: add-on
+    version: 1
+    file: catalogue/archive/unattended.1.yaml
   - id: protected-branches
     name: "Protected branches"
     description: "A push to main or to a release branch asks before it leaves the machine."

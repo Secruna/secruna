@@ -80,7 +80,8 @@ func TestCatalogueManifest(t *testing.T) {
 	want := []string{
 		"baseline foundation v4 baseline.yaml",
 		"strict foundation v1 strict.yaml",
-		"unattended add-on v1 unattended.yaml",
+		"unattended add-on v2 unattended.yaml",
+		"unattended add-on v1 catalogue/archive/unattended.1.yaml",
 		"protected-branches add-on v2 protected-branches.yaml",
 		"protected-branches add-on v1 catalogue/archive/protected-branches.1.yaml",
 		"baseline foundation v3 catalogue/archive/baseline.3.yaml",

@@ -18,6 +18,7 @@ the currently pinned v1.0.1 does not include it.
 
 - The tamper check of the Guard hook goes on where the previous hook stopped when the changed files take longer to hash than one hook may spend; before, it started again at every call and reported nothing. A finding whose schedule could not be saved in time is no longer logged again by the next hook.
 - Guard finds more hosts and paths in the arguments of MCP calls. Host rules now also see a URL of any other scheme (for example `postgres://` or `s3://`), a scheme-relative URL (`//host/x`), and an IPv4 address written as a decimal, octal or hexadecimal number or as an IPv4-mapped IPv6 address. Path rules see a path with white space around it and, on Windows, the drive of a `file:` URL. A `file:` URL that names another host counts as an unresolved path.
+- The policy template `unattended` (catalogue version 2): the rule that keeps work-losing commands inside the scratch folder now also matches paths on a Windows drive. Before, it matched no such path, and only the classification and the defaults decided. A policy file you already have is not changed: set its scope `anywhere` to `["**"]`.
 
 ## [0.1.8] - 2026-12-26
 
