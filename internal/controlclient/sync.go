@@ -286,7 +286,8 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	if err != nil {
 		return err
 	}
-	serverNow := now.Add(time.Duration(client.offset) * time.Millisecond).Format(syncStamp)
+	serverTime := now.Add(time.Duration(client.offset) * time.Millisecond)
+	serverNow := serverTime.Format(syncStamp)
 	if status == 304 && etag != "" {
 		// Control confirmed the held membership, which is valid for more than an hour: the clock of
 		// policy.max_age_hours (§14.5) moves on as for a fresh document.
@@ -299,7 +300,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				r = bundle.SchemaInvalid
 			}
 		}
-		if r == "" && replayed(res.Membership, held.Membership, now) {
+		if r == "" && replayed(res.Membership, held.Membership, now, serverTime) {
 			r = bundle.Rollback
 		}
 		if r != "" {
@@ -418,11 +419,16 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	return rejected
 }
 
+// clockTolerance is the difference between the clocks of the signer and the device that replayed accepts.
+const clockTolerance = 5 * time.Minute
+
 // replayed reports whether next was issued before the held membership, which is still valid: an earlier document would
 // restore the teams, the settings or the key set of its time. After the held one has expired any valid document is
-// newer information, so a wrong time in one document cannot shut the device out for longer than its period. A time of
-// next that does not parse counts as earlier.
-func replayed(next, held *bundle.Membership, now time.Time) bool {
+// newer information. The same holds for a held one issued more than clockTolerance after now and serverNow: its issue
+// time is wrong, and it must not keep out the document that replaces the keys it was signed with. The later of the two
+// clocks counts, so that neither a slow device clock nor a server time in the past lifts the check. A time of next that
+// does not parse counts as earlier.
+func replayed(next, held *bundle.Membership, now, serverNow time.Time) bool {
 	if held == nil {
 		return false
 	}
@@ -431,7 +437,7 @@ func replayed(next, held *bundle.Membership, now time.Time) bool {
 		return false
 	}
 	have, err := time.Parse(time.RFC3339Nano, held.IssuedAt)
-	if err != nil {
+	if err != nil || have.After(now.Add(clockTolerance)) && have.After(serverNow.Add(clockTolerance)) {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339Nano, next.IssuedAt)

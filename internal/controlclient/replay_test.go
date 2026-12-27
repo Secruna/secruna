@@ -19,7 +19,8 @@ import (
 
 // TestSyncRefusesReplayedMembership: a membership that was issued before the held one is refused although its
 // signature and its period are valid, so that an earlier document cannot restore an earlier team, setting or key set.
-// The same document again, a later one, and any valid one after the held one has expired are accepted.
+// The same document again, a later one, and any valid one after the held one has expired are accepted. A held one whose
+// issue time lies in the future refuses nothing, so that it cannot keep out the document with the next key set.
 func TestSyncRefusesReplayedMembership(t *testing.T) {
 	vs := syncVectors(t)
 	v := vs["BV-01"]
@@ -31,10 +32,13 @@ func TestSyncRefusesReplayedMembership(t *testing.T) {
 	}
 	day := 24 * time.Hour
 	held := issued(now.Add(-time.Hour), now.Add(day))
+	future := issued(now.Add(30*day), now.Add(60*day))
 	for _, tc := range []struct {
 		name         string
 		held, served []byte
+		state        string // sync.json: the server time minus the device time
 		refused      bool
+		newKeys      bool
 	}{
 		{name: "earlier", held: held, served: issued(now.Add(-2*time.Hour), now.Add(2*day)), refused: true},
 		{name: "earlier by a millisecond", held: held, served: issued(now.Add(-time.Hour-time.Millisecond), now.Add(day)), refused: true},
@@ -42,13 +46,23 @@ func TestSyncRefusesReplayedMembership(t *testing.T) {
 		{name: "later", held: held, served: issued(now, now.Add(day))},
 		{name: "earlier than an expired one", held: issued(now.Add(-time.Hour), now.Add(-time.Minute)), served: issued(now.Add(-2*time.Hour), now.Add(day))},
 		{name: "no held one", served: held},
+		{name: "earlier than one from the future", held: future, served: held},
+		{name: "a new key set after one from the future", held: future, served: []byte(vs["BV-05"].Envelope), newKeys: true},
+		{name: "earlier than one within the clock tolerance", held: issued(now.Add(4*time.Minute), now.Add(day)), served: held, refused: true},
+		{name: "earlier than one beyond the clock tolerance", held: issued(now.Add(6*time.Minute), now.Add(day)), served: held},
+		{name: "earlier, on a device with a slow clock", state: `{"server_time_offset_ms":3600000}`, held: issued(now.Add(time.Hour), now.Add(day)), served: held, refused: true},
+		{name: "earlier, with a server time in the past", state: `{"server_time_offset_ms":-7200000}`, held: held, served: issued(now.Add(-2*time.Hour), now.Add(day)), refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newSyncHome(t, v.KeySet, tc.held, v.Envelope, "")
+			h := newSyncHome(t, v.KeySet, tc.held, v.Envelope, tc.state)
 			err := h.sync("manual", now, serveBoth(ok200(tc.served), notModified()))
 			if !tc.refused {
 				if err != nil || !bytes.Equal(h.file("control/membership.dsse.json"), tc.served) {
 					t.Fatalf("Sync = %v; the membership was not taken", err)
+				}
+				d, err := ReadDevice(t.Context(), h.home)
+				if err != nil || bytes.Contains(d.Keyset, []byte(kidNext)) != tc.newKeys {
+					t.Fatalf("new key set pinned: want %t (%v)", tc.newKeys, err)
 				}
 				return
 			}
