@@ -22,6 +22,7 @@ import (
 	"github.com/secruna/secruna/internal/guard"
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
@@ -304,14 +305,34 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	if held.Membership != nil {
 		p.MembershipValidUntil = &held.Membership.ValidUntil
 	}
-	// The hook does not read the held bundle yet (HookEnforced false): its org and team layers are not listed,
-	// so that status never presents an organisation rule as enforced.
+	// The org and team layers are listed only when the stage in the hook's cache is the held one, so that status
+	// never presents an organisation rule as in force that the hook does not apply.
+	if p.HookEnforced = hookUsesHeld(ctx, home, held); p.HookEnforced {
+		p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "org", State: "active"})
+		for _, d := range held.Stage.Overlays {
+			p.Layers = append(p.Layers, doctor.LayerStatus{Layer: "team", Name: d.TeamName, State: "active"})
+		}
+	}
 	user := "absent"
 	if _, err := os.Stat(filepath.Join(home, "policy.yaml")); err == nil {
 		user = "active"
 	}
 	p.Layers = append(p.Layers, statusRepoLayer(ctx, home), doctor.LayerStatus{Layer: "user", State: user})
 	return p
+}
+
+// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: the same
+// bundle version, mode and documents. A stage that is absent, unreadable or another one is not.
+func hookUsesHeld(ctx context.Context, home string, held controlclient.Held) bool {
+	staged, err := (&runtimecache.Cache{Home: home}).Staged(ctx)
+	if err != nil || staged == nil || held.Bundle == nil || held.Stage == nil {
+		return false
+	}
+	docs := append([]bundle.Document{held.Stage.OrgPolicy}, held.Stage.Overlays...)
+	return int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
+		slices.EqualFunc(staged.Docs, docs, func(in policy.Input, d bundle.Document) bool {
+			return in.File == d.ID && in.Team == d.TeamName && string(in.Data) == d.Content
+		})
 }
 
 func guardMinimumStatus(version string, membership *bundle.Membership) string {

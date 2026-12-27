@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,9 +91,43 @@ type statusPolicyJSON struct {
 		BundleVersion   *int64  `json:"bundle_version"`
 		BundleFetchedAt *string `json:"bundle_fetched_at"`
 		Layers          []struct {
-			Layer, State string
+			Layer, Name, State string
 		} `json:"layers"`
 	} `json:"policy"`
+}
+
+// readStage returns the files of state/compiled: the index and the stage that secruna sync handed to the hook.
+func readStage(t *testing.T, home string) map[string][]byte {
+	t.Helper()
+	dir := filepath.Join(home, "state", "compiled")
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, f := range files {
+		if out[f.Name()], err = os.ReadFile(filepath.Join(dir, f.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// writeStage replaces the content of state/compiled with files.
+func writeStage(t *testing.T, home string, files map[string][]byte) {
+	t.Helper()
+	dir := filepath.Join(home, "state", "compiled")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestSyncCommandBundleStatus runs secruna sync against a fake Control: a valid new bundle changes policy_hash in
@@ -217,6 +252,16 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 		t.Fatalf("status after the first bundle = %+v", first)
 	}
 
+	// The first bundle has an overlay for the device's team: status lists both layers, as the hook applies them.
+	const unconfirmed = "not confirmed as the bundle the hook uses; run secruna sync"
+	if text := status(t0); strings.Contains(text, unconfirmed) || !strings.Contains(text, "layers        organisation ✓   team payments ✓   repository") {
+		t.Fatalf("status text does not list the layers of the staged bundle:\n%s", text)
+	}
+	if l := first.Layers; len(l) != 4 || l[0].Layer != "org" || l[0].State != "active" || l[1].Layer != "team" || l[1].Name != "payments" || l[1].State != "active" {
+		t.Fatalf("status JSON layers = %+v", l)
+	}
+	firstStage := readStage(t, home)
+
 	bundleBody = v13
 	t1 := t0.Add(10 * time.Minute)
 	if code := runSync(t1, "manual"); code != ExitOK {
@@ -247,18 +292,39 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if text := status(day); !strings.Contains(text, "bundle 13, fetched 1 d ago") || !strings.Contains(text, "last sync error") {
 		t.Fatalf("status text does not show the Control state:\n%s", text)
 	}
-	// The hook does not read the held bundle yet: status must not present its layers as enforced.
-	if text := status(day); !strings.Contains(text, "held bundle not yet enforced") {
-		t.Fatalf("status text presents the held bundle as enforced:\n%s", text)
+	// Sync staged this bundle for the hook: its organisation layer is in force. It has no overlay for the team.
+	if text := status(day); strings.Contains(text, unconfirmed) || !strings.Contains(text, "layers        organisation ✓   repository") {
+		t.Fatalf("status text does not list the layers the hook decides by:\n%s", text)
 	}
-	for _, l := range offline.Layers {
-		if l.Layer == "org" || l.Layer == "team" {
-			t.Fatalf("status JSON lists the held bundle's %s layer as %s while the hook does not enforce it", l.Layer, l.State)
+	// With another bundle, a damaged stage or none in the cache of the hook, status does not present the layers
+	// of the held bundle as in force.
+	stage := readStage(t, home)
+	damaged := maps.Clone(stage)
+	for name := range damaged {
+		if strings.HasPrefix(name, "held-") {
+			damaged[name] = []byte("{}")
 		}
 	}
-	if text := status(day); strings.Contains(text, "organisation ✓") || strings.Contains(text, "team ") {
-		t.Fatalf("status text lists the held bundle's layers as enforced:\n%s", text)
+	for _, tc := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"earlier bundle", firstStage},
+		{"damaged stage", damaged},
+		{"damaged index", map[string][]byte{"index.json": []byte("{")}},
+		{"no stage", nil},
+	} {
+		writeStage(t, home, tc.files)
+		if text := status(day); !strings.Contains(text, unconfirmed) || strings.Contains(text, "organisation ✓") {
+			t.Errorf("%s: status text presents the held bundle as in force:\n%s", tc.name, text)
+		}
+		for _, l := range policyOf(day).Policy.Layers {
+			if l.Layer == "org" || l.Layer == "team" {
+				t.Errorf("%s: status JSON lists the %s layer as %s", tc.name, l.Layer, l.State)
+			}
+		}
 	}
+	writeStage(t, home, stage)
 	compiled, held, err := heldPolicy(ctx, home)
 	if err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 13 || compiled.PolicyHash != second.PolicyHash {
 		t.Fatalf("held policy = %v, %v", held.Bundle, err)

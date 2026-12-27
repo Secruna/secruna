@@ -23,6 +23,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard status` on an enrolled device lists the organisation and team layers when the hook's cache holds the stage of the held bundle; before, it always said that the hook uses the local policy layers only. When the cache holds another stage or none that can be read, it says so and names `secruna sync`.
 - `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
 - `secruna sync` declares unsent events that left the device in several steps (dropped from the offline queue by more than one run, or deleted by log retention and then dropped) as one gap; before, Control recorded a break in the event log of the device. A sync interrupted while it drops old events no longer records the same gap twice, and `state/sync.json` no longer grows while Control refuses the events.
 - `secruna sync` no longer fails at every run while Control still offers a bundle version that the device has already rejected for evaluation failures. The rejection stays visible in the device state.

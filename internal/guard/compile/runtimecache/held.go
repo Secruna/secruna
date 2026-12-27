@@ -117,6 +117,24 @@ func (c *Cache) readHeld(ctx context.Context, ref *heldRef) (*Held, error) {
 	return &h, nil
 }
 
+// Staged returns the stage that the index records for the hook, for a caller that reports what the hook decides
+// by; nil when the device holds no bundle. A corrupt index, a held bundle that no sync recorded and a staged
+// file that is missing or changed are errors. It takes no lock and writes nothing; Home is the only field it uses.
+func (c *Cache) Staged(ctx context.Context) (*Held, error) {
+	if !filepath.IsAbs(c.Home) {
+		return nil, ErrInput
+	}
+	idx, corrupt, err := c.loadIndex(ctx)
+	if err != nil || corrupt {
+		return nil, ErrCache
+	}
+	ref, err := c.heldRecorded(idx)
+	if err != nil {
+		return nil, err
+	}
+	return c.readHeld(ctx, ref)
+}
+
 // Precompile records held, the verified stage of the held bundle (nil: the device holds no bundle), as the
 // organisation layers of every later Lookup, and compiles the effective policy of every repository context of
 // last_good, as secruna sync does after it verified the held documents (guard-runtime §14.4 step 5), so that the
