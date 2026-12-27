@@ -315,15 +315,22 @@ func TestMarkdownHostileContent(t *testing.T) {
 
 	got := renderMarkdown(t, res, MarkdownOptions{})
 	checkTables(t, got)
-	if !strings.Contains(got, "- Where: dir\\|x/\\`f\\`.yml:") {
-		t.Error("hostile finding location was not escaped")
+	if !strings.Contains(got, "- Where: ``dir|x/`f`.yml:21``") {
+		t.Error("hostile finding location was not enclosed in a code span")
 	}
 
 	const escaped = `a \| b \` + "`code\\`" + ` \<script\>alert(1)\</script\> \[click\](https&#58;//evil.test) \!\[i\](https&#58;//evil.test/i.png)`
-	if n := strings.Count(got, escaped); n != 4 {
-		t.Errorf("escaped hostile value appears %d times, want 4 (message, reason, server, workflow); want %s", n, escaped)
+	if n := strings.Count(got, escaped); n != 3 {
+		t.Errorf("escaped hostile value appears %d times, want 3 (message, reason, server); want %s", n, escaped)
 	}
 
+	const workflow = "``a \\| b `code` <script>alert(1)</script> [click](https://evil.test) ![i](https://evil.test/i.png)``"
+	if !strings.Contains(got, "| "+workflow+" |") {
+		t.Error("hostile workflow path was not enclosed in a code span")
+	}
+	// Raw markup is literal only in these exact, separately checked spans.
+	got = strings.ReplaceAll(got, workflow, "")
+	got = strings.ReplaceAll(got, "``dir|x/`f`.yml:21``", "")
 	for _, unsafe := range []string{"<script>", "`code`", "a | b", "[click](", "![i](", "https://evil.test", "dir|x/`f`.yml"} {
 		if strings.Contains(got, unsafe) {
 			t.Errorf("unescaped hostile content %q", unsafe)
@@ -415,7 +422,7 @@ func TestMarkdownSuppressed(t *testing.T) {
 
 	got := section(t, renderMarkdown(t, loadResult(t, sampleMarkdownResult), MarkdownOptions{}), "## Suppressed findings")
 
-	const row = "| SCN-502 | .cursor/mcp.json:3 | internal mirror pins the package \\| reviewed by Alice | 2027-01-31 |"
+	const row = "| SCN-502 | `.cursor/mcp.json:3` | internal mirror pins the package \\| reviewed by Alice | 2027-01-31 |"
 	if !strings.Contains(got, row) {
 		t.Errorf("suppressed row missing; want %s in:\n%s", row, got)
 	}
@@ -437,9 +444,9 @@ func TestMarkdownInventory(t *testing.T) {
 	got := section(t, renderMarkdown(t, loadResult(t, sampleMarkdownResult), MarkdownOptions{}), "## Inventory")
 
 	for _, want := range []string{
-		"| docs | Claude Code | project | stdio | npx | no | sl1:3f9a0c1b2d4e |",
-		"| search | Cursor | project | http | https&#58;//mcp.example.com | unknown | sl1:0123456789ab |",
-		"| .github/workflows/claude-review.yml | pull\\_request\\_target | review: anthropics/claude-code-action |",
+		"| docs | Claude Code | project | github.com/acme/app | stdio | `npx` | no | sl1:3f9a0c1b2d4e |",
+		"| search | Cursor | project | github.com/acme/app | http | https&#58;//mcp.example.com | unknown | sl1:0123456789ab |",
+		"| `.github/workflows/claude-review.yml` | github.com/acme/app | pull\\_request\\_target | review: anthropics/claude-code-action |",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("inventory lacks %q:\n%s", want, got)
@@ -482,7 +489,7 @@ func TestMarkdownNotAssessedAndUnread(t *testing.T) {
 	text := renderMarkdown(t, loadResult(t, sampleMarkdownResult), MarkdownOptions{})
 	unread := section(t, text, "## Could not be read")
 
-	for _, want := range []string{".codex/config.toml:7 | error | expected '=' after key", ".cursor/rules/big.mdc | warning |"} {
+	for _, want := range []string{"`.codex/config.toml:7` | error | expected '=' after key", "`.cursor/rules/big.mdc` | warning |"} {
 		if !strings.Contains(unread, want) {
 			t.Errorf("could-not-be-read lacks %q:\n%s", want, unread)
 		}
@@ -495,7 +502,7 @@ func TestMarkdownNotAssessedAndUnread(t *testing.T) {
 	na := section(t, text, "## Not assessed")
 	for _, want := range []string{
 		"ASI categories without rules in Scan 0.1.0: ASI07, ASI08, ASI10",
-		"| SCN-303 | ASI05 | github.com/acme/app | .codex/config.toml | input\\_unparsed | configuration did not parse |",
+		"| SCN-303 | ASI05 | github.com/acme/app | `.codex/config.toml` | input\\_unparsed | configuration did not parse |",
 		"Scopes not scanned: user",
 	} {
 		if !strings.Contains(na, want) {
@@ -644,7 +651,7 @@ func TestMarkdownOutlineMetadata(t *testing.T) {
 	got := renderMarkdown(t, res, MarkdownOptions{})
 	for _, want := range []string{
 		"Scope: 1 repository (github.com/acme/app @ 4f2c1d9)",
-		"| Workflow | Triggers | Agent jobs | Permissions |",
+		"| Workflow | Unit | Triggers | Agent jobs | Permissions |",
 		"review: contents: read, issues: write; check: read-all; unknown: not recorded",
 	} {
 		if !strings.Contains(got, want) {
@@ -693,4 +700,110 @@ func TestMarkdownOutlineMetadataEscaping(t *testing.T) {
 	if !errors.Is(err, ErrInvalid) || out != nil {
 		t.Errorf("invalid permissions: error %v, %d output bytes", err, len(out))
 	}
+}
+
+func TestMarkdownLeadingListMarkers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ input, want string }{
+		{"- item", `\- item`},
+		{"+ item", `\+ item`},
+		{"1. item", `1\. item`},
+		{"12) item", `12\) item`},
+		{"   - item", `   \- item`},
+		{"  123. item", `  123\. item`},
+		{"\x1b+ item", `\+ item`},
+		{"word - item", "word - item"},
+		{"v1.2", "v1.2"},
+		{"0.1.0", "0.1.0"},
+		{"123456789. item", `123456789\. item`},
+		{"1234567890. item", "1234567890. item"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			if diff := cmp.Diff(tc.want, md(tc.input)); diff != "" {
+				t.Errorf("list marker (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Expected fences are written independently, including GFM's table-pipe
+// escape and the padding that keeps boundary backticks inside a code span.
+func TestMarkdownCommandCodeSpans(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, input, want string }{
+		{"plain", "npx", "`npx`"},
+		{"backticks", "a`b``c", "```a`b``c```"},
+		{"boundary backticks", "`cmd`", "`` `cmd` ``"},
+		{"only backticks", "```", "```` ``` ````"},
+		{"spaces", " cmd ", "`  cmd  `"},
+		{"only spaces", "  ", "`  `"},
+		{"markup", "<script>[x](https://evil.test)&amp;_*", "`<script>[x](https://evil.test)&amp;_*`"},
+		{"pipe", "a|b", "`a\\|b`"},
+		{"backslash pipe", `a\|b`, "`a\\\\|b`"},
+		{"controls", "a\x1b\n\u202eb", "`a\\n\\u{202E}b`"},
+		{"long", strings.Repeat("x", 513), "`" + strings.Repeat("x", 512) + "…[+1]`"},
+		{"absent", "", "—"},
+		{"only controls", "\x1b\x07", "—"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := loadResult(t, sampleMarkdownResult)
+			res.Inventory = json.RawMessage(recordJSON(t, map[string]any{"mcp_servers": []map[string]string{{"name": "acme", "command": tc.input}}}))
+			got := section(t, renderMarkdown(t, res, MarkdownOptions{}), "## Inventory")
+			want := "| acme | — | — | — | — | " + tc.want + " | unknown | unknown |"
+			if !strings.Contains(got, want) {
+				t.Errorf("command row missing %q in:\n%s", want, got)
+			}
+		})
+	}
+}
+
+func TestMarkdownPathCodeSpans(t *testing.T) {
+	t.Parallel()
+	res := loadResult(t, sampleMarkdownResult)
+	const path = "dir|x/`f`.yml"
+	res.Inventory = json.RawMessage(recordJSON(t, map[string]any{
+		"clients":   []map[string]any{{"client": "codex", "config_files": []string{path, "other.yml"}}},
+		"workflows": []map[string]any{{"path": path}},
+	}))
+	res.Findings[0].Location = schema.Location{Path: path, StartLine: 3}
+	res.Suppressed[0].Finding.Location = schema.Location{Path: path, StartLine: 4}
+	res.Diagnostics = []schema.Diagnostic{{Path: path, Class: "error", Line: 5, Message: "not read"}}
+	res.NotAssessed = []schema.NotAssessed{{Path: path, Reason: "input_unparsed"}}
+	got := renderMarkdown(t, res, MarkdownOptions{})
+	for _, want := range []string{
+		"| ``dir\\|x/`f`.yml``, `other.yml` |",
+		"| ``dir\\|x/`f`.yml`` | — | — |",
+		"- Where: ``dir|x/`f`.yml:3`` · unit",
+		"| ``dir\\|x/`f`.yml:4`` |",
+		"| ``dir\\|x/`f`.yml:5`` | error | not read |",
+		"| ``dir\\|x/`f`.yml`` | input\\_unparsed |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing path code span %q", want)
+		}
+	}
+	checkTables(t, got)
+}
+
+func TestMarkdownMultiUnitInventory(t *testing.T) {
+	t.Parallel()
+	res := loadResult(t, sampleMarkdownResult)
+	res.Units = json.RawMessage(`[{"id":"acme/api","kind":"repository"},{"id":"acme/web","kind":"repository"}]`)
+	res.Inventory = json.RawMessage(`{
+		"mcp_servers":[
+			{"name":"docs","client":"codex","scope":"project","unit":"acme/api","transport":"stdio","command":"npx"},
+			{"name":"docs","client":"codex","scope":"project","unit":"acme/web","transport":"stdio","command":"npx"}],
+		"workflows":[
+			{"unit":"acme/api","path":"workflow.yml","triggers":["push"]},
+			{"unit":"acme/web","path":"workflow.yml","triggers":["push"]}]}`)
+	got := section(t, renderMarkdown(t, res, MarkdownOptions{}), "## Inventory")
+	checkGolden(t, "testdata/markdown/multi-unit-inventory.golden.md", strings.TrimSpace(got)+"\n")
+	checkTables(t, got)
+
+	res.Inventory = json.RawMessage(strings.ReplaceAll(string(res.Inventory), "acme/api", "acme/|[api](https://evil.test)"))
+	got = section(t, renderMarkdown(t, res, MarkdownOptions{}), "## Inventory")
+	if n := strings.Count(got, `| acme/\|\[api\](https&#58;//evil.test) |`); n != 2 {
+		t.Errorf("escaped unit appears %d times, want 2", n)
+	}
+	checkTables(t, got)
 }
