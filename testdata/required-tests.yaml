@@ -136,6 +136,9 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseChecklistNamesTheJobsOfTheRelease
     requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseChecklistRunsDoctorOnEveryChannel
+    requirements: [SEC-130]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
     test: TestCheckOfTheSigningTree
     requirements: [SEC-129]

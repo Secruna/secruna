@@ -43,11 +43,14 @@ Tag: `vX.Y.Z` · Release commit: `<40-character hash>` · Release workflow run: 
 - [ ] The draft holds five archives, one `*.spdx.json` per archive, `checksums.txt` and its signature (`checksums.txt.sigstore.json` in public mode, `checksums.txt.sig` in private mode).
 - [ ] The verification commands of the README pass on the downloaded files of the draft (private mode: verification with the release key); output attached.
 - [ ] A darwin binary with the quarantine flag of a browser download starts on a Mac; output of `spctl --assess` attached.
-- [ ] `install-matrix.yml` passed on this version; `secruna guard doctor` ran on one fresh installation.
+- [ ] `install-matrix.yml` passed on this version.
+- [ ] After `secruna guard apply`, `secruna guard doctor` reports no failure and no script or shim on a fresh installation from the release archive; output attached.
 - [ ] The owner published the draft.
 
 ## Public mode, after the draft is published
 
 - [ ] The npm packages carry no install script and were published (job `npm-publish`).
 - [ ] The cask names only archives of `checksums.txt` and was committed to the tap (job `cask-publish`; not for a pre-release).
+- [ ] After `secruna guard apply`, `secruna guard doctor` reports no failure on a fresh installation from npm; output attached. It warns there, because the registered binary is a file of an npm package: check that the registration names that native binary and not the launcher `secruna.js`.
+- [ ] After `secruna guard apply`, `secruna guard doctor` reports no failure and no script or shim on a fresh installation from Homebrew (not for a pre-release); output attached.
 - [ ] The Action was mirrored (job `action-mirror`; not for a pre-release).
