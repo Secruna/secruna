@@ -206,7 +206,7 @@ func optionsOf(args []string) []string {
 	return out
 }
 
-// packageCLIs are the programs that the packages of agentPackages install.
+// packageCLIs maps known agent packages to the programs they install.
 func packageCLIs() map[string]string {
 	return map[string]string{
 		"@anthropic-ai/claude-code": "claude", "@openai/codex": "codex", "@google/gemini-cli": "gemini",
@@ -224,13 +224,9 @@ func runnerValueOptions() []string {
 // package_runners starts (npx -y @openai/codex@1.0.0 exec is codex exec);
 // other words are returned as they are.
 func runnerCall(words []string) []string {
-	for _, runner := range BuiltinListValues("package_runners") {
-		r := strings.Fields(runner)
-		if len(words) <= len(r) || path.Base(words[0]) != r[0] || !slices.Equal(words[1:len(r)], r[1:]) {
-			continue
-		}
-		for k := len(r); k < len(words); k++ {
-			w := words[k]
+	if args, ok := packageRunnerArgs(words); ok {
+		for k := 0; k < len(args); k++ {
+			w := args[k]
 			switch {
 			case slices.Contains(runnerValueOptions(), w):
 				k++
@@ -240,11 +236,26 @@ func runnerCall(words []string) []string {
 				if i := strings.LastIndex(name, "@"); i > 0 {
 					name = name[:i]
 				}
-				return append([]string{cmp.Or(packageCLIs()[name], name)}, words[k+1:]...)
+				return append([]string{cmp.Or(packageCLIs()[name], name)}, args[k+1:]...)
 			}
 		}
 	}
 	return words
+}
+
+// packageRunnerArgs returns the arguments after a known package runner.
+func packageRunnerArgs(words []string) ([]string, bool) {
+	if len(words) > 2 && path.Base(words[0]) == "bun" && words[1] == "x" {
+		return words[2:], true
+	}
+	for _, runner := range BuiltinListValues("package_runners") {
+		r := strings.Fields(runner)
+		if len(words) <= len(r) || path.Base(words[0]) != r[0] || !slices.Equal(words[1:len(r)], r[1:]) {
+			continue
+		}
+		return words[len(r):], true
+	}
+	return nil, false
 }
 
 // allowsAllBash reports whether the arguments of claude allow bare Bash or
