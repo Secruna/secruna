@@ -95,6 +95,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna mcp serve` answers a call of an unknown tool, prompt or resource with a fixed error text and no longer repeats the name or URI that the client sent.
 - `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 - An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
+- `secruna guard`: the body of `cmd /c` and `cmd /k` is read correctly also after a switch that is not ASCII or not valid UTF-8; before, such a switch could crash the classifier or make it read another text.
 
 ## [0.1.8] - 2026-12-26
 
