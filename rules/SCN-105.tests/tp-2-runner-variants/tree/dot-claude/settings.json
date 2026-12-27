@@ -5,7 +5,9 @@
       "Bash(pnpm run build *)",
       "Bash(python* *)",
       "Bash(python3.11:*)",
-      "PowerShell(Invoke-WebRequest *)"
+      "PowerShell(Invoke-WebRequest *)",
+      "Bash(node*)",
+      "Bash(curl*)"
     ]
   }
 }

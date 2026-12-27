@@ -25,6 +25,20 @@
     "severity": "high",
     "scope": "project",
     "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(node*)", "category": "interpreter"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "project",
+    "location": {"path": ".claude/settings.json"},
     "evidence": {"rule": "PowerShell(Invoke-WebRequest *)", "category": "downloader"}
+  },
+  {
+    "rule_id": "SCN-105",
+    "severity": "high",
+    "scope": "project",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {"rule": "Bash(curl*)", "category": "downloader"}
   }
 ]

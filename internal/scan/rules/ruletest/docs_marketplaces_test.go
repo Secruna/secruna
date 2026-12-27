@@ -138,24 +138,29 @@ func scanRule(t *testing.T, id string, files map[string]string) (finals []engine
 
 // TestSCN105AllowRuleLists: every entry of the data lists behind the
 // interpreter, downloader and publish branches is a finding of its category
-// when a wildcard follows it, in any letter case and in the legacy colon
-// form; the same programs with a specific command are not.
+// when a wildcard follows it, after a space or attached to the name, in any
+// letter case and in the legacy colon form; the same programs with a
+// specific command are not.
 func TestSCN105AllowRuleLists(t *testing.T) {
 	want := map[string]string{
 		"Bash(python* *)": "interpreter", "Bash(node* *)": "interpreter", "Bash(python3.11 *)": "interpreter",
 		"Bash(eval *)": "interpreter", "Bash(sudo *)": "interpreter", "Bash(ssh *)": "interpreter",
+		"Bash(eval*)": "interpreter", "Bash(sudo*)": "interpreter", "Bash(ssh*)": "interpreter",
+		"Bash(python3.11*)": "interpreter", "Bash(curl* *)": "downloader",
 		"PowerShell(Invoke-WebRequest *)": "downloader",
 	}
 	narrow := []string{
 		"Bash(pnpm run test *)", "Bash(pnpm dlx cowsay *)", "Bash(pipx list *)", "Bash(uv tool list *)",
 		"Bash(python scripts/gen.py *)", "Bash(python3.11 scripts/gen.py *)", "Bash(pythonic *)",
 		"Bash(curl https://api.example.com/*)", "Bash(git pushd *)", "Bash(git push)",
+		"Bash(nodemon*)", "Bash(shellcheck*)", "Bash(ssh-keygen*)", "Bash(pnpm run*)", "Bash(./scripts/*)",
 	}
 	for list, category := range map[string]string{
 		"interpreter_programs": "interpreter", "package_runners": "interpreter", "downloader_programs": "downloader",
 	} {
 		for _, v := range rules.BuiltinListValues(list) {
 			want["Bash("+v+" *)"], want["Bash("+v+":*)"] = category, category
+			want["Bash("+v+"*)"], want["PowerShell("+strings.ToUpper(v)+"*)"] = category, category
 			want["PowerShell("+strings.ToUpper(v)+" *)"] = category
 			narrow = append(narrow, "Bash("+v+" ./acme.txt)")
 		}
