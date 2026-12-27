@@ -34,8 +34,10 @@ or gave the client an answer that contradicts the logged decision. Progress goes
 
 Limits of the corpus: a transcript payload carries the permission mode the transcript last stated (`default`
 before any); a guard-log payload carries the redacted arguments, so a decision that depends on the exact value of
-a secret can differ at replay; `--checkouts` matches by base name only, because a missing `cwd` no longer tells
-its remote, so name the checkouts after the original directories. A Cursor guard-log payload has the shape of
+a secret can differ at replay. `--checkouts` rewrites a missing `cwd` to the checkout directly under `DIR` that has
+the same remote (`origin`, else the first), whatever its directory name. `import` records that remote in the corpus: from the
+guard log, or for a transcript from the `cwd`, which must still exist at import. Without a recorded remote, also in a
+corpus of an older `import`, the `cwd` is kept; import again into an empty directory to record it. A Cursor guard-log payload has the shape of
 its native event, but the log keeps no generation, workspace roots, sandbox flag or MCP server URL: the working
 directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
 A Cursor record without a member that its event needs is skipped and counted.

@@ -159,9 +159,10 @@ func FuzzReplayInputs(f *testing.F) {
 	f.Add([]byte(`{"cwd":"/nonexistent/acme-app","permission_mode":"bypassPermissions","tool_input":{"command":"ls"}}`))
 	f.Add([]byte(`{"id":"claude-code/PreToolUse/2026-11-03-x.json","label":"legitimate"}` + "\n"))
 	f.Add([]byte(`{"tool_name":"Write","tool_input":{"file_path":"a"}}`))
+	f.Add([]byte(`{"cwd":"/nonexistent/acme-app/web","benchhook_repository":{"remote":"github.com/acme/app","root":"/nonexistent/acme-app"}}`))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		if out, err := preparePayload(raw, "interactive", t.TempDir()); err == nil {
+		if out, err := preparePayload(raw, "interactive", map[string]string{"github.com/acme/app": t.TempDir()}); err == nil {
 			var m map[string]any
 			if json.Unmarshal(out, &m) != nil {
 				t.Fatalf("preparePayload(%q) = %q, not an object", raw, out)
@@ -186,25 +187,57 @@ func FuzzReplayInputs(f *testing.F) {
 	})
 }
 
-func TestPreparePayload(t *testing.T) {
-	t.Parallel()
+// writeCheckout makes dir a git work tree whose origin is remote; an empty remote configures none.
+func writeCheckout(t *testing.T, dir, remote string) {
+	t.Helper()
 
-	checkouts := t.TempDir()
-	if err := os.Mkdir(filepath.Join(checkouts, "acme-app"), 0o700); err != nil {
+	config := "[core]\n\tbare = false\n"
+	if remote != "" {
+		config += "[remote \"origin\"]\n\turl = " + remote + "\n"
+	}
+
+	writeCorpusTestFile(t, filepath.Join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeCorpusTestFile(t, filepath.Join(dir, ".git", "config"), config)
+}
+
+// realTempDir is a temporary directory without symbolic links in its path (macOS has one in TMPDIR).
+func realTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	existing := t.TempDir()
+	return dir
+}
+
+func TestPreparePayload(t *testing.T) {
+	t.Parallel()
+
+	existing, checkout := t.TempDir(), filepath.Join(t.TempDir(), "acme-app")
+	checkouts := map[string]string{"github.com/acme/app": checkout}
+
+	const (
+		acme  = `,"benchhook_repository":{"remote":"github.com/acme/app","root":"/nonexistent/src/acme-app"}}`
+		other = `,"benchhook_repository":{"remote":"github.com/other/app","root":"/nonexistent/src/acme-app"}}`
+		local = `,"benchhook_repository":{"remote":"<local>","root":"/nonexistent/src/acme-app"}}`
+	)
 
 	for name, tc := range map[string]struct {
 		in, session, want string
 	}{
-		"cwd rewritten to the checkout": {`{"cwd":"/nonexistent/src/acme-app"}`, "interactive", `{"cwd":"` + filepath.Join(checkouts, "acme-app") + `"}`},
-		"existing cwd kept":             {`{"cwd":"` + existing + `"}`, "interactive", `{"cwd":"` + existing + `"}`},
-		"no checkout of that name":      {`{"cwd":"/nonexistent/src/other"}`, "interactive", `{"cwd":"/nonexistent/src/other"}`},
+		"cwd rewritten to the checkout": {`{"cwd":"/nonexistent/src/acme-app"` + acme, "interactive", `{"cwd":"` + checkout + `"}`},
+		"subdirectory kept":             {`{"cwd":"/nonexistent/src/acme-app/web"` + acme, "interactive", `{"cwd":"` + filepath.Join(checkout, "web") + `"}`},
+		"existing cwd kept":             {`{"cwd":"` + existing + `"` + acme, "interactive", `{"cwd":"` + existing + `"}`},
+		"same name, other repository":   {`{"cwd":"/nonexistent/src/acme-app"` + other, "interactive", `{"cwd":"/nonexistent/src/acme-app"}`},
+		"repository without a remote":   {`{"cwd":"/nonexistent/src/acme-app"` + local, "interactive", `{"cwd":"/nonexistent/src/acme-app"}`},
+		"unknown repository":            {`{"cwd":"/nonexistent/src/acme-app"}`, "interactive", `{"cwd":"/nonexistent/src/acme-app"}`},
+		"malformed repository":          {`{"cwd":"/nonexistent/src/acme-app","benchhook_repository":"github.com/acme/app"}`, "interactive", `{"cwd":"/nonexistent/src/acme-app"}`},
+		"cwd outside the repository":    {`{"cwd":"/nonexistent/src/acme-app-2"` + acme, "interactive", `{"cwd":"/nonexistent/src/acme-app-2"}`},
 		"workspace roots rewritten": {
-			`{"workspace_roots":["/nonexistent/src/acme-app","/nonexistent/src/other",7]}`, "interactive",
-			`{"workspace_roots":["` + filepath.Join(checkouts, "acme-app") + `","/nonexistent/src/other",7]}`,
+			`{"workspace_roots":["/nonexistent/src/acme-app","/nonexistent/src/other",7]` + acme, "interactive",
+			`{"workspace_roots":["` + checkout + `","/nonexistent/src/other",7]}`,
 		},
 		"bypass made interactive":     {`{"permission_mode":"bypassPermissions"}`, "interactive", `{"permission_mode":"default"}`},
 		"bypass kept when unattended": {`{"permission_mode":"bypassPermissions"}`, "unattended", `{"permission_mode":"bypassPermissions"}`},
@@ -219,8 +252,101 @@ func TestPreparePayload(t *testing.T) {
 		}
 	}
 
-	if _, err := preparePayload([]byte(`{"cwd":`), "interactive", ""); err == nil {
+	if _, err := preparePayload([]byte(`{"cwd":`), "interactive", nil); err == nil {
 		t.Error("an unparsable payload was accepted")
+	}
+}
+
+// TestReplayFindsTheCheckoutOfTheSameRepository: a transcript is imported while its work tree
+// exists, which is then moved to another name. Replay finds it by its remote and passes over a
+// checkout of another repository that has the original directory name.
+func TestReplayFindsTheCheckoutOfTheSameRepository(t *testing.T) {
+	t.Parallel()
+
+	work, transcripts, corpus := realTempDir(t), t.TempDir(), t.TempDir()
+	original, checkouts := filepath.Join(work, "src", "acme-app"), filepath.Join(work, "checkouts")
+
+	writeCheckout(t, original, "https://alice:{{secret:token:1}}@github.com/acme/app.git")
+	writeCheckout(t, filepath.Join(checkouts, "acme-app"), "https://github.com/other/app.git")
+	writeCorpusTestFile(t, filepath.Join(original, "web", "a.txt"), "a")
+
+	cwd, err := json.Marshal(filepath.Join(original, "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeCorpusTestFile(t, filepath.Join(transcripts, "s.jsonl"), `{"type":"assistant","timestamp":"2026-11-02T09:00:00Z","sessionId":"s-1","cwd":`+string(cwd)+`,"message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"ls"}}]}}`)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"import", "--from", sourceClaude, "--transcripts", transcripts, "--out", corpus}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("import: exit %d, stderr %q", code, stderr.String())
+	}
+
+	if err := os.Rename(original, filepath.Join(checkouts, "moved")); err != nil {
+		t.Fatal(err)
+	}
+
+	calls, err := loadReplayCorpus(corpus)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("%d calls, error %v", len(calls), err)
+	}
+
+	if bytes.Contains(calls[0].Payload, []byte("secret:token")) {
+		t.Error("the corpus carries the credential of the remote URL")
+	}
+
+	index, err := indexCheckouts(checkouts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := preparePayload(calls[0].Payload, "interactive", index)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]any{
+		"cwd": filepath.Join(checkouts, "moved", "web"), "hook_event_name": "PreToolUse", "permission_mode": "default",
+		"session_id": "s-1", "tool_input": map[string]any{"command": "ls"}, "tool_name": "Bash", "tool_use_id": "call-1",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("hook payload (-want +got):\n%s", diff)
+	}
+}
+
+// TestIndexCheckouts: only a directory that is itself a work tree with a usable remote is a
+// checkout, the first in name order stands for its remote, and an unreadable directory is refused.
+func TestIndexCheckouts(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(realTempDir(t), "outer")
+	writeCheckout(t, dir, "https://github.com/acme/outer.git") // plain subdirectories are not checkouts of it
+	writeCheckout(t, filepath.Join(dir, "b"), "git@github.com:acme/app.git")
+	writeCheckout(t, filepath.Join(dir, "a"), "https://github.com/acme/app")
+	writeCheckout(t, filepath.Join(dir, "local"), "")
+	writeCorpusTestFile(t, filepath.Join(dir, "plain", "file"), "")
+
+	got, err := indexCheckouts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(map[string]string{"github.com/acme/app": filepath.Join(dir, "a")}, got); diff != "" {
+		t.Errorf("checkouts (-want +got):\n%s", diff)
+	}
+
+	if got, err := indexCheckouts(""); err != nil || len(got) != 0 {
+		t.Errorf("without a directory: %v, error %v", got, err)
+	}
+
+	missing := filepath.Join(dir, "acme-private-marker")
+	if _, err := indexCheckouts(missing); err == nil || strings.Contains(err.Error(), "acme-private-marker") {
+		t.Errorf("missing directory: error %v, want one without the path", err)
 	}
 }
 
@@ -430,12 +556,8 @@ func TestVersionLine(t *testing.T) {
 func TestHookDeciderFreshHomeAndCwd(t *testing.T) {
 	t.Parallel()
 
-	checkouts := t.TempDir()
-	checkout := filepath.Join(checkouts, "acme-app")
-
-	if err := os.Mkdir(checkout, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	checkout := filepath.Join(t.TempDir(), "acme-app")
+	checkouts := map[string]string{"github.com/acme/app": checkout}
 
 	stub := filepath.Join(t.TempDir(), "secruna")
 	script := `#!/bin/sh
@@ -453,7 +575,7 @@ printf '{"type":"guard.decision","decision":"%s","rule_id":"r"}\n' "$d" > "$SECR
 	decide := hookDecider(stub, t.TempDir(), []byte("mode: enforce\n"), "interactive", checkouts)
 
 	for i := range 3 {
-		c := call{Client: "claude-code", Event: "PreToolUse", Payload: []byte(`{"cwd":"/nonexistent/src/acme-app","tool_use_id":"c"}`)}
+		c := call{Client: "claude-code", Event: "PreToolUse", Payload: []byte(`{"cwd":"/nonexistent/src/acme-app","tool_use_id":"c","benchhook_repository":{"remote":"github.com/acme/app","root":"/nonexistent/src/acme-app"}}`)}
 
 		o, err := decide(t.Context(), c)
 		if err != nil {
@@ -519,7 +641,7 @@ func TestHookDeciderCrossChecksTheAnswer(t *testing.T) {
 			}
 
 			answer := fmt.Sprintf("printf '%%s\\n' '%s' > \"$SECRUNA_HOME/events/log.jsonl\"\nprintf '%%s' '%s'\nexit %d\n", record, tc.stdout, tc.exit)
-			decide := hookDecider(stub, t.TempDir(), []byte(answer), "interactive", "")
+			decide := hookDecider(stub, t.TempDir(), []byte(answer), "interactive", nil)
 
 			o, err := decide(t.Context(), call{Client: tc.client, Event: "PreToolUse", Payload: []byte(`{"tool_use_id":"c"}`)})
 			if err != nil {
