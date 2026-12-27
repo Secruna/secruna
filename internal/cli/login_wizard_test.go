@@ -173,6 +173,9 @@ func (fx *wizardFixture) ops(t *testing.T) loginOperations {
 		browse: func(context.Context, string) error { fx.browsedAt = len(fx.term.written()); return nil },
 		login: func(ctx context.Context, cfg controlclient.LoginConfig) (controlclient.Device, error) {
 			cfg.Transport = sendTo(fx.control(t, key))
+			if cfg.SystemFile == "" { // never the pin of the host that runs the test
+				cfg.SystemFile = filepath.Join(t.TempDir(), "control.yaml")
+			}
 			cfg.Now = func() time.Time { return time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC) }
 			cfg.Wait = func(context.Context, time.Duration) error { return nil }
 			return controlclient.Login(ctx, cfg)
