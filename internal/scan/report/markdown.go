@@ -503,6 +503,18 @@ func location(l schema.Location) string {
 	return s
 }
 
+// mdWhy says where the rationale of the rule is; the result does not carry
+// it. secruna rules show knows only the embedded catalogue, so a rule marked
+// custom or without the reserved SCN- prefix is never sent there.
+func mdWhy(f schema.Finding) string {
+	id := md(f.RuleID)
+	if f.Custom || !strings.HasPrefix(f.RuleID, "SCN-") {
+		return id + " is a custom rule; its rationale is in its rule file"
+	}
+
+	return "the rationale of " + id + " is shown by secruna rules show " + id
+}
+
 // mdFindings orders the findings by severity, critical first, keeping the
 // order of the result within a severity.
 func mdFindings(in []schema.Finding) ([]mdFinding, error) {
@@ -535,7 +547,7 @@ func mdFindings(in []schema.Finding) ([]mdFinding, error) {
 			Heading:  strings.ToUpper(f.Severity) + " · " + md(f.RuleID) + " · " + md(f.Title),
 			Where:    where + " · unit " + cell(f.Unit),
 			Evidence: cmp.Or(md(f.Message), "none recorded"),
-			Why:      "the rationale of " + md(f.RuleID) + " is shown by secruna rules show " + md(f.RuleID),
+			Why:      mdWhy(f),
 			Incident: cmp.Or(mdList(f.References), "none recorded"),
 			Fix:      cmp.Or(md(f.Remediation), "none given"),
 			OWASP:    cmp.Or(mdList(f.ASI), "none"),

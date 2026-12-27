@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -348,6 +349,62 @@ func TestMarkdownHostileFixture(t *testing.T) {
 	// The visible cut …[+N] is escaped like the rest of the value.
 	if !strings.Contains(got, `…\[+`) {
 		t.Error("no value was cut at 512 characters")
+	}
+}
+
+// TestMarkdownWhy: the Why line names secruna rules show only for a rule of
+// the embedded catalogue, whose rationale that command prints. A custom rule
+// is unknown to the command, so its line points at the rule file.
+func TestMarkdownWhy(t *testing.T) {
+	t.Parallel()
+
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	all := loadResult(t, sampleMarkdownResult)
+	finding := all.Findings[0]
+	all.Findings = nil
+	for _, r := range set {
+		if r.Description.Rationale == "" {
+			t.Errorf("the catalogue has no rationale for %s", r.ID)
+		}
+		finding.RuleID = r.ID
+		all.Findings = append(all.Findings, finding)
+	}
+	if len(all.Findings) == 0 {
+		t.Fatal("empty catalogue")
+	}
+	text := renderMarkdown(t, all, MarkdownOptions{})
+	for _, r := range set {
+		if want := "- Why: the rationale of " + r.ID + " is shown by secruna rules show " + r.ID + "\n"; !strings.Contains(text, want) {
+			t.Errorf("line %q missing", want)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		id     string
+		custom bool
+	}{
+		"custom rule":                     {"ACME-001", true},
+		"custom flag absent":              {"ACME-001", false},
+		"custom rule with a catalogue id": {"SCN-501", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			res := loadResult(t, sampleMarkdownResult)
+			res.Findings = res.Findings[:1]
+			res.Findings[0].RuleID, res.Findings[0].Custom = tc.id, tc.custom
+
+			got := section(t, renderMarkdown(t, res, MarkdownOptions{}), "## Findings")
+			want := "- Why: " + tc.id + " is a custom rule; its rationale is in its rule file\n"
+			if !strings.Contains(got, want) || strings.Contains(got, "secruna rules show") {
+				t.Errorf("want %q and no secruna rules show in:\n%s", want, got)
+			}
+		})
 	}
 }
 
