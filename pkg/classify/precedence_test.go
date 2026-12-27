@@ -283,6 +283,46 @@ func TestScopeNesting(t *testing.T) {
 	}
 }
 
+// TestLexicalCaseSpelling: without Normalise nothing says whether the file
+// system folds case, so another spelling of a read-only or excluded directory
+// is that directory, and another spelling of a root or a writable one is not.
+// An injected Normalise has folded the path already and is compared as it is.
+func TestLexicalCaseSpelling(t *testing.T) {
+	t.Parallel()
+	sc := Scope{
+		Roots: []string{"/work/repo", "/work/repo/Private/open", "/tmp"}, Writable: []string{"/tmp"},
+		ReadOnly: []string{"/work/repo/docs"}, Exclude: []string{"/work/repo/Private"}, Home: "/home/u",
+	}
+	for _, tc := range []struct {
+		name, cmd string
+		class     Class
+	}{
+		{"write below a read-only directory", "echo a > DOCS/x", ClassUnknown},
+		{"write below a sibling of it", "echo a > DOCS2/x", ClassLocal},
+		{"read below a read-only directory", "cat DOCS/x", ClassRead},
+		{"read below an excluded directory", "cat private/x", ClassUnknown},
+		{"write below an excluded directory", "echo a > PRIVATE/x", ClassUnknown},
+		{"directory change into an excluded directory", "cd private && ls", ClassUnknown},
+		{"root below an exclusion", "cat Private/open/x", ClassRead},
+		{"another spelling of a root", "cat /WORK/repo/x", ClassUnknown},
+		{"another spelling of a writable directory", "echo a > /TMP/x", ClassUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := Classify(tc.cmd, sc, nil); got.Class != tc.class {
+				t.Errorf("Classify(%q) class = %q, want %q", tc.cmd, got.Class, tc.class)
+			}
+		})
+	}
+	exact := sc
+	exact.Normalise = func(word, cwd string) (string, bool, bool) {
+		return (&Scope{}).normalise(word, cwd)
+	}
+	if got := Classify("echo a > DOCS/x", exact, nil); got.Class != ClassLocal {
+		t.Errorf("with Normalise: class = %q, want %q", got.Class, ClassLocal)
+	}
+}
+
 // TestSegmentsAndPaths: the result lists every segment with its rule, and the
 // paths with their operation and source (§4.1).
 func TestSegmentsAndPaths(t *testing.T) {

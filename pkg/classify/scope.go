@@ -47,7 +47,8 @@ type Scope struct {
 	// unresolved (§4.3); exists says that the file system has it. Guard passes
 	// pkg/action.NormalisePath here, which resolves links: pkg/classify does
 	// not import pkg/action (doc.go). When nil, paths are normalised lexically
-	// and nothing is known to exist.
+	// and nothing is known to exist; ReadOnly and Exclude then hold a path in
+	// any spelling of its case, Roots and Writable only in their own.
 	Normalise func(word, cwd string) (path string, exists, ok bool)
 	// InScope reports whether a normalised path is in the built-in scope
 	// ScopeGuard or ScopeSecrets. When nil, only the lists of §6.6 rules 2.6
@@ -99,11 +100,29 @@ func holds(dirs []string, p string) int {
 // inRoots reports whether p is inside the roots. An unresolved path (the
 // empty string) is outside.
 func (sc *Scope) inRoots(p string) bool {
-	return p != "" && holds(sc.Roots, p) > holds(sc.Exclude, p)
+	return p != "" && holds(sc.Roots, p) > sc.restricts(sc.Exclude, p)
+}
+
+// restricts is holds for a list whose entries raise a segment. The lexical
+// default does not know whether the file system folds case, so it takes
+// another spelling of an entry for the entry. An injected Normalise has folded
+// the path already.
+func (sc *Scope) restricts(dirs []string, p string) int {
+	best := holds(dirs, p)
+	if sc.Normalise != nil {
+		return best
+	}
+	low := strings.ToLower(p)
+	for _, d := range dirs {
+		if len(d) > best && holds([]string{strings.ToLower(d)}, low) >= 0 {
+			best = len(strings.TrimSuffix(d, "/"))
+		}
+	}
+	return best
 }
 
 // readOnly and writable say what a write to a path inside the roots is.
-func (sc *Scope) readOnly(p string) bool { return holds(sc.ReadOnly, p) >= 0 }
+func (sc *Scope) readOnly(p string) bool { return sc.restricts(sc.ReadOnly, p) >= 0 }
 func (sc *Scope) writable(p string) bool { return holds(sc.Writable, p) >= 0 }
 
 // profiles are the files below the home directory whose change alters later
