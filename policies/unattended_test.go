@@ -856,6 +856,65 @@ func TestUnattendedFixtureCommandBoundary(t *testing.T) {
 	}
 }
 
+// TestUnattendedProjectScripts holds the fixture's classify entry to the project scripts it
+// names: a script name elsewhere in a pnpm line neither makes an unrecognised command local nor
+// removes the built-in install tag. The limit cases pin what the entry still accepts; one that
+// starts to fail as blocked is an improvement.
+func TestUnattendedProjectScripts(t *testing.T) {
+	const (
+		unknown = "default/shell.unknown"
+		local   = "default/shell.local"
+		network = "user/un-no-network"
+		install = "user/un-no-install"
+	)
+	d := newUnattendedLayout(t, t.TempDir())
+	p, e := d.policy(t)
+	for _, tc := range []struct {
+		command, decision, by string
+		matched               string // a further rule that matches, "" for none
+	}{
+		{"pnpm e2e", "auto", local, ""},
+		{"pnpm dist", "auto", local, ""},
+		{"pnpm dist:verify", "auto", local, ""},
+		{"pnpm --filter @acme/client dist", "auto", local, ""},
+
+		// A package with the name of a script.
+		{"pnpm add dist", "blocked", network, install},
+		{"pnpm add -D e2e", "blocked", network, install},
+		{"pnpm add dist:verify", "blocked", network, install},
+		{"pnpm install dist", "blocked", network, install},
+		{"pnpm update dist", "blocked", network, install},
+		{"pnpm dlx dist", "blocked", network, install},
+		{"pnpm add dist && pnpm dist", "blocked", network, install},
+
+		// A script name as the argument of a command that nothing recognises.
+		{"pnpm other dist", "blocked", unknown, ""},
+		{"pnpm create dist", "blocked", unknown, ""},
+		{"pnpm deploy dist", "blocked", unknown, ""},
+		{"pnpm fetch dist", "blocked", unknown, ""},
+		{"pnpm release:publish dist", "blocked", unknown, ""},
+		{"pnpm --filter @acme/client other e2e", "blocked", unknown, ""},
+
+		// Limit: the classifier does not know that --filter takes a value, so the value can
+		// stand for the script.
+		{"pnpm --filter dist add left-pad", "auto", local, ""},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			input, err := json.Marshal(map[string]string{"command": tc.command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, a := d.evaluate(t, p, e, unattendedVector{Client: "claude-code", NativeTool: "Bash", Cwd: d.home + "/scratch/app", ToolInput: input})
+			if rec.Decision != tc.decision || rec.RuleID != tc.by {
+				t.Errorf("%s by %s (class %s, tags %v), want %s by %s", rec.Decision, rec.RuleID, a.Shell.Class, a.Shell.Tags, tc.decision, tc.by)
+			}
+			if tc.matched != "" && !slices.ContainsFunc(rec.MatchedRules, func(m schema.MatchedRule) bool { return m.RuleID == tc.matched }) {
+				t.Errorf("matched %+v, want %s among them", rec.MatchedRules, tc.matched)
+			}
+		})
+	}
+}
+
 // TestUnattendedScopeRules proves that the fixture's scopes agent_home, product_data and
 // credential_store and the template's process-kill rule decide their vectors, not only the
 // unknown default: the named rule is among the matched rules. It holds also when the
