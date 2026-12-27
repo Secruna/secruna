@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
@@ -24,12 +25,12 @@ import (
 
 // The MCP-P vectors of SG-5 (SEC-27; guard-classification §3.4): every path-like or URL
 // string in the arguments of an MCP call reaches paths or hosts, and the path and host rules,
-// including the built-in self-protection and secrets rules, decide on it.
+// including the built-in self-protection and secrets rules, decide on it. The built-in layer
+// and the scope guard are the ones of the binary (internal/guard/selfprotect), not a copy.
 const (
-	mcpArgsDir     = "../../../../testdata/conformance"
-	mcpArgsFile    = "action/mcpargs.jsonl"
-	mcpArgsPolicy  = mcpArgsDir + "/policies/mcpargs-fixture.yaml"
-	mcpArgsBuiltin = "../../../../pkg/policy/testdata/selftest/builtin.yaml"
+	mcpArgsDir    = "../../../../testdata/conformance"
+	mcpArgsFile   = "action/mcpargs.jsonl"
+	mcpArgsPolicy = mcpArgsDir + "/policies/mcpargs-fixture.yaml"
 )
 
 type mcpArgsVector struct {
@@ -72,29 +73,39 @@ func mcpArgsHome(t *testing.T) string {
 
 func mcpArgsCompiled(t testing.TB, ctx action.PathContext, roots []string) *policy.Compiled {
 	t.Helper()
-	parse := func(name string, layer policy.Layer) (*policy.Document, []byte) {
-		text, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := policy.Parse(text, policy.Options{File: filepath.Base(name), Layer: layer})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		return doc, text
+	userText, err := os.ReadFile(mcpArgsPolicy)
+	if err != nil {
+		t.Fatal(err)
 	}
-	builtin, builtinText := parse(mcpArgsBuiltin, policy.LayerBuiltin)
-	user, userText := parse(mcpArgsPolicy, policy.LayerUser)
+	user, err := policy.Parse(userText, policy.Options{File: filepath.Base(mcpArgsPolicy), Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatalf("%s: %v", mcpArgsPolicy, err)
+	}
+	host := selfprotect.Host{
+		OS: ctx.OS, Home: ctx.Home, GuardHome: ctx.Home + "/.secruna",
+		Resolve: func(p string) (string, bool) {
+			n, info := action.NormalisePath(p, ctx)
+			return n, !info.Unresolved
+		},
+	}
+	builtin, err := selfprotect.Builtin(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := selfprotect.Protected(host)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := policy.Merge([]policy.Source{{Doc: builtin}, {Doc: user}}, policy.MergeOptions{RepoTrusted: true})
 	c, err := policy.Compile(e, policy.CompileOptions{
 		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
-		Digests:    map[string]string{builtin.File: policy.Digest(builtinText), user.File: policy.Digest(userText)},
+		Digests:    map[string]string{user.File: policy.Digest(userText)},
 		CompiledAt: "2026-11-28T12:00:00Z",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopes, err := action.NewScopes(ctx, roots, []string{ctx.Home + "/.secruna/**"})
+	scopes, err := action.NewScopes(ctx, roots, guard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +123,8 @@ func TestMCPArgsConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Vectors) < 13 {
-		t.Fatalf("%d vectors, want at least 13", len(f.Vectors))
+	if len(f.Vectors) < 28 {
+		t.Fatalf("%d vectors, want at least 28", len(f.Vectors))
 	}
 
 	env := action.Env{
@@ -121,7 +132,12 @@ func TestMCPArgsConformance(t *testing.T) {
 		Time: &schema.ActionTime{Local: "2026-11-28T12:00:00", Weekday: "sat"},
 	}
 	compiled := mcpArgsCompiled(t, action.PathContext{OS: env.OS, Home: home}, []string{home + "/src/app"})
-	fold := func(s string) string { return strings.ToLower(s) } // case folding by OS (§4.2 step 9)
+	fold := func(s string) string { // case folding by OS (§4.2 step 9): Linux keeps the case
+		if env.OS == "linux" {
+			return s
+		}
+		return strings.ToLower(s)
+	}
 
 	for _, line := range f.Vectors {
 		t.Run(line.ID, func(t *testing.T) {
