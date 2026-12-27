@@ -49,9 +49,10 @@ type pipelineInputs struct {
 	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
-	resolving   func(Request) // tests only: sees each request before it is resolved; nil in a release
-	parentPID   int           // the parent of the hook process, read with processes
-	processes   ProcessTree   // tests only: nil in a release, so signal 5 of §5 is not evaluated
+	resolving   func(Request)         // tests only: sees each request before it is resolved; nil in a release
+	selftested  func(schema.Decision) // tests only: sees the decision of a self-test's first action; nil in a release
+	parentPID   int                   // the parent of the hook process, read with processes
+	processes   ProcessTree           // tests only: nil in a release, so signal 5 of §5 is not evaluated
 }
 
 // recordedSource is the session_mode_source that the action and event schemas know for a
@@ -484,7 +485,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if first != nil {
 		s := classifyAction(first, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
-		_ = loaded.Policy.Evaluate(s) // the self-test answers for the second action
+		d := loaded.Policy.Evaluate(s) // decides nothing: the self-test answers for the second action
+		if in.selftested != nil {
+			in.selftested(d)
+		}
 	}
 	subject := classifyAction(&a, paths, scopes, table, extra)
 	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
@@ -496,7 +500,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return recordOutcome(loaded.Policy.Evaluate(subject).RuleID, "")
 	}
 	evaluate := func() schema.Decision {
-		switch fault { // test builds only
+		switch fault { // SECRUNA_TEST_FAULT of a test build, or in any build the panic of a guard doctor self-test
 		case string(FailureEvaluatorPanic):
 			panic("injected fault")
 		case string(FailureDeadlineExceeded):

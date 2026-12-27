@@ -458,6 +458,37 @@ func repoint(t *testing.T, f fixture, from, to string) {
 	write(t, f.file, bytes.ReplaceAll(raw, []byte(from), []byte(to)))
 }
 
+// TestDoctorShellReadsAnotherPath: the binary path is in double quotes and holds a "$", which the
+// client's shell expands. The words of the line look right, but the client starts another path.
+func TestDoctorShellReadsAnotherPath(t *testing.T) {
+	bin := secrunaBinary(t)
+	raw, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "a$acme", "secruna")
+	write(t, moved, raw)
+	if err := os.Chmod(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, quote string
+		want        []string
+	}{
+		{"single quotes keep the path", "'", nil},
+		{"double quotes expand it", `\"`, []string{"doctor.failure_path", "doctor.registration", "doctor.round_trip"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := install(t, "codex", "enforce", bin)
+			repoint(t, f, "'"+bin+"'", tc.quote+moved+tc.quote)
+			lines, emitted := runDoctor(t, f.home, 2*time.Second)
+			if diff := cmp.Diff(tc.want, emitted); diff != "" {
+				t.Errorf("emitted codes (-want +got):\n%s\n%s", diff, Render(lines))
+			}
+		})
+	}
+}
+
 // TestDoctorSlowRoundTripFails: a round trip slower than the budget fails check 6 only.
 func TestDoctorSlowRoundTripFails(t *testing.T) {
 	f := install(t, "codex", "enforce", secrunaBinary(t))

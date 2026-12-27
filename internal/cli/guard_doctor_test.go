@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -50,6 +51,17 @@ func TestGuardDoctorWithoutInstallExitsOne(t *testing.T) {
 	for _, want := range []string{`"code":"doctor.policy"`, `"code":"doctor.registration"`, `"code":"doctor.log"`} {
 		if !bytes.Contains(raw, []byte(want)) {
 			t.Errorf("no guard.error %s in the log", want)
+		}
+	}
+}
+
+// TestGuardDoctorHelpNamesControl: the help names the request to Control that doctor makes.
+func TestGuardDoctorHelpNamesControl(t *testing.T) {
+	code := ExitOK
+	long := newGuardDoctor(t.Context(), io.Discard, io.Discard, Build{}, &code).Long
+	for _, want := range []string{"On an enrolled device", "connection to Control"} {
+		if !strings.Contains(long, want) {
+			t.Errorf("guard doctor help does not say %q:\n%s", want, long)
 		}
 	}
 }
