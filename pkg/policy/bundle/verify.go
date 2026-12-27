@@ -36,7 +36,10 @@ const (
 )
 
 // maxEnvelopeBytes bounds the envelope text before it is parsed: the base64 form of a payload of
-// MaxPayloadBytes and room for the signatures. A larger payload is refused again after decoding.
+// MaxPayloadBytes and 64 KiB for the rest. The design states no envelope limit; the margin is chosen here. The
+// most that the rest needs is under 4 KiB: 16 signatures (the limit of sign.ParseEnvelope), each with a key id of
+// at most 96 characters and 96 characters of base64 (72 bytes, the longest DER form of ECDSA P-256). What remains
+// is for white space. A larger payload is refused again after decoding.
 const maxEnvelopeBytes = (MaxPayloadBytes+2)/3*4 + 64<<10
 
 // timeLayout is the timestamp form of the schemas.
