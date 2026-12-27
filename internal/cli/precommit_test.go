@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -433,43 +432,39 @@ func installPrecommitHook(t *testing.T, repo string) {
 }
 
 // TestPrecommitCandidateNotInWorkingTree: what the commit records decides,
-// also when the working tree no longer holds the staged file.
+// also when the working tree no longer holds the staged file (a link in its
+// place: TestPrecommitCandidateReplacedByLink).
 func TestPrecommitCandidateNotInWorkingTree(t *testing.T) {
 	bin := buildBinary(t)
-	type change struct {
-		name  string
-		apply func(name string) error
-	}
-	changes := []change{
-		{"deleted", os.Remove},
-		{"replaced by directory", func(name string) error { return errors.Join(os.Remove(name), os.Mkdir(name, 0o700)) }},
-	}
-	if runtime.GOOS != "windows" { // creating a link needs a privilege there
-		changes = append(changes, change{"replaced by link", func(name string) error {
-			return errors.Join(os.Remove(name), os.Symlink("clean.json", name))
-		}})
-	}
-	for _, c := range changes {
-		for content, blocked := range map[string]bool{precommitToken(t): true, `{}`: false} {
-			name := c.name + "/clean"
-			if blocked {
-				name = c.name + "/token"
-			}
-			t.Run(name, func(t *testing.T) {
-				repo := precommitRepo(t, bin)
-				writeFile(t, filepath.Join(repo, ".mcp.json"), content)
-				writeFile(t, filepath.Join(repo, "clean.json"), `{}`)
-				mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
-				if err := c.apply(filepath.Join(repo, ".mcp.json")); err != nil {
-					t.Fatal(err)
-				}
-				installPrecommitHook(t, repo)
-				out, err := precommitGit(t, repo, bin, "commit", "-m", "test: staged file not in work tree")
-				if (err != nil) != blocked || strings.Contains(out, "SCN-501") != blocked {
-					t.Fatalf("commit blocked=%v, want %v; output:\n%s", err != nil, blocked, out)
-				}
-			})
+	precommitCandidateChange(t, bin, "deleted", os.Remove)
+	precommitCandidateChange(t, bin, "replaced by directory", func(name string) error {
+		return errors.Join(os.Remove(name), os.Mkdir(name, 0o700))
+	})
+}
+
+// precommitCandidateChange stages .mcp.json, changes it in the working tree with
+// apply and commits: blocked with a token staged, allowed with a clean file.
+func precommitCandidateChange(t *testing.T, bin, change string, apply func(name string) error) {
+	t.Helper()
+	for content, blocked := range map[string]bool{precommitToken(t): true, `{}`: false} {
+		name := change + "/clean"
+		if blocked {
+			name = change + "/token"
 		}
+		t.Run(name, func(t *testing.T) {
+			repo := precommitRepo(t, bin)
+			writeFile(t, filepath.Join(repo, ".mcp.json"), content)
+			writeFile(t, filepath.Join(repo, "clean.json"), `{}`)
+			mustPrecommitGit(t, repo, bin, "add", ".mcp.json")
+			if err := apply(filepath.Join(repo, ".mcp.json")); err != nil {
+				t.Fatal(err)
+			}
+			installPrecommitHook(t, repo)
+			out, err := precommitGit(t, repo, bin, "commit", "-m", "test: staged file not in work tree")
+			if (err != nil) != blocked || strings.Contains(out, "SCN-501") != blocked {
+				t.Fatalf("commit blocked=%v, want %v; output:\n%s", err != nil, blocked, out)
+			}
+		})
 	}
 }
 
