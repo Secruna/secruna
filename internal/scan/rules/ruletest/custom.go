@@ -49,6 +49,11 @@ func VerifyCustom(ctx context.Context, set []*rules.Rule, c Case, work string) (
 		len(cfg.Flags) > 0 || len(cfg.AcceptTagPinningFor) > 0 || cfg.Feed != nil || len(cfg.ConfigChanged) > 0 {
 		return errCustomCaseUnsupported
 	}
+	if _, err := os.Lstat(filepath.Join(c.Dir, treeIntrospect)); err == nil {
+		return errors.New("introspect/ is not supported by custom rule cases")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot inspect introspect/: %w", err)
+	}
 	ruleSet := []*rules.Rule{c.Rule}
 	for _, id := range cfg.Rules {
 		i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == id })
@@ -100,16 +105,29 @@ func VerifyCustom(ctx context.Context, set []*rules.Rule, c Case, work string) (
 }
 
 // refuseLinks refuses a case of the scanned repository whose <id>.tests
-// directory, case directory or case file is a symbolic link, so that the
-// case is read only under its rules directory. materialise refuses a linked
-// tree and a link inside one.
+// directory, case directory or case file is a symbolic link. Metadata must
+// be regular files: opening a FIFO could block before the scan starts.
+// materialise refuses a linked tree and a link inside one.
 func refuseLinks(dir string) error {
-	for _, p := range []string{
+	for i, p := range []string{
 		filepath.Dir(dir), dir, filepath.Join(dir, "case.yaml"),
 		filepath.Join(dir, "expected.json"), filepath.Join(dir, "tree.git-index.yaml"),
 	} {
-		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cannot inspect %s: %w", filepath.Base(p), err)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symbolic link", filepath.Base(p))
+		}
+		if i < 2 && !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", filepath.Base(p))
+		}
+		if i >= 2 && !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", filepath.Base(p))
 		}
 	}
 	return nil

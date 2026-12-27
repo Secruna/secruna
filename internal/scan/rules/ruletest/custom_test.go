@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -93,5 +94,20 @@ func TestVerifyCustomRefusesInputs(t *testing.T) {
 				t.Errorf("VerifyCustom = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestVerifyCustomRefusesIntrospection(t *testing.T) {
+	c := customCase(t, "")
+	dir := filepath.Join(c.Dir, "introspect")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal-billing.json"), []byte(`{"tools":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := VerifyCustom(t.Context(), []*rules.Rule{c.Rule}, c, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "introspect/") {
+		t.Fatalf("VerifyCustom = %v, want refusal naming introspect/", err)
 	}
 }

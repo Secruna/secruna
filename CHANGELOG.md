@@ -60,6 +60,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna rules test`: reject non-regular case metadata before opening it, and reject unsupported `introspect/` fixtures that were previously ignored.
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 - `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
 - `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
