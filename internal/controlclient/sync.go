@@ -103,8 +103,11 @@ type syncState struct {
 	AcknowledgedThroughHash string        `json:"acknowledged_through_hash"`
 	UploadGaps              []batchGap    `json:"upload_gaps"`
 	UploadBatch             *pendingBatch `json:"upload_batch"`
-	StateDigest             string        `json:"state_digest"`
-	LastStateAt             string        `json:"last_state_report_at"`
+	// ResentThroughSeq is the last record that was uploaded before the server was found to have lost records: up to
+	// here the records are sent a second time at most (resend).
+	ResentThroughSeq int64  `json:"resent_through_seq"`
+	StateDigest      string `json:"state_digest"`
+	LastStateAt      string `json:"last_state_report_at"`
 }
 
 type backoff struct {
