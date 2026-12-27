@@ -1,0 +1,3 @@
+tracked:
+  - .claude/settings.json
+  - scripts/status.sh
