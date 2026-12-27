@@ -322,6 +322,62 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
+// TestContextTooLong: a home or workspace over the string limit gives no identity, as an entry
+// string does; one at the limit does.
+func TestContextTooLong(t *testing.T) {
+	t.Parallel()
+	e := Entry{Command: "npx", Args: []string{"@acme/docs-mcp@1.4.2"}}
+	atLimit := "/" + strings.Repeat("a", maxString-1)
+	for _, tc := range []struct {
+		name string
+		c    Context
+		want error
+	}{
+		{"home at the limit", Context{Home: atLimit}, nil},
+		{"workspace at the limit", Context{Workspace: atLimit}, nil},
+		{"home over the limit", Context{Home: atLimit + "a"}, ErrInvalidEntry},
+		{"workspace over the limit", Context{Workspace: atLimit + "a"}, ErrInvalidEntry},
+	} {
+		got, err := LaunchID(e, tc.c)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+		if (got.ID == "") != (tc.want != nil) {
+			t.Errorf("%s: identity %q with err %v", tc.name, got.ID, err)
+		}
+	}
+}
+
+// TestContextRootsFollowReference pins two released sl1 forms that mcpid_ref.py gives as well: the
+// home "/" covers every absolute path, and a home that is not in NFC is compared as written, so an
+// NFC path below it stays absolute. Another result would need a new algorithm version. Expected
+// bytes and ids computed with docs/examples/mcpid/mcpid_ref.py. A home that is not valid UTF-8
+// matches no entry string, so it gives the same result as an unrelated home.
+func TestContextRootsFollowReference(t *testing.T) {
+	t.Parallel()
+	const (
+		absolute   = `{"args":["/home/josé/x"],"cmd":"node","env_keys":[],"t":"stdio"}`
+		absoluteID = "sl1:4ne3a2m7q9y2j9eqn93hhv7x38"
+	)
+	for _, tc := range []struct{ name, home, arg, want, id string }{
+		{
+			"home is the root directory", "/", "/usr/local/bin/x",
+			`{"args":["<home>/usr/local/bin/x"],"cmd":"node","cmd_dir":"<home>/usr/local/bin","env_keys":[],"t":"stdio"}`,
+			"sl1:h04sxd5vkzfksmm8s9mng7w7vs",
+		},
+		{"decomposed home", "/home/josé", "/home/josé/x", absolute, absoluteID},
+		{"home is not UTF-8", "/home/jos\xe9", "/home/josé/x", absolute, absoluteID},
+	} {
+		got, err := LaunchID(Entry{Command: "/usr/local/bin/node", Args: []string{tc.arg}}, Context{Home: tc.home})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if string(got.Canonical) != tc.want || got.ID != tc.id {
+			t.Errorf("%s\n got %s %s\nwant %s %s", tc.name, got.ID, got.Canonical, tc.id, tc.want)
+		}
+	}
+}
+
 // FuzzLaunchID: any entry gives an error or an sl1 identity over canonical JSON, and any string
 // gives package coordinates that are pinned only by an exact version, commit or digest.
 func FuzzLaunchID(f *testing.F) {
@@ -336,6 +392,9 @@ func FuzzLaunchID(f *testing.F) {
 	f.Add("", "npx", "git+https://example.com/acme/x#0123456789abcdef0123456789abcdef01234567", "@acme/x@^1.2.3", "", "")
 	f.Add("", "uvx", "git+https://example.com/acme/x@main", "acme[b,a]===1.*", "", "")
 	f.Add("", "docker", "run", "localhost:5000/acme/x:1@sha256:"+strings.Repeat("c", 64), "", "")
+	for _, url := range uncredentialedURLs() {
+		f.Add("http", "", "", "", url, "")
+	}
 	f.Fuzz(func(t *testing.T, transport, command, a1, a2, url, ws string) {
 		for _, spec := range []string{a1, a2} {
 			if msg := coordinateProblems(spec); msg != "" {

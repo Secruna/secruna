@@ -22,9 +22,17 @@ const (
 	listOutput = `{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","description":"Finding record of secruna.scan/v1"}},"next_cursor":{"type":["string","null"]}},"required":["findings","next_cursor"]}`
 )
 
+// maxPage is the size, in bytes of JSON, that the records of one
+// list_findings page do not exceed, whatever limit asks for. Only a page of
+// one record may be larger: a record is never dropped or cut.
+const maxPage = 128 << 10
+
 // addTools registers list_findings and explain_rule with the read-only
-// annotations of scan_path (scan-engine §10.3).
+// annotations of scan_path (scan-engine §10.3), and the fixed texts of
+// protocol errors.
 func (s *server) addTools() error {
+	s.mcp.AddReceivingMiddleware(fixedErrors)
+
 	no := false
 
 	for _, t := range []struct {
@@ -80,10 +88,10 @@ func result(structured map[string]any, summary string) *mcp.CallToolResult {
 
 // list is the tool list_findings: the redacted finding records of a kept
 // scan, filtered by severity, rule id and a glob on the stored or the
-// neutralised path (path.Match: "*" does not cross "/"), in pages. The
-// cursor is the offset of the next page in the filtered list. Every string of
-// a record is neutralised; the text summary holds counts and rule ids only
-// (§10.3 rule 4).
+// neutralised path (path.Match: "*" does not cross "/"), in pages of at most
+// limit records and maxPage bytes. The cursor is the offset of the next page
+// in the filtered list. Every string of a record is neutralised; the text
+// summary holds counts and rule ids only (§10.3 rule 4).
 func (s *server) list(raw json.RawMessage, validator *jsonschema.Schema) *mcp.CallToolResult {
 	args := struct {
 		ScanID   string `json:"scan_id"`
@@ -142,9 +150,25 @@ func (s *server) list(raw json.RawMessage, validator *jsonschema.Schema) *mcp.Ca
 	end := min(start+args.Limit, len(matched))
 	findings := make([]any, 0, end-start)
 	counts := map[string]int{}
+	size := 0
 
-	for _, f := range matched[start:end] {
-		findings = append(findings, neutraliseValue(f))
+	for i, f := range matched[start:end] {
+		record := neutraliseValue(f)
+
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return toolError("scan_unavailable")
+		}
+
+		// The page ends before the record that would exceed maxPage; the
+		// cursor continues with it.
+		if size += len(encoded); i > 0 && size > maxPage {
+			end = start + i
+
+			break
+		}
+
+		findings = append(findings, record)
 
 		// Only an id of the rule id form reaches the text summary.
 		if id, _ := f["rule_id"].(string); isRuleID(id) {

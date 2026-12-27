@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
@@ -45,10 +47,17 @@ type Explanation struct {
 // label is the width of the label column of the trace.
 const label = 11
 
+// Limits of the text form in characters. A cut is always shown; the JSON form is not cut.
+const (
+	maxShownValue = 512  // one value, after redaction (guard-classification §8.4)
+	maxShownList  = 4096 // one list of values, at least its first item
+)
+
 // Text returns the trace of policy-language A.5.5 and ux §2.4. Values from tool input
 // are shown in the display redaction form (guard-classification §8.4, R7) and control
-// characters of every shown value are escaped. Like JSON, an explanation that fails
-// schema validation after redaction shows no decision trace.
+// characters of every shown value are escaped. A long value or list is cut and says so; JSON
+// has the whole action. Like JSON, an explanation that fails schema validation after redaction
+// shows no decision trace.
 func (e Explanation) Text() string {
 	out, err := e.display()
 	if err != nil {
@@ -80,10 +89,10 @@ func (e Explanation) Text() string {
 
 	notes := make([]string, 0, len(e.PerClient))
 	for _, n := range e.PerClient {
-		notes = append(notes, escaped(n.Client)+": "+escaped(n.Note))
+		notes = append(notes, bounded(n.Client)+": "+bounded(n.Note))
 	}
 
-	line("per client", orNone(strings.Join(notes, "   ")))
+	line("per client", orNone(list(notes, "   ")))
 	b.WriteString("(no log entry written)\n")
 
 	return b.String()
@@ -109,6 +118,11 @@ func (e Explanation) action() string {
 				seg += " · subcommand " + e.shown(s.Subcommand)
 			}
 
+			// The wrappers are removed from program and args, so sudo would not be seen there.
+			if len(s.Wrappers) > 0 {
+				seg += " · wrappers " + e.items(s.Wrappers)
+			}
+
 			seg += " · args " + e.args(i, s.Subcommand)
 			segs = append(segs, seg)
 		}
@@ -117,12 +131,12 @@ func (e Explanation) action() string {
 			segs = append(segs, "command "+e.shown(a.Shell.Command))
 		}
 
-		parts = append(parts, strings.Join(segs, " ; "))
+		parts = append(parts, list(segs, " ; "))
 	case a.MCP != nil:
 		parts = append(parts, "server "+e.shown(a.MCP.Server), "tool "+e.shown(a.MCP.Tool))
 		if len(a.MCP.Args) > 0 {
 			args, err := e.redactor().RedactJSON(string(a.MCP.Args), secrets.FormDisplay)
-			parts = append(parts, "args "+orNone(escaped(map[bool]string{true: args}[err == nil])))
+			parts = append(parts, "args "+orNone(bounded(map[bool]string{true: args}[err == nil])))
 		}
 	case a.Fetch != nil:
 		parts = append(parts, "url "+e.shown(a.Fetch.URL))
@@ -136,10 +150,10 @@ func (e Explanation) action() string {
 	if a.Shell == nil && len(a.Paths) > 0 {
 		paths := make([]string, 0, len(a.Paths))
 		for _, p := range a.Paths {
-			paths = append(paths, e.item(p.Path))
+			paths = append(paths, p.Path)
 		}
 
-		parts = append(parts, "paths ["+strings.Join(paths, ", ")+"]")
+		parts = append(parts, "paths "+e.items(paths))
 	}
 
 	return strings.Join(parts, " · ")
@@ -157,12 +171,29 @@ func (e Explanation) args(i int, sub string) string {
 		words = words[1:]
 	}
 
-	out := make([]string, 0, len(words))
+	// The key and the value of a secret can be two words (Bearer <token>), which redaction of
+	// single words does not see. Then the words are shown as one redacted command line.
+	redacted := make([]string, 0, len(words))
 	for _, w := range words {
-		out = append(out, e.item(w))
+		redacted = append(redacted, e.redactor().Redact(w, secrets.FormDisplay))
 	}
 
-	return "[" + strings.Join(out, ", ") + "]"
+	whole := strings.Join(redacted, " ")
+	if joined := e.redactor().Redact(whole, secrets.FormDisplay); joined != whole {
+		return e.items([]string{joined})
+	}
+
+	return e.items(words)
+}
+
+// items is a bracketed list of values from tool input.
+func (e Explanation) items(values []string) string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		out = append(out, e.item(v))
+	}
+
+	return "[" + list(out, ", ") + "]"
 }
 
 // session is the session line: mode, client, repository and teams.
@@ -176,7 +207,7 @@ func (e Explanation) session() string {
 	if a := e.Subject.Action; a != nil {
 		repo = orNone(e.shown(a.Repo.Remote))
 		if a.Identity != nil && len(a.Identity.Teams) > 0 {
-			teams = escaped(strings.Join(a.Identity.Teams, ", "))
+			teams = bounded(strings.Join(a.Identity.Teams, ", "))
 		}
 	}
 
@@ -194,7 +225,7 @@ func (e Explanation) matched() []string {
 	idW, decW := 0, 0
 
 	for i, r := range rules {
-		ids[i], decisions[i] = escaped(r.RuleID), spaced(escaped(r.Decision))
+		ids[i], decisions[i] = layered(r), spaced(escaped(r.Decision))
 		idW, decW = max(idW, len([]rune(ids[i]))), max(decW, len([]rune(decisions[i])))
 	}
 
@@ -204,6 +235,19 @@ func (e Explanation) matched() []string {
 	}
 
 	return rows
+}
+
+// layered is the rule id of a matched rule. The id names the layer before its first slash; a
+// record whose id names another one, such as default/<key>, shows its layer after the id.
+func layered(r schema.MatchedRule) string {
+	id := escaped(r.RuleID)
+
+	named, _, _ := strings.Cut(r.RuleID, "/")
+	if named == r.Layer || r.Layer == string(LayerTeam) && strings.HasPrefix(named, "team:") {
+		return id
+	}
+
+	return id + " (layer " + orNone(escaped(r.Layer)) + ")"
 }
 
 // spaced writes a matched_rules decision as the trace shows it: ask(approvers:g) becomes
@@ -219,7 +263,8 @@ func spaced(d string) string {
 	return "ask (" + strings.ReplaceAll(inner, ",", ", ") + ")"
 }
 
-// status is the status column of a matched rule.
+// status is the status column of a matched rule. The record says that a relaxation was
+// rejected, not by which rule or layer, so the text is the general one of A.5.5.
 func status(r schema.MatchedRule) string {
 	switch r.Status {
 	case statusRejected:
@@ -246,8 +291,15 @@ func (e Explanation) decision() string {
 			out += " · two_person"
 		}
 
+		// The default, deny, is not printed (A.5.5). ask_self applies to interactive sessions
+		// only (A.3.1): in any other session an unreachable Control denies.
 		if o.OnUnreachable != "deny" {
-			out += " · " + escaped(o.OnUnreachable) + " when Control is unreachable"
+			effect := "deny"
+			if d.SessionMode == "interactive" {
+				effect = escaped(o.OnUnreachable)
+			}
+
+			out += " · " + effect + " when Control is unreachable"
 		}
 	}
 
@@ -287,25 +339,80 @@ func duration(s int) string {
 	return strconv.Itoa(s) + "s"
 }
 
-// shown is a value from tool input as the trace shows it: display-redacted and escaped.
+// shown is a value from tool input as the trace shows it: display-redacted, cut and escaped.
 func (e Explanation) shown(s string) string {
-	return escaped(e.redactor().Redact(s, secrets.FormDisplay))
+	return bounded(e.redactor().Redact(s, secrets.FormDisplay))
 }
 
 // item is a list element from tool input: shown, and quoted when it would be ambiguous in
 // the list.
 func (e Explanation) item(s string) string {
-	v := e.redactor().Redact(s, secrets.FormDisplay)
+	v, more := limited(e.redactor().Redact(s, secrets.FormDisplay))
 	if v == "" || strings.ContainsAny(v, " ,[]\"") {
-		return strconv.Quote(v)
+		return strconv.Quote(v) + more
 	}
 
-	return escaped(v)
+	return escaped(v) + more
 }
 
-// escaped quotes a value that holds a control or other non-printable character.
+// bounded is a redacted value within the limit of one value, escaped.
+func bounded(s string) string {
+	v, more := limited(s)
+
+	return escaped(v) + more
+}
+
+// limited returns at most maxShownValue characters of a redacted value and the text that says
+// how many are missing. A replacement token is kept whole or left out (guard-classification §8.4).
+func limited(s string) (string, string) {
+	total := utf8.RuneCountInString(s)
+	if total <= maxShownValue {
+		return s, ""
+	}
+
+	end, n := 0, 0
+	for i := range s {
+		if n == maxShownValue {
+			end = i
+			break
+		}
+		n++
+	}
+
+	// Compiled here, for a cut value only: a package-level pattern is init work on every hook call.
+	token := regexp.MustCompile(`\[REDACTED:[^\]]{1,160}\]`)
+	for _, tk := range token.FindAllStringIndex(s, -1) {
+		if tk[0] < end && end < tk[1] {
+			end = tk[0]
+		}
+	}
+
+	return s[:end], fmt.Sprintf("… (+%d characters)", total-utf8.RuneCountInString(s[:end]))
+}
+
+// list joins items up to maxShownList characters and says how many items are missing.
+func list(items []string, sep string) string {
+	n, size := 0, 0
+	for n < len(items) {
+		size += utf8.RuneCountInString(items[n])
+		if n > 0 && size > maxShownList {
+			break
+		}
+		size += utf8.RuneCountInString(sep)
+		n++
+	}
+
+	out := strings.Join(items[:n], sep)
+	if n < len(items) {
+		out += fmt.Sprintf("%s… (+%d more)", sep, len(items)-n)
+	}
+
+	return out
+}
+
+// escaped quotes a value that holds a control or other non-printable character or is not UTF-8.
 func escaped(s string) string {
-	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) && r != ' ' }) >= 0 {
+	if !utf8.ValidString(s) || strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) && r != ' ' }) >= 0 {
 		return strconv.Quote(s)
 	}
 
@@ -340,7 +447,8 @@ func (e Explanation) redactor() *secrets.Set {
 // JSON returns { "action", "decision", "per_client" } (guard-runtime §13.5).
 // Every string, including decision fields and caller notes, is display-redacted.
 // It refuses a missing action or schema-invalid output, including when redaction
-// makes a constrained field invalid. No unredacted fallback is returned.
+// makes a constrained field invalid, such as an absolute path that is redacted from its
+// start. No unredacted fallback is returned.
 func (e Explanation) JSON() ([]byte, error) {
 	out, err := e.display()
 	if err != nil {

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
-# Online integration check. Supply release pins before invoking this test.
+# Online integration check. Supply release pins and CIRCLE_TOKEN before invoking this test.
 set -eu
+[ -n "${CIRCLE_TOKEN:-}" ] || { echo 'NOT ASSESSED: CIRCLE_TOKEN is not set' >&2; exit 2; }
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 mkdir -p "$root/.cache"
 work=$(mktemp -d "$root/.cache/orb-validation.XXXXXX")

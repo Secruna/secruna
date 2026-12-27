@@ -4,6 +4,7 @@
     "severity": "low",
     "scope": "project",
     "evidence": {
+      "requirements_present": null,
       "environment": "container",
       "severity_modifiers": [
         {

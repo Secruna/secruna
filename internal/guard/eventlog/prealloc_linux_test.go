@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestStageAllocatesHeadBlocks: the head's temporary file has its blocks before Append takes the
+// TestStageAllocatesHeadBlocks: without a head to overwrite, the head's temporary file has its blocks before Append takes the
 // lock, and is still empty. Without them ext4 allocates and submits the data inside the rename over
 // state/chain-head.json, which is the longest step under the lock on a busy disk (NFR-3.5).
 func TestStageAllocatesHeadBlocks(t *testing.T) {
@@ -29,7 +29,6 @@ func TestStageAllocatesHeadBlocks(t *testing.T) {
 
 	clk := &testClock{now: day(24)}
 	l := openLog(t, home, clk, nil)
-	mustAppend(t, l, clk, day(24), "test.a")
 
 	s, err := l.stage(day(24).UTC().Format(time.DateOnly) + fileSuffix)
 	if err != nil {

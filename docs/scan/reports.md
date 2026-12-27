@@ -96,6 +96,9 @@ $ secruna report --format md merged.json -o merged.md
 A result of another major schema version is refused with exit 2, and no merged file is written.
 The command's help also names duplicate unit ids and results of another mode or `--fail-on` as refused.
 
+The members `comparison` (`--compare`) and `lock` describe one run and are not merged. When an input has one, the
+merged `run.flags` names it, for example `merged_dropped_members=comparison`; the Markdown report does not show it.
+
 `secruna report --format md` renders a saved result as Markdown; `--format html` is described in
 [HTML report](html-report.md).
 

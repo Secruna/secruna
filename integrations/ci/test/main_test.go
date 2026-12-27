@@ -21,7 +21,7 @@ func isolateHome() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home))
+	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home), os.Unsetenv("SECRUNA_HOME"))
 }
 
 func TestMain(m *testing.M) {

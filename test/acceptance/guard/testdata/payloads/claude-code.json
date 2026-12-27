@@ -59,5 +59,32 @@
     "tool_name": "mcp__acme__create_issue",
     "tool_input": { "title": "acceptance", "body": "issue text" },
     "tool_use_id": "@ID@"
+  },
+  "mcp-nested": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__acme__create_issue",
+    "tool_input": {
+      "title": "acceptance",
+      "labels": ["triage"],
+      "fields": { "note": "issue text", "links": [{ "url": "https://example.com/issue" }] },
+      "priority": 2,
+      "draft": true,
+      "parent": null
+    },
+    "tool_use_id": "@ID@"
+  },
+  "multi-edit": {
+    "session_id": "@SESSION@",
+    "transcript_path": null,
+    "cwd": "@CWD@",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "MultiEdit",
+    "tool_input": { "file_path": "@CWD@/notes.txt", "edits": [{ "old_string": "draft", "new_string": "final", "replace_all": false }] },
+    "tool_use_id": "@ID@"
   }
 }

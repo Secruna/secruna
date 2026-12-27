@@ -30,7 +30,9 @@
 # `tools/repo-checks workflows` refuses a self-hosted runner in this file and checks the wiring of the
 # job `gate` (needs, `if: always()`, the two results passed from needs); see docs/dev/ci-runner.md.
 #
-# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+# STATUS: in use. release.yml calls this workflow and its jobs have run on hosted runners. This
+# repository records no result of the two keychain jobs, so whether the login keychain and the
+# Credential Manager of a hosted runner accept the round trip is not assessed.
 name: platforms
 
 on:

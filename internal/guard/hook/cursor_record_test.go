@@ -17,6 +17,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // cursorCommand is a call that the default policy answers with Ask.
@@ -155,7 +156,7 @@ func TestCursorRecordLockHeldWhileDeciding(t *testing.T) {
 	var held error
 	var second answer
 	first := c.run(cursor.EventPreToolUse, func(in *pipelineInputs) {
-		in.resolving = func(Request) {
+		in.resolving = func(schema.Decision, Request) {
 			locks, err := filepath.Glob(filepath.Join(c.home, "state", "dedup", "cursor-*.lock"))
 			if err != nil || len(locks) != 1 {
 				t.Fatalf("lock files: %q (%v), want one", locks, err)

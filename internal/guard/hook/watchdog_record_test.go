@@ -6,9 +6,12 @@ package hook
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
 )
 
 // observeDeadline is a failures value whose rule answers a deadline fail_open (observe) on a
@@ -107,4 +110,56 @@ func TestWatchdogEnforceRecordsNothing(t *testing.T) {
 	out := &output{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, exit: func(int) { close(exited) }, recordDeadline: make(chan time.Time), failures: f}
 	out.watchdog(fired())
 	<-exited
+}
+
+// TestDecisionSlot: one guard.decision of a call reaches the log. A write that failed leaves the
+// slot to the next writer; a record that is in the log, durable or not, closes it.
+func TestDecisionSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first error
+		want  error
+	}{
+		{"written", nil, errDecisionLogged},
+		{"written, not durable", eventlog.ErrNotDurable, errDecisionLogged},
+		{"not written", eventlog.ErrNotWritable, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newDecisionSlot()
+			if err := s.append(t.Context(), func() error { return tc.first }); !errors.Is(err, tc.first) {
+				t.Fatalf("first append: %v, want %v", err, tc.first)
+			}
+			writes := 0
+			err := s.append(t.Context(), func() error { writes++; return nil })
+			if !errors.Is(err, tc.want) || (writes == 0) != (tc.want != nil) {
+				t.Fatalf("second append: %v after %d writes, want %v", err, writes, tc.want)
+			}
+		})
+	}
+}
+
+// An append of the pipeline that is in progress at the deadline decides: the deadline record
+// waits for it and is refused once it is written, and the wait ends with the record's context.
+func TestDecisionSlotWaitsForAppendInProgress(t *testing.T) {
+	s, entered, release, first := newDecisionSlot(), make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		first <- s.append(context.Background(), func() error { close(entered); <-release; return nil })
+	}()
+	<-entered
+	errSecond := errors.New("a second record was written")
+	refused := func() error { return errSecond }
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.append(ended, refused); !errors.Is(err, context.Canceled) {
+		t.Fatalf("append with an ended context: %v, want %v", err, context.Canceled)
+	}
+	second := make(chan error, 1)
+	go func() { second <- s.append(context.Background(), refused) }()
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; !errors.Is(err, errDecisionLogged) {
+		t.Fatalf("append after the first one: %v, want %v", err, errDecisionLogged)
+	}
 }

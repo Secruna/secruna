@@ -253,6 +253,51 @@ func TestGuardInitNoReplace(t *testing.T) {
 	}
 }
 
+// TestGuardInitCreatedMeanwhile: a policy that appears after the existence check, while the
+// template is being written, is kept: guard init without --force exits 2, names the path and leaves
+// no temporary file.
+func TestGuardInitCreatedMeanwhile(t *testing.T) {
+	f := newInitFixture(t)
+	path, mine := f.target("user"), []byte("version: 1\nname: mine\n")
+	fill := func(tmp *os.File, data []byte) error {
+		_, err := tmp.Write(data)
+		return errors.Join(err, tmp.Close(), os.WriteFile(path, mine, 0o600))
+	}
+	code, out, errs := f.run(t, cli.GuardInitOptions{Template: "baseline", Scope: "user", Fill: fill})
+	if code != cli.ExitUsage || out != "" || !strings.Contains(errs, path+" exists") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2 naming %s", code, out, errs, path)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, mine) {
+		t.Fatalf("the policy created meanwhile was replaced: %q, %v", got, err)
+	}
+	if got := names(t, f.state); len(got) != 1 {
+		t.Fatalf("left behind: %v", got)
+	}
+}
+
+// TestGuardInitFromTheTree: guard init runs through the command tree of the binary: it writes the
+// policy, refuses an existing one, and with --force refuses an agent also when there is no file.
+func TestGuardInitFromTheTree(t *testing.T) {
+	f := newInitFixture(t)
+	for _, tc := range []struct {
+		args           []string
+		code           int
+		stdout, stderr string // a part of the stream; "" is an empty stream
+	}{
+		{[]string{"--force"}, cli.ExitUsage, "", "interactive terminal"},
+		{[]string{"--template", "strict"}, cli.ExitOK, "(template strict, mode observe)", ""},
+		{nil, cli.ExitUsage, "", f.target("user") + " exists"},
+	} {
+		var stdout, stderr bytes.Buffer
+		ctx := cli.WithCaller(t.Context(), agentCaller(), false)
+		code := cli.Run(ctx, append([]string{"guard", "init"}, tc.args...), &stdout, &stderr, cli.Build{Version: "0.1.0"})
+		if code != tc.code || !strings.Contains(stdout.String(), tc.stdout) || !strings.Contains(stderr.String(), tc.stderr) ||
+			tc.stdout == "" && stdout.Len() != 0 || tc.stderr == "" && stderr.Len() != 0 {
+			t.Fatalf("guard init %v: exit %d, stdout %q, stderr %q; want %d, %q, %q", tc.args, code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.stderr)
+		}
+	}
+}
+
 // TestGuardInitUsage: an unknown template or scope, and --scope project outside a repository,
 // exit 2 and write nothing.
 func TestGuardInitUsage(t *testing.T) {

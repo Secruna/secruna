@@ -17,17 +17,18 @@ func isTerminal(fd uintptr) bool {
 	return syscall.GetConsoleMode(syscall.Handle(fd), &mode) == nil
 }
 
-// openControlling opens separate console input and output buffers.
+// openControlling opens the console input and the console output of this process, whatever its
+// standard streams are.
 func openControlling() (io.ReadWriteCloser, error) {
 	return openConsole(os.OpenFile)
 }
 
 func openConsole(open func(string, int, os.FileMode) (*os.File, error)) (io.ReadWriteCloser, error) {
-	input, err := open("CONIN$", os.O_RDONLY, 0)
+	input, err := open("CONIN$", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
-	output, err := open("CONOUT$", os.O_WRONLY, 0)
+	output, err := open("CONOUT$", os.O_RDWR, 0) // Go reads the console mode to write text
 	if err != nil {
 		return nil, errors.Join(err, input.Close())
 	}

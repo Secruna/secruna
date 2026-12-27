@@ -632,13 +632,14 @@ func clip(s string) string {
 }
 
 // invisible reports the characters that unicode.IsPrint accepts although they show nothing:
-// variation selectors, the combining grapheme joiner, the Hangul fillers, the Khmer inherent
-// vowels and the braille blank.
+// variation selectors, the characters that Unicode lists as ignorable by default (such as the
+// combining grapheme joiner and the Hangul fillers), and the blanks that no Unicode property
+// marks: braille, Khitan filler, Egyptian hieroglyph blanks and musical null notehead.
 func invisible(r rune) bool {
 	switch r {
-	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+	case 0x2800, 0x13441, 0x13442, 0x16FE4, 0x1D159:
 		return true
 	}
 
-	return unicode.Is(unicode.Variation_Selector, r)
+	return unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }

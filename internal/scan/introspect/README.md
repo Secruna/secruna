@@ -28,8 +28,13 @@ MCP introspection: what a configured server says about itself and its tools.
 - `Options.Env` and `Options.Transport` are used by several goroutines at the same time.
 - `RunStdio` returns `ErrNoRuntime` (text `Refusal`, exit code `RefusalExitCode`) when the `Host` is nil or finds
   neither `docker` nor `podman`; nothing was started. The caller merges its records with those of `Run` and
-  copies `Executed` and `Flags` into the run record. `Host.LookPath` is trusted as given: the caller decides
-  where a runtime may be found.
+  copies `Executed` and `Flags` into the run record.
+- `StdioOptions.Roots` is required (`ErrNoRoots`): the absolute path of every scanned root. When the runtime that
+  `Host.LookPath` returns is inside one, by name or through a link, or its location cannot be read, `RunStdio`
+  returns `ErrUntrustedRuntime` (same exit code) and starts nothing; it does not try the other runtime. Whether
+  another user can write to the runtime is not checked here: that is for the `Host`.
+- The `Host` discards the standard error of a container: it holds text of the server, and the 8 MiB limit counts
+  the standard output only.
 - `RunStdio` returns `ErrNoTimer` when `StdioOptions.Timeout` is nil: the time limits have no default timer, the
   caller passes one from its clock.
 - A stdio server is recorded `not_introspected` with an `introspection_unavailable` diagnostic, and nothing is
@@ -37,6 +42,11 @@ MCP introspection: what a configured server says about itself and its tools.
   argument that references a host path, has no pinned image, is a Python requirement whose version is a URL
   or a word, or is started by a package launcher while `--sandbox-network bridge` is not given. Options of a configured `docker run`
   (`--volume`, `--env`, `--env-file`, `--mount`, `--privileged`, `--network` and all others) are dropped.
+- A host path in an argument is recognised by its form: absolute, `./`, `../`, `~`, a drive letter, a share or
+  `file:`, also after one of `= : , ; "` and joined to a one-letter option. A relative name without a leading dot
+  (`data`) looks like any other word and is passed to the container, which has no host directory. For
+  `docker run` and `podman run` a path is one of the server's own image, so only the home directory and the
+  repository count as host paths there.
 - Every diagnostic detail is one of the package's constants or `mcpid.DuplicateToolName`. No detail carries text
   from a server, a URL, a header value or an error message. Server names from the configuration are recorded with
   invisible characters escaped and cut to 128 bytes.

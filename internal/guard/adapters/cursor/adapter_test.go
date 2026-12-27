@@ -7,7 +7,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,7 +51,7 @@ func refusedPayloads() map[string]bool {
 // normalise; the hook fails closed on them. Any other failure is a regression.
 func unnormalisedPayloads() map[string]bool {
 	return map[string]bool{
-		"beforeMCPExecution/019-many-args.json":      true, // a member longer than action-v1 allows
+		"beforeMCPExecution/019-many-args.json":      true, // more argument keys than action-v1 allows (256)
 		"beforeReadFile/030-no-workspace-roots.json": true, // no usable working directory
 	}
 }
@@ -252,6 +258,171 @@ func TestDecodeRefuses(t *testing.T) {
 	}
 }
 
+// TestPostExecutionOutcome: a post-execution event gives an outcome of the event schema
+// (success, failure, interrupted) and the duration the client reports. A failure is a failure
+// whatever its failure_type, which is not read; it is interrupted only when is_interrupt is true.
+func TestPostExecutionOutcome(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		event, members, result string
+		duration               int64
+	}{
+		{EventPostToolUse, `,"duration":5432`, "success", 5432},
+		{EventPostToolUse, ``, "success", 0},
+		{EventPostToolUseFailure, `,"failure_type":"error","duration":12.7`, "failure", 12},
+		{EventPostToolUseFailure, `,"failure_type":"timeout","duration":30000,"is_interrupt":false`, "failure", 30000},
+		{EventPostToolUseFailure, `,"failure_type":"permission_denied"`, "failure", 0},
+		{EventPostToolUseFailure, `,"failure_type":"new_type","duration":-1`, "failure", 0},
+		{EventPostToolUseFailure, `,"failure_type":7,"is_interrupt":"yes"`, "failure", 0},
+		{EventPostToolUseFailure, `,"failure_type":"error","is_interrupt":true,"duration":9`, "interrupted", 9},
+		{EventPostToolUseFailure, ``, "failure", 0},
+	}
+	for _, tt := range tests {
+		stdin := `{"conversation_id":"c","generation_id":"g","hook_event_name":"` + tt.event + `","cwd":"/w","tool_name":"Shell",` +
+			`"tool_use_id":"t","tool_input":{"command":"ls"}` + tt.members + `}`
+		p, err := Decode(tt.event, strings.NewReader(stdin))
+		if err != nil {
+			t.Errorf("%s %s: %v", tt.event, tt.members, err)
+			continue
+		}
+		if p.Handling != LogOutcome || p.Result != tt.result || p.DurationMS != tt.duration {
+			t.Errorf("%s %s: %s %q %d ms, want %q %d ms", tt.event, tt.members, p.Handling, p.Result, p.DurationMS, tt.result, tt.duration)
+		}
+	}
+}
+
+// asPost turns a preToolUse payload into the payload of a post-execution event of the same
+// call, without its tool_input when input is false.
+func asPost(tb testing.TB, raw []byte, event string, input bool) []byte {
+	tb.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		tb.Fatal(err)
+	}
+	m["hook_event_name"] = json.RawMessage(`"` + event + `"`)
+	if !input {
+		delete(m, "tool_input")
+	}
+	doc, err := json.Marshal(m)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return doc
+}
+
+// TestPostExecutionCorpus: every tool of the preToolUse corpus gives the same Action input on
+// the post-execution events, so the input check of guard-runtime §4 rule 7 compares like with
+// like; without tool_input an event gives a valid Action or ErrPayload, never a panic.
+func TestPostExecutionCorpus(t *testing.T) {
+	t.Parallel()
+
+	payloads := corpus(t)
+	for _, name := range sortedKeys(payloads) {
+		if eventOf(name) != EventPreToolUse {
+			continue
+		}
+		_, before := decodeAction(t, EventPreToolUse, payloads[name])
+		for _, event := range []string{EventPostToolUse, EventPostToolUseFailure} {
+			_, after := decodeAction(t, event, asPost(t, payloads[name], event, true))
+			if after.InputSHA256 != before.InputSHA256 || after.Kind != before.Kind || after.NativeTool != before.NativeTool || after.CWD != before.CWD {
+				t.Errorf("%s: %s gives another call than preToolUse", name, event)
+			}
+			p, err := Decode(event, bytes.NewReader(asPost(t, payloads[name], event, false)))
+			if err != nil {
+				t.Errorf("%s: %s without tool_input: %v", name, event, err)
+				continue
+			}
+			if a, err := p.Action(testEnv()); err != nil {
+				if !errors.Is(err, ErrPayload) {
+					t.Errorf("%s: %s without tool_input: error %v, want ErrPayload", name, event, err)
+				}
+			} else if err := action.Validate(a); err != nil {
+				t.Errorf("%s: %s without tool_input: %v", name, event, err)
+			}
+		}
+	}
+}
+
+// TestAttachmentCap: action-v1 holds 256 paths, so of more attachments the first 255 are kept
+// beside the file and the Action is marked paths_unresolved; the cut is never silent.
+func TestAttachmentCap(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		attachments, paths int
+		unresolved         bool
+	}{{255, 256, false}, {256, 256, true}, {300, 256, true}} {
+		entries := make([]string, tt.attachments)
+		for i := range entries {
+			entries[i] = `{"file_path":"/w/f` + strconv.Itoa(i) + `"}`
+		}
+		_, a := decodeAction(t, EventBeforeReadFile, []byte(`{"workspace_roots":["/w"],"file_path":"/w/a","attachments":[`+strings.Join(entries, ",")+`]}`))
+		if len(a.Paths) != tt.paths || a.PathsUnresolved != tt.unresolved {
+			t.Errorf("%d attachments: %d paths, unresolved %v; want %d, %v", tt.attachments, len(a.Paths), a.PathsUnresolved, tt.paths, tt.unresolved)
+		}
+	}
+}
+
+// TestAttachmentPaths: an attachment path is normalised as the path of the file itself is (home,
+// working directory, dot segments, symbolic links); one that cannot be normalised gives no path and marks the
+// Action.
+func TestAttachmentPaths(t *testing.T) {
+	t.Parallel()
+
+	link := filepath.ToSlash(filepath.Join(t.TempDir(), "link"))
+	if err := os.Symlink("/w/secret", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{
+		"/w/b", "b", "./x/../b", "~/.ssh/id_rsa", "$HOME/b", "$UNSET_NAME/b", "~other/b", "a\\u0000b", " ", link,
+		"/" + strings.Repeat("d/", 2040) + "end", "/" + strings.Repeat("d/", 3000) + "end",
+	} {
+		_, file := decodeAction(t, EventBeforeReadFile, []byte(`{"workspace_roots":["/w"],"file_path":"`+word+`"}`))
+		_, a := decodeAction(t, EventBeforeReadFile, []byte(`{"workspace_roots":["/w"],"file_path":"/w/a","attachments":[{"file_path":"`+word+`"}]}`))
+		want := slices.Clone(file.Paths)
+		for i := range want {
+			want[i].Source = "attachment"
+		}
+		if len(a.Paths) == 0 || !reflect.DeepEqual(a.Paths[1:], want) && len(a.Paths)-1+len(want) > 0 || a.PathsUnresolved != file.PathsUnresolved {
+			t.Errorf("attachment %.40q: paths %.200v unresolved %v, want %.200v unresolved %v", word, a.Paths, a.PathsUnresolved, want, file.PathsUnresolved)
+		}
+		if len(want) == 0 && !a.PathsUnresolved {
+			t.Errorf("attachment %.40q: dropped without paths_unresolved", word)
+		}
+	}
+}
+
+// TestAttachmentCost: an attachment costs the normalisation of its path, not that of the whole
+// payload (workspace roots, repository, fingerprint). Allocations stand for the cost, because
+// they do not depend on the machine.
+//
+//nolint:paralleltest // testing.AllocsPerRun must not run in a parallel test
+func TestAttachmentCost(t *testing.T) {
+	const n = 200
+	allocs := func(attachments int) float64 {
+		entries := make([]string, attachments)
+		for i := range entries {
+			entries[i] = `{"file_path":"/w/f` + strconv.Itoa(i) + `"}`
+		}
+		p, err := Decode(EventBeforeReadFile, strings.NewReader(`{"workspace_roots":["/w"],"file_path":"/w/a","attachments":[`+strings.Join(entries, ",")+`]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testing.AllocsPerRun(5, func() {
+			if _, err := p.Action(testEnv()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	none := allocs(0)
+	each := (allocs(n) - none) / n
+	t.Logf("%.0f allocations without attachments, %.1f per attachment", none, each)
+	if each > none/2 {
+		t.Errorf("%.1f allocations per attachment, want at most half of the %.0f of a whole payload", each, none)
+	}
+}
+
 // TestSessionStart: sessionStart gives the session record of session-mode signal 4; a
 // background flag that is not a boolean counts as a background agent (fail closed).
 func TestSessionStart(t *testing.T) {
@@ -280,9 +451,21 @@ func TestSessionStart(t *testing.T) {
 // FuzzCursorAdapter: no input makes Decode, Action, CallKey or Render panic, and every
 // output keeps the answer rules of checkSchema (acceptance criterion 4).
 func FuzzCursorAdapter(f *testing.F) {
-	for _, raw := range corpus(f) {
+	events := []string{EventPreToolUse, EventBeforeShell, EventBeforeMCP, EventBeforeReadFile, EventPostToolUse, EventPostToolUseFailure, EventSessionStart, "stop"}
+	add := func(event string, raw []byte) {
 		if len(raw) < 4<<10 {
-			f.Add(raw, uint8(0))
+			f.Add(raw, uint8(slices.Index(events, event))) //nolint:gosec // G115: an index of the eight events
+		}
+	}
+	payloads := corpus(f)
+	for _, name := range sortedKeys(payloads) {
+		event := eventOf(name)
+		add(event, payloads[name])
+		if event == EventPreToolUse {
+			for _, input := range []bool{true, false} {
+				add(EventPostToolUse, asPost(f, payloads[name], EventPostToolUse, input))
+				add(EventPostToolUseFailure, asPost(f, payloads[name], EventPostToolUseFailure, input))
+			}
 		}
 	}
 	f.Add([]byte(readFileHead+`x"}`), uint8(3))
@@ -292,7 +475,6 @@ func FuzzCursorAdapter(f *testing.F) {
 	f.Add([]byte(`[1,2`), uint8(0))
 	f.Add([]byte(`{"tool_name":"Grep","cwd":"/w"}`), uint8(4))
 
-	events := []string{EventPreToolUse, EventBeforeShell, EventBeforeMCP, EventBeforeReadFile, EventPostToolUse, EventPostToolUseFailure, EventSessionStart, "stop"}
 	f.Fuzz(func(t *testing.T, raw []byte, which uint8) {
 		event := events[int(which)%len(events)]
 		p, err := Decode(event, bytes.NewReader(raw))

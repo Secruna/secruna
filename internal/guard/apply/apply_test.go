@@ -448,8 +448,9 @@ func TestApplyPlanBackupAndLog(t *testing.T) {
 	}
 }
 
-// TestApplyTwiceIsIdempotent: acceptance 3. The second apply writes no client
-// file and no backup, and the manifest differs only in its revision.
+// TestApplyTwiceIsIdempotent: acceptance 3. The second apply runs at a later time, writes no client file and no
+// backup, and changes only the revision and the two times of that run (updated_at, checked_at): applied_at stays
+// the time of the apply that wrote the files.
 func TestApplyTwiceIsIdempotent(t *testing.T) {
 	f := newFixture(t)
 	plan := f.claudePlan(t, policy.ModeEnforce, "2.1.327")
@@ -458,7 +459,9 @@ func TestApplyTwiceIsIdempotent(t *testing.T) {
 	}
 	first := readFile(t, f.manifestPath())
 	before := fileState(t, f.dir)
-	res, err := Apply(context.Background(), f.options(), []InstallPlan{plan})
+	later := f.options()
+	later.Now = func() time.Time { return fixedNow().Add(36 * time.Hour) }
+	res, err := Apply(context.Background(), later, []InstallPlan{plan})
 	if err != nil {
 		t.Fatalf("second Apply: %v", err)
 	}
@@ -471,20 +474,20 @@ func TestApplyTwiceIsIdempotent(t *testing.T) {
 	if diff := cmp.Diff(before, after); diff != "" {
 		t.Fatalf("second apply wrote (-first +second):\n%s", diff)
 	}
-	var a, b map[string]any
-	if err := json.Unmarshal(first, &a); err != nil {
+	var want, got Manifest
+	if err := json.Unmarshal(first, &want); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(readFile(t, f.manifestPath()), &b); err != nil {
+	if err := json.Unmarshal(readFile(t, f.manifestPath()), &got); err != nil {
 		t.Fatal(err)
 	}
-	if a["revision"] != 1.0 || b["revision"] != 2.0 {
-		t.Fatalf("revisions %v then %v, want 1 then 2", a["revision"], b["revision"])
+	const firstTime, secondTime = "2026-11-22T14:30:58.120Z", "2026-11-24T02:30:58.120Z"
+	if want.Revision != 1 || want.Installs[0].AppliedAt != firstTime {
+		t.Fatalf("first manifest: revision %d applied at %s, want 1 at %s", want.Revision, want.Installs[0].AppliedAt, firstTime)
 	}
-	delete(a, "revision")
-	delete(b, "revision")
-	if diff := cmp.Diff(a, b); diff != "" {
-		t.Fatalf("manifest changed beyond revision (-first +second):\n%s", diff)
+	want.Revision, want.UpdatedAt, want.Installs[0].Verification.CheckedAt = 2, secondTime, secondTime
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("second manifest (-want +got):\n%s", diff)
 	}
 }
 

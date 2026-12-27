@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-603
-version: 1
+version: 2
 title: Access checks of the agent action widened
 target: gha
 priority: must
@@ -13,8 +13,11 @@ confidence: high
 # (scan-engine §4.6 step 5) and would raise a labelling job on its
 # vendor-intended untrusted trigger to critical. So the default is critical,
 # a case lowers to high when SCN-601's job conditions cannot hold, and the
-# labelling case comes first. Unknown permissions or triggers stay critical,
-# as SCN-601 itself fires on them. SCN-601's combined_with SCN-603 supplies
+# labelling case comes first. Unknown permissions stay critical, as SCN-601
+# itself fires on them; so does an unknown trigger, for which SCN-601 is only
+# not assessed: what cannot be read does not lower a severity. The conditions
+# of without-scn-601 restate those of the detector gha_agent_exposure and
+# change with it. SCN-601's combined_with SCN-603 supplies
 # the reciprocal related[] links.
 severity:
   default: critical
@@ -22,7 +25,10 @@ severity:
     - id: issue-labelling
       when:
         all_of:
-          - { path: /job_reachable_secrets, length_lt: 1 }
+          # The agent needs its model credential: it is not another secret, also when env passes it.
+          - any_of:
+              - { path: /job_reachable_secrets, length_lt: 1 }
+              - { path: /job_reachable_secrets/*, every: true, in_list: agent_credential_env }
           - { path: /job_secrets_inherit, equals: false }
           - { path: /job_permissions_effective/issues, equals: write }
           - { path: /job_permissions_effective/contents, in: [none, read] }
@@ -34,7 +40,7 @@ severity:
                   - { each_key: true, not_in: [issues, contents] }
                   - { value: "", not_equals: none }
       severity: medium
-      note: "Only issue write access and optional contents read access, without additional job secrets."
+      note: "Only issue write access and optional contents read access, without job secrets other than the model credential."
     - id: without-scn-601
       when:
         any_of:
@@ -96,6 +102,8 @@ tests:
   - { case: tp-1-combination, kind: true_positive, description: "Widened issue-comment job with a write token" }
   - { case: tp-2-inputs, kind: true_positive, description: "Every catalogue widening input" }
   - { case: tp-3-labelling, kind: true_positive, description: "Exact labelling permission and secret boundary" }
+  - { case: tp-4-credential, kind: true_positive, description: "Model credential in env of a labelling job, alone and beside another secret" }
+  - { case: tp-5-unreadable-trigger, kind: true_positive, description: "A trigger that cannot be read does not lower the severity" }
   - { case: tn-1-defaults, kind: true_negative, description: "Default action access checks" }
   - { case: tn-2-values, kind: true_negative, description: "Nonmatching input values" }
   - { case: tn-3-unrelated, kind: true_negative, description: "Inputs on unrelated actions" }

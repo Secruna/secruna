@@ -57,7 +57,10 @@ func (w *Walker) Staged(ctx context.Context, u Unit, ix gitindex.Index, res Walk
 	objects := objectsDir(u.GitDir)
 	for _, f := range res.Files {
 		switch {
-		case ix.State != gitindex.StateRead || ctx.Err() != nil:
+		case ix.State != gitindex.StateRead:
+			out.Files = append(out.Files, File{Candidate: f.Candidate, Unread: true, NotAssessed: ReasonGitStateUnknown})
+			continue
+		case ctx.Err() != nil:
 			out.Files = append(out.Files, File{Candidate: f.Candidate, Unread: true})
 			continue
 		case ix.Tracked(f.Path) != gitindex.TrackedTrue:
@@ -162,14 +165,25 @@ func readLoose(objects string, format gitindex.ObjectFormat, oid string, limit i
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	// Deflate never grows data by more than a few bytes per block; the
-	// compressed input is bounded too, against streams of empty blocks.
-	return looseObject(io.LimitReader(f, 2*limit+maxLooseHeader+1024), format, oid, limit)
+	return looseObject(f, format, oid, limit)
 }
 
-// looseObject inflates a loose object and returns its blob content.
+// maxLooseCompressed is the largest zlib stream read for a loose object of at
+// most limit content bytes. The format itself has no such bound, because a
+// stream may hold any number of empty blocks, so it is what an encoder needs
+// at worst, following zlib's deflateBound: 9 bits per byte in the fixed
+// Huffman code (n/8), 10 bits per block for its header and end (n/256 and
+// n/512), 7 bytes of rounding and stored-block header, and 6 bytes of zlib
+// header and checksum.
+func maxLooseCompressed(limit int64) int64 {
+	n := maxLooseHeader + limit
+	return n + n/8 + n/256 + n/512 + 7 + 6
+}
+
+// looseObject inflates a loose object and returns its blob content. At most
+// maxLooseCompressed(limit) bytes of r are read.
 func looseObject(r io.Reader, format gitindex.ObjectFormat, oid string, limit int64) ([]byte, error) {
-	zr, err := zlib.NewReader(r)
+	zr, err := zlib.NewReader(io.LimitReader(r, maxLooseCompressed(limit)))
 	if err != nil {
 		return nil, errLooseCorrupt
 	}

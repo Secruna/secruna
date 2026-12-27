@@ -23,6 +23,7 @@ const (
 	BaselineV1   = "baseline-v1"
 	PRBaseV1     = "pr-base-v1"
 	FeedV1       = "feed-v1"
+	LockV1       = "lock-v1"
 	RuleV1       = "rule-v1"
 	ScanConfigV1 = "scan-config-v1"
 	ScanV1       = "scan-v1"
@@ -30,6 +31,11 @@ const (
 
 // MaxDocumentSize is the largest document Validate accepts, in bytes.
 const MaxDocumentSize = 16 << 20
+
+// MaxDocumentDepth is the deepest nesting of arrays and objects Validate
+// accepts. It equals the limit of pkg/canon, so a document that has a canonical
+// form is never refused for its depth.
+const MaxDocumentDepth = 512
 
 // maxProblems bounds the problems one ValidationError lists.
 const maxProblems = 20
@@ -42,6 +48,7 @@ var (
 	ErrUnknownSchema = errors.New("schema: unknown schema name")
 	ErrNotJSON       = errors.New("schema: document is not exactly one JSON value")
 	ErrTooLarge      = errors.New("schema: document too large")
+	ErrTooDeep       = errors.New("schema: document nested too deep")
 	errLoad          = errors.New("schema: no network or file loading; only the embedded schemas resolve")
 )
 
@@ -125,8 +132,8 @@ func Source(name string) ([]byte, bool) {
 
 // Validate validates doc, one JSON value, against the embedded schema name
 // (draft 2020-12). It returns nil only when the document matches; an unknown
-// name, an oversized or unparsable document and a schema that does not compile
-// are errors. It compiles the schema on every call; use a Validator for many
+// name, an oversized, too deeply nested or unparsable document and a schema that
+// does not compile are errors. It compiles the schema on every call; use a Validator for many
 // documents.
 func Validate(name string, doc []byte) error {
 	v, err := NewValidator(name)
@@ -162,6 +169,10 @@ func (v *Validator) Validate(doc []byte) error {
 
 	if len(doc) > MaxDocumentSize {
 		return ErrTooLarge
+	}
+
+	if tooDeep(doc) {
+		return ErrTooDeep
 	}
 
 	value, err := decode(doc)
@@ -212,6 +223,11 @@ func compile(name string) (*jsonschema.Schema, error) {
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.UseLoader(offline{})
 
+	// The policy language v1 is frozen: it accepts a reference that is not a URI.
+	if name != PolicyV1 {
+		c.AssertFormat()
+	}
+
 	if err := c.AddResource(url, doc); err != nil {
 		return nil, fmt.Errorf("schema: add %s: %w", name, err)
 	}
@@ -228,6 +244,30 @@ func compile(name string) (*jsonschema.Schema, error) {
 type offline struct{}
 
 func (offline) Load(string) (any, error) { return nil, errLoad }
+
+// tooDeep reports whether arrays and objects nest deeper than MaxDocumentDepth.
+// It counts brackets outside strings and does not check the syntax; decode does.
+func tooDeep(doc []byte) bool {
+	depth, inString := 0, false
+
+	for i := 0; i < len(doc); i++ {
+		switch c := doc[i]; {
+		case inString && c == '\\':
+			i++ // the escaped character
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == '[' || c == '{':
+			if depth++; depth > MaxDocumentDepth {
+				return true
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+
+	return false
+}
 
 // decode parses exactly one JSON value. Its errors carry no part of doc.
 func decode(doc []byte) (any, error) {

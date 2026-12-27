@@ -37,7 +37,9 @@ func severities() []string { return []string{"info", "low", "medium", "high", "c
 func confidences() []string { return []string{"low", "medium", "high"} }
 
 // Modifier is one entry of evidence.severity_modifiers (scan-engine §4.6,
-// §5.2): the step that changed the severity, from which level to which.
+// §5.2): the step that changed the severity, from which level to which. From
+// equals To in one case only: the managed_scope step of a finding that already
+// was info, whose entry carries the note.
 type Modifier struct {
 	Modifier string `json:"modifier"`
 	From     string `json:"from"`
@@ -89,8 +91,9 @@ type Scored struct {
 // when is T, the standard modifiers git_tracked then user_scope, and the
 // managed scope; the confidence of the rule or a case, lowered by the
 // detector and capped at medium for a parse-fallback subject. Every change
-// of severity is appended to evidence.severity_modifiers. A level, modifier
-// or managed_scope the rule format does not allow, cases without When, or an
+// of severity is appended to evidence.severity_modifiers, and so is the
+// managed scope step when the severity already was info. A level, modifier or
+// managed_scope the rule format does not allow, cases without When, or an
 // evidence field that already has the name severity_modifiers is ErrSeverity.
 func Score(in Input) (Scored, error) {
 	r := in.Rule

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -28,6 +29,16 @@ func ewah(n int, set ...int) []byte {
 	for _, w := range words {
 		out = binary.BigEndian.AppendUint64(out, w)
 	}
+	return binary.BigEndian.AppendUint32(out, 0)
+}
+
+// ewahRun is a bitmap with bits 0 to 64 set in one run-length word: a run of
+// one word of ones, then one literal word with bit 0 set.
+func ewahRun() []byte {
+	out := binary.BigEndian.AppendUint32(nil, 65)
+	out = binary.BigEndian.AppendUint32(out, 2)
+	out = binary.BigEndian.AppendUint64(out, 1<<33|1<<1|1)
+	out = binary.BigEndian.AppendUint64(out, 1)
 	return binary.BigEndian.AppendUint32(out, 0)
 }
 
@@ -215,13 +226,7 @@ func TestSplitSparseReplacementFailsClosed(t *testing.T) {
 // number of shared entries, and truncated input.
 func TestReadEWAH(t *testing.T) {
 	t.Parallel()
-	// One run-length word: a run of one word of ones, then one literal word
-	// with bit 0 set: bits 0 to 64.
-	run := binary.BigEndian.AppendUint32(nil, 65)
-	run = binary.BigEndian.AppendUint32(run, 2)
-	run = binary.BigEndian.AppendUint64(run, 1<<33|1<<1|1)
-	run = binary.BigEndian.AppendUint64(run, 1)
-	run = binary.BigEndian.AppendUint32(run, 0)
+	run := ewahRun()
 	bits, used, err := readEWAH(run, 65)
 	if err != nil || used != len(run) || len(bits) != 65 || slices.Contains(bits, false) {
 		t.Errorf("run of ones: bits %v used %d err %v", bits, used, err)
@@ -241,5 +246,67 @@ func TestReadEWAH(t *testing.T) {
 	zeros = binary.BigEndian.AppendUint32(zeros, 0)
 	if bits, _, err := readEWAH(zeros, 3); err != nil || slices.Contains(bits, true) {
 		t.Errorf("clear run: bits %v err %v", bits, err)
+	}
+}
+
+// checkSplit is the split-index part of FuzzGitIndex: shared is the shared
+// index of a well-formed split index whose link extension holds bitmaps. The
+// bitmap decoder stays within its input; a merge that succeeds has the shared
+// entries that are not deleted and the added one, and any other is unreadable.
+func checkSplit(t *testing.T, shared, bitmaps []byte, replacements int, format ObjectFormat) {
+	t.Helper()
+	for _, n := range []int{0, 1, 64, 1000} {
+		set, used, err := readEWAH(bitmaps, n)
+		if err == nil && (len(set) != n || used < 12 || used > len(bitmaps)) {
+			t.Fatalf("bitmap over %d entries: %d bits from %d of %d bytes", n, len(set), used, len(bitmaps))
+		}
+	}
+
+	if len(shared) < format.size() {
+		return
+	}
+	const added = "zz/added"
+	split := append(make([]synthEntry, replacements), synthEntry{path: added})
+	link := slices.Concat(shared[len(shared)-format.size():], bitmaps)
+	data := encode(2, format, split, [][]byte{extension("link", link)})
+	ix := parse(t.Context(), data, format, func(string) ([]byte, error) { return shared, nil })
+	if ix.State != StateRead {
+		if ix.State != StateUnreadable || ix.Code != CodeUnreadable || ix.Entries != nil || ix.Tracked(added) != TrackedUnknown {
+			t.Fatalf("split index: state %q code %q", ix.State, ix.Code)
+		}
+		return
+	}
+	if ix.Tracked(added) != TrackedTrue {
+		t.Fatal("the added entry is not tracked")
+	}
+	if allZero(link[:format.size()]) {
+		return // no shared index is named
+	}
+	base, bad := decode(t.Context(), shared, format)
+	if bad.State != "" {
+		t.Fatalf("read with a malformed shared index: %s", bad.Reason)
+	}
+	del, replaced := make([]bool, len(base.entries)), 0
+	if len(bitmaps) > 0 {
+		var used int
+		del, used, _ = readEWAH(bitmaps, len(del))
+		replace, _, _ := readEWAH(bitmaps[used:], len(del))
+		for _, r := range replace {
+			if r {
+				replaced++
+			}
+		}
+	}
+	if replaced != replacements {
+		t.Fatalf("read with %d replace bits and %d replacements", replaced, replacements)
+	}
+	for i, e := range base.entries {
+		path := e.Path
+		if strings.HasSuffix(path, "/") {
+			path += "x" // a sparse directory tracks the paths below it
+		}
+		if !del[i] && ix.Tracked(path) != TrackedTrue {
+			t.Fatalf("shared entry %d is neither deleted nor tracked", i)
+		}
 	}
 }

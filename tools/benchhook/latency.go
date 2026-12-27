@@ -90,12 +90,14 @@ type processRow struct {
 }
 
 // callRow is the per-tool-call figure: the sum of the two processes of one call (§20.1 item 4).
-// FailedClosed counts the calls where either process failed closed.
+// PeakRSSKiB is the larger of the two processes; they run one after the other. FailedClosed
+// counts the calls where either process failed closed.
 type callRow struct {
 	Client string `json:"client"`
 	Event  string `json:"event"`
 	stats
-	FailedClosed int `json:"failed_closed"`
+	PeakRSSKiB   int64 `json:"peak_rss_kib"`
+	FailedClosed int   `json:"failed_closed"`
 }
 
 // report is bench/latency.json. It carries no time stamp and no path.
@@ -174,7 +176,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 	}
 
 	perProcess := make([][]float64, len(cfg.Groups))
-	rss := make([]int64, len(cfg.Groups))
+	rss, callRSS := make([]int64, len(cfg.Groups)), make([]int64, len(cfg.Groups))
 	failed, callFailed := make([]int, len(cfg.Groups)), make([]int, len(cfg.Groups))
 	perCall := map[int][]float64{}
 
@@ -235,7 +237,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 				return rep, err
 			}
 
-			perCall[g] = append(perCall[g], first.MS+second.MS)
+			perCall[g], callRSS[g] = append(perCall[g], first.MS+second.MS), max(callRSS[g], first.RSSKiB, second.RSSKiB)
 			if first.failedClosed() || second.failedClosed() {
 				callFailed[g]++
 			}
@@ -266,7 +268,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 	for g, grp := range cfg.Groups {
 		rep.PerProcess = append(rep.PerProcess, processRow{Client: grp.Client, Event: grp.Event, stats: summarize(perProcess[g]), PeakRSSKiB: rss[g], FailedClosed: failed[g]})
 		if ms, ok := perCall[g]; ok {
-			rep.PerCall = append(rep.PerCall, callRow{Client: grp.Client, Event: grp.Event, stats: summarize(ms), FailedClosed: callFailed[g]})
+			rep.PerCall = append(rep.PerCall, callRow{Client: grp.Client, Event: grp.Event, stats: summarize(ms), PeakRSSKiB: callRSS[g], FailedClosed: callFailed[g]})
 		}
 	}
 

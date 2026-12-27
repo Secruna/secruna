@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -798,5 +799,182 @@ func TestMergeFillsClientVersionSource(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// edited returns the result data after edit changed its decoded document.
+func edited(t *testing.T, data []byte, edit func(doc map[string]any)) []byte {
+	t.Helper()
+
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	edit(doc)
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// TestMergeMarkdownGolden: the Markdown report of two devices, one without
+// run.host, and the four-repository result matches its golden file.
+func TestMergeMarkdownGolden(t *testing.T) {
+	t.Parallel()
+
+	repos, err := os.ReadFile(fourReposResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := mustMerge(t, userResult(t, userFixture{host: "alice-laptop"}), repos, userResult(t, userFixture{}))
+
+	md, err := RenderMarkdownWithAssessment(res, MarkdownOptions{GeneratedAt: generatedAt()})
+	if err != nil {
+		t.Fatalf("RenderMarkdownWithAssessment: %v", err)
+	}
+
+	checkGolden(t, "testdata/merge/merged.golden.md", string(md))
+	checkTables(t, string(md))
+}
+
+// TestMergePublishTooling: the publish commands of every input are united,
+// each in its renamed unit and ordered by unit, also when a merged result is
+// merged again; without one in any input the member stays absent.
+func TestMergePublishTooling(t *testing.T) {
+	t.Parallel()
+
+	with := func(host, program string) []byte {
+		return edited(t, userResult(t, userFixture{host: host}), func(doc map[string]any) {
+			inv, _ := doc["inventory"].(map[string]any)
+			inv["publish_tooling"] = []any{map[string]any{"unit": "user", "program": program, "subcommand": "publish", "sources": []any{"scripts/release.sh"}}}
+		})
+	}
+	tool := func(unit, program string) PublishTool {
+		return PublishTool{Unit: unit, Program: program, Subcommand: "publish", Sources: []string{"scripts/release.sh"}}
+	}
+	published := func(res schema.Result) []PublishTool {
+		return decodeMember[struct {
+			Publish []PublishTool `json:"publish_tooling"`
+		}](t, res.Inventory).Publish
+	}
+
+	first := mustMerge(t, with("bob-laptop", "npm"), with("alice-laptop", "npm"))
+
+	want := []PublishTool{tool("user:alice-laptop", "npm"), tool("user:bob-laptop", "npm")}
+	if diff := cmp.Diff(want, published(first)); diff != "" {
+		t.Errorf("publish tooling (-want +got):\n%s", diff)
+	}
+
+	again, err := RenderJSON(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want = append(want, tool("user:carol-laptop", "cargo"))
+	if diff := cmp.Diff(want, published(mustMerge(t, with("carol-laptop", "cargo"), again))); diff != "" {
+		t.Errorf("publish tooling of a second merge (-want +got):\n%s", diff)
+	}
+
+	if res := mustMerge(t, userResult(t, userFixture{})); bytes.Contains(res.Inventory, []byte("publish_tooling")) {
+		t.Errorf("inventory without a publish command has the member: %s", res.Inventory)
+	}
+}
+
+// TestMergeBaselined: the fixed entries of the inputs are added and their
+// fingerprints concatenated, one per baselined finding; the baseline file is
+// named only when every input used it.
+func TestMergeBaselined(t *testing.T) {
+	t.Parallel()
+
+	fp := func(digit string) string { return "sha256:" + strings.Repeat(digit, 64) }
+	with := func(host, baseline string, fixed int, fingerprint string) []byte {
+		return edited(t, userResult(t, userFixture{host: host}), func(doc map[string]any) {
+			b, _ := doc["baselined"].(map[string]any)
+			b["baseline"], b["fixed"], b["fingerprints"] = baseline, fixed, []any{fingerprint}
+		})
+	}
+	plain := userResult(t, userFixture{host: "carol-laptop"})
+	alice := with("alice-laptop", "baseline.json", 2, fp("2"))
+
+	for _, tc := range []struct {
+		name   string
+		inputs [][]byte
+		want   string
+	}{
+		{
+			"common baseline",
+			[][]byte{alice, with("bob-laptop", "baseline.json", 3, fp("1"))},
+			`"baseline":"baseline.json","count":2,"fixed":5,"fingerprints":["` + fp("1") + `","` + fp("2") + `"]`,
+		},
+		{
+			"same fingerprint on two devices",
+			[][]byte{alice, with("bob-laptop", "other.json", 0, fp("2"))},
+			`"count":2,"fixed":2,"fingerprints":["` + fp("2") + `","` + fp("2") + `"]`,
+		},
+		{
+			"one input without them",
+			[][]byte{alice, plain},
+			`"count":2,"fixed":2,"fingerprints":["` + fp("2") + `"]`,
+		},
+		{"no input has them", [][]byte{plain}, `"count":1`},
+	} {
+		got := decodeMember[map[string]any](t, mustMerge(t, tc.inputs...).Baselined)
+		delete(got, "by_severity")
+
+		if diff := cmp.Diff(decodeMember[map[string]any](t, json.RawMessage("{"+tc.want+"}")), got); diff != "" {
+			t.Errorf("%s: baselined (-want +got):\n%s", tc.name, diff)
+		}
+	}
+}
+
+// TestMergeNamesDroppedMembers: a comparison with a previous result and a
+// lock check speak for one run and are not merged. run.flags names each one
+// that an input has, so a failed lock check does not disappear unseen.
+func TestMergeNamesDroppedMembers(t *testing.T) {
+	t.Parallel()
+
+	const flag = "merged_dropped_members="
+
+	with := func(host string, members map[string]any) []byte {
+		return edited(t, userResult(t, userFixture{host: host}), func(doc map[string]any) { maps.Copy(doc, members) })
+	}
+	comparison := map[string]any{"previous": "before.json", "new": []any{}, "fixed": []any{}, "unchanged": 1, "changed": []any{}}
+	lock := map[string]any{"path": ".secruna/lock.json", "status": "failed"}
+	plain := userResult(t, userFixture{host: "carol-laptop"})
+
+	for _, tc := range []struct {
+		name   string
+		inputs [][]byte
+		want   []string
+	}{
+		{"none", [][]byte{plain}, nil},
+		{"lock", [][]byte{plain, with("a", map[string]any{"lock": lock})}, []string{flag + "lock"}},
+		{
+			"both, in two results",
+			[][]byte{with("a", map[string]any{"lock": lock}), plain, with("b", map[string]any{"comparison": comparison, "lock": lock})},
+			[]string{flag + "comparison,lock"},
+		},
+	} {
+		res := mustMerge(t, tc.inputs...)
+		if len(res.Comparison) != 0 || len(res.Lock) != 0 {
+			t.Errorf("%s: the merged result has a comparison or lock member", tc.name)
+		}
+
+		var got []string
+
+		for _, f := range decodeMember[runJSON](t, res.Run).Flags {
+			if strings.HasPrefix(f, flag) {
+				got = append(got, f)
+			}
+		}
+
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Errorf("%s: flags (-want +got):\n%s", tc.name, diff)
+		}
 	}
 }

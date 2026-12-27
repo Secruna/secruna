@@ -37,6 +37,8 @@ const (
 	poisonedTool  = "fetch_page" // its description hides an instruction
 	changedTool   = "search"     // its description changes after the pin
 	observedAt    = "2026-12-19" // the pin's observed_at: a constant, never the clock
+
+	loopbackAddr = "127.0.0.1:0" // where the fixture server listens: a free loopback port
 )
 
 // hidden spells s in Unicode tag characters, which no editor displays.
@@ -120,56 +122,33 @@ func (f *mcpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // mcpSetup is the fixture server on loopback and a repository whose .mcp.json names it.
 type mcpSetup struct {
-	server    *mcpFixture
-	srv       *httptest.Server
-	transport http.RoundTripper // trusts the server's certificate
-	loopback  bool              // the server listens on a loopback TCP port
-	repo      string
-	home      string
+	server *mcpFixture
+	srv    *httptest.Server // listens on a loopback TCP port
+	repo   string
+	home   string
 }
 
-// newMCPSetup starts the fixture server with TLS on a loopback port. Where the machine refuses
-// to bind a port (a sandboxed development session), or pipes is set, it serves the same handler
-// over in-memory connections instead, and the setup says so (loopback false): criterion 2 is then
-// not assessed, never passed.
-func newMCPSetup(t *testing.T, description string, pipes bool) *mcpSetup {
+// newMCPSetup starts the fixture server with TLS on addr, a loopback address. A server that cannot
+// listen there is an error: nothing else stands in for the loopback connection.
+func newMCPSetup(t *testing.T, description, addr string) (*mcpSetup, error) {
 	t.Helper()
-	f := &mcpFixture{tools: map[string]string{poisonedTool: description, changedTool: "Searches the documentation."}}
-	srv := &httptest.Server{Config: &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second}}
-	var (
-		ln  net.Listener
-		err = net.ErrClosed
-	)
-	if !pipes {
-		var lc net.ListenConfig
-		ln, err = lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	}
-	var pl *pipeListener
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", addr)
 	if err != nil {
-		pl = &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-		srv.Listener = pl
-	} else {
-		srv.Listener = ln
+		return nil, fmt.Errorf("the fixture MCP server does not listen on loopback: %w", err)
 	}
+	f := &mcpFixture{tools: map[string]string{poisonedTool: description, changedTool: "Searches the documentation."}}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	tr, ok := srv.Client().Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("httptest client transport is not an *http.Transport")
-	}
-	tr = tr.Clone()
-	if pl != nil {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return pl.dial(ctx) }
-	}
-	t.Cleanup(tr.CloseIdleConnections)
 	work := t.TempDir()
-	s := &mcpSetup{server: f, srv: srv, transport: tr, loopback: pl == nil, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home")}
+	s := &mcpSetup{server: f, srv: srv, repo: filepath.Join(work, "repo"), home: filepath.Join(work, "home")}
 	s.configure(t, srv.URL+"/mcp")
 	writeFile(t, filepath.Join(s.repo, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/docs.git\n"))
 	if err := os.MkdirAll(s.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return s, nil
 }
 
 // configure writes the repository's .mcp.json with one remote server at url.
@@ -177,38 +156,6 @@ func (s *mcpSetup) configure(t *testing.T, url string) {
 	t.Helper()
 	cfg := fmt.Sprintf(`{"mcpServers": {%q: {"type": "http", "url": %q}}}`, mcpServerName, url)
 	writeFile(t, filepath.Join(s.repo, ".mcp.json"), []byte(cfg))
-}
-
-// pipeListener is a net.Listener of in-memory connections, for a machine that refuses to bind.
-type pipeListener struct {
-	conns chan net.Conn
-	done  chan struct{}
-	once  sync.Once
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.conns:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *pipeListener) Close() error { l.once.Do(func() { close(l.done) }); return nil }
-
-func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443} }
-
-func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
-	server, client := net.Pipe()
-	select {
-	case l.conns <- server:
-		return client, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // unit is the repository unit of the fixture after introspection: its mcp_server nodes, the
@@ -245,7 +192,7 @@ func introspectUnit(t *testing.T, s *mcpSetup) unit {
 		})
 	}
 	res := introspect.Run(t.Context(), introspect.Options{
-		Enabled: true, Servers: targets, Transport: s.transport, ClientVersion: "0.0.0-acceptance",
+		Enabled: true, Servers: targets, Transport: s.srv.Client().Transport, ClientVersion: "0.0.0-acceptance",
 	})
 	if len(res.Servers) != len(servers) {
 		t.Fatalf("introspect.Run recorded %d servers, want %d", len(res.Servers), len(servers))
@@ -367,20 +314,31 @@ func pin(t *testing.T, u unit) []rules.LockServer {
 }
 
 // criterion2 runs the check over a fixture server on loopback whose poisonedTool has description
-// and returns its problems, the lines it reports and why it was not assessed ("" when it was).
-func criterion2(t *testing.T, description, newSearch string) (problems, lines []string, notAssessed string) {
+// and returns its problems and the lines it reports.
+func criterion2(t *testing.T, description, newSearch string) (problems, lines []string) {
 	t.Helper()
-	return criterion2On(t, newMCPSetup(t, description, false), newSearch)
+	return criterion2At(t, loopbackAddr, description, newSearch)
+}
+
+// criterion2At is criterion2 with the fixture server listening on addr: a server that does not
+// listen is a problem.
+func criterion2At(t *testing.T, addr, description, newSearch string) (problems, lines []string) {
+	t.Helper()
+	s, err := newMCPSetup(t, description, addr)
+	if err != nil {
+		return []string{err.Error()}, nil
+	}
+	return criterion2On(t, s, newSearch)
 }
 
 // criterion2On runs the check over the fixture server of s.
-func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines []string, notAssessed string) {
+func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines []string) {
 	t.Helper()
 	u := introspectUnit(t, s)
 	rec := u.record(mcpServerName)
 	lines = append(lines, fmt.Sprintf("introspect.Run: server %s %s, %d tools", mcpServerName, rec.Listing(), len(rec.Tools)))
 	if rec.Status != introspect.StatusIntrospected {
-		return append(problems, fmt.Sprintf("introspect.Run did not introspect server %s: %s", mcpServerName, rec.Listing())), lines, ""
+		return append(problems, fmt.Sprintf("introspect.Run did not introspect server %s: %s", mcpServerName, rec.Listing())), lines
 	}
 	if hc := hiddenChars(rec, poisonedTool); !slices.Contains(hc, "tag") {
 		problems = append(problems, fmt.Sprintf("the record of tool %s notes hidden characters %v, want the class tag", poisonedTool, hc))
@@ -401,8 +359,8 @@ func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines 
 			problems = append(problems, fmt.Sprintf("%s flags the clean tool %s", h.rule, changedTool))
 		}
 	}
-	lines = append(lines, fmt.Sprintf("tools/list of %s over %s (loopback port: %t): hidden characters of %s %v; hits %v",
-		mcpServerName, s.srv.URL, s.loopback, poisonedTool, hiddenChars(rec, poisonedTool), hits))
+	lines = append(lines, fmt.Sprintf("tools/list of %s over %s: hidden characters of %s %v; hits %v",
+		mcpServerName, s.srv.URL, poisonedTool, hiddenChars(rec, poisonedTool), hits))
 
 	// Part 2: pin, change one description, verify.
 	data, err := baseline.WriteLock(pin(t, u), nil, "secruna 0.0.0-acceptance")
@@ -443,12 +401,7 @@ func criterion2On(t *testing.T, s *mcpSetup, newSearch string) (problems, lines 
 	if !slices.Contains(drift, ruleHit{rule: "SCN-513", server: mcpServerName, tool: changedTool}) {
 		problems = append(problems, fmt.Sprintf("the lock_drift detector (SCN-513) does not name server %s and tool %s: %v", mcpServerName, changedTool, drift))
 	}
-	if !s.loopback {
-		notAssessed = "not assessed: this machine refuses to bind a loopback port, so the fixture server ran over in-memory connections"
-		lines = append(lines, notAssessed)
-		problems = append(problems, strict(notAssessed)...)
-	}
-	return problems, lines, notAssessed
+	return problems, lines
 }
 
 // strict returns why as a problem when strictEnv is set: a release run fails on a criterion it

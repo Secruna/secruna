@@ -20,7 +20,7 @@ const marker = "MARKER-VALUE-1"
 func TestErrorsNeverEchoTheRejectedValue(t *testing.T) {
 	t.Parallel()
 
-	scanConfig := readFile(t, "testdata/scan.json")
+	scanConfig := scanConfigExample(t)
 	result := readFile(t, examplesDir+"/scan-result.json")
 
 	tests := []struct {
@@ -86,7 +86,7 @@ func TestValidateFailsClosed(t *testing.T) {
 		{"empty document", ScanConfigV1, []byte(" \n"), ErrNotJSON},
 		{"two documents", ScanConfigV1, []byte(`{} {}`), ErrNotJSON},
 		{"too large", ScanConfigV1, []byte(`"` + strings.Repeat("a", MaxDocumentSize) + `"`), ErrTooLarge},
-		{"depth bomb", ScanConfigV1, []byte(strings.Repeat("[", 1<<20)), ErrNotJSON},
+		{"depth bomb", ScanConfigV1, []byte(strings.Repeat("[", 1<<20)), ErrTooDeep},
 		{"empty schema name", "", []byte(`{}`), ErrUnknownSchema},
 		{"schema file name in place of the name", "scan-v1.schema.json", []byte(`{}`), ErrUnknownSchema},
 	}
@@ -108,7 +108,7 @@ func TestValidateFailsClosed(t *testing.T) {
 func TestErrorBoundsMemberNames(t *testing.T) {
 	t.Parallel()
 
-	scanConfig := readFile(t, "testdata/scan.json")
+	scanConfig := scanConfigExample(t)
 
 	atLimit := strings.Repeat("k", maxTokenRunes)
 
@@ -148,19 +148,34 @@ func TestErrorBoundsMemberNames(t *testing.T) {
 	}
 }
 
-// FuzzValidate checks that Validate never panics and that the marker reaches
-// an error text only as part of a pointer (a member name, which criterion 3
-// requires), never as a value (S2, SEC-4).
+// FuzzValidate checks for every embedded schema that validation never panics
+// and that the marker reaches an error text only as part of a pointer (a member
+// name, which criterion 3 requires), never as a value (S2, SEC-4).
 func FuzzValidate(f *testing.F) {
 	f.Add([]byte(`{"schema":"secruna.scan-config/v1","fail_on":"` + marker + `"}`))
 	f.Add([]byte(`{"schema":"secruna.scan-config/v1","suppress":[{"rule":"` + marker + `"}]}`))
+	f.Add([]byte(`{"schema":"secruna.scan/v1","suppressed":[{"suppression":{"expires":"` + marker + `"}}]}`))
+	f.Add([]byte(`{"schema":"secruna.lock/v1","lock_version":1,"servers":[{"name":"` + marker + `"}]}`))
+	f.Add([]byte(`{"schema":"secruna.policy/v1","rules":[{"id":"` + marker + `"}]}`))
 	f.Add([]byte(`{"schema": ` + marker + `}`))
 	f.Add([]byte(`[[[[[[[[`))
 
+	validators := make(map[string]*Validator)
+
+	for _, name := range Names() {
+		v, err := NewValidator(name)
+		if err != nil {
+			f.Fatal(err)
+		}
+
+		validators[name] = v
+	}
+
 	f.Fuzz(func(t *testing.T, doc []byte) {
-		err := Validate(ScanConfigV1, doc)
-		if markerOutsidePointers(err) {
-			t.Fatalf("error text echoes a value: %s", err)
+		for name, v := range validators {
+			if err := v.Validate(doc); markerOutsidePointers(err) {
+				t.Fatalf("%s: error text echoes a value: %s", name, err)
+			}
 		}
 	})
 }

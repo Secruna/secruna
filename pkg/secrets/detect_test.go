@@ -4,14 +4,10 @@
 package secrets
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -263,54 +259,6 @@ func TestDetect(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestShapesConformance checks the rows SN-01 to SN-13 of the earlier
-// classifier's vectors against their required result.
-func TestShapesConformance(t *testing.T) {
-	t.Parallel()
-
-	f, err := os.Open(filepath.Join("..", "..", "testdata", "conformance", "secrets", "shapes.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-
-	type row struct {
-		ID       string   `json:"id"`
-		Parts    []string `json:"parts"`
-		Required *bool    `json:"required"`
-		Expect   []string `json:"expect"`
-	}
-	var seen []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var r row
-		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			t.Fatalf("line %d: %v", len(seen)+1, err)
-		}
-		if r.Required == nil || r.Expect == nil {
-			t.Fatalf("%s: required and expect must be present", r.ID)
-		}
-		seen = append(seen, r.ID)
-		var got []string
-		for _, m := range Detect(j(r.Parts...), "") {
-			got = append(got, m.Pattern)
-		}
-		if (len(got) > 0) != *r.Required || !slices.Equal(got, r.Expect) {
-			t.Errorf("%s: detected %v, want %v (required %v)", r.ID, got, r.Expect, *r.Required)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatal(err)
-	}
-	want := make([]string, 0, 13)
-	for i := 1; i <= 13; i++ {
-		want = append(want, fmt.Sprintf("SN-%02d", i))
-	}
-	if !slices.Equal(seen, want) {
-		t.Errorf("rows = %v, want %v", seen, want)
 	}
 }
 

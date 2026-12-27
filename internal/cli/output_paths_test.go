@@ -175,3 +175,53 @@ func TestScanHostPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestScanRepositoryScopeHostPaths: repository scope, the default, reports no
+// host path of the run either, although project files name it. An enrolled
+// device uploads names, keys and titles of the result, so the text of a
+// project file is no exception (scan-engine §5.3, §10.5).
+func TestScanRepositoryScopeHostPaths(t *testing.T) {
+	clearRelocation(t)
+
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, repo := filepath.Join(work, "home"), filepath.Join(work, "repo")
+	hostPathFixture(t, home, filepath.Join(work, "codex"), repo)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	h, r := filepath.ToSlash(home), filepath.ToSlash(repo)
+
+	for name, args := range map[string][]string{"default": nil, "deterministic": {"--deterministic"}} {
+		// The last --scope on the command line counts.
+		doc := scanAllDoc(t, repo, append([]string{"--scope", "repo"}, args...)...)
+
+		run, _ := doc["run"].(map[string]any)
+		if run["scope"] != "repo" {
+			t.Fatalf("%s: run.scope = %v, want repo", name, run["scope"])
+		}
+
+		delete(run, "roots")
+
+		unitList, _ := doc["units"].([]any)
+		for _, u := range unitList {
+			m, _ := u.(map[string]any)
+			delete(m, "root")
+		}
+
+		all := jsonStrings(doc)
+		if !slices.Contains(all, "~/z") {
+			t.Errorf("%s: the MCP server named by a host path is not reported as ~/z", name)
+		}
+
+		for _, s := range all {
+			rest := strings.NewReplacer(h+"less", "", r+"less", "").Replace(s)
+			if strings.Contains(rest, filepath.ToSlash(work)) {
+				t.Errorf("%s: host path in %q", name, s)
+			}
+		}
+	}
+}

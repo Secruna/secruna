@@ -34,6 +34,10 @@ func TestStdioLauncherCommands(t *testing.T) {
 			[]string{"npx", "--yes", "@acme/server@1.2.3", "--verbose"},
 		},
 		{
+			"npx with a URL as an option value", stdioTarget(t, "npx", "-y", "@acme/server", "--url=https://api.example.com/v1"),
+			[]string{"npx", "--yes", "@acme/server", "--url=https://api.example.com/v1"},
+		},
+		{
 			"pnpm dlx", stdioTarget(t, "pnpm", "dlx", "@acme/server@1.2.3", "--verbose"),
 			[]string{"pnpm", "dlx", "@acme/server@1.2.3", "--verbose"},
 		},
@@ -73,6 +77,63 @@ func TestStdioLauncherCommands(t *testing.T) {
 				t.Errorf("programs started (-want +got):\n%s\ndiagnostics = %+v", diff, res.Diagnostics)
 			}
 		})
+	}
+}
+
+// TestHostPath: which arguments count as a path of the host, for a package launcher and for a
+// container of the server's own image, where a path is one of the image. A bare relative name
+// cannot be told from any other word and is not one.
+func TestHostPath(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		arg           string
+		launcher, own bool
+	}{
+		{"/srv/data", true, false},
+		{"./data", true, false},
+		{"..", true, false},
+		{"--dir=.", true, false},
+		{"--dir:/srv", true, false},
+		{"--dir://srv", true, false},
+		{"-d/srv/data", true, false},
+		{"src:/srv/data:ro", true, false},
+		{"--dirs=a,/srv/data", true, false},
+		{"--dirs=a;../b", true, false},
+		{`{"dir":"/srv/data"}`, true, false},
+		{"file:///srv/data", true, false},
+		{"--db=FILE:/srv/data", true, false},
+		{`C:\data`, true, false},
+		{"--dir=c:/data", true, false},
+		{`--dir=.\data`, true, false},
+		{`..\data`, true, false},
+		{`\\files.example.com\share`, true, false},
+		{"~", true, true},
+		{"~alice/data", true, true},
+		{"--dirs=a,~/data", true, true},
+		{"--dir=<home>/data", true, true},
+		{"x<workspace>", true, true},
+
+		{"", false, false},
+		{"-", false, false},
+		{"data", false, false},
+		{"@acme/server@1.2.3", false, false},
+		{"--verbose", false, false},
+		{"https://api.example.com/v1", false, false},
+		{"--url=https://api.example.com:8443/v1", false, false},
+		{"--url:https://api.example.com/v1", false, false},
+		{"--db=postgres://db.example.com:5432/acme", false, false},
+		{"acme-server@https://example.com/server.whl", false, false},
+		{"acme-server>=1,~=1.2", false, false},
+		{"--range=1..2", false, false},
+		{"--pattern=.*", false, false},
+	} {
+		if got := hostPath(c.arg, false); got != c.launcher {
+			t.Errorf("hostPath(%q) for a package launcher = %v, want %v", c.arg, got, c.launcher)
+		}
+		if got := hostPath(c.arg, true); got != c.own {
+			t.Errorf("hostPath(%q) for the server's own image = %v, want %v", c.arg, got, c.own)
+		}
 	}
 }
 

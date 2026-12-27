@@ -310,16 +310,25 @@ func TestPathCaps(t *testing.T) {
 		t.Errorf("v4 grown path: state %q code %q", ix.State, ix.Code)
 	}
 
-	// Version 4: 2-byte suffixes on a 32 KiB prefix expand about 450 KiB of
+	// The paths of a version 2 or 3 index are never larger than the file, so
+	// version 4 may not expand to more than the largest file either.
+	if maxTotalPathBytes > MaxIndexBytes {
+		t.Errorf("version 4 paths may expand to %d bytes, above the largest index file", maxTotalPathBytes)
+	}
+
+	// Version 4: 2-byte suffixes on a 32 KiB prefix expand about 170 KiB of
 	// input to more than maxTotalPathBytes of paths; the reader stops at the
 	// cap instead of holding them all.
 	n := maxTotalPathBytes/maxPathBytes + 1
 	entries := make([]synthEntry, n)
 	prefix := atCap[:maxPathBytes-2]
 	for i := range entries {
-		entries[i] = synthEntry{path: prefix + string([]byte{byte(0x21 + i/90), byte(0x21 + i%90)})}
+		entries[i] = synthEntry{path: prefix + string([]byte{byte(0x40 + i/64), byte(0x40 + i%64)})}
 	}
 	slices.SortFunc(entries, func(a, b synthEntry) int { return strings.Compare(a.path, b.path) })
+	if ix := Parse(ctx, encode(4, SHA1, entries[:n-1], nil), SHA1); ix.State != StateRead {
+		t.Errorf("v4 paths of %d bytes in total: state %q reason %q", maxTotalPathBytes, ix.State, ix.Reason)
+	}
 	bomb := encode(4, SHA1, entries, nil)
 	runtime.GC()
 	var ix Index
@@ -334,6 +343,64 @@ func TestPathCaps(t *testing.T) {
 	}
 	if elapsed >= 5*time.Second {
 		t.Errorf("v4 path bomb: took %v", elapsed)
+	}
+}
+
+// TestLargestIndexMemory: reading the most expensive index that is accepted (64
+// MiB of version 4 entries whose prefix compression expands to about as many
+// path bytes as allowed) allocates less than 300 MB in total, garbage included,
+// so the live heap stays below that as well (NFR-1.3). Not parallel: it reads
+// the global allocation counter.
+func TestLargestIndexMemory(t *testing.T) {
+	// An entry is 62 fixed bytes, the strip length, a suffix of four bytes and
+	// a NUL. It is written here because encode is slow for a million entries.
+	const count = (MaxIndexBytes - 1024) / (62 + 1 + 4 + 1)
+	const pathLen = MaxIndexBytes / count
+	fixed := make([]byte, 62)
+	binary.BigEndian.PutUint32(fixed[24:], 0o100644)
+	binary.BigEndian.PutUint16(fixed[60:], pathLen)
+	data := make([]byte, 0, MaxIndexBytes)
+	data = append(data, "DIRC\x00\x00\x00\x04"...)
+	data = binary.BigEndian.AppendUint32(data, count)
+	for i := range count {
+		data = append(data, fixed...)
+		if i == 0 {
+			data = append(append(data, 0), strings.Repeat("p", pathLen-4)...)
+		} else {
+			data = append(data, 4)
+		}
+		data = append(data, 'a'+byte(i>>15), 'a'+byte(i>>10&31), 'a'+byte(i>>5&31), 'a'+byte(i&31), 0)
+	}
+	data = resum(append(data, make([]byte, sha1.Size)...), SHA1)
+	root := writeRepo(t, Files{Index: data, Config: []byte("[core]\n")})
+	runtime.GC()
+	var ix Index
+	alloc := allocated(func() { ix = Load(context.Background(), root) })
+	if ix.State != StateRead || len(ix.Entries) != count {
+		t.Fatalf("state %q reason %q entries %d, want %d", ix.State, ix.Reason, len(ix.Entries), count)
+	}
+	t.Logf("allocated %d bytes for an index of %d bytes", alloc, len(data))
+	if alloc >= 300_000_000 {
+		t.Errorf("allocated %d bytes for an index of %d bytes", alloc, len(data))
+	}
+}
+
+// TestCancelled: a context that ends before or during the entries yields
+// git_index_unreadable, never a partial path set.
+func TestCancelled(t *testing.T) {
+	t.Parallel()
+	files, err := Synthesize(Spec{Tracked: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, ix := range map[string]Index{
+		"load": Load(ctx, writeRepo(t, files)), "parse": Parse(ctx, files.Index, SHA1),
+	} {
+		if ix.State != StateUnreadable || ix.Code != CodeUnreadable || ix.Entries != nil || ix.Tracked("a") != TrackedUnknown {
+			t.Errorf("%s: state %q code %q entries %d", name, ix.State, ix.Code, len(ix.Entries))
+		}
 	}
 }
 
@@ -736,18 +803,20 @@ func FuzzGitIndex(f *testing.F) {
 			data := encode(version, format, []synthEntry{
 				{path: "a/b", intentToAdd: version > 2}, {path: "a/c"}, {path: "d", stage: 2},
 			}, [][]byte{extension("TREE", []byte("x"))})
-			f.Add(data, format == SHA256, false)
-			f.Add(withoutHash(data, format), format == SHA256, false)
+			f.Add(data, format == SHA256, false, []byte(nil), uint8(0))
+			f.Add(withoutHash(data, format), format == SHA256, false, []byte(nil), uint8(0))
+			f.Add(data, format == SHA256, true, slices.Concat(ewah(3, 0), ewah(3, 1, 2)), uint8(2))
+			f.Add(data, format == SHA256, true, ewahRun(), uint8(0))
 		}
 	}
 	if names, err := filepath.Glob(filepath.Join("testdata", "real", "*.index")); err == nil {
 		for _, name := range names {
 			if data, err := os.ReadFile(name); err == nil {
-				f.Add(data, strings.Contains(name, "256"), false)
+				f.Add(data, strings.Contains(name, "256"), false, slices.Concat(ewah(1, 0), ewah(1)), uint8(0))
 			}
 		}
 	}
-	f.Fuzz(func(t *testing.T, data []byte, useSHA256, fixChecksum bool) {
+	f.Fuzz(func(t *testing.T, data []byte, useSHA256, fixChecksum bool, bitmaps []byte, replacements uint8) {
 		format := SHA1
 		if useSHA256 {
 			format = SHA256
@@ -797,5 +866,6 @@ func FuzzGitIndex(f *testing.F) {
 		default:
 			t.Fatalf("unknown state %q", ix.State)
 		}
+		checkSplit(t, data, bitmaps, int(replacements), format)
 	})
 }

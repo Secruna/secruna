@@ -31,7 +31,8 @@ func crossRows() []Row {
 		return r
 	}
 	env := func(p string) Row {
-		r := repo(ct, "**/"+p, line, lines, 4, nodesFile)
+		// env_entry: a file that is refused is not assessed, never clean.
+		r := repo(ct, "**/"+p, line, lines, 4, []string{"file", "env_entry"})
 		r.TrackedOnly = true
 		return r
 	}

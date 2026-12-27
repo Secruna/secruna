@@ -1,0 +1,22 @@
+on: issue_comment
+jobs:
+  quoted:
+    permissions: {contents: read}
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with: {claude_args: '--permission-mode "bypassPermissions"'}
+  array:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1
+        with: {codex-args: '["--sandbox", "danger-full-access"]'}
+  short:
+    permissions: {contents: read}
+    steps:
+      - uses: openai/codex-action@v1
+        with: {codex-args: "-s danger-full-access"}
+  twice:
+    permissions: {contents: read}
+    steps:
+      - run: codex exec --yolo review
+      - run: codex exec --sandbox danger-full-access review

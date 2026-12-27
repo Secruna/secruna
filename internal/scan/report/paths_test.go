@@ -377,18 +377,17 @@ func TestInventoryHostPathIsScrubbed(t *testing.T) {
 	}
 }
 
-// TestKeepProjectText: with KeepProject, text of a committed file is kept,
-// so that every machine reports the same; text of a user file and paths
-// are still made logical.
-func TestKeepProjectText(t *testing.T) {
+// TestProjectTextIsLogical: the text of a project file is made logical like
+// that of a user file, in findings and in the inventory; a stray absolute
+// path is still refused.
+func TestProjectTextIsLogical(t *testing.T) {
 	in := homeFixture()
-	in.Paths.KeepProject = true
 	in.Findings[1].Location.Key = "/projects/~1tmp~1x~1home~1a"
 	in.Nodes = append(mcpNodes(t, "user", model.ScopeUser, "/tmp/x/home/.mcp.json", `{"/tmp/x/home/a":{"command":"acme"}}`),
 		mcpNodes(t, acmeUnit, model.ScopeProject, "/tmp/x/repo/.mcp.json", `{"/tmp/x/home/a":{"command":"acme"}}`)...)
 
 	names, _ := mcpNames(t, in)
-	if diff := cmp.Diff([]string{"/tmp/x/home/a", "~/a"}, names); diff != "" {
+	if diff := cmp.Diff([]string{"~/a", "~/a"}, names); diff != "" {
 		t.Errorf("server names (-want +got):\n%s", diff)
 	}
 	res, err := Assemble(in)
@@ -398,7 +397,7 @@ func TestKeepProjectText(t *testing.T) {
 	for _, f := range res.Findings {
 		switch f.RuleID {
 		case "SCN-101":
-			if f.Location.Path != ".claude/settings.json" || !strings.Contains(string(f.Evidence), "/tmp/x/repo/.claude/hooks/check.js") {
+			if f.Location.Path != ".claude/settings.json" || string(f.Evidence) != `{"command_redacted":"node ./.claude/hooks/check.js"}` {
 				t.Errorf("project finding = %+v, evidence %s", f.Location, f.Evidence)
 			}
 		case "SCN-702":

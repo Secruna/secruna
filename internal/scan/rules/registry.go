@@ -101,14 +101,27 @@ var builtinTable = sync.OnceValues(func() (Detectors, error) { //nolint:gocheckn
 })
 
 // BuiltinLists returns the embedded data lists as detectors read them
-// (scan-engine §4.11); none when they do not load (TestDataLists).
+// (scan-engine §4.11). Every call returns the same lists, which are
+// read-only. It panics when they do not load (TestDataLists).
 func BuiltinLists() DataLists {
-	lists := map[string][]string{}
-	for _, name := range BuiltinListNames() {
-		lists[name] = BuiltinListValues(name)
+	lists, err := builtinLists()
+	if err != nil {
+		panic(err)
 	}
-	return NewDataLists(lists)
+	return lists
 }
+
+var builtinLists = sync.OnceValues(func() (DataLists, error) { //nolint:gochecknoglobals // embedded data, copied once, read-only
+	builtin, err := BuiltinDataLists()
+	if err != nil {
+		return DataLists{}, err
+	}
+	lists := map[string][]string{}
+	for name, l := range builtin {
+		lists[name] = l.Values()
+	}
+	return NewDataLists(lists), nil
+})
 
 // Lookup returns the detector of a name.
 func (s Detectors) Lookup(name string) (Detector, bool) {

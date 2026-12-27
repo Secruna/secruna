@@ -3,6 +3,8 @@
 
 package hook
 
+import "github.com/secruna/secruna/pkg/schema"
+
 // Outcome is an outcome of guard-runtime §3.1: what the hook does with a decision.
 type Outcome string
 
@@ -47,6 +49,8 @@ type Result struct {
 	Resolution Resolution
 	DecisionID string // the d_id of the pending decision; deny_grant_needed only
 	Message    string // §3.2, redacted, at most 1,000 characters
+	// Mismatch is ApprovalAnswer.Mismatch, for the decision record only: a replay writes none.
+	Mismatch *schema.Approval `json:"-"`
 }
 
 // OutcomeEnforced is the column enforced of §3.1: no_objection is enforced only for auto,

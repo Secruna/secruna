@@ -238,6 +238,12 @@ publish:
 			unassessed: []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: glVarUnread}},
 		},
 		{
+			name:       "a variable set by !reference may hold a reference: the other hit stands, and not assessed",
+			file:       "review:\n  variables:\n    A: $DEPLOY_KEY\n    B: !reference [.shared, variables, B]\n  script:\n    - claude -p \"a\"\n",
+			want:       []string{glPath + `:1 file=.gitlab-ci.yml job=review level=job secret_names=["DEPLOY_KEY"] pat_suspected=false settings_variables=not_assessed`},
+			unassessed: []rules.Unassessed{{Path: glPath, Reason: "input_unparsed", Detail: glVarUnread}},
+		},
+		{
 			name:       "a redacted variable may hold a reference: the other hit stands, and not assessed",
 			file:       "review:\n  variables:\n    A: $DEPLOY_KEY\n    B: TOKEN=$(gcloud auth login --cred-file=cred.json)\n  script:\n    - claude -p \"a\"\n",
 			want:       []string{glPath + `:1 file=.gitlab-ci.yml job=review level=job secret_names=["DEPLOY_KEY"] pat_suspected=false settings_variables=not_assessed`},

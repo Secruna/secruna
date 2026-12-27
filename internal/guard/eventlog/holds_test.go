@@ -34,17 +34,27 @@ func TestHoldsReturnsACopy(t *testing.T) {
 	}
 }
 
+// untagged checks that Open took the instrumentation of l from the build tag, then makes l behave as
+// in a build without the tag, so that the whole package also passes with -tags benchlock, the build
+// that enforces the bound on the lock hold time.
+func untagged(t *testing.T, l *Log) {
+	t.Helper()
+
+	if l.recordHolds != benchlockBuild() {
+		t.Fatalf("recordHolds = %v in a build with benchlock = %v", l.recordHolds, benchlockBuild())
+	}
+
+	l.recordHolds = false
+}
+
 // TestHoldsEmptyOutsideBenchlock: a build without the tag benchlock measures nothing, so the accessor
 // is empty however many records were appended.
 func TestHoldsEmptyOutsideBenchlock(t *testing.T) {
 	t.Parallel()
 
-	if benchlockBuild() {
-		t.Fatal("the unit-test build carries the tag benchlock; this test needs a build without it")
-	}
-
 	clk := &testClock{now: day(24)}
 	l := openLog(t, t.TempDir(), clk, nil)
+	untagged(t, l)
 	mustAppend(t, l, clk, day(24), "test.one")
 
 	if got := l.Holds(); len(got) != 0 {
@@ -90,6 +100,7 @@ func TestTearPauseIgnoredOutsideBenchlock(t *testing.T) {
 
 	clk := &testClock{now: day(24)}
 	l := openLog(t, t.TempDir(), clk, func(c *Config) { c.TearPause = time.Second })
+	untagged(t, l)
 	l.sleep = func(time.Duration) { t.Error("a build without benchlock paused inside its write") }
 
 	mustAppend(t, l, clk, day(24), "test.one")

@@ -43,8 +43,8 @@ report template.
   binary. When `scan --help` lists the flags the suite takes the binary path, which assumes the flag names, outputs
   and exit codes of the design and has not run yet. On macOS and Windows that path is `not assessed`: the binary
   cannot be told to trust the fixture server's certificate there.
-- Where the machine refuses to bind a loopback port, criterion 2 runs over in-memory connections and is
-  `not assessed`, not passed.
+- Criterion 2 needs a loopback port for the fixture server. Where the machine refuses to bind one, criterion 2 fails;
+  it has no other transport.
 - Without Typst 0.14 or 0.15 and `pdftotext` on PATH, criterion 4 logs `not assessed: <tool> not on PATH` and checks
   only the scan result. Set `SECRUNA_ACCEPTANCE_STRICT=1` to make any `not assessed` a failure.
 - The in-process half of criterion 2 runs the introspection client, but not the scan engine's wiring of it: the

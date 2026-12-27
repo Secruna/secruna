@@ -1072,6 +1072,35 @@ func TestNormaliseCursorLaunchArgv(t *testing.T) {
 	}
 }
 
+// A Cursor launch command that is more than an argv (a variable prefix, a redirection, a
+// subshell) is not the configured one: NODE_OPTIONS can load other code into the same argv. It
+// has no identity at all, because the payload identity would hide the difference as well.
+func TestNormaliseCursorLaunchNotPlain(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	env.MCPServers["local"] = MCPServer{Source: "user", Entry: mcpid.Entry{Command: "node", Args: []string{"a.js"}}}
+
+	for _, command := range []string{"NODE_OPTIONS=--require=./b.js node a.js", "node a.js > out.txt", "node a.js < in.txt", "(node a.js)"} {
+		payload, err := json.Marshal(map[string]any{
+			"conversation_id": "c-1", "workspace_roots": []string{vectorHome + "/src/app"}, "tool_name": "do",
+			"tool_input": `{"a":1}`, "mcp_server_name": "local", "command": command,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a, err := Normalise("cursor", "beforeMCPExecution", payload, env)
+		if err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+
+		if a.MCP.IdentitySource != "unavailable" || a.MCP.ServerIdentity != "" {
+			t.Errorf("%s: mcp = %s; want no identity", command, pretty(a.MCP))
+		}
+	}
+}
+
 // An apply_patch marker indented with white space still names a file: the grammar is not
 // verified (CA1), so the parser is tolerant in the direction that reports more paths.
 func TestNormaliseApplyPatchIndentedMarker(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -255,8 +256,9 @@ const egressRepos = 6
 // stages, the settings request and a cache directory (the second run sends
 // conditional requests), through a recording proxy that allows one
 // authority. apiURL is the value of --github-api-url, "" for the public
-// host. leak runs before the scan stages of each repository.
-func egressRun(t *testing.T, apiURL, allowed string, stages github.Pipeline, leak func(context.Context)) (*egress, *ghsim.Server, github.Result, error) {
+// host. leak runs before the scan stages of each repository; wrap changes
+// the answers of the simulator. Both may be nil.
+func egressRun(t *testing.T, apiURL, allowed string, stages github.Pipeline, leak func(context.Context), wrap func(http.Handler) http.Handler) (*egress, *ghsim.Server, github.Result, error) {
 	t.Helper()
 
 	clock := ghsim.NewClock(start())
@@ -271,7 +273,12 @@ func egressRun(t *testing.T, apiURL, allowed string, stages github.Pipeline, lea
 		t.Fatalf("ghsim.New: %v", err)
 	}
 
-	e := &egress{allowed: allowed, next: &wire{h: sim}}
+	var answers http.Handler = sim
+	if wrap != nil {
+		answers = wrap(sim)
+	}
+
+	e := &egress{allowed: allowed, next: &wire{h: answers}}
 	e.arm(t)
 
 	env := &env{clock: clock}
@@ -365,7 +372,7 @@ func TestOrganisationModeContactsOnlyTheConfiguredHost(t *testing.T) {
 		{"--github-org acme --github-api-url https://ghes.example.test/api/v3", "https://ghes.example.test/api/v3", "ghes.example.test"},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
-			e, sim, res, err := egressRun(t, tc.apiURL, tc.host+":443", stages, nil)
+			e, sim, res, err := egressRun(t, tc.apiURL, tc.host+":443", stages, nil, nil)
 			if err != nil || !res.Complete || scanned(res) != egressRepos {
 				t.Fatalf("scan: %d of %d repositories, complete %v, error %v", scanned(res), egressRepos, res.Complete, err)
 			}
@@ -629,6 +636,167 @@ func TestPlainHTTPAPIURLIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// misdirecting answers the requests of one endpoint with a redirect to location,
+// or, when link is set, adds location as the next page to its answers. It
+// notes the repositories whose requests it answered so.
+type misdirecting struct {
+	endpoint, location string
+	link               bool
+
+	mu    sync.Mutex
+	hits  int
+	repos map[string]bool
+}
+
+// queried finds the repository name in a GraphQL request body.
+var queried = regexp.MustCompile(`name: \\"([^"\\]+)\\"`)
+
+func (h *misdirecting) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if endpointOf(r.Method, r.URL.Path) != h.endpoint {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+
+		h.mu.Lock()
+		h.hits++
+
+		if seg := strings.Split(r.URL.Path, "/"); len(seg) > 3 && seg[1] == "repos" {
+			h.repos[seg[3]] = true
+		} else if m := queried.FindSubmatch(body); m != nil {
+			h.repos[string(m[1])] = true
+		}
+		h.mu.Unlock()
+
+		if h.link {
+			w.Header().Set("Link", "<"+h.location+`>; rel="next"`)
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
+		// 307 keeps the method and the body, so a followed redirect of the
+		// GraphQL request would hand its query on too.
+		w.Header().Set("Location", h.location)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+}
+
+// TestHostileAnswersStayOnTheConfiguredHost is the egress run against an API
+// that names another address in its answers (NFR-2.2, SEC-20): a redirect
+// from each endpoint and a foreign next page. The record still holds the
+// configured host alone, and what the client could not read is an error of
+// the listing or a failed repository without findings, never an assessed
+// one. Each redirect is also given to an ordinary client, which follows it:
+// the record must catch that. Not parallel, as the runs above.
+func TestHostileAnswersStayOnTheConfiguredHost(t *testing.T) {
+	const (
+		listing = "GET /orgs/{org}/repos"
+		tree    = "GET /repos/{owner}/{repo}/git/trees/{ref}"
+	)
+
+	endpoints := []string{
+		listing, tree, "GET /repos/{owner}/{repo}/contents/{path}",
+		"GET /repos/{owner}/{repo}/actions/permissions/workflow", "POST /graphql",
+	}
+
+	for _, server := range []struct{ apiURL, host string }{
+		{"", "api.github.com"},
+		{"https://ghes.example.test/api/v3", "ghes.example.test"},
+	} {
+		for _, target := range []struct{ name, location, caught string }{
+			{"another host", "https://elsewhere.example.com/x", "elsewhere.example.com:443"},
+			{"another host without a scheme", "//elsewhere.example.com/x", "elsewhere.example.com:443"},
+			{"another port", "https://" + server.host + ":8443/x", server.host + ":8443"},
+			{"the host without TLS", "http://" + server.host + "/x", "http://" + server.host + ":80"},
+		} {
+			for _, endpoint := range endpoints {
+				for _, link := range []bool{false, true} {
+					// The forms of an address vary on the listing, which fails
+					// at once. A whole scan is slow: the other endpoints get
+					// one form, and one of them the header it has no use for.
+					if endpoint != listing && (target.name != "another host" || link && endpoint != tree) {
+						continue
+					}
+
+					kind := "redirect"
+					if link {
+						kind = "next page"
+					}
+
+					t.Run(strings.Join([]string{server.host, kind, target.name, strings.ReplaceAll(endpoint, "/", "_")}, "/"), func(t *testing.T) {
+						h := &misdirecting{endpoint: endpoint, location: target.location, link: link, repos: map[string]bool{}}
+
+						e, _, res, err := egressRun(t, server.apiURL, server.host+":443", newPipe(t).run, nil, h.wrap)
+						if h.hits == 0 {
+							t.Fatal("no answer was changed: the run shows nothing")
+						}
+
+						for _, p := range e.problems() {
+							t.Error(p)
+						}
+
+						switch {
+						case endpoint == listing:
+							want := github.ErrRedirect
+							if link {
+								want = github.ErrHost
+							}
+
+							if !errors.Is(err, want) || len(res.Repos) != 0 || res.Complete {
+								t.Errorf("scan: %d repositories, complete %v, error %v; want none and %v", len(res.Repos), res.Complete, err, want)
+							}
+						case link: // only the listing has pages: the header is ignored
+							if err != nil || !res.Complete || scanned(res) != egressRepos {
+								t.Errorf("scan: %d of %d repositories, complete %v, error %v", scanned(res), egressRepos, res.Complete, err)
+							}
+						default:
+							if err != nil || res.Complete || len(res.Repos) != egressRepos || len(h.repos) == 0 {
+								t.Fatalf("scan: %d of %d repositories, %d redirected, complete %v, error %v; want an incomplete result", len(res.Repos), egressRepos, len(h.repos), res.Complete, err)
+							}
+
+							for _, o := range res.Repos {
+								want := github.StatusDone
+								if h.repos[o.Repo.Name] {
+									want = github.StatusFailed
+								}
+
+								if o.Status != want || want == github.StatusFailed && (len(o.Result.Findings) != 0 || len(o.Result.Diagnostics) == 0) {
+									t.Errorf("%s: status %s with %d findings and %d diagnostics, want %s", o.Repo.Name, o.Status, len(o.Result.Findings), len(o.Result.Diagnostics), want)
+								}
+							}
+						}
+					})
+				}
+			}
+
+			t.Run(server.host+"/control/"+target.name, func(t *testing.T) {
+				h := &misdirecting{endpoint: listing, location: target.location, repos: map[string]bool{}}
+				e := &egress{allowed: server.host + ":443", next: &wire{h: h.wrap(http.NotFoundHandler())}}
+
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+server.host+"/orgs/acme/repos", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if res, err := (&http.Client{Transport: e}).Do(req); err == nil {
+					_ = res.Body.Close()
+
+					t.Error("the followed redirect was answered, want it refused")
+				}
+
+				if bad := e.problems(); len(bad) != 1 || !strings.Contains(bad[0], "a request for "+target.caught+" reached the proxy") {
+					t.Errorf("the record holds %q, want the request for %s", bad, target.caught)
+				}
+			})
+		}
+	}
+}
+
 // TestEgressRecordCatchesEveryOtherHost is the negative control of the
 // egress run: each deliberately broken run is one that the record must
 // hold against. The scan stages are a stand-in that walks each tree; the
@@ -677,7 +845,7 @@ func TestEgressRecordCatchesEveryOtherHost(t *testing.T) {
 		}, want: "a request for http://api.github.com:80 reached the proxy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, sim, res, err := egressRun(t, tc.apiURL, public, newPipe(t).run, tc.leak)
+			e, sim, res, err := egressRun(t, tc.apiURL, public, newPipe(t).run, tc.leak, nil)
 			if tc.fails != (err != nil) || tc.fails != (scanned(res) == 0) || tc.fails != (len(sim.Log()) == 0) {
 				t.Fatalf("scan: %d repositories, %d requests answered, error %v; fails closed: want %v", scanned(res), len(sim.Log()), err, tc.fails)
 			}

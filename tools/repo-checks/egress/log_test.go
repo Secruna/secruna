@@ -33,9 +33,9 @@ func TestEgressTranscript(t *testing.T) {
 		}
 	}
 	lines = append(lines, "secruna feed update: recorded hosts example.com:443 (documented)")
-	// The hook corpus: one line per payload and policy, then the summary (TestHookTranscript has its controls).
+	// The approver-routed call and the hook corpus: one line per payload and policy, then the summary (TestHookTranscript has its controls).
 	hook := guardTranscript(t, minHookPayloads)
-	lines = append(lines, hook[len(hook)-minHookPayloads-1:]...)
+	lines = append(lines, hook[len(hook)-minHookPayloads-2:]...)
 	complete := strings.Join(lines, "\n") + "\n"
 	for _, tc := range []struct {
 		name, log string

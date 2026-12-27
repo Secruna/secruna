@@ -240,11 +240,24 @@ func TestPolicyExamples(t *testing.T) {
 
 	for _, v := range vectors {
 		t.Run(v.name(), func(t *testing.T) {
-			for _, msg := range checkVector(t, v, cache) {
-				t.Errorf("example %d row %d: %s (%s)", v.Example, v.Row, msg, v.Why)
+			for _, msg := range vectorFailures(t, v, cache) {
+				t.Error(msg)
 			}
 		})
 	}
+}
+
+// vectorFailures returns the failure lines of one vector: what checkVector reports, with the
+// example, the row and the why of the vector.
+func vectorFailures(t *testing.T, v exampleVector, cache docCache) []string {
+	t.Helper()
+
+	msgs := checkVector(t, v, cache)
+	for i, msg := range msgs {
+		msgs[i] = fmt.Sprintf("example %d row %d: %s (%s)", v.Example, v.Row, msg, v.Why)
+	}
+
+	return msgs
 }
 
 // coverage reports every vector that is not a row of the tables or repeats one, and every row
@@ -915,73 +928,99 @@ func uncited(vectors []exampleVector, rows []string) []string {
 	return out
 }
 
-// TestPolicyExamplesNegativeControl is the test of the test: a vector whose decision, rule or
-// route is changed, a vector with an unknown check, a row out of range and a validate vector
-// with a wrong code are each reported, and the message names the example and the row.
+// TestPolicyExamplesNegativeControl is the test of the test: each deliberately broken vector
+// must give a failure line that names its example and row and the difference that was planted.
+// The broken vectors include one built in Go (Example 7) and one whose main case is intact and
+// whose further case ("also") is wrong. TestPolicyExamplesCoverageNegativeControl covers the
+// set of rows.
 func TestPolicyExamplesNegativeControl(t *testing.T) {
-	vectors := readExampleVectors(t)
-	if len(vectors) == 0 {
-		t.Fatal("no vectors")
-	}
+	vectors := slices.Concat(readExampleVectors(t), secretVectors(t))
+	cache := docCache{}
 
-	pick := func(example, row int) exampleVector {
-		for _, v := range vectors {
-			if v.Example == example && v.Row == row {
-				return v
+	for _, tc := range []struct {
+		name         string
+		example, row int
+		mutate       func(*exampleVector)
+		want         string
+	}{
+		{"decision", 1, 1, func(v *exampleVector) { v.Decision = "blocked" }, "decision: want blocked, got "},
+		// The uncorrected expectation of A.12.
+		{"rule", 5, 5, func(v *exampleVector) { v.Rule = "org/agent-config-protected" }, "rule: want org/agent-config-protected, got "},
+		{"route", 2, 1, func(v *exampleVector) { v.Route = "self" }, "route: want self, got "},
+		{"unknown_check", 1, 2, func(v *exampleVector) { v.Check = "skip" }, `unknown check "skip"`},
+		{"diagnostic_code", 8, 7, func(v *exampleVector) { v.Rule = "POL-E030" }, "expected diagnostic POL-E030, got "},
+		{"no_why", 3, 1, func(v *exampleVector) { v.Why = "" }, "the vector gives no why"},
+		// The rule does not match the action.
+		{"table_rule", 3, 4, func(v *exampleVector) { v.TableRule = "org/un-no-privilege" }, "table rule org/un-no-privilege: not among the matched rules"},
+		// The bare record is ask, the table says blocked.
+		{"reachable", 2, 5, func(v *exampleVector) { v.ControlUnreachable = false }, "decision: want blocked, got ask"},
+		// The fault row evaluated with its compiled policy: the failure record is not what the
+		// policy gives, so the row tests the failure path.
+		{"compiled_fault", 3, 10, func(v *exampleVector) { v.Check = "decide" }, "decision: want blocked, got auto"},
+		{"secret_vector", 7, 2, func(v *exampleVector) { v.Decision = "auto" }, "decision: want auto, got ask"},
+		{"also_case", 2, 1, func(v *exampleVector) {
+			v.Also = slices.Clone(v.Also)
+			v.Also[0].Decision = "rejected"
+		}, "case 2 ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := slices.IndexFunc(vectors, func(v exampleVector) bool { return v.Example == tc.example && v.Row == tc.row })
+			if i < 0 {
+				t.Fatalf("no vector for example %d row %d", tc.example, tc.row)
 			}
-		}
 
-		t.Fatalf("no vector for example %d row %d", example, row)
+			v := vectors[i]
+			if msgs := vectorFailures(t, v, cache); len(msgs) != 0 {
+				t.Fatalf("the intact vector fails: %v", msgs)
+			}
 
-		return exampleVector{}
+			tc.mutate(&v)
+
+			msgs := vectorFailures(t, v, cache)
+			prefix := fmt.Sprintf("example %d row %d: ", tc.example, tc.row)
+
+			if !slices.ContainsFunc(msgs, func(m string) bool { return strings.HasPrefix(m, prefix) && strings.Contains(m, tc.want) }) {
+				t.Errorf("no failure line starts with %q and holds %q: %q", prefix, tc.want, msgs)
+			}
+		})
+	}
+}
+
+// TestPolicyExamplesCoverageNegativeControl: a set of vectors with a row dropped, repeated or
+// out of the range of the tables gives exactly one message, which names the example and the
+// row; so does a row of the A.12 table that no vector cites.
+func TestPolicyExamplesCoverageNegativeControl(t *testing.T) {
+	all, rows := slices.Concat(readExampleVectors(t), secretVectors(t)), exampleRows(t)
+	if msgs := coverage(all, rows); len(msgs) != 0 {
+		t.Fatalf("the intact set fails: %v", msgs)
 	}
 
-	flipped := pick(1, 1)
-	flipped.Decision = "blocked"
+	const extra, missing = ": not a row of the tables, or a second vector for it", ": a row of the table without a vector"
 
-	rule := pick(5, 5)
-	rule.Rule = "org/agent-config-protected" // the uncorrected expectation of A.12
-
-	route := pick(2, 1)
-	route.Route = "self"
-
-	unknown := pick(1, 2)
-	unknown.Check = "skip"
-
-	rejected := pick(8, 7)
-	rejected.Rule = "POL-E030"
-
-	noWhy := pick(3, 1)
-	noWhy.Why = ""
-
-	tableRule := pick(3, 4)
-	tableRule.TableRule = "org/un-no-privilege" // does not match the action
-
-	reachable := pick(2, 5)
-	reachable.ControlUnreachable = false // the bare record is ask, the table says blocked
-
-	// The fault row evaluated with its compiled policy: the failure record is not what the
-	// policy gives, so the row tests the failure path.
-	compiledFault := pick(3, 10)
-	compiledFault.Check = "decide"
-
-	for _, v := range []exampleVector{flipped, rule, route, unknown, rejected, noWhy, tableRule, reachable, compiledFault} {
-		if msgs := checkVector(t, v, docCache{}); len(msgs) == 0 {
-			t.Errorf("%s: the broken vector passed", v.name())
-		}
+	add := func(example, row int) []exampleVector {
+		return append(slices.Clone(all), exampleVector{Example: example, Row: row})
 	}
 
-	// A row dropped from the vectors, a row repeated, and an A.12 row that no vector cites.
-	all, rows := slices.Concat(vectors, secretVectors(t)), exampleRows(t)
-	if msgs := coverage(all[1:], rows); len(msgs) != 1 || !strings.Contains(msgs[0], all[0].name()) {
-		t.Errorf("a dropped row: %v", msgs)
+	for _, tc := range []struct {
+		name    string
+		vectors []exampleVector
+		want    string
+	}{
+		{"dropped", all[1:], all[0].name() + missing},
+		{"repeated", add(all[0].Example, all[0].Row), all[0].name() + extra},
+		{"row_zero", add(1, 0), "example_01/row_00" + extra},
+		{"row_past_the_table", add(1, rows[0]+1), fmt.Sprintf("example_01/row_%02d", rows[0]+1) + extra},
+		{"example_zero", add(0, 1), "example_00/row_01" + extra},
+		{"example_past_the_last", add(len(rows)+1, 1), "example_11/row_01" + extra},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if msgs := coverage(tc.vectors, rows); !slices.Equal(msgs, []string{tc.want}) {
+				t.Errorf("want only %q, got %q", tc.want, msgs)
+			}
+		})
 	}
 
-	if msgs := coverage(append(slices.Clone(all), all[0]), rows); len(msgs) != 1 {
-		t.Errorf("a repeated row: %v", msgs)
-	}
-
-	if msgs := uncited(all, append(a12Rows(t), "11 · row 1")); len(msgs) != 1 {
+	if msgs := uncited(all, append(a12Rows(t), "11 · row 1")); len(msgs) != 1 || !strings.Contains(msgs[0], "11 · row 1") {
 		t.Errorf("an uncited A.12 row: %v", msgs)
 	}
 }

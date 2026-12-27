@@ -34,6 +34,9 @@ const (
 	// ReasonUnresolved: the value has a reference that Scan does not
 	// resolve, or a variable that is not set and has no default.
 	ReasonUnresolved = "unresolved"
+	// ReasonInvalid: the name or the value, as written or as resolved, cannot
+	// be sent as a configured header.
+	ReasonInvalid = "invalid"
 )
 
 // Server is the part of an MCP server definition that decides its headers.
@@ -87,7 +90,8 @@ var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // must not be able to direct a variable of the user's environment to a
 // server of its choosing. Otherwise the header is withheld and the
 // environment is not read. A value that cannot be resolved in full is
-// withheld as well. The decision is for the host of req only: a caller that
+// withheld as well, and so is a header whose name or value cannot be sent: the
+// HTTP client would fail every request to the server for it. The decision is for the host of req only: a caller that
 // follows a redirect to another host must not carry the headers along.
 func ApplyConfigHeaders(req *http.Request, server Server, opts HeaderOptions) []HeaderDiagnostic {
 	if !opts.WithConfigHeaders {
@@ -107,33 +111,75 @@ func ApplyConfigHeaders(req *http.Request, server Server, opts HeaderOptions) []
 	var diags []HeaderDiagnostic
 
 	for _, name := range names {
-		value := server.Headers[name]
+		value, reason := headerValue(name, server.Headers[name], trusted, opts.LookupEnv)
+		if reason != "" {
+			diags = append(diags, HeaderDiagnostic{
+				Code: CodeHeaderWithheld, Server: server.Name, Header: name, Reason: reason,
+			})
 
-		if strings.Contains(value, "${") {
-			reason := ReasonScope
-
-			if trusted {
-				resolved, ok := resolve(value, opts.LookupEnv)
-				if ok {
-					value, reason = resolved, ""
-				} else {
-					reason = ReasonUnresolved
-				}
-			}
-
-			if reason != "" {
-				diags = append(diags, HeaderDiagnostic{
-					Code: CodeHeaderWithheld, Server: server.Name, Header: name, Reason: reason,
-				})
-
-				continue
-			}
+			continue
 		}
 
 		req.Header.Set(name, value)
 	}
 
 	return diags
+}
+
+// headerValue returns the value to send for a configured header, or the reason
+// to withhold it. The environment is read only for a trusted definition.
+func headerValue(name, value string, trusted bool, lookup func(string) (string, bool)) (sent, reason string) {
+	if !validName(name) || isConnectionHeader(name) {
+		return "", ReasonInvalid
+	}
+
+	if strings.Contains(value, "${") {
+		if !trusted {
+			return "", ReasonScope
+		}
+
+		resolved, ok := resolve(value, lookup)
+		if !ok {
+			return "", ReasonUnresolved
+		}
+
+		value = resolved
+	}
+
+	if !validValue(value) {
+		return "", ReasonInvalid
+	}
+
+	return value, ""
+}
+
+// isConnectionHeader reports whether name is a header that belongs to the
+// connection and not to the server definition. The HTTP client sets it itself:
+// it leaves out a configured value without an error or, over HTTP/2, refuses
+// the request.
+func isConnectionHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Connection", "Content-Length", "Host", "Keep-Alive", "Proxy-Connection", "Trailer", "Transfer-Encoding", "Upgrade":
+		return true
+	}
+
+	return false
+}
+
+// validName reports whether name is a header name (a token of RFC 9110). The
+// HTTP client fails the whole request for any other name.
+func validName(name string) bool {
+	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		alphanumeric := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+
+		return !alphanumeric && !strings.ContainsRune("!#$%&'*+-.^_`|~", r)
+	})
+}
+
+// validValue reports whether value has no control character except the tab.
+// The HTTP client fails the whole request for any other value.
+func validValue(value string) bool {
+	return !strings.ContainsFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f })
 }
 
 // hostNamed reports whether host is one of the hosts the user named.

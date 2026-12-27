@@ -55,8 +55,10 @@ type Result struct {
 // not match the schema stops after the schema stage: an unknown matcher is an error there, not
 // a warning (US-3.10). Errors from the later stages, and warnings and infos from any stage, do
 // not stop the pipeline; only an error or a failed test fails validation (ExitCode 1). Without
-// any document the result is not valid. Stages lists the stages as they ran, and Diagnostics
-// holds the messages of each stage after those of the stages before it.
+// any document the result is not valid. A repository document is checked whether or not it is
+// trusted: a valid result does not say that the document takes part in decisions. Stages lists
+// the stages as they ran, and Diagnostics holds the messages of each stage after those of the
+// stages before it.
 func Validate(docs []Input, opt CheckOptions) Result {
 	var (
 		sources []Source
@@ -70,6 +72,8 @@ func Validate(docs []Input, opt CheckOptions) Result {
 		if err != nil {
 			schemaOK = false
 
+			// Without an *Error the layer is unknown (ErrUnknownLayer): the refusal still needs
+			// a message, so that the counts agree with the exit code.
 			var pe *Error
 			if errors.As(err, &pe) {
 				diags = append(diags, pe.Diagnostics...)
@@ -78,6 +82,7 @@ func Validate(docs []Input, opt CheckOptions) Result {
 				if errors.Is(err, ErrUnknownLayer) {
 					message = "cannot parse: unknown policy layer"
 				}
+
 				diags = append(diags, Diagnostic{File: in.File, Line: 1, Column: 1, Code: CodeParse, Message: message})
 			}
 
@@ -104,7 +109,9 @@ func Validate(docs []Input, opt CheckOptions) Result {
 	sortDiagnostics(diags)
 
 	stages := []string{StageSchema}
-	// Validation inspects the supplied sources before trust is granted. This local merge
+
+	// Validation inspects the supplied sources before trust is granted: Merge leaves an untrusted
+	// repository document out, and validating nothing would report it valid. This local merge
 	// neither grants trust nor changes which documents runtime evaluation accepts.
 	mergeOpt := opt.Merge
 	mergeOpt.RepoTrusted = true

@@ -15,6 +15,11 @@ import (
 // parsed by the yaml parser with the positions of the file and addressed by
 // JSON pointer (/allowed-tools); the body is split by the lines splitter and
 // addressed as line:<n>, counted from the top of the file.
+//
+// The parse is strict: a client may still load front matter that is not valid
+// YAML, such as a description with an unquoted colon and space, but what it
+// reads there is not known. Such front matter gives no tree and a parse_error
+// that says what to change.
 
 // FrontMatterDoc is the result of the frontmatter parser.
 type FrontMatterDoc struct {
@@ -56,6 +61,7 @@ func frontMatterWithin(ctx context.Context, in Input, withTimeout withTimeoutFun
 		y := in
 		y.Data, y.Syntax = []byte(front), SyntaxYAML
 		doc.Front, diags = YAML(ctx, y)
+		explainYAMLErrors(at, diags)
 		if strings.ContainsAny(front, yamlOnlyBreaks) {
 			// The pre-scan counts the lines of the file; only positions of
 			// the yaml library need the correction.
@@ -96,6 +102,46 @@ func splitFrontMatter(s string) (front string, bodyOff, bodyLine int, opened, cl
 		off = next
 	}
 	return "", 0, 1, true, false
+}
+
+// isYAMLParserError reports whether msg, as cleaned by NewDiagnostic, is an
+// error that the yaml library finds in its parser. It counts the lines of these
+// errors from 0 and those of its scanner errors from 1.
+func isYAMLParserError(msg string) bool {
+	switch msg {
+	case "did not find expected <document start>",
+		"did not find expected <value> indicator",
+		"did not find expected <value> or <value>",
+		"did not find expected key",
+		"did not find expected node content",
+		"found duplicate %TAG directive",
+		"found duplicate %YAML directive",
+		"found incompatible YAML document",
+		"found undefined tag handle":
+		return true
+	default:
+		return false
+	}
+}
+
+// explainYAMLErrors rewrites each parse_error of the yaml parser in place: its
+// line counts from 1 and its message names the front matter and, for an
+// unquoted colon, the remedy.
+func explainYAMLErrors(at Location, diags []Diagnostic) {
+	for i, d := range diags {
+		if d.Code != CodeParseError {
+			continue
+		}
+		at.Line, at.Column = d.Line, d.Column
+		if isYAMLParserError(d.Message) {
+			at.Line++
+		}
+		msg := "front matter is not valid YAML: " + d.Message
+		if d.Message == "mapping values are not allowed in this context" {
+			msg += "; quote a value that contains a colon followed by a space"
+		}
+		diags[i] = NewDiagnostic(d.Code, at, msg)
+	}
 }
 
 // yamlOnlyBreaks are NEL, LS and PS: the yaml library ends a line at them, the

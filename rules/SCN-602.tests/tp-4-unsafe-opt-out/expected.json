@@ -14,8 +14,10 @@
       "job": "review",
       "trigger": "pull_request_target",
       "checkout_kind": "actions_checkout",
+      "checkout_ref_expression": "${{ github.event.pull_request.head.sha }}",
       "checkout_path": null,
-      "checkout_refuses_fork": false
+      "checkout_refuses_fork": false,
+      "agent": "anthropics/claude-code-action@v1"
     }
   }
 ]

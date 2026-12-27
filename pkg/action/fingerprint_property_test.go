@@ -169,6 +169,7 @@ func TestMembersOutsideTheFingerprintAreNotSignificant(t *testing.T) {
 		{"session.id", func(a *Action) { a.Session.ID += "x" }},
 		{"session.mode_source", func(a *Action) { a.Session.ModeSource = "env_ci" }},
 		{"session.client_permission_mode", func(a *Action) { a.Session.ClientPermission += "x" }},
+		{"session.agent_type", func(a *Action) { a.Session.AgentType += "x" }},
 		{"repo.root", func(a *Action) { a.Repo.Root += "/x" }},
 		{"repo.branch", func(a *Action) { a.Repo.Branch += "x" }},
 		{"workspace_roots", func(a *Action) { a.WorkspaceRoots = append(a.WorkspaceRoots, "/x") }},

@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -240,5 +242,255 @@ func TestGHAExposureUnparsedKinds(t *testing.T) {
 				t.Fatal(diff)
 			}
 		})
+	}
+}
+
+// exposureInput models workflows as a scan does: each file of files in the
+// workflows directory on its own, with the other files readable as local
+// actions and reusable workflows.
+func exposureInput(t *testing.T, files map[string]string) rules.DetectInput {
+	t.Helper()
+	read := func(path string, _ int64) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return []byte(data), nil
+		}
+		return nil, fs.ErrNotExist
+	}
+	var nodes []model.Node
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if strings.HasPrefix(path, ".github/workflows/") {
+			p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "local/acme"}, parse.FileInput{Path: path, Data: []byte(files[path])}, parse.StepInput{ReadFile: read})
+			nodes = append(nodes, p.Nodes...)
+		}
+	}
+	return rules.DetectInput{Nodes: model.NewIndex(nodes...)}
+}
+
+// exposureView is "file:line pointer agent contents=level [secrets] confidence"
+// of a hit.
+func exposureView(h rules.DetectHit) string {
+	agent, _ := h.Evidence["agent"].Str()
+	contents, _ := h.Evidence["permissions"].Get("contents")
+	level, _ := contents.Str()
+	var names []string
+	for _, v := range h.Evidence["secrets_referenced"].Items() {
+		s, _ := v.Str()
+		names = append(names, s)
+	}
+	return fmt.Sprintf("%s:%d %s %s contents=%s %v %s", filepath.Base(h.Location.Path), h.Location.Line, h.Location.Pointer, agent, level, names, h.Confidence)
+}
+
+// TestGHAExposureJoins: an agent step is joined with its own job and workflow
+// only, also when files share job ids, and steps from local files are judged
+// with the permissions that their job has and located at the calling step.
+func TestGHAExposureJoins(t *testing.T) {
+	const (
+		write  = "    permissions: {contents: write}\n"
+		read   = "    permissions: {contents: read}\n"
+		cli    = "    steps: [{run: claude -p audit}]\n"
+		call   = "    uses: ./.github/workflows/called.yml\n"
+		called = ".github/workflows/called.yml"
+		action = "runs:\n  using: composite\n  steps:\n    - run: echo\n    - run: codex exec audit\n    - uses: anthropics/claude-code-action@v1\n"
+	)
+	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
+	if !ok {
+		t.Fatal("gha_agent_exposure is not registered")
+	}
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		want       []string
+		unassessed []string
+	}{
+		{
+			name: "workflows with the same job id",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + cli,
+				".github/workflows/b.yml": "on: push\njobs:\n  audit:\n" + write + cli,
+				".github/workflows/c.yml": "on: issues\njobs:\n  audit:\n" + read + cli,
+				".github/workflows/d.yml": "on: issues\njobs:\n  audit:\n" + read + "    env: {T: '${{ secrets.ACME_TOKEN }}'}\n" + cli,
+			},
+			want: []string{
+				"a.yml:5 /jobs/audit/steps/0 claude contents=write [] ",
+				"d.yml:6 /jobs/audit/steps/0 claude contents=read [ACME_TOKEN] ",
+			},
+		},
+		{
+			name: "several agents and jobs",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  one:\n" + write + "    steps:\n      - run: claude -p audit\n      - run: echo\n      - run: codex exec audit\n  two:\n" + read + cli + "  a/b:\n" + write + cli,
+			},
+			want: []string{
+				"a.yml:6 /jobs/one/steps/0 claude contents=write [] ",
+				"a.yml:8 /jobs/one/steps/2 codex contents=write [] ",
+				"a.yml:14 /jobs/a~1b/steps/0 claude contents=write [] ",
+			},
+		},
+		{
+			name: "local composite action",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + "    steps:\n      - run: echo\n      - uses: ./act\n        with: {t: '${{ secrets.ACME_TOKEN }}'}\n",
+				"act/action.yml":          action,
+			},
+			want: []string{
+				"a.yml:7 /jobs/audit/steps/1 anthropics/claude-code-action@v1 contents=write [ACME_TOKEN] ",
+				"a.yml:7 /jobs/audit/steps/1 codex contents=write [ACME_TOKEN] ",
+			},
+		},
+		{
+			name:       "unread composite action",
+			files:      map[string]string{".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + "    steps: [{uses: ./act}, {run: claude -p audit}]\n"},
+			want:       []string{"a.yml:5 /jobs/audit/steps/1 claude contents=write [] "},
+			unassessed: []string{".github/workflows/a.yml"},
+		},
+		{
+			name: "called workflow without permissions",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + call,
+				called:                    "on: workflow_call\njobs:\n  run:\n" + cli,
+			},
+			want: []string{"a.yml:5 /jobs/audit/steps/0 claude contents=write [] "},
+		},
+		{
+			name: "called jobs reduce the token",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + call,
+				called:                    "on: workflow_call\njobs:\n  reads:\n" + read + cli + "  writes:\n" + write + "    steps: [{run: codex exec audit}]\n",
+			},
+			want: []string{"a.yml:5 /jobs/audit/steps/1 codex contents=write [] "},
+		},
+		{
+			name: "called job reduces the token but has secrets",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + call + "    secrets: inherit\n",
+				called:                    "on: workflow_call\njobs:\n  reads:\n" + read + cli,
+			},
+			want: []string{"a.yml:5 /jobs/audit/steps/0 claude contents=read [*] "},
+		},
+		{
+			name: "called job with unknown permissions",
+			files: map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + call,
+				called:                    "on: workflow_call\njobs:\n  run:\n    permissions: {contents: maybe}\n" + cli,
+			},
+			want: []string{"a.yml:5 /jobs/audit/steps/0 claude contents= [] medium"},
+		},
+		{
+			name:       "unread called workflow",
+			files:      map[string]string{".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n" + write + call},
+			unassessed: []string{".github/workflows/a.yml"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := exposureInput(t, tc.files)
+			out := dettest.Run(t, d, in)
+			var got, unassessed []string
+			for _, h := range out.Hits {
+				got = append(got, exposureView(h))
+				if n := in.Nodes.Nodes()[h.Subject]; n.Kind != parse.KindStep || n.File != h.Location.Path {
+					t.Errorf("subject = %s of %s, want the step of %s", n.Kind, n.File, h.Location.Path)
+				}
+			}
+			for _, u := range out.Unassessed {
+				unassessed = append(unassessed, u.Path)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.unassessed, unassessed); diff != "" {
+				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestGHAExposureWriteScopes: the scopes that count as write access are those
+// of the model's has_write, with nothing else in the job to report.
+func TestGHAExposureWriteScopes(t *testing.T) {
+	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
+	if !ok {
+		t.Fatal("gha_agent_exposure is not registered")
+	}
+	source := func(perms string) map[string]string {
+		return map[string]string{".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n    permissions: " + perms + "\n    steps: [{run: claude -p audit}]\n"}
+	}
+	job := exposureInput(t, source("write-all")).Nodes.ByKind(parse.KindJob)[0]
+	all, _ := job.Root().Get("permissions_effective")
+	seen := map[bool]int{}
+	for _, m := range all.Members() {
+		in := exposureInput(t, source("{"+m.Key+": write}"))
+		v, _ := in.Nodes.ByKind(parse.KindJob)[0].Root().Get("has_write")
+		want, known := v.Bool()
+		if !known {
+			t.Fatalf("%s: has_write is unknown", m.Key)
+		}
+		seen[want]++
+		if got := len(dettest.Run(t, d, in).Hits) == 1; got != want {
+			t.Errorf("%s: write: hit = %v, want has_write %v", m.Key, got, want)
+		}
+	}
+	if seen[true] == 0 || seen[false] == 0 {
+		t.Fatalf("scopes by has_write = %v, want both", seen)
+	}
+}
+
+// TestGHAExposureShellFallback: an agent found in a script that does not
+// parse as shell is reported with confidence medium.
+func TestGHAExposureShellFallback(t *testing.T) {
+	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
+	if !ok {
+		t.Fatal("gha_agent_exposure is not registered")
+	}
+	for _, tc := range []struct {
+		name, step, want string
+		unassessed       int
+	}{
+		{"parses", "run: claude -p audit", "", 0},
+		{"parses without its expressions", "run: claude -p ${{ github.event.issue.title }}", "", 0},
+		{"unterminated quote", "run: claude -p \"audit", "medium", 0},
+		{"error on another line", "run: \"claude -p audit\\nif true; then\"", "medium", 0},
+		{"action", "uses: anthropics/claude-code-action@v1", "", 0},
+		{"agent not found", "run: x=$(claude -p audit", "none", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, d, exposureInput(t, map[string]string{
+				".github/workflows/a.yml": "on: issues\njobs:\n  audit:\n    permissions: {contents: write}\n    steps:\n      - " + tc.step + "\n",
+			}))
+			got := "none"
+			if len(out.Hits) == 1 {
+				got = out.Hits[0].Confidence
+			}
+			if got != tc.want || len(out.Unassessed) != tc.unassessed {
+				t.Errorf("confidence = %q, unassessed = %d; want %q, %d", got, len(out.Unassessed), tc.want, tc.unassessed)
+			}
+		})
+	}
+}
+
+// TestGHAExposureScalesWithJobs: the work grows with the size of the model and
+// not with its square, or one large workflow uses up the detector's deadline
+// and leaves the unit not assessed. Allocations stand in for the work, so that
+// the test does not depend on the clock.
+func TestGHAExposureScalesWithJobs(t *testing.T) {
+	d, ok := rules.BuiltinDetectors().Lookup("gha_agent_exposure")
+	if !ok {
+		t.Fatal("gha_agent_exposure is not registered")
+	}
+	allocs := func(jobs int) float64 {
+		var b strings.Builder
+		b.WriteString("on: issues\njobs:\n")
+		for i := range jobs {
+			fmt.Fprintf(&b, "  j%d: {steps: [{run: claude -p audit}]}\n", i)
+		}
+		in := exposureInput(t, map[string]string{".github/workflows/a.yml": b.String()})
+		return testing.AllocsPerRun(1, func() {
+			if out, err := d.Detect(t.Context(), in); err != nil || len(out.Hits) != jobs {
+				t.Errorf("hits = %d, err = %v, want %d hits", len(out.Hits), err, jobs)
+			}
+		})
+	}
+	small, large := allocs(100), allocs(400)
+	if large > 6*small {
+		t.Errorf("allocations: %.0f for 100 jobs, %.0f for 400; want about 4 times as many", small, large)
 	}
 }

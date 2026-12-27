@@ -81,6 +81,9 @@ func page() ([]byte, error) {
 		}
 		row(cells...)
 	}
+	if err := legend(&b, cols); err != nil {
+		return nil, err
+	}
 	b.WriteString("\n## Minimum client versions\n\n")
 	b.WriteString("Below the minimum to install, `secruna guard apply` refuses the client and prints the upgrade instruction.\n")
 	b.WriteString("In enforce mode below the minimum for enforce, it refuses unless `--allow-fail-open` is given.\n\n")
@@ -94,6 +97,95 @@ func page() ([]byte, error) {
 		row(name(m.Target), install, enforce)
 	}
 	return []byte(b.String()), nil
+}
+
+// legend writes the section that explains the gap codes: those of the table in the order of their first column,
+// then those that guard status adds from the state of the machine.
+func legend(b *strings.Builder, cols []compile.Capability) error {
+	var order []string
+	in := map[string][]string{}
+	for _, c := range cols {
+		for _, g := range c.Gaps {
+			if in[g] == nil {
+				order = append(order, g)
+			}
+			in[g] = append(in[g], c.Column)
+		}
+	}
+	b.WriteString("\n## Gap codes\n\n")
+	b.WriteString("A gap code names something that Guard cannot do, or has not verified, on a client. These codes follow from the\n")
+	b.WriteString("client and its version:\n\n")
+	b.WriteString("| Gap code | Meaning | Columns |\n| --- | --- | --- |\n")
+	for _, g := range order {
+		row, err := legendRow(g, strings.Join(in[g], ", "))
+		if err != nil {
+			return err
+		}
+		b.WriteString(row)
+	}
+	b.WriteString("\n`secruna guard status` adds these codes from what it finds on the machine:\n\n")
+	b.WriteString("| Gap code | Meaning |\n| --- | --- |\n")
+	for _, g := range []string{
+		"discarded_by_managed_precedence", "blocked_by_managed_hooks_only", "hooks_disabled", "untested_version", "scan_only",
+	} {
+		row, err := legendRow(g, "")
+		if err != nil {
+			return err
+		}
+		b.WriteString(row)
+	}
+	return nil
+}
+
+// legendRow renders one row of the legend; without columns the row has two cells. A code without an explanation is
+// an error, so that a new code cannot reach the page unexplained.
+func legendRow(code, columns string) (string, error) {
+	text := meaning(code)
+	if text == "" {
+		return "", fmt.Errorf("the gap code %q has no explanation in tools/gen/capabilities", code)
+	}
+	row := "| `" + code + "` | " + text + " |"
+	if columns != "" {
+		row += " " + columns + " |"
+	}
+	return row + "\n", nil
+}
+
+// meaning explains a gap code; it is empty for an unknown one.
+func meaning(code string) string {
+	switch code {
+	case "below_minimum_version":
+		return "The client version is below the minimum to install, or cannot be read. `secruna guard apply` refuses the client."
+	case "fail_open_on_hook_failure":
+		return "The client runs the call when the hook fails. Enforce mode needs `--allow-fail-open`."
+	case "ask_not_enforced_on_preToolUse":
+		return "The client accepts the answer Ask on this event but does not act on it. Guard blocks the call and uses a [local grant](approve.md) instead."
+	case "ask_not_available_on_beforeReadFile":
+		return "This event has no answer Ask. Guard blocks the read and uses a [local grant](approve.md) instead."
+	case "no_session_mode_field":
+		return "The hook input does not state the permission mode. Guard infers the session mode from other signals ([Unattended mode](unattended.md))."
+	case "cli_hooks_unverified":
+		return "Which hook events the client sends depends on its build and is not verified."
+	case "no_native_ask":
+		return "A hook cannot make the client prompt the user. Guard blocks the call and uses a [local grant](approve.md) instead."
+	case "hook_failure_does_not_block":
+		return "The client runs the call when the hook fails, and has no option to change this."
+	case "hosted_tools_not_covered":
+		return "Tools that run at the vendor, such as web search, send no hook event. Guard does not see them."
+	case "trust_pending":
+		return "The client does not run user-scope hooks until the user trusts them (in Codex with `/hooks`). `secruna guard status` shows the code until the hook has recorded a decision."
+	case "discarded_by_managed_precedence":
+		return "A managed setting of higher precedence overrides the settings that Guard wrote, or the managed settings cannot be read."
+	case "blocked_by_managed_hooks_only":
+		return "A managed setting permits managed hooks only, or cannot be read. Guard's user-scope hooks do not run."
+	case "hooks_disabled":
+		return "A settings file of the client turns hooks off, or cannot be parsed."
+	case "untested_version":
+		return "The client version is newer than the highest version that passed the compatibility job, or cannot be read, or no version has passed ([Client compatibility](../compatibility.md))."
+	case "scan_only":
+		return "Guard does not support this client. Only `secruna scan` reads its configuration."
+	}
+	return ""
 }
 
 func codes(gaps []string) string {

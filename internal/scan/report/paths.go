@@ -21,7 +21,9 @@ import (
 // (scan-engine §5.3). Every root is an absolute path. A root with a drive
 // letter is a Windows path: it is matched without regard to case, and "\"
 // and "/" are one separator. The host roots themselves appear only in
-// run.roots, units[].root and run.host.
+// run.roots, units[].root and run.host: the text of a project file that names
+// one is made logical like any other. Such text therefore reads differently
+// on a machine where that directory is no host root.
 type PathMap struct {
 	Home  string     // home directory; "" when unknown
 	Units []UnitRoot // roots of the repository units
@@ -31,12 +33,6 @@ type PathMap struct {
 	// segment "**" stands for any directories; a trailing "/" lists a
 	// directory and everything below it.
 	System []string
-	// KeepProject keeps the text of project files as committed: it is the
-	// same on every machine, while a replaced root would depend on the home
-	// directory of the run (scan-engine §5.7). Paths, and the text of user,
-	// local and managed files, are still made logical. The final check for a
-	// host root anywhere in the result does not apply then.
-	KeepProject bool
 }
 
 // UnitRoot is the root directory of a repository unit.

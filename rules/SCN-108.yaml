@@ -22,7 +22,8 @@ severity:
       note: Bypass permissions, hooks, inline MCP definitions, or a plugin that runs commands.
 description:
   checks: >-
-    Agent permissionMode bypassPermissions, dontAsk or auto; non-empty agent hooks and inline
+    Claude Code agents, skills and commands of the repository (.claude) and of the user configuration
+    (~/.claude): agent permissionMode bypassPermissions, dontAsk or auto; non-empty agent hooks and inline
     mcpServers definitions (entries that are maps, not server names); non-empty skill and command
     hooks, broad allowed-tools (the shell, web and publishing patterns of SCN-105, and bare Write or Edit
     when Claude Code settings of the same repository or user configuration add a directory outside it) and
@@ -30,7 +31,8 @@ description:
     mcp_tool handlers of hooks/hooks.json, and inline hooks or mcpServers in the plugin manifest; plugin
     skills, agents and commands are checked as above.
   rationale: >-
-    Repository agent documents can request extra permissions and supply executable configuration.
+    Agent documents of a repository or of the user configuration can request extra permissions and supply
+    executable configuration.
   false_positives: >-
     Reviewed skills may need shell access. Specific commands such as Bash(git status) are excluded.
 remediation: >-
@@ -139,5 +141,6 @@ tests:
   - { case: tp-10-user-scope, kind: true_positive, description: User agent in bypass mode is high and a user skill with Bash is medium }
   - { case: tp-11-write-outside, kind: true_positive, description: Bare Write and Edit beside settings that add a directory outside the repository are medium }
   - { case: tp-12-secret-value, kind: true_positive, description: A token in a hook command is not shown in the evidence }
+  - { case: tp-13-user-command, kind: true_positive, description: User command with hooks is high and its Bash approval is medium }
   - { case: tn-7-write-inside, kind: true_negative, description: Bare Write and Edit with an added directory inside the repository }
   - { case: tn-8-unparsed, kind: true_negative, description: "Front matter that does not parse is not assessed, never clean" }

@@ -345,7 +345,7 @@ func walk(ctx context.Context, root string, tracked func(string) gitindex.Tracke
 func producedKinds() []string {
 	return []string{
 		parse.KindFile, parse.KindSettings, parse.KindPermissionRule, parse.KindAgentDoc, parse.KindInstructionFile,
-		parse.KindMCPServer, parse.KindHook, parse.KindCommand, parse.KindTrustEntry,
+		parse.KindMCPServer, parse.KindHook, parse.KindCommand, parse.KindTrustEntry, parse.KindEnvEntry,
 		parse.KindWorkflow, parse.KindJob, parse.KindStep,
 		model.KindCIPipeline, model.KindCIJob, model.KindCIStep,
 	}
@@ -380,9 +380,12 @@ func codeowners(root string) (string, *parse.Codeowners) {
 // with trust) over the candidates; the command producer
 // follows tracked scripts under workspace (none when it is ""). A candidate
 // that was not read is unparsed for the kinds of its row other than file, and
-// its file node says parsed false. The CI files of Azure Pipelines, Bitbucket
-// Pipelines, CircleCI and GitLab CI run the producer of their client. A new
-// producer adds its kinds to producedKinds.
+// its file node says parsed false. A candidate that was read is unparsed for
+// the kinds of its row that no producer reads from it (unproduced), so that a
+// rule over them is not assessed rather than without a finding. The CI files
+// of Azure Pipelines, Bitbucket Pipelines, CircleCI and GitLab CI run the
+// producer of their client. A new producer adds its kinds to producedKinds
+// and to unproduced.
 func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, workspace string, trust parse.TrustEnv) rules.Unit {
 	ru := rules.Unit{ID: ui.ID, Workspace: workspace}
 	type input struct {
@@ -400,6 +403,9 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 			ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: c.path, Kinds: kinds})
 		} else {
 			fi.Parsed, fi.Settings, fi.Data = true, slices.Contains(c.row.Nodes, parse.KindSettings), c.Content
+			if kinds := unproduced(c.Pattern.Client, c.row.Nodes); len(kinds) > 0 {
+				ru.Unparsed = append(ru.Unparsed, rules.UnparsedFile{Path: c.path, Kinds: kinds})
+			}
 		}
 		ui.Files = append(ui.Files, fi)
 		inputs = append(inputs, input{file: fi, kinds: c.row.Nodes})
@@ -467,6 +473,24 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []candidate, works
 	add(cmds)
 	add(parse.ModelTrust(ctx, ui, trust))
 	return ru
+}
+
+// unproduced returns the kinds of a discovery row of client that no producer
+// of modelUnit reads from its files: jobs and steps come only with their
+// workflow, pipeline kinds only from the clients with a pipeline parser.
+func unproduced(client string, kinds []string) []string {
+	return slices.DeleteFunc(slices.Clone(kinds), func(k string) bool {
+		switch k {
+		case parse.KindFile, parse.KindSettings, parse.KindPermissionRule, parse.KindHook, parse.KindCommand, parse.KindMCPServer,
+			parse.KindAgentDoc, parse.KindInstructionFile, parse.KindTrustEntry, parse.KindEnvEntry, parse.KindWorkflow:
+			return true
+		case parse.KindJob, parse.KindStep:
+			return slices.Contains(kinds, parse.KindWorkflow)
+		case model.KindCIPipeline, model.KindCIJob, model.KindCIStep:
+			return slices.Contains([]string{discover.ClientAzurePipelines, cibitbucket.Client, cicircleci.Client, cigitlab.Client}, client)
+		}
+		return false
+	})
 }
 
 // readUnder returns a reader of unit-relative files through an os.Root at
@@ -563,8 +587,8 @@ var builtinRunner = sync.OnceValues(func() (*rules.Runner, error) { //nolint:goc
 // plans' rules as "<rule>: <reason>" (rule not run in a unit) or "<rule>
 // <path>: <reason>". The evidence of a finding is rules.Plan.Fields of its
 // group; engine.Build makes the rest from the group's first hit, with only
-// the evidence fields that its templates name, because it does not compute
-// every source yet.
+// the evidence fields that buildable keeps, because it does not compute every
+// source yet.
 func evaluate(ctx context.Context, plans []*rules.Plan, units []caseUnit) ([]engine.Final, []string, error) {
 	run, err := builtinRunner()
 	if err != nil {
@@ -679,7 +703,8 @@ func alignBuilt(built []engine.Finding, groups []rules.Group) error {
 // buildable is r as engine.Build takes it: no aggregate except unit (the
 // groups are made by rules.Plan.Aggregate; a unit aggregate changes the
 // finding's location and fingerprint, as in the pipeline) and only the
-// evidence fields that the message and the discriminator name.
+// evidence fields that the message and the discriminator name or that come
+// from the detector, so that one the detector did not supply fails the build.
 func buildable(r *rules.Rule) *rules.Rule {
 	c := *r
 	if c.Report.Aggregate != "unit" {
@@ -691,7 +716,7 @@ func buildable(r *rules.Rule) *rules.Rule {
 	}
 	c.Report.Evidence = map[string]rules.Evidence{}
 	for name, e := range r.Report.Evidence {
-		if strings.Contains(tmpl, "{{"+name+"}}") || strings.Contains(tmpl, "{{"+name+".") {
+		if e.From == "detector" || strings.Contains(tmpl, "{{"+name+"}}") || strings.Contains(tmpl, "{{"+name+".") {
 			c.Report.Evidence[name] = e
 		}
 	}
@@ -728,9 +753,9 @@ func ScanMaterialised(ctx context.Context, c Case, work string) ([]engine.Final,
 	if err != nil {
 		return nil, nil, err
 	}
-	// As Verify: only the records the case expects; any other is an error.
-	if len(na) > 0 && checkNotAssessed(na, cfg.ExpectedNotAssessed) != nil {
-		return nil, nil, fmt.Errorf("not assessed: %s", strings.Join(na, "; "))
+	// As Verify: exactly the records the case expects.
+	if err := checkNotAssessed(na, cfg.ExpectedNotAssessed); err != nil {
+		return nil, nil, err
 	}
 	var nodes []model.Node
 	for _, u := range units {

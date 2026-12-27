@@ -165,6 +165,8 @@ func stringEnd(data []byte, i int, q byte, escapes, triple bool) int {
 }
 
 // flow counts brackets of JSON, JSONC and TOML, skipping strings and comments.
+// It does not count TOML dotted keys and headers (see MaxDepth), nor brackets
+// after an unterminated string or comment, where the parser refuses the file.
 func (s *scanner) flow(syn Syntax) (Diagnostic, bool) {
 	data := s.data
 	depth := 0

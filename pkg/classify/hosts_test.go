@@ -320,6 +320,86 @@ func TestGitConfigValues(t *testing.T) {
 	}
 }
 
+// TestGitConfigSyntax: the config is read as git reads it, so that no
+// spelling of a section, a value or a rewrite gives a host git does not use.
+// A config that git refuses, or that another file completes, names no remote.
+func TestGitConfigSyntax(t *testing.T) {
+	t.Parallel()
+	ref := func(host string) HostRef {
+		return HostRef{Host: host, Scheme: "https", Port: 443, Source: SourceGitRemote}
+	}
+	a, b := []HostRef{ref("a.example.com")}, []HostRef{ref("b.example.com")}
+	unknown := []HostRef{{Host: HostUnknown}}
+	const origin = "[remote \"origin\"]\n\turl = https://a.example.com/x\n"
+	const toB = "[url \"https://b.example.com/\"]\n\t"
+	for _, tt := range []struct {
+		name, config, cmd string
+		want              []HostRef
+	}{
+		{"include with its key on the line", "[include] path = other\n" + origin, "git push origin", unknown},
+		{"include before a comment", "[include] # x\n\tpath = other\n" + origin, "git push origin", unknown},
+		{"include in capitals", "[INCLUDE]\n\tpath = other\n" + origin, "git push origin", unknown},
+		{"worktree config", "[extensions]\n\tworktreeConfig = true\n" + origin, "git push origin", unknown},
+		{"worktree config without a value", "[extensions]\n\tworktreeConfig\n" + origin, "git push origin", unknown},
+		{"worktree config off", "[extensions]\n\tworktreeConfig = false\n" + origin, "git push origin", a},
+		{"key on the section line", origin + "[remote \"origin\"] pushurl = https://b.example.com/x\n", "git push origin", b},
+		{"section before a comment", origin + "[remote \"other\"] ; c\n\turl = https://b.example.com/x\n", "git push origin", a},
+		{"section inside a continued value", "[core]\n\tx = a \\\n[remote \"origin\"]\n\turl = https://b.example.com/x\n" + origin, "git fetch origin", a},
+		{"continued url", "[remote \"origin\"]\n\turl = https://a.exam\\\nple.com/x\n", "git push origin", a},
+		{"quoted part of a value", "[remote \"origin\"]\n\turl = https://a.\"example\".com/x\n", "git push origin", a},
+		{"comment after a value", "[remote \"origin\"]\n\turl = https://a.example.com # .test/x\n", "git push origin", a},
+		{"escaped subsection", "[remote \"ori\\gin\"]\n\turl = https://a.example.com/x\n", "git push origin", a},
+		{"dotted section", origin + "[branch.main]\n\tremote = other\n[remote.other]\n\turl = https://b.example.com/x\n", "git push", b},
+		{"line ends of Windows", strings.ReplaceAll(origin, "\n", "\r\n"), "git push origin", a},
+		{"unclosed quote", origin + "[core]\n\tx = \"a\n", "git push origin", unknown},
+		{"unclosed section", origin + "[remote \"other\"\n", "git push origin", unknown},
+		{"unknown escape", origin + "[core]\n\tx = \\q\n", "git push origin", unknown},
+		{"key before a section", "url = x\n" + origin, "git push origin", unknown},
+		{"line that is no key", origin + "\t= x\n", "git push origin", unknown},
+
+		{"pushInsteadOf of a push", origin + toB + "pushInsteadOf = https://a.example.com/\n", "git push origin", b},
+		{"pushInsteadOf of a fetch", origin + toB + "pushInsteadOf = https://a.example.com/\n", "git fetch origin", a},
+		{
+			"pushInsteadOf does not rewrite a pushurl", origin + "\tpushurl = https://a.example.com/y\n" + toB + "pushInsteadOf = https://a.example.com/\n",
+			"git push origin", a,
+		},
+		{"insteadOf of a pushurl", origin + "\tpushurl = https://a.example.com/y\n" + toB + "insteadOf = https://a.example.com/\n", "git push origin", b},
+		{"insteadOf of a url word", toB + "insteadOf = https://a.example.com/\n", "git push https://a.example.com/x main", b},
+		{"pushInsteadOf of a url word", toB + "pushInsteadOf = https://a.example.com/\n", "git push https://a.example.com/x main", b},
+		{"insteadOf in a dotted section", "[url.b.example.com]\n\tinsteadOf = https://a.example.com\n", "git push https://a.example.com:x main", []HostRef{{"b.example.com", "ssh", 22, SourceGitRemote}}},
+		{"url word next to an include", "[include]\n\tpath = other\n", "git push https://a.example.com/x main", unknown},
+		{"url word without a config", "", "git push https://a.example.com/x main", a},
+		{"url word in another directory", toB + "insteadOf = https://a.example.com/\n", "git -C /elsewhere push https://a.example.com/x", a},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := network(t, tt.cmd, GitInfo{Config: tt.config, Branch: "main"})[0].Hosts; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("%s\n got  %+v\n want %+v", tt.cmd, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReadGitConfigCutShort: the reader ends on every prefix of a config and
+// gives no value for one it refuses.
+func TestReadGitConfigCutShort(t *testing.T) {
+	t.Parallel()
+	const config = "\ufeff[a \"b\\\"c\"] d = \"e\\n\" f\\\n g ; h\r\n[i.j]\n\tk\n[url \"l\"]\n\tinsteadOf = m\n\tpushInsteadOf = n\n"
+	refused := 0
+	for n := range len(config) + 1 {
+		c, ok := readGitConfig(config[:n])
+		if ok {
+			continue
+		}
+		if refused++; len(c.values)+len(c.insteadOf)+len(c.pushInsteadOf) > 0 || c.includes {
+			t.Errorf("readGitConfig(%q) refuses the config but gives %+v", config[:n], c)
+		}
+	}
+	if _, ok := readGitConfig(config); !ok || refused == 0 {
+		t.Errorf("whole config read: %v; prefixes refused: %d; want true and some", ok, refused)
+	}
+}
+
 func TestMalformedHostsStayUnknown(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{
@@ -406,6 +486,9 @@ func TestVisibleDestinationDebt(t *testing.T) {
 		{"curl --url=https://a.example.com/x", []HostRef{a}},
 		{`curl https://a.example.com "$URL"`, []HostRef{a, unknown}},
 		{"curl https://a.example.com `cat url`", []HostRef{a, unknown}},
+		{`curl --url="$URL" https://a.example.com`, []HostRef{a, unknown}},
+		{"curl https://a.example.com --url b.example.com", []HostRef{a, unknown}},
+		{"curl https://a.example.com --url", []HostRef{a, unknown}},
 		{`curl -o "$OUT" https://a.example.com`, []HostRef{a}},
 		{"NPM_CONFIG_REGISTRY=https://r.example.com npm install x", []HostRef{{"r.example.com", "https", 443, SourceArgument}}},
 		{"npm_config_registry=https://r.example.com npm install x", []HostRef{{"r.example.com", "https", 443, SourceArgument}}},

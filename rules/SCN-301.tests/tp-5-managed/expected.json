@@ -13,6 +13,7 @@
       "file": "/etc/codex/managed_config.toml",
       "approval_policy": "never",
       "sandbox_mode": "danger-full-access",
+      "requirements_present": false,
       "scope": "managed",
       "severity_modifiers": [
         {

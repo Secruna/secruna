@@ -24,6 +24,8 @@
 # The Claude Code adapter completes WebSearch after mapping: query becomes fetch.query,
 # fetch.url becomes search:, and only allowed_domains supplies hosts (§3.1). It also completes
 # Monitor: its tool_input.command is classified like Bash for paths and hosts; kind stays other.
+# Glob and Grep without path read cwd, and the subagent type of Agent and Task comes from
+# tool_input.subagent_type.
 # The Cursor adapter completes after mapping: Shell runs in tool_input.working_directory when
 # present, Grep without path reads cwd, MCP:<tool> reports the tool without the prefix, and
 # beforeReadFile adds every attachments[].file_path (source attachment).

@@ -212,6 +212,8 @@ func TestDecodedPolicyDecidesTheSame(t *testing.T) {
 
 	for name, e := range exampleStacks(t) {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			c := decoded(t, e)
 			p := direct(t, e, c)
 			var decided []schema.Decision
@@ -357,6 +359,65 @@ func TestCompiledMembers(t *testing.T) {
 		`"reason":"Reason of no-fetch.","mode":"enforce","final":true,"conditions":1,"index":{},"unattended":true}]}`)
 }
 
+// TestOneFileServesEveryWorkspace: the scopes of the file are those of the documents, with
+// ${workspace} and ~ as written and without the built-in scopes, because one cache file is
+// read by calls of several workspaces. Bind expands them: the same bytes, bound to two
+// devices, protect the directories of each and not those of the other.
+func TestOneFileServesEveryWorkspace(t *testing.T) {
+	t.Parallel()
+
+	data := encoded(t, compileOf(t, merged(t, org(rules(
+		rule("no-deploy-writes", "{kind: file_write, path_any_in: deploy}", "blocked"),
+		rule("outside", "{kind: file_write, path_not_in: workspace}", "ask"),
+		rule("inside", "{kind: file_write, path_in: workspace}", "auto"))+
+		"scopes: {deploy: ['${workspace}/deploy/**', '~/ops/**']}\n"))))
+
+	if bytes.Contains(data, []byte("/home/")) {
+		t.Error("the file holds a directory of a device")
+	}
+
+	for _, device := range []struct {
+		home, root string
+		want       map[string]string
+	}{
+		{"/home/alice", "/home/alice/proj", map[string]string{
+			"/home/alice/proj/deploy/x": "blocked", "/home/alice/ops/x": "blocked", "/home/alice/proj/x": "auto",
+			"/srv/app/deploy/x": "ask", "/home/bob/ops/x": "ask", "/srv/app/x": "ask",
+		}},
+		{"/home/bob", "/srv/app", map[string]string{
+			"/home/alice/proj/deploy/x": "ask", "/home/alice/ops/x": "ask", "/home/alice/proj/x": "ask",
+			"/srv/app/deploy/x": "blocked", "/home/bob/ops/x": "blocked", "/srv/app/x": "auto",
+		}},
+	} {
+		ctx := action.PathContext{OS: "linux", Home: device.home}
+
+		builtin, err := action.NewScopes(ctx, []string{device.root}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		c, err := Decode(data)
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+
+		if err := c.Bind(Sets{Builtin: builtin, Paths: ctx, WorkspaceRoots: []string{device.root}}); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+
+		got := map[string]string{}
+
+		for path := range device.want {
+			got[path] = c.Evaluate(subject(&action.Action{
+				Kind: "file_write", Client: "claude-code", NativeTool: "Write", Session: schema.Session{Mode: "interactive"},
+				Paths: []schema.PathRef{ref(path, "write", true)},
+			})).Decision
+		}
+
+		equal(t, "decisions in "+device.root, got, device.want)
+	}
+}
+
 // TestCompileRefuses: a policy whose hash cannot be computed, or with a regular expression
 // that RE2 refuses, has no compiled form.
 func TestCompileRefuses(t *testing.T) {
@@ -381,6 +442,54 @@ func TestCompileRefuses(t *testing.T) {
 		if c, err := Compile(tc.e, tc.opt); c != nil || !errors.Is(err, ErrCompiled) {
 			t.Errorf("%s: Compile = %v, %v; want nil and ErrCompiled", name, c, err)
 		}
+	}
+}
+
+// TestCompileRefusesSharedFileNames: the digests are given by file name, so two documents of
+// one name would both be hashed with the digest of one text. Such a policy has no compiled
+// form; with a name for each document, a change of either text changes policy_hash.
+func TestCompileRefusesSharedFileNames(t *testing.T) {
+	t.Parallel()
+
+	engine := Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}
+	builtin := src{layer: LayerBuiltin, body: rules(rule("guard", "{kind: shell}", "blocked"))}
+	named := func(files ...string) *Effective {
+		e := merged(t, builtin, org(rules(rule("a", "{kind: shell}", "ask"))), user(rules(rule("b", "{kind: shell}", "ask"))))
+		for i, file := range files {
+			e.Layers[i].Doc.File = file
+		}
+
+		return e
+	}
+	digests := map[string]string{"builtin": Digest([]byte("0")), "a.yaml": Digest([]byte("a")), "b.yaml": Digest([]byte("b"))}
+
+	for name, files := range map[string][]string{
+		"org and user":     {"builtin", "a.yaml", "a.yaml"},
+		"builtin and user": {"builtin", "a.yaml", "builtin"},
+	} {
+		if c, err := Compile(named(files...), CompileOptions{Engine: engine, Digests: digests}); c != nil || !errors.Is(err, ErrCompiled) {
+			t.Errorf("%s: Compile accepted the policy (error %v); want nil and ErrCompiled", name, err)
+		}
+	}
+
+	hash := func() string {
+		c, err := Compile(named("builtin", "a.yaml", "b.yaml"), CompileOptions{Engine: engine, Digests: digests})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+
+		return c.PolicyHash
+	}
+
+	base := hash()
+
+	for _, file := range []string{"a.yaml", "b.yaml"} {
+		was := digests[file]
+		if digests[file] = Digest([]byte("changed")); hash() == base {
+			t.Errorf("a change of %s leaves policy_hash as it was", file)
+		}
+
+		digests[file] = was
 	}
 }
 
@@ -504,6 +613,8 @@ func TestDecodeChecksTheFile(t *testing.T) {
 		user(enforce+`exceptions:
   - {id: exc-0000dddd, relaxes: fetch-asks, when: {kind: net_fetch}, then: ask, reason: "Local.", granted_at: "2026-11-20", expires: "2026-12-10"}
 `), org(rules(rule("fetch-asks", "{kind: net_fetch}", "ask"))))
+	twoUser.Layers[2].Doc.File = "exceptions.yaml"
+
 	if c, err := Decode(encoded(t, compileOf(t, twoUser))); err != nil || len(c.Layers) != 3 {
 		t.Fatalf("Decode of a user document and a user exceptions file: %v", err)
 	}
@@ -576,6 +687,89 @@ func TestCheckHash(t *testing.T) {
 
 	var none *Compiled
 	equal(t, "no policy", errors.Is(none.CheckHash(binary), ErrCompiled), true)
+}
+
+// TestDecodedBuiltinAndExceptionsFile: the policy of a device has the built-in layer and the
+// user exceptions file, a second layer of the user. The decoded policy gives the records of the
+// evaluation over every rule, the exception of the file decides, a built-in rule holds against
+// it, and policy_hash leaves the built-in layer to its engine number.
+func TestDecodedBuiltinAndExceptionsFile(t *testing.T) {
+	t.Parallel()
+
+	e := merged(t,
+		src{layer: LayerBuiltin, body: rules(rule("guard-commands", `{kind: shell, args_match: ["guard pause"]}`, "blocked", "final: true"))},
+		org(rules(rule("push-asks", "{kind: shell, program: git, subcommand: push}", "ask", "relaxable_by: [user]"))),
+		user(rules(rule("fetch-asks", "{kind: net_fetch}", "ask"))),
+		user(enforce+`exceptions:
+  - {id: exc-0000eeee, relaxes: push-asks, when: {kind: shell, program: git, subcommand: push}, then: auto,
+     reason: "Release rehearsal.", granted_at: "2026-11-20", expires: "2026-12-10"}
+  - {id: exc-0000ffff, relaxes: guard-commands, when: {kind: shell, args_match: ["guard pause"]}, then: auto,
+     reason: "Local.", granted_at: "2026-11-20", expires: "2026-12-10"}
+`))
+	e.Layers[3].Doc.File = "exceptions.yaml"
+
+	c := decoded(t, e)
+	p := compiledWith(t, e, c)
+	push, pause := pushMain(), command("local", "secruna", "guard", "pause")
+
+	for _, s := range []Subject{push, pause, subject(fetch()), command("read", "git", "status"), on(t, "2026-12-11T10:00:00Z", push)} {
+		for _, s := range []Subject{s, in("unattended", s)} {
+			equal(t, "record", string(record(t, c.Evaluate(s))), string(record(t, Evaluate(s, p))))
+		}
+	}
+
+	equal(t, "push", brief(c.Evaluate(push)), "auto by user/exc-0000eeee, enforced true, mode enforce")
+	equal(t, "push after the exception", brief(c.Evaluate(on(t, "2026-12-11T10:00:00Z", push))), "ask self by org/push-asks, enforced true, mode enforce")
+	equal(t, "guard pause", brief(c.Evaluate(pause)), "blocked by builtin/guard-commands, enforced true, mode enforce")
+	equal(t, "layers", len(c.Layers), 4)
+	equal(t, "CheckHash", c.CheckHash(Engine{1, 1, 1}), nil)
+
+	if err := c.CheckHash(Engine{2, 1, 1}); !errors.Is(err, ErrCompiled) {
+		t.Errorf("CheckHash with other built-in rules = %v; want ErrCompiled", err)
+	}
+}
+
+// TestIndexLeavesOutExceptions: exceptions are indexed like rules. An exception of another
+// kind or program is no candidate, one without either always is, and the records are those of
+// the evaluation over every exception.
+func TestIndexLeavesOutExceptions(t *testing.T) {
+	t.Parallel()
+
+	var list strings.Builder
+
+	for i, when := range []string{
+		"{kind: shell, program: git}", "{kind: shell, program: npm}", "{kind: net_fetch}", "{kind: shell, program: 'g*'}", "{class: publish}",
+	} {
+		fmt.Fprintf(&list, "  - {id: exc-0000000%d, relaxes: asks, when: %s, then: auto, reason: \"Local.\", granted_at: \"2026-11-20\", expires: \"2026-12-10\"}\n", i, when)
+	}
+
+	e := merged(t, user(enforce+"exceptions:\n"+list.String()), org(rules(rule("asks", "{class: [publish, read, outbound]}", "ask", "relaxable_by: [user]"))))
+	c := decoded(t, e)
+	p := compiledWith(t, e, c)
+
+	for name, tc := range map[string]struct {
+		s    Subject
+		want []string
+	}{
+		"git push":    {pushMain(), []string{"exc-00000000", "exc-00000003", "exc-00000004"}},
+		"npm publish": {command("publish", "npm", "publish"), []string{"exc-00000001", "exc-00000003", "exc-00000004"}},
+		"fetch":       {subject(fetch()), []string{"exc-00000002", "exc-00000004"}},
+		"file read":   {readKey(), []string{"exc-00000004"}},
+	} {
+		var got []string
+
+		for _, l := range c.index.view(c.policy, tc.s.Action).Effective.Layers {
+			for _, x := range l.Doc.Exceptions {
+				got = append(got, x.ID)
+			}
+		}
+
+		equal(t, name+": candidates", got, tc.want)
+
+		for _, s := range []Subject{tc.s, in("unattended", tc.s)} {
+			equal(t, name+": record", string(record(t, c.Evaluate(s))), string(record(t, Evaluate(s, p))))
+		}
+	}
 }
 
 // TestDecodeRebuildsTheIndex: the index members of a file are not trusted. A file that

@@ -540,7 +540,7 @@ func (r *run) log() {
 		r.logStamp = r.priorLog
 		return
 	}
-	data, ok, err := readFile(headPath, 64<<10)
+	data, ok, err := readHead(headPath)
 	if err == nil && !ok { // no log yet, unless the head was removed with records left behind
 		if last, _, err := lastSeq(r.opt.Home); err != nil || last > 0 {
 			r.add("secruna", headPath, "", "removed")
@@ -734,6 +734,24 @@ func readFile(path string, limit int64) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return data, true, nil
+}
+
+// readHead reads chain-head.json, which an append may be overwriting, until two reads agree: one read
+// alone can hold digits of two heads, which would be a false log_truncated.
+func readHead(path string) ([]byte, bool, error) {
+	const reads = 10
+	var last []byte
+	for i := range reads {
+		data, ok, err := readFile(path, 64<<10)
+		if err != nil || !ok {
+			return nil, ok, err
+		}
+		if i > 0 && bytes.Equal(data, last) {
+			return data, true, nil
+		}
+		last = data
+	}
+	return nil, false, errors.New("the head keeps changing")
 }
 
 // readTail returns at most the last maxLogTail bytes of a file.

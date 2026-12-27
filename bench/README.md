@@ -11,8 +11,8 @@ Stored benchmark baselines per operating system and architecture.
 
 `latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
-sum of the `preToolUse` process and the specific-event process of one call), `cache_miss` (the first call
-on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
+sum of the `preToolUse` process and the specific-event process of one call; its `peak_rss_kib` is the
+larger of the two), `cache_miss` (the first call on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
 `--steps`, the 13 step timings. `steps_missing` counts the answered processes that wrote no step line; a hook
 that fails closed writes none by design and is counted in `failed_closed` only. `failed_closed` counts, per row, the measured calls that the hook did not
 answer with its pipeline (exit other than 0); a few corpus payloads are refused by design. The run stops
