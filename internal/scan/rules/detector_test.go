@@ -743,3 +743,29 @@ func TestDetectorOutputValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestDetectorRelatedOrder: the runner lists the related locations of a hit
+// in source order (path, line, pointer), whatever order the detector gave,
+// and does not reorder the detector's own slice.
+func TestDetectorRelatedOrder(t *testing.T) {
+	given := []Location{
+		{Path: "b.json", Line: 1}, {Path: "a.json", Line: 10}, {Path: "a.json", Line: 2, Pointer: "/b"}, {Path: "a.json", Line: 2, Pointer: "/a"},
+	}
+	related := slices.Clone(given)
+	d := callbackDetector{run: func(context.Context, DetectInput) (DetectOutput, error) {
+		return DetectOutput{Hits: []DetectHit{{Location: Location{Path: "a.json"}, Related: related}}}, nil
+	}}
+	set := detectors(t, d)
+	plans := detectorPlans(t, set, "SCN-501", "match: {detector: callback}")
+	out := DetectorRunner{Detectors: set}.RunUnit(context.Background(), plans, detectUnit(mcpNode("a.json", "a")))
+	if len(out.Hits) != 1 {
+		t.Fatalf("%d hits; want 1", len(out.Hits))
+	}
+	want := []Location{given[3], given[2], given[1], given[0]}
+	if d := diff(want, out.Hits[0].Related); d != "" {
+		t.Errorf("related (want, got):\n%s", d)
+	}
+	if d := diff(given, related); d != "" {
+		t.Errorf("the detector's slice changed (want, got):\n%s", d)
+	}
+}

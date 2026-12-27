@@ -25,8 +25,10 @@ import (
 // its own copy of the params, changed paths and node indexes. It rejects a
 // panic, and mutation of any of these copies even with stable output. It
 // returns an error when the runs do not agree on failing, when the outputs
-// are not byte-identical, or when the hits are not in rules.CompareHits order
-// or the unassessed records not in (path, reason, detail) order. The error names the run, not the output.
+// are not byte-identical, when the hits are not in rules.CompareHits order or
+// the unassessed records not in (path, reason, detail) order, or when a
+// hit has more than rules.MaxRelated related locations or has them out of
+// rules.CompareLocations order. The error names the run, not the output.
 func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 	if in.Nodes == nil {
 		in.Nodes = model.NewIndex()
@@ -71,6 +73,14 @@ func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 		if err == nil {
 			if !slices.IsSortedFunc(out.Hits, rules.CompareHits) {
 				return fmt.Errorf("dettest: run %d: hits are not sorted by (path, line, pointer, evidence)", i+1)
+			}
+			for _, h := range out.Hits {
+				if len(h.Related) > rules.MaxRelated {
+					return fmt.Errorf("dettest: run %d: a hit has more than %d related locations", i+1, rules.MaxRelated)
+				}
+				if !slices.IsSortedFunc(h.Related, rules.CompareLocations) {
+					return fmt.Errorf("dettest: run %d: related locations are not in source order (path, line, pointer)", i+1)
+				}
 			}
 			if !slices.IsSortedFunc(out.Unassessed, compareUnassessed) {
 				return fmt.Errorf("dettest: run %d: unassessed are not sorted by (path, reason, detail)", i+1)

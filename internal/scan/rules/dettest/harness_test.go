@@ -317,3 +317,42 @@ func TestCheckRejectsNodeMutation(t *testing.T) {
 		}
 	}
 }
+
+// relatedDetector reports one hit with the given related locations.
+type relatedDetector struct {
+	fileDetector
+	related []rules.Location
+}
+
+func (d relatedDetector) Detect(context.Context, rules.DetectInput) (rules.DetectOutput, error) {
+	return rules.DetectOutput{Hits: []rules.DetectHit{{Location: rules.Location{Path: "a.json"}, Related: d.related}}}, nil
+}
+
+// TestCheckRelated: related locations out of source order, or more of them
+// than a hit may carry, fail the harness even though every run agrees.
+func TestCheckRelated(t *testing.T) {
+	cases := []struct {
+		name    string
+		related []rules.Location
+		want    string // "" passes
+	}{
+		{"none", nil, ""},
+		{"sorted", []rules.Location{{Path: "a", Line: 2, Pointer: "/b"}, {Path: "a", Line: 10, Pointer: "/a"}, {Path: "b", Line: 1}}, ""},
+		{"at the limit", make([]rules.Location, rules.MaxRelated), ""},
+		{"path", []rules.Location{{Path: "b"}, {Path: "a"}}, "source order"},
+		{"line", []rules.Location{{Path: "a", Line: 10}, {Path: "a", Line: 2}}, "source order"},
+		{"pointer", []rules.Location{{Path: "a", Line: 1, Pointer: "/b"}, {Path: "a", Line: 1, Pointer: "/a"}}, "source order"},
+		{"over the limit", make([]rules.Location, rules.MaxRelated+1), "related locations"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Check(context.Background(), relatedDetector{related: c.related}, input(1))
+			if c.want == "" && err != nil {
+				t.Errorf("Check = %v; want nil", err)
+			}
+			if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("Check = %v; want an error about %q", err, c.want)
+			}
+		})
+	}
+}
