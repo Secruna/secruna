@@ -52,6 +52,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard explain` redacts a secret whose key and value are separate argument words, such as `Bearer` and a token; before, the text trace showed such a value unless it was recognised on its own. The text trace also names the wrappers of a program, such as `sudo`, cuts a value over 512 characters and a list over 4096 characters and says how much is missing; `--format json` is not cut.
+- `secruna guard explain` shows that an unattended session is denied when Control is unreachable, also for a rule with `on_unreachable: ask_self`; before, it showed `ask_self`, which applies to interactive sessions only.
 - `secruna rules test` reports a case directory that no rule lists under `tests`, and a `<id>.tests` directory without a rule, as a failed case (exit 1); before, it ignored them and could pass.
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
 - `secruna status` and `secruna guard doctor` name the values that the table shows shortened (an organisation, user or host over 200 characters) and point at `secruna status --format json` for the full ones; before, only a trailing `…` marked the cut.
