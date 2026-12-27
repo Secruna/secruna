@@ -1,0 +1,3 @@
+SEC-36: a package of the tree that the hook reaches (state) starts a program with syscall.ForkExec.
+-- internal/guard/state/state.go --
+package state; import "syscall"; func Run() { _, _ = syscall.ForkExec("/bin/sh", nil, nil) }

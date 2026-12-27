@@ -308,6 +308,13 @@ jobs:
           test -s dist/release/homebrew/Casks/secruna.rb
           cat dist/release/homebrew/Casks/secruna.rb
           echo "::warning::notarisation skipped: snapshot (the darwin binaries of this build are neither signed nor notarised)"
+      # cask-publish of release.yml commits only a cask that passes this comparison.
+      - name: The cask equals the template filled from checksums.txt
+        id: cask-check
+        run: |
+          version=$(jq -er .version dist/release/metadata.json)
+          tag=$(jq -er .tag dist/release/metadata.json)
+          tools/release/cask-check.sh dist/release/homebrew/Casks/secruna.rb dist/release/checksums.txt "$version" "$tag"
       # GitHub-hosted runner only (matrix.runner). Homebrew is where the ubuntu image installs it,
       # off PATH; without it the job fails. brew style installs the gems of Homebrew's own lock file.
       - name: The cask passes brew style and brew audit --cask in a throwaway tap

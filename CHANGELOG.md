@@ -14,11 +14,28 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
+- The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
+- `secruna guard explain` shows an absolute path among the arguments of a command as it is; before, a long path could be redacted as a high-entropy value. For Cursor, it says when the pinned identity of an MCP server was not checked.
+
 ### Changed
 
-- `secruna scan`: `also_read_by` of the MCP servers of `.mcp.json` and of its client names `copilot`, because the Copilot runtime reads the file too.
+- The policy template `baseline` (catalogue version 5) no longer asks in an interactive session about files in the temporary directory that the file tools read or write, or about client tools that only steer the session (for Claude Code tool search, the to-do list, a wake-up, stopping a background task; for Codex the plan and a pause). In every session `golangci-lint`, `gofumpt`, `goimports`, `staticcheck`, `go tool cover` and `mktemp` run without an Ask, as `gofmt` and `go vet` already did. These tools can write files: when a command line gives one of them a path outside the repository and the temporary directory, a value known only when the command runs, or for `go tool cover` any absolute path as the output, it asks, and an unattended session blocks it. Guard does not see a path that comes from the tool's configuration, from an environment variable such as `TMPDIR` or from a brace expansion, so a tool can still write outside the repository that way without an Ask. A command may delete what lies below a temporary directory; deleting the directory itself, a path that cannot be resolved or anything else outside the repository stays blocked. `strict` and `unattended` are unchanged. A policy file you already have is not changed; `secruna guard init --force` writes the new template and keeps a copy of the old file. `secruna guard validate` prints three `POL-W013` warnings for tool names that its catalogue of client tools does not have yet. Below an organisation, system, team or trusted repository policy, the rules for temporary files and session tools have no effect and these actions still ask.
+- SCN-607 rates an agent job with `id-token: write` high also when the job logs in to a cloud provider's container registry (`aws-actions/amazon-ecr-login`, or `docker/login-action` with an Amazon ECR, Azure or Google registry) or when `anthropics/claude-code-base-action` uses workload identity federation.
+- `secruna scan` reads the lines of PowerShell scripts (`*.ps1`) and, in user scope, PowerShell profiles as commands for SCN-702, with confidence medium at most. A line in PowerShell syntax that the shell parser does not read makes SCN-702 not assessed for the file. Before, these files were left out without a record.
+- `secruna scan` resolves scripts below `$CURSOR_PROJECT_DIR` and `${workspaceRoot}`, reads a statement that starts within the first 200 lines of a followed script to its end, and reads followed scripts of other languages (Python, JavaScript) line by line with confidence medium at most. It reads at most 12,800 commands of followed scripts per repository; the script that exceeds this is recorded as not assessed.
 
-### Fixed
+- SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
+- SCN-503 is reported as not assessed for a container image pinned by digest when the known-bad feed lists versions of that image by tag. Before, such a server looked like one without a finding.
+- SCN-602 also finds an agent `run` step whose working directory comes from `defaults.run.working-directory` of the job or the workflow. Before, such a step counted as one at the workspace root, and an untrusted checkout into that directory was missed.
+- A finding on a GitHub Actions step whose agent was read from a shell script that does not parse has confidence medium at most.
+- `secruna scan` reads at most 5,000 steps of one workflow file, those of the local reusable workflows it calls included, and copies at most 100,000 YAML nodes of local actions and workflows for it. A job beyond a limit is recorded as not assessed.
+- `secruna rules test` refuses an `expected.json` that is `null` or holds a finding without `rule_id`, and a `case.yaml` with more than one YAML document. Before, `null` counted as no expected finding, a finding without `rule_id` matched any finding, and the second document was ignored.
+- `secruna scan` applies the managed scope and the severity modifiers of a rule to every finding. Before, a finding of a rule with a single selector kept its severity in a file deployed by the organisation, also when the rule rates such files `info` ("set by your organisation"); and a finding on a command that the shell parser read only in part kept confidence high, which is now at most medium.
+
+- `secruna scan`: `also_read_by` of the MCP servers of `.mcp.json` and of its client names `copilot`, because the Copilot runtime reads the file too.
 
 - `secruna guard hook`: an answer that is already written keeps its exit code when the 2-second deadline passes during the maintenance after it; before, an allowed call on a busy machine could be blocked without a message.
 - `secruna guard hook`: a call that the client delivers twice is logged once also when other hooks keep the event log busy for more than half a second; before, it could be decided and logged again.
@@ -37,6 +54,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 - `secruna mcp serve` answers a call of an unknown tool, prompt or resource with a fixed error text and no longer repeats the name or URI that the client sent.
 - `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 
@@ -52,6 +70,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Added
 
+- `secruna scan --report assessment` adds the agent clients, the MCP servers by number of units and the workflows with agents to the roll-up in the JSON output, and the sections "Organisation summary" and "Per-repository table" to the Markdown report ([guide](docs/scan/reports.md#summary-over-several-repositories)). Before, the roll-up held only findings, and only in JSON.
 - `secruna scan --scope user` and `--scope all` read the system settings of Gemini CLI (`/etc/gemini-cli/settings.json`, on macOS `/Library/Application Support/GeminiCli/settings.json`, on Windows `C:\ProgramData\gemini-cli\settings.json`) for MCP servers, with scope `managed`, and list the agent files of Amazon Q Developer (`~/.aws/amazonq/cli-agents/*.json`) as not assessed. Before, both were left out without a record.
 - `secruna guard validate --compile --format json` prints the compile report (`secruna.compile-report/v1`) alone on standard output; the validation lines go to standard error. An invalid policy prints no report and exits 1.
 
@@ -70,6 +89,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- npm package `@secruna/cli`: SIGINT, SIGTERM and SIGHUP sent to the launcher process alone now reach the `secruna` binary on macOS and Linux; before, the launcher ended and left the binary running.
+- The Markdown report of `secruna scan` says that the rationale of a custom rule is in its rule file, instead of pointing to `secruna rules show`, which knows the built-in rules only.
+- The template `baseline` can be the user policy and a trusted repository policy (`secruna guard init --scope project`) or an organisation policy at the same time. Version 4 defined a scope of its own, so two layers with it were refused with `POL-E024` and the hook failed closed. Version 5 defines none; a new rule, `no-destructive-temp-directory`, keeps the deletion of a temporary directory itself blocked. A policy file written from version 4 is not changed: where both layers have it, write one of them again with `secruna guard init --force`.
 - `secruna login`, `logout`, `scan`, `sync`, `status` and `guard apply`, `status`, `doctor` and `remove` use `$SECRUNA_HOME` when it is set, as `secruna config` does. Before, they always used `~/.secruna`, so with the variable set `secruna config set control.scan_upload off` did not stop the upload of a scan. A device enrolled in `~/.secruna` while the variable names another directory is now looked up in that directory: unset the variable or run `secruna login` again. `guard remove` and `guard pause` still refuse when the organisation of the enrolment in `~/.secruna` requires Guard.
 - `secruna sync --dry-run --show` also lists the queued scan uploads the next sync would send, with the body uncompressed.
 - Policy catalogue: version 2 of the add-on `protected-branches` also asks for a push to `main` or `release/*` written as `+main`, `refs/heads/main`, `HEAD:refs/heads/main` or `+HEAD:main`, for `--all`, `--mirror`, `--branches`, the refspec `:` and a refspec with a `*`, and, with a second rule, for any push while `main` or a release branch is checked out (`git push`, `git push origin`, `git push origin HEAD`). Before, these fell to the default for publishing, so an approver group set on the rule did not receive them. Version 1 stays available unchanged.
@@ -102,6 +124,9 @@ the currently pinned v1.0.1 does not include it.
 - A tracked script that downloads and executes code, or matches another SCN-701 pattern, raises every hook, helper and `notify` entry that runs it; before, only the first one was raised to critical. SCN-701 findings also name the SCN-505 or SCN-508 finding of the MCP entry in `related` (`source_of`), and that finding lists the patterns in `dangerous_patterns`.
 - `secruna status`, `secruna guard doctor` and the device-state report no longer take a failed or queued scan upload for the last upload: status shows the attempt and, beside it, the last sent upload (`last_sent` in `secruna.status/v1`), and Control receives only a sent one. A device enrolled with an organisation enrolment token shows method `token` and identity `asserted` instead of `interactive` and `verified` while the managed configuration that enrolled it is in place or nobody has claimed it, and `lock_settings` shows as `on (managed by your IT department)`.
 - `secruna sync --install-timer` rewrites the five-minute scheduled sync for the binary that runs now and reloads it, for example after a move from npm to Homebrew, without a new enrolment: the device key and `device.json` stay, and a job declined at login stays declined. `secruna guard doctor` now points at it for `sync_timer_missing` instead of `logout` and `login`.
+- `secruna scan`: SCN-105 also reports wildcard allow rules for multi-word package runners (`Bash(pnpm dlx *)`),
+  versioned Python interpreters (`Bash(python3.11 *)`), programs written in capitals and wildcards attached to the
+  program name (`Bash(curl*)`).
 - `secruna scan`: a rule with a `requires` block and `aggregate: file` or `aggregate: subject` is evaluated; before, it was reported as `rule_skipped` in every unit where it matched. A path that two branches of an aggregated rule match is listed once.
 - `secruna scan`, rule SCN-608: secrets in the `env` of a step that calls a local composite action with an agent step are reported; before, they were missed. A model-credential input such as `openai-api-key` is left out only on the action of its vendor, and in any letter case. A step id that ends in `-secrets` is no longer read as a secret reference.
 - `secruna report --format pdf` of a merged result names every rules version, and every version of a rule with a finding, that the merged results used; before, it showed only one.
@@ -110,6 +135,7 @@ the currently pinned v1.0.1 does not include it.
 - Two `secruna sync` runs that overlap no longer leave the hook with the older policy bundle: each run reads the held bundle again when it is its turn to hand it to the hook.
 - A `secruna sync` interrupted while it hands a new bundle to the hook leaves the previous one in use; before, the hook could refuse calls until the next sync.
 - On Linux, a key store operation that times out or is cancelled ends its request to the Secret Service, and `secruna` no longer crashes when the session bus closes during an unlock prompt.
+- Device sync: failures recorded by several processes at the same time are all counted, a switch back to the previous bundle waits until a running sync has ended, and failures under a replaced bundle no longer count against the new one. The Guard hook does not record failures yet.
 - Scan reads the shell scripts bundled with the skills of an installed Claude Code plugin (in the skill directory and one directory below), so SCN-701 reports a script there that downloads and runs code. A plugin manifest that defines hooks, MCP servers, commands, agents or skills inline or outside the default layout, and a plugin `.mcp.json` without `mcpServers`, are listed as not assessed for the rules on those parts; before, they looked like a plugin without them.
 - SCN-503 is reported as not assessed when no known-bad feed verifies or the feed has no entries; before, such a scan looked like one without a finding. A feed entry with a URL path now also matches other spellings of that path (percent encoding, `.` and `..` segments).
 - `secruna guard hook` records a changed, removed or unreadable Guard file under the home directory with `~` instead of the absolute path, so that `secruna sync` sends the `guard.tamper.detected` record to Control; before, the path check withheld it.
@@ -155,8 +181,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time. A held document whose issue time is more than 5 minutes in the future refuses nothing, so it cannot keep out a later change of the signing keys.
 - An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
-- `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time.
 - A temporary file that a crash left beside the device record no longer blocks later changes of the record, such as a new key set.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
 - `secruna guard doctor`: a hook registration whose arguments the hook refuses, such as `--home=<dir>` beside `--home <dir>` or an extra word, fails the check `registration_home`; before, it passed when `--home` appeared once as a separate word.
@@ -350,6 +376,7 @@ measurements and the known gaps.
   hook does not record failures yet.
 - `pkg/policy` computes a weakening summary between two policies (rules or stages moving to observe, removed or
   loosened rules, new `skip_native_prompt`, loosened defaults and `mcp.unlisted`, settings and secret patterns).
+  An entry for a rule that stays an `ask` names every option that became less strict, with its old and new value.
 - `secruna guard apply` refuses to write through a symbolic link that leads out of the client's configuration
   directory and, at system scope, into a directory that is not owned by root or that group or others may write.
 - Guard refuses removal through symbolically linked configuration roots.

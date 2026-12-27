@@ -160,7 +160,8 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 	var workflow struct {
 		Jobs map[string]yaml.Node `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal([]byte(content), &workflow); err != nil || len(workflow.Jobs) == 0 {
+	var document yaml.Node
+	if yaml.Unmarshal([]byte(content), &document) != nil || document.Decode(&workflow) != nil || len(workflow.Jobs) == 0 {
 		report(1, RulePrivate, "release mode cannot be checked: invalid workflow")
 		return
 	}
@@ -189,6 +190,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 		if dry && (job.Environment != "" || secretsContext.MatchString(nodeText(node))) {
 			report(node.Line, RulePrivate, "private-self-test must not use an environment or secrets")
 		}
+		installer := false
 		for _, node := range job.Steps {
 			var step struct {
 				If, Run, Uses string
@@ -218,6 +220,10 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			if step.Uses != "" && strings.Contains(nodeText(node), "cosign.pub") {
 				report(node.Line, RulePrivate, "an action step must not receive the committed public key")
 			}
+			if namesInstaller(step.Run) {
+				installer = true
+				checkInstallerStep(node, step.Run, report)
+			}
 			for _, command := range strings.Split(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
 				command = strings.TrimSpace(command)
 				for _, flag := range verifierFlag.FindAllStringSubmatch(command, -1) {
@@ -225,7 +231,7 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 						report(node.Line, RulePrivate, "generators verify only with the pinned bin/cosign")
 					}
 				}
-				if strings.Contains(command, "installci") {
+				if namesInstaller(command) {
 					switch {
 					case command == privateInstaller && privateOnly(step.If):
 						// The generator verifies the private signature without transparency-log access.
@@ -304,6 +310,9 @@ func checkReleaseMode(content string, report func(int, string, string)) {
 			if public && !guarded && !publicOnly(step.If) {
 				report(node.Line, RulePrivate, "public channel steps require vars.RELEASE_MODE == 'public'")
 			}
+		}
+		if installer {
+			checkInstallerJob(document, node, report)
 		}
 	}
 }

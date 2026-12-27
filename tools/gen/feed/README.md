@@ -5,6 +5,12 @@ Imports the standard library, pinned YAML parser, and `pkg/{canon,schema,sign}`.
 Run from the repository root with `make gen-feed` (also part of `make gen`).
 Sources live in `feed/entries` and `feed/advisories`; publication metadata is
 explicit in `feed.go`. Update the version and date when publishing new content.
+The generator compares the new payload with the generated one that it replaces and
+refuses changed content without a higher `feed_version`, an earlier `published_at`,
+and a removed entry: set `status: withdrawn` instead. A client advisory has no such
+state and may be removed. It also refuses when the generated payload is absent or
+invalid; restore the committed file, also before you regenerate a second time under
+the same version.
 The generated files are `internal/scan/feed/embedded/feed.gen{,.dsse}.json`. Both are
 written to temporary files first; when the envelope cannot be replaced, the new payload
 is removed, so that a failed run does not leave a mismatched pair.
@@ -44,7 +50,8 @@ tools/go test -race -count=1 -tags testkeys ./tools/gen/feed ./internal/scan/fee
 `TestSortIgnoresDirectoryOrder` checks the order of entries and advisories.
 `TestRejectInvalidInput` covers missing sources and `fixed_in`, among other invalid
 inputs; `TestInputLimits` and `TestCancelledDuringTheWalk` cover the input limits and
-cancellation. The `TestWriteOutputs…` tests cover the replacement of the generated pair.
+cancellation. `TestGenerateChecksTheReplacedFeed` covers the comparison with the
+replaced payload. The `TestWriteOutputs…` tests cover the replacement of the generated pair.
 `TestSeedEnvelope` compares the assembled seeds with the committed payload and
 verifies the committed envelope under the public test keys; with `testkeys`, it also
 signs again and compares the bytes. `TestGeneratedTargetComparesTheFeed` checks that

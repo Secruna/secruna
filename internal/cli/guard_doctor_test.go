@@ -54,6 +54,28 @@ func TestGuardDoctorWithoutInstallExitsOne(t *testing.T) {
 	}
 }
 
+// TestGuardDoctorHelpNamesControlCheck: --help says that doctor contacts Control, on which devices, and what it
+// checks there.
+func TestGuardDoctorHelpNamesControlCheck(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := ExitOK
+	cmd := newGuardDoctor(t.Context(), &stdout, &stderr, Build{Version: "0.0.0-test"}, &code)
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(stdout.String()), " ")
+	for _, want := range []string{
+		"On an enrolled device it also contacts Control", "answers within 3 seconds", "signed membership request",
+		"clock is within 30 seconds",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("--help does not say %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 // TestGuardDoctorReportsDroppedHome: guard doctor, run through the command tree, checks the
 // registrations of every file of the manifest against its state home and reports a Claude Code
 // registration whose --home argument was removed, with exit 1.

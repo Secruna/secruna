@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/google/go-cmp/cmp"
 )
 
 // The golden tests of secruna audit verify over the committed fixture, which is signed with the marked audit
@@ -44,31 +42,10 @@ func TestAuditVerifyGolden(t *testing.T) {
 	runAuditCases(t, fixtureAuditEnv)
 }
 
-// TestAuditVerifyCriterion1: with the fixture's key set, chain intact and the head hash, exit 0; with only the
-// embedded key set, self_consistent and exit 1 (SEC-98).
+// TestAuditVerifyCriterion1 runs runIntactExport (audit_verify_cases_test.go) over the committed fixture.
 func TestAuditVerifyCriterion1(t *testing.T) {
 	t.Parallel()
-
-	keySet := filepath.Join(auditFixture, "test-keyset.json")
-
-	stdout, stderr, code := runCLI(t, "audit", "verify", auditFixture, "--keyset", keySet)
-	want := `chain intact
-status     ok
-records    6 (erased payloads 0), seq 1 to 6, period 2026-11-22T09:00:00.000Z to 2026-11-22T14:31:44.007Z
-head       sha256:f5d6958e27d0a984b44d322951c313a0fd87685a45d6e81070c19ea9061e674b
-checkpoint seq 6 covers the export
-anchor     not supplied
-signature  valid (key secruna-audit-TEST, key set from --keyset)
-key set    ` + auditDigest(auditCanon(t, auditUnmarshal(t, auditRead(t, keySet)))) + "\n"
-
-	if diff := cmp.Diff(want, stdout); diff != "" || code != 0 {
-		t.Errorf("exit %d (want 0), stderr %q, output (-want +got):\n%s", code, stderr, diff)
-	}
-
-	stdout, _, code = runCLI(t, "audit", "verify", auditFixture)
-	if code != 1 || !strings.Contains(stdout, "status     self_consistent\n") {
-		t.Errorf("without --keyset: exit %d (want 1), output:\n%s", code, stdout)
-	}
+	runIntactExport(t, fixtureAuditEnv(t))
 }
 
 // TestAuditVerifyCriteria2to5Text: the text output of criteria 2, 3 and 5 names the reason and the position.

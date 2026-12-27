@@ -140,62 +140,9 @@ func normalise(t *testing.T, client string, raw []byte) action.Action {
 	return a
 }
 
-// subject classifies a shell action the way the hook's pipeline does (internal/guard/hook,
-// classifyAction): paths and segments from the classifier, argument words from Unwrap.
+// subject classifies a shell action as the hook does, with the built-in table.
 func subject(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}, nil)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
+	return policy.ClassifyAction(a, paths, scopes, nil, policy.ClassifyScope{})
 }
 
 func compileOptions() policy.CompileOptions {

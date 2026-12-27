@@ -364,6 +364,8 @@ func cleanRoot(p string) string {
 // packageValue splits the canonical coordinate of l (scan-engine §8.2
 // step 5) into package{manager, name, version, pinned, coordinate}: null
 // without a coordinate, Unknown for a coordinate form it does not know.
+// version is what follows the name as written: also a range, a tag or a
+// branch, for which pinned is false.
 func packageValue(l *mcpid.Launch) model.Value {
 	none := model.Loc{}
 	if l.Package == "" {
@@ -377,6 +379,9 @@ func packageValue(l *mcpid.Launch) model.Value {
 		if i := strings.Index(rest[min(1, len(rest)):], "@"); i >= 0 {
 			name, version = rest[:i+1], rest[i+2:]
 		}
+		if prefix == "pypi" {
+			name = withoutExtras(name)
+		}
 	case "oci":
 		if n, digest, ok := strings.Cut(rest, "@"); ok {
 			name, version = n, digest
@@ -389,6 +394,12 @@ func packageValue(l *mcpid.Launch) model.Value {
 		name, version, _ = strings.Cut(rest, "#")
 	case "pypi-git":
 		manager = "git"
+		// The revision is as in pip: after the last @ that follows the last /.
+		// The fragment (#subdirectory=…) stays in the coordinate only.
+		name, _, _ = strings.Cut(rest, "#")
+		if at := strings.LastIndex(name, "@"); at > strings.LastIndex(name, "/") {
+			name, version = name[:at], name[at+1:]
+		}
 	case "npm-file":
 		manager = "file"
 	case "npm-url":
@@ -410,4 +421,13 @@ func packageValue(l *mcpid.Launch) model.Value {
 		{Key: "pinned", Value: pinned},
 		{Key: "coordinate", Value: model.NewString(l.Package, "coordinate", none)},
 	}, none)
+}
+
+// withoutExtras removes the [extras] of a PyPI name: the known-bad feed names
+// the project alone. A path is returned as it is.
+func withoutExtras(name string) string {
+	if project, _, ok := strings.Cut(name, "["); ok && project != "" && strings.HasSuffix(name, "]") && !strings.ContainsAny(project, `/\`) {
+		return project
+	}
+	return name
 }

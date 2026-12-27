@@ -128,10 +128,17 @@ func absoluteClaude(goos, p string) bool {
 	case "darwin", "linux":
 		return strings.HasPrefix(p, "/")
 	case "windows":
-		return len(p) > 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') || strings.HasPrefix(p, `\\`)
+		return len(p) > 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') || networkPath(p)
 	default:
 		return false
 	}
+}
+
+// networkPath reports whether p starts with a UNC root, \\server\share.
+func networkPath(p string) bool {
+	rest, ok := strings.CutPrefix(p, `\\`)
+	parts := strings.SplitN(rest, `\`, 3)
+	return ok && len(parts) > 1 && parts[0] != "" && parts[1] != ""
 }
 
 func claudePath(o ClaudeOptions) (string, string, error) {

@@ -419,6 +419,38 @@ func TestAuditVerifyCasesResigned(t *testing.T) {
 	runAuditCases(t, generatedAuditEnv)
 }
 
+// TestAuditVerifyIntactResigned runs the intact-export case of acceptance criterion 1 in the default build, where
+// the fixture's own test key is refused (SEC-98).
+func TestAuditVerifyIntactResigned(t *testing.T) {
+	t.Parallel()
+	runIntactExport(t, generatedAuditEnv(t))
+}
+
+// runIntactExport: with the independent key set, chain intact and the head hash, exit 0; with only the embedded
+// key set, self_consistent and exit 1.
+func runIntactExport(t *testing.T, env auditEnv) {
+	t.Helper()
+
+	stdout, stderr, code := runCLI(t, "audit", "verify", env.dir, "--keyset", env.keySet)
+	want := `chain intact
+status     ok
+records    6 (erased payloads 0), seq 1 to 6, period 2026-11-22T09:00:00.000Z to 2026-11-22T14:31:44.007Z
+head       sha256:f5d6958e27d0a984b44d322951c313a0fd87685a45d6e81070c19ea9061e674b
+checkpoint seq 6 covers the export
+anchor     not supplied
+signature  valid (key ` + env.model.key.kid + `, key set from --keyset)
+key set    ` + auditDigest(auditCanon(t, auditUnmarshal(t, auditRead(t, env.keySet)))) + "\n"
+
+	if diff := cmp.Diff(want, stdout); diff != "" || code != 0 {
+		t.Errorf("exit %d (want 0), stderr %q, output (-want +got):\n%s", code, stderr, diff)
+	}
+
+	stdout, _, code = runCLI(t, "audit", "verify", env.dir)
+	if code != 1 || !strings.Contains(stdout, "status     self_consistent\n") {
+		t.Errorf("without --keyset: exit %d (want 1), output:\n%s", code, stdout)
+	}
+}
+
 // TestAuditVerifyForeignKeySetRefusedResigned runs the foreign-key-set case of acceptance criterion 4 in the
 // default build, where the fixture's own test key is refused (SEC-98).
 func TestAuditVerifyForeignKeySetRefusedResigned(t *testing.T) {

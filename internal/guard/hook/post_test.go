@@ -268,17 +268,17 @@ func TestTamperFindingsWholeManifest(t *testing.T) {
 		}
 	}
 	write("codex", false)
-	got := tamperFindings(t.Context(), home)
+	got := tamperFindings(t.Context(), home, nil)
 	if len(got) != 100 || slices.ContainsFunc(got, func(f schema.TamperFinding) bool { return f.State != "removed" }) {
 		t.Fatalf("%d findings, want 100 removed files", len(got))
 	}
 	write("codex", true)
-	if diff := cmp.Diff(got, tamperFindings(t.Context(), home)); diff != "" {
+	if diff := cmp.Diff(got, tamperFindings(t.Context(), home, nil)); diff != "" {
 		t.Fatalf("the order of the manifest changed the findings: %s", diff)
 	}
 	// A client that the event schema does not know would make the whole record unwritable.
 	write("acme-client", false)
-	for _, f := range tamperFindings(t.Context(), home) {
+	for _, f := range tamperFindings(t.Context(), home, nil) {
 		if f.Client != "secruna" {
 			t.Fatalf("finding names client %q", f.Client)
 		}
@@ -296,7 +296,7 @@ func TestTamperFindingsForeignManifest(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, "state", "applied.json"), []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff(want, tamperFindings(t.Context(), home)); diff != "" {
+		if diff := cmp.Diff(want, tamperFindings(t.Context(), home, nil)); diff != "" {
 			t.Errorf("%s: %s", raw, diff)
 		}
 	}

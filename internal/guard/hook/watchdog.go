@@ -21,11 +21,16 @@ type output struct {
 	stderr              io.Writer
 	exit                func(code int)
 	exited              atomic.Bool         // set by the one call of exit
-	written             atomic.Pointer[int] // the exit code of the answer, once all its bytes are out
 	maintenanceDeadline <-chan time.Time    // injected by tests; production uses a six millisecond timer
 	recordDeadline      <-chan time.Time    // injected by tests; production uses failureRecordBudget
+	graceDeadline       <-chan time.Time    // injected by tests; production uses maintenanceGrace
 	failures            *failures           // what the failure rule may trust; nil fails closed
+	flushed             atomic.Pointer[int] // the exit code of the answer, once its bytes were flushed
 }
+
+// maintenanceGrace is what the watchdog leaves to background work that is still running at the
+// process deadline: more than the lock hold and the fsync of one append (§8.5).
+const maintenanceGrace = 50 * time.Millisecond
 
 // deliver writes the answer and exits with its code, unless an answer was
 // delivered before. It reports whether this call was the one that answered. The
@@ -77,11 +82,9 @@ func (o *output) deliverLocked(a answer) bool {
 			}
 		}
 	}
-	written := code
-	o.written.Store(&written)
-	if a.timings != nil {
-		a.timings.mark(11)
-	}
+	flushed := code
+	o.flushed.Store(&flushed)
+	a.timings.mark(11)
 	if code != exitFailClosed && record != nil {
 		deadline := o.recordDeadline
 		if deadline == nil {
@@ -183,20 +186,32 @@ func (o *output) exitOnce(code int) {
 // watchdog enforces the hook's own deadline (SEC-22): when the deadline fires
 // before the main goroutine has answered, it answers with failure kind
 // deadline_exceeded. It runs in its own goroutine. When the main goroutine
-// holds the output mutex at the deadline, the watchdog ends the process without
-// writing. An answer that is still being written (a client that does not drain
-// the pipe blocks the write) ends with the fail-closed code, because exit
-// code 2 blocks on every client and needs no well-formed output (§4 rule 3). An
-// answer that is out, with only the work after it left, keeps its own code.
+// holds the output mutex at the deadline, its answer is still being written
+// (a client that does not drain the pipe blocks the write): the watchdog then
+// ends the process with the fail-closed code without writing, because exit
+// code 2 blocks on every client and needs no well-formed output (§4 rule 3).
+// When that answer is already flushed, only background work is left: it gets a
+// short grace to end the write it is in, and the process ends with the code of
+// the answer. A write that stalls longer is cut; the event log repairs a torn
+// line and a chain head that is behind on the next append (§8.6).
 func (o *output) watchdog(deadline <-chan time.Time) {
 	<-deadline
 
 	if !o.mu.TryLock() {
-		code := exitFailClosed
-		if written := o.written.Load(); written != nil {
-			code = *written
+		code := o.flushed.Load()
+		if code == nil {
+			o.exitOnce(exitFailClosed)
+
+			return
 		}
-		o.exitOnce(code)
+		grace := o.graceDeadline
+		if grace == nil {
+			timer := time.NewTimer(maintenanceGrace)
+			defer timer.Stop()
+			grace = timer.C
+		}
+		<-grace // the main goroutine ends the process itself when its work ends first
+		o.exitOnce(*code)
 
 		return
 	}

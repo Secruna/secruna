@@ -12,7 +12,7 @@
 tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestDetectVersionsEndToEnd
-    requirements: [NFR-0.1, NFR-0.14, SEC-1]
+    requirements: [FR-1.7, NFR-0.1, NFR-0.14, SEC-1]
   - package: github.com/secruna/secruna/internal/scan/discover
     test: TestCodexAuthAndPackagesNeverOpened
     requirements: [NFR-0.1, NFR-0.14, SEC-1]
@@ -77,6 +77,12 @@ tests:
     test: TestCheckReportsEachDefect
     requirements: [SEC-127]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCheckRefusesFormsTheLineRulesCannotRead
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCheckRefusesTheEphemeralRunnerInAReleaseJobOfAnyName
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestCheckRefusesAPrivilegedTriggerThatReachesTheHead
     requirements: [SEC-127]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
@@ -94,6 +100,15 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestRepositoryNamesTheReleaseEnvironmentOnlyInTheTagWorkflow
     requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestEnvironmentRuleConfinesTheCallsOfTheReleaseWorkflow
+    requirements: [SEC-127]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCaskCheckAcceptsOnlyTheRenderedCask
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestCaskPublishVerifiesBeforeItReadsTheTapToken
+    requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseJobRefusesToStartWithoutItsSecrets
     requirements: [NFR-0.6]
@@ -136,6 +151,15 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseChecklistNamesTheJobsOfTheRelease
     requirements: [SEC-129, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseTagJobFetchesTheAnnotatedTagObject
+    requirements: [SEC-129]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestSigningWaitsForTheBinaryAndSecurityGates
+    requirements: [SEC-7, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestSecurityGatesRefuseACommitWithoutAGreenRun
+    requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
     test: TestCheckOfTheSigningTree
     requirements: [SEC-129]
@@ -156,6 +180,9 @@ tests:
     requirements: [FR-2.18, NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/ciwrappers
     test: TestRefusesUnverifiedInputs
+    requirements: [FR-2.18, NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/ciwrappers
+    test: TestRefusesSignedImageMetadata
     requirements: [FR-2.18, NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/ciwrappers
     test: TestTreesMatchTheWrapperRenderers
@@ -266,10 +293,19 @@ tests:
     test: TestRepositoryNpmPackagesHaveNoInstallHooks
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestTemplatesHaveNoInstallScripts
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
     test: TestReleaseNpmUsesPublishedSignedArchives
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
     test: TestNpmPublicationRefusesUnpublishedOrUnknownRelease
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestNpmPublicationRefusesAnNpmWithoutTrustedPublishing
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/gen/npm
+    test: TestNpmPublicationReachesItsHosts
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm
     test: TestReleaseNpmExercisesRealSnapshotInContainer
@@ -584,6 +620,15 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/parse
     test: TestLinesFile
     requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/scan/parse
+    test: TestNonstandardJSONPointsAtTheFirstChange
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanParserMatrix
+    requirements: [FR-1.4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanShellSyntaxError
+    requirements: [FR-1.4]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanFindsWorkTrees
     requirements: [FR-1.2]
@@ -610,6 +655,21 @@ tests:
     requirements: [FR-1.7]
   - package: github.com/secruna/secruna/internal/scan/versions
     test: TestDeadlineIsTwoSeconds
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestScanDetectVersionsMatrix
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/engine
+    test: TestNoProcessWithoutDetectVersions
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestClientVersion
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestMCPInventoryNpxAPIKey
+    requirements: [FR-1.7]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestMCPInventoryRecordDefinition
     requirements: [FR-1.7]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanExitCodes
@@ -851,6 +911,12 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestWindowsPathsFixtureCoversTable
     requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsPathsFixtureMachine
+    requirements: [FR-2.12, NFR-0.3]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestWindowsMachineStepRequired
+    requirements: [NFR-0.3]
   - package: github.com/secruna/secruna/internal/cli
     test: TestWindowsTier1Selection
     requirements: [NFR-0.3]

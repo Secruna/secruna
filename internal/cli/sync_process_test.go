@@ -111,7 +111,8 @@ func TestSyncProcessesStartedTogether(t *testing.T) {
 }
 
 // TestSyncProcessLockHeld starts the built secruna sync while another process holds state/sync.lock: it exits 0 at
-// once, before reading the enrolment or contacting Control, and writes no sync state.
+// once, before reading the enrolment or contacting Control, and writes no sync state. Two of the command lines are
+// those of the hook's detached start (guard-runtime §2.6), so a sync that no longer accepts them fails here.
 func TestSyncProcessLockHeld(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()
@@ -124,9 +125,14 @@ func TestSyncProcessLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lock.Release() })
-	got := runBinary(t, bin, dir, "sync", "--home", home, "--reason", "manual")
-	if got.code != 0 || got.stderr != "" {
-		t.Fatalf("second sync: %+v", got)
+	for _, args := range [][]string{
+		{"sync", "--home", home, "--reason", "manual"},
+		{"sync", "--background", "--reason", "hook", "--home", home},
+		{"sync", "--background", "--reason", "session_start", "--home", home},
+	} {
+		if got := runBinary(t, bin, dir, args...); got.code != 0 || got.stdout != "" || got.stderr != "" {
+			t.Fatalf("second sync %v: %+v", args, got)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(home, "state", "sync.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the second sync wrote state: %v", err)

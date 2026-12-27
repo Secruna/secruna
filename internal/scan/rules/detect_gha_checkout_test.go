@@ -140,6 +140,16 @@ jobs:
 			want: []string{wfPath + ":10 job=review agent=claude kind=actions_checkout path=pr refuses=false trigger=pull_request_target ref=${{ github.head_ref }}"},
 		},
 		{
+			name: "head into path pr, default working directory pr",
+			workflow: "defaults: {run: {working-directory: pr}}\n" + head + `      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          path: pr
+      - run: claude -p "review"
+`,
+			want: []string{wfPath + ":11 job=review agent=claude kind=actions_checkout path=pr refuses=false trigger=pull_request_target ref=${{ github.head_ref }}"},
+		},
+		{
 			name: "checkout after the agent step",
 			workflow: head + `      - uses: anthropics/claude-code-action@v1
       - uses: actions/checkout@v4

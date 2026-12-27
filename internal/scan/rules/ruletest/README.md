@@ -30,7 +30,7 @@ does not read is refused, never ignored. File and directory names beginning `dot
 |---|---|---|
 | `tree/` (with optional `tree.git-index.yaml`) | `repo` (default), `all` | The repository unit `local/acme-app` |
 | `home/` | `user`, `all` | The logical `~` of the unit `user`: `home/dot-claude/settings.json` is `~/.claude/settings.json` |
-| `managed/` | `user`, `all` | The file-system root of the case's `os` (default `linux`) for the managed locations of the unit `user`: `managed/etc/claude-code/managed-settings.json` is `/etc/claude-code/managed-settings.json` |
+| `managed/` | `user`, `all` | The file-system root of the case's `os` (default `linux`) for the managed locations of the unit `user`: `managed/etc/claude-code/managed-settings.json` is `/etc/claude-code/managed-settings.json`; with `os: windows` it is the drive `C:`, so `managed/Program Files/ClaudeCode/managed-settings.json` is `C:/Program Files/ClaudeCode/managed-settings.json` |
 | `introspect/<server>.json` | every scope | A recorded `tools/list` response of the MCP server `<server>` defined in the case: one `mcp_tool` node per tool (`rules.RecordedToolsList`) in that server's unit, at its file. When several files define a server of that name, each definition gets the tools. Only `flags: [mcp_introspect]` lets the rules that need introspection run; without it they are `requires_flag`. A server the case does not define, a response with `nextCursor` and an error response fail the case |
 
 `case.yaml` keys: `description`, `derived_from`, `scope` (`repo`, `user`, `all`), `os` (`linux`, `darwin`,
@@ -39,7 +39,7 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `mcp_introspect`), `client_versions` (the version of each client, only with `detect_versions`), `trusted_hosts`,
 `readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (the lists of the scan configuration, each
 empty when omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
-`expected_not_assessed` (below). `scan_yaml` and any other key are refused. In `home/` and `managed/`
+`expected_not_assessed` (below). `scan_yaml`, any other key and a second YAML document are refused. In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
 `$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
 profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
@@ -58,7 +58,9 @@ read; it is neither signed nor checked against that schema:
 `rules/SCN-503.tests/tn-2-withdrawn/case.yaml` is a small example.
 
 Producers run over a case: unit, client, file, settings, permission rule, document (agent_doc and
-instruction_file), hook, MCP, command (with tracked scripts of the repository unit followed) and trust entry. Others are not run yet; their files yield only file nodes.
+instruction_file), hook, MCP, `.env` entry, workflow step, CI file, command (with tracked scripts of the repository
+unit followed) and trust entry. A discovery row that names a node kind without a producer fails the case, and so does
+a tree that is deeper or larger than the walk limits.
 Every command and MCP server node of a case carries `dangerous_patterns`, whichever rule the case tests: a list, or
 Unknown (so not assessed) when the command was not read as text. The engine sets the field on command nodes only.
 The trust probe of the unit `user` lists only the materialised `home/`: a trusted path under `/home/alice` (the
@@ -79,8 +81,9 @@ different records fail verification. This covers an undeclared token scope: the 
 while effective permissions are unknown. It also covers a file that does not parse (`SCN-108.tests/tn-8-unparsed`).
 A file over the size limit cannot be a fixture; `TestDocumentRulesNotAssessed` writes one.
 
-`expected.json` is an array with one object per finding, sorted by rule, path, line, column and key. An object is
-compared member by member, so a member it does not name is not checked. `"$absent": ["key"]` in an object, at any
-depth, names members that the finding must not have; a member that is present as `null` is not absent.
+`expected.json` is an array (`[]` for no finding, not `null`) with one object per finding, sorted by rule, path, line,
+column and key. Each object names at least its `rule_id`. An object is compared member by member, so a member
+it does not name is not checked. `"$absent": ["key"]` in an object, at any depth, names members that the finding must
+not have; a member that is present as `null` is not absent.
 
 A `{{secret:<pattern>:<n>}}` whose value `pkg/secrets` would not detect as that pattern is an error: use another `n`.

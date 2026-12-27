@@ -1301,3 +1301,207 @@ func TestCommandAliasForms(t *testing.T) {
 		})
 	}
 }
+
+// followHook runs the hook command over the tracked script with the content.
+func followHook(t *testing.T, command, script, content string) Produced {
+	t.Helper()
+	u := singleHookUnit(command, trackedIndex([]string{script}))
+	return produceCommands(t, u, &fileReader{files: map[string][]byte{script: []byte(content)}})
+}
+
+// commandLines are the "<line> <command_line> fallback=<parse_fallback>" of
+// nodes.
+func commandLines(t *testing.T, nodes []model.Node) []string {
+	t.Helper()
+	var out []string
+	for _, n := range nodes {
+		out = append(out, cmdShow(field(t, n, "line"))+" "+cmdShow(field(t, n, "command_line"))+
+			" fallback="+cmdShow(field(t, n, "parse_fallback")))
+	}
+	return out
+}
+
+// TestCommandProjectRootExpansions: a script below a documented expansion of
+// the project root is resolved from the root; another variable, also one whose
+// name only starts like a root, stays Unknown.
+func TestCommandProjectRootExpansions(t *testing.T) {
+	t.Parallel()
+	for root, want := range map[string]string{
+		"$CLAUDE_PROJECT_DIR": "true", "${CLAUDE_PROJECT_DIR}": "true",
+		"$CURSOR_PROJECT_DIR": "true", "${CURSOR_PROJECT_DIR}": "true",
+		"$GITHUB_WORKSPACE": "true", "${workspaceFolder}": "true", "${workspaceRoot}": "true",
+		"$CURSOR_PROJECT_DIRS": "?", "$CLAUDE_PLUGIN_ROOT": "?", "$PWD": "?",
+	} {
+		p := followHook(t, `bash "`+root+`"/s.sh`, "s.sh", "echo a\n")
+		if got := cmdShow(field(t, firstNode(t, p), "runs_tracked_script")); got != want {
+			t.Errorf("%s: runs_tracked_script = %s, want %s", root, got, want)
+		}
+	}
+}
+
+// TestCommandFollowStraddlingStatement: a statement that starts on a followed
+// line and ends after line 200 is read whole, and the script keeps its shell
+// parse; a statement that starts on line 201 gives no node.
+func TestCommandFollowStraddlingStatement(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("echo x\n", MaxFollowLines-1)
+	for name, c := range map[string]struct {
+		tail, last string
+	}{
+		"continuation": {"claude \\\n  --yolo\necho after\n", "200 claude \\\n  --yolo fallback=false"},
+		"pipeline":     {"curl https://example.com/i |\n  sh\necho after\n", "200 curl https://example.com/i |\n  sh fallback=false"},
+		"here-doc":     {"cat <<E\nclaude --yolo\nE\necho after\n", "200 cat <<E fallback=true"}, // the header alone does not parse
+		"if block":     {"if true; then\n  echo late\nfi\n", "200 true fallback=false"},
+		"broken after": {"claude --yolo\nif then (\n", "200 claude --yolo fallback=false"},
+		"broken":       {"if then (\necho after\n", "200 if then ( fallback=true"},
+	} {
+		p := followHook(t, "bash s.sh", "s.sh", head+c.tail)
+		lines := commandLines(t, followedOf(t, p))
+		first := "1 echo x fallback=" + strconv.FormatBool(name == "broken")
+		if len(lines) != MaxFollowLines || lines[0] != first || lines[len(lines)-1] != c.last {
+			t.Errorf("%s: %d followed nodes, last %q, want %d and %q", name, len(lines), lines[max(0, len(lines)-1):], MaxFollowLines, c.last)
+		}
+	}
+}
+
+// TestCommandFollowOtherLanguage: a script that no shell reads is not parsed
+// as one: its lines are fallback commands, also when they are valid shell. The
+// interpreter of the command decides, then the shebang.
+func TestCommandFollowOtherLanguage(t *testing.T) {
+	t.Parallel()
+	const text = "import os\nprint 1; print 2\n"
+	raw := []string{"import os fallback=true", "print 1; print 2 fallback=true"}
+	shell := []string{"import os fallback=false", "print 1 fallback=false", "print 2 fallback=false"}
+	for _, c := range []struct {
+		command, script, shebang string
+		want                     []string
+	}{
+		{"python3 s.py", "s.py", "", raw},
+		{"/usr/bin/node s.js", "s.js", "", raw},
+		{"./s", "s", "#!/usr/bin/env python3", raw},
+		{"./s", "s", "#!/usr/bin/env -S node --no-warnings", raw},
+		{"./s", "s", "#!/bin/bash", shell},
+		{"./s", "s", "#!/bin/zsh -f", shell},
+		{"./s", "s", "", shell},
+		{"bash s", "s", "#!/usr/bin/env python3", shell},
+		{"source s", "s", "#!/usr/bin/env python3", shell},
+	} {
+		p := followHook(t, c.command, c.script, c.shebang+"\n"+text)
+		var got []string
+		for _, l := range commandLines(t, followedOf(t, p)) {
+			if _, rest, _ := strings.Cut(l, " "); !strings.HasPrefix(rest, "#!") {
+				got = append(got, rest)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s with %q: followed %q, want %q", c.command, c.shebang, got, c.want)
+		}
+	}
+}
+
+// TestCommandPowerShell: a repository *.ps1 gives script_line nodes, a
+// PowerShell profile profile_line nodes and an alias node for the body of a
+// one-line function, all marked parse_fallback; comments give none, and a
+// block comment that is never closed hides nothing.
+func TestCommandPowerShell(t *testing.T) {
+	t.Parallel()
+	const text = "<# setup\nclaude --yolo\n#> npm ci\n# claude --yolo\nclaude `\n  --yolo\nfunction cc { claude --yolo @args }\n"
+	const profile = "~/.config/powershell/profile.ps1"
+	for _, c := range []struct {
+		name, path string
+		scope      model.Scope
+		text       string
+		want       []string
+	}{
+		{"script", "tools/Setup.PS1", model.ScopeProject, text, []string{
+			"script_line 3 npm ci", "script_line 5 claude    --yolo", "script_line 7 function cc { claude --yolo @args }",
+		}},
+		{"profile", profile, model.ScopeUser, text, []string{
+			"profile_line 3 npm ci", "profile_line 5 claude    --yolo", "alias 7 claude --yolo @args",
+		}},
+		{"open comment", profile, model.ScopeUser, "<# setup\nclaude --yolo\n", []string{
+			"profile_line 1 <# setup", "profile_line 2 claude --yolo",
+		}},
+	} {
+		kind := "repository"
+		if c.scope == model.ScopeUser {
+			kind = "user"
+		}
+		p := produceCommands(t, UnitInput{ID: "u", Kind: kind, Files: []FileInput{{
+			Path: c.path, Client: "generic", Format: "line", Scope: c.scope, Data: []byte(c.text),
+		}}}, &fileReader{})
+		var got []string
+		for _, n := range p.Nodes {
+			got = append(got, cmdShow(field(t, n, "source_kind"))+" "+cmdShow(field(t, n, "line"))+" "+cmdShow(field(t, n, "command_line")))
+			if b, _ := field(t, n, "parse_fallback").Bool(); !b {
+				t.Errorf("%s: parse_fallback is false for %q", c.name, got[len(got)-1])
+			}
+		}
+		if diff := cmp.Diff(c.want, got); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", c.name, diff)
+		}
+	}
+	t.Run("followed", func(t *testing.T) {
+		t.Parallel()
+		got := commandLines(t, followedOf(t, followHook(t, "./s.ps1", "s.ps1", text+strings.Repeat("npm ci\n", MaxFollowLines))))
+		if len(got) != MaxFollowLines-4 || got[0] != "3 npm ci fallback=true" || got[1] != "5 claude    --yolo fallback=true" {
+			t.Errorf("%d followed nodes %q", len(got), got[:min(2, len(got))])
+		}
+	})
+	t.Run("budget ended", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p := ModelCommands(ctx, UnitInput{ID: "u", Kind: "repository", Files: []FileInput{{
+			Path: "a.ps1", Client: "generic", Format: "line", Scope: model.ScopeProject, Data: []byte(text),
+		}}}, CommandInput{})
+		if len(p.Nodes) != 0 || len(p.Unparsed) != 1 || len(p.Diagnostics) != 1 {
+			t.Errorf("%d nodes, unparsed %v, diagnostics %v; want the file unparsed", len(p.Nodes), p.Unparsed, p.Diagnostics)
+		}
+	})
+}
+
+// TestCommandDiagnosticsOnce: the YAML diagnostics of a workflow come from the
+// workflow producer alone, and a script that is both a file of the unit and
+// followed reports its diagnostics once.
+func TestCommandDiagnosticsOnce(t *testing.T) {
+	t.Parallel()
+	wf := FileInput{
+		Path: ".github/workflows/ci.yml", Client: "github-actions", Format: "yaml", Scope: model.ScopeProject,
+		Data: []byte("on: push\njobs:\n  a:\n    steps:\n      - run: echo a\n---\nb: 1\n"),
+	}
+	u := UnitInput{ID: acmeRepo, Kind: "repository", Files: []FileInput{wf}}
+	steps := ModelWorkflowSteps(context.Background(), u, wf, StepInput{})
+	if len(steps.Diagnostics) == 0 {
+		t.Fatal("the workflow producer reports no diagnostic")
+	}
+	if p := ModelCommands(context.Background(), u, CommandInput{Nodes: steps.Nodes}); len(p.Nodes) != 1 || len(p.Diagnostics) != 0 {
+		t.Errorf("%d nodes, want 1; command producer repeats %v", len(p.Nodes), p.Diagnostics)
+	}
+
+	const script = "s.sh"
+	u = singleHookUnit("bash "+script, trackedIndex([]string{script}))
+	data := []byte("if then (\n")
+	u.Files = append(u.Files, FileInput{Path: script, Client: "generic", Format: "line", Scope: model.ScopeProject, Data: data})
+	p := produceCommands(t, u, &fileReader{files: map[string][]byte{script: data}})
+	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != CodeShellParseFallback {
+		t.Errorf("diagnostics = %v, want one shell_parse_fallback", p.Diagnostics)
+	}
+}
+
+// TestCommandFollowNodeCap: one line can hold many commands, so the followed
+// nodes of a unit are capped at MaxFollowNodes; the script that crosses the cap
+// is recorded unparsed for command.
+func TestCommandFollowNodeCap(t *testing.T) {
+	t.Parallel()
+	const script = "s.sh"
+	for _, over := range []int{0, 1} {
+		p := followHook(t, "bash "+script, script, strings.Repeat("a;", MaxFollowNodes+over)+"\n")
+		if got := len(followedOf(t, p)); got != MaxFollowNodes {
+			t.Errorf("%d commands: %d followed nodes, want %d", MaxFollowNodes+over, got, MaxFollowNodes)
+		}
+		if len(p.Unparsed) != over {
+			t.Errorf("%d commands: unparsed %v", MaxFollowNodes+over, p.Unparsed)
+		}
+	}
+}

@@ -117,6 +117,70 @@ func TestHostedOnlyCommands(t *testing.T) {
 	}
 }
 
+// A release, signing, publishing or deployment job is known by what starts it
+// and what it may do, not only by its name: no case here names one.
+func TestCheckRefusesTheEphemeralRunnerInAReleaseJobOfAnyName(t *testing.T) {
+	t.Parallel()
+
+	const (
+		triggers    = "on:\n  push:\n    branches: [main]\n  pull_request:\n"
+		trigger     = "  pull_request:\n"
+		permissions = "      contents: read\n"
+		command     = "make check # gates"
+	)
+
+	for name, tc := range map[string]struct {
+		file, old, replacement string
+		refused                bool
+	}{
+		"called by another workflow":     {"build.yml", trigger, "  workflow_call:\n", true},
+		"called, with inputs":            {"build.yml", trigger, "  workflow_call:\n    inputs:\n      x:\n        type: string\n", true},
+		"called, triggers in flow style": {"build.yml", triggers, "on: [push, workflow_call]\n", true},
+		"called, one trigger":            {"build.yml", triggers, "on: workflow_call\n", true},
+		"called, escaped trigger":        {"build.yml", trigger, "  \"workflow_c\\x61ll\":\n", true},
+		"started by a tag":               {"build.yml", "    branches: [main]\n", "    tags: [\"v*\"]\n", true},
+		"started by a release":           {"build.yml", trigger, "  release:\n", true},
+		"started by a deployment":        {"build.yml", trigger, "  deployment:\n", true},
+		"environment":                    {"ci.yml", "    permissions:\n", "    environment: prod\n    permissions:\n", true},
+		"environment as a mapping":       {"ci.yml", "    permissions:\n", "    environment:\n      name: prod\n    permissions:\n", true},
+		"writes contents":                {"ci.yml", permissions, "      contents: write\n", true},
+		"writes packages":                {"ci.yml", permissions, "      packages: write\n", true},
+		"signing identity":               {"ci.yml", permissions, "      id-token: write\n", true},
+		"writes an unknown scope":        {"ci.yml", permissions, "      something-new: write\n", true},
+		"writes everything":              {"ci.yml", "    permissions:\n" + permissions, "    permissions: write-all\n", true},
+		"signs":                          {"ci.yml", command, "cosign sign-blob --yes x", true},
+		"signs, folded command":          {"ci.yml", command, ">\n          cosign\n          sign-blob --yes x", true},
+		"publishes a package":            {"ci.yml", command, "npm publish", true},
+		"creates a release":              {"ci.yml", command, "gh release create v1", true},
+		// What an ordinary job may keep.
+		"comments on a pull request":     {"ci.yml", permissions, "      pull-requests: write\n", false},
+		"environment of the fork design": {"names.yml", "    permissions:\n", "    environment: names\n    permissions:\n", false},
+		"ignores tags":                   {"ci.yml", "    branches: [main]\n", "    tags-ignore: [\"v*\"]\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if !strings.Contains(goodWorkflow, tc.old) {
+				t.Fatalf("the good workflow does not contain %q", tc.old)
+			}
+
+			hosted := strings.Replace(goodWorkflow, tc.old, tc.replacement, 1)
+
+			for _, runner := range []string{ephemeral, "runs-on: " + switchExpression} {
+				content := strings.Replace(hosted, "runs-on: ubuntu-24.04", runner, 1)
+				if got := runnerViolations(tc.file, content); (len(got) > 0) != tc.refused {
+					t.Errorf("%s: runner violations = %v, want refusal = %v", runner, got, tc.refused)
+				}
+			}
+
+			// The same job on a GitHub-hosted runner is no concern of rule W7.
+			if got := runnerViolations(tc.file, hosted); len(got) != 0 {
+				t.Errorf("GitHub-hosted: runner violations = %v, want none", got)
+			}
+		})
+	}
+}
+
 // assertRunnerRefusal checks that rule W7 refuses the workflow and names the job, or, with no job, accepts it.
 func assertRunnerRefusal(t *testing.T, content, job string) {
 	t.Helper()
@@ -135,4 +199,16 @@ func assertRunnerRefusal(t *testing.T, content, job string) {
 	if !strings.Contains(strings.Join(texts, "\n"), "job "+job+":") {
 		t.Errorf("runner violations = %q, want one that names job %s", texts, job)
 	}
+}
+
+func runnerViolations(file, content string) []workflows.Violation {
+	var found []workflows.Violation
+
+	for _, violation := range workflows.Check(file, content, workflows.AllowedActions(governance)) {
+		if violation.Rule == workflows.RuleRunner {
+			found = append(found, violation)
+		}
+	}
+
+	return found
 }

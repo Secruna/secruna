@@ -369,7 +369,7 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSe
 	if err != nil {
 		return policy.Subject{}, policy.Sets{}, false, fmt.Errorf("replay: scopes: %w", err)
 	}
-	subject := explainClassify(&a, paths, scopes, table, extra)
+	subject := policy.ClassifyAction(&a, paths, scopes, table, extra)
 	selfprotect.MarkOperands(&subject, paths, scopes) // as the hook and guard explain do
 	subject.Now = ts
 	return subject, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: a.WorkspaceRoots}, placeholder, nil

@@ -38,7 +38,7 @@ const (
 const fishProfile = "config.fish"
 
 // profileNames are the base names of the POSIX-family shell profiles of
-// §2.2.6; PowerShell profiles are not modelled yet.
+// §2.2.6. Every *.ps1 of user scope is a PowerShell profile.
 var profileNames = []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", fishProfile} //nolint:gochecknoglobals // immutable data list
 
 // CommandInput is what the command producer reads besides the unit's files.
@@ -104,6 +104,8 @@ type commandProducer struct {
 	// followed are the scripts already followed or refused for the cap; a
 	// script is followed once per unit.
 	followed map[string]bool
+	// followedNodes counts the followed_script nodes against MaxFollowNodes.
+	followedNodes int
 }
 
 // ModelCommands builds one command node per executable string of the unit
@@ -134,6 +136,13 @@ func ModelCommands(ctx context.Context, u UnitInput, in CommandInput) Produced {
 			p.fromFile(f)
 		}
 	}
+	// A script that is a file of the unit and also followed is parsed twice.
+	seen := map[Diagnostic]bool{}
+	p.out.Diagnostics = slices.DeleteFunc(p.out.Diagnostics, func(d Diagnostic) bool {
+		dup := seen[d]
+		seen[d] = true
+		return dup
+	})
 	return p.out
 }
 
@@ -201,11 +210,11 @@ func (p *commandProducer) fromFile(f FileInput) {
 	case strings.HasPrefix(f.Path, ".github/workflows/") &&
 		(strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")):
 		p.workflow(f)
-	case f.Scope == model.ScopeUser && slices.Contains(profileNames, base):
+	case f.Scope == model.ScopeUser && (slices.Contains(profileNames, base) || isPS1(base)):
 		p.shellFile(f, cmdProfile, "")
 	case isRepoScope(f.Scope) && isScriptFile(base):
 		dir := ""
-		if !isShellScript(base) {
+		if !isShellScript(base) && !isPS1(base) {
 			dir = path.Dir(f.Path) // package.json and recipes run in their directory
 			if base == devcontainerFile {
 				dir = path.Dir(dir) // the workspace folder, which holds .devcontainer
@@ -224,10 +233,10 @@ func isShellScript(base string) bool {
 }
 
 // isScriptFile reports whether base names a file of §2.2.6 that the shell
-// parser reads (extractScripts).
+// parser reads (extractScripts), or a PowerShell script.
 func isScriptFile(base string) bool {
 	lower := strings.ToLower(base)
-	return isShellScript(base) || base == "package.json" || base == devcontainerFile || isComposeFile(lower) || lower == "makefile" || base == "GNUmakefile" ||
+	return isShellScript(base) || isPS1(base) || base == "package.json" || base == devcontainerFile || isComposeFile(lower) || lower == "makefile" || base == "GNUmakefile" ||
 		strings.HasSuffix(lower, ".mk") || lower == "justfile" || lower == ".justfile" ||
 		strings.HasSuffix(lower, ".just") || lower == "taskfile.yml" || lower == "taskfile.yaml" ||
 		lower == "dockerfile" || lower == "containerfile" || strings.HasPrefix(lower, "dockerfile.") ||
@@ -239,8 +248,8 @@ func (p *commandProducer) unparsed(file string) {
 }
 
 // timeouts keeps the parse_timeout diagnostics of a file whose other
-// diagnostics the settings producer reports: that producer ran under another
-// budget, so it does not know of a timeout here.
+// diagnostics the settings or workflow producer reports: that producer ran
+// under another budget, so it does not know of a timeout here.
 func (p *commandProducer) timeouts(diags []Diagnostic) {
 	for _, d := range diags {
 		if d.Code == CodeParseTimeout {
@@ -256,13 +265,56 @@ func (p *commandProducer) input(f FileInput) Input {
 // shellFile emits one node per command line of a script, recipe or profile
 // file; a profile's alias definitions are alias nodes of their bodies.
 func (p *commandProducer) shellFile(f FileInput, kind, dir string) {
-	doc, diags := Shell(p.ctx, p.input(f))
+	read := Shell
+	if isPS1(f.Path) {
+		read = powerShell
+	}
+	doc, diags := read(p.ctx, p.input(f))
 	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
 	if doc == nil {
 		p.unparsed(f.Path)
 		return
 	}
 	p.emitShell(commonNode(p.u, f, KindCommand), doc, kind, dir, model.NewNull(model.Loc{}))
+}
+
+// powerShell returns the lines of a PowerShell file as fallback commands:
+// they are read by the shell rules, so a line in PowerShell syntax of its own
+// has Unknown fields. Comment lines and a block comment that starts a line are
+// left out; a block comment that is never closed is not taken for one.
+func powerShell(ctx context.Context, in Input) (*ShellDoc, []Diagnostic) {
+	doc, diags := Lines(ctx, in)
+	if doc == nil {
+		return nil, diags
+	}
+	out := &ShellDoc{Fallback: true}
+	open := -1 // number of commands before the open block comment
+	for _, l := range doc.Lines {
+		text := l.Text
+		if open < 0 && strings.HasPrefix(strings.TrimSpace(text), "<#") {
+			open = len(out.Commands)
+		}
+		if open >= 0 {
+			if _, rest, closed := strings.Cut(text, "#>"); closed {
+				out.Commands, open, text = out.Commands[:open], -1, strings.TrimSpace(rest)
+			}
+		}
+		if text != "" && !strings.HasPrefix(strings.TrimSpace(text), "#") {
+			out.Commands = append(out.Commands, ShellCommand{Line: l.Number, Text: text, Fallback: true, Truncated: l.Truncated})
+		}
+	}
+	return out, diags
+}
+
+// powerShellFunction returns the body of a PowerShell function written on one
+// line, the form that gives a command fixed arguments in a profile.
+func powerShellFunction(text string) (string, bool) {
+	head, body, ok := strings.Cut(strings.TrimSpace(text), "{")
+	words := strings.Fields(head)
+	if !ok || len(words) != 2 || !strings.EqualFold(words[0], "function") || !strings.HasSuffix(body, "}") {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimSuffix(body, "}")), true
 }
 
 func (p *commandProducer) emitShell(common model.Node, doc *ShellDoc, kind, dir string, by model.Value) {
@@ -276,6 +328,12 @@ func (p *commandProducer) emitShell(common model.Node, doc *ShellDoc, kind, dir 
 			continue
 		}
 		bodies, only := aliasBodies(c.Text, path.Base(common.File) == fishProfile)
+		if isPS1(common.File) {
+			body, ok := powerShellFunction(c.Text)
+			if bodies, only = nil, ok; ok {
+				bodies = []string{body}
+			}
+		}
 		if !only {
 			p.emit(common, s, by)
 		}
@@ -433,10 +491,12 @@ func (p *commandProducer) notify(f FileInput) {
 
 // workflow emits the command lines of every jobs.<id>.steps[].run of a
 // workflow. A block scalar's text starts on the line after its indicator.
+// Diagnostics of the YAML other than a timeout come from the workflow
+// producer.
 func (p *commandProducer) workflow(f FileInput) {
 	in := p.input(f)
 	doc, diags := YAML(p.ctx, in)
-	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
+	p.timeouts(diags)
 	if doc == nil {
 		p.unparsed(f.Path)
 		return

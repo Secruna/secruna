@@ -1,4 +1,4 @@
-SEC-19: the recorded bypass WriteJSON is used: by another package under another import name and as a value, behind a
+SEC-19: code that ships uses WriteJSON, which is for tests only: another package under another import name and as a value, behind a
 dot import, by the SARIF renderer and inside its own package. A test may call it, and so may a method of that name be
 called on something else.
 -- internal/cli/output.go --

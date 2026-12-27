@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -534,39 +533,29 @@ func TestExplainNoteWithoutReport(t *testing.T) {
 	}
 }
 
-// TestExplainClassifyIsTheHooks guards against drift between explainClassify and the hook's
-// classifyAction: both function bodies and signatures must print the same, comments aside.
+// TestExplainClassifyIsTheHooks: the hook, guard explain and guard replay classify a shell
+// action with policy.ClassifyAction and none of them calls the classifier itself, so the three
+// cannot drift.
 func TestExplainClassifyIsTheHooks(t *testing.T) {
-	hook := funcSource(t, filepath.Join("..", "guard", "hook", "pipeline.go"), "classifyAction")
-	mine := funcSource(t, "guard_explain.go", "explainClassify")
-	if diff := cmp.Diff(hook, mine); diff != "" {
-		t.Errorf("explainClassify differs from the hook's classifyAction (-hook +explain):\n%s", diff)
-	}
-}
-
-// funcSource is the printed signature and body of the function name in the Go file path.
-func funcSource(t *testing.T, path, name string) string {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
-			var b bytes.Buffer
-			if err := format.Node(&b, fset, fn.Type); err != nil {
-				t.Fatal(err)
+	for _, path := range []string{filepath.Join("..", "guard", "hook", "pipeline.go"), "guard_explain.go", "guard_replay.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses := map[string]int{}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok {
+					uses[x.Name+"."+sel.Sel.Name]++
+				}
 			}
-			b.WriteString("\n")
-			if err := format.Node(&b, fset, fn.Body); err != nil {
-				t.Fatal(err)
-			}
-			return b.String()
+			return true
+		})
+		if uses["policy.ClassifyAction"] == 0 || uses["classify.Classify"] != 0 || uses["classify.Unwrap"] != 0 {
+			t.Errorf("%s uses policy.ClassifyAction %d times, classify.Classify %d times and classify.Unwrap %d times; want the first only",
+				path, uses["policy.ClassifyAction"], uses["classify.Classify"], uses["classify.Unwrap"])
 		}
 	}
-	t.Fatalf("%s has no function %s", path, name)
-	return ""
 }
 
 // TestExplainFailsClosed: without a policy, or with one that does not parse, no decision is
@@ -936,6 +925,80 @@ func TestExplainHostileFlagValues(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Decision.RuleID == "" {
 				t.Errorf("%s, %s: exit 0 without a decision and its rule: %v", name, args[len(args)-2], err)
 			}
+		}
+	}
+}
+
+// TestExplainPathOperand: an absolute path that the classifier found among the operands of a
+// command is shown as it is in the text trace, as the path members of the JSON form are, also
+// when it is a run of 32 or more characters without a dot. A high-entropy operand that is no
+// such path, and a token inside one, are still redacted.
+func TestExplainPathOperand(t *testing.T) {
+	const token = "u8Xq3Lr9Vb2Nw7Tk5Hj1" + "Pz6Mf4Gd0Sa8Ye3Rc" // synthetic high-entropy value, split so it is not read as a credential
+	f := newExplainFixture(t, baselineTemplate(t))
+	path := filepath.ToSlash(f.repo) + "/Projects/GitHub/acme-payments-api/README"
+	if secrets.Default().Redact(path, secrets.FormDisplay) == path {
+		t.Fatalf("precondition: the built-in set keeps the path %q", path)
+	}
+	code, stdout, stderr := explain(t, f, "--shell", "cat "+path+" "+token)
+	if code != ExitOK || !strings.Contains(stdout, "args ["+path+", ") || strings.Contains(stdout, token) {
+		t.Errorf("exit %d, stderr %q; want the path shown and the token redacted:\n%s", code, stderr, stdout)
+	}
+	inPath := "gh" + "p_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUvWxYz1aBc4d" // synthetic, split so it is not read as a credential
+	code, stdout, stderr = explain(t, f, "--shell", "cat "+filepath.ToSlash(f.repo)+"/"+inPath)
+	if code != ExitOK || strings.Contains(stdout, inPath) || !strings.Contains(stdout, "[REDACTED:") {
+		t.Errorf("exit %d, stderr %q; want the token in the path redacted:\n%s", code, stderr, stdout)
+	}
+}
+
+// TestExplainPowerShell: PowerShell invocations and cmdlets are of class unknown, for every
+// client and in both session modes, and the baseline never decides auto for them.
+func TestExplainPowerShell(t *testing.T) {
+	f := newExplainFixture(t, baselineTemplate(t))
+	for _, line := range []string{
+		`pwsh -Command "git push origin main"`,
+		`powershell -EncodedCommand ZwBpAHQA`,
+		`powershell.exe -Command "Get-Content a.txt | Remove-Item"`,
+		`pwsh -File build.ps1`,
+		`Remove-Item -Recurse out`,
+	} {
+		for _, client := range []string{"claude-code", "cursor", "codex"} {
+			for _, mode := range []string{"interactive", "unattended"} {
+				code, stdout, stderr := explain(t, f, "--shell", line, "--client", client, "--mode", mode, "--format", "json")
+				var doc struct {
+					Action   schema.Action
+					Decision schema.Decision
+				}
+				if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil || doc.Action.Shell == nil {
+					t.Fatalf("%s, %s, %s: exit %d, stderr %q", line, client, mode, code, stderr)
+				}
+				if d := doc.Decision; doc.Action.Shell.Class != "unknown" || d.Decision == "auto" || d.RuleID == "" {
+					t.Errorf("%s, %s, %s: class %s, %s by %q; want class unknown and no auto", line, client, mode, doc.Action.Shell.Class, d.Decision, d.RuleID)
+				}
+			}
+		}
+	}
+}
+
+// TestExplainCursorServerIdentity: Cursor sends the launch command or URL of an MCP server with
+// a real call, which explain does not have. Where the policy pins the identity of the server, the
+// Cursor note says that the pin was not checked. The other clients send neither, so the hook has
+// no identity there and decides as explain does; a server without a pin needs no note.
+func TestExplainCursorServerIdentity(t *testing.T) {
+	f := newExplainFixture(t, []byte("version: 1\nname: acme-test\nmode: enforce\nmcp:\n  unlisted: blocked\n  servers:\n"+
+		"    pinned: { identity: \"sl1:de4cghcb09mbxbdtw94n8dgr1g\", default: auto }\n    named: { default: auto }\n"))
+	for _, tc := range []struct {
+		client, server string
+		note           bool
+	}{
+		{"cursor", "pinned", true},
+		{"cursor", "named", false},
+		{"claude-code", "pinned", false},
+		{"codex", "pinned", false},
+	} {
+		code, stdout, stderr := explain(t, f, "--mcp", tc.server+".list_items", "--client", tc.client)
+		if code != ExitOK || strings.Contains(perClient(stdout), "server identity not checked") != tc.note {
+			t.Errorf("%s, %s: exit %d, stderr %q; want the note: %v\n%s", tc.client, tc.server, code, stderr, tc.note, stdout)
 		}
 	}
 }
