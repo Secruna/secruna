@@ -11,6 +11,11 @@ for (const name of ['PATH', 'FAILON', 'FORMAT', 'BASELINE', 'VERSION', 'ARGS', '
   delete process.env[`INPUT_${name}`];
 }
 const task = require('azure-pipelines-task-lib/task');
+// Pipeline variables become environment variables, so the child process gets only what it needs: the search path,
+// home and temporary directories, the build facts scan.sh reads, and the proxy and CA settings of curl and git.
+const passed = ['PATH', 'HOME', 'TMPDIR', 'BUILD_REASON', 'BUILD_SOURCEVERSION',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'GIT_SSL_CAINFO'];
 const fail = () => { throw new Error('invalid task input or execution'); };
 try {
   if (!['linux', 'darwin'].includes(process.platform)) fail();
@@ -48,12 +53,11 @@ try {
   const staging = process.env.BUILD_ARTIFACTSTAGINGDIRECTORY;
   if (advanced === 'true' && (!staging || !path.isAbsolute(staging))) fail();
   const out = fs.mkdtempSync(path.join(temp, 'secruna-'));
-  const env = { ...process.env, SECRUNA_TASK: __dirname, SECRUNA_OUT: out,
+  const env = { ...Object.fromEntries(passed.filter(name => name in process.env).map(name => [name, process.env[name]])),
+    SECRUNA_TASK: __dirname, SECRUNA_OUT: out,
     SECRUNA_PATH: inputs.PATH || '.', SECRUNA_FAIL_ON: failOn, SECRUNA_BASELINE: baseline,
     SECRUNA_ARGS: args.join(' '), SECRUNA_JSON: String(formats.includes('json')),
     SECRUNA_SARIF: String(advanced === 'true' || formats.includes('sarif')) };
-  delete env.SECRUNA_CI_INSTALL_TEST;
-  delete env.SECRUNA_DOWNLOAD_BASE;
   // Only a constant script filename is passed to sh; inputs travel through the environment.
   const result = spawnSync('/bin/sh', [path.join(__dirname, 'scan.sh')], {
     cwd: repo, env, encoding: 'utf8', timeout: 600000, maxBuffer: 1048576,

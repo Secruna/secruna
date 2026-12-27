@@ -17,6 +17,12 @@ segment or a leading `-` is refused); `version` selects the bundled release only
 are refused. There is no shell quoting syntax. JUnit and Markdown are always
 requested.
 
+The installer, Git and the scanner receive only the listed environment variables of
+the job: `PATH`, `HOME`, `TMPDIR`, `BUILD_REASON`, `BUILD_SOURCEVERSION`, the
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` settings in either case,
+`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `GIT_SSL_CAINFO`. Other
+pipeline variables, including `GIT_*` settings, have no effect on them.
+
 For PR builds, use a checkout containing the merge commit and its first parent
 (for example `fetchDepth: 2`). The base helper extracts configuration from that
 parent. A pull-request build whose source version is not a merge commit is refused.

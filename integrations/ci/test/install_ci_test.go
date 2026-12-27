@@ -29,7 +29,6 @@ func TestInstallTestSwitchStaysInTests(t *testing.T) {
 	const name = "SECRUNA_CI_INSTALL_TEST"
 	allowed := map[string]string{
 		"integrations/ci/install-ci.sh.tmpl": `if [ "${` + name + `:-}" = 1 ] && [ -n "${SECRUNA_DOWNLOAD_BASE:-}" ]; then`,
-		"integrations/azure-devops/index.js": "delete env." + name + ";",
 	}
 	root := filepath.Join("..", "..", "..")
 	seen := map[string]bool{}
@@ -72,5 +71,13 @@ func TestInstallTestSwitchStaysInTests(t *testing.T) {
 		if !seen[rel] {
 			t.Errorf("%s no longer names the test switch", rel)
 		}
+	}
+	// The Azure handler passes on listed variables only, so a job variable cannot set the switch.
+	handler, err := os.ReadFile(filepath.Join(root, "integrations", "azure-devops", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(handler), "...process.env") || !strings.Contains(string(handler), "passed.filter(") {
+		t.Error("integrations/azure-devops/index.js copies the job environment instead of the listed variables")
 	}
 }
