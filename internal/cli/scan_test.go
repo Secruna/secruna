@@ -56,8 +56,8 @@ const (
 	// wantSeverity is the severity the design gives this fixture while its
 	// git state is unknown (git_tracked null): SCN-501 gives critical only
 	// when git_tracked is true (case "tracked", scan-engine §2.7, §4.6).
-	// This fixture has no git index, so the severity is high; critical is
-	// covered by the cases with a synthesised index.
+	// The tree has no git index, so the severity is high; critical is covered
+	// by TestScanSkeletonTracked and the cases with a synthesised index.
 	wantSeverity = "high"
 )
 
@@ -564,6 +564,51 @@ func TestScanSkeletonEndToEnd(t *testing.T) {
 
 	if after := treeHash(t, repo); after != before {
 		t.Fatalf("scanned tree changed: hash %s before, %s after", before, after)
+	}
+}
+
+// TestScanSkeletonTracked scans the skeleton with the index of its
+// tree.git-index.yaml: the committed secret is critical (scan-engine §4.6).
+func TestScanSkeletonTracked(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(fixtureDir), "tree.git-index.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := gitindex.ParseSpec(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := gitindex.Synthesize(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(t.TempDir(), "repo")
+	materialise(t, repo)
+	if err := openRoot(t, repo).WriteFile(".git/index", files.Index, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	before := treeHash(t, repo)
+	got := runBinary(t, buildBinary(t), filepath.Dir(repo), "scan", repo, "--output", "json", "--fail-on", "critical")
+	wantCode(t, got, 1)
+
+	r := decode(t, got.stdout)
+	if len(r.Findings) != 1 {
+		t.Fatalf("findings = %d, want exactly 1", len(r.Findings))
+	}
+
+	f := r.Findings[0]
+	want := []string{wantRule, "critical", "true", wantPath, wantKey, wantUnit}
+	if diff := cmp.Diff(want, []string{f.RuleID, f.Severity, string(f.GitTracked), f.Location.Path, f.Location.Key, f.Unit}); diff != "" {
+		t.Errorf("finding (-want +got):\n%s", diff)
+	}
+
+	checkNoToken(t, got.stdout, got.stderr)
+	if after := treeHash(t, repo); after != before {
+		t.Fatal("scanned tree changed")
 	}
 }
 

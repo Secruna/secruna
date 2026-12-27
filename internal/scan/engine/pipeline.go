@@ -136,6 +136,10 @@ type Options struct {
 	// Paths are the PATH arguments; empty means the current directory
 	// (FR-1.1).
 	Paths []string
+	// UnitID replaces the resolved id of the one PATH, for a work tree whose
+	// id another work tree of the run has (scan-engine §2.6 item 3); the
+	// result then carries duplicate_unit_id. "" keeps the resolved id.
+	UnitID string
 	// Home is the home directory that pkg/mcpid replaces by a token; "" when
 	// unknown.
 	Home string
@@ -303,6 +307,16 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 		}
 
 		units = append(units, u)
+	}
+
+	if opts.UnitID != "" {
+		if len(units) != 1 {
+			return Result{}, fmt.Errorf("%w: a unit id requires one PATH", ErrUsage)
+		}
+		if units[0].ID != opts.UnitID {
+			units[0].ID = opts.UnitID
+			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(parse.NewDiagnostic(parse.CodeDuplicateUnitID, parse.Location{Unit: opts.UnitID}, "another work tree of the run has the same unit id")))
+		}
 	}
 
 	roots := slices.Clone(pathArgs)

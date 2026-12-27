@@ -567,7 +567,7 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			return sc, code
 		}
 
-		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, Home: home, Rules: sel.Run, ExcludePaths: walk.ExcludePaths, MaxFileBytes: walk.MaxFileBytes, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, UnitID: u.ID, Home: home, Rules: sel.Run, ExcludePaths: walk.ExcludePaths, MaxFileBytes: walk.MaxFileBytes, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
 		if errors.Is(err, engine.ErrExcludePaths) {
 			_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds more than %d entries, a glob longer than %d bytes or a malformed glob\n", discover.MaxExcludePaths, discover.MaxGlobBytes)
 			return sc, ExitUsage
@@ -610,7 +610,8 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 // FR-1.2); each one found is a unit of its own and is named on stderr. It
 // returns the units, the PATH to scan for each, the incomplete reason of a
 // search that could not read everything ("" when complete), and the exit
-// code. A PATH that names no work tree, or one already named, exits 2.
+// code. A PATH that names no work tree, or one already named, exits 2. Two
+// clones of one remote are two units (numberClones).
 func resolveUnits(ctx context.Context, sf *scanFlags, paths []string, stderr io.Writer) ([]discover.Unit, []string, string, int) {
 	var (
 		units     []discover.Unit
@@ -619,7 +620,7 @@ func resolveUnits(ctx context.Context, sf *scanFlags, paths []string, stderr io.
 	)
 
 	dup := func(u discover.Unit) bool {
-		return slices.ContainsFunc(units, func(o discover.Unit) bool { return o.ID == u.ID || o.Root == u.Root })
+		return slices.ContainsFunc(units, func(o discover.Unit) bool { return o.Root == u.Root })
 	}
 
 	for _, p := range paths {
@@ -671,7 +672,29 @@ func resolveUnits(ctx context.Context, sf *scanFlags, paths []string, stderr io.
 		}
 	}
 
+	numberClones(sf, units, stderr)
+
 	return units, scanPaths, reason, ExitOK
+}
+
+// numberClones gives the second and later work trees of one unit id the
+// suffixes #2, #3 in the order of their root paths, whatever the order of the
+// PATHs, and names each on stderr (scan-engine §2.6 item 3).
+func numberClones(sf *scanFlags, units []discover.Unit, stderr io.Writer) {
+	byRoot := make([]*discover.Unit, len(units))
+	for i := range units {
+		byRoot[i] = &units[i]
+	}
+	slices.SortFunc(byRoot, func(a, b *discover.Unit) int { return cmp.Compare(a.Root, b.Root) })
+
+	seen := map[string]int{}
+	for _, u := range byRoot {
+		id := u.ID
+		if seen[id]++; seen[id] > 1 {
+			u.ID = fmt.Sprintf("%s#%d", id, seen[id])
+			warn(sf, stderr, oneLine(filepath.Base(u.Root))+" has the unit id of another work tree of this run and is reported as "+oneLine(u.ID))
+		}
+	}
 }
 
 // noWorkTree is the message for a directory with no git work tree in or
