@@ -27,6 +27,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna sync` declares unsent events that left the device in several steps (dropped from the offline queue by more than one run, or deleted by log retention and then dropped) as one gap; before, Control recorded a break in the event log of the device. A sync interrupted while it drops old events no longer records the same gap twice, and `state/sync.json` no longer grows while Control refuses the events.
 - `secruna sync` no longer fails at every run while Control still offers a bundle version that the device has already rejected for evaluation failures. The rejection stays visible in the device state.
 - The policy template `unattended` (catalogue version 2): the rule that keeps work-losing commands inside the scratch folder now also matches paths on a Windows drive. Before, it matched no such path, and only the classification and the defaults decided. A policy file you already have is not changed: set its scope `anywhere` to `["**"]`.
+- `secruna evidence verify --anchor` without `--keyset` or `--fetch-keyset` says on the anchor line that the signature of the anchor was checked with the embedded key set only; before, only the signature line and a warning said so. The JSON output does not change.
 
 ## [0.1.8] - 2026-12-26
 

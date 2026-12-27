@@ -117,8 +117,8 @@ func cases(command string) ([]invocation, error) {
 		// requires exactly one CONNECT, to the host PRIVACY.md lists for it.
 		return []invocation{
 			{args: []string{"evidence", "verify"}, code: 2},
-			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
-			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no manifest.dsse.json that is a readable regular file"},
+			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no manifest.dsse.json that is a readable regular file"},
 			{args: []string{"evidence", "verify", "pack", "--keyset", "keyset.json", "--anchor", "pack/anchor.json"}, code: 0, await: "anchor matches"},
 			{args: []string{"evidence", "verify", "pack"}, code: 1, await: "self-consistent; signer not verified"},
 			{args: []string{"evidence", "verify", "pack", "--trust-embedded-keys"}, code: 0, await: "embedded key set trusted with --trust-embedded-keys"},
