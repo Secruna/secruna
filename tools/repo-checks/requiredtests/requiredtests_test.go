@@ -79,6 +79,65 @@ func TestParseManifestRefusesWhatItDoesNotUnderstand(t *testing.T) {
 	}
 }
 
+// Every damaged form of a valid manifest (cut at each byte, one byte replaced, one line dropped, doubled or moved
+// down) is refused or read in full: an accepted manifest has one entry per package line, each with a test and
+// requirements, so damage never drops a listed test in silence.
+func TestParseManifestNeverDropsAnEntryInSilence(t *testing.T) {
+	t.Parallel()
+
+	damaged := []string{manifest}
+	for i := range len(manifest) {
+		damaged = append(damaged, manifest[:i])
+		for _, b := range []string{"", " ", "\n", "\r", "\t", "#", ":", "-", "[", "]", ",", "\x00", "\xff"} {
+			damaged = append(damaged, manifest[:i]+b+manifest[i+1:])
+		}
+	}
+
+	lines := strings.SplitAfter(manifest, "\n")
+	for i := range lines {
+		damaged = append(damaged,
+			strings.Join(slices.Concat(lines[:i], lines[i+1:]), ""),
+			strings.Join(slices.Concat(lines[:i+1], lines[i:]), ""))
+		if i+1 < len(lines) {
+			damaged = append(damaged, strings.Join(slices.Concat(lines[:i], lines[i+1:i+2], lines[i:i+1], lines[i+2:]), ""))
+		}
+	}
+
+	accepted := 0
+	for _, content := range damaged {
+		entries, err := requiredtests.ParseManifest(content)
+		if err != nil {
+			if len(entries) != 0 {
+				t.Errorf("ParseManifest(%q) = %d entries with the error %v", content, len(entries), err)
+			}
+
+			continue
+		}
+
+		accepted++
+		listed := 0
+		for _, line := range strings.Split(content, "\n") {
+			if !strings.HasPrefix(line, "#") && strings.Contains(line, "package:") {
+				listed++
+			}
+		}
+
+		if len(entries) == 0 || len(entries) != listed {
+			t.Errorf("ParseManifest(%q) = %d entries, want the %d listed", content, len(entries), listed)
+		}
+
+		for _, entry := range entries {
+			if entry.Package == "" || entry.Test == "" || len(entry.Requirements) == 0 {
+				t.Errorf("ParseManifest(%q) accepted the incomplete entry %+v", content, entry)
+			}
+		}
+	}
+
+	if accepted == 0 {
+		t.Error("no form was accepted: the test compared nothing")
+	}
+}
+
 // The three ways a listed test disappears from a passing run: deleted, skipped, renamed; and a failed one.
 func TestCheckDetectsDeletedSkippedRenamedAndFailedTests(t *testing.T) {
 	t.Parallel()

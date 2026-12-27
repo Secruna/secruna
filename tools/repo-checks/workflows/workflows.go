@@ -90,7 +90,7 @@ var (
 	runKey         = regexp.MustCompile(`^\s*(-\s+)?run:\s*(.*)$`)
 	jobUses        = regexp.MustCompile(`^    uses:`)
 	stepOverride   = regexp.MustCompile(`^\s*(-\s+)?(shell|working-directory)\s*:`)
-	envPoison      = regexp.MustCompile(`\b(GITHUB_ENV|GITHUB_PATH|BASH_ENV|LD_PRELOAD|LD_LIBRARY_PATH|PATH)\b`)
+	envPoison      = regexp.MustCompile(`\b(GITHUB_ENV|GITHUB_PATH|BASH_ENV|LD_PRELOAD|LD_LIBRARY_PATH|PATH|MAKEFILES|MAKEFLAGS|GNUMAKEFLAGS|GOFLAGS)\b`)
 	secretEnv      = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*):\s*\$\{\{\s*secrets\b`)
 	matrixRunner   = regexp.MustCompile(`^\$\{\{\s*matrix\.[A-Za-z0-9_-]+\s*\}\}$`)
 	jobKey         = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*$`)
@@ -405,8 +405,10 @@ func readsSecret(line string) bool {
 // workflow: nothing of the change is executed.
 // Every command of every run: step must be on the allow-list
 // (allowedCommand); no reusable workflow, shell or working-directory; no
-// change of the environment of later steps; no step reads the variable that
-// holds a secret, so it can neither print nor send it.
+// change of the environment of later steps; a script writes only below the
+// runner's temporary directory, so no later command executes what it wrote; no
+// step reads the variable that holds a secret, so it can neither print nor
+// send it.
 func checkPrivileged(lines []string, runs []script, report func(line int, rule, text string)) {
 	var secretVars []string
 
@@ -419,7 +421,11 @@ func checkPrivileged(lines []string, runs []script, report func(line int, rule, 
 		case stepOverride.MatchString(line):
 			report(index+1, RuleTrigger, "a pull_request_target workflow sets no shell and no working-directory")
 		case envPoison.MatchString(line):
-			report(index+1, RuleTrigger, "a pull_request_target workflow does not touch GITHUB_ENV, GITHUB_PATH, BASH_ENV, PATH or the loader variables")
+			report(index+1, RuleTrigger, "a pull_request_target workflow does not touch GITHUB_ENV, GITHUB_PATH, BASH_ENV, PATH or the variables of the loader, make and go")
+		}
+
+		if directoryEnv.MatchString(line) {
+			report(index+1, RuleTrigger, "a pull_request_target workflow does not set RUNNER_TEMP, GITHUB_WORKSPACE or TREE in env:")
 		}
 
 		if match := secretEnv.FindStringSubmatch(line); match != nil {
@@ -436,6 +442,10 @@ func checkPrivileged(lines []string, runs []script, report func(line int, rule, 
 			if strings.Contains(run.text, "$"+name) || strings.Contains(run.text, "${"+name) {
 				report(run.line, RuleTrigger, "a run: step never reads the variable that holds a secret; only the check built from the base reads it")
 			}
+		}
+
+		if redirectsOutside(run.text) {
+			report(run.line, RuleTrigger, "a run: step writes only to a quoted path below $RUNNER_TEMP, or $TREE set to a directory in it: a later command could execute the change (sdl.md §2.3)")
 		}
 
 		for _, command := range commands(run.text) {
@@ -458,16 +468,70 @@ var (
 		`^(echo|printf|exit|continue|break|read|mkdir|dirname|wc|cat|base64|jq|true|false)(\s|$)`,
 		`^(\[|case)\s`,
 		`^gh api(\s|$)`,
-		`^sed -n [0-9]+p\s`,
-		`^git -C "\$TREE" (init|add|ls-files)(\s|$)`,
+		`^sed -n [0-9]+p "\$RUNNER_TEMP/[^"]*"$`,
+		`^git -C "\$TREE" (init|add|ls-files|hash-object)(\s|$)`,
 		`^make [a-z][a-z0-9-]*$`,
 		`^go build -trimpath -o \.cache/bin/[a-z-]+ \./tools/[a-z-]+$`,
 		`^("\$GITHUB_WORKSPACE/)?\.cache/bin/[a-z-]+"?(\s|$)`,
 	}, "|"))
 	shellKeyword = regexp.MustCompile(`^(if|then|else|elif|do|while|until|!|fi|done|esac)(\s+|$)`)
 	assignment   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|[^\s"'])*(\s+|$)`)
+	redirected   = regexp.MustCompile(`^("[^"]*"|'[^']*'|[^\s"'])*`)
 	redirection  = regexp.MustCompile(`^[0-9]*(>>|>|<)\s*("[^"]*"|'[^']*'|[^\s"'])+(\s+|$)`)
 )
+
+var (
+	directoryEnv  = regexp.MustCompile(`(^\s*|[{,]\s*)(RUNNER_TEMP|GITHUB_WORKSPACE|TREE)\s*:`)
+	directorySet  = regexp.MustCompile(`\b(RUNNER_TEMP|GITHUB_WORKSPACE|TREE)\+?=`)
+	directoryTree = regexp.MustCompile(`(^|\s)TREE="\$RUNNER_TEMP/[a-z]+"(\s|$)`)
+	writeTarget   = regexp.MustCompile(`^("\$(RUNNER_TEMP|TREE)/[^"]*"|/dev/null|&[0-9-])$`)
+)
+
+// redirectsOutside reports whether a script redirects output to anything but
+// /dev/null, a descriptor or a quoted path below the temporary directory, or
+// points one of the directory variables somewhere else. A target it cannot
+// read counts as outside.
+func redirectsOutside(text string) bool {
+	if len(directorySet.FindAllString(text, -1)) != len(directoryTree.FindAllString(text, -1)) {
+		return true
+	}
+
+	for _, part := range split(text) {
+		for _, target := range writeTargets(part.text) {
+			if !writeTarget.MatchString(target) || strings.Contains(target, "..") {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// writeTargets returns the word after every unquoted > or >> of a segment.
+func writeTargets(text string) []string {
+	var (
+		targets []string
+		quote   byte
+	)
+
+	for i := 0; i < len(text); i++ {
+		switch ch := text[i]; {
+		case ch == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			}
+		case ch == '"' || ch == '\'':
+			quote = ch
+		case ch == '>':
+			rest := strings.TrimLeft(strings.TrimPrefix(text[i+1:], ">"), " \t")
+			targets = append(targets, redirected.FindString(rest))
+		}
+	}
+
+	return targets
+}
 
 type script struct {
 	line int

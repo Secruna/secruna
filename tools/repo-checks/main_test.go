@@ -408,8 +408,9 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 
 // The fetch step of the fork job, executed with a gh double that serves the
 // API answers after their --jq filter: it fails closed with exit code 2 when
-// a count is absent or not a number, when the file list is incomplete and when
-// a path is refused (control characters included), and otherwise adds every
+// a count is absent or not a number, when the file list is incomplete, when
+// a path is refused (control characters included) and when the content served
+// for a file is not the blob the list names, and otherwise adds every
 // file to the index, those a .gitignore of the change hides as well. Git runs
 // without system and global configuration in every step of the job.
 func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
@@ -420,10 +421,16 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		t.Errorf("the pull-request job does not isolate git from the system and global configuration for every step: env = %v", env)
 	}
 
+	// The git object names of the two contents that the gh double serves.
+	const (
+		ignoreBlob = "72e8ffc0db8aad71a934dd11e5968bd5109e54b4"
+		hiddenBlob = "b898d92a27694872e90cb1b0492153822657758d"
+	)
+
 	encode := func(path string) string { return base64.StdEncoding.EncodeToString([]byte(path)) }
 	files := strings.Join([]string{
-		"added\tb1\t" + encode(".gitignore"),
-		"modified\tb2\t" + encode("docs/hidden.md"),
+		"added\t" + ignoreBlob + "\t" + encode(".gitignore"),
+		"modified\t" + hiddenBlob + "\t" + encode("docs/hidden.md"),
 		"removed\tb3\t" + encode("gone.md"),
 	}, "\n") + "\n"
 
@@ -442,6 +449,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
 		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
+		"content of no blob":    {"1\n1\ntitle\n", "added\tother\t" + encode("docs/x.md") + "\n", 2},
+		"blob not served":       {"1\n1\ntitle\n", "added\tabsent\t" + encode("docs/x.md") + "\n", 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -449,8 +458,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			dir := t.TempDir()
 			for rel, content := range map[string]string{
 				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
-				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n",
-				"bin/gh": namesGhDouble, "tmp/.keep": "",
+				"api/blob-" + ignoreBlob: "*\n", "api/blob-" + hiddenBlob: "a hidden line\n",
+				"api/blob-other": `{"encoding":"base64","content":"YSBoaWRkZW4gbGluZQo="}`,
+				"bin/gh":         namesGhDouble, "tmp/.keep": "",
 			} {
 				writeTestFile(t, filepath.Join(dir, rel), content)
 			}

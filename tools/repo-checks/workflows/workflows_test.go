@@ -245,10 +245,23 @@ func TestCheckRefusesAPrivilegedTriggerThatReachesTheHead(t *testing.T) {
 		"prints the secret":          {"names.yml", run, `        run: echo "$SECRUNA_DENYLIST"`, []string{workflows.RuleTrigger}},
 		"traces the shell":           {"names.yml", run, "        run: set -x", []string{workflows.RuleTrigger}},
 		"backticks":                  {"names.yml", run, "        run: echo `id`", []string{workflows.RuleTrigger}},
-		"ignore beside the trigger":  {"names.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers,excessive-permissions]", []string{workflows.RuleWeakened}},
-		"ignore in another workflow": {"ci.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleTrigger, workflows.RuleWeakened}},
-		"ignore off the trigger":     {"names.yml", "    environment: names", "    environment: names # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleWeakened}},
-		"trigger behind an alias":    {"ci.yml", "name: names\non:\n  push:\n    branches: [main]\n  pull_request_target:\n", "name: &t pull_request_target\non: [push, *t]\n", []string{workflows.RuleAnchor, workflows.RuleAnchor}},
+		// Data of the change written over what a later command executes, and the
+		// variables that make a listed command execute it.
+		"overwrites the Makefile":     {"names.yml", run, "        run: |\n          gh api repos/x/y/contents/z >Makefile\n          make repo-checks", []string{workflows.RuleTrigger}},
+		"overwrites the check":        {"names.yml", run, `        run: gh api repos/x/y/contents/z >"$GITHUB_WORKSPACE/.cache/bin/repo-checks"`, []string{workflows.RuleTrigger}},
+		"appends to a script":         {"names.yml", run, "        run: cat \"$RUNNER_TEMP/change/x\" >>tools/go", []string{workflows.RuleTrigger}},
+		"writes with a clobber":       {"names.yml", run, "        run: echo x >|Makefile", []string{workflows.RuleTrigger}},
+		"writes out of the directory": {"names.yml", run, `        run: echo x >"$RUNNER_TEMP/../y/Makefile"`, []string{workflows.RuleTrigger}},
+		"writes inside $( )":          {"names.yml", run, "        run: X=$(echo x >Makefile)", []string{workflows.RuleTrigger}},
+		"moves the directory":         {"names.yml", run, `        run: TREE="$GITHUB_WORKSPACE"; echo x >"$TREE/Makefile"`, []string{workflows.RuleTrigger}},
+		"moves it in env":             {"names.yml", "GH_TOKEN:", "TREE: /home\n          GH_TOKEN:", []string{workflows.RuleTrigger}},
+		"makefile from a variable":    {"names.yml", run, `        run: MAKEFILES="$RUNNER_TEMP/change/x.mk" make repo-checks`, []string{workflows.RuleTrigger}},
+		"go flags in env":             {"names.yml", "GH_TOKEN:", "GOFLAGS: -toolexec=x\n          GH_TOKEN:", []string{workflows.RuleTrigger}},
+		"sed script of the change":    {"names.yml", run, `        run: sed -n 1p -f "$RUNNER_TEMP/change/x"`, []string{workflows.RuleTrigger}},
+		"ignore beside the trigger":   {"names.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers,excessive-permissions]", []string{workflows.RuleWeakened}},
+		"ignore in another workflow":  {"ci.yml", "  pull_request_target:", "  pull_request_target: # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleTrigger, workflows.RuleWeakened}},
+		"ignore off the trigger":      {"names.yml", "    environment: names", "    environment: names # zizmor: ignore[dangerous-triggers]", []string{workflows.RuleWeakened}},
+		"trigger behind an alias":     {"ci.yml", "name: names\non:\n  push:\n    branches: [main]\n  pull_request_target:\n", "name: &t pull_request_target\non: [push, *t]\n", []string{workflows.RuleAnchor, workflows.RuleAnchor}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

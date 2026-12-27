@@ -10,7 +10,9 @@
 //
 // Design: design notes, private: sdl §2.3 (workflow hardening rules) and §2.1 (gate
 // G13); requirement SEC-127. The check also covers privileged triggers with a
-// head checkout and secrets in jobs that run fork code. Rule W12: the environment release is named only in release.yml, which
+// head checkout and secrets in jobs that run fork code: in such a workflow every
+// command is on an allow-list and a script redirects only below the temporary
+// directory (W4). Rule W12: the environment release is named only in release.yml, which
 // starts on a tag or on workflow_dispatch (sdl.md §5.4). W13 confines public
 // channels to public mode and generated keys to the private dry run (ADR 0029).
 // W14 checks the image publication, signature and SPDX attestation protocol
