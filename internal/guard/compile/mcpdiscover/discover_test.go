@@ -18,6 +18,9 @@ import (
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/pkg/mcpid"
 )
 
 func writePolicy(tb testing.TB, path, data string) {
@@ -84,9 +87,39 @@ func TestMCPDiscovery(t *testing.T) {
 	}
 }
 
-// TestMCPDiscoveryNodeOrder: a project entry of ~/.claude.json must not change the launch
-// context of a user server read after it from the same file.
-func TestMCPDiscoveryNodeOrder(t *testing.T) {
+// TestAppendClaudeServersNodeOrder: a project entry of ~/.claude.json must not change the
+// launch context of a user server that follows it. The parser lists user servers first, so
+// the test reverses the nodes itself.
+func TestAppendClaudeServersNodeOrder(t *testing.T) {
+	const home, repo = "/home/alice", "/work/acme"
+	data := `{"mcpServers":{"acme":{"command":"node","args":["` + repo + `/server.js"]}},"projects":{"` + repo + `":{"mcpServers":{"docs":{"command":"node","args":["` + repo + `/docs.js"]}}}}}`
+	ids := mcpid.Context{Home: home}
+	produced := parse.ModelMCPFile(t.Context(), parse.UnitInput{ID: unitID, OS: "linux"}, parse.FileInput{Path: home + "/.claude.json", Client: claudeClient, Scope: model.ScopeUser, Format: "json", Data: []byte(data)}, ids)
+	if len(produced.Unparsed) > 0 || len(produced.Nodes) != 2 {
+		t.Fatal("fixture not parsed:", produced.Diagnostics)
+	}
+	want := map[string]string{"acme": "", "docs": repo}
+	for _, first := range []model.Scope{model.ScopeUser, model.ScopeLocal} {
+		if produced.Nodes[0].Scope != first {
+			t.Fatalf("first node has scope %s, want %s", produced.Nodes[0].Scope, first)
+		}
+		servers, err := appendClaudeServers(nil, produced.Nodes, repo, ids)
+		if err != nil {
+			t.Fatalf("%s node first: %v", first, err)
+		}
+		got := map[string]string{}
+		for _, s := range servers {
+			got[s.Name] = s.Context.Workspace
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("%s node first: workspace per server (-want +got):\n%s", first, diff)
+		}
+		slices.Reverse(produced.Nodes)
+	}
+}
+
+// TestMCPDiscoveryKeyOrder: the order of the keys in ~/.claude.json does not change the result.
+func TestMCPDiscoveryKeyOrder(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	user := `"mcpServers":{"acme":{"command":"node","args":["` + repo + `/server.js"]}}`
 	local := `"projects":{"` + repo + `":{"mcpServers":{"docs":{"type":"http","url":"https://example.com/mcp"}}}}`
@@ -104,7 +137,7 @@ func TestMCPDiscoveryNodeOrder(t *testing.T) {
 		writePolicy(t, filepath.Join(home, ".claude.json"), "{"+order[0]+","+order[1]+"}")
 		servers, err := discoverClaudeMCP(t.Context(), resolver, "linux", repo, rows)
 		if err != nil {
-			t.Fatal("discovery depends on node order:", err)
+			t.Fatal("discovery depends on key order:", err)
 		}
 		names := []string{}
 		for _, s := range servers {
