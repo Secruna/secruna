@@ -499,7 +499,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
 		"content of no blob":    {"1\n1\ntitle\n", "added\tother\t" + encode("docs/x.md") + "\n", 2},
 		"blob not served":       {"1\n1\ntitle\n", "added\tabsent\t" + encode("docs/x.md") + "\n", 2},
-		"path git refuses":      {"1\n1\ntitle\n", "added\t" + ignoreBlob + "\t" + encode("a/.GIT/config") + "\n", 2},
+		// git refuses the NTFS short name of .git on every system; a case variant such as .GIT is
+		// skipped without an error where core.ignorecase is set (macOS), so it is not used here.
+		"path git refuses":      {"1\n1\ntitle\n", "added\t" + ignoreBlob + "\t" + encode("a/git~1/config") + "\n", 2},
 		"names a filter":        {"2\n1\ntitle\n", "added\t" + filterBlob + "\t" + encode(".gitattributes") + "\nadded\t" + hiddenBlob + "\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
