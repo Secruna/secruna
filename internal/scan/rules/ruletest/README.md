@@ -39,10 +39,13 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `mcp_introspect`), `client_versions` (the version of each client, only with `detect_versions`), `trusted_hosts`,
 `readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (the lists of the scan configuration, each
 empty when omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
-`expected_not_assessed` (below), and `scan_yaml` (below). Any other key and a second YAML document are refused. In `home/` and `managed/`
-only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
-`$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
-profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
+`expected_not_assessed` (below), and `scan_yaml` (below). Any other key and a second YAML document are refused.
+`home/` uses the discovery table's readable home paths and fixed client roots: `$CLAUDE` as `~/.claude`,
+`$CURSOR_CLI` as `~/.cursor`, `$CODEX` as `~/.codex`, and `$COPILOT` as `~/.copilot`. Application configuration
+uses `~/Library/Application Support` on macOS, `~/.config` on Linux, and `~/AppData/Roaming` on Windows.
+The zsh profiles use `~` (`$ZDOTDIR` unset); fish uses `~/.config/fish` (`$XDG_CONFIG_HOME` unset).
+`managed/` uses every readable system path in the discovery table for the case OS. These roots do not read
+the host environment or configuration; `TestUserRowsFixtureRoots` checks the fixture-relative paths.
 
 `scan_yaml` is a mapping of scan configuration overrides, validated against `secruna.scan-config/v1`
 (the `schema` member defaults to that value). Supported settings are `trusted_hosts`, `readonly_servers`,
