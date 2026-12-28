@@ -253,11 +253,21 @@ func housekeeping(ctx context.Context, cfg SyncConfig) error {
 // fetchAll is steps 4 and 5: the membership, then the bundle when it is due.
 func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device, st *syncState, now time.Time) error {
 	held, err := ReadHeld(ctx, cfg.Home)
-	floor := held.Bundle
+	floor, latest := held.Bundle, held.Membership
 	if errors.Is(err, errHeldUnverified) {
 		// A held document no longer signed by a pinned key (a retired or revoked key, policy-language C.7) is
 		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor.
-		held, floor, err = Held{}, unverifiedBundle(ctx, cfg.Home), nil
+		// A membership that verifies by itself stays in force; of any other only the issue time counts.
+		floor = unverified[bundle.Bundle](ctx, cfg.Home, bundleFile)
+		held, err = readHeld(ctx, cfg.Home, "")
+		latest = held.Membership
+		if errors.Is(err, errHeldUnverified) {
+			held, err = Held{}, nil
+			latest = unverified[bundle.Membership](ctx, cfg.Home, membershipFile)
+			if latest != nil && (latest.OrgID != device.OrgID || latest.DeviceID != device.DeviceID) {
+				latest = nil
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -303,7 +313,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				r = bundle.SchemaInvalid
 			}
 		}
-		if r == "" && replayed(res.Membership, held.Membership, now, serverTime) {
+		if r == "" && replayed(res.Membership, latest, now, serverTime) {
 			r = bundle.Rollback
 		}
 		if r != "" {
@@ -333,6 +343,11 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			st.MembershipEtag = header.Get("ETag")
 			st.LastMembershipSuccessAt = serverNow
 		}
+	}
+
+	if rejected != nil && held.Membership == nil {
+		// Without a membership the teams are unknown, and a bundle would select the stage of everyone else.
+		return rejected
 	}
 
 	// Step 5: the bundle when due.
@@ -457,7 +472,7 @@ func teamIDs(m *bundle.Membership) []string {
 }
 
 // envelopePayload returns the payload of a DSSE envelope without checking its signature: for a key set that
-// bundle.Verify accepted, or for the rollback floor of unverifiedBundle.
+// bundle.Verify accepted, or for the floor of unverified.
 func envelopePayload(envelope []byte) ([]byte, error) {
 	var env struct {
 		Payload []byte `json:"payload"`
@@ -511,7 +526,7 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 	return readHeld(ctx, home, bundleFile)
 }
 
-// readHeld is ReadHeld with the bundle read and verified from bundleName.
+// readHeld is ReadHeld with the bundle read and verified from bundleName; "" reads the membership only.
 func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 	var h Held
 	device, err := ReadDevice(ctx, home)
@@ -526,6 +541,9 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 		name, payloadType string
 		into              any
 	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleName, bundle.BundlePayloadType, &h.Bundle}} {
+		if doc.name == "" {
+			continue
+		}
 		data, err := readFile(ctx, home, doc.name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -575,19 +593,20 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 // errHeldUnverified means a held document is not signed by a key of the pinned key set.
 var errHeldUnverified = errors.New("controlclient: held document not verified")
 
-// unverifiedBundle reads the held bundle without its signature, only as the rollback floor of the next fetch:
-// a higher floor can refuse a bundle, never admit one. Nil when the file is absent or unreadable.
-func unverifiedBundle(ctx context.Context, home string) *bundle.Bundle {
-	data, err := readFile(ctx, home, bundleFile)
+// unverified reads the held bundle or membership in file name without its signature, only as the floor of the next
+// fetch (version or issue time): a higher floor can refuse a document, never admit one. Nil when the file is absent or
+// unreadable.
+func unverified[T bundle.Bundle | bundle.Membership](ctx context.Context, home, name string) *T {
+	data, err := readFile(ctx, home, name)
 	if err != nil {
 		return nil
 	}
 	payload, err := envelopePayload(data)
-	var b bundle.Bundle
-	if err != nil || json.Unmarshal(payload, &b) != nil {
+	var doc T
+	if err != nil || json.Unmarshal(payload, &doc) != nil {
 		return nil
 	}
-	return &b
+	return &doc
 }
 
 func readFile(ctx context.Context, home, name string) ([]byte, error) {
