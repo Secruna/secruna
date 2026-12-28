@@ -48,10 +48,11 @@ type NativePromptRow struct {
 // DefaultNativePrompt returns the rows of native_prompt in internal/guard/adapters/nativeprompt.yaml
 // (seeded from observed client runs, updated by the compatibility workflow). The file is outside this package,
 // which cannot embed it, so the rows are repeated here; TestNativePromptTableMatchesData fails
-// when the two differ.
+// when the two differ. Each row names one observed version, never a range around it.
 func DefaultNativePrompt() []NativePromptRow {
 	return []NativePromptRow{
-		{Client: "claude-code", Surface: "cli", Versions: ">=2.1.327, <=2.1.331", Event: "PreToolUse", PermissionModes: []string{"default"}},
+		{Client: "claude-code", Surface: "cli", Versions: "2.1.327", Event: "PreToolUse", PermissionModes: []string{"default"}},
+		{Client: "claude-code", Surface: "cli", Versions: "2.1.331", Event: "PreToolUse", PermissionModes: []string{"default"}},
 	}
 }
 

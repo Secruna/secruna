@@ -47,6 +47,43 @@ func Types() []Type {
 	}
 }
 
+// Class is the handling class of an event type.
+type Class string
+
+// The classes of an event type.
+const (
+	// ClassUnknown is the class of a type Guard does not know.
+	ClassUnknown Class = "unknown"
+	// ClassNone is the class of a known type that needs no special handling.
+	ClassNone Class = "none"
+	// ClassTamper marks a sign that Guard was bypassed or changed (§4 rule 7, §10.4).
+	ClassTamper Class = "tamper"
+)
+
+// Class returns the class of t: ClassTamper for guard.tamper.detected and guard.input_mismatch,
+// ClassUnknown for a type that is not in Types.
+func (t Type) Class() Class {
+	if t == TypeTamperDetected || t == TypeInputMismatch {
+		return ClassTamper
+	}
+	for _, known := range Types() {
+		if t == known {
+			return ClassNone
+		}
+	}
+	return ClassUnknown
+}
+
+// ImmediateSync reports whether a record of type t is uploaded at once instead of in the
+// next batch (§2.6 rule 6). Every tamper-class type is, and so is an unknown type (fail closed).
+func (t Type) ImmediateSync() bool {
+	if t == TypePaused || t == TypeRemoved || t == TypeTrusted || t == TypeExceptionAdded {
+		return true
+	}
+	c := t.Class()
+	return c == ClassTamper || c == ClassUnknown
+}
+
 // Call describes the tool call of a decision or outcome record, before redaction: the
 // constructors redact it (redaction point R2, guard-runtime §7) and write the member groups
 // that the detail level allows (§8.4). Paths are given in the path form of §8.4 (relative to the
