@@ -360,6 +360,144 @@ func TestAnchors(t *testing.T) {
 	diff(t, "pattern", jobNode(t, nodes, "branches/release/*/1")["pattern"], "release/*")
 }
 
+// A service container is code from outside the repository beside the step: each
+// service of a step is a reference with the image of its definition. A service
+// whose image the file does not name keeps an Unknown target, and one that no
+// step uses is no reference.
+func TestServices(t *testing.T) {
+	t.Parallel()
+	out, _ := parseFixture(t, "services")
+	nodes := renderNodes(out)
+	diff(t, "references", refLines(jobNode(t, nodes, "default/0")["external_references"]), []string{
+		"image|node:20.11.1|exact_version|<null>|false",
+		"service|postgres:16.2.0|exact_version|<null>|false",
+		"service|registry.example.com/acme/cache@" + digestA + "|digest|<null>|false",
+		"service|<unknown>|<unknown>|<null>|false",
+		"service|acme/search:$SEARCH_TAG|<unknown>|<null>|false",
+	})
+	diff(t, "step without services", refLines(jobNode(t, nodes, "default/1")["external_references"]), []string{
+		"image|node:20.11.1|exact_version|<null>|false",
+	})
+
+	settings, unparsed := map[string]any{"$unknown": "ci_settings_not_in_file"}, map[string]any{"$unknown": "input_unparsed"}
+	for _, tc := range []struct {
+		name, definitions, services string
+		// want are the name and the target of each service reference.
+		want []any
+	}{
+		{"absent", "{}", "", []any{}},
+		{"empty list", "{}", "[]", []any{}},
+		{"built in", "{}", "[docker]", []any{"docker", settings}},
+		{"not defined", "{db: {image: 'postgres:16'}}", "[other]", []any{"other", settings}},
+		{"definitions no mapping", "[db]", "[db]", []any{"db", settings}},
+		{"empty image", "{db: {image: }}", "[db]", []any{"db", settings}},
+		{"image no name", "{db: {image: {username: x}}}", "[db]", []any{"db", unparsed}},
+		{"image a list", "{db: {image: [a]}}", "[db]", []any{"db", unparsed}},
+		{"services a scalar", "{db: {image: 'postgres:16'}}", "db", []any{unparsed, unparsed}},
+		{"item a mapping", "{db: {image: 'postgres:16'}}", "[{db: x}, db]", []any{unparsed, unparsed, "db", "postgres:16"}},
+		{"item null", "{db: {image: 'postgres:16'}}", "[null]", []any{unparsed, unparsed}},
+	} {
+		out, _ := parseData([]byte("definitions:\n  services: " + tc.definitions + "\npipelines:\n  default:\n    - step:\n        services: " + tc.services + "\n        script: [make]\n"))
+		if len(out.Nodes) == 0 {
+			t.Errorf("%s: no nodes, diagnostics %v", tc.name, out.Diagnostics)
+			continue
+		}
+		got := []any{}
+		refs, _ := jobNode(t, renderNodes(out), "default/0")["external_references"].([]any)
+		for _, r := range refs {
+			m, _ := r.(map[string]any)
+			diff(t, tc.name+": kind", m["kind"], "service")
+			got = append(got, m["name"], m["target"])
+		}
+		diff(t, tc.name, got, tc.want)
+	}
+}
+
+// A job is at its step: key and a script item at its own text, as written. So
+// a step used through an alias has the line of its use and its script items
+// the lines of the anchor; an item that is an alias as a whole has both there.
+func TestAliasPositions(t *testing.T) {
+	t.Parallel()
+	out, _ := parseData([]byte(`definitions:
+  steps:
+    - step: &build
+        script:
+          - make build
+    - &whole
+      step:
+        script: [make whole]
+pipelines:
+  default:
+    - step: *build
+    - step:
+        <<: *build
+        name: Merged
+    - *whole
+`))
+	got := []string{}
+	for _, n := range renderNodes(out)[1:] {
+		at, _ := n["position"].(map[string]any)
+		got = append(got, fmt.Sprintf("%v %v:%v", n["kind"], at["line"], at["column"]))
+	}
+	diff(t, "positions", got, []string{
+		"ci_job 11:7", "ci_step 5:13",
+		"ci_job 12:7", "ci_step 5:13",
+		"ci_job 7:7", "ci_step 8:18",
+	})
+}
+
+// Windows line endings and a byte order mark change neither the model nor a
+// position. Of several documents the first is the pipeline and a warning
+// names the rest; a second document that does not parse is no failure.
+func TestTextForms(t *testing.T) {
+	t.Parallel()
+	const file = "image: node:20.11.1\npipelines:\n  default:\n    - step:\n        oidc: true\n        script:\n          - make build\n          - |\n            make test\n            make lint\n"
+	plain, _ := parseData([]byte(file))
+	diff(t, "steps", stepLines(renderNodes(plain), "default/0"), []string{"script|make build", "script|make test\nmake lint\n"})
+	want := string(goldenJSON(t, plain))
+	for name, data := range map[string]string{
+		"windows line endings": strings.ReplaceAll(file, "\n", "\r\n"),
+		"byte order mark":      "\xEF\xBB\xBF" + file,
+		"both":                 "\xEF\xBB\xBF" + strings.ReplaceAll(file, "\n", "\r\n"),
+	} {
+		out, _ := parseData([]byte(data))
+		diff(t, name, string(goldenJSON(t, out)), want)
+	}
+	for name, second := range map[string]string{
+		"second document":           "pipelines:\n  default:\n    - step:\n        script: [LEAKED]\n",
+		"malformed second document": "pipelines: [LEAKED\n",
+	} {
+		out, _ := parseData([]byte(file + "---\n" + second))
+		if len(out.Diagnostics) != 1 || out.Diagnostics[0].Code != parse.CodeYAMLMultiDocument || out.Diagnostics[0].Class != parse.ClassWarning {
+			t.Errorf("%s: diagnostics = %+v, want one %s warning", name, out.Diagnostics, parse.CodeYAMLMultiDocument)
+		}
+		out.Diagnostics = nil
+		diff(t, name, string(goldenJSON(t, out)), want)
+	}
+}
+
+// Each job and each step comes from a YAML value of its own, counted after
+// alias expansion, so the YAML node limit keeps one file below the model-node
+// limit of a unit: the parser needs no limit of its own.
+func TestNodesStayBelowTheModelLimit(t *testing.T) {
+	t.Parallel()
+	if parse.MaxYAMLNodes+1 >= parse.MaxModelNodes {
+		t.Fatalf("a file of %d YAML nodes can exceed %d model nodes", parse.MaxYAMLNodes, parse.MaxModelNodes)
+	}
+	fanOut := func(jobs int) parse.Produced {
+		out, _ := parseData([]byte("x: &s {script: [" + strings.TrimSuffix(strings.Repeat("a,", 1000), ",") + "]}\npipelines:\n  default:\n" +
+			strings.Repeat("    - step: *s\n", jobs/2) + strings.Repeat("    - step: {<<: *s}\n", jobs-jobs/2)))
+		return out
+	}
+	diff(t, "nodes within the limit", len(fanOut(90).Nodes), 1+90*1001)
+	out := fanOut(110)
+	diff(t, "nodes beyond the limit", len(out.Nodes), 0)
+	diff(t, "unparsed beyond the limit", out.Unparsed, unparsedKinds())
+	if len(out.Diagnostics) != 1 || out.Diagnostics[0].Limit != parse.LimitYAMLNodes {
+		t.Errorf("diagnostics = %+v, want one of limit %s", out.Diagnostics, parse.LimitYAMLNodes)
+	}
+}
+
 // Criterion 2 and the security test: an imported pipeline and a pipe live
 // outside the unit. Each is recorded as unresolved, whatever its name looks
 // like, and the parser never asks the unit reader for a file.
@@ -454,7 +592,8 @@ func unparsedKinds() []parse.Unparsed {
 // Criterion 3: a YAML bomb and a 6 MB file are refused with a diagnostic
 // and without nodes, inside the memory bound of NFR-0.16 (300 MB resident).
 // The test bounds everything allocated during one parse, which is an upper
-// bound of the heap the parse adds at any moment. NFR-0.16 sets no time
+// bound of the heap the parse adds at any moment; TestBombsResidentMemory
+// measures the resident memory of the set. NFR-0.16 sets no time
 // limit; the work of a parse is bounded without a clock by the text budget
 // (the aliased long string), and the wall time by the caller's budget.
 func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation of the process
