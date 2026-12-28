@@ -598,6 +598,46 @@ func TestDialectDestinations(t *testing.T) {
 	}
 }
 
+// TestDialectDestinationBodies keeps the shared URL path and body predicates
+// in effect, including for cmd bodies and unknown hosts.
+func TestDialectDestinationBodies(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"api.example.com", "*"} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			tb := *builtinTable(t) // replace destinations on a copy of the shared table
+			tb.APIDestinations = []map[string]any{{
+				"id": "example.comment", "host": host, "path": "^/graphql$",
+				"needs_write": true, "body_matches": "(?i)commentCreate",
+			}}
+			for _, tc := range []struct {
+				args  string
+				class Class
+			}{
+				{`-X POST https://api.example.com/graphql -d commentCreate`, ClassOutbound},
+				{`-X POST https://api.example.com/graphql -d query`, ClassUnknown},
+				{`https://api.example.com/graphql commentCreate`, ClassUnknown},
+				{`-X POST https://other.example.com/elsewhere -d commentCreate`, ClassUnknown},
+				{`-X POST https://$host/graphql -d commentCreate`, ClassOutbound},
+				{`-X POST https://$host/graphql -d query`, ClassUnknown},
+			} {
+				for _, dialect := range []string{DialectPowerShell, dialectPOSIX} {
+					command := "curl " + tc.args
+					if dialect == dialectPOSIX {
+						command = "cmd /c '" + command + "'"
+					}
+					got := tb.ClassifyDialect(dialect, command)
+					if got.Class != tc.class || !slices.Contains(got.Tags, TagNetwork) ||
+						dialect == dialectPOSIX && !slices.Contains(got.Tags, TagIndirection) {
+						t.Errorf("%s %q: class, tags = %s %q; want %s with network (and cmd indirection)",
+							dialect, command, got.Class, got.Tags, tc.class)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestPowerShellSubcommandCase: a sub-command in another case is not the
 // listed one; it is unknown, never lower.
 func TestPowerShellSubcommandCase(t *testing.T) {
