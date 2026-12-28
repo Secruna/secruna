@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func replayLog(t *testing.T, f explainFixture) {
 }
 
 // replayLogWith writes the log of replayLog after mutate has changed every record.
-func replayLogWith(t *testing.T, f explainFixture, mutate func(*schema.Event)) {
+func replayLogWith(t testing.TB, f explainFixture, mutate func(*schema.Event)) {
 	t.Helper()
 	start := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	yes, no := true, false
@@ -179,7 +180,7 @@ func TestGuardReplayRefuses(t *testing.T) {
 	}
 }
 
-func currentPolicy(t *testing.T) []byte {
+func currentPolicy(t testing.TB) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(replayTestdata, "current.yaml"))
 	if err != nil {
@@ -207,6 +208,45 @@ func TestGuardReplayHashedOnly(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
+}
+
+// Home-relative paths in standard detail must match the same rules as their absolute forms.
+func TestGuardReplayHomePaths(t *testing.T) {
+	for _, kind := range []string{"file_read", "file_write"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind == "file_read" {
+					e.Kind, e.Local, e.Paths = kind, nil, []string{"~/notes/readme.txt"}
+				}
+			})
+			op := "read"
+			if kind == "file_write" {
+				op = "write"
+			}
+			path := filepath.ToSlash(filepath.Join(f.dev.UserHome, "notes", "**"))
+			draft := replayDraft(t, fmt.Sprintf("\nrules:\n  - id: no-notes\n    when: {kind: %s, path_op: %s, path_glob: [%q]}\n    then: blocked\n    reason: Test.\n", kind, op, path))
+			before := tree(t, f.dev.Home)
+			replayWants(t, f, draft, "user/no-notes (14 approximate)", "14 changed")
+			if diff := cmp.Diff(before, tree(t, f.dev.Home)); diff != "" {
+				t.Errorf("replay changed the Guard home (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A repository file whose name starts with "~" is logged relative to the root ("~draft.txt"); it is
+// not under the home directory and must match the rules for paths of the repository.
+func TestGuardReplayTildeFileName(t *testing.T) {
+	f := newExplainFixture(t, currentPolicy(t))
+	replayLogWith(t, f, func(e *schema.Event) {
+		if e.Kind == "file_read" {
+			e.Local, e.Paths = nil, []string{"~draft.txt"}
+		}
+	})
+	path := filepath.ToSlash(filepath.Join(replayPlaceholderRoot(f.dev), "**"))
+	draft := replayDraft(t, fmt.Sprintf("\nrules:\n  - id: no-drafts\n    when: {kind: file_read, path_glob: [%q]}\n    then: blocked\n    reason: Test.\n", path))
+	replayWants(t, f, draft, "user/no-drafts (14 approximate)", "14 changed")
 }
 
 // TestGuardReplayNewPolicyAlone: without the layers of the logged policy_hash the new policy is
@@ -396,6 +436,74 @@ func TestGuardReplayApproximate(t *testing.T) {
 	}
 }
 
+// TestGuardReplayMCPPathOperation: the log does not say whether a path of an MCP call is read or
+// written, so a rule on either operation applies to it and the record is approximate; a rule for
+// other paths leaves it exact. One record of the log is approximate in every case, for its
+// truncated summary.
+func TestGuardReplayMCPPathOperation(t *testing.T) {
+	for _, tt := range []struct {
+		name, scopes, when string
+		want               []string
+	}{
+		{"write", "", `{ kind: mcp_call, path_op: write, path_glob: ["**/notes/**"] }`, []string{"user/draft (14 approximate)", "14 changed", " · 15 approximate · "}},
+		{"read", "", `{ kind: mcp_call, path_op: read, path_glob: ["**/notes/**"] }`, []string{"user/draft (14 approximate)", "14 changed", " · 15 approximate · "}},
+		{"any kind", "", `{ path_op: write, path_glob: ["**/notes/**"] }`, []string{"user/draft (14 approximate)", "14 changed", " · 15 approximate · "}},
+		{"custom scope", "scopes: { notes: [\"**/notes/**\"] }\n", `{ kind: mcp_call, path_op: write, path_any_in: notes }`, []string{"user/draft (14 approximate)", "14 changed", " · 15 approximate · "}},
+		{"other custom scope", "scopes: { other: [\"**/other/**\"] }\n", `{ kind: mcp_call, path_op: write, path_any_in: other }`, []string{"0 changed", " · 1 approximate · "}},
+		{"other path", "", `{ kind: mcp_call, path_op: write, path_glob: ["**/other/**"] }`, []string{"0 changed", " · 1 approximate · "}},
+		{"no operation", "", `{ kind: mcp_call, path_glob: ["**/notes/**"] }`, []string{"14 changed", " · 1 approximate · "}},
+		{"other kind", "", `{ kind: file_write, path_op: write, path_glob: ["**/notes/**"] }`, []string{"0 changed", " · 1 approximate · "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind != "file_read" {
+					return
+				}
+				e.Kind, e.NativeTool, e.Summary = "mcp_call", "mcp__files__store", "mcp files.store {file}"
+				e.MCP = &schema.EventMCP{Server: "files", Tool: "store", ArgKeys: []string{"file"}}
+				e.Paths, e.Local.PathsAbs.Paths = []string{"notes/a.txt"}, []string{filepath.ToSlash(filepath.Join(f.repo, "notes", "a.txt"))}
+			})
+			replayWants(t, f, replayDraft(t, "\n"+tt.scopes+"rules:\n  - id: draft\n    when: "+tt.when+"\n    then: blocked\n    reason: \"Test.\"\n"), tt.want...)
+		})
+	}
+}
+
+// TestGuardReplayFileExists: the log does not say whether a path existed, so a rule on file_exists
+// makes the records it could apply to approximate.
+func TestGuardReplayFileExists(t *testing.T) {
+	for _, tt := range []struct{ name, when, want string }{
+		{"exists", `{ kind: file_read, file_exists: true }`, " · 15 approximate · "},
+		{"does not exist", `{ kind: file_read, file_exists: false }`, " · 15 approximate · "},
+		{"other path", `{ kind: file_read, file_exists: true, path_glob: ["**/other/**"] }`, " · 1 approximate · "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLog(t, f)
+			replayWants(t, f, replayDraft(t, "\nrules:\n  - id: draft\n    when: "+tt.when+"\n    then: blocked\n    reason: \"Test.\"\n"), tt.want)
+		})
+	}
+}
+
+// TestGuardReplayUnresolvedPaths: a logged path that could not be resolved is outside every scope in
+// the replay too, as in the hook, whether the record names other paths or none.
+func TestGuardReplayUnresolvedPaths(t *testing.T) {
+	for name, paths := range map[string][]string{"no other path": nil, "beside a path of the workspace": {"README.md"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newExplainFixture(t, currentPolicy(t))
+			replayLogWith(t, f, func(e *schema.Event) {
+				if e.Kind != "file_read" {
+					return
+				}
+				one := 1
+				e.PathsUnresolved, e.Paths, e.Local.PathsAbs.Paths = &one, paths, nil
+			})
+			replayWants(t, f, replayDraft(t, "\nrules:\n  - id: outside\n    when: { kind: file_read, path_not_in: workspace }\n    then: blocked\n    reason: \"Test.\"\n"),
+				"replayed 56 ", "14   user/outside", "not evaluated 0")
+		})
+	}
+}
+
 // TestGuardReplayClassifyEntries: replay classifies a logged command once for each policy, with
 // the classify entries of that policy (guard-classification §6.8), whatever class was logged. The
 // commands that the entries name change in opposite directions, against the same entries nothing
@@ -572,7 +680,9 @@ rules:
 			if err != nil {
 				t.Fatalf("compile: %v", err)
 			}
-			if got := len(replayProbes(c)) > 0; got != tt.want {
+			// The built-in rule on writes to Guard's files has a probe of its own, for its path_op.
+			got := slices.ContainsFunc(replayProbes(c), func(w policy.When) bool { return w.PathOp == "" })
+			if got != tt.want {
 				t.Errorf("replayProbes found = %v, want %v", got, tt.want)
 			}
 		})
@@ -593,5 +703,34 @@ func TestNewGuardReplay(t *testing.T) {
 	code := ExitOK
 	if n := newGuardReplay(t.Context(), &out, &out, Build{}, &code).Name(); n != "replay" {
 		t.Errorf("name = %q, want replay", n)
+	}
+}
+
+// BenchmarkGuardReplayFourteenDays includes both policy bindings for each replayable record.
+func BenchmarkGuardReplayFourteenDays(b *testing.B) {
+	root := b.TempDir()
+	f := explainFixture{
+		repo: filepath.Join(root, "repo"),
+		dev: explainDevice{
+			Home: filepath.Join(root, "guard"), UserHome: root, Cwd: filepath.Join(root, "repo"),
+			SystemPath: filepath.Join(root, "system.yaml"), OS: "linux", Version: "0.0.0-test",
+			Now: func() time.Time { return time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC) },
+		},
+	}
+	for _, dir := range []string{f.dev.Home, f.repo} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.dev.Home, "policy.yaml"), currentPolicy(b), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	replayLogWith(b, f, nil)
+	o := guardReplayOptions{Policy: filepath.Join(replayTestdata, "draft.yaml"), Since: "14d", Against: "current"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := guardReplay(b.Context(), o, f.dev); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
