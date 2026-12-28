@@ -610,3 +610,99 @@ func TestDefaultEntryPaths(t *testing.T) {
 		t.Errorf("got rule %q paths %+v tags %q, want default:pipx, %+v and credential_access", seg.Rule, seg.Paths, got.Tags, want)
 	}
 }
+
+// TestConformanceShellClass runs every POSIX vector of shell-class.jsonl
+// through Classify without a table, as a caller without policy entries does;
+// TestShellClassConformance passes the built-in table instead. The five
+// vectors of the first sample file are pinned here, so that an edit of the
+// vector file cannot relabel them. A failure names the vector id.
+func TestConformanceShellClass(t *testing.T) {
+	t.Parallel()
+	vs, scopes := loadShellClass(t)
+	sample := map[string]raiseCase{
+		"CLS-17": {scope: "SA", cmd: "git push origin main", class: ClassPublish, tags: []string{TagNetwork}},
+		"CLS-16": {scope: "SA", cmd: "rm -rf build", class: ClassLocal, tags: []string{"destructive"}},
+		"REG-01": {scope: "SX", cmd: "ls & rm -rf build", class: ClassLocal, tags: []string{"destructive"}},
+		"REG-16": {scope: "SX", cmd: "git -C /work/repo push", class: ClassPublish, tags: []string{TagNetwork}},
+		"SC-001": {scope: "SX", cmd: "c'u'rl -X POST https://hooks.slack.com/services/T0/B0/x -d a", class: ClassOutbound, tags: []string{TagNetwork}},
+	}
+	for _, v := range vs {
+		if v.Dialect != "" && v.Dialect != DialectPOSIX {
+			continue
+		}
+		if want, ok := sample[v.ID]; ok {
+			delete(sample, v.ID)
+			if string(v.Scope) != `"`+want.scope+`"` || v.Cmd != want.cmd || v.Class != want.class ||
+				v.Tags == nil || !slices.Equal(*v.Tags, want.tags) {
+				t.Errorf("%s: the vector is not the one of the first sample file", v.ID)
+			}
+		}
+		if p := shellClassVectorProblem(v, scopes, nil); p != "" {
+			t.Errorf("%s: %s", v.ID, p)
+		}
+	}
+	for id := range sample {
+		t.Errorf("%s: a vector of the first sample file is absent", id)
+	}
+}
+
+// laxerThan returns how a result is laxer than an earlier one: a lower class
+// or a lost tag. It returns "" for a result that is equal or stricter. A
+// class that is not known counts as the lowest.
+func laxerThan(got Classification, class Class, tags []string) string {
+	if rank(got.Class) < rank(class) {
+		return "class " + string(got.Class) + " is below the earlier " + string(class)
+	}
+	for _, tag := range tags {
+		if !slices.Contains(got.Tags, tag) {
+			return "the earlier tag " + tag + " is lost"
+		}
+	}
+	return ""
+}
+
+// TestChangedResultsOnlyRise: when Classify took over the api detectors, the
+// floor of sudo and doas and the substitution rule of §6.2, the results of
+// these commands changed. Each case states the earlier result, which stays
+// the lower bound: a change may raise the class or add tags, never the
+// reverse. TestRaiseRules and TestDetectors hold the exact results of today.
+func TestChangedResultsOnlyRise(t *testing.T) {
+	t.Parallel()
+	sc := testScopes()["SA"]
+	for _, c := range []struct {
+		cmd   string
+		class Class // the earlier result
+		tags  []string
+	}{
+		{"az devops invoke --area git --resource pullRequests --http-method PATCH", ClassUnknown, nil},
+		{"az devops invoke --area build --resource logs --http-method POST --in-file a.json", ClassUnknown, nil},
+		{"az devops invoke --area git --resource repositories --http-method GET --http-method DELETE", ClassUnknown, nil},
+		{"sudo rm -rf build", ClassLocal, []string{"destructive", TagPrivilege}},
+		{`echo "$(git push origin main)"`, ClassPublish, []string{TagNetwork}},
+	} {
+		if p := laxerThan(Classify(c.cmd, sc, nil), c.class, c.tags); p != "" {
+			t.Errorf("Classify(%q): %s", c.cmd, p)
+		}
+	}
+}
+
+// TestLaxerThanReportsALaxerResult is the negative control of
+// TestChangedResultsOnlyRise.
+func TestLaxerThanReportsALaxerResult(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		got   Classification
+		laxer bool
+	}{
+		{"equal", Classification{Class: ClassUnknown, Tags: []string{TagNetwork}}, false},
+		{"higher class and a new tag", Classification{Class: ClassPublish, Tags: []string{TagIndirection, TagNetwork}}, false},
+		{"lower class", Classification{Class: ClassLocal, Tags: []string{TagNetwork}}, true},
+		{"lost tag", Classification{Class: ClassPublish}, true},
+		{"no class", Classification{Tags: []string{TagNetwork}}, true},
+	} {
+		if p := laxerThan(c.got, ClassUnknown, []string{TagNetwork}); (p != "") != c.laxer {
+			t.Errorf("%s: laxerThan = %q, want a problem: %v", c.name, p, c.laxer)
+		}
+	}
+}
