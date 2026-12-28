@@ -575,7 +575,7 @@ func TestPrivateDryRunToolHelper(t *testing.T) {
 			os.Exit(0)
 		case "sign-blob":
 			keyPath, outSig, payload := flagVal("--key"), flagVal("--output-signature"), args[len(args)-1]
-			if !hasFlag("--yes") || !hasFlag("--tlog-upload=false") || !hasFlag("--use-signing-config=false") || keyPath == "" || outSig == "" {
+			if !hasFlag("--yes") || !hasFlag("--tlog-upload=false") || !hasFlag("--use-signing-config=false") || !hasFlag("--new-bundle-format=false") || keyPath == "" || outSig == "" {
 				t.Fatalf("missing required private sign-blob flags: %q", args)
 			}
 			signed := mustRead(payload)

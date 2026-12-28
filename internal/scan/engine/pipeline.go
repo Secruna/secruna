@@ -128,8 +128,10 @@ func classifyResolve(ctx context.Context, p string, err error) error {
 
 // Options are the inputs of Scan besides the context.
 type Options struct {
-	// UserNodes is the read-only user MCP index from scope-all discovery.
+	// UserNodes supplies read-only user MCP context to a repository-only scan.
 	// Nil means user scope was not scanned; an empty index means it was scanned.
+	// Scope user and all always discover and report their own user unit, and
+	// replace this index and UserUnparsed with that scan's evidence.
 	UserNodes *model.Index
 	// UserUnparsed lists user files that could not be assessed.
 	UserUnparsed []rules.UnparsedFile
@@ -177,7 +179,8 @@ type Options struct {
 	GitIndexFile string
 	// DetectVersions enables the opt-in execution of scan-engine §1.3.
 	DetectVersions bool
-	// Detector is shared across units and must know every scanned root.
+	// Detector is shared across units and must know every scanned root when
+	// it first runs; a root it learns of later only withholds versions.
 	Detector *versions.Detector
 	// Feed is the selected known-bad feed (scan-engine §8.8); nil makes
 	// the input feed unavailable, so SCN-503 is not assessed.
@@ -346,8 +349,9 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 	detect(ctx, &opts, roots, &res)
 
 	// Scope user and all scan the user unit first, so that the repository
-	// rules see its MCP entries (scope all); a given index is used as is.
-	if (opts.Scope == "user" || opts.Scope == "all") && user == nil {
+	// rules see its MCP entries (scope all). A supplied MCP index alone cannot
+	// stand in for the user unit's findings, diagnostics and assessment records.
+	if opts.Scope == "user" || opts.Scope == "all" {
 		ru, err := scanUser(ctx, opts, &res, kinds, parsers)
 		if err != nil {
 			return Result{}, err
@@ -995,7 +999,9 @@ func NewDetector(roots ...string) *versions.Detector {
 // detect runs the client version detection when DetectVersions is set and
 // records the programs run, the versions, one binary_untrusted_location
 // warning per program refused for its location (scan-engine §1.3) and one
-// client_version_unknown warning per other program that gave no version.
+// client_version_unknown warning per other program that gave no version. A
+// later scan with the same Detector gets the cached versions, less those its
+// own roots rule out, each with a binary_untrusted_location warning.
 func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 	if !opts.DetectVersions {
 		return
@@ -1008,11 +1014,6 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 	vr, first := d.Detect(ctx, roots...)
 	opts.detected = vr.Versions
-	if !first {
-		return
-	}
-
-	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
 	// The path is quoted, so that --deterministic replaces all of a path that
 	// holds a space.
@@ -1024,6 +1025,16 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: code, Class: "warning", Message: msg})
 	}
+
+	for _, w := range vr.Withheld {
+		warn(versions.DiagUntrusted, w.Program, w.Path, "was run before a scanned root was known; its version is not used: "+w.Reason)
+	}
+
+	if !first {
+		return
+	}
+
+	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
 	for _, r := range vr.Refused {
 		warn(versions.DiagUntrusted, r.Program, r.Path, "was not run: "+r.Reason)
@@ -1483,7 +1494,7 @@ func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, env r
 			evidence, confidence = h.Detector.Evidence, h.Detector.Confidence
 		}
 
-		f.Evidence = p.Fields(groups[i], evidence)
+		f.Evidence = GroupEvidence(p, groups[i], evidence)
 		fallback, _ := nodeValue(h.Node, "parse_fallback").Bool()
 
 		s, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: GroupOf(h.Node), When: func(c *rules.Condition) rules.Tri {
@@ -1513,6 +1524,53 @@ func OtherHits(r *rules.Rule, g rules.Group) []rules.Hit {
 	}
 
 	return out
+}
+
+// GroupEvidence is rules.Plan.Fields of group g, used by the pipeline and the
+// rule-test harness alike. For a rule with aggregate: unit it drops a hit whose
+// evidence repeats that of an earlier hit in the same file, such as the second
+// agent job of one workflow, from every list; hits that differ in any field
+// keep their rows, so the lists stay aligned.
+func GroupEvidence(p *rules.Plan, g rules.Group, detector map[string]model.Value) map[string]any {
+	fields := p.Fields(g, detector)
+	if p.Rule.Report.Aggregate != "unit" || len(g.Hits) < 2 {
+		return fields
+	}
+
+	lists := map[string][]any{}
+	for name, v := range fields {
+		// A detector field holds one value for the group, not one per hit.
+		if l, ok := v.([]any); ok && len(l) == len(g.Hits) && p.Rule.Report.Evidence[name].From != "detector" {
+			lists[name] = l
+		}
+	}
+
+	seen := map[string]bool{}
+	var keep []int
+	for i, h := range g.Hits {
+		row := make(map[string]any, len(lists))
+		for name, l := range lists {
+			row[name] = l[i]
+		}
+		key, err := json.Marshal([]any{h.Node.File, row}) // map keys are sorted
+		if err != nil {
+			return fields
+		}
+		if !seen[string(key)] {
+			seen[string(key)] = true
+			keep = append(keep, i)
+		}
+	}
+
+	for name, l := range lists {
+		rows := make([]any, 0, len(keep))
+		for _, i := range keep {
+			rows = append(rows, l[i])
+		}
+		fields[name] = rows
+	}
+
+	return fields
 }
 
 // OriginOf is the origin of a node, used by the pipeline and the rule-test

@@ -205,3 +205,37 @@ func TestOperatorsPropertyGlob(t *testing.T) {
 		t.Errorf("only %d patterns matched: the generator does not test matches", matched)
 	}
 }
+
+// TestMarkedWordProperty: markedWord finds a word exactly when the text
+// contains the marker; the word holds the first marker, no blank, quote or
+// semicolon, and ends at one or at an end of the text.
+func TestMarkedWordProperty(t *testing.T) {
+	const stops = " \t\n\"'`;"
+	g := gen{rand.New(rand.NewPCG(56, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	found := 0
+	for range 5000 {
+		var b strings.Builder
+		for range g.r.IntN(8) {
+			b.WriteString(g.pick("refs/pull/", "refs/merge-requests/", "refs/", "7/head", "+", ":", "é", "\xff", " ", "\t", "\n", `"`, "'", "`", ";"))
+		}
+		text, marker := b.String(), g.pick("refs/pull/", "refs/merge-requests/", "")
+		s, e := markedWord(text, marker)
+		if marker == "" || !strings.Contains(text, marker) {
+			if s != -1 || e != -1 {
+				t.Fatalf("markedWord(%q, %q) = %d, %d; want none", text, marker, s, e)
+			}
+			continue
+		}
+		found++
+		first := strings.Index(text, marker)
+		if s < 0 || e > len(text) || s > first || e < first+len(marker) {
+			t.Fatalf("markedWord(%q, %q) = %d, %d; the marker is at %d", text, marker, s, e, first)
+		}
+		if strings.ContainsAny(text[s:e], stops) || (s > 0 && !strings.Contains(stops, text[s-1:s])) || (e < len(text) && !strings.Contains(stops, text[e:e+1])) {
+			t.Fatalf("markedWord(%q, %q) = %q; not a whole word", text, marker, text[s:e])
+		}
+	}
+	if found == 0 {
+		t.Error("no input contained its marker")
+	}
+}

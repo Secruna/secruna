@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.9.
+
+## [0.1.9] - 2026-12-28
+
 ### Added
 
 - Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
@@ -87,11 +93,15 @@ the currently pinned v1.0.1 does not include it.
 - `secruna report --format md` and `--format html` refuse `--title`, `--client-name`, `--assessor` and `--policy` (exit 2); before, they ignored them.
 - `secruna guard apply --client cursor` compares the Cursor IDE with its own version. Before, when the Cursor CLI was also in `PATH`, the CLI's version was used, so an IDE below 3.0.0 was not refused. An IDE whose version cannot be read is refused too. When only the CLI is found, the installation is recorded for the CLI, which has no fixed minimum version.
 - SCN-505 (rule version 2): the message no longer lists the matched patterns; the evidence field `pattern` still does.
+- SARIF output of several units: `properties.secruna.coverage` of a run is that of its own unit. Before, every run repeated the findings count and status of the whole result, so a gap in one repository also showed in the others. The user run that `--sarif-include-user` adds when user scope was not scanned no longer shows a category as assessed. After a merge of different rule versions no category of a run is shown as fully assessed.
+- SARIF output: the message of a related location that has a label names the relation (`Related location: unprotected`). Before, it was the label alone.
 - `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
 - `secruna sync` declares unsent events that left the device in several steps (dropped from the offline queue by more than one run, or deleted by log retention and then dropped) as one gap; before, Control recorded a break in the event log of the device. A sync interrupted while it drops old events no longer records the same gap twice, and `state/sync.json` no longer grows while Control refuses the events.
 - `secruna sync` no longer fails at every run while Control still offers a bundle version that the device has already rejected for evaluation failures. The rejection stays visible in the device state.
 - The policy template `unattended` (catalogue version 2): the rule that keeps work-losing commands inside the scratch folder now also matches paths on a Windows drive. Before, it matched no such path, and only the classification and the defaults decided. A policy file you already have is not changed: set its scope `anywhere` to `["**"]`.
 - `secruna evidence verify --anchor` without `--keyset` or `--fetch-keyset` says on the anchor line that the signature of the anchor was checked with the embedded key set only; before, only the signature line and a warning said so. The JSON output does not change.
+- `secruna guard doctor` runs a hook registration that the client gives to a shell through `/bin/sh` (not on Windows), and fails the check `registration`, without running it, when a shell would change the command line, for example a `$` in double quotes; before, it started the program directly and could pass a hook that the client cannot start. On Windows it runs the `commandWindows` of a Codex registration and no longer reports every binary as not executable. Its help names the connection to Control.
+- Guard: a repository file `.secruna/policy.yaml` that is over 1 MiB, not a regular file or not readable is ignored like any untrusted repository policy; before, every tool call in that repository failed with "policy invalid". The compiled-policy index also no longer grows until lookups are refused.
 
 ### Security
 
@@ -134,6 +144,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan` with a PATH outside a git work tree: submodules of a work tree found below it are read from `.gitmodules` with the git syntax, and only from its `submodule` sections. Before, a `path` key of any section was taken for a submodule, and one on the header line was missed.
 - npm package `@secruna/cli`: SIGINT, SIGTERM and SIGHUP sent to the launcher process alone now reach the `secruna` binary on macOS and Linux; before, the launcher ended and left the binary running.
 - The Markdown report of `secruna scan` says that the rationale of a custom rule is in its rule file, instead of pointing to `secruna rules show`, which knows the built-in rules only.
 - The template `baseline` can be the user policy and a trusted repository policy (`secruna guard init --scope project`) or an organisation policy at the same time. Version 4 defined a scope of its own, so two layers with it were refused with `POL-E024` and the hook failed closed. Version 5 defines none; a new rule, `no-destructive-temp-directory`, keeps the deletion of a temporary directory itself blocked. A policy file written from version 4 is not changed: where both layers have it, write one of them again with `secruna guard init --force`.
@@ -145,7 +156,6 @@ the currently pinned v1.0.1 does not include it.
 - `secruna login` keeps the device key stored at every step while it moves from the temporary to the final keychain entry. When this machine cannot store the key or the device record, login withdraws the enrolment in Control, or names the device an Admin has to revoke; before, the device stayed enrolled in Control without a key.
 - `secruna login` on Windows sends the version of the operating system; before, it sent `unknown`. `PRIVACY.md` now says that login sends the operating-system version and the installed agent clients with their versions.
 - The help of `secruna guard status` and `secruna guard doctor` says that both ask `launchctl`, `systemctl` or `schtasks` for the scheduled sync job of an enrolled device.
-- `secruna guard doctor` runs a hook registration that the client gives to a shell through `/bin/sh` (not on Windows), and fails the check `registration`, without running it, when a shell would change the command line, for example a `$` in double quotes; before, it started the program directly and could pass a hook that the client cannot start. On Windows it runs the `commandWindows` of a Codex registration and no longer reports every binary as not executable. Its help names the connection to Control.
 - `secruna scan`: the unit id follows the git syntax of the `origin` url in `.git/config`: escapes, partly quoted values, continued lines, a key on the header line and a byte-order mark. Before, such a remote gave `local/<directory>` or the url of a continued line of another key.
 - `secruna scan --write-baseline` refuses to write a baseline larger than 4 MiB; before, it wrote a file that `--baseline` then refused.
 - `secruna scan` applies `walk.max_file_bytes` of the scan configuration; the CLI ignored it. A larger candidate is reported as `file_too_large` and its rules as not assessed. A `walk.exclude_paths` list over 256 entries or with a glob over 1024 bytes is reported as such, not as a malformed glob.
@@ -171,9 +181,10 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan`: SCN-105 also reports wildcard allow rules for multi-word package runners (`Bash(pnpm dlx *)`),
   versioned Python interpreters (`Bash(python3.11 *)`), programs written in capitals and wildcards attached to the
   program name (`Bash(curl*)`).
-- Guard: a repository file `.secruna/policy.yaml` that is over 1 MiB, not a regular file or not readable is ignored like any untrusted repository policy; before, every tool call in that repository failed with "policy invalid". The compiled-policy index also no longer grows until lookups are refused.
 - `secruna scan`: a rule with a `requires` block and `aggregate: file` or `aggregate: subject` is evaluated; before, it was reported as `rule_skipped` in every unit where it matched. A path that two branches of an aggregated rule match is listed once.
 - `secruna scan`, rule SCN-608: secrets in the `env` of a step that calls a local composite action with an agent step are reported; before, they were missed. A model-credential input such as `openai-api-key` is left out only on the action of its vendor, and in any letter case. A step id that ends in `-secrets` is no longer read as a secret reference.
+- `secruna scan`, rule SCN-704: a workflow with several agent jobs is listed once in `unprotected_paths`; before, it was listed once per job.
+- `secruna scan`, rule SCN-705: the evidence of an HTTP hook has its URL, redacted, in `handler_url`; before, such a finding named no handler. The field is not uploaded.
 - `secruna report --format pdf` of a merged result names every rules version, and every version of a rule with a finding, that the merged results used; before, it showed only one.
 - `secruna scan --scope user` and `--scope all`: when no agent configuration is found, the "Checked" line of the terminal table names the user and machine settings that the scope covers; before, it listed only the repository paths.
 - `secruna scan`: the "Scanned" line of the terminal table ends with the duration of the run in seconds, for example `0.8 s`; with `--deterministic` there is none.
@@ -246,7 +257,7 @@ the currently pinned v1.0.1 does not include it.
 ### Added
 
 - Policy catalogue: the templates `baseline`, `strict` and `unattended` and the new add-on `protected-branches` (one rule that asks before a push to `main` or to a `release/*` branch, also a force-push or a `HEAD:main` refspec) are listed in an embedded manifest with a name, a description, a kind and a version. Every rule of the four carries a `title` and a `description`. `secruna guard init --template` writes the same templates as before with these two keys added; their decisions are unchanged. `protected-branches` is not offered by `guard init`.
-- Policy language: a rule may carry an optional `title` (one line, 1 to 80 characters) and `description` (one line, 1 to 400 characters), in every layer and in `unattended.rules`, so that a person can read what the rule is for. Lengths count Unicode code points. Neither key changes a decision, the decision record or what the agent is told; they change the document's `sha256` and `policy_hash`. `secruna guard validate` reports a value out of range or with a line break as `POL-E002` (exit code 1) and a credential-shaped value as `POL-E044`, and warns with `POL-W024` when two rules of one document have the same title (trimmed, case-insensitive). A policy without the keys compiles exactly as before. Earlier releases reject a document with either key (`POL-E002`, unknown key).
+- Policy language: a rule may carry an optional `title` (one line, 1 to 80 characters) and `description` (one line, 1 to 400 characters), in every layer and in `unattended.rules`, so that a person can read what the rule is for. Lengths count Unicode code points. Neither key changes a decision, the decision record or what the agent is told; they change the document's `sha256` and `policy_hash`. `secruna guard validate` reports a value out of range or with a line break as `POL-E002` (exit code 1) and a credential-shaped value as `POL-E044`, and warns with `POL-W024` when two rules of one document have the same title (trimmed, case-insensitive; the case forms of one letter, such as `σ` and `ς`, count as equal, `ß` and `ss` do not). A policy without the keys compiles exactly as before. Earlier releases reject a document with either key (`POL-E002`, unknown key).
 - Documentation only, the binary is unchanged: release notes of Evidence v1 (`docs/release-notes/evidence-v1.md`) for readers who verify a pack with `secruna evidence verify`, with the review state and reviewer of each framework mapping (all three are drafts, not reviewed) and the result of the manual Excel check (not assessed).
 - Documentation only, the binary is unchanged: Scan v0.2 user pages for `--compare` and `--fail-on-new`, `secruna report merge`, the PDF report and its Typst requirement ([reports](docs/scan/reports.md)), [custom rules](docs/scan/custom-rules.md) with `secruna rules test`, and the [known-bad feed](docs/scan/feed.md) with its contribution process; each command in a console example of these pages runs in a docs test, while commands named only in the text, such as `secruna feed update`, are not run. The [Scan v0.2 release notes](docs/release-notes/scan-v0.2.md) state the simulated `bench-org-300` figure (300 repositories in 4m30.75s of simulated time, 1005 requests, budget 15 minutes; [evidence](docs/release-notes/scan-v0.2-performance.md)), list organisation mode, MCP introspection, `secruna.lock` and `--emit-policy` as not yet available in the binary, and state the real-organisation figures as pending. The README's Windows section keeps Windows at tier 2 for Scan until the Scan suites have passed on a hosted Windows runner.
 
@@ -428,7 +439,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/Secruna/secruna/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/Secruna/secruna/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Secruna/secruna/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6

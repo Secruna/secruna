@@ -129,7 +129,7 @@ func RuleTexts() map[string]RuleText {
 		},
 		"builtin/internal-error": {
 			"Guard could not decide",
-			"Guard met an internal error. It blocks the action, unless your policy only observes or lets a developer's session go on after an error.",
+			"Guard met an internal error while it checked an action. It blocks the action, unless your policy only observes or lets a developer's session go on after an error.",
 		},
 	}
 }

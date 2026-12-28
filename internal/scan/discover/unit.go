@@ -437,16 +437,6 @@ func cutHeader(s string) (origin bool, rest string) {
 	return false, skipLine(s)
 }
 
-// configValue is cutValue for a value that ends with its line; an unusable
-// value is "".
-func configValue(v string) string {
-	value, _, ok := cutValue(v)
-	if !ok {
-		return ""
-	}
-	return value
-}
-
 // cutValue reads the value at the start of s: double quotes may enclose any
 // part of it, a backslash escapes a character or continues the line, # and ;
 // start a comment, and unquoted white space at both ends is dropped. ok is

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -376,14 +377,66 @@ func TestPureRuleCoversEveryPublicPackage(t *testing.T) {
 // platforms are the operating systems whose import graphs the tests load.
 func platforms() []string { return []string{"darwin", "linux", "windows"} }
 
+// tagSets returns the values of -tags with which the tests load the packages under pkg/ in dir: none, and all the tags
+// that the build constraints of their non-test files name. The platform tags are left out: go list sets them itself.
+func tagSets(t *testing.T, dir string) []string {
+	t.Helper()
+
+	platform := append(platforms(), "unix", "amd64", "arm64", "cgo", "gc")
+	tags := map[string]bool{}
+
+	err := filepath.WalkDir(filepath.Join(dir, "pkg"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.PackageClauseOnly)
+		if err != nil {
+			return err
+		}
+
+		for _, group := range file.Comments {
+			for _, comment := range group.List {
+				if !constraint.IsGoBuild(comment.Text) {
+					continue
+				}
+
+				expr, err := constraint.Parse(comment.Text)
+				if err != nil {
+					return err
+				}
+
+				expr.Eval(func(tag string) bool { // Eval visits every tag
+					if !slices.Contains(platform, tag) && !strings.HasPrefix(tag, "go1.") {
+						tags[tag] = true
+					}
+
+					return false
+				})
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(tags) == 0 {
+		return []string{""}
+	}
+
+	return []string{"", strings.Join(slices.Sorted(maps.Keys(tags)), ",")}
+}
+
 // dependencies returns, for each package that matches pattern in dir and has a non-test Go file, every package it
-// reaches. It runs offline; a go list that fails or lists nothing fails the test.
-func dependencies(t *testing.T, dir, goos, pattern string) map[string][]string {
+// reaches in a build with tags. It runs offline; a go list that fails or lists nothing fails the test.
+func dependencies(t *testing.T, dir, goos, tags, pattern string) map[string][]string {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
 
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-f",
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-tags="+tags, "-f",
 		"{{if .GoFiles}}{{.ImportPath}}{{range .Deps}} {{.}}{{end}}{{end}}", pattern)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &stdout, &stderr
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOPROXY=off",
@@ -409,13 +462,27 @@ func dependencies(t *testing.T, dir, goos, pattern string) map[string][]string {
 }
 
 // guardProblems names each Guard package that is missing from the module in dir, and each package at or below one
-// that reaches net or golang.org/x/net, directly or through any other package.
+// that reaches net or golang.org/x/net, directly or through any other package, in a build with any of the tagSets.
 func guardProblems(t *testing.T, dir, goos string) []string {
 	t.Helper()
 
 	var problems []string
 
-	deps := dependencies(t, dir, goos, "./pkg/...")
+	for _, tags := range tagSets(t, dir) {
+		problems = append(problems, guardProblemsWith(t, dir, goos, tags)...)
+	}
+
+	slices.Sort(problems)
+
+	return slices.Compact(problems)
+}
+
+func guardProblemsWith(t *testing.T, dir, goos, tags string) []string {
+	t.Helper()
+
+	var problems []string
+
+	deps := dependencies(t, dir, goos, tags, "./pkg/...")
 
 	for _, p := range guardPackages() {
 		base := modulePath + "/pkg/" + p
@@ -465,11 +532,13 @@ func TestGuardProblemsNegativeControl(t *testing.T) {
 	files["pkg/action/route.go"] = blankImport("action", modulePath+"/pkg/canon")
 	files["pkg/sign/keysets/keysets.go"] = blankImport("keysets", "golang.org/x/net/html")
 	files["pkg/chainlink/doc.go"] = "// Package chainlink is a fixture.\npackage chainlink\n"
+	files["pkg/event/tagged.go"] = "//go:build fixturetag\n\n" + blankImport("event", "crypto/x509")
 	delete(files, "pkg/chain/doc.go")
 
 	want := []string{
 		"pkg/action reaches net",
 		"pkg/chain is missing",
+		"pkg/event reaches net",
 		"pkg/sign/keysets reaches golang.org/x/net/html",
 	}
 	if diff := cmp.Diff(want, guardProblems(t, writeTree(t, files), "linux")); diff != "" {
@@ -491,11 +560,26 @@ type sourcePackage struct {
 // nativeProblems names what the import graph cannot show in a Guard package of the module in dir, and in every package
 // outside the standard library that one reaches: cgo, assembly and other files that are not Go, an import of unsafe
 // (which go:linkname needs), and a use of package syscall beyond allowedSyscalls. It also names each init function of
-// the three packages of Guard classification rule 2, which the linter sees on the platform it runs on only.
+// the three packages of Guard classification rule 2, which the linter sees on the platform it runs on only. It loads a
+// build with each of the tagSets.
 func nativeProblems(t *testing.T, dir, goos, goarch string) []string {
 	t.Helper()
 
-	args := []string{"list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles," +
+	var problems []string
+
+	for _, tags := range tagSets(t, dir) {
+		problems = append(problems, nativeProblemsWith(t, dir, goos, goarch, tags)...)
+	}
+
+	slices.Sort(problems)
+
+	return slices.Compact(problems)
+}
+
+func nativeProblemsWith(t *testing.T, dir, goos, goarch, tags string) []string {
+	t.Helper()
+
+	args := []string{"list", "-tags=" + tags, "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles," +
 		"FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles"}
 	for _, p := range guardPackages() {
 		args = append(args, "./pkg/"+p+"/...")
@@ -550,8 +634,6 @@ func nativeProblems(t *testing.T, dir, goos, goarch string) []string {
 	if checked == 0 {
 		t.Fatalf("no Go file of a Guard package on %s/%s, so nothing was checked", goos, goarch)
 	}
-
-	slices.Sort(problems)
 
 	return problems
 }
@@ -642,9 +724,11 @@ func TestNativeProblemsNegativeControl(t *testing.T) {
 	files["pkg/canon/canon.go"] = blankImport("canon", "unsafe")
 	files["pkg/policy/cgo.go"] = "package policy\n\nimport \"C\"\n"
 	files["pkg/sign/sock_arm64.s"] = "// fixture\n"
+	files["pkg/secrets/tagged.go"] = "//go:build fixturetag\n\npackage secrets\n\nfunc init() {}\n"
 
 	dir := writeTree(t, files)
 	everywhere := []string{
+		"pkg/secrets/tagged.go declares init",
 		"pkg/action/socket.go uses syscall.AF_INET",
 		"pkg/action/socket.go uses syscall.SOCK_STREAM",
 		"pkg/action/socket.go uses syscall.Socket",
@@ -672,7 +756,7 @@ func undenied(t *testing.T, goos string, deny []string) []string {
 
 	var open []string
 
-	for id, deps := range dependencies(t, workTree, goos, "std") {
+	for id, deps := range dependencies(t, workTree, goos, "", "std") {
 		if id != "net" && !slices.Contains(deps, "net") || strings.HasPrefix(id, "vendor/") ||
 			slices.Contains(strings.Split(id, "/"), "internal") {
 			continue

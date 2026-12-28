@@ -78,8 +78,11 @@ func TestWindowsSmoke(t *testing.T) {
 
 			var got []schema.Finding
 
+			// The smoke test checks where Scan reads and how it writes the
+			// paths; the evidence of these rules is pinned by their fixtures.
 			for _, f := range res.Findings {
 				if strings.HasPrefix(f.Location.Path, "~/") || strings.HasPrefix(f.Location.Path, "$APPDATA/") {
+					f.Evidence = nil
 					got = append(got, f)
 				}
 			}
