@@ -123,7 +123,7 @@ func TestScanUserLinkedRoot(t *testing.T) {
 // link replaced by a plain file afterwards is still recorded, and a home
 // directory that is the filesystem root hides no link.
 func TestLinkFSNotesAtAccess(t *testing.T) {
-	for _, tc := range []struct{ name, base string }{{"home", ""}, {"filesystem root as home", "/"}} {
+	for _, tc := range []struct{ name, base, want string }{{"home", "", linkOutside}, {"filesystem root as home", "/", linkInside}} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, target := userLinkTree(t)
 			root := filepath.Join(home, ".claude")
@@ -147,10 +147,68 @@ func TestLinkFSNotesAtAccess(t *testing.T) {
 			if err := os.Remove(root); err != nil {
 				t.Fatal(err)
 			}
-			if diff := cmp.Diff(map[string]bool{"~/.claude/settings.json": true}, l.followed); diff != "" {
-				t.Errorf("followed (-want +got):\n%s", diff)
+			if diff := cmp.Diff(map[string]string{"~/.claude/settings.json": tc.want}, l.facts); diff != "" {
+				t.Errorf("symlink facts (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// TestLinkFSRelocatedRootFacts: a relocated root that is itself a link leads
+// outside also when only its parent directory holds the target.
+func TestLinkFSRelocatedRootFacts(t *testing.T) {
+	home, target := userLinkTree(t)
+	link := filepath.Join(filepath.Dir(home), "conf")
+	symlink(t, target, link)
+	t.Setenv("CLAUDE_CONFIG_DIR", link)
+	r, err := paths.FromProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLinkFS(r)
+	if _, err := l.Lstat(filepath.Join(link, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(map[string]string{"$CLAUDE_CONFIG_DIR/settings.json": linkOutside}, l.facts); diff != "" {
+		t.Errorf("symlink facts (-want +got):\n%s", diff)
+	}
+}
+
+// TestLinkFSKeepsTheFurthestAccess: a later access of the same path through a
+// plain file, or through a link that stays inside, does not lower the fact.
+func TestLinkFSKeepsTheFurthestAccess(t *testing.T) {
+	home, target := userLinkTree(t)
+	inside, name := filepath.Join(home, "dotfiles.json"), filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(inside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := paths.FromProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLinkFS(r)
+	for _, step := range []struct{ target, want string }{
+		{"", linkNone},
+		{inside, linkInside},
+		{"", linkInside},
+		{filepath.Join(target, "settings.json"), linkOutside},
+		{inside, linkOutside},
+		{"", linkOutside},
+	} {
+		if step.target != "" {
+			symlink(t, step.target, name)
+		} else if err := os.WriteFile(name, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.Lstat(name); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.facts["~/.claude.json"]; got != step.want {
+			t.Errorf("after an access to %q: fact %q, want %q", step.target, got, step.want)
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

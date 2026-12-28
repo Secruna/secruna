@@ -62,7 +62,7 @@ func TestLoadSamples(t *testing.T) {
 		"rfc9421-ed25519.jsonl":  2,  // RFC 9421 Ed25519 signatures
 		"chain.jsonl":            16,
 		"defaults.jsonl":         16, // one per product default, and on_unreachable
-		"paths.jsonl":            164,
+		"paths.jsonl":            209,
 		"policy-examples.jsonl":  85, // 91 rows; Example 7 rows 1, 2, 5, 6, 7, 8 live in pkg/policy/examples_secret_test.go
 		"secrets.jsonl":          85,
 		"selfprotect.jsonl":      10,

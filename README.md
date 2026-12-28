@@ -160,6 +160,10 @@ operating system only are left out of that comparison. The Scan step has not yet
 the tests of the other commands, such as `report`, `feed` and `config`: like the other unit tests outside the Guard
 and Scan suites, their failures are listed in the job summary and do not fail the job.
 
+The Windows jobs also run the checks of enrolment, key storage in the Credential Manager and detached sync, and measure
+the latency of the Guard hook. These are tier 2: a failure is listed in the job summary and does not fail a job. The
+latency is compared with a stored baseline once one is recorded; none is recorded yet.
+
 Known gaps:
 
 1. Registry and Group Policy sources are not read: a report without findings says nothing about managed policy kept

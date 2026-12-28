@@ -70,11 +70,20 @@ type UnitInput struct {
 	Codeowners     *Codeowners
 }
 
-// agentConfigPaths is SCN-704's list (scan-rules-catalogue SCN-704):
-// directories end in "/", the others are files, all at the unit root.
+// agentConfigPaths is the list of rule SCN-704, as its description names it:
+// directories end in "/", the others are files. All are at the unit root,
+// except that AGENTS.md and CLAUDE.md count in every directory, because the
+// clients read them there too.
 var agentConfigPaths = []string{ //nolint:gochecknoglobals // immutable data list
 	".claude/", ".cursor/", ".codex/", ".mcp.json", ".vscode/mcp.json", "AGENTS.md", "CLAUDE.md",
 	".github/copilot-instructions.md",
+}
+
+// credentialStoreNames are the names of rule SCN-706: a base name, or a
+// base name directly under the named directory, at any depth.
+var credentialStoreNames = []string{ //nolint:gochecknoglobals // immutable data list
+	".claude.json", ".claude/.credentials.json", ".codex/auth.json", ".cursor/cli-config.json",
+	"claude_desktop_config.json",
 }
 
 // clientNames are the client names of the client node (§3.4); files of
@@ -154,8 +163,15 @@ func unitScope(u UnitInput) model.Scope {
 func unitNode(u UnitInput) model.Node {
 	present := []string{}
 	for _, a := range agentConfigPaths {
-		if slices.ContainsFunc(u.Files, func(f FileInput) bool { return isAgentConfig(f.Path, a) }) {
-			present = append(present, a)
+		for _, f := range u.Files {
+			if agentConfigEntry(f) != a {
+				continue
+			}
+			if strings.HasSuffix(a, "/") {
+				present = append(present, a)
+				break
+			}
+			present = append(present, f.Path)
 		}
 	}
 	owners := model.NewNull(model.Loc{})
@@ -259,9 +275,7 @@ func fileNode(u UnitInput, f FileInput, parsed bool) model.Node {
 		{Key: "format", Value: str(f.Format)},
 		{Key: "size", Value: model.NewInt(f.Size, model.Loc{})},
 		{Key: "parsed", Value: model.NewBool(parsed, model.Loc{})},
-		{Key: "agent_config", Value: model.NewBool(slices.ContainsFunc(agentConfigPaths, func(a string) bool {
-			return isAgentConfig(f.Path, a)
-		}), model.Loc{})},
+		{Key: "agent_config", Value: model.NewBool(agentConfigEntry(f) != "", model.Loc{})},
 		{Key: "codeowners_owned", Value: owned},
 		{Key: "symlink", Value: link},
 		{Key: "name", Value: str(path.Base(f.Path))},
@@ -298,28 +312,24 @@ func gitTracked(u UnitInput, f FileInput) model.Value {
 	return model.NewUnknown(reasonGitIndex, model.Loc{})
 }
 
-// isAgentConfig reports whether p is the SCN-704 entry a or lies under it.
-func isAgentConfig(p, a string) bool {
-	if strings.HasSuffix(a, "/") {
-		return strings.HasPrefix(p, a)
+// agentConfigEntry returns the first entry of agentConfigPaths that f is or
+// lies under, "" when there is none.
+func agentConfigEntry(f FileInput) string {
+	for _, a := range agentConfigPaths {
+		switch {
+		case f.Path == a, strings.HasSuffix(a, "/") && strings.HasPrefix(f.Path, a):
+			return a
+		case (a == "AGENTS.md" || a == "CLAUDE.md") && path.Base(f.Path) == a && isRepoScope(f.Scope):
+			return a
+		}
 	}
-	return p == a
+	return ""
 }
 
-// credentialStore matches SCN-706's names: .claude.json, claude_desktop_config.json,
-// and .credentials.json, auth.json, cli-config.json directly under a .claude,
-// .codex, .cursor directory respectively.
+// credentialStore reports whether p is an entry of credentialStoreNames, in
+// any directory.
 func credentialStore(p string) bool {
-	dir, base := path.Base(path.Dir(p)), path.Base(p)
-	switch base {
-	case ".claude.json", "claude_desktop_config.json":
-		return true
-	case ".credentials.json":
-		return dir == ".claude"
-	case "auth.json":
-		return dir == ".codex"
-	case "cli-config.json":
-		return dir == ".cursor"
-	}
-	return false
+	return slices.ContainsFunc(credentialStoreNames, func(name string) bool {
+		return p == name || strings.HasSuffix(p, "/"+name)
+	})
 }

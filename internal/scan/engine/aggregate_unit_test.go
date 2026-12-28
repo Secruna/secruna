@@ -284,9 +284,9 @@ func TestScanSCN704WorkflowBranch(t *testing.T) {
 	}
 }
 
-// TestScanSCN704InstructionFiles: AGENTS.md and CLAUDE.md at the repository
-// root are agent configuration; an owned one is not listed, and nested ones
-// are not subjects of the rule.
+// TestScanSCN704InstructionFiles: AGENTS.md and CLAUDE.md are agent
+// configuration at the repository root and in every directory below it; an
+// owned one is not listed.
 func TestScanSCN704InstructionFiles(t *testing.T) {
 	r := builtinRule(t, "SCN-704")
 	for _, tc := range []struct {
@@ -294,10 +294,11 @@ func TestScanSCN704InstructionFiles(t *testing.T) {
 		codeowners string
 		want       []string // unprotected_paths, nil for no finding
 	}{
-		{"both unowned", "/src/ @acme/dev\n", []string{"AGENTS.md", "CLAUDE.md"}},
-		{"AGENTS.md owned", "/AGENTS.md @acme/dev\n", []string{"CLAUDE.md"}},
-		{"CLAUDE.md owned", "/CLAUDE.md @acme/dev\n", []string{"AGENTS.md"}},
-		{"both owned", "/AGENTS.md @acme/dev\n/CLAUDE.md @acme/dev\n", nil},
+		{"both unowned", "/src/ @acme/dev\n", []string{"AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"AGENTS.md owned", "/AGENTS.md @acme/dev\n", []string{"CLAUDE.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"CLAUDE.md owned", "/CLAUDE.md @acme/dev\n", []string{"AGENTS.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"both owned at the root", "/AGENTS.md @acme/dev\n/CLAUDE.md @acme/dev\n", []string{"docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"all owned", "AGENTS.md @acme/dev\nCLAUDE.md @acme/dev\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := writeRepo(t, map[string]string{

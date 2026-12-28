@@ -6,6 +6,7 @@ package classify
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,9 +24,9 @@ type Inline struct {
 	Detector string
 	// Tags are the detector's tags, sorted and unique.
 	Tags []string
-	// Hosts are the lower-cased hosts of URL literals when a network
-	// pattern matched, sorted and unique; hostUnknown for a literal whose
-	// host is not plain (see hostOf).
+	// Hosts are the hosts of URL literals when a network pattern matched, in
+	// the form of NormaliseHost, sorted and unique; HostUnknown for a literal
+	// whose host is not plain (see hostOf).
 	Hosts []string
 	// Writes are the write paths the detector captured, sorted and unique.
 	Writes []string
@@ -35,13 +36,17 @@ type Inline struct {
 type interpSpec struct {
 	inline   []string // options whose value is inline code
 	values   []string // other options that take a value
+	flags    string   // letters of options without a value, which can be clustered (-ne)
+	digits   string   // like flags, with optional digits after the letter (-0777)
 	module   string   // python -m
 	version  []string // --version alone
 	evalSub  string   // deno eval '<code>'
+	evalVals []string // options of evalSub that take a value
+	evalOpts []string // options of evalSub without a value of their own
+	runVals  []string // options before a file or a package script that take a value
 	table    []string // first words that the table decides (bun install)
 	detector string
 	tags     []string // extra tags of inline code
-	cluster  string   // short flags allowed before an inline option
 }
 
 // interpreterFor returns the interpreter entry of prog.
@@ -55,27 +60,37 @@ func interpreterFor(prog string) (interpSpec, bool) {
 	switch {
 	case prog == "python" || prog == "python3" || strings.HasPrefix(prog, "python3."):
 		return interpSpec{
-			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m",
+			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m", flags: "bBdEhiIOPqRsStuvVx",
 			version: []string{"-V", "--version"}, detector: "python_inline",
-			cluster: "bBdEhiIOPqRsSuvx",
 		}, true
 	case prog == "node" || prog == "nodejs":
 		return node, true
 	case prog == "bun":
+		node.runVals = []string{"--cwd", "--preload", "--env-file", "--filter", "-F", "--config", "--conditions", "--port"}
 		// The package commands that bun shares with npm, whose table entries it
 		// has. bun run and bun x run a file or a package and stay FormFile.
 		node.table = []string{"install", "i", "add", "remove", "rm", "update", "link", "publish"}
 		return node, true
 	case prog == "deno":
 		node.evalSub = "eval"
+		node.evalVals = []string{
+			"--ext", "-c", "--config", "--import-map", "--cert", "--location", "--seed", "-L", "--log-level",
+		}
+		// -p prints the result of the code rather than carrying code itself.
+		node.evalOpts = []string{
+			"-p", "--print", "--check", "--no-check", "--no-config", "--no-lock", "--no-npm", "--no-remote",
+			"--cached-only", "-q", "--quiet",
+		}
 		return node, true
 	case prog == "perl":
-		return interpSpec{inline: []string{"-e", "-E"}, values: []string{"-I", "-M", "-m"}, version: []string{"-v", "--version"}, detector: "perl_inline", cluster: "nplwW"}, true
+		return interpSpec{
+			inline: []string{"-e", "-E"}, values: []string{"-I", "-M", "-m"}, flags: "acdfgnpsStTuUwWX", digits: "0l",
+			version: []string{"-v", "--version"}, detector: "perl_inline",
+		}, true
 	case prog == "ruby":
 		return interpSpec{
-			inline: []string{"-e"}, values: []string{"-I", "-r"},
+			inline: []string{"-e"}, values: []string{"-I", "-r", "-C", "-E"}, flags: "acdlnpsSUvw", digits: "0TW",
 			version: []string{"-v", "--version"}, detector: "ruby_inline",
-			cluster: "nplw",
 		}, true
 	case prog == "php":
 		return interpSpec{inline: []string{"-r"}, version: []string{"-v", "--version"}, detector: "generic_inline"}, true
@@ -89,8 +104,67 @@ func interpreterFor(prog string) (interpSpec, bool) {
 	return interpSpec{}, false
 }
 
+// cluster reads w as short options in one word (-ne, -uW) and returns the
+// first one that takes a value, with the rest of the word. A letter that is
+// not listed may take the rest of the word itself (perl -i.bak, python
+// -mNAME), so it ends the cluster without a result.
+func (s interpSpec) cluster(w string) (opt, rest string, ok bool) {
+	if len(w) < 2 || w[0] != '-' {
+		return "", "", false
+	}
+	for j := 1; j < len(w); j++ {
+		o := "-" + w[j:j+1]
+		switch {
+		case slices.Contains(s.inline, o) || slices.Contains(s.values, o):
+			return o, w[j+1:], true
+		case strings.IndexByte(s.digits, w[j]) >= 0:
+			for j+1 < len(w) && w[j+1] >= '0' && w[j+1] <= '9' {
+				j++
+			}
+		case strings.IndexByte(s.flags, w[j]) < 0:
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+// takesNext reports whether the value of option w is the next word.
+func (s interpSpec) takesNext(w string) bool {
+	if s.flags == "" {
+		return slices.Contains(s.values, w)
+	}
+	_, rest, ok := s.cluster(w)
+	return ok && rest == ""
+}
+
+// evalCode splits the words after evalSub into its options and the code, the
+// first operand; the code is empty when there is none. ok is false after an
+// option that is not known, because the next word could be its value: the code
+// then stays opaque.
+func (s interpSpec) evalCode(args []string) (opts []string, code string, ok bool) {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		name, _, attached := strings.Cut(w, "=")
+		switch {
+		case w == "--" && i+1 < len(args):
+			return args[:i], args[i+1], true
+		case w == "--":
+		case !strings.HasPrefix(w, "-"):
+			return args[:i], w, true
+		case slices.Contains(s.evalVals, name):
+			if !attached {
+				i++
+			}
+		case !slices.Contains(s.evalOpts, name):
+			return args[:i], "", false
+		}
+	}
+	return args, "", true
+}
+
 // inlineAt reports whether ws[0] carries inline code: -c CODE, -cCODE,
-// --eval=CODE, or a cluster such as python -uc CODE or perl -lne CODE.
+// --eval=CODE, a cluster that ends in such an option (python -uc CODE, perl
+// -lne CODE), or node -pe CODE.
 func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	w := ws[0]
 	next := ""
@@ -103,25 +177,21 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	if k, v, cut := strings.Cut(w, "="); cut && strings.HasPrefix(k, "--") && slices.Contains(s.inline, k) {
 		return k, v, true
 	}
+	if s.flags != "" {
+		o, rest, found := s.cluster(w)
+		if !found || !slices.Contains(s.inline, o) {
+			return "", "", false
+		}
+		if rest == "" {
+			rest = next
+		}
+		return o, rest, true
+	}
 	if len(w) > 2 && w[0] == '-' && w[1] != '-' && slices.Contains(s.inline, w[:2]) {
 		if w == "-pe" && s.detector == "node_inline" {
 			return w, next, true
 		}
 		return w[:2], w[2:], true
-	}
-	if len(w) > 2 && w[0] == '-' && w[1] != '-' {
-		for i := 1; i < len(w); i++ {
-			opt := "-" + w[i:i+1]
-			if slices.Contains(s.inline, opt) {
-				if i+1 < len(w) {
-					return opt, w[i+1:], true
-				}
-				return opt, next, true
-			}
-			if !strings.ContainsRune(s.cluster, rune(w[i])) {
-				break // never search inside an option value or an unknown flag
-			}
-		}
 	}
 	return "", "", false
 }
@@ -135,6 +205,39 @@ func (s interpSpec) inlineIn(args []string) bool {
 		if _, _, ok := s.inlineAt(args[i:]); ok {
 			return true
 		}
+	}
+	return false
+}
+
+// runsFile reports whether the first operand of args, or the operand after
+// run, is written as a file, a URL or standard input. Another name can be a
+// package script (bun run build), which the table entry classifies.
+func (s interpSpec) runsFile(args []string) bool {
+	run := false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		switch {
+		case w == "-":
+			return true
+		case strings.HasPrefix(w, "-"):
+			if slices.Contains(s.values, w) || slices.Contains(s.runVals, w) {
+				i++
+			}
+		case w == "run" && !run:
+			run = true
+		default:
+			return strings.Contains(w, "/") || isScriptName(w)
+		}
+	}
+	return false
+}
+
+// isScriptName reports a file name extension of a JavaScript or TypeScript,
+// Python, Perl, Ruby or PHP file.
+func isScriptName(w string) bool {
+	switch strings.ToLower(path.Ext(w)) {
+	case ".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".py", ".pl", ".rb", ".php":
+		return true
 	}
 	return false
 }
@@ -157,13 +260,13 @@ func (e *Effective) interpreter(s interpSpec) error {
 		}
 		switch {
 		case s.evalSub != "" && w == s.evalSub && len(opts) == 0:
-			code, ok := denoEvalCode(args[i+1:])
+			evalOpts, code, ok := s.evalCode(args[i+1:])
 			if !ok {
 				e.Form = FormFile
 				e.Tags = append(e.Tags, TagIndirection)
 				return nil
 			}
-			return e.inlineCode(s, w, code, opts)
+			return e.inlineCode(s, w, code, evalOpts)
 		case w == "--":
 			e.Form = FormFile
 			e.Tags = append(e.Tags, TagIndirection)
@@ -184,7 +287,7 @@ func (e *Effective) interpreter(s interpSpec) error {
 			}
 			e.module(mod, args[i+1:])
 			return nil
-		case slices.Contains(s.values, w):
+		case s.takesNext(w):
 			opts = append(opts, w)
 			i++
 			if i < len(args) {
@@ -197,30 +300,6 @@ func (e *Effective) interpreter(s interpSpec) error {
 	e.Form = FormStdin
 	e.Tags = append(e.Tags, TagIndirection)
 	return nil
-}
-
-// denoEvalCode skips eval's flags; -p prints the code's result rather than
-// carrying its own inline argument. Unknown options keep the body opaque.
-func denoEvalCode(args []string) (string, bool) {
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		switch {
-		case w == "--":
-			if i+1 < len(args) {
-				return args[i+1], true
-			}
-			return "", false
-		case w == "-p" || w == "--print":
-		case w == "--ext":
-			i++
-		case strings.HasPrefix(w, "--ext="):
-		case strings.HasPrefix(w, "-"):
-			return "", false
-		default:
-			return w, true
-		}
-	}
-	return "", false
 }
 
 // module applies the python -m row of §6.4. python -m pip is pip.
@@ -362,36 +441,27 @@ func compileDetector(name string) (detector, error) {
 	return d, err
 }
 
-// hostUnknown is the host of a URL literal whose host cannot be read
-// plainly (guard-classification §7.2 <unknown>).
-const hostUnknown = "<unknown>"
-
-// hostOf returns the lower-cased host of the authority of a URL literal:
-// the userinfo up to the last "@" and the port are removed and percent
-// escapes decoded. An authority with a backslash (parsers disagree on it),
-// an undecodable escape, or a host with a character outside letters,
-// digits, "." and "-" (or a bracketed IPv6 address) is hostUnknown, so a
-// decoy before "@" is never reported as the host.
+// hostOf returns the host of the authority of a URL literal in the form of
+// NormaliseHost: the userinfo up to the last "@" and the port are removed
+// and percent escapes decoded. An authority with a backslash (parsers
+// disagree on it), an undecodable escape or a host that NormaliseHost does
+// not accept is HostUnknown, so a decoy before "@" is never reported as the
+// host.
 func hostOf(authority string) string {
 	a := authority[strings.LastIndexByte(authority, '@')+1:]
-	if strings.ContainsRune(authority, '\\') || a == "" {
-		return hostUnknown
+	if strings.ContainsRune(authority, '\\') {
+		return HostUnknown
 	}
-	if a[0] == '[' {
-		end := strings.IndexByte(a, ']')
-		if end < 0 || strings.Trim(strings.ToLower(a[1:end]), "0123456789abcdef:.") != "" {
-			return hostUnknown
-		}
-		return strings.ToLower(a[:end+1])
-	}
-	if k := strings.LastIndexByte(a, ':'); k >= 0 {
+	if end := strings.IndexByte(a, ']'); end > 0 && a[0] == '[' {
+		a = a[:end+1]
+	} else if k := strings.LastIndexByte(a, ':'); k >= 0 {
 		a = a[:k]
 	}
 	h, err := url.PathUnescape(a)
-	h = strings.TrimSuffix(strings.ToLower(h), ".")
-	if err != nil || h == "" || strings.Trim(h, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
-		return hostUnknown
+	if err != nil {
+		return HostUnknown
 	}
+	h, _ = NormaliseHost(h)
 	return h
 }
 
@@ -416,7 +486,7 @@ func matchAny(res []*regexp.Regexp, s string) bool {
 	return false
 }
 
-// urlHosts returns the lower-cased hosts of the http and https URL literals
+// urlHosts returns the hosts (hostOf) of the http and https URL literals
 // in text, in the order found.
 func urlHosts(text string) []string {
 	d, err := detectorFor("generic_inline")

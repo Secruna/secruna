@@ -108,8 +108,8 @@ func RuleTexts() map[string]RuleText {
 			"Writing to the files Guard keeps on the machine: its policy copy, its settings, its hooks.",
 		},
 		"builtin/guard-state": {
-			"Reaching into Guard's files or secrets",
-			"A command with any path that leads into Guard's own folder or into the places where credentials are kept.",
+			"Reaching into Guard's files",
+			"A command that names a path inside Guard's own files and is not known to only read them.",
 		},
 		"builtin/guard-files-read-state": {
 			"Reading the device key",
@@ -121,15 +121,15 @@ func RuleTexts() map[string]RuleText {
 		},
 		"builtin/guard-unresolved-operand": {
 			"Command target not worked out",
-			"A command whose target Guard could not resolve, for example because it is computed while the command runs. Guard blocks it because the target might be its own files or stored credentials.",
+			"A command whose target Guard could not resolve, for example because it is computed while the command runs. Guard blocks it because the target might be its own files.",
 		},
 		"builtin/policy-stale": {
 			"Policy too old for unattended work",
-			"An unattended session on a device whose policy is older than your limit. Its actions are blocked until the device has fetched a current policy.",
+			"An unattended session on a device whose policy is older than your limit. Guard blocks it until the device has fetched the current policy.",
 		},
 		"builtin/internal-error": {
 			"Guard could not decide",
-			"Guard met an internal error while it checked an action. The action is blocked, unless your policy only observes or allows actions on errors.",
+			"Guard met an internal error while it checked an action. It blocks the action, unless your policy only observes or lets a developer's session go on after an error.",
 		},
 	}
 }

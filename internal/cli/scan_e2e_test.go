@@ -507,11 +507,13 @@ func readOnlyViolations(before, after map[string]snapshotEntry, outputs []string
 	return out
 }
 
-// hostPathLeaks returns, in byte order, every "path" or "file" value of a
-// result that names an absolute location outside work. The user unit also
-// reads the managed and system rows of the host (/etc/…, /Library/…,
-// C:\ProgramData\…); a record of one would make the corpus expectations
-// depend on the machine, so it is reported instead of silently counted.
+// hostPathLeaks returns, in byte order, every file named by a result (keys
+// path, file, config_path and the list config_files) at an absolute location
+// outside work. The user unit also reads the managed and system rows of the
+// host (/etc/…, /Library/…, C:\ProgramData\…); a record of one would make the
+// corpus expectations depend on the machine, so it is reported instead of
+// silently counted. The inventory lists every configuration file found, so a
+// host file shows up here also when it has no finding.
 func hostPathLeaks(data []byte, work string) ([]string, error) {
 	var doc any
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -519,25 +521,26 @@ func hostPathLeaks(data []byte, work string) ([]string, error) {
 	}
 
 	var out []string
-	var walk func(v any)
-	walk = func(v any) {
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
 		switch v := v.(type) {
+		case string:
+			absolute := strings.HasPrefix(v, "/") || strings.HasPrefix(v, `\`) || len(v) > 2 && v[1] == ':'
+			named := slices.Contains([]string{"path", "file", "config_path", "config_files"}, key)
+			if named && absolute && !strings.HasPrefix(filepath.ToSlash(v), filepath.ToSlash(work)+"/") {
+				out = append(out, v)
+			}
 		case map[string]any:
 			for k, e := range v {
-				s, ok := e.(string)
-				absolute := ok && (strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) || len(s) > 2 && s[1] == ':')
-				if (k == "path" || k == "file") && absolute && !strings.HasPrefix(filepath.ToSlash(s), filepath.ToSlash(work)+"/") {
-					out = append(out, s)
-				}
-				walk(e)
+				walk(k, e)
 			}
 		case []any:
 			for _, e := range v {
-				walk(e)
+				walk(key, e)
 			}
 		}
 	}
-	walk(doc)
+	walk("", doc)
 	slices.Sort(out)
 
 	return slices.Compact(out), nil
@@ -548,15 +551,68 @@ func hostPathLeaks(data []byte, work string) ([]string, error) {
 // host that has one would change the trust entries the corpus expects.
 var hostTrustPaths = []string{"/work/acme-app"} //nolint:gochecknoglobals // immutable test data
 
-// requireIsolatedHost stops the corpus test on a host that has a trusted
-// project path of the fixture home: its result would depend on that host.
-func requireIsolatedHost(t *testing.T) {
-	t.Helper()
-	for _, p := range hostTrustPaths {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("host path %s exists or cannot be checked (%v): the trust probe of the fixture home would read it", p, err)
+// hostInputs are the locations outside the fixture that a scan of the user
+// unit reads on goos: the managed and system rows of the discovery table,
+// whose last segment may be a glob, and the trusted project paths.
+func hostInputs(rows []discover.Row, goos string) []string {
+	out := slices.Clone(hostTrustPaths)
+	for _, r := range rows {
+		if p := r.Path.For(goos); r.Base == discover.BaseSystem && r.NotRead == "" && p != "" {
+			out = append(out, filepath.FromSlash(p))
 		}
 	}
+	slices.Sort(out)
+
+	return slices.Compact(out)
+}
+
+// hostPresent returns the locations that are not known to be absent: one
+// that exists, that cannot be checked, or that has a glob above its last
+// segment.
+func hostPresent(locations []string) []string {
+	const meta = "*?["
+
+	var out []string
+	for _, p := range locations {
+		dir, name := filepath.Split(p)
+
+		if !strings.ContainsAny(p, meta) {
+			if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+				out = append(out, p)
+			}
+			continue
+		}
+
+		ents, err := os.ReadDir(filepath.Clean(dir))
+		matches := slices.ContainsFunc(ents, func(e fs.DirEntry) bool {
+			ok, merr := filepath.Match(name, e.Name())
+			return ok || merr != nil
+		})
+		if matches || strings.ContainsAny(dir, meta) || err != nil && !errors.Is(err, fs.ErrNotExist) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// requireIsolatedHost stops a test of the user unit on a host that has one
+// of the hostInputs: its result would depend on that host, and the read-only
+// snapshot covers the fixture only. The check runs again when the test ends,
+// so a scan that creates one of them fails too.
+func requireIsolatedHost(t *testing.T) {
+	t.Helper()
+
+	inputs := hostInputs(discover.Table(), runtime.GOOS)
+	if found := hostPresent(inputs); len(found) > 0 {
+		t.Fatalf("the host has, or does not let the test check, locations that a scan of the user unit reads: %v", found)
+	}
+
+	t.Cleanup(func() {
+		if found := hostPresent(inputs); len(found) > 0 {
+			t.Errorf("created on the host during the test: %v", found)
+		}
+	})
 }
 
 // clearRelocation unsets the relocation variables for the test, so that
@@ -586,9 +642,9 @@ func missingKinds(seen map[string]bool) []string {
 
 // runCorpusScan runs the binary in the repository with HOME at the fixture home, no
 // relocation variable, and the repository's bin/ first on PATH (SEC-13). The
-// managed and system rows of the user unit are still read from the host:
-// hostPathLeaks reports any record of one, and requireIsolatedHost the
-// trusted project paths the trust probe would look up.
+// managed and system rows of the user unit and the trusted project paths are
+// still looked up on the host: requireIsolatedHost refuses a host that has
+// one, and hostPathLeaks reports any record of one.
 func runCorpusScan(t *testing.T, bin string, fx corpusFixture, args ...string) run {
 	t.Helper()
 
@@ -1111,11 +1167,12 @@ func checkFixtureExpectations(t *testing.T, name, scope string, r e2eResult) {
 			}
 		}
 	case "multi-client":
-		followed := slices.ContainsFunc(r.Diagnostics, func(d schema.Diagnostic) bool {
-			return d.Code == "symlink_followed" && d.Path == "~/.claude/agents/helper.md"
-		})
-		if followed != (scope != "repo") {
-			t.Errorf("multi-client --scope %s: symlink_followed of ~/.claude/agents/helper.md recorded %v", scope, followed)
+		if v := assessmentViolations(r, multiClientSkippedRules); len(v) > 0 {
+			t.Errorf("multi-client --scope %s: %v", scope, v)
+		}
+
+		if diff := cmp.Diff(multiClientLinks(scope), followedLinks(r.Diagnostics)); diff != "" {
+			t.Errorf("multi-client --scope %s: symlink_followed paths (-want +got):\n%s", scope, diff)
 		}
 
 		// The repository's docs server differs from the user's: only a run
@@ -1134,10 +1191,36 @@ func checkFixtureExpectations(t *testing.T, name, scope string, r e2eResult) {
 	}
 }
 
+// multiClientLinks are the files of the multi-client home that links.txt
+// links: every other file of the home is regular and must not be recorded.
+func multiClientLinks(scope string) []string {
+	if scope == "repo" {
+		return nil
+	}
+
+	return []string{"~/.claude/agents/helper.md"}
+}
+
+// followedLinks returns the paths recorded as symlink_followed, sorted.
+func followedLinks(diags []schema.Diagnostic) []string {
+	var out []string
+
+	for _, d := range diags {
+		if d.Code == string(parse.CodeSymlinkFollowed) {
+			out = append(out, d.Path)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
 // TestScanE2EModelKinds runs the engine over every corpus fixture with
 // scope all and requires that the corpus populates every model kind of
 // corpusKinds at least once.
 func TestScanE2EModelKinds(t *testing.T) {
+	requireIsolatedHost(t)
 	clearRelocation(t)
 
 	seen := map[string]bool{}
@@ -1196,6 +1279,7 @@ func corpusSourceProblems(nodes []model.Node, scope string) []string {
 }
 
 func TestScanE2ECorpusSources(t *testing.T) {
+	requireIsolatedHost(t)
 	clearRelocation(t)
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
 	t.Setenv("HOME", fx.home)
@@ -1259,17 +1343,70 @@ func TestScanE2ENegativeControls(t *testing.T) {
 		work := filepath.Join(string(filepath.Separator)+"tmp", "fixture")
 		doc := `{"diagnostics":[{"path":"/etc/claude-code/managed-settings.json"},{"path":"~/.claude.json"}],` +
 			`"findings":[{"location":{"path":"C:/ProgramData/ClaudeCode/managed-settings.json"}}],` +
-			`"units":[{"path":"` + filepath.ToSlash(filepath.Join(work, "repo")) + `"}],"nodes":[{"file":"/etc/codex/config.toml"}]}`
+			`"units":[{"path":"` + filepath.ToSlash(filepath.Join(work, "repo")) + `"}],"nodes":[{"file":"/etc/codex/config.toml"}],` +
+			`"inventory":{"clients":[{"config_files":["~/.codex/config.toml","/etc/codex/hooks.json"]}],` +
+			`"mcp_servers":[{"config_path":"/etc/claude-code/managed-mcp.json","command":"/usr/bin/example"}]}}`
 		got, err := hostPathLeaks([]byte(doc), work)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"/etc/claude-code/managed-settings.json", "/etc/codex/config.toml", "C:/ProgramData/ClaudeCode/managed-settings.json"}
+		want := []string{
+			"/etc/claude-code/managed-mcp.json", "/etc/claude-code/managed-settings.json", "/etc/codex/config.toml", "/etc/codex/hooks.json",
+			"C:/ProgramData/ClaudeCode/managed-settings.json",
+		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("leaks (-want +got):\n%s", diff)
 		}
 		if _, err := hostPathLeaks([]byte("{"), work); err == nil {
 			t.Error("an unparsable result reports no leak and no error")
+		}
+	})
+
+	t.Run("a host with managed files is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{"config.toml", filepath.Join("policy.d", "10-acme.json")} {
+			p := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := func(elems ...string) string { return filepath.Join(append([]string{dir}, elems...)...) }
+		locations := []string{
+			at("config.toml"), at("hooks.json"), at("policy.d", "*.json"), at("policy.d", "*.toml"), at("absent.d", "*.json"), at("*", "x.json"),
+		}
+		want := []string{at("config.toml"), at("policy.d", "*.json"), at("*", "x.json")}
+		if diff := cmp.Diff(want, hostPresent(locations)); diff != "" {
+			t.Errorf("present locations (-want +got):\n%s", diff)
+		}
+
+		// The locations come from the discovery table: a row of the home
+		// directory and one that is not read are none.
+		system := discover.Row{Base: discover.BaseSystem, Path: discover.PerOS{Linux: "/etc/acme/a.json"}}
+		home, unread := system, system
+		home.Base, unread.NotRead = discover.BaseHome, "no file format"
+		unread.Path.Linux = "/etc/acme/b.json"
+		wantInputs := append([]string{filepath.FromSlash("/etc/acme/a.json")}, hostTrustPaths...)
+		if diff := cmp.Diff(wantInputs, hostInputs([]discover.Row{system, home, unread}, "linux")); diff != "" {
+			t.Errorf("host inputs (-want +got):\n%s", diff)
+		}
+		for _, goos := range []string{"darwin", "linux", "windows"} {
+			if len(hostInputs(discover.Table(), goos)) <= len(hostTrustPaths) {
+				t.Errorf("%s: the discovery table gives no managed or system location", goos)
+			}
+		}
+	})
+
+	t.Run("a regular file recorded as a followed link is caught", func(t *testing.T) {
+		broken := []schema.Diagnostic{
+			{Code: "symlink_followed", Path: "~/.claude/settings.json"}, {Code: "symlink_followed", Path: "~/.claude/agents/helper.md"},
+		}
+		for _, scope := range []string{"repo", "user", "all"} {
+			if slices.Equal(multiClientLinks(scope), followedLinks(broken)) {
+				t.Errorf("--scope %s: a link record of a regular file is accepted", scope)
+			}
 		}
 	})
 
@@ -1420,6 +1557,7 @@ func TestScanE2EStrictIncomplete(t *testing.T) {
 // Each user source is scanned alone so another file or repository cannot
 // supply the kinds that would hide an unparsed or silently ignored input.
 func TestScanE2EUserModels(t *testing.T) {
+	requireIsolatedHost(t)
 	clearRelocation(t)
 	for _, tc := range []struct {
 		source, target string
@@ -1591,6 +1729,13 @@ func TestScanClientsExtraResult(t *testing.T) {
 // selector rules with lets or unit_has/unit_lacks joins (SCN-101, 103, 201,
 // 202, 301, 509, 606): none of them is rule_skipped any more.
 func cleanAssessmentViolations(r e2eResult) []string {
+	return assessmentViolations(r, cleanSkippedRules)
+}
+
+// assessmentViolations compares the not_assessed records of r with the rules
+// that skippedRules expects to be unevaluated in the user unit (true) and in
+// a repository unit (false); any other record is a violation.
+func assessmentViolations(r e2eResult, skippedRules func(user bool) []string) []string {
 	// The user-scope sources the discovery table records as not assessed
 	// (discover.ReasonUnsupportedInMode); which of them appear depends on the
 	// operating system (TestCursorCodexUserRowsPerOS lists them per OS).
@@ -1622,7 +1767,7 @@ func cleanAssessmentViolations(r e2eResult) []string {
 		}
 	}
 	for _, u := range r.Units {
-		skipped := cleanSkippedRules(u.ID == "user")
+		skipped := skippedRules(u.ID == "user")
 		var got []string
 		for _, n := range r.NotAssessed {
 			if n.Unit != u.ID {
@@ -1660,6 +1805,17 @@ func cleanSkippedRules(user bool) []string {
 	return []string{"SCN-707"}
 }
 
+// multiClientSkippedRules is cleanSkippedRules for the multi-client fixture,
+// whose repository has no CODEOWNERS file: SCN-704 is rule_skipped there too.
+// Every other rule is evaluated, so the fixture's findings are not the
+// result of a run that skipped its rules.
+func multiClientSkippedRules(user bool) []string {
+	if user {
+		return cleanSkippedRules(true)
+	}
+	return []string{"SCN-704", "SCN-707"}
+}
+
 // cleanRecordReason is the not_assessed reason a clean unit records for a
 // rule that cleanAssessmentViolations expects to be unevaluated.
 func cleanRecordReason(ruleID string) string {
@@ -1679,6 +1835,9 @@ func TestScanE2ECleanAssessmentNegativeControl(t *testing.T) {
 	}{ID: "user"})
 	if len(cleanAssessmentViolations(r)) == 0 {
 		t.Fatal("bypassed rule evaluation accepted as clean")
+	}
+	if len(assessmentViolations(r, multiClientSkippedRules)) == 0 {
+		t.Fatal("bypassed rule evaluation accepted for the multi-client fixture")
 	}
 	r.NotAssessed = []schema.NotAssessed{{Unit: "user", RuleID: "SCN-501", Reason: "input_unparsed", Path: "~/.claude.json"}}
 	if v := cleanAssessmentViolations(r); !slices.Contains(v, "unexpected not_assessed: SCN-501 input_unparsed ~/.claude.json") {
@@ -1899,6 +2058,7 @@ func TestScanE2EDiscoveryRows(t *testing.T) {
 // Mutate the clean fixture with a synthetic credential in both scopes.
 // A pipeline returning only skipped-rule records cannot pass this control.
 func TestScanE2ECleanRuleNegativeControl(t *testing.T) {
+	requireIsolatedHost(t)
 	bin := buildBinary(t)
 	for _, broken := range []bool{false, true} {
 		for _, scope := range []string{"repo", "user", "all"} {
@@ -2020,6 +2180,7 @@ func userRuleFingerprints(res engine.Result, unit string) []string {
 // Scope all only: it runs the same user-unit path as scope user, and two
 // scans keep this test small in the -race package run.
 func TestScanE2EUserUnitLabel(t *testing.T) {
+	requireIsolatedHost(t)
 	clearRelocation(t)
 	var cat rules.Catalogue
 	set, err := cat.Rules()
