@@ -256,7 +256,8 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 	floor, latest := held.Bundle, held.Membership
 	if errors.Is(err, errHeldUnverified) {
 		// A held document no longer signed by a pinned key (a retired or revoked key, policy-language C.7) is
-		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor.
+		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor, unless
+		// its key is revoked (heldKeyRevoked below).
 		// A membership that verifies by itself stays in force; of any other only the issue time counts.
 		floor = unverified[bundle.Bundle](ctx, cfg.Home, bundleFile)
 		held, err = readHeld(ctx, cfg.Home, "")
@@ -350,6 +351,13 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 		return rejected
 	}
 
+	// The holder of a revoked key chose the version of the held bundle, or the one rejected at runtime: a very high one
+	// would refuse every genuine bundle. Such a bundle is not in force and leaves no floor, etag or fallback behind.
+	revoked := heldKeyRevoked(ctx, cfg.Home, pinned)
+	if revoked {
+		floor, held.Bundle, held.Stage = nil, nil, nil
+	}
+
 	// Step 5: the bundle when due.
 	due := bundleDue(held, st, cfg.Reason, now)
 	// compile selects the stage and compiles the effective policy; a failure keeps the held documents in force.
@@ -389,7 +397,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				break
 			}
 			// A version that failed at runtime on this device is not accepted again (policy-language C.5 rule 9).
-			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused {
+			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused && !revoked {
 				st.LastError, rejected = ptr("bundle rejected: "+RejectionRuntimeFailure), ErrRejected
 				if e != nil {
 					return e
@@ -592,6 +600,21 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 
 // errHeldUnverified means a held document is not signed by a key of the pinned key set.
 var errHeldUnverified = errors.New("controlclient: held document not verified")
+
+// heldKeyRevoked reports whether the held bundle is refused because pinned lists its key as revoked. A key that pinned
+// does not list, one outside its validity and an unreadable file are no revocation: the floor stays (SEC-43).
+func heldKeyRevoked(ctx context.Context, home string, pinned *sign.KeySet) bool {
+	data, err := readFile(ctx, home, bundleFile)
+	if err != nil {
+		return false
+	}
+	env, err := sign.ParseEnvelope(data)
+	if err != nil || env.PayloadType() != bundle.BundlePayloadType {
+		return false
+	}
+	_, _, err = sign.Accept(env, pinned)
+	return errors.Is(err, sign.ErrKeyRevoked)
+}
 
 // unverified reads the held bundle or membership in file name without its signature, only as the floor of the next
 // fetch (version or issue time): a higher floor can refuse a document, never admit one. Nil when the file is absent or
