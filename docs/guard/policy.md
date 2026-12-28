@@ -79,9 +79,10 @@ stated decisions.
 
 ## Observe and enforce
 
-In `mode: observe`, Guard computes and records every decision but does not block or prompt; the event log marks
-those decisions `enforced: false`. `secruna guard report` then shows what enforce mode would have done. Switch to
-`mode: enforce` when the report matches your intent ([Quick start](quickstart.md), step 7).
+In `mode: observe`, Guard computes and records every decision but does not block or prompt; the event log marks its
+`ask` and `blocked` decisions `enforced: false`. A rule with its own `mode: enforce` is enforced even in a policy with
+`mode: observe`. `secruna guard report` then shows what enforce mode would have done. Switch to `mode: enforce` when
+the report matches your intent ([Quick start](quickstart.md), step 7).
 
 ## Checking a decision
 

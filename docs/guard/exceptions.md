@@ -31,9 +31,10 @@ secruna guard pause --end
 
 - `--for` accepts 1 to 60 minutes; `--reason` is mandatory (1 to 200 characters).
 - The command checks that a person at an interactive terminal runs it and asks for a typed code.
-- While the pause lasts, interactive sessions record every decision with `paused: true` and `enforced: false`,
-  and the call runs; decisions of `builtin` rules (self-protection, credential files) stay enforced. Unattended
-  sessions ignore the pause.
+- While the pause lasts, interactive sessions record `ask` and `blocked` decisions with `paused: true` and
+  `enforced: false`, and the call runs; decisions of `builtin` rules (self-protection, credential files) stay
+  enforced. Unattended sessions ignore the pause.
 - Any layer can forbid pausing with `settings.allow_pause: false`. With `settings.pause_cooldown: true`, a new pause
   is refused within 10 minutes of the end of the last one.
-- On an enrolled device, Control receives the pause at once and notifies the organisation's administrators.
+- `secruna guard pause` contacts no host. On an enrolled device, Control receives the pause with the next sync and then
+  notifies the organisation's administrators.
