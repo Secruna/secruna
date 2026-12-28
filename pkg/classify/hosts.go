@@ -561,6 +561,16 @@ func segmentHosts(e *entryRow, p *parsed, args []string, program, cwd string, gi
 				add(r)
 			}
 		}
+	case rule == "first_host_arg" && program == "ping":
+		add(pingHost(p.args))
+	case rule == "first_host_arg" && program == "dig":
+		for _, r := range digHosts(p.args) {
+			add(r)
+		}
+	case rule == "first_host_arg" && program == "socat":
+		for _, r := range socatHosts(args) {
+			add(r)
+		}
 	case rule == "first_host_arg":
 		add(firstHostArg(p.args))
 	case rule == "image_registry":
@@ -683,6 +693,76 @@ func firstHostArg(args []string) HostRef {
 		}
 	}
 	return r
+}
+
+// pingHost is the one operand of ping. An option whose letter takes a value
+// on one system and none on another (-b, -t), any other option not named
+// here and a list of hops give HostUnknown.
+func pingHost(args []string) HostRef {
+	const flags, valued = "46ADRUadfnoqv", "GIMSWcgilmps"
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if len(w) < 2 || w[0] != '-' {
+			operands = append(operands, w)
+			continue
+		}
+		rest := strings.TrimLeft(w[1:], flags)
+		switch {
+		case rest == "":
+		case !strings.Contains(valued, rest[:1]):
+			return HostRef{Host: HostUnknown}
+		case len(rest) == 1: // the value is the next word
+			i++
+		}
+	}
+	if len(operands) != 1 {
+		return HostRef{Host: HostUnknown}
+	}
+	return firstHostArg(operands)
+}
+
+// digHosts are the servers that dig asks ("@server", in any place) and the
+// name it looks up: the servers of that name's zone see the query as well.
+func digHosts(args []string) (refs []HostRef) {
+	var words []string
+	for _, w := range args {
+		if server, ok := strings.CutPrefix(w, "@"); ok {
+			refs = append(refs, hostPort(server))
+		} else {
+			words = append(words, w)
+		}
+	}
+	if len(refs) > 0 && len(words) == 0 {
+		return refs
+	}
+	return append(refs, firstHostArg(words))
+}
+
+// socatHosts reads the addresses of socat, "TYPE:host:port,option…". A
+// standard stream has no host; every type that is not named here (a
+// listener, a program, a proxy) and a dual address ("a!!b") are HostUnknown.
+func socatHosts(args []string) (refs []HostRef) {
+	_, addresses := readWords(args, "-b|-t|-T")
+	for _, w := range addresses {
+		address, _, _ := strings.Cut(w, ",")
+		kind, target, _ := strings.Cut(address, ":")
+		ref := HostRef{Host: HostUnknown}
+		switch kind = strings.ToUpper(kind); kind {
+		case "-", "STDIO", "STDIN", "STDOUT", "STDERR":
+			if !strings.Contains(w, "!!") {
+				continue
+			}
+		case "TCP", "TCP4", "TCP6", "TCP-CONNECT", "TCP4-CONNECT", "TCP6-CONNECT", "OPENSSL", "OPENSSL-CONNECT", "SSL",
+			"UDP", "UDP4", "UDP6", "UDP-CONNECT", "UDP4-CONNECT", "UDP6-CONNECT",
+			"UDP-SENDTO", "UDP4-SENDTO", "UDP6-SENDTO", "UDP-DATAGRAM", "UDP4-DATAGRAM", "UDP6-DATAGRAM":
+			if !strings.Contains(w, "!!") {
+				ref = hostPort(target)
+			}
+		}
+		refs = append(refs, ref)
+	}
+	return refs
 }
 
 // imageRegistry is the registry of an image reference: the part before the
