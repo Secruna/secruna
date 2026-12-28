@@ -58,7 +58,7 @@ func TestCommandCases(t *testing.T) {
 		}
 		for _, command := range commands {
 			t.Run(strings.Join(command.args, " "), func(t *testing.T) {
-				out := newCappedBuffer(command.await)
+				out := &cappedBuffer{}
 				if command.stdin != "" {
 					withStdin(ctx, t, command, out)
 				}
@@ -91,7 +91,7 @@ func TestCommandCases(t *testing.T) {
 		}
 		marker := serve[0].await
 		serve[0].await, serve[0].then = "", nil
-		out := newCappedBuffer("")
+		out := &cappedBuffer{}
 		withStdin(ctx, t, serve[0], out)
 		var errOut bytes.Buffer
 		cli.Run(ctx, serve[0].args, out, &errOut, cli.Build{Version: "0.0.0-test", Commit: "unknown", Date: "unknown"})

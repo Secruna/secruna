@@ -431,7 +431,7 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 
 	// Every finding record through list_findings, in pages, and the rule text
 	// of explain_rule: the full records carry the evidence.
-	listed, cursor := 0, any(nil)
+	listed, cursor := map[string]bool{}, any(nil)
 
 	for id := 3; id < 60; id++ {
 		args := map[string]any{"scan_id": structured["scan_id"], "limit": 25}
@@ -448,7 +448,17 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 			t.Fatalf("mcp list_findings returned no result (isError %v)", result["isError"])
 		}
 
-		listed += len(findings)
+		// A page returned twice must not stand in for one that is missing.
+		for _, f := range findings {
+			record, _ := f.(map[string]any)
+
+			key, _ := record["id"].(string)
+			if key == "" || listed[key] {
+				t.Fatal("mcp list_findings returned a record without an id, or one record twice")
+			}
+
+			listed[key] = true
+		}
 
 		if cursor = page["next_cursor"]; cursor == nil {
 			break
@@ -458,8 +468,8 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 	// Every record of the scan, not only the projection of scan_path (at most
 	// 50): summary.total counts the findings of the scan (scan-engine §5.6).
 	summary, _ := structured["summary"].(map[string]any)
-	if total, ok := summary["total"].(float64); !ok || float64(listed) != total || cursor != nil {
-		t.Fatalf("mcp list_findings returned %d findings of summary.total %v, next_cursor nil: %v", listed, summary["total"], cursor == nil)
+	if total, ok := summary["total"].(float64); !ok || float64(len(listed)) != total || cursor != nil {
+		t.Fatalf("mcp list_findings returned %d findings of summary.total %v, next_cursor nil: %v", len(listed), summary["total"], cursor == nil)
 	}
 
 	reply = call(60, "tools/call", map[string]any{"name": "explain_rule", "arguments": map[string]any{"rule_id": "SCN-101"}})
