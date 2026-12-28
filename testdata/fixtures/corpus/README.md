@@ -17,8 +17,8 @@ A path segment that starts with `dot-` stands for one that starts with a dot. Sy
 - `redaction/`: the redaction corpus of `internal/cli/redaction_corpus_test.go` (scan-engine §13.5).
   Every secret template in JSON, JSONC, TOML, YAML, front matter, `.env`, shell lines, URL userinfo and
   query, arguments and headers; the template number `n` tells the positions of one file apart (`.mcp.json`: 1 env,
-  2 arguments, 3 headers; `.cursor/mcp.json`: 1 userinfo, 2 query). `{{secret:high_entropy:<n>}}` with `n` from 11
-  stands where no key name marks it, so only the redaction-only pattern `high_entropy_unkeyed` finds it; the hook
+  2 arguments, 3 headers; `.cursor/mcp.json`: 1 userinfo, 2 query). `{{secret:high_entropy:11}}` and higher numbers
+  stand where no key name marks them, so only the redaction-only pattern `high_entropy_unkeyed` finds them; the hook
   command of `.cursor/hooks.json` is the one whose text every output shows. Its rules report `input_unparsed` by
   design, so `scan_e2e_test.go` leaves it out. `redaction/negative/` is the negative control: a secret as an MCP
   server name; the test adds a workflow file whose name is a secret.
