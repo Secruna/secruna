@@ -20,8 +20,11 @@ import (
 // evaluationBudget is the p95 of one rule evaluation with the 200-rule policy (NFR-3.1, PR-37).
 const evaluationBudget = 5 * time.Millisecond
 
-// evaluationBaseline is the stored output of BenchmarkEvaluate200.
-const evaluationBaseline = "../../bench/policy-evaluate200-darwin-arm64.txt"
+// evaluationBaselines are the platforms with a stored output of BenchmarkEvaluate200, in
+// bench/policy-evaluate200-GOOS-GOARCH.txt: those of the reference developer machine and of CI.
+func evaluationBaselines() [][2]string {
+	return [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}}
+}
 
 // benchSubjects are the actions of the benchmark, forty of them in a fixed order: shell
 // commands of one and of two segments, file writes and reads, MCP calls and fetches, so that
@@ -176,15 +179,10 @@ func baselineOf(t *testing.T, text string) (p95, allocs float64) {
 
 // TestEvaluate200Baseline: a unit test reads no clock, so the budget of 5 ms is checked by
 // the benchmark only. The allocations of the same evaluations stand in for the time here,
-// because they hardly depend on the machine: more than 20 % above the stored baseline fails,
+// because they hardly depend on the machine: more than 20 % above a stored baseline fails,
 // as a change that compiles or visits much more per evaluation does. So does a baseline that
 // is out of date by as much in the other direction, or one recorded over the budget.
 func TestEvaluate200Baseline(t *testing.T) {
-	p95, stored := baselineOf(t, string(readFile(t, evaluationBaseline)))
-	if budget := float64(evaluationBudget.Microseconds()) / 1000; p95 > budget {
-		t.Errorf("the baseline has a p95 of %.3f ms, budget %.0f ms (NFR-3.1)", p95, budget)
-	}
-
 	c := decoded(t, benchPolicy(t))
 	subjects := benchSubjects()
 
@@ -198,13 +196,30 @@ func TestEvaluate200Baseline(t *testing.T) {
 
 	indexed := perPass(func(s Subject) { c.Evaluate(s) })
 	every := perPass(func(s Subject) { Evaluate(s, c.policy) })
-	t.Logf("allocations per evaluation: %.0f with the index, %.0f over every rule, %.0f in the baseline", indexed, every, stored)
 
-	if indexed > 1.2*stored || indexed < 0.8*stored {
-		t.Errorf("%.0f allocations per evaluation, baseline %.0f ± 20 %%: fix the regression or record the baseline again", indexed, stored)
-	}
+	for _, platform := range evaluationBaselines() {
+		goos, goarch := platform[0], platform[1]
 
-	if every <= 1.2*stored {
-		t.Errorf("%.0f allocations over every rule: the baseline %.0f does not notice a bypassed index", every, stored)
+		t.Run(goos+"-"+goarch, func(t *testing.T) {
+			text := string(readFile(t, "../../bench/policy-evaluate200-"+goos+"-"+goarch+".txt"))
+			if !strings.Contains(text, "\ngoos: "+goos+"\ngoarch: "+goarch+"\n") {
+				t.Errorf("the baseline was not recorded on %s/%s", goos, goarch)
+			}
+
+			p95, stored := baselineOf(t, text)
+			if budget := float64(evaluationBudget.Microseconds()) / 1000; p95 > budget {
+				t.Errorf("the baseline has a p95 of %.3f ms, budget %.0f ms (NFR-3.1)", p95, budget)
+			}
+
+			t.Logf("allocations per evaluation: %.0f with the index, %.0f over every rule, %.0f in the baseline", indexed, every, stored)
+
+			if indexed > 1.2*stored || indexed < 0.8*stored {
+				t.Errorf("%.0f allocations per evaluation, baseline %.0f ± 20 %%: fix the regression or record the baseline again", indexed, stored)
+			}
+
+			if every <= 1.2*stored {
+				t.Errorf("%.0f allocations over every rule: the baseline %.0f does not notice a bypassed index", every, stored)
+			}
+		})
 	}
 }

@@ -1,0 +1,14 @@
+# A linux/amd64 development machine under load (1-minute load average about 21), neither the hosted CI
+# runner nor the M1 reference machine of NFR-3.1: the times are indicative.
+# TestEvaluate200Baseline in pkg/policy reads p95-ms and allocs/op.
+goos: linux
+goarch: amd64
+pkg: github.com/secruna/secruna/pkg/policy
+cpu: AMD Ryzen 7 7800X3D 8-Core Processor           
+BenchmarkEvaluate200-3   	    6432	    290831 ns/op	         0.2010 p50-ms	         0.8380 p95-ms	         1.810 p99-ms	  315782 B/op	    2385 allocs/op
+BenchmarkEvaluate200-3   	    3538	    499270 ns/op	         0.2540 p50-ms	         1.789 p95-ms	         5.142 p99-ms	  314829 B/op	    2385 allocs/op
+BenchmarkEvaluate200-3   	    3957	    332241 ns/op	         0.2170 p50-ms	         1.048 p95-ms	         2.187 p99-ms	  315525 B/op	    2385 allocs/op
+BenchmarkEvaluate200-3   	    2288	    485839 ns/op	         0.2510 p50-ms	         1.651 p95-ms	         4.752 p99-ms	  315155 B/op	    2385 allocs/op
+BenchmarkEvaluate200-3   	    4465	    278266 ns/op	         0.2130 p50-ms	         0.7970 p95-ms	         1.352 p99-ms	  315808 B/op	    2386 allocs/op
+PASS
+ok  	github.com/secruna/secruna/pkg/policy	10.524s
