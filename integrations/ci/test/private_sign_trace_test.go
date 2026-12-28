@@ -134,6 +134,7 @@ func TestPrivateSignFlagsNegativeControl(t *testing.T) {
 	script, workflow := readPrivateSign(t), readSigningWorkflow(t)
 	for _, tc := range []struct{ name, script, workflow string }{
 		{"flag dropped from one workflow call", script, strings.Replace(workflow, " --use-signing-config=false", "", 1)},
+		{"bundle format dropped from one workflow call", script, strings.Replace(workflow, " "+bundleFormatFlag, "", 1)},
 		{"flag value changed in the workflow", script, strings.Replace(workflow, "--tlog-upload=false", "--tlog-upload=true", 1)},
 		{"flag added to a workflow verification", script, strings.Replace(workflow, "--insecure-ignore-tlog=true", "--insecure-ignore-tlog=true --offline", 1)},
 		{"flag dropped from the script", strings.Replace(script, "--tlog-upload=false", "", 1), workflow},
@@ -152,8 +153,8 @@ func TestPrivateSignFlagsNegativeControl(t *testing.T) {
 }
 
 // signFlagProblems compares the options of the key-based sign-blob and
-// verify-blob calls. The workflow may lack bundleFormatFlag, which the pinned
-// cosign requires: that defect is known and stated in the release documentation.
+// verify-blob calls. Every sign-blob call needs bundleFormatFlag: without it the
+// pinned cosign refuses to write a detached signature.
 func signFlagProblems(script, workflow string) []string {
 	var problems []string
 	for _, command := range []string{"sign-blob", "verify-blob"} {
@@ -174,10 +175,6 @@ func signFlagProblems(script, workflow string) []string {
 			problems = append(problems, "the script signs without "+bundleFormatFlag)
 		}
 		for _, got := range slices.Concat(ours[1:], theirs) {
-			if command == "sign-blob" && !slices.Contains(got, bundleFormatFlag) {
-				got = append(slices.Clone(got), bundleFormatFlag)
-				slices.Sort(got)
-			}
 			if diff := cmp.Diff(want, got); diff != "" {
 				problems = append(problems, command+" options differ (-script +workflow):\n"+diff)
 			}

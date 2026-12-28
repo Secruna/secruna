@@ -81,6 +81,51 @@ b:
 			},
 		},
 		{
+			name: "bare Bash after the first word of a tool list",
+			file: `a:
+  script:
+    - claude -p "x" --allowedTools Read Bash
+b:
+  script:
+    - claude --allowed-tools "Bash(git log *)" Read "Bash(*)" -p "x"
+c:
+  variables: {TOOLS: Read Bash}
+  script:
+    - claude -p "x" --allowedTools Edit $TOOLS
+d:
+  variables: {TOOL: Bash}
+  script:
+    - claude -p "x" --allowedTools Read "$TOOL" --model small
+`,
+			want: []string{
+				glPath + `:3 file=.gitlab-ci.yml job=a agent=claude flag_or_input=claude -p "x" --allowedTools Read Bash sources=not_assessed`,
+				glPath + `:6 file=.gitlab-ci.yml job=b agent=claude flag_or_input=claude --allowed-tools "Bash(git log *)" Read "Bash(*)" -p "x" sources=not_assessed`,
+				glPath + `:10 file=.gitlab-ci.yml job=c agent=claude flag_or_input=claude -p "x" --allowedTools Edit $TOOLS sources=not_assessed`,
+				glPath + `:14 file=.gitlab-ci.yml job=d agent=claude flag_or_input=claude -p "x" --allowedTools Read "$TOOL" --model small sources=not_assessed`,
+			},
+		},
+		{
+			name: "the next option ends a tool list",
+			file: `a:
+  script:
+    - claude --allowedTools Read "Bash(npm test)" -p Bash
+    - claude --allowedTools Read --disallowedTools Bash -p "x"
+    - claude --allowedTools Read Edit -- Bash
+    - claude --allowedTools Read Edit -p "$PROMPT"
+    - claude --allowedTools Read Edit --model="$MODEL" -p "x"
+`,
+		},
+		{
+			name:       "a later word of a tool list is not in the file",
+			file:       "a:\n  script:\n    - claude -p \"x\" --allowedTools Read \"$TOOL\"\n",
+			unassessed: glOpenArgument,
+		},
+		{
+			name:       "a later word of a tool list is a quoted substitution",
+			file:       "a:\n  script:\n    - claude -p \"x\" --allowedTools Read Edit \"$(cat tools)\"\n",
+			unassessed: glOpenArgument,
+		},
+		{
 			name: "one hit per agent in a multi-line block",
 			file: `a:
   script:

@@ -307,19 +307,24 @@ func TestScanCustomRulesInvalid(t *testing.T) {
 	}
 }
 
-// TestRulesTestCommand: secruna rules test DIR runs the co-located cases of
-// the custom rules: exit 0 when they pass, 1 when a case fails, a case
-// directory is not listed or there is no case, 2 when a rule is invalid.
-func TestRulesTestCommand(t *testing.T) {
-	bin := buildBinary(t)
+// rulesTestPassingSuite is a custom rule with two listed cases that pass.
+func rulesTestPassingSuite() map[string]string {
 	withTests := cliCustomRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n  - { case: tn-1-public, kind: true_negative, description: public server }\n"
-	pass := map[string]string{
+	return map[string]string{
 		"ACME-001.yaml": withTests,
 		"ACME-001.tests/tp-1-internal/tree/dot-mcp.json": internalMCP,
 		"ACME-001.tests/tp-1-internal/expected.json":     `[{"rule_id": "ACME-001", "evidence": {"server": "internal-billing"}}]`,
 		"ACME-001.tests/tn-1-public/tree/dot-mcp.json":   `{"mcpServers": {"docs": {"command": "node", "args": ["docs.js"]}}}`,
 		"ACME-001.tests/tn-1-public/expected.json":       `[]`,
 	}
+}
+
+// TestRulesTestCommand: secruna rules test DIR runs the co-located cases of
+// the custom rules: exit 0 when they pass, 1 when a case fails, a case
+// directory is not listed or there is no case, 2 when a rule is invalid.
+func TestRulesTestCommand(t *testing.T) {
+	bin := buildBinary(t)
+	pass := rulesTestPassingSuite()
 	fail := map[string]string{}
 	for k, v := range pass {
 		fail[k] = v
@@ -344,7 +349,6 @@ func TestRulesTestCommand(t *testing.T) {
 		{"unlisted case", with("ACME-001.tests/tn-2-other/expected.json", `[]`), 1, "FAIL ACME-001/tn-2-other: the case directory is not listed in tests of the rule\n1 of 3 cases failed"},
 		{"only an unlisted case", map[string]string{"ACME-001.yaml": cliCustomRule, "ACME-001.tests/tn-2-other/expected.json": `[]`}, 1, "FAIL ACME-001/tn-2-other: the case directory is not listed"},
 		{"tests of no rule", with("ACME-009.tests/tn-1-public/expected.json", `[]`), 1, "FAIL ACME-009.tests: no custom rule has this id"},
-		{"unlisted name escaped", with("ACME-001.tests/x\x1b[31m/expected.json", `[]`), 1, `FAIL ACME-001/x\x1b[31m: the case directory is not listed`},
 		{"file beside the cases", with("ACME-001.tests/README.md", "text"), 0, "2 cases passed"},
 		{"invalid", map[string]string{"ACME-001.yaml": strings.Replace(cliCustomRule, "ACME-001", "SCN-999", 1)}, 2, ""},
 	} {

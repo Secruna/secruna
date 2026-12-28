@@ -5,11 +5,14 @@ package engine
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/rules"
 )
 
@@ -71,6 +74,41 @@ func TestScanAggregateSameNodeTwoBranches(t *testing.T) {
 	}
 }
 
+// TestScanAggregateDistinctEvidence: hits of one file whose evidence differs,
+// here in the job name, keep every row of a unit finding and the lists stay
+// aligned.
+func TestScanAggregateDistinctEvidence(t *testing.T) {
+	r := builtinRule(t, "SCN-704")
+	ev := maps.Clone(r.Report.Evidence)
+	ev["job"] = rules.Evidence{From: "path:/id"}
+	r.Report.Evidence = ev
+
+	const review = ".github/workflows/review.yml"
+	step := "    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+	repo := writeRepo(t, map[string]string{
+		".github/CODEOWNERS": "/src/ @acme/dev\n",
+		review:               "on: pull_request\npermissions:\n  contents: read\njobs:\n  review:\n" + step + "  triage:\n" + step,
+	})
+	got, err := Scan(t.Context(), Options{Paths: []string{repo}, Rules: []*rules.Rule{r}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 {
+		t.Fatalf("findings = %+v, want one", got.Findings)
+	}
+	type row struct {
+		Paths []string `json:"unprotected_paths"`
+		Job   []string `json:"job"`
+	}
+	var g row
+	if err := json.Unmarshal(got.Findings[0].Evidence, &g); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(row{Paths: []string{review, review}, Job: []string{"review", "triage"}}, g); diff != "" {
+		t.Errorf("evidence (-want +got):\n%s", diff)
+	}
+}
+
 // TestScanAggregateFileAndSubject: a rule with a requires block and
 // aggregate file or subject gives one finding per file or node with evidence
 // lists; it is not skipped.
@@ -110,5 +148,38 @@ func TestScanSettingsKeyIsFilePointer(t *testing.T) {
 	const released = "sha256:1c8338c115b20b87f879faf589f23f893fed43c1ea1dc5d3523c386a0a91a622"
 	if f.Fingerprint != released {
 		t.Errorf("fingerprint = %s, want the released %s", f.Fingerprint, released)
+	}
+}
+
+// TestScanSCN705UserDisableAllHooks: disableAllHooks in the user settings is
+// compared with the hooks of the user unit alone. A repository with a
+// pre-execution hook does not raise it, and the finding stays, at low.
+func TestScanSCN705UserDisableAllHooks(t *testing.T) {
+	const guard = `"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "node guard.js", "onFailure": "block"}]}]}`
+	for _, tc := range []struct {
+		name string
+		user string
+		want string // severity
+	}{
+		{"hook in the repository alone", `{"disableAllHooks": true}`, "low"},
+		{"hook in the user settings", `{"disableAllHooks": true, ` + guard + `}`, "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := writeRepo(t, map[string]string{".claude/settings.json": "{" + guard + "}\n"})
+			h := homeFS{fstest.MapFS{"home/alice/.claude/settings.json": {Data: []byte(tc.user)}}}
+			got, err := Scan(t.Context(), Options{
+				Paths: []string{repo}, Scope: "all", Home: "/home/alice", Rules: []*rules.Rule{builtinRule(t, "SCN-705")},
+				User: &UserEnv{
+					Env: paths.Env{OS: "linux", Home: "/home/alice", LookupEnv: func(string) (string, bool) { return "", false }, Exists: h.isDir},
+					FS:  h,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Findings) != 1 || got.Findings[0].Severity != tc.want {
+				t.Errorf("findings = %+v, want one at %s", got.Findings, tc.want)
+			}
+		})
 	}
 }

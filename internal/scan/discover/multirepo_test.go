@@ -4,6 +4,7 @@
 package discover
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -239,6 +241,80 @@ func TestDiscoverSubmodules(t *testing.T) {
 	}
 	if got := viewUnits(t, base, d.Units); !reflect.DeepEqual(got, want) {
 		t.Errorf("max-depth 5\n got %v\nwant %v", got, want)
+	}
+}
+
+// TestSubmodulePaths: only a path key of a submodule section names a
+// submodule, read with the syntax of git-config(1), and each path is listed
+// once. A path that leaves the work tree is dropped.
+func TestSubmodulePaths(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, content string
+		want          []string
+	}{
+		{"section", "[submodule \"lib\"]\n\tpath = libs/lib\n\turl = https://example.com/acme/lib\n", []string{"libs/lib"}},
+		{"sorted", "[submodule \"b\"]\npath = b\n[submodule \"a\"]\npath = a\n", []string{"a", "b"}},
+		{"letter case", "[SubModule \"lib\"]\nPATH = lib\n", []string{"lib"}},
+		{"deprecated header", "[submodule.lib]\npath = lib\n", []string{"lib"}},
+		{"brackets and quotes in the name", "[submodule \"a]\\\"b\"]\npath = lib\n", []string{"lib"}},
+		{"key on the header line", "[submodule \"lib\"] path = lib\n", []string{"lib"}},
+		{"byte-order mark and CRLF", bom + "[submodule \"lib\"]\r\n\tpath = lib\r\n", []string{"lib"}},
+		{"quoted value with a comment", "[submodule \"lib\"]\npath = \"my lib\" # note\n", []string{"my lib"}},
+		{"key without a value", "[submodule \"lib\"]\nshallow\npath = lib\n", []string{"lib"}},
+		{"path named twice", "[submodule \"a\"]\npath = lib\n[submodule \"b\"]\npath = ./lib/\n", []string{"lib"}},
+		{"no section", "path = lib\n", nil},
+		{"other section", "[core]\npath = lib\n", nil},
+		{"section after a submodule", "[submodule \"a\"]\npath = a\n[other \"b\"]\npath = b\n", []string{"a"}},
+		{"section name with a common prefix", "[submodules \"a\"]\npath = a\n", nil},
+		{"submodule section without a name", "[submodule]\npath = a\n", nil},
+		{"malformed header", "[submodule \"a\"]\npath = a\n[submodule b]\npath = b\n[submodule \"c\npath = c\n", []string{"a"}},
+		{"commented header", "# [submodule \"a\"]\npath = a\n", nil},
+		{"path in a continued value", "[submodule \"a\"]\nurl = x \\\npath = b\npath = a\n", []string{"a"}},
+		{"unclosed quote", "[submodule \"a\"]\npath = \"a\n", nil},
+		{"outside the work tree", "[submodule \"a\"]\npath = ../a\n[submodule \"b\"]\npath = /b\n[submodule \"c\"]\npath = .\n", nil},
+		{"empty", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := tempRoot(t)
+			writeFile(t, filepath.Join(root, ".gitmodules"), tt.content)
+			if diff := cmp.Diff(tt.want, submodulePaths(root)); diff != "" {
+				t.Errorf("paths (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestParseSubmodulePathsHostile feeds every truncation of a .gitmodules file
+// and every replacement of one byte by a character of the syntax: the parser
+// returns, and each path is local, clean, /-separated and listed once.
+func TestParseSubmodulePathsHostile(t *testing.T) {
+	t.Parallel()
+	seed := []byte(bom + "[submodule \"a\\\"b\"]\r\n\tpath = \"x/../y\" # c\n[submodule.c] path = d\\\n/e\n[core]\nurl = z\n")
+	check := func(data []byte) {
+		t.Helper()
+		paths := parseSubmodulePaths(data)
+		for i, p := range paths {
+			local := filepath.FromSlash(p)
+			if p == "." || !filepath.IsLocal(local) || filepath.ToSlash(filepath.Clean(local)) != p || i > 0 && paths[i-1] >= p {
+				t.Fatalf("parseSubmodulePaths(%q) = %q", data, paths)
+			}
+		}
+	}
+	if diff := cmp.Diff([]string{"d/e", "y"}, parseSubmodulePaths(seed)); diff != "" {
+		t.Fatalf("seed (-want +got):\n%s", diff)
+	}
+	for i := range seed {
+		check(seed[:i])
+		for _, c := range []byte("[]\"\\=#;./ \t\r\n\x00\xff") {
+			data := bytes.Clone(seed)
+			data[i] = c
+			check(data)
+		}
+	}
+	for _, s := range []string{"[", "]", "\"", "\\", "=", "path=", "[submodule \"", "[submodule \"a\"]path=../\n"} {
+		check([]byte(strings.Repeat(s, 2000)))
 	}
 }
 

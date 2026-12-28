@@ -30,7 +30,11 @@ type Env struct {
 }
 
 var (
-	fieldName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	// fieldName is the field-name of RFC 5322: printable ASCII without a colon.
+	fieldName = regexp.MustCompile(`^[!-9;-~]+$`)
+	// uriText is the characters of RFC 3986: url.Parse alone lets a space, a
+	// letter outside ASCII and a malformed escape of a mailto: URI through.
+	uriText = regexp.MustCompile(`^([A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})+$`)
 	// language is the langtag of RFC 5646 without extensions and private use:
 	// language, extended language, script, region and variants. The registry of
 	// subtags is not consulted.
@@ -79,9 +83,17 @@ func Check(content []byte, now time.Time) []string {
 		problems = append(problems, fmt.Sprintf("line %d: ", number)+fmt.Sprintf(format, args...))
 	}
 
-	for index, line := range strings.Split(string(content), "\n") {
+	lines := strings.Split(string(content), "\n")
+
+	for index, line := range lines {
 		number := index + 1
 		line = strings.TrimSuffix(line, "\r")
+
+		if strings.ContainsFunc(line, isControl) {
+			report(number, "a control character")
+
+			continue
+		}
 
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -92,6 +104,10 @@ func Check(content []byte, now time.Time) []string {
 			report(number, "not a field line")
 
 			continue
+		}
+
+		if len(value) < 2 || value[0] != ' ' || value[1] == ' ' || value[1] == '\t' {
+			report(number, "exactly one space must follow the colon, then the value")
 		}
 
 		name := canonical(key)
@@ -109,6 +125,10 @@ func Check(content []byte, now time.Time) []string {
 		if text := checkValue(name, strings.TrimSpace(value), now); text != "" {
 			report(number, "%s", text)
 		}
+	}
+
+	if last := len(lines); lines[last-1] != "" {
+		report(last, "the line end is missing")
 	}
 
 	for _, field := range fields() {
@@ -131,6 +151,23 @@ func CheckContentType(value string) string {
 
 	return ""
 }
+
+// CheckCanonical returns the problem of a file that was fetched from location,
+// or "" when one of its Canonical lines is exactly that URL: RFC 9116 section
+// 2.5.2 tells a reader not to trust a file that names only other locations.
+func CheckCanonical(content []byte, location string) string {
+	for _, line := range strings.Split(string(content), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if ok && location != "" && canonical(key) == "Canonical" && strings.TrimSpace(value) == location {
+			return ""
+		}
+	}
+
+	return "Canonical does not name the URL the file was fetched from"
+}
+
+// isControl reports a control character that RFC 9116 allows in no line.
+func isControl(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }
 
 func canonical(key string) string {
 	for _, field := range fields() {
@@ -209,7 +246,7 @@ func checkExpires(value string, now time.Time) string {
 
 func parseURI(value string) *url.URL {
 	u, err := url.Parse(value)
-	if err != nil || value == "" || (u.Opaque == "" && u.Host == "") {
+	if err != nil || !uriText.MatchString(value) || (u.Opaque == "" && u.Host == "") {
 		return nil
 	}
 
@@ -219,15 +256,18 @@ func parseURI(value string) *url.URL {
 func isHTTPS(u *url.URL) bool { return u.Scheme == "https" && u.Host != "" }
 
 // Main checks the one file named in args and, after "-content-type TYPE", the
-// Content-Type it was served with: exit code 0 when it is valid, 1 for a
-// problem, 2 when it cannot run (usage, unreadable file, no clock).
+// Content-Type it was served with and, after "-url URL", that Canonical names
+// the URL it was fetched from: exit code 0 when it is valid, 1 for a problem,
+// 2 when it cannot run (usage, unreadable file, no clock).
 func Main(_ context.Context, args []string, stdout, stderr io.Writer, env Env) int {
 	errs := kit.NewPrinter(stderr)
 
-	var problems []string
+	var problems, locations []string
 
-	if len(args) == 3 && args[0] == "-content-type" {
-		if text := CheckContentType(args[1]); text != "" {
+	for len(args) > 2 && (args[0] == "-content-type" || args[0] == "-url") {
+		if args[0] == "-url" {
+			locations = append(locations, args[1])
+		} else if text := CheckContentType(args[1]); text != "" {
 			problems = append(problems, text)
 		}
 
@@ -236,7 +276,7 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer, env Env) i
 
 	switch {
 	case len(args) != 1:
-		errs.Printf("securitytxt: usage: securitytxt [-content-type TYPE] FILE\n")
+		errs.Printf("securitytxt: usage: securitytxt [-content-type TYPE] [-url URL] FILE\n")
 
 		return kit.ExitCannotRun
 	case env.Now == nil:
@@ -250,6 +290,12 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer, env Env) i
 		errs.Printf("securitytxt: cannot read %s: failing closed\n", args[0])
 
 		return kit.ExitCannotRun
+	}
+
+	for _, location := range locations {
+		if text := CheckCanonical(content, location); text != "" {
+			problems = append(problems, text)
+		}
 	}
 
 	now := env.Now()

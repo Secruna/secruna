@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse/cigitlab"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -578,5 +580,77 @@ func TestGitLabJobsKeepInheritedSteps(t *testing.T) {
 	}
 	if len(out.Unassessed) != 0 {
 		t.Errorf("unexpected unassessed records: %v", out.Unassessed)
+	}
+}
+
+// TestGitLabFetchBypassCombination: a finding of SCN-625 in the same
+// pipeline file raises SCN-622 to critical, one in another file does not
+// (scan-rules-catalogue SCN-622).
+func TestGitLabFetchBypassCombination(t *testing.T) {
+	t.Parallel()
+	score := func(id, file string) engine.Scored {
+		t.Helper()
+		r := circleAgentPlan(t, id).Rule
+		f := engine.Finding{RuleID: id, Unit: "local/acme-app", Scope: "project", Location: engine.Location{Path: file}}
+		s, err := engine.Score(engine.Input{Rule: r, Finding: f, When: func(*rules.Condition) rules.Tri { return rules.False }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for file, want := range map[string]string{glPath: "critical", "ci/other.yml": "high"} {
+		got, err := engine.Combine([]engine.Scored{score("SCN-622", glPath), score("SCN-625", file)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].Severity != want {
+			t.Errorf("SCN-625 in %s: SCN-622 is %s, want %s", file, got[0].Severity, want)
+		}
+	}
+}
+
+// TestGitLabDetectorsPropertyNeverClean: on random script lines in a job
+// that extends a template missing from the file, neither detector panics,
+// two runs agree, every hit is at a line of the file, and the job is a hit
+// or not assessed, never clean.
+func TestGitLabDetectorsPropertyNeverClean(t *testing.T) {
+	t.Parallel()
+	fragments := []string{
+		"\ngit fetch origin refs/merge-requests/7/head\n", "\nclaude -p x\n", "git fetch origin ", "git checkout ", "git clone ", "refs/merge-requests/7/head", "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
+		"${AI_FLOW_INPUT}", "$TRIGGER_PAYLOAD", "claude -p x", "codex exec ", "sh -c ", "eval ", "cd work", "cd $DIR", "X=", "$X", "./run.sh",
+		"$(", ")", "`", "'", "\"", "\\", " && ", " | ", "; ", " ", "\n", "\nif true; then ", "\nfi\n", " <<EOF\n", "\nEOF\n", "#", "{", "}", "\u00e9",
+	}
+	r := rand.New(rand.NewPCG(62, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
+	hits := map[string]int{}
+	for range 2000 {
+		var script strings.Builder
+		for range r.IntN(14) {
+			script.WriteString(fragments[r.IntN(len(fragments))])
+		}
+		file := "review:\n  extends: .missing\n  only: [merge_requests]\n  script:\n    - |\n      :\n      " +
+			strings.ReplaceAll(script.String(), "\n", "\n      ") + "\n"
+		for _, d := range []rules.Detector{rules.GitLabAgentExposure{}, rules.GitLabUntrustedFetch{}} {
+			in := gitlabInput(t, "SCN-621", file)
+			out, err := d.Detect(t.Context(), in)
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", d.Name(), err, file)
+			}
+			again, err := d.Detect(t.Context(), in)
+			if err != nil || fmt.Sprint(out) != fmt.Sprint(again) {
+				t.Fatalf("%s: two runs differ (%v)\n%s", d.Name(), err, file)
+			}
+			if len(out.Hits)+len(out.Unassessed) == 0 {
+				t.Fatalf("%s: the job is clean\n%s", d.Name(), file)
+			}
+			for _, h := range out.Hits {
+				if h.Location.Path != glPath || h.Location.Line < 1 || h.Location.Line > strings.Count(file, "\n") {
+					t.Fatalf("%s: hit at %v\n%s", d.Name(), h.Location, file)
+				}
+			}
+			hits[d.Name()] += len(out.Hits)
+		}
+	}
+	if len(hits) != 2 || hits["gitlab_agent_exposure"] == 0 || hits["gitlab_untrusted_fetch"] == 0 {
+		t.Errorf("the inputs do not reach both detectors' hits: %v", hits)
 	}
 }

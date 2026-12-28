@@ -6,6 +6,8 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +19,23 @@ import (
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/mcpid"
 )
+
+// TestMain caps the fuzz minimisation of one input at 200 runs, the value of the CI jobs, unless
+// -fuzzminimizetime is given. With the default of 60 s a worker can spend a whole 60 s run
+// minimising one new input, and the run finds far fewer new inputs. Minimisation only shrinks an
+// input that was already run, so the cap loses no checking.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "test.fuzzminimizetime" })
+	if !given {
+		if err := flag.Set("test.fuzzminimizetime", "200x"); err != nil {
+			fmt.Fprintln(os.Stderr, "set the fuzz minimisation limit:", err)
+			os.Exit(2)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 // payload returns a PreToolUse payload of Codex for a tool and its input.
 func payload(t testing.TB, event, tool string, input any) []byte {
@@ -179,6 +198,20 @@ func TestToolKinds(t *testing.T) {
 		if a.Kind != want || a.NativeTool != tool || a.Client != Client {
 			t.Errorf("%s: kind %q native %q client %q, want kind %q", tool, a.Kind, a.NativeTool, a.Client, want)
 		}
+	}
+}
+
+// TestWriteStdin: a write_stdin payload, if Codex sends one, gives an Action whose text is
+// searched for secrets and is not classified as a command.
+func TestWriteStdin(t *testing.T) {
+	t.Parallel()
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	a := normalised(t, "write_stdin", map[string]any{"session_id": 3, "chars": "export T=" + secret + "\n"}, testEnv())
+	if a.Kind != "other" || a.Shell != nil || len(a.Paths) != 0 {
+		t.Errorf("kind %q, shell %v, %d paths; want other and neither", a.Kind, a.Shell != nil, len(a.Paths))
+	}
+	if len(a.Secrets) != 1 || a.Secrets[0].Where != "tool_input.chars" {
+		t.Errorf("%d secret findings, want one at tool_input.chars", len(a.Secrets))
 	}
 }
 
@@ -431,8 +464,7 @@ func TestUnreadMarkerMember(t *testing.T) {
 
 // FuzzApplyPatch: no patch text and no working directory make Decode or Action panic; an
 // Action that comes back is valid, every path is op write, and a patch without paths is
-// unresolved. The go command spends up to 60 s minimising one new input and does not count
-// those runs (it reports 0/sec); -fuzzminimizetime=1x shows the throughput of the target.
+// unresolved. TestMain bounds the minimisation of a new input.
 func FuzzApplyPatch(f *testing.F) {
 	files, _ := filepath.Glob(filepath.Join(corpusDir, "*apply-patch*.json"))
 	for _, file := range files {
