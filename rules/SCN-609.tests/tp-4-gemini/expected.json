@@ -1,1 +1,1 @@
-[{"rule_id":"SCN-609","severity":"high","confidence":"low","evidence":{"job":"triage","input":"with.gemini_debug"}}]
+[{"rule_id":"SCN-609","severity":"high","confidence":"low","evidence":{"job":"triage","step":0,"input":"with.gemini_debug","trigger":["issues"]}}]
