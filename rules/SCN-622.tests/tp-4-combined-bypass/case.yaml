@@ -1,0 +1,2 @@
+# SCN-625 runs beside SCN-622: its finding in the same pipeline file raises SCN-622 to critical through combined_with.
+rules: [SCN-625]

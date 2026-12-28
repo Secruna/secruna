@@ -106,11 +106,14 @@ func runScript(t *testing.T, script string, env []string) (string, error) {
 
 // doubles stand in for the commands that need a network, root or a clock: curl
 // serves the files of $QS_SERVE, sudo accepts only the network cut, date
-// advances by fixed steps and npx runs the served binary.
+// advances by fixed steps and npx runs the served binary. mktemp keeps the
+// scratch directory of the installer inside the cell, not in /tmp.
 func doubles() map[string]string {
 	return map[string]string{
 		"uname": `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 9 ;; esac`,
 		"date":  `n=$(cat "$RUNNER_TEMP/clock" 2> /dev/null || echo 100); echo "$n"; echo $((n + ${STEP:-7})) > "$RUNNER_TEMP/clock"`,
+		"mktemp": `[ $# -eq 2 ] && [ "$1" = -d ] || exit 9
+exec /usr/bin/mktemp -d "$RUNNER_TEMP/${2##*/}"`,
 		"curl": `out= url=
 while [ $# -gt 0 ]; do
   case $1 in

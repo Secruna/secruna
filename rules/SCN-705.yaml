@@ -7,7 +7,7 @@
 # option (fail_closed is the string unsupported): its pre-execution hooks are an info note.
 schema: secruna.rule/v1
 id: SCN-705
-version: 2
+version: 3
 title: Security hooks fail open or hooks are disabled
 target: repo
 priority: should
@@ -36,7 +36,9 @@ description:
     Pre-execution hooks: Claude Code PreToolUse and PermissionRequest command or http hooks without onFailure
     block; Cursor beforeShellExecution, beforeMCPExecution, beforeReadFile and preToolUse hooks without
     failClosed true; Copilot preToolUse and permissionRequest hooks (low, informational); Codex PreToolUse hooks
-    (info note). Claude Code disableAllHooks true in user, project or local settings.
+    (info note). Claude Code disableAllHooks true in user, project or local settings: medium when the same
+    repository, or for user settings the user configuration, has a Claude Code pre-execution hook. User settings
+    are not compared with the hooks of a repository.
   rationale: >-
     A hook that fails open lets the tool call proceed when the hook crashes or times out, so a policy check is
     silently skipped. The Copilot runtime blocks on a crash but proceeds on a timeout. disableAllHooks turns off
@@ -100,6 +102,8 @@ report:
     handler_type: { from: "path:/handler_type", upload: true }
     # Local only: a command argument is never uploaded.
     handler: { from: "path:/command_line", fn: redact, max_length: 512 }
+    # Local only, like handler: a path or query may name an internal service.
+    handler_url: { from: "path:/url", fn: redact, max_length: 512 }
     on_failure: { from: "path:/on_failure", upload: true }
     fail_closed: { from: "path:/fail_closed", upload: true }
     disable_all_hooks: { from: "path:/doc/disableAllHooks", upload: true }

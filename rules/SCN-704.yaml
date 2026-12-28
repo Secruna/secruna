@@ -20,7 +20,8 @@ description:
   checks: >-
     Repository files in .claude/, .cursor/, .codex/, and .mcp.json, .vscode/mcp.json, AGENTS.md, CLAUDE.md,
     .github/copilot-instructions.md, and workflows with an agent step, that no CODEOWNERS pattern with an owner
-    covers (GitHub CODEOWNERS semantics: the last matching line wins). One finding per repository.
+    covers (GitHub CODEOWNERS semantics: the last matching line wins). One finding per repository. Without a
+    readable CODEOWNERS file the rule is reported as not assessed.
   rationale: >-
     These files are executable configuration for every teammate's agent. Code-owner review is the control that
     keeps a pull request from changing them unnoticed.
@@ -69,6 +70,7 @@ tests:
   - { case: tp-3-last-match-no-owner, kind: true_positive, description: "A later CODEOWNERS line without owners wins over the catch-all: .codex/ is unowned, .mcp.json is not listed" }
   - { case: tp-4-workflow-alone, kind: true_positive, description: "The agent configuration is owned; only the workflow with an agent step is not: one finding at the workflow" }
   - { case: tp-5-other-clients-unowned, kind: true_positive, description: "Unowned .cursor/mcp.json and .vscode/mcp.json: one finding listing both; the owned .mcp.json is not listed" }
+  - { case: tp-6-two-agent-jobs, kind: true_positive, description: "Two jobs with an agent step in one unowned workflow: the workflow is listed once" }
   - { case: tn-1-claude-and-mcp-owned, kind: true_negative, description: "CODEOWNERS covers .claude/ and .mcp.json: no finding" }
   - { case: tn-2-catch-all-owner, kind: true_negative, description: "A catch-all owner in docs/CODEOWNERS covers Copilot instructions, .codex/ and the agent workflow" }
   - { case: tn-3-no-agent-config, kind: true_negative, description: "Unowned files that are not agent configuration and a workflow without an agent step are not findings" }

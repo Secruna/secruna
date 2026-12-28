@@ -222,6 +222,13 @@ func LoadFile(ctx context.Context, root, indexPath string) Index {
 func locateGitDir(root string) (string, bool, error) {
 	dotGit := filepath.Join(root, ".git")
 	fi, err := os.Lstat(dotGit)
+	if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		// Keep dangling links unreadable rather than treating them as absent.
+		fi, err = os.Stat(dotGit)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", false, nil
@@ -379,6 +386,9 @@ type rawIndex struct {
 // decode checks the header and checksum and decodes the entries and
 // extensions. A failure is returned as a non-zero Index.
 func decode(ctx context.Context, data []byte, format ObjectFormat) (rawIndex, Index) {
+	if len(data) > MaxIndexBytes {
+		return rawIndex{}, failed(CodeUnsupported, "index larger than 64 MiB")
+	}
 	hashLen := format.size()
 	if len(data) < headerBytes+hashLen || string(data[:4]) != "DIRC" {
 		return rawIndex{}, failed(CodeUnreadable, "no index signature")
@@ -510,7 +520,7 @@ func (p *decoder) entry() (Entry, error) {
 			return Entry{}, errMalformed
 		}
 	}
-	if len(path) > maxPathBytes || (nameLen < flagNameMask && nameLen != len(path)) {
+	if len(path) > maxPathBytes || nameLen != min(len(path), flagNameMask) {
 		return Entry{}, errMalformed
 	}
 	if mode&modeTypeMask == modeTypeDir && !sparseDir(path, skipWorktree) {
@@ -597,9 +607,14 @@ func existingDir(base, p string) (string, error) {
 		return "", errors.New("gitindex: empty path")
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(base, p)
+		// Not filepath.Join: it drops ".." by name, but the parent of a
+		// symbolic link's target is not the parent of the link.
+		p = base + string(filepath.Separator) + p
 	}
-	p = filepath.Clean(p)
+	p, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
 	fi, err := os.Stat(p)
 	if err != nil {
 		return "", err

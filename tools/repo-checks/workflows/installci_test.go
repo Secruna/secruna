@@ -16,7 +16,7 @@ const (
 	// verifies the tag's identity, which a rehearsal does not have.
 	releaseCondition    = "${{ vars.RELEASE_MODE == 'public' && !inputs.dry-run }}"
 	installerPrivate    = "tools/go run ./tools/gen/installci --release dist/release --cosign bin/cosign --key release/cosign.pub"
-	installerSignKey    = "bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh"
+	installerSignKey    = "bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh"
 	installerVerifyKey  = "bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh"
 	installerSignPublic = "bin/cosign sign-blob --yes --bundle dist/release/install-ci.sh.sigstore.json dist/release/install-ci.sh"
 )

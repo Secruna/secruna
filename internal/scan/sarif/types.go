@@ -168,7 +168,8 @@ type RunSecruna struct {
 	NotAssessed  []string                  `json:"not_assessed"`
 }
 
-// CoverageStatus is the status and finding count of one ASI category.
+// CoverageStatus is the status and finding count of one ASI category in the
+// unit of the run.
 type CoverageStatus struct {
 	Status   string `json:"status"`
 	Findings int    `json:"findings"`

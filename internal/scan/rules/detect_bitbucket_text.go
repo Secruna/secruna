@@ -247,19 +247,25 @@ func (s *textStep) walkText(n model.Node, i int, text string, clis []agentCLI, d
 	}
 	for text != "" {
 		head, body, rest, expands := cutHeredoc(text)
-		prev := ""
+		prev, catDoc := "", false
 		for _, c := range shellCommands(head) {
 			stdin := ""
 			if c.piped {
 				stdin = prev
 			}
-			isDoc := expands && shell().heredoc.MatchString(c.text)
+			words := commandWords(shellWords(c.text))
+			hasDoc := opensHeredoc(c.text)
+			// The document is the program of a shell that reads it directly
+			// or through cat.
+			program := (hasDoc || (c.piped && catDoc)) && readsProgram(words)
+			catDoc = hasDoc && len(words) > 0 && path.Base(words[0]) == "cat"
+			isDoc := expands && (hasDoc || program)
 			if isDoc {
 				stdin = cmp.Or(s.taintOf(body), stdin)
 			}
 			prev = s.command(n, i, c.text, stdin, isDoc, clis)
 			s.override(c)
-			if body != "" && shellDocumentCode(c.text) {
+			if body != "" && program {
 				// Child assignments cannot overwrite the parent's variables;
 				// file writes and detection state remain shared.
 				parent, fixed, compound := s.vars, s.fixed, s.compound
@@ -275,26 +281,41 @@ func (s *textStep) walkText(n model.Node, i int, text string, clis []agentCLI, d
 // shellDocumentCode recognises a shell reading its program from a
 // here-document, excluding input supplied to a -c command or a script file.
 func shellDocumentCode(seg string) bool {
-	loc := shell().heredoc.FindStringIndex(seg)
-	if loc == nil {
-		return false
-	}
-	words := shellWords(seg[:loc[0]])
-	for len(words) > 0 && isAssign(words[0]) {
-		words = words[1:]
-	}
+	return opensHeredoc(seg) && readsProgram(commandWords(shellWords(seg)))
+}
+
+// readsProgram reports whether the command is a shell that reads its program
+// from standard input: it has no -c string and no script file. Redirections
+// and the arguments of options are skipped.
+func readsProgram(words []string) bool {
 	if len(words) == 0 || !isShell(path.Base(words[0])) {
 		return false
 	}
 	stdin := false
-	for _, w := range words[1:] {
-		if w == "--" || !strings.HasPrefix(w, "-") {
+	for k := 1; k < len(words); k++ {
+		w := words[k]
+		redirect := strings.TrimLeft(w, "0123456789")
+		switch {
+		case strings.HasPrefix(redirect, "<") || strings.HasPrefix(redirect, ">"):
+			if strings.Trim(redirect, "<>|-") == "" {
+				k++ // the target is the next word
+			}
+		case w == "--rcfile" || w == "--init-file":
+			k++
+		case w == "--" && stdin:
+			return true
+		case strings.HasPrefix(w, "--"):
+		case strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+"):
+			if strings.Contains(w, "c") {
+				return false
+			}
+			stdin = stdin || strings.Contains(w, "s")
+			if strings.ContainsAny(w, "oO") {
+				k++ // the option name
+			}
+		default:
 			return stdin
 		}
-		if strings.Contains(w, "c") {
-			return false
-		}
-		stdin = stdin || strings.Contains(w, "s")
 	}
 	return true
 }
@@ -374,7 +395,7 @@ func (s *textStep) command(n model.Node, i int, seg, stdin string, heredoc bool,
 		if k := slices.Index(words, "-c"); k+1 < len(words) {
 			sink, src = sinkShell, s.taintOf(words[k+1])
 		}
-	case heredoc && (isShell(prog) || readsCode(prog)):
+	case heredoc && (readsProgram(commandWords(shellWords(cmd))) || readsCode(prog)):
 		sink, src = sinkHeredoc, stdin
 	}
 	if src == "" && s.p.unquoted {

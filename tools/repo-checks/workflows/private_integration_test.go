@@ -64,7 +64,7 @@ func TestPrivateReleaseIntegration(t *testing.T) {
 	}
 	signer := readRepositoryFile(t, signingTree+"/"+signingFile)
 	for _, cut := range []string{
-		"--tlog-upload=false", "--use-signing-config=false", "--insecure-ignore-tlog=true",
+		"--tlog-upload=false", "--use-signing-config=false", "--new-bundle-format=false", "--insecure-ignore-tlog=true",
 		"--output-signature dist/release/checksums.txt.sig", "bin/cosign verify-blob --key release/cosign.pub",
 		"dist/release/checksums.txt.sig ", "dist/release/secruna_*.spdx.json",
 	} {
@@ -128,12 +128,12 @@ func privateReleaseProblems(file, content string) []string {
 		commands []string
 	}{
 		{"private-sign", []string{
-			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt",
+			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt",
 			"bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt",
 		}},
 		{"private-verify", []string{"sha256sum --check --strict checksums.txt", `grep -q "  $archive\$" checksums.txt`, `test -s "$archive.spdx.json"`}},
 		{"private-installer-sign", []string{
-			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh",
+			"bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh",
 			"bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh",
 		}},
 		{"private-draft", []string{`gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file dist/release/release-notes.md ` +

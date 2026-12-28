@@ -3,11 +3,13 @@
 # install-ci.sh, which checks the SHA-256 of the archive itself (all five; Windows in Git Bash), npm
 # (all five), the Homebrew cask (macOS); then
 # `secruna version` and `secruna scan` of testdata/fixtures/sample-repo with the network cut
-# (Linux: unshare --net; macOS: sandbox-exec; Windows: not cut); the archive and cask binaries run
-# with an empty environment and an empty PATH. Each channel's quick start is timed, and all channels
-# of a platform together must finish in under 300 s. On Linux the CI image runs its smoke test and
-# scans the same sample repository in a container without network (not timed). The job `table`
-# writes the table of the release notes. A caller that tests a draft release passes the secret `draft_token`.
+# (Linux: unshare --net; macOS: sandbox-exec; Windows: a firewall rule per installed secruna.exe); the
+# archive and cask binaries run with an empty environment and an empty PATH. Each channel's quick start
+# is timed, and all channels of a platform together must finish in under 300 s. The Linux cells repeat
+# the archive and npm quick starts as a user without sudo, and there the CI image runs its smoke test
+# and scans the same sample repository in a container without network (neither is timed). The job
+# `table` writes the table of the release notes. A caller that tests a draft release passes the secret
+# `draft_token`.
 # GitHub retired the macos-13 image: macos-15-intel is the x86_64 runner, and the macOS cells check
 # that the binary declares macOS 13 or older as its oldest. Nothing here runs on macOS 13.
 #
@@ -22,7 +24,8 @@
 # Negative controls in every cell: a tampered archive (refused by install-ci.sh's SHA-256 check), a
 # checksums.txt changed after signing (refused by the generator: no install-ci.sh is rendered), an
 # install-ci.sh changed after signing (refused by cosign, the command of "Verifying a release"),
-# (Linux, macOS) the local server must be unreachable under the network cut, the empty environment
+# (Linux, macOS) the local server must be unreachable under the network cut, (Windows) a copy of
+# curl.exe must lose the network by its firewall rule, the empty environment
 # must hide the caller's variables, npm must refuse a tampered launcher package, and the cell time must
 # refuse 300 s, a missing channel and an unreadable time. test/integration/installmatrix rehearses the
 # scripts of this file without a runner.
@@ -71,7 +74,7 @@ jobs:
           - { key: linux_arm64, platform: linux arm64, runner: ubuntu-24.04-arm, goos: linux, goarch: arm64, ext: tar.gz, npm: linux-arm64, offline: unshare --net }
           - { key: macos_arm64, platform: macOS arm64, runner: macos-latest, goos: darwin, goarch: arm64, ext: tar.gz, npm: darwin-arm64, offline: sandbox-exec }
           - { key: macos_x64, platform: macOS x86_64, runner: macos-15-intel, goos: darwin, goarch: amd64, ext: tar.gz, npm: darwin-x64, offline: sandbox-exec }
-          - { key: windows_x64, platform: Windows x86_64, runner: windows-latest, goos: windows, goarch: amd64, ext: zip, npm: win32-x64, offline: not cut }
+          - { key: windows_x64, platform: Windows x86_64, runner: windows-latest, goos: windows, goarch: amd64, ext: zip, npm: win32-x64, offline: firewall rule }
     outputs: # one key per cell: a cell sets only its own, so the rows of all five reach `table`
       linux_x64: ${{ steps.rows.outputs.linux_x64 }}
       linux_arm64: ${{ steps.rows.outputs.linux_arm64 }}
@@ -288,7 +291,18 @@ jobs:
             [ "${minos%%.*}" -lt 13 ] || [[ $minos =~ ^13(\.0)+$ ]] || { say "the binary needs macOS $minos, want 13.0 or older"; return 1; }
             say "the binary declares macOS $minos as its oldest"
           }
-          # offline CMD...: run CMD with the network cut (Linux, macOS) or as is (Windows).
+          # program_of CHANNEL: where the program of a channel is on Windows, for its firewall rule.
+          # `probe` is the copy of curl.exe that shows that a rule cuts.
+          program_of() {
+            case $1 in
+            archive) echo "$RUNNER_TEMP/qs-archive/.secruna/bin/secruna.exe" ;;
+            npm) echo "$RUNNER_TEMP/qs-npm/node_modules/@secruna/cli-$QS_NPM/bin/secruna.exe" ;;
+            probe) echo "$RUNNER_TEMP/probe/curl.exe" ;;
+            *) say "no program of channel $1"; return 1 ;;
+            esac
+          }
+          # offline CMD...: run CMD with the network cut (Linux, macOS), or as is on Windows, where the
+          # firewall rules of the step "Windows: cut the network" hold for the installed programs.
           offline() {
             case $RUNNER_OS in
             Linux) sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
@@ -315,7 +329,11 @@ jobs:
           # scan_sample CHANNEL CMD...: offline scan of the sample repository; exit 1 and SCN-601 in the
           # report (standard output is not a terminal: Markdown).
           scan_sample() {
-            local out=$RUNNER_TEMP/report-$1 code=0; shift
+            local out=$RUNNER_TEMP/report-$1 code=0
+            if [ "$RUNNER_OS" = Windows ] && ! { grep -qx "$1" "$RUNNER_TEMP/cut" && [ -f "$(program_of "$1")" ]; }; then
+              say "no firewall rule names the program of $1"; return 1
+            fi
+            shift
             rm -rf "$out"; mkdir -p "$out"
             offline "$@" scan "$QS_SAMPLE" > "$out/report.md" || code=$?
             QS_SCAN_EXIT=$code
@@ -407,7 +425,8 @@ jobs:
           [ "$code" -ne 0 ] && grep -q EINTEGRITY "$RUNNER_TEMP/neg-npm.log" \
             || { say "NEGATIVE CONTROL: a tampered npm package gave $code, want a refusal (EINTEGRITY)"; exit 1; }
           say "negative control: npm refused the tampered launcher package"
-          if [ "$QS_OFFLINE" != "not cut" ]; then
+          # Windows: the step "Windows: cut the network" holds its own controls.
+          if [ "$RUNNER_OS" != Windows ]; then
             # The wrapper must run a command at all; otherwise the curl below fails for the wrong reason.
             offline sh -c 'exit 0' || { say "NEGATIVE CONTROL: $QS_OFFLINE does not run a command"; exit 1; }
             if offline curl -fsS --max-time 5 -o /dev/null "$QS_BASE/checksums.txt"; then
@@ -438,6 +457,27 @@ jobs:
             if cell "$bad"; then say "NEGATIVE CONTROL: the cell time accepted: $bad"; exit 1; fi
           done
           say "negative control: the cell time refuses 300 s, a missing channel and an unreadable time"
+      # Windows has no network namespace per process: an outbound rule per program, made before the
+      # program is installed. It does not cover loopback or node.exe, which starts the npm channel.
+      - name: "Windows: cut the network of the installed programs (a firewall rule each)"
+        if: runner.os == 'Windows'
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          curl=$(cygpath -u "$SYSTEMROOT")/System32/curl.exe
+          probe=$(program_of probe)
+          mkdir -p "${probe%/*}"
+          cp "$curl" "$probe"
+          reaches() { "$1" -sS --max-time 20 -o NUL https://github.com/; }
+          reaches "$probe" || { say "NEGATIVE CONTROL: the probe has no network before the rule"; exit 1; }
+          for channel in archive npm probe; do
+            program=$(cygpath -w "$(program_of "$channel")")
+            powershell -NoProfile -NonInteractive -Command "\$ErrorActionPreference = 'Stop'; Set-NetFirewallProfile -All -Enabled True; New-NetFirewallRule -DisplayName 'install-matrix $channel' -Direction Outbound -Action Block -Profile Any -Program '$program' | Out-Null" \
+              || { say "the firewall refused the rule of $channel"; exit 1; }
+            echo "$channel" >> "$RUNNER_TEMP/cut"
+          done
+          if reaches "$probe"; then say "NEGATIVE CONTROL: the probe reaches the network under its firewall rule"; exit 1; fi
+          reaches "$curl" || { say "NEGATIVE CONTROL: a program without a rule lost the network too"; exit 1; }
+          say "negative control: a firewall rule cuts the network of its program only"
       - name: "Quick start: release installer (install-ci.sh: SHA-256, extract)"
         env:
           SECRUNA_CI_INSTALL_TEST: "1"
@@ -518,6 +558,35 @@ jobs:
           . "$RUNNER_TEMP/qs.sh"
           want=2; if [ "$RUNNER_OS" = macOS ]; then want=3; fi
           cell_time "$want"
+      # Neither quick start may need root. The user is new and has only copies of the harness files;
+      # the network stays on, because the cut itself needs sudo. Not timed, no row in the table.
+      - name: "Linux: the quick start as a user without sudo"
+        if: runner.os == 'Linux'
+        run: |
+          . "$RUNNER_TEMP/qs.sh"
+          sudo useradd --create-home --shell /bin/bash qs-user
+          home=$(getent passwd qs-user | cut -d: -f6)
+          test -n "$home"
+          sudo cp -R "$RUNNER_TEMP/qs.sh" "$QS_SAMPLE" "$RUNNER_TEMP/tls/cert.pem" "$home/"
+          sudo chown -R qs-user: "$home"
+          if sudo -u qs-user -- sudo -n true; then say "NEGATIVE CONTROL: the user can use sudo"; exit 1; fi
+          sudo -u qs-user -- env -i "PATH=$PATH" "HOME=$home" "RUNNER_TEMP=$home/tmp" "RUNNER_OS=$RUNNER_OS" \
+            "QS_MODE=$QS_MODE" "QS_VERSION=$QS_VERSION" "QS_EXE=$QS_EXE" "QS_BASE=$QS_BASE" \
+            SECRUNA_CI_INSTALL_TEST=1 SECRUNA_DOWNLOAD_BASE=https://127.0.0.1:8443 "CURL_CA_BUNDLE=$home/cert.pem" \
+            "npm_config_cache=$home/npm/.npm" npm_config_update_notifier=false npm_config_audit=false npm_config_fund=false \
+            bash -c '
+              cd "$HOME"
+              . "$HOME/qs.sh"
+              install_archive "$QS_BASE" "$HOME/archive"
+              check_version "${QS_BARE[@]}" "$QS_BIN"
+              code=0
+              "${QS_BARE[@]}" "$QS_BIN" scan "$HOME/sample" > "$HOME/report.md" || code=$?
+              [ "$code" -eq 1 ] && grep -q SCN-601 "$HOME/report.md" \
+                || { say "the scan as a user without sudo gave $code, want 1 and SCN-601"; exit 1; }
+              install_npm "$QS_BASE/npm/" "$HOME/npm"
+              cd "$HOME/npm"
+              check_version npx --offline --no-install secruna
+              say "the archive and npm channels work without sudo"'
       - name: CI image install (Linux, snapshot or explicitly public release)
         if: runner.os == 'Linux' && (inputs.version == 'snapshot' || vars.RELEASE_MODE == 'public')
         run: |

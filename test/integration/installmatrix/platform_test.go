@@ -157,6 +157,132 @@ func TestDraftDownload(t *testing.T) {
 	}
 }
 
+// TestWindowsNetworkCut runs the step that cuts the network of the installed
+// programs on Windows, with doubles for the firewall, cygpath and curl: a rule
+// that does not cut, a firewall command that fails and a probe that has no
+// network at all stop the cell. A program that no rule names is not scanned.
+func TestWindowsNetworkCut(t *testing.T) {
+	t.Parallel()
+
+	functions := stepScript(t, "cell", "The quick start, as functions")
+	script := functions + "\n" + stepScript(t, "cell", "Windows: cut the network") + "\n"
+
+	for _, tc := range []struct{ name, powershell, curl, then, want string }{
+		{name: "good"},
+		{name: "firewall command fails", powershell: "exit 1", want: "the firewall refused the rule of archive"},
+		{name: "rule without effect", powershell: "exit 0", want: "reaches the network under its firewall rule"},
+		{name: "no network at all", curl: "exit 7", want: "the probe has no network before the rule"},
+		{name: "scan of a named program", then: "install archive\nscan_sample archive \"$program\""},
+		{name: "scan of another program", then: "install npm\nscan_sample archive \"$program\"", want: "no firewall rule names the program of archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if tc.powershell == "" {
+				tc.powershell = `for last; do :; done; echo "$last" >> "$RUNNER_TEMP/rules"`
+			}
+
+			if tc.curl == "" {
+				tc.curl = `! grep -qF -- "-Program '$0'" "$RUNNER_TEMP/rules" 2> /dev/null`
+			}
+
+			temp, env := newCell(t, goodBinary)
+			write(t, filepath.Join(temp, "fake", "powershell"), "#!/bin/sh\n"+tc.powershell+"\n", 0o700)
+			write(t, filepath.Join(temp, "fake", "cygpath"), "#!/bin/sh\nprintf '%s\\n' \"$2\"\n", 0o700)
+			write(t, filepath.Join(temp, "fake", "curl"), "#!/bin/sh\nexit 0\n", 0o700)
+			write(t, filepath.Join(temp, "windows", "System32", "curl.exe"), "#!/bin/sh\n"+tc.curl+"\n", 0o700)
+
+			install := "install() { program=$(program_of \"$1\"); mkdir -p \"${program%/*}\"; cp \"$QS_SERVE/secruna\" \"$program\"; }\n"
+
+			out, err := runScript(t, script+install+tc.then, append(env,
+				"RUNNER_OS=Windows", "SYSTEMROOT="+filepath.Join(temp, "windows"), "QS_NPM=win32-x64"))
+			if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) {
+				t.Fatalf("err = %v, want %q\n%s", err, tc.want, out)
+			}
+
+			if tc.want != "" {
+				return
+			}
+
+			rules := read(t, filepath.Join(temp, "rules"))
+			for _, program := range []string{"qs-archive/.secruna/bin/secruna.exe", "qs-npm/node_modules/@secruna/cli-win32-x64/bin/secruna.exe"} {
+				if !strings.Contains(rules, "-Direction Outbound -Action Block -Profile Any -Program '"+filepath.Join(temp, program)+"'") {
+					t.Errorf("no outbound rule blocks %s\n%s", program, rules)
+				}
+			}
+		})
+	}
+}
+
+// TestUnprivilegedQuickStart runs the step that repeats the quick start as a
+// user without sudo: the archive and npm channels work, and a user that can use
+// sudo, a wrong exit code and a wrong version stop the cell.
+func TestUnprivilegedQuickStart(t *testing.T) {
+	t.Parallel()
+
+	functions := stepScript(t, "cell", "The quick start, as functions")
+	step := stepScript(t, "cell", "Linux: the quick start as a user without sudo")
+
+	for _, tc := range []struct{ name, old, replacement, sudoer, want string }{
+		{name: "good"},
+		{name: "user with sudo", sudoer: "yes", want: "the user can use sudo"},
+		{name: "scan finds nothing", old: "exit 1", replacement: "exit 0", want: "the scan as a user without sudo gave 0"},
+		{name: "another version", old: "1.2.3", replacement: "1.2.4", want: "want 'secruna 1.2.3 ...'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			temp, env := newCell(t, strings.Replace(goodBinary, tc.old, tc.replacement, 1))
+			home := filepath.Join(temp, "home")
+			// The user has a clean environment: the doubles find the served files beside themselves.
+			for _, name := range []string{"curl", "npx"} {
+				write(t, filepath.Join(temp, "fake", name), "#!/bin/sh\nQS_SERVE='"+filepath.Join(temp, "serve")+"'\n"+doubles()[name]+"\n", 0o700)
+			}
+
+			write(t, filepath.Join(temp, "fake", "getent"), "#!/bin/sh\necho 'qs-user:x:1:1::"+home+":/bin/bash'\n", 0o700)
+			write(t, filepath.Join(temp, "fake", "sudo"), `#!/bin/sh
+temp='`+temp+`'
+echo "sudo $1 $2" >> "$temp/sudo.log"
+case $1 in
+useradd) mkdir "$temp/home" ;;
+cp) shift; exec cp "$@" ;;
+chown) ;;
+-u) [ "$2" = qs-user ] || exit 9; shift 3; exec "$@" ;;
+-n) [ -e "$temp/sudoer" ] ;;
+*) exit 9 ;;
+esac
+`, 0o700)
+			write(t, filepath.Join(temp, "sample", "README.md"), "sample\n", 0o600)
+			write(t, filepath.Join(temp, "tls", "cert.pem"), "certificate\n", 0o600)
+
+			if tc.sudoer != "" {
+				write(t, filepath.Join(temp, "sudoer"), tc.sudoer, 0o600)
+			}
+
+			out, err := runScript(t, functions+"\n"+step, env)
+			if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) {
+				t.Fatalf("err = %v, want %q\n%s", err, tc.want, out)
+			}
+
+			if tc.want != "" {
+				return
+			}
+
+			if _, err := os.Stat(filepath.Join(home, "archive", ".secruna", "bin", "secruna")); err != nil {
+				t.Error(err)
+			}
+
+			if trace := read(t, filepath.Join(home, "tmp", "trace")); !strings.Contains(trace, "@secruna/cli=1.2.3") {
+				t.Errorf("npm did not install the exact version: %s", trace)
+			}
+			// After the control, nothing that the user runs calls sudo.
+			if _, after, _ := strings.Cut(read(t, filepath.Join(temp, "sudo.log")), "sudo -n true\n"); strings.Contains(after, "sudo -n") || strings.Contains(after, "unshare") {
+				t.Errorf("the quick start called sudo:\n%s", after)
+			}
+		})
+	}
+}
+
 // TestSampleRepoScan scans the risky fixture with the real CLI: prepared as
 // the cell does, it reports SCN-601; below testdata it does not disturb the
 // self-scan of the release, which does fail when its workflow is a workflow of
