@@ -54,6 +54,8 @@ jobs:
           - { target: FuzzExceptionsFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
           - { target: FuzzPauseFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
           - { target: FuzzTrustFile, package: ./internal/guard/state, runner: ubuntu-24.04 }
+          - { target: FuzzAdminOnly, package: ./internal/managed, runner: ubuntu-24.04 }
+          - { target: FuzzParse, package: ./internal/managed, runner: ubuntu-24.04 }
           - { target: FuzzRead, package: ./internal/scan/baseline, runner: ubuntu-24.04 }
           - { target: FuzzParse, package: ./internal/scan/config, runner: ubuntu-24.04 }
           - { target: FuzzCompileGlob, package: ./internal/scan/discover, runner: ubuntu-24.04 }

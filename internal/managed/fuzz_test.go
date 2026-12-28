@@ -10,9 +10,29 @@ import (
 	"testing"
 )
 
-// The input properties below run as deterministic sweeps (every truncation and a fixed set of byte substitutions of
-// each seed, plus size and depth bombs) instead of Fuzz functions: scheduling a new fuzz target needs a change to the
-// nightly fuzz workflow, which this change does not make.
+// The deterministic sweeps complement the fuzz targets with every truncation and
+// fixed byte substitutions of the seeds, plus size and depth bombs.
+
+func FuzzParse(f *testing.F) {
+	for _, seed := range []string{validJSON, `{}`, `null`, `{} {}`, `[`, strings.Repeat(" ", MaxBytes+1), strings.Repeat("[", 10001) + strings.Repeat("]", 10001)} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(checkParse)
+}
+
+func FuzzAdminOnly(f *testing.F) {
+	for _, seed := range []string{
+		"O:BAG:SYD:PAI(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;BU)",
+		"O:SYD:(A;CIIO;KA;;;CO)(A;;0x20019;;;WD)",
+		"O:BUD:(A;;KA;;;BU)",
+		"O:BAD:NO_ACCESS_CONTROL",
+		"O:BAD:(A;;KA;;;BA)S:(AU;SA;KA;;;WD)",
+		"",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(checkAdminOnly)
+}
 
 // variants returns every prefix of seed and seed with each byte replaced by each of subs, in a fixed order.
 func variants(seed []byte, subs []byte) [][]byte {
