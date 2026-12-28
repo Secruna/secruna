@@ -162,6 +162,10 @@ func TestImportWritesPayloadsFromTranscripts(t *testing.T) {
 			t.Errorf("%s: payload %v", f, p)
 		}
 
+		if repo, ok := p["benchhook_repository"]; ok {
+			t.Errorf("%s: repository %v recorded for a working directory that does not exist", f, repo)
+		}
+
 		in, _ := p["tool_input"].(map[string]any)
 		cmdText, _ := in["command"].(string)
 		commands = append(commands, cmdText)
@@ -315,7 +319,7 @@ func TestImportGuardLog(t *testing.T) {
 	}
 
 	lines := strings.Join([]string{
-		`{"type":"guard.decision","ts":"2026-11-05T10:00:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_9","session_id":"s-1","client_permission_mode":"default","mode":"observe","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"git status\"}","paths_abs":{"cwd":"/home/alice/src/acme-app"}}}`,
+		`{"type":"guard.decision","ts":"2026-11-05T10:00:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_9","session_id":"s-1","client_permission_mode":"default","mode":"observe","decision":"auto","repo":{"remote":"github.com/acme/app","root":"."},"local":{"level":"full","args_redacted":"{\"command\":\"git status\"}","paths_abs":{"cwd":"/home/alice/src/acme-app","repo_root":"/home/alice/src/acme-app"}}}`,
 		`{"type":"guard.decision","ts":"2026-11-05T10:01:00.000Z","client":"claude-code","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"toolu_10","session_id":"s-1","decision":"auto","summary":"ls"}`,
 		`{"type":"guard.decision","ts":"2026-11-05T10:02:00.000Z","client":"codex","native_event":"PreToolUse","native_tool":"Bash","tool_use_id":"call_1","session_id":"s-2","decision":"auto","local":{"level":"full","args_redacted":"{\"command\":\"echo","args_truncated":true}}`,
 		`{"type":"guard.outcome","ts":"2026-11-05T10:03:00.000Z","client":"claude-code","native_event":"PostToolUse","tool_use_id":"toolu_9","outcome":"success"}`,
@@ -345,6 +349,7 @@ func TestImportGuardLog(t *testing.T) {
 	want := map[string]any{
 		"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_9", "session_id": "s-1",
 		"permission_mode": "default", "cwd": "/home/alice/src/acme-app", "tool_input": map[string]any{"command": "git status"},
+		"benchhook_repository": map[string]any{"remote": "github.com/acme/app", "root": "/home/alice/src/acme-app"},
 	}
 
 	if diff := cmp.Diff(want, got); diff != "" {

@@ -14,6 +14,16 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
+- `secruna sync` declares unsent events that left the device in several steps (dropped from the offline queue by more than one run, or deleted by log retention and then dropped) as one gap; before, Control recorded a break in the event log of the device. A sync interrupted while it drops old events no longer records the same gap twice, and `state/sync.json` no longer grows while Control refuses the events.
+- `secruna sync` no longer fails at every run while Control still offers a bundle version that the device has already rejected for evaluation failures. The rejection stays visible in the device state.
+- The policy template `unattended` (catalogue version 2): the rule that keeps work-losing commands inside the scratch folder now also matches paths on a Windows drive. Before, it matched no such path, and only the classification and the defaults decided. A policy file you already have is not changed: set its scope `anywhere` to `["**"]`.
+- `secruna evidence verify --anchor` without `--keyset` or `--fetch-keyset` says on the anchor line that the signature of the anchor was checked with the embedded key set only; before, only the signature line and a warning said so. The JSON output does not change.
+- `secruna guard doctor` runs a hook registration that the client gives to a shell through `/bin/sh` (not on Windows), and fails the check `registration`, without running it, when a shell would change the command line, for example a `$` in double quotes; before, it started the program directly and could pass a hook that the client cannot start. On Windows it runs the `commandWindows` of a Codex registration and no longer reports every binary as not executable. Its help names the connection to Control.
+- Guard: a repository file `.secruna/policy.yaml` that is over 1 MiB, not a regular file or not readable is ignored like any untrusted repository policy; before, every tool call in that repository failed with "policy invalid". The compiled-policy index also no longer grows until lookups are refused.
+
 ### Changed
 
 - `secruna scan`: `coverage` in the JSON result names each category by its OWASP title (`Agent Goal Hijack`) instead of repeating its id. The inventory marks a client with a managed policy file (`managed_policy_present`) and lists the publish commands of repository scripts (`publish_tooling`), without their arguments.
@@ -21,13 +31,15 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard validate --compile`: the compile report says for each native lock that the policy requests (`bypass_mode`, `managed_hooks_only`, `mcp_allowlist`) whether the setting is written for each client. The JSON form has the new members `written` and `verified` on a requested lock; `written` is true only when every client of the report has the setting.
 - `secruna scan` reads the hooks defined inline in the manifest of an installed Claude Code plugin, and the commands of its inline MCP servers, so SCN-701 reports a download-and-run command there. Rules on the MCP servers themselves still report not assessed for such a manifest. A manifest that does not parse is now listed as not assessed for the rules on hooks, MCP servers and commands too; before, only for the rules on agent documents.
 
-### Fixed
-
 - `secruna guard except list` marks an exception whose `granted_at` is in the future as not yet valid; before, it was called expired.
 
 ### Security
 
 - No security-relevant change since 0.1.9.
+- The tamper check of the Guard hook goes on where the previous hook stopped when the changed files take longer to hash than one hook may spend; before, it started again at every call and reported nothing. A finding whose schedule could not be saved in time is no longer logged again by the next hook.
+- Guard finds more hosts and paths in the arguments of MCP calls. Host rules now also see a URL of any other scheme (for example `postgres://` or `s3://`), a scheme-relative URL (`//host/x`), and an IPv4 address written as a decimal, octal or hexadecimal number or as an IPv4-mapped IPv6 address. Path rules see a path with white space around it and, on Windows, the drive of a `file:` URL. A `file:` URL that names another host gives the local path and the path on that host.
+- The weakening summary of `pkg/policy` also reports a rule whose condition matches less, a named scope or host set that makes such a rule match less, a removed or shortened freeze window, a `classify` entry that may lower the class of a command or remove a tag, and an MCP server entry that is loosened or loses its identity pin.
+- A device that is interrupted while it returns to the previous policy bundle after repeated evaluation failures finishes the change at the next evaluation or sync; before, it could keep a wrong policy hash in its state or lose the `guard.bundle.rejected` event.
 - `secruna rules test`: reject non-regular case metadata before opening it, and reject unsupported `introspect/` fixtures that were previously ignored.
 - Documentation only: since 0.1.7, `secruna feed update` also downloads the key set of the known-bad feed, accepts it only with the signature of a root key built into the binary and a higher version, and so adds or revokes a signing key without a new binary. The help of the command and the [known-bad feed](docs/scan/feed.md) page now describe it.
 - `secruna guard`: the built-in rule `unguarded-agent` now also matches the environment variables that start a client without its hooks or permissions, such as `CLAUDE_CODE_SIMPLE=1`, in the split string of `env -S`, on a shell around the client (`CLAUDE_CODE_SIMPLE=1 bash -c 'claude …'`), in an assignment or `declare -x` anywhere in the command line, also after a function or in a loop that starts the client, and in PowerShell (`$env:NAME = …`, `Set-Item env:NAME`) and cmd (`set NAME=…`) before the client. Not read: a variable that the parent shell already holds or a script file sets, `[Environment]::SetEnvironmentVariable` and PowerShell script blocks. A reset with `unset`, `env -u` or `env -i` does not lift the block.
@@ -115,6 +127,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna sync` no longer treats the version of a held policy bundle, or of one rejected at runtime, as the lower limit for the next bundle once the key that signed the held bundle is revoked. Before, whoever had used that key could give a device a bundle with a very high version, and the device refused every genuine bundle after the key was replaced. A key that is only retired, expired or unknown still keeps the limit.
+- `secruna sync` refuses an earlier membership document also while the bundle or the membership on the device does not verify, as after its signing key was revoked; before, the check was off until the next publication. The teams of a membership that still verifies stay in force meanwhile. When the device has no verified membership and the one it receives is refused, it takes no new bundle in that run, because the bundle would select the stage for devices without a team.
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 - `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
 - `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.

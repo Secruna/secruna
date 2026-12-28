@@ -72,6 +72,9 @@ type cmdSource struct {
 	// dir is the unit-relative directory a relative script path resolves
 	// from; "" is the unit root, unknownDir a directory that is not known.
 	dir string
+	// notShell is set when another program than a shell reads the text: what
+	// it runs is then not taken from a shell reading of it.
+	notShell bool
 	// lineText is the whole profile line of an alias, whose text is only
 	// the alias body. Empty for every other kind, whose line is text.
 	lineText string
@@ -492,9 +495,12 @@ func (p *commandProducer) notify(f FileInput) {
 }
 
 // workflow emits the command lines of every jobs.<id>.steps[].run of a
-// workflow. A block scalar's text starts on the line after its indicator.
-// Diagnostics of the YAML other than a timeout come from the workflow
-// producer.
+// workflow. A block scalar's text starts on the line after its indicator. The
+// text of a step with another shell than those the parser reads is not
+// parsed: each of its lines is a fallback command. The steps of local
+// composite actions and reusable workflows have no command node; rules read
+// their run text from the expanded step nodes. Diagnostics of the YAML other
+// than a timeout come from the workflow producer.
 func (p *commandProducer) workflow(f FileInput) {
 	in := p.input(f)
 	doc, diags := YAML(p.ctx, in)
@@ -528,7 +534,9 @@ func (p *commandProducer) workflow(f FileInput) {
 				if run.blockScalar {
 					first++
 				}
-				scripts = append(scripts, NewScript(run.Text, first, run.blockScalar))
+				script := NewScript(run.Text, first, run.blockScalar)
+				script.raw = !runsShell(step, job.Value, doc.Root)
+				scripts = append(scripts, script)
 				dirs = append(dirs, runDir(step, job.Value, doc.Root))
 				common := commonNode(p.u, f, KindCommand)
 				for _, n := range stepsModel {
@@ -557,20 +565,45 @@ func (p *commandProducer) workflow(f FileInput) {
 		docs[i] = sd
 	}
 	for i, sd := range docs {
-		p.emitShell(sources[i], sd, cmdGHA, dirs[i], model.NewNull(model.Loc{}))
+		if !scripts[i].raw {
+			p.emitShell(sources[i], sd, cmdGHA, dirs[i], model.NewNull(model.Loc{}))
+			continue
+		}
+		for _, c := range sd.Commands {
+			p.emit(sources[i], cmdSource{
+				kind: cmdGHA, ref: c.Key(), line: c.Line, text: c.Text, known: true, fallback: true,
+				dir: dirs[i], notShell: true,
+			}, model.NewNull(model.Loc{}))
+		}
 	}
 }
 
-// runDir is the directory of a run: step: its working-directory, else the
-// defaults.run.working-directory of the job, else that of the workflow, else
-// the workspace, which is taken for the unit root.
-func runDir(step, job, workflow *YAMLValue) string {
-	v := yamlPath(step, "working-directory")
+// runSetting is the value of key for a run: step: its own, else that of
+// defaults.run of the job, else that of the workflow, else nil.
+func runSetting(key string, step, job, workflow *YAMLValue) *YAMLValue {
+	v := yamlPath(step, key)
 	for _, d := range []*YAMLValue{job, workflow} {
 		if v == nil {
-			v = yamlPath(d, "defaults", "run", "working-directory")
+			v = yamlPath(d, "defaults", "run", key)
 		}
 	}
+	return v
+}
+
+// runsShell reports whether the text of a run: step is shell text: its shell
+// setting names a shell that the parser reads, alone or as a command template
+// (bash -e {0}). Without the setting it is taken for shell text, the default
+// of every runner but Windows. A value that is a mapping or a list, or an
+// expression, is not known to name a shell.
+func runsShell(step, job, workflow *YAMLValue) bool {
+	v := runSetting("shell", step, job, workflow)
+	return v == nil || v.Kind != YAMLMap && v.Kind != YAMLSeq && shellName(runProgram(strings.Fields(v.Text)))
+}
+
+// runDir is the directory of a run: step: its working-directory setting, else
+// the workspace, which is taken for the unit root.
+func runDir(step, job, workflow *YAMLValue) string {
+	v := runSetting("working-directory", step, job, workflow)
 	switch {
 	case v == nil:
 		return ""
@@ -638,8 +671,10 @@ func sourceLine(s cmdSource) model.Value {
 
 // commandFields maps a source to the command fields, in a fixed order, and
 // returns the script to follow ("" for none). Program, tokens and segments
-// come from pkg/classify; a string that is not known or does not parse makes
-// them Unknown and sets parse_fallback.
+// come from pkg/classify; a string that is not known, does not parse or is not
+// shell text makes them Unknown and sets parse_fallback. In text that is not
+// shell text, only a line that names a script of the unit has a known
+// runs_tracked_script.
 func commandFields(u UnitInput, s cmdSource) ([]model.Member, string) {
 	l := model.Loc{Line: s.line, Col: s.column}
 	unknown := model.NewUnknown(reasonUnparsed, l)
@@ -648,6 +683,12 @@ func commandFields(u UnitInput, s cmdSource) ([]model.Member, string) {
 	fallback, tracked, script := true, unknown, ""
 	if s.known {
 		cmdLine = model.NewString(s.text, "command_line", l)
+		tracked, script = runsTrackedScript(u, s)
+		if s.notShell && script == "" {
+			tracked = unknown
+		}
+	}
+	if s.known && !s.notShell {
 		c := classify.Classify(s.text, classify.Scope{}, nil)
 		class, tags, fallback = str(string(c.Class)), names(c.Tags), s.fallback || c.ParseError != ""
 		if parsed, err := classify.Parse(s.text); c.ParseError == "" && err == nil {
@@ -660,7 +701,6 @@ func commandFields(u UnitInput, s cmdSource) ([]model.Member, string) {
 			}
 			segs = segmentList(c.Segments, l)
 		}
-		tracked, script = runsTrackedScript(u, s)
 	}
 	scriptPath, follow := model.NewNull(l), ""
 	if script != "" {

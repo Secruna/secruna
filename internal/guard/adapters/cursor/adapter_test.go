@@ -156,6 +156,42 @@ func TestFileToolKeys(t *testing.T) {
 	}
 }
 
+// TestReadWorkingDirectory: beforeReadFile carries no cwd, so the working directory is the first
+// workspace root. Without a usable one there is no Action, even for an absolute file_path, and
+// the hook fails closed: the directory of the file must not stand in for it, because it would
+// put any file, a private key too, inside the workspace scope.
+func TestReadWorkingDirectory(t *testing.T) {
+	t.Parallel()
+
+	const head = `{"conversation_id":"c","generation_id":"g","hook_event_name":"beforeReadFile","file_path":"/home/alice/.ssh/id_test"`
+	tests := []struct{ name, members, cwd string }{
+		{"roots absent", `}`, ""},
+		{"roots null", `,"workspace_roots":null}`, ""},
+		{"roots empty", `,"workspace_roots":[]}`, ""},
+		{"first root empty", `,"workspace_roots":["","/work/b"]}`, ""},
+		{"first root relative", `,"workspace_roots":["a","/work/b"]}`, ""},
+		{"cwd is not a member of the event", `,"cwd":"/work/a"}`, ""},
+		{"first of two roots", `,"workspace_roots":["/work/a","/work/b"]}`, "/work/a"},
+	}
+	for _, tt := range tests {
+		p, err := Decode(EventBeforeReadFile, strings.NewReader(head+tt.members))
+		if err != nil {
+			t.Errorf("%s: Decode: %v", tt.name, err)
+			continue
+		}
+		a, err := p.Action(testEnv())
+		if tt.cwd == "" {
+			if !errors.Is(err, ErrPayload) || a.Kind != "" || len(a.Paths) != 0 {
+				t.Errorf("%s: Action %+v, error %v; want the zero Action and ErrPayload", tt.name, a, err)
+			}
+			continue
+		}
+		if err != nil || a.CWD != tt.cwd {
+			t.Errorf("%s: cwd %q (%v), want %q", tt.name, a.CWD, err, tt.cwd)
+		}
+	}
+}
+
 // TestMCPIdentity: the server identity rule of §3.4 for Cursor: the configured definition when
 // its URL or command is the payload's (client_config), otherwise the payload's URL
 // (payload_url) or launch command (payload_command); preToolUse names no server.

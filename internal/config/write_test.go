@@ -21,7 +21,7 @@ func TestUnwritableDirectory(t *testing.T) {
 	}
 	failure := errors.New("replacement refused")
 	called := false
-	err := s.write(context.Background(), map[string]string{"log.detail": "minimal"}, func(from, to string) error {
+	err := s.write(context.Background(), render(map[string]string{"log.detail": "minimal"}), func(from, to string) error {
 		called = true
 		if filepath.Dir(from) != filepath.Dir(to) || to != s.Path || from == to {
 			t.Error("replacement must use a sibling temporary file")

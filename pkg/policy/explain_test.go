@@ -382,6 +382,12 @@ func TestExplainRenderingBranches(t *testing.T) {
 		{"relaxed", func(e *Explanation) {
 			e.Decision.MatchedRules = []schema.MatchedRule{{RuleID: "org/test", Layer: "org", Decision: "blocked", Status: "relaxed", RelaxedBy: "team:payments/test"}}
 		}, "matched    org/test  blocked  relaxed by team:payments/test\n"},
+		{"layer not in the rule id", func(e *Explanation) {
+			e.Decision.MatchedRules = []schema.MatchedRule{
+				{RuleID: "default/mcp.github.get_*", Layer: "org", Decision: "auto", Status: "applied"},
+				{RuleID: "team:payments/test", Layer: "team", Decision: "auto", Status: "shadowed"},
+			}
+		}, "matched    default/mcp.github.get_* (layer org)  auto  applied\n           team:payments/test                    auto  shadowed\n"},
 		{
 			"unreachable", func(e *Explanation) { e.Decision.Ask.OnUnreachable = "ask_self" },
 			"decision   ASK → approvers: payments-leads · timeout 30m · hold 90s · deny on timeout · ask_self when Control is unreachable\n",

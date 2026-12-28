@@ -16,7 +16,9 @@
       "client": "cursor",
       "field": "headers.Authorization",
       "secret": {
-        "pattern": "bearer_literal"
+        "pattern": "bearer_literal",
+        "length": 40,
+        "sha256_8": "8a6d7808"
       }
     }
   }

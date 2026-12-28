@@ -323,6 +323,7 @@ for fault in fail signal; do
   # The recovery is to run the installer again.
   run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
   [[ $status == 0 && -x $target/secruna && -x $target/secruna-pr-base ]] || fail "$fault $before: rerun"
+  cmp "$work/binary-linux_amd64" "$target/secruna"
   printf 'ok move %s, previous files %s\n' "$fault" "$before"
  done
 done

@@ -28,8 +28,24 @@ func codexCommandWindows(goos, binary, home, event string) (cmd string, ok bool)
 }
 
 // cursorWindowsCommand is the Cursor command on Windows, where Cursor runs hook commands through
-// PowerShell (cursor notes §2.1): the call operator and single-quoted paths. The
-// caller has refused a path with a single quote or a control character (cursorQuote).
+// PowerShell (cursor notes §2.1): the call operator and single-quoted paths. cursorQuote has
+// refused an ASCII quote and control characters.
 func cursorWindowsCommand(binary, home, event string) string {
-	return `& '` + binary + `' guard hook --client ` + cursorClient + ` --event ` + event + ` --home '` + home + `'`
+	return `& ` + psQuote(binary) + ` guard hook --client ` + cursorClient + ` --event ` + event + ` --home ` + psQuote(home)
+}
+
+// psQuote single-quotes s for PowerShell. PowerShell ends a single-quoted string at U+0027 and at
+// the typographic quotes U+2018 to U+201B, and reads a doubled one as the character itself, so
+// every one of them is doubled.
+func psQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		if r == '\'' || r >= '\u2018' && r <= '\u201b' {
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }

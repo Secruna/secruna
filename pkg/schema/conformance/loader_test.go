@@ -59,7 +59,7 @@ func TestLoadSamples(t *testing.T) {
 	want := map[string]int{
 		"action-normalise.jsonl": 11,
 		"bundle-verify.jsonl":    16, // device verification of signed bundles
-		"rfc9421-ed25519.jsonl":  2,  // RFC 9421 Ed25519 signatures
+		"rfc9421-ed25519.jsonl":  4,  // RFC 9421 Ed25519 signatures
 		"chain.jsonl":            16,
 		"defaults.jsonl":         16, // one per product default, and on_unreachable
 		"paths.jsonl":            209,
@@ -97,6 +97,10 @@ func TestLoadSamples(t *testing.T) {
 
 		if f.Name == "rfc9421-ed25519.jsonl" {
 			date = "2026-12-02"
+		}
+
+		if f.Name == "paths.jsonl" {
+			date = "2026-12-23"
 		}
 
 		if f.Name == "defaults.jsonl" {

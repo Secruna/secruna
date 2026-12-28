@@ -16,7 +16,7 @@ import (
 
 // Every client's log step is charged to step 10 and not to the answer (step 11), and a replayed
 // answer spends its time in the local state (step 5).
-func TestPipelineStepBoundaries(t *testing.T) {
+func TestPipelineStepBoundariesPerClient(t *testing.T) {
 	// Every reading of the clock of the step timings is one millisecond after the last one, so
 	// a step has time exactly when the pipeline marks it.
 	ticking := func() *stepTimes {

@@ -52,6 +52,8 @@ type builder struct {
 	ctx  context.Context //nolint:containedctx // one parse, as the YAML builder of the parent package
 	in   Input
 	root *parse.YAMLValue
+	// services are the entries of definitions.services by name.
+	services map[string]*parse.YAMLValue
 	// nodes are the jobs and steps in document order; nodes[0] is kept for
 	// the pipeline node.
 	nodes []model.Node
@@ -153,6 +155,12 @@ func (b *builder) build() {
 	if b.root.Kind != parse.YAMLMap {
 		b.fail(parse.CodeParseError, b.root.Pos, "top level is not a mapping")
 		return
+	}
+	b.services = map[string]*parse.YAMLValue{}
+	if defined := member(member(b.root, "definitions"), "services"); defined != nil {
+		for _, m := range defined.Members {
+			b.services[m.Name] = m.Value
+		}
 	}
 	sections := member(b.root, "pipelines")
 	if sections != nil && sections.Kind != parse.YAMLMap && sections.Kind != parse.YAMLNull {
@@ -293,6 +301,41 @@ func (b *builder) variables(list *parse.YAMLValue, p *pipeline) {
 	}
 }
 
+// serviceRefs returns one reference per service container of a step, with the
+// image of its definition. A service whose image the file does not name, such
+// as the built-in docker, or does not name in a form the parser understands
+// has an Unknown target: the step never reads as one without that service.
+func (b *builder) serviceRefs(list *parse.YAMLValue) []model.Value {
+	if list == nil || list.Kind == parse.YAMLNull {
+		return nil
+	}
+	names := list.Elems
+	if list.Kind != parse.YAMLSeq {
+		names = []*parse.YAMLValue{nil}
+	}
+	refs := make([]model.Value, 0, len(names))
+	for _, n := range names {
+		at := loc(list)
+		name, target, pin := model.NewUnknown(reasonUnparsed, at), model.NewUnknown(reasonUnparsed, at), ""
+		if isScalar(n) {
+			at = loc(n)
+			name, target = b.scalar(n, ""), model.NewUnknown(reasonSettings, at)
+			image := member(b.services[n.Text], "image")
+			if image != nil && image.Kind == parse.YAMLMap {
+				if image = member(image, "name"); image == nil {
+					target = model.NewUnknown(reasonUnparsed, at)
+				}
+			}
+			if image != nil && image.Kind != parse.YAMLNull {
+				target = b.scalar(image, "image")
+				pin, _ = b.pinOf(image)
+			}
+		}
+		refs = append(refs, reference("service", target, pin, model.Member{Key: "name", Value: name}))
+	}
+	return refs
+}
+
 // job writes the ci_job node of one step and the ci_step nodes of its
 // script and after-script.
 func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
@@ -326,6 +369,7 @@ func (b *builder) job(m parse.YAMLMember, p *pipeline, stage *parse.YAMLValue) {
 		pin, _ := b.pinOf(image)
 		refs = append(refs, reference("image", imageValue, pin))
 	}
+	refs = append(refs, b.serviceRefs(member(s, "services"))...)
 
 	oidc, secrets := model.NewBool(false, at), []model.Value{str("*")} // every variable of the settings reaches every step
 	if v := member(s, "oidc"); v != nil {

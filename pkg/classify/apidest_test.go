@@ -91,6 +91,22 @@ func TestDetectors(t *testing.T) {
 		{"gh api -X DELETE repos/x/y/issues/comments/1", ClassPublish},
 		{"gh api graphql -f query=q", ClassPublish},
 		{"gh api user", ClassPublish},
+		// a GraphQL mutation that writes a comment, a review, an issue or a
+		// discussion; not a query, another mutation or a word outside the body
+		{`gh api graphql -f query='mutation{addComment(input:{subjectId:"I",body:"x"}){clientMutationId}}'`, ClassOutbound},
+		{`gh api /graphql --raw-field=query='mutation($b:String!){addPullRequestReview(input:{body:$b}){clientMutationId}}' -f b=x`, ClassOutbound},
+		{`gh api graphql -if query='mutation{createIssue(input:{title:"x"}){clientMutationId}}'`, ClassOutbound},
+		{`gh api graphql -f query='mutation{createDiscussion(input:{title:"x"}){clientMutationId}}'`, ClassOutbound},
+		{`gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:"T"}){clientMutationId}}'`, ClassPublish},
+		{`gh api graphql -f query='query($o:String!){repositoryOwner(login:$o){id}}' -F o="$OWNER"`, ClassPublish},
+		{`gh api graphql -f query='{viewer{login}}' --jq .data.addComment`, ClassPublish},
+		{"gh api repos/x/y/labels -f name=addComment", ClassPublish},
+		// a query that is not visible may be such a mutation
+		{"gh api graphql -F query=@comment.graphql", ClassOutbound},
+		{`gh api graphql -f query="$QUERY"`, ClassOutbound},
+		{"gh api graphql --input body.json", ClassOutbound},
+		{"gh api graphql --input=-", ClassOutbound},
+		{"gh api graphql -f", ClassOutbound},
 		// az_devops_invoke: --resource threads or comments with a method that is not GET
 		{"az devops invoke --area git --resource threads --http-method POST --in-file t.json", ClassOutbound},
 		{"az devops invoke --area git --resource=comments --http-method=PATCH", ClassOutbound},
@@ -127,6 +143,13 @@ func TestDetectors(t *testing.T) {
 		{"curl -sX GET https://example.com/x", ClassUnknown},
 		{"curl --data-binary=@f https://example.com/x", ClassPublish},
 		{"curl -T file.txt https://example.com/x", ClassPublish},
+		{"curl --form-string a=b https://example.com/x", ClassPublish},
+		{"curl --data-ascii a=b https://example.com/x", ClassPublish},
+		{"curl --data-ascii=a=b https://example.com/x", ClassPublish},
+		{"wget --post-data a=b https://example.com/x", ClassPublish},
+		{"wget --post-data=a=b https://example.com/x", ClassPublish},
+		{"wget --post-file body.json https://example.com/x", ClassPublish},
+		{"wget --post-file=body.json https://api.github.com/repos/x/y/issues/1/comments", ClassOutbound},
 		{"curl -X GET https://example.com/x", ClassUnknown},
 		{"wget https://example.com/x", ClassUnknown},
 		{"wget --method=POST https://example.com/x", ClassPublish},
@@ -141,6 +164,44 @@ func TestDetectors(t *testing.T) {
 		}
 		if ms := network(t, tt.cmd, GitInfo{}); !slices.Contains(ms[0].Tags, TagNetwork) {
 			t.Errorf("%s: tags %q, want network", tt.cmd, ms[0].Tags)
+		}
+	}
+}
+
+// TestBodyNotVisible: a row with body_matches applies when the body is in a
+// file or holds an expansion, because it may be the one the row names. A
+// header is not the body.
+func TestBodyNotVisible(t *testing.T) {
+	t.Parallel()
+	const url = " https://api.linear.app/graphql"
+	for _, tt := range []struct {
+		cmd  string
+		want Class
+	}{
+		{"curl -d @body.json" + url, ClassOutbound},
+		{"curl -d@body.json" + url, ClassOutbound},
+		{"curl -sd @-" + url, ClassOutbound},
+		{"curl --data-binary=@body.json" + url, ClassOutbound},
+		{"curl --data-urlencode query@body.txt" + url, ClassOutbound},
+		{"curl -F 'query=<body.txt'" + url, ClassOutbound},
+		{"curl -X POST -T body.json" + url, ClassOutbound},
+		{"wget --post-file=body.json" + url, ClassOutbound},
+		{`curl -d "$BODY"` + url, ClassOutbound},
+		{`curl -d "{\"query\":\"$Q\"}"` + url, ClassOutbound},
+		{"curl" + url + " -d", ClassOutbound},
+		{`curl -fsSd "$BODY"` + url, ClassOutbound},
+		{"curl --data-urlencode my_query@body.txt" + url, ClassOutbound},
+		{"http POST" + url + ` query="$Q"`, ClassOutbound},
+		{`curl -XPOST -d '{"query":"{viewer{id}}"}'` + url, ClassPublish},
+		{`curl -d '{"query":"{user(email:\"a@example.com\"){id}}"}'` + url, ClassPublish},
+		{"http POST" + url + " query=@body.txt", ClassOutbound},
+		{"http POST" + url + " @body.json", ClassOutbound},
+		{`curl -d '{"query":"{viewer{id}}"}'` + url, ClassPublish},
+		{`curl -H "Authorization: $LINEAR_KEY" -d '{"query":"{viewer{id}}"}'` + url, ClassPublish},
+		{"curl -d @body.json https://example.com/graphql", ClassPublish},
+	} {
+		if class, _ := commandClass(t, tt.cmd); class != tt.want {
+			t.Errorf("%s: class %q, want %q", tt.cmd, class, tt.want)
 		}
 	}
 }

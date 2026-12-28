@@ -172,6 +172,58 @@ check "clean: findings output is 0" has_out findings 0
 check "clean: no sarif-file" has_out sarif-file ""
 check "clean: no json-file" has_out json-file ""
 
+# 2a. Blanks around the commas of format do not change it; an empty entry or a tab is refused.
+n=0
+for format in 'sarif, json' ' sarif ,json , md '; do
+	n=$((n + 1))
+	run_scan "format-$n" "$work/real" INPUT_PATH="$work/fixtures/clean" INPUT_FORMAT="$format"
+	check "format '$format': exit-code output is 0" has_out exit-code 0
+	check "format '$format': sarif-file exists" [ -s "$(out sarif-file)" ]
+	check "format '$format': json-file exists" [ -s "$(out json-file)" ]
+done
+for format in 'sarif,,json' ', sarif' $'sarif,\tjson'; do
+	n=$((n + 1))
+	run_scan "format-$n" "$work/stub" INPUT_FORMAT="$format"
+	check "format '$format': exit-code output is 2" has_out exit-code 2
+	check "format '$format': secruna did not run" [ ! -e "$args" ]
+done
+
+# 2b. Several paths with the real binary: relative ones resolve in the working directory, the findings
+# of all of them count, and one that does not exist never passes.
+mkdir -p "$work/paths"
+cp -R "$work/fixtures/high" "$work/paths/high"
+cp -R "$work/fixtures/high" "$work/paths/second"
+cp -R "$work/fixtures/clean" "$work/paths/clean"
+run_scan paths "$work/real" INPUT_PATH=clean
+check "path clean: exit-code output is 0" has_out exit-code 0
+run_scan paths "$work/real" INPUT_PATH='clean high'
+check "paths clean and high: exit-code output is 1" has_out exit-code 1
+one=$(out findings)
+run_scan paths "$work/real" INPUT_PATH=$' high\tclean\nsecond '
+check "paths high, clean and second: exit-code output is 1" has_out exit-code 1
+check "paths high, clean and second: the findings of both count" [ "${one:-0}" -ge 1 -a "$(out findings)" = "$((2 * ${one:-0}))" ]
+run_scan paths "$work/real" INPUT_PATH='clean absent'
+check "paths clean and absent: exit-code output is 2" has_out exit-code 2
+
+# 2c. The input baseline with the real binary, outside a pull request: known findings do not count, new
+# ones do, and a baseline that cannot be read never passes.
+known='known findings.json'
+check "baseline: written" sh -c 'cd "$1" && "$2" scan --fail-on none --write-baseline "$3" -- high >/dev/null 2>&1' \
+	sh "$work/paths" "$real" "$known"
+run_scan paths "$work/real" INPUT_PATH=high INPUT_BASELINE="$known"
+check "baseline: exit-code output is 0" has_out exit-code 0
+check "baseline: findings output is 0" has_out findings 0
+cp "$work/paths/high/.github/workflows/audit.yml" "$work/paths/high/.github/workflows/new.yml"
+run_scan paths "$work/real" INPUT_PATH=high INPUT_BASELINE="$known"
+check "baseline, a new workflow: exit-code output is 1" has_out exit-code 1
+check "baseline, a new workflow: only its findings count" has_out findings "$one"
+printf '{' >"$work/paths/broken.json"
+for file in absent.json broken.json; do
+	run_scan paths "$work/real" INPUT_PATH=clean INPUT_BASELINE="$file"
+	check "baseline $file: exit-code output is 2" has_out exit-code 2
+	check "baseline $file: no count is reported" has_out findings ""
+done
+
 # 3. (The final step without an exit code: section 10.)
 
 # 4. Injection through path, args, baseline and sarif-category has no effect: no command runs and
@@ -515,6 +567,79 @@ check "fixture release off a runner: says why" grep -q 'GITHUB_ACTIONS' "$work/r
 check "fixture release off a runner: checksums.txt unchanged" cmp -s "$action/checksums.txt" "$work/release/checksums.txt"
 fixture_release GITHUB_ACTIONS=true || true
 check "control: on a runner the digest is appended" grep -qE '^[0-9a-f]{64}  secruna_0\.0\.1_linux_amd64\.tar\.gz$' "$work/release/checksums.txt"
+
+# It needs Python 3.7 or later: python3, or python where python3 is missing or a stub that fails, as on Windows.
+# Without one it stops before it changes the pins.
+py=$(command -v python3) && "$py" -I -c '' 2>/dev/null || py=$(command -v python)
+printf '#!/usr/bin/env bash\nexit 49\n' >"$work/release/bin/python3"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$py" >"$work/release/bin/python"
+chmod 0755 "$work/release/bin/python3" "$work/release/bin/python"
+cp "$action/checksums.txt" "$work/release/checksums.txt"
+fixture_release GITHUB_ACTIONS=true || true
+check "fixture release, python3 fails: python packs the release" grep -qF secruna_0.0.1_linux_amd64 "$work/release/checksums.txt"
+cp "$work/release/bin/python3" "$work/release/bin/python"
+cp "$action/checksums.txt" "$work/release/checksums.txt"
+check "fixture release without Python: refused" [ "$(fixture_release GITHUB_ACTIONS=true; printf '%s' "$?")" = 2 ]
+check "fixture release without Python: says why" grep -qF 'Python 3.7' "$work/release/log"
+check "fixture release without Python: checksums.txt unchanged" cmp -s "$action/checksums.txt" "$work/release/checksums.txt"
+
+# 11a. e2e.sh, the steps that the jobs share around `uses: ./integrations/scan-action`. fixture and check
+# run here with run_action.sh between them, on a path that creates the file pwned if a shell evaluates it.
+hostile='fixture-high-$(touch${IFS}pwned)'
+mkdir -p "$work/e2e/temp" "$work/e2e/cwd"
+check "e2e fixture: created" env RUNNER_TEMP="$work/e2e/temp" bash "$here/e2e.sh" fixture
+run_action e2e "$work/real" -- path="$work/e2e/temp/$hostile" fail-on=critical format=sarif,json \
+	sarif-category=e2e/secruna-action
+e2e_check() { # e2e_check [VAR=VALUE...]: the check with the outputs of the run above, unless replaced
+	(cd "$work/e2e/cwd" && env RUNNER_TEMP="$work/e2e/temp" EXIT_CODE="$(aout exit-code)" \
+		FINDINGS="$(aout findings)" FAIL_ON_COUNT="$(aout fail-on-count)" SARIF_FILE="$(aout sarif-file)" \
+		JSON_FILE="$(aout json-file)" MARKDOWN_FILE="$(aout markdown-file)" "$@" \
+		bash "$here/e2e.sh" check >"$work/e2e/check.log" 2>&1)
+}
+e2e_refuses() { ! e2e_check "$@" && grep -q '^e2e: ' "$work/e2e/check.log"; }
+check "e2e check: passes on the outputs of the action" e2e_check
+printf '{}\n' >"$work/e2e/other"
+for wrong in EXIT_CODE=1 EXIT_CODE= FINDINGS=0 FINDINGS= FINDINGS=x FAIL_ON_COUNT=1 FAIL_ON_COUNT= \
+	SARIF_FILE= JSON_FILE= MARKDOWN_FILE= SARIF_FILE="$work/e2e/other" JSON_FILE="$work/e2e/other" \
+	MARKDOWN_FILE="$work/e2e/other"; do
+	check "control: e2e check refuses ${wrong%%=*}=$(basename -- "${wrong#*=}")" e2e_refuses "$wrong"
+done
+for dir in cwd temp; do
+	: >"$work/e2e/$dir/pwned"
+	check "control: e2e check refuses a file pwned in $dir" e2e_refuses
+	rm "$work/e2e/$dir/pwned"
+done
+# prepare serves the binary as the default version of action.yml, whatever that is.
+tree="$work/e2e/tree" prepared="$work/e2e/prepared"
+mkdir -p "$tree/integrations/scan-action/test" "$tree/testdata/fixtures" "$prepared"
+cp -R "$repo/testdata/fixtures/scan-action" "$tree/testdata/fixtures/"
+check "e2e.sh: copied" cp "$here/e2e.sh" "$tree/integrations/scan-action/test/"
+sed "s/default: \"$default\"/default: \"0.77.0\"/" "$yml" >"$tree/integrations/scan-action/action.yml"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$RUNNER_TEMP/served"\n' \
+	>"$tree/integrations/scan-action/test/fixture_release.sh"
+prepare() {
+	RUNNER_TEMP="$prepared" bash "$tree/integrations/scan-action/test/e2e.sh" prepare /build/secruna \
+		>"$work/e2e/prepare.log" 2>&1
+}
+check "e2e prepare: runs" prepare
+check "e2e prepare: serves the default version of action.yml" \
+	[ "$(cat "$prepared/served" 2>/dev/null)" = $'/build/secruna\n0.77.0\n'"$prepared/release" ]
+check "e2e prepare: the fixture is a git work tree" [ -d "$prepared/$hostile/.git" ]
+rm -rf "$prepared" && mkdir "$prepared"
+printf 'inputs:\n' >"$tree/integrations/scan-action/action.yml"
+check "e2e prepare without a default version: refused" [ "$(prepare; printf '%s' "$?")" = 2 ]
+check "e2e prepare without a default version: nothing is served" [ ! -e "$prepared/served" ]
+# The step that calls the action and the environment of the check stay in the workflows: they must be the same
+# in the Linux job of action-test.yml and in the macOS and Windows jobs of platforms.yml.
+shared_steps() { # one line per job: from the uses: line to the check, without step names and shell:
+	awk '{ sub(/\r$/, "") }
+		/^ +uses: \.\/integrations\/scan-action( |$)/ { on = 1; text = "" }
+		on && !/^ +(- name|shell):/ { line = $0; sub(/^ +/, "", line); text = text "|" line }
+		on && /e2e\.sh check$/ { print text; on = 0 }' \
+		"$repo/.github/workflows/action-test.yml" "$repo/.github/workflows/platforms.yml"
+}
+check "workflows: three jobs call the action and check it" [ "$(shared_steps | wc -l | tr -d ' ')" = 3 ]
+check "workflows: with the same inputs and environment" [ "$(shared_steps | sort -u | wc -l | tr -d ' ')" = 1 ]
 
 check "workload identity upload permission and flags" bash "$here/workload_test.sh"
 

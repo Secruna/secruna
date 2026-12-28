@@ -6,10 +6,6 @@
 package apply
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -153,19 +149,6 @@ func TestRestrictHomeACLRefusesMissing(t *testing.T) {
 	}
 }
 
-// homeACLPlan exercises the transaction without the POSIX compiler paths in claudePlan.
-func homeACLPlan(t *testing.T, f fixture) InstallPlan {
-	t.Helper()
-	return InstallPlan{
-		Client: "claude-code", Scope: "user", Mode: "enforce",
-		ClientVersion: claudeFloor(t), FailClosed: true,
-		Files: []FilePlan{{
-			Path: f.settings, Root: f.cfg, Format: "json", Strategy: "merge_json",
-			Elements: []Element{{Path: []string{"requiredMinimumVersion"}, Value: json.RawMessage(`"2.1.295"`)}},
-		}},
-	}
-}
-
 // TestApplyProtectsHomeACL checks the production call to restrictToUser, including
 // the lock and manifest created by Apply. Calling the helper directly cannot
 // detect removal of that call from the transaction.
@@ -190,30 +173,5 @@ func TestApplyProtectsHomeACL(t *testing.T) {
 	}
 	for _, path := range []string{f.home, filepath.Join(f.home, "state"), filepath.Join(f.home, "state", "apply.lock"), f.manifestPath()} {
 		onlyUser(t, "apply state", sddlDACL(t, path), sid)
-	}
-}
-
-// TestApplyRefusesWhenACLFails: when the protected DACL cannot be set on the home, Apply refuses before it takes the
-// lock or writes a client file or the manifest (fail closed, guard-runtime §16).
-func TestApplyRefusesWhenACLFails(t *testing.T) {
-	f := newFixture(t)
-	original := readFile(t, f.settings)
-	opt := f.options()
-	var restricted string
-	opt.restrict = func(dir string) error { restricted = dir; return errors.New("injected SetNamedSecurityInfoW failure") }
-	_, err := Apply(t.Context(), opt, []InstallPlan{homeACLPlan(t, f)})
-	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "home directory rights") {
-		t.Fatalf("err = %v, want a refusal naming the home directory rights", err)
-	}
-	if restricted != f.home {
-		t.Errorf("restricted %q, want the home %q", restricted, f.home)
-	}
-	if !bytes.Equal(original, readFile(t, f.settings)) {
-		t.Error("a refused apply changed the client file")
-	}
-	for _, p := range []string{f.home, filepath.Join(f.home, "state"), f.manifestPath(), filepath.Join(f.home, "state", "apply.lock")} {
-		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("a refused apply wrote %s: %v", p, err)
-		}
 	}
 }

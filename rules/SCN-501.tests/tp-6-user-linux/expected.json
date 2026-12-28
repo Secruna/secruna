@@ -10,6 +10,7 @@
       "key": "/mcpServers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "password_pair"
@@ -25,6 +26,7 @@
       "key": "/projects/~1home~1alice~1acme/mcpServers/acme/headers/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "headers.API_KEY",
       "secret": {
         "pattern": "password_pair"
@@ -44,6 +46,7 @@
       "key": "/mcp_servers/acme/oauth/client_secret"
     },
     "evidence": {
+      "server": "acme",
       "field": "oauth.client_secret",
       "secret": {
         "pattern": "github_token",
@@ -64,6 +67,7 @@
       "key": "/mcp_servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -84,6 +88,7 @@
       "key": "/servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -104,6 +109,7 @@
       "key": "/servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -124,6 +130,7 @@
       "key": "/servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -144,6 +151,7 @@
       "key": "/servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -164,6 +172,7 @@
       "key": "/mcpServers/acme-search/env/API_KEY"
     },
     "evidence": {
+      "server": "acme-search",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -184,6 +193,7 @@
       "key": "/mcpServers/acme/auth/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "auth.API_KEY",
       "secret": {
         "pattern": "github_token",

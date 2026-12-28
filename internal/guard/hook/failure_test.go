@@ -20,17 +20,26 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// runHere runs one unattended PreToolUse call of f in this process, with a fixed clock.
+// runHere runs one PreToolUse call of f in this process, in f's session and with a fixed clock.
 func (f *faultInstall) runHere(stdin []byte) answer {
 	f.t.Helper()
+	return f.runKnown(stdin, nil)
+}
+
+// runKnown is runHere with the failure state that the watchdog of the process would read.
+func (f *faultInstall) runKnown(stdin []byte, known *failures) answer {
+	f.t.Helper()
+	env := map[string]string{"SECRUNA_HOME": f.home}
+	if f.session == "unattended" {
+		env["SECRUNA_UNATTENDED"] = "1"
+	}
 	ids := 0
 	in := pipelineInputs{
-		env: func(name string) string {
-			return map[string]string{"SECRUNA_HOME": f.home, "SECRUNA_UNATTENDED": "1"}[name]
-		},
-		version: "0.0.0-test",
-		now:     func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
-		newID:   func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+		failures: known,
+		env:      func(name string) string { return env[name] },
+		version:  "0.0.0-test",
+		now:      func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
+		newID:    func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
 	}
 	return runPipeline(f.t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: f.home}, bytes.NewReader(stdin), in)
 }
@@ -53,12 +62,15 @@ func (f *faultInstall) hold(name string) {
 	})
 }
 
-// TestFaultObserveUnattendedEarlyFailures is guard-runtime §9.1 for the failures before a policy
-// or an action is usable: an unattended call that observe lets through never leaves the log
-// silent. With an action the record is a guard.decision with would.decision "blocked"; without
+// bothSessions are the session modes in which a failure that observe lets through is recorded.
+func bothSessions() []string { return []string{"interactive", "unattended"} }
+
+// TestFaultObserveEarlyFailures is guard-runtime §9.1 for the failures before a policy or an
+// action is usable: a call that observe lets through never leaves the log silent, in an
+// interactive session as in an unattended one. With an action the record is a guard.decision with would.decision "blocked"; without
 // one the event schema has no decision to write, and a guard.error names the failure. In enforce
 // the call is blocked and neither is added.
-func TestFaultObserveUnattendedEarlyFailures(t *testing.T) {
+func TestFaultObserveEarlyFailures(t *testing.T) {
 	for _, tc := range []struct {
 		kind     FailureKind
 		decision bool // the action is known
@@ -81,9 +93,14 @@ func TestFaultObserveUnattendedEarlyFailures(t *testing.T) {
 			return f.payload(probeCommand)
 		}},
 	} {
-		for _, mode := range []string{"observe", "enforce"} {
-			t.Run(string(tc.kind)+"/"+mode, func(t *testing.T) {
-				f := newFaultInstall(t, "", mode, "unattended", "")
+		for _, col := range []faultColumn{
+			{mode: "observe", session: "interactive"},
+			{mode: "observe", session: "unattended"},
+			{mode: "enforce", session: "interactive"},
+			{mode: "enforce", session: "unattended"},
+		} {
+			t.Run(string(tc.kind)+"/"+col.mode+"/"+col.session, func(t *testing.T) {
+				f := newFaultInstall(t, "", col.mode, col.session, "")
 				if got := f.runHere(tc.stdin(f)); got.kind != tc.kind {
 					t.Fatalf("failure kind %q, want %q", got.kind, tc.kind)
 				}
@@ -108,7 +125,7 @@ func TestFaultObserveUnattendedEarlyFailures(t *testing.T) {
 				}
 				wantDecisions, wantErrors := 0, 0
 				switch {
-				case mode == "enforce":
+				case col.mode == "enforce":
 				case tc.decision:
 					wantDecisions = 1
 				default:
@@ -137,37 +154,92 @@ func TestFaultDroppedDeadlineRecordIsCounted(t *testing.T) {
 	countedLogFailures(t, f)
 }
 
-// TestFaultObserveUnattendedDeadlineRecordsWould is guard-runtime §9.1 (observe wins over the
-// unattended fail-closed reading of FR-3.21) for the failure kind the watchdog answers: an
-// evaluation that never returns in an unattended session under an observe policy is answered
-// fail_open by the watchdog, and the hook still records what it would have done, a schema-valid
-// guard.decision with would.decision "blocked", resolution internal_error and failure.kind
-// deadline_exceeded. The fault is injected through SECRUNA_TEST_FAULT (build tag testkeys).
-func TestFaultObserveUnattendedDeadlineRecordsWould(t *testing.T) {
-	f := newFaultInstall(t, pipelineBinary(t, "testkeys"), "observe", "unattended", "")
-	if diff := cmp.Diff(faultAnswer{}, f.run(string(FailureDeadlineExceeded), f.payload(probeCommand))); diff != "" {
-		t.Fatalf("observe must fail open at the deadline (-want +got):\n%s", diff)
+// TestFaultObserveDeadlineRecordsWould is guard-runtime §9.1 (observe wins over the unattended
+// fail-closed reading of FR-3.21) for the failure kind the watchdog answers: an evaluation that
+// never returns under an observe policy is answered fail_open by the watchdog, and the hook still
+// records what it would have done, a schema-valid guard.decision with would.decision "blocked",
+// resolution internal_error and failure.kind deadline_exceeded. The fault is injected through
+// SECRUNA_TEST_FAULT (build tag testkeys).
+func TestFaultObserveDeadlineRecordsWould(t *testing.T) {
+	bin := pipelineBinary(t, "testkeys")
+	for _, session := range bothSessions() {
+		t.Run(session, func(t *testing.T) {
+			f := newFaultInstall(t, bin, "observe", session, "")
+			if diff := cmp.Diff(faultAnswer{}, f.run(string(FailureDeadlineExceeded), f.payload(probeCommand))); diff != "" {
+				t.Fatalf("observe must fail open at the deadline (-want +got):\n%s", diff)
+			}
+			f.wantFailureDecisions(FailureDeadlineExceeded)
+		})
 	}
-	recs := f.records("guard.decision")
-	if len(recs) != 1 {
-		t.Fatalf("want one failure decision, got %v", recs)
+}
+
+// TestDeadlineRecordBeforePolicy: the deadline can pass while the policy is still being loaded (a
+// cold cache on a slow machine). The call is known by then, so the watchdog has a record to write,
+// unless the pipeline has logged the failure of the call: a call has one guard.decision (§8.3).
+func TestDeadlineRecordBeforePolicy(t *testing.T) {
+	for _, session := range bothSessions() {
+		for _, logged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/logged=%t", session, logged), func(t *testing.T) {
+				f := newFaultInstall(t, "", "observe", session, "")
+				f.write("policy.yaml", []byte(invalidPolicy)) // the pipeline ends in the policy look-up
+				want := FailurePolicyInvalid
+				var lock *fslock.Lock
+				if !logged { // the log is not writable for the pipeline
+					want = FailureDeadlineExceeded
+					path := filepath.Join(f.home, "events", ".lock")
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					if lock, err = fslock.Acquire(t.Context(), path, fslock.Options{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				known := &failures{}
+				got := f.runKnown(f.payload(probeCommand), known)
+				if lock != nil {
+					if err := lock.Release(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got.kind != FailurePolicyInvalid {
+					t.Fatalf("failure kind %q, want %q", got.kind, FailurePolicyInvalid)
+				}
+				record, _ := known.deadlineRecord(FailureDeadlineExceeded)
+				if record == nil {
+					t.Fatal("a deadline during the policy look-up has no record")
+				}
+				record(t.Context())
+				f.wantFailureDecisions(want)
+			})
+		}
 	}
-	rec := recs[0]
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// wantFailureDecisions requires one guard.decision in f's log for each of kinds, in order and no
+// other: schema-valid, not enforced, and naming the failure and what enforce would have done.
+func (f *faultInstall) wantFailureDecisions(kinds ...FailureKind) {
+	f.t.Helper()
+	var got []FailureKind
+	for _, rec := range f.records("guard.decision") {
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if err := schema.Validate(schema.EventV1, raw); err != nil {
+			f.t.Fatalf("the failure decision does not validate: %v", err)
+		}
+		would, _ := rec["would"].(map[string]any)
+		failure, _ := rec["failure"].(map[string]any)
+		if rec["resolution"] != "internal_error" || rec["enforced"] != false || rec["mode"] != "observe" || rec["rule_id"] != internalErrorRuleID ||
+			rec["session_mode"] != f.session || would["decision"] != "blocked" {
+			f.t.Fatalf("missing observe failure evidence: %v", rec)
+		}
+		kind, _ := failure["kind"].(string)
+		got = append(got, FailureKind(kind))
 	}
-	if err := schema.Validate(schema.EventV1, raw); err != nil {
-		t.Fatalf("the failure decision does not validate: %v", err)
-	}
-	would, _ := rec["would"].(map[string]any)
-	failure, _ := rec["failure"].(map[string]any)
-	if rec["resolution"] != "internal_error" || rec["enforced"] != false || rec["mode"] != "observe" ||
-		rec["session_mode"] != "unattended" || would["decision"] != "blocked" || failure["kind"] != string(FailureDeadlineExceeded) {
-		t.Fatalf("missing observe deadline evidence: %v", rec)
-	}
-	if id, _ := rec["rule_id"].(string); id == "" {
-		t.Fatalf("the failure decision names no rule: %v", rec)
+	if diff := cmp.Diff(kinds, got); diff != "" {
+		f.t.Fatalf("failure decisions (-want +got):\n%s", diff)
 	}
 }
 

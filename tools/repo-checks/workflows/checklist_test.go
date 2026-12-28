@@ -83,3 +83,29 @@ func TestReleaseChecklistNamesTheJobsOfTheRelease(t *testing.T) {
 		t.Fatalf("gaps = %q and %q, want [gone] and [new]", unknown, unnamed)
 	}
 }
+
+// The install matrix runs `secruna version` and `secruna scan` on every channel, not
+// Guard. The checklist therefore asks a person for `secruna guard doctor` once
+// per channel; npm and the cask exist only after the draft is published.
+func TestReleaseChecklistRunsDoctorOnEveryChannel(t *testing.T) {
+	t.Parallel()
+
+	text := readRepositoryFile(t, ".github/ISSUE_TEMPLATE/release.md")
+
+	_, draft, found := strings.Cut(text, "\n## By hand, on the draft\n")
+	if !found {
+		t.Fatal("the checklist has no section for the draft")
+	}
+
+	draft, published, found := strings.Cut(draft, "\n## Public mode, after the draft is published\n")
+	if !found {
+		t.Fatal("the checklist has no section for the published release")
+	}
+
+	for channel, section := range map[string]string{"release archive": draft, "npm": published, "Homebrew": published} {
+		item := regexp.MustCompile("(?m)^- \\[ \\] .*`secruna guard doctor`.*" + channel)
+		if !item.MatchString(section) {
+			t.Errorf("no item runs secruna guard doctor on an installation from the channel %s", channel)
+		}
+	}
+}

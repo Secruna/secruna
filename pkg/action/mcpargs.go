@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -17,14 +18,19 @@ import (
 )
 
 // Limits of the walk over the MCP arguments (guard-classification §3.4, SG-5, SEC-27). The
-// argument object is depth 0; a value at depth maxArgDepth is read, a deeper one is not and
+// argument object is depth 0, so a value at depth maxArgDepth is on the ninth level counted
+// with the object, and its JSON pointer has eight tokens. It is read; a deeper one is not and
 // marks the Action. Beyond a limit nothing is dropped silently: the Action gets
 // paths_unresolved, which every path rule treats as outside every scope (§4.3).
 const (
 	maxArgDepth       = 8       // nesting below the argument object
 	maxArgStrings     = 256     // string values considered
 	maxArgStringBytes = 4 << 10 // a longer value is not normalised as a path
+	maxSchemeBytes    = 16      // hosts[].scheme of action-v1
 )
+
+// s3Host is the host of an s3 URL: the storage service, not the bucket (§7.2).
+const s3Host = "s3.amazonaws.com"
 
 // argWalk is the state of one walk over the arguments of an MCP call: the strings seen, and
 // the scope secrets of the host, built when the first path argument is a write.
@@ -85,7 +91,7 @@ func (b *builder) args(v any, key, pointer string, depth int, w *argWalk) {
 // inside it are walked like those of a nested argument. A document longer than
 // maxArgStringBytes is not walked and marks the Action.
 func (b *builder) jsonArg(s string) (any, bool) {
-	text := strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
+	text := strings.TrimFunc(s, isPadding)
 	if text == "" || !strings.ContainsRune("{[\"", rune(text[0])) || !json.Valid([]byte(text)) {
 		return nil, false
 	}
@@ -102,35 +108,38 @@ func (b *builder) jsonArg(s string) (any, bool) {
 
 // arg adds the host of a URL value, or the paths of a file URL and the path of a value that
 // looks like a path (§4.1). A URL of a scheme outside the network list gives its host and is
-// also taken as the path a file tool would make of it. Surrounding white space does not hide
-// a path. A path-like value longer than maxArgStringBytes is not normalised and marks the
-// Action. A pointer longer than arg_pointer holds is cut; the path is kept.
+// also taken as the path a file tool would make of it, and so is a path-like value with an
+// authority (authority). White space around a path does not hide it: a tool may trim it. A
+// path-like value longer than maxArgStringBytes is not normalised and marks the Action. A
+// pointer longer than arg_pointer holds is cut; the path is kept.
 //
 // A write verb never hides that a credential file is named: a tool called write_secret may
 // read the file its argument names. A path in the scope secrets that the verb makes a write
 // is a read as well, so a rule on reads of secrets holds for it (builtin/secrets-read has no
 // path_op and holds either way).
 func (b *builder) arg(value, key, pointer string, w *argWalk) {
-	word, remote := strings.TrimFunc(value, func(r rune) bool { return r <= ' ' }), ""
-	if raw, scheme := mcpURL(value); scheme != "" {
-		switch scheme {
-		case "file":
-			u, err := url.Parse(raw)
-			if err != nil || u.Path == "" {
-				b.a.PathsUnresolved = true
-				return
-			}
-			word, remote = u.Path, fileHostPath(u)
-		case "http", "https", "ws", "wss", "ftp", "ssh", "git":
+	word, remote := strings.TrimFunc(value, isPadding), ""
+	switch raw, scheme := mcpURL(value); scheme {
+	case "file":
+		if word, remote = b.filePaths(raw); word == "" {
+			b.a.PathsUnresolved = true
+			return
+		}
+	case "http", "https", "ws", "wss", "ftp", "ssh", "git":
+		host, ok := urlHost(raw, "mcp_argument", false)
+		b.argHost(host, ok, scheme)
+		return
+	case "":
+		if !looksLikePath(word) {
+			return
+		}
+		if raw, scheme, ok := authority(word); ok {
 			host, ok := urlHost(raw, "mcp_argument", false)
 			b.argHost(host, ok, scheme)
-			return
-		default:
-			host, ok := otherHost(raw, scheme)
-			b.argHost(host, ok, scheme)
 		}
-	} else if !looksLikePath(word) {
-		return
+	default:
+		host, ok := otherHost(raw, scheme)
+		b.argHost(host, ok, scheme)
 	}
 	if len(value) > maxArgStringBytes {
 		b.a.PathsUnresolved = true
@@ -164,6 +173,24 @@ func (b *builder) arg(value, key, pointer string, w *argWalk) {
 	}
 }
 
+// filePaths returns the path of a file URL and, when the URL names a server, the path it gives
+// through that server (fileHostPath). Both are "" when the URL has no path that can be read.
+func (b *builder) filePaths(raw string) (local, remote string) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Path == "" {
+		return "", ""
+	}
+	if b.ctx.OS == goosWindows {
+		if hasDrive(u.Host) { // file://C:/x
+			return u.Host + u.Path, ""
+		}
+		if hasDrive(u.Path[1:]) { // file:///C:/x
+			return u.Path[1:], fileHostPath(u)
+		}
+	}
+	return u.Path, fileHostPath(u)
+}
+
 // fileHostPath is the path a file URL names through its server, or "" when it names this
 // machine. A tool may ignore the server and open the local path, so this path is evaluated
 // beside the local one and never replaces it. A server gives the share path //server/share/…
@@ -180,14 +207,14 @@ func fileHostPath(u *url.URL) string {
 	return `\\` + host + u.Path // backslashes mark a network root on every system
 }
 
-// argHost adds the host of a URL argument, its numeric IPv4 forms written as the dotted address
-// a URL parser connects to. A URL without a usable host gives <unknown> and marks the Action.
+// argHost adds the host of a URL argument under the name scheme, an IPv4 address in its usual
+// spelling (plainAddress). A URL without a usable host gives <unknown> and marks the Action.
 func (b *builder) argHost(host schema.HostRef, ok bool, scheme string) {
 	if !ok || host.Host == unknownName {
 		b.a.PathsUnresolved = true
-		host = schema.HostRef{Host: unknownName, Scheme: scheme, Source: "mcp_argument"}
+		host = schema.HostRef{Host: unknownName, Source: "mcp_argument"}
 	}
-	host.Host = dottedIPv4(host.Host)
+	host.Host, host.Scheme = plainAddress(host.Host), scheme
 	b.a.Hosts = addHost(b.a.Hosts, host)
 }
 
@@ -200,7 +227,7 @@ func otherHost(raw, scheme string) (schema.HostRef, bool) {
 	}
 	name := u.Hostname()
 	if scheme == "s3" {
-		name = "s3.amazonaws.com"
+		name = s3Host
 	}
 	host, ok := classify.NormaliseHost(name)
 	if !ok {
@@ -213,41 +240,85 @@ func otherHost(raw, scheme string) (schema.HostRef, bool) {
 	return ref, true
 }
 
-// dottedIPv4 returns the dotted form of a host that a URL parser reads as an IPv4 address of
-// one to four parts, each decimal, octal (leading 0) or hexadecimal (0x), as the WHATWG URL
-// parser does (http://2852039166/ is 169.254.169.254). Any other host is returned unchanged.
-func dottedIPv4(host string) string {
+// authority finds the authority in a path-like value that mcpURL does not know: a
+// scheme-relative URL (//host/x), a URL of a scheme that action-v1 cannot hold and a URL behind
+// a prefix (jdbc:postgresql://host/x, --proxy=http://host/x). It returns the authority as an http
+// URL for urlHost, and the scheme, "" when there is none that action-v1 holds. The value may
+// still be a path to the tool, so the caller evaluates both. A value that starts with two
+// backslashes is a UNC path and gives no host.
+func authority(value string) (raw, scheme string, ok bool) {
+	before, rest, found := strings.Cut(stripBreaks(value), "//")
+	if end := strings.IndexAny(rest, `/\?#`); end >= 0 {
+		rest = rest[:end]
+	}
+	if !found || rest == "" {
+		return "", "", false
+	}
+	if before == "" {
+		// A line comment is no URL: a host has no white space.
+		return "http://" + rest, "", !strings.ContainsAny(rest, " \t\r\n")
+	}
+	before, found = strings.CutSuffix(strings.ToLower(before), ":")
+	scheme = before[strings.LastIndexFunc(before, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && !strings.ContainsRune("+-.", r)
+	})+1:]
+	if !found || len(scheme) < 2 { // docs//x, C://x
+		return "", "", false
+	}
+	// A scheme starts with a letter; this also drops the rest of a character cut above.
+	if scheme = strings.TrimLeftFunc(scheme, func(r rune) bool { return r < 'a' || r > 'z' }); len(scheme) > maxSchemeBytes {
+		scheme = ""
+	}
+	if scheme == "s3" {
+		rest = s3Host
+	}
+	return "http://" + rest, scheme, true
+}
+
+// plainAddress returns the usual spelling of a normalised host that is an IPv4 address in
+// another one: an IPv4-mapped IPv6 address, or the numeric forms that inet_aton and URL
+// parsers read (one to four decimal, octal or hexadecimal parts, the last of which fills the
+// rest of the 32 bits). Any other host is returned as it is.
+func plainAddress(host string) string {
+	if v6, ok := strings.CutPrefix(host, "["); ok {
+		if ip, err := netip.ParseAddr(strings.TrimSuffix(v6, "]")); err == nil && ip.Is4In6() {
+			return ip.Unmap().String()
+		}
+		return host
+	}
 	parts := strings.Split(host, ".")
 	if len(parts) > 4 {
 		return host
 	}
-	nums := make([]uint64, len(parts))
+	var addr uint64
 	for i, part := range parts {
-		base := 10
-		if rest, ok := strings.CutPrefix(part, "0x"); ok {
-			part, base = cmp.Or(rest, "0"), 16
+		base, bits := 10, 8
+		if hex, ok := strings.CutPrefix(part, "0x"); ok {
+			part, base = cmp.Or(hex, "0"), 16
 		} else if len(part) > 1 && part[0] == '0' {
-			part, base = part[1:], 8
+			base = 8
 		}
-		n, err := strconv.ParseUint(part, base, 32)
+		if i == len(parts)-1 {
+			bits = 8 * (4 - i)
+		}
+		n, err := strconv.ParseUint(part, base, bits)
 		if err != nil {
 			return host
 		}
-		nums[i] = n
+		addr = addr<<bits | n
 	}
-	last, v := len(nums)-1, uint64(0)
-	for i, n := range nums[:last] {
-		if n > 255 {
-			return host
-		}
-		v |= n << (8 * (3 - i))
+	return netip.AddrFrom4([4]byte{byte(addr >> 24), byte(addr >> 16), byte(addr >> 8), byte(addr)}).String()
+}
+
+// isPadding reports whether a URL parser trims r at the ends of a value: C0 controls and space.
+func isPadding(r rune) bool { return r <= ' ' }
+
+// stripBreaks removes the tabs and line ends that a URL parser ignores inside a value.
+func stripBreaks(s string) string {
+	for _, c := range []string{"\t", "\r", "\n"} { // no Replacer: building one costs more than the calls
+		s = strings.ReplaceAll(s, c, "")
 	}
-	if nums[last] >= 1<<(8*(4-last)) {
-		return host
-	}
-	v |= nums[last]
-	return strconv.FormatUint(v>>24, 10) + "." + strconv.FormatUint(v>>16&255, 10) + "." +
-		strconv.FormatUint(v>>8&255, 10) + "." + strconv.FormatUint(v&255, 10)
+	return s
 }
 
 // mcpURL recognises network and file schemes before path detection. Fetch servers can use
@@ -256,10 +327,7 @@ func dottedIPv4(host string) string {
 // extracting the host; a recognised URL that still cannot be parsed must never become a path.
 // Any other scheme of two to sixteen characters followed by "//" is a URL as well.
 func mcpURL(value string) (string, string) {
-	raw := strings.TrimFunc(value, func(r rune) bool { return r <= ' ' })
-	for _, c := range []string{"\t", "\r", "\n"} {
-		raw = strings.ReplaceAll(raw, c, "")
-	}
+	raw := stripBreaks(strings.TrimFunc(value, isPadding))
 	scheme, rest, found := strings.Cut(raw, ":")
 	if !found {
 		return "", ""
@@ -272,7 +340,7 @@ func mcpURL(value string) (string, string) {
 	case "ssh", "git", "file":
 		return scheme + ":" + rest, scheme
 	}
-	if len(scheme) < 2 || len(scheme) > 16 || scheme[0] < 'a' || scheme[0] > 'z' ||
+	if len(scheme) < 2 || len(scheme) > maxSchemeBytes || scheme[0] < 'a' || scheme[0] > 'z' ||
 		strings.Trim(scheme, "abcdefghijklmnopqrstuvwxyz0123456789+.-") != "" || !strings.HasPrefix(rest, "//") {
 		return "", ""
 	}

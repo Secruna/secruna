@@ -222,7 +222,7 @@ func hookDecisions(ctx context.Context, home string) ([]hookDecision, error) {
 				continue // what a pending decision is about, written after that decision
 			}
 			if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Type != "guard.decision" || rec.Failure != nil {
-				return nil, fmt.Errorf("unexpected hook record in %s", filepath.Base(file))
+				return nil, fmt.Errorf("unexpected hook record in %s: %.400s", filepath.Base(file), line)
 			}
 			decisions = append(decisions, rec.hookDecision)
 		}

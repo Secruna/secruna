@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme-plugin": {
+      "command": "acme-mcp",
+      "env": {
+        "API_KEY": "{{secret:github_token:1}}"
+      }
+    }
+  }
+}

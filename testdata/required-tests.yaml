@@ -152,6 +152,9 @@ tests:
     test: TestReleaseChecklistNamesTheJobsOfTheRelease
     requirements: [SEC-129, NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
+    test: TestReleaseChecklistRunsDoctorOnEveryChannel
+    requirements: [SEC-130]
+  - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestReleaseTagJobFetchesTheAnnotatedTagObject
     requirements: [SEC-129]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
@@ -1055,6 +1058,18 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyHostileInputs
     requirements: [SEC-4]
+  - package: github.com/secruna/secruna/internal/cli
+    test: TestEvidenceVerifyAnchorEmbeddedKeySet
+    requirements: [FR-6.10, SEC-98]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestFetchKeySet
+    requirements: [SEC-98]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestFetchKeySetTLS
+    requirements: [SEC-98]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestFetchKeySetTimeout
+    requirements: [SEC-4, SEC-98]
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyHostileSignedMembers
     requirements: [SEC-4, SEC-109]

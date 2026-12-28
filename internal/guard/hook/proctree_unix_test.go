@@ -9,6 +9,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"os/exec"
 	"slices"
 	"testing"
 	"time"
@@ -46,36 +47,86 @@ func TestSystemProcessTreeRefusesWhatIsNotAProcess(t *testing.T) {
 	}
 }
 
-// TestSystemProcessTreeFeedsDetection: detection over the real tree, started at
-// the test process, ends without a client and without a failure. Executable
-// names are neutralized so a client running the tests cannot supply signal 5.
+// TestSystemProcessTreeFeedsDetection: detection over real look-ups that find no
+// client reads the full depth and ends interactive.
 func TestSystemProcessTreeFeedsDetection(t *testing.T) {
 	t.Parallel()
 
-	tree := &countingTree{inner: nonClientTree{systemProcessTree()}}
+	tree := &countingTree{inner: ownTree{systemProcessTree()}}
 	in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(nil), Home: t.TempDir(), ParentPID: os.Getpid(), Processes: tree}
 
 	if got := DetectSession(t.Context(), in); got != interactive() {
 		t.Errorf("DetectSession over the real tree = %+v, want interactive", got)
 	}
 
-	if tree.ok == 0 {
-		t.Error("no look-up of the real tree succeeded; the walk did not read this process")
+	if tree.ok != maxAncestors {
+		t.Errorf("signal 5 read %d processes, want %d", tree.ok, maxAncestors)
 	}
 }
 
-// nonClientTree keeps the real reads and parent links but neutralizes executable
-// names: the test runner may itself be an unattended client. This also makes the
-// benchmark walk all three ancestors instead of exiting at the first client.
-type nonClientTree struct{ ProcessTree }
+// TestSystemProcessTreeFindsClient: a running process that shows the command
+// line of a client is judged by its real arguments, and its parent is this
+// process.
+func TestSystemProcessTreeFindsClient(t *testing.T) {
+	t.Parallel()
 
-func (tree nonClientTree) Process(ctx context.Context, pid int) ([]string, int, error) {
-	args, parent, err := tree.ProcessTree.Process(ctx, pid)
-	if len(args) > 0 {
-		args[0] = "hook-test-process"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	return args, parent, err
+	for name, c := range map[string]struct {
+		args []string
+		want Session
+	}{
+		"claude with print":    {[]string{"claude", "client-helper", "-p"}, unattended(SourceClientProcess)},
+		"claude without print": {[]string{"claude", "client-helper", "--continue"}, interactive()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.CommandContext(t.Context(), self)
+			cmd.Args = c.args
+
+			stdin, err := cmd.StdinPipe() // the helper lives until it is closed
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Wait() })
+
+			// Start can return before the kernel shows the new arguments. More
+			// than a pipe holds is written only once the helper runs and reads.
+			if _, err := stdin.Write(make([]byte, 1<<20)); err != nil {
+				t.Fatal(err)
+			}
+
+			args, parent, err := systemProcessTree().Process(t.Context(), cmd.Process.Pid)
+			if err != nil || !slices.Equal(args, c.args) || parent != os.Getpid() {
+				t.Errorf("Process(client) = %q, %d, %v; want %q, %d", args, parent, err, c.args, os.Getpid())
+			}
+
+			in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(nil), Home: t.TempDir(), ParentPID: cmd.Process.Pid, Processes: systemProcessTree()}
+			if got := DetectSession(t.Context(), in); got != c.want {
+				t.Errorf("DetectSession = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// ownTree makes every look-up a real one but names the test process as every
+// parent. The real ancestors belong to whoever runs the tests: one can be an
+// unattended client, be unreadable, or be missing (a container without init).
+type ownTree struct{ ProcessTree }
+
+func (tree ownTree) Process(ctx context.Context, pid int) ([]string, int, error) {
+	args, _, err := tree.ProcessTree.Process(ctx, pid)
+
+	return args, os.Getpid(), err
 }
 
 // countingTree wraps a tree and counts the look-ups that succeeded.
@@ -94,8 +145,8 @@ func (c *countingTree) Process(ctx context.Context, pid int) ([]string, int, err
 }
 
 // BenchmarkSignal5 measures signal 5 on the real process tree as one hook
-// process pays for it: a new tree, then the walk from the test process over up
-// to three ancestors that finds no client, which is its most expensive case
+// process pays for it: a new tree, then three look-ups of a real process that
+// find no client, which is its most expensive case
 // (criterion 4: under 1 ms per operation on Linux CI). The benchmark fails when
 // the mean cost per operation reaches the budget; it reads the clock only when
 // it is run with -bench, never in the unit tests.
@@ -107,7 +158,7 @@ func BenchmarkSignal5(b *testing.B) {
 	home, lookups := b.TempDir(), 0
 
 	for b.Loop() {
-		tree := &countingTree{inner: nonClientTree{systemProcessTree()}}
+		tree := &countingTree{inner: ownTree{systemProcessTree()}}
 		in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(nil), Home: home, ParentPID: os.Getpid(), Processes: tree}
 
 		if got := DetectSession(b.Context(), in); got != interactive() {

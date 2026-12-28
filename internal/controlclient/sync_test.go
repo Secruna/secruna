@@ -28,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/chain"
 	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -142,12 +143,6 @@ func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 	if c.ids == nil {
 		c.ids = map[string]bool{}
 	}
-	for _, g := range b.Gaps {
-		if c.lastSeq == 0 || g.FromSeq == c.lastSeq+1 {
-			c.lastSeq, c.lastHash = g.ToSeq, g.LastHash
-			c.gaps++
-		}
-	}
 	type entry struct {
 		seq            int64
 		prev, hash, id string
@@ -171,7 +166,13 @@ func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 			c.seqs = append(c.seqs, e.seq)
 			accepted++
 		}
-		if c.lastSeq != 0 && (e.seq != c.lastSeq+1 || (!e.skipped && e.prev != c.lastHash)) {
+		// As in Control's continuity check, a jump is explained only by one declared gap that covers it exactly.
+		declared := !e.skipped && e.seq > c.lastSeq+1 && slices.ContainsFunc(b.Gaps, func(g batchGap) bool {
+			return g.FromSeq == c.lastSeq+1 && g.ToSeq == e.seq-1 && g.LastHash == e.prev
+		})
+		if declared {
+			c.gaps++
+		} else if c.lastSeq != 0 && (e.seq != c.lastSeq+1 || (!e.skipped && e.prev != c.lastHash)) {
 			c.breaks++
 		}
 		if e.seq > c.lastSeq {
@@ -744,6 +745,155 @@ func TestUploadRetentionGap(t *testing.T) {
 	}
 }
 
+// TestUploadDropInterrupted: a run that ends after the guard.sync.gap record and before sync.json is written leaves
+// the old cursor. The next run takes the dropped range from that record: it writes no second record for the range,
+// and records that became too old meanwhile get a record of their own (§14.4.1 step 2).
+func TestUploadDropInterrupted(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		next   time.Duration // the time of the next run after the interrupted one
+		pruned bool          // retention deletes the first daily file in between
+		want   [][2]int64    // the ranges of the guard.sync.gap records
+	}{
+		"same range":           {time.Hour, false, [][2]int64{{1, 2}}},
+		"more records aged":    {day, false, [][2]int64{{1, 2}, {3, 3}}},
+		"part of range pruned": {time.Hour, true, [][2]int64{{1, 2}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newUploadHome(t, "")
+			for i := range 9 { // one record a day: seq 1..9
+				h.decision(epoch().Add(time.Duration(i)*day), "", "interactive", "default", "")
+			}
+			h.control.answer = func(int, EventUpload) (int, error, bool) { return http.StatusServiceUnavailable, nil, false }
+			now := epoch().Add(8*day + time.Hour) // seq 1 and 2 are more than 7 days old
+			if err := h.run("timer", now); err == nil {
+				t.Fatal("Sync with Control answering 503: no error")
+			}
+			if err := os.Remove(filepath.Join(h.home, "state", "sync.json")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pruned {
+				if err := os.Remove(filepath.Join(h.home, "events", epoch().Format("2006-01-02")+".jsonl")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.control.answer = nil
+			if err := h.run("timer", now.Add(tc.next)); err != nil {
+				t.Fatalf("Sync after the interrupted run: %v", err)
+			}
+			var got [][2]int64
+			for _, g := range h.gapRecords() {
+				got = append(got, [2]int64{g.FromSeq, g.ToSeq})
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("ranges of the gap records (-want +got):\n%s", diff)
+			}
+			to := tc.want[len(tc.want)-1][1]
+			last := h.records()[len(h.records())-1].Seq
+			c := h.control
+			if diff := cmp.Diff(seqRange(to+1, last), c.seqs); diff != "" {
+				t.Errorf("records the server stored (-want +got):\n%s", diff)
+			}
+			if c.gaps != 1 || c.breaks != 0 || h.uploaded() != last {
+				t.Errorf("server: %d gaps, %d breaks; uploaded_through_seq %d; want 1, 0, %d", c.gaps, c.breaks, h.uploaded(), last)
+			}
+		})
+	}
+}
+
+// TestUploadDropRecordMismatch: a guard.sync.gap record that does not describe the queue (another last_hash, a range
+// past the record itself, a withheld record) drops nothing: every record is sent.
+func TestUploadDropRecordMismatch(t *testing.T) {
+	h := newUploadHome(t, "")
+	for i := range 3 {
+		h.decision(epoch().Add(time.Duration(i)*time.Second), "", "interactive", "default", "")
+	}
+	recs := h.records()
+	for _, g := range []schema.Gap{
+		{FromSeq: 1, ToSeq: 2, Count: 2, LastHash: recs[0].Hash, Reason: "queue_age"},
+		{FromSeq: 1, ToSeq: 99, Count: 99, LastHash: recs[2].Hash, Reason: "queue_size"},
+		{FromSeq: 1, ToSeq: 1, Count: 1, LastHash: recs[0].Hash, Reason: "redaction_recheck"},
+		{FromSeq: 2, ToSeq: 3, Count: 2, LastHash: recs[2].Hash, Reason: "queue_age"},
+	} {
+		rec, err := event.NewSyncGap(h.env(epoch().Add(time.Minute), ""), g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.appendRecord(rec)
+	}
+	if err := h.run("timer", epoch().Add(time.Hour)); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if diff := cmp.Diff(seqRange(1, 7), h.control.seqs); diff != "" {
+		t.Errorf("records the server stored (-want +got):\n%s", diff)
+	}
+}
+
+// TestUploadGapsMerged: while Control refuses the events, every run can drop records. The ranges follow each other
+// and are declared as one gap, the only form Control accepts as an explanation of the jump, and sync.json does
+// not grow with the number of runs. Entries that an earlier version kept apart are merged too.
+func TestUploadGapsMerged(t *testing.T) {
+	const day = 24 * time.Hour
+	h := newUploadHome(t, "")
+	for i := range 12 { // one record a day: seq 1..12
+		h.decision(epoch().Add(time.Duration(i)*day), "", "interactive", "default", "")
+	}
+	recs := h.records()
+	h.control.answer = func(int, EventUpload) (int, error, bool) { return http.StatusServiceUnavailable, nil, false }
+	var dropped int64
+	for i := range 4 {
+		if err := h.run("manual", epoch().Add(time.Duration(8+i)*day+time.Hour)); err == nil {
+			t.Fatal("Sync with Control answering 503: no error")
+		}
+	}
+	for _, r := range recs[:5] {
+		dropped += r.Size
+	}
+	want := []batchGap{{FromSeq: 1, ToSeq: 5, Count: 5, Bytes: &dropped, LastHash: recs[4].Hash, Reason: "queue_age"}}
+	var st syncState
+	if err := json.Unmarshal(h.file("state/sync.json"), &st); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, st.UploadGaps); diff != "" {
+		t.Errorf("upload_gaps (-want +got):\n%s", diff)
+	}
+	if n := len(h.gapRecords()); n != 4 {
+		t.Errorf("%d guard.sync.gap records, want one per run", n)
+	}
+
+	// The same state as an earlier version left it: one entry per run, and a batch in flight under its key.
+	apart := []batchGap{
+		{FromSeq: 1, ToSeq: 2, Count: 2, LastHash: recs[1].Hash, Reason: "retention"},
+		{FromSeq: 3, ToSeq: 5, Count: 3, Bytes: &dropped, LastHash: recs[4].Hash, Reason: "queue_age"},
+	}
+	oldKey := st.UploadBatch.Key
+	st.UploadGaps = apart
+	if err := os.WriteFile(filepath.Join(h.home, "state", "sync.json"), mustJSON(t, st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.control.answer = nil
+	if err := h.run("manual", epoch().Add(11*day+2*time.Hour)); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	c := h.control
+	if c.gaps != 1 || c.breaks != 0 {
+		t.Errorf("server: %d gaps recorded, %d chain breaks; want 1 and 0", c.gaps, c.breaks)
+	}
+	b := c.seen()
+	var sent EventUpload
+	if err := json.Unmarshal(b[len(b)-1].body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	// The size of the retention range is unknown, so the merged range states none.
+	want = []batchGap{{FromSeq: 1, ToSeq: 5, Count: 5, LastHash: recs[4].Hash, Reason: "queue_age"}}
+	if diff := cmp.Diff(want, sent.Gaps); diff != "" {
+		t.Errorf("declared gaps (-want +got):\n%s", diff)
+	}
+	if b[len(b)-1].key == oldKey {
+		t.Error("a batch with other gaps was sent under the key of the batch in flight")
+	}
+}
+
 // TestUploadPrunedDuringRun: retention may delete a daily file between two batches of a run. The run ends with
 // an error, the cursor stays at the last acknowledged record, and the next run declares the deleted range.
 func TestUploadPrunedDuringRun(t *testing.T) {
@@ -848,6 +998,39 @@ func TestUploadNeverFull(t *testing.T) {
 	}
 	if len(sent.Records) != 2 || sent.Records[0].Detail != "standard" || len(sent.Skipped) != 1 || sent.Skipped[0].Seq != 3 || sent.Skipped[0].Reason != "redaction_recheck" {
 		t.Errorf("batch: %d records (first at %q), skipped %+v; want 2 standard and seq 3 withheld", len(sent.Records), sent.Records[0].Detail, sent.Skipped)
+	}
+}
+
+// TestUploadMembershipDetailCap: the max_upload_detail of the held, signed membership caps what a whole sync run
+// sends; the records above it are listed in skipped, so the chain stays continuous (NFR-3.8).
+func TestUploadMembershipDetailCap(t *testing.T) {
+	for limit, want := range map[string][]int64{"minimal": {1}, "standard": {1, 2, 3}} {
+		t.Run(limit, func(t *testing.T) {
+			h := newUploadHome(t, "")
+			m := payloadOf[bundle.Membership](t, syncVectors(t)["BV-04"].Envelope)
+			m.Settings.MaxUploadDetail = limit
+			if err := os.WriteFile(filepath.Join(h.home, "control", "membership.dsse.json"), sealWith(t, kidPinned, bundle.MembershipPayloadType, m), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.decision(epoch(), event.Minimal, "interactive", "default", "")
+			h.decision(epoch().Add(time.Second), event.Standard, "interactive", "default", "")
+			h.decision(epoch().Add(2*time.Second), event.Full, "interactive", "default", `{"a":1}`)
+			if err := h.run("timer", epoch().Add(time.Hour)); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if diff := cmp.Diff(want, h.control.seqs); diff != "" {
+				t.Errorf("records the server stored (-want +got):\n%s", diff)
+			}
+			b := h.control.seen()
+			if len(b) == 0 || b[0].records+b[0].skip != 3 || h.control.breaks != 0 {
+				t.Errorf("batches %d, %d chain breaks; want the other records listed in skipped", len(b), h.control.breaks)
+			}
+			for _, s := range b {
+				if bytes.Contains(s.body, []byte(`"detail":"full"`)) || (limit == "minimal" && bytes.Contains(s.body, []byte(`"detail":"standard"`))) {
+					t.Errorf("a batch holds detail above the cap %q", limit)
+				}
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -194,18 +195,31 @@ func checkCovered(detected, redacted []Match) error {
 	return nil
 }
 
+// tokenBeforeAt matches a log-form token before an @ in a URL, which a second
+// redaction reads as user:password.
+var tokenBeforeAt = regexp.MustCompile(`://[^\s/?#@]*\[REDACTED:[a-z_]+\][^\s/?#@]*@`)
+
 // FuzzRedact checks, for any text, form and limit, that redaction does not
 // panic, that the truncated output is never longer than the limit, is a
 // prefix of the untruncated output, ends on a UTF-8 boundary for valid input
-// and never ends inside a replacement token, and that no span Redact replaces
-// survives in either output (§8.4).
+// and never ends inside a replacement token, that no span Redact replaces
+// survives in either output (§8.4), and that redacting the output again
+// changes nothing, except in the open case of settle (tokenBeforeAt). The seeds are the conformance vectors and every positive
+// case of the pattern table tests.
 func FuzzRedact(f *testing.F) {
 	for _, v := range loadVectors(f, "vectors.jsonl") {
 		f.Add(v.value(), false, uint16(512))
 		f.Add(v.value(), true, uint16(7))
 	}
+	fams := families()
+	for _, id := range slices.Sorted(maps.Keys(fams)) {
+		for _, c := range fams[id].pos {
+			f.Add(c.pre+c.span+c.post, true, uint16(64))
+		}
+	}
 	f.Add("x "+j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx")+" \u00e9\u00e9", true, uint16(20))
 	f.Add(`{"a": "b"}`, false, uint16(0))
+	f.Add(longKeyName+j("PASS", "WORD=", "Zq7mWp2xLk"), true, uint16(30))
 	f.Fuzz(func(t *testing.T, text string, display bool, limit uint16) {
 		if len(text) > maxFuzzInput {
 			return
@@ -233,6 +247,9 @@ func FuzzRedact(f *testing.F) {
 		spans := redactSpans(text)
 		if err := checkRedaction(text, spans, full, form); err != nil {
 			fail(err)
+		}
+		if again := set.Redact(full, form); again != full && !tokenBeforeAt.MatchString(full) {
+			t.Fatalf("Redact is not idempotent:\n  text:   %q\n  first:  %q\n  second: %q", text, full, again)
 		}
 	})
 }

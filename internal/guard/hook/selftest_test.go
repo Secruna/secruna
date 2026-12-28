@@ -64,10 +64,17 @@ func selftestPayload(extra string) string {
 // its kind and the failure rule renders it.
 func runSelftest(t *testing.T, home, payload string) answer {
 	t.Helper()
+	return runSelftestSeeing(t, home, payload, nil)
+}
+
+// runSelftestSeeing is runSelftest with a view of the first synthetic action's decision.
+func runSelftestSeeing(t *testing.T, home, payload string, first func(schema.Decision)) answer {
+	t.Helper()
 	known := &failures{}
 	inputs := pipelineInputs{
 		failures: known, env: func(string) string { return "" }, version: "0.0.0-test",
 		now: selftestClock, newID: func() string { return "evt_00000000000000000000000001" },
+		selftested: first,
 	}
 	args := []string{"--client", "claude-code", "--event", "PreToolUse", "--home", home}
 	got := decide(args, func(inv Invocation) answer {
@@ -143,7 +150,8 @@ func TestSelftestAnswersForTheKeyReadWithoutLog(t *testing.T) {
 }
 
 // TestSelftestFirstActionCannotAffectTheAnswer: under a policy that blocks git status, the first
-// synthetic action, the self-test still answers for the key read alone, naming its built-in rule.
+// synthetic action, the self-test evaluates that action once and still answers for the key read
+// alone, naming its built-in rule. A normal payload evaluates no synthetic action.
 func TestSelftestFirstActionCannotAffectTheAnswer(t *testing.T) {
 	const noGit = "version: 1\nname: acme\nmode: enforce\nrules:\n" +
 		"  - {id: no-git, when: {kind: shell, program: [git]}, then: blocked, reason: No git here.}\n"
@@ -152,10 +160,15 @@ func TestSelftestFirstActionCannotAffectTheAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := strings.Replace(selftestPayload(""), `"command":"true"`, `"command":"git status"`, 1)
-	if got := runSelftest(t, home, payload); !strings.Contains(got.stdout, "/no-git)") {
-		t.Fatalf("normal git status answer = %+v; want it blocked by the no-git rule", got)
+	var first []schema.Decision
+	see := func(d schema.Decision) { first = append(first, d) }
+	if got := runSelftestSeeing(t, home, payload, see); !strings.Contains(got.stdout, "/no-git)") || len(first) != 0 {
+		t.Fatalf("normal git status answer = %+v, synthetic decisions %+v; want it blocked by the no-git rule and none", got, first)
 	}
-	got := runSelftest(t, home, selftestPayload(`,"secruna_selftest":"`+selftestNonce+`"`))
+	got := runSelftestSeeing(t, home, selftestPayload(`,"secruna_selftest":"`+selftestNonce+`"`), see)
+	if len(first) != 1 || first[0].Decision != "blocked" || !strings.HasSuffix(first[0].RuleID, "/no-git") {
+		t.Fatalf("decisions of the first action = %+v; want one block by the no-git rule", first)
+	}
 	if got.code != 0 || !strings.Contains(got.stdout, "(rule builtin/guard-files-read-state)") || strings.Contains(got.stdout, "no-git") {
 		t.Fatalf("self-test answer = %+v; want the block of the key read by builtin/guard-files-read-state", got)
 	}

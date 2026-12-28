@@ -38,6 +38,9 @@ var ErrSyncBusy = errors.New("controlclient: another sync is running")
 // ErrRejected means a fetched membership or bundle failed verification; the held documents stay in force.
 var ErrRejected = errors.New("controlclient: a fetched document was rejected")
 
+// errRuntimeRejected means that the only document refused was a bundle version that failed here at runtime.
+var errRuntimeRejected = errors.New("controlclient: the bundle version failed at runtime")
+
 const (
 	membershipFile = "control/membership.dsse.json"
 	bundleFile     = "control/bundle.dsse.json"
@@ -158,6 +161,13 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	run, cancel := context.WithTimeout(ctx, cmp.Or(cfg.Deadline, DefaultSyncDeadline))
 	defer cancel()
 
+	// An interrupted runtime fallback is completed before its state is read. A failure does not stop the fetch, which
+	// can bring a newer bundle or replace a held document that is no longer verified.
+	resumeErr := resumeRevert(ctx, FallbackConfig{Home: cfg.Home, Now: cfg.Now, Log: cfg.Log, Compile: cfg.Compile})
+	if errors.Is(resumeErr, errHeldUnverified) {
+		resumeErr = nil
+	}
+	defer func() { err = errors.Join(err, resumeErr) }()
 	st, err := loadSync(ctx, cfg.Home)
 	if err != nil {
 		return err
@@ -170,6 +180,12 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 		st.LastError = ptr("log.fsync")
 	}
 	fetchErr := fetchAll(run, cfg, client, device, &st, now)
+	// Control still offers the version that failed here at runtime. That was logged at the revert and is reported in
+	// the device state; it is not a failure of this run.
+	stillOffered := errors.Is(fetchErr, errRuntimeRejected)
+	if stillOffered {
+		fetchErr = nil
+	}
 	var sendErr error
 	if fetchErr == nil || errors.Is(fetchErr, ErrRejected) {
 		// Steps 6 and 7: the event upload, then the device-state report.
@@ -195,6 +211,8 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 				return event.NewError(env, schema.EventError{Code: failure.code})
 			})
 		}
+	case fetchErr == nil && stillOffered:
+		st.Backoff = backoff{} // last_error keeps the rejection and last_success_at its time, as for ErrRejected
 	case fetchErr == nil:
 		st.Backoff, st.LastError = backoff{}, nil
 		st.LastSuccessAt = now.Format(syncStamp)
@@ -253,11 +271,22 @@ func housekeeping(ctx context.Context, cfg SyncConfig) error {
 // fetchAll is steps 4 and 5: the membership, then the bundle when it is due.
 func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device, st *syncState, now time.Time) error {
 	held, err := ReadHeld(ctx, cfg.Home)
-	floor := held.Bundle
+	floor, latest := held.Bundle, held.Membership
 	if errors.Is(err, errHeldUnverified) {
 		// A held document no longer signed by a pinned key (a retired or revoked key, policy-language C.7) is
-		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor.
-		held, floor, err = Held{}, unverifiedBundle(ctx, cfg.Home), nil
+		// not in force; fetch fresh documents and keep the held bundle's version only as the rollback floor, unless
+		// its key is revoked (heldKeyRevoked below).
+		// A membership that verifies by itself stays in force; of any other only the issue time counts.
+		floor = unverified[bundle.Bundle](ctx, cfg.Home, bundleFile)
+		held, err = readHeld(ctx, cfg.Home, "")
+		latest = held.Membership
+		if errors.Is(err, errHeldUnverified) {
+			held, err = Held{}, nil
+			latest = unverified[bundle.Membership](ctx, cfg.Home, membershipFile)
+			if latest != nil && (latest.OrgID != device.OrgID || latest.DeviceID != device.DeviceID) {
+				latest = nil
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -303,7 +332,7 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				r = bundle.SchemaInvalid
 			}
 		}
-		if r == "" && replayed(res.Membership, held.Membership, now, serverTime) {
+		if r == "" && replayed(res.Membership, latest, now, serverTime) {
 			r = bundle.Rollback
 		}
 		if r != "" {
@@ -333,6 +362,18 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 			st.MembershipEtag = header.Get("ETag")
 			st.LastMembershipSuccessAt = serverNow
 		}
+	}
+
+	if rejected != nil && held.Membership == nil {
+		// Without a membership the teams are unknown, and a bundle would select the stage of everyone else.
+		return rejected
+	}
+
+	// The holder of a revoked key chose the version of the held bundle, or the one rejected at runtime: a very high one
+	// would refuse every genuine bundle. Such a bundle is not in force and leaves no floor, etag or fallback behind.
+	revoked := heldKeyRevoked(ctx, cfg.Home, pinned)
+	if revoked {
+		floor, held.Bundle, held.Stage = nil, nil, nil
 	}
 
 	// Step 5: the bundle when due.
@@ -374,11 +415,12 @@ func fetchAll(ctx context.Context, cfg SyncConfig, client *Client, device Device
 				break
 			}
 			// A version that failed at runtime on this device is not accepted again (policy-language C.5 rule 9).
-			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused {
-				st.LastError, rejected = ptr("bundle rejected: "+RejectionRuntimeFailure), ErrRejected
+			if refused, e := runtimeRejected(ctx, cfg.Home, res.Bundle.BundleVersion); e != nil || refused && !revoked {
+				st.LastError = ptr("bundle rejected: " + RejectionRuntimeFailure)
 				if e != nil {
 					return e
 				}
+				rejected = cmp.Or(rejected, errRuntimeRejected)
 				break
 			}
 			next := held
@@ -457,7 +499,7 @@ func teamIDs(m *bundle.Membership) []string {
 }
 
 // envelopePayload returns the payload of a DSSE envelope without checking its signature: for a key set that
-// bundle.Verify accepted, or for the rollback floor of unverifiedBundle.
+// bundle.Verify accepted, or for the floor of unverified.
 func envelopePayload(envelope []byte) ([]byte, error) {
 	var env struct {
 		Payload []byte `json:"payload"`
@@ -511,7 +553,7 @@ func ReadHeld(ctx context.Context, home string) (Held, error) {
 	return readHeld(ctx, home, bundleFile)
 }
 
-// readHeld is ReadHeld with the bundle read and verified from bundleName.
+// readHeld is ReadHeld with the bundle read and verified from bundleName; "" reads the membership only.
 func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 	var h Held
 	device, err := ReadDevice(ctx, home)
@@ -526,6 +568,9 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 		name, payloadType string
 		into              any
 	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleName, bundle.BundlePayloadType, &h.Bundle}} {
+		if doc.name == "" {
+			continue
+		}
 		data, err := readFile(ctx, home, doc.name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -575,19 +620,35 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 // errHeldUnverified means a held document is not signed by a key of the pinned key set.
 var errHeldUnverified = errors.New("controlclient: held document not verified")
 
-// unverifiedBundle reads the held bundle without its signature, only as the rollback floor of the next fetch:
-// a higher floor can refuse a bundle, never admit one. Nil when the file is absent or unreadable.
-func unverifiedBundle(ctx context.Context, home string) *bundle.Bundle {
+// heldKeyRevoked reports whether the held bundle is refused because pinned lists its key as revoked. A key that pinned
+// does not list, one outside its validity and an unreadable file are no revocation: the floor stays (SEC-43).
+func heldKeyRevoked(ctx context.Context, home string, pinned *sign.KeySet) bool {
 	data, err := readFile(ctx, home, bundleFile)
+	if err != nil {
+		return false
+	}
+	env, err := sign.ParseEnvelope(data)
+	if err != nil || env.PayloadType() != bundle.BundlePayloadType {
+		return false
+	}
+	_, _, err = sign.Accept(env, pinned)
+	return errors.Is(err, sign.ErrKeyRevoked)
+}
+
+// unverified reads the held bundle or membership in file name without its signature, only as the floor of the next
+// fetch (version or issue time): a higher floor can refuse a document, never admit one. Nil when the file is absent or
+// unreadable.
+func unverified[T bundle.Bundle | bundle.Membership](ctx context.Context, home, name string) *T {
+	data, err := readFile(ctx, home, name)
 	if err != nil {
 		return nil
 	}
 	payload, err := envelopePayload(data)
-	var b bundle.Bundle
-	if err != nil || json.Unmarshal(payload, &b) != nil {
+	var doc T
+	if err != nil || json.Unmarshal(payload, &doc) != nil {
 		return nil
 	}
-	return &b
+	return &doc
 }
 
 func readFile(ctx context.Context, home, name string) ([]byte, error) {

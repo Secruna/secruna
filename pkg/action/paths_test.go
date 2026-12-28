@@ -4,6 +4,7 @@
 package action
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -193,6 +194,74 @@ func TestPathsConformance(t *testing.T) {
 	}
 }
 
+// The WIN vectors, and PTH-063 for WIN-02, carry the path word and the status of the vector of
+// the earlier classifier with the same id in shell-class.jsonl. WIN-01 is the word after POSIX
+// quote removal.
+func TestWindowsVectorsMatchTheirSource(t *testing.T) {
+	t.Parallel()
+
+	type vector struct {
+		ID     string `json:"id"`
+		Origin string `json:"origin"`
+		Status string `json:"status"`
+		OS     string `json:"os"`
+		Input  string `json:"input"`
+		Cmd    string `json:"cmd"`
+	}
+
+	load := func(name string) map[string]vector {
+		file, err := conformance.Load(os.DirFS(pathsConformanceDir), name,
+			conformance.Placeholders{Home: "/h", Workspace: "/h/w", FS: "/f"})
+		if err != nil {
+			t.Fatalf("Load %s: %v", name, err)
+		}
+
+		out := map[string]vector{}
+
+		for _, raw := range file.Vectors {
+			// Only the members compared here: the runner of each file checks the others.
+			var v vector
+			if err := json.Unmarshal(raw.Raw, &v); err != nil {
+				t.Fatalf("%s: %v", raw.ID, err)
+			}
+
+			out[v.ID] = v
+		}
+
+		return out
+	}
+
+	paths, shell := load("paths.jsonl"), load("shell-class.jsonl")
+	sources := 0
+
+	for id, src := range shell {
+		if !strings.HasPrefix(id, "WIN-") {
+			continue
+		}
+
+		sources++
+
+		word := strings.TrimPrefix(src.Cmd, "cat ")
+		if id == "WIN-01" {
+			word = strings.ReplaceAll(word, `\`, "")
+		}
+
+		got, ok := paths[id]
+		if id == "WIN-02" {
+			got, ok = paths["PTH-063"]
+			got.Origin, got.Status = src.Origin, src.Status // a new vector, not an import
+		}
+
+		if !ok || got.Input != word || got.OS != src.OS || got.Origin != src.Origin || got.Status != src.Status {
+			t.Errorf("%s: path vector %+v does not match its source %+v", id, got, src)
+		}
+	}
+
+	if sources == 0 {
+		t.Error("shell-class.jsonl has no WIN vector")
+	}
+}
+
 // noFS is a host that belongs to no operating system: step 8 never runs.
 func noFS() hostFS { return hostFS{} }
 
@@ -219,6 +288,9 @@ func TestNormalisePathForms(t *testing.T) {
 		{"windows backslashes", win, `C:\Profiles\me\.aws\credentials`, "c:/profiles/me/.aws/credentials"},
 		{"windows lower drive, upper user", win, `c:/profiles/ME/.aws/credentials`, "c:/profiles/me/.aws/credentials"},
 		{"windows upper directory", win, `C:/Profiles/me/.AWS/credentials`, "c:/profiles/me/.aws/credentials"},
+		{"windows Users backslashes", win, `C:\Users\me\.aws\credentials`, "c:/users/me/.aws/credentials"},
+		{"windows Users lower drive, upper user", win, `c:/users/ME/.aws/credentials`, "c:/users/me/.aws/credentials"},
+		{"windows Users upper directory", win, `C:/Users/me/.AWS/credentials`, "c:/users/me/.aws/credentials"},
 		// Other variables, other users and globs stay unresolved on every operating system.
 		{"other variable, linux", posix(osLinux), "$FOO/x", unresolved},
 		{"other variable, darwin", posix(osDarwin), "$FOO/x", unresolved},
@@ -259,6 +331,17 @@ func TestNormalisePathForms(t *testing.T) {
 		{"forward-slash UNC on Windows", win, "//server/share/a", "//server/share/a"},
 		{"backslash UNC on POSIX", posix(osLinux), `\\server\share\a`, "//server/share/a"},
 		{"backslash is a name character on POSIX", posix(osLinux), `/work/a\b`, `/work/a\b`},
+		// A backslash root without a drive is on the drive or share of the tracked directory.
+		{"rooted", win, `\Users\me\.ssh\id_rsa`, "c:/users/me/.ssh/id_rsa"},
+		{"rooted, dot-dot above the root", win, `\..\..\a`, "c:/a"},
+		{"root alone", win, `\`, "c:/"},
+		{"rooted, tracked directory on another drive", PathContext{OS: osWindows, Cwd: `D:\Work`}, `\a`, "d:/a"},
+		{"rooted, tracked directory on a share", PathContext{OS: osWindows, Cwd: `\\srv\share\w`}, `\a`, "//srv/share/a"},
+		{"rooted, no tracked directory", PathContext{OS: osWindows}, `\a`, unresolved},
+		{"rooted, tracked directory without a drive", PathContext{OS: osWindows, Cwd: "/c/Work"}, `\a`, unresolved},
+		{"rooted variable value", PathContext{OS: osWindows, Cwd: `C:\w`, Env: map[string]string{"TMP": `\Temp`}}, `%TMP%\a`, "c:/temp/a"},
+		{"relative to a rooted tracked directory", PathContext{OS: osWindows, Cwd: `\Work`}, "a", unresolved},
+		{"slash root is kept as given", win, "/c/Work/a", "/c/work/a"},
 		// Case folding by operating system.
 		{"darwin folds", posix(osDarwin), "/Work/Repo/Ä.txt", "/work/repo/ä.txt"},
 		{"linux keeps case", posix(osLinux), "/Work/Repo/Ä.txt", "/Work/Repo/Ä.txt"},
@@ -358,6 +441,22 @@ func BenchmarkNormalisePathMissingTail(b *testing.B) {
 				got, info := normalisePath(in, PathContext{OS: osLinux}, host)
 				if got != in || info != (PathInfo{}) {
 					b.Fatal("missing tail changed")
+				}
+			}
+		})
+	}
+}
+
+// The walk over components that exist: each one costs an lstat of the whole name so far.
+func BenchmarkNormalisePathExisting(b *testing.B) {
+	for _, count := range []int{8, 128, 1024, 8192} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			in := strings.Repeat("/x", count)
+			host := hostFS{os: osLinux, lstat: func(string) (bool, error) { return false, nil }}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got, info := normalisePath(in, PathContext{OS: osLinux}, host); got != in || !info.Exists {
+					b.Fatal("existing path changed")
 				}
 			}
 		})

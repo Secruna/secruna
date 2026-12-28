@@ -31,7 +31,8 @@ const (
 
 	publicHost      = "api.github.com"
 	enterprisePath  = "/api/v3"
-	batchSize       = 25       // aliases per GraphQL query
+	batchSize       = 25       // files per GraphQL query
+	commitBatch     = 100      // repositories per commit lookup
 	maxBody         = 32 << 20 // a JSON answer; GitHub cuts a tree at 7 MB
 	maxPages        = 1000     // listing pages of 100 repositories
 	maxSubtrees     = 500      // subtree requests for one truncated tree
@@ -270,15 +271,22 @@ func emptyRepository(body []byte) bool {
 	return json.Unmarshal(body, &ans) == nil && ans.Message == "Git Repository is empty."
 }
 
-// Repo is one repository of a listing.
+// Repo is one repository of a listing. Commit is the commit that its default
+// branch had when Commits asked for it, "" when unknown: a listing does not
+// tell it.
 type Repo struct {
 	Owner, Name   string
 	DefaultBranch string
+	Commit        string
 	Visibility    string
 	Private       bool
 	Archived      bool
 	Fork          bool
 }
+
+// ref is what requests for the content of the repository name: the commit,
+// so that they all see the same files, or the branch when it is unknown.
+func (r Repo) ref() string { return cmp.Or(r.Commit, r.DefaultBranch) }
 
 // Filter selects repositories of a listing (scan-engine §2.10 step 1).
 type Filter struct {
@@ -439,6 +447,110 @@ type Entry struct {
 	Size int64  `json:"size"`
 }
 
+// query sends a GraphQL query and decodes the answer into ans. An answer that
+// is not 200 or does not parse is ErrStatus; errors that the answer lists are
+// left to the caller.
+func (c *Client) query(ctx context.Context, q string, ans any) error {
+	payload, err := json.Marshal(map[string]string{"query": q})
+	if err != nil {
+		return errors.Join(ErrRequest, err)
+	}
+
+	status, _, body, err := c.do(ctx, epGraphQL, maxBody, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.graphql, bytes.NewReader(payload))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		return req, err
+	})
+	if err != nil {
+		return err
+	}
+
+	if status != http.StatusOK || json.Unmarshal(body, ans) != nil {
+		return fmt.Errorf("%w: %s: status %d", ErrStatus, epGraphQL, status)
+	}
+
+	return nil
+}
+
+// objectID reports whether s is a git object id: 40 hex digits, or 64 in a
+// repository of the SHA-256 object format.
+func objectID(s string) bool {
+	_, err := hex.DecodeString(s)
+
+	return err == nil && (len(s) == 40 || len(s) == 64)
+}
+
+// Commits returns repos with what the API says of each now: the default
+// branch and its commit, the visibility and the letter case of the name. One
+// GraphQL query asks for 100 repositories. A repository that the answer does
+// not show, shows under another name or shows without a usable commit stays
+// as it is, with Commit "": unknown, which does not mean that it is empty.
+func (c *Client) Commits(ctx context.Context, repos []Repo) ([]Repo, error) {
+	out := slices.Clone(repos)
+
+	for i, r := range out {
+		if !name(r.Owner) || !name(r.Name) {
+			return nil, ErrName
+		}
+
+		out[i].Commit = ""
+	}
+
+	for batch := range slices.Chunk(out, commitBatch) {
+		var q strings.Builder
+
+		q.WriteString("query {")
+
+		for i, r := range batch {
+			fmt.Fprintf(&q, ` r%d: repository(owner: "%s", name: "%s") { nameWithOwner visibility isPrivate isArchived isFork defaultBranchRef { name target { oid } } }`, i, r.Owner, r.Name)
+		}
+
+		q.WriteString(" rateLimit { cost remaining resetAt } }")
+
+		// A repository that the token may not see is null and has an entry
+		// in the errors of the answer; the others are still answered.
+		var ans struct {
+			Data map[string]*struct {
+				NameWithOwner    string `json:"nameWithOwner"`
+				Visibility       string `json:"visibility"`
+				IsPrivate        bool   `json:"isPrivate"`
+				IsArchived       bool   `json:"isArchived"`
+				IsFork           bool   `json:"isFork"`
+				DefaultBranchRef struct {
+					Name   string `json:"name"`
+					Target struct {
+						OID string `json:"oid"`
+					} `json:"target"`
+				} `json:"defaultBranchRef"`
+			} `json:"data"`
+		}
+
+		if err := c.query(ctx, q.String(), &ans); err != nil {
+			return nil, err
+		}
+
+		for i, r := range batch {
+			a := ans.Data[fmt.Sprintf("r%d", i)]
+			if a == nil || !strings.EqualFold(a.NameWithOwner, r.Owner+"/"+r.Name) {
+				continue
+			}
+
+			owner, repo, _ := strings.Cut(a.NameWithOwner, "/")
+			if branch := a.DefaultBranchRef; name(owner) && name(repo) && branch.Name != "" && objectID(branch.Target.OID) {
+				batch[i] = Repo{
+					Owner: owner, Name: repo, DefaultBranch: branch.Name, Commit: branch.Target.OID,
+					Visibility: strings.ToLower(a.Visibility), Private: a.IsPrivate, Archived: a.IsArchived, Fork: a.IsFork,
+				}
+			}
+		}
+	}
+
+	return out, nil
+}
+
 // Tree is the tree of a repository's default branch. When Truncated, the
 // API cut the recursive listing: Entries then holds the top level and
 // everything below the six configuration directories, and nothing of the
@@ -470,16 +582,17 @@ func (c *Client) tree(ctx context.Context, r Repo, ref, query string) (sha strin
 	return t.SHA, t.Tree, t.Truncated, nil
 }
 
-// Tree fetches the tree of the default branch with one recursive request.
+// Tree fetches the tree of the default branch with one recursive request, at
+// r.Commit when it is known.
 // If the answer is truncated, it walks from the root by tree SHA without
 // recursion into .github, .claude, .cursor, .codex, .vscode and
 // .devcontainer (scan-engine §2.10 step 2).
 func (c *Client) Tree(ctx context.Context, r Repo) (Tree, error) {
-	if !name(r.Owner) || !name(r.Name) || r.DefaultBranch == "" {
+	if !name(r.Owner) || !name(r.Name) || r.ref() == "" {
 		return Tree{}, ErrName
 	}
 
-	sha, entries, truncated, err := c.tree(ctx, r, r.DefaultBranch, "?recursive=1")
+	sha, entries, truncated, err := c.tree(ctx, r, r.ref(), "?recursive=1")
 	if err != nil || !truncated {
 		return Tree{SHA: sha, Entries: entries}, err
 	}
@@ -551,23 +664,6 @@ func (c *Client) Blobs(ctx context.Context, r Repo, ref string, paths []string) 
 
 		q.WriteString(" } rateLimit { cost remaining resetAt } }")
 
-		payload, err := json.Marshal(map[string]string{"query": q.String()})
-		if err != nil {
-			return nil, errors.Join(ErrRequest, err)
-		}
-
-		status, _, body, err := c.do(ctx, epGraphQL, maxBody, func() (*http.Request, error) {
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.graphql, bytes.NewReader(payload))
-			if err == nil {
-				req.Header.Set("Content-Type", "application/json")
-			}
-
-			return req, err
-		})
-		if err != nil {
-			return nil, err
-		}
-
 		var ans struct {
 			Data struct {
 				Repository map[string]*struct {
@@ -579,8 +675,12 @@ func (c *Client) Blobs(ctx context.Context, r Repo, ref string, paths []string) 
 			Errors []json.RawMessage `json:"errors"`
 		}
 
-		if status != http.StatusOK || json.Unmarshal(body, &ans) != nil || len(ans.Errors) > 0 {
-			return nil, fmt.Errorf("%w: %s: status %d", ErrStatus, epGraphQL, status)
+		if err := c.query(ctx, q.String(), &ans); err != nil {
+			return nil, err
+		}
+
+		if len(ans.Errors) > 0 {
+			return nil, fmt.Errorf("%w: %s: the answer lists errors", ErrStatus, epGraphQL)
 		}
 
 		for i, p := range batch {

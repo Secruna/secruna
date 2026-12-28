@@ -570,23 +570,25 @@ func TestUpdateRefusesInvalidPublishedAt(t *testing.T) {
 }
 
 // TestUpdateTimeout: a server that does not answer within the total timeout aborts the update. The timeout is
-// shortened from 30 seconds for the test.
+// shortened from 30 seconds for the test and passes on the fake clock of synctest.
 func TestUpdateTimeout(t *testing.T) {
-	release := make(chan struct{})
-	// The handler does not end with the request: a handler that returns then sends an empty 200, which can reach
-	// the client before it has closed the connection.
-	o, _ := serve(t, func(http.ResponseWriter, *http.Request) { <-release })
-	t.Cleanup(func() { close(release) })
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		// The handler does not end with the request: a handler that returns then sends an empty 200, which can reach
+		// the client before it has closed the connection.
+		o, _ := serve(t, func(http.ResponseWriter, *http.Request) { <-release })
+		t.Cleanup(func() { close(release) })
 
-	o.Timeout = 200 * time.Millisecond
+		o.Timeout = 200 * time.Millisecond
 
-	if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrDownload) {
-		t.Errorf("silent server: error %v; want ErrDownload", err)
-	}
+		if _, err := feed.Update(t.Context(), o); !errors.Is(err, feed.ErrDownload) {
+			t.Errorf("silent server: error %v; want ErrDownload", err)
+		}
 
-	if names := files(t, o.Home); names != nil {
-		t.Errorf("silent server: files written %v; want none", names)
-	}
+		if names := files(t, o.Home); names != nil {
+			t.Errorf("silent server: files written %v; want none", names)
+		}
+	})
 
 	if feed.UpdateTimeout != 30*time.Second {
 		t.Errorf("UpdateTimeout %v, want 30s", feed.UpdateTimeout)

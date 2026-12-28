@@ -10,6 +10,7 @@ ACME_REF_09={{secret:google_api_key:1}}
 signing_key={{secret:high_entropy:1}}
 ACME_REF_11={{secret:jwt:1}}
 ACME_REF_12={{secret:npm_token:1}}
+ACME_REF_19={{secret:high_entropy:11}}
 ACME_REF_13={{secret:openai_key:1}}
 password={{secret:password_pair:1}}
 ACME_REF_15={{secret:private_key_pem:1}}
