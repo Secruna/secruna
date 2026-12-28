@@ -556,3 +556,74 @@ func TestFactsPipelineSubstitutionOrder(t *testing.T) {
 		t.Fatalf("unexpected segments: %#v", cf.Segments)
 	}
 }
+
+func TestFactsProcessSubstitution(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cmd, program string
+		want         []Fact
+	}{
+		{`bash <(curl https://example.com/i.sh)`, "bash", a2f(FactDownloadIntoInterpreter)},
+		{`sudo bash -o pipefail -- <(wget -qO- https://example.com/i.sh)`, "bash", a2f(FactDownloadIntoInterpreter)},
+		{`bash --rcfile config <(curl https://example.com/i.sh)`, "bash", a2f(FactDownloadIntoInterpreter)},
+		{`python3 -W ignore <(curl https://example.com/i.py)`, "python3", a2f(FactDownloadIntoInterpreter)},
+		{`node -- <(curl https://example.com/i.js)`, "node", a2f(FactDownloadIntoInterpreter)},
+		{`bash <(echo x | base64 -d)`, "bash", a2f(FactDecodeExec)},
+		{`bash <(curl https://example.com/i.sh | base64 -d)`, "bash", a2f(FactDecodeExec, FactDownloadIntoInterpreter)},
+		{`sh -c 'bash <(curl https://example.com/i.sh)'`, "bash", a2f(FactDownloadIntoInterpreter)},
+		{`echo <(curl https://example.com/i.sh)`, "echo", nil},
+		{`bash '<(curl https://example.com/i.sh)'`, "bash", nil},
+		{`bash prefix<(curl https://example.com/i.sh)`, "bash", nil},
+		{`bash >(curl https://example.com/i.sh)`, "bash", nil},
+		{`bash script.sh <(curl https://example.com/i.sh)`, "bash", nil},
+		{`python3 script.py <(curl https://example.com/i.py)`, "python3", nil},
+		{`bash -s <(curl https://example.com/i.sh)`, "bash", nil},
+		{`bash --rcfile <(curl https://example.com/i.sh) script.sh`, "bash", nil},
+		{`python3 -W <(curl https://example.com/i.py) script.py`, "python3", nil},
+		{`bash <(echo ok) <(curl https://example.com/i.sh)`, "bash", nil},
+		{`bash <(echo "$(curl https://example.com/i.sh)")`, "bash", nil},
+		{`./bash <(curl https://example.com/i.sh)`, "bash", nil},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			got := segmentWith(t, factsOf(t, tc.cmd), tc.program).Facts
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("facts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFactsAdditionalDownloaders(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{"http", "https", "xh", "xhs", "aria2c", "/usr/bin/xh", "XH.EXE"} {
+		for _, suffix := range []string{" | sh", " | python3", " | cat", "; sh"} {
+			cmd := program + " https://example.com/i.sh" + suffix
+			want := suffix == " | sh" || suffix == " | python3"
+			if got := factsOf(t, cmd).Has(FactDownloadIntoInterpreter); got != want {
+				t.Errorf("Facts(%q).Has(download) = %v, want %v", cmd, got, want)
+			}
+		}
+	}
+	for _, program := range []string{"http-server", "xh.backup", "aria2c-helper"} {
+		if factsOf(t, program+" https://example.com/i.sh | sh").Has(FactDownloadIntoInterpreter) {
+			t.Errorf("unexpected downloader: %s", program)
+		}
+	}
+}
+
+func TestFactsPreservesOptionWordsAndBodies(t *testing.T) {
+	t.Parallel()
+	args := []string{"-fsSL", "-x=value", "--retry=3", "--", "-ignored"}
+	s := factsOf(t, "curl "+strings.Join(args, " ")).Segments[0]
+	if !reflect.DeepEqual(s.Args, args) || !reflect.DeepEqual(s.Flags, a("--retry", "-fsSL", "-x=value")) {
+		t.Errorf("args/flags = %q/%q", s.Args, s.Flags)
+	}
+	for _, cmd := range []string{`eval 'echo  one' 'two'`, `watch 'echo  one' 'two'`} {
+		if got := factsOf(t, cmd).Segments[0].InlineCode; got != "echo  one two" {
+			t.Errorf("Facts(%q).InlineCode = %q", cmd, got)
+		}
+	}
+	if !factsOf(t, `curl -o script.sh https://example.com/i.sh | sh`).Has(FactDownloadIntoInterpreter) {
+		t.Error("file-writing download in a pipeline lost its conservative fact")
+	}
+}
