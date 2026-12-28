@@ -246,13 +246,17 @@ func normaliseDir(dir string, ctx PathContext, host hostFS) (string, bool) {
 	return out, !info.Unresolved
 }
 
-// tooWide reports whether a temp root dir is a file-system or drive root, or the home
+// tooWide reports whether a temp root dir is a file-system, drive or UNC share root, or the home
 // directory or one of its ancestors: temp would then hold the credential stores of home.
 func tooWide(dir, home string) bool {
 	segs, _ := pathSegments(dir)
 	parent := strings.TrimSuffix(dir, "/") + "/"
+	rootSegments := 1
+	if strings.HasPrefix(dir, "//") {
+		rootSegments = 4 // Two leading separators, the server and the share.
+	}
 
-	return len(segs) <= 1 || dir == home || strings.HasPrefix(home, parent)
+	return len(segs) <= rootSegments || dir == home || strings.HasPrefix(home, parent)
 }
 
 // InScope reports whether path is inside the built-in scope named scope. path is a path as

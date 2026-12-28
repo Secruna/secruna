@@ -582,6 +582,8 @@ func TestNewScopesFailsClosed(t *testing.T) {
 		{"temp at the home directory", PathContext{OS: osLinux, Home: "/home/u", Env: map[string]string{"TMPDIR": "/home/u"}}, nil, nil, ErrBadScope},
 		{"temp above the home directory", PathContext{OS: osDarwin, Home: "/Users/u", Env: map[string]string{"TMPDIR": "/USERS"}}, nil, nil, ErrBadScope},
 		{"temp at a drive root", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TEMP": `D:\`}}, nil, nil, ErrBadScope},
+		{"temp at a UNC share root", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TEMP": `\\server\share`}}, nil, nil, ErrBadScope},
+		{"tmp at an extended UNC share root", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TMP": `\\?\UNC\server\share\`}}, nil, nil, ErrBadScope},
 		{"temp at the profile", PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TMP": `c:\users\U`}}, nil, nil, ErrBadScope},
 	}
 
@@ -618,5 +620,12 @@ func TestNewScopesFailsClosed(t *testing.T) {
 		if err != nil || !scopes.InScope(dir+"/a", ScopeTemp) || scopes.InScope("/home/u/.ssh/id", ScopeTemp) {
 			t.Errorf("TMPDIR=%s: temp scope wrong (err %v)", dir, err)
 		}
+	}
+
+	// A subdirectory of a network share is a usable temp root.
+	ctx := PathContext{OS: osWindows, Home: `C:\Users\u`, Env: map[string]string{"TEMP": `\\server\share\tmp`}}
+	scopes, err = newScopes(ctx, nil, nil, noFS())
+	if err != nil || !scopes.InScope("//server/share/tmp/a", ScopeTemp) || scopes.InScope("//server/share/other/a", ScopeTemp) {
+		t.Errorf("UNC temp subdirectory: scope membership wrong (err %v)", err)
 	}
 }
