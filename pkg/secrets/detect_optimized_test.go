@@ -181,6 +181,7 @@ func FuzzDetectorEquivalent(f *testing.F) {
 	for _, text := range []string{"acme_123", "api_Key=acme_123", "\xff", "bearer acme_123", "password=password =00000000"} {
 		f.Add(text)
 	}
+	f.Add(j("-----BEGIN", " A PRIVATE KEY-----\n", "-----BEGIN", " PRIVATE KEY-----\n", "-----END", " A PRIVATE KEY-----\n", "-----END", " PRIVATE KEY-----"))
 	tab, err := compileTable(append(Patterns(), Pattern{ID: "custom:fold", Expr: `(?i)(?P<s>acme_[ks]+)`}), placeholderExprs())
 	if err != nil {
 		f.Fatal(err)

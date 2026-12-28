@@ -51,6 +51,9 @@ type table struct {
 	// token matches a display-form token and the closing brace of the
 	// ${VAR:-default} it stands in.
 	token *regexp.Regexp
+	// pemLine matches a BEGIN or END line of a private-key block; group 1 is
+	// BEGIN or END, group 2 the key type.
+	pemLine *regexp.Regexp
 }
 
 // builtin is the compiled built-in table. It is immutable after the first
@@ -67,7 +70,11 @@ func compileTable(ps []Pattern, placeholders []string) (*table, error) {
 	if err != nil {
 		return nil, fmt.Errorf("display token: %w", err)
 	}
-	t := &table{token: token}
+	pemLine, err := regexp.Compile(`-----(BEGIN|END) (` + pemKeyType + `)-----`)
+	if err != nil {
+		return nil, fmt.Errorf("pem line: %w", err)
+	}
+	t := &table{token: token, pemLine: pemLine}
 	for _, expr := range placeholders {
 		re, err := regexp.Compile(expr)
 		if err != nil {
@@ -214,6 +221,10 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 				}
 				if ok && ns >= from {
 					out = append(out, span{idx: i, start: ns, end: ne})
+					// A filter that extended the span covered every match of p
+					// inside it. Resuming after it gives the same merged spans
+					// and keeps many BEGIN lines from costing quadratic time.
+					next = max(next, ne)
 				} else if ok && e > from {
 					// The rest of the key name was taken for the secret, as in
 					// "auth signing_key=…": search again from there, so that the
@@ -404,7 +415,7 @@ func (t *table) filter(name string) (filter, error) {
 	}
 	switch name {
 	case "pem_extend_to_end":
-		return pemExtend, nil
+		return t.pemExtend, nil
 	case "not_prefix":
 		if arg == "" {
 			return nil, errors.New("not_prefix needs a prefix")
@@ -442,19 +453,31 @@ func (t *table) filter(name string) (filter, error) {
 	return nil, fmt.Errorf("unknown post-filter %q", name)
 }
 
-// pemExtend extends a PEM header span to the end of the matching END line, or
-// to the end of input when there is none.
-func pemExtend(text string, s, e int) (int, int, bool) {
-	i := strings.Index(text[e:], "-----END ")
-	if i < 0 {
-		return s, len(text), true
+// pemExtend extends the span of a BEGIN line to the end of the first later END
+// line of the same key type, or to the end of input when there is none. An END
+// line of another type does not end the block. A block of another type that
+// begins inside the span extends it to its own END line, so that the span is
+// the merge of all blocks that overlap.
+func (t *table) pemExtend(text string, s, e int) (int, int, bool) {
+	open := map[string]bool{text[s+len("-----BEGIN ") : e-len("-----")]: true}
+	for pos := e; ; {
+		loc := t.pemLine.FindStringSubmatchIndex(text[pos:])
+		if len(open) == 0 && (loc == nil || loc[0] > 0 || text[pos+loc[2]] != 'B') {
+			return s, pos + len("-----"), true
+		}
+		if loc == nil {
+			return s, len(text), true
+		}
+		typ := text[pos+loc[4] : pos+loc[5]]
+		if text[pos+loc[2]:pos+loc[3]] == "BEGIN" {
+			open[typ] = true
+			pos += loc[1]
+			continue
+		}
+		delete(open, typ)
+		// The closing dashes can also open the next line.
+		pos += loc[1] - len("-----")
 	}
-	end := e + i + len("-----END ")
-	j := strings.Index(text[end:], "-----")
-	if j < 0 {
-		return s, len(text), true
-	}
-	return s, end + j + len("-----"), true
 }
 
 // jwtHeader accepts a span whose first segment decodes to a JSON object with
