@@ -175,7 +175,8 @@ func htmlBars(by map[string]int) htmlChart {
 }
 
 // htmlUnits returns one section per unit of the result, in its order, then one per unit that only
-// a finding names; findings are sorted by severity, the order of the result kept within one.
+// a finding or an MCP server names; findings are sorted by severity, the order of the result kept
+// within one.
 func htmlUnits(d tableData, findings []schema.Finding) ([]htmlUnit, error) {
 	var out []htmlUnit
 	index := map[string]int{}
@@ -203,8 +204,12 @@ func htmlUnits(d tableData, findings []schema.Finding) ([]htmlUnit, error) {
 
 		return cmp.Compare(ra, rb)
 	})
+	// section is the section of unit id; a unit that the result does not list gets one that says so.
+	section := func(id string) int {
+		return add(id, "unit not listed in the result", "files examined not recorded")
+	}
 	for _, f := range sorted {
-		i := add(f.Unit, "unit not listed in the result", "files examined not recorded")
+		i := section(f.Unit)
 		where := text(f.Location.Path)
 		if f.Location.StartLine > 0 {
 			where += ":" + strconv.Itoa(f.Location.StartLine)
@@ -221,13 +226,12 @@ func htmlUnits(d tableData, findings []schema.Finding) ([]htmlUnit, error) {
 		})
 	}
 	for _, s := range d.inventory.MCPServers {
-		if i, ok := index[s.Unit]; ok {
-			pinned := "unknown"
-			if s.Pinned != nil {
-				pinned = yesNo(*s.Pinned)
-			}
-			out[i].Servers = append(out[i].Servers, []string{text(s.Name), clientName(s.Client), text(s.Transport), pinned})
+		i := section(s.Unit)
+		pinned := "unknown"
+		if s.Pinned != nil {
+			pinned = yesNo(*s.Pinned)
 		}
+		out[i].Servers = append(out[i].Servers, []string{text(s.Name), clientName(s.Client), text(s.Transport), pinned})
 	}
 
 	return out, nil

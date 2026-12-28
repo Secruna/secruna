@@ -5,7 +5,12 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -235,4 +240,137 @@ func loadUserResult(t *testing.T, fx userFixture) schema.Result {
 	}
 
 	return res
+}
+
+// TestPDFInputProperties feeds PDFData a result with one member or element at a time replaced or
+// removed, and ReadResult a result with one top-level member set to null, cut, or with one byte
+// changed (few, because each call compiles the schema). Properties: no panic; a refusal is ErrInvalid or ErrUploadProjection and gives no
+// result or data; a data file has its "not assessed" and "limits" texts. PDFData gets results that
+// ReadResult would refuse as well, and a policy, because the starter policy has its own property
+// test. It is a deterministic property test, not a fuzz target, because every fuzz target must be
+// on the nightly fuzz schedule.
+func TestPDFInputProperties(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("testdata/multi-client-result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	rendered, refused, last := 0, 0, ""
+
+	mutateJSON(doc, func(where string) {
+		input, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Count(where, "/") == 1 && where != last { // the first value is null
+			checkReadResult(t, where, input)
+		}
+
+		last = where
+
+		var res schema.Result
+		if json.Unmarshal(input, &res) != nil {
+			return // ReadResult refuses it
+		}
+
+		if checkPDFData(t, where, res) {
+			rendered++
+		} else {
+			refused++
+		}
+	})
+
+	if rendered == 0 || refused == 0 {
+		t.Errorf("%d results rendered and %d refused; want some of both", rendered, refused)
+	}
+
+	for i := 0; i < len(raw); i += 8999 {
+		checkReadResult(t, "cut at "+strconv.Itoa(i), raw[:i])
+
+		m := slices.Clone(raw)
+		m[i] = 0xff
+		checkReadResult(t, "byte "+strconv.Itoa(i), m)
+	}
+}
+
+// mutateJSON calls check with the JSON pointer of each member below v and of the first element of
+// each array, once per replacement value; a member is removed once as well. v is unchanged after it.
+func mutateJSON(v any, check func(where string)) {
+	values := []any{nil, "", -1, []any{}}
+
+	var walk func(where string, v any)
+
+	walk = func(where string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				at, old := where+"/"+k, v[k]
+				for _, value := range values {
+					v[k] = value
+					check(at)
+				}
+
+				delete(v, k)
+				check(at)
+
+				v[k] = old
+				walk(at, old)
+			}
+		case []any:
+			if len(v) == 0 {
+				return
+			}
+
+			at, old := where+"/0", v[0]
+			for _, value := range values {
+				v[0] = value
+				check(at)
+			}
+
+			v[0] = old
+			walk(at, old)
+		}
+	}
+	walk("", v)
+}
+
+func checkReadResult(t *testing.T, where string, input []byte) {
+	t.Helper()
+
+	res, err := ReadResult(input)
+	if err != nil && (!errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUploadProjection) || !reflect.DeepEqual(res, schema.Result{})) {
+		t.Errorf("%s: ReadResult error %v with result %+v", where, err, res)
+	}
+}
+
+// checkPDFData reports whether PDFData gave a data file.
+func checkPDFData(t *testing.T, where string, res schema.Result) bool {
+	t.Helper()
+
+	data, err := PDFData(res, PDFOptions{Policy: []byte("version: 1\n")})
+	if err != nil {
+		if !errors.Is(err, ErrInvalid) || data != nil {
+			t.Errorf("%s: PDFData error %v with %d bytes", where, err, len(data))
+		}
+
+		return false
+	}
+
+	var got struct {
+		NotAssessed struct{ Fixed []string } `json:"not_assessed"`
+		Limits      []string
+	}
+	if err := json.Unmarshal(data, &got); err != nil || len(got.NotAssessed.Fixed) == 0 || len(got.Limits) == 0 {
+		t.Errorf("%s: the data file lacks a fixed text (%v)", where, err)
+	}
+
+	return true
 }

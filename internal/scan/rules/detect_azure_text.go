@@ -32,7 +32,12 @@ const (
 	detailAzureScript = "a script of the job cannot be read"
 	detailAzureVars   = "a variable value of the agent job cannot be read"
 	detailAzureEnv    = "a step env of the agent job cannot be read"
+	detailAzureParam  = "a template parameter used by the agent job cannot be judged"
+	detailAzureHooks  = "the webhook resources of the pipeline cannot be read"
 )
+
+// maxAzureAliases bounds the chain of variables: entries that is followed.
+const maxAzureAliases = 1000
 
 // azureContributorValues are the predefined variables whose value a pull
 // request, commit or branch author writes. Build.SourceBranch and
@@ -44,14 +49,29 @@ var azureContributorValues = []string{ //nolint:gochecknoglobals // immutable ta
 	"Build.SourceVersionAuthor", "Build.RequestedFor", "Build.RequestedForEmail", "Build.QueuedBy",
 }
 
-// azurePatterns are compiled on first use, not at initialisation
-// (guard-runtime §2.1 rule 3): a macro $(name), and the variable and
-// parameter references of a template expression (variables.X,
-// variables['X'], parameters.X).
-var azurePatterns = sync.OnceValues(func() (*regexp.Regexp, *regexp.Regexp) { //nolint:gochecknoglobals // immutable, compiled once
-	return regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_.]*)\)`),
-		regexp.MustCompile(`(variables|parameters)(?:\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)|\[\s*'([^']*)'\s*\])`)
+// azureForms are the reference forms of the detector: a macro $(name); the
+// variable and parameter references of a template expression (variables.X,
+// variables['X'], parameters.X); a shell expansion, with ${NAME:-x} and the
+// other operators that keep the value but not ${NAME:+x}, which replaces it;
+// and the environment of PowerShell, $env:NAME and ${env:NAME}.
+type azureForms struct{ macro, template, varRef, psEnv *regexp.Regexp }
+
+// azureFormsOnce compiles the forms on first use, not at initialisation
+// (guard-runtime §2.1 rule 3).
+var azureFormsOnce = sync.OnceValues(func() (*azureForms, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return &azureForms{
+		macro:    regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_.]*)\)`),
+		template: regexp.MustCompile(`(variables|parameters)(?:\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)|\[\s*'([^']*)'\s*\])`),
+		varRef:   regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:\}|:[^+]|[^A-Za-z0-9_:+}])|([A-Za-z_][A-Za-z0-9_]*))`),
+		psEnv:    regexp.MustCompile(`(?i)\$(?:\{env:([^{}]+)\}|env:([a-z0-9_]+))`),
+	}, nil
 })
+
+// azurePatterns returns the compiled reference forms.
+func azurePatterns() *azureForms {
+	f, _ := azureFormsOnce() // the error is always nil
+	return f
+}
 
 // AzureUntrustedText is the detector azure_untrusted_text of SCN-634: in an
 // Azure Pipelines job that calls an agent CLI, a contributor-controlled value,
@@ -61,7 +81,8 @@ var azurePatterns = sync.OnceValues(func() (*regexp.Regexp, *regexp.Regexp) { //
 // bash -c string or an unquoted expansion. Runtime parameters, queue-time
 // variables, task.setvariable and API reads are not traced. It walks the
 // lines with the walker of bitbucket_untrusted_text; each step has its own
-// shell. The platform reference is UNVERIFIED.
+// shell. A hit is located in the file that holds the step. The platform
+// reference is UNVERIFIED.
 type AzureUntrustedText struct{ BitbucketUntrustedText }
 
 // Name is the detector name used in rule files.
@@ -85,11 +106,11 @@ func (AzureUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOut
 		return out, nil
 	}
 	nodes := in.Nodes.Nodes()
-	// Steps name their job by id; jobs of one id in one file (in other
-	// stages) share their steps, which can only add hits.
+	// Jobs of one id may stand in several stages: the index pairs the steps.
 	var jobs []*azureJob
 	pipes := map[string]model.Value{}
 	steps := map[string][]int{}
+	var keys []string
 	for i, n := range nodes {
 		root := n.Root()
 		if stringAt(root, "platform") != azurePlatform {
@@ -99,14 +120,13 @@ func (AzureUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOut
 		case model.KindCIPipeline:
 			pipes[n.File] = root
 		case model.KindCIJob:
-			jobs = append(jobs, &azureJob{root: root, file: n.File})
+			jobs, keys = append(jobs, &azureJob{root: root, file: n.File}), append(keys, azureJobKey(n))
 		case model.KindCIStep:
-			k := n.File + "\x00" + stringAt(root, "job")
-			steps[k] = append(steps[k], i)
+			steps[azureJobKey(n)] = append(steps[azureJobKey(n)], i)
 		}
 	}
-	for _, j := range jobs {
-		j.steps = steps[j.file+"\x00"+stringAt(j.root, "id")]
+	for k, j := range jobs {
+		j.steps = steps[keys[k]]
 		if err := ctx.Err(); err != nil {
 			return DetectOutput{}, err
 		}
@@ -116,7 +136,7 @@ func (AzureUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOut
 	slices.SortStableFunc(out.Hits, CompareHits)
 	out.Hits = slices.CompactFunc(out.Hits, func(a, b DetectHit) bool { return CompareHits(a, b) == 0 })
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int {
-		return strings.Compare(a.Path+"\x00"+a.Detail, b.Path+"\x00"+b.Detail)
+		return strings.Compare(a.Path+"\x00"+a.Detail+"\x00"+a.Reason, b.Path+"\x00"+b.Detail+"\x00"+b.Reason)
 	})
 	out.Unassessed = slices.Compact(out.Unassessed)
 	return out, nil
@@ -126,65 +146,13 @@ func (AzureUntrustedText) Detect(ctx context.Context, in DetectInput) (DetectOut
 func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) {
 	r := j.resolver()
 	s := &textStep{job: j.root, files: map[string]string{}}
-	unknownEnv := "" // the reason of the first step env that cannot be read
 	for _, i := range j.steps {
-		n := nodes[i]
-		root := n.Root()
-		script := ghaField(root, "script")
-		raw, ok := script.Str()
-		if !ok {
-			if script.Kind() != model.KindNull {
-				out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: unjudged(script), Detail: detailAzureScript})
-			}
-			continue
+		raw, ok, reason := azureScript(nodes[i].Root())
+		if reason != "" {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: reason, Detail: detailAzureScript})
 		}
-		env := ghaField(root, "env")
-		stepEnv := map[string]string{}
-		switch {
-		case env.Kind() == model.KindMap:
-			for _, m := range env.Members() {
-				v, known := m.Value.Str()
-				if !known && m.Value.Kind() != model.KindNull {
-					unknownEnv = cmp.Or(unknownEnv, unjudged(m.Value))
-				}
-				stepEnv[m.Key] = r.inText(v, 0)
-			}
-		case env.Kind() != model.KindNull:
-			unknownEnv = cmp.Or(unknownEnv, unjudged(env))
-		}
-		m := r.markers(raw)
-		s.vars, s.fixed, s.compound = map[string]string{}, map[string]bool{}, false
-		s.p = textPlatform{
-			literal: m.literal,
-			blank:   m.blank,
-			named: func(name string) string {
-				if src, ok := stepEnv[name]; ok {
-					return azureSource(syntaxEnv, src)
-				}
-				return azureSource(syntaxEnv, r.envVar(name))
-			},
-			unquoted: true,
-			hit: func(_ *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
-				return j.hit(n, i, sink, src, m.restore(seg))
-			},
-		}
-		start := len(s.hits)
-		s.walkText(n, i, m.text, clis, 0)
-		// A macro or template expression is code wherever it stands in the
-		// script: one script hit for each value that no other sink reported.
-		reported := map[string]bool{}
-		for _, h := range s.hits[start:] {
-			syntax, _ := h.Evidence["syntax"].Str()
-			value, _ := h.Evidence["value"].Str()
-			reported[azureSource(syntax, value)] = true
-		}
-		for _, line := range strings.Split(m.text, "\n") {
-			for _, src := range m.sources(line) {
-				if !reported[src] {
-					reported[src] = true
-					s.hits = append(s.hits, j.hit(n, i, sinkScript, src, m.restore(strings.TrimSpace(line))))
-				}
-			}
+		if ok {
+			j.script(s, r, nodes[i], i, raw, clis)
 		}
 	}
 	if s.unparsed != "" {
@@ -192,13 +160,86 @@ func (j *azureJob) text(nodes []model.Node, clis []agentCLI, out *DetectOutput) 
 	}
 	if s.agent {
 		out.Hits = append(out.Hits, s.hits...)
-		if r.unknown != "" {
-			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: r.unknown, Detail: detailAzureVars})
-		}
-		if unknownEnv != "" {
-			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: unknownEnv, Detail: detailAzureEnv})
+		for _, detail := range slices.Sorted(maps.Keys(r.unknown)) {
+			out.Unassessed = append(out.Unassessed, Unassessed{Path: j.file, Reason: r.unknown[detail], Detail: detail})
 		}
 	}
+}
+
+// script walks the script raw of the step node n (position i).
+func (j *azureJob) script(s *textStep, r *azureResolver, n model.Node, i int, raw string, clis []agentCLI) {
+	// PowerShell reads the environment as $env:NAME, whatever the case of the
+	// name, and does not split a value into words; $NAME is its own variable.
+	ps := azurePowerShell(n)
+	env := r.stepEnv(n, ps)
+	var m azureMarked
+	if ps {
+		m = r.markers(raw, azureStepLocation(n).Path, env)
+	} else {
+		m = r.markers(raw, azureStepLocation(n).Path, nil)
+	}
+	s.vars, s.fixed, s.compound = map[string]string{}, map[string]bool{}, false
+	s.p = textPlatform{
+		literal: m.literal,
+		blank:   m.blank,
+		named: func(name string) string {
+			if ps {
+				return azureSource(syntaxEnv, m.env[name])
+			}
+			return azureSource(syntaxEnv, env(name))
+		},
+		varRef:   azurePatterns().varRef,
+		unquoted: !ps,
+		hit: func(s *textStep, n model.Node, i int, sink, src, seg string) DetectHit {
+			if u := azureSplit(s, sink, src, seg); u != "" {
+				sink, src = sinkUnquoted, u
+			}
+			return j.hit(n, i, sink, src, m.restore(seg))
+		},
+	}
+	start := len(s.hits)
+	s.walkText(n, i, m.text, clis, 0)
+	// A macro or template expression is code wherever it stands in the
+	// script: one script hit for each value that no other sink reported.
+	reported := map[string]bool{}
+	for _, h := range s.hits[start:] {
+		syntax, _ := h.Evidence["syntax"].Str()
+		value, _ := h.Evidence["value"].Str()
+		reported[azureSource(syntax, value)] = true
+	}
+	for _, line := range strings.Split(m.text, "\n") {
+		for _, src := range m.sources(line) {
+			if !reported[src] {
+				reported[src] = true
+				s.hits = append(s.hits, j.hit(n, i, sinkScript, src, m.restore(strings.TrimSpace(line))))
+			}
+		}
+	}
+}
+
+// azurePowerShell reports whether PowerShell runs the script of a step.
+func azurePowerShell(n model.Node) bool {
+	switch ghaText(azureStepKind(n)) {
+	case "pwsh", "powershell":
+		return true
+	case "task":
+		return slices.Contains([]string{"PowerShell", "AzurePowerShell"}, stringAt(n.Root(), "task"))
+	}
+	return false
+}
+
+// azureSplit is the source of an environment variable that the agent call seg
+// expands unquoted, "" when none: the shell splits it into further arguments
+// of the agent, which is more than text of the prompt or of one argument.
+func azureSplit(s *textStep, sink, src, seg string) string {
+	if !s.p.unquoted || (sink != sinkPrompt && sink != sinkArgs) || !strings.HasPrefix(src, syntaxEnv+"\x00") {
+		return ""
+	}
+	q := *s
+	q.p.literal = nil // a macro is reported by its own syntax
+	out := q.unquoted(seg, 0)
+	s.unparsed = q.unparsed
+	return out
 }
 
 // azureSource encodes the syntax and value of a source; "" for none.
@@ -214,71 +255,181 @@ func (j *azureJob) hit(n model.Node, i int, sink, src, seg string) DetectHit {
 	if sink == sinkUnquoted && syntax != syntaxEnv {
 		sink = sinkScript
 	}
-	return DetectHit{Subject: i, Location: lineLocation(n), Evidence: map[string]model.Value{
-		"file": ghaString(n.File), "job": ghaString(stringAt(j.root, "id")), "value": ghaString(value),
+	loc := azureStepLocation(n)
+	return DetectHit{Subject: i, Location: loc, Evidence: map[string]model.Value{
+		"file": ghaString(loc.Path), "job": ghaString(stringAt(j.root, "id")), "value": ghaString(value),
 		"syntax": ghaString(syntax), "sink": ghaString(sink), "line": ghaString(seg),
 	}}
+}
+
+// azureVar is the value of a variables: entry and the file that holds it.
+type azureVar struct {
+	value model.Value
+	file  string
 }
 
 // azureResolver finds the contributor value behind a variable, macro or
 // template expression of one job.
 type azureResolver struct {
-	vars        map[string]string // lower-case name -> value
+	file        string              // the pipeline file
+	vars        map[string]azureVar // lower-case name -> value
+	envs        map[string]string   // environment name -> key of vars
 	webhooks    []string
+	noHooks     string // the reason why webhooks is not known
 	branchBuild bool   // the run name holds the source branch name
-	unknown     string // the reason of the first variable value the model does not hold
+	// unknown is the reason for each detail of a value that the job may use
+	// and the model does not hold.
+	unknown map[string]string
+
+	// found holds the variables that are settled. The others that were visited
+	// are in open, in the order of pending, with the lowest position of
+	// pending that they lead to; low is that position for the current one.
+	found   map[string]string
+	open    map[string]int
+	pending []string
+	low     int
 }
 
 func (j *azureJob) resolver() *azureResolver {
-	r := &azureResolver{vars: map[string]string{}}
-	env := ghaField(ghaField(j.root, "reachable_variables"), "env")
+	r := &azureResolver{
+		file: j.file, vars: map[string]azureVar{}, envs: map[string]string{}, unknown: map[string]string{},
+		found: map[string]string{}, open: map[string]int{},
+	}
+	reachable := ghaField(j.root, "reachable_variables")
+	env := ghaField(reachable, "env")
 	if env.Kind() != model.KindMap {
-		r.unknown = unjudged(env)
+		r.note(detailAzureVars, unjudged(env))
+	}
+	files := map[string]string{}
+	for _, m := range ghaField(reachable, "env_files").Members() {
+		files[m.Key] = ghaText(m.Value)
 	}
 	for _, m := range env.Members() {
-		v, ok := m.Value.Str()
-		if !ok && m.Value.Kind() != model.KindNull {
-			r.unknown = cmp.Or(r.unknown, unjudged(m.Value))
+		if _, ok := m.Value.Str(); !ok && m.Value.Kind() != model.KindNull {
+			r.note(detailAzureVars, unjudged(m.Value))
 		}
-		r.vars[strings.ToLower(m.Key)] = v
+		r.vars[strings.ToLower(m.Key)] = azureVar{value: m.Value, file: cmp.Or(files[m.Key], j.file)}
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.vars)) {
+		if name := azureEnvName(k); r.envs[name] == "" {
+			r.envs[name] = k
+		}
 	}
 	r.branchBuild = strings.Contains(strings.ToLower(stringAt(j.pipe, "name")), "build.sourcebranchname")
-	for _, t := range ghaField(j.pipe, "triggers").Items() {
-		for _, h := range ghaField(t, "webhooks").Items() {
-			if s, ok := h.Str(); ok {
-				r.webhooks = append(r.webhooks, s)
-			}
+	hooks := ghaField(j.pipe, "webhooks")
+	if hooks.IsUnknown() {
+		r.noHooks = unjudged(hooks)
+	}
+	for _, h := range hooks.Items() {
+		if s, ok := h.Str(); ok {
+			r.webhooks = append(r.webhooks, s)
 		}
 	}
 	return r
 }
 
+// note keeps the first reason of a detail.
+func (r *azureResolver) note(detail, reason string) {
+	r.unknown[detail] = cmp.Or(r.unknown[detail], reason)
+}
+
+// text is a value as text; one that the model redacted is noted as detail.
+func (r *azureResolver) text(v model.Value, detail string) string {
+	if _, redacted := v.Secret(); redacted {
+		r.note(detail, reasonUnsupported)
+		return ""
+	}
+	return ghaText(v)
+}
+
+// stepEnv returns the lookup of the contributor value that an environment
+// variable of the step n holds; fold: names are given in upper case.
+func (r *azureResolver) stepEnv(n model.Node, fold bool) func(string) string {
+	env, file := fieldValue(n, "env"), azureStepLocation(n).Path
+	if env.Kind() != model.KindMap && env.Kind() != model.KindNull {
+		r.note(detailAzureEnv, unjudged(env))
+	}
+	values, known := map[string]model.Value{}, map[string]string{}
+	for _, m := range env.Members() {
+		if _, ok := m.Value.Str(); !ok && m.Value.Kind() != model.KindNull {
+			r.note(detailAzureEnv, unjudged(m.Value))
+		}
+		if fold {
+			m.Key = strings.ToUpper(m.Key)
+		}
+		values[m.Key] = m.Value
+	}
+	return func(name string) string {
+		src, ok := known[name]
+		if !ok {
+			if v, set := values[name]; set {
+				src = r.inText(r.text(v, detailAzureEnv), file)
+			} else {
+				src = r.envVar(name)
+			}
+			known[name] = src
+		}
+		return src
+	}
+}
+
 // variable is the contributor value a variable name holds: a predefined
 // one, or a variables: entry whose value references one.
-func (r *azureResolver) variable(name string, depth int) string {
+func (r *azureResolver) variable(name string) string {
 	if i := slices.IndexFunc(azureContributorValues, func(v string) bool { return strings.EqualFold(v, name) }); i >= 0 {
 		return azureContributorValues[i]
 	}
 	if r.branchBuild && strings.EqualFold(name, "Build.BuildNumber") {
 		return "Build.BuildNumber"
 	}
-	if v, ok := r.vars[strings.ToLower(name)]; ok && depth < 8 {
-		return r.inText(v, depth+1)
+	name = strings.ToLower(name)
+	v, ok := r.vars[name]
+	if !ok {
+		return ""
 	}
-	return ""
+	if src, ok := r.found[name]; ok {
+		return src
+	}
+	if pos, ok := r.open[name]; ok {
+		r.low = min(r.low, pos)
+		return ""
+	}
+	if len(r.pending) >= maxAzureAliases {
+		r.note(detailAzureVars, reasonUnsupported)
+		return ""
+	}
+	pos, outer := len(r.pending), r.low
+	r.open[name], r.low, r.pending = pos, pos, append(r.pending, name)
+	text := r.text(v.value, detailAzureVars)
+	src := r.inText(text, v.file)
+	if expr, ok := strings.CutPrefix(strings.TrimSpace(text), "$["); ok && src == "" {
+		src = r.expression(expr, v.file) // a runtime expression $[ ]
+	}
+	if src == "" && r.low < pos {
+		// A cycle through a variable that is still open: not settled.
+		r.open[name], r.low = r.low, min(outer, r.low)
+		return ""
+	}
+	// What is pending from here on leads to a variable that is open, and so to
+	// src when there is one; without one the cycle is closed and holds none.
+	for _, k := range r.pending[pos:] {
+		r.found[k] = src
+		delete(r.open, k)
+	}
+	r.pending, r.low = r.pending[:pos], outer
+	return src
 }
 
 // inText is the first contributor value that a macro or template expression
-// of text references.
-func (r *azureResolver) inText(text string, depth int) string {
-	macro, _ := azurePatterns()
-	for _, m := range macro.FindAllStringSubmatch(text, -1) {
-		if v := r.variable(m[1], depth); v != "" {
+// of text, read from file, references.
+func (r *azureResolver) inText(text, file string) string {
+	for _, m := range azurePatterns().macro.FindAllStringSubmatch(text, -1) {
+		if v := r.variable(m[1]); v != "" {
 			return v
 		}
 	}
 	for _, expr := range azureExpressions(text) {
-		if v := r.expression(expr, depth); v != "" {
+		if v := r.expression(expr, file); v != "" {
 			return v
 		}
 	}
@@ -287,44 +438,47 @@ func (r *azureResolver) inText(text string, depth int) string {
 
 // expression is the contributor value of one template expression: a
 // webhook parameter or a variable that holds one. Runtime parameters are
-// set by whoever queues the run and are not sources.
-func (r *azureResolver) expression(expr string, depth int) string {
-	_, template := azurePatterns()
-	for _, m := range template.FindAllStringSubmatch(expr, -1) {
+// set by whoever queues the run and are not sources; the parameters of a
+// template file are set where it is used, which the model does not hold.
+func (r *azureResolver) expression(expr, file string) string {
+	for _, m := range azurePatterns().template.FindAllStringSubmatch(expr, -1) {
 		name := cmp.Or(m[2], m[3])
 		if m[1] == "parameters" {
 			first, _, _ := strings.Cut(name, ".")
-			if slices.Contains(r.webhooks, first) {
+			switch {
+			case slices.Contains(r.webhooks, first):
 				return "parameters." + first
+			case file != r.file:
+				r.note(detailAzureParam, reasonUnsupported)
+			case r.noHooks != "":
+				r.note(detailAzureHooks, r.noHooks)
 			}
 			continue
 		}
-		if v := r.variable(name, depth); v != "" {
+		if v := r.variable(name); v != "" {
 			return v
 		}
 	}
 	return ""
 }
 
+// azureEnvName is the environment variable that Azure sets from a variable:
+// the name upper-cased with dots as underscores.
+func azureEnvName(name string) string { return strings.ToUpper(strings.ReplaceAll(name, ".", "_")) }
+
 // envVar is the contributor value of an environment variable that Azure
-// sets from a variable: the name upper-cased with dots as underscores.
+// sets from a variable.
 func (r *azureResolver) envVar(name string) string {
-	norm := func(s string) string { return strings.ToUpper(strings.ReplaceAll(s, ".", "_")) }
-	if name != norm(name) {
-		return ""
-	}
 	for _, v := range azureContributorValues {
-		if norm(v) == name {
+		if azureEnvName(v) == name {
 			return v
 		}
 	}
 	if r.branchBuild && name == "BUILD_BUILDNUMBER" {
 		return "Build.BuildNumber"
 	}
-	for _, k := range slices.Sorted(maps.Keys(r.vars)) {
-		if norm(k) == name {
-			return r.variable(k, 0)
-		}
+	if k, ok := r.envs[name]; ok {
+		return r.variable(k)
 	}
 	return ""
 }
@@ -350,15 +504,18 @@ func azureExpressions(text string) []string {
 // the prefix, the position in srcs and a closing underscore.
 type azureMarked struct {
 	text, prefix string
-	srcs         []string // the source of each marker; "" for none
+	srcs         []string          // the source of each marker; "" for none
+	env          map[string]string // the marker of a PowerShell environment reference -> its value
 	restore      func(string) string
 }
 
 // markers replaces each macro that pastes a contributor value, and every
 // template expression, with a marker the shell walker reads as one word;
-// restore puts the original text back for evidence.
-func (r *azureResolver) markers(text string) azureMarked {
-	out := azureMarked{prefix: "SECRUNA_AZ_VALUE_"}
+// restore puts the original text back for evidence. With env, the lookup of
+// a PowerShell step, a reference $env:NAME to a contributor value becomes the
+// shell variable ${marker}. file is the file that holds text.
+func (r *azureResolver) markers(text, file string, env func(string) string) azureMarked {
+	out := azureMarked{prefix: "SECRUNA_AZ_VALUE_", env: map[string]string{}}
 	for strings.Contains(text, out.prefix) {
 		out.prefix += "_"
 	}
@@ -382,16 +539,28 @@ func (r *azureResolver) markers(text string) azureMarked {
 		}
 		raw := rest[start : start+end+2]
 		b.WriteString(rest[:start])
-		b.WriteString(mark(raw, azureSource(syntaxTemplate, r.expression(raw[3:len(raw)-2], 0))))
+		b.WriteString(mark(raw, azureSource(syntaxTemplate, r.expression(raw[3:len(raw)-2], file))))
 		rest = rest[start+end+2:]
 	}
-	macro, _ := azurePatterns()
-	out.text = macro.ReplaceAllStringFunc(b.String(), func(raw string) string {
-		if v := r.variable(raw[2:len(raw)-1], 0); v != "" {
+	out.text = azurePatterns().macro.ReplaceAllStringFunc(b.String(), func(raw string) string {
+		if v := r.variable(raw[2 : len(raw)-1]); v != "" {
 			return mark(raw, azureSource(syntaxMacro, v))
 		}
 		return raw
 	})
+	if env != nil {
+		out.text = azurePatterns().psEnv.ReplaceAllStringFunc(out.text, func(raw string) string {
+			_, name, _ := strings.Cut(strings.TrimSuffix(raw, "}"), ":")
+			v := env(strings.ToUpper(name))
+			if v == "" {
+				return raw
+			}
+			m := fmt.Sprintf("%s%d_", out.prefix, len(out.srcs))
+			pairs = append(pairs, "${"+m+"}", raw)
+			out.srcs, out.env[m] = append(out.srcs, ""), v
+			return "${" + m + "}"
+		})
+	}
 	out.restore = strings.NewReplacer(pairs...).Replace
 	return out
 }

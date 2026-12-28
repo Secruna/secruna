@@ -404,6 +404,7 @@ func TestDriveRelativeLooksLikeAPath(t *testing.T) {
 	for word, want := range map[string]bool{
 		"C:UsersaliceWorkAcmeREADME.md": true, "c:notes.txt": true, "D:9": true, "C:/Users": true,
 		"C:..x": true, "C:.x": true, "C:_netrc": true, "C:-x": true, "C:": true, `C:\Windows\win.ini`: true,
+		`\\server\share\a.txt`: true, `\\server`: false, `\\\\`: false, `a\\b\c`: false,
 		"c:~": false, "ab:c": false, "8080:80": false, "x": false, "https://c:x": false, ":x": false,
 	} {
 		if got := looksLikePath(word); got != want {
@@ -482,6 +483,33 @@ func TestRedirBody(t *testing.T) {
 		}
 		if got := p.Segments[0].Redirs[0].Body; got != want {
 			t.Errorf("Parse(%q): body %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+// TestStdinBody: the body a shell reads is the last one on descriptor 0,
+// directly or duplicated from another descriptor; a body on another
+// descriptor alone is not read as commands.
+func TestStdinBody(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		redirs []Redir
+		want   string
+	}{
+		{"no descriptor", []Redir{{Op: "<<", Body: "a"}}, "a"},
+		{"descriptor 0", []Redir{{Fd: "0", Op: "<<-", Body: "a"}}, "a"},
+		{"a later body on 3", []Redir{{Op: "<<", Body: "a"}, {Fd: "3", Op: "<<", Body: "b"}}, "a"},
+		{"an earlier body on 3", []Redir{{Fd: "3", Op: "<<", Body: "b"}, {Op: "<<<", Body: "a"}}, "a"},
+		{"only a body on 3", []Redir{{Fd: "3", Op: "<<", Body: "b"}}, ""},
+		{"3 duplicated to 0", []Redir{{Fd: "3", Op: "<<", Body: "b"}, {Op: "<&", Target: "3"}}, "b"},
+		{"3 moved to 0", []Redir{{Fd: "3", Op: "<<", Body: "b"}, {Fd: "0", Op: "<&", Target: "3-"}}, "b"},
+		{"the last of two", []Redir{{Op: "<<", Body: "a"}, {Op: "<<<", Body: "b"}}, "b"},
+		{"a body with an expansion keeps the one before", []Redir{{Op: "<<", Body: "a"}, {Op: "<<"}}, "a"},
+		{"a file", []Redir{{Op: "<", Target: "in.sh"}}, ""},
+	} {
+		if got := stdinBody(tt.redirs); got != tt.want {
+			t.Errorf("%s: body %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }

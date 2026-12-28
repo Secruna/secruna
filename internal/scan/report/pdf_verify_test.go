@@ -241,11 +241,11 @@ func corpusPDFDir(t *testing.T) string {
 
 // TestPDFVerifyRedactionCorpus is FR-1.8 for the PDF (scan-engine §13.5 and §6.5 item 6): for every
 // corpus fixture that plants a templated secret, and for the merged multi-repository result, the
-// text of the PDF holds no planted secret and no run of 8 or more of its characters outside the
-// public prefix of its template. The PDF shows the findings, so the text is not vacuous.
+// text of the PDF holds no planted secret and no run of 8 or more of its characters, the
+// fixed text of its template included. The PDF shows the findings, so the text is not vacuous.
 func TestPDFVerifyRedactionCorpus(t *testing.T) {
 	render := pdfCommand(t)
-	cases, spans := pdfCorpus(t), publicSpans(t)
+	cases := pdfCorpus(t)
 	merged, all := mergedCorpus(t, cases)
 	dir, planted := corpusPDFDir(t), 0
 
@@ -263,7 +263,7 @@ func TestPDFVerifyRedactionCorpus(t *testing.T) {
 			}
 		}
 
-		leaks := pdfLeaks(text, c.fx.secrets, spans)
+		leaks := pdfLeaks(text, c.fx.secrets)
 		for _, j := range leaks {
 			t.Errorf("%s: the PDF text holds 8 or more characters of planted secret #%d", c.name, j+1)
 		}
@@ -282,7 +282,7 @@ func TestPDFVerifyRedactionCorpus(t *testing.T) {
 // directly, past the writer that scans data.json. The search must then find every planted secret
 // in the PDF text, so a secret that reaches the PDF is reported.
 func TestPDFVerifyRedactionNegativeControl(t *testing.T) {
-	cases, spans := pdfCorpus(t), publicSpans(t)
+	cases := pdfCorpus(t)
 	controls := 0
 
 	for _, c := range cases {
@@ -299,7 +299,7 @@ func TestPDFVerifyRedactionNegativeControl(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "unredacted.pdf")
 		compileScratch(t, data, out)
 
-		if got := pdfLeaks(pdfText(t, out), c.fx.secrets, spans); len(got) != len(c.fx.secrets) {
+		if got := pdfLeaks(pdfText(t, out), c.fx.secrets); len(got) != len(c.fx.secrets) {
 			t.Errorf("%s: the search finds %d of %d secrets in the PDF of the unredacted result", c.name, len(got), len(c.fx.secrets))
 		}
 
@@ -319,7 +319,7 @@ func TestPDFVerifyRedactionNegativeControl(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if got := pdfLeaks(pdfObjectText(b), c.fx.secrets[:1], spans); len(got) != 1 {
+		if got := pdfLeaks(pdfObjectText(b), c.fx.secrets[:1]); len(got) != 1 {
 			t.Errorf("%s: the search of the PDF objects misses a secret in the document title", c.name)
 		}
 

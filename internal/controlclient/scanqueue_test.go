@@ -372,6 +372,96 @@ func TestScanQueueNotesRotate(t *testing.T) {
 	}
 }
 
+// TestScanQueuePreview: the preview lists exactly what the next drain sends, in its order: not the items beyond the
+// limits nor the ones a drain drops as unreadable. It changes no file, also for an id from the future, and an item
+// that cannot be decompressed fails the preview instead of being left out.
+func TestScanQueuePreview(t *testing.T) {
+	now := queueNow
+	q := ScanQueue{Home: t.TempDir(), Now: func() time.Time { return now }}
+	dir := q.dir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(id string, data []byte, at time.Time) {
+		t.Helper()
+		name := filepath.Join(dir, id+".json.gz")
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(name, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ahead := queueNow.AddDate(1, 0, 0)
+	put(scanIDAt(ahead, 1), queuedUpload(t, scanIDAt(ahead, 1)).Gzip, ahead)
+	put(scanIDAt(queueNow.Add(-8*24*time.Hour), 2), queuedUpload(t, scanIDAt(queueNow.Add(-8*24*time.Hour), 2)).Gzip, queueNow)
+	for i := range 21 {
+		id := scanIDAt(queueNow.Add(time.Duration(i-30)*time.Minute), i)
+		put(id, queuedUpload(t, id).Gzip, queueNow)
+	}
+	put(scanIDAt(queueNow, 50), []byte("not gzip"), queueNow)
+	put(scanIDAt(queueNow, 51), append([]byte{0x1f, 0x8b}, make([]byte, 2<<20)...), queueNow)
+	if err := os.WriteFile(filepath.Join(dir, scanIDAt(queueNow, 52)+".json.gz.tmp"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := func() map[string]string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Dir(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, e := range append(entries, files...) {
+			info, err := e.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[e.Name()] = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+		}
+		return out
+	}
+
+	before := state()
+	out, err := q.Preview(t.Context(), []byte(`{"requests":[{"method":"GET","path":"/v1/device/membership"}]}`+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(before, state()); diff != "" {
+		t.Errorf("the preview changed the queue (-before +after):\n%s", diff)
+	}
+	var want bytes.Buffer
+	want.WriteString(`{"requests":[{"method":"GET","path":"/v1/device/membership"}`)
+	sent, err := q.Drain(t.Context(), func(_ context.Context, s ScanUpload) (ScanReceipt, error) {
+		want.WriteString(`,{"method":"POST","path":"/v1/device/scans","body":{"client_scan_id":"` + s.ClientScanID + `","scan":{}}}`)
+		return ScanReceipt{}, nil
+	})
+	if err != nil || sent == 0 {
+		t.Fatalf("drain = %d, %v", sent, err)
+	}
+	want.WriteString("]}\n")
+	if diff := cmp.Diff(want.String(), string(out)); diff != "" {
+		t.Errorf("preview (-drained +listed):\n%s", diff)
+	}
+
+	for name, data := range map[string][]byte{
+		"corrupt":  {0x1f, 0x8b, 0},
+		"not json": gzipped(t, []byte("text")),
+		"too long": gzipped(t, bytes.Repeat([]byte(" "), 5<<20+1)),
+	} {
+		q.Home = t.TempDir()
+		if _, err := q.Put(t.Context(), ScanUpload{ClientScanID: scanIDAt(now, 1), Gzip: data}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := q.Preview(t.Context(), []byte(`{"requests":[]}`)); err == nil {
+			t.Errorf("%s item: listed as %s", name, out)
+		}
+	}
+}
+
 // TestScanQueueClockSetBack: an item queued while the clock ran ahead has an id from the future. It leaves a full
 // queue as an item of the corrected time does, and it expires 7 days after the queue first sees the corrected clock.
 func TestScanQueueClockSetBack(t *testing.T) {

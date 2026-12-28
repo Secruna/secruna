@@ -62,8 +62,8 @@ func copilotRows() []Row {
 		repo(cp, ".github/copilot/settings.json", json, jsonc, 0, nodesSettings),
 		repo(cp, ".github/copilot/settings.local.json", json, jsonc, 0, nodesSettings),
 		repo(cp, ".github/hooks/*.json", json, jsonc, 0, nodesSettings),
-		// .mcp.json is matched first by the Claude Code row (read once).
-		repo(cp, ".mcp.json", json, jsonc, 0, nodesMCP),
+		// .mcp.json is no row here: the Claude Code row reads it once and
+		// names copilot in AlsoReadBy.
 		repo(cp, ".github/mcp.json", json, jsonc, 0, nodesMCP),
 		repo(cp, ".github/copilot-instructions.md", markdown, fm, 0, nodesInstruct),
 		// No row-specific cap (§2.2.4): cover every depth the repository

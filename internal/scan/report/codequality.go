@@ -5,6 +5,7 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -14,8 +15,14 @@ import (
 	"github.com/secruna/secruna/pkg/secrets"
 )
 
+// ErrNoUnitPath is the error, together with ErrInvalid, for a finding whose
+// file has no path relative to its unit, for example a system settings file.
+var ErrNoUnitPath = errors.New("report: the location of a finding is not relative to its unit")
+
 // RenderCodeQuality implements ADR 0028's Code Quality array. Callers must
 // pass the returned bytes through SafeWriter before writing them.
+// The format holds findings only: an incomplete run and rules that were not
+// assessed do not show in it, so an empty array is not a passed scan.
 func RenderCodeQuality(res schema.Result) ([]byte, error) {
 	_, findings, err := ciInputs(res)
 	if err != nil {
@@ -91,9 +98,12 @@ func ciInputs(res schema.Result) ([]unitJSON, []schema.Finding, error) {
 			p = strings.TrimPrefix(p, "~/")
 		}
 		p = strings.TrimPrefix(p, "./")
-		if !ids[f.Unit] || p == "" || path.IsAbs(p) || strings.HasPrefix(p, "$") || strings.HasPrefix(p, "~") ||
+		if !ids[f.Unit] {
+			return nil, nil, fmt.Errorf("%w: CI finding of an unknown unit", ErrInvalid)
+		}
+		if p == "" || path.IsAbs(p) || strings.HasPrefix(p, "$") || strings.HasPrefix(p, "~") ||
 			(len(p) > 1 && p[1] == ':') || strings.HasPrefix(p, `\`) || slices.Contains(strings.Split(strings.ReplaceAll(p, `\`, "/"), "/"), "..") {
-			return nil, nil, fmt.Errorf("%w: CI finding has no unit-relative location", ErrInvalid)
+			return nil, nil, fmt.Errorf("%w: %w", ErrInvalid, ErrNoUnitPath)
 		}
 		f.Location.Path = p
 	}

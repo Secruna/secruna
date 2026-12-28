@@ -584,10 +584,20 @@ const pathMarker = "zq7marker"
 // TestUploadPathsCarryNoHomeOrUserName (SEC-152): records written in the path form of
 // guard-runtime §8.4 are sent unchanged, and the chain verifies on the server; a record that
 // still carries the home directory or the user name is withheld with reason path_recheck,
-// declared by its hash, and logged as a gap. No body contains the marker.
+// declared by its hash, and logged as a gap. No body contains the marker. The home directory
+// need not contain the user name (a directory-service account, a renamed home folder): then only
+// the home directory check can withhold the record written before the path form.
 func TestUploadPathsCarryNoHomeOrUserName(t *testing.T) {
-	user := "alice-" + pathMarker
-	home := "/home/" + user
+	for _, c := range []struct{ name, home, user string }{
+		{"home named after the user", "/home/alice-" + pathMarker, "alice-" + pathMarker},
+		{"home not named after the user", "/home/u12345-" + pathMarker, "alice"},
+	} {
+		t.Run(c.name, func(t *testing.T) { checkUploadPaths(t, c.home, c.user) })
+	}
+}
+
+func checkUploadPaths(t *testing.T, home, user string) {
+	t.Helper()
 	repo := home + "/src/acme-app"
 	h := newUploadHome(t, "")
 	h.configure = func(cfg *SyncConfig) { cfg.UserHome, cfg.UserName = home, user }
@@ -706,6 +716,24 @@ func TestLabelReplacesHostName(t *testing.T) {
 	}
 }
 
+// TestUploadsNameNoGranter (SEC-152): the granted_by of an exception is the operating-system user
+// name. It stays in the exceptions file of the device: the uploads of a sync carry the exception
+// by its id and have no member for the person.
+func TestUploadsNameNoGranter(t *testing.T) {
+	seen := false
+	for _, typ := range []reflect.Type{reflect.TypeFor[UploadEvent](), reflect.TypeFor[DeviceState]()} {
+		for _, name := range jsonNames(typ) {
+			seen = seen || name == "exception_id"
+			if n := strings.ToLower(name); strings.Contains(n, "granted_by") || strings.Contains(n, "user_name") || strings.Contains(n, "username") {
+				t.Errorf("%s has a member %q for the person", typ, name)
+			}
+		}
+	}
+	if !seen {
+		t.Error("the member exception_id was not visited: the check does not reach the lifecycle members")
+	}
+}
+
 // jsonNames returns the JSON member names of a struct type and of its nested structs.
 func jsonNames(t reflect.Type) []string {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
@@ -753,6 +781,22 @@ func TestPathRecheckScope(t *testing.T) {
 	// A user name given as DOMAIN\user is matched by its last element.
 	if !(identity{home: `C:\Users\git`, user: `ACME\git`}).names([]byte(`{"cwd":"D:\\git\\src"}`)) {
 		t.Error(`DOMAIN\user: the user element in cwd was not found`)
+	}
+	// The home directory counts on its own when it does not contain the user name.
+	apart := identity{home: "/home/u12345", user: "alice"}
+	for _, c := range []struct {
+		record string
+		want   bool
+	}{
+		{`{"cwd":"/home/u12345/src"}`, true},
+		{`{"repo":{"root":"/home/u12345"}}`, true},
+		{`{"paths":["/srv/a","/HOME/U12345/x"]}`, true},
+		{`{"summary":"cat /home/u12345/notes"}`, true},
+		{`{"cwd":"~/src","summary":"cat /home/other/notes"}`, false},
+	} {
+		if got := apart.names([]byte(c.record)); got != c.want {
+			t.Errorf("home without the user name: names(%s) = %v, want %v", c.record, got, c.want)
+		}
 	}
 }
 

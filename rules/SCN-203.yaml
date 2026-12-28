@@ -7,16 +7,20 @@
 # install that fails without an up-to-date lockfile: npm ci, pnpm install --frozen-lockfile, yarn install
 # --immutable or --frozen-lockfile (the lockfile-enforcing frozen_options of classify-table).
 # The set is one regular expression, anchored as &frozen_install and reused by alias, so its two uses cannot drift.
+# Around the frozen form it accepts a closed list of options without a value that keep the lockfile check
+# (--ignore-scripts, --no-audit, --no-fund, --offline, --prefer-offline, --silent; tp-7). Any other option stays
+# medium: it can undo the check (tp-9) or point the install elsewhere. Words are separated by spaces and tabs only,
+# because a line break ends the command: "pnpm install", then "--frozen-lockfile", is a plain install (tp-8).
 # It is not read from the class and tags of pkg/classify: classify-table also counts --offline and --prefer-offline
 # as frozen, which do not enforce a lockfile, and tags yarn install --immutable as a networked install.
 # A plain install, another command, an unknown command value or an unparsed command file blocks the info case.
-# The join is per repository, across both files (tp-4, tp-5). Dangerous commands still take the high case; its
+# The join is per repository, across both files (tp-4, tp-5, tp-10). Dangerous commands still take the high case; its
 # names are exactly the six patterns of scan-rules-catalogue §2.4 (tp-6), and bypass_flag, which §2.4 does not
 # list, is left out. Unparsed-file coverage: tp-3-non-string-entry/unparsed_test.go.
 # Co-located tests: rules/SCN-203.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-203
-version: 1
+version: 2
 title: Repository-defined Cursor setup scripts
 target: cursor
 priority: should
@@ -36,7 +40,7 @@ severity:
     - id: frozen-install-only
       when:
         all_of:
-          - &frozen_install { path: /command_line, matches: '^\s*(npm\s+ci|pnpm\s+(install|i)\s+--frozen-lockfile|yarn(\s+install)?\s+(--immutable|--frozen-lockfile))\s*$' }
+          - &frozen_install { path: /command_line, matches: '^\s*(npm[ \t]+ci|pnpm[ \t]+(install|i)([ \t]+(--ignore-scripts|--no-audit|--no-fund|--offline|--prefer-offline|--silent))*[ \t]+--frozen-lockfile|yarn([ \t]+install)?([ \t]+(--ignore-scripts|--no-audit|--no-fund|--offline|--prefer-offline|--silent))*[ \t]+(--immutable|--frozen-lockfile))([ \t]+(--ignore-scripts|--no-audit|--no-fund|--offline|--prefer-offline|--silent))*\s*$' }
           - unit_lacks:
               subject:
                 kind: command
@@ -58,7 +62,8 @@ description:
     info.
   false_positives: >-
     Ordinary dependency installation. A plain install (pnpm install) stays medium because Secruna does not check
-    for a lockfile; use the frozen form or suppress per command with a reason.
+    for a lockfile; use the frozen form or suppress per command with a reason. A frozen install also stays medium
+    with an option other than --ignore-scripts, --no-audit, --no-fund, --offline, --prefer-offline or --silent.
 remediation: >-
   Keep setup scripts minimal and reviewed. They run with the agent environment's credentials.
 references:
@@ -72,6 +77,10 @@ match:
 report:
   message: "Cursor setup script of this repository runs a command when a worktree or environment is created."
   location: subject
+  # One finding per command, like SCN-201, where the catalogue lists commands_redacted[] for a file. aggregate: file
+  # is not used: the engine scores and fingerprints a group by its first command, so "curl … | sh" after a plain
+  # install would drop from high to medium, a command added later would keep the fingerprint of a baselined finding,
+  # and SCN-701 could link only the first command.
   evidence:
     file: { from: "path:/file", upload: true }
     command_redacted: { from: "path:/command_line", fn: redact, max_length: 512 }
@@ -84,6 +93,10 @@ tests:
   - { case: tp-4-cross-file-frozen-info, kind: true_positive, description: "npm ci in worktrees.json and pnpm install --frozen-lockfile in environment.json: the join spans both files, info each" }
   - { case: tp-5-cross-file-other-command, kind: true_positive, description: "npm ci in worktrees.json stays medium because environment.json runs another command: the join is per repository, not per file" }
   - { case: tp-6-every-dangerous-pattern, kind: true_positive, description: "one setup command for each of the six patterns of scan-rules-catalogue.md §2.4: high each" }
+  - { case: tp-7-frozen-install-options, kind: true_positive, description: "frozen installs with options that keep the lockfile check (--ignore-scripts, --no-audit, --prefer-offline and others): info each" }
+  - { case: tp-8-line-break-before-frozen-option, kind: true_positive, description: "a line break before --frozen-lockfile ends the command, so this is a plain pnpm install: medium" }
+  - { case: tp-9-contradicting-option, kind: true_positive, description: "--no-frozen-lockfile after --frozen-lockfile is not an accepted option: medium" }
+  - { case: tp-10-cross-file-non-string-entry, kind: true_positive, description: "a list entry of worktrees.json that is not a string is reported (medium) and keeps the frozen installs of both files at medium" }
   - { case: tn-1-codex-notify, kind: true_negative, description: "a Codex notify command that pipes curl into sh is SCN-303's, not a Cursor setup script" }
   - { case: tn-2-cursor-hooks, kind: true_negative, description: ".cursor/hooks.json commands are SCN-201's, not setup scripts" }
   - { case: tn-3-package-json-script, kind: true_negative, description: "a package.json script that pipes curl into sh is not a Cursor setup script" }

@@ -4,7 +4,6 @@
 package cli_test
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/controlclient/bundletest"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -105,50 +105,19 @@ func eventChainPattern(t *testing.T) *regexp.Regexp {
 // conformanceKeySet is the key set of the shared bundle vectors, the one a device pins at enrolment.
 func conformanceKeySet(t *testing.T) json.RawMessage {
 	t.Helper()
-	f, err := os.Open("../../testdata/conformance/bundle-verify.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 8<<20)
-	for sc.Scan() {
-		var v struct {
-			ID     string          `json:"id"`
-			KeySet json.RawMessage `json:"keyset"`
-		}
-		if json.Unmarshal(sc.Bytes(), &v) == nil && v.ID == "BV-01" {
-			return v.KeySet
-		}
-	}
-	t.Fatal("BV-01 absent")
-	return nil
+	return bundletest.Vectors(t, "../..")["BV-01"].KeySet
 }
 
 // retainConformanceSettings supplies the signed settings snapshot from an earlier accepted sync.
 // Its expiry does not discard the organisation's last verified settings.
 func retainConformanceSettings(t *testing.T, home string) {
 	t.Helper()
-	raw, err := os.ReadFile("../../testdata/conformance/bundle-verify.jsonl")
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(home, "control", "settings.dsse.json"), conformanceMembership(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for line := range bytes.SplitSeq(raw, []byte("\n")) {
-		var v struct {
-			ID       string          `json:"id"`
-			Envelope json.RawMessage `json:"envelope"`
-		}
-		if json.Unmarshal(line, &v) == nil && v.ID == "BV-04" {
-			if err := os.WriteFile(filepath.Join(home, "control", "settings.dsse.json"), v.Envelope, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := controlclient.ReadOrgSettings(t.Context(), home); err != nil {
-				t.Fatalf("retained settings: %v", err)
-			}
-			return
-		}
+	if _, err := controlclient.ReadOrgSettings(t.Context(), home); err != nil {
+		t.Fatalf("retained settings: %v", err)
 	}
-	t.Fatal("BV-04 absent")
 }
 
 // TestApplyThenFirstSyncControlAccepts (INC-20261213-enrol): the owner's path through the real commands,

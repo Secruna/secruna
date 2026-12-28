@@ -10,13 +10,18 @@ Enrolment, request signing, sync, bundle and membership fetch and verification, 
 | Imported by | `internal/cli` (the hook declares the approvals types it consumes and does not import this package) |
 | Design | Design notes (private): guard-runtime §14, overview §7 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../docs/dependency-rules.md)) |
-| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report; `DryRun`, the requests of the next sync without sending them (`secruna sync --dry-run --show`); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). |
+| Status | Signing transport, wire projections, and `Sync`: membership and bundle, event upload and the device-state report; `DryRun`, the requests of the next sync without sending them (`secruna sync --dry-run --show`); `Probe`, the network part of `guard doctor` check 9 (§13.2); `Approvals`, the approver route of an Ask (§14.6, §4.4 steps 3.2 to 3.7: stored request, create with its Idempotency-Key, hold, consume). One lock per action and rule makes concurrent hooks share a request; a request whose approver group changed is cancelled as superseded; records untouched for 24 hours are removed. |
 
 Implementation: `client.go`, `sig.go`, `state.go`, `wire.go`, `sync.go`, `upload.go`, `approvals.go` and generated `wire.gen.go`.
 Tests: `sig_test.go`, `wire_test.go`, `client_test.go`, `sync_fetch_test.go` (a fake Control serving the shared
-vectors of `testdata/conformance/bundle-verify.jsonl`), `sync_test.go` (event upload and state report against a
-fake Control and a fake clock), `approvals_test.go` (every branch of the approver route against a fake Control with latency and faults, also through the hook's resolver); server-side conformance tests live in the private repository.
-Only `approvals_test.go` imports `internal/guard/hook` (its approver port and resolver) and `pkg/action` (the
+vectors of `testdata/conformance/bundle-verify.jsonl`, read and signed by the test helper `bundletest`),
+`sync_malformed_test.go` (damaged documents), `sync_test.go` (event upload and state report against a
+fake Control and a fake clock), `approvals_test.go` (the approver route against a fake Control
+with latency and faults, also through the hook's resolver: each state of a new and of a stored request, a request
+Control no longer knows, changed content bindings, and the documented refusals; the `approver_pending` record of
+§4.4 step 3.3 is not written yet and has no test), `approvals_process_test.go` (a whole hook process with real
+timers against the hook-io examples); server-side conformance tests live in the private repository.
+Only test files import `internal/guard/hook` (its approver port and resolver) and `pkg/action` (the
 fingerprint of a normalised action); the package itself does not, and the import-graph rules allow both edges.
 
 The upload indexes the records after `uploaded_through_seq` in the daily files (the log is the queue) and reads

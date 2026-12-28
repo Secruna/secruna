@@ -101,7 +101,7 @@ type scopeClassifier struct {
 // differ in one way: the detectors only raise in both, and Classify alone
 // then lowers two calls to read, an az devops invoke that only reads (azReads)
 // and a gh api Actions read without a write marker (ghReads). NetworkCommand
-// keeps the class of the entry for them.
+// keeps the class of the entry for them, unknown and publish.
 //
 // Not applied yet: interpreters beyond unknown and their inline detectors,
 // function calls, decode pipelines and host extraction (§6.3 step 5, §6.4,
@@ -342,14 +342,8 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 	case len(inner) > 0:
 		_, tree, ok = bodyTree(*e)
 	case e.Form == FormShellStdin: // §6.4: a literal here-document or here-string is the body
-		body := ""
-		for _, r := range e.Source.Redirs {
-			if r.Fd == "" || r.Fd == "0" { // a body on another descriptor is not what the shell runs
-				body = cmp.Or(r.Body, body)
-			}
-		}
 		u := unwrapper{}
-		if inner, tree, _ = u.tree(body, e.Depth+1); len(inner) == 0 {
+		if inner, tree, _ = u.tree(stdinBody(e.Source.Redirs), e.Depth+1); len(inner) == 0 {
 			return succ, true // no body, or one that cannot be read: the shell segment is unknown already
 		}
 	default:
@@ -360,6 +354,26 @@ func (c *scopeClassifier) segment(e *Effective, pre []cwdState) ([]cwdState, boo
 		dirs = append(dirs, cwdState{dir: st.dir})
 	}
 	return succ, ok && c.level(tree, inner, joinStates(dirs))
+}
+
+// stdinBody returns the literal here-document or here-string that a shell
+// with the redirections rs reads as its commands: the last one on descriptor
+// 0, the default, or on a descriptor that is duplicated to it (3<<A 0<&3). A
+// later file or a body with an expansion does not drop an earlier body: its
+// commands can only raise the result.
+func stdinBody(rs []Redir) string {
+	descriptor := func(s string) string { return strings.TrimLeft(s, "0") } // "" is descriptor 0
+	bodies := map[string]string{}
+	for _, r := range rs {
+		fd, body := descriptor(r.Fd), r.Body
+		if r.Op == "<&" {
+			body = bodies[descriptor(strings.TrimSuffix(r.Target, "-"))]
+		}
+		if body != "" {
+			bodies[fd] = body
+		}
+	}
+	return bodies[""]
 }
 
 // segState is one segment while it is classified.
@@ -589,7 +603,7 @@ func (s *segState) builtin(m EntryMatch, matched *entryRow, mp parsed) Class {
 		}
 	}
 	if s.ent.Detector == "az_devops_invoke" { // every occurrence is a file that may be written
-		writes = append(writes, azOptionValues(e.Args, "--out-file")...)
+		writes = append(writes, azOption(e.Args, "--out-file")...)
 	}
 	for _, name := range s.ent.TargetOption { // cp -t dir
 		writes = append(writes, everyOptionValue(s.p.rest, name)...)

@@ -767,6 +767,73 @@ func TestPathGlobVisiblePath(t *testing.T) {
 	}
 }
 
+// TestListFindingsPageSize: a page of large records ends before maxPage bytes
+// and next_cursor continues it, so that every record is returned once and in
+// order; a single record above maxPage is a page of its own, never dropped.
+func TestListFindingsPageSize(t *testing.T) {
+	const total, huge = 40, 17
+	cs := connect(t, func(context.Context, string, string, []string) ([]byte, error) {
+		findings := make([]map[string]any, 0, total)
+		for i := range total {
+			lines := 5
+			if i == huge {
+				lines = 50
+			}
+			// Each "<" is escaped: the size that counts is that of the result.
+			findings = append(findings, map[string]any{
+				"id": fmt.Sprintf("f_%012d", i), "rule_id": "SCN-101", "severity": "high", "title": "fixture",
+				"location": map[string]any{"path": "a.json"},
+				"evidence": map[string]any{"lines": slices.Repeat([]string{strings.Repeat("<", 512)}, lines)},
+			})
+		}
+		return json.Marshal(map[string]any{"findings": findings, "summary": map[string]any{"total": total}})
+	})
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %v", name, err, res)
+		}
+		return res.StructuredContent.(map[string]any)
+	}
+	args := map[string]any{"scan_id": call("scan_path", map[string]any{"path": "."})["scan_id"], "limit": 100}
+	var got, want []string
+	for i := range total {
+		want = append(want, fmt.Sprintf("f_%012d", i))
+	}
+	pages, alone := 0, false
+	for pages < total {
+		list := call("list_findings", args)
+		pages++
+		findings := list["findings"].([]any)
+		size := 0
+		for _, f := range findings {
+			data, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size += len(data)
+			got = append(got, f.(map[string]any)["id"].(string))
+		}
+		if size > maxPage {
+			alone = len(findings) == 1 && got[len(got)-1] == want[huge]
+			if !alone {
+				t.Errorf("page %d: %d records of %d bytes, want at most %d bytes", pages, len(findings), size, maxPage)
+			}
+		}
+		if list["next_cursor"] == nil {
+			break
+		}
+		args["cursor"] = list["next_cursor"]
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("records of all pages, -want +got:\n%s", diff)
+	}
+	if pages < 3 || !alone {
+		t.Errorf("%d pages, record above the limit alone: %v: the fixture does not reach the limit", pages, alone)
+	}
+}
+
 // TestExplainRuleConcurrent: the catalogue, loaded on first use, is safe for
 // explain_rule calls that arrive together (run with -race).
 func TestExplainRuleConcurrent(t *testing.T) {

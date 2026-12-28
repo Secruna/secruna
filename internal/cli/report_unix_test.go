@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/secruna/secruna/internal/cli"
 )
 
 // fakeTypst answers --version and fonts like a supported Typst and writes a stand-in PDF on compile.
@@ -21,7 +23,8 @@ esac
 `
 
 // TestReportPDFStartsTypst: the report command starts the typst found on PATH and exits 0 when it
-// wrote the PDF; internal/cli starts it, the report package only fills its working directory.
+// wrote the PDF, 3 when the PDF cannot be written; internal/cli starts it, the report package only
+// fills its working directory.
 func TestReportPDFStartsTypst(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "typst"), []byte(fakeTypst), 0o700); err != nil {
@@ -39,6 +42,12 @@ func TestReportPDFStartsTypst(t *testing.T) {
 
 	if b, err := os.ReadFile(out); err != nil || string(b) != "%PDF-1.7 stand-in" {
 		t.Errorf("PDF %q, %v; want the stand-in that the fake typst wrote", b, err)
+	}
+
+	absent := filepath.Join(filepath.Dir(in), "absent", "r.pdf")
+	want := "secruna report: write the report: the PDF output file cannot be written\n"
+	if _, stderr, code := runCLI(t, "report", "--format", "pdf", in, "-o", absent); code != cli.ExitInternal || stderr != want {
+		t.Errorf("output in an absent directory: exit %d, stderr %q; want 3 and %q", code, stderr, want)
 	}
 }
 

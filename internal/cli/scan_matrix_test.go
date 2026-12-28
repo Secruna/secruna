@@ -87,7 +87,7 @@ func TestScanParserMatrix(t *testing.T) {
 		{"json with comments and trailing commas", ".vscode/mcp.json", "{\n  // c\n  \"servers\": {,}\n}\n", "{\n  // c\n  \"servers\": {},\n}\n", 3, 15},
 		{"toml", ".codex/config.toml", "model = \"m\"\nother = = 1\n", "model = \"m\"\nother = 1\n", 2, 9},
 		{"yaml workflow", ".github/workflows/ci.yml", "on: push\njobs:\n  a: [\n", "on: push\njobs: {}\n", 3, 0},
-		{"markdown front matter", ".claude/skills/x/SKILL.md", "---\nname: x\ndescription: [\n---\nbody\n", "---\nname: x\ndescription: d\n---\nbody\n", 3, 0},
+		{"markdown front matter", ".claude/skills/x/SKILL.md", "---\nname: x\ndescription: [\n---\nbody\n", "---\nname: x\ndescription: d\n---\nbody\n", 4, 0}, // the file line where the YAML parser stopped
 	} {
 		t.Run(tc.format, func(t *testing.T) {
 			t.Parallel()

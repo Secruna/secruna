@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
@@ -36,9 +37,10 @@ import (
 )
 
 type pipelineInputs struct {
-	failed      func(FailureKind) // benchmark diagnostics only; never changes the answer
-	lockTimeout func()            // benchmark diagnostics only: an append did not get events/.lock in budget
-	failures    *failures         // nil: a fresh one
+	failed      func(FailureKind)    // benchmark diagnostics only; never changes the answer
+	lockTimeout func()               // benchmark diagnostics only: an append did not get events/.lock in budget
+	lockBudget  func() time.Duration // the longest wait for events/.lock or the lock of the compiled policies; nil: the default
+	failures    *failures            // nil: a fresh one
 	env         func(string) string
 	version     string
 	now         func() time.Time
@@ -46,6 +48,7 @@ type pipelineInputs struct {
 	timings     *stepTimes
 	opened      func(holdSource) // set by the benchlock seam (benchlock.go)
 	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
+	inputRead   func()           // called once the payload is read; nil: nothing
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
 	resolving   func(schema.Decision, Request) // tests only: sees each decision and its request before it is resolved; nil in a release
@@ -64,14 +67,23 @@ func recordedSource(s ModeSource) string {
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
+	// The memory limit is soft: with a second processor the call allocates on while a collection waits for its turn on a
+	// busy machine, which took a call with a 2 MiB payload past the budget.
+	runtime.GOMAXPROCS(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	deadline := time.AfterFunc(LocalDeadline, cancel)
 	defer deadline.Stop()
+	var until atomic.Pointer[time.Time]
+	setUntil := func(d time.Duration) { t := time.Now().Add(d); until.Store(&t) }
+	setUntil(LocalDeadline)
 	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: eventlog.NewEventID}
 	in.approvals = approvals
+	in.inputRead = func() { debug.SetMemoryLimit(residentLimit) } // until then the limit of MainWith holds (§2.1 rule 4)
+	in.lockBudget = func() time.Duration { return lockBudget(time.Until(*until.Load())) }
 	in.extend = func(d time.Duration) { // the approver deadline moves the context and the watchdog together
 		deadline.Reset(d)
+		setUntil(d)
 		if watchdog != nil {
 			watchdog(d)
 		}
@@ -81,6 +93,34 @@ func pipeline(inv Invocation, env func(string) string, version string, timings *
 		return withBenchlock(true, os.Stderr, in, run)
 	}
 	return run(in)
+}
+
+// residentLimit is the soft memory limit of the pipeline once its input is read, below the one MainWith starts
+// with. The limit does not count the pages of the binary, about 19 MiB on linux/amd64, and both together have to
+// stay below the 40 MiB of resident memory of guard-runtime §2.4 on a call that compiles the policy or carries a
+// large payload.
+const residentLimit = 20 << 20
+
+// lockMargin is what a hook keeps of its deadline to write the record and answer after the wait
+// for the log's lock.
+const lockMargin = 200 * time.Millisecond
+
+// lockBudget returns the longest wait for the lock of the log or of the compiled policies with left
+// until the hook's deadline. A record dropped while time is left is lost for nothing; a wait up to
+// the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
+func lockBudget(left time.Duration) time.Duration {
+	if left <= lockMargin {
+		return fslock.DefaultBudget
+	}
+	return left - lockMargin
+}
+
+// logLock is how a record that a later event of the call reads waits for the log's lock: as long as an append does.
+func (in pipelineInputs) logLock() fslock.Options {
+	if in.lockBudget == nil {
+		return fslock.Options{}
+	}
+	return fslock.Options{Budget: in.lockBudget()}
 }
 
 func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
@@ -144,6 +184,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}()
 	known.prepare(ctx)
 	raw, err := io.ReadAll(io.LimitReader(input, (8<<20)+1))
+	if in.inputRead != nil {
+		in.inputRead()
+	}
 	steps.mark(2)
 	if len(raw) > 8<<20 {
 		return failure(FailureInputTooLarge)
@@ -184,7 +227,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return answer{}
 	}
 	stamp := now()
-	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, TearPause: in.tearPause})
+	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, LockBudget: in.lockBudget, TearPause: in.tearPause})
 	if err != nil {
 		if p.handling != handleEvaluate {
 			countLogFailure(ctx, inv.Home, stamp)
@@ -354,7 +397,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if st != nil {
 			return answer{}
 		}
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, in.logLock()) // absent on failure
 		steps.mark(10)
 		return answer{after: background, gate: gate}
 	}
@@ -395,12 +438,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return hostFailure()
 	}
-	// The built-in layer carries the protected set as its scope guard, which the cache embeds in
-	// every policy it compiles and stores.
-	builtin, err := selfprotect.Embedded(host)
-	if err != nil {
-		return hostFailure()
-	}
 	// The built-in layer depends on the Guard home and applied.json, which are no inputs of the
 	// cache key (guard-runtime §2.3). The protected set holds the same paths, resolved, and the
 	// cache compiles again when an entry embeds another set, so a manifest that names other
@@ -410,7 +447,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	// use the same.
 	known.prepare(ctx)
 	cache := runtimecache.Cache{
-		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades,
+		Home: inv.Home, Version: in.version, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades, Decoded: &known.decoded,
+		// The built-in layer carries the protected set as its scope guard, which the cache embeds in every policy
+		// it compiles and stores. It is parsed only to compile: a warm hit needs the set alone.
+		Guard: guardSet, LoadBuiltin: func() (*policy.Document, error) {
+			doc, err := selfprotect.Embedded(host)
+			if err != nil {
+				hostFailure() // Lookup returns the error; the failure rule must forget the home as above
+			}
+			return doc, err
+		},
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
 			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
 			if err != nil {
@@ -423,7 +469,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	// back to the last good policy there (guard-runtime §2.3 steps 3 and 5).
 	// The repository layer takes part only while its content hash is trusted (§12.1, PR-31).
 	trust := state.TrustStore{Home: inv.Home, Now: now, Log: func(ctx context.Context, _, root, sum string) error {
-		rec, err := event.NewUntrusted(envelope(), state.DisplayRoot(env.Home, root), sum)
+		rec, err := event.NewUntrusted(envelope(), event.PathForm(env.Home, "", root), sum)
 		if err != nil {
 			return err
 		}
@@ -431,6 +477,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}}
 	cache.Trusted = func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
 		return trust.Trusted(ctx, r.Root, sum)
+	}
+	if in.lockBudget != nil {
+		cache.LockOptions.Budget = in.lockBudget() // the wait for another hook that compiles the same policy
 	}
 	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(a.Repo.Root, a.CWD), Remote: a.Repo.Remote})
 	if err != nil {
@@ -534,7 +583,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		d.Enforced = res.Enforced
 		env := envelope()
 		env.ID = cmp.Or(decisionID, env.ID)
-		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
+		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
 			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
 		}
@@ -553,8 +602,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return rec, nil
 	}
 	// decided is the record of the decision that a later delivery and the post-execution event read.
+	// It is dated now, not stamp: after a hold, the event's own stamp is too old to be replayed.
 	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
-		return dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
+		return dedupRecord{CreatedAt: now(), Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
 	}
 	if p.cursor != nil {
 		after := background
@@ -564,7 +614,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			if err == nil && inv.Event == cursor.EventPreToolUse && p.toolUseID != "" {
 				after = func() {
 					_ = gate.write(func(ctx context.Context) error {
-						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), fslock.Options{})
+						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), in.logLock())
 					})
 					background()
 				}
@@ -572,7 +622,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			return rec, err
 		}
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
+			evaluate: evaluate, resolve: resolve, log: logCursor, now: now, unreadable: unreadable, known: known, after: func() { after() },
 		})
 		steps.mark(10)
 		out.gate = gate
@@ -585,7 +635,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), in.logLock()) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)
@@ -652,7 +702,7 @@ func recordError(ctx context.Context, home string, in pipelineInputs, code strin
 	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: code})
 	if err == nil {
 		var log *eventlog.Log
-		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID}); err == nil {
+		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID, LockBudget: in.lockBudget}); err == nil {
 			err = log.Append(ctx, rec)
 		}
 	}

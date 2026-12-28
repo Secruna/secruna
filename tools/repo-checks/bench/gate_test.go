@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -444,6 +445,41 @@ func TestMeasure(t *testing.T) {
 	}
 	if _, err := measureRuns(t.Context(), []string{"/usr/bin/true"}, nil, 1, check); err == nil {
 		t.Error("a scan without a report was measured")
+	}
+}
+
+// TestMeasureUnusableRun: a run that is cut off, prints too much or fails after
+// good runs is an error that names it, whatever the check says; the child sees
+// only the environment it is given.
+func TestMeasureUnusableRun(t *testing.T) {
+	t.Parallel()
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		argv []string
+		want string
+	}{
+		{"cancelled", cancelled, []string{"/usr/bin/true"}, "run 1 did not exit 0"},
+		{"no such binary", t.Context(), []string{t.TempDir() + "/absent"}, "run 1 did not exit 0"},
+		{"report too large", t.Context(), []string{"/bin/sh", "-c", fmt.Sprintf("head -c %d /dev/zero", maxReportBytes+1)}, "run 1: the report is larger than 64 MiB"},
+		{"third run fails", t.Context(), []string{"/bin/sh", "-c", `echo x >>"$0"; test "$(wc -l <"$0")" -lt 3`, t.TempDir() + "/count"}, "run 3 did not exit 0"},
+	} {
+		got, err := measureRuns(tc.ctx, tc.argv, []string{"PATH=/usr/bin:/bin"}, 5, func([]byte) error { return nil })
+		if err == nil || err.Error() != tc.want || got != nil {
+			t.Errorf("%s: runs %v, error %v; want the error %q", tc.name, got, err, tc.want)
+		}
+	}
+
+	var env string
+	_, err := measureRuns(t.Context(), []string{"/usr/bin/env"}, []string{"HOME=/fixture"}, 1, func(b []byte) error {
+		env = string(b)
+		return nil
+	})
+	if err != nil || env != "HOME=/fixture\n" {
+		t.Errorf("the child's environment is %q, %v; want HOME only", env, err)
 	}
 }
 

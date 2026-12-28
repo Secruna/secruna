@@ -71,6 +71,7 @@ type approvalControl struct {
 	creates  int
 	consumes int
 	idems    []string // the Idempotency-Key of every create call
+	cancels  []string // "<id> <reason>" of every cancel call
 	forget   int      // the next forget waits on a pending request answer 404: Control lost the request
 }
 
@@ -86,6 +87,8 @@ func apStart() time.Time { return time.Date(2026, 11, 22, 14, 31, 0, 0, time.UTC
 func newApprovalControl(t *testing.T) (*approvalControl, Approvals) {
 	t.Helper()
 	cfg := config(t)
+	cfg.Home = newSyncHome(t, syncVectors(t)["BV-01"].KeySet, nil, nil, "").home // enrolled, no membership held yet
+	cfg.DeviceID = vectorDevice
 	f := &approvalControl{t: t, home: cfg.Home, now: apStart(), faults: map[string]*apFault{}, reqs: map[string]*apRequest{}, byIdem: map[string]string{}}
 	cfg.Now, cfg.Transport = f.Now, f
 	c, err := New(t.Context(), cfg)
@@ -125,6 +128,13 @@ func (f *approvalControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		return f.wait(r)
 	case r.Method == "POST" && strings.HasSuffix(path, "/consume"):
 		return f.consume(r, body)
+	case r.Method == "POST" && strings.HasSuffix(path, "/cancel"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/device/approvals/"), "/cancel")
+		f.cancels = append(f.cancels, fmt.Sprint(id, " ", body["reason"]))
+		if q := f.reqs[id]; q != nil {
+			q.state = "cancelled"
+		}
+		return apReply(200, map[string]any{"id": id, "state": "cancelled"}), nil
 	}
 	return apReply(404, map[string]any{"code": "resource.not_found"}), nil
 }
@@ -386,8 +396,9 @@ func TestApprovalPortMatchesTheHook(t *testing.T) {
 	}
 }
 
-// TestApprovalBranches covers every branch of guard-runtime §4.4 step 3 against the fake Control
-// with injected latency and faults: the outcome, the message material, and what is left on disk.
+// TestApprovalBranches runs one new request per case of guard-runtime §4.4 steps 3.3 to 3.7 against
+// the fake Control with injected latency and faults: the outcome, the message material, and what is
+// left on disk.
 func TestApprovalBranches(t *testing.T) {
 	expires := apStart().Add(30 * time.Minute)
 	cases := []struct {
@@ -402,6 +413,7 @@ func TestApprovalBranches(t *testing.T) {
 		{name: "hold then release", plan: []apPlan{{after: 40 * time.Second, decision: "approved"}}, latency: 300 * time.Millisecond, want: ApprovalAnswer{State: ApprovalAllowed, RequestID: "r_9QX4K1"}},
 		{name: "deny with comment", plan: []apPlan{{after: 10 * time.Second, decision: "denied", comment: "Not before the release review."}}, want: ApprovalAnswer{State: ApprovalDenied, RequestID: "r_9QX4K1", Comment: "Not before the release review."}},
 		{name: "expire", plan: []apPlan{{after: 20 * time.Second, decision: "expired"}}, want: ApprovalAnswer{State: ApprovalExpired, RequestID: "r_9QX4K1"}},
+		{name: "cancelled during the hold", plan: []apPlan{{after: 20 * time.Second, decision: "cancelled"}}, want: ApprovalAnswer{State: ApprovalLapsed, RequestID: "r_9QX4K1"}},
 		{name: "lapse on consume", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 409, code: "approval.lapsed"}}, want: ApprovalAnswer{State: ApprovalLapsed, RequestID: "r_9QX4K1"}},
 		{name: "consumed by a concurrent call", plan: []apPlan{{after: time.Second, decision: "approved"}}, faults: map[string]*apFault{"consume": {status: 409, code: "approval.consumed"}}, want: ApprovalAnswer{State: ApprovalLapsed, RequestID: "r_9QX4K1"}},
 		{name: "hold elapsed", latency: 2 * time.Second, want: ApprovalAnswer{State: ApprovalWaiting, RequestID: "r_9QX4K1", ExpiresAt: expires.Add(2 * time.Second)}, records: 1},
@@ -476,6 +488,26 @@ func TestApprovalRetryWithinValidity(t *testing.T) {
 	}
 	if f.creates != 2 {
 		t.Errorf("creates after the consumed grant: %d, want 2 (the second retry asks again)", f.creates)
+	}
+}
+
+// TestApprovalEndedStoredRequestIsReplaced: a stored request that ended before the retry releases
+// nothing and is not consumed; its record is replaced by that of a new request (step 3.2).
+func TestApprovalEndedStoredRequestIsReplaced(t *testing.T) {
+	for _, state := range []string{"denied", "expired", "cancelled", "lapsed", "consumed"} {
+		t.Run(state, func(t *testing.T) {
+			f, a := newApprovalControl(t)
+			f.plan = []apPlan{{after: 2 * time.Minute, decision: state}}
+			apWaiting(t, a, apQuery("/work/app", apRule, f.Now()))
+			f.advance(5 * time.Minute)
+			q := apQuery("/work/app", apRule, f.Now())
+			if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting || got.RequestID != "r_9QX4K2" {
+				t.Fatalf("retry: %+v, want waiting for the new request r_9QX4K2", got)
+			}
+			if rec := a.load(t.Context(), q); rec == nil || rec.ID != f.order[1] || f.creates != 2 || f.consumes != 0 {
+				t.Errorf("record %+v, creates %d, consumes %d; want the second request, 2 and 0", rec, f.creates, f.consumes)
+			}
+		})
 	}
 }
 
@@ -556,6 +588,162 @@ func TestApprovalLateApprovalIsKeptForTheRetry(t *testing.T) {
 	}
 	if f.consumes != 1 {
 		t.Errorf("consumes %d, want 1", f.consumes)
+	}
+}
+
+// apWaiting leaves one stored request for q, still pending.
+func apWaiting(t *testing.T, a Approvals, q ApprovalQuery) {
+	t.Helper()
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting {
+		t.Fatalf("first call: %+v, want waiting", got)
+	}
+}
+
+func apPath(a Approvals, q ApprovalQuery) string {
+	return filepath.Join(a.Home, "state", "approvals", q.Key+".json")
+}
+
+// TestApprovalConcurrentHooksShareOneRequest: a second hook for the same action and rule arrives
+// while the first is creating the request. It waits for the stored record and holds on the same
+// request instead of creating another one.
+func TestApprovalConcurrentHooksShareOneRequest(t *testing.T) {
+	f, a := newApprovalControl(t)
+	q := apQuery("/work/app", apRule, apStart())
+	creating, contended, firstDone, secondDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first, second := a, a
+	first.NewUUID = func() string {
+		close(creating)
+		select { // the record is not written yet
+		case <-contended:
+		case <-secondDone:
+		}
+		return "00000000-0000-4000-8000-000000000001"
+	}
+	second.NewUUID = func() string { return "00000000-0000-4000-8000-000000000002" }
+	var once sync.Once
+	second.Sleep = func(context.Context, time.Duration) {
+		once.Do(func() { close(contended) })
+		<-firstDone
+	}
+	var one, two ApprovalAnswer
+	go func() { defer close(firstDone); one = first.Resolve(t.Context(), q) }()
+	<-creating
+	go func() { defer close(secondDone); two = second.Resolve(t.Context(), q) }()
+	<-firstDone
+	<-secondDone
+	if one.State != ApprovalWaiting || two.State != ApprovalWaiting || one.RequestID != two.RequestID {
+		t.Errorf("answers %+v and %+v, want waiting for one request", one, two)
+	}
+	if f.creates != 1 {
+		t.Errorf("creates %d, want 1", f.creates)
+	}
+}
+
+// TestApprovalLockHeldRefuses: when another process keeps the lock, nothing is requested, and the
+// answer is a refusal, not unreachable: ask_self must not hand the decision to the requester.
+func TestApprovalLockHeldRefuses(t *testing.T) {
+	f, a := newApprovalControl(t)
+	q := apQuery("/work/app", apRule, apStart())
+	lock, err := a.lock(t.Context(), q, q.Key, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalRefused || f.creates != 0 {
+		t.Errorf("answer %+v, creates %d; want refused and 0", got, f.creates)
+	}
+}
+
+// TestApprovalKeepsTheRecordOfAnotherCall: a call that ends its own request leaves the record that
+// another call has stored for the same action in the meantime.
+func TestApprovalKeepsTheRecordOfAnotherCall(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: time.Second, decision: "approved"}}
+	q := apQuery("/work/app", apRule, apStart())
+	bind, calls := q.Bind, 0
+	q.Bind = func() (string, string, schema.Bindings, []string, error) {
+		if calls++; calls == 2 { // before the consumption
+			rec := a.load(t.Context(), q)
+			rec.IdempotencyKey = "00000000-0000-4000-8000-000000000777"
+			if err := a.save(t.Context(), q.Key, rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return bind()
+	}
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalAllowed {
+		t.Fatalf("answer %+v, want allowed", got)
+	}
+	if n := apRecords(t, a.Home); n != 1 {
+		t.Errorf("records left: %d, want the one of the other call", n)
+	}
+}
+
+// TestApprovalOtherGroupIsANewRequest: the policy now routes the same rule to another group. An
+// approval of the former group releases nothing: its request is cancelled as superseded and the
+// new group is asked (§14.6).
+func TestApprovalOtherGroupIsANewRequest(t *testing.T) {
+	f, a := newApprovalControl(t)
+	f.plan = []apPlan{{after: 2 * time.Minute, decision: "approved"}}
+	q := apQuery("/work/app", apRule, apStart())
+	apWaiting(t, a, q)
+	if raw, err := os.ReadFile(apPath(a, q)); err != nil || !bytes.Contains(raw, []byte(`"request_id":"`+f.order[0]+`"`)) {
+		t.Errorf("record %s (%v): secruna logout finds the request to cancel in request_id", raw, err)
+	}
+	f.advance(5 * time.Minute) // approved by payments-leads
+	q.Group, q.Started = "security-leads", f.Now()
+	if got := a.Resolve(t.Context(), q); got.State != ApprovalWaiting || got.RequestID != "r_9QX4K2" {
+		t.Fatalf("other group: %+v, want waiting for a new request", got)
+	}
+	if want := []string{f.order[0] + " superseded"}; !slices.Equal(f.cancels, want) || f.consumes != 0 {
+		t.Errorf("cancels %q, consumes %d; want %q and 0", f.cancels, f.consumes, want)
+	}
+	if got := f.reqs[f.order[1]].created["route_group"]; got != "security-leads" {
+		t.Errorf("new request for %v", got)
+	}
+}
+
+// TestApprovalPrunesOldRecords: a new request removes the records and temporary files of calls
+// that were never retried, older than any request and its grant, and nothing else.
+func TestApprovalPrunesOldRecords(t *testing.T) {
+	f, a := newApprovalControl(t)
+	q := apQuery("/work/app", apRule, apStart())
+	dir := filepath.Dir(apPath(a, q))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record, day := strings.Repeat("a", 31), 24*time.Hour
+	ages := map[string]time.Duration{record + "0.json": day + 1, record + "1.json.0f.tmp": day + 1, record + "2.json": day - time.Hour, ".aa.lock": 2 * day, "notes.txt": 2 * day}
+	for name, age := range ages {
+		path, at := filepath.Join(dir, name), f.Now().Add(-age)
+		if err := errors.Join(os.WriteFile(path, []byte("{}"), 0o600), os.Chtimes(path, at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apWaiting(t, a, q)
+	for name, age := range ages {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if gone := err != nil; gone != (age == day+1) {
+			t.Errorf("%s, %v old: removed %v", name, age, gone)
+		}
+	}
+}
+
+// TestApprovalPauseIsJittered: the pause after a failed wait is spread over U(0.5, 1.0) s, so that
+// the devices of a team do not return together when Control recovers.
+func TestApprovalPauseIsJittered(t *testing.T) {
+	for jitter, want := range map[float64]time.Duration{0: 500 * time.Millisecond, 0.5: 750 * time.Millisecond} {
+		f, a := newApprovalControl(t)
+		f.faults["wait"] = &apFault{err: true}
+		var pauses []time.Duration
+		a.Jitter = func() float64 { return jitter }
+		a.Sleep = func(_ context.Context, d time.Duration) { pauses = append(pauses, d); f.advance(d) }
+		if got := a.Resolve(t.Context(), apQuery("/work/app", apRule, apStart())); got.State != ApprovalUnreachable {
+			t.Fatalf("answer %+v, want unreachable", got)
+		}
+		if len(pauses) == 0 || pauses[0] != want {
+			t.Errorf("jitter %v: pauses %v, want the first to be %v", jitter, pauses, want)
+		}
 	}
 }
 
@@ -654,7 +842,7 @@ func TestApprovalFingerprintBinding(t *testing.T) {
 		f.reqs[q.id] = q
 		f.mu.Unlock()
 		otherF2, otherDigest, otherBindings, _, _ := other.Bind()
-		rec := fmt.Sprintf(`{"idempotency_key":"00000000-0000-4000-8000-999999999999","id":%q,"display_id":"r_OTHER","fingerprint":%q,"rule_id":%q,"expires_at":"2026-11-22T16:00:00Z","fingerprint_v2":%q,"bindings_sha256":%q,"bindings":{"env.sha256":%q}}`, q.id, other.Fingerprint, other.RuleID, otherF2, otherDigest, otherBindings.EnvSHA256)
+		rec := fmt.Sprintf(`{"idempotency_key":"00000000-0000-4000-8000-999999999999","group":"payments-leads","request_id":%q,"display_id":"r_OTHER","fingerprint":%q,"rule_id":%q,"expires_at":"2026-11-22T16:00:00Z","fingerprint_v2":%q,"bindings_sha256":%q,"bindings":{"env.sha256":%q}}`, q.id, other.Fingerprint, other.RuleID, otherF2, otherDigest, otherBindings.EnvSHA256)
 		if err := os.WriteFile(filepath.Join(a.Home, "state", "approvals", other.Key+".json"), []byte(rec), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1014,6 +1202,10 @@ func TestApprovalContentBindings(t *testing.T) {
 			}
 			if got.State != ApprovalWaiting || got.RequestID != "r_9QX4K2" {
 				t.Fatalf("changed %s: %+v, want waiting for the new request r_9QX4K2", tc.member, got)
+			}
+			mismatch := &schema.Approval{RequestID: f.order[0], State: "approved", ChangedBindings: []string{strings.Replace(tc.member, "file.sha256", "file", 1)}, FingerprintVersion: 2}
+			if diff := cmp.Diff(mismatch, got.Mismatch); diff != "" {
+				t.Errorf("changed %s: mismatch (-want +got):\n%s", tc.member, diff)
 			}
 			if first.state != "approved" || f.consumes != 0 {
 				t.Errorf("changed %s: the approved request is %s after %d consume calls; want approved and 0", tc.member, first.state, f.consumes)

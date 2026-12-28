@@ -25,8 +25,10 @@ import (
 // its own copy of the params, changed paths and node indexes. It rejects a
 // panic, and mutation of any of these copies even with stable output. It
 // returns an error when the runs do not agree on failing, when the outputs
-// are not byte-identical, or when the hits are not in rules.CompareHits order
-// or the unassessed records not in (path, reason, detail) order. The error names the run, not the output.
+// are not byte-identical, when the hits are not in rules.CompareHits order or
+// the unassessed records not in (path, reason, detail) order, or when a
+// hit has more than rules.MaxRelated related locations or has them out of
+// rules.CompareLocations order. The error names the run, not the output.
 func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 	if in.Nodes == nil {
 		in.Nodes = model.NewIndex()
@@ -71,6 +73,14 @@ func Check(ctx context.Context, d rules.Detector, in rules.DetectInput) error {
 		if err == nil {
 			if !slices.IsSortedFunc(out.Hits, rules.CompareHits) {
 				return fmt.Errorf("dettest: run %d: hits are not sorted by (path, line, pointer, evidence)", i+1)
+			}
+			for _, h := range out.Hits {
+				if len(h.Related) > rules.MaxRelated {
+					return fmt.Errorf("dettest: run %d: a hit has more than %d related locations", i+1, rules.MaxRelated)
+				}
+				if !slices.IsSortedFunc(h.Related, rules.CompareLocations) {
+					return fmt.Errorf("dettest: run %d: related locations are not in source order (path, line, pointer)", i+1)
+				}
 			}
 			if !slices.IsSortedFunc(out.Unassessed, compareUnassessed) {
 				return fmt.Errorf("dettest: run %d: unassessed are not sorted by (path, reason, detail)", i+1)
@@ -120,27 +130,40 @@ func Run(t testing.TB, d rules.Detector, in rules.DetectInput) rules.DetectOutpu
 }
 
 // reshuffled returns a new index of the nodes of ix, shuffled and each kind
-// re-sorted by its index: the nodes are reversed (a fixed permutation, so the
-// harness has no randomness), and then the slots of each kind are filled
-// with that kind's nodes in model order. ByKind is unchanged; the
-// interleaving of kinds in Nodes is not. orig[i] is the original position of
-// the node at position i.
+// re-sorted by its index: the order of the kinds is permuted (see
+// shuffledKinds), and then the slots of each kind are filled with that kind's
+// nodes in model order. ByKind is unchanged; the interleaving of kinds in
+// Nodes is not, if there is more than one kind. orig[i] is the original
+// position of the node at position i.
 func reshuffled(ix *model.Index) (shuffled *model.Index, orig []int) {
 	nodes := ix.Nodes()
+	kinds := make([]string, len(nodes))
 	byKind := map[string][]int{}
 	for i, n := range nodes {
+		kinds[i] = n.Kind
 		byKind[n.Kind] = append(byKind[n.Kind], i)
 	}
 	shuffled = model.NewIndex()
 	next := map[string]int{}
-	for i := len(nodes) - 1; i >= 0; i-- {
-		kind := nodes[i].Kind
+	for _, kind := range shuffledKinds(kinds) {
 		j := byKind[kind][next[kind]]
 		next[kind]++
 		shuffled.Add(nodes[j])
 		orig = append(orig, j)
 	}
 	return shuffled, orig
+}
+
+// shuffledKinds returns kinds reversed or, where that is the same order,
+// rotated by one, which changes every order of more than one kind. The
+// permutation is fixed, so the harness has no randomness.
+func shuffledKinds(kinds []string) []string {
+	out := slices.Clone(kinds)
+	slices.Reverse(out)
+	if len(kinds) > 0 && slices.Equal(out, kinds) {
+		return append(out[1:], kinds[0])
+	}
+	return out
 }
 
 // mapSubjects maps the subjects of hits from a reshuffled run back to the

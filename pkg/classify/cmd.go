@@ -29,11 +29,7 @@ func cmdBody(program string, args []string) (body string, ok bool) {
 		if !strings.HasPrefix(a, "/") {
 			continue
 		}
-		low := strings.ToLower(a)
-		at := strings.Index(low, "/c")
-		if k := strings.Index(low, "/k"); at < 0 || k >= 0 && k < at {
-			at = k
-		}
+		at := cmdOption(a)
 		if at < 0 {
 			continue
 		}
@@ -44,6 +40,18 @@ func cmdBody(program string, args []string) (body string, ok bool) {
 		return strings.Join(words, " "), true
 	}
 	return "", false
+}
+
+// cmdOption returns the index of the first /c or /k in a, in any case, or -1.
+// It compares bytes: strings.ToLower can change the length of a text that is
+// not ASCII, and an index into its result is then not one into a.
+func cmdOption(a string) int {
+	for i := 0; i+1 < len(a); i++ {
+		if a[i] == '/' && strings.IndexByte("cCkK", a[i+1]) >= 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // cmdRun classifies a cmd body at depth. cmd removes the first and the last

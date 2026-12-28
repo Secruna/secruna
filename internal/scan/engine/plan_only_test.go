@@ -8,20 +8,71 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 )
 
-// TestConditionNestingKnown: hasJoin walks all_of, any_of and none_of and
+// TestScorePlanOnlyPredicates: a selector rule whose where, at any depth, uses
+// a transform, every or a scan fact is skipped by rules.EvaluateContext, so
+// scoreRule runs it on its plan and reports the finding. A source that was not
+// provided (config) stays not assessed on the plan, never no match.
+func TestScorePlanOnlyPredicates(t *testing.T) {
+	name, root, every := "/name", "", true
+	for _, tc := range []struct {
+		name string
+		cond rules.Condition
+		want int
+	}{
+		{"transform", rules.Condition{Path: &name, Transform: "length", GT: rules.Raw(`0`)}, 1},
+		{"every", rules.Condition{Value: &root, Every: &every, Type: rules.Raw(`"string"`)}, 1},
+		{"scan fact", rules.Condition{Scan: "/environment", Equals: rules.Raw(`"host"`)}, 1},
+		{"config not provided", rules.Condition{Config: "trusted_hosts", Exists: rules.Raw(`true`)}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scn501Rule(t)
+			node := mcpRaws(t, r, ".mcp.json", render(skeletonDoc(token(1)), "", "\n"))[0].Hit.Node
+			sel := *r.Match.Selector
+			sel.Where = &rules.Condition{AllOf: []rules.Condition{*sel.Where, {AnyOf: []rules.Condition{tc.cond}}}}
+			r.Match.Selector = &sel
+			ru := rules.Unit{ID: acme, Nodes: []model.Node{node}, Scan: model.NewMap([]model.Member{
+				{Key: "environment", Value: model.NewString("host", "", model.Loc{})},
+			}, model.Loc{})}
+
+			skipped := []rules.NotAssessed{{Path: ".mcp.json", Reason: "rule_skipped"}}
+			if diff := cmp.Diff(skipped, rules.EvaluateContext(t.Context(), r, ru).NotAssessed); diff != "" {
+				t.Fatalf("rules.EvaluateContext no longer skips the predicate (-want +got):\n%s", diff)
+			}
+			if !planOnly(r) {
+				t.Error("planOnly = false, want true")
+			}
+
+			got, na, err := scoreRule(t.Context(), r, acme, ru, model.Value{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != tc.want {
+				t.Errorf("%d findings, want %d", len(got), tc.want)
+			}
+			if assessed := len(na) == 0; assessed != (tc.want > 0) {
+				t.Errorf("not assessed records %v, with %d findings wanted", na, tc.want)
+			}
+		})
+	}
+}
+
+// TestConditionNestingKnown: needsPlan walks all_of, any_of and none_of and
 // stops at unit_has and unit_lacks. Every field of rules.Condition that can
 // hold another condition must be one of these, so that a new nesting form
-// fails here until hasJoin walks it instead of leaving a join rule_skipped.
+// fails here until needsPlan walks it instead of leaving a join rule_skipped.
 func TestConditionNestingKnown(t *testing.T) {
 	walked := []string{"AllOf", "AnyOf", "NoneOf", "UnitHas", "UnitLacks"}
 	ct := reflect.TypeFor[rules.Condition]()
 	for i := range ct.NumField() {
 		f := ct.Field(i)
 		if holdsCondition(f.Type, ct, map[reflect.Type]bool{}) && !slices.Contains(walked, f.Name) {
-			t.Errorf("rules.Condition.%s can hold a condition that hasJoin does not walk", f.Name)
+			t.Errorf("rules.Condition.%s can hold a condition that needsPlan does not walk", f.Name)
 		}
 	}
 	// The guard itself: a struct with a condition behind a pointer is caught.

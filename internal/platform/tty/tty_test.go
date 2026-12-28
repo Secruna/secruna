@@ -134,6 +134,7 @@ func TestCheck(t *testing.T) {
 		{name: "ancestor claude under node with an option", tree: chain(shell, []string{"node", "--no-warnings", "/usr/local/bin/claude"})},
 		{name: "ancestor claude-code package script", tree: chain(shell, []string{"node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"})},
 		{name: "ancestor codex package script", tree: chain(shell, []string{"node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"})},
+		{name: "node without a visible script", tree: chain(shell, []string{"node"})},
 		{name: "node running another script", tree: chain(shell, []string{"node", "/srv/app/index.js", "--port", "8080"}), ok: true},
 		{name: "agent at the 16th ancestor", tree: chain(append(deep[:MaxAncestors-1:MaxAncestors-1], []string{"codex"})...)},
 		{name: "ancestor look-up fails", tree: func() fakeTree { f := chain(shell, term); f.fail = 101; return f }()},

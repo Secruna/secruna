@@ -1164,16 +1164,16 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, l
 // planOnly reports a rule that rules.EvaluateContext leaves not assessed
 // and that therefore runs on its compiled plan, as in the rule-test harness:
 // a branch rule with severity cases, modifiers, combined_with or branch lets,
-// and a selector rule with let bindings or a unit_has/unit_lacks join in its
-// where (scan-engine §4.3). A rule with a requires block stays with
-// rules.EvaluateContext, which checks it.
+// and a selector rule with let bindings or a condition in its where that only
+// a plan evaluates (needsPlan; scan-engine §4.3). A rule with a requires block
+// stays with rules.EvaluateContext, which checks it.
 func planOnly(r *rules.Rule) bool {
 	if r.Requires != nil || r.Match.Detector != "" {
 		return false
 	}
 
 	if s := r.Match.Selector; s != nil && len(r.Match.Branches) == 0 {
-		return len(s.Let) > 0 || (s.Where != nil && hasJoin(s.Where))
+		return len(s.Let) > 0 || (s.Where != nil && needsPlan(s.Where))
 	}
 
 	if len(r.Match.Branches) == 0 || r.Match.Selector != nil {
@@ -1187,16 +1187,22 @@ func planOnly(r *rules.Rule) bool {
 	return slices.ContainsFunc(r.Match.Branches, func(b rules.Branch) bool { return len(b.Let) > 0 })
 }
 
-// hasJoin reports whether c or a condition nested in it is a unit_has or
-// unit_lacks join, which rules.EvaluateContext does not evaluate.
-func hasJoin(c *rules.Condition) bool {
+// needsPlan reports whether c or a condition nested in it is one that
+// rules.EvaluateContext does not evaluate in a selector rule: a unit_has or
+// unit_lacks join, or a predicate with a transform, every, or a config, scan
+// or evidence source. A reference to a let needs a let, which planOnly checks.
+func needsPlan(c *rules.Condition) bool {
 	if c.UnitHas != nil || c.UnitLacks != nil {
+		return true
+	}
+
+	if c.Transform != "" || (c.Every != nil && *c.Every) || c.Config != "" || c.Scan != "" || c.Evidence != nil {
 		return true
 	}
 
 	for _, list := range [][]rules.Condition{c.AllOf, c.AnyOf, c.NoneOf} {
 		for i := range list {
-			if hasJoin(&list[i]) {
+			if needsPlan(&list[i]) {
 				return true
 			}
 		}

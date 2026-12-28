@@ -4,6 +4,11 @@
 package egress
 
 import (
+	"fmt"
+	"go/ast"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"os"
 	"slices"
 	"strings"
@@ -117,5 +122,83 @@ func TestGuardPlatformReport(t *testing.T) {
 		if strings.Contains(step.Run, "failed on macOS or Windows") {
 			t.Error("report misattributes Linux or keychain failures")
 		}
+	}
+}
+
+// keychainRoundTrip checks the source of the keychain round trip that only the hosted keychain jobs compile: the tag
+// keychain_os selects it on macOS and Windows, nothing selects it without the tag, and it declares TestOSRoundTrip
+// and skips nothing.
+func keychainRoundTrip(src string) error {
+	file, err := parser.ParseFile(token.NewFileSet(), "os_roundtrip_test.go", src, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	var build constraint.Expr
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if group.Pos() < file.Package && constraint.IsGoBuild(comment.Text) {
+				if build, err = constraint.Parse(comment.Text); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if build == nil {
+		return fmt.Errorf("no build constraint")
+	}
+	for _, goos := range []string{"darwin", "windows"} {
+		for _, tagged := range []bool{true, false} {
+			if build.Eval(func(tag string) bool { return tag == goos || tagged && tag == "keychain_os" }) != tagged {
+				return fmt.Errorf("on %s with keychain_os=%t the constraint gives %t", goos, tagged, !tagged)
+			}
+		}
+	}
+	declared, skips := false, false
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			declared = declared || n.Recv == nil && n.Name.Name == "TestOSRoundTrip"
+		case *ast.SelectorExpr:
+			skips = skips || slices.Contains([]string{"Skip", "Skipf", "SkipNow"}, n.Sel.Name)
+		}
+		return true
+	})
+	if !declared || skips {
+		return fmt.Errorf("TestOSRoundTrip declared=%t, skips=%t", declared, skips)
+	}
+	return nil
+}
+
+// TestKeychainRoundTripSource fails on every change when the round trip is deleted, renamed, retagged or skipped:
+// the test itself runs only in the hosted keychain jobs, so the required-tests gate cannot list it.
+func TestKeychainRoundTripSource(t *testing.T) {
+	raw, err := os.ReadFile("../../../internal/platform/keychain/os_roundtrip_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	if err := keychainRoundTrip(src); err != nil {
+		t.Fatal(err)
+	}
+	const tags = "//go:build keychain_os && (darwin || windows)"
+	for name, edit := range map[string][2]string{
+		"renamed":         {"func TestOSRoundTrip(", "func TestOther("},
+		"skipped":         {"ctx := context.Background()", "ctx := context.Background()\n\tt.Skip()"},
+		"no constraint":   {tags, ""},
+		"no tag":          {tags, "//go:build darwin || windows"},
+		"other tag":       {tags, "//go:build keychain && (darwin || windows)"},
+		"without Windows": {tags, "//go:build keychain_os && darwin"},
+		"without macOS":   {tags, "//go:build keychain_os && windows"},
+		"not Go":          {"package keychain", "keychain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			broken := strings.Replace(src, edit[0], edit[1], 1)
+			if broken == src {
+				t.Fatalf("the source does not contain %q", edit[0])
+			}
+			if keychainRoundTrip(broken) == nil {
+				t.Fatal("accepted")
+			}
+		})
 	}
 }

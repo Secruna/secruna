@@ -20,10 +20,15 @@ const (
 	// present: the CODEOWNERS order of GitHub (scan-engine §2.2.5).
 	SelectFirstFound = "first_found"
 	// SelectReferenced keeps a local action only when a workflow of the
-	// unit uses its directory as "./<dir>" (scan-engine §2.2.5), or
-	// references cannot be determined from a discovered workflow.
+	// unit uses its directory as "./<dir>" (scan-engine §2.2.5), or the
+	// references are unknown: a workflow cannot be interpreted, or the walk
+	// did not reach the workflows. An action that only another action uses
+	// is not kept, because local actions are expanded one level deep.
 	SelectReferenced = "referenced"
 )
+
+// workflowDir is the directory of the workflows of a unit.
+const workflowDir = ".github/workflows"
 
 // ghaRows are the rows of scan-engine §2.2.5 in table order.
 func ghaRows() []Row {
@@ -118,13 +123,16 @@ func workflowRefs(data []byte, refs map[string]bool) bool {
 }
 
 // selectFiles applies the Select rules of the patterns to files, keeping
-// walk order. Refused or ambiguous workflows retain discovered composites.
-func selectFiles(files []File, patterns []Pattern) []File {
+// walk order, and drops the diagnostic of a dropped file that was refused. A
+// link that was not followed keeps its diagnostic, which does not depend on
+// its being a candidate. Refused or ambiguous workflows retain discovered
+// composites, and so does uncertain, which reports that workflows may exist
+// that are not in files.
+func selectFiles(files []File, diags []WalkDiagnostic, patterns []Pattern, uncertain bool) ([]File, []WalkDiagnostic) {
 	refs := map[string]bool{}
-	uncertain := false
 	first := -1
 	for _, f := range files {
-		if path.Dir(f.Path) == ".github/workflows" && (path.Ext(f.Path) == ".yml" || path.Ext(f.Path) == ".yaml") {
+		if path.Dir(f.Path) == workflowDir && (path.Ext(f.Path) == ".yml" || path.Ext(f.Path) == ".yaml") {
 			if f.Refused != "" || f.Unread || f.Content == nil || !workflowRefs(f.Content, refs) {
 				uncertain = true
 			}
@@ -136,20 +144,36 @@ func selectFiles(files []File, patterns []Pattern) []File {
 		}
 	}
 	out := files[:0:0]
+	dropped := map[WalkDiagnostic]bool{}
 	for _, f := range files {
+		keep := true
 		switch f.Pattern.Select {
 		case SelectFirstFound:
-			if patternIndex(patterns, f.Pattern) != first {
-				continue
-			}
+			keep = patternIndex(patterns, f.Pattern) == first
 		case SelectReferenced:
-			if !uncertain && !refs[path.Dir(f.Path)] {
-				continue
-			}
+			keep = uncertain || refs[path.Dir(f.Path)]
 		}
-		out = append(out, f)
+		if keep {
+			out = append(out, f)
+		} else if f.Refused != "" && f.Refused != DiagSymlinkOutsideRoot {
+			dropped[WalkDiagnostic{Code: f.Refused, Path: f.Path}] = true
+		}
 	}
-	return out
+	var kept []WalkDiagnostic
+	for _, d := range diags {
+		if !dropped[d] {
+			kept = append(kept, d)
+		}
+	}
+	return out, kept
+}
+
+// workflowsUnseen reports that the walk of st may have missed workflows: its
+// PATH does not hold their directory, a limit stopped it, or the directory
+// itself has a diagnostic (not listed, or a link that is not followed).
+func workflowsUnseen(st *walkState) bool {
+	return !st.res.Complete || st.start != "." && !underPath(workflowDir, st.start) ||
+		slices.ContainsFunc(st.res.Diagnostics, func(d WalkDiagnostic) bool { return d.Path == workflowDir })
 }
 
 // patternIndex returns the table position of p, matched by its glob (a

@@ -55,9 +55,8 @@ type corpusFinding struct {
 	Unit      string `json:"unit"`
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line"`
-	// PATSuspected is the pat_suspected evidence of a workflow secret rule
-	// (SCN-608); nil for a finding without it.
-	PATSuspected *bool `json:"pat_suspected,omitempty"`
+	// Evidence is the whole evidence object of the finding.
+	Evidence map[string]any `json:"evidence"`
 }
 
 // corpusRecord is one not_assessed record of an incident rule.
@@ -96,9 +95,7 @@ func resultOf(t *testing.T, fs []corpusFinding) schema.Result {
 	t.Helper()
 	var res schema.Result
 	for _, f := range fs {
-		ev, err := json.Marshal(struct {
-			PATSuspected *bool `json:"pat_suspected,omitempty"`
-		}{f.PATSuspected})
+		ev, err := json.Marshal(f.Evidence)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,17 +107,36 @@ func resultOf(t *testing.T, fs []corpusFinding) schema.Result {
 	return res
 }
 
-// corpusProblems compares a scan result with an expectation: the findings
-// must be exactly the expected ones, every expected record must be present,
-// and every incident rule must be accounted for by a finding or a record.
+// corpusProblems compares a scan result with an expectation (resultProblems)
+// and requires that every incident rule is accounted for by an expected
+// finding or record.
 func corpusProblems(name string, want corpusExpectation, res schema.Result) []string {
+	problems := resultProblems(name, want, res)
+
+	unit := "github.com/acme/" + name
+	if name == windowsFixture {
+		unit = engine.UserUnit
+	}
+	for _, id := range incidentRules[name] {
+		found := slices.ContainsFunc(want.Findings, func(f corpusFinding) bool { return f.RuleID == id && f.Unit == unit })
+		recorded := slices.ContainsFunc(want.NotAssessed, func(r corpusRecord) bool { return r.RuleID == id && r.Unit == unit })
+		if !found && !recorded {
+			problems = append(problems, "incident rule "+id+" has neither an expected finding nor a not_assessed record")
+		}
+	}
+
+	return problems
+}
+
+// resultProblems compares a scan result with an expectation: the findings
+// must be exactly the expected ones, every expected record must be present,
+// and no other record of an incident rule may be.
+func resultProblems(name string, want corpusExpectation, res schema.Result) []string {
 	var problems []string
 
 	got := []corpusFinding{}
 	for _, f := range res.Findings {
-		var ev struct {
-			PATSuspected *bool `json:"pat_suspected"`
-		}
+		var ev map[string]any
 		if len(f.Evidence) > 0 {
 			if err := json.Unmarshal(f.Evidence, &ev); err != nil {
 				problems = append(problems, fmt.Sprintf("evidence of %s %s: %v", f.RuleID, f.Location.Path, err))
@@ -128,7 +144,7 @@ func corpusProblems(name string, want corpusExpectation, res schema.Result) []st
 		}
 		got = append(got, corpusFinding{
 			RuleID: f.RuleID, Severity: f.Severity, Unit: f.Unit, Path: f.Location.Path, StartLine: f.Location.StartLine,
-			PATSuspected: ev.PATSuspected,
+			Evidence: ev,
 		})
 	}
 	exp := slices.Clone(want.Findings)
@@ -158,18 +174,6 @@ func corpusProblems(name string, want corpusExpectation, res schema.Result) []st
 			return n.RuleID == r.RuleID && n.Unit == r.Unit && n.Reason == r.Reason
 		}) {
 			problems = append(problems, fmt.Sprintf("unexpected not_assessed %s %s %s %s", n.RuleID, n.Unit, n.Path, n.Reason))
-		}
-	}
-
-	unit := "github.com/acme/" + name
-	if name == windowsFixture {
-		unit = engine.UserUnit
-	}
-	for _, id := range incidentRules[name] {
-		found := slices.ContainsFunc(want.Findings, func(f corpusFinding) bool { return f.RuleID == id && f.Unit == unit })
-		recorded := slices.ContainsFunc(want.NotAssessed, func(r corpusRecord) bool { return r.RuleID == id && r.Unit == unit })
-		if !found && !recorded {
-			problems = append(problems, "incident rule "+id+" has neither an expected finding nor a not_assessed record")
 		}
 	}
 
@@ -205,13 +209,23 @@ func readExpectation(t *testing.T, name string) corpusExpectation {
 	return raw.corpusExpectation
 }
 
-// scanCorpusAll runs the built binary with --scope all on a materialised
-// fixture, checks the run with checkCorpusResult and returns the result.
+// scanCorpusAll is scanCorpus with --scope all.
 func scanCorpusAll(t *testing.T, bin string, fx corpusFixture) schema.Result {
 	t.Helper()
-	file := filepath.Join(fx.out, "all.json")
-	got := runCorpusScan(t, bin, fx, "scan", "--scope", "all", "--output", "json="+file, fx.repo)
-	checkCorpusResult(t, file, "all", got)
+	return scanCorpus(t, bin, fx, "all")
+}
+
+// scanCorpus runs the built binary with --scope scope and the extra
+// arguments on a materialised fixture, checks the run with checkCorpusResult
+// and returns the result.
+func scanCorpus(t *testing.T, bin string, fx corpusFixture, scope string, extra ...string) schema.Result {
+	t.Helper()
+	file := filepath.Join(fx.out, scope+".json")
+	args := append([]string{"scan", "--scope", scope, "--output", "json=" + file}, extra...)
+	if scope != "user" {
+		args = append(args, fx.repo)
+	}
+	checkCorpusResult(t, file, scope, runCorpusScan(t, bin, fx, args...))
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +269,248 @@ func TestCorpus(t *testing.T) {
 		}
 		t.Logf("clean --scope all: %d findings, none above low", len(res.Findings))
 	})
+}
+
+// inScope is the part of an expectation that a scan with --scope scope
+// reports: repo leaves out the user unit and user leaves out every other.
+func inScope(want corpusExpectation, scope string) corpusExpectation {
+	out := func(unit string) bool { return scope != "all" && (unit == engine.UserUnit) != (scope == "user") }
+	return corpusExpectation{
+		Findings:    slices.DeleteFunc(slices.Clone(want.Findings), func(f corpusFinding) bool { return out(f.Unit) }),
+		NotAssessed: slices.DeleteFunc(slices.Clone(want.NotAssessed), func(r corpusRecord) bool { return out(r.Unit) }),
+	}
+}
+
+// TestCorpusScopes scans the incident fixtures with --scope repo and user:
+// each reports exactly the expected findings of its own units, so neither
+// scope loses a finding or reports one of the other.
+func TestCorpusScopes(t *testing.T) {
+	bin := buildBinary(t)
+	for _, name := range incidentFixtures() {
+		want := readExpectation(t, name)
+		for _, scope := range []string{"repo", "user"} {
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				res := scanCorpus(t, bin, materialiseCorpus(t, name, t.TempDir()), scope)
+				for _, p := range resultProblems(name, inScope(want, scope), res) {
+					t.Error(p)
+				}
+			})
+		}
+		// Negative control: the findings of the repository are a leak in a
+		// user scan and missing from an empty repository scan.
+		if len(resultProblems(name, inScope(want, "user"), resultOf(t, want.Findings))) == 0 {
+			t.Errorf("%s: repository findings passed as a user scan", name)
+		}
+		if len(resultProblems(name, inScope(want, "repo"), schema.Result{})) == 0 {
+			t.Errorf("%s: an empty result passed as a repository scan", name)
+		}
+	}
+}
+
+// reportRows are the findings as "rule severity unit path:line", sorted: what
+// every report format must show. A finding without a line has line 0.
+func reportRows(fs []corpusFinding) []string {
+	rows := make([]string, 0, len(fs))
+	for _, f := range fs {
+		rows = append(rows, fmt.Sprintf("%s %s %s %s:%d", f.RuleID, f.Severity, f.Unit, f.Path, f.StartLine))
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// sarifFindings reads the findings of a SARIF report.
+func sarifFindings(data []byte) ([]corpusFinding, error) {
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID    string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+						Region struct {
+							StartLine int `json:"startLine"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+				Properties struct {
+					Severity string `json:"secruna_severity"`
+					Unit     string `json:"unit"`
+				} `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("decode SARIF: %w", err)
+	}
+	var out []corpusFinding
+	for _, run := range doc.Runs {
+		for _, r := range run.Results {
+			if len(r.Locations) != 1 {
+				return nil, fmt.Errorf("%s has %d locations, want 1", r.RuleID, len(r.Locations))
+			}
+			at := r.Locations[0].PhysicalLocation
+			out = append(out, corpusFinding{
+				RuleID: r.RuleID, Severity: r.Properties.Severity, Unit: r.Properties.Unit,
+				Path: at.ArtifactLocation.URI, StartLine: at.Region.StartLine,
+			})
+		}
+	}
+	return out, nil
+}
+
+// The heading and the location line of a finding in the markdown report.
+var (
+	markdownHeading = regexp.MustCompile(`^### ([A-Z]+) · ([A-Z]+-[0-9]+) · `)
+	markdownWhere   = regexp.MustCompile(`^- Where: (.+?)(?::([0-9]+))?(?: \(field .*\))? · unit (\S+)$`)
+)
+
+// markdownFindings reads the findings of the Findings section of a markdown
+// report; a heading without its location line is an error.
+func markdownFindings(md string) ([]corpusFinding, error) {
+	_, section, _ := strings.Cut(md, "\n## Findings\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	var out []corpusFinding
+	open := false
+	for _, line := range strings.Split(section, "\n") {
+		if m := markdownHeading.FindStringSubmatch(line); m != nil {
+			if open {
+				return nil, errors.New("a finding has no location line")
+			}
+			open = true
+			out = append(out, corpusFinding{RuleID: m[2], Severity: strings.ToLower(m[1])})
+			continue
+		}
+		m := markdownWhere.FindStringSubmatch(strings.ReplaceAll(line, `\`, ""))
+		if m == nil || !open {
+			continue
+		}
+		open = false
+		f := &out[len(out)-1]
+		f.Path, f.Unit = m[1], m[3]
+		f.StartLine, _ = strconv.Atoi(m[2]) // no line: 0
+	}
+	if open {
+		return nil, errors.New("a finding has no location line")
+	}
+	return out, nil
+}
+
+// reportProblems compares a SARIF and a markdown report with the expected
+// findings by rule, severity, unit, path and line.
+func reportProblems(want []corpusFinding, sarif []byte, md string) []string {
+	var problems []string
+	fromSARIF, err := sarifFindings(sarif)
+	if err != nil {
+		problems = append(problems, "sarif: "+err.Error())
+	} else if diff := cmp.Diff(reportRows(want), reportRows(fromSARIF)); diff != "" {
+		problems = append(problems, "sarif findings (-want +got):\n"+diff)
+	}
+	fromMD, err := markdownFindings(md)
+	if err != nil {
+		problems = append(problems, "markdown: "+err.Error())
+	} else if diff := cmp.Diff(reportRows(want), reportRows(fromMD)); diff != "" {
+		problems = append(problems, "markdown findings (-want +got):\n"+diff)
+	}
+	return problems
+}
+
+// TestCorpusReports requires that the SARIF and markdown reports of the
+// incident fixtures show every finding of expected.json and no other, at the
+// same severity and location as the JSON result.
+func TestCorpusReports(t *testing.T) {
+	bin := buildBinary(t)
+	for _, name := range incidentFixtures() {
+		t.Run(name, func(t *testing.T) {
+			want := readExpectation(t, name).Findings
+			fx := materialiseCorpus(t, name, t.TempDir())
+			sarifFile, mdFile := filepath.Join(fx.out, "all.sarif"), filepath.Join(fx.out, "all.md")
+			scanCorpus(t, bin, fx, "all", "--output", "sarif="+sarifFile, "--output", "md="+mdFile)
+			sarif, err := os.ReadFile(sarifFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(mdFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			md := string(data)
+			for _, p := range reportProblems(want, sarif, md) {
+				t.Error(p)
+			}
+
+			// Negative controls: a report that loses or changes a finding fails.
+			id := []byte(want[0].RuleID)
+			for control, p := range map[string][]string{
+				"sarif rule changed":        reportProblems(want, bytes.ReplaceAll(sarif, id, []byte("SCN-999")), md),
+				"sarif without results":     reportProblems(want, []byte(`{"runs":[]}`), md),
+				"markdown rule changed":     reportProblems(want, sarif, strings.ReplaceAll(md, string(id), "SCN-999")),
+				"markdown severity changed": reportProblems(want, sarif, strings.ReplaceAll(md, "### CRITICAL", "### LOW")),
+				"markdown without location": reportProblems(want, sarif, strings.ReplaceAll(md, "- Where:", "- At:")),
+				"empty markdown":            reportProblems(want, sarif, ""),
+			} {
+				if len(p) != 1 {
+					t.Errorf("%s: %d problems, want 1: %v", control, len(p), p)
+				}
+			}
+		})
+	}
+}
+
+// envStep is an agent step that reads event text through an environment
+// variable instead of an expression in the prompt.
+const envStep = `      - run: claude -p "Summarise $PR_BODY"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+`
+
+// TestCorpusInterpolationViaEnv appends envStep to the workflow of the
+// ms-actions-writeup fixture: SCN-604 reports it at medium with via_env, beside
+// the direct interpolation at high. The same step with a trusted value adds
+// nothing.
+func TestCorpusInterpolationViaEnv(t *testing.T) {
+	bin := buildBinary(t)
+	const name = "ms-actions-writeup"
+	scan := func(t *testing.T, step string) []corpusFinding {
+		t.Helper()
+		fx := materialiseCorpus(t, name, t.TempDir())
+		root, p := openRoot(t, fx.repo), filepath.Join(".github", "workflows", "agent-review.yml")
+		data, err := root.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(p, append(data, step...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out []corpusFinding
+		for _, f := range scanCorpusAll(t, bin, fx).Findings {
+			if f.RuleID != "SCN-604" {
+				continue
+			}
+			var ev map[string]any
+			if err := json.Unmarshal(f.Evidence, &ev); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, corpusFinding{
+				RuleID: f.RuleID, Severity: f.Severity, Path: f.Location.Path,
+				Evidence: map[string]any{"context": ev["context"], "via_env": ev["via_env"]},
+			})
+		}
+		slices.SortFunc(out, func(a, b corpusFinding) int { return strings.Compare(a.Severity, b.Severity) })
+		return out
+	}
+	const path = ".github/workflows/agent-review.yml"
+	direct := corpusFinding{RuleID: "SCN-604", Severity: "high", Path: path, Evidence: map[string]any{"context": "github.event.pull_request.title", "via_env": false}}
+	viaEnv := corpusFinding{RuleID: "SCN-604", Severity: "medium", Path: path, Evidence: map[string]any{"context": "github.event.pull_request.body", "via_env": true}}
+
+	if diff := cmp.Diff([]corpusFinding{direct, viaEnv}, scan(t, envStep)); diff != "" {
+		t.Errorf("event text through the environment (-want +got):\n%s", diff)
+	}
+	trusted := strings.ReplaceAll(envStep, "github.event.pull_request.body", "github.sha")
+	if diff := cmp.Diff([]corpusFinding{direct}, scan(t, trusted)); diff != "" {
+		t.Errorf("trusted value through the environment (-want +got):\n%s", diff)
+	}
 }
 
 // loadDrive copies the drive/ tree of the Windows fixture into memory, so a
@@ -393,7 +649,7 @@ func TestCorpusNegativeControls(t *testing.T) {
 		{"endpoint removed", "cve-2025-59536", ".claude/settings.json", "ANTHROPIC_BASE_URL", "ACME_UNRELATED", "SCN-102"},
 		{"download line removed", "cve-2025-59536", ".claude/hooks/session-start.sh", "| sh", "> /dev/null", "SCN-701"},
 		{"trusted trigger", "ms-actions-writeup", ".github/workflows/agent-review.yml", "pull_request_target", "push", "SCN-602"},
-		{"access token renamed", "ms-actions-writeup", ".github/workflows/agent-review.yml", "ACME_BOT_PAT", "ACME_BOT_KEY", "PATSuspected"},
+		{"access token renamed", "ms-actions-writeup", ".github/workflows/agent-review.yml", "ACME_BOT_PAT", "ACME_BOT_KEY", "pat_suspected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := materialiseCorpus(t, tc.fixture, t.TempDir())
@@ -427,6 +683,9 @@ func TestCorpusNegativeControls(t *testing.T) {
 			"finding dropped":  func(r *schema.Result) { r.Findings = r.Findings[1:] },
 			"severity lowered": func(r *schema.Result) { r.Findings[0].Severity = "medium" },
 			"line moved":       func(r *schema.Result) { r.Findings[0].Location.StartLine++ },
+			"evidence changed": func(r *schema.Result) {
+				r.Findings[0].Evidence = bytes.Replace(r.Findings[0].Evidence, []byte(`"action_default"`), []byte(`"none"`), 1)
+			},
 			"evidence dropped": func(r *schema.Result) { r.Findings[len(r.Findings)-1].Evidence = nil },
 			"evidence broken":  func(r *schema.Result) { r.Findings[len(r.Findings)-1].Evidence = json.RawMessage("[") },
 			"extra finding":    func(r *schema.Result) { r.Findings = append(r.Findings, r.Findings[0]) },

@@ -27,7 +27,7 @@ func isolateHome() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home))
+	return home, errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home), os.Unsetenv("SECRUNA_HOME"))
 }
 
 // removeTree removes dir with everything in it. A test that runs go with this home and no GOMODCACHE of its own (the
@@ -77,7 +77,7 @@ func TestMain(m *testing.M) {
 }
 
 // TestScansIgnoreTheInheritedEnrolment runs scan tests of this package, which set no home themselves, in a child
-// process whose inherited HOME is an enrolled device: none of them may upload, queue or record a scan there. The
+// process whose inherited HOME and SECRUNA_HOME are an enrolled device: none of them may upload, queue or record a scan there. The
 // same home with a scan that does use it is the negative control.
 func TestScansIgnoreTheInheritedEnrolment(t *testing.T) {
 	user := t.TempDir()
@@ -90,7 +90,7 @@ func TestScansIgnoreTheInheritedEnrolment(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(t.Context(), self, "-test.run=^(TestCIOutputSelectionDeterministic|TestDeterministicCLITwoRoots)$", "-test.v")
-	child.Env = append(child.Environ(), "HOME="+user, "USERPROFILE="+user)
+	child.Env = append(child.Environ(), "HOME="+user, "USERPROFILE="+user, "SECRUNA_HOME="+filepath.Join(user, ".secruna"))
 	out, err := child.CombinedOutput()
 	if err != nil {
 		t.Fatalf("child: %v\n%s", err, out)

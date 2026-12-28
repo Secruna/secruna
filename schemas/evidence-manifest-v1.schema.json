@@ -86,7 +86,7 @@
       "required": [
         "review_stale"
       ],
-      "description": "Review of the framework mapping this pack used (SEC-158). reviewed_on is absent while the mapping is a draft; review_stale is true when reviewed_on is more than 12 months before generated_at, and for a draft.",
+      "description": "Review of the framework mapping this pack used (SEC-158). reviewed_on is absent while the mapping is a draft; review_stale is true when reviewed_on is more than 12 months before as_of, and for a draft.",
       "properties": {
         "reviewed_on": {
           "type": "string",
@@ -286,10 +286,12 @@
             "pattern": "^q\\.[a-z_]+\\.[a-z_]+/v[0-9]+$"
           },
           "count": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Number of supporting items the query returned; the items that contradict the control are counted in contradicting, not here."
           },
           "contradicting": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Number of contradicting items the query returned."
           }
         }
       }

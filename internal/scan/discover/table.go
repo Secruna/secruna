@@ -116,7 +116,7 @@ type Row struct {
 	// MaxBytes lowers the candidate size limit of the walk; 0 keeps it.
 	MaxBytes int64
 	// Select is a rule applied after the walk: SelectFirstFound or
-	// SelectReferenced (table_gha.go); "" for none.
+	// SelectReferenced (table_gha.go); "" for none. Repository rows only.
 	Select string
 }
 
@@ -252,13 +252,16 @@ func walkUser(ctx context.Context, fsys walkFS, r *paths.Resolver, goos string, 
 			}
 			continue
 		}
+		if row.Select != "" {
+			return UserResult{}, fmt.Errorf("discover: row %s/%s: a Select rule applies to repository files only", row.Base, p)
+		}
 		bases, segs, err := u.start(row.Base, p)
 		if err != nil {
 			return UserResult{}, err
 		}
 		u.pat = Pattern{
 			Path: string(row.Base) + "/" + p, Client: row.Client, Scope: row.Scope, Format: row.Format,
-			AlsoReadBy: row.AlsoReadBy,
+			AlsoReadBy: row.AlsoReadBy, NameOnly: row.NameOnly, TrackedOnly: row.TrackedOnly, MaxBytes: row.MaxBytes,
 		}
 		for _, base := range bases {
 			u.top = base
@@ -340,7 +343,11 @@ func (u *userWalk) start(b Base, p string) ([]string, []string, error) {
 				continue
 			}
 			if b == BaseAppConfig {
-				return []string{root.Dir[:max(strings.LastIndexAny(root.Dir, `/\`), 0)]}, segs, nil
+				dir, err := appConfigDir(root.Dir)
+				if err != nil {
+					return nil, nil, err
+				}
+				return []string{dir}, segs, nil
 			}
 			return []string{root.Dir}, segs, nil
 		}
@@ -348,6 +355,18 @@ func (u *userWalk) start(b Base, p string) ([]string, []string, error) {
 	case BaseRepo:
 	}
 	return nil, nil, fmt.Errorf("discover: row base %q is not a user location", b)
+}
+
+// appConfigDir is the directory that holds the VS Code directory vscode
+// ("" when that is /Code). internal/platform/paths resolves it as
+// <application configuration>/Code; any other directory says nothing about
+// where the other applications keep their files and is an error.
+func appConfigDir(vscode string) (string, error) {
+	i := strings.LastIndexAny(vscode, `/\`)
+	if i < 0 || vscode[i+1:] != "Code" {
+		return "", errors.New("discover: the VS Code directory is not named Code, so the application configuration directory is unknown")
+	}
+	return vscode[:i], nil
 }
 
 // roots returns the distinct directories of the resolved roots named name,

@@ -1,6 +1,8 @@
 # Built-in rule, declarative (secruna.rule/v1): scan-rules-catalogue SCN-304, scan-engine §12.2
 # (trust_entry nodes of $CODEX_HOME/config.toml and ~/.claude.json; path_kind and work_trees_found come from the
 # producer's bounded probe of the trusted path, scan-engine §4.9). User scope only.
+# target is one value in the schema: codex, as in the catalogue. The rule also reads Claude Code's trust entries, and
+# the client of each finding names whose entry it is (tp-2).
 # Co-located tests: rules/SCN-304.tests/<case>/
 schema: secruna.rule/v1
 id: SCN-304
@@ -60,3 +62,4 @@ tests:
   - { case: tn-3-repo-codex-config, kind: true_negative, description: "with scope all and an empty user projects table, the repository's trusted root is excluded by the user-scope filter" }
   - { case: tp-4-codex-self-and-child, kind: true_positive, description: "~/.codex/config.toml trusts a clone that holds a second clone as a direct subdirectory: depth 2 counts the path itself, medium, work_trees_found 2" }
   - { case: tn-4-clones-at-depth-three, kind: true_negative, description: "~/.codex/config.toml trusts ~/src whose clones sit at ~/src/<group>/<clone>: deeper than depth 2, not counted, no finding" }
+  - { case: tn-5-claude-trust-not-accepted, kind: true_negative, description: "~/.claude.json lists the home directory and the root with hasTrustDialogAccepted false: no finding" }

@@ -64,13 +64,16 @@ type Vector struct {
 	Line int
 	// ID, Origin, Status and Why are the common members of §9.1.
 	ID, Origin, Status, Why string
-	// Legacy is the legacy result of a changed vector, as JSON; nil when absent.
+	// Legacy is the legacy result of a changed vector, as it stands in Raw; nil
+	// when absent.
 	Legacy json.RawMessage
 	// Parts are the stored pieces of a secret-shaped value; Joined is their
 	// concatenation, the value a test uses ("" without parts).
 	Parts  []string
 	Joined string
-	// Raw is the whole vector as JSON, for the area's own decoding.
+	// Raw is the text of the line, for the area's own decoding. Only a string
+	// that holds a placeholder is written anew; key order, spacing, numbers and
+	// the other escapes stay as they are.
 	Raw json.RawMessage
 }
 
@@ -241,12 +244,6 @@ func parseVector(line []byte, p Placeholders) (Vector, error) {
 		return Vector{}, err
 	}
 
-	if legacy, has := obj["legacy"]; has {
-		if v.Legacy, err = json.Marshal(legacy); err != nil {
-			return Vector{}, fmt.Errorf("%w: legacy: %w", ErrInvalid, err)
-		}
-	}
-
 	if raw, has := obj["parts"]; has {
 		if v.Parts, err = stringList(raw); err != nil {
 			return Vector{}, err
@@ -255,38 +252,54 @@ func parseVector(line []byte, p Placeholders) (Vector, error) {
 		v.Joined = strings.Join(v.Parts, "")
 	}
 
-	if v.Raw, err = json.Marshal(obj); err != nil {
-		return Vector{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	if v.Raw, err = substituteRaw(line, p); err != nil {
+		return Vector{}, err
 	}
+
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(v.Raw, &members); err != nil {
+		return Vector{}, fmt.Errorf("%w: not a JSON object", ErrInvalid)
+	}
+
+	v.Legacy = members["legacy"]
 
 	return v, nil
 }
 
 // checkCommon checks the members of §9.1 that every vector carries.
 func checkCommon(obj map[string]any, v Vector) error {
-	_, statusIsString := obj["status"].(string)
+	status, hasStatus := obj["status"]
+	_, statusIsString := status.(string)
+	why, hasWhy := obj["why"]
+	_, whyIsString := why.(string)
 
 	switch {
 	case v.ID == "":
 		return fmt.Errorf("%w: missing or non-string id", ErrInvalid)
 	case v.Origin != "new" && v.Origin != "v1":
 		return fmt.Errorf("%w: origin is not \"new\" or \"v1\"", ErrInvalid)
-	case obj["status"] != nil && !statusIsString:
+	case hasStatus && !statusIsString:
 		return fmt.Errorf("%w: status is not a string", ErrInvalid)
+	case hasWhy && !whyIsString:
+		return fmt.Errorf("%w: why is not a string", ErrInvalid)
+	case v.Origin == "new" && hasStatus && v.Status != "new":
+		return fmt.Errorf("%w: a new vector has status new or none", ErrInvalid)
+	case v.Origin == "new":
+		return nil
 	}
 
 	switch v.Status {
-	case "kept", "changed_form":
+	case "kept":
 	case "changed":
 		if _, has := obj["legacy"]; !has || v.Why == "" {
 			return fmt.Errorf("%w: a changed vector needs legacy and why", ErrInvalid)
 		}
-	case "new", "":
-		if v.Origin == "v1" {
-			return fmt.Errorf("%w: an imported vector needs status kept, changed or changed_form", ErrInvalid)
+	case "changed_form":
+		if v.Why == "" {
+			return fmt.Errorf("%w: a vector of changed form needs why", ErrInvalid)
 		}
 	default:
-		return fmt.Errorf("%w: unknown status", ErrInvalid)
+		return fmt.Errorf("%w: an imported vector needs status kept, changed or changed_form", ErrInvalid)
 	}
 
 	return nil
@@ -357,6 +370,65 @@ func substitute(v any, p Placeholders) (any, error) {
 	default:
 		return v, nil
 	}
+}
+
+// substituteRaw replaces the placeholders in the string literals of line, which
+// holds one valid JSON value, and copies everything else.
+func substituteRaw(line []byte, p Placeholders) (json.RawMessage, error) {
+	var out bytes.Buffer
+
+	for {
+		start := bytes.IndexByte(line, '"')
+		if start < 0 {
+			out.Write(line)
+
+			return out.Bytes(), nil
+		}
+
+		end := start + 1
+		for ; line[end] != '"'; end++ {
+			if line[end] == '\\' {
+				end++ // the escaped byte is not the closing quote
+			}
+		}
+
+		literal := line[start : end+1]
+
+		var stored string
+		if err := json.Unmarshal(literal, &stored); err != nil {
+			return nil, fmt.Errorf("%w: not one JSON value", ErrInvalid)
+		}
+
+		s, err := substituteString(stored, p)
+		if err != nil {
+			return nil, err
+		}
+
+		if s != stored {
+			if literal, err = encodeString(s); err != nil {
+				return nil, err
+			}
+		}
+
+		out.Write(line[:start])
+		out.Write(literal)
+
+		line = line[end+1:]
+	}
+}
+
+// encodeString is json.Marshal of s without the escapes for HTML.
+func encodeString(s string) ([]byte, error) {
+	var out bytes.Buffer
+
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(s); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return bytes.TrimSpace(out.Bytes()), nil
 }
 
 func substituteString(s string, p Placeholders) (string, error) {

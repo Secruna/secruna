@@ -254,6 +254,7 @@ func stdioOptions(h *fakeHost, servers ...StdioTarget) StdioOptions {
 
 	return StdioOptions{
 		Enabled: true, AllowExec: true, Servers: servers, Host: h, Timeout: newFakeClock().Timeout,
+		Roots:  []string{"/srv/acme/scanned"},
 		Images: []string{"npx " + pinnedNode, "uvx " + pinnedUV, "pipx-run docker.io/acme/unpinned:1"},
 		NewID:  func() string { return "t1" },
 	}
@@ -363,6 +364,8 @@ func TestStdioUnavailable(t *testing.T) {
 		{"home path", stdioTarget(t, "uvx", "acme-server", "--dir=~/notes"), "bridge", DetailHostPath},
 		{"relative host path", stdioTarget(t, "npx", "-y", "@acme/server", "./data"), "bridge", DetailHostPath},
 		{"host path after a colon", stdioTarget(t, "npx", "-y", "@acme/server", "--dir:/srv/data"), "bridge", DetailHostPath},
+		{"host path in a list", stdioTarget(t, "npx", "-y", "@acme/server", "--dirs=data,/srv/data"), "bridge", DetailHostPath},
+		{"host path joined to a short option", stdioTarget(t, "npx", "-y", "@acme/server", "-d/srv/data"), "bridge", DetailHostPath},
 		{"home path for a container", stdioTarget(t, "docker", "run", "acme/files:1.0", "~/notes"), "", DetailHostPath},
 		{"launcher without a pinned image", stdioTarget(t, "pipx", "run", "acme-server"), "bridge", DetailNoImage},
 		{"launcher that is not in the image list", stdioTarget(t, "bunx", "@acme/server"), "bridge", DetailNoImage},
