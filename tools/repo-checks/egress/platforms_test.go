@@ -72,7 +72,7 @@ func guardJobs() []guardJob {
 	}
 	return []guardJob{
 		{"guard_linux", "ubuntu-24.04", guard},
-		{"guard_macos", "macos-15", guard},
+		{"guard_macos", "macos-26", guard},
 		{"keychain_macos", "macos-latest", []platformStep{{Name: "Keychain: round trip through the login keychain", Run: keychainStart + "tools/go" + keychainScript}}},
 		{"keychain_windows", "windows-latest", []platformStep{{Name: "Keychain: round trip through the Credential Manager", Run: keychainStart + "go" + keychainScript}}},
 	}
@@ -168,7 +168,7 @@ func TestGuardPlatformJobs(t *testing.T) {
 		result := `test "$` + strings.ToUpper(want.name) + `" = success`
 		edits := []edit{
 			{"job deleted", want.name, "", ""},
-			{"job on another runner", want.name, "runs-on: " + want.runner + "\n", "runs-on: ubuntu-latest\n"},
+			{"job on another runner", want.name, "runs-on: " + want.runner, "runs-on: ubuntu-latest"}, // a comment may follow
 			{"job without the plan", want.name, plan, ""},
 			{"job switched off", want.name, "if: " + planRuns + "\n", off},
 			{"job tolerated", want.name, plan, plan + "    " + tolerated},
