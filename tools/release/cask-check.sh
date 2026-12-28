@@ -24,7 +24,13 @@ fi
 
 expected=$(cat "$(dirname "${BASH_SOURCE[0]}")/secruna.rb.tmpl")
 expected=${expected//@VERSION@/$version}
-expected=${expected//@TAG@/$tag}
+# GoReleaser writes the version as #{version} wherever it occurs in a URL: in a release the tag
+# v<version> becomes v#{version}; a snapshot version does not occur in the tag, which stays.
+tag_form=$tag
+if [ "$tag" = "v$version" ]; then
+  tag_form='v#{version}'
+fi
+expected=${expected//@TAG@/$tag_form}
 for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
   sum=$(awk -v name="secruna_${version}_$target.tar.gz" '$2 == name { print $1 }' "$sums")
   if ! [[ "$sum" =~ ^[0-9a-f]{64}$ ]]; then
