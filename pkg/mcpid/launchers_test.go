@@ -247,6 +247,98 @@ func TestPackageURLCredentials(t *testing.T) {
 	}
 }
 
+// TestLauncherWithoutPackage: a launcher whose package is empty or absent is not pinned. Null
+// would read as "not a package launcher". The canonical object has no pinned member, so the
+// identity is that of the reference; a local path and a direct binary stay null.
+func TestLauncherWithoutPackage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		want      string
+		pinned    string
+	}{
+		{"npx empty package", "npx", []string{"--package=", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"npx","env_keys":[],"t":"stdio"}`, "false"},
+		{"npx empty first package", "npx", []string{"-p", "", "-p", "acme@1.0.0", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"npx","env_keys":[],"launcher_args":["--package=npm:acme@1.0.0"],"t":"stdio"}`, "false"},
+		{"npx call", "npx", []string{"-c", "acme-bin"}, `{"args":[],"cmd":"npx","env_keys":[],"launcher_args":["-c=acme-bin"],"t":"stdio"}`, "false"},
+		{"npx alone", "npx", nil, `{"args":[],"cmd":"npx","env_keys":[],"t":"stdio"}`, "false"},
+		{"pnpm empty package", "pnpm", []string{"dlx", "--package=", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"pnpm-dlx","env_keys":[],"t":"stdio"}`, "false"},
+		{"yarn empty package", "yarn", []string{"dlx", "-p", "", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"yarn-dlx","env_keys":[],"t":"stdio"}`, "false"},
+		{"bunx empty package", "bunx", []string{"--package=", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"bunx","env_keys":[],"t":"stdio"}`, "false"},
+		{"uvx empty from", "uvx", []string{"--from=", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"uvx","env_keys":[],"t":"stdio"}`, "false"},
+		{"uvx from without value", "uvx", []string{"--from"}, `{"args":[],"cmd":"uvx","env_keys":[],"t":"stdio"}`, "false"},
+		{"pipx empty spec", "pipx", []string{"run", "--spec=", "acme-bin"}, `{"args":[],"bin":"acme-bin","cmd":"pipx-run","env_keys":[],"t":"stdio"}`, "false"},
+		{"dnx alone", "dnx", nil, `{"args":[],"cmd":"dnx","env_keys":[],"t":"stdio"}`, "false"},
+		{"docker without image", "docker", []string{"run", "--rm"}, `{"args":[],"cmd":"docker-run","env_keys":[],"t":"stdio"}`, "false"},
+		{"podman without image", "podman", []string{"run"}, `{"args":[],"cmd":"podman-run","env_keys":[],"t":"stdio"}`, "false"},
+		{"npx local path", "npx", []string{"./acme"}, `{"args":[],"cmd":"npx","env_keys":[],"pkg":"npm-file:./acme","t":"stdio"}`, "null"},
+		{"direct binary", "acme-mcp", nil, `{"args":[],"cmd":"acme-mcp","env_keys":[],"t":"stdio"}`, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got.Canonical) != tc.want {
+				t.Errorf("canonical\n got %s\nwant %s", got.Canonical, tc.want)
+			}
+			if pinnedString(got.Pinned) != tc.pinned {
+				t.Errorf("pinned = %s, want %s", pinnedString(got.Pinned), tc.pinned)
+			}
+		})
+	}
+}
+
+// TestPackageOutputCredentials: Launch.Package reaches inventories and reports, so it carries no
+// URL credential in any spelling of a spec. The hashed pkg member keeps the form of the
+// reference, so that no released identity moves.
+func TestPackageOutputCredentials(t *testing.T) {
+	t.Parallel()
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	const password = "{{secret:password:1}}"
+	token := "ghp_" + strings.Repeat("a", 36)
+	for _, tc := range []struct {
+		name, cmd string
+		args      []string
+		want      string
+	}{
+		{"pypi direct reference", "uvx", []string{"--from", "acme @ git+https://alice:" + password + "@example.com/x@" + revision, "acme"}, "pypi:acme@git+https://alice:<redacted>@example.com/x@" + revision},
+		{"npm name at url", "npx", []string{"acme@https://alice:" + password + "@example.com/x.tgz"}, "npm:acme@https://alice:<redacted>@example.com/x.tgz"},
+		{"npm name at git", "pnpm", []string{"dlx", "acme@git+ssh://alice:" + password + "@example.com/x"}, "npm:acme@git+ssh://alice:<redacted>@example.com/x"},
+		{"token as user", "uvx", []string{"--from", "git+https://opaque@example.com/x@" + revision, "x"}, "pypi-git:git+https://<redacted>@example.com/x@" + revision},
+		{"token as user, empty password", "npx", []string{"git+https://opaque:@example.com/x#" + revision}, "npm-git:git+https://<redacted>:@example.com/x#" + revision},
+		{"token as user, fixed password", "npx", []string{"https://" + token + ":x-oauth-basic@example.com/x.tgz"}, "npm-url:https://<redacted>:<redacted>@example.com/x.tgz"},
+		{"unescaped at sign", "npx", []string{"https://alice:one@two@example.com/x.tgz"}, "npm-url:https://alice:<redacted>@example.com/x.tgz"},
+		{"credential query", "npx", []string{"https://example.com/x.tgz?token=opaque&v=1"}, "npm-url:https://example.com/x.tgz?token=<redacted>&v=1"},
+		{"reference as user", "npx", []string{"git+https://${env:ACME_TOKEN}@example.com/x"}, "npm-git:git+https://${ACME_TOKEN}@example.com/x"},
+		{"reference as password", "npx", []string{"git+https://alice:${ACME_TOKEN}@example.com/x"}, "npm-git:git+https://alice:${ACME_TOKEN}@example.com/x"},
+		{"ssh user is not a credential", "npx", []string{"git+ssh://git@example.com/x#" + revision}, "npm-git:git+ssh://git@example.com/x#" + revision},
+		{"no user information", "uvx", []string{"--from", "git+https://example.com/x@" + revision, "x"}, "pypi-git:git+https://example.com/x@" + revision},
+		{"scoped name", "npx", []string{"@acme/x@1.0.0"}, "npm:@acme/x@1.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := LaunchID(Entry{Command: tc.cmd, Args: tc.args}, Context{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Package != tc.want {
+				t.Errorf("package = %q, want %q", got.Package, tc.want)
+			}
+		})
+	}
+	// The identity of a spec outside the R1 form is the released one.
+	got, err := LaunchID(Entry{Command: "npx", Args: []string{"git+https://opaque@example.com/x"}}, Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"args":[],"cmd":"npx","env_keys":[],"pkg":"npm-git:git+https://opaque@example.com/x","t":"stdio"}`
+	if string(got.Canonical) != want {
+		t.Errorf("canonical\n got %s\nwant %s", got.Canonical, want)
+	}
+}
+
 // TestContainerDoubleDash pins the reference's known deviation: "--" consumes the image
 // as an option value, so the next positional becomes the coordinate. Project decision: this package keeps that behaviour.
 func TestContainerDoubleDash(t *testing.T) {

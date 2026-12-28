@@ -21,6 +21,8 @@ var (
 	pyVersionRe   = regexp.MustCompile(`^[0-9][0-9A-Za-z.+!-]*\n?$`)
 	nugetExactRe  = regexp.MustCompile(`^\p{Nd}+(\.\p{Nd}+){1,3}(-[0-9A-Za-z.-]+)?\n?$`)
 	ociDigestRe   = regexp.MustCompile(`^sha256:[0-9a-f]{64}\n?$`)
+	// urlUserinfoRe finds the scheme and the user information, up to the last "@" of the authority.
+	urlUserinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^/?#` + pySpace + `]*)@`)
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -131,6 +133,36 @@ func redactPackageURL(spec string) string {
 		return redactArgs([]string{s})[0]
 	}
 	return s
+}
+
+// outputPackage is coord for Launch.Package: without the credentials of a URL anywhere in it,
+// also those that R1 leaves in the hashed pkg member ("name @ URL", a token as the user name, a
+// credential query pair). A whole ${...} reference is kept.
+func outputPackage(coord string) string {
+	if !strings.Contains(coord, "://") {
+		return coord
+	}
+	coord = urlUserinfoRe.ReplaceAllStringFunc(coord, func(s string) string {
+		m := urlUserinfoRe.FindStringSubmatch(s)
+		user, password, hasPassword := strings.Cut(m[2], ":")
+		if refFullRe.MatchString(m[2]) { // "${NAME:-default}" holds a colon
+			user, password, hasPassword = m[2], "", false
+		}
+		// Over HTTP a user without a password is a token; over SSH it is an account name.
+		scheme := alower(m[1])
+		http := strings.HasSuffix(scheme, "http") || strings.HasSuffix(scheme, "https")
+		if user != "" && !refFullRe.MatchString(user) && (valueIsSecret(user) || (http && password == "")) {
+			user = redacted
+		}
+		if password != "" && !refFullRe.MatchString(password) {
+			password = redacted
+		}
+		if hasPassword {
+			user += ":" + password
+		}
+		return m[1] + "://" + user + "@"
+	})
+	return redactUnparsed(coord)
 }
 
 // nugetCoordinate returns the canonical coordinate of a NuGet Name[@version] and whether it is

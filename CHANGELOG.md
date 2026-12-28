@@ -90,6 +90,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna scan`: the package of an MCP server in the inventory no longer shows a URL credential written as `name @ URL`, as a token in place of the user name, or in a query parameter. The `launch_id` does not change.
+- `secruna scan`: an MCP server started through a package launcher (`npx`, `uvx`, `docker run` and the others) with an empty or missing package is recorded as not pinned. Before, `pinned` was left out, as for a direct binary.
 - `secruna scan`: a repository directory that cannot be read now makes the run incomplete (`incomplete_reason` is `permission_denied`), so `--strict` exits 2; before, the run counted as complete although the files below the directory were not assessed.
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 - `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
