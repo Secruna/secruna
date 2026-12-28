@@ -16,6 +16,10 @@
 # `keychain (windows)` run the round trip through the real key store of the runner's user, a test
 # that only the tag `keychain_os` compiles. The job `gate` fails when one of the four did not pass.
 #
+# Tier-1 candidates, promoted after the first green hosted run: the step "Control: ..." of
+# `test (windows)`, the step "Credential Manager: ..." of `keychain (windows)` and the job
+# `latency (windows)`. Until then their failures are listed in the job summary and block nothing.
+#
 # The job `gate` (status check `platforms / gate`, Linux) always runs. It reads the changed files of
 # the pull request through the API and fails when one matches `platform_paths` of
 # .github/workflow-policy.yaml and the label is absent; with the label or the variable it passes only if
@@ -202,7 +206,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: windows-2025
-    timeout-minutes: 85 # the tier-1 Scan selection of internal/cli adds ~10 min
+    timeout-minutes: 95 # the tier-1 Scan selection of internal/cli adds ~10 min, the Control step up to 10
     permissions:
       contents: read
     outputs: # the determinism results, packed for the job determinism
@@ -292,6 +296,37 @@ jobs:
               echo "Smoke test failed or its exact PASS evidence is missing; list this tier-2 known gap in the release notes."
             else
               echo "Smoke test passed with the exact golden subtest PASS evidence."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Tier-1 candidate, promoted after the first green hosted run: enrolment state restricted to the
+      # user (icacls), sync, approvals, locks, console confirmation, scheduled sync, and a spawned sync
+      # that outlives the hook's process group. Until then the step is tier 2: reported, not blocking.
+      # The two named tests need their PASS line: an empty selection is not evidence.
+      - name: "Control: device, platform and detached-sync checks (tier 2: reported, not blocking)"
+        if: ${{ !cancelled() && steps.guard.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/control-windows.log"
+          status=0
+          go test -count=1 -v ./internal/controlclient/... ./internal/platform/... > "$log" 2>&1 || status=1
+          go test -count=1 -v -run '^TestSpawnSurvivesGroupTermination$' ./internal/guard/hook >> "$log" 2>&1 || status=1
+          cat "$log"
+          for name in TestSaveDeviceRestrictsHomeToUser TestSpawnSurvivesGroupTermination; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing." | tee -a "$log"
+              status=1
+            fi
+          done
+          {
+            echo "## Control on Windows (tier 2)"
+            if [ "$status" = 0 ]; then
+              echo "Every check passed."
+            else
+              echo "The checks failed; list these tier-2 known gaps in the release notes (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:|pass evidence is missing' "$log"
+              echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       # Scan on Windows tier 1 (FR-2.12, NFR-0.3): every rule-fixture test (./internal/scan/...)
@@ -641,6 +676,78 @@ jobs:
             echo "Required TestOSRoundTrip pass evidence is missing."
             exit 1
           fi
+      # Tier-1 candidate, promoted after the first green hosted run: the target name and the stored
+      # seed, read back through CredReadW. Until then tier 2: reported, not blocking.
+      - name: "Credential Manager: target and stored key (tier 2: reported, not blocking)"
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/credential-manager.log"
+          go test -tags keychain_os -count=1 -v -run '^TestCredentialManagerRoundTrip$' ./internal/platform/keychain 2>&1 | tee "$log"
+          status=$?
+          if [ "$status" = 0 ] && grep -qE '^--- PASS: TestCredentialManagerRoundTrip \(' "$log"; then
+            result="passed"
+          else
+            result="failed or its PASS evidence is missing; list this tier-2 known gap in the release notes"
+          fi
+          echo "Credential Manager target and stored key (tier 2): $result." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Hook latency and peak RSS on Windows (NFR-3.1, NFR-0.5; guard-runtime.md §16, §20.1), the job
+  # `latency` of bench.yml on this system. Tier-1 candidate, promoted after the first green hosted run:
+  # report-only until bench/baseline-windows-amd64.json exists. To promote it, the owner copies the
+  # report that the first step prints into that file. From then on a missing measurement, a p95 more
+  # than 20 % above the baseline or a peak RSS of 40 MiB fails this job, and with it the job
+  # `platforms` of release.yml, which every publishing job needs.
+  latency_windows:
+    name: latency (windows)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GOFLAGS: -mod=readonly
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go (the toolchain of go.mod)
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: "Latency: measure the hook and print the report"
+        id: measure
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/rss.log"
+          go test -count=1 -v -run '^TestWindowsPeakRSS$' ./tools/benchhook 2>&1 | tee "$log" &&
+            grep -qE '^--- PASS: TestWindowsPeakRSS \(' "$log" &&
+            go build -trimpath -o dist/secruna.exe ./cmd/secruna &&
+            go build -trimpath -o dist/benchhook.exe ./tools/benchhook &&
+            timeout 40m ./dist/benchhook.exe latency --binary ./dist/secruna.exe --runs 500 --warmup 20 --enrolled --out bench/latency-windows.json &&
+            cat bench/latency-windows.json
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+      - name: "Latency: compare with the stored baseline"
+        shell: bash
+        env:
+          MEASURE_STATUS: ${{ steps.measure.outputs.status }}
+        run: |
+          set -euo pipefail
+          measured=no
+          if [ "$MEASURE_STATUS" = 0 ]; then measured=yes; fi
+          echo "Hook latency on Windows: measured: $measured" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -e bench/baseline-windows-amd64.json ]; then
+            echo "Regression not assessed: bench/baseline-windows-amd64.json is not recorded (report-only)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$measured" != yes ]; then echo "The measurement failed: nothing to compare."; exit 1; fi
+          go run ./tools/benchhook compare --baseline bench/baseline-windows-amd64.json --current bench/latency-windows.json --max-regression 20 --max-rss-mib 40
 
   # Byte-identical repository-scope JSON and SARIF of the corpus on Linux, macOS and Windows
   # (FR-1.21, NFR-0.10, NFR-0.3; scan-engine.md §5.7, §13.2); user- and all-scope results must be

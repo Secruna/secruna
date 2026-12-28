@@ -546,6 +546,7 @@ func TestScanHelp(t *testing.T) {
 // FR-1.10). Depth, labels and colour currently have acceptance-only coverage;
 // experimental has metadata-only coverage until an experimental rule ships.
 func TestScanEveryFlag(t *testing.T) {
+	requireIsolatedHost(t)
 	bin := buildBinary(t)
 	tr := makeFlagTrees(t)
 	sk := tr.skeleton

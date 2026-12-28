@@ -84,12 +84,17 @@ func TestValidFilesPass(t *testing.T) {
 	}
 }
 
-// The committed file names SECURITY.md as the policy and the product domain
-// as the canonical location (sdl.md §7.1).
+// The committed file is valid, and it names SECURITY.md as the policy and the
+// product domain as the canonical location (sdl.md §7.1).
 func TestCommittedFileContent(t *testing.T) {
 	t.Parallel()
 
-	text := string(read(t, committed))
+	content := read(t, committed)
+	if problems := securitytxt.Check(content, committedClock(t)()); len(problems) != 0 {
+		t.Errorf("Check = %q, want no problem", problems)
+	}
+
+	text := string(content)
 
 	for _, want := range []string{
 		"Policy: https://github.com/secruna/secruna/blob/main/SECURITY.md\n",

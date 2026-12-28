@@ -29,10 +29,27 @@ func xmlText(s string) string {
 	return b.String()
 }
 
+// drivePath reports whether path starts at the root of a Windows drive, with either separator.
+func drivePath(path string) bool {
+	return len(path) >= 3 && (path[0]|0x20 >= 'a' && path[0]|0x20 <= 'z') && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+}
+
+// windowsPath gives every spelling of a drive path one form: upper-case drive letter, backslashes.
+func windowsPath(path string) string {
+	if !drivePath(path) {
+		return path
+	}
+	return strings.ToUpper(path[:1]) + strings.ReplaceAll(path[1:], "/", `\`)
+}
+
 // Files renders the scheduled command without invoking a shell.
 func Files(c Config) ([]File, error) {
+	if c.OS == "windows" {
+		c.Binary, c.Home, c.UserHome = windowsPath(c.Binary), windowsPath(c.Home), windowsPath(c.UserHome)
+	}
 	for _, path := range []string{c.Binary, c.Home, c.UserHome} {
-		if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n\"`$%;") || len(path) > 4096 {
+		absolute := filepath.IsAbs(path) || c.OS == "windows" && drivePath(path)
+		if !absolute || strings.ContainsAny(path, "\x00\r\n\"`$%;") || len(path) > 4096 {
 			return nil, errors.New("schedule: invalid path")
 		}
 	}

@@ -54,7 +54,7 @@ func TestPoolMatchesSerialProducers(t *testing.T) {
 		parityFile(".env.example", "generic", "lines", "EXAMPLE=example\n", parse.KindEnvEntry),
 		parityFile(".github/workflows/example.yml", "github-actions", "yaml", "on: push\njobs:\n  example:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo example\n", parse.KindWorkflow),
 	}
-	files[0].Symlink = true
+	files[0].Symlink, files[0].link = true, linkInside
 	files[0].Pattern.AlsoReadBy = []string{"copilot"}
 	owners, _ := parse.ReadCodeowners([]byte("* @acme/example\n"))
 	for _, workers := range []int{1, 8} {
@@ -151,10 +151,7 @@ func serialProducerModel(ctx context.Context, ui parse.UnitInput, files []walked
 	for _, f := range files {
 		fi := parse.FileInput{
 			Path: f.Path, Client: f.Pattern.Client, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format,
-			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys,
-		}
-		if f.Symlink {
-			fi.Symlink = "inside"
+			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys, Symlink: f.link,
 		}
 		if f.Refused != "" || f.Unread || f.Content == nil {
 			kinds := slices.DeleteFunc(slices.Clone(f.row.Nodes), func(k string) bool { return k == parse.KindFile })

@@ -19,6 +19,9 @@ the currently pinned v1.0.1 does not include it.
 - Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
 - Not named in the notes of 0.1.0: the [Claude Code plugin](integrations/claude-plugin/README.md) in `integrations/claude-plugin` with the command `/secruna:scan`, which asks Claude Code to scan the current project with the installed `secruna` and present the findings. The plugin has no hooks, MCP servers or agents.
 - `secruna mcp serve`: a page of `list_findings` holds at most 128 KiB of finding records, so it can end before `limit`; `next_cursor` continues it. A single larger record is returned alone.
+- On Windows, the scheduled sync accepts a path with a drive letter, written with `\` or `/`; before, some spellings were refused with `schedule: invalid path`.
+- On Windows, the typed confirmation of `secruna login` opens the console for reading and for writing separately, so the code is shown and the answer is read.
+- `secruna scan`: the `symlink` field of a `file` node, which a custom rule can read, is `inside` or `outside` for a user-scope file that is reached through a symbolic link; before, it was `none`. For a repository link that leaves the repository or does not resolve, the field is unknown; before, it was `inside`.
 
 ### Changed
 
@@ -97,6 +100,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 - An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
 - `secruna guard`: the body of `cmd /c` and `cmd /k` is read correctly also after a switch that is not ASCII or not valid UTF-8; before, such a switch could crash the classifier or make it read another text.
+- On Windows, enrolment restricts the Secruna state directory (`%USERPROFILE%\.secruna`) to the current user before it writes the device record, and refuses to enrol when it cannot.
 
 ## [0.1.8] - 2026-12-26
 

@@ -162,7 +162,8 @@ type Options struct {
 	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
 	Scope string
 	// MaxDepth is --max-depth, the depth of the work-tree search under a
-	// PATH (scan-engine §2.6). Recorded only: the engine does not search with it.
+	// PATH (scan-engine §2.6). The caller does that search and passes each work
+	// tree it found in Paths; Scan itself does not search and ignores the value.
 	MaxDepth int
 	// Staged reads indexed repository content and excludes user scope (§2.8).
 	Staged bool
@@ -267,10 +268,11 @@ const detailBuild = "finding construction failed"
 
 // Scan runs discover, parse, model, rules and finding construction over the
 // PATH arguments (scan-engine §1.1, stages 1 to 5). It reads only: no
-// scanned file is written, executed or followed out of its unit root
-// (FR-1.20). An error wraps ErrUsage for a bad PATH; any other error is an
-// internal error, after which the caller writes no result; FailedStep names
-// its step.
+// scanned file is written or executed, and no link of a repository is
+// followed out of its unit root (FR-1.20). A link of a user-scope file is
+// followed wherever it leads and recorded as symlink_followed (§2.5). An
+// error wraps ErrUsage for a bad PATH; any other error is an internal error,
+// after which the caller writes no result; FailedStep names its step.
 func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Staged {
 		if opts.GitIndexFile != "" && len(opts.Paths) > 1 {
@@ -361,8 +363,34 @@ type walked struct {
 	discover.File
 
 	row discover.Row
+	// link is the symlink fact of the file node: linkNone, linkInside,
+	// linkOutside or linkUnknown.
+	link string
 	// gha is the repository's Actions configuration; zero leaves the default permission Unknown.
 	gha parse.GHAConfig
+}
+
+// The symlink facts of a file node (scan-engine §3.4). The model knows no
+// value linkUnknown, which therefore leaves the field Unknown.
+const (
+	linkNone    = "none"
+	linkInside  = "inside"
+	linkOutside = "outside"
+	linkUnknown = "unknown"
+)
+
+// repoLink is the symlink fact of a repository candidate. A link that was
+// refused because it leaves the unit root or does not resolve is Unknown,
+// never inside; the diagnostic symlink_outside_root records it.
+func repoLink(f discover.File) string {
+	switch {
+	case !f.Symlink:
+		return linkNone
+	case f.LinkTarget == discover.LinkInside:
+		return linkInside
+	}
+
+	return linkUnknown
 }
 
 // withDiscoveryRows binds each candidate to its model producers before modelling.
@@ -373,7 +401,7 @@ func withDiscoveryRows(files []discover.File, rowOf map[string]discover.Row) ([]
 		if !ok || len(row.Nodes) == 0 {
 			return nil, errors.New("engine: discovery candidate has no model producer")
 		}
-		out = append(out, walked{File: f, row: row})
+		out = append(out, walked{File: f, row: row, link: repoLink(f)})
 	}
 	return out, nil
 }
@@ -507,7 +535,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	rows := discover.Table()
 
 	// Links and trust paths are probed on the process file system, so an
-	// injected one records no link and leaves every trust path unknown.
+	// injected one leaves every link fact and every trust path unknown.
 	links := newLinkFS(r)
 	var fsys discover.UserFS = links
 	if opts.User != nil {
@@ -540,8 +568,16 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		return rules.Unit{}, inStep(stepRows, err)
 	}
 
-	for _, f := range wr.Files {
-		if links.followed[f.Path] {
+	for i, f := range files {
+		// A path that no access resolved, and every path of an injected file
+		// system, has no fact.
+		fact, noted := links.facts[f.Path]
+		if !noted {
+			fact = linkUnknown
+		}
+
+		files[i].link = fact
+		if fact == linkInside || fact == linkOutside {
 			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
@@ -602,14 +638,16 @@ func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes
 
 // linkFS is the process file system of the user unit (discover.UserFS). It
 // follows links and notes, while a file is looked up and opened, whether its
-// path went through one, so the record describes the access itself.
+// path went through one and where that led, so the record describes the
+// access itself.
 type linkFS struct {
 	r *paths.Resolver
 	// dirs are the directories a user file is located from: the home
 	// directory and each relocated root.
 	dirs []linkDir
-	// followed holds the logical paths reached through a link.
-	followed map[string]bool
+	// facts holds the symlink fact of each logical path that was reached:
+	// linkNone, linkInside or linkOutside.
+	facts map[string]string
 }
 
 // linkDir is a directory that holds user files and the base below which a
@@ -618,7 +656,7 @@ type linkFS struct {
 type linkDir struct{ dir, base string }
 
 func newLinkFS(r *paths.Resolver) *linkFS {
-	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, followed: map[string]bool{}}
+	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, facts: map[string]string{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
@@ -661,20 +699,33 @@ func (l *linkFS) Open(name string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// note records name when a link lies below the outermost base it is located
-// from. A file outside all of them (a system file) is judged by its
-// own name only, because a system directory may be a link by design.
+// note records the symlink fact of name: whether a link lies below the
+// outermost base it is located from, and whether the target stays below a
+// directory it is located from or below the home directory. A file outside
+// all of them (a system file) is judged by its own name and directory only,
+// because a system directory may be a link by design. Of several accesses the
+// one that led furthest counts; a path that does not resolve adds nothing.
 func (l *linkFS) note(name string) {
 	base, rest := filepath.Dir(name), filepath.Base(name)
+
+	var within []linkDir
 
 	for _, d := range l.dirs {
 		if in, err := filepath.Rel(d.dir, name); err != nil || !filepath.IsLocal(in) {
 			continue
 		}
 
+		within = append(within, d)
+
 		if rel, err := filepath.Rel(d.base, name); err == nil && len(rel) > len(rest) {
 			base, rest = d.base, rel
 		}
+	}
+
+	if within == nil {
+		within = []linkDir{{base, base}}
+	} else {
+		within = append(within, linkDir{l.r.Home(), l.r.Home()})
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
@@ -682,9 +733,41 @@ func (l *linkFS) note(name string) {
 		return
 	}
 
-	if target, err := filepath.EvalSymlinks(name); err == nil && target != filepath.Join(realBase, rest) {
-		l.followed[l.r.Logical(name)] = true
+	target, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return
 	}
+
+	fact, logical := linkNone, l.r.Logical(name)
+	if target != filepath.Join(realBase, rest) {
+		fact = linkOutside
+		if slices.ContainsFunc(within, func(d linkDir) bool { return d.holds(target) }) {
+			fact = linkInside
+		}
+	}
+
+	if old := l.facts[logical]; old == "" || old == linkNone || fact == linkOutside {
+		l.facts[logical] = fact
+	}
+}
+
+// holds reports whether the resolved path target is below d.dir. Only links
+// at or above d.base are followed: a relocated root that is itself a link
+// does not hold its target.
+func (d linkDir) holds(target string) bool {
+	realBase, err := filepath.EvalSymlinks(d.base)
+	if err != nil {
+		return false
+	}
+
+	below, err := filepath.Rel(d.base, d.dir)
+	if err != nil {
+		return false
+	}
+
+	rel, err := filepath.Rel(filepath.Join(realBase, below), target)
+
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
@@ -703,10 +786,7 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	for _, f := range files {
 		fi := parse.FileInput{
 			Path: f.Path, Client: f.Pattern.Client, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format,
-			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys,
-		}
-		if f.Symlink {
-			fi.Symlink = "inside"
+			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys, Symlink: f.link,
 		}
 
 		// A found file makes its client present even when it was refused or
