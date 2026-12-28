@@ -69,6 +69,7 @@ const (
 	DetailToolLimit      = "tools/list cut at the tool limit"
 	DetailRedirect       = "redirect to another host refused"
 	DetailAuthRequired   = "authentication required"
+	DetailAccessRefused  = "access refused (HTTP 403)"
 	DetailConnect        = "connection failed"
 	DetailProtocol       = "protocol error"
 	DetailInvalidTool    = "invalid tool object"
@@ -151,6 +152,7 @@ type Diagnostic struct {
 	Class  string `json:"class"`
 	Server string `json:"server,omitempty"`
 	Header string `json:"header,omitempty"` // header name, for header_withheld
+	Select string `json:"select,omitempty"` // the --mcp-server value, for DetailNoMatch
 	Detail string `json:"detail"`
 }
 
@@ -241,9 +243,9 @@ func Run(ctx context.Context, o Options) Result {
 			res.NetworkHosts = append(res.NetworkHosts, out.host)
 		}
 	}
-	for _, m := range matched {
+	for i, m := range matched {
 		if !m {
-			res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: CodeRefused, Class: "warning", Detail: DetailNoMatch})
+			res.Diagnostics = append(res.Diagnostics, Diagnostic{Code: CodeRefused, Class: "warning", Select: clip(o.Select[i]), Detail: DetailNoMatch})
 		}
 	}
 	slices.Sort(res.NetworkHosts)
@@ -290,7 +292,7 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 	// authorization, and requests are unauthenticated unless configured headers are sent.
 	u.User = nil
 
-	ctx, cancel := context.WithTimeout(ctx, lim.Total)
+	ctx, cancel := context.WithTimeoutCause(ctx, lim.Total, errTotalLimit)
 	defer cancel()
 	g := newGuard(ctx, o.Transport, u, configured.Header, lim)
 	client := &http.Client{Transport: g}

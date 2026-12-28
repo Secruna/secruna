@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -495,6 +496,46 @@ func TestTimeLimit(t *testing.T) {
 	}
 }
 
+// TestCanceledByCaller: a caller that gives up, by cancelling or by a deadline of its own, is
+// reported as that and not as the time limit of the server.
+func TestCanceledByCaller(t *testing.T) {
+	t.Parallel()
+
+	for _, by := range []string{"cancel", "deadline"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if by == "deadline" {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 200*time.Millisecond)
+				defer stop()
+			}
+			f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+			f.intercept = func(_ http.ResponseWriter, r *http.Request, m rpcMsg) bool {
+				if m.Method != "tools/list" {
+					return false
+				}
+				if by == "cancel" {
+					cancel()
+				}
+				<-r.Context().Done()
+
+				return true
+			}
+			res, got := runCtx(ctx, t, f, Options{})
+
+			if got.Status != StatusFailed || got.Reason != DetailCanceled || len(got.Tools) != 0 || got.SurfaceHash != "" {
+				t.Errorf("server = %+v", got)
+			}
+			if diff := cmp.Diff([]string{CodeFailed + ": " + DetailCanceled}, details(res)); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestByteLimit: response bodies beyond the byte limit end the introspection.
 func TestByteLimit(t *testing.T) {
 	t.Parallel()
@@ -601,6 +642,25 @@ func TestOffByDefaultAndSelection(t *testing.T) {
 				t.Errorf("requests = %d, network hosts = %v", n, res.NetworkHosts)
 			}
 		})
+	}
+}
+
+// TestNoMatchNamesTheValue: each --mcp-server value that matches no server gets a diagnostic
+// that names it, escaped and bounded, in the order of the flags.
+func TestNoMatchNamesTheValue(t *testing.T) {
+	t.Parallel()
+
+	f := &fixture{modern: true, pages: [][]string{{tool("a", "x")}}}
+	long := strings.Repeat("x", 2*maxRecordedText)
+	res, _ := run(t, f, Options{Select: []string{"gamma", "docs", "de\u200blta", long}})
+
+	want := []Diagnostic{
+		{Code: CodeRefused, Class: "warning", Select: "gamma", Detail: DetailNoMatch},
+		{Code: CodeRefused, Class: "warning", Select: `de\u{200B}lta`, Detail: DetailNoMatch},
+		{Code: CodeRefused, Class: "warning", Select: long[:maxRecordedText], Detail: DetailNoMatch},
+	}
+	if diff := cmp.Diff(want, res.Diagnostics); diff != "" {
+		t.Errorf("diagnostics (-want +got):\n%s", diff)
 	}
 }
 
@@ -910,6 +970,65 @@ func TestAuthPosture(t *testing.T) {
 	}
 }
 
+// TestForbidden: a server that answers 403 to the message that ended the introspection is
+// reported as refusing access. A 403 to server/discover alone is followed by initialize, and
+// does not hide what ended the introspection later. No protected-resource document is asked for.
+func TestForbidden(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		forbidden []string // the methods answered with 403
+		broken    bool     // tools/list is answered with a JSON-RPC error
+		status    Status
+		reason    string
+		posture   string
+	}{
+		{"every method", []string{"server/discover", "initialize", "tools/list"}, false, StatusFailed, DetailAccessRefused, "unknown"},
+		{"tools/list only", []string{"tools/list"}, false, StatusFailed, DetailAccessRefused, "unknown"},
+		{"server/discover only", []string{"server/discover"}, false, StatusIntrospected, "", "none"},
+		{"server/discover, then an error", []string{"server/discover"}, true, StatusFailed, DetailProtocol, "unknown"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The session makes the client send a DELETE at the end. The fixture answers it with
+			// 403 too, which must not count.
+			f := &fixture{session: "s-1", pages: [][]string{{tool("a", "x")}}}
+			f.intercept = func(w http.ResponseWriter, r *http.Request, m rpcMsg) bool {
+				switch {
+				case r.Method != http.MethodPost, slices.Contains(c.forbidden, m.Method):
+					w.WriteHeader(http.StatusForbidden)
+				case c.broken && m.Method == "tools/list":
+					rpcError(w, m.ID, -32000, "refused")
+				default:
+					return false
+				}
+
+				return true
+			}
+			res, got := run(t, f, Options{})
+
+			if got.Status != c.status || got.Reason != c.reason || got.AuthPosture != c.posture || (got.SurfaceHash != "") != (c.status == StatusIntrospected) {
+				t.Errorf("server = %+v", got)
+			}
+			var want []string
+			if c.reason != "" {
+				want = []string{CodeFailed + ": " + c.reason}
+			}
+			if diff := cmp.Diff(want, details(res)); diff != "" {
+				t.Errorf("diagnostics (-want +got):\n%s", diff)
+			}
+			for _, r := range f.requests() {
+				if r.Verb == http.MethodGet {
+					t.Errorf("GET %s was sent after a 403", r.Path)
+				}
+			}
+		})
+	}
+}
+
 // TestRedirectToAnotherHostNotFollowed: a redirect to another host ends the introspection and
 // nothing is sent to that host; a redirect on the same host is followed.
 func TestRedirectToAnotherHostNotFollowed(t *testing.T) {
@@ -1094,6 +1213,102 @@ func TestConnectLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestConnectLimitCoversDialAndTLS: the dial and the TLS handshake share one connect limit of
+// 10 s; they do not get 10 s each.
+func TestConnectLimitCoversDialAndTLS(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		transport := &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				time.Sleep(6 * time.Second)
+				client, srv := net.Pipe() // the peer never answers the TLS handshake
+				t.Cleanup(func() { _ = srv.Close() })
+
+				return client, nil
+			},
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+		start := time.Now()
+		res := Run(t.Context(), Options{Enabled: true, Servers: []Target{remote(nil)}, Transport: transport})
+		if elapsed := time.Since(start); elapsed != 10*time.Second {
+			t.Errorf("abandoned after %s, want 10s", elapsed)
+		}
+		if diff := cmp.Diff([]string{CodeFailed + ": " + DetailConnect}, details(res)); diff != "" {
+			t.Errorf("diagnostics (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// openBody sends one request through a guard that ends with ctx and leaves the body of the
+// answer open. It returns the context that the transport saw and the Close of the body.
+func openBody(ctx context.Context, t *testing.T) (seen context.Context, closeBody func() error) {
+	t.Helper()
+
+	u, err := url.Parse(fixtureURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newGuard(ctx, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r.Context()
+
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}), u, nil, DefaultLimits())
+	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, fixtureURL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := g.RoundTrip(req) //nolint:bodyclose // the open body is the case under test, and it holds no resource
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	if seen.Err() != nil {
+		t.Fatal("the request ended while its body was open")
+	}
+
+	return seen, resp.Body.Close
+}
+
+// TestGuardWithOpenBody: while a response body is open the guard keeps no goroutine for the
+// request, and the request ends when the body is closed or the server's time is over.
+func TestGuardWithOpenBody(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no goroutine", func(t *testing.T) {
+		t.Parallel()
+		// Nothing ends the request here, and the bubble fails when a goroutine is left in it.
+		synctest.Test(t, func(t *testing.T) {
+			_, _ = openBody(context.WithoutCancel(t.Context()), t)
+		})
+	})
+	t.Run("body closed", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			seen, closeBody := openBody(t.Context(), t)
+			if err := closeBody(); err != nil {
+				t.Fatal(err)
+			}
+			if seen.Err() == nil {
+				t.Error("the request did not end with its body")
+			}
+		})
+	})
+	t.Run("server time over", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			seen, _ := openBody(ctx, t)
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+			if seen.Err() == nil {
+				t.Error("the request outlived the server's time")
+			}
+		})
+	})
 }
 
 // TestGuardEndsRequestWithServerContext: a request whose own context never ends is ended by
