@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-638
-version: 1
+version: 2
 title: Additional secrets exposed to the agent job
 target: azure-pipelines
 priority: should
