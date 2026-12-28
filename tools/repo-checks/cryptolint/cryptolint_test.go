@@ -339,6 +339,71 @@ func TestAnalyserRejectsVariableTimeComparisons(t *testing.T) {
 	}
 }
 
+// TestAnalyserRejectsIndirectComparisons checks that the typed comparison rule of SEC-6 follows a protected value
+// through other library functions, a switch, a variable, a function value, a dot import and helpers, also of another
+// package. There is no other finding: a helper that no protected value reaches is not one.
+func TestAnalyserRejectsIndirectComparisons(t *testing.T) {
+	t.Parallel()
+
+	const fx = "internal/fixture/"
+
+	want := []finding{
+		{fx + "tokenflow/compare.go", "15", []string{"SEC-6: ", "slices.Equal on sign.Token"}},
+		{fx + "tokenflow/compare.go", "18", []string{"SEC-6: ", "slices.Equal on sign.Token"}},
+		{fx + "tokenflow/compare.go", "21", []string{"SEC-6: ", "strings.Compare on sign.Token"}},
+		{fx + "tokenflow/compare.go", "24", []string{"SEC-6: ", "strings.EqualFold on sign.Token"}},
+		{fx + "tokenflow/compare.go", "28", []string{"SEC-6: ", "switch on sign.Token"}},
+		{fx + "tokenflow/compare.go", "38", []string{"SEC-6: ", "switch on sign.Nonce"}},
+		{fx + "tokenflow/compare.go", "50", []string{"SEC-6: ", "bytes.Equal on sign.Token"}},
+		{fx + "tokenflow/compare.go", "57", []string{"SEC-6: ", "the function literal at github.com/secruna/secruna/internal/fixture/tokenflow/compare.go:55:10, which compares in variable time, on sign.Token"}},
+		{fx + "tokenflow/compare.go", "64", []string{"SEC-6: ", "== on sign.Token"}},
+		{fx + "tokenflow/compare.go", "71", []string{"SEC-6: ", "bytes.Equal on sign.MAC"}},
+		{fx + "tokenflow/compare.go", "75", []string{"SEC-6: ", "== on sign.Token"}},
+		{fx + "tokenflow/compare.go", "78", []string{"SEC-6: ", "tokenflow.outer, which compares in variable time, on sign.Token"}},
+		{fx + "tokenflow/compare.go", "85", []string{"SEC-6: ", "tokenhelper.Same, which compares in variable time, on sign.MAC"}},
+		{fx + "tokenflow/compare.go", "88", []string{"SEC-6: ", "tokenhelper.Set).Has, which compares in variable time, on sign.Nonce"}},
+		{fx + "tokenflow/compare.go", "91", []string{"SEC-6: ", "tokenhelper.SameAny, which compares in variable time, on sign.MAC"}},
+		{fx + "tokenflow/compare.go", "94", []string{"SEC-6: ", "tokenhelper.Any, which compares in variable time, on sign.Token"}},
+		{fx + "tokenflow/dot.go", "10", []string{"SEC-6: bytes.Equal on sign.Token"}},
+	}
+
+	code, stdout, stderr := run(t, fixture(t, nil, "clean", "tokenflow", "tokenhelper"), fixtureEnv())
+	if code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+
+	for _, f := range want {
+		if !f.in(stdout) {
+			t.Errorf("no finding %s:%s: with %q", f.file, f.line, f.texts)
+		}
+	}
+
+	if n := strings.Count(stdout, "\n"); n != len(want) {
+		t.Errorf("%d findings, want %d", n, len(want))
+	}
+
+	if t.Failed() {
+		t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+// TestAnalyserRejectsVariableTimeHelperOfSign checks that the methods of the protected types are covered too: a
+// constant-time helper in pkg/sign rewritten with bytes.Equal is a finding at each method that calls it.
+func TestAnalyserRejectsVariableTimeHelperOfSign(t *testing.T) {
+	t.Parallel()
+
+	code, stdout, stderr := run(t, fixture(t, map[string]string{"pkg/sign/types.go": variableTimeHelper(t)}, "clean"), fixtureEnv())
+	if code != 1 {
+		t.Errorf("exit code %d, want 1\n%s", code, stderr)
+	}
+
+	for _, name := range protectedTypes() {
+		if !strings.Contains(stdout, "pkg/sign.equal, which compares in variable time, on sign."+name) {
+			t.Errorf("no finding for the Equal method of %s:\n%s", name, stdout)
+		}
+	}
+}
+
 // TestAnalyserFailsClosed checks that a tree the analyser cannot load is not reported clean: a package that does
 // not parse and a directory that is not a module.
 func TestAnalyserFailsClosed(t *testing.T) {
