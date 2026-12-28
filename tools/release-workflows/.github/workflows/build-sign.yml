@@ -428,7 +428,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private-signing"
           trap 'rm -f "$RUNNER_TEMP/private-signing/cosign.key" "$RUNNER_TEMP/private-signing/cosign.pub"' EXIT
           bin/cosign generate-key-pair --output-key-prefix "$RUNNER_TEMP/private-signing/cosign"
-          bin/cosign sign-blob --yes --key "$RUNNER_TEMP/private-signing/cosign.key" --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
+          bin/cosign sign-blob --yes --key "$RUNNER_TEMP/private-signing/cosign.key" --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
           bin/cosign verify-blob --key "$RUNNER_TEMP/private-signing/cosign.pub" --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt
           (cd dist/release && sha256sum --check --strict checksums.txt)
           cp dist/release/checksums.txt "$RUNNER_TEMP/changed-checksums.txt"
@@ -651,7 +651,7 @@ jobs:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
+          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/checksums.txt.sig dist/release/checksums.txt
           bin/cosign verify-blob --key release/cosign.pub --signature dist/release/checksums.txt.sig --insecure-ignore-tlog=true dist/release/checksums.txt
       - name: Sign checksums.txt (cosign keyless, Sigstore bundle)
         if: ${{ vars.RELEASE_MODE == 'public' }}
@@ -738,7 +738,7 @@ jobs:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh
+          bin/cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature dist/release/install-ci.sh.sig dist/release/install-ci.sh
           bin/cosign verify-blob --key release/cosign.pub --signature dist/release/install-ci.sh.sig --insecure-ignore-tlog=true dist/release/install-ci.sh
       - name: Sign the CI installer (cosign keyless, Sigstore bundle) and verify it (not in a rehearsal)
         id: public-installer-sign

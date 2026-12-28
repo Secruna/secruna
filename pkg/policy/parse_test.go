@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -1095,8 +1096,9 @@ func TestModelCoversSchema(t *testing.T) {
 }
 
 // FuzzParsePolicy: acceptance criterion 5. Parse never panics and never
-// returns both or neither of a document and an error. checkRunTests holds for the embedded tests
-// of an accepted document.
+// returns both or neither of a document and an error, and every title and
+// description of an accepted document keeps to the limits of A.3.3.
+// checkRunTests holds for the embedded tests of an accepted document.
 func FuzzParsePolicy(f *testing.F) {
 	for _, pattern := range []string{examplesDir + "/*.yaml", invalidDir + "/*.yaml", goldenDir + "/*.yaml"} {
 		for _, file := range glob(f, pattern) {
@@ -1122,6 +1124,18 @@ func FuzzParsePolicy(f *testing.F) {
 		f.Add([]byte(head + body))
 	}
 
+	// Rule names at and over their limits, with a refused code point, and in a block scalar.
+	for _, names := range []string{
+		`title: "` + strings.Repeat("é", 80) + `", description: "` + strings.Repeat("d", 400) + `"`,
+		`title: "` + strings.Repeat("é", 81) + `"`, `description: "` + strings.Repeat("d", 401) + `"`,
+		`title: "a\u202Eb"`, `description: "a\nb"`, `title: ""`, `title: 42`,
+	} {
+		item := "rules: [{id: a, when: {kind: shell}, reason: r, then: ask, " + names + "}]\n"
+		f.Add([]byte(head + item))
+		f.Add([]byte(head + "unattended: {" + strings.TrimSuffix(item, "\n") + "}\n"))
+	}
+
+	f.Add([]byte(head + "rules:\n  - id: a\n    title: >\n      b\n      c\n    when: {kind: shell}\n    then: ask\n    reason: r\n"))
 	f.Add([]byte("version: 1\rname: ! t\r"))
 	f.Add([]byte("\xff\xfe[\x00!\x00 \x001\x00]\x00"))
 
@@ -1134,6 +1148,17 @@ func FuzzParsePolicy(f *testing.F) {
 		if err == nil {
 			if d == nil || d.Version != 1 || d.Name == "" || d.Layer != LayerRepo {
 				t.Fatalf("accepted without a valid document: %+v", d)
+			}
+
+			named := d.Rules
+			if d.Unattended != nil {
+				named = slices.Concat(named, d.Unattended.Rules)
+			}
+
+			for _, r := range named {
+				if p := cmp.Or(nameProblem(r.Title, 80), nameProblem(r.Description, 400)); p != "" {
+					t.Fatalf("accepted rule %q with a name that %s", r.ID, p)
+				}
 			}
 
 			checkRunTests(t, d)

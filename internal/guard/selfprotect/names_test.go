@@ -61,9 +61,27 @@ func testsPrefix(call *ast.CallExpr) bool {
 	return ok && pkg.Name == "strings" && folded && prefix == "builtin/"
 }
 
+// markRightEnd adds to set every expression that ends where e ends: what a further "+" appends to.
+func markRightEnd(set map[ast.Node]bool, e ast.Expr) {
+	for {
+		set[e] = true
+
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.BinaryExpr:
+			e = x.Y
+		default:
+			return
+		}
+	}
+}
+
 // writtenBuiltins returns the built-in rule ids that the Go source src writes as constant
 // text, and as unread the other texts that begin with the qualifier: a part of an id that is
-// completed when the program runs, which this enumeration cannot name.
+// completed when the program runs, which this enumeration cannot name. A whole id to which the
+// source appends something ("builtin/guard-state"+x) is unread too. The operands of a longer
+// text ("rule "+"builtin/guard-state") are read one by one.
 func writtenBuiltins(name string, src []byte) (ids, unread []string, err error) {
 	fset := token.NewFileSet()
 
@@ -72,7 +90,7 @@ func writtenBuiltins(name string, src []byte) (ids, unread []string, err error) 
 		return nil, nil, err
 	}
 
-	compared := map[ast.Node]bool{}
+	compared, extended := map[ast.Node]bool{}, map[ast.Node]bool{}
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok && testsPrefix(call) {
@@ -87,15 +105,21 @@ func writtenBuiltins(name string, src []byte) (ids, unread []string, err error) 
 		s, ok := foldText(e)
 
 		switch {
-		case !ok:
-			return true
-		case builtinID.MatchString(s):
+		case ok && builtinID.MatchString(s) && !extended[n]:
 			ids = append(ids, s)
-		case strings.HasPrefix(s, "builtin/"):
+
+			return false
+		case ok && strings.HasPrefix(s, "builtin/"):
 			unread = append(unread, fmt.Sprintf("%s: %q", fset.Position(e.Pos()), s))
+
+			return false
 		}
 
-		return false
+		if sum, ok := n.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+			markRightEnd(extended, sum.X)
+		}
+
+		return true
 	})
 
 	return ids, unread, nil
@@ -115,6 +139,10 @@ func TestWrittenBuiltins(t *testing.T) {
 		{"joined qualifier", `func f(x string) string { return "builtin" + "/" + x }`, nil, []string{"builtin/"}},
 		{"joined with a value", `func f(x string) string { return "builtin/" + x }`, nil, []string{"builtin/"}},
 		{"joined inside the id", `func f(x string) string { return "builtin/guard-" + x }`, nil, []string{"builtin/guard-"}},
+		{"joined after the id", `func f(x string) string { return "builtin/guard-state" + x }`, nil, []string{"builtin/guard-state"}},
+		{"joined after a joined id", `func f(x string) string { return ("builtin/" + "guard-state") + x }`, nil, []string{"builtin/guard-state"}},
+		{"joined after a value and the id", `func f(x string) string { return x + "builtin/guard-state" + x }`, nil, []string{"builtin/guard-state"}},
+		{"joined at the end of a text", `var s = "rule " + "builtin/guard-state"`, []string{"builtin/guard-state"}, nil},
 		{"prefix constant", `const prefix = "builtin/"`, nil, []string{"builtin/"}},
 		{"format", `func f(x string) string { return fmt.Sprintf("builtin/%s", x) }`, nil, []string{"builtin/%s"}},
 		{"value in a comparison", `func f(x string) bool { return strings.HasPrefix("builtin/"+x, "builtin/") }`, nil, []string{"builtin/"}},
@@ -217,7 +245,8 @@ func emittedBuiltins(t *testing.T) []string {
 }
 
 // TestWrittenBuiltinsFlagsBuiltIds is the sabotage twin of the enumeration: an id built from a
-// "builtin/" prefix is reported, a whole id is enumerated, and a prefix check is neither.
+// "builtin/" prefix, or by appending to a whole id, is reported, a whole id is enumerated, and
+// a prefix check is neither.
 func TestWrittenBuiltinsFlagsBuiltIds(t *testing.T) {
 	const src = `package p
 
@@ -228,6 +257,10 @@ const prefix = "builtin/"
 func f(x string) (string, string, bool) {
 	return "builtin/" + x, "builtin/guard-" + x, strings.HasPrefix(x, "builtin/") && x != "builtin/policy-stale"
 }
+
+func g(x string) (string, string, string) {
+	return "builtin/guard-state" + x, "rule " + "builtin/guard-commands" + "-" + x, "rule " + "builtin/internal-error"
+}
 `
 
 	ids, partial, err := writtenBuiltins("p.go", []byte(src))
@@ -235,11 +268,11 @@ func f(x string) (string, string, bool) {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(ids, []string{"builtin/policy-stale"}) {
-		t.Errorf("ids = %v, want [builtin/policy-stale]", ids)
+	if want := []string{"builtin/policy-stale", "builtin/internal-error"}; !slices.Equal(ids, want) {
+		t.Errorf("ids = %v, want %v", ids, want)
 	}
 
-	if want := []string{"builtin/", "builtin/", "builtin/guard-"}; !slices.EqualFunc(partial, want, func(got, want string) bool { return strings.HasSuffix(got, ": "+strconv.Quote(want)) }) {
+	if want := []string{"builtin/", "builtin/", "builtin/guard-", "builtin/guard-state", "builtin/guard-commands"}; !slices.EqualFunc(partial, want, func(got, want string) bool { return strings.HasSuffix(got, ": "+strconv.Quote(want)) }) {
 		t.Errorf("partial = %q, want %q", partial, want)
 	}
 }
@@ -285,6 +318,40 @@ func TestEveryBuiltinRuleHasText(t *testing.T) {
 
 	if len(noRule) > 0 {
 		t.Errorf("catalogue entries that no built-in rule reaches: %v", noRule)
+	}
+}
+
+// TestRuleTextStatesTheDecision: a description that says what Guard does agrees with the rule it
+// describes. The two rules outside the built-in layer are decided by the hook, whose own tests
+// (TestInternalErrorDescription, TestPolicyStaleDescription) cover the behaviour stated here.
+func TestRuleTextStatesTheDecision(t *testing.T) {
+	doc, err := selfprotect.Builtin(host())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		id, says string
+		decision policy.Decision // empty: decided by the hook
+		final    bool
+	}{
+		{"builtin/guard-unresolved-operand", "Guard blocks it", policy.DecisionBlocked, true},
+		{"builtin/guard-introspect", "an unattended agent is refused", policy.DecisionAsk, false},
+		{"builtin/secrets-in-args", "The developer confirms", policy.DecisionAsk, false},
+		{"builtin/guard-commands", "A person does these, not an agent", policy.DecisionBlocked, true},
+		{"builtin/internal-error", "blocks the action, unless your policy only observes or lets a developer's session go on after an error", "", false},
+		{"builtin/policy-stale", "Guard blocks it until the device has fetched the current policy", "", false},
+	} {
+		if text, _ := policy.RuleTextOf(tc.id); !strings.Contains(text.Description, tc.says) {
+			t.Errorf("%s: the description %q does not say %q", tc.id, text.Description, tc.says)
+		}
+
+		i := slices.IndexFunc(doc.Rules, func(r policy.Rule) bool { return "builtin/"+r.ID == tc.id })
+		if (i < 0) != (tc.decision == "") {
+			t.Errorf("%s: in the built-in layer: %t", tc.id, i >= 0)
+		} else if i >= 0 && (doc.Rules[i].Then.Decision != tc.decision || doc.Rules[i].Final != tc.final) {
+			t.Errorf("%s: decision %s, final %t; want %s, %t", tc.id, doc.Rules[i].Then.Decision, doc.Rules[i].Final, tc.decision, tc.final)
+		}
 	}
 }
 

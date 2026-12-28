@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
@@ -802,6 +803,182 @@ func TestConfigHeaderReferences(t *testing.T) {
 			assertNoMarker(t, res)
 		})
 	}
+}
+
+func TestConfigHeadersPreserveTransportHeaders(t *testing.T) {
+	t.Parallel()
+
+	names := []string{"Accept", "Content-Type", "Last-Event-Id", "Mcp-Method", "Mcp-Name", "Mcp-Param-Region", "Mcp-Protocol-Version", "Mcp-Session-Id", "content-type", "mCp-SeSsIoN-Id", "mcp-method"}
+	for _, modern := range []bool{false, true} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("modern=%t headers=%t", modern, enabled), func(t *testing.T) {
+				t.Parallel()
+
+				baseline := &fixture{modern: modern, session: "session-1", pages: [][]string{{tool("a", "x")}}}
+				_, before := run(t, baseline, Options{})
+				if before.Status != StatusIntrospected {
+					t.Fatal("baseline introspection failed")
+				}
+				headers := map[string]string{"Authorization": "Bearer {{secret:token:1}}", "X-Unset": "${UNSET}"}
+				for _, name := range names {
+					headers[name] = markerHeader
+				}
+				f := &fixture{modern: modern, session: "session-1", pages: baseline.pages}
+				res, got := run(t, f, Options{Servers: []Target{remote(headers)}, WithConfigHeaders: enabled})
+				if got.Status != StatusIntrospected {
+					t.Fatalf("server = %+v", got)
+				}
+				wantRequests, requests := baseline.requests(), f.requests()
+				if len(requests) != len(wantRequests) {
+					t.Fatalf("requests = %d, want %d", len(requests), len(wantRequests))
+				}
+				for i, r := range requests {
+					for _, name := range names {
+						if r.Header.Get(name) != wantRequests[i].Header.Get(name) {
+							t.Errorf("request %d (%s): transport header %s changed", i, r.Method, name)
+						}
+					}
+					if (r.Header.Get("Authorization") == headers["Authorization"]) != enabled {
+						t.Error("configured authorization did not follow the flag")
+					}
+				}
+				var wantDiags []Diagnostic
+				if enabled {
+					for _, name := range slices.Sorted(slices.Values(append(slices.Clone(names), "X-Unset"))) {
+						wantDiags = append(wantDiags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: "docs", Header: name, Detail: DetailHeaderWithheld})
+					}
+				}
+				if diff := cmp.Diff(wantDiags, res.Diagnostics, cmpopts.EquateEmpty()); diff != "" {
+					t.Errorf("diagnostics (-want +got):\n%s", diff)
+				}
+				for _, name := range names {
+					if headers[name] != markerHeader {
+						t.Error("configuration was mutated")
+					}
+				}
+				assertNoMarker(t, res)
+				if strings.Contains(outputs(t, res), headers["Authorization"]) {
+					t.Error("configured authorization appeared in output")
+				}
+			})
+		}
+	}
+}
+
+// TestDefaultElapsedLimits uses virtual time and an in-memory transport to exercise the
+// actual default deadlines, including a stalled response body after a connection succeeds.
+func TestDefaultElapsedLimits(t *testing.T) {
+	t.Parallel()
+
+	for _, stage := range []string{"connect", "headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls int
+				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if stage != "connect" {
+						httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
+					}
+					if stage == "body" {
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: waitingBody{r.Context()}, Request: r}, nil
+					}
+					<-r.Context().Done()
+
+					return nil, r.Context().Err()
+				})
+				start := time.Now() // synctest's virtual clock
+				res := Run(t.Context(), Options{Enabled: true, Servers: []Target{remote(nil)}, Transport: transport})
+				wantElapsed, wantReason := 30*time.Second, DetailTimeLimit
+				if stage == "connect" {
+					wantElapsed, wantReason = 10*time.Second, DetailConnect
+				}
+				if elapsed := time.Since(start); elapsed != wantElapsed {
+					t.Errorf("elapsed = %s, want %s", elapsed, wantElapsed)
+				}
+				if len(res.Servers) != 1 || res.Servers[0].Status != StatusFailed || res.Servers[0].Reason != wantReason || res.Servers[0].SurfaceHash != "" || len(res.Servers[0].Tools) != 0 {
+					t.Errorf("servers = %+v", res.Servers)
+				}
+				if calls != 1 {
+					t.Errorf("requests = %d, want 1", calls)
+				}
+				if diff := cmp.Diff([]string{CodeFailed + ": " + wantReason}, details(res)); diff != "" {
+					t.Errorf("diagnostics (-want +got):\n%s", diff)
+				}
+			})
+		})
+	}
+}
+
+type waitingBody struct{ ctx context.Context }
+
+func (b waitingBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+
+	return 0, b.ctx.Err()
+}
+
+func (waitingBody) Close() error { return nil }
+
+func FuzzRemoteResponse(f *testing.F) {
+	for _, seed := range []string{
+		`{"tools":[]}`, `{"tools":[` + markedTool("a") + `]}`, `{"tools":null}`,
+		`{"tools":[{"name":42}]}`, `{"tools":[],"nextCursor":"again"}`, `{"tools":[],"nextCursor":42}`,
+		`{"tools":[null]}`, `{"tools":[{"name":"a","description":{}}]}`, `{`,
+		`{"tools":[{"name":"a","inputSchema":` + strings.Repeat(`[`, 10001) + `0` + strings.Repeat(`]`, 10001) + `}]}`,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		if len(raw) > 64<<10 {
+			return
+		}
+		synctest.Test(t, func(t *testing.T) {
+			fixture := &fixture{modern: true}
+			fixture.intercept = func(w http.ResponseWriter, _ *http.Request, m rpcMsg) bool {
+				if m.Method != "tools/list" {
+					return false
+				}
+				rpcResult(w, m.ID, raw)
+
+				return true
+			}
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer func() { _ = r.Body.Close() }()
+				w := httptest.NewRecorder()
+				fixture.ServeHTTP(w, r)
+
+				return w.Result(), nil
+			})
+			o := Options{Enabled: true, Servers: []Target{remote(nil)}, Transport: transport, Limits: Limits{Pages: 2, Tools: 4, Bytes: 64 << 10}}
+			res := Run(t.Context(), o)
+			if len(res.Servers) != 1 {
+				t.Fatal("missing server outcome")
+			}
+			s := res.Servers[0]
+			if s.Status != StatusIntrospected && s.SurfaceHash != "" || s.Status == StatusFailed && len(s.Tools) != 0 || len(s.Tools) > 4 {
+				t.Fatal("failed or bounded response produced an unbounded or complete record")
+			}
+			for _, method := range fixture.methods() {
+				if method != "server/discover" && method != "tools/list" {
+					t.Fatal("unexpected method")
+				}
+			}
+			if len(fixture.methods()) > 3 {
+				t.Fatal("page budget exceeded")
+			}
+			encoded, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := json.Marshal(Run(t.Context(), o))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != string(again) {
+				t.Fatal("response produced nondeterministic output")
+			}
+		})
+	})
 }
 
 // TestServersRunTogether: servers are introspected at the same time, at most parallelServers

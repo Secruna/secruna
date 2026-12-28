@@ -473,6 +473,101 @@ func TestDetectorRunsOnce(t *testing.T) {
 	}
 }
 
+// TestDetectorChecksLateRoots: a root first named on a later call cannot
+// undo a run, but the version of a program inside it, or of one that could
+// have started an interpreter from it, is withheld from then on and
+// reported once; a program that has nothing to do with it keeps its version.
+func TestDetectorChecksLateRoots(t *testing.T) {
+	t.Parallel()
+
+	first, unrelated := t.TempDir(), t.TempDir()
+
+	// linked holds claude as a link into the late root, so that only the
+	// resolved path tells; its PATH entry itself is outside.
+	linked := func(t *testing.T) (string, string) {
+		t.Helper()
+
+		late, dir := t.TempDir(), fake(t, t.TempDir(), "version", "codex")
+		if err := os.Symlink(filepath.Join(fake(t, late, "version", "claude"), exe("claude")), filepath.Join(dir, exe("claude"))); err != nil {
+			t.Fatal(err)
+		}
+
+		return late, dir
+	}
+	inPath := func(t *testing.T) (string, string) {
+		t.Helper()
+
+		late := t.TempDir()
+		list := []string{fake(t, t.TempDir(), "version", "claude"), fake(t, t.TempDir(), "version", "codex"), filepath.Join(late, "bin")}
+		if err := os.Mkdir(list[2], 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		return late, strings.Join(list, string(os.PathListSeparator))
+	}
+
+	for _, tc := range []struct {
+		name     string
+		setup    func(*testing.T) (late, path string)
+		late     func(late string) string
+		withheld map[string]string // program to reason
+		kept     []string
+	}{
+		{"program inside", linked, func(l string) string { return l }, map[string]string{"claude": "inside a scanned root"}, []string{"codex"}},
+		{"interpreter directory inside", inPath, func(l string) string { return l }, map[string]string{"claude": "its PATH", "codex": "its PATH"}, nil},
+		{"root that cannot be checked", linked, func(l string) string { return filepath.Join(l, "missing") }, map[string]string{"claude": "cannot be verified", "codex": "cannot be verified"}, nil},
+		{"unrelated root", linked, func(string) string { return unrelated }, nil, []string{"claude", "codex"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			late, path := tc.setup(t)
+			rec := &recorder{out: []byte("2.0.14\n")}
+			d := NewDetector(Options{Getenv: env(map[string]string{"PATH": path}), Runner: rec})
+
+			res, _ := d.Detect(t.Context(), first)
+			if len(res.Versions) != 2 || len(res.Withheld) != 0 {
+				t.Fatalf("first call = %+v, want two versions and nothing withheld", res)
+			}
+
+			for call, roots := range [][]string{{first, tc.late(late)}, {first}, {tc.late(late)}} {
+				got, again := d.Detect(t.Context(), roots...)
+				if again {
+					t.Errorf("late call %d reported as the first", call)
+				}
+
+				var kept []string
+				for _, v := range got.Versions {
+					kept = append(kept, v.Program)
+				}
+
+				if diff := cmp.Diff(tc.kept, kept); diff != "" {
+					t.Errorf("late call %d: versions kept (-want +got):\n%s", call, diff)
+				}
+
+				want := 0
+				if call == 0 {
+					want = len(tc.withheld)
+				}
+
+				if len(got.Withheld) != want {
+					t.Errorf("late call %d: withheld = %+v, want %d", call, got.Withheld, want)
+				}
+
+				for _, w := range got.Withheld {
+					if reason := tc.withheld[w.Program]; reason == "" || !strings.Contains(w.Reason, reason) || !filepath.IsAbs(w.Path) {
+						t.Errorf("late call %d: withheld %+v, want reasons %v and an absolute path", call, w, tc.withheld)
+					}
+				}
+			}
+
+			if len(rec.calls) != 2 || len(res.Versions) != 2 {
+				t.Errorf("calls %d, versions of the first result %d; want no second run and an unchanged first result", len(rec.calls), len(res.Versions))
+			}
+		})
+	}
+}
+
 // TestNotFoundStaysUnknown: a program absent from PATH is neither run nor
 // refused, and no version is reported.
 func TestNotFoundStaysUnknown(t *testing.T) {

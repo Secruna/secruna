@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -279,14 +280,7 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 		return end(StatusNotIntrospected, CodeRefused, DetailNeedsHTTPS)
 	}
 
-	// ApplyConfigHeaders decides which configured headers are sent; the guard adds them to the
-	// requests. The code and the detail of a withheld header are those of scan-engine §8.6.
-	configured := &http.Request{URL: u, Header: http.Header{}}
-	for _, d := range ApplyConfigHeaders(configured, Server{Name: t.Name, Scope: t.Scope, Headers: t.Headers}, HeaderOptions{
-		WithConfigHeaders: o.WithConfigHeaders, AllowHeaderHosts: o.AllowHeaderHosts, LookupEnv: o.Env,
-	}) {
-		diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: label, Header: clip(d.Header), Detail: DetailHeaderWithheld})
-	}
+	configured, diags := remoteHeaders(u, t, o)
 
 	// Credentials in the URL are never sent: the HTTP client would send them as Basic
 	// authorization, and requests are unauthenticated unless configured headers are sent.
@@ -294,7 +288,7 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 
 	ctx, cancel := context.WithTimeoutCause(ctx, lim.Total, errTotalLimit)
 	defer cancel()
-	g := newGuard(ctx, o.Transport, u, configured.Header, lim)
+	g := newGuard(ctx, o.Transport, u, configured, lim)
 	client := &http.Client{Transport: g}
 
 	l, err := list(ctx, g, client, u.String(), lim, o.ClientVersion)
@@ -335,6 +329,35 @@ func introspectOne(ctx context.Context, t Target, o Options, lim Limits) (s Serv
 	s.Status = StatusIntrospected
 
 	return s, host, diags
+}
+
+// remoteHeaders reserves transport headers before applying the shared credential policy.
+// A configured session or protocol header must never replace the SDK's negotiated value,
+// even on requests where the SDK intentionally leaves that header absent.
+func remoteHeaders(u *url.URL, t Target, o Options) (http.Header, []Diagnostic) {
+	headers := maps.Clone(t.Headers)
+	var withheld []string
+	if o.WithConfigHeaders {
+		for name := range headers {
+			if isTransportHeader(name) {
+				delete(headers, name)
+				withheld = append(withheld, name)
+			}
+		}
+	}
+	configured := &http.Request{URL: u, Header: http.Header{}}
+	for _, d := range ApplyConfigHeaders(configured, Server{Name: t.Name, Scope: t.Scope, Headers: headers}, HeaderOptions{
+		WithConfigHeaders: o.WithConfigHeaders, AllowHeaderHosts: o.AllowHeaderHosts, LookupEnv: o.Env,
+	}) {
+		withheld = append(withheld, d.Header)
+	}
+	slices.Sort(withheld)
+	var diags []Diagnostic
+	for _, name := range withheld {
+		diags = append(diags, Diagnostic{Code: CodeHeaderNotSent, Class: "info", Server: clip(t.Name), Header: clip(name), Detail: DetailHeaderWithheld})
+	}
+
+	return configured.Header, diags
 }
 
 // protectedResource reports whether the server's host publishes an OAuth protected-resource

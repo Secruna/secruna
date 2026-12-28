@@ -70,6 +70,19 @@ func defaultTransport() http.RoundTripper {
 	}
 }
 
+// isTransportHeader identifies headers controlled by the MCP HTTP transport, including
+// session and resumption state and the headers that name the call and its parameters. Other
+// connection headers are withheld by ApplyConfigHeaders.
+func isTransportHeader(name string) bool {
+	name = http.CanonicalHeaderKey(name)
+	switch name {
+	case "Accept", "Content-Type", "Last-Event-Id", "Mcp-Method", "Mcp-Name", "Mcp-Protocol-Version", "Mcp-Session-Id":
+		return true
+	}
+
+	return strings.HasPrefix(name, "Mcp-Param-")
+}
+
 // guard is the transport of one server. It lets a request through only to the server's own
 // host over https (so a redirect to another host is not followed), ends every request with
 // the server's context, ends a request that has no connection after the connect limit,

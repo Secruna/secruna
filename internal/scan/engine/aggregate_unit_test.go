@@ -211,6 +211,7 @@ func TestScanSCN704WorkflowBranch(t *testing.T) {
 		review       = ".github/workflows/review.yml"
 		agentJob     = "on: pull_request\npermissions:\n  contents: read\njobs:\n  review:\n    runs-on: ubuntu-latest\n" +
 			"    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+		twoJobs  = agentJob + "  triage:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"
 		plainJob = "on: push\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n" +
 			"    steps:\n      - uses: actions/checkout@v4\n      - run: make test\n"
 	)
@@ -233,6 +234,10 @@ func TestScanSCN704WorkflowBranch(t *testing.T) {
 		{
 			"workflow branch alone", "/.claude/ @acme/platform\n/.github/copilot-instructions.md @acme/platform\n", agentJob,
 			&want{review, nil, []string{review}, []string{"workflow"}},
+		},
+		{
+			"two agent jobs of one workflow list it once", "/.claude/ @acme/platform\n", twoJobs,
+			&want{instructions, []string{review}, []string{instructions, review}, []string{"file", "workflow"}},
 		},
 		{"owned workflow", "/.claude/ @acme/platform\n/.github/ @acme/platform\n", agentJob, nil},
 		{"workflow without an agent step", "/.claude/ @acme/platform\n/.github/copilot-instructions.md @acme/platform\n", plainJob, nil},
@@ -274,6 +279,54 @@ func TestScanSCN704WorkflowBranch(t *testing.T) {
 			}
 			if f.Fingerprint != scn704Fingerprint || f.Location.StartLine != 1 {
 				t.Errorf("fingerprint, line = %s, %d; want %s, 1", f.Fingerprint, f.Location.StartLine, scn704Fingerprint)
+			}
+		})
+	}
+}
+
+// TestScanSCN704InstructionFiles: AGENTS.md and CLAUDE.md are agent
+// configuration at the repository root and in every directory below it; an
+// owned one is not listed.
+func TestScanSCN704InstructionFiles(t *testing.T) {
+	r := builtinRule(t, "SCN-704")
+	for _, tc := range []struct {
+		name       string
+		codeowners string
+		want       []string // unprotected_paths, nil for no finding
+	}{
+		{"both unowned", "/src/ @acme/dev\n", []string{"AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"AGENTS.md owned", "/AGENTS.md @acme/dev\n", []string{"CLAUDE.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"CLAUDE.md owned", "/CLAUDE.md @acme/dev\n", []string{"AGENTS.md", "docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"both owned at the root", "/AGENTS.md @acme/dev\n/CLAUDE.md @acme/dev\n", []string{"docs/AGENTS.md", "docs/CLAUDE.md"}},
+		{"all owned", "AGENTS.md @acme/dev\nCLAUDE.md @acme/dev\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := writeRepo(t, map[string]string{
+				".github/CODEOWNERS": tc.codeowners,
+				"AGENTS.md":          "Run the unit tests before you commit.\n",
+				"CLAUDE.md":          "Run the unit tests before you commit.\n",
+				"docs/AGENTS.md":     "Keep the pages short.\n",
+				"docs/CLAUDE.md":     "Keep the pages short.\n",
+			})
+			got, err := Scan(t.Context(), Options{Paths: []string{repo}, Rules: []*rules.Rule{r}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.NotAssessed) != 0 {
+				t.Errorf("not assessed = %+v, want none", got.NotAssessed)
+			}
+			var paths []string
+			for _, f := range got.Findings {
+				var ev struct {
+					Paths []string `json:"unprotected_paths"`
+				}
+				if err := json.Unmarshal(f.Evidence, &ev); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, ev.Paths...)
+			}
+			if diff := cmp.Diff(tc.want, paths); diff != "" || len(got.Findings) > 1 {
+				t.Errorf("%d findings, unprotected_paths (-want +got):\n%s", len(got.Findings), diff)
 			}
 		})
 	}

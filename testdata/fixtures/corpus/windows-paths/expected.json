@@ -59,6 +59,7 @@
       "fail_closed": null,
       "handler": "C:/Acme/hooks/check-tool.cmd",
       "handler_type": "command",
+      "handler_url": null,
       "kind": "copilot",
       "on_failure": null,
       "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
@@ -70,6 +71,7 @@
       "fail_closed": false,
       "handler": "C:/Acme/hooks/check-shell.cmd",
       "handler_type": "command",
+      "handler_url": null,
       "kind": "cursor",
       "on_failure": null,
       "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
@@ -81,6 +83,7 @@
       "fail_closed": null,
       "handler": "C:/Acme/hooks/policy.cmd",
       "handler_type": "command",
+      "handler_url": null,
       "kind": "copilot",
       "on_failure": null,
       "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
@@ -92,6 +95,7 @@
       "fail_closed": "unsupported",
       "handler": "C:/Acme/hooks/check-codex.cmd",
       "handler_type": "command",
+      "handler_url": null,
       "kind": "codex",
       "on_failure": null,
       "severity_modifiers": [{"from": "low", "modifier": "case:codex-note", "note": "Codex documents no fail-closed option: treat its hooks as visibility, not as a gate.", "to": "info"}, {"from": "info", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]

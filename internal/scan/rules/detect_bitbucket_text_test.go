@@ -5,6 +5,7 @@ package rules_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -375,9 +376,9 @@ func TestBitbucketTextCases(t *testing.T) {
 	}
 }
 
-// TestBitbucketTextEvidenceKeys: a hit carries exactly the evidence fields
-// of the catalogue entry of SCN-644 and the file and line of the script
-// line, with the caller of the API reported as not assessed.
+// TestBitbucketTextEvidenceKeys checks the declared evidence fields and
+// current command-text and location representation of SCN-644, with the
+// caller of the API reported as not assessed.
 func TestBitbucketTextEvidenceKeys(t *testing.T) {
 	t.Parallel()
 	out := dettest.Run(t, rules.BitbucketUntrustedText{}, textInput(t, `pipelines:
@@ -394,13 +395,25 @@ func TestBitbucketTextEvidenceKeys(t *testing.T) {
 		t.Fatalf("got %d hits, want 1", len(out.Hits))
 	}
 	h := out.Hits[0]
-	var keys []string
-	for k := range h.Evidence {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	if diff := cmp.Diff([]string{"api_caller", "file", "line", "pipeline", "sink", "source", "step"}, keys); diff != "" {
+	want := []string{"api_caller", "file", "line", "pipeline", "sink", "source", "step"}
+	if diff := cmp.Diff(want, slices.Sorted(maps.Keys(h.Evidence))); diff != "" {
 		t.Errorf("evidence keys (-want +got):\n%s", diff)
+	}
+	var cat rules.Catalogue
+	set, err := cat.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(set, func(r *rules.Rule) bool { return r.ID == "SCN-644" })
+	if i < 0 {
+		t.Fatal("SCN-644 is not a built-in rule")
+	}
+	if diff := cmp.Diff(want, slices.Sorted(maps.Keys(set[i].Report.Evidence))); diff != "" {
+		t.Errorf("evidence fields of the rule file (-want +got):\n%s", diff)
+	}
+	// line is the text of the matched command; its number is in the location.
+	if s, _ := h.Evidence["line"].Str(); s != `claude -p "Triage $PR_TITLE"` {
+		t.Errorf("line = %q, want the command text", s)
 	}
 	if s, _ := h.Evidence["api_caller"].Str(); s != "not_assessed" {
 		t.Errorf("api_caller = %v, want not_assessed", h.Evidence["api_caller"])
@@ -436,6 +449,24 @@ func TestBitbucketTextShellDocuments(t *testing.T) {
 		{"data for script file", "bash script.sh <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
 		{"assignment of two lines before the agent", "P=\"a\nb\" claude -p \"$PR_TITLE\"", []string{"prompt"}},
 		{"value of two lines", "TITLE=\"Review:\n$PR_TITLE\"\nclaude -p \"$TITLE\"", []string{"prompt"}},
+		{"expanded document of a shell after a keyword", "if true; then bash <<EOF\necho $PR_TITLE\nEOF\nfi\nclaude -p fixed", []string{"heredoc"}},
+		{"option with an argument", "bash -euo pipefail <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"plus option with an argument", "bash +o posix <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"long options", "bash --norc --rcfile x <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"end of options", "bash -- <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"arguments after end of options", "sh -s -- -c x <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"redirected output", "bash > log.txt 2>err.txt <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"detached delimiter", "bash <<- 'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"quoted document piped by cat", "cat <<'EOF' | bash -e\nclaude -p \"$PR_TITLE\"\nEOF", []string{"prompt"}},
+		{"expanded document piped by cat", "cat <<EOF | sh\necho $PR_TITLE\nEOF\nclaude -p fixed", []string{"heredoc"}},
+		{"piped data for script file", "cat <<EOF | bash script.sh\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"piped data for python script", "cat <<EOF | python3 s.py\n$PR_TITLE\nEOF\nclaude -p fixed", nil},
+		{"unpiped shell after cat", "cat <<'EOF'; bash -e\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"data for script file after long option", "bash --posix script.sh <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"expanded data for script with agent", "bash script.sh <<EOF\n$PR_TITLE\nEOF\nclaude -p fixed", nil},
+		{"expanded data for command cluster with agent", "bash -ec cat <<EOF\n$PR_TITLE\nEOF\nclaude -p fixed", nil},
+		{"data for command string in a cluster", "bash -ec cat <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
+		{"here-string before data", "bash <<< \"date\"\ncat <<'EOF'\nclaude -p \"$PR_TITLE\"\nEOF", nil},
 		{"child assignment stays local", "bash <<'EOF'\nTITLE=$PR_TITLE\nEOF\nclaude -p \"$TITLE\"", nil},
 		{"child overwrite stays local", "TITLE=$PR_TITLE\nbash <<'EOF'\nTITLE=fixed\nEOF\nclaude -p \"$TITLE\"", []string{"prompt"}},
 	} {

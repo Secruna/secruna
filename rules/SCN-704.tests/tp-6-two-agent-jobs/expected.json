@@ -1,0 +1,16 @@
+[
+  {
+    "rule_id": "SCN-704",
+    "severity": "low",
+    "fingerprint": "sha256:5ea93d62a06245a7c7f06f1b94742fe57dfac0cc4c7cc7c21c88ecd68a91ad13",
+    "location": {
+      "path": ".github/workflows/review.yml",
+      "start_line": 1
+    },
+    "evidence": {
+      "unprotected_paths": [".github/workflows/review.yml"],
+      "kind": ["workflow"],
+      "severity_modifiers": []
+    }
+  }
+]
