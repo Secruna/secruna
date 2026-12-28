@@ -60,12 +60,12 @@ func WithoutContent(a Action) Action {
 	return a
 }
 
-// Validate reports whether a is a valid secruna.action/v1: its encoding matches the schema
-// action-v1 and it keeps the presence and absence rules of guard-classification §2.1 that a
-// alone can show. The rules that depend on the state of the device are the caller's: identity
-// is absent when the device is not enrolled, bindings and fingerprint_v2 are absent outside the
-// approver route, and client_version, tool_use_id and session.id are absent when their source
-// has none.
+// Validate checks the action-v1 schema, requires time and rejects shell, mcp, fetch and
+// subagent objects on other kinds. It does not enforce the remaining presence rules of
+// guard-classification §2.1. Callers must omit identity without enrollment, bindings and
+// fingerprint_v2 outside the approver route, client_version, tool_use_id and session.id without
+// a source, tool_use_id for the specified Cursor events, session.client_permission_mode for Cursor or
+// an event without that field, and session.agent_type outside subagent calls.
 func Validate(a Action) error {
 	_, err := Encode(a)
 
