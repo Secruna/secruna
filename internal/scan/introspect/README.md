@@ -22,6 +22,9 @@ MCP introspection: what a configured server says about itself and its tools.
   scope, or for a host the caller allows; otherwise, and for every other reference, the header is not sent and a
   `header_withheld` diagnostic of `Run` names it. The rule is `ApplyConfigHeaders`; its own diagnostic, which `Run`
   translates, has the code `introspection_header_withheld`.
+- A configured header with the name of a header of the MCP transport (`Accept`, `Content-Type`, `Last-Event-Id`,
+  `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `Mcp-Protocol-Version`, `Mcp-Session-Id`) is never sent; `Run` reports it
+  with `header_withheld`.
 - A server URL that contains `${` is refused at every scope: Scan resolves no variable into a URL.
 - A tool whose `name`, `title` or `description` is not a string fails its server (`invalid tool object`), and no
   tool of that server is recorded: a text that cannot be read must not look like a text without a finding.

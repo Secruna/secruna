@@ -1080,6 +1080,13 @@ func FuzzDecode(f *testing.F) {
 	f.Add([]byte("null"))
 	f.Add(bytes.Replace(good, []byte(`"layer":"org"`), []byte(`"layer":"user"`), 1))
 
+	named := bytes.Replace(good, []byte(`"when":`), []byte(`"title":"Push to main","description":"Why the rule exists.","when":`), 1)
+	if c, err := Decode(named); err != nil || bytes.Equal(named, good) || !bytes.Equal(encoded(f, c), named) {
+		f.Fatalf("a compiled rule with a title and a description does not round-trip: %v", err)
+	}
+
+	f.Add(named)
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c, err := Decode(data)
 		if err != nil {

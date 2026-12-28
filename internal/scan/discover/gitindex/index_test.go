@@ -496,6 +496,142 @@ func TestVersionsSignatureAndSize(t *testing.T) {
 	}
 }
 
+func TestParseSizeLimit(t *testing.T) {
+	// An optional extension fills the index to the limit without many entries.
+	// Reuse one buffer and skip the checksum as git's index.skipHash does.
+	data := make([]byte, MaxIndexBytes+1)
+	copy(data, "DIRC")
+	binary.BigEndian.PutUint32(data[4:8], 2)
+	copy(data[headerBytes:], "TEST")
+	for _, format := range formats {
+		for _, size := range []int{MaxIndexBytes, MaxIndexBytes + 1} {
+			extensionSize := size - headerBytes - 8 - format.size()
+			binary.BigEndian.PutUint32(data[headerBytes+4:], uint32(extensionSize)) //nolint:gosec // G115: between 0 and 64 MiB.
+			ix := Parse(t.Context(), data[:size], format)
+			if size == MaxIndexBytes {
+				if ix.State != StateRead || ix.Code != "" || ix.Tracked("a") != TrackedFalse {
+					t.Errorf("%s at limit: state %q code %q, want read", format, ix.State, ix.Code)
+				}
+			} else if ix.State != StateUnreadable || ix.Code != CodeUnsupported || ix.Entries != nil || ix.Tracked("a") != TrackedUnknown {
+				t.Errorf("%s over limit: state %q code %q, want unreadable unsupported", format, ix.State, ix.Code)
+			}
+		}
+	}
+}
+
+func TestNameLengthSentinel(t *testing.T) {
+	t.Parallel()
+	for _, format := range formats {
+		for _, version := range []uint32{2, 3, 4} {
+			for _, size := range []int{1, flagNameMask - 1, flagNameMask, flagNameMask + 1} {
+				path := strings.Repeat("a", size)
+				data := encode(version, format, []synthEntry{{path: path}}, nil)
+				if ix := Parse(t.Context(), data, format); ix.State != StateRead || ix.Tracked(path) != TrackedTrue {
+					t.Fatalf("%s v%d length %d: valid name rejected: %s", format, version, size, ix.Reason)
+				}
+				if size >= flagNameMask {
+					continue
+				}
+				flagOffset := headerBytes + fixedEntryFields + format.size()
+				binary.BigEndian.PutUint16(data[flagOffset:], flagNameMask)
+				ix := Parse(t.Context(), resum(data, format), format)
+				if ix.State != StateUnreadable || ix.Code != CodeUnreadable || ix.Entries != nil || ix.Tracked(path) != TrackedUnknown {
+					t.Errorf("%s v%d length %d: state %q code %q, want unreadable", format, version, size, ix.State, ix.Code)
+				}
+			}
+		}
+	}
+}
+
+func TestGitDirectorySymlink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                string
+		file, absolute, chain, broken, loop bool
+	}{
+		{name: "relative directory"},
+		{name: "absolute directory", absolute: true},
+		{name: "relative gitdir file", file: true},
+		{name: "absolute gitdir file", file: true, absolute: true},
+		{name: "link chain", chain: true},
+		{name: "dangling", broken: true},
+		{name: "loop", loop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			files, err := Synthesize(Spec{Tracked: []string{"a"}, ObjectFormat: SHA256})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := writeRepo(t, files)
+			dotGit := filepath.Join(root, ".git")
+			if err := os.Rename(dotGit, filepath.Join(root, "metadata")); err != nil {
+				t.Fatal(err)
+			}
+			target := "metadata"
+			if tc.file {
+				target = "gitfile"
+				mustWrite(t, filepath.Join(root, target), "gitdir: metadata\n")
+			}
+			if tc.chain {
+				if err := os.Symlink(target, filepath.Join(root, "link")); err != nil {
+					t.Fatal(err)
+				}
+				target = "link"
+			}
+			if tc.broken {
+				target = "missing"
+			}
+			if tc.loop {
+				target = ".git"
+			}
+			if tc.absolute {
+				target = filepath.Join(root, target)
+			}
+			if err := os.Symlink(target, dotGit); err != nil {
+				t.Fatal(err)
+			}
+			ix := Load(t.Context(), root)
+			if tc.broken || tc.loop {
+				if ix.State != StateUnreadable || ix.Code != CodeUnreadable || ix.Tracked("a") != TrackedUnknown {
+					t.Errorf("state %q code %q, want unreadable", ix.State, ix.Code)
+				}
+				return
+			}
+			if ix.State != StateRead || ix.Format != SHA256 || ix.Tracked("a") != TrackedTrue || ix.Tracked("b") != TrackedFalse {
+				t.Errorf("state %q format %q reason %q, want read sha256", ix.State, ix.Format, ix.Reason)
+			}
+		})
+	}
+}
+
+// A relative commondir is resolved from the directory the .git link names, not
+// from the work tree that holds the link.
+func TestGitDirectorySymlinkToLinkedWorkTree(t *testing.T) {
+	t.Parallel()
+	files, err := Synthesize(Spec{Tracked: []string{"a"}, ObjectFormat: SHA256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(writeRepo(t, files), ".git")
+	linked := filepath.Join(common, "worktrees", "wt")
+	if err := os.MkdirAll(linked, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(common, "index"), filepath.Join(linked, "index")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(linked, "commondir"), "../..\n")
+	root := t.TempDir()
+	if err := os.Symlink(linked, filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	ix := Load(t.Context(), root)
+	if ix.State != StateRead || ix.Format != SHA256 || ix.Tracked("a") != TrackedTrue {
+		t.Errorf("state %q format %q reason %q, want read sha256", ix.State, ix.Format, ix.Reason)
+	}
+}
+
 func TestFlags(t *testing.T) {
 	t.Parallel()
 	for _, format := range formats {

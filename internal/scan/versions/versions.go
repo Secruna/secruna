@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,9 @@ const DiagUntrusted = "binary_untrusted_location"
 // DiagUnknown is the diagnostic code of a program that passed the location
 // checks and gave no version.
 const DiagUnknown = "client_version_unknown"
+
+// reasonInside is the reason of a program that insideAny reports.
+const reasonInside = "inside a scanned root or containment cannot be verified"
 
 // Program is one client program whose --version is run.
 type Program struct {
@@ -81,19 +85,36 @@ type Failure struct {
 // run as "<absolute path> --version", in run order, whether or not it gave a
 // version; Ran holds the program name of each entry, for output that must
 // not name a host path. A program that could not be started did not run: it
-// is in Failed only.
+// is in Failed only. Withheld is set by a Detector on later calls: programs
+// that ran before a scanned root was known that rules out their version.
 type Result struct {
 	Executed []string
 	Ran      []string
 	Versions []Version
 	Refused  []Refusal
 	Failed   []Failure
+	Withheld []Refusal
 }
 
 // Detect resolves and runs every program of Programs. A program absent
 // from PATH is skipped; one that is refused, that fails or whose output does
 // not parse keeps an unknown version and is in Refused or Failed.
 func Detect(ctx context.Context, opts Options) Result {
+	res, _ := detect(ctx, opts)
+
+	return res
+}
+
+// trace is what a Detector needs to check a root that it learns of after
+// the run: the PATH the programs were given and the resolved programs run.
+type trace struct {
+	path string
+	runs []run
+}
+
+type run struct{ program, path string }
+
+func detect(ctx context.Context, opts Options) (Result, trace) {
 	getenv, runner, goos := opts.Getenv, opts.Runner, opts.GOOS
 	if getenv == nil {
 		getenv = processEnv
@@ -109,7 +130,8 @@ func Detect(ctx context.Context, opts Options) Result {
 
 	roots := resolveRoots(opts.Roots)
 	path := getenv("PATH")
-	env := childEnv(goos, safePath(path, roots), getenv)
+	tr := trace{path: safePath(path, roots)}
+	env := childEnv(goos, tr.path, getenv)
 
 	var res Result
 
@@ -130,6 +152,7 @@ func Detect(ctx context.Context, opts Options) Result {
 		if !errors.Is(err, ErrNotStarted) {
 			res.Executed = append(res.Executed, resolved+" --version")
 			res.Ran = append(res.Ran, p.Name)
+			tr.runs = append(tr.runs, run{p.Name, resolved})
 		}
 
 		v, ok := Parse(p.Name, out)
@@ -141,7 +164,7 @@ func Detect(ctx context.Context, opts Options) Result {
 		res.Failed = append(res.Failed, Failure{Program: p.Name, Path: resolved, Reason: failure(err, timedOut)})
 	}
 
-	return res
+	return res, tr
 }
 
 // failure is the reason of a run that gave no version. It is a fixed text:
@@ -199,7 +222,7 @@ func locate(program, path string, roots []string, goos string) (string, []Refusa
 		}
 
 		if insideAny(filepath.Clean(cand), roots) || insideAny(resolved, roots) {
-			return "", refuse(cand, "inside a scanned root or containment cannot be verified")
+			return "", refuse(cand, reasonInside)
 		}
 
 		if reason := untrusted(resolved); reason != "" {
@@ -326,31 +349,95 @@ func childEnv(goos, path string, getenv func(string) string) []string {
 
 // Detector runs the detection once for a run that scans several units, and
 // returns cached versions on later calls; the first-call marker lets the
-// caller record execution once.
+// caller record execution once. Only the roots known at the first call keep
+// a program from being run, so a caller names every root of the run then. A
+// root first named on a later call withholds the versions it rules out.
 type Detector struct {
 	opts Options
-	once sync.Once
-	res  Result
+
+	mu    sync.Mutex
+	done  bool
+	res   Result
+	trace trace
+	known map[string]bool // the resolved roots already checked
 }
 
 // NewDetector returns a Detector over opts.
 func NewDetector(opts Options) *Detector { return &Detector{opts: opts} }
 
 // Detect runs the detection on the first call, with extra roots added to
-// the Detector's, and returns its result with true; later calls return an
-// cached result and false.
+// the Detector's, and returns its result with true. Later calls run nothing
+// and return the cached result and false, without the versions that a root
+// named since then rules out; Withheld lists those programs on the call that
+// named the root.
 func (d *Detector) Detect(ctx context.Context, extraRoots ...string) (Result, bool) {
-	first := false
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
-	d.once.Do(func() {
-		opts := d.opts
-		opts.Roots = append(append([]string{}, opts.Roots...), extraRoots...)
-		d.res, first = Detect(ctx, opts), true
-	})
+	if d.done {
+		withheld := d.withhold(d.learn(extraRoots))
+		res := d.res
+		res.Withheld = withheld
 
-	if !first {
-		return d.res, false
+		return res, false
 	}
 
+	opts := d.opts
+	opts.Roots = slices.Concat(opts.Roots, extraRoots)
+	d.res, d.trace = detect(ctx, opts)
+	d.done, d.known = true, map[string]bool{}
+	d.learn(opts.Roots)
+
 	return d.res, true
+}
+
+// learn records roots and returns the resolved ones not seen before.
+func (d *Detector) learn(roots []string) []string {
+	var added []string
+
+	for _, r := range resolveRoots(roots) {
+		if !d.known[r] {
+			d.known[r] = true
+			added = append(added, r)
+		}
+	}
+
+	return added
+}
+
+// withhold drops the version of every program run that one of roots rules
+// out, and returns those programs: the program is inside the root, or the
+// PATH it was given holds a directory inside the root, from which it may
+// have started an interpreter.
+func (d *Detector) withhold(roots []string) []Refusal {
+	if len(roots) == 0 {
+		return nil
+	}
+
+	pathChanged := safePath(d.trace.path, roots) != d.trace.path
+
+	var (
+		out  []Refusal
+		kept []run
+	)
+
+	for _, r := range d.trace.runs {
+		switch {
+		case insideAny(r.path, roots):
+			out = append(out, Refusal{Program: r.program, Path: r.path, Reason: reasonInside})
+		case pathChanged:
+			out = append(out, Refusal{Program: r.program, Path: r.path, Reason: "its PATH holds a directory inside a scanned root or one that cannot be checked"})
+		default:
+			kept = append(kept, r)
+		}
+	}
+
+	d.trace.runs = kept
+
+	// A new slice: the results of earlier calls keep theirs.
+	d.res.Versions = slices.DeleteFunc(slices.Clone(d.res.Versions), func(v Version) bool {
+		return slices.ContainsFunc(out, func(r Refusal) bool { return r.Program == v.Program })
+	})
+
+	return out
 }

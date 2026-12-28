@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-622
-version: 3
+version: 4
 title: Merge request code fetched before the agent runs in a pipeline it does not configure
 target: gitlab-ci
 priority: should
@@ -17,6 +17,13 @@ severity:
       when: { evidence: /relayed, equals: true }
       severity: critical
       note: "The job reads text that a webhook or bot relayed (TRIGGER_PAYLOAD or AI_FLOW_*): whoever writes that text chooses the code the agent runs in."
+  # Grouped by file: GitLab nodes carry no workflow identity, so a job group
+  # would have an empty key and never match.
+  combined_with:
+    - rule: SCN-625
+      within: file
+      severity: critical
+      note: "An agent in the same pipeline file runs with its permission checks disabled (SCN-625); check whether it is the same job."
 requires:
   inputs: [local_filesystem]
 description:
@@ -73,6 +80,7 @@ tests:
   - { case: tp-1-merge-request-ref, kind: true_positive, description: "web pipeline: git fetch of refs/merge-requests/<iid>/head, checkout, then claude -p" }
   - { case: tp-2-source-branch-variable, kind: true_positive, description: "the source branch variable is fetched and checked out before codex exec" }
   - { case: tp-3-trigger-payload, kind: true_positive, description: "a branch read from TRIGGER_PAYLOAD is cloned into work/ and the agent started there: relayed, critical" }
+  - { case: tp-4-combined-bypass, kind: true_positive, description: "the agent in the fetched merge request runs with --dangerously-skip-permissions (SCN-625): critical" }
   - { case: tn-1-separate-directory, kind: true_negative, description: "the source branch is cloned into mr-src/ and the agent runs in the project directory" }
   - { case: tn-2-agent-before-fetch, kind: true_negative, description: "the agent runs before the merge request ref is fetched" }
   - { case: tn-3-fetch-in-other-job, kind: true_negative, description: "the fetch and the agent are in different jobs" }

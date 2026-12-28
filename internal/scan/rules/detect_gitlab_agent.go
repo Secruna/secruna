@@ -149,13 +149,19 @@ func expandArgs(text string, args []string, vars map[string]string, b bypass) (o
 		_, ok := vars[name]
 		return !ok && !gitlabPredefined(name)
 	}
+	list, read := false, 0 // list: the words of out up to read end in a tool list
 	for _, a := range args {
+		for ; read < len(out); read++ {
+			if strings.HasPrefix(out[read], "-") {
+				list = opensToolList(out[read])
+			}
+		}
 		split := !quotedIn(text, a)
 		option, _, assigned := strings.Cut(a, "=")
 		if !assigned && len(out) > 0 {
 			option = out[len(out)-1]
 		}
-		sets := option == "--allowedTools" || option == "--allowed-tools" ||
+		sets := (list && !strings.HasPrefix(a, "-")) || opensToolList(option) ||
 			slices.ContainsFunc(b.pairs, func(p [2]string) bool { return p[0] == option })
 		if strings.HasPrefix(a, "$(") || strings.HasPrefix(a, "`") {
 			open = open || split || sets
@@ -258,19 +264,28 @@ func packageRunnerArgs(words []string) ([]string, bool) {
 	return nil, false
 }
 
+// opensToolList reports whether the word is the option of claude that takes
+// the words up to the next option as allowed tools.
+func opensToolList(word string) bool {
+	return word == "--allowedTools" || word == "--allowed-tools"
+}
+
 // allowsAllBash reports whether the arguments of claude allow bare Bash or
-// Bash(*) through --allowedTools or --allowed-tools (catalogue SCN-605).
+// Bash(*) through --allowedTools or --allowed-tools (catalogue SCN-605), in
+// the value after "=" or in any word up to the next option.
 func allowsAllBash(args []string) bool {
-	for k, a := range args {
-		name, value, eq := strings.Cut(a, "=")
-		if name != "--allowedTools" && name != "--allowed-tools" {
-			continue
-		}
-		if !eq {
-			if k+1 >= len(args) {
+	list := false
+	for _, a := range args {
+		value := a
+		if strings.HasPrefix(a, "-") {
+			list = opensToolList(a)
+			name, assigned, _ := strings.Cut(a, "=")
+			if !opensToolList(name) {
 				continue
 			}
-			value = args[k+1]
+			value = assigned
+		} else if !list {
+			continue
 		}
 		for _, tool := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' }) {
 			if tool == "Bash" || tool == "Bash(*)" {
