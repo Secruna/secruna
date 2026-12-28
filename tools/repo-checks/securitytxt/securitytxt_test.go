@@ -188,6 +188,16 @@ func TestFieldProblems(t *testing.T) {
 		{"empty file", "", "Contact is missing"},
 		{"not UTF-8", valid + "Acknowledgments: \xff\n", "the file is not UTF-8"},
 		{"signed", "-----BEGIN PGP SIGNED MESSAGE-----\n" + valid, "line 1: not a field line"},
+		{"space in a URI", valid + "Contact: https://example.com/a b\n", "line 6: Contact must be a mailto:, tel: or https: URI"},
+		{"non-ASCII URI", valid + "Hiring: https://example.com/caf\u00e9\n", "line 6: Hiring must be an https: URI"},
+		{"bad percent escape", valid + "Contact: mailto:a%zz@example.com\n", "line 6: Contact must be a mailto:, tel: or https: URI"},
+		{"no space after the colon", valid + "Contact:mailto:a@example.com\n", "line 6: exactly one space must follow the colon"},
+		{"two spaces after the colon", valid + "Contact:  mailto:a@example.com\n", "line 6: exactly one space must follow the colon"},
+		{"tab after the colon", valid + "Contact:\tmailto:a@example.com\n", "line 6: exactly one space must follow the colon"},
+		{"extension without a space", valid + "X-Extension:anything\n", "line 6: exactly one space must follow the colon"},
+		{"control character in a comment", valid + "# a\x00b\n", "line 6: a control character"},
+		{"bare carriage return", valid + "# a\rContact: mailto:a@example.com\n", "line 6: a control character"},
+		{"no line end after the last line", strings.TrimSuffix(valid, "\n"), "line 5: the line end is missing"},
 		{"too large", valid + "# " + strings.Repeat("x", securitytxt.MaxSize) + "\n", "the file is larger than"},
 	} {
 		problems := securitytxt.Check([]byte(tc.content), now())
@@ -203,7 +213,9 @@ func TestFieldProblems(t *testing.T) {
 	}
 }
 
-// Well-formed optional fields, extension fields and language tags pass.
+// Well-formed optional fields, extension fields and language tags pass, and so
+// do repeated Contact, Canonical and Policy lines: RFC 9116 limits only
+// Expires and Preferred-Languages to one.
 func TestOptionalFieldsAndLanguagesPass(t *testing.T) {
 	t.Parallel()
 
@@ -217,6 +229,14 @@ func TestOptionalFieldsAndLanguagesPass(t *testing.T) {
 		"Hiring: https://example.com/jobs",
 		"CSAF: https://example.com/.well-known/csaf/provider-metadata.json",
 		"X-Extension: anything",
+		"X_Extension.2: anything",
+		"Contact: tel:+1-201-555-0123",
+		"Contact: https://example.com/a%20b?c=d#e",
+		"Canonical: https://www.example.com/.well-known/security.txt",
+		"Policy: https://example.com/de/SECURITY.md",
+		"Hiring: https://example.com/jobs \t",
+		"# caf\u00e9\tcomment",
+		" ",
 	} {
 		if problems := securitytxt.Check([]byte(valid+line+"\n"), now()); len(problems) != 0 {
 			t.Errorf("%s: Check = %q, want no problem", line, problems)
@@ -253,12 +273,44 @@ func TestProblemsDoNotEchoTheInput(t *testing.T) {
 	}
 }
 
+// The file must name the URL it was fetched from in one of its Canonical
+// lines; anything but the same text does not match.
+func TestCheckCanonical(t *testing.T) {
+	t.Parallel()
+
+	const location = "https://example.com/.well-known/security.txt"
+
+	other := strings.Replace(base, location, "https://www.example.com/.well-known/security.txt", 1)
+
+	for _, tc := range []struct {
+		name, content, url string
+		ok                 bool
+	}{
+		{"the only Canonical", base, location, true},
+		{"CRLF line ends", strings.ReplaceAll(base, "\n", "\r\n"), location, true},
+		{"the second Canonical, lower-case name", other + "canonical: " + location + "\n", location, true},
+		{"another host", other, location, false},
+		{"another path", base, "https://example.com/security.txt", false},
+		{"only in a comment", other + "# Canonical: " + location + "\n", location, false},
+		{"only in another field", other + "Hiring: " + location + "\n", location, false},
+		{"no Canonical", "Contact: mailto:a@example.com\n", location, false},
+		{"empty URL", base + "Canonical:\n", "", false},
+	} {
+		text := securitytxt.CheckCanonical([]byte(tc.content), tc.url)
+		if (text == "") != tc.ok || strings.Contains(text, "example.com") {
+			t.Errorf("%s: CheckCanonical = %q, want ok = %v and no echo of the input", tc.name, text, tc.ok)
+		}
+	}
+}
+
 // Main: 0 for a valid file, 1 for a problem, 2 when it cannot run.
 func TestMainExitCodes(t *testing.T) {
 	t.Parallel()
 
 	env := securitytxt.Env{Now: now}
 	committedEnv := securitytxt.Env{Now: committedClock(t)}
+
+	const location = "https://secruna.com/.well-known/security.txt"
 
 	for _, tc := range []struct {
 		name string
@@ -275,6 +327,13 @@ func TestMainExitCodes(t *testing.T) {
 		{"other charset", []string{"-content-type", "text/plain; charset=iso-8859-1", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
 		{"no charset", []string{"-content-type", "text/plain", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
 		{"empty media type", []string{"-content-type", "", committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"fetched from Canonical", []string{"-url", location, committed}, committedEnv, kit.ExitClean, "valid;"},
+		{"fetched from elsewhere", []string{"-url", "https://example.com/.well-known/security.txt", committed}, committedEnv, kit.ExitViolation, "Canonical does not name"},
+		{"empty URL", []string{"-url", "", committed}, committedEnv, kit.ExitViolation, "Canonical does not name"},
+		{"media type and URL", []string{"-content-type", "text/plain; charset=utf-8", "-url", location, committed}, committedEnv, kit.ExitClean, "valid;"},
+		{"HTML from the right URL", []string{"-content-type", "text/html", "-url", location, committed}, committedEnv, kit.ExitViolation, "Content-Type must be"},
+		{"a second URL does not hide the first", []string{"-url", "https://example.com/", "-url", location, committed}, committedEnv, kit.ExitViolation, "Canonical does not name"},
+		{"URL without a file", []string{"-url", location}, env, kit.ExitCannotRun, "usage"},
 		{"unknown flag", []string{"-type", "text/plain", committed}, committedEnv, kit.ExitCannotRun, "usage"},
 		{"missing file", []string{filepath.Join("testdata", "absent.txt")}, env, kit.ExitCannotRun, "cannot read"},
 		{"no argument", nil, env, kit.ExitCannotRun, "usage"},
