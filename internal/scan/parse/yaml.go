@@ -39,8 +39,33 @@ const (
 	YAMLOther // timestamps, binary and explicitly tagged scalars; Tag says which
 )
 
+// String returns the name of the kind.
+func (k YAMLKind) String() string {
+	switch k {
+	case YAMLMap:
+		return "map"
+	case YAMLSeq:
+		return "seq"
+	case YAMLString:
+		return "string"
+	case YAMLInt:
+		return "int"
+	case YAMLFloat:
+		return "float"
+	case YAMLBool:
+		return "bool"
+	case YAMLNull:
+		return "null"
+	case YAMLOther:
+		return "other"
+	default:
+		return "unknown"
+	}
+}
+
 // YAMLPos is a 1-based line and column; columns count Unicode code points
-// after the BOM is removed.
+// after the BOM is removed. An anchor and a tag are part of their node: the
+// position of a value that has one is that of the anchor or tag.
 type YAMLPos struct{ Line, Column int }
 
 // YAMLValue is one value of the tree. A value reached through an alias or a
@@ -74,6 +99,27 @@ type YAMLDoc struct {
 
 var yamlErrorLine = regexp.MustCompile(`^yaml: line ([0-9]+): `)
 
+// yamlReader hands the file to the library and stops it when the parse budget
+// has ended. The library reads small pieces as it goes, so that a slow decode
+// ends at the next check.
+type yamlReader struct {
+	scan    scanner
+	off     int
+	expired bool
+}
+
+func (r *yamlReader) Read(p []byte) (int, error) {
+	if r.expired = r.expired || r.scan.expired(r.off); r.expired {
+		return 0, context.DeadlineExceeded
+	}
+	if r.off == len(r.scan.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.scan.data[r.off:])
+	r.off += n
+	return n, nil
+}
+
 // YAML parses one YAML file after the pre-scan of §3.2. It returns the tree
 // and warnings (yaml_multi_document, duplicate_key), or no tree and exactly
 // one diagnostic that replaces the parse.
@@ -85,9 +131,14 @@ func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 		return nil, []Diagnostic{d}
 	}
 	at := Location{Unit: in.Unit, Path: in.Path}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
+	r := &yamlReader{scan: scanner{ctx: ctx, data: data, at: at}}
+	dec := yaml.NewDecoder(r)
 	var first yaml.Node
-	if err := dec.Decode(&first); err != nil {
+	err := dec.Decode(&first)
+	if r.expired {
+		return nil, []Diagnostic{r.scan.timeout()}
+	}
+	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return &YAMLDoc{}, nil
 		}
@@ -103,7 +154,11 @@ func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 		doc.Root = root
 	}
 	var next yaml.Node
-	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+	err = dec.Decode(&next)
+	if r.expired {
+		return nil, []Diagnostic{r.scan.timeout()}
+	}
+	if !errors.Is(err, io.EOF) {
 		multi := at
 		multi.Line = next.Line
 		if err != nil {
@@ -153,6 +208,13 @@ func (b *yamlBuilder) fail(n *yaml.Node, code Code, msg string) *Diagnostic {
 func (b *yamlBuilder) limit(n *yaml.Node, l Limit) *Diagnostic {
 	d := b.fail(n, CodeParseLimitExceeded, "limit: "+string(l))
 	d.Limit = l
+	return d
+}
+
+// tooManyMembers is the limit diagnostic of the mapping being built.
+func (b *yamlBuilder) tooManyMembers(n *yaml.Node) *Diagnostic {
+	d := b.limit(n, LimitMembers)
+	d.Key = b.pointer()
 	return d
 }
 
@@ -248,6 +310,8 @@ func isYAMLMerge(k *yaml.Node) bool {
 // mapping fills the members of v. Explicit keys win over merged keys; among
 // merged mappings the earlier one wins. A repeated explicit key keeps the
 // last value and emits duplicate_key with the position of the first one.
+// MaxObjectMembers holds for the keys as written and for the members of v.
+// MaxArrayElements needs no check: MaxYAMLNodes stops such a sequence first.
 func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic {
 	var explicit, merged []YAMLMember
 	index := map[string]int{}
@@ -255,6 +319,9 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 	mergedSeen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		kn, vn := n.Content[i], n.Content[i+1]
+		if i/2 >= MaxObjectMembers {
+			return b.tooManyMembers(kn)
+		}
 		key, d := b.build(kn, depth+1)
 		if d != nil {
 			return d
@@ -287,6 +354,9 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 		}
 	}
 	v.Members = append(v.Members, explicit...)
+	if len(v.Members) > MaxObjectMembers {
+		return b.tooManyMembers(n)
+	}
 	return nil
 }
 
