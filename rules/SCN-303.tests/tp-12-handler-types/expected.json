@@ -1,0 +1,74 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/hooks.json"
+    },
+    "evidence": {
+      "kind": "hook",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "handler_type": "mcp_tool",
+      "command_redacted": null,
+      "command_sha256": null,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/hooks.json"
+    },
+    "evidence": {
+      "kind": "hook",
+      "event": "PostToolUse",
+      "matcher": null,
+      "handler_type": "http",
+      "command_redacted": null,
+      "command_sha256": null,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  },
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/hooks.json"
+    },
+    "evidence": {
+      "kind": "hook",
+      "event": "Stop",
+      "matcher": null,
+      "handler_type": "prompt",
+      "command_redacted": null,
+      "command_sha256": null,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  }
+]
