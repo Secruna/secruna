@@ -301,13 +301,7 @@ func TestEmitPolicyTarget(t *testing.T) {
 		{"empty unit root", report.EmitTarget{Path: filepath.Join(sibling, "h.yaml"), UnitRoots: []string{""}}, false},
 		{"directory missing", report.EmitTarget{Path: filepath.Join(base, "gone", "i.yaml"), UnitRoots: []string{unit}}, false},
 	}
-	if runtime.GOOS != "windows" { // creating a symbolic link needs a privilege there
-		link := filepath.Join(base, "link")
-		if err := os.Symlink(filepath.Join(unit, "sub"), link); err != nil {
-			t.Fatal(err)
-		}
-		rows = append(rows, row{"link into the unit", report.EmitTarget{Path: filepath.Join(link, "j.yaml"), UnitRoots: []string{unit}}, false})
-	}
+	// A path through a link into the unit: TestWriteEmitPolicyThroughLink (Unix only).
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			err := report.WriteEmitPolicy(context.Background(), c.target, in)
