@@ -20,3 +20,13 @@ func isTerminal(fd uintptr) bool {
 func openControlling() (io.ReadWriteCloser, error) {
 	return os.OpenFile("CONIN$", os.O_RDWR, 0)
 }
+
+// flushInput discards the input that fd, a console input, has received and nobody has read.
+func flushInput(fd uintptr) error {
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("FlushConsoleInputBuffer")
+	if r, _, err := proc.Call(fd); r == 0 {
+		return err
+	}
+
+	return nil
+}

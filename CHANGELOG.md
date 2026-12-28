@@ -179,6 +179,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- The typed code that confirms `secruna login`, `secruna logout`, `secruna guard apply`, `guard approve`, `guard pause` and `guard except add|remove` must be typed after it is shown: input typed before is discarded; before, it was taken as the answer and the command refused. A terminal whose waiting input cannot be discarded is refused.
 - `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time. A held document whose issue time is more than 5 minutes in the future refuses nothing, so it cannot keep out a later change of the signing keys.
 - A temporary file that a crash left beside the device record no longer blocks later changes of the record, such as a new key set.
 - `secruna guard doctor`: the check `registration_home` also fails when the `env` block of a JSON settings file of the install sets a variable that moves the Guard state or the client configuration, such as `SECRUNA_HOME` or `HOME`, or when such a file cannot be read. For Claude Code it also reads `settings.json` and `settings.local.json` beside the registration and in the project. Codex `config.toml` is not read.
