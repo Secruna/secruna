@@ -5,6 +5,7 @@ package rules
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strings"
 
@@ -26,7 +27,7 @@ func (CircleCIBypass) Kinds() []string {
 
 // Detect reuses the CI bypass flag table and bounded shell classifier.
 func (CircleCIBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
-	return runCircleAgents(ctx, in, func(c circleJob, _ int, lines []agentLine, out *DetectOutput) {
+	return runCircleAgents(ctx, in, true, func(c circleJob, _ int, lines []agentLine, out *DetectOutput) {
 		for _, l := range lines {
 			for _, words := range l.words {
 				if flag := bypassOf(words, cliBypasses()); flag != "" {
@@ -48,7 +49,7 @@ func circleAgentUnknown(out *DetectOutput, file string) {
 	})
 }
 
-func runCircleAgents(ctx context.Context, in DetectInput, hits func(circleJob, int, []agentLine, *DetectOutput)) (DetectOutput, error) {
+func runCircleAgents(ctx context.Context, in DetectInput, assessScripts bool, hits func(circleJob, int, []agentLine, *DetectOutput)) (DetectOutput, error) {
 	clis, err := fetchParamsOf(in.Params, in.Lists)
 	if err != nil {
 		return DetectOutput{}, err
@@ -98,6 +99,12 @@ func runCircleAgents(ctx context.Context, in DetectInput, hits func(circleJob, i
 				circleAgentUnknown(&out, c.file)
 				continue
 			}
+			if assessScripts {
+				commands, err := classify.Unwrap(raw)
+				if err != nil || circleOpaqueScripts(commands, clis) {
+					circleAgentUnknown(&out, c.file)
+				}
+			}
 			l := agentLine{at: i, loc: lineLocation(n)}
 			for k, seg := range facts.Segments {
 				words := append([]string{seg.Program}, seg.Args...)
@@ -115,6 +122,8 @@ func runCircleAgents(ctx context.Context, in DetectInput, hits func(circleJob, i
 					stringAt(n.Root(), "workflow") == stringAt(c.root, "workflow")
 			})
 			hits(c, at, lines, &out)
+		} else if assessScripts && circleAgentImage(c.root, clis) {
+			circleAgentUnknown(&out, c.file)
 		}
 	}
 	slices.SortStableFunc(out.Hits, CompareHits)
@@ -122,6 +131,62 @@ func runCircleAgents(ctx context.Context, in DetectInput, hits func(circleJob, i
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int { return strings.Compare(a.Path, b.Path) })
 	out.Unassessed = slices.Compact(out.Unassessed)
 	return out, nil
+}
+
+// circleAgentImage reports whether a container image of the job is named
+// after an agent CLI or its package, so that the job may run an agent that no
+// step shows. The name proves no call: it only prevents a clean result.
+func circleAgentImage(job model.Value, clis []agentCLI) bool {
+	for _, r := range ghaField(job, "external_references").Items() {
+		if kind := stringAt(r, "kind"); kind != "image" && kind != "service" {
+			continue
+		}
+		name, _, _ := strings.Cut(path.Base(stringAt(r, "target")), "@")
+		name, _, _ = strings.Cut(name, ":")
+		if name == "agent" || name == "q" {
+			continue // CLI names that are too generic for an image
+		}
+		if slices.ContainsFunc(clis, func(c agentCLI) bool { return c.program == name }) ||
+			packageImage(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// packageImage reports whether an image is named after a known agent package
+// (the last part of the package name: claude-code, codex, gemini-cli).
+func packageImage(name string) bool {
+	for p := range packageCLIs() {
+		if path.Base(p) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// circleOpaqueScripts preserves uncertainty when a call may hide an agent in
+// an unread file. Unwrap bounds the tree and exposes nested shell commands.
+func circleOpaqueScripts(commands []classify.Effective, clis []agentCLI) bool {
+	for _, cmd := range commands {
+		if circleOpaqueScripts(cmd.Inner, clis) {
+			return true
+		}
+		switch cmd.Form {
+		case classify.FormShellFile, classify.FormFile, classify.FormSource:
+			return true
+		case classify.FormPlain:
+			if agentOf(append([]string{cmd.Program}, cmd.Args...), clis) == "" &&
+				(strings.Contains(cmd.Word, "/") || strings.HasSuffix(cmd.Word, ".sh")) {
+				return true
+			}
+		case classify.FormAlone, classify.FormQuery, classify.FormShellCommand,
+			classify.FormShellStdin, classify.FormEval, classify.FormInline,
+			classify.FormModule, classify.FormStdin, classify.FormVersion:
+			// These forms do not name a script file; nested commands were checked above.
+		}
+	}
+	return false
 }
 
 // CircleCIUnpinned checks image, orb and install references (SCN-656).
@@ -132,7 +197,7 @@ func (CircleCIUnpinned) Name() string { return "circleci_unpinned" }
 
 // Detect checks only references used by a job with a visible agent call.
 func (CircleCIUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
-	return runCircleAgents(ctx, in, func(c circleJob, at int, lines []agentLine, out *DetectOutput) {
+	return runCircleAgents(ctx, in, true, func(c circleJob, at int, lines []agentLine, out *DetectOutput) {
 		hit := func(subject int, loc Location, kind, ref, refKind string, moving bool) {
 			accepted := false
 			if kind == "image" || kind == "service" || kind == "orb" {
@@ -149,8 +214,11 @@ func (CircleCIUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutpu
 				"accepted_owner": model.NewBool(accepted, model.Loc{}), "moving": model.NewBool(moving, model.Loc{}),
 			}})
 		}
-		loc := Location{Path: c.file, Line: ghaField(c.root, "id").Loc().Line}
+		seen := map[string]bool{} // a reference used again is the same finding
 		for _, r := range ghaField(c.root, "external_references").Items() {
+			// The reference points at the executor image or the orb use in
+			// this job, rather than its invocation under workflows.
+			loc := Location{Path: c.file, Line: ghaField(r, "target").Loc().Line}
 			kind, ref := stringAt(r, "kind"), stringAt(r, "target")
 			var refKind string
 			moving := false
@@ -175,7 +243,10 @@ func (CircleCIUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutpu
 			case "":
 				circleAgentUnknown(out, c.file)
 			default:
-				hit(at, loc, kind, ref, refKind, moving)
+				if key := kind + "\x00" + ref; !seen[key] {
+					seen[key] = true
+					hit(at, loc, kind, ref, refKind, moving)
+				}
 			}
 		}
 		if ghaField(c.root, "image").IsUnknown() {

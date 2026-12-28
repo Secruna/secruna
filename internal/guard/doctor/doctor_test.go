@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -27,15 +28,53 @@ import (
 // lines, and injected defects (missing binary, missing fail-closed key, a hook that answers
 // wrongly) each give fail with a remedy and one guard.error code.
 
-// secrunaBinary builds cmd/secruna into a temporary directory of the test.
-func secrunaBinary(t *testing.T) string {
+// buildBinary builds pkg into a temporary directory of the test as a program named secruna, the name a Guard
+// registration must have. tools/go is a POSIX shell script: the Windows job of platforms.yml puts the toolchain of
+// go.mod on PATH instead, and Windows starts only a file with the suffix .exe. The path has forward slashes, which
+// Windows accepts, so that it is the same text inside the JSON of a client file.
+func buildBinary(t *testing.T, pkg string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "secruna")
-	out, err := exec.CommandContext(t.Context(), "../../../tools/go", "build", "-ldflags=-X main.version=0.0.0-test", "-o", bin, "../../../cmd/secruna").CombinedOutput()
+	bin, goTool := filepath.Join(t.TempDir(), "secruna"), "../../../tools/go"
+	if runtime.GOOS == "windows" {
+		bin, goTool = bin+".exe", "go"
+	}
+	out, err := exec.CommandContext(t.Context(), goTool, "build", "-ldflags=-X main.version=0.0.0-test", "-o", bin, pkg).CombinedOutput()
 	if err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	return bin
+	return filepath.ToSlash(bin)
+}
+
+// secrunaBinary builds cmd/secruna into a temporary directory of the test.
+func secrunaBinary(t *testing.T) string {
+	t.Helper()
+	return buildBinary(t, "../../../cmd/secruna")
+}
+
+// silentHook builds a hook that reads its payload and answers nothing with exit code 0.
+func silentHook(t *testing.T) string {
+	t.Helper()
+	return buildBinary(t, "./testdata/silenthook")
+}
+
+// partialDenyHook builds a hook that denies without the other fields of a blocked answer. It is a Go program, not a
+// shell script, so that the case also runs on Windows.
+func partialDenyHook(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "main.go")
+	write(t, src, []byte(`package main
+
+import (
+	"io"
+	"os"
+)
+
+func main() {
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_, _ = os.Stdout.WriteString("{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}\n")
+}
+`))
+	return buildBinary(t, src)
 }
 
 // fixture is one install of one client in a fresh state directory.
@@ -130,6 +169,7 @@ func installOnce(t *testing.T, client, mode, bin string) (fixture, error) {
 	t.Helper()
 	home, cfg := privateDir(t), t.TempDir()
 	home, _ = filepath.EvalSymlinks(home)
+	home = filepath.ToSlash(home) // the same text in the command lines, the client file and the manifest
 	policy, err := os.ReadFile("../../../policies/baseline.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +189,8 @@ func installOnce(t *testing.T, client, mode, bin string) (fixture, error) {
 	}
 	defer func() { _ = hold.Release() }()
 	seed := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", home)
-	seed.Stdin = strings.NewReader(`{"session_id":"acme","cwd":"/tmp","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-seed"}`)
+	// The directory must be absolute on the test's own system: "/tmp" is not on Windows.
+	seed.Stdin = strings.NewReader(`{"session_id":"acme","cwd":"` + filepath.ToSlash(cfg) + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-seed"}`)
 	if out, err := seed.CombinedOutput(); err != nil {
 		return f, fmt.Errorf("%w: %s", err, out)
 	}
@@ -192,21 +233,79 @@ func logBytes(t *testing.T, home string) string {
 // 2026-12-07): one hook start can exceed 150 ms on a loaded CI host although the code did not change.
 const timedAttempts = 3
 
+// The wait before a slow round trip is measured again. Attempts made back to back all fall into the same burst of
+// load, so a retry first waits until a program that computes about as long as a hook start gets a processor promptly
+// quietStarts times in a row. A program that does nothing cannot show the load: the scheduler runs it at once on a
+// host where a hook takes three times the budget. The wait changes neither the budget nor the number of attempts: a
+// hook that is slow on a quiet host fails every attempt, and a host that never becomes quiet is measured as it is.
+const (
+	quietStarts = 5
+	quietPause  = 50 * time.Millisecond // between two starts, so that the row covers about half a second
+	quietLimit  = 4 * time.Minute       // for all waits of one test together
+)
+
+// unhindered reports whether a program that ran for wall and used the processor for busy waited at most as long as it
+// ran. It compares the program with itself, so it does not depend on the speed of the machine.
+func unhindered(wall, busy time.Duration) bool { return busy > 0 && wall <= 2*busy }
+
+// awaitQuiet reports whether quietStarts starts in a row were prompt before quietLimit passed. start runs the program
+// once and reports whether it was prompt; elapsed is the time spent waiting so far.
+func awaitQuiet(start func() bool, pause func(time.Duration), elapsed func() time.Duration) bool {
+	row := 0
+	for elapsed() < quietLimit {
+		if start() {
+			row++
+		} else {
+			row = 0
+		}
+		if row == quietStarts {
+			return true
+		}
+		pause(quietPause)
+	}
+	return false
+}
+
+// settle waits for a quiet host with testdata/silenthook as the probe, adds the wait to spent and logs how it ended.
+func settle(t *testing.T, probe string, spent *time.Duration) {
+	t.Helper()
+	began, before := time.Now(), *spent
+	quiet := awaitQuiet(func() bool {
+		cmd := exec.CommandContext(t.Context(), probe, "work")
+		start := time.Now()
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("start %s: %v", probe, err)
+		}
+		return unhindered(time.Since(start), cmd.ProcessState.UserTime()+cmd.ProcessState.SystemTime())
+	}, time.Sleep, func() time.Duration { return before + time.Since(began) })
+	waited := time.Since(began)
+	*spent = before + waited
+	t.Logf("waited %s for a quiet host: quiet = %t", waited.Round(time.Millisecond), quiet)
+}
+
 // runDoctorTimed runs the doctor with the design's 150 ms round-trip budget (acceptance criterion 2). When the only
-// failing lines are round trips over that budget it measures again, up to timedAttempts times; any other failure,
-// and a round trip that is slow in every attempt, is returned as it is.
+// failing lines are round trips over that budget it waits for a quiet host and measures again, up to timedAttempts
+// times; any other failure, and a round trip that is slow in every attempt, is returned as it is.
 func runDoctorTimed(t *testing.T, home string) ([]Line, []string) {
 	t.Helper()
-	var (
-		lines   []Line
-		emitted []string
-	)
-	for attempt := 1; attempt <= timedAttempts; attempt++ {
-		lines, emitted = runDoctor(t, home, 0)
-		if !onlySlowRoundTrips(lines) || attempt == timedAttempts {
-			return lines, emitted
-		}
+	var spent time.Duration
+	return measureTimed(t, func() ([]Line, []string) { return runDoctor(t, home, 0) }, func() { settle(t, silentHook(t), &spent) })
+}
+
+// runDoctorProbed is runDoctorTimed with a probe that is built already and a wait shared by several cases.
+func runDoctorProbed(t *testing.T, home, probe string, spent *time.Duration) ([]Line, []string) {
+	t.Helper()
+	return measureTimed(t, func() ([]Line, []string) { return runDoctor(t, home, 0) }, func() { settle(t, probe, spent) })
+}
+
+// measureTimed is the retry of runDoctorTimed over run, with settle before each retry.
+func measureTimed(t *testing.T, run func() ([]Line, []string), settle func()) ([]Line, []string) {
+	t.Helper()
+	lines, emitted := run()
+	for attempt := 1; attempt < timedAttempts && onlySlowRoundTrips(lines); attempt++ {
 		t.Logf("attempt %d: a round trip exceeded the budget; measuring again", attempt)
+		settle()
+		lines, emitted = run()
 	}
 	return lines, emitted
 }
@@ -260,13 +359,14 @@ func statusOf(lines []Line, check string) []Line {
 // over 150 ms) is retried, in a fresh install, at most three times; a hook that answers
 // wrongly, or is slow on every run, still fails.
 func TestDoctorHealthyInstalls(t *testing.T) {
-	bin := secrunaBinary(t)
+	bin, probe := secrunaBinary(t), silentHook(t)
+	var spent time.Duration // waiting for a quiet host, all cases together
 	for _, client := range []string{"claude-code", "cursor", "codex"} {
 		for _, mode := range []string{"enforce", "observe"} {
 			t.Run(client+"/"+mode, func(t *testing.T) {
 				f := install(t, client, mode, bin)
 				before := logBytes(t, f.home)
-				lines, emitted := runDoctorTimed(t, f.home)
+				lines, emitted := runDoctorProbed(t, f.home, probe, &spent)
 				t.Log("\n" + Render(lines))
 				for _, l := range lines {
 					if l.Status != StatusOK && (l.Check != CheckBinary || l.Status != StatusWarn) {
@@ -298,23 +398,16 @@ func TestDoctorHealthyInstalls(t *testing.T) {
 // guard.error doctor.<check> per failing check (acceptance criterion 1).
 func TestDoctorInjectedDefects(t *testing.T) {
 	bin := secrunaBinary(t)
-	wrong := filepath.Join(t.TempDir(), "secruna")
-	write(t, wrong, []byte("#!/bin/sh\ncat >/dev/null\nexit 0\n"))
-	if err := os.Chmod(wrong, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	partialDeny := filepath.Join(t.TempDir(), "secruna")
-	write(t, partialDeny, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}\\n'\nexit 0\n"))
-	if err := os.Chmod(partialDeny, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	wrong, partialDeny := silentHook(t), partialDenyHook(t)
 	for _, tc := range []struct {
 		name   string
 		defect func(t *testing.T, f fixture)
 		failed []string
 	}{
 		{
-			"missing binary", func(t *testing.T, f fixture) { repoint(t, f, bin, filepath.Join(t.TempDir(), "gone", "secruna")) },
+			"missing binary", func(t *testing.T, f fixture) {
+				repoint(t, f, bin, filepath.ToSlash(filepath.Join(t.TempDir(), "gone", "secruna")))
+			},
 			[]string{CheckBinary, CheckFailurePath, CheckRoundTrip},
 		},
 		{"missing fail-closed key", func(t *testing.T, f fixture) {
@@ -370,7 +463,41 @@ func repoint(t *testing.T, f fixture, from, to string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(raw, []byte(from)) {
+		t.Fatalf("no registration names %s", from)
+	}
 	write(t, f.file, bytes.ReplaceAll(raw, []byte(from), []byte(to)))
+}
+
+// TestDoctorShellReadsAnotherPath: the binary path is in double quotes and holds a "$", which the
+// client's shell expands. The words of the line look right, but the client starts another path.
+func TestDoctorShellReadsAnotherPath(t *testing.T) {
+	bin := secrunaBinary(t)
+	raw, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "a$acme", "secruna")
+	write(t, moved, raw)
+	if err := os.Chmod(moved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, quote string
+		want        []string
+	}{
+		{"single quotes keep the path", "'", nil},
+		{"double quotes expand it", `\"`, []string{"doctor.failure_path", "doctor.registration", "doctor.round_trip"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := install(t, "codex", "enforce", bin)
+			repoint(t, f, "'"+bin+"'", tc.quote+moved+tc.quote)
+			lines, emitted := runDoctor(t, f.home, 2*time.Second)
+			if diff := cmp.Diff(tc.want, emitted); diff != "" {
+				t.Errorf("emitted codes (-want +got):\n%s\n%s", diff, Render(lines))
+			}
+		})
+	}
 }
 
 // TestDoctorSlowRoundTripFails: a round trip slower than the budget fails check 6 only.
@@ -445,6 +572,7 @@ func TestDoctorClientSelection(t *testing.T) {
 }
 
 func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
+	silent := silentHook(t)
 	for _, tc := range []struct {
 		name   string
 		first  time.Duration
@@ -469,7 +597,7 @@ func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
 			trip, fault := roundTrips(t.Context(), Options{
 				Home: t.TempDir(), Now: now, NewNonce: func() string { return "fixture" }, RoundTripBudget: roundTripBudget,
 			}, Install{Client: "codex", Mode: "observe"}, map[string][]registration{
-				"PreToolUse": {{argv: []string{"/bin/sh", "-c", "cat >/dev/null"}}},
+				"PreToolUse": {{argv: []string{silent}}},
 			})
 			if trip.Status != tc.status || fault.Status != StatusOK {
 				t.Errorf("round trip %+v, failure path %+v", trip, fault)
@@ -484,6 +612,95 @@ func TestDoctorRoundTripUsesFirstMeasurement(t *testing.T) {
 				t.Errorf("round trip detail %q, want the measured time", trip.Detail)
 			}
 		})
+	}
+}
+
+// TestMeasureTimed: a slow round trip is measured at most timedAttempts times, with one settle before each retry and
+// none before the first attempt. One that is slow every time stays a failure, and no other failure is retried.
+func TestMeasureTimed(t *testing.T) {
+	line := func(status, detail string) []Line {
+		return []Line{{Client: "cursor", Check: CheckRoundTrip, Result: Result{Status: status, Detail: detail}}}
+	}
+	ok, slow, broken := line(StatusOK, "4 events"), line(StatusFail, "preToolUse: 521 ms, more than 150 ms"), line(StatusFail, "preToolUse: wrong answer")
+	for _, tc := range []struct {
+		name  string
+		runs  [][]Line
+		want  []Line
+		trace string
+	}{
+		{"fast", [][]Line{ok}, ok, "run"},
+		{"slow once", [][]Line{slow, ok}, ok, "run settle run"},
+		{"always slow", [][]Line{slow, slow, slow}, slow, "run settle run settle run"},
+		{"broken", [][]Line{broken}, broken, "run"},
+		{"slow then broken", [][]Line{slow, broken}, broken, "run settle run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var trace []string
+			got, _ := measureTimed(t, func() ([]Line, []string) {
+				trace = append(trace, "run")
+				next := tc.runs[0]
+				tc.runs = tc.runs[1:]
+				return next, nil
+			}, func() { trace = append(trace, "settle") })
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("lines (-want +got):\n%s", diff)
+			}
+			if got := strings.Join(trace, " "); got != tc.trace {
+				t.Errorf("order %q, want %q", got, tc.trace)
+			}
+		})
+	}
+}
+
+// TestAwaitQuiet: only quietStarts prompt starts in a row count as quiet, and a host that never becomes quiet ends
+// the wait at quietLimit instead of holding the test. The clock is synthetic.
+func TestAwaitQuiet(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		slow   func(n int) bool // whether start n, from 1, is slow
+		quiet  bool
+		starts int // 0: not checked
+	}{
+		{"quiet", func(int) bool { return false }, true, quietStarts},
+		{"a slow start begins the count again", func(n int) bool { return n == quietStarts }, true, 2 * quietStarts},
+		{"never quiet", func(int) bool { return true }, false, 0},
+		{"every other start slow", func(n int) bool { return n%2 == 0 }, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var clock time.Duration
+			starts := 0
+			quiet := awaitQuiet(func() bool {
+				starts++
+				clock += time.Millisecond
+				return !tc.slow(starts)
+			}, func(d time.Duration) { clock += d }, func() time.Duration { return clock })
+			if quiet != tc.quiet || (tc.starts != 0 && starts != tc.starts) {
+				t.Errorf("quiet = %t after %d starts, want %t after %d", quiet, starts, tc.quiet, tc.starts)
+			}
+			if clock > quietLimit+time.Second {
+				t.Errorf("waited %s, limit %s", clock, quietLimit)
+			}
+		})
+	}
+}
+
+// TestUnhindered: a start is prompt only when the program had a processor for at least half of its wall time, however
+// short that time is. A processor time that reads as zero proves nothing and is not prompt.
+func TestUnhindered(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wall, busy time.Duration
+		want       bool
+	}{
+		{"free processor", 54 * time.Millisecond, 45 * time.Millisecond, true},
+		{"at the limit", 90 * time.Millisecond, 45 * time.Millisecond, true},
+		{"waited longer than it ran", 91 * time.Millisecond, 45 * time.Millisecond, false},
+		{"fast machine under load", 18 * time.Millisecond, 6 * time.Millisecond, false},
+		{"no processor time read", time.Millisecond, 0, false},
+	} {
+		if got := unhindered(tc.wall, tc.busy); got != tc.want {
+			t.Errorf("%s: unhindered(%s, %s) = %t, want %t", tc.name, tc.wall, tc.busy, got, tc.want)
+		}
 	}
 }
 

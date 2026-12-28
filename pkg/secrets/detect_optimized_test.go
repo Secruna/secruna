@@ -96,23 +96,25 @@ func TestRequiredLiterals(t *testing.T) {
 	}
 }
 
+// withoutPrefix returns spans moved back by the n bytes of the key prefix they were found behind.
+func withoutPrefix(spans []span, n int) []span {
+	out := slices.Clone(spans)
+	for i := range out {
+		out[i].start -= n
+		out[i].end -= n
+	}
+	return out
+}
+
 func detectorEquivalent(t *testing.T, tab *table, text, key string) {
 	t.Helper()
 	unkeyed := originalFind(tab, text, 0, false, false)
 	want, all := unkeyed, originalOverlap(tab, text, 0, false, unkeyed)
 	if key != "" {
 		prefix := key + "="
-		withoutPrefix := func(spans []span) []span {
-			out := slices.Clone(spans)
-			for i := range out {
-				out[i].start -= len(prefix)
-				out[i].end -= len(prefix)
-			}
-			return out
-		}
 		keyed := originalFind(tab, prefix+text, len(prefix), true, false)
-		want = slices.Concat(want, withoutPrefix(keyed))
-		all = slices.Concat(all, withoutPrefix(originalOverlap(tab, prefix+text, len(prefix), true, keyed)))
+		want = slices.Concat(want, withoutPrefix(keyed, len(prefix)))
+		all = slices.Concat(all, withoutPrefix(originalOverlap(tab, prefix+text, len(prefix), true, keyed), len(prefix)))
 	}
 	for _, detectOnly := range []bool{false, true} {
 		keep := func(sp span) bool { return !detectOnly || tab.patterns[sp.idx].Profile != ProfileRedact }
@@ -129,9 +131,24 @@ func detectorEquivalent(t *testing.T, tab *table, text, key string) {
 		}
 		if !detectOnly {
 			expected = merge(tab, all)
+			seen := map[string][]Match{text: expected} // the original detector is slow on long texts
+			original := func(text string) []Match {
+				ms, ok := seen[text]
+				if !ok {
+					all := originalFind(tab, text, 0, false, true)
+					if key != "" {
+						prefix := key + "="
+						all = slices.Concat(all, withoutPrefix(originalFind(tab, prefix+text, len(prefix), true, true), len(prefix)))
+					}
+					ms = merge(tab, all)
+					seen[text] = ms
+				}
+				return tab.afterDigestWords(text, ms)
+			}
 			if got := collectAssignments(tab, nil, text, key, keep); !reflect.DeepEqual(expected, got) {
 				t.Fatalf("assignment spans: want %#v, got %#v", expected, got)
 			}
+			expected = settle(text, original)
 			for _, form := range []Form{FormLog, FormDisplay} {
 				var out strings.Builder
 				last := 0

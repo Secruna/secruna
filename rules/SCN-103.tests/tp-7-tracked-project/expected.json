@@ -1,0 +1,28 @@
+[
+  {
+    "rule_id": "SCN-103",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {
+      "key": "enableAllProjectMcpServers",
+      "scope": "project",
+      "servers": ["acme-docs"],
+      "mcp_json_present": true,
+      "all_servers_pinned": false,
+      "git_tracked": true
+    }
+  },
+  {
+    "rule_id": "SCN-103",
+    "severity": "high",
+    "location": {"path": ".claude/settings.json"},
+    "evidence": {
+      "key": "enabledMcpjsonServers",
+      "scope": "project",
+      "servers": ["acme-docs"],
+      "mcp_json_present": true,
+      "all_servers_pinned": false,
+      "git_tracked": true
+    }
+  }
+]

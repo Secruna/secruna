@@ -17,7 +17,8 @@
       "secret": {
         "pattern": "github_token",
         "prefix4": "gith",
-        "length": 93
+        "length": 93,
+        "sha256_8": "e2793004"
       }
     }
   }

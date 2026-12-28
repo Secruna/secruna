@@ -285,8 +285,9 @@ func checkOutput(tb testing.TB, event string, outcome Outcome, out Output) {
 	}
 }
 
-// FuzzClaudeAdapter: no payload makes Decode, Action or Render panic, and every output keeps
-// the rules of checkOutput (acceptance criterion 4).
+// FuzzClaudeAdapter: no payload makes Decode, Action or Render panic, every output keeps the
+// rules of checkOutput (acceptance criterion 4), and the members of an accepted object are those
+// that encoding/json reads.
 func FuzzClaudeAdapter(f *testing.F) {
 	for _, raw := range corpus(f) {
 		if len(raw) < 4<<10 {
@@ -302,6 +303,15 @@ func FuzzClaudeAdapter(f *testing.F) {
 	f.Add([]byte(`[1,2`), uint8(0), false)
 
 	f.Fuzz(func(t *testing.T, raw []byte, which uint8, nativeCursor bool) {
+		if got, ok := objectMembers(raw); ok {
+			var want map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &want); err != nil {
+				t.Fatalf("members of a document that encoding/json refuses: %v", err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("members (-encoding/json +got):\n%s", diff)
+			}
+		}
 		event := append(allEvents(), "NoSuchEvent")[int(which)%(len(allEvents())+1)]
 		p, err := Decode(event, raw, Options{NativeCursor: nativeCursor})
 		if err == nil && (p.Handling == Evaluate || p.Handling == LogOutcome) {

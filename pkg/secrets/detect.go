@@ -192,7 +192,9 @@ func (t *table) find(text string, from int, keyed bool) []span {
 // findIn runs the searches of every pattern that start in text[lo:hi]. Each
 // search runs on the rest of the text, not on the window: a match may need
 // context before the next window and bytes after this one, and a window end
-// must not stand in for the end of input. The result therefore equals a scan
+// must not stand in for the end of input. Nor does a window start stand in for
+// the start of input or a word boundary: a search goes on from resume, which
+// the previous window left past its own end. The result therefore equals a scan
 // without windows (S-R1); the windows only partition where the
 // searches start. resume records, per pattern, where its next search starts
 // when that is past hi (len(text)+1 when no match is left).

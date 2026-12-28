@@ -23,6 +23,9 @@ var ErrInvalidSet = errors.New("invalid secret pattern set")
 const (
 	maxCustom      = 64
 	maxCustomRegex = 1024
+	// guardTextLen is the length of the ordinary text that no custom pattern
+	// may match. It exceeds 1000, the largest repeat count of RE2.
+	guardTextLen = 1024
 )
 
 // Custom is one entry of the policy's secrets.custom (guard-classification
@@ -62,9 +65,10 @@ func Default() *Set {
 // their spans are still redacted. allow lists value fingerprints
 // ("sha256:<64 hex>", see Fingerprint) whose findings are dropped; their
 // values are still redacted. NewSet refuses an empty or invalid built-in
-// table, a custom pattern that does not compile, matches the empty string or
-// matches a built-in non-secret vector (SK-*, SN-05 to SN-17), an unknown
-// disabled name and a malformed allow entry.
+// table, a custom pattern that does not compile, matches the empty string,
+// matches a built-in non-secret vector (SK-*, SN-05 to SN-17) or matches 1024
+// bytes of ordinary text made of these vectors, an unknown disabled name and a
+// malformed allow entry.
 func NewSet(builtin []Pattern, custom []Custom, disabled, allow []string) (*Set, error) {
 	if len(builtin) == 0 {
 		return nil, fmt.Errorf("%w: no built-in patterns", ErrInvalidSet)
@@ -137,6 +141,9 @@ func customPattern(c Custom, ps []Pattern) (Pattern, error) {
 		if re.MatchString(v.Value) {
 			return Pattern{}, fmt.Errorf("%s: matches the non-secret vector %s", id, v.ID)
 		}
+	}
+	if re.MatchString(guardText()) {
+		return Pattern{}, fmt.Errorf("%s: matches any long text", id)
 	}
 	p := Pattern{ID: id, Expr: expr, MinLen: c.MinLength, Profile: ProfileDetect}
 	if c.EntropyMin > 0 {
@@ -265,6 +272,19 @@ func assignmentTail(p Pattern) int {
 
 // guardVector is one built-in non-secret vector of the custom-pattern guard.
 type guardVector struct{ ID, Value string }
+
+// guardText returns guardTextLen bytes of the non-secret vectors, joined by
+// spaces and repeated. A pattern such as .{300,} is longer than every single
+// vector, but it matches this text by its length alone.
+func guardText() string {
+	var b strings.Builder
+	for b.Len() < guardTextLen {
+		for _, v := range nonSecretVectors() {
+			b.WriteString(v.Value + " ")
+		}
+	}
+	return b.String()[:guardTextLen]
+}
 
 // nonSecretVectors returns the built-in non-secret vector set of §8.5: SK-01
 // to SK-13 and SN-05 to SN-17 of testdata/conformance,

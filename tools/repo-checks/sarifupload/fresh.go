@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/secruna/secruna/tools/repo-checks/kit"
@@ -22,14 +23,17 @@ const (
 	freshWorkflow = "sarif-upload"
 	freshJob      = "upload"
 	freshBranch   = "main"
+	freshPath     = ".github/workflows/sarif-upload.yml"
 
-	// maxJobs limits the job list. A run has four jobs, so 8 days of runs stay
+	// maxJobs limits the job list and the run list. A run has four jobs, so 8 days of runs stay
 	// far below it; a longer list is refused, not cut.
 	maxJobs = 10000
 )
 
 var (
 	errNoJobs      = errors.New("the job list has no jobs array")
+	errNoRuns      = errors.New("the job list has no runs array")
+	errTooManyRuns = fmt.Errorf("the job list has more than %d runs", maxJobs)
 	errTooManyJobs = fmt.Errorf("the job list has more than %d jobs", maxJobs)
 )
 
@@ -45,40 +49,76 @@ type Job struct {
 	CompletedAt  string `json:"completed_at"`
 }
 
-// ParseJobs decodes {"jobs": [...]}: the jobs of every run joined into one
-// list. A missing or null list is an error; an empty list is a valid answer.
-func ParseJobs(content []byte) ([]Job, error) {
-	var file struct {
-		Jobs []Job `json:"jobs"`
-	}
+// Run is one entry of GET /repos/{owner}/{repo}/actions/workflows/{file}/runs,
+// the fields used.
+type Run struct {
+	ID         int64  `json:"id"`
+	Path       string `json:"path"`
+	Event      string `json:"event"`
+	HeadBranch string `json:"head_branch"`
+}
 
-	if err := json.Unmarshal(content, &file); err != nil {
-		return nil, fmt.Errorf("the job list is not JSON: %w", err)
+// counts reports whether the run can prove item 27: a scheduled or manual run
+// of the workflow file on main. The name of a workflow is free text that
+// another file can carry; the path is not. GitHub may append "@ref" to it.
+func (r Run) counts() bool {
+	path, _, _ := strings.Cut(r.Path, "@")
+
+	return r.ID > 0 && path == freshPath && r.HeadBranch == freshBranch &&
+		(r.Event == "schedule" || r.Event == "workflow_dispatch")
+}
+
+// JobList is the input of the fresh mode: the runs, and the jobs of every run
+// joined into one list.
+type JobList struct {
+	Runs []Run `json:"runs"`
+	Jobs []Job `json:"jobs"`
+}
+
+// ParseJobs decodes {"runs": [...], "jobs": [...]}. A missing or null list is
+// an error; an empty list is a valid answer.
+func ParseJobs(content []byte) (JobList, error) {
+	var list JobList
+
+	if err := json.Unmarshal(content, &list); err != nil {
+		return JobList{}, fmt.Errorf("the job list is not JSON: %w", err)
 	}
 
 	switch {
-	case file.Jobs == nil:
-		return nil, errNoJobs
-	case len(file.Jobs) > maxJobs:
-		return nil, errTooManyJobs
+	case list.Runs == nil:
+		return JobList{}, errNoRuns
+	case list.Jobs == nil:
+		return JobList{}, errNoJobs
+	case len(list.Runs) > maxJobs:
+		return JobList{}, errTooManyRuns
+	case len(list.Jobs) > maxJobs:
+		return JobList{}, errTooManyJobs
 	}
 
-	return file.Jobs, nil
+	return list, nil
 }
 
 // LatestFresh returns the latest job that proves item 27 at now, and whether
 // there is one. A job counts only when it is the job upload of sarif-upload
-// on main, completed with conclusion success, with a completion time that
+// on main in a run that counts, completed with conclusion success, with a completion time that
 // parses and lies within freshFor before now (a time after now does not count).
-func LatestFresh(jobs []Job, now time.Time) (Job, time.Time, bool) {
+func LatestFresh(list JobList, now time.Time) (Job, time.Time, bool) {
 	var (
 		best     Job
 		bestTime time.Time
 		found    bool
 	)
 
-	for _, job := range jobs {
-		if job.WorkflowName != freshWorkflow || job.Name != freshJob || job.HeadBranch != freshBranch ||
+	runs := make(map[int64]bool, len(list.Runs))
+
+	for _, run := range list.Runs {
+		if run.counts() {
+			runs[run.ID] = true
+		}
+	}
+
+	for _, job := range list.Jobs {
+		if !runs[job.RunID] || job.WorkflowName != freshWorkflow || job.Name != freshJob || job.HeadBranch != freshBranch ||
 			job.Status != "completed" || job.Conclusion != "success" {
 			continue
 		}
@@ -102,7 +142,7 @@ func LatestFresh(jobs []Job, now time.Time) (Job, time.Time, bool) {
 func runFresh(args []string, out, errs *kit.Printer) int {
 	flags := flag.NewFlagSet("sarifupload fresh", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	jobsFile := flags.String("jobs", "", `jobs of the sarif-upload.yml runs on main, joined as {"jobs": [...]}`)
+	jobsFile := flags.String("jobs", "", `sarif-upload.yml runs on main and their jobs, joined as {"runs": [...], "jobs": [...]}`)
 	nowText := flags.String("now", "", "the current time, RFC 3339")
 
 	if err := flags.Parse(args); err != nil || *jobsFile == "" || *nowText == "" || flags.NArg() != 0 {
@@ -125,7 +165,7 @@ func runFresh(args []string, out, errs *kit.Printer) int {
 		return kit.ExitCannotRun
 	}
 
-	jobs, err := ParseJobs(content)
+	list, err := ParseJobs(content)
 	if err != nil {
 		errs.Printf("sarifupload: fresh: %v: failing closed\n", err)
 
@@ -134,10 +174,10 @@ func runFresh(args []string, out, errs *kit.Printer) int {
 
 	now = now.UTC()
 
-	job, completed, ok := LatestFresh(jobs, now)
+	job, completed, ok := LatestFresh(list, now)
 	if !ok {
 		out.Printf("sarifupload: fresh: no successful job %s of %s on %s within 7 days of %s (%d jobs read): release checklist item 27 is not met\n",
-			freshJob, freshWorkflow, freshBranch, now.Format(time.RFC3339), len(jobs))
+			freshJob, freshWorkflow, freshBranch, now.Format(time.RFC3339), len(list.Jobs))
 
 		return kit.ExitViolation
 	}

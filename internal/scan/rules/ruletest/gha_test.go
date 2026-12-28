@@ -28,7 +28,7 @@ func TestGitHubActionsModel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(p, "ci.yml"), []byte("on: push\njobs:\n  test:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	files, err := walk(context.Background(), root, nil, discover.Table(), "")
+	files, err := walk(context.Background(), root, discover.Table(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func ghaTree(t *testing.T, tree map[string]string) rules.Unit {
 			t.Fatal(err)
 		}
 	}
-	files, err := walk(t.Context(), root, nil, discover.Table(), "")
+	files, err := walk(t.Context(), root, discover.Table(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -383,6 +384,118 @@ func TestYAMLBuilderTimeout(t *testing.T) {
 	doc, diags := YAML(ctx, Input{Path: "w.yml", Data: src})
 	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout || diags[0].Line != 1 || diags[0].Column == 0 {
 		t.Errorf("YAML = %v, %+v; want nil and one parse_timeout at a node of line 1", doc, diags)
+	}
+}
+
+// TestYAMLDecodeTimeout: the budget also stops the library while it reads the
+// first document, or a later one. The builder has too few nodes here to check
+// the context, so only the decode can notice that it ended.
+func TestYAMLDecodeTimeout(t *testing.T) {
+	t.Parallel()
+	comments := strings.Repeat("# comment\n", 4*budgetCheckBytes/10)
+	for name, src := range map[string]string{
+		"comments":        "a: 1\n" + comments + "b: 2\n",
+		"scalar":          "a: '" + strings.Repeat("x ", 2*budgetCheckBytes) + "'\n",
+		"second document": "a: 1\n---\n" + comments + "b: 2\n",
+	} {
+		in := Input{Path: "w.yml", Data: []byte(src), Syntax: SyntaxYAML}
+		pre := &errCountCtx{Context: context.Background()}
+		if d, ok := Prescan(pre, in); !ok {
+			t.Fatalf("%s: Prescan = %+v", name, d)
+		}
+		whole := &errCountCtx{Context: context.Background()}
+		if doc, diags := YAML(whole, in); doc == nil {
+			t.Fatalf("%s: YAML without a deadline = nil, %+v", name, diags)
+		}
+		if whole.calls < pre.calls+4 {
+			t.Errorf("%s: the decode checked the context %d times, want at least 4", name, whole.calls-pre.calls)
+		}
+		ctx := &errCountCtx{Context: context.Background(), cancelAt: pre.calls + 3}
+		doc, diags := YAML(ctx, in)
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+			t.Errorf("%s: YAML = %v, %+v; want nil and one parse_timeout", name, doc, diags)
+		}
+	}
+}
+
+// TestYAMLMemberLimit: a mapping has at most MaxObjectMembers keys, counted as
+// written, so that repeated keys count, and again after its merge keys are
+// resolved.
+func TestYAMLMemberLimit(t *testing.T) {
+	t.Parallel()
+	keys := func(prefix string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "  %s%d: 1\n", prefix, i)
+		}
+		return b.String()
+	}
+	half := MaxObjectMembers / 2
+	merged := func(extra int) string {
+		return "a: &a\n" + keys("a", half) + "b:\n  <<: *a\n" + keys("b", half+extra)
+	}
+	for name, src := range map[string]string{
+		"written": "a:\n" + keys("k", MaxObjectMembers),
+		"merged":  merged(0),
+	} {
+		doc, diags := parseYAMLOK(t, src)
+		if len(diags) != 0 {
+			t.Errorf("%s: diagnostics at the limit = %+v, want none", name, diags)
+		}
+		if v := doc.Root.Members[len(doc.Root.Members)-1].Value; len(v.Members) != MaxObjectMembers {
+			t.Errorf("%s: %d members, want %d", name, len(v.Members), MaxObjectMembers)
+		}
+	}
+	cases := []struct {
+		name, src, key string
+		line           int
+	}{
+		{"written", "a:\n" + keys("k", MaxObjectMembers+1), "/a", MaxObjectMembers + 2},
+		{"repeated", "a:\n" + strings.Repeat("  k: 1\n", MaxObjectMembers+1), "/a", MaxObjectMembers + 2},
+		{"merged", merged(1), "/b", half + 3},
+	}
+	for _, c := range cases {
+		doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: []byte(c.src)})
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseLimitExceeded || diags[0].Limit != LimitMembers ||
+			diags[0].Key != c.key || diags[0].Line != c.line {
+			t.Errorf("%s: tree %v, %d diagnostics, first %+v; want no tree and one limit members at line %d key %s",
+				c.name, doc != nil, len(diags), diags[:min(1, len(diags))], c.line, c.key)
+		}
+	}
+}
+
+// TestYAMLElementLimit: a sequence longer than MaxArrayElements is refused; the
+// node limit, which counts the sequence itself too, is what reports it.
+func TestYAMLElementLimit(t *testing.T) {
+	t.Parallel()
+	src := "[" + strings.Repeat("1,", MaxArrayElements) + "1]"
+	doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: []byte(src)})
+	if doc != nil || len(diags) != 1 || diags[0].Limit != LimitYAMLNodes {
+		t.Errorf("tree %v, %+v; want no tree and limit yaml_nodes", doc != nil, diags)
+	}
+}
+
+// TestYAMLNodePropertyPosition: an anchor and a tag are part of the node, so
+// the value begins at them, also when its text is on a later line.
+func TestYAMLNodePropertyPosition(t *testing.T) {
+	t.Parallel()
+	doc, _ := parseYAMLOK(t, "a: &x one\nb: !!str 2\nc: &y\n  three\nd: *x\n")
+	for p, want := range map[string]YAMLPos{"/a": {1, 4}, "/b": {2, 4}, "/c": {3, 4}, "/d": {1, 4}} {
+		if v := lookupYAML(t, doc, p); v.Pos != want {
+			t.Errorf("%s at %+v, want %+v", p, v.Pos, want)
+		}
+	}
+}
+
+func TestYAMLKindString(t *testing.T) {
+	t.Parallel()
+	for k, want := range map[YAMLKind]string{
+		YAMLMap: "map", YAMLSeq: "seq", YAMLString: "string", YAMLInt: "int", YAMLFloat: "float",
+		YAMLBool: "bool", YAMLNull: "null", YAMLOther: "other", 0: "unknown", 99: "unknown",
+	} {
+		if got := fmt.Sprint(k); got != want {
+			t.Errorf("YAMLKind(%d) = %q, want %q", uint8(k), got, want)
+		}
 	}
 }
 

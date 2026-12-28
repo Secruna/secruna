@@ -281,6 +281,89 @@ func TestWeakeningKinds(t *testing.T) {
 	}
 }
 
+// TestWeakeningStructuralKinds: a minimal pair for every kind that compares a condition, a named set, a freeze, a
+// classify entry or the MCP registry, with the opposite change, which is never that kind.
+func TestWeakeningStructuralKinds(t *testing.T) {
+	when := func(w string) string {
+		return "scopes: { s: [/srv/**, /opt/**], u: [/usr/**] }\nhosts: { h: [a.example.com, b.example.com] }\n" +
+			"rules:\n  - id: r\n    when: " + w + "\n    then: ask\n    reason: r\n"
+	}
+	freezes := func(list string) string {
+		return "time: { zone: UTC, freezes: [" + list + "] }\nrules:\n  - id: r\n    when: { class: publish, time: { in_freeze: year } }\n    then: blocked\n    reason: r\n"
+	}
+	const year = "{ name: year, from: '2026-12-20T00:00', to: '2027-01-04T00:00' }"
+	registry := func(server string) string { return "mcp: { unlisted: ask, servers: { github: " + server + " } }\n" }
+	classify := func(entry string) string { return "classify: [" + entry + "]\n" }
+
+	for _, tc := range []struct {
+		name, old, new, kind, element string
+	}{
+		{"list matcher lost a member", when("{ program: [git, gh] }"), when("{ program: git }"), WeakRuleNarrowed, "org/r"},
+		{"restricting key added", when("{ program: git }"), when("{ program: git, subcommand: push }"), WeakRuleNarrowed, "org/r"},
+		{"negative list gained a member", when("{ program: git }"), when("{ program: git, args_match_none: ['--dry-run'] }"), WeakRuleNarrowed, "org/r"},
+		{"all-of tags gained a member", when("{ tags: [network] }"), when("{ tags: [network, destructive] }"), WeakRuleNarrowed, "org/r"},
+		{"path_in replaced path_any_in", when("{ path_any_in: s }"), when("{ path_in: s }"), WeakRuleNarrowed, "org/r"},
+		{"nested tool list lost a member", when("{ mcp: { server: github, tool: [a, b] } }"), when("{ mcp: { server: github, tool: a } }"), WeakRuleNarrowed, "org/r"},
+		{"scope lost a glob", when("{ path_any_in: s }"), strings.Replace(when("{ path_any_in: s }"), ", /opt/**", "", 1), WeakScopeNarrowed, "scopes.s"},
+		{"host set lost a host", when("{ host_in: h }"), strings.Replace(when("{ host_in: h }"), ", b.example.com", "", 1), WeakScopeNarrowed, "hosts.h"},
+		{"freeze removed", freezes(year), freezes(""), WeakFreezeRemoved, "time.freezes.year"},
+		{"freeze starts later", freezes(year), freezes(strings.Replace(year, "12-20", "12-24", 1)), WeakFreezeRemoved, "time.freezes.year"},
+		{"freeze ends earlier", freezes(year), freezes(strings.Replace(year, "01-04", "01-02", 1)), WeakFreezeRemoved, "time.freezes.year"},
+		{"classify entry lowers its class", classify("{ program: deploy, class: publish }"), classify("{ program: deploy, class: local }"), WeakClassifyDowngrade, "classify.org/deploy"},
+		{"classify entry loses a tag", classify("{ program: deploy, class: publish, tags: [network] }"), classify("{ program: deploy, class: publish }"), WeakClassifyDowngrade, "classify.org/deploy"},
+		{"classify entry below unknown added", "rules: []\n", classify("{ program: deploy, class: local }"), WeakClassifyDowngrade, "classify.org/deploy"},
+		{"raising classify entry removed", classify("{ program: deploy, class: outbound }"), "rules: []\n", WeakClassifyDowngrade, "classify.org/deploy"},
+		{"classify downgrade allowed", "rules: []\n", "allow_classify_downgrade: [{ entry: git.push, by: [team] }]\n", WeakClassifyDowngrade, "allow_classify_downgrade.git.push/team"},
+		{"server default less strict", registry("{ default: ask }"), registry("{ default: auto }"), WeakMCPRegistry, "mcp.servers.github.default"},
+		{"tool entry less strict", registry("{ default: ask, tools: { rm: blocked } }"), registry("{ default: ask, tools: { rm: ask } }"), WeakMCPRegistry, "mcp.servers.github.tools.rm"},
+		{"strict tool entry removed", registry("{ default: ask, tools: { rm: blocked } }"), registry("{ default: ask }"), WeakMCPRegistry, "mcp.servers.github.tools.rm"},
+		{"pin removed", registry("{ identity: '" + pin + "', default: ask }"), registry("{ default: ask }"), WeakMCPRegistry, "mcp.servers.github.identity"},
+		{"server added below mcp.unlisted", "mcp: { unlisted: ask }\n", registry("{ default: auto }"), WeakMCPRegistry, "mcp.servers.github.default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := WeakeningSummary(side(t, ModeEnforce, tc.old), side(t, ModeEnforce, tc.new))
+			if !slices.ContainsFunc(got, func(w Weakening) bool {
+				return w.Kind == tc.kind && w.Element == tc.element && w.Old != w.New && w.Summary != ""
+			}) {
+				t.Fatalf("summary = %+v; want %s of %s", got, tc.kind, tc.element)
+			}
+
+			for _, w := range WeakeningSummary(side(t, ModeEnforce, tc.new), side(t, ModeEnforce, tc.old)) {
+				if w.Kind == tc.kind {
+					t.Fatalf("the opposite change yields %+v", w)
+				}
+			}
+		})
+	}
+
+	// A change that cannot be ordered is reported in both directions; a named set that only an auto rule uses, or
+	// that a negative matcher names, does not narrow a rule when it loses a member.
+	a, b := side(t, ModeEnforce, when("{ command_regex: 'a+' }")), side(t, ModeEnforce, when("{ command_regex: 'b+' }"))
+	if !slices.Equal(kinds(WeakeningSummary(a, b)), []string{WeakRuleNarrowed}) || !slices.Equal(kinds(WeakeningSummary(b, a)), []string{WeakRuleNarrowed}) {
+		t.Fatal("a changed regular expression is not reported as rule_narrowed")
+	}
+
+	for _, body := range []string{strings.Replace(when("{ path_any_in: s }"), "then: ask", "then: auto", 1), when("{ path_not_in: s }")} {
+		if got := WeakeningSummary(side(t, ModeEnforce, body), side(t, ModeEnforce, strings.Replace(body, ", /opt/**", "", 1))); len(got) != 0 {
+			t.Fatalf("summary = %+v; want empty", got)
+		}
+	}
+}
+
+// TestWeakeningRelaxationAdded: a new rule with relaxes and a new exception are relaxation_added.
+func TestWeakeningRelaxationAdded(t *testing.T) {
+	for element, added := range map[string]string{
+		"team:payments/ok":                "rules:\n  - id: ok\n    when: { program: git, subcommand: push }\n    then: auto\n    relaxes: push\n    reason: r\n",
+		"team:payments/exceptions/legacy": "exceptions:\n  - { id: legacy, relaxes: push, when: { program: git }, then: auto, reason: r, expires: '2026-12-31' }\n",
+	} {
+		org := strings.Replace(askRule, "    reason:", "    relaxable_by: [team]\n    reason:", 1)
+		got := WeakeningSummary(side(t, ModeEnforce, org, "payments", "rules: []\n"), side(t, ModeEnforce, org, "payments", added))
+		if !slices.Equal(kinds(got), []string{WeakRelaxationAdded}) || got[0].Element != element {
+			t.Errorf("summary = %+v; want relaxation_added of %s", got, element)
+		}
+	}
+}
+
 // TestWeakeningNamesLoosenedOptions: an entry of a rule that stays an ask names every option that became less
 // strict with its old and new value, so that the two sides never read the same; tightened options are left out.
 func TestWeakeningNamesLoosenedOptions(t *testing.T) {

@@ -60,8 +60,14 @@ func TestSchemaRoundTrip(t *testing.T) {
 	m := exampleMembership(t)
 	m.KeySet = json.RawMessage(`{"payloadType":"application/vnd.secruna.keyset.v1+json","payload":"e30=","signatures":[]}`)
 	m.Settings.EmergencyBlockedUntil = "2026-11-22T18:00:00.000Z"
-	m.UserDisplay = ""
+	m.UserDisplay = nil
 	roundTrip(t, "membership-v1", mustCanon(t, m), BuildMembership)
+	m.UserDisplay = ptr("")
+	withEmpty := mustCanon(t, m)
+	if !bytes.Contains(withEmpty, []byte(`"user_display":""`)) {
+		t.Errorf("an empty user_display is not written: %s", withEmpty)
+	}
+	roundTrip(t, "membership-v1", withEmpty, BuildMembership)
 
 	b := exampleBundle(t)
 	b.RollbackOf = ptr(int64(11))

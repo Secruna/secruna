@@ -690,3 +690,125 @@ func TestCompileReportTextWidth(t *testing.T) {
 		t.Errorf("separator of a one-client report is not 57 dashes:\n%s", r.Text())
 	}
 }
+
+// lockReport builds the report of a policy that requests every native lock, compiled for the three
+// clients at scope.
+func lockReport(t *testing.T, scope string) *Report {
+	t.Helper()
+	c := exampleOnePolicy(t)
+	c.PolicyHash = reportPolicyHash
+	c.Native.LockBypassModes, c.Native.ManagedHooksOnly = true, true
+	c.Defaults[len(c.Defaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
+	c.UnattendedDefaults[len(c.UnattendedDefaults)-1]["mcp.unlisted"] = policy.DecisionBlocked
+	in := reportInputFor(t, c)
+	_, o := claudeFixture(t, "baseline")
+	if scope == "system" {
+		o.StateHome = "/var/db/secruna"
+	}
+	claude, err := ClaudeCode(c, ClaudeOptions{OS: o.OS, Scope: scope, UserHome: reportHome, StateHome: o.StateHome, BinaryPath: o.BinaryPath, BuiltinScopes: o.BuiltinScopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, err := Codex(c, CodexOptions{OS: o.OS, Scope: scope, UserHome: reportHome, StateHome: o.StateHome, BinaryPath: o.BinaryPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Scope, in.Claude, in.Codex = scope, &claude, &codex
+	r, err := BuildReport(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestCompileReportLockOutcome: a requested lock names per client whether its setting is in the
+// compiled plan. It counts as written only when every client has it, and never as verified.
+func TestCompileReportLockOutcome(t *testing.T) {
+	const (
+		unverified = "; not verified on this client version"
+		noCursor   = "cursor: not written: no setting in files for this lock"
+	)
+	for _, tc := range []struct {
+		scope string
+		want  map[string][]string
+	}{
+		{"user", map[string][]string{
+			"bypass_mode":        {"claude-code: written as permissions.disableBypassPermissionsMode" + unverified, noCursor, "codex: not written at user scope: allowed_approval_policies, allowed_sandbox_modes, allowed_permission_profiles"},
+			"managed_hooks_only": {"claude-code: not written at user scope: allowManagedHooksOnly", noCursor, "codex: not written at user scope: allow_managed_hooks_only"},
+			"mcp_allowlist":      {"claude-code: written as allowedMcpServers" + unverified, noCursor, "codex: not written at user scope: mcp_servers"},
+		}},
+		{"system", map[string][]string{
+			"bypass_mode":        {"claude-code: written as permissions.disableBypassPermissionsMode" + unverified, noCursor, "codex: written as allowed_approval_policies, allowed_sandbox_modes, allowed_permission_profiles" + unverified},
+			"managed_hooks_only": {"claude-code: written as allowManagedHooksOnly" + unverified, noCursor, "codex: written as allow_managed_hooks_only" + unverified},
+			"mcp_allowlist":      {"claude-code: written as allowedMcpServers" + unverified, noCursor, "codex: written as mcp_servers" + unverified},
+		}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			r := lockReport(t, tc.scope)
+			for _, l := range r.Locks {
+				if !l.Requested || l.Written == nil || *l.Written {
+					t.Errorf("%s: %+v, want requested and not written for every client", l.Lock, l)
+				}
+				anyWritten := slices.ContainsFunc(tc.want[l.Lock], func(n string) bool { return strings.HasSuffix(n, unverified) })
+				if want := map[bool]string{true: "not verified on this client version"}[anyWritten]; l.Verified != want {
+					t.Errorf("%s: verified %q, want %q", l.Lock, l.Verified, want)
+				}
+				for _, want := range tc.want[l.Lock] {
+					if !slices.Contains(l.Notes, want) {
+						t.Errorf("%s: no note %q in %q", l.Lock, want, l.Notes)
+					}
+					if !strings.Contains(r.Text(), "  "+l.Lock+": "+want+"\n") {
+						t.Errorf("%s: the text form lacks %q", l.Lock, want)
+					}
+				}
+				if strings.Contains(strings.Join(l.Notes, "\n"), "when requested") {
+					t.Errorf("%s: conditional note on a requested lock: %q", l.Lock, l.Notes)
+				}
+			}
+			b, err := r.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateReport(compileReportSchema(t), b); err != nil {
+				t.Errorf("report with requested locks: %v", err)
+			}
+		})
+	}
+}
+
+// TestCompileReportLockWritten: without Cursor every client has the bypass lock at system scope; a
+// plan missing any of the Codex constraints is not written.
+func TestCompileReportLockWritten(t *testing.T) {
+	c := exampleOnePolicy(t)
+	c.Native.LockBypassModes = true
+	member := ClaudePlan{Elements: []ClaudeElement{{Path: []string{"permissions", "disableBypassPermissionsMode"}, Value: json.RawMessage(`"disable"`)}}}
+	modes := TOMLTable{Keys: []TOMLKey{{"allowed_sandbox_modes", `["read-only"]`}}}
+	approvals := TOMLTable{Keys: []TOMLKey{{"allowed_approval_policies", `["on-request"]`}}}
+	profiles := TOMLTable{Name: "allowed_permission_profiles", Keys: []TOMLKey{{`":read-only"`, "true"}}}
+	for _, tc := range []struct {
+		name   string
+		claude ClaudePlan
+		tables []TOMLTable
+		want   bool
+	}{
+		{"both clients", member, []TOMLTable{approvals, modes, profiles}, true},
+		{"missing approval policies", member, []TOMLTable{modes, profiles}, false},
+		{"missing permission profiles", member, []TOMLTable{approvals, modes}, false},
+		{"missing mode constraint", member, []TOMLTable{approvals, profiles}, false},
+		{"one Codex form", member, []TOMLTable{modes}, false},
+		{"no Claude Code member", ClaudePlan{}, []TOMLTable{approvals, modes, profiles}, false},
+	} {
+		r, err := BuildReport(ReportInput{Policy: c, GeneratedAt: "-", Scope: "system", Claude: &tc.claude, Codex: &CodexPlan{Files: []CodexFile{{TOML: tc.tables}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l := r.Locks[0]; l.Written == nil || *l.Written != tc.want {
+			t.Errorf("%s: %+v, want written %t", tc.name, l, tc.want)
+		}
+		for _, l := range r.Locks[1:] {
+			if l.Requested || l.Written != nil || l.Verified != "" {
+				t.Errorf("%s: %+v has an outcome, but was not requested", tc.name, l)
+			}
+		}
+	}
+}

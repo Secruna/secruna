@@ -88,7 +88,7 @@ func (r failureRule) open() bool { return r.observe || r.interactive && r.onErro
 const failureRecordBudget = 250 * time.Millisecond
 
 // failureRecorder records a failure that the failure rule answered, when the rule says to
-// (observe in an unattended session, §9.1); it decides from the published snapshot only.
+// (observe, §9.1); it decides from the published snapshot only.
 type failureRecorder func(context.Context, FailureKind)
 
 // deadlineRecorder is the record of a deadline failure and the write gate it writes through.
@@ -152,8 +152,8 @@ type failures struct {
 	policy *policy.Compiled
 	// decoded is shared by the loads of rule and of the evaluation. Each reads and checks the file itself.
 	decoded runtimecache.Decoded
-	// recorder is set once the call and the policy are known; the watchdog records a deadline
-	// failure through it after answering.
+	// recorder is set once the call is known; the watchdog records a deadline failure through it
+	// after answering.
 	recorder atomic.Pointer[deadlineRecorder]
 }
 
@@ -226,11 +226,12 @@ func (f *failures) render(_ FailureKind) answer {
 	return failClosedAnswer()
 }
 
-// observedUnattended reports whether the published rule lets a failure through because the
-// policy observes in an unattended session, which §9.1 wants recorded.
-func (f *failures) observedUnattended() bool {
+// observed reports whether the published rule lets a failure through because the policy
+// observes. §9.1 wants that recorded in an unattended session; an interactive one records it
+// too, so that no call goes through without a trace in the log.
+func (f *failures) observed() bool {
 	s := f.snapshot.Load()
-	return s != nil && s.rule.observe && !s.rule.interactive
+	return s != nil && s.rule.observe
 }
 
 // logNotWritable is the row log_not_writable: the failure is counted, the computed answer is

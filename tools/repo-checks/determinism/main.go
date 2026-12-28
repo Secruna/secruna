@@ -679,11 +679,20 @@ func eol(stdin io.Reader, stdout io.Writer) (int, error) {
 	return 0, w.Err()
 }
 
-// unpack reads a pack file into memory, at most maxPackBytes decompressed.
-func unpack(p string) (map[string][]byte, error) {
-	raw, err := os.ReadFile(p) //nolint:gosec // G304: the pack file named by the CI job.
+// unpack reads a pack file into memory: at most the characters that pack
+// writes (packChunks*chunkBytes), and at most maxPackBytes decompressed.
+func unpack(p string) (_ map[string][]byte, err error) {
+	f, err := os.Open(p) //nolint:gosec // G304: the pack file named by the CI job.
 	if err != nil {
 		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	raw, err := io.ReadAll(io.LimitReader(f, packChunks*chunkBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > packChunks*chunkBytes {
+		return nil, fmt.Errorf("the pack file is larger than %d bytes", packChunks*chunkBytes)
 	}
 	zr, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(bytes.TrimSpace(raw))))
 	if err != nil {

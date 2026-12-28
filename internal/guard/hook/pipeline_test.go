@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
+	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
@@ -602,6 +603,57 @@ func TestPipelineBenchsteps(t *testing.T) {
 		if duration <= 0 {
 			t.Errorf("unmeasured timing %s", key)
 		}
+	}
+	// The start of the process counts, not only the first statements of the hook: no Go runtime
+	// starts in a tenth of a millisecond.
+	if start := timings["step_00_ms"]; start < 0.1 {
+		t.Errorf("step 0 took %v ms: the start of the process is not in it", start)
+	}
+}
+
+// Every step is charged with its own work: what follows the last step before the answer is the
+// answer alone, whichever way the call leaves the pipeline.
+func TestPipelineStepBoundaries(t *testing.T) {
+	bash := nativePipelinePayload(t, []byte(`{"session_id":"acme","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"call-1"}`))
+	shell := nativePipelinePayload(t, []byte(`{"conversation_id":"acme","generation_id":"gen-1","cursor_version":"2.0.0","workspace_roots":["/tmp"],"hook_event_name":"beforeShellExecution","command":"true"}`))
+	session := nativePipelinePayload(t, []byte(`{"session_id":"acme"}`))
+	home := pipelineHome(t)
+	// One clock over all calls: a decision that is dated after a later call is not replayed to it.
+	clock := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { clock = clock.Add(time.Millisecond); return clock }
+	for _, tc := range []struct {
+		name, client, event string
+		payload             []byte
+		steps               []int // measured besides 2, 3, 11 and 12
+	}{
+		{"decision", "claude-code", "PreToolUse", bash, []int{4, 5, 6, 7, 8, 9, 10}},
+		{"duplicate", "claude-code", "PreToolUse", bash, []int{4, 5}},
+		{"outcome", "claude-code", "PostToolUse", bash, []int{4, 5, 10}},
+		{"cursor", "cursor", "beforeShellExecution", shell, []int{4, 5, 6, 7, 8, 9, 10}},
+		{"cursor duplicate", "cursor", "beforeShellExecution", shell, []int{4, 5, 6, 7}},
+		{"session", "claude-code", "SessionStart", session, []int{4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := &stepTimes{now: now, last: clock}
+			in := pipelineInputs{env: func(string) string { return "" }, version: "0.0.0-test", now: now, newID: eventlog.NewEventID, timings: steps}
+			if got := runPipeline(t.Context(), Invocation{Client: tc.client, Event: tc.event, Home: home}, bytes.NewReader(tc.payload), in); got.kind != "" {
+				t.Fatalf("failure %s", got.kind)
+			}
+			steps.mark(11)
+			var measured []int
+			for n, ms := range steps.ms {
+				if ms > 0 && !slices.Contains([]int{2, 3, 11, 12}, n) {
+					measured = append(measured, n)
+				}
+			}
+			if diff := cmp.Diff(tc.steps, measured); diff != "" {
+				t.Errorf("steps (-want +got): %s", diff)
+			}
+			// One reading of the clock ends the answer in the pipeline, one in its delivery.
+			if steps.ms[11] != 2 || steps.ms[12] <= 0 {
+				t.Errorf("answer %v ms, background work %v ms: other work is charged to the answer", steps.ms[11], steps.ms[12])
+			}
+		})
 	}
 }
 

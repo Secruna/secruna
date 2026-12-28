@@ -309,7 +309,8 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	if err := errors.Join(json.Unmarshal(envs["BV-04"], &e), json.Unmarshal(e.Payload, &member)); err != nil {
 		t.Fatal(err)
 	}
-	member.UserDisplay = "Bob"
+	bob := "Bob"
+	member.UserDisplay = &bob
 	reissued := next
 	reissued.ChangeComment = "reissued"
 	for _, tc := range []struct {

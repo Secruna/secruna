@@ -40,3 +40,16 @@ type console struct{ input, output *os.File }
 func (c console) Read(p []byte) (int, error)  { return c.input.Read(p) }
 func (c console) Write(p []byte) (int, error) { return c.output.Write(p) }
 func (c console) Close() error                { return errors.Join(c.input.Close(), c.output.Close()) }
+
+// SyscallConn is that of the console input, so that Confirm can discard what was typed ahead.
+func (c console) SyscallConn() (syscall.RawConn, error) { return c.input.SyscallConn() }
+
+// flushInput discards the input that fd, a console input, has received and nobody has read.
+func flushInput(fd uintptr) error {
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("FlushConsoleInputBuffer")
+	if r, _, err := proc.Call(fd); r == 0 {
+		return err
+	}
+
+	return nil
+}

@@ -80,7 +80,7 @@ type unguardedFile struct {
 
 // TestUnguardedVectors is acceptance criterion 3 (SEC-38): for each client, every listed flag
 // and every listed environment variable, as a prefix assignment, behind env, in its split string
-// or set earlier in the command line, in a POSIX shell, PowerShell or cmd, is blocked by
+// or set elsewhere in the command line, in a POSIX shell, PowerShell or cmd, is blocked by
 // builtin/unguarded-agent; a plain run, the variable on another program and an empty value are not.
 func TestUnguardedVectors(t *testing.T) {
 	t.Parallel()

@@ -23,7 +23,7 @@ func TestReadonlyCaseConfig(t *testing.T) {
 		{"readonly_servers: [docs]\n", `["docs"]`, false},
 		{"", `[]`, false},
 		{"readonly_server: [docs]\n", "", true},
-		{"scan_yaml: {}\n", "", true},
+		{"scan_yaml: {}\n", `[]`, false},
 		{"flags: [fail_on]\n", "", true},
 	} {
 		dir := t.TempDir()
@@ -110,6 +110,37 @@ func TestMCPRuleUnknown(t *testing.T) {
 		result := plans[i].Evaluate(rules.Unit{Nodes: rules.NewPatterns().Annotate([]model.Node{n})}, rules.Env{Config: scanConfig(caseConfig{})})
 		if len(result.Hits) != 0 || len(result.NotAssessed) == 0 {
 			t.Errorf("%s unknown: hits=%d, not_assessed=%d", tc.id, len(result.Hits), len(result.NotAssessed))
+		}
+	}
+}
+
+// TestMCPHarnessServerGroups checks the existing combined-severity golden,
+// including its unrelated servers. Breaking the shared identity must remove
+// both the severity raises and the reciprocal links.
+func TestMCPHarnessServerGroups(t *testing.T) {
+	t.Parallel()
+	plans := sourcePlans(t, "SCN-506", "SCN-509")
+	set := []*rules.Rule{plans[0].Rule, plans[1].Rule}
+	c := NewCase("../../../../rules", plans[1].Rule, rules.Test{Case: "tp-4-auto-approved", Kind: KindTruePositive})
+	work := t.TempDir()
+	if _, err := Verify(t.Context(), set, c, work); err != nil {
+		t.Fatal(err)
+	}
+	// Negative control: these approvals no longer name the write-capable
+	// server, although they still trigger the same number of findings.
+	if err := writeFile(filepath.Join(work, unitDir, ".claude/settings.json"), []byte(`{"permissions":{"allow":["mcp__acme__*","mcp__docs__*"]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	finals, _, err := ScanMaterialised(t.Context(), c, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finals) != 4 {
+		t.Fatalf("findings = %d, want four findings with unrelated server identities", len(finals))
+	}
+	for _, f := range finals {
+		if f.Severity != "medium" || len(f.Related) != 0 {
+			t.Errorf("unrelated server was raised or linked: %s %s", f.RuleID, f.Severity)
 		}
 	}
 }

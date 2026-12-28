@@ -6,7 +6,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // G505: git object names, not security
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -412,8 +414,9 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 // API answers after their --jq filter: it fails closed with exit code 2 when
 // a count is absent or not a number, when the file list is incomplete, when a
 // path is refused (control characters included), when an entry cannot be read
-// as a file (a submodule), when a file or the whole change is too large and
-// when git refuses a path. It otherwise adds every file to the index, those a
+// as a file (a submodule), when a file or the whole change is too large, when
+// the content served for a file is not the blob the list names and when git
+// refuses a path. It otherwise adds every file to the index, those a
 // .gitignore of the change hides as well. Git runs without system and global
 // configuration in every step of the job, so a .gitattributes of the change
 // starts no filter program that the runner's configuration defines.
@@ -425,10 +428,20 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		t.Errorf("the pull-request job does not isolate git from the system and global configuration for every step: env = %v", env)
 	}
 
+	// The contents that the gh double serves, each under its git object name.
+	const ignore, hidden, filter = "*\n", "a hidden line\n", "* filter=canary\n"
+
+	blobName := func(content string) string {
+		sum := sha1.Sum([]byte("blob " + strconv.Itoa(len(content)) + "\x00" + content)) //nolint:gosec // G401: the object name of git
+
+		return hex.EncodeToString(sum[:])
+	}
+	ignoreBlob, hiddenBlob, filterBlob := blobName(ignore), blobName(hidden), blobName(filter)
+
 	encode := func(path string) string { return base64.StdEncoding.EncodeToString([]byte(path)) }
 	files := strings.Join([]string{
-		"added\tb1\t" + encode(".gitignore"),
-		"modified\tb2\t" + encode("docs/hidden.md"),
+		"added\t" + ignoreBlob + "\t" + encode(".gitignore"),
+		"modified\t" + hiddenBlob + "\t" + encode("docs/hidden.md"),
 		"removed\tb3\t" + encode("gone.md"),
 	}, "\n") + "\n"
 
@@ -443,17 +456,21 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		return list.String()
 	}
 
-	// Per case: the blobs served besides b1 and b2, by size, and what the output must explain.
-	sizes := map[string]map[string]int{
-		"file too large":      {"over": 10*megabyte + 1},
-		"change too large":    {"full": 10 * megabyte},
-		"change at the limit": {"full": 10 * megabyte},
+	over, full := strings.Repeat("a", 10*megabyte+1), strings.Repeat("a", 10*megabyte)
+	overBlob, fullBlob := blobName(over), blobName(full)
+	// Per case: the blobs served besides the small ones, and what the output must explain.
+	large := map[string]map[string]string{
+		"file too large":      {overBlob: over},
+		"change too large":    {fullBlob: full},
+		"change at the limit": {fullBlob: full},
 	}
 	explains := map[string]string{
-		"submodule entry":  "object c0ffee",
-		"file too large":   "larger than 10 MB",
-		"change too large": "50 MB in total",
-		"path git refuses": "git cannot add",
+		"submodule entry":    "object c0ffee",
+		"file too large":     "larger than 10 MB",
+		"change too large":   "50 MB in total",
+		"path git refuses":   "git cannot add",
+		"content of no blob": "not the listed blob",
+		"blob not served":    "object absent",
 	}
 	indexed := map[string][]string{
 		"complete change":     {".gitignore", "docs/hidden.md"},
@@ -467,9 +484,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 	}{
 		"complete change":       {"3\n1\ntitle\n", files, 0},
 		"submodule entry":       {"1\n1\ntitle\n", "added\tc0ffee\t" + encode("vendor/dep") + "\n", 2},
-		"file too large":        {"1\n1\ntitle\n", added("over", 1), 2},
-		"change too large":      {"6\n1\ntitle\n", added("full", 6), 2},
-		"change at the limit":   {"5\n1\ntitle\n", added("full", 5), 0},
+		"file too large":        {"1\n1\ntitle\n", added(overBlob, 1), 2},
+		"change too large":      {"6\n1\ntitle\n", added(fullBlob, 6), 2},
+		"change at the limit":   {"5\n1\ntitle\n", added(fullBlob, 5), 0},
 		"count is null":         {"null\n1\ntitle\n", files, 2},
 		"count is empty":        {"\n1\ntitle\n", files, 2},
 		"commits not a number":  {"3\nmany\ntitle\n", files, 2},
@@ -480,8 +497,12 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
 		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
-		"path git refuses":      {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.GIT/config") + "\n", 2},
-		"names a filter":        {"2\n1\ntitle\n", "added\tb4\t" + encode(".gitattributes") + "\nadded\tb2\t" + encode("docs/hidden.md") + "\n", 0},
+		"content of no blob":    {"1\n1\ntitle\n", "added\tother\t" + encode("docs/x.md") + "\n", 2},
+		"blob not served":       {"1\n1\ntitle\n", "added\tabsent\t" + encode("docs/x.md") + "\n", 2},
+		// git refuses the NTFS short name of .git on every system; a case variant such as .GIT is
+		// skipped without an error where core.ignorecase is set (macOS), so it is not used here.
+		"path git refuses":      {"1\n1\ntitle\n", "added\t" + ignoreBlob + "\t" + encode("a/git~1/config") + "\n", 2},
+		"names a filter":        {"2\n1\ntitle\n", "added\t" + filterBlob + "\t" + encode(".gitattributes") + "\nadded\t" + hiddenBlob + "\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -489,15 +510,16 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			dir := t.TempDir()
 			for rel, content := range map[string]string{
 				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
-				"api/blob-b1": "*\n", "api/blob-b2": "a hidden line\n", "api/blob-b4": "* filter=canary\n",
-				"bin/gh": namesGhDouble, "tmp/.keep": "",
+				"api/blob-" + ignoreBlob: ignore, "api/blob-" + hiddenBlob: hidden, "api/blob-" + filterBlob: filter,
+				"api/blob-other": `{"encoding":"base64","content":"YSBoaWRkZW4gbGluZQo="}`,
+				"bin/gh":         namesGhDouble, "tmp/.keep": "",
 				".gitconfig": "[filter \"canary\"]\n\tclean = touch \\\"$HOME/filter-ran\\\" && cat\n",
 			} {
 				writeTestFile(t, filepath.Join(dir, rel), content)
 			}
 
-			for blob, size := range sizes[name] {
-				writeTestFile(t, filepath.Join(dir, "api", "blob-"+blob), strings.Repeat("a", size))
+			for blob, content := range large[name] {
+				writeTestFile(t, filepath.Join(dir, "api", "blob-"+blob), content)
 			}
 
 			if err := os.Chmod(filepath.Join(dir, "bin", "gh"), 0o700); err != nil {

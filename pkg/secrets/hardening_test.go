@@ -82,6 +82,41 @@ func TestWindowedScanEqualsUnwindowed(t *testing.T) {
 	}
 }
 
+// TestWindowStartIsNoContext: the start of a window is neither the start of the
+// text nor a word boundary. A token right after a character that forbids it is
+// no finding when a window starts between the two, exactly as in a scan without
+// windows.
+func TestWindowStartIsNoContext(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]string{
+		"start of text, ^":   j("AK", "IA", "Q3EGW7RTXZK4P2MN"),
+		"word boundary, \\b": "https://deploy:" + "Zq7mWp2xLk9v" + "@git.example.com/x.git",
+	} {
+		for _, window := range []int{1, 2} {
+			lo := window * (scanWindow - scanOverlap)
+			text := strings.Repeat(" ", lo-1) + "_" + token + strings.Repeat(" ", scanOverlap)
+			if name == "start of text, ^" {
+				text = strings.Replace(text, "_", "x", 1)
+			}
+			// A search that forgets where the last one ended starts at the window.
+			if len(tab.findIn(text, lo, len(text), 0, false, make([]int, len(tab.patterns)))) == 0 {
+				t.Fatalf("%s: a search from the window start finds nothing; the case is vacuous", name)
+			}
+			if got := Detect(text, ""); len(got) != 0 {
+				t.Errorf("%s, window %d: Detect = %s, want none", name, window+1, formatSpans(got))
+			}
+			if out := Default().Redact(text, FormLog); out != text {
+				t.Errorf("%s, window %d: Redact changes the text", name, window+1)
+			}
+		}
+	}
+}
+
 // TestRedactJSONMemberNamesAndNumbers: a secret
 // used as a member name and a number held by a credential key are replaced,
 // as Redact replaces them in the raw text; a member name without a secret is

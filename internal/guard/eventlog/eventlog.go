@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -53,8 +54,8 @@ const (
 	fileSuffix = ".jsonl"
 	headSize   = 512      // a stored head, padded with spaces; its members take about 280 bytes
 	maxLine    = 16 << 10 // one stored record with its newline (§8.6 step 1)
-	// maxSyncState is the size limit of sync.json, the one its writer reads it with.
-	maxSyncState = 64 << 10
+	// maxState is the size limit of a state file; the writer of sync.json reads it with the same one.
+	maxState = 64 << 10
 )
 
 // Config describes one event log.
@@ -259,12 +260,9 @@ func (l *Log) lockOptions() fslock.Options {
 // preflush syncs the previous daily file outside the lock. A failure leaves the locked
 // path responsible for syncing; a concurrent append or recovery invalidates the saved head.
 func (l *Log) preflush(recFile string) head {
-	b, err := os.ReadFile(l.path(stateDir, headFile))
+	b, err := readState(l.cfg.Home, headFile)
 	var h head
-	if err != nil || json.Unmarshal(b, &h) != nil || recFile <= h.File {
-		return head{}
-	}
-	if name, err := dayFile(h.File); err != nil || name != h.File {
+	if err != nil || json.Unmarshal(b, &h) != nil || !isDayFile(h.File) || recFile <= h.File {
 		return head{}
 	}
 	info, err := os.Stat(l.path(eventsDir, h.File)) // size before fsync
@@ -320,8 +318,17 @@ func dayFile(ts string) (string, error) {
 	return ts[:len(dayLayout)] + fileSuffix, nil
 }
 
+// isDayFile reports whether name is the name of a daily file, without any other path element.
+func isDayFile(name string) bool {
+	f, err := dayFile(name)
+
+	return err == nil && f == name
+}
+
 // currentHead returns the head when its file has the recorded size and no later daily file exists;
-// otherwise it recovers the head (§8.6) and returns the records that recovery appends first.
+// otherwise it recovers the head (§8.6) and returns the records that recovery appends first. A stored
+// head that is too large, does not parse or names no daily file is not one: the log is the source of
+// truth (§8.1), and a path from the head would lead the append out of events/.
 func (l *Log) currentHead(recFile string, s *staged) (head, []event.Record, error) {
 	if h, ok := s.readHead(); ok && recFile <= h.File && l.atEnd(h, s) {
 		return h, nil, nil
@@ -330,19 +337,21 @@ func (l *Log) currentHead(recFile string, s *staged) (head, []event.Record, erro
 	// The head opened before the lock may have been replaced since: use the one that has the name now.
 	l.openHead(s)
 
-	b, err := os.ReadFile(l.path(stateDir, headFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	b, err := readState(l.cfg.Home, headFile)
+	tooLarge := errors.Is(err, errStateTooLarge)
+
+	if err != nil && !tooLarge && !errors.Is(err, fs.ErrNotExist) {
 		return head{}, nil, notWritable("read the head", err)
 	}
 
-	if len(b) > headSize {
+	if tooLarge || len(b) > headSize {
 		s.closeHead() // overwriting would leave its end behind: replace it
 	}
 
 	var stored *head
 
 	var h head
-	if err == nil && json.Unmarshal(b, &h) == nil && h.File != "" {
+	if err == nil && json.Unmarshal(b, &h) == nil && isDayFile(h.File) {
 		later := false
 		if recFile > h.File { // a day change: a crash may have left a newer file behind the head
 			files, err := dayFiles(l.cfg.Home)
@@ -510,21 +519,44 @@ func dayFiles(home string) ([]string, error) {
 	var out []string
 
 	for _, e := range entries { // ReadDir sorts by name: date order
-		if name := e.Name(); e.Type().IsRegular() && len(name) == len(dayLayout)+len(fileSuffix) {
-			if f, err := dayFile(name); err == nil && f == name {
-				out = append(out, name)
-			}
+		if name := e.Name(); e.Type().IsRegular() && isDayFile(name) {
+			out = append(out, name)
 		}
 	}
 
 	return out, nil
 }
 
-// readAnchor returns the link of state/chain-anchor.json of home, or genesis when it is absent.
-func readAnchor(home string) (chain.Link, error) {
-	b, err := os.ReadFile(filepath.Join(home, stateDir, anchorFile)) //nolint:gosec // G304: the anchor of the log.
+// errStateTooLarge is the error of a state file larger than maxState.
+var errStateTooLarge = errors.New("the state file is too large")
+
+// readState reads state/<name> of home, at most maxState bytes.
+func readState(home, name string) ([]byte, error) {
+	f, err := os.Open(filepath.Join(home, stateDir, name)) //nolint:gosec // G304: a state file of the log.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	b, err := io.ReadAll(io.LimitReader(f, maxState+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(b) > maxState {
+		return nil, errStateTooLarge
+	}
+
+	return b, nil
+}
+
+// readAnchor returns the link of state/chain-anchor.json of home and the newest daily file it covers,
+// or genesis and "" when it is absent. Every record up to that file is pruned: a crash between the
+// anchor and the deletion (§8.7 step 3) can leave such files behind, which are not part of the chain.
+func readAnchor(home string) (chain.Link, string, error) {
+	b, err := readState(home, anchorFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return chain.GenesisLink(), nil
+		return chain.GenesisLink(), "", nil
 	}
 
 	var a anchor
@@ -533,8 +565,12 @@ func readAnchor(home string) (chain.Link, error) {
 	}
 
 	if err != nil {
-		return chain.Link{}, fmt.Errorf("eventlog: read the anchor: %w", err)
+		return chain.Link{}, "", fmt.Errorf("eventlog: read the anchor: %w", err)
 	}
 
-	return chain.Link{Seq: a.Seq, Hash: a.Hash}, nil
+	if !isDayFile(a.PrunedThroughFile) {
+		a.PrunedThroughFile = "" // covers no file: every one is verified
+	}
+
+	return chain.Link{Seq: a.Seq, Hash: a.Hash}, a.PrunedThroughFile, nil
 }

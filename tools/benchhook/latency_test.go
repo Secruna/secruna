@@ -72,6 +72,72 @@ func TestLoadCorpusUsesHostPaths(t *testing.T) {
 	}
 }
 
+// TestLoadCorpus: a directory name is a name and not a pattern, files of other types are left
+// out, and a corpus that would leave an event unmeasured is refused instead of shortened.
+func TestLoadCorpus(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []group // nil: loadCorpus refuses the corpus
+	}{
+		{
+			"name order, other files left out",
+			map[string]string{
+				"README.md":                     "x",
+				"cursor/README.md":              "x",
+				"cursor/preToolUse/2.json":      `{"n":2}`,
+				"cursor/preToolUse/1.json":      `{"n":1}`,
+				"cursor/preToolUse/README.md":   "x",
+				"claude-code/PreToolUse/1.json": `{"n":3}`,
+			},
+			[]group{
+				{Client: "claude-code", Event: "PreToolUse", Payloads: [][]byte{[]byte(`{"n":3}`)}},
+				{Client: "cursor", Event: "preToolUse", Payloads: [][]byte{[]byte(`{"n":1}`), []byte(`{"n":2}`)}},
+			},
+		},
+		{
+			"pattern characters in names",
+			map[string]string{"cursor/pre[Tool]Use/1.json": `{}`, "cursor/pre[/1.json": `{}`},
+			[]group{
+				{Client: "cursor", Event: "pre[", Payloads: [][]byte{[]byte(`{}`)}},
+				{Client: "cursor", Event: "pre[Tool]Use", Payloads: [][]byte{[]byte(`{}`)}},
+			},
+		},
+		{"event without a payload", map[string]string{"cursor/preToolUse/1.json": `{}`, "cursor/stop/1.jsonl": `{}`}, nil},
+		{"directory named like a payload", map[string]string{"cursor/preToolUse/1.json/x": `{}`}, nil},
+		{"payload above the limit", map[string]string{"cursor/preToolUse/1.json": strings.Repeat(" ", maxPayloadBytes+1)}, nil},
+	} {
+		dir := filepath.Join(t.TempDir(), "corpus[1]")
+
+		for name, content := range tc.files {
+			path := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, err := loadCorpus(dir)
+		if (err != nil) != (tc.want == nil) {
+			t.Errorf("%s: error %v, want a refusal: %v", tc.name, err, tc.want == nil)
+			continue
+		}
+
+		if diff := cmp.Diff(tc.want, got); err == nil && diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tc.name, diff)
+		}
+	}
+
+	if _, err := loadCorpus(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Error("an absent corpus was accepted")
+	}
+}
+
 // fakeHook is an injected spawner with fixed durations: no process and no clock.
 type fakeHook struct {
 	seen     map[string]bool // homes that have had their first call
@@ -80,6 +146,8 @@ type fakeHook struct {
 
 	failWarm    bool   // every call after the first of a home fails closed (exit 2)
 	failCommand string // a payload with this command fails closed
+
+	delay float64 // milliseconds added to every call after the first of a home
 }
 
 func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload []byte) (sample, error) {
@@ -103,7 +171,7 @@ func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload 
 		return sample{MS: 1, RSSKiB: 7000, Exit: 2}, nil
 	}
 
-	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event]
+	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event] + f.delay
 
 	exit := 0
 	if input, _ := m["tool_input"].(map[string]any); f.failCommand != "" && input["command"] == f.failCommand {
@@ -144,7 +212,7 @@ func fakeConfig(f *fakeHook) latencyConfig {
 		NewHome:  func() (string, error) { homes++; return fmt.Sprintf("/home-%d", homes), nil },
 		Ready:    func(string) error { return nil },
 		Spawn:    f.spawn,
-		Overhead: func(context.Context) (sample, error) { return sample{MS: 1}, nil },
+		Overhead: func(context.Context) (sample, error) { return sample{MS: 1, RSSKiB: 5000}, nil },
 	}
 }
 
@@ -184,6 +252,11 @@ func TestMeasureReportsEveryFigure(t *testing.T) {
 
 	if rep.PeakRSSKiB != 9000 {
 		t.Errorf("peak RSS = %d KiB, want 9000 (the cache-miss call)", rep.PeakRSSKiB)
+	}
+
+	// What the harness measures for an empty process, not for a hook.
+	if rep.HarnessRSSKiB != 5000 {
+		t.Errorf("harness RSS = %d KiB, want 5000 (the empty process)", rep.HarnessRSSKiB)
 	}
 
 	if len(rep.Steps) != 13 {
@@ -656,6 +729,31 @@ func TestCompareGate(t *testing.T) {
 	}
 }
 
+// TestGateFailsOnSlowerHook: a hook that takes 30 ms longer fails the gate in every row of the
+// measured report, per process and per call, and the same hook measured again passes.
+func TestGateFailsOnSlowerHook(t *testing.T) {
+	t.Parallel()
+
+	measured := func(delay float64) report {
+		rep, err := measure(t.Context(), fakeConfig(&fakeHook{seen: map[string]bool{}, delay: delay}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return rep
+	}
+
+	base := measured(0)
+	if violations := compareReports(base, measured(0), 20, 40*1024); len(violations) != 0 {
+		t.Errorf("the same hook fails: %v", violations)
+	}
+
+	violations := compareReports(base, measured(30), 20, 40*1024)
+	if want := len(base.PerProcess) + len(base.PerCall); len(violations) != want {
+		t.Errorf("a 30 ms slower hook: %d violations, want one per row (%d): %v", len(violations), want, violations)
+	}
+}
+
 func TestCompareCommandFailsClosedOnMissingFiles(t *testing.T) {
 	t.Parallel()
 
@@ -687,17 +785,7 @@ func TestCompareCommandFailsClosedOnMissingFiles(t *testing.T) {
 func TestLatencyEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	bin := filepath.Join(t.TempDir(), "secruna")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-
-	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
-	build := exec.CommandContext(t.Context(), "go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
-	}
-
+	bin := buildBench(t)
 	out := filepath.Join(t.TempDir(), "latency.json")
 
 	var stdout, stderr bytes.Buffer
@@ -756,5 +844,112 @@ func TestLatencyEndToEnd(t *testing.T) {
 
 	if !strings.Contains(stdout.String(), "step_12") {
 		t.Errorf("--steps printed no step table: %q", stdout.String())
+	}
+}
+
+// buildBench builds the secruna binary with step timings into a temporary directory.
+func buildBench(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	return bin
+}
+
+// TestLatencyEnrolled: with --enrolled the real hook spawns secruna sync on the measured path. The negative
+// control enrols a home for a binary that does not exist: the hook answers, but its spawn fails, and the check
+// that latency runs after the first call of a home refuses it.
+func TestLatencyEnrolled(t *testing.T) {
+	t.Parallel()
+
+	bin := buildBench(t)
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"latency", "--binary", bin, "--runs", "1", "--warmup", "0", "--miss-runs", "1", "--corpus", "../../testdata/fixtures/hook-payloads", "--out", filepath.Join(t.TempDir(), "latency.json"), "--enrolled"}
+	if code := run(args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	groups, err := loadCorpus("../../testdata/fixtures/hook-payloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pol, err := genPolicy(200, 20, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := newHome(t.TempDir(), 1, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := enrol(home, filepath.Join(t.TempDir(), "absent")); err != nil {
+		t.Fatal(err)
+	}
+
+	first := groups[0]
+
+	s, err := hookSpawner(bin, spawnTimeout)(t.Context(), home, first.Client, first.Event, first.Payloads[0])
+	if err != nil || s.failedClosed() {
+		t.Fatalf("hook: %+v, %v", s, err)
+	}
+
+	if err := homeReady(home, false); err != nil {
+		t.Errorf("not enrolled: %v, want ready (the policy is compiled)", err)
+	}
+
+	if err := homeReady(home, true); err == nil {
+		t.Error("a home whose sync could not be started counts as enrolled")
+	}
+}
+
+// TestHomeReady: a home is measured only when its policy is compiled and, when enrolled, a sync was spawned
+// (state/sync.spawn) and did not fail to start (state/sync.spawn_failed).
+func TestHomeReady(t *testing.T) {
+	t.Parallel()
+
+	const compiled, spawned, failed = "state/compiled/index.json", "state/sync.spawn", "state/sync.spawn_failed"
+
+	for _, tc := range []struct {
+		name     string
+		files    []string
+		enrolled bool
+		ready    bool
+	}{
+		{name: "empty home"},
+		{name: "compiled", files: []string{compiled}, ready: true},
+		{name: "enrolled, compiled and spawned", files: []string{compiled, spawned}, enrolled: true, ready: true},
+		{name: "enrolled, no spawn", files: []string{compiled}, enrolled: true},
+		{name: "enrolled, the spawn failed", files: []string{compiled, spawned, failed}, enrolled: true},
+		{name: "enrolled, not compiled", files: []string{spawned}, enrolled: true},
+	} {
+		home := t.TempDir()
+
+		for _, name := range tc.files {
+			path := filepath.Join(home, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := homeReady(home, tc.enrolled); (err == nil) != tc.ready {
+			t.Errorf("%s: %v, want ready = %t", tc.name, err, tc.ready)
+		}
 	}
 }

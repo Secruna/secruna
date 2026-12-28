@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 )
 
 const (
@@ -108,6 +110,13 @@ func (f *trustFixture) entries(t *testing.T) []state.TrustEntry {
 	return tf.Entries
 }
 
+// confirms is a person at an interactive terminal who types answer at the [y/N] prompt and then
+// the code shown on the terminal.
+func confirms(answer string) tty.Inputs {
+	in, _ := approver(answer, "")
+	return in
+}
+
 func prompt(text string) string {
 	return "Trust this policy (" + state.Digest([]byte(text)) + ")? [y/N] "
 }
@@ -126,9 +135,9 @@ func TestGuardTrustPrompt(t *testing.T) {
 			t.Fatalf("answer %q wrote an entry or an event", answer)
 		}
 	}
-	for _, answer := range []string{"y\n", "Y\n", "yes\n", " YES \n"} {
+	for _, answer := range []string{"y", "Y", "yes", " YES "} {
 		f := newTrustFixture(t, trustV1)
-		code, stdout, stderr := f.run(t, person(answer))
+		code, stdout, stderr := f.run(t, confirms(answer))
 		if code != 0 {
 			t.Fatalf("answer %q: exit %d, stdout:\n%s\nstderr:\n%s", answer, code, stdout, stderr)
 		}
@@ -154,15 +163,16 @@ func TestGuardTrustPrompt(t *testing.T) {
 func TestGuardTrustDiff(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustV1)
-	if code, stdout, _ := f.run(t, person("y\n")); code != 0 || strings.Contains(stdout, "Changes since") {
+	if code, stdout, _ := f.run(t, confirms("y")); code != 0 || strings.Contains(stdout, "Changes since") {
 		t.Fatalf("first trust: exit %d\n%s", code, stdout)
 	}
 	f.write(t, strings.Replace(trustV2, "No fetches here.", "No fetches.", 1))
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, stdout)
 	}
 	want := "Changes since the trusted version " + state.Digest([]byte(trustV1)) + ":\n" +
+		"    version: 1\n    name: acme-repo\n    rules:\n" +
 		"  - " + strings.Split(trustV1, "\n")[3] + "\n" +
 		"  + " + strings.Replace(strings.Split(trustV1, "\n")[3], "No fetches here.", "No fetches.", 1) + "\n" +
 		"  + " + strings.Split(trustV2, "\n")[4] + "\n"
@@ -171,6 +181,99 @@ func TestGuardTrustDiff(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "repo/ask-shell: ask") {
 		t.Fatalf("added rule not listed:\n%s", stdout)
+	}
+}
+
+// TestGuardTrustNeedsCode: "y" alone, written without reading the terminal, neither trusts nor
+// revokes; the code is shown on the controlling terminal only and typing it completes both.
+func TestGuardTrustNeedsCode(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	for _, blind := range []string{"y\n", "yes\n", "\n"} {
+		in, term := approver("y", blind)
+		code, stdout, stderr := f.run(t, in)
+		if code != cli.ExitUsage || !strings.Contains(stderr, "Not trusted: the typed code does not match.") {
+			t.Fatalf("trust answered %q: exit %d, stderr %q; want 2", blind, code, stderr)
+		}
+		if !strings.Contains(term.out.String(), "type this code") || strings.Contains(stdout+stderr, "type this code") {
+			t.Fatalf("the code is not shown on the terminal only: terminal %q, stdout %q", term.out.String(), stdout)
+		}
+	}
+	if len(f.entries(t)) != 0 || len(*f.events) != 0 {
+		t.Fatal("trusted without the typed code")
+	}
+	if code, _, stderr := f.run(t, confirms("y")); code != cli.ExitOK {
+		t.Fatalf("trust with the code: exit %d, stderr %q", code, stderr)
+	}
+
+	f.opts.Revoke = true
+	for _, blind := range []string{"", "y\n"} {
+		code, stdout, stderr := f.run(t, person(blind))
+		if code != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "Not revoked: the typed code does not match.") {
+			t.Fatalf("revoke answered %q: exit %d, stdout %q, stderr %q; want 2", blind, code, stdout, stderr)
+		}
+	}
+	if len(f.entries(t)) != 1 || len(*f.events) != 1 {
+		t.Fatal("revoked without the typed code")
+	}
+	term := &codeTerm{}
+	if code, stdout, stderr := f.run(t, typist(term)); code != cli.ExitOK || strings.Contains(stdout, "type this code") || len(f.entries(t)) != 0 {
+		t.Fatalf("revoke with the code: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+// TestGuardTrustDiffLongPolicy: a small change in a policy of more than 1000 lines is shown,
+// each part with the lines around it; only a change that spans more than 1000 lines is not.
+func TestGuardTrustDiffLongPolicy(t *testing.T) {
+	t.Parallel()
+	lines := make([]string, 1500)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("# line %d", i)
+	}
+	long := func(edit map[int]string) string {
+		l := slices.Clone(lines)
+		for i, text := range edit {
+			l[i] = text
+		}
+		return trustV1 + strings.Join(l, "\n") + "\n"
+	}
+	for _, tc := range []struct {
+		name string
+		edit map[int]string
+		want string
+	}{
+		{
+			"two places",
+			map[int]string{700: "# first", 720: "# second"},
+			"    # line 697\n    # line 698\n    # line 699\n  - # line 700\n  + # first\n    # line 701\n    # line 702\n    # line 703\n  ...\n" +
+				"    # line 717\n    # line 718\n    # line 719\n  - # line 720\n  + # second\n    # line 721\n    # line 722\n    # line 723\n",
+		},
+		{"too far apart", map[int]string{10: "# first", 1400: "# second"}, "  (the diff is not shown: the changes span more than 1000 lines)\n"},
+	} {
+		f := newTrustFixture(t, long(nil))
+		if code, stdout, stderr := f.run(t, confirms("y")); code != cli.ExitOK {
+			t.Fatalf("%s: first trust: exit %d, stderr %q\n%s", tc.name, code, stderr, stdout)
+		}
+		f.write(t, long(tc.edit))
+		_, stdout, _ := f.run(t, person("n\n"))
+		want := "Changes since the trusted version " + state.Digest([]byte(long(nil))) + ":\n" + tc.want + "Trust this policy ("
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("%s: stdout lacks the diff\n%s\nwant:\n%s", tc.name, stdout, want)
+		}
+	}
+}
+
+// TestGuardTrustDiffCutOff: a diff that is cut off names the number of changed lines it leaves out.
+func TestGuardTrustDiffCutOff(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	if code, _, stderr := f.run(t, confirms("y")); code != cli.ExitOK {
+		t.Fatalf("first trust: exit %d, stderr %q", code, stderr)
+	}
+	f.write(t, trustV1+strings.Repeat("# more\n", 250))
+	_, stdout, _ := f.run(t, person("n\n"))
+	if n := strings.Count(stdout, "  + # more\n"); n != 200 || !strings.Contains(stdout, "  + # more\n  (50 more changed lines)\nTrust this policy (") {
+		t.Fatalf("%d of 250 added lines shown, want 200 and a count of the rest:\n%s", n, stdout)
 	}
 }
 
@@ -218,7 +321,7 @@ func TestGuardTrustRelaxation(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustRelax)
 	f.system(t, strings.Replace(trustSystem, "%s", "", 1))
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 1 || !strings.Contains(stdout, "Relaxations:\n  repo/open relaxes no-push: rejected (POL-E032") ||
 		strings.Contains(stdout, "[y/N]") || !strings.Contains(stdout, "Not trusted: the policy does not validate") {
 		t.Fatalf("exit %d\n%s", code, stdout)
@@ -229,7 +332,7 @@ func TestGuardTrustRelaxation(t *testing.T) {
 
 	g := newTrustFixture(t, trustRelax)
 	g.system(t, strings.Replace(trustSystem, "%s", ", relaxable_by: [repo]", 1))
-	if code, stdout, _ := g.run(t, person("y\n")); code != 0 || !strings.Contains(stdout, "repo/open relaxes no-push: accepted") {
+	if code, stdout, _ := g.run(t, confirms("y")); code != 0 || !strings.Contains(stdout, "repo/open relaxes no-push: accepted") {
 		t.Fatalf("permitted relaxation: exit %d\n%s", code, stdout)
 	}
 }
@@ -251,7 +354,7 @@ func TestGuardTrustUnattendedRelaxation(t *testing.T) {
 				", when: {kind: shell}, then: ask, reason: Relax.}\n"
 			f := newTrustFixture(t, text)
 			f.system(t, strings.Replace(trustSystem, "%s", tc.permission, 1))
-			code, stdout, stderr := f.run(t, person("y\n"))
+			code, stdout, stderr := f.run(t, confirms("y"))
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d; stdout:\n%s\nstderr:\n%s", code, tc.code, stdout, stderr)
 			}
@@ -278,11 +381,11 @@ func TestGuardTrustEventChain(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustV1)
 	f.store.Log = cli.TrustEvents(f.store.Home, f.store.Now)
-	if code, stdout, stderr := f.run(t, person("y\n")); code != 0 {
+	if code, stdout, stderr := f.run(t, confirms("y")); code != 0 {
 		t.Fatalf("trust: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	f.opts.Revoke = true
-	if code, stdout, stderr := f.run(t, person("")); code != 0 {
+	if code, stdout, stderr := f.run(t, typist(&codeTerm{})); code != 0 {
 		t.Fatalf("revoke: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	report, err := eventlog.Verify(t.Context(), f.store.Home)
@@ -312,7 +415,7 @@ func TestGuardTrustEventChain(t *testing.T) {
 func TestGuardTrustFailingTest(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustV1+"tests:\n  - {action: {fetch: \"https://example.com/\"}, expect: auto}\n")
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 1 || !strings.Contains(stdout, "tests: 0 passed, 1 failed") || strings.Contains(stdout, "[y/N]") {
 		t.Fatalf("exit %d\n%s", code, stdout)
 	}
@@ -325,11 +428,11 @@ func TestGuardTrustFailingTest(t *testing.T) {
 func TestGuardTrustRevokeAndAbsent(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustV1)
-	if code, _, _ := f.run(t, person("y\n")); code != 0 {
+	if code, _, _ := f.run(t, confirms("y")); code != 0 {
 		t.Fatal("trust failed")
 	}
 	f.opts.Revoke = true
-	if code, stdout, _ := f.run(t, person("")); code != 0 || !strings.Contains(stdout, "Trust revoked") || len(f.entries(t)) != 0 {
+	if code, stdout, _ := f.run(t, typist(&codeTerm{})); code != 0 || !strings.Contains(stdout, "Trust revoked") || len(f.entries(t)) != 0 {
 		t.Fatalf("revoke: exit %d\n%s", code, stdout)
 	}
 	if code, _, stderr := f.run(t, person("")); code != 1 || !strings.Contains(stderr, "No trust entry") {
@@ -342,8 +445,110 @@ func TestGuardTrustRevokeAndAbsent(t *testing.T) {
 	if err := os.Remove(state.PolicyPath(g.root)); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := g.run(t, person("y\n")); code != 1 || !strings.Contains(stderr, "No repository policy") {
+	if code, _, stderr := g.run(t, confirms("y")); code != 1 || !strings.Contains(stderr, "No repository policy") {
 		t.Fatalf("absent policy: exit %d %q", code, stderr)
+	}
+}
+
+// gitDir makes dir a directory that holds .git, the root of a repository.
+func gitDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuardTrustRepositoryRoot: from a directory below the repository root, trust and --revoke
+// act on the root that the hook uses for an action there, not on the directory itself.
+func TestGuardTrustRepositoryRoot(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	f.opts.Path = filepath.Join(f.root, "src", "app")
+	if err := os.MkdirAll(f.opts.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := f.run(t, confirms("y"))
+	if code != cli.ExitOK || !strings.Contains(stdout, prompt(trustV1)) {
+		t.Fatalf("trust below the root: exit %d\n%s%s", code, stdout, stderr)
+	}
+	if got := f.entries(t); len(got) != 1 || got[0].RepoRoot != f.root {
+		t.Fatalf("entries = %+v, want one for %s", got, f.root)
+	}
+	hookRoot := filepath.FromSlash(action.RepoIdentity(f.opts.Path).Root)
+	if ok, err := f.store.Trusted(t.Context(), hookRoot, state.Digest([]byte(trustV1))); err != nil || !ok {
+		t.Fatalf("the hook's root %s is not trusted: %v, %v", hookRoot, ok, err)
+	}
+	f.opts.Revoke = true
+	if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK || len(f.entries(t)) != 0 {
+		t.Fatalf("revoke below the root: exit %d %q", code, stderr)
+	}
+}
+
+// TestGuardTrustOtherRoots: a repository inside another one and a path that does not exist never
+// lead to the policy of the enclosing repository.
+func TestGuardTrustOtherRoots(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	nested := filepath.Join(f.root, "vendor", "nested")
+	gitDir(t, nested)
+	for _, path := range []string{nested, filepath.Join(f.root, "absent")} {
+		f.opts.Path = path
+		if code, stdout, stderr := f.run(t, confirms("y")); code != cli.ExitFindings || stdout != "" || !strings.Contains(stderr, "No repository policy") {
+			t.Fatalf("trust %s: exit %d, stdout %q, stderr %q", path, code, stdout, stderr)
+		}
+	}
+	if len(f.entries(t)) != 0 {
+		t.Fatal("the enclosing repository was trusted")
+	}
+}
+
+// TestGuardTrustRevokeExactPath: an entry recorded for the path itself is the one --revoke
+// removes, also when the path is inside a repository or no longer exists.
+func TestGuardTrustRevokeExactPath(t *testing.T) {
+	t.Parallel()
+	for _, removed := range []bool{false, true} {
+		f := newTrustFixture(t, trustV1)
+		gitDir(t, f.root)
+		sub := filepath.Join(f.root, "sub")
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, root := range []string{f.root, sub} {
+			if _, err := f.store.Trust(t.Context(), root, "", []byte(trustV1), state.TrustLint{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if removed {
+			if err := os.Remove(sub); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.opts.Path, f.opts.Revoke = sub, true
+		if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK {
+			t.Fatalf("revoke (removed %v): exit %d %q", removed, code, stderr)
+		}
+		if got := f.entries(t); len(got) != 1 || got[0].RepoRoot != f.root {
+			t.Fatalf("revoke (removed %v) left %+v, want the entry of %s", removed, got, f.root)
+		}
+	}
+}
+
+// TestGuardTrustUserPolicy: in a home directory that is itself a repository, the file at the
+// repository path is the user policy, which is not offered as a repository policy.
+func TestGuardTrustUserPolicy(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	f.store.Home = filepath.Join(f.root, ".secruna")
+	f.opts.Path = filepath.Join(f.root, "src")
+	if err := os.Mkdir(f.opts.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := f.run(t, confirms("y"))
+	if code != cli.ExitFindings || stdout != "" || !strings.Contains(stderr, "is the user policy") || len(f.entries(t)) != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, entries %d", code, stdout, stderr, len(f.entries(t)))
 	}
 }
 
@@ -353,14 +558,14 @@ func TestGuardTrustLogFailure(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, trustV1)
 	f.store.Log = func(context.Context, string, string, string) error { return errors.New("disk full") }
-	code, stdout, stderr := f.run(t, person("y\n"))
+	code, stdout, stderr := f.run(t, confirms("y"))
 	if code != 3 || !strings.Contains(stdout, "Trusted.") || len(f.entries(t)) != 1 ||
 		!strings.Contains(stderr, "the policy is trusted, but the guard.trusted event could not be written to the event log") ||
 		strings.Contains(stderr, "could not be updated") {
 		t.Fatalf("trust: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	f.opts.Revoke = true
-	code, stdout, stderr = f.run(t, person(""))
+	code, stdout, stderr = f.run(t, typist(&codeTerm{}))
 	if code != 3 || !strings.Contains(stdout, "Trust revoked") || len(f.entries(t)) != 0 ||
 		!strings.Contains(stderr, "the trust is revoked, but the guard.untrusted event could not be written to the event log") {
 		t.Fatalf("revoke: exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -373,13 +578,13 @@ func TestGuardTrustLogFailure(t *testing.T) {
 func TestGuardTrustDeviceLayers(t *testing.T) {
 	t.Parallel()
 	f := newTrustFixture(t, "version: 1\nname: acme-repo\nrules:\n  - {id: open, relaxes: secrets-in-args, when: {kind: shell}, then: auto, reason: Relax.}\n")
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 1 || !strings.Contains(stdout, "repo/open relaxes secrets-in-args: rejected (POL-E031") || len(f.entries(t)) != 0 {
 		t.Fatalf("built-in layer: exit %d\n%s", code, stdout)
 	}
 	g := newTrustFixture(t, trustV1)
 	g.user(t, "version: 1\nname: alice\nrules:\n  - {id: mine, relaxes: nothing, when: {kind: shell}, then: auto, reason: Mine.}\n")
-	code, stdout, _ = g.run(t, person("y\n"))
+	code, stdout, _ = g.run(t, confirms("y"))
 	if code != 1 || !strings.Contains(stdout, "user-0-policy:4:") || strings.Contains(stdout, "[y/N]") || len(g.entries(t)) != 0 {
 		t.Fatalf("user layer: exit %d\n%s", code, stdout)
 	}
@@ -391,7 +596,7 @@ func TestGuardTrustBlockStyleRelaxation(t *testing.T) {
 	block := "version: 1\nname: acme-repo\nrules:\n  - id: open\n    relaxes: no-push\n    when:\n      kind: shell\n    then: ask\n    reason: Relax.\n"
 	f := newTrustFixture(t, block)
 	f.system(t, strings.Replace(trustSystem, "%s", "", 1))
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 1 || !strings.Contains(stdout, "repo/open relaxes no-push: rejected (POL-E032") || len(f.entries(t)) != 0 {
 		t.Fatalf("exit %d\n%s", code, stdout)
 	}
@@ -405,7 +610,7 @@ func TestGuardTrustVerdictFailsClosed(t *testing.T) {
 		"tests:\n  - {action: {fetch: \"https://example.com/\"}, expect: auto}\n"
 	f := newTrustFixture(t, text)
 	f.system(t, strings.Replace(trustSystem, "%s", ", relaxable_by: [repo]", 1))
-	code, stdout, _ := f.run(t, person("y\n"))
+	code, stdout, _ := f.run(t, confirms("y"))
 	if code != 1 || strings.Contains(stdout, ": accepted") ||
 		!strings.Contains(stdout, "repo/open relaxes no-push: not accepted (the document does not validate)") {
 		t.Fatalf("exit %d\n%s", code, stdout)
@@ -427,12 +632,12 @@ func heldTrustFixture(t *testing.T, bundleID, policyText string) *trustFixture {
 func TestGuardTrustHeldBundle(t *testing.T) {
 	t.Parallel()
 	f := heldTrustFixture(t, "BV-01", strings.ReplaceAll(trustRelax, "no-push", "push-protected-branch"))
-	code, stdout, stderr := f.run(t, person("y\n"))
+	code, stdout, stderr := f.run(t, confirms("y"))
 	if code != cli.ExitFindings || !strings.Contains(stdout, "repo/open relaxes push-protected-branch: rejected (POL-E032") || len(f.entries(t)) != 0 {
 		t.Fatalf("relaxation: exit %d, stderr %q\n%s", code, stderr, stdout)
 	}
 	g := heldTrustFixture(t, "BV-01", trustV1)
-	code, stdout, stderr = g.run(t, person("y\n"))
+	code, stdout, stderr = g.run(t, confirms("y"))
 	// The user policy of the device expects a question for a fetch, which this policy blocks.
 	if code != cli.ExitOK || len(g.entries(t)) != 1 || !strings.Contains(stdout, "they do not prevent trust") {
 		t.Fatalf("tightening: exit %d, stderr %q\n%s", code, stderr, stdout)
@@ -444,7 +649,7 @@ func TestGuardTrustHeldBundle(t *testing.T) {
 func TestGuardTrustHeldBundleUnverified(t *testing.T) {
 	t.Parallel()
 	f := heldTrustFixture(t, "BV-13", trustV1)
-	code, stdout, stderr := f.run(t, person("y\n"))
+	code, stdout, stderr := f.run(t, confirms("y"))
 	if code != cli.ExitInternal || stdout != "" || !strings.Contains(stderr, "held Control bundle cannot be verified") || len(f.entries(t)) != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -452,7 +657,7 @@ func TestGuardTrustHeldBundleUnverified(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.opts.Revoke = true
-	if code, _, stderr := f.run(t, person("")); code != cli.ExitOK || len(f.entries(t)) != 0 {
+	if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK || len(f.entries(t)) != 0 {
 		t.Fatalf("revoke: exit %d, stderr %q", code, stderr)
 	}
 }

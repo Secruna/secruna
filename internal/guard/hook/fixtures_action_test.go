@@ -37,6 +37,7 @@ type corpusAction struct {
 	Hosts      []string `json:"hosts,omitempty"`
 	MCPServer  string   `json:"mcp_server,omitempty"`
 	MCPTool    string   `json:"mcp_tool,omitempty"`
+	Identity   string   `json:"mcp_server_identity,omitempty"` // source and identity
 	ArgKeys    []string `json:"mcp_arg_keys,omitempty"`
 	Fetch      string   `json:"fetch_url,omitempty"`
 	Subagent   string   `json:"subagent,omitempty"`
@@ -136,6 +137,7 @@ func corpusActionOf(t *testing.T, p corpusPayload) corpusAction {
 	}
 	if a.MCP != nil {
 		out.MCPServer, out.MCPTool, out.ArgKeys = a.MCP.Server, a.MCP.Tool, a.MCP.ArgKeys
+		out.Identity = strings.TrimSpace(a.MCP.IdentitySource + " " + a.MCP.ServerIdentity)
 	}
 	if a.Fetch != nil {
 		out.Fetch = a.Fetch.URL
@@ -161,7 +163,7 @@ func encodeCorpusAction(t *testing.T, a corpusAction) string {
 }
 
 // TestCorpusActions compares the Action of every corpus payload with its expected Action
-// (FR-3.6): the kind, the paths, the hosts, the MCP call, the shell class and the secrets found.
+// (FR-3.6): the kind, the paths, the hosts, the MCP call and server identity, the shell class and the secrets found.
 func TestCorpusActions(t *testing.T) {
 	t.Parallel()
 
@@ -204,6 +206,8 @@ func TestCorpusActionsNegativeControl(t *testing.T) {
 		{"claude-code/PreToolUse/028-webfetch.json", `https://`, `https://other.`},
 		{"codex/PreToolUse/001-bash-ls.json", `"ls -la"`, `"git push"`},
 		{"cursor/beforeMCPExecution/005-stdio-npx.json", `"mcp_server_name": "`, `"mcp_server_name": "other-`},
+		{"cursor/beforeMCPExecution/005-stdio-npx.json", `@acme/files-mcp`, `@acme/other-mcp`},
+		{"cursor/beforeMCPExecution/001-http-both-urls.json", `/mcp"`, `/other"`},
 		{"cursor/preToolUse/012-write-file-path.json", `"file_path"`, `"filename"`},
 		{"cursor/beforeMCPExecution/001-http-both-urls.json", `"tool_input": "{`, `"tool_input": "`},
 	}

@@ -142,7 +142,8 @@ func TestWrapperSelfScan(t *testing.T) {
 			map[string]string{"SCN-639": "input_unparsed"},
 		},
 		{"recipe bitbucket", "64", map[string]string{"bitbucket-pipelines.yml": recipe("bitbucket")}, bitbucket, nil},
-		{"bitbucket pipe script", "64", map[string]string{"bitbucket-pipelines.yml": bitbucketPipe}, bitbucket, nil},
+		// The pipe's step runs a shell scope SCN-642 does not read yet: not assessed, never a silent pass.
+		{"bitbucket pipe script", "64", map[string]string{"bitbucket-pipelines.yml": bitbucketPipe}, bitbucket, map[string]string{"SCN-642": "rule_skipped"}},
 		{"recipe circleci", "65", map[string]string{".circleci/config.yml": recipe("circleci")}, circleci, nil},
 		{"circleci orb", "65", map[string]string{".circleci/config.yml": resolvedOrb(t, root)}, circleci, nil},
 	}

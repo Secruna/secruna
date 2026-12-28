@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-637
-version: 2
+version: 3
 title: Job access token handed to the agent
 target: azure-pipelines
 priority: should

@@ -1,0 +1,22 @@
+on:
+  issue_comment:
+    types: [created]
+permissions: {contents: read}
+jobs:
+  build:
+    env:
+      ACTIONS_STEP_DEBUG: true
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          ACTIONS_STEP_DEBUG: true
+  respond:
+    env:
+      ACTIONS_STEP_DEBUG: false
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          ACTIONS_STEP_DEBUG: "true"
+      - uses: anthropics/claude-code-action@v1
+        env:
+          ACTIONS_STEP_DEBUG: "false"

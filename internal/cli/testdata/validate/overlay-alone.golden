@@ -1,0 +1,8 @@
+policy   testdata/validate/overlay.yaml   (acme-overlay, version 1, sha256:50d6c9a98b32…)
+schema   ok
+lint     1 error
+           testdata/validate/overlay.yaml:8:5: POL-E030 publish-rehearsal relaxes unknown rule publish-default
+tests    1 passed, 2 failed
+           testdata/validate/overlay.yaml:14:5: POL-E050 test 1 (a rehearsal runs): expected auto, got ask decided by default/shell.publish
+           testdata/validate/overlay.yaml:20:5: POL-E050 test 3 (deploying is blocked by the base): expected blocked, got ask decided by default/shell.publish
+result   invalid

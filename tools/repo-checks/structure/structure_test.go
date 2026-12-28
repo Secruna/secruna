@@ -11,12 +11,15 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -34,11 +37,6 @@ const (
 // TestMain checks that the structure tests leave every file of the work tree byte-identical.
 // A snapshot that cannot be taken fails the run as well; the guard never passes on a tree it did not read.
 func TestMain(m *testing.M) {
-	if err := downloadModules(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "structure tests: %v\n", err)
-		os.Exit(kit.ExitCannotRun)
-	}
-
 	before, err := snapshot(repositoryRoot)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "structure tests: no snapshot of the work tree before the tests: %v\n", err)
@@ -57,25 +55,31 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// downloadModules fetches the dependencies of the module into the module cache, as make lint-repo does before the
-// check, because the check loads the repository with GOPROXY=off. Compiling this test fetches only what the
-// structure package imports; without this step the tests on the repository depend on whatever else ran first
-// With a filled cache nothing is fetched. It writes only to GOMODCACHE. GOWORK=off: the check loads the
-// module without a workspace, and so does this step.
-func downloadModules() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+// The test binary itself fetches no module: make test-go and make lint-repo fill the module cache before they run it.
+// Without a filled cache the tests that load the repository fail, because the check loads it with GOPROXY=off.
+// The child process runs TestMain and no test, with an empty module cache and a module proxy that counts requests.
+func TestTheTestBinaryFetchesNoModule(t *testing.T) {
+	t.Parallel()
 
-	cmd := exec.CommandContext(ctx, "go", "mod", "download")
-	cmd.Dir, cmd.Env = repositoryRoot, append(os.Environ(), "GOWORK=off")
+	var requests atomic.Int64
 
-	if out, err := cmd.CombinedOutput(); err != nil {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer proxy.Close()
 
-		return fmt.Errorf("go mod download: %w: %s", err, strings.Join(lines[max(0, len(lines)-20):], "\n"))
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	return nil
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^$")
+	cmd.Env = append(os.Environ(), "GOPROXY="+proxy.URL, "GOMODCACHE="+t.TempDir(), "GOENV=off", "GOPRIVATE=", "GONOPROXY=", "GOSUMDB=off")
+
+	if out, err := cmd.CombinedOutput(); err != nil || requests.Load() != 0 {
+		t.Errorf("%d requests to the module proxy, want 0 (%v):\n%s", requests.Load(), err, out)
+	}
 }
 
 // snapshot hashes the path, type, mode and content of every file under root, ignored files too, except the

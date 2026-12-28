@@ -108,7 +108,8 @@ func validFingerprint(s string) bool {
 }
 
 // postFingerprint mirrors pkg/action.Fingerprint without importing its schema validator
-// onto the hook graph. The integration test compares it against that implementation.
+// onto the hook graph. The integration test compares it against that implementation for
+// object inputs; for other values it extends it (see below).
 func postFingerprint(p PostExecution) (string, error) {
 	for _, s := range []string{p.Client, p.Kind, p.NativeTool, p.CWD, p.RepoRemote, p.SessionMode} {
 		if s == "" || len(s) > 4096 {
@@ -125,8 +126,11 @@ func postFingerprint(p PostExecution) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("post execution input: %w", err)
 	}
-	if len(input) == 0 || input[0] != '{' {
-		return "", errors.New("post execution: input is not an object")
+	// A decision fingerprint always binds an object (pkg/action.InputSHA256). Any other
+	// canonical value is still fingerprinted here, so that a second hook replacing the object
+	// with a string or an array yields a mismatch, not an error. Absent input stays an error.
+	if len(input) == 0 || string(input) == "null" {
+		return "", errors.New("post execution: input is absent")
 	}
 	members := map[string]any{"v": 1, "client": p.Client, "kind": p.Kind, "native_tool": p.NativeTool, "cwd": p.CWD, "repo_remote": p.RepoRemote, "session_mode": p.SessionMode, "input_sha256": "sha256:" + conversationDigest(string(input))}
 	raw, err := canon.Marshal(members)

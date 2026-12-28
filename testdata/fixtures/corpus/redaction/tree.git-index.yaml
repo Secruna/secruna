@@ -2,6 +2,7 @@
 tracked:
   - .claude/agents/vault.md
   - .codex/config.toml
+  - .cursor/hooks.json
   - .cursor/mcp.json
   - .env.vault
   - .github/workflows/ci.yml

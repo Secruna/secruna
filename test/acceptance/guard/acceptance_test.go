@@ -36,6 +36,9 @@ func TestAcceptance(t *testing.T) {
 			t.Run("criterion-2", func(t *testing.T) {
 				report(t, criterion2(t, bin, newHome(t, c, "enforce"), newHome(t, c, "observe")))
 			})
+			t.Run("unattended-observe", func(t *testing.T) {
+				report(t, unattendedObserve(t, bin, newHome(t, c, "enforce"), newHome(t, c, "observe")))
+			})
 			t.Run("criterion-3", func(t *testing.T) { report(t, criterion3(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("dead-hook", func(t *testing.T) { report(t, deadHook(t, bin, newHome(t, c, "enforce"))) })
 			t.Run("session-switch", func(t *testing.T) { report(t, sessionSwitch(t, bin, newHome(t, c, "enforce"))) })
@@ -96,12 +99,16 @@ func silent(r result) bool {
 // in enforce.
 func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 	t.Helper()
+	return observeSession(t, bin, enforce, observe, interactive, criterionOneActions(t))
+}
+
+func observeSession(t *testing.T, bin string, enforce, observe *home, s session, actions []action) []string {
+	t.Helper()
 	var problems []string
-	actions := criterionOneActions(t)
 	for _, a := range actions {
 		c := call{kind: a.kind, command: a.command, path: a.path, id: "toolu_" + a.id}
-		enforce.hook(t, bin, enforce.payload(t, c), interactive, "")
-		if r := observe.hook(t, bin, observe.payload(t, c), interactive, ""); !silent(r) {
+		enforce.hook(t, bin, enforce.payload(t, c), s, "")
+		if r := observe.hook(t, bin, observe.payload(t, c), s, ""); !silent(r) {
 			problems = append(problems, a.id+": observe mode answered with more than exit 0 and no decision: "+r.String())
 		}
 	}
@@ -111,6 +118,43 @@ func criterion2(t *testing.T, bin string, enforce, observe *home) []string {
 		return append(problems, "enforce: "+why, "observe: "+gwhy)
 	}
 	return append(problems, observeProblems(actions, want, got)...)
+}
+
+// Observe takes precedence over unattended blocking, including evaluator failure.
+func unattendedObserve(t *testing.T, bin string, enforce, observe *home) []string {
+	t.Helper()
+	actions := append(criterionOneActions(t), action{id: "unknown", kind: "shell", command: "zz-acceptance-probe --run"})
+	problems := observeSession(t, bin, enforce, observe, unattended, actions)
+	c := call{kind: "shell", command: "git status", id: "toolu_observe-crash"}
+	if r := observe.hook(t, bin, observe.payload(t, c), unattended, "evaluator_panic"); !silent(r) {
+		problems = append(problems, "unattended observe crash changed client behaviour: "+r.String())
+	}
+	events, why := observe.events(t, bin)
+	if why != "" {
+		return append(problems, why)
+	}
+	for _, a := range append(actions, action{id: "observe-crash"}) {
+		e := decisionFor(events, "toolu_"+a.id)
+		if e == nil || e["session_mode"] != "unattended" || e["session_mode_source"] != "env_explicit" {
+			problems = append(problems, a.id+": no unattended decision from the explicit signal")
+		}
+	}
+	for _, id := range []string{"unknown", "observe-crash"} {
+		e := decisionFor(events, "toolu_"+id)
+		if e == nil || e["decision"] != "blocked" || e["mode"] != "observe" || e["enforced"] != false {
+			problems = append(problems, id+": missing would-be blocked decision with enforced false")
+		}
+	}
+	e := decisionFor(events, c.id)
+	failure, _ := e["failure"].(map[string]any)
+	if failure["kind"] != "evaluator_panic" || e["resolution"] != "internal_error" {
+		problems = append(problems, "crash: no evaluator_panic evidence")
+	}
+	pending, err := filepath.Glob(filepath.Join(observe.home, "state", "grants", "pending", "*.json"))
+	if err != nil || len(pending) != 0 {
+		problems = append(problems, "unattended observe created a pending approval")
+	}
+	return problems
 }
 
 // observeProblems compares the observe records (got) of the actions with the enforce records

@@ -2,11 +2,11 @@
 # Copyright 2026 ARNET IT Solutions
 # SPDX-License-Identifier: Apache-2.0
 #
-# Harness of action-test.yml while no release exists: packs BINARY as this runner's archive of
+# Harness of e2e.sh, for a build that is no release: packs BINARY as this runner's archive of
 # VERSION, appends its SHA-256 to the runner's copy of checksums.txt and serves it on
 # https://127.0.0.1 (self-signed DIR/cert.pem), so install.sh verifies it as a release. The system picks
 # a free port; the step output `base` is the resulting download base.
-# Usage: fixture_release.sh BINARY VERSION DIR. Needs python3 (or python) and openssl.
+# Usage: fixture_release.sh BINARY VERSION DIR. Needs Python 3.7 or later (python3 or python), openssl and curl.
 # Refuses to run off a GitHub runner: checksums.txt is a tracked file that pins release digests, and
 # a developer could commit the appended line.
 set -euo pipefail
@@ -19,8 +19,17 @@ set -euo pipefail
 binary=$1 version=$2 dir=$3
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sums="$(dirname -- "$here")/checksums.txt"
-py=python3
-"$py" -c '' 2>/dev/null || py=python
+py=
+for name in python3 python; do # python3 may be missing or a stub that fails, as on Windows
+	if "$name" -I -c 'import sys; sys.exit(sys.version_info < (3, 7))' >/dev/null 2>&1; then
+		py=$name
+		break
+	fi
+done
+[[ -n $py ]] || {
+	printf 'fixture_release: neither python3 nor python on PATH is Python 3.7 or later\n' >&2
+	exit 2
+}
 
 case $RUNNER_OS in
 Linux) os=linux ext=tar.gz exe=secruna ;;

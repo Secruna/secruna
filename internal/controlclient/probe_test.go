@@ -4,10 +4,13 @@
 package controlclient
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -84,6 +87,52 @@ func TestProbe(t *testing.T) {
 			if len(paths) == 0 || paths[0] != "/healthz" {
 				t.Errorf("requests %v, want /healthz first", paths)
 			}
+		})
+	}
+}
+
+// stalledBody is a response body that delivers nothing until its request is given up.
+type stalledBody struct{ ctx context.Context }
+
+func (b stalledBody) Read([]byte) (int, error) { <-b.ctx.Done(); return 0, b.ctx.Err() }
+func (stalledBody) Close() error               { return nil }
+
+// TestProbeHealthTimeout: a Control that accepts GET /healthz and then sends no answer, or never finishes one, is
+// reported as down after exactly 3 s and gets no signed request. The clock is the fake one of synctest.
+func TestProbeHealthTimeout(t *testing.T) {
+	for name, answer := range map[string]func(*http.Request) (*http.Response, error){
+		"no answer": func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		},
+		"the body never ends": func(r *http.Request) (*http.Response, error) {
+			header := http.Header{"Date": {time.Now().UTC().Format(http.TimeFormat)}}
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: stalledBody{r.Context()}, Request: r}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config(t)
+			synctest.Test(t, func(t *testing.T) {
+				cfg.Now = time.Now
+				cfg.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/healthz" {
+						return answer(r)
+					}
+					t.Errorf("request %s after the health request failed", r.URL.Path)
+					return &http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}, Body: io.NopCloser(http.NoBody), Request: r}, nil
+				})
+				c, err := New(t.Context(), cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				if err := c.Probe(t.Context()); !errors.Is(err, ErrHealth) {
+					t.Errorf("Probe: %v, want %v", err, ErrHealth)
+				}
+				if took := time.Since(start); took != 3*time.Second {
+					t.Errorf("Probe gave up after %v, want 3s", took)
+				}
+			})
 		})
 	}
 }

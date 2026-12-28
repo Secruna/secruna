@@ -6,11 +6,14 @@
 //
 // # Public API
 //
-// Action is the record type; Encode, Decode and Validate apply the schema action-v1 and the
-// presence and absence rules of guard-classification §2.1 (an absent member is omitted,
-// never null). InputSHA256 is the member input_sha256. Fingerprint is the version-1 action
-// fingerprint, which binds a local grant to one exact action. ContentMembers and
-// WithoutContent mark the members that hold content and that no projection may carry (§2.2).
+// Action is the record type; Encode, Decode and Validate apply the schema action-v1, require
+// time and reject shell, mcp, fetch and subagent objects on other kinds. Absent optional
+// members are omitted, never null. The remaining source, client, enrollment and approval-route
+// presence rules of guard-classification §2.1 are the caller's responsibility; see Validate.
+// InputSHA256 is the member input_sha256. Fingerprint is the version-1 action fingerprint,
+// which binds a local grant to one exact action. ContentMembers lists the content members
+// that projections must exclude (§2.2). WithoutContent clears their values; it does not enforce
+// projection use, and Encode retains content for in-memory and explain representations.
 //
 // Normalise is the assembly point of guard-classification §1 and §2: it maps the payload of
 // a hook event to an Action with normalised paths (§4), repository identity (§5), the shell
@@ -40,8 +43,9 @@
 // caller that needs the class of a command has to do the same.
 //
 // I/O: Normalise only reads. It resolves paths (NormalisePath), finds the repository
-// (RepoIdentity) and reads <repository root>/.git/config for the remotes of git commands. A
-// remote of another repository or of an included config is the host "<unknown>".
+// (RepoIdentity) and reads its config for the remotes of git commands, in a linked work tree and
+// a submodule through the .git file. A remote of another repository, of an included config or of
+// a config.worktree is the host "<unknown>".
 //
 // FingerprintV2 is the version-2 fingerprint of an approver-routed request (§2.3, ADR 0024):
 // the version-1 members and the content bindings that ComputeBindings reads from the work

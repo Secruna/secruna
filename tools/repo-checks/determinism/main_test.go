@@ -197,6 +197,39 @@ func TestPackComparesSARIFByHash(t *testing.T) {
 	}
 }
 
+// TestUnpackRefusesOversizedPack: a pack file larger than the step outputs of
+// pack can hold is refused before it is decoded, even when its content is a
+// valid pack (base64 ignores the line breaks that pad it here); one of exactly
+// that size is read.
+func TestUnpackRefusesOversizedPack(t *testing.T) {
+	a := scanLeg(t, fakeBinary(t, "stable"), t.TempDir())
+	code, packed := runTool(t.Context(), "pack", a)
+	if code != 0 {
+		t.Fatalf("pack exit %d: %s", code, packed)
+	}
+	var joined strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(packed, "\n"), "\n") {
+		_, value, _ := strings.Cut(line, "=")
+		joined.WriteString(value)
+	}
+	file := filepath.Join(t.TempDir(), "leg.b64")
+	for _, tc := range []struct {
+		size, code int
+		want       string
+	}{
+		{packChunks * chunkBytes, 0, "identical"},
+		{packChunks*chunkBytes + 1, kit.ExitCannotRun, "larger than"},
+	} {
+		padded := joined.String() + strings.Repeat("\n", tc.size-joined.Len())
+		if err := os.WriteFile(file, []byte(padded), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, log := runTool(t.Context(), "compare", "dir="+a, "packed="+file); code != tc.code || !strings.Contains(log, tc.want) {
+			t.Errorf("pack of %d bytes: exit %d, want %d with %q:\n%s", tc.size, code, tc.code, tc.want, log)
+		}
+	}
+}
+
 // rewrite changes one output of a leg and records its new hash in SHA256SUMS,
 // as a scan on another OS would.
 func rewrite(t *testing.T, leg, file string) {

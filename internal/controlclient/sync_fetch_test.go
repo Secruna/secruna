@@ -614,8 +614,8 @@ func TestSyncCompileFailureKeepsHeld(t *testing.T) {
 	}
 }
 
-// TestSyncRecoversFromRetiredKey holds documents signed by a key the pinned set no longer lists (a retired or
-// revoked key, policy-language C.7): sync still fetches, accepts a higher bundle signed by a pinned key, and keeps
+// TestSyncRecoversFromRetiredKey holds documents signed by a key the pinned set no longer lists (a retired
+// key, policy-language C.7): sync still fetches, accepts a higher bundle signed by a pinned key, and keeps
 // the held version as the floor against a rollback (SEC-43, SEC-44).
 func TestSyncRecoversFromRetiredKey(t *testing.T) {
 	vs := syncVectors(t)

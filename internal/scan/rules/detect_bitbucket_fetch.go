@@ -34,14 +34,15 @@ const notAssessed = "not_assessed"
 
 // The details of the detector's unassessed records (fixed text, SEC-4).
 const (
-	detailFetchDir  = "the agent's directory after an untrusted fetch cannot be judged"
-	detailFetchPipe = "a pipe after an untrusted fetch may run an agent"
-	detailFetchLine = "a script line before the agent cannot be judged"
-	detailFetchGit  = "a git command with an untrusted value cannot be judged"
-	detailFetchEval = "a command built from an untrusted value cannot be judged"
-	detailFetchCall = "a command after an untrusted fetch may run an agent"
-	detailFetchArgs = "a script or function called with an untrusted value cannot be judged"
-	detailFetchVars = "a git command with a variable of an earlier phase cannot be judged"
+	detailFetchDir   = "the agent's directory after an untrusted fetch cannot be judged"
+	detailFetchPipe  = "a pipe after an untrusted fetch may run an agent"
+	detailFetchLine  = "a script line before the agent cannot be judged"
+	detailFetchGit   = "a git command with an untrusted value cannot be judged"
+	detailFetchEval  = "a command built from an untrusted value cannot be judged"
+	detailFetchCall  = "a command after an untrusted fetch may run an agent"
+	detailFetchArgs  = "a script or function called with an untrusted value cannot be judged"
+	detailFetchVars  = "a git command with a variable of an earlier phase cannot be judged"
+	detailFetchScope = "shell scopes in the step cannot be judged"
 )
 
 // maxShellDepth bounds the nesting of sh -c and eval the detector reads.
@@ -170,6 +171,9 @@ type fetchSpec struct {
 	// unsure: whether variables and the directory of a phase reach the next
 	// shell is not known.
 	unsure bool
+	// checkScopes stops the Bitbucket prototype at shell scopes it cannot
+	// model. Other platforms may use non-shell syntax in their script text.
+	checkScopes bool
 	// hit builds the hit of an agent call after the fetch f.
 	hit func(j *fetchJob, n model.Node, i int, line Location, agent string, f untrustedFetch) DetectHit
 }
@@ -186,9 +190,10 @@ func bitbucketFetchSpec(custom []string) fetchSpec {
 			return ""
 		},
 		subst: []string{prAPIResource}, substSource: refSourcePRAPI,
-		shell:  func(phase string) string { return phase },
-		unsure: true,
-		hit:    (*fetchJob).bitbucketHit,
+		shell:       func(phase string) string { return phase },
+		unsure:      true,
+		checkScopes: true,
+		hit:         (*fetchJob).bitbucketHit,
 	}
 }
 
@@ -211,6 +216,7 @@ type fetchJob struct {
 	// judged, recorded when an agent call is not matched.
 	pending, pendingDetail string
 	reason, detail         string
+	scopeUnknown           bool // later commands cannot repair an unread shell scope
 }
 
 // Detect runs on one unit: ci_step nodes of Bitbucket Pipelines grouped by
@@ -317,6 +323,9 @@ type shellScope struct {
 // script reads the simple commands of a shell text in order. The directory
 // and variables of a ( … ) end with it.
 func (j *fetchJob) script(n model.Node, i int, line Location, text string, clis []agentCLI) []DetectHit {
+	if j.scopeUnknown {
+		return nil
+	}
 	var (
 		hits []DetectHit
 		open []shellScope
@@ -326,6 +335,13 @@ func (j *fetchJob) script(n model.Node, i int, line Location, text string, clis 
 		open = open[:k]
 	}
 	for _, c := range shellCommands(text) {
+		if j.spec.checkScopes {
+			if detail := fetchScopeDetail(c.text, 0, false); detail != "" {
+				j.scopeUnknown = true
+				j.unassessed(reasonUnsupported, detail)
+				break
+			}
+		}
 		stdin := ""
 		if c.piped {
 			stdin = j.out
@@ -342,6 +358,9 @@ func (j *fetchJob) script(n model.Node, i int, line Location, text string, clis 
 		}
 		if h, ok := j.segment(n, i, line, seg, stdin, clis); ok {
 			hits = append(hits, h)
+		}
+		if j.scopeUnknown {
+			break
 		}
 		if closes = min(closes, len(open)); closes > 0 {
 			leave(len(open) - closes)
@@ -1026,6 +1045,12 @@ func shellCommands(text string) []shellCommand {
 			cur.WriteByte(c)
 			k++
 			c = text[k]
+		case quote == 0 && depth == 0 && c == '#' && (k == 0 || strings.ContainsRune(" \t\n;|&()", rune(text[k-1]))):
+			for k < len(text) && text[k] != '\n' {
+				k++
+			}
+			k--
+			continue
 		case c == '$':
 			prevDollarAt = k
 		case c == '(' && prevDollarAt == k-1:

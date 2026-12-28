@@ -33,8 +33,8 @@ var ErrProductCaseUnsupported = errors.New("product scan not assessed: case need
 // is supported: it does not read the operating system or environment of a
 // repository unit, which engine.Scan takes from the host. The user unit reads
 // home/ and managed/ under work through an injected operating system and file
-// system, never the host's. Any other override of case.yaml is refused before
-// scanning.
+// system, never the host's. Allow-lists and repository walk overrides are
+// passed to the engine; other unsupported overrides are refused before scanning.
 func VerifyProduct(ctx context.Context, c Case, work string, values []string) error {
 	if c.Rule == nil {
 		return errNoRule
@@ -46,9 +46,8 @@ func VerifyProduct(ctx context.Context, c Case, work string, values []string) er
 	if err != nil {
 		return err
 	}
-	if len(cfg.Env) > 0 || cfg.Container || len(cfg.Rules) > 0 || len(cfg.TrustedHosts) > 0 ||
-		len(cfg.ReadonlyServers) > 0 || len(cfg.TrustedMarketplaces) > 0 || len(cfg.Flags) > 0 ||
-		len(cfg.AcceptTagPinningFor) > 0 || len(cfg.ExpectedNotAssessed) > 0 || cfg.Feed != nil || len(cfg.ConfigChanged) > 0 {
+	if len(cfg.Env) > 0 || cfg.Container || len(cfg.Rules) > 0 || len(cfg.Flags) > 0 ||
+		len(cfg.ExpectedNotAssessed) > 0 || cfg.Feed != nil || len(cfg.ConfigChanged) > 0 {
 		return ErrProductCaseUnsupported
 	}
 	want, err := readExpected(c.Dir)
@@ -56,6 +55,8 @@ func VerifyProduct(ctx context.Context, c Case, work string, values []string) er
 		return err
 	}
 	opts := engine.Options{Scope: cmp.Or(cfg.Scope, "repo"), Home: fixtureHome, Rules: []*rules.Rule{c.Rule}}
+	opts.AllowLists, opts.UserAllowLists = scanConfig(cfg), scanConfig(cfg)
+	opts.ExcludePaths, opts.MaxFileBytes = cfg.walk.ExcludePaths, cfg.walk.MaxFileBytes
 	if cfg.reads(treeRepo) {
 		opts.Paths = []string{filepath.Join(work, unitDir)}
 	}

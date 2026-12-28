@@ -390,6 +390,120 @@ func TestMaintenanceWriteNotCut(t *testing.T) {
 	}
 }
 
+// cutContext ends when cut says so, which places the end of the maintenance budget exactly.
+type cutContext struct {
+	context.Context
+	cut func() bool
+}
+
+func (c cutContext) Err() error {
+	if c.cut() {
+		return context.Canceled
+	}
+	return nil
+}
+
+func cutGate(t *testing.T, cut func() bool) *writeGate {
+	t.Helper()
+	gate := newWriteGate(t.Context())
+	gate.ctx = cutContext{Context: t.Context(), cut: cut}
+	return gate
+}
+
+// A check that needs more than one hook's budget to hash the changed files goes on where the
+// previous hook stopped; from the start each time, it would never report anything.
+func TestMaintenanceResumesCutCheck(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
+			home, log, envelope, stamp := maintenanceFixture(t)
+			dir := t.TempDir()
+			var files []any
+			for i := range 40 {
+				path := filepath.Join(dir, fmt.Sprintf("changed-%02d.json", i))
+				if err := os.WriteFile(path, make([]byte, 300<<10), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, map[string]any{"path": path, "written_sha256": "sha256:other"})
+			}
+			manifest := map[string]any{"schema": "secruna.applied/v1", "installs": []any{map[string]any{"client": "claude-code", "files": files}}}
+			if err := writeState(t.Context(), filepath.Join(home, "state", "applied.json"), manifest); err != nil {
+				t.Fatal(err)
+			}
+			want := 40
+			if corrupt {
+				corruptMaintenanceFile(t, filepath.Join(home, "state", maintenanceFile), "", *stamp)
+				want++ // the schedule itself, found by the first of the hooks
+			}
+			hooks := 0
+			for ; hooks < 20 && len(tamperStates(pipelineRecords(t, home))) == 0; hooks++ {
+				asked := 0
+				maintenance(cutGate(t, func() bool { asked++; return asked > 20 }), home, log, envelope, func() time.Time { return *stamp }, false)
+			}
+			if got := len(tamperStates(pipelineRecords(t, home))); got != want || hooks < 2 {
+				t.Fatalf("%d findings after %d hooks, want %d after more than one", got, hooks, want)
+			}
+			maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, false)
+			if got := len(tamperStates(pipelineRecords(t, home))); got != want {
+				t.Fatalf("the finished check ran again: %d findings", got)
+			}
+			// A file that changes again is hashed again, although an earlier check knew it.
+			path := filepath.Join(dir, "changed-00.json")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := tamperStates(recheck(t, home, log, envelope, stamp)); len(got) != want+40 || !slices.Contains(got, "removed") {
+				t.Fatalf("second check: %v", got)
+			}
+		})
+	}
+}
+
+// recheck runs the check when it is due again and returns every record.
+func recheck(t *testing.T, home string, log *eventlog.Log, envelope func() event.Envelope, stamp *time.Time) []map[string]any {
+	t.Helper()
+	*stamp = stamp.Add(10 * time.Minute)
+	maintenance(newWriteGate(t.Context()), home, log, envelope, func() time.Time { return *stamp }, false)
+	return pipelineRecords(t, home)
+}
+
+// A saved result that does not belong to the manifest is ignored: the file is hashed again.
+func TestMaintenanceIgnoresInvalidSavedResult(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	path := filepath.Join(t.TempDir(), "settings.json")
+	watchedFile(t, home, path, "{}")
+	if err := os.WriteFile(path, []byte("{} "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recheck(t, home, log, envelope, stamp)
+	file := filepath.Join(home, "state", maintenanceFile)
+	var saved maintenanceState
+	if _, err := readState(t.Context(), file, &saved); err != nil || len(saved.Checked) != 1 {
+		t.Fatalf("saved results: %+v, %v", saved.Checked, err)
+	}
+	saved.Checked[0].BaseSHA256 = "acme"
+	if err := writeState(t.Context(), file, saved); err != nil {
+		t.Fatal(err)
+	}
+	*stamp = stamp.AddDate(0, 0, 1)
+	if diff := cmp.Diff([]string{"modified", "modified"}, tamperStates(recheck(t, home, log, envelope, stamp))); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+// The end of the budget right after the record is written does not lose the note that it was
+// written, which would add the same record at every hook.
+func TestMaintenanceCutAfterRecord(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	for range 3 {
+		before := len(pipelineRecords(t, home))
+		gate := cutGate(t, func() bool { return len(pipelineRecords(t, home)) > before })
+		maintenance(gate, home, log, envelope, func() time.Time { return *stamp }, true)
+	}
+	if got := recordsOfType(pipelineRecords(t, home), "guard.tamper.detected"); len(got) != 1 {
+		t.Fatalf("%d records of one finding", len(got))
+	}
+}
+
 func TestMaintenanceLockUnavailable(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {

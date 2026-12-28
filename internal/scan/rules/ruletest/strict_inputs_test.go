@@ -82,7 +82,7 @@ func TestWalkUnproducedKind(t *testing.T) {
 		Client: "claude-code", Scope: discover.FindingProject, Base: discover.BaseRepo,
 		Path: discover.PerOS{Darwin: p, Linux: p, Windows: p}, Format: "json", Nodes: []string{parse.KindFile, "new_kind"},
 	}
-	_, err := walk(t.Context(), t.TempDir(), nil, []discover.Row{row}, "")
+	_, err := walk(t.Context(), t.TempDir(), []discover.Row{row}, "")
 	if err == nil || !strings.Contains(err.Error(), "new_kind") {
 		t.Errorf("walk = %v, want a refusal naming the kind", err)
 	}
@@ -97,7 +97,7 @@ func TestWalkIncomplete(t *testing.T) {
 	if err := os.MkdirAll(deep, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	_, err := walk(t.Context(), root, nil, userRows("linux", false), "~/")
+	_, err := walk(t.Context(), root, userRows("linux", false), "~/")
 	if err == nil || !strings.Contains(err.Error(), discover.IncompleteWalkLimit) {
 		t.Errorf("walk = %v, want an error naming the walk limit", err)
 	}

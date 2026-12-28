@@ -16,7 +16,7 @@
       "permission_mode": "default"
     },
     "native": true,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode default; observed-behaviour.md \u00a73.3 interactive table, run ci-user"
   },
   {
     "client": "claude-code",
@@ -35,7 +35,7 @@
       "permission_mode": "acceptEdits"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode acceptEdits; observed-behaviour.md \u00a73.3 interactive table, run b-ci-acceptEdits (Bash ask answered Yes)"
   },
   {
     "client": "claude-code",
@@ -54,7 +54,7 @@
       "permission_mode": "auto"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode auto; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode auto; observed-behaviour.md \u00a73.3 interactive table, run b-ci-auto (client fell back to default; auto itself not observed)"
   },
   {
     "client": "claude-code",
@@ -73,7 +73,7 @@
       "permission_mode": "plan"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode plan; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode plan; observed-behaviour.md \u00a73.3 interactive table, run b-ci-plan (no tool call; ask not observed)"
   },
   {
     "client": "claude-code",
@@ -92,7 +92,7 @@
       "permission_mode": "dontAsk"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode dontAsk; observed-behaviour.md \u00a73.3 interactive table, run b-ci-dontAsk"
   },
   {
     "client": "claude-code",
@@ -111,7 +111,7 @@
       "permission_mode": "bypassPermissions"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode bypassPermissions; observed-behaviour.md \u00a73.3 interactive table, runs b-ci-bypassPermissions, ci-bypass2"
   },
   {
     "client": "claude-code",
@@ -130,7 +130,7 @@
       "permission_mode": ""
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode absent; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode absent; invented boundary case: payload without permission_mode; observed-behaviour.md \u00a73.3, field shapes \u00a73.5"
   },
   {
     "client": "claude-code",
@@ -149,7 +149,7 @@
       "permission_mode": "future"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode future; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode future; invented boundary case: unknown mode; observed-behaviour.md \u00a73.3"
   },
   {
     "client": "claude-code",
@@ -168,7 +168,7 @@
       "permission_mode": "default"
     },
     "native": true,
-    "_provenance": "synthetic; claude-code 2.1.327; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.327 cli; permission mode default; observed-behaviour.md \u00a73.3 interactive table, run b-ci-default"
   },
   {
     "client": "claude-code",
@@ -187,7 +187,7 @@
       "permission_mode": "default"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode default; observed-behaviour.md \u00a73.3 print mode, run b-ask-default"
   },
   {
     "client": "claude-code",
@@ -206,7 +206,7 @@
       "permission_mode": "acceptEdits"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode acceptEdits; observed-behaviour.md \u00a73.3 print mode, run b-ask-acceptEdits"
   },
   {
     "client": "claude-code",
@@ -225,7 +225,7 @@
       "permission_mode": "dontAsk"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode dontAsk; observed-behaviour.md \u00a73.3 print mode, run b-ask-dontAsk"
   },
   {
     "client": "claude-code",
@@ -244,7 +244,7 @@
       "permission_mode": "bypassPermissions"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode bypassPermissions; observed-behaviour.md \u00a73.3 print mode, run b-ask-bypassPermissions"
   },
   {
     "client": "claude-code",
@@ -263,7 +263,26 @@
       "permission_mode": "default"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 9.0.0; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 9.0.0 cli; permission mode default; invented boundary case: version outside every verified range; observed-behaviour.md \u00a73.3"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.329",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.329 cli; permission mode default; invented boundary case: version between two observed versions; observed-behaviour.md \u00a73.3"
   },
   {
     "client": "codex",
@@ -284,7 +303,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode default; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode default; observed-behaviour.md \u00a72.3 and \u00a72.5: permission_mode default in run x13; ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -305,7 +324,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode acceptEdits; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -326,7 +345,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode auto; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode auto; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -347,7 +366,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode plan; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode plan; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -368,7 +387,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode dontAsk; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode dontAsk; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -389,7 +408,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode bypassPermissions; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode bypassPermissions; observed-behaviour.md \u00a72.3 and \u00a72.5: permission_mode bypassPermissions in runs x8 to x12; ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "codex",
@@ -410,7 +429,7 @@
       "turn_id": "turn-1"
     },
     "native": false,
-    "_provenance": "synthetic; codex 0.172.0; permission mode absent; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode absent; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   },
   {
     "client": "cursor",
@@ -435,7 +454,7 @@
       "cwd": "/work/acme"
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md Question 1 and observed-behaviour.md \u00a73.3: run cu6 (imported preToolUse ask not enforced)"
   },
   {
     "client": "cursor",
@@ -457,7 +476,7 @@
       "sandbox": false
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md Question 1: runs cu2, cu3, cu4 spawned no beforeShellExecution hook; native ask unknown"
   },
   {
     "client": "cursor",
@@ -480,7 +499,7 @@
       "url": "https://example.com/mcp"
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md Question 1: runs cu2, cu3, cu4 spawned no beforeMCPExecution hook; native ask unknown"
   },
   {
     "client": "cursor",
@@ -502,7 +521,7 @@
       "attachments": []
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 cli; permission mode absent; observed-behaviour.md Question 1: runs cu2, cu3, cu4 spawned no beforeReadFile hook; native ask unknown"
   },
   {
     "client": "cursor",
@@ -527,7 +546,7 @@
       "cwd": "/work/acme"
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; invented boundary case: the IDE was not observed (observed-behaviour.md Question 1, 'Why the Cursor IDE was not observed')"
   },
   {
     "client": "cursor",
@@ -549,7 +568,7 @@
       "sandbox": false
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; invented boundary case: the IDE was not observed (observed-behaviour.md Question 1, 'Why the Cursor IDE was not observed')"
   },
   {
     "client": "cursor",
@@ -572,7 +591,7 @@
       "url": "https://example.com/mcp"
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; invented boundary case: the IDE was not observed (observed-behaviour.md Question 1, 'Why the Cursor IDE was not observed')"
   },
   {
     "client": "cursor",
@@ -594,7 +613,7 @@
       "attachments": []
     },
     "native": false,
-    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; observed-behaviour.md \u00a73.3 (cu6), native events not observed"
+    "_provenance": "synthetic; cursor 2026.11.22-e9042b2 ide; permission mode absent; invented boundary case: the IDE was not observed (observed-behaviour.md Question 1, 'Why the Cursor IDE was not observed')"
   },
   {
     "client": "claude-code",
@@ -614,7 +633,7 @@
       "permission_mode": "acceptEdits"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode acceptEdits; observed-behaviour.md \u00a73.3 interactive table, run b-ci-acceptEdits (Bash ask answered Yes); tool Write as issued in the same runs"
   },
   {
     "client": "claude-code",
@@ -635,6 +654,6 @@
       "permission_mode": "acceptEdits"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.331; permission mode acceptEdits; observed-behaviour.md \u00a73.3; no client run"
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode acceptEdits; observed-behaviour.md \u00a73.3 interactive table, run b-ci-acceptEdits (Bash ask answered Yes); tool Edit invented (only Bash and Write were observed)"
   }
 ]

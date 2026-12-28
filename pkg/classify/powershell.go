@@ -4,7 +4,6 @@
 package classify
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -96,9 +95,9 @@ type dialectRun struct {
 	limits []string
 	writes []string
 	words  int
-	open   bool                      // a quote was not closed
-	nested string                    // the parse error of a POSIX piece
-	paths  map[string]*regexp.Regexp // compiled path expressions of api_destinations
+	open   bool      // a quote was not closed
+	nested string    // the parse error of a POSIX piece
+	paths  exprCache // compiled expressions of api_destinations
 }
 
 func (d *dialectRun) result(res Result, v verdict) Result {
@@ -262,7 +261,7 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 			d.hosts = append(d.hosts, u.ref.Host)
 		}
 		marked := d.t.dialectWriteMarker(seg.Program, texts)
-		if d.outbound(urls, marked) || d.t.wordDestination(seg.Program, texts, slices.Contains(v.tags, TagNetwork), marked) != "" {
+		if d.outbound(urls, texts, marked) || d.t.wordDestination(seg.Program, texts, slices.Contains(v.tags, TagNetwork), marked) != "" {
 			v.raise(ClassOutbound, TagNetwork)
 		}
 	}
@@ -481,37 +480,27 @@ func urlLiterals(words []string) (out []urlArg) {
 // maxURLBytes bounds one URL literal; a longer one is cut.
 const maxURLBytes = 2048
 
-// outbound reports whether a URL matches a host row of api_destinations
-// (§7.3), by the rules of Table.destination with two differences. When
-// marked, a host that a row names (not "*") is enough, whatever the path: a
-// write to a messaging or comment API host is outbound even when its path is
-// elided or unknown ("hooks.slack.com/..."). body_matches is not evaluated:
-// a body is often a variable. Both err towards outbound. The path expressions
-// are compiled once per command, so the time stays linear in the URLs.
-func (d *dialectRun) outbound(urls []urlArg, marked bool) bool {
+// outbound uses the shared destination matcher (§7.3), including its body
+// predicates. A write to a named API host is also outbound when its path is
+// elided or unknown; that conservative fallback still requires body_matches.
+// Both paths share the expression cache across all pieces of the command.
+func (d *dialectRun) outbound(urls []urlArg, words []string, marked bool) bool {
+	if d.paths == nil {
+		d.paths = exprCache{}
+	}
+	if d.t.destination(urls, words, marked, d.paths) != "" {
+		return true
+	}
+	if !marked {
+		return false
+	}
 	for _, row := range d.t.APIDestinations {
 		host, _ := row["host"].(string)
-		if needs, _ := row["needs_write"].(bool); host == "" || needs && !marked {
+		if host == "" || host == "*" {
 			continue
 		}
-		expr, _ := row["path"].(string)
 		for _, u := range urls {
-			named := hostGlob(host, u.ref.Host)
-			if !named && (u.ref.Host != HostUnknown || expr == "") {
-				continue
-			}
-			if named && marked && host != "*" {
-				return true
-			}
-			re, seen := d.paths[expr]
-			if !seen {
-				re, _ = regexp.Compile(expr) // nil when it does not compile
-				if d.paths == nil {
-					d.paths = map[string]*regexp.Regexp{}
-				}
-				d.paths[expr] = re
-			}
-			if re == nil || re.MatchString(u.path) {
+			if hostGlob(host, u.ref.Host) && d.paths.matchesAny(row["body_matches"], words) {
 				return true
 			}
 		}

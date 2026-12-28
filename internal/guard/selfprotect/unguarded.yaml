@@ -2,8 +2,11 @@
 # builtin/unguarded-agent (guard-runtime §10.2, SEC-38). Builtin turns every flag into an
 # argument pattern and every variable into the pattern NAME=*; the operand pass appends a
 # non-empty NAME=value assignment of a listed variable (prefix, env wrapper with its split
-# string, or an assignment earlier in the command line) to the argument words of a segment that
-# starts a listed client, so that the rule matches it. A client is started by one of its programs, or by one of its packages: the
+# string, or, in a POSIX shell, an assignment anywhere in the command line) to the argument words
+# of a segment that starts a listed client, so that the rule matches it. A reset by unset, env -u
+# or env -i does not lift the match. Only the command line is read: a variable that the parent
+# shell already holds, or that a script file sets, is not seen.
+# A client is started by one of its programs, or by one of its packages: the
 # name in the npm registry, given to a package runner (npx, npm exec, pnpm dlx, bunx, …) or run
 # as a script below node_modules/<package>. A client without packages is not published there.
 # One rule covers the union: a flag of one client blocks the other clients' programs as well

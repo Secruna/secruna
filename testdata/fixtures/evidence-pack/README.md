@@ -13,4 +13,14 @@ Everything is signed with the audit TEST key of the documentation examples, whos
 build refuses that key, so the tests re-sign a copy of the pack with a key they generate, and check that the
 committed pack is refused. A build with the tag `testkeys` verifies the committed pack as it is.
 
+`TestEvidenceFixtureRebuild` (`internal/cli/evidence_verify_fixture_test.go`) builds `manifest.dsse.json` and
+`anchor.json` from the example manifest and `pack.xlsx` and compares them with the committed files. After a change
+of either source, rewrite them with:
+
+```console
+tools/go test -tags testkeys ./internal/cli -run TestEvidenceFixtureRebuild -update-evidence-fixture
+```
+
+`pack.xlsx` and `test-keyset.json` are source files; nothing generates them.
+
 The organisation and the person named in the manifest are placeholders.

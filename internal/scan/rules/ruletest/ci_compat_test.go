@@ -34,13 +34,16 @@ func TestCICompatibility(t *testing.T) {
 	// adds its fixture; the other fixtures change in rule_version only.
 	// SCN-603 v2 changes the note of the issue-labelling case and SCN-605 v3 the
 	// fingerprint; the severities and the number of findings do not change.
-	// SCN-601 v3 changes the results of these fixtures in rule_version only.
-	const want = "ef7d53fc7db12e406fa9f4ab67cb637c787e1121010d4daedffcd8e75f71c7b7"
+	// SCN-601 v3 changes the results of these fixtures in rule_version only, and
+	// so does SCN-602 v2. SCN-609 v2 adds the step index and the id to its
+	// evidence, the id to its fingerprint, and five fixtures, which are in the
+	// second hash: job and step variables, expressions, unreadable triggers.
+	const want = "6b24c83ae74f29692efa40df73fad1d4cdb174ee0c5b048a56f5ddd327edb411"
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
 	// them in rule_version only.
-	const wantAdded = "d111d2342ed16fabea6dee20d0a5db4f7078422a5a3d2efd9e705a40f302aa0e"
-	added := []string{"SCN-602/tp-6-composite-checkout", "SCN-603/tp-4-credential", "SCN-603/tp-5-unreadable-trigger", "SCN-605/tn-4-prompt", "SCN-605/tp-8-arguments", "SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
+	const wantAdded = "59fde791570f4b69904d279cb63b47e7d6d127249bc865886f8019cd3cb6a193"
+	added := []string{"SCN-602/tp-6-composite-checkout", "SCN-603/tp-4-credential", "SCN-603/tp-5-unreadable-trigger", "SCN-605/tn-4-prompt", "SCN-605/tp-8-arguments", "SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed", "SCN-609/tn-4-debug-elsewhere", "SCN-609/tp-5-step-debug-comment", "SCN-609/tp-6-debug-scopes", "SCN-609/tp-7-expression", "SCN-609/tp-8-unknown-trigger"}
 	digest, addedDigest := sha256.New(), sha256.New()
 	count, addedCount := 0, 0
 	for _, r := range set {

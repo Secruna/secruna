@@ -281,7 +281,9 @@ func TestLinesFile(t *testing.T) {
 
 // FuzzLines: any input yields lines with strictly increasing numbers within
 // the limit and without line terminators, never a panic; replacing LF by CRLF
-// or CR does not change the result.
+// or CR does not change the result. Guard around the same parser keeps the
+// lines when no line was cut, and otherwise drops them and keeps the
+// diagnostics.
 func FuzzLines(f *testing.F) {
 	for _, s := range []string{
 		"A=1\nB=2\n", "a\r\nb\rc\n\n", "x `\ny `\r\nz", "``\n`", "\xEF\xBB\xBF---\n", "\r\r\n\n\r",
@@ -308,6 +310,14 @@ func FuzzLines(f *testing.F) {
 			if d.Code != CodeLineTooLong || utf8.RuneCountInString(d.Message) > MaxMessageRunes {
 				t.Fatalf("unexpected diagnostic %+v", d)
 			}
+		}
+		want := doc
+		if len(diags) > 0 {
+			want = nil
+		}
+		kept, guarded := Guard(context.Background(), Input{Path: path, Data: data}, Lines)
+		if !reflect.DeepEqual(kept, want) || !reflect.DeepEqual(guarded, diags) {
+			t.Fatalf("Guard kept lines: %t, diagnostics %+v; want %t, %+v", kept != nil, guarded, want != nil, diags)
 		}
 		if bytes.IndexByte(data, '\r') >= 0 || 2*len(data) > MaxFileBytes {
 			return

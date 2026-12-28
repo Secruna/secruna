@@ -32,7 +32,8 @@ secruna scan --scope all .        # both
 ```
 
 Each path is searched for git work trees down to `--max-depth` levels (default 3). Each work tree is one unit of
-the report; the user scope is one more unit.
+the report; the user scope is one more unit. Two clones of one remote are two units: the second, in the order of the
+paths, has the suffix `#2`. Naming one work tree twice exits 2.
 
 ## Flags
 

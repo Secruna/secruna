@@ -670,6 +670,63 @@ func secretWindowsAbsent(data []byte, values []string) error {
 	return nil
 }
 
+// TestSCN501ExpectedFields: expected.json is matched as a subset, so a field
+// it leaves out is not checked at all. Every expected SCN-501 finding must
+// therefore state who reads the file, where the value is and which secret it
+// is, or a wrong client, scope or field mapping at that position would pass.
+func TestSCN501ExpectedFields(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob(filepath.Join(rulesDir, "SCN-501.tests", "tp-*", "expected.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no true-positive case found: %v", err)
+	}
+	for _, name := range files {
+		t.Run(filepath.Base(filepath.Dir(name)), func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			for i, f := range want {
+				paths := []string{
+					"rule_id", "client", "severity", "scope", "git_tracked", "location.path",
+					"evidence.server", "evidence.field", "evidence.secret.pattern",
+				}
+				if !hasMember(f, "location.key") && !hasMember(f, "location.start_line") {
+					t.Errorf("finding %d asserts neither location.key nor location.start_line", i+1)
+				}
+				// The reader of ~/.claude.json keeps no env or headers value, and the
+				// summary shown for one does not describe the credential yet: its
+				// length and digest are not asserted as if they were right.
+				if location, _ := f["location"].(map[string]any); location["path"] != "~/.claude.json" {
+					paths = append(paths, "evidence.secret.length", "evidence.secret.sha256_8")
+				}
+				for _, p := range paths {
+					if !hasMember(f, p) {
+						t.Errorf("finding %d does not assert %s", i+1, p)
+					}
+				}
+			}
+		})
+	}
+}
+
+// hasMember reports whether the object has a member, null included, at the
+// dot-separated path.
+func hasMember(object map[string]any, path string) bool {
+	name, rest, nested := strings.Cut(path, ".")
+	v, ok := object[name]
+	if !ok || !nested {
+		return ok
+	}
+	child, ok := v.(map[string]any)
+	return ok && hasMember(child, rest)
+}
+
 func TestSCN501SecretWindowAssertion(t *testing.T) {
 	t.Parallel()
 	value, err := ruletest.Synthetic("github_token", "output-check", 1)

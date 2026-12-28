@@ -35,8 +35,8 @@ const maintenanceGrace = 50 * time.Millisecond
 // deliver writes the answer and exits with its code, unless an answer was
 // delivered before. It reports whether this call was the one that answered. The
 // mutex stays held through exit, so that nothing can be written after the
-// answer. An answer that cannot be written exits with the fail-closed code: the
-// client must not read a missing answer as "no objection".
+// answer. An answer that cannot be written whole exits with the fail-closed code:
+// the client must not read a missing or cut answer as "no objection".
 func (o *output) deliver(a answer) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -63,24 +63,13 @@ func (o *output) deliverLocked(a answer) bool {
 	}
 	code := a.code
 
-	if a.stdout != "" {
-		if n, err := io.WriteString(o.stdout, a.stdout); err != nil || n != len(a.stdout) {
-			code = exitFailClosed
-		}
+	if !send(o.stdout, a.stdout) {
+		// Standard output may hold a part of the answer: only the fail-closed message
+		// may follow it, not a note that belongs to the answer.
+		code, a.stderr = exitFailClosed, failClosedText+"\n"
 	}
-
-	if a.stderr != "" {
-		if n, err := io.WriteString(o.stderr, a.stderr); err != nil || n != len(a.stderr) {
-			code = exitFailClosed
-		}
-	}
-
-	for _, stream := range []io.Writer{o.stdout, o.stderr} {
-		if f, ok := stream.(interface{ Flush() error }); ok {
-			if err := f.Flush(); err != nil {
-				code = exitFailClosed
-			}
-		}
+	if !send(o.stderr, a.stderr) {
+		code = exitFailClosed
 	}
 	flushed := code
 	o.flushed.Store(&flushed)
@@ -122,6 +111,35 @@ func (o *output) deliverLocked(a answer) bool {
 		}
 	}
 	o.exitOnce(code)
+
+	return true
+}
+
+// send writes the whole text to the stream and flushes it. It reports whether all
+// of it went out.
+func send(w io.Writer, text string) bool {
+	if !writeWhole(w, text) {
+		return false
+	}
+	if f, ok := w.(interface{ Flush() error }); ok {
+		return f.Flush() == nil
+	}
+
+	return true
+}
+
+// writeWhole continues after a short write, with or without an error, for as long
+// as the stream takes bytes. Bytes that are out cannot be taken back, so completing
+// the text is the only way not to leave a part of it (SEC-22). A stream that takes
+// nothing more, or miscounts, ends the attempt; the watchdog bounds one that blocks.
+func writeWhole(w io.Writer, text string) bool {
+	for text != "" {
+		n, err := io.WriteString(w, text)
+		if n <= 0 || n > len(text) || (n == len(text) && err != nil) {
+			return false
+		}
+		text = text[n:]
+	}
 
 	return true
 }

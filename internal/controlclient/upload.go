@@ -4,6 +4,7 @@
 package controlclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -73,7 +74,7 @@ var idempotencyKey = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:g
 // the records still queued. The queue holds no line: each batch reads its own from the daily files. The
 // cursor advances only on a 200.
 func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, now time.Time) ([]eventlog.Stored, error) {
-	queue, err := eventlog.Index(ctx, cfg.Home, st.UploadedThroughSeq, time.Time{})
+	queue, logged, err := readQueue(ctx, cfg.Home, st.UploadedThroughSeq)
 	if err != nil || len(queue) == 0 {
 		return queue, err
 	}
@@ -82,9 +83,13 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 			return queue, err
 		}
 	}
+	// Entries that an earlier version kept apart are joined; the batch in flight declared them apart, so it ends.
+	if gaps := joinGaps(st.UploadGaps...); len(gaps) < len(st.UploadGaps) {
+		st.UploadGaps, st.UploadBatch = gaps, nil
+	}
 	// A range no longer in the log (pruned by retention) is declared, so the server can go on.
 	if first := queue[0]; first.Seq > st.UploadedThroughSeq+1 {
-		st.UploadGaps = append(st.UploadGaps, batchGap{FromSeq: st.UploadedThroughSeq + 1, ToSeq: first.Seq - 1, Count: first.Seq - 1 - st.UploadedThroughSeq, LastHash: first.PrevHash, Reason: "retention"})
+		st.UploadGaps = joinGaps(append(st.UploadGaps, batchGap{FromSeq: st.UploadedThroughSeq + 1, ToSeq: first.Seq - 1, Count: first.Seq - 1 - st.UploadedThroughSeq, LastHash: first.PrevHash, Reason: "retention"})...)
 		st.UploadedThroughSeq = first.Seq - 1
 	}
 	// The path re-check (§14.4.1 step 3a) needs the home directory and the user name: without
@@ -92,7 +97,7 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if cfg.UserHome == "" || cfg.UserName == "" {
 		return queue, errors.New("controlclient: user identity unavailable")
 	}
-	if queue, err = dropOldest(ctx, cfg, st, queue, now); err != nil {
+	if queue, err = dropOldest(ctx, cfg, st, queue, logged, now); err != nil {
 		return queue, err
 	}
 	maxDetail := ""
@@ -164,6 +169,66 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	return queue, nil
 }
 
+// joinGaps joins each gap that directly follows the one before it: Control accepts a jump of seq only when one
+// declared gap covers it exactly, and sync.json stays small while no batch is acknowledged. The joined gap has the
+// later reason, and states bytes only when both parts do.
+func joinGaps(gaps ...batchGap) []batchGap {
+	var out []batchGap
+	for _, g := range gaps {
+		if n := len(out); n > 0 && out[n-1].ToSeq+1 == g.FromSeq {
+			prev := out[n-1]
+			g.FromSeq, g.Count = prev.FromSeq, prev.Count+g.Count
+			if prev.Bytes != nil && g.Bytes != nil {
+				g.Bytes = new(*prev.Bytes + *g.Bytes)
+			} else {
+				g.Bytes = nil
+			}
+			out = out[:n-1]
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// loggedGap is a guard.sync.gap record of the queue: its own seq and the range it describes.
+type loggedGap struct {
+	seq int64
+	schema.Gap
+}
+
+// readQueue returns the records after the seq after without their lines, as eventlog.Index does, and the
+// guard.sync.gap records among them.
+func readQueue(ctx context.Context, home string, after int64) (queue []eventlog.Stored, logged []loggedGap, err error) {
+	err = eventlog.Each(ctx, home, after, time.Time{}, func(r eventlog.Stored) {
+		var e schema.Event
+		if bytes.Contains(r.Line, []byte(event.TypeSyncGap)) && json.Unmarshal(r.Line, &e) == nil && e.Type == string(event.TypeSyncGap) && e.Gap != nil {
+			logged = append(logged, loggedGap{r.Seq, *e.Gap})
+		}
+		r.Line = nil
+		queue = append(queue, r)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return queue, logged, nil
+}
+
+// recordedDrop returns how many of the oldest records of queue one of its guard.sync.gap records, logged, already
+// describes as dropped, and its reason: the run that dropped them ended before it wrote sync.json. A record whose
+// range or last_hash does not match the queue counts for nothing.
+func recordedDrop(queue []eventlog.Stored, logged []loggedGap) (n int, reason string) {
+	for _, g := range logged {
+		last := g.ToSeq - queue[0].Seq
+		if (g.Reason != "queue_age" && g.Reason != "queue_size") || g.ToSeq >= g.seq || g.FromSeq > queue[n].Seq || last < int64(n) || last >= int64(len(queue)) {
+			continue
+		}
+		if end := queue[last]; end.Seq == g.ToSeq && end.Hash == g.LastHash {
+			n, reason = int(last)+1, g.Reason
+		}
+	}
+	return n, reason
+}
+
 // continuesAcknowledged reports whether sent, the records of a batch, continue the position that the server
 // acknowledged last and link to each other. When the server records a discontinuity all the same, it no longer holds
 // what it acknowledged: it was restored from a backup. It is false for records sent again after such a loss.
@@ -208,8 +273,19 @@ func resend(ctx context.Context, cfg SyncConfig, st *syncState, sent int64, now 
 
 // dropOldest applies the offline limits (§14.4.1 step 2, FR-4.5): the oldest records leave the queue
 // unsent until none is older than 7 days and the rest is at most 50 MB, and one guard.sync.gap
-// record describes them. It returns the queue after the gap record was appended.
-func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []eventlog.Stored, now time.Time) ([]eventlog.Stored, error) {
+// record describes them. Records that an interrupted run dropped leave the queue first, without a second record. It
+// returns the queue after the gap record was appended.
+func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []eventlog.Stored, logged []loggedGap, now time.Time) ([]eventlog.Stored, error) {
+	if n, reason := recordedDrop(queue, logged); n > 0 {
+		var size int64
+		for _, r := range queue[:n] {
+			size += r.Size
+		}
+		last := queue[n-1]
+		st.UploadGaps = joinGaps(append(st.UploadGaps, batchGap{FromSeq: queue[0].Seq, ToSeq: last.Seq, Count: int64(n), Bytes: &size, LastHash: last.Hash, Reason: reason})...)
+		st.UploadedThroughSeq, st.UploadBatch = last.Seq, nil
+		queue = queue[n:]
+	}
 	cutoff := now.Add(-maxQueueAge)
 	var total, dropped int64
 	for _, r := range queue {
@@ -236,7 +312,7 @@ func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []even
 		return queue, err
 	}
 	st.UploadedThroughSeq, st.UploadBatch = last.Seq, nil
-	st.UploadGaps = append(st.UploadGaps, gap)
+	st.UploadGaps = joinGaps(append(st.UploadGaps, gap)...)
 	// The gap record follows the newest candidate: read only from that record's day on.
 	newest := queue[len(queue)-1]
 	added, err := eventlog.Index(ctx, cfg.Home, newest.Seq, newest.TS)

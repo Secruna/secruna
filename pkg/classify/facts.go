@@ -24,15 +24,15 @@ type Fact string
 // Facts of a segment.
 const (
 	// FactDownloadIntoInterpreter: a downloader (curl, wget, iwr,
-	// Invoke-WebRequest) in an earlier stage of the same pipeline feeds this
-	// shell or interpreter, which reads standard input (download_exec). A
-	// segment of a shell body reads the input of its shell unless an inner
-	// pipeline feeds it.
+	// Invoke-WebRequest, http/https, xh/xhs, aria2c) in an earlier pipeline
+	// stage or a script process substitution feeds this shell or interpreter
+	// (download_exec). A segment of a shell body reads the input of its shell
+	// unless an inner pipeline feeds it.
 	FactDownloadIntoInterpreter Fact = "download_into_interpreter"
 	// FactDecodeExec: a decoder (base64 or base32 -d, uudecode, xxd -r,
-	// openssl enc -d or a cipher command with -d) in an earlier stage feeds
-	// this shell or interpreter, or the segment is PowerShell -EncodedCommand
-	// (decode_exec).
+	// openssl enc -d or a cipher command with -d) in an earlier stage or a
+	// script process substitution feeds this shell or interpreter, or the
+	// segment is PowerShell -EncodedCommand (decode_exec).
 	FactDecodeExec Fact = "decode_and_execute"
 	// FactInlineInterpreter: the segment runs inline code: sh -c, eval, or an
 	// interpreter with inline code such as python -c (inline_interpreter).
@@ -172,6 +172,7 @@ func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdi
 		if e.Form == FormInline && e.Inline.Option == "-EncodedCommand" && isPowerShell(e.Program) {
 			facts = append(facts, FactDecodeExec)
 		}
+		facts = append(facts, substitutionFacts(e, effs)...)
 		slices.Sort(facts)
 		segs[i].Facts = slices.Compact(facts)
 	}
@@ -334,8 +335,81 @@ func powerShellFacts(e Effective) Effective {
 }
 
 func isDownloader(p string) bool {
-	p = strings.ToLower(p)
-	return p == "curl" || p == "curl.exe" || p == "wget" || p == "wget.exe" || p == "iwr" || p == "invoke-webrequest"
+	p = strings.TrimSuffix(strings.ToLower(p), ".exe")
+	return slices.Contains([]string{"curl", "wget", "iwr", "invoke-webrequest", "http", "https", "xh", "xhs", "aria2c"}, p)
+}
+
+// substitutionFacts connects a script operand <(...) to its immediate
+// producer segments. Original word nodes distinguish substitutions from
+// quoted text, option values, concatenated paths and later script arguments.
+func substitutionFacts(e Effective, effs []Effective) []Fact {
+	ps := scriptSubstitution(e)
+	if ps == nil {
+		return nil
+	}
+	var out []Fact
+	for _, producer := range effs {
+		if producer.Depth != e.Depth+1 || len(producer.words) == 0 {
+			continue
+		}
+		at := producer.words[0].Pos().Offset()
+		if at < ps.Pos().Offset() || at >= ps.End().Offset() {
+			continue
+		}
+		if isDownloader(producer.Program) {
+			out = append(out, FactDownloadIntoInterpreter)
+		}
+		if isDecoder(producer) {
+			out = append(out, FactDecodeExec)
+		}
+	}
+	return out
+}
+
+func scriptSubstitution(e Effective) *syntax.ProcSubst {
+	if isLocalPath(e.Word) || (e.Form != FormShellFile && e.Form != FormFile) {
+		return nil
+	}
+	shell := isShell(e.Program)
+	spec, interpreter := interpreterFor(e.Program)
+	if !shell && !interpreter {
+		return nil
+	}
+	// Unwrap can rewrite arguments (env -S); only unchanged suffixes have
+	// original word nodes whose positions can be compared with the producers.
+	off := len(e.Source.Args) - len(e.Args)
+	if off < 0 || len(e.words) != len(e.Source.Args)+1 || !slices.Equal(e.Source.Args[off:], e.Args) {
+		return nil
+	}
+	i := 0
+options:
+	for ; i < len(e.Args); i++ {
+		a := e.Args[i]
+		switch {
+		case a == "--" || a == "-":
+			i++
+			break options
+		case shell && slices.Contains([]string{"--rcfile", "--init-file", "--emulate"}, a):
+			i++
+		case !shell && spec.takesNext(a):
+			i++
+		case shell && len(a) > 1 && (a[0] == '-' || a[0] == '+') && a[1] != '-':
+			i += strings.Count(a[1:], "o") + strings.Count(a[1:], "O")
+		case strings.HasPrefix(a, "-"):
+		default:
+			break options
+		}
+	}
+	if i >= len(e.Args) {
+		return nil
+	}
+	w := e.word(e.Args, i)
+	if len(w.Parts) == 1 {
+		if ps, ok := w.Parts[0].(*syntax.ProcSubst); ok && ps.Op == syntax.CmdIn {
+			return ps
+		}
+	}
+	return nil
 }
 
 // isDecoder recognises decoder options, including short clusters and GNU

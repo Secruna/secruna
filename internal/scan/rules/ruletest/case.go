@@ -39,9 +39,8 @@ const dotPrefix = "dot-"
 // the scan see /.dockerenv, so the environment is container. Flags are the
 // scan flags; only detect_versions and mcp_introspect are accepted, and ClientVersions
 // (client_versions, under that flag only) fill client.version per client as
-// --detect-versions would. ScanYAML (scan_yaml) is read only to refuse a case
-// that sets it with a message naming the key: the runner does not apply it
-// yet, and an override that is ignored would test something else. Any other unknown
+// --detect-versions would. ScanYAML (scan_yaml) overrides supported allow-lists
+// and repository walk settings. Unsupported settings are refused. Any other unknown
 // key is refused by the strict decoder. Rules are other rules whose findings it expects. TrustedHosts is
 // trusted_hosts, ReadonlyServers is readonly_servers and TrustedMarketplaces
 // is trusted_marketplaces of the scan configuration (each empty when absent),
@@ -62,7 +61,7 @@ type caseConfig struct {
 	TrustedMarketplaces []string          `yaml:"trusted_marketplaces"`
 	Flags               []string          `yaml:"flags"`
 	ClientVersions      map[string]string `yaml:"client_versions"`
-	ScanYAML            any               `yaml:"scan_yaml"`
+	ScanYAML            yaml.Node         `yaml:"scan_yaml"`
 	AcceptTagPinningFor []string          `yaml:"accept_tag_pinning_for"`
 	ExpectedNotAssessed []string          `yaml:"expected_not_assessed"`
 	// Feed is the known-bad feed payload of the case (secruna.feed/v1
@@ -70,6 +69,9 @@ type caseConfig struct {
 	Feed *rules.Feed `yaml:"feed"`
 	// ConfigChanged are the --config-changed paths of the repository unit (SCN-710).
 	ConfigChanged []string `yaml:"config_changed"`
+	// Validated scan_yaml settings, not additional case.yaml keys.
+	trustedHelpers []string
+	walk           scanWalk
 }
 
 // The trees of a case directory and the directories under the work
@@ -138,14 +140,13 @@ func readCaseConfig(dir string) (caseConfig, error) {
 		return cfg, errors.New("case.yaml: flags supports only detect_versions and mcp_introspect")
 	case cfg.ClientVersions != nil && !slices.Contains(cfg.Flags, "detect_versions"):
 		return cfg, errors.New("case.yaml: client_versions needs flags [detect_versions]")
-	case cfg.ScanYAML != nil:
-		return cfg, errors.New("case.yaml: scan_yaml is not supported by the runner yet; use trusted_hosts, readonly_servers or trusted_marketplaces")
 	case !slices.Contains([]string{"", "repo", "user", "all"}, cfg.Scope):
 		return cfg, errors.New("case.yaml: scope must be repo, user or all")
 	case !slices.Contains([]string{"", "linux", "darwin", "windows"}, cfg.OS):
 		return cfg, errors.New("case.yaml: os must be linux, darwin or windows")
 	}
-	return cfg, nil
+	err = applyScanYAML(&cfg)
+	return cfg, err
 }
 
 // materialise writes the trees that the scope of cfg reads under work:

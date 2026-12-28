@@ -4,15 +4,18 @@
 package action
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -95,25 +98,73 @@ type Env struct {
 // three clients use (guard-classification §3). Decoding per client and event belongs to
 // the adapter tasks; until then one reader takes every known name.
 type hookPayload struct {
-	SessionID      string   `json:"session_id"`
-	ConversationID string   `json:"conversation_id"`
-	CursorVersion  string   `json:"cursor_version"`
-	CWD            string   `json:"cwd"`
-	Roots          []string `json:"workspace_roots"`
-	Permission     string   `json:"permission_mode"`
-	AgentType      string   `json:"agent_type"`
-	Tool           string   `json:"tool_name"`
-	ToolUseID      string   `json:"tool_use_id"`
-	Server         struct {
-		Name   string `json:"name"`
-		Source string `json:"source"`
-	} `json:"mcp_server"`
-	ServerName string `json:"mcp_server_name"`
-	URL        string `json:"url"`
-	ServerURL  string `json:"mcp_server_url"`
-	Command    string `json:"command"`
+	SessionID, ConversationID  string
+	CursorVersion              string
+	CWD                        string
+	Roots                      []string
+	Permission, AgentType      string
+	Tool, ToolUseID            string
+	Server                     struct{ Name, Source string }
+	ServerName, URL, ServerURL string
+	Command                    string
 
 	top map[string]json.RawMessage
+}
+
+// decode reads the members by their exact names. It reports false for a payload that is not
+// one JSON object, that repeats a member, or that has a member of another type than expected.
+func (p *hookPayload) decode(payload []byte) bool {
+	top, ok := uniqueMembers(payload)
+	if !ok {
+		return false
+	}
+	p.top = top
+
+	server := map[string]json.RawMessage{}
+	if raw, ok := top["mcp_server"]; ok && string(raw) != "null" {
+		if server, ok = uniqueMembers(raw); !ok {
+			return false
+		}
+	}
+	return readMembers(top, map[string]any{
+		"session_id": &p.SessionID, "conversation_id": &p.ConversationID, "cursor_version": &p.CursorVersion, "cwd": &p.CWD,
+		"workspace_roots": &p.Roots, "permission_mode": &p.Permission, "agent_type": &p.AgentType, "tool_name": &p.Tool,
+		"tool_use_id": &p.ToolUseID, "mcp_server_name": &p.ServerName, "url": &p.URL, "mcp_server_url": &p.ServerURL, "command": &p.Command,
+	}) && readMembers(server, map[string]any{"name": &p.Server.Name, "source": &p.Server.Source})
+}
+
+// uniqueMembers returns the members of the JSON object doc. It reports false for any other document
+// and for a repeated member, of which encoding/json would keep the last.
+func uniqueMembers(doc []byte) (map[string]json.RawMessage, bool) {
+	dec, out := json.NewDecoder(bytes.NewReader(doc)), map[string]json.RawMessage{}
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil, false
+	}
+	for dec.More() {
+		var value json.RawMessage
+		token, err := dec.Token()
+		name, ok := token.(string)
+		if _, repeated := out[name]; err != nil || !ok || repeated || dec.Decode(&value) != nil {
+			return nil, false
+		}
+		out[name] = value
+	}
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return nil, false
+	}
+	_, err := dec.Token()
+	return out, errors.Is(err, io.EOF)
+}
+
+// readMembers decodes the members that dst names into its pointers; an absent or null member leaves
+// the zero value.
+func readMembers(from map[string]json.RawMessage, dst map[string]any) bool {
+	for name, ptr := range dst {
+		if raw, ok := from[name]; ok && json.Unmarshal(raw, ptr) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // input returns the action input: tool_input, the object inside a tool_input that is a JSON
@@ -149,6 +200,7 @@ type builder struct {
 	host      hostFS
 	input     map[string]any
 	gitConfig string // the text of the repository's config, for the hosts of git commands
+	redirs    int    // the redirections resolved so far
 }
 
 // Normalise maps the payload of a hook event of a client to the normalised Action
@@ -160,7 +212,7 @@ type builder struct {
 // It returns the zero Action and an error wrapping ErrPayload, ErrInput, ErrEnv or
 // ErrClientMap for what it cannot read, and for a result that the schema action-v1 cannot
 // hold; the caller then fails closed. Its only I/O is reading: that of NormalisePath and
-// RepoIdentity, and the read of <repository root>/.git/config for the remotes of git commands
+// RepoIdentity, and the read of the config of the repository for the remotes of git commands
 // (diskRepo, §1 rule 1).
 func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 	sources := []string{"env_explicit", "env_ci", "client_permission_mode", "client_process", "client_session_start", "default"}
@@ -181,8 +233,8 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 	}
 
 	var p hookPayload
-	if json.Unmarshal(payload, &p.top) != nil || p.top == nil || json.Unmarshal(payload, &p) != nil {
-		return Action{}, fmt.Errorf("%w: not a JSON object with members of the expected types", ErrPayload)
+	if !p.decode(payload) {
+		return Action{}, fmt.Errorf("%w: not a JSON object with unique members of the expected types", ErrPayload)
 	}
 
 	row := mapping.lookup(client, event, p.Tool)
@@ -320,15 +372,51 @@ func (b *builder) place() error {
 }
 
 // diskRepo is the repository of cwd and the text of its config, which RepoIdentity does not
-// keep. It is read from <root>/.git/config only: a linked work tree has none here, and its
-// named remotes are then "<unknown>".
+// keep. The config is read on every call, so a remote that changed after RepoIdentity cached
+// the repository is seen.
 func diskRepo(cwd string) (Repo, string) {
 	repo := RepoIdentity(cwd)
 	if repo.Root == "" {
 		return repo, ""
 	}
-	data, _ := readCapped(filepath.Join(filepath.FromSlash(repo.Root), ".git", "config"), maxGitConfigBytes)
-	return repo, string(data)
+	return repo, repoConfig(filepath.FromSlash(repo.Root))
+}
+
+// repoConfig is the text of the config of the repository whose work tree is root. In a linked
+// work tree and in a submodule .git is a file that leads to it, as in readRepo. It is "", and
+// every named remote then "<unknown>", for a config that cannot be read and for one beside a
+// config.worktree that may change a remote.
+func repoConfig(root string) string {
+	gitDir := filepath.Join(root, ".git")
+	if data, ok := readCapped(gitDir, maxGitFileBytes); ok {
+		target, ok := strings.CutPrefix(firstLine(data), "gitdir:")
+		if target = strings.TrimSpace(target); !ok || target == "" {
+			return ""
+		}
+		gitDir = resolvePath(root, target)
+	}
+	commonDir := gitDir
+	if data, ok := readCapped(filepath.Join(gitDir, "commondir"), maxGitFileBytes); ok && firstLine(data) != "" {
+		commonDir = resolvePath(gitDir, firstLine(data))
+	}
+	data, _ := readCapped(filepath.Join(commonDir, "config"), maxGitConfigBytes)
+
+	// git reads config.worktree only with extensions.worktreeConfig.
+	if own := filepath.Join(gitDir, "config.worktree"); strings.Contains(strings.ToLower(string(data)), "worktreeconfig") {
+		text, ok := readCapped(own, maxGitConfigBytes)
+		if _, err := os.Lstat(own); !ok && !errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		for _, word := range []string{"remote", "branch", "url", "include"} {
+			if strings.Contains(strings.ToLower(string(text)), word) {
+				return ""
+			}
+		}
+		// The other file changes no remote. Without this, classify takes every remote of a config
+		// with the extension as unknown, since it does not see that file.
+		data = append(data, "\n[extensions]\n\tworktreeConfig = false\n"...)
+	}
+	return string(data)
 }
 
 // resolve normalises p against the tracked directory cwd, which is also the value of $PWD in
@@ -439,8 +527,10 @@ func standardPort(scheme string) int {
 	return map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ssh": 22, "git": 9418}[scheme]
 }
 
+// addHost adds h to a set of hosts. The set holds at most one host more than hosts[], which is
+// enough for withinLimits to cut and mark it.
 func addHost(hosts []schema.HostRef, h schema.HostRef) []schema.HostRef {
-	if slices.Contains(hosts, h) {
+	if len(hosts) > maxHosts || slices.Contains(hosts, h) {
 		return hosts
 	}
 	return append(hosts, h)
@@ -734,6 +824,10 @@ func (b *builder) segment(e classify.Effective, net classify.NetMatch, dir *trac
 		op := map[string]string{">": opWrite, ">>": opWrite, ">|": opWrite, "&>": opWrite, "&>>": opWrite, "<>": opWrite, "<": opRead}[r.Op]
 		if op == "" || slices.Contains([]string{"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}, r.Target) {
 			continue
+		}
+		if b.redirs++; b.redirs > maxPaths { // more than paths[] holds: marked, not resolved
+			b.a.PathsUnresolved = true
+			break
 		}
 		if ref, ok := b.path(r.Target, base, op, "redirection", ""); ok {
 			seg.Paths = append(seg.Paths, ref)

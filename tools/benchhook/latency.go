@@ -63,7 +63,7 @@ type latencyConfig struct {
 	Steps                  bool
 	Groups                 []group
 	NewHome                func() (string, error)                // a fresh state directory with the policy
-	Ready                  func(home string) error               // the compiled cache of home exists
+	Ready                  func(home string) error               // the first call of home did what is measured (homeReady)
 	Spawn                  spawner                               // one hook process
 	Overhead               func(context.Context) (sample, error) // one /usr/bin/true
 	Progress               func(done, total int)                 // after each round, warm-up included; nil: none
@@ -113,6 +113,7 @@ type report struct {
 	CacheMiss       stats        `json:"cache_miss"`
 	HarnessOverhead stats        `json:"harness_overhead"`
 	PeakRSSKiB      int64        `json:"peak_rss_kib"`
+	HarnessRSSKiB   int64        `json:"harness_rss_kib"` // peak RSS of the empty process
 	Steps           []stepRow    `json:"steps,omitempty"`
 	StepsMissing    int          `json:"steps_missing,omitempty"` // answered measured processes without a step line
 }
@@ -121,7 +122,7 @@ type report struct {
 // homes, then on one pre-compiled home a warm-up and runs rounds over every group, each round
 // sending the next payload of the group round-robin; Cursor shell, MCP and read payloads are
 // also replayed as a pair. Every call gets fresh call ids so that the duplicate fast path never
-// answers a measured run. Any spawn error, a home without a compiled cache after its first
+// answers a measured run. Any spawn error, a home that is not Ready after its first
 // call, a cache-miss call that fails closed, or a group whose measured calls all fail closed
 // stops the measurement: the figures of a failing hook are not its latency.
 func measure(ctx context.Context, cfg latencyConfig) (report, error) {
@@ -164,7 +165,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 		}
 
 		if err := cfg.Ready(home); err != nil {
-			return rep, fmt.Errorf("a cache-miss home is not compiled after its call: %w", err)
+			return rep, fmt.Errorf("a cache-miss home is not ready after its call: %w", err)
 		}
 
 		miss = append(miss, s.MS)
@@ -196,7 +197,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 
 			if round == -1 && g == 0 {
 				if err := cfg.Ready(home); err != nil {
-					return rep, fmt.Errorf("the home is not pre-compiled after the first call: %w", err)
+					return rep, fmt.Errorf("the home is not ready after the first call: %w", err)
 				}
 			}
 
@@ -254,6 +255,8 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 		}
 	}
 
+	// Linux carries the peak RSS of the parent over to a child it starts: the RSS of an empty
+	// process is the harness's own, and an RSS of a hook close to it is not the hook's.
 	var overhead []float64
 
 	for range cfg.Runs {
@@ -262,7 +265,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			return rep, fmt.Errorf("harness overhead: %w", err)
 		}
 
-		overhead = append(overhead, s.MS)
+		overhead, rep.HarnessRSSKiB = append(overhead, s.MS), max(rep.HarnessRSSKiB, s.RSSKiB)
 	}
 
 	for g, grp := range cfg.Groups {
@@ -422,10 +425,7 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 			return home, err
 		},
-		Ready: func(home string) error {
-			_, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json"))
-			return err
-		},
+		Ready: func(home string) error { return homeReady(home, *enrolled) },
 		Spawn: hookSpawner(bin, *timeout),
 		Overhead: func(ctx context.Context) (sample, error) {
 			return timeCommand(ctx, spawnTimeout, overheadCommand)
@@ -522,6 +522,30 @@ func enrol(home, bin string) error {
 	return nil
 }
 
+// homeReady reports what the first call of a home did not do: compile the policy and, when enrolled, start secruna
+// sync. The hook writes state/sync.spawn when it decides to spawn and state/sync.spawn_failed when the start
+// failed; without this check a hook that spawns nothing would be measured as that of an enrolled device.
+func homeReady(home string, enrolled bool) error {
+	state := filepath.Join(home, "state")
+	if _, err := os.Stat(filepath.Join(state, "compiled", "index.json")); err != nil {
+		return errors.New("no compiled policy")
+	}
+
+	if !enrolled {
+		return nil
+	}
+
+	if _, err := os.Stat(filepath.Join(state, "sync.spawn")); err != nil {
+		return errors.New("the hook of an enrolled home spawned no sync")
+	}
+
+	if _, err := os.Stat(filepath.Join(state, "sync.spawn_failed")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("the hook of an enrolled home could not start its sync")
+	}
+
+	return nil
+}
+
 // overheadCommand is the empty process whose spawn time is the harness overhead.
 func overheadCommand(ctx context.Context) *exec.Cmd {
 	if runtime.GOOS == "windows" {
@@ -587,7 +611,8 @@ func rssKiB(goos string, maxrss int64) int64 {
 	return maxrss
 }
 
-// loadCorpus reads <dir>/<client>/<event>/*.json in name order.
+// loadCorpus reads <dir>/<client>/<event>/*.json in name order. Other entries are left out; an
+// event directory without a payload is an error, because its latency would be missing silently.
 func loadCorpus(dir string) ([]group, error) {
 	clients, err := os.ReadDir(dir)
 	if err != nil {
@@ -616,17 +641,21 @@ func loadCorpus(dir string) ([]group, error) {
 
 			g := group{Client: c.Name(), Event: e.Name()}
 
-			names, err := filepath.Glob(filepath.Join(dir, c.Name(), e.Name(), "*.json"))
+			entries, err := os.ReadDir(filepath.Join(dir, c.Name(), e.Name()))
 			if err != nil {
-				return nil, errors.New("cannot list the corpus")
+				return nil, errors.New("cannot read an event directory of the corpus")
 			}
 
-			for _, name := range names {
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+
 				if files++; files > maxCorpusFiles {
 					return nil, fmt.Errorf("the corpus has more than %d files", maxCorpusFiles)
 				}
 
-				raw, err := readBounded(name, maxPayloadBytes)
+				raw, err := readBounded(filepath.Join(dir, c.Name(), e.Name(), entry.Name()), maxPayloadBytes)
 				if err != nil {
 					return nil, err
 				}
@@ -634,9 +663,11 @@ func loadCorpus(dir string) ([]group, error) {
 				g.Payloads = append(g.Payloads, corpusForOS(runtime.GOOS, raw))
 			}
 
-			if len(g.Payloads) > 0 {
-				groups = append(groups, g)
+			if len(g.Payloads) == 0 {
+				return nil, fmt.Errorf("the corpus has no payload for %s %s", g.Client, g.Event)
 			}
+
+			groups = append(groups, g)
 		}
 	}
 

@@ -74,7 +74,21 @@ func mcpArgsHome(t *testing.T) string {
 
 func mcpArgsCompiled(t testing.TB, ctx action.PathContext, roots []string) *policy.Compiled {
 	t.Helper()
-	host := selfprotect.Host{OS: ctx.OS, Home: ctx.Home, GuardHome: ctx.Home + "/.secruna"}
+	userText, err := os.ReadFile(mcpArgsPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := policy.Parse(userText, policy.Options{File: filepath.Base(mcpArgsPolicy), Layer: policy.LayerUser})
+	if err != nil {
+		t.Fatalf("%s: %v", mcpArgsPolicy, err)
+	}
+	host := selfprotect.Host{
+		OS: ctx.OS, Home: ctx.Home, GuardHome: ctx.Home + "/.secruna",
+		Resolve: func(p string) (string, bool) {
+			n, info := action.NormalisePath(p, ctx)
+			return n, !info.Unresolved
+		},
+	}
 	builtin, err := selfprotect.Builtin(host)
 	if err != nil {
 		t.Fatal(err)
@@ -83,18 +97,10 @@ func mcpArgsCompiled(t testing.TB, ctx action.PathContext, roots []string) *poli
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, err := os.ReadFile(mcpArgsPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	user, err := policy.Parse(text, policy.Options{File: filepath.Base(mcpArgsPolicy), Layer: policy.LayerUser})
-	if err != nil {
-		t.Fatalf("%s: %v", mcpArgsPolicy, err)
-	}
 	e := policy.Merge([]policy.Source{{Doc: builtin}, {Doc: user}}, policy.MergeOptions{RepoTrusted: true})
 	c, err := policy.Compile(e, policy.CompileOptions{
 		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1},
-		Digests:    map[string]string{user.File: policy.Digest(text)},
+		Digests:    map[string]string{user.File: policy.Digest(userText)},
 		CompiledAt: "2026-11-28T12:00:00Z",
 	})
 	if err != nil {
@@ -118,8 +124,8 @@ func TestMCPArgsConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Vectors) < 13 {
-		t.Fatalf("%d vectors, want at least 13", len(f.Vectors))
+	if len(f.Vectors) < 28 {
+		t.Fatalf("%d vectors, want at least 28", len(f.Vectors))
 	}
 
 	env := action.Env{

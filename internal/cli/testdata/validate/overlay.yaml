@@ -1,0 +1,22 @@
+# On top of base.yaml: a permitted relaxation, and tests that only the base rules satisfy.
+version: 1
+name: acme-overlay
+mode: enforce
+
+rules:
+  - id: publish-rehearsal
+    relaxes: publish-default
+    when: { kind: shell, program: npm, subcommand: "publish", args_match: ["--dry-run"] }
+    then: auto
+    reason: "A rehearsal changes nothing."
+
+tests:
+  - name: "a rehearsal runs"
+    action: { shell: "npm publish --dry-run" }
+    expect: auto
+  - name: "publishing still asks"
+    action: { shell: "npm publish" }
+    expect: ask
+  - name: "deploying is blocked by the base"
+    action: { shell: "kubectl apply -f app.yaml" }
+    expect: blocked

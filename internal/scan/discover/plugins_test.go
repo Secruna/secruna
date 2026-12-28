@@ -153,8 +153,8 @@ func TestPluginRowsMissingLayoutTolerated(t *testing.T) {
 }
 
 // The plugin content that no row reads (bin/, monitors/, .lsp.json, deeper
-// skill scripts, components at custom manifest paths or inline in the
-// manifest, a flat .mcp.json) is listed as not read, so the limits page names it.
+// skill scripts, components at custom manifest paths, inline MCP servers, a
+// flat .mcp.json, the user's known marketplaces) is listed as not read, so the limits page names it.
 func TestPluginRowsUnreadPartsListed(t *testing.T) {
 	t.Parallel()
 	var gaps []Row
@@ -166,7 +166,7 @@ func TestPluginRowsUnreadPartsListed(t *testing.T) {
 	if len(gaps) != 1 {
 		t.Fatalf("not-read plugin rows = %+v, want one", gaps)
 	}
-	for _, part := range []string{"bin/", "monitors/", ".lsp.json", "skill scripts below", "custom manifest paths", "inline", "flat .mcp.json", "not assessed"} {
+	for _, part := range []string{"bin/", "monitors/", ".lsp.json", "skill scripts below", "custom manifest paths", "inline MCP servers", "flat .mcp.json", "known_marketplaces.json", "not assessed"} {
 		if !strings.Contains(gaps[0].Path.Linux+" "+gaps[0].NotRead, part) {
 			t.Errorf("not-read plugin row %q (%s) does not name %q", gaps[0].Path.Linux, gaps[0].NotRead, part)
 		}

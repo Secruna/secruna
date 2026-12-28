@@ -51,6 +51,11 @@ func (c *Cache) inputs(ctx context.Context, repo Repository, ref *heldRef) (loca
 			continue
 		}
 		data, present, err := readBounded(ctx, file.path, policy.MaxFileSize)
+		if err != nil && file.layer == policy.LayerRepo && ctx.Err() == nil {
+			// Without a content hash the file cannot be trusted, so it is ignored like any untrusted one:
+			// a clone must not be able to stop the policy of the other layers.
+			continue
+		}
 		if err != nil {
 			return in, err
 		}

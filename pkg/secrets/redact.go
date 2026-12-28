@@ -38,11 +38,13 @@ func Fingerprint(value string) string {
 // 5 and §8.4). It is Default().Redact(text, FormDisplay); a caller that needs
 // the log form, a limit or a configured set uses the methods of Set. Spans of
 // both profiles are replaced, so a span that Detect reports is replaced
-// (S-R1). An assignment keeps its key, URL userinfo keeps the user name, and a
-// PEM block is replaced from its BEGIN line to its END line, because detection
-// spans only the value. When the table does not compile, the whole text is
+// (S-R1). An assignment KEY=value keeps its key (not_key_of_marker); before
+// a colon or a quote, a key name that looks like a random run is replaced too.
+// URL userinfo keeps the user name, and a PEM block is replaced from its BEGIN
+// line to its END line, because detection spans only the value. When the table does not compile, the whole text is
 // replaced (fail closed). The display form carries a prefix and a hash
-// prefix of the value; a writer of the local log must use
+// prefix of the value, from which a guess of the value can be confirmed; a
+// writer of the local log must use
 // Default().Redact(text, FormLog) instead (§8.4, NFR-3.8).
 func Redact(text string) string {
 	return Default().Redact(text, FormDisplay)
@@ -56,22 +58,25 @@ func (s *Set) Redact(text string, form Form) string {
 }
 
 // RedactLimit returns Redact(text, form) truncated to at most limit bytes, on
-// a UTF-8 boundary and never inside a replacement token (§8.4). A limit of
-// zero or less gives the empty string.
+// a UTF-8 boundary and never inside a replacement token (§8.4). Nothing in the
+// result marks the cut; a caller that shows the result as complete text adds its
+// own mark. A limit of zero or less gives the empty string.
 func (s *Set) RedactLimit(text string, form Form, limit int) string {
 	out, tokens := s.redact(text, "", form)
 	return truncate(out, tokens, limit)
 }
 
-// redactMatches returns the merged spans of both profiles in text: the spans
-// that Redact replaces.
+// redactMatches returns the merged spans of both profiles in text, settled:
+// the spans that Redact replaces.
 func (s *Set) redactMatches(text, keyName string) []Match {
 	t, err := s.table()
-	ms := collectAssignments(t, err, text, keyName, func(span) bool { return true })
-	if err != nil || t == nil {
-		return ms
-	}
-	return t.afterDigestWords(text, ms)
+	return settle(text, func(text string) []Match {
+		ms := collectAssignments(t, err, text, keyName, func(span) bool { return true })
+		if err != nil || t == nil {
+			return ms
+		}
+		return t.afterDigestWords(text, ms)
+	})
 }
 
 // digestPositionFilter names the post-filter that exempts a run after a digest word.
@@ -145,6 +150,62 @@ func (t *table) runAfter(text string, end int) (Match, bool) {
 	return Match{}, false
 }
 
+// settlePasses bounds the searches of settle. The built-in table needs two or
+// three; only a configured pattern can uncover one more match per pass.
+const settlePasses = 8
+
+// settle returns the spans that find reports in text and those it reports only
+// once these are replaced, so that a second redaction changes nothing: a token
+// ends a run that the replaced value continued, which can make the text before
+// it match. A span found in the redacted text is mapped back to text, where a
+// token stands for the whole span it replaced. When settlePasses searches do
+// not settle, the whole text is one span (fail closed). One case stays open:
+// a marker with an unknown pattern name before the @ of a URL reads as
+// user:password, so each redaction nests a token in it.
+func settle(text string, find func(text string) []Match) []Match {
+	ms := find(text)
+	for range settlePasses - 1 {
+		if len(ms) == 0 {
+			return ms
+		}
+		out, tokens := apply(text, ms, FormLog)
+		next := slices.Clone(ms)
+		for _, m := range find(out) {
+			next = append(next, Match{
+				Pattern: m.Pattern,
+				Start:   sourceOffset(m.Start, ms, tokens, false),
+				End:     sourceOffset(m.End, ms, tokens, true),
+			})
+		}
+		next = mergeSpans(text, next)
+		if slices.Equal(next, ms) {
+			return ms
+		}
+		ms = next
+	}
+	return []Match{{Pattern: ms[0].Pattern, Start: 0, End: len(text)}}
+}
+
+// sourceOffset maps offset i of a redacted text to the text it was made from;
+// tokens[k] replaced ms[k]. An offset inside a token gives the start of its
+// span, or the end when end is set.
+func sourceOffset(i int, ms []Match, tokens [][2]int, end bool) int {
+	shift := 0
+	for k, tk := range tokens {
+		if i <= tk[0] {
+			break
+		}
+		if i < tk[1] {
+			if end {
+				return ms[k].End
+			}
+			return ms[k].Start
+		}
+		shift = ms[k].End - tk[1]
+	}
+	return i + shift
+}
+
 // redact returns the redacted text and the byte ranges of its replacement
 // tokens. TestRedactionMarkerNegativeControl (internal/guard) replaces the
 // line that sets ms to switch the redactor off; change the two together.
@@ -155,29 +216,13 @@ func (s *Set) redact(text, keyName string, form Form) (string, [][2]int) {
 
 // apply replaces the spans ms of text in form and returns the result and the
 // byte ranges of its tokens. collect returns sorted spans that do not
-// overlap; apply does not rely on it: an inverted span is turned
-// round, each span is clamped into the text, and spans are sorted by start and
-// overlapping ones merged, the earlier keeping its pattern, so that every
-// byte of every span is replaced and nothing panics. An empty span still
-// becomes a token (fail closed: the invalid-table match of an empty text).
+// overlap; apply does not rely on it (mergeSpans), so that every byte of every
+// span is replaced and nothing panics. An empty span still becomes a token
+// (fail closed: the invalid-table match of an empty text).
 func apply(text string, ms []Match, form Form) (string, [][2]int) {
-	clamp := func(i int) int { return min(max(i, 0), len(text)) }
-	spans := make([]Match, 0, len(ms))
-	for _, m := range ms {
-		s, e := clamp(min(m.Start, m.End)), clamp(max(m.Start, m.End))
-		spans = append(spans, Match{Pattern: m.Pattern, Start: s, End: e})
-	}
-	if len(spans) == 0 {
+	merged := mergeSpans(text, ms)
+	if len(merged) == 0 {
 		return text, nil
-	}
-	slices.SortStableFunc(spans, func(a, b Match) int { return a.Start - b.Start })
-	merged := spans[:1]
-	for _, m := range spans[1:] {
-		if last := &merged[len(merged)-1]; m.Start < last.End {
-			last.End = max(last.End, m.End)
-			continue
-		}
-		merged = append(merged, m)
 	}
 	var b strings.Builder
 	tokens := make([][2]int, 0, len(merged))
@@ -191,6 +236,31 @@ func apply(text string, ms []Match, form Form) (string, [][2]int) {
 	}
 	b.WriteString(text[last:])
 	return b.String(), tokens
+}
+
+// mergeSpans returns ms sorted by start and without overlaps: an inverted span
+// is turned round, each span is clamped into text, and overlapping spans are
+// merged, the earlier keeping its pattern.
+func mergeSpans(text string, ms []Match) []Match {
+	clamp := func(i int) int { return min(max(i, 0), len(text)) }
+	spans := make([]Match, 0, len(ms))
+	for _, m := range ms {
+		s, e := clamp(min(m.Start, m.End)), clamp(max(m.Start, m.End))
+		spans = append(spans, Match{Pattern: m.Pattern, Start: s, End: e})
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(spans, func(a, b Match) int { return a.Start - b.Start })
+	merged := spans[:1]
+	for _, m := range spans[1:] {
+		if last := &merged[len(merged)-1]; m.Start < last.End {
+			last.End = max(last.End, m.End)
+			continue
+		}
+		merged = append(merged, m)
+	}
+	return merged
 }
 
 // displayFormExpr matches, at the start of a text, a token of the display

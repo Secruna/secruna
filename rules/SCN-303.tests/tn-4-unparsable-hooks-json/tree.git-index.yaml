@@ -1,0 +1,2 @@
+# hooks.json does not parse: it is not assessed, which is not the same as no finding; config.toml is clean
+tracked: [.codex/config.toml, .codex/hooks.json]

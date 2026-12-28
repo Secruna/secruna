@@ -37,6 +37,11 @@ the membership's `max_upload_detail`, and hold no secret of the current pattern 
 sent again, halve on `413`, and number at most 40 per run; the cursor moves only on `200`. The device-state
 report is sent when its digest changed or 15 minutes passed, with the session modes of the last 24 hours.
 
+Ranges that follow each other (dropped by the offline limits in several runs, or pruned by retention) are declared
+as one gap: Control accepts a jump of `seq` only when one gap covers it exactly. When a run ends after it appended a
+`guard.sync.gap` record and before it wrote `state/sync.json`, the next run takes the dropped range from that record
+and appends no second one.
+
 A `200` that does not acknowledge the whole batch is a failure (`sync.events_response`): the cursor stays and the
 next run sends the batch again under its key. So is a `413` to a batch of one record (`sync.http_413`). The answer
 to a state report must say whether the device is revoked (`sync.state_response` otherwise); `revoked: true` stops

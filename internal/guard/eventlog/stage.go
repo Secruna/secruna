@@ -89,7 +89,7 @@ func (s *staged) readHead() (head, bool) {
 	var h head
 	err = json.Unmarshal(buf[:n], &h)
 
-	return h, err == nil && h.File != ""
+	return h, err == nil && isDayFile(h.File)
 }
 
 // encode returns h as one JSON object of headSize bytes. The numbers have a fixed width, so that the

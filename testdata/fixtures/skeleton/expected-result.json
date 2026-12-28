@@ -5,7 +5,7 @@
   "coverage": {
     "ASI01": {
       "findings": 0,
-      "name": "ASI01",
+      "name": "Agent Goal Hijack",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],
@@ -13,7 +13,7 @@
     },
     "ASI02": {
       "findings": 1,
-      "name": "ASI02",
+      "name": "Tool Misuse",
       "rules": [
         "SCN-702"
       ],
@@ -24,7 +24,7 @@
     },
     "ASI03": {
       "findings": 2,
-      "name": "ASI03",
+      "name": "Identity & Privilege Abuse",
       "rules": [
         "SCN-501",
         "SCN-702"
@@ -36,7 +36,7 @@
     },
     "ASI04": {
       "findings": 0,
-      "name": "ASI04",
+      "name": "Agentic Supply Chain Vulnerabilities",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],
@@ -44,7 +44,7 @@
     },
     "ASI05": {
       "findings": 1,
-      "name": "ASI05",
+      "name": "Unexpected Code Execution",
       "rules": [
         "SCN-101"
       ],
@@ -53,7 +53,7 @@
     },
     "ASI06": {
       "findings": 1,
-      "name": "ASI06",
+      "name": "Memory & Context Poisoning",
       "rules": [
         "SCN-704"
       ],
@@ -62,7 +62,7 @@
     },
     "ASI07": {
       "findings": 0,
-      "name": "ASI07",
+      "name": "Insecure Inter-Agent Communication",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],
@@ -70,7 +70,7 @@
     },
     "ASI08": {
       "findings": 0,
-      "name": "ASI08",
+      "name": "Cascading Failures",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],
@@ -78,7 +78,7 @@
     },
     "ASI09": {
       "findings": 0,
-      "name": "ASI09",
+      "name": "Human-Agent Trust Exploitation",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],
@@ -86,7 +86,7 @@
     },
     "ASI10": {
       "findings": 0,
-      "name": "ASI10",
+      "name": "Rogue Agents",
       "note": "not assessed by Scan 0.1.0",
       "rules": [],
       "rules_not_assessed": [],

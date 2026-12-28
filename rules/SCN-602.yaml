@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-602
-version: 1
+version: 2
 title: Untrusted pull-request code checked out before the agent runs
 target: gha
 priority: must

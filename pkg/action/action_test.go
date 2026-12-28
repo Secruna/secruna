@@ -23,6 +23,17 @@ const examplesDir = "../../docs/examples/classification/actions"
 // place each example validates (TestExamples).
 const exampleCWD = "/home/alice/src/app"
 
+// TestPackageSitsAtItsDocumentedPath retains the import-path check after replacing
+// the placeholder with the fingerprint member type owned by this package.
+func TestPackageSitsAtItsDocumentedPath(t *testing.T) {
+	t.Parallel()
+
+	const want = "github.com/secruna/secruna/pkg/action"
+	if got := reflect.TypeFor[members]().PkgPath(); got != want {
+		t.Errorf("package path = %q, want %q", got, want)
+	}
+}
+
 // generic decodes a JSON document into the JSON data model, numbers kept as written, so that
 // two documents compare by value and not by bytes.
 func generic(t *testing.T, doc []byte) any {

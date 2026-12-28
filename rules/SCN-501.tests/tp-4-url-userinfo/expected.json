@@ -17,7 +17,8 @@
       "git_tracked": false,
       "secret": {
         "pattern": "basic_auth_url",
-        "length": 24
+        "length": 24,
+        "sha256_8": "51462f78"
       }
     }
   }

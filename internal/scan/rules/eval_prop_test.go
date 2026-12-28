@@ -269,3 +269,82 @@ func TestEvalNeverPanicsOnHostileRules(t *testing.T) {
 		}
 	}
 }
+
+func TestRefinementShapes(t *testing.T) {
+	t.Parallel()
+	g := gen{rand.New(rand.NewPCG(17, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	r := rule(t, `{"subject":{"kind":"k"}}`)
+	u := Unit{Unparsed: []UnparsedFile{{Path: "broken.json", Kinds: []string{"k"}}}}
+	if got := Evaluate(r, u).Outcome; got != OutcomeNotAssessed {
+		t.Fatalf("unparsed input = %d, want not assessed", got)
+	}
+	var counts [3]int
+	emptyList, nonemptyList := false, false
+	for range 256 {
+		refined, changed := g.refineUnit(u)
+		if changed {
+			counts[len(refined.Nodes)]++
+			want := OutcomeNoMatch
+			if len(refined.Nodes) > 0 {
+				want = OutcomeMatch
+			}
+			if got := Evaluate(r, refined).Outcome; got != want || len(refined.Unparsed) != 0 {
+				t.Fatalf("refined file: outcome %d, want %d; %d unparsed", got, want, len(refined.Unparsed))
+			}
+			for _, n := range refined.Nodes {
+				if n.File != "broken.json" || n.Kind != "k" {
+					t.Fatal("refinement changed file identity or kind")
+				}
+			}
+		}
+		// A whole Unknown may resolve to an empty list. A known list's
+		// Unknown slot must retain its position: deletion would shift the
+		// already known values, rather than refine missing information.
+		v := g.refine(unknown(reasonUnparsed))
+		if v.Kind() == model.KindList {
+			emptyList = emptyList || v.Len() == 0
+			nonemptyList = nonemptyList || v.Len() > 0
+		}
+		known := g.refine(val([]any{unknown(reasonUnparsed), "known"})).Items()
+		if len(known) != 2 || known[0].IsUnknown() {
+			t.Fatal("refinement removed a known slot or retained Unknown")
+		}
+		if s, _ := known[1].Str(); s != "known" {
+			t.Fatal("refinement shifted a known list item")
+		}
+	}
+	if min(counts[0], counts[1], counts[2]) == 0 || !emptyList || !nonemptyList {
+		t.Fatalf("missing refinement shapes: nodes %v, empty/nonempty lists %t/%t", counts, emptyList, nonemptyList)
+	}
+}
+
+func seedEvalRefinement(f *testing.F) {
+	for _, seed := range []uint64{0, 1, 12, 17, 2026} {
+		addEvaluationSeed(f, evaluationFuzzInput{Seed: seed})
+	}
+}
+
+func checkEvalRefinement(t *testing.T, seed uint64) {
+	t.Helper()
+	g := gen{rand.New(rand.NewPCG(seed, 2026))} //nolint:gosec // G404: deterministic test input, not a secret
+	r, u := rule(t, g.match()), g.unit(30)
+	res := evaluate(t, r, u, "generated rule")
+	for range 6 {
+		concrete, _ := g.refineUnit(u)
+		got := evaluate(t, r, concrete, "refined input")
+		if res.Outcome != OutcomeNotAssessed && got.Outcome != res.Outcome {
+			t.Fatalf("decided outcome %d became %d after refinement", res.Outcome, got.Outcome)
+		}
+	}
+	// Include a condition guaranteed to depend on unavailable input,
+	// even when the generated rule above happens to be decided.
+	condition := `{"path":"/a/0","exists":true}`
+	for range g.r.IntN(8) {
+		condition = fmt.Sprintf(`{%q:[%s]}`, g.pick("all_of", "any_of", "none_of"), condition)
+	}
+	u = Unit{Nodes: []model.Node{node("k", "a", unknown(reasonUnparsed))}}
+	res = evaluate(t, where(t, condition), u, "unknown ancestor")
+	if res.Outcome != OutcomeNotAssessed || !slices.Equal(res.NotAssessed, []NotAssessed{{Path: "settings.json", Reason: reasonUnparsed}}) {
+		t.Fatalf("unknown ancestor: outcome %d, records %v", res.Outcome, res.NotAssessed)
+	}
+}

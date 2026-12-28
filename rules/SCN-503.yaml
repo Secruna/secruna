@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-503
-version: 1
+version: 2
 title: Known-malicious or known-vulnerable MCP server
 target: mcp
 priority: must
