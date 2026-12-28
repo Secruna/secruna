@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 )
@@ -32,6 +34,8 @@ type guardPauseOptions struct {
 	For, Reason string
 	End         bool
 	SystemPath  string    // the system policy; absent is no layer
+	Dir         string    // the working directory, whose trusted repository policy counts; empty is none
+	Version     string    // this build, which a held bundle's min_guard_version is compared with
 	Rand        io.Reader // the source of the typed code; nil is crypto/rand
 }
 
@@ -50,7 +54,11 @@ func newGuardPause(ctx context.Context, stdin *os.File, stdout, stderr io.Writer
 				*code = ExitInternal
 				return nil
 			}
-			opts.SystemPath = systemPolicyPath()
+			if opts.Dir, err = os.Getwd(); err != nil && !opts.End {
+				*code = ExitInternal
+				return nil
+			}
+			opts.SystemPath, opts.Version = systemPolicyPath(), b.Version
 			store := state.PauseStore{Home: home, Now: time.Now, Log: pauseEvents(home, b.Version, time.Now)}
 			*code = guardPause(ctx, opts, caller, store, stdout, stderr)
 			return nil
@@ -99,7 +107,7 @@ func guardPause(ctx context.Context, opts guardPauseOptions, caller tty.Inputs, 
 	if strings.TrimSpace(opts.Reason) == "" || utf8.RuneCountInString(opts.Reason) > state.MaxPauseReason {
 		return say(stderr, ExitUsage, reasonText)
 	}
-	layers, err := policyLayers(opts.SystemPath, store.Home)
+	layers, err := deviceLayers(ctx, store.Home, opts.Version, opts.SystemPath, opts.Dir)
 	var set state.PauseSettings
 	if err == nil {
 		set, err = state.PauseSettingsOf(layers)
@@ -160,6 +168,52 @@ func policyLayers(systemPath, home string) ([]policy.Input, error) {
 		if ok {
 			layers = append(layers, policy.Input{Data: data, File: l.file, Layer: l.layer})
 		}
+	}
+	return layers, nil
+}
+
+// deviceLayers reads every layer in force in dir except the built-in one and the exceptions file:
+// the organisation and team documents of the held Control bundle, the layers of policyLayers and
+// the policy of the repository of dir when it is trusted at its present content. A held bundle
+// that does not verify, or a layer or trust store that cannot be read, is an error.
+func deviceLayers(ctx context.Context, home, version, systemPath, dir string) ([]policy.Input, error) {
+	held, err := explainHeld(ctx, explainDevice{Home: home, Version: version})
+	if err != nil {
+		return nil, err
+	}
+	var layers []policy.Input
+	if held != nil {
+		for _, in := range held.Docs {
+			in.File = "org" // the name the person knows, not the document id
+			if in.Layer == policy.LayerTeam {
+				in.File = "team:" + in.Team
+			}
+			layers = append(layers, in)
+		}
+	}
+	local, err := policyLayers(systemPath, home)
+	if err != nil {
+		return nil, err
+	}
+	layers = append(layers, local...)
+	if dir == "" {
+		return layers, nil
+	}
+	root := filepath.FromSlash(cmp.Or(action.RepoIdentity(dir).Root, filepath.ToSlash(dir)))
+	path := state.PolicyPath(root)
+	if filepath.Clean(path) == filepath.Join(home, "policy.yaml") {
+		return layers, nil // the user policy, read above
+	}
+	data, ok, err := readPolicyFile(path)
+	if err != nil || !ok {
+		return layers, err
+	}
+	e, found, err := state.TrustStore{Home: home}.Lookup(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if found && e.PolicySHA256 == policy.Digest(data) {
+		layers = append(layers, policy.Input{Data: data, File: "repo", Layer: policy.LayerRepo})
 	}
 	return layers, nil
 }

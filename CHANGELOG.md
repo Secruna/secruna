@@ -96,6 +96,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard except list` marks an exception whose `granted_at` is in the future as not yet valid; before, it was called expired.
 - npm package `@secruna/cli`: SIGINT, SIGTERM and SIGHUP sent to the launcher process alone now reach the `secruna` binary on macOS and Linux; before, the launcher ended and left the binary running.
 - The Markdown report of `secruna scan` says that the rationale of a custom rule is in its rule file, instead of pointing to `secruna rules show`, which knows the built-in rules only.
 - The template `baseline` can be the user policy and a trusted repository policy (`secruna guard init --scope project`) or an organisation policy at the same time. Version 4 defined a scope of its own, so two layers with it were refused with `POL-E024` and the hook failed closed. Version 5 defines none; a new rule, `no-destructive-temp-directory`, keeps the deletion of a temporary directory itself blocked. A policy file written from version 4 is not changed: where both layers have it, write one of them again with `secruna guard init --force`.
@@ -182,6 +183,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna guard pause` and `secruna guard except` read every policy layer in force: also the organisation and team policy an enrolled device holds and the trusted policy of the working directory's repository. Before, `allow_pause: false` in one of these did not refuse a pause, and an exception to one of their rules could not be added. When a held policy does not verify, pausing and adding an exception are refused.
 - The typed code that confirms `secruna login`, `secruna logout`, `secruna guard apply`, `guard approve`, `guard pause` and `guard except add|remove` must be typed after it is shown: input typed before is discarded; before, it was taken as the answer and the command refused. A terminal whose waiting input cannot be discarded is refused.
 - `secruna sync` refuses a membership document that was issued before the one the device holds while the held one is valid. Before, an earlier document with a valid signature and period restored the teams, settings and keys of its time. A held document whose issue time is more than 5 minutes in the future refuses nothing, so it cannot keep out a later change of the signing keys.
 - A temporary file that a crash left beside the device record no longer blocks later changes of the record, such as a new key set.
