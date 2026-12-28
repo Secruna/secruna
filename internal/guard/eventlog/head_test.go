@@ -4,6 +4,7 @@
 package eventlog
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -204,4 +205,97 @@ func TestAppendLockBudget(t *testing.T) {
 	}
 
 	verifyIntact(t, home, 1)
+}
+
+// TestAppendIgnoresForeignHeadFile: a head whose file is not the name of a daily file, or that is
+// larger than a state file may be, is not trusted: the append recovers the head from the log
+// (§8.1) and neither writes to nor syncs a file outside events/.
+func TestAppendIgnoresForeignHeadFile(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		file string
+		pad  int
+	}{
+		"sorts after the day":    {file: "zz/../../outside"},
+		"sorts before the day":   {file: "../outside"},
+		"date then a path":       {file: "2026-11-24.jsonl/../../outside"},
+		"longer than a head":     {file: "zz/../../outside", pad: 3 * headSize},
+		"not a daily file":       {file: "zz.jsonl"},
+		"larger than state file": {file: "2026-11-24.jsonl", pad: maxState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(24)}
+			l := openLog(t, home, clk, nil)
+
+			mustAppend(t, l, clk, day(24), "test.a")
+
+			foreign := []byte("not the log\n")
+			paths := []string{filepath.Join(home, "outside"), filepath.Join(home, eventsDir, "zz.jsonl")}
+
+			for _, path := range append(paths, filepath.Join(home, eventsDir, "zz")) {
+				var err error
+				if filepath.Base(path) == "zz" { // so that zz/.. resolves
+					err = os.Mkdir(path, 0o700)
+				} else {
+					err = os.WriteFile(path, foreign, 0o600)
+				}
+
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h := readHead(t, home)
+			h.File, h.Seq = tc.file, 7
+
+			if tc.file != "2026-11-24.jsonl" {
+				h.OffsetEnd = int64(len(foreign))
+			} else {
+				h.Seq = 1
+			}
+
+			b, err := json.Marshal(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b = append(b, strings.Repeat(" ", tc.pad)...)
+			if err := os.WriteFile(filepath.Join(home, stateDir, headFile), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var synced []string
+
+			l.sync = func(f *os.File) error {
+				synced = append(synced, filepath.Base(f.Name()))
+
+				return nil
+			}
+
+			mustAppend(t, l, clk, day(24), "test.b")
+			mustAppend(t, l, clk, day(25), "test.c") // a day change syncs the previous file
+
+			for _, path := range paths {
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, foreign) {
+					t.Errorf("%s = %q (%v), want it unchanged", filepath.Base(path), got, err)
+				}
+			}
+
+			for _, name := range synced {
+				if name != "2026-11-24.jsonl" {
+					t.Errorf("Append synced %s", name)
+				}
+			}
+
+			if h := readHead(t, home); h.File != "2026-11-25.jsonl" || h.Seq != 3 {
+				t.Errorf("head = %+v, want seq 3 in 2026-11-25.jsonl", h)
+			}
+
+			verifyIntact(t, home, 3)
+		})
+	}
 }

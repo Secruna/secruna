@@ -14,14 +14,16 @@ import (
 
 // Prune deletes under the lock the daily files older than log.retention_days except the newest,
 // after verifying them and writing state/chain-anchor.json from the last record deleted (§8.7; the
-// upload-pending rule is not implemented). A file that does not verify is kept and is an error. It returns the deleted names in date order; errors wrap ErrNotWritable.
+// upload-pending rule is not implemented). A file that does not verify is kept and is an error. A file
+// that the anchor already covers, left by an interrupted run, is only deleted. It returns the deleted
+// names in date order; errors wrap ErrNotWritable.
 func (l *Log) Prune(ctx context.Context) ([]string, error) {
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
 		return nil, notWritable("lock", err)
 	}
 
-	deleted, err := l.pruneLocked()
+	deleted, err := l.pruneLocked(ctx)
 	l.pruneTmp()
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
@@ -31,7 +33,7 @@ func (l *Log) Prune(ctx context.Context) ([]string, error) {
 	return deleted, err
 }
 
-func (l *Log) pruneLocked() ([]string, error) {
+func (l *Log) pruneLocked(ctx context.Context) ([]string, error) {
 	files, err := dayFiles(l.cfg.Home)
 	if err != nil {
 		return nil, notWritable("prune", err)
@@ -53,7 +55,7 @@ func (l *Log) pruneLocked() ([]string, error) {
 
 	// The files to delete must verify from the current anchor, so that deleting them never hides a
 	// modified record; the anchor is the last record of the newest one (an empty file adds none).
-	from, err := readAnchor(l.cfg.Home)
+	from, through, err := readAnchor(l.cfg.Home)
 	if err != nil {
 		return nil, notWritable("prune", err)
 	}
@@ -65,7 +67,11 @@ func (l *Log) pruneLocked() ([]string, error) {
 
 	next := from.Seq + 1
 	for _, f := range old {
-		fail, err := verifyFile(l.path(eventsDir, f), v, &next, func(chain.Verified) {})
+		if f <= through {
+			continue
+		}
+
+		fail, err := verifyFile(ctx, l.path(eventsDir, f), v, &next, func(chain.Verified) {})
 		if err == nil && fail != nil {
 			err = fail.Failure
 		}

@@ -138,7 +138,7 @@ func (l *Lines) Read(r Stored) ([]byte, error) {
 // ChainID returns the chain_id of state/chain-head.json of home: the chain the upload names. A head written by
 // secruna 0.1.0 to 0.1.2 may name it by 32 hex digits; the upload names that chain by its UUIDv7 form.
 func ChainID(home string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(home, stateDir, headFile)) //nolint:gosec // G304: the head of the log.
+	b, err := readState(home, headFile)
 
 	var h head
 	if err == nil {

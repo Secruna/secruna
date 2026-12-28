@@ -87,6 +87,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna report --format md` and `--format html` refuse `--title`, `--client-name`, `--assessor` and `--policy` (exit 2); before, they ignored them.
 - `secruna guard apply --client cursor` compares the Cursor IDE with its own version. Before, when the Cursor CLI was also in `PATH`, the CLI's version was used, so an IDE below 3.0.0 was not refused. An IDE whose version cannot be read is refused too. When only the CLI is found, the installation is recorded for the CLI, which has no fixed minimum version.
 - SCN-505 (rule version 2): the message no longer lists the matched patterns; the evidence field `pattern` still does.
+- `secruna guard log --verify` no longer reports a break, and the retention no longer stops deleting old files, after a clean-up of the event log that was interrupted before it had deleted every file.
 
 ### Security
 
@@ -104,6 +105,7 @@ the currently pinned v1.0.1 does not include it.
 - An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
 - `secruna guard`: the body of `cmd /c` and `cmd /k` is read correctly also after a switch that is not ASCII or not valid UTF-8; before, such a switch could crash the classifier or make it read another text.
 - On Windows, enrolment restricts the Secruna state directory (`%USERPROFILE%\.secruna`) to the current user before it writes the device record, and refuses to enrol when it cannot.
+- The local event log no longer follows a file name from `state/chain-head.json` that is not the name of a daily log file. Before, a changed head file could make the hook append records to a file outside `events/`; now the hook takes the position from the log itself. State files of the log larger than 64 KiB are not read.
 
 ## [0.1.8] - 2026-12-26
 

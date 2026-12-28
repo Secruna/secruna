@@ -130,7 +130,7 @@ func TestVerifySyncStateUnreadable(t *testing.T) {
 		"not json":     "{",
 		"negative seq": `{"acknowledged_through_seq":-1}`,
 		"wrong type":   `{"acknowledged_through_seq":"2"}`,
-		"too long":     `{"x":"` + strings.Repeat("x", maxSyncState) + `"}`,
+		"too long":     `{"x":"` + strings.Repeat("x", maxState) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
