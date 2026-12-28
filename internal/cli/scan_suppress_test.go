@@ -81,6 +81,44 @@ func TestScanSuppressionExpiryAndReason(t *testing.T) {
 	}
 }
 
+// TestScanSuppressionInvalidGlob: a fault that the configuration schema does
+// not find, a malformed path glob, is refused when the suppressions are
+// loaded: the scan exits 2 with suppression_invalid and the line of the entry
+// (scan-engine §7.1 item 3), from the repository file and from --config, and
+// writes no result.
+func TestScanSuppressionInvalidGlob(t *testing.T) {
+	t.Parallel()
+
+	const config = "schema: secruna.scan-config/v1\nsuppress:\n  - rule: SCN-701\n    path: \"[a\"\n    reason: The hook is reviewed by the team\n"
+
+	for _, name := range []string{"repository file", "config file"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := hookRepo(t)
+			sarif := filepath.Join(t.TempDir(), "scan.sarif")
+			args := []string{repo, "--rule", "SCN-701", "--output", "sarif=" + sarif}
+			if name == "config file" {
+				file := filepath.Join(t.TempDir(), "scan.yaml")
+				writeFile(t, file, config)
+				args = append(args, "--config", file)
+			} else {
+				writeFile(t, filepath.Join(repo, ".secruna", "scan.yaml"), config)
+			}
+
+			_, code, stderr := scanIn(t, args...)
+			if code != cli.ExitUsage {
+				t.Fatalf("exit %d, want %d: %s", code, cli.ExitUsage, stderr)
+			}
+			if want := "suppression_invalid: line 3: path is not a path glob"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr %q does not contain %q", stderr, want)
+			}
+			if _, err := os.Stat(sarif); !os.IsNotExist(err) {
+				t.Errorf("a result was written: %v", err)
+			}
+		})
+	}
+}
+
 // TestScanSuppressionsUserUnit checks which suppressions reach the findings
 // of the user unit (scan-engine §7.1): those of --config apply to every unit;
 // those of a repository file, or of its base copy, apply to that repository
