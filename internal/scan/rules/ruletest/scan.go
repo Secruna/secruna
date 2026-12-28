@@ -585,7 +585,7 @@ var builtinRunner = sync.OnceValues(func() (*rules.Runner, error) { //nolint:goc
 // unit. Every unit but user sees the MCP servers and unparsed files of the
 // unit user. It returns the findings and every not_assessed record of the
 // plans' rules as "<rule>: <reason>" (rule not run in a unit) or "<rule>
-// <path>: <reason>". The evidence of a finding is rules.Plan.Fields of its
+// <path>: <reason>". The evidence of a finding is engine.GroupEvidence of its
 // group; engine.Build makes the rest from the group's first hit, with only
 // the evidence fields that buildable keeps, because it does not compute every
 // source yet.
@@ -655,7 +655,7 @@ func evaluate(ctx context.Context, plans []*rules.Plan, units []caseUnit) ([]eng
 				if h.Detector != nil {
 					evidence, confidence = h.Detector.Evidence, h.Detector.Confidence
 				}
-				f.Evidence = p.Fields(groups[i], evidence)
+				f.Evidence = engine.GroupEvidence(p, groups[i], evidence)
 				s, err := engine.Score(engine.Input{
 					Finding: f, Rule: p.Rule, DetectorConfidence: confidence, Group: engine.GroupOf(h.Node),
 					When: func(c *rules.Condition) rules.Tri { return h.When(c, cu.unit, cu.env) },

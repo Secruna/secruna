@@ -66,6 +66,7 @@ jobs:
           - { target: FuzzGitConfig, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
           - { target: FuzzGitIndex, package: ./internal/scan/discover/gitindex, runner: ubuntu-24.04 }
           - { target: FuzzLoadState, package: ./internal/scan/github, runner: ubuntu-24.04 }
+          - { target: FuzzRemoteResponse, package: ./internal/scan/introspect, runner: ubuntu-24.04 }
           - { target: FuzzClaudeJSON, package: ./internal/scan/parse, runner: ubuntu-24.04 }
           - { target: FuzzCodeowners, package: ./internal/scan/parse, runner: ubuntu-24.04 }
           - { target: FuzzCommandFollow, package: ./internal/scan/parse, runner: ubuntu-24.04 }

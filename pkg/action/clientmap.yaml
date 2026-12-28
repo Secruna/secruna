@@ -33,6 +33,8 @@
 # line whose path the patch member did not give, and takes the subagent type from
 # tool_input.agent_type. MCP server names are matched against the
 # configured names longest-first (§3.3, §3.4).
+# Codex write_stdin sends text to a running process. The Codex reference does not say whether it
+# reaches PreToolUse. If it does, its text is searched for secrets and not classified as a command.
 version: 1
 unknown: {kind: other}
 rows:

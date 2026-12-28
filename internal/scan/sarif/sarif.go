@@ -126,6 +126,7 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	}
 
 	byUnit := map[string][]item{}
+	counts := map[string]map[string]int{} // run, ASI category: reported findings, also those the run leaves out
 
 	var user []item // user-scope findings of no listed user unit
 
@@ -136,6 +137,15 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 		}
 
 		listedUser := listed && isUserUnit(f.Unit)
+
+		if sup == nil {
+			run := f.Unit
+			if f.Scope == "user" && !listedUser {
+				run = userUnit
+			}
+
+			countFinding(counts, run, f.ASI)
+		}
 
 		switch {
 		case (f.Scope == "user" || listedUser) && !opts.IncludeUser: // also local/managed configuration in the user unit (§6.1)
@@ -161,6 +171,7 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	}
 
 	head := header(res)
+	unitGaps := newGaps(res.NotAssessed, units, head.categories)
 	category := cmp.Or(opts.Category, defaultCategory)
 	runs := make([]unitRun, 0, len(units)+1)
 
@@ -169,7 +180,10 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	build := func(unit string, items []item, isUser bool) error {
 		items, dropped := truncate(items)
 
-		run, err := buildRun(res, head, unit, category, items, opts.Rules, isUser)
+		h := head
+		h.coverage = unitCoverage(h, unitGaps, unit, units, counts[unit])
+
+		run, err := buildRun(res, h, unit, category, items, opts.Rules, isUser)
 		if err != nil {
 			return err
 		}
@@ -212,14 +226,24 @@ func buildRuns(res *schema.Result, opts Options) ([]unitRun, []schema.Diagnostic
 	return runs, diags, nil
 }
 
-// head holds what every run repeats.
+// head holds what every run repeats, and the coverage of one run.
 type head struct {
 	version, rulesVersion string
 	feedVersion           *int
 	complete              bool
+	mergedRules           bool // the result merges results of different rule versions
 	exitCode              int
-	coverage              map[string]CoverageStatus
-	unreadable            []string // members that are absent or unreadable
+	categories            map[string]asiCoverage    // coverage of the whole result
+	coverage              map[string]CoverageStatus // coverage of the run (unitCoverage)
+	unreadable            []string                  // members that are absent or unreadable
+}
+
+// asiCoverage is the coverage entry of one ASI category in the result.
+type asiCoverage struct {
+	Status           string   `json:"status"`
+	Findings         int      `json:"findings"`
+	Rules            []string `json:"rules"`
+	RulesNotAssessed []string `json:"rules_not_assessed"`
 }
 
 func header(res *schema.Result) head {
@@ -232,8 +256,9 @@ func header(res *schema.Result) head {
 	}
 
 	var run struct {
-		Complete bool `json:"complete"`
-		ExitCode int  `json:"exit_code"`
+		Complete bool     `json:"complete"`
+		ExitCode int      `json:"exit_code"`
+		Flags    []string `json:"flags"`
 	}
 
 	var h head
@@ -259,16 +284,150 @@ func header(res *schema.Result) head {
 
 	if read("run", res.Run, &run) {
 		h.complete, h.exitCode = run.Complete, run.ExitCode
+		h.mergedRules = slices.ContainsFunc(run.Flags, func(f string) bool { return strings.HasPrefix(f, "merged_rules_versions=") })
 	}
 
-	coverage := map[string]CoverageStatus{}
-	if !read("coverage", res.Coverage, &coverage) {
-		coverage = map[string]CoverageStatus{}
+	if !read("coverage", res.Coverage, &h.categories) {
+		h.categories = nil
 	}
-
-	h.coverage = coverage
 
 	return h
+}
+
+// countFinding adds one finding of run to each category of asi.
+func countFinding(counts map[string]map[string]int, run string, asi []string) {
+	if counts[run] == nil {
+		counts[run] = map[string]int{}
+	}
+
+	for i, id := range asi {
+		if !slices.Contains(asi[:i], id) {
+			counts[run][id]++
+		}
+	}
+}
+
+// Statuses of a coverage entry (scan-engine §5.6).
+const (
+	assessed          = "assessed"
+	partiallyAssessed = "partially_assessed"
+	notAssessedStatus = "not_assessed"
+)
+
+// unitCoverage is the coverage of the run of unit; findings are its reported
+// findings per category. The coverage of a result speaks for all its units, so
+// it is that of the run only when the result has this one unit; otherwise the
+// status is recomputed from the gaps of the unit by the rules of scan-engine
+// §5.6. What the result does not show is never "assessed": a user scope it
+// does not list as scanned, and a unit of a merge of different rule versions,
+// which may come from the result that lacks a rule.
+func unitCoverage(h head, g gaps, unit string, units []string, findings map[string]int) map[string]CoverageStatus {
+	out := make(map[string]CoverageStatus, len(h.categories))
+
+	for asi, c := range h.categories {
+		switch {
+		case !slices.Contains(units, unit):
+			if c.Findings = findings[asi]; c.Findings == 0 {
+				c.Status = notAssessedStatus
+			} else if c.Status == assessed {
+				c.Status = partiallyAssessed
+			}
+		case len(units) > 1:
+			c.Status, c.Findings = g.status(unit, asi, c, h.complete && !h.mergedRules), findings[asi]
+		}
+
+		out[asi] = CoverageStatus{Status: c.Status, Findings: c.Findings}
+	}
+
+	return out
+}
+
+// gapKey names what was not assessed: a rule, or without one every rule of a
+// category, or without either every rule.
+type gapKey struct{ rule, asi string }
+
+// gaps holds the not_assessed entries by unit, "" for the whole run. The value
+// is false when the entry names one file only, which leaves the rest of the
+// unit assessed.
+type gaps map[string]map[gapKey]bool
+
+func (g gaps) add(unit string, key gapKey, whole bool) {
+	if g[unit] == nil {
+		g[unit] = map[gapKey]bool{}
+	}
+
+	g[unit][key] = g[unit][key] || whole
+}
+
+// find reports whether rule has a gap in category asi of unit, and whether the
+// gap is the whole unit.
+func (g gaps) find(unit, rule, asi string) (gap, whole bool) {
+	for _, u := range []string{"", unit} {
+		for _, key := range []gapKey{{rule: rule}, {asi: asi}, {}} {
+			w, ok := g[u][key]
+			gap, whole = gap || ok, whole || w
+		}
+	}
+
+	return gap, whole
+}
+
+// newGaps reads the gaps of a result. A rule that the coverage calls not
+// assessed without an entry for a listed unit is a gap of every unit: which
+// one it belongs to is unknown.
+func newGaps(list []schema.NotAssessed, units []string, categories map[string]asiCoverage) gaps {
+	g := gaps{}
+
+	for _, n := range list {
+		if n.RuleID != "" {
+			g.add(n.Unit, gapKey{rule: n.RuleID}, true)
+		} else {
+			g.add(n.Unit, gapKey{asi: n.ASI}, n.Path == "")
+		}
+	}
+
+	for asi, c := range categories {
+		for _, rule := range c.RulesNotAssessed {
+			if !slices.ContainsFunc(units, func(u string) bool { gap, _ := g.find(u, rule, asi); return gap }) {
+				g.add("", gapKey{rule: rule}, false)
+			}
+		}
+	}
+
+	return g
+}
+
+// status is the status of category asi in unit. It keeps a status that is not
+// assessed for the whole result, is unknown, or names no rules to go by.
+func (g gaps) status(unit, asi string, c asiCoverage, complete bool) string {
+	if c.Status != assessed && c.Status != partiallyAssessed || len(c.Rules) == 0 {
+		return c.Status
+	}
+
+	partly, wholly := 0, 0
+
+	for _, rule := range c.Rules {
+		gap, whole := g.find(unit, rule, asi)
+
+		switch {
+		case whole:
+			wholly++
+		case gap:
+			partly++
+		}
+	}
+
+	// A rule outside the catalogue mapping is a gap of the category itself.
+	unmapped := slices.ContainsFunc(c.RulesNotAssessed, func(rule string) bool { return !slices.Contains(c.Rules, rule) })
+
+	switch {
+	case wholly == len(c.Rules):
+		return notAssessedStatus
+	case wholly+partly > 0 || unmapped || !complete:
+		return partiallyAssessed
+	default:
+		return assessed
+	}
 }
 
 func unitIDs(raw json.RawMessage) ([]string, error) {
@@ -523,12 +682,12 @@ func related(f schema.Finding, items []item, user bool) []Location {
 	}
 
 	for _, rl := range f.RelatedLocations {
-		label := rl.Label
-		if label == "" {
-			label = "Related location"
+		msg := "Related location"
+		if rl.Label != "" {
+			msg += ": " + rl.Label // a label alone ("unprotected") does not name the relation
 		}
 
-		push(rl.Path, rl.StartLine, label)
+		push(rl.Path, rl.StartLine, msg)
 	}
 
 	for _, rel := range f.Related {

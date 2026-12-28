@@ -190,8 +190,9 @@ func normaliseVersions(doc map[string]any) {
 //     summaries (a top-level secret_summary member or an object with prefix4
 //     or sha256_8);
 //   - the first k relatedLocations must be the finding's k related_locations,
-//     in order, with ids 1…k, the label as message (default
-//     "Related location") and the unit-relative path and start line; the
+//     in order, with ids 1…k, the message "Related location: <label>"
+//     ("Related location" without a label), the unit-relative path and the
+//     start line; the
 //     entries after them (from related[]) are renumbered from 1.
 func checkSpecExtras(t *testing.T, got map[string]any, res *schema.Result) {
 	t.Helper()
@@ -224,10 +225,14 @@ func checkSpecExtras(t *testing.T, got map[string]any, res *schema.Result) {
 			}
 
 			for i, rl := range f.RelatedLocations {
-				label := cmpOr(rl.Label, "Related location")
+				text := "Related location"
+				if rl.Label != "" {
+					text += ": " + rl.Label
+				}
+
 				want := map[string]any{
 					"id":      float64(i + 1),
-					"message": map[string]any{"text": label},
+					"message": map[string]any{"text": text},
 					"physicalLocation": map[string]any{
 						"artifactLocation": map[string]any{"uri": rl.Path, "uriBaseId": "%SRCROOT%"},
 						"region":           map[string]any{"startLine": float64(rl.StartLine)},
@@ -253,14 +258,6 @@ func checkSpecExtras(t *testing.T, got map[string]any, res *schema.Result) {
 			rm["relatedLocations"] = rel
 		}
 	}
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-
-	return b
 }
 
 // wantEvidence is the evidence of the example without its secret summaries,
@@ -973,9 +970,9 @@ func TestRelatedLocations(t *testing.T) {
 	var wantCapped []Location
 
 	for i := range 12 {
-		label := fmt.Sprintf("label %d", i+1)
+		label, text := fmt.Sprintf("label %d", i+1), fmt.Sprintf("Related location: label %d", i+1)
 		if i == 0 {
-			label = ""
+			label, text = "", "Related location"
 		}
 
 		path := fmt.Sprintf("dir/f%02d.json", i+1)
@@ -983,7 +980,7 @@ func TestRelatedLocations(t *testing.T) {
 			schema.RelatedLocation{Location: schema.Location{Path: path, StartLine: i + 1}, Label: label})
 
 		if i < 10 {
-			wantCapped = append(wantCapped, loc(i+1, cmpOr(label, "Related location"), path, i+1))
+			wantCapped = append(wantCapped, loc(i+1, text, path, i+1))
 		}
 	}
 
@@ -1005,7 +1002,7 @@ func TestRelatedLocations(t *testing.T) {
 	}{
 		{"capped at 10", capped, wantCapped},
 		{"relations", mixed, []Location{
-			loc(1, "unprotected", "dir/x.json", 4),
+			loc(1, "Related location: unprotected", "dir/x.json", 4),
 			loc(2, "Combined with SCN-602", ".github/workflows/ci.yml", 21),
 			loc(3, "Source of SCN-501", ".mcp.json", 7),
 			loc(4, "Related to SCN-602", ".github/workflows/ci.yml", 21),

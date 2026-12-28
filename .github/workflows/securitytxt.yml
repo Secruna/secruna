@@ -6,8 +6,9 @@
 # On pull requests the same check runs in the unit gate (TestValidFilesPass, clock 60 days before the
 # file's Expires); this workflow has no pull_request trigger, so none of its jobs is a required check
 # whose condition could skip it (governance check).
-# Job `published` fetches https://secruna.com/.well-known/security.txt and runs the same check on it
-# and on its Content-Type, which must be text/plain in UTF-8.
+# Job `published` fetches https://secruna.com/.well-known/security.txt and runs the same check on it,
+# on its Content-Type, which must be text/plain in UTF-8, and on Canonical, which must name that URL.
+# The URL is written here and not in a variable: a test compares it with Canonical of the committed file.
 # Until the repository variable SECURITYTXT_PUBLISHED is "true" (set by the owner when the website
 # publishes the file, phase checklist) it reports "domain not live" and exits 0. Jobs `published` and
 # `issue` run only on the schedule and on manual runs. Job `issue` opens one issue when such a run
@@ -89,7 +90,7 @@ jobs:
             echo "securitytxt: $URL is missing or unreachable"
             exit 1
           fi
-          go run ./tools/repo-checks/securitytxt/cmd/securitytxt -content-type "$TYPE" "$FILE"
+          go run ./tools/repo-checks/securitytxt/cmd/securitytxt -content-type "$TYPE" -url "$URL" "$FILE"
 
   issue:
     name: securitytxt-issue

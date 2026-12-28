@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Codes of the warnings and infos of A.9 that Lint reports; POL-W020 comes from Merge and
@@ -352,7 +353,7 @@ func (l *linter) titles(i int, rules []lintRule) {
 	first := map[string]string{}
 
 	for _, r := range rules {
-		key := strings.ToLower(strings.TrimSpace(r.rule.Title))
+		key := foldTitle(r.rule.Title)
 		if key == "" {
 			continue
 		}
@@ -365,6 +366,21 @@ func (l *linter) titles(i int, rules []lintRule) {
 
 		first[key] = r.rule.ID
 	}
+}
+
+// foldTitle is the form in which two titles are compared: trimmed, and every letter replaced
+// by the first of its case forms, so that σ and ς, or s and ſ, are one letter as in
+// strings.EqualFold. The lower-case step also joins İ and i. A letter is never compared with
+// a sequence of letters: ß and ss differ.
+func foldTitle(title string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			least = min(least, next)
+		}
+
+		return least
+	}, strings.ToLower(strings.TrimSpace(title)))
 }
 
 // rules lists the rules and unattended rules of layer i for the structural checks.

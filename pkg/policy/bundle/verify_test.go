@@ -123,6 +123,57 @@ func TestVerifyRejects(t *testing.T) {
 	}
 }
 
+// TestVerifyNamesNeedRelease: a bundle whose documents carry rule names states min_guard_version 0.1.7, the first
+// release that knows the keys. Every earlier release refuses it whole (check 7), so the device keeps its held
+// bundle; the same documents without names, at the old minimum, are accepted by all of them.
+func TestVerifyNamesNeedRelease(t *testing.T) {
+	t.Parallel()
+	const id = "  - id: push-protected-branch\n"
+	const names = "    title: \"Push to a protected branch\"\n    description: \"The team confirms a push to a protected branch.\"\n"
+	named := exampleBundle(t)
+	named.MinGuardVersion = "0.1.7"
+	changed := 0
+	for i, d := range named.Documents {
+		content := strings.Replace(d.Content, id, id+names, 1)
+		if content != d.Content {
+			changed++
+		}
+		named.Documents[i].Content, named.Documents[i].SHA256 = content, policy.Digest([]byte(content))
+	}
+	if changed != 1 {
+		t.Fatalf("%d documents carry a rule name, want the organisation document of the first stage only", changed)
+	}
+	withNames, plain := signedBundle(t, named), signedBundle(t, exampleBundle(t))
+	held := exampleBundle(t)
+	held.BundleVersion--
+
+	for _, tc := range []struct {
+		release string
+		want    Rejection // of the bundle with rule names
+	}{
+		{"0.1.0", UnsupportedVersion},
+		{"0.1.1", UnsupportedVersion},
+		{"0.1.2", UnsupportedVersion},
+		{"0.1.3", UnsupportedVersion},
+		{"0.1.4", UnsupportedVersion},
+		{"0.1.5", UnsupportedVersion},
+		{"0.1.6", UnsupportedVersion},
+		{"0.1.7", ""},
+		{"0.1.8", ""},
+		{"0.2.0", ""},
+	} {
+		device := paymentsDevice()
+		device.GuardVersion = tc.release
+		res, rej := Verify(withNames, BundlePayloadType, pinnedKeySet(t), held, device, mustTime(t, vectorNow))
+		if rej != tc.want || (res.Bundle == nil) != (tc.want != "") {
+			t.Errorf("release %s, rule names: rejection %q, bundle returned %v; want %q", tc.release, rej, res.Bundle != nil, tc.want)
+		}
+		if _, rej = Verify(plain, BundlePayloadType, pinnedKeySet(t), held, device, mustTime(t, vectorNow)); rej != "" {
+			t.Errorf("release %s, no rule names: rejection %q, want accepted", tc.release, rej)
+		}
+	}
+}
+
 // TestBuildBundleLimits: the limits of C.2 and the structure checks are enforced when building.
 func TestBuildBundleLimits(t *testing.T) {
 	t.Parallel()
