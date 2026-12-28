@@ -529,6 +529,22 @@ func refusedInNames() [][2]rune {
 	}
 }
 
+// nameProblem says how a title or a description of an accepted document breaks A.3.3, or
+// returns "". It counts and compares code points itself, so it does not rely on the schema.
+func nameProblem(name string, limit int) string {
+	if n := utf8.RuneCountInString(name); n > limit {
+		return fmt.Sprintf("has %d code points, limit %d", n, limit)
+	}
+
+	for _, r := range name {
+		if slices.ContainsFunc(refusedInNames(), func(span [2]rune) bool { return span[0] <= r && r <= span[1] }) {
+			return fmt.Sprintf("holds U+%04X", r)
+		}
+	}
+
+	return ""
+}
+
 // TestRuleNameCodePoints: a title or a description holding any refused code point is POL-E002
 // at the key, and the message does not repeat the value; the code points on both sides of each
 // range are accepted. The value is written as a YAML escape, which reaches every code point.
@@ -570,7 +586,8 @@ func TestRuleNameCodePoints(t *testing.T) {
 
 // TestBlankRuleTitles: a title of white space only is within the limits of A.3.3 and is
 // accepted; it is empty after trimming, so two of them are not the same title (POL-W024),
-// while titles that differ only in case and in the white space around them are.
+// while titles that differ only in case and in the white space around them are. A letter with
+// more than two case forms, such as sigma, counts as one letter.
 func TestBlankRuleTitles(t *testing.T) {
 	t.Parallel()
 
@@ -587,6 +604,11 @@ func TestBlankRuleTitles(t *testing.T) {
 		{"spaces", two(" ", " "), []string{}},
 		{"spaces of different kinds", two("  ", `\u00A0\u3000`), []string{}},
 		{"the same title with white space around it", two("Push to main", `\u00A0 push TO main `), []string{CodeDuplicateTitle}},
+		{"the same title but for a final sigma", two("ΛΟΓΟΣ", "λογος"), []string{CodeDuplicateTitle}},
+		{"the same title but for a long s", two("Push to test", "Push to te\u017Ft"), []string{CodeDuplicateTitle}},
+		{"the same title but for a dotted capital I", two("Install", "\u0130nstall"), []string{CodeDuplicateTitle}},
+		{"titles that differ in ß and ss", two("Straße", "Strasse"), []string{}},
+		{"titles that differ in an accent", two("Resume", "Resumé"), []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
