@@ -97,6 +97,10 @@ func TestReferenceKeys(t *testing.T) {
 	for _, tc := range []struct{ name, data string }{
 		{"default", "default:\n  id_tokens: !reference [.b, id_tokens]\na:\n  script: [echo]\n"},
 		{"top level", "variables: !reference [.b, variables]\na:\n  script: [echo]\n"},
+		{"hooks", "a:\n  hooks: !reference [.b, hooks]\n  script: [echo]\n"},
+		{"default hooks", "default:\n  hooks: !reference [.b, hooks]\na:\n  script: [echo]\n"},
+		{"parallel", "a:\n  parallel: !reference [.b, parallel]\n  script: [echo]\n"},
+		{"matrix", "a:\n  parallel:\n    matrix: !reference [.b, parallel, matrix]\n  script: [echo]\n"},
 	} {
 		j := jobNode(t, renderNodes(parseText(tc.data)), "a")
 		diff(t, tc.name, []any{j["extends_unresolved"], j["model_complete"]}, []any{[]any{".b"}, false})

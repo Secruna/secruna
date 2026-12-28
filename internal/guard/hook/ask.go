@@ -208,7 +208,7 @@ func (r Resolver) ask(ctx context.Context, req Request, session string, msg Mess
 // approver is steps 3.2 to 3.7: the request to Control, bound to F and R through K, and the
 // outcome of its answer. It never offers the native prompt: the requester would approve their
 // own request (§4.4 interpretation). An unknown answer is an internal error.
-func (r Resolver) approver(ctx context.Context, req Request, session string, msg MessageInput, group string) Result {
+func (r Resolver) approver(ctx context.Context, req Request, session string, msg MessageInput, group string) (res Result) {
 	if req.ActionFingerprint == "" || req.RuleID == "" {
 		return internalError(session, req.OnErrorAllow)
 	}
@@ -232,6 +232,8 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 			NativeTool: req.NativeTool, TwoPerson: req.TwoPerson, AllowSelfApproval: req.AllowSelfApproval,
 		})
 	}
+
+	defer func() { res.Mismatch = ans.Mismatch }()
 
 	msg.RequestID, msg.Group, msg.Comment = ans.RequestID, group, ans.Comment
 	deny := func(s Situation, res Resolution) Result {

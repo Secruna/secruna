@@ -17,9 +17,8 @@ import (
 )
 
 // TestScanReportsDangerousMCPLaunch: SCN-505 judges the launch command of a
-// stdio server in a full scan, not only in the rule tests, which annotate the
-// MCP nodes themselves. A command that does not parse is not assessed, never
-// without a finding.
+// stdio server in a full scan, not only in the rule tests. A command that does
+// not parse is not assessed, never without a finding.
 func TestScanReportsDangerousMCPLaunch(t *testing.T) {
 	const ruleID = "SCN-505"
 	all, err := new(rules.Catalogue).Rules()

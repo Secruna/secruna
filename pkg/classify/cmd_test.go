@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // bothDialects runs cases in which the same text invokes cmd from a POSIX
@@ -151,6 +152,37 @@ func TestCmdAttachedOption(t *testing.T) {
 		r, _ := classifyIn(t, dialect, `cmd /cdir`)
 		if n := len(r.Segments); n != 2 || r.Segments[1].Program != "dir" || r.Segments[1].Class != ClassRead {
 			t.Errorf("%s: cmd /cdir: segments = %+v; want the piece dir at depth 1", dialect, r.Segments)
+		}
+	}
+}
+
+// TestCmdOptionOffset: a switch before /c that changes its length in lower
+// case (an invalid byte and U+023A grow, U+0130 and U+212A shrink) does not move
+// the start of the body.
+func TestCmdOptionOffset(t *testing.T) {
+	t.Parallel()
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sw := range []string{"/\x9c", "/\u023a\u023a\u023a", "/\u0130", "/\u212a"} {
+		for _, opt := range []string{"/c", "/C", "/k", "/K"} {
+			if body, ok := cmdBody("cmd", []string{sw + opt}); body != "" || !ok {
+				t.Errorf("cmdBody(%q) = %q, %v; want an empty body", sw+opt, body, ok)
+			}
+			if body, ok := cmdBody("cmd", []string{sw + opt + "git", "push"}); body != "git push" || !ok {
+				t.Errorf("cmdBody(%q) = %q, %v; want the body git push", sw+opt+"git push", body, ok)
+			}
+			cmd := "cmd '" + sw + opt + "git' push"
+			want, tags, parseError := ClassPublish, a("indirection", "network"), ""
+			runDialectCases(t, DialectPowerShell, []classCase{{cmd, want, tags}})
+			if !utf8.ValidString(cmd) { // the shell parser refuses it: no body is read
+				want, tags, parseError = ClassUnknown, a("indirection"), "syntax"
+			}
+			runDialectCases(t, "posix", []classCase{{cmd, want, tags}})
+			if got := Classify(cmd, testScopes()["SB"], tb); got.Class != want || got.ParseError != parseError {
+				t.Errorf("Classify(%q) = %s, parse error %q; want %s, %q", cmd, got.Class, got.ParseError, want, parseError)
+			}
 		}
 	}
 }

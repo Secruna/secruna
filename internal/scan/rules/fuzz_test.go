@@ -75,7 +75,7 @@ func FuzzRuleFile(f *testing.F) {
 
 		switch {
 		case r.err != nil && r.plan != nil:
-			t.Fatalf("Compile returned a plan and the error %v", r.err)
+			t.Fatal("Compile returned a plan and an error") // the error can quote the input, and the log is public
 		case r.err != nil && r.err.Error() == "":
 			t.Fatal("Compile returned an error without a message")
 		case r.err == nil:
@@ -151,9 +151,9 @@ func incomplete(p *Plan) string {
 			return fmt.Sprintf("selector %d has %d let names for %d bindings", i, len(s.lets), len(s.sel.Let))
 		}
 
-		for _, name := range s.lets {
+		for j, name := range s.lets {
 			if _, ok := s.sel.Let[name]; !ok {
-				return fmt.Sprintf("selector %d names the unbound let %q", i, name)
+				return fmt.Sprintf("selector %d names an unbound let at %d", i, j)
 			}
 		}
 	}

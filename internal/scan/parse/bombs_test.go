@@ -1109,11 +1109,11 @@ func TestBombsResourceBounds(t *testing.T) {
 // for the file, and every applicable rule is not assessed with input_unparsed.
 // A detector is applicable when its declared kinds include mcp_server.
 // Another exemption is a command rule on the reviewed list fileFilterExempt
-// whose subject filter names the files it reads and leaves out .mcp.json
-// (SCN-107 over the helper commands of settings files, SCN-203 over Cursor
-// setup scripts): no node of that rule can come from the file. Any other
-// command rule (SCN-701, or a future rule that declares a filter without
-// being listed) is still counted.
+// whose filters, on its subject or on every command branch, leave out
+// .mcp.json (SCN-107 over the helper commands of settings files, SCN-702 over
+// shell profile and script lines): no node of that rule can come from the
+// file. Any other command rule (SCN-701, or a future selector or branch rule
+// that declares a filter without being listed) is still counted.
 // Selectors over settings or permissions alone cannot consume .mcp.json.
 func TestBombsEngine(t *testing.T) {
 	t.Parallel()
@@ -1457,6 +1457,44 @@ func TestExcludesMCPJSONLetFilter(t *testing.T) {
 	}
 }
 
+// TestExcludesMCPJSONBranchFilter: a branch over commands leaves the SEC-12
+// count through a file or source_kind filter only when its rule is on the
+// reviewed list fileFilterExempt, as a selector does. One branch that can read
+// .mcp.json keeps the whole rule in the count.
+func TestExcludesMCPJSONBranchFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, key, filter string
+		want                  bool
+	}{
+		{"unlisted rule, script lines only", "SCN-999", "source_kind", `"script_line"`, false},
+		{"unlisted rule, settings files only", "SCN-999", "file", `[".claude/settings.json"]`, false},
+		{"listed rule, script lines only", "SCN-702", "source_kind", `"script_line"`, true},
+		{"listed rule, several sources", "SCN-702", "source_kind", `["profile_line","alias"]`, true},
+		{"listed rule, settings files only", "SCN-702", "file", `[".claude/settings.json"]`, true},
+		{"listed rule, MCP server source", "SCN-702", "source_kind", `["script_line","mcp_server"]`, false},
+		{"listed rule, helper source", "SCN-702", "source_kind", `"helper"`, false},
+		{"listed rule, filter names .mcp.json", "SCN-702", "file", `[".mcp.json"]`, false},
+		{"listed rule, empty source filter", "SCN-702", "source_kind", `[]`, false},
+		{"listed rule, unreadable source filter", "SCN-702", "source_kind", `{`, false},
+		{"listed rule, unreadable file filter", "SCN-702", "file", `{`, false},
+		{"listed rule, no filter", "SCN-702", "", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := rules.Subject{Kind: rules.OneOrMany{Values: []string{parse.KindCommand}}}
+			if tc.key != "" {
+				commands.Filter = map[string]json.RawMessage{tc.key: json.RawMessage(tc.filter)}
+			}
+			r := &rules.Rule{ID: tc.id, Match: rules.Match{Branches: []rules.Branch{
+				{Name: "steps", Selector: rules.Selector{Subject: rules.Subject{Kind: rules.OneOrMany{Values: []string{parse.KindStep}}}}},
+				{Name: "commands", Selector: rules.Selector{Subject: commands}},
+			}}}
+			if diff := cmp.Diff(tc.want, excludesMCPJSON(t, r)); diff != "" {
+				t.Errorf("branch filter exemption (-want +got): %s", diff)
+			}
+		})
+	}
+}
+
 // TestFileFilterExemptListed: every rule on fileFilterExempt is built in and
 // its filter leaves out .mcp.json, so the list cannot go stale silently.
 func TestFileFilterExemptListed(t *testing.T) {
@@ -1477,13 +1515,16 @@ func TestFileFilterExemptListed(t *testing.T) {
 	}
 }
 
-// fileFilterExempt lists, by id and reason, the command rules whose subject
-// file filter leaves out .mcp.json and that therefore leave the SEC-12 count
-// of TestBombsEngine. A rule joins only by review of this list.
+// fileFilterExempt lists, by id and reason, the command rules whose file or
+// source_kind filters, on the subject or on every command branch, leave out
+// .mcp.json and that therefore leave the SEC-12 count of TestBombsEngine.
+// A rule joins only by review of this list.
 func fileFilterExempt() map[string]string {
 	return map[string]string{
 		"SCN-107": "helper commands of .claude/settings.json and .claude/settings.local.json only",
 		"SCN-203": "setup scripts of .cursor/worktrees.json and .cursor/environment.json only",
+		"SCN-605": "run commands of GitHub Actions workflows only (source_kind gha_run)",
+		"SCN-702": "shell profile lines, aliases and script lines only (source_kind)",
 	}
 }
 
@@ -1541,6 +1582,11 @@ func excludesMCPJSON(t *testing.T, r *rules.Rule) bool {
 		// Every branch rule is evaluated on its plan in production;
 		// a rule with a requires block or a selector beside its branches is not.
 		if r.Match.Selector != nil || r.Requires != nil {
+			return false
+		}
+		// A filtered command branch leaves the count only by review of
+		// fileFilterExempt, as a selector does.
+		if _, listed := fileFilterExempt()[r.ID]; !listed && selectsCommands(r) {
 			return false
 		}
 		for i := range r.Match.Branches {

@@ -28,6 +28,7 @@ const (
 const (
 	decisionRecord = `{"type":"guard.decision","decision":"ask","mode":"observe","native_event":"PreToolUse"}`
 	failureRecord  = `{"type":"guard.decision","decision":"blocked","rule_id":"builtin/internal-error","failure":{"kind":"input_invalid"}}`
+	routedRecord   = `{"type":"guard.decision","decision":"ask","mode":"enforce","native_event":"PreToolUse","resolution":"local_grant_pending","route":"approvers:release"}`
 	tamperRecord   = `{"type":"guard.tamper.detected","findings":[{"key":"SECRUNA_HOME","state":"env_redirect"}]}`
 )
 
@@ -217,6 +218,51 @@ func TestHookCorpusNegativeControls(t *testing.T) {
 	}
 }
 
+// NFR-0.1, NFR-3.2: on a device that is not enrolled, the hook answers an Ask that a rule routes to approvers with a
+// local decision and contacts nothing. The run counts only when the log proves that very decision; the negative
+// controls are a connection, no decision, a decision that no approver route made, one answered as on an enrolled
+// device, two decisions and a refusal of the failure rule.
+func TestHookApproverRoute(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		hook       fakeHook
+	}{
+		{"routed", "", fakeHook{record: routedRecord}},
+		{"connection", "connection or DNS attempt: 192.0.2.53", fakeHook{leak: "yes", calls: make([]string, 6), record: routedRecord}}, // the seventh call leaks
+		{"no decision", "0 decisions", fakeHook{}},
+		{"local ask", "not decided by the approver route", fakeHook{record: strings.Replace(routedRecord, "approvers:release", "self", 1)}},
+		{"asked Control", "not decided by the approver route", fakeHook{record: strings.Replace(routedRecord, "local_grant_pending", "unreachable_denied", 1)}},
+		{"two decisions", "2 decisions", fakeHook{record: routedRecord + "\n" + routedRecord}},
+		{"failure decision", "unexpected hook record", fakeHook{record: failureRecord}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			d := driver{dir: t.TempDir(), out: &out, traceCommand: tc.hook.trace}
+			err := d.hookRouted(context.Background())
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() != 0 {
+					t.Fatalf("got %v and log %q, want %q and no log", err, out.String(), tc.want)
+				}
+				return
+			}
+			if err != nil || out.String() != hookRouteLine+"\n" {
+				t.Fatalf("err %v, log %q", err, out.String())
+			}
+			policy, err := os.ReadFile(filepath.Join(d.dir, "hook-routed", "policy.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if routed, err := routesToApprovers(string(policy)); err != nil || !routed {
+				t.Fatalf("the policy of the run routes nothing to approvers: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(d.dir, "hook-routed", "control")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the home of the run is enrolled: %v", err)
+			}
+		})
+	}
+}
+
 // routedPolicy is a valid policy whose one rule asks the approver group release, with key as the spelling of the
 // approvers key.
 func routedPolicy(key string) string {
@@ -374,6 +420,7 @@ func guardTranscript(t *testing.T, payloads int) []string {
 			lines = append(lines, name+": "+executionNote(c))
 		}
 	}
+	lines = append(lines, hookRouteLine)
 	for i := range payloads {
 		lines = append(lines, fmt.Sprintf("hook: baseline.yaml claude-code/PreToolUse/%03d.json: %s", i, hookNote))
 	}
@@ -381,7 +428,7 @@ func guardTranscript(t *testing.T, payloads int) []string {
 }
 
 // The CI transcript must hold the hook corpus summary for at least 180 payloads, one line per payload and policy,
-// and the proxy recording of every guard command; the guard hook row of PRIVACY.md is required.
+// the approver-routed call and the proxy recording of every guard command; the guard hook row of PRIVACY.md is required.
 func TestHookTranscript(t *testing.T) {
 	complete := guardTranscript(t, minHookPayloads)
 	join := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
@@ -397,6 +444,9 @@ func TestHookTranscript(t *testing.T) {
 		{"one payload line missing", guardPrivacy, join(slices.Delete(slices.Clone(complete), summary-1, summary))},
 		{"one payload line repeated", guardPrivacy, join(slices.Replace(slices.Clone(complete), summary-1, summary, complete[summary-2]))},
 		{"a connection", guardPrivacy, strings.Replace(join(complete), "001.json: 0 connections", "001.json: 1 connections", 1)},
+		{"no approver-routed call", guardPrivacy, strings.Replace(join(complete), hookRouteLine+"\n", "", 1)},
+		{"two approver-routed calls", guardPrivacy, join(append(slices.Clone(complete), hookRouteLine))},
+		{"a connection of the approver-routed call", guardPrivacy, strings.Replace(join(complete), hookRouteLine, strings.Replace(hookRouteLine, "0 connections", "1 connections", 1), 1)},
 		{"no proxy recording", guardPrivacy, strings.ReplaceAll(join(complete), ": recorded hosts none", ": recorded hosts skipped")},
 		{"guard status without the proxy", guardPrivacy, strings.ReplaceAll(join(complete), " outside the recording proxy", "")},
 	} {

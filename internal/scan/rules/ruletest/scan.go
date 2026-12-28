@@ -349,7 +349,7 @@ func walkConfigured(ctx context.Context, root string, tracked func(string) gitin
 func producedKinds() []string {
 	return []string{
 		parse.KindFile, parse.KindSettings, parse.KindPermissionRule, parse.KindAgentDoc, parse.KindInstructionFile,
-		parse.KindMCPServer, parse.KindHook, parse.KindCommand, parse.KindTrustEntry,
+		parse.KindMCPServer, parse.KindHook, parse.KindCommand, parse.KindTrustEntry, parse.KindEnvEntry,
 		parse.KindWorkflow, parse.KindJob, parse.KindStep,
 		model.KindCIPipeline, model.KindCIJob, model.KindCIStep,
 	}
@@ -486,7 +486,7 @@ func unproduced(client string, kinds []string) []string {
 	return slices.DeleteFunc(slices.Clone(kinds), func(k string) bool {
 		switch k {
 		case parse.KindFile, parse.KindSettings, parse.KindPermissionRule, parse.KindHook, parse.KindCommand, parse.KindMCPServer,
-			parse.KindAgentDoc, parse.KindInstructionFile, parse.KindTrustEntry, parse.KindWorkflow:
+			parse.KindAgentDoc, parse.KindInstructionFile, parse.KindTrustEntry, parse.KindEnvEntry, parse.KindWorkflow:
 			return true
 		case parse.KindJob, parse.KindStep:
 			return slices.Contains(kinds, parse.KindWorkflow)

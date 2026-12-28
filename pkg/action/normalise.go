@@ -412,6 +412,9 @@ func repoConfig(root string) string {
 				return ""
 			}
 		}
+		// The other file changes no remote. Without this, classify takes every remote of a config
+		// with the extension as unknown, since it does not see that file.
+		data = append(data, "\n[extensions]\n\tworktreeConfig = false\n"...)
 	}
 	return string(data)
 }

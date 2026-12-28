@@ -57,7 +57,10 @@ func (w *Walker) Staged(ctx context.Context, u Unit, ix gitindex.Index, res Walk
 	objects := objectsDir(u.GitDir)
 	for _, f := range res.Files {
 		switch {
-		case ix.State != gitindex.StateRead || ctx.Err() != nil:
+		case ix.State != gitindex.StateRead:
+			out.Files = append(out.Files, File{Candidate: f.Candidate, Unread: true, NotAssessed: ReasonGitStateUnknown})
+			continue
+		case ctx.Err() != nil:
 			out.Files = append(out.Files, File{Candidate: f.Candidate, Unread: true})
 			continue
 		case ix.Tracked(f.Path) != gitindex.TrackedTrue:

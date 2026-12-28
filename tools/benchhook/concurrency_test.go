@@ -30,6 +30,10 @@ func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code, 
 	l, err := eventlog.Open(eventlog.Config{
 		Home: home, ChainID: testChainID, OS: "linux", Version: "0.1.0-test",
 		Now: func() time.Time { return now }, NewID: func() string { return fmt.Sprintf("evt_%026d", n) },
+		// These tests judge the report of a run, not the lock's wait: the design's 500 ms budget
+		// dropped appends of a loaded -race run (call 44 of a record lost, 28.12), so the fake hook
+		// waits like a real one with its deadline ahead (NFR-3.5, eventlog.Config.LockBudget).
+		LockBudget: func() time.Duration { return fakeLockBudget },
 	})
 	if err != nil {
 		return err
@@ -44,6 +48,9 @@ func fakeAppend(ctx context.Context, home string, now time.Time, n int64, code, 
 
 	return l.Append(ctx, rec)
 }
+
+// fakeLockBudget is the longest lock wait of a fake hook's append; far above any hold of a loaded run.
+const fakeLockBudget = 30 * time.Second
 
 // testConcurrency is a small run on an in-process log: 4 workers × 25 calls across testMidnight().
 func testConcurrency(t *testing.T, hold func(n int) []time.Duration, skip int) concurrencyConfig {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
 	"runtime"
@@ -39,7 +40,14 @@ func OpenApprovals(ctx context.Context, home, version string) (Approvals, error)
 	if err != nil {
 		return Approvals{}, err
 	}
-	return Approvals{GuardVersion: cmp.Or(version, "0.0.0-dev"), Client: client, Home: home, Now: time.Now, NewUUID: newUUID}, nil
+	return Approvals{GuardVersion: cmp.Or(version, "0.0.0-dev"), Client: client, Home: home, Now: time.Now, Jitter: jitter, NewUUID: newUUID}, nil
+}
+
+// jitter is a random number in [0, 1).
+func jitter() float64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read does not fail (Go 1.24)
+	return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
 }
 
 // newUUID is a random version-4 UUID for the Idempotency-Key of a new request; "" when the

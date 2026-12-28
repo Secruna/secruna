@@ -109,3 +109,33 @@ func TestEmergencyMalformedSettingRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestEmergencyAppliesWithoutGuardVersion: the held membership is read whether or not the client states its Guard
+// version, so a client built without one neither passes the emergency switch nor the minimum version.
+func TestEmergencyAppliesWithoutGuardVersion(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	until := now.Add(4 * time.Hour).UTC()
+	for _, tc := range []struct {
+		name string
+		set  func(*bundle.Settings)
+		want string
+	}{
+		{"emergency switch", func(s *bundle.Settings) { s.EmergencyBlockedUntil = until.Format(time.RFC3339Nano) }, ApprovalEmergency},
+		{"unreadable emergency time", func(s *bundle.Settings) { s.EmergencyBlockedUntil = "18:00" }, ApprovalRefused},
+		{"minimum version", func(s *bundle.Settings) { s.MinGuardVersion, s.RefuseApprovalsBelowMin = "0.0.1", true }, ApprovalOutdated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := payloadOf[bundle.Membership](t, []byte(vs["BV-04"].Envelope))
+			tc.set(&m.Settings)
+			h := newSyncHome(t, v.KeySet, sealWith(t, kidPinned, bundle.MembershipPayloadType, m), v.Envelope, "")
+			f, a := newApprovalControl(t)
+			f.now, f.home, a.Home, a.GuardVersion = now, h.home, h.home, ""
+			got := a.Resolve(t.Context(), apQuery("/work/app", apRule, now))
+			if got.State != tc.want || f.creates != 0 || tc.want == ApprovalEmergency && !got.Until.Equal(until) {
+				t.Fatalf("%+v, creates %d; want %s without asking Control", got, f.creates, tc.want)
+			}
+		})
+	}
+}

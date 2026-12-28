@@ -576,6 +576,14 @@ func TestErrorsCarryNoContent(t *testing.T) {
 		}
 	}
 
+	// The schema accepts an integer written with an exponent; the Go member does not.
+	const number = "12e1"
+
+	badNumber := bytes.Replace(valid, []byte(`"utc_offset_min":0`), []byte(`"utc_offset_min":`+number), 1)
+	if _, err := Decode(badNumber); err == nil || strings.Contains(err.Error(), number) {
+		t.Errorf("Decode(number) = %v; want an error without the input", err)
+	}
+
 	a := minimal()
 	a.Kind = marker
 

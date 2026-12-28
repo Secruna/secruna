@@ -2,8 +2,9 @@
 # every fuzz function of the source, 10 minutes each, one matrix line per target, on a runner
 # whose OS its build constraints allow. The seed corpora are the f.Add seeds and the committed
 # testdata/fuzz/<target>/ of each package. A crash fails the job and prints the failing input as
-# a hex dump; it is committed by hand as a regression input under testdata/fuzz/. A failed
-# scheduled run opens an issue (job report, the only job with issues: write).
+# a hex dump; it is committed by hand as a regression input under testdata/fuzz/. A run
+# that did not succeed, scheduled or manual, opens an issue labelled fuzz-nightly or comments on
+# the open one (job report, the only job with issues: write).
 #
 # `go run ./tools/repo-checks fuzzlist` (job structure of ci.yml, and its unit test
 # in make test) fails when a Fuzz function is missing from the matrix of the job fuzz, a line
@@ -167,22 +168,29 @@ jobs:
   report:
     name: report
     needs: [fuzz]
-    if: failure() && github.event_name == 'schedule'
+    # Any run that did not succeed, scheduled or manual: a failure, a timeout or a cancellation.
+    if: ${{ always() && needs.fuzz.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      issues: write # open the issue of a failed nightly run
+      issues: write # label, open or comment on the issue of a failed run
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
-      - name: Open an issue
+      - name: Comment on the open issue labelled fuzz-nightly, or open one
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: >-
-          gh issue create --repo "$REPOSITORY"
-          --title "Nightly fuzz run failed"
-          --body "A target of fuzz-nightly.yml crashed or did not run; the failing input is in the job log: $RUN_URL"
+        run: |
+          set -eu
+          body="A target of fuzz-nightly.yml crashed or did not run; a failing input is in the job log: $RUN_URL"
+          gh label create fuzz-nightly --force --color B60205 --description "A nightly fuzz run did not succeed"
+          open=$(gh issue list --label fuzz-nightly --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Nightly fuzz run failed" --label fuzz-nightly --body "$body"
+          fi

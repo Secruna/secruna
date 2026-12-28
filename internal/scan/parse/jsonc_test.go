@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/pkg/mcpid"
 )
 
 // TestMain caps fuzz minimization at 3 s unless -fuzzminimizetime is given.
@@ -290,6 +292,64 @@ func TestMalformedInputYieldsOneErrorAndNoTree(t *testing.T) {
 		if strings.Contains(d.Message, `"a"`) {
 			t.Errorf("%q: message echoes the input: %q", in.src, d.Message)
 		}
+	}
+}
+
+// TestEmptyVSCodeUserMCPFile: VS Code creates its user mcp.json with 0 bytes, so
+// that file has no servers and is assessed. Every other empty file, a file with
+// only white space and data that was never read stay a parse_error.
+func TestEmptyVSCodeUserMCPFile(t *testing.T) {
+	t.Parallel()
+
+	const user = "~/.config/Code/User/mcp.json"
+	inputs := []struct {
+		path  string
+		data  []byte
+		empty bool
+	}{
+		{user, []byte{}, true},
+		{"~/Library/Application Support/Code/User/mcp.json", []byte{}, true},
+		{"$APPDATA/Code - Insiders/User/mcp.json", []byte{}, true},
+		{"~/.config/Code/User/profiles/work/mcp.json", []byte{}, true},
+		{user, nil, false},
+		{user, []byte("\n"), false},
+		{user, []byte("// note"), false},
+		{user, []byte("{"), false},
+		{"~/.config/Code/User/settings.json", []byte{}, false},
+		{"~/.config/Code/User/profiles/a/b/mcp.json", []byte{}, false},
+		{"~/.config/Code/User/old/mcp.json", []byte{}, false},
+		{".vscode/mcp.json", []byte{}, false},
+		{".cursor/mcp.json", []byte{}, false},
+		{".mcp.json", []byte{}, false},
+		{"", []byte{}, false},
+	}
+	for _, in := range inputs {
+		tree, diags := JSONC(context.Background(), Input{Path: in.path, Data: in.data})
+		out := ModelMCPFile(context.Background(), UnitInput{ID: "user"},
+			FileInput{Path: in.path, Client: "vscode", Format: "jsonc", Data: in.data}, mcpid.Context{})
+		if !in.empty {
+			if tree != nil || len(diags) != 1 || diags[0].Code != CodeParseError || len(out.Unparsed) != 1 {
+				t.Errorf("%q %q: tree %v, diagnostics %v, unparsed %v; want no tree, one parse_error and one unparsed file",
+					in.path, in.data, tree != nil, codes(diags), out.Unparsed)
+			}
+			continue
+		}
+		if tree == nil || len(diags) != 0 {
+			t.Errorf("%q: tree %v, diagnostics %v; want an empty object and none", in.path, tree != nil, codes(diags))
+			continue
+		}
+		if r := tree.Root; r.Kind != KindObject || len(r.Members) != 0 || spanOf(r.Start, r.End) != (span{1, 1, 1, 1}) || r.EndOffset != 0 {
+			t.Errorf("%q: root = %+v, want an empty object at 1:1", in.path, r)
+		}
+		if len(out.Nodes) != 0 || len(out.Diagnostics) != 0 || len(out.Unparsed) != 0 {
+			t.Errorf("%q: %+v, want no servers, diagnostics or unparsed file", in.path, out)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if tree, diags := JSONC(ctx, Input{Path: user, Data: []byte{}}); tree != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+		t.Errorf("spent budget: tree %v, diagnostics %v; want no tree and parse_timeout", tree != nil, codes(diags))
 	}
 }
 

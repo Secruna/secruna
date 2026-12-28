@@ -21,6 +21,8 @@ const (
 	reasonAgents       = "ci_agent_steps_not_modelled"
 	reasonUnresolved   = "ci_external_unresolved"
 	reasonReference    = "ci_reference_tag_unresolved"
+	reasonRunSteps     = "ci_run_steps_not_modelled"
+	reasonMatrix       = "ci_matrix_value"
 	triggerMR          = "merge_request_event"
 	forkVariablePrefix = "CI_MERGE_REQUEST_SOURCE_PROJECT_"
 )
@@ -151,9 +153,61 @@ func isReference(v *parse.YAMLValue) bool {
 func referenced(maps ...*parse.YAMLValue) []string {
 	var out []string
 	for _, m := range maps {
-		for _, key := range []string{"image", "services", "variables", "secrets", "id_tokens"} {
+		for _, key := range []string{"image", "services", "variables", "secrets", "id_tokens", "hooks", "parallel", "matrix"} {
 			if v := member(m, key); isReference(v) {
 				out = append(out, slices.Concat(names(v), []string{""})[0])
+			}
+		}
+	}
+	return out
+}
+
+// steps returns the steps of a job: the hook before the sources are fetched,
+// the three scripts in the order in which they run, then run:.
+func (l *loader) steps(job, def, root *parse.YAMLValue, file string) []step {
+	fileOf := func(v *parse.YAMLValue) string {
+		if f, ok := l.fileOf[v]; ok {
+			return f
+		}
+		return file
+	}
+	const preGet = "pre_get_sources_script"
+	v := member(first("hooks", job, def), preGet)
+	steps := l.lines(v, preGet, fileOf(v), nil)
+	for _, phase := range []string{"before_script", "script", "after_script"} {
+		v := member(job, phase)
+		if v == nil && phase != "script" {
+			v = first(phase, def, root)
+		}
+		steps = l.lines(v, phase, fileOf(v), steps)
+	}
+	// The commands of run: are not modelled: one Unknown step stands for them.
+	if v := member(job, "run"); v != nil && v.Kind != parse.YAMLNull {
+		steps = append(steps, step{"run", fileOf(v), model.NewUnknown(reasonRunSteps, loc(v)), loc(v)})
+	}
+	return steps
+}
+
+// matrix returns the variables of parallel:matrix that env does not declare.
+// Each generated job has another value, so the value is Unknown.
+func (l *loader) matrix(job *parse.YAMLValue, env []model.Member) []model.Member {
+	entries := member(member(job, "parallel"), "matrix")
+	if entries == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(env))
+	for _, m := range env {
+		seen[m.Key] = true
+	}
+	var out []model.Member
+	for _, e := range entries.Elems {
+		if !l.spend(1 + len(e.Members)) {
+			break
+		}
+		for _, m := range e.Members {
+			if !seen[m.Name] {
+				seen[m.Name] = true
+				out = append(out, model.Member{Key: m.Name, Value: model.NewUnknown(reasonMatrix, loc(m.Value))})
 			}
 		}
 	}
@@ -233,7 +287,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		job, at := e.job, model.Loc{Line: m.KeyPos.Line, Col: m.KeyPos.Column}
 		id := model.NewString(m.Name, "", at)
 		file := l.fileOf[job]
-		missing := slices.Concat(e.missing, shared, referenced(job))
+		missing := slices.Concat(e.missing, shared, referenced(job, member(job, "parallel")))
 		slices.Sort(missing)
 		missing = slices.Compact(missing)
 		downstream, child := l.trigger(member(job, "trigger"), file)
@@ -278,6 +332,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 				env = append(env, model.Member{Key: v.Name, Value: l.scalar(value, v.Name)})
 			}
 		}
+		env = append(env, l.matrix(job, env)...)
 		secrets := []string{"*"} // the settings variables every job receives
 		for _, s := range []*parse.YAMLValue{member(job, "secrets"), first("id_tokens", job, def)} {
 			if s != nil && l.spend(len(s.Members)) {
@@ -314,19 +369,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 			model.Member{Key: "external_references", Value: model.NewList(refs, at)},
 			model.Member{Key: "agent_steps", Value: model.NewUnknown(reasonAgents, at)}))
 
-		var steps []step
-		for _, phase := range []string{"before_script", "script", "after_script"} {
-			v := member(job, phase)
-			if v == nil && phase != "script" {
-				v = first(phase, def, root)
-			}
-			stepFile := file
-			if f, ok := l.fileOf[v]; ok {
-				stepFile = f
-			}
-			steps = l.lines(v, phase, stepFile, steps)
-		}
-		for i, s := range steps {
+		for i, s := range l.steps(job, def, root, file) {
 			source := common
 			source.File = s.file
 			source.Fields = []model.Member{

@@ -224,8 +224,8 @@ func TestCIUnitRelativePaths(t *testing.T) {
 		res.NotAssessed = nil
 		_, findings, err := ciInputs(res)
 		if tc.want == "" {
-			if !errors.Is(err, ErrInvalid) {
-				t.Errorf("%s %s: error %v, want ErrInvalid", tc.unit, tc.path, err)
+			if !errors.Is(err, ErrInvalid) || !errors.Is(err, ErrNoUnitPath) {
+				t.Errorf("%s %s: error %v, want ErrInvalid and ErrNoUnitPath", tc.unit, tc.path, err)
 			}
 			continue
 		}

@@ -1,0 +1,32 @@
+[
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "npm ci --ignore-scripts --no-audit --no-fund",
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "pnpm install --prefer-offline --frozen-lockfile --silent",
+      "dangerous_patterns": []
+    }
+  },
+  {
+    "rule_id": "SCN-203",
+    "severity": "info",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "command_redacted": "yarn install --immutable --offline",
+      "dangerous_patterns": []
+    }
+  }
+]

@@ -94,8 +94,8 @@ var agentPackages = []string{"/@anthropic-ai/claude-code/", "/@openai/codex/"} /
 
 // agentProcess reports whether args is a process of an agent client or a Guard hook: its
 // executable base name is in the agent set; under a script interpreter, so is the base name of
-// any argument or it lies in an agent package; or its arguments contain "guard hook" under any
-// program name, also after global flags.
+// any argument or it lies in an agent package, or no argument is visible; or its arguments
+// contain "guard hook" under any program name, also after global flags.
 func agentProcess(args []string) bool {
 	if len(args) == 0 {
 		return false
@@ -110,6 +110,11 @@ func agentProcess(args []string) bool {
 	name := base(args[0])
 	if name != "node" && name != "bun" && name != "deno" {
 		return agentNames[name]
+	}
+
+	// Where only the executable name can be read, the script is unknown and may be an agent.
+	if len(args) == 1 {
+		return true
 	}
 
 	// The script may follow interpreter options, so every argument is a candidate.

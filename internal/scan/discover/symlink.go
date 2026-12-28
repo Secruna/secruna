@@ -76,7 +76,8 @@ func rootStat(r *os.Root, name string) (fi fs.FileInfo, ok bool, err error) {
 //   - any non-excluded link whose target is absolute, leaves the root or
 //     cannot be resolved (dangling, a loop) is
 //     not followed: it yields symlink_outside_root with the target class in
-//     Detail, and a candidate is listed with Refused set.
+//     Detail, and a candidate is listed with Refused set; a link that git
+//     does not track is no candidate of a tracked-only row.
 //
 // Only candidate file contents are read. Files and Diagnostics stay in walk order.
 func (w *Walker) WalkWithLinks(ctx context.Context, u Unit) (WalkResult, error) {
@@ -118,21 +119,24 @@ func (f followFS) Lstat(name string) (fs.FileInfo, error) { return f.Stat(name) 
 // walkLinks walks u, then applies the policy to the links the walk passed.
 func (w *Walker) walkLinks(ctx context.Context, fsys linkFS, u Unit) (WalkResult, error) {
 	rec := &linkRecorder{linkFS: fsys}
-	res, err := w.walk(ctx, rec, u)
-	if err != nil || len(rec.links) == 0 {
-		return res, err
+	st, err := w.scan(ctx, rec, u)
+	if err != nil {
+		return WalkResult{}, err
 	}
-	st := &walkState{ctx: ctx, fsys: followFS{fsys}, res: res, listed: true}
+	follow := followFS{fsys}
+	st.fsys = follow
 	for _, p := range rec.links {
 		if err := w.link(st, fsys, p); err != nil {
 			return WalkResult{}, err
 		}
 	}
-	files, diags := st.res.Files, st.res.Diagnostics
-	sort.SliceStable(files, func(i, j int) bool { return walkBefore(files[i].Path, files[j].Path) })
-	sort.SliceStable(diags, func(i, j int) bool { return walkBefore(diags[i].Path, diags[j].Path) })
-	st.res.Files = selectFiles(files, w.patterns)
-	return st.res, nil
+	if len(rec.links) > 0 {
+		files, diags := st.res.Files, st.res.Diagnostics
+		sort.SliceStable(files, func(i, j int) bool { return walkBefore(files[i].Path, files[j].Path) })
+		sort.SliceStable(diags, func(i, j int) bool { return walkBefore(diags[i].Path, diags[j].Path) })
+	}
+	st.fsys = fsys
+	return w.finish(st, follow)
 }
 
 // walkBefore orders two unit-relative paths as the walk visits them:
@@ -149,6 +153,9 @@ func (w *Walker) link(st *walkState, fsys linkFS, p string) error {
 	i, location := w.matchIndex(p), w.isLocation(p)
 	if w.excluded(p) {
 		return nil
+	}
+	if i >= 0 && w.untracked(p, w.patterns[i]) {
+		i = -1 // no candidate; the link itself is still reported
 	}
 	fi, err := fsys.Lstat(p)
 	if errors.Is(err, fs.ErrPermission) {

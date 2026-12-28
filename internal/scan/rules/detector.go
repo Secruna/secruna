@@ -107,7 +107,7 @@ type Location struct {
 type DetectHit struct {
 	Subject    int // position in Nodes followed by UserNodes, each in model order
 	Location   Location
-	Related    []Location             // at most 10, in source order
+	Related    []Location             // at most MaxRelated, in CompareLocations order
 	Evidence   map[string]model.Value // keys referenced by report.evidence `from: detector`
 	Confidence string                 // "" = rule default; may only lower
 }
@@ -129,10 +129,18 @@ type DetectOutput struct {
 // evidence JSON, the order a detector's output must have.
 func CompareHits(a, b DetectHit) int {
 	return cmp.Or(
-		strings.Compare(a.Location.Path, b.Location.Path),
-		cmp.Compare(a.Location.Line, b.Location.Line),
-		strings.Compare(a.Location.Pointer, b.Location.Pointer),
+		CompareLocations(a.Location, b.Location),
 		bytes.Compare(evidenceJSON(a.Evidence), evidenceJSON(b.Evidence)),
+	)
+}
+
+// CompareLocations orders locations by path, start line and pointer, the
+// source order that the related locations of a hit must have.
+func CompareLocations(a, b Location) int {
+	return cmp.Or(
+		strings.Compare(a.Path, b.Path),
+		cmp.Compare(a.Line, b.Line),
+		strings.Compare(a.Pointer, b.Pointer),
 	)
 }
 
@@ -177,7 +185,8 @@ type DetectorHit struct {
 }
 
 // DetectorOutput is the result of the detector rules in one unit, in rule-id
-// order; hits of one rule in CompareHits order, records by path.
+// order; hits of one rule in CompareHits order, their related locations in
+// CompareLocations order, records by path.
 type DetectorOutput struct {
 	Hits        []DetectorHit
 	NotAssessed []Record
@@ -202,9 +211,11 @@ var (
 	errDetectorOutput  = errors.New("rules: detector output breaks the contract")
 )
 
+// MaxRelated is the most related locations one hit may carry (scan-engine
+// §4.8).
+const MaxRelated = 10
+
 const (
-	// maxRelated is the most related locations one hit may carry (§4.8).
-	maxRelated = 10
 	// maxEvidenceBytes bounds the evidence JSON kept from one Detect call;
 	// MaxContexts bounds its hits.
 	maxEvidenceBytes = 8 << 20
@@ -215,13 +226,13 @@ const (
 
 // validHits checks the §4.8 contract of a detector's hits: the subject is a
 // position in Nodes followed by UserNodes (subjects in all), at most
-// maxRelated related locations, and a confidence that is empty or a known
+// MaxRelated related locations, and a confidence that is empty or a known
 // level no higher than the rule's default. An unknown rule default admits
 // only the empty confidence.
 func validHits(hits []DetectHit, subjects int, ruleConfidence string) bool {
 	rank := func(c string) int { return slices.Index([]string{"low", "medium", "high"}, c) }
 	for _, h := range hits {
-		if h.Subject < 0 || h.Subject >= subjects || len(h.Related) > maxRelated {
+		if h.Subject < 0 || h.Subject >= subjects || len(h.Related) > MaxRelated {
 			return false
 		}
 		if h.Confidence != "" && (rank(h.Confidence) < 0 || rank(h.Confidence) > rank(ruleConfidence)) {
@@ -308,6 +319,8 @@ func (x DetectorRunner) RunUnit(ctx context.Context, plans []*Plan, u DetectUnit
 		slices.SortStableFunc(res.Hits, CompareHits)
 		hits, limited := limitHits(res.Hits)
 		for _, h := range hits {
+			h.Related = slices.Clone(h.Related)
+			slices.SortStableFunc(h.Related, CompareLocations)
 			out.Hits = append(out.Hits, DetectorHit{Rule: id, Unit: u.ID, DetectHit: h})
 		}
 		var nas []NotAssessed

@@ -212,7 +212,8 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 			return confirmCode(ctx, term, nil)
 		}
 	}
-	clientVersions := detectedApplyClients(versions.Detect(ctx, versions.Options{}))
+	detected := versions.Detect(ctx, versions.Options{})
+	clientVersions := detectedApplyClients(detected)
 	if len(f.clients) == 0 {
 		for client := range clientVersions {
 			f.clients = append(f.clients, client)
@@ -225,6 +226,8 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	if f.scope == "system" && slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" }) {
 		return "", errors.New("system scope supports only claude-code in this build; select --client claude-code")
 	}
+	cursorSurface, cursorVersion := cursorInstalled(detected)
+	clientVersions["cursor"] = cursorVersion
 	t := applyTarget{goos: goos, stateHome: stateHome, exe: exe, resolved: resolved, system: sys != nil}
 	if sys != nil {
 		t.root = sys.Root
@@ -232,6 +235,12 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 	plans, err := compileApplyPlans(f, compiled, resolver, t, clientVersions)
 	if err != nil {
 		return "", err
+	}
+	for i := range plans {
+		if plans[i].Client == "cursor" && cursorSurface == "cli" {
+			plans[i].Surface = cursorSurface
+			plans[i].Notes = append(plans[i].Notes, "only the Cursor CLI was found in PATH; a Cursor IDE on this machine reads the same hooks file and must be 3.0.0 or later")
+		}
 	}
 	// policy-language B.9 in every mode and scope, before anything is confirmed or written.
 	for _, p := range plans {
@@ -277,6 +286,23 @@ func detectedApplyClients(d versions.Result) map[string]string {
 		}
 	}
 	return clients
+}
+
+// cursorInstalled is the surface and version that a Cursor install is held to (policy-language B.9). The IDE and the CLI
+// read the same hooks file but number their versions differently, so an IDE in PATH counts with its own version only,
+// "" when it was not run or gave none; the CLI counts when there is no IDE and its version is known.
+func cursorInstalled(d versions.Result) (surface, version string) {
+	found := map[string]string{}
+	for _, v := range d.Versions {
+		found[v.Program] = v.Version
+	}
+	ide := found["cursor"] != "" ||
+		slices.ContainsFunc(d.Refused, func(r versions.Refusal) bool { return r.Program == "cursor" }) ||
+		slices.ContainsFunc(d.Failed, func(f versions.Failure) bool { return f.Program == "cursor" })
+	if !ide && found["cursor-agent"] != "" {
+		return "cli", found["cursor-agent"]
+	}
+	return "any", found["cursor"]
 }
 
 // verifyWithDoctor is §11.1 step 10 for one plan: the checks of guard doctor on the install and its live round trip

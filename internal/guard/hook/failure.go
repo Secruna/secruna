@@ -150,6 +150,8 @@ type failures struct {
 	// policy is the policy Lookup returned, which it had just recorded as last good. Only the
 	// deadline snapshot uses it, because the watchdog reads no file; rule reads the disk.
 	policy *policy.Compiled
+	// decoded is shared by the loads of rule and of the evaluation. Each reads and checks the file itself.
+	decoded runtimecache.Decoded
 	// recorder is set once the call and the policy are known; the watchdog records a deadline
 	// failure through it after answering.
 	recorder atomic.Pointer[deadlineRecorder]
@@ -194,7 +196,7 @@ func (f *failures) rule(ctx context.Context) failureRule {
 	f.mu.Unlock()
 	var c *policy.Compiled
 	if repo != nil {
-		c, _ = (&runtimecache.Cache{Home: home, Version: version}).LastGood(ctx, *repo)
+		c, _ = (&runtimecache.Cache{Home: home, Version: version, Decoded: &f.decoded}).LastGood(ctx, *repo)
 	}
 	if c != nil && c.TopLayer != "" {
 		return failureRuleFor(c, session)

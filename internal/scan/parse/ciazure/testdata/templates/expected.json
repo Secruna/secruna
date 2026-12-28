@@ -121,6 +121,9 @@
           "env": {
             "region": "westeurope"
           },
+          "env_files": {
+            "region": "vars/common.yml"
+          },
           "groups": [
             "acme-deploy"
           ],
@@ -308,6 +311,9 @@
         "reachable_variables": {
           "env": {
             "region": "westeurope"
+          },
+          "env_files": {
+            "region": "vars/common.yml"
           },
           "groups": [
             "acme-deploy"
@@ -497,6 +503,9 @@
           "env": {
             "region": "westeurope"
           },
+          "env_files": {
+            "region": "vars/common.yml"
+          },
           "groups": [
             "acme-deploy"
           ],
@@ -591,6 +600,9 @@
         "reachable_variables": {
           "env": {
             "region": "westeurope"
+          },
+          "env_files": {
+            "region": "vars/common.yml"
           },
           "groups": [
             "acme-deploy"

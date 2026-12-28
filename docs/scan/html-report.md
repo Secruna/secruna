@@ -20,7 +20,8 @@ writes none of its outputs; run it without `html`.
    threshold (`--fail-on`) with the exit code of the run.
 2. **One section per unit** (a repository, or `user` for the user scope): its MCP servers, then its findings from
    critical to info, each with rule id, title, file and line, detail, evidence as redacted by the scan, fix and
-   OWASP categories.
+   OWASP categories. A unit that only a finding or an MCP server names has its own section, marked "unit not
+   listed in the result".
 3. **OWASP Agentic Top 10**: one row per category ASI01 to ASI10. "assessed" means every rule of the category ran
    on every input. "partially assessed" names the rules that were not assessed and the files that did not parse.
    "no rule in this version" means this version of Scan has no rule for the category. "not assessed" is shown for

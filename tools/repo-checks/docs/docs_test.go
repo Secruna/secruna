@@ -146,30 +146,94 @@ func contains(list []string, item string) bool {
 	return false
 }
 
-// TestPrivacyListsScanActionHosts checks that the host table of PRIVACY.md
-// has a row for the GitHub Action naming the host of its release download
-// (install.sh) and, as action.yml can upload SARIF, GitHub code scanning
-// (NFR-0.1).
-func TestPrivacyListsScanActionHosts(t *testing.T) {
-	var row string
+// privacyRow returns the single line of PRIVACY.md that starts with prefix.
+func privacyRow(t *testing.T, prefix string) string {
+	t.Helper()
+
+	var rows []string
 
 	for _, line := range strings.Split(read(t, "PRIVACY.md"), "\n") {
-		if strings.HasPrefix(line, "| `secruna/scan-action` |") {
-			row = line
+		if strings.HasPrefix(line, prefix) {
+			rows = append(rows, line)
 		}
 	}
 
-	if row == "" {
-		t.Fatal("PRIVACY.md has no host row for secruna/scan-action")
+	if len(rows) != 1 {
+		t.Fatalf("PRIVACY.md has %d host rows %q, want 1", len(rows), prefix)
 	}
+
+	return rows[0]
+}
+
+// names reports each text that row does not contain.
+func names(t *testing.T, row string, texts ...string) {
+	t.Helper()
+
+	for _, text := range texts {
+		if !strings.Contains(row, text) {
+			t.Errorf("the row does not name %s: %s", text, row)
+		}
+	}
+}
+
+// TestPrivacyListsScanActionHosts checks that the host table of PRIVACY.md
+// has a row for the GitHub Action naming the host of its release download
+// (install.sh), GitHub code scanning if action.yml can upload SARIF, and the
+// token service and Control if scan.sh can upload with the CI identity
+// (NFR-0.1).
+func TestPrivacyListsScanActionHosts(t *testing.T) {
+	row := privacyRow(t, "| `secruna/scan-action` |")
 
 	base := regexp.MustCompile(`(?m)^base=https://([^/]+)/`).FindStringSubmatch(read(t, "integrations/scan-action/install.sh"))
 	if base == nil || !strings.Contains(row, "`"+base[1]+"`") {
 		t.Errorf("the scan-action row does not name the download host %v: %s", base, row)
 	}
 
-	if strings.Contains(read(t, "integrations/scan-action/action.yml"), "upload-sarif@") &&
-		(!strings.Contains(row, "code scanning") || !strings.Contains(row, "`api.github.com`")) {
-		t.Errorf("the scan-action row does not name the SARIF upload to code scanning: %s", row)
+	if strings.Contains(read(t, "integrations/scan-action/action.yml"), "upload-sarif@") {
+		names(t, row, "code scanning", "`api.github.com`", "`upload-sarif: true`")
+	}
+
+	if strings.Contains(read(t, "integrations/scan-action/scan.sh"), "--workload-identity github") {
+		names(t, row, "`ACTIONS_ID_TOKEN_REQUEST_URL`", "Control origin", "`upload: true`")
+	}
+}
+
+// TestPrivacyListsCIIdentityRequests checks that the host table of PRIVACY.md
+// has a row for the commands that enrol with a CI identity, naming the token
+// service, each Control path of the client and each field of its enrolment
+// request (NFR-0.1).
+func TestPrivacyListsCIIdentityRequests(t *testing.T) {
+	row := privacyRow(t, "| `secruna` (CI identity) |")
+	client := read(t, "internal/controlclient/workload.go")
+
+	names(t, row, "`secruna scan --upload --workload-identity", "`secruna login --workload-identity",
+		"`ACTIONS_ID_TOKEN_REQUEST_URL`", "configured Control origin", "`Authorization`", "`audience`", "`POST /v1/device/scans`")
+
+	paths := regexp.MustCompile(`"(/v1/[a-z/-]+)"`).FindAllStringSubmatch(client, -1)
+	if len(paths) != 2 {
+		t.Errorf("the client has %d enrolment paths, want 2: %v", len(paths), paths)
+	}
+
+	for _, path := range paths {
+		names(t, row, "`POST "+path[1]+"`")
+	}
+
+	for name, source := range map[string]string{"workloadRequest": client, "loginStart": read(t, "internal/controlclient/login.go")} {
+		body, err := Between(source, "type "+name+" struct {", "}")
+		if err != nil {
+			t.Fatalf("type %s: %v", name, err)
+		}
+
+		fields := regexp.MustCompile(`json:"(\w+)`).FindAllStringSubmatch(body, -1)
+		if len(fields) == 0 {
+			t.Errorf("type %s has no JSON field", name)
+		}
+
+		for _, field := range fields {
+			// Only a key refresh sends the id of an earlier enrolment.
+			if field[1] != "existing_device_id" {
+				names(t, row, "`"+field[1]+"`")
+			}
+		}
 	}
 }

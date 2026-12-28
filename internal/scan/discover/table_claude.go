@@ -37,6 +37,9 @@ func claudeRows() []Row {
 	sys := func(name string, nodes []string) Row {
 		return Row{Client: cc, Scope: FindingManaged, Base: BaseSystem, Path: managed(name), Format: json, Parser: jsonc, Nodes: nodes}
 	}
+	// The Copilot runtime reads the same file (§2.2.4).
+	mcpJSON := repo(FindingProject, ".mcp.json", json, jsonc, 0, nodesMCP)
+	mcpJSON.AlsoReadBy = []string{"copilot"}
 	rows := []Row{
 		user("settings.json", json, jsonc, 0, nodesSettings),
 		user("agents/*.md", markdown, fm, 0, nodesAgentDoc),
@@ -63,7 +66,7 @@ func claudeRows() []Row {
 		user("remote-settings.json", json, jsonc, 0, []string{"file"}),
 		repo(FindingProject, ".claude/settings.json", json, jsonc, 0, nodesSettings),
 		repo(FindingLocal, ".claude/settings.local.json", json, jsonc, 0, nodesSettings),
-		repo(FindingProject, ".mcp.json", json, jsonc, 0, nodesMCP),
+		mcpJSON,
 		repo(FindingProject, ".claude/agents/*.md", markdown, fm, 0, nodesAgentDoc),
 		repo(FindingProject, ".claude/skills/*/SKILL.md", markdown, fm, 0, nodesAgentDoc),
 		repo(FindingProject, ".claude/commands/**/*.md", markdown, fm, 4, nodesAgentDoc),

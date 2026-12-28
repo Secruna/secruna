@@ -5,6 +5,7 @@ package eventlog
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -220,9 +221,32 @@ func verifyFile(path string, v *chain.Verifier, next *int64, each func(chain.Ver
 	}
 }
 
+// readStable reads a file that an append may be overwriting, until two reads agree: one read alone can
+// hold the seq of one head and the hash of the next.
+func readStable(path string) ([]byte, error) {
+	const reads = 10
+
+	var last []byte
+
+	for i := range reads {
+		b, err := os.ReadFile(path) //nolint:gosec // G304: the head of the log.
+		if err != nil {
+			return nil, err
+		}
+
+		if i > 0 && bytes.Equal(b, last) {
+			return b, nil
+		}
+
+		last = b
+	}
+
+	return nil, errors.New("the file keeps changing")
+}
+
 // loadHead returns state/chain-head.json of home and whether it exists.
 func loadHead(home string) (head, bool, error) {
-	b, err := os.ReadFile(filepath.Join(home, stateDir, headFile)) //nolint:gosec // G304: the head of the log.
+	b, err := readStable(filepath.Join(home, stateDir, headFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return head{}, false, nil
 	}

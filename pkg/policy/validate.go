@@ -29,7 +29,7 @@ type Input struct {
 // CheckOptions are what Validate knows beyond the documents.
 type CheckOptions struct {
 	Checks   ValidateOptions // the options of the semantic checks; Today and Control are read by lint too
-	Merge    MergeOptions    // RepoTrusted is ignored: every supplied document is validated
+	Merge    MergeOptions    // RepoTrusted is ignored: Validate checks every supplied document
 	Builtin  *Document       // the built-in layer the embedded tests run with; nil is none
 	Enrolled bool            // the device is enrolled in Control (POL-W022)
 	Notes    []CompileNote   // compile notes for POL-I002 (guard validate --compile)

@@ -100,7 +100,9 @@ func NewPolicy(e *Effective, device Sets) (*Policy, error) {
 // secruna.decision/v1 (A.7). The subject carries the action, the evaluation time and the
 // argument words of the shell segments, which the action record does not hold. Evaluate is
 // total and performs no I/O: every input yields a record, and without an action or without
-// a compiled policy the record is blocked. It recovers nothing itself.
+// a compiled policy the record is blocked. A policy without a hash or an action without a
+// fingerprint leaves that member empty, and the record does not validate: Evaluate does not
+// invent a digest. It recovers nothing itself.
 func Evaluate(s Subject, p *Policy) schema.Decision {
 	a := s.Action
 	rec := schema.Decision{Schema: decisionSchema, MatchedRules: []schema.MatchedRule{}, SessionMode: "unattended"}

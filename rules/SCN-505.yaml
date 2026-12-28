@@ -37,8 +37,8 @@ references:
     url: https://www.catonetworks.com/blog/curxecute-rce
     kind: incident
 match:
-  # The conditions classify command_line itself: a full scan sets
-  # dangerous_patterns on command nodes only, not on mcp_server nodes.
+  # The conditions classify command_line itself; dangerous_patterns of the
+  # mcp_server node holds the same patterns and is evidence only.
   branches:
     - name: dangerous-command
       subject: { kind: mcp_server, filter: { transport: stdio } }

@@ -166,8 +166,8 @@ type topRuleJSON struct {
 // §5.3, §5.6, §5.7). It fails closed: a finding with an unknown severity or
 // confidence, a repeated finding id or unit id, an incomplete run without a
 // reason, a path with no logical form, or a host root left anywhere outside
-// run.roots, units[].root and run.host (but see PathMap.KeepProject) is an
-// error and no result. The schema itself is checked by RenderJSON.
+// run.roots, units[].root and run.host is an error and no result. The schema
+// itself is checked by RenderJSON.
 func Assemble(in Input) (schema.Result, error) {
 	in, err := logicalise(in)
 	if err != nil {
@@ -190,7 +190,7 @@ func Assemble(in Input) (schema.Result, error) {
 
 	inv, skipped, unknownJobs := buildInventory(in.ConfigFiles, in.Nodes, in.ConfigRoots)
 	hosts := in.Paths.roots()
-	in.scrubMCP(inv.MCPServers)
+	in.Paths.scrubMCP(inv.MCPServers)
 
 	diags := slices.Clone(in.Diagnostics)
 	for _, sk := range skipped {
@@ -265,19 +265,15 @@ func Assemble(in Input) (schema.Result, error) {
 	}
 
 	// Names, commands and package coordinates of the inventory come from
-	// scanned files and may name a host path; under KeepProject only the MCP
-	// servers of files other than project ones are (scrubMCP).
-	inventory := res.Inventory
-	if !in.Paths.KeepProject {
-		var err error
-		if inventory, err = rewriteJSONStrings(res.Inventory, hosts.scrubMember); err != nil {
-			return schema.Result{}, err
-		}
+	// scanned files and may name a host path.
+	inventory, err := rewriteJSONStrings(res.Inventory, hosts.scrubMember)
+	if err != nil {
+		return schema.Result{}, err
 	}
 
 	res.Inventory = inventory
 
-	if all, err := json.Marshal(res); err != nil || !in.Paths.KeepProject && in.Paths.leaks(all) {
+	if all, err := json.Marshal(res); err != nil || in.Paths.leaks(all) {
 		return schema.Result{}, fmt.Errorf("%w: a host path remains outside run.roots, units[].root and run.host", ErrInvalid)
 	}
 
@@ -331,17 +327,6 @@ func (m members) encode(res *schema.Result) error {
 	return nil
 }
 
-// keepsText reports whether the text of a record is kept as written: that of
-// a project file under PathMap.KeepProject. A diagnostic or gap has no scope
-// (""); it is kept when its unit is a repository.
-func (in Input) keepsText(unit, scope string) bool {
-	if !in.Paths.KeepProject || scope != "" && scope != string(model.ScopeProject) {
-		return false
-	}
-
-	return slices.ContainsFunc(in.Units, func(u Unit) bool { return u.ID == unit && u.Kind == "repository" })
-}
-
 // logicalise returns in with every path in its logical form and every host
 // root in free text replaced (scan-engine §5.3). The caller's slices are
 // not changed.
@@ -361,20 +346,13 @@ func logicalise(in Input) (Input, error) {
 	}
 
 	finding := func(f *schema.Finding) {
-		keep := in.keepsText(f.Unit, f.Scope)
 		conv(&f.Location.Path, false)
 
 		f.RelatedLocations = slices.Clone(f.RelatedLocations)
 		for j := range f.RelatedLocations {
 			conv(&f.RelatedLocations[j].Path, false)
-			if !keep {
-				r := &f.RelatedLocations[j]
-				r.Key, r.Label = hosts.scrubKey(r.Key), hosts.scrub(r.Label)
-			}
-		}
-
-		if keep {
-			return
+			r := &f.RelatedLocations[j]
+			r.Key, r.Label = hosts.scrubKey(r.Key), hosts.scrub(r.Label)
 		}
 
 		f.Location.Key = hosts.scrubKey(f.Location.Key)
@@ -410,18 +388,14 @@ func logicalise(in Input) (Input, error) {
 	for i := range in.Diagnostics {
 		d := &in.Diagnostics[i]
 		conv(&d.Path, true)
-		if !in.keepsText(d.Unit, "") {
-			d.Key, d.Message = hosts.scrubKey(d.Key), hosts.scrub(d.Message)
-		}
+		d.Key, d.Message = hosts.scrubKey(d.Key), hosts.scrub(d.Message)
 	}
 
 	in.NotAssessed = slices.Clone(in.NotAssessed)
 	for i := range in.NotAssessed {
 		n := &in.NotAssessed[i]
 		conv(&n.Path, true)
-		if !in.keepsText(n.Unit, "") {
-			n.Detail = hosts.scrub(n.Detail)
-		}
+		n.Detail = hosts.scrub(n.Detail)
 	}
 
 	in.Run.Executed = slices.Clone(in.Run.Executed)

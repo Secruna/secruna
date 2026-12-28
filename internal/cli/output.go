@@ -717,6 +717,12 @@ func render(sf *scanFlags, res, junit *schema.Result, sc *scanned, table tableVi
 			continue
 		}
 
+		if errors.Is(err, report.ErrNoUnitPath) {
+			_, _ = fmt.Fprintln(stderr, "secruna scan: the "+o.format+" output cannot be written: a finding is in a file outside its repository or home directory, "+
+				"for example a system settings file or a directory named by an environment variable; use --output json or --output md for this scan")
+			return nil, nil, ExitInternal
+		}
+
 		if err != nil {
 			return nil, nil, internalError(stderr, "the "+o.format+" output is invalid")
 		}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -53,16 +52,34 @@ func feedHome() string {
 	return home
 }
 
-// secrunaHome is the default of $SECRUNA_HOME, ~/.secruna, for the commands that do not read the variable. The
-// feed uses feedHome. The enrolment that makes guard remove refuse is looked up here, so an agent that sets the
-// variable does not move that check. "" means no home directory.
+// secrunaHome is the same directory as an absolute path, for the enrolment, the scan queue and Guard: hooks and the
+// scheduled sync register it. "" means no home directory.
 func secrunaHome() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	return absoluteHome(feedHome())
+}
+
+// defaultHome is ~/.secruna, whatever $SECRUNA_HOME says; "" means no home directory. The enrolment there keeps
+// guard remove refusing (readEnforcement), so an agent that sets the variable does not move that check.
+func defaultHome() string {
+	home, err := guardHome(func(string) string { return "" })
+	if err != nil {
 		return ""
 	}
 
-	return filepath.Join(home, ".secruna")
+	return absoluteHome(home)
+}
+
+func absoluteHome(home string) string {
+	if home == "" {
+		return ""
+	}
+
+	abs, err := filepath.Abs(home)
+	if err != nil {
+		return ""
+	}
+
+	return abs
 }
 
 // feedLoader selects the feed of a run from $SECRUNA_HOME and the scan date; persisted root-signed keys are loaded for each command.

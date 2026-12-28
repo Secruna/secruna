@@ -244,7 +244,8 @@ func checkRepoRowsFound(t *testing.T, client, goos string, files []File) {
 // Criteria 1 and 4 (Cursor project rows): every project row is found within
 // its depth bound, and .claude/settings*.json in a repository that also has
 // .cursor/ is read once, by the Claude Code row, and carries
-// also_read_by ["cursor"] (difference D-2). No other file carries it.
+// also_read_by ["cursor"] (difference D-2). Of the other files only .mcp.json
+// has a second reader, the Copilot runtime.
 func TestCursorRepoRowsAndAlsoReadBy(t *testing.T) {
 	t.Parallel()
 	for _, goos := range allOS() {
@@ -269,7 +270,7 @@ func TestCursorRepoRowsAndAlsoReadBy(t *testing.T) {
 				p(".cursor/worktrees.json", "json", nil),
 				p(".cursorignore", "line", nil),
 				p(".cursorrules", "markdown", nil),
-				p(".mcp.json", "json", nil),
+				p(".mcp.json", "json", []string{"copilot"}),
 			})
 			for _, f := range res.Files {
 				if f.Pattern.Client != "claude-code" && strings.HasPrefix(f.Path, ".claude/") {

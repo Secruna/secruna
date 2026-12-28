@@ -139,6 +139,12 @@ func TestAzureTextCases(t *testing.T) {
 	step := func(script string) string {
 		return "  - bash: |\n      " + strings.ReplaceAll(script, "\n", "\n      ") + "\n"
 	}
+	pwsh := func(script string) string { return strings.Replace(step(script), "- bash:", "- pwsh:", 1) }
+	chain := "variables:\n"
+	for i := range 20 {
+		chain += fmt.Sprintf("  V%02d: $(V%02d)\n", i, i+1)
+	}
+	chain += "  V20: $(Build.QueuedBy)\n"
 	const msgEnv = "    env:\n      MSG: $(Build.SourceVersionMessage)\n"
 	const alias = "variables:\n  TEXT: 'PR $(Build.SourceVersionMessage)'\n"
 	const hook = "resources:\n  webhooks:\n  - webhook: issueHook\n    connection: acme\n"
@@ -195,6 +201,42 @@ func TestAzureTextCases(t *testing.T) {
 		{"env overridden then read", head + step("MSG=fixed\nread -r MSG < title.txt\nclaude -p \"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
 		{"env overridden in another step", head + step("MSG=fixed") + msgEnv + step(`claude -p "$BUILD_SOURCEVERSIONMESSAGE"`), []string{"8 Build.SourceVersionMessage env prompt"}},
 
+		// The shell splits an unquoted expansion into further arguments, so it
+		// is graded as code and not as text of the prompt.
+		{"env unquoted prompt", head + step("claude -p $MSG") + msgEnv, []string{"4 Build.SourceVersionMessage env unquoted"}},
+		{"env unquoted args", head + step("claude -p review --append-system-prompt=$MSG") + msgEnv, []string{"4 Build.SourceVersionMessage env unquoted"}},
+		{"env quoted args", head + step("claude -p review --append-system-prompt=\"$MSG\"") + msgEnv, []string{"4 Build.SourceVersionMessage env args"}},
+		{"env quoted and unquoted", head + step("claude -p \"$MSG\" $BUILD_QUEUEDBY") + msgEnv, []string{"4 Build.QueuedBy env unquoted"}},
+		{"env quoted beside a macro", head + step("claude -p \"$MSG\" $(Build.QueuedBy)") + msgEnv, []string{
+			"4 Build.SourceVersionMessage env prompt", "4 Build.QueuedBy macro script",
+		}},
+		{"env with a default", head + step(`claude -p "${MSG:-none}"`) + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env cut in place", head + step(`claude -p "${MSG:0:80}"`) + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"env replaced when set", head + step(`claude -p "${MSG:+a message}"`) + msgEnv, nil},
+
+		{"runtime expression variable", "variables:\n  TEXT: $[ variables['Build.SourceVersionMessage'] ]\n" + head + step(`claude -p "$(TEXT)"`), []string{"6 Build.SourceVersionMessage macro prompt"}},
+		{"long alias chain", chain + head + step(`claude -p "$(V00)"`), []string{"26 Build.QueuedBy macro prompt"}},
+		{"alias cycle", "variables:\n  A: $(B)\n  B: $(A)\n" + head + step(`claude -p "$(A)"`), nil},
+		{"alias cycle with a source", "variables:\n  A: $(B) $(Build.QueuedBy)\n  B: $(A)\n" + head + step("claude -p \"$(A)\"\neval \"$(B)\""), []string{
+			"7 Build.QueuedBy macro prompt", "7 Build.QueuedBy macro eval",
+		}},
+		{"alias cycle left for a source", "variables:\n  A: $(B)\n  B: $(C) $(D)\n  C: $(B)\n  D: $(Build.QueuedBy)\n" + head + step("eval \"$(C)\"\nclaude -p \"$(A)\""), []string{
+			"9 Build.QueuedBy macro prompt", "9 Build.QueuedBy macro eval",
+		}},
+		{"alias cycle beside a source", "variables:\n  A: $(B)\n  B: $(A)\n  C: $(A) $(Build.QueuedBy)\n" + head + step("claude -p \"$(C)\"\neval \"$(B)\""), []string{"8 Build.QueuedBy macro prompt"}},
+
+		// PowerShell reads the environment as $env:NAME and does not split it.
+		{"pwsh env", head + pwsh(`claude -p "$env:MSG"`) + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"pwsh braced env", head + pwsh(`claude -p "${env:MSG}"`) + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"pwsh predefined env", head + pwsh(`claude -p $Env:Build_SourceVersionMessage`), []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"pwsh task env", head + "  - task: PowerShell@2\n    inputs:\n      targetType: inline\n      script: claude -p \"$env:MSG\"\n" + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
+		{"pwsh single-quoted env", head + pwsh(`claude -p '$env:MSG'`) + msgEnv, nil},
+		{"pwsh own variable", head + pwsh(`claude -p "$MSG"`) + msgEnv, nil},
+		{"pwsh env outside agent", head + pwsh("echo $env:MSG\nclaude -p review") + msgEnv, nil},
+
+		{"job of the same id in another stage", "stages:\n- stage: a\n  jobs:\n  - job: review\n    steps:\n    - bash: echo \"$(Build.QueuedBy)\"\n" +
+			"- stage: b\n  jobs:\n  - job: review\n    steps:\n    - bash: claude -p review\n", nil},
+
 		{"runtime parameter", "parameters:\n- name: text\n  type: string\n" + head + step(`claude -p "${{ parameters.text }}"`), nil},
 		{"source branch", head + step(`claude -p "$(Build.SourceBranch) $(Build.SourceBranchName)"`), nil},
 		{"build number fixed", head + step(`claude -p "$(Build.BuildNumber)"`), nil},
@@ -241,6 +283,7 @@ func TestAzureTextUnknown(t *testing.T) {
 	}{
 		{"variable value", "variables:\n  TEXT: {nested: 1}\nsteps:\n- bash: claude -p review\n", []string{vars}},
 		{"conditional list entry", "variables:\n- ${{ if eq(1, 1) }}:\n  - name: TEXT\n    value: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
+		{"conditional value of a list entry", "variables:\n- name: TEXT\n  ${{ if eq(1, 1) }}:\n    value: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
 		{"conditional mapping entry", "variables:\n  ${{ if eq(1, 1) }}:\n    TEXT: $(Build.SourceVersionMessage)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", []string{vars}},
 		{"step env", "steps:\n- bash: claude -p \"$MSG\"\n  env: [MSG]\n", []string{env}},
 		{"step env value", "steps:\n- bash: claude -p \"$MSG\"\n  env: {MSG: [x]}\n", []string{env}},
@@ -260,6 +303,96 @@ func TestAzureTextUnknown(t *testing.T) {
 				t.Fatalf("hits=%v, unassessed (-want +got):\n%s", out.Hits, diff)
 			}
 		})
+	}
+}
+
+// Text the model redacted, a webhook list it cannot read and a template
+// parameter, whose value is set where the template is used, may hold
+// contributor text: an agent job that uses one is not assessed.
+func TestAzureTextHidden(t *testing.T) {
+	d := azureTextDetector(t)
+	// Assembled so that no credential-shaped literal is in the source.
+	token := "ghp_" + strings.Repeat("aB3dE6gH", 5)[:36]
+	const use = "steps:\n- template: t/steps.yml\n  parameters: {text: $(Build.SourceVersionMessage)}\n"
+	const script, vars, env = "a script of the job cannot be read",
+		"a variable value of the agent job cannot be read", "a step env of the agent job cannot be read"
+	const param, hooks = "a template parameter used by the agent job cannot be judged",
+		"the webhook resources of the pipeline cannot be read"
+	for _, tc := range []struct {
+		name, file string
+		templates  azFiles
+		want       []string
+	}{
+		{"script", "steps:\n- bash: |\n    export GH=" + token + "\n    claude -p \"$(Build.QueuedBy)\"\n", nil, []string{script}},
+		{"variable", "variables:\n  TEXT: " + token + " $(Build.QueuedBy)\nsteps:\n- bash: claude -p \"$(TEXT)\"\n", nil, []string{vars}},
+		{"variable not used", "variables:\n  TEXT: " + token + "\nsteps:\n- bash: claude -p review\n", nil, nil},
+		{"step env", "steps:\n- bash: claude -p \"$TEXT\"\n  env:\n    TEXT: " + token + " $(Build.QueuedBy)\n", nil, []string{env}},
+		{"step env not used", "steps:\n- bash: claude -p review\n  env:\n    KEY: " + token + "\n", nil, nil},
+		{"webhooks", "resources:\n  webhooks:\n  - ${{ if eq(1, 1) }}:\n    - webhook: issueHook\nsteps:\n- bash: claude -p \"${{ parameters.issueHook.title }}\"\n", nil, []string{hooks}},
+		{"webhooks not used", "resources:\n  webhooks:\n  - ${{ if eq(1, 1) }}:\n    - webhook: issueHook\nsteps:\n- bash: claude -p review\n", nil, nil},
+		{"template parameter", use, azFiles{"t/steps.yml": "steps:\n- bash: claude -p \"${{ parameters.text }}\"\n"}, []string{param}},
+		{"template parameter in a step env", use, azFiles{"t/steps.yml": "steps:\n- bash: claude -p \"$TEXT\"\n  env: {TEXT: \"${{ parameters.text }}\"}\n"}, []string{param}},
+		{"template parameter without an agent", use, azFiles{"t/steps.yml": "steps:\n- bash: echo \"${{ parameters.text }}\"\n"}, nil},
+		{
+			"template parameter in a variable", "variables:\n- template: t/vars.yml\n  parameters: {text: $(Build.SourceVersionMessage)}\nsteps:\n- bash: claude -p \"$(TEXT)\"\n",
+			azFiles{"t/vars.yml": "variables:\n  TEXT: ${{ parameters.text }}\n"},
+			[]string{param},
+		},
+		{
+			"runtime parameter in a variable", "parameters:\n- name: text\n  type: string\nvariables:\n- template: t/vars.yml\n- name: TEXT\n  value: ${{ parameters.text }}\nsteps:\n- bash: claude -p \"$(TEXT)\"\n",
+			azFiles{"t/vars.yml": "variables:\n  TEXT: ${{ parameters.text }}\n"},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, d, azInput(t, "SCN-634", tc.file, tc.templates))
+			var got []string
+			for _, u := range out.Unassessed {
+				if u.Path != azPath {
+					t.Errorf("unassessed %+v, want path %s", u, azPath)
+				}
+				got = append(got, u.Detail)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" || len(out.Hits) != 0 {
+				t.Fatalf("hits=%v, unassessed (-want +got):\n%s", out.Hits, diff)
+			}
+		})
+	}
+}
+
+// A chain of variables longer than the bound is not judged, never clean.
+func TestAzureTextAliasBound(t *testing.T) {
+	var file strings.Builder
+	file.WriteString("variables:\n")
+	for i := range 2000 {
+		fmt.Fprintf(&file, "  V%d: $(V%d)\n", i, i+1)
+	}
+	file.WriteString("  V2000: $(Build.QueuedBy)\nsteps:\n- bash: claude -p \"$(V0)\"\n")
+	out := dettest.Run(t, azureTextDetector(t), azureInput(t, file.String()))
+	want := []rules.Unassessed{{Path: azPath, Reason: "rule_skipped", Detail: "a variable value of the agent job cannot be read"}}
+	if diff := cmp.Diff(want, out.Unassessed); diff != "" || len(out.Hits) != 0 {
+		t.Errorf("hits=%v, unassessed (-want +got):\n%s", out.Hits, diff)
+	}
+}
+
+// A finding in a step of a local template names the template file and its
+// line, and the evidence line keeps the text of the file.
+func TestAzureTextTemplateLocation(t *testing.T) {
+	d := azureTextDetector(t)
+	out := dettest.Run(t, d, azInput(t, "SCN-634", "trigger: none\njobs:\n- job: review\n  steps:\n  - template: t/steps.yml\n", azFiles{
+		"t/steps.yml": "steps:\n- pwsh: claude -p \"$env:BUILD_QUEUEDBY\"\n",
+	}))
+	if len(out.Hits) != 1 || len(out.Unassessed) != 0 {
+		t.Fatalf("hits=%v unassessed=%v, want one hit", out.Hits, out.Unassessed)
+	}
+	h := out.Hits[0]
+	if want := (rules.Location{Path: "t/steps.yml", Line: 2}); h.Location != want {
+		t.Errorf("location %+v, want %+v", h.Location, want)
+	}
+	for k, want := range map[string]string{"file": "t/steps.yml", "job": "review", "line": `claude -p "$env:BUILD_QUEUEDBY"`} {
+		if got := azText(h, k); got != want {
+			t.Errorf("evidence %s = %q, want %q", k, got, want)
+		}
 	}
 }
 

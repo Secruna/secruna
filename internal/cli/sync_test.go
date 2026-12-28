@@ -4,11 +4,9 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,62 +20,28 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/controlclient"
+	"github.com/secruna/secruna/internal/controlclient/bundletest"
 	"github.com/secruna/secruna/pkg/action"
-	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
 	"github.com/secruna/secruna/pkg/schema"
-	"github.com/secruna/secruna/pkg/sign"
 )
 
 // syncVectorEnvelopes returns the key set and the envelopes of the shared bundle vectors by id.
 func syncVectorEnvelopes(t *testing.T) (json.RawMessage, map[string][]byte) {
 	t.Helper()
-	f, err := os.Open("../../testdata/conformance/bundle-verify.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	var keyset json.RawMessage
+	vectors := bundletest.Vectors(t, "../..")
 	out := map[string][]byte{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 8<<20)
-	for sc.Scan() {
-		var v struct {
-			ID       string          `json:"id"`
-			KeySet   json.RawMessage `json:"keyset"`
-			Envelope json.RawMessage `json:"envelope"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		if v.ID == "BV-01" {
-			keyset = v.KeySet
-		}
-		out[v.ID] = v.Envelope
+	for id, v := range vectors {
+		out[id] = v.Envelope
 	}
-	return keyset, out
+	return vectors["BV-01"].KeySet, out
 }
 
-// sealConformance signs v with the conformance key "bundle-7" of the shared vectors, whose seed is the SHA-256
-// of a public label.
+// sealConformance signs v with the pinned key of the shared vectors.
 func sealConformance(t *testing.T, payloadType string, v any) []byte {
 	t.Helper()
-	kid := "org_01jcz8p4m2n6q8r0s2t4v6w8x0-bundle-7"
-	seed := sha256.Sum256([]byte("secruna-bundle-conformance-vector-key " + kid))
-	payload, err := canon.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := sign.NewEd25519Signer(kid, ed25519.NewKeyFromSeed(seed[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := sign.Seal(context.Background(), signer, payloadType, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return env
+	return bundletest.Seal(t, bundletest.PinnedKID, payloadType, v)
 }
 
 type syncRoundTrip func(*http.Request) (*http.Response, error)

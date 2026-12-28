@@ -6,11 +6,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/compile"
 )
 
@@ -63,6 +65,48 @@ func TestPageCoversTheTable(t *testing.T) {
 	}
 	if len(cols) != 6 {
 		t.Errorf("columns() = %d, want the six columns of the table", len(cols))
+	}
+}
+
+// TestGapLegend: the page explains every gap code of the table, with the columns that have it, and every code that
+// guard status adds from the state of the machine. A code without an explanation stops the generator.
+func TestGapLegend(t *testing.T) {
+	b, err := page()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, legend, ok := strings.Cut(string(b), "\n## Gap codes\n")
+	if !ok {
+		t.Fatal("the page has no section Gap codes")
+	}
+	cols, err := columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cols {
+		for _, g := range c.Gaps {
+			row := regexp.MustCompile("(?m)^\\| `" + g + "` \\| [A-Z][^|]+\\. \\| [^|]*" + regexp.QuoteMeta(c.Column) + "[^|]* \\|$")
+			if !row.MatchString(legend) {
+				t.Errorf("the legend does not explain %s of %s", g, c.Column)
+			}
+		}
+	}
+	status, err := os.ReadFile("../../../internal/guard/doctor/status.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []string{
+		apply.GapDiscarded, apply.GapManagedHooksOnly, apply.GapHooksDisabled, "untested_version", "scan_only",
+	} {
+		if !strings.Contains(string(status), `"`+g+`"`) {
+			t.Errorf("guard status no longer reports %s", g)
+		}
+		if !regexp.MustCompile("(?m)^\\| `" + g + "` \\| [A-Z][^|]+\\. \\|$").MatchString(legend) {
+			t.Errorf("the legend does not explain %s", g)
+		}
+	}
+	if _, err := legendRow("new_code", ""); err == nil {
+		t.Error("a gap code without an explanation was accepted")
 	}
 }
 

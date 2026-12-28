@@ -74,7 +74,8 @@ claude-code --scope user`, without editing settings files. It is weaker than `gu
 1. The plugin ships no binary. The hook runs `secruna` found on `PATH`; when it is missing, the hook cannot start
    and Claude Code runs the call, because a plugin cannot set the fail-closed option.
 2. The plugin writes no native settings: no `permissions.deny`, no managed keys, no fail-closed configuration.
-   `guard status` reports the client with `fail_closed: false` and the gap `hook_failure_does_not_block`.
+   `secruna guard status` does not look for the plugin: it lists what `guard apply` installed, so a client that has
+   only the plugin is shown as not installed ([plugin reference](../../integrations/claude-plugin-guard/README.md)).
 3. Under the managed setting `allowManagedHooksOnly`, plugin hooks do not run unless the organisation force-enables
    the plugin in the managed `enabledPlugins` ([plugin reference](../../integrations/claude-plugin-guard/README.md)).
    The other path is an installation at system scope (`guard apply --scope system`), which needs

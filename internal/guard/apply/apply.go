@@ -264,8 +264,9 @@ func checkFloor(p InstallPlan, allow, dryRun bool) error {
 	return nil
 }
 
-// targetOf is the B.9 target of a plan; for Cursor the surface picks it. A user-scope Cursor install (surface
-// "any") writes the hooks file that the IDE and the CLI both read, so it is held to the stricter floor, the IDE's.
+// targetOf is the B.9 target of a plan; for Cursor the surface picks it. A user-scope Cursor install writes the hooks
+// file that the IDE and the CLI both read, so surface "any" is held to the stricter floor, the IDE's, and its
+// ClientVersion is the IDE's; "cli" is a machine where only the CLI was found.
 func targetOf(p InstallPlan) string {
 	if p.Client == "cursor" {
 		return map[string]string{"ide": compile.TargetCursorIDE, "cli": compile.TargetCursorCLI, "any": compile.TargetCursorIDE}[p.Surface]

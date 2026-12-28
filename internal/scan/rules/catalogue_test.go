@@ -42,6 +42,20 @@ func allowedPending() map[string]string {
 	return map[string]string{}
 }
 
+// mergedRules lists the rules that were merged and whose row would otherwise
+// be reported as pending or as a later release when the rule is gone: every
+// row but the MUST rows of Scan v0.1, which fail without a rule anyway. A
+// merged rule adds its id here; a rule removed on purpose deletes it. Both
+// are checked, so a deletion is always a visible change of this list.
+func mergedRules() []string {
+	return strings.Fields(`
+		SCN-108 SCN-109 SCN-203 SCN-304 SCN-401 SCN-402 SCN-403 SCN-404 SCN-508 SCN-509
+		SCN-510 SCN-511 SCN-512 SCN-513 SCN-609 SCN-621 SCN-622 SCN-624 SCN-625 SCN-626
+		SCN-627 SCN-628 SCN-631 SCN-632 SCN-634 SCN-635 SCN-636 SCN-637 SCN-638 SCN-639
+		SCN-642 SCN-644 SCN-645 SCN-646 SCN-647 SCN-648 SCN-652 SCN-654 SCN-655 SCN-656
+		SCN-657 SCN-658 SCN-704 SCN-705 SCN-707 SCN-711`)
+}
+
 // releases maps the catalogue's release column to the rule file's release
 // and to the name printed for a later release.
 var releases = map[string]struct{ file, name string }{ //nolint:gochecknoglobals // read-only test oracle
@@ -137,8 +151,9 @@ func ruleRow(r *rules.Rule, rulesDir string) catalogueRow {
 // file whatever its release (files), and every rule against the catalogue. A
 // row of the release build or an earlier one needs its rule. A later-release
 // row must not be active or listed; its rule file, when there is one, must
-// match the row. It returns one report per catalogue row in catalogue order,
-// then one per rule without a row.
+// match the row. A row on mergedRules must have a rule file. It returns one
+// report per catalogue row in catalogue order, then one per rule or
+// mergedRules entry without a row.
 func compare(build string, rows, embedded, listed, files []catalogueRow, allowed map[string]string) []rowReport {
 	byID := func(set []catalogueRow) map[string]catalogueRow {
 		m := make(map[string]catalogueRow, len(set))
@@ -149,6 +164,7 @@ func compare(build string, rows, embedded, listed, files []catalogueRow, allowed
 		return m
 	}
 	active, list, file, seen := byID(embedded), byID(listed), byID(files), map[string]bool{}
+	merged := mergedRules()
 
 	out := make([]rowReport, 0, len(rows))
 	for _, row := range rows {
@@ -181,6 +197,10 @@ func compare(build string, rows, embedded, listed, files []catalogueRow, allowed
 			rep.Problems = append(rep.Problems, "MUST rule missing")
 		case !ok:
 			rep.Status, rep.Pending = "pending ("+row.Priority+")", true
+			if f, ok := file[row.ID]; ok {
+				rep.Problems = append(rep.Problems, "rule file not active in a "+build+" build")
+				rep.Problems = append(rep.Problems, metadataProblems(row, f, rel.file)...)
+			}
 		default:
 			rep.Status = "ok"
 			rep.Problems = append(rep.Problems, metadataProblems(row, rule, rel.file)...)
@@ -198,7 +218,22 @@ func compare(build string, rows, embedded, listed, files []catalogueRow, allowed
 			}
 		}
 
+		_, hasFile := file[row.ID]
+		switch isMerged := slices.Contains(merged, row.ID); {
+		case isMerged && !hasFile:
+			rep.Problems = append(rep.Problems, "the rule was merged and its file is gone")
+		case !isMerged && hasFile && (row.Priority != "MUST" || row.Release != "S1"):
+			rep.Problems = append(rep.Problems, "rule file not on the merged list: add it to mergedRules")
+		}
+
 		out = append(out, rep)
+	}
+
+	for _, id := range merged {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, rowReport{ID: id, Problems: []string{"on the merged list, but no catalogue row"}})
+		}
 	}
 
 	for _, r := range append(slices.Clone(files), embedded...) {
@@ -450,21 +485,30 @@ func catalogueBinary(t *testing.T) string {
 	return bin
 }
 
-// runSecruna runs the binary in dir with an empty environment.
-func runSecruna(t *testing.T, bin, dir string, args ...string) string {
+// execSecruna runs the binary in dir with an empty environment.
+func execSecruna(t *testing.T, bin, dir string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 
-	var stdout, stderr bytes.Buffer
+	var out, errOut bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	home := filepath.Join(t.TempDir(), "home")
 	cmd.Dir, cmd.Env = dir, []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=/usr/bin:/bin"}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
 
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("secruna %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	return out.String(), errOut.String(), err
+}
+
+// runSecruna is the output of an execSecruna that must exit 0.
+func runSecruna(t *testing.T, bin, dir string, args ...string) string {
+	t.Helper()
+
+	stdout, stderr, err := execSecruna(t, bin, dir, args...)
+	if err != nil {
+		t.Fatalf("secruna %s: %v\n%s", strings.Join(args, " "), err, stderr)
 	}
 
-	return stdout.String()
+	return stdout
 }
 
 // listedRules is `secruna rules list --format json` as rows.
@@ -491,9 +535,9 @@ func listedRules(t *testing.T, bin string) []catalogueRow {
 	return out
 }
 
-// headerRuleCount is the rule count of the table report header of a scan of
-// an empty repository.
-func headerRuleCount(t *testing.T, bin string) int {
+// reportRuleCount is the rule count in the report, written in format, of a
+// scan of an empty repository.
+func reportRuleCount(t *testing.T, bin, format string) int {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -501,12 +545,11 @@ func headerRuleCount(t *testing.T, bin string) int {
 		t.Fatal(err)
 	}
 
-	out := runSecruna(t, bin, dir, "scan", ".", "--scope", "repo", "--output", "table", "--no-color", "--deterministic", "--today", "2026-11-30")
-	header, _, _ := strings.Cut(out, "\n")
+	out := runSecruna(t, bin, dir, "scan", ".", "--scope", "repo", "--output", format, "--no-color", "--deterministic", "--today", "2026-11-30")
 
-	n, ok := headerCount(header)
+	n, ok := reportCount(format, out)
 	if !ok {
-		t.Fatalf("report header without a rule count: %q", header)
+		t.Fatalf("%s report without a rule count: %.200q", format, out)
 	}
 
 	return n
@@ -580,11 +623,13 @@ func toRows(set []*rules.Rule) []catalogueRow {
 }
 
 // TestCatalogueComplete prints one line per catalogue row and fails when a
-// row's rule is missing (MUST), differs from the row, has too few fixtures,
-// is not listed by `secruna rules list`, or belongs to a later release; when
-// §1.2 differs from the mapping of the rule files; when the Counts line
-// or a section heading differs from the rows; or when the report header's rule count differs from
-// the number of rule files.
+// row's rule is missing (MUST, or merged before), differs from the row, has
+// too few fixtures, is not listed by `secruna rules list`, or belongs to a
+// later release; when §1.2 differs from the mapping of the rule files; when
+// the Counts line or a section heading differs from the rows; when the rule
+// count of a table, json or html report differs from the number of active
+// rules; or when the header of `secruna rules show` differs from the row and
+// the category names of §1.2.
 func TestCatalogueComplete(t *testing.T) {
 	t.Parallel() // it builds the binary, which takes seconds
 
@@ -640,8 +685,31 @@ func TestCatalogueComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, p := range countProblems(len(files), len(all), len(embedded), len(listed), headerRuleCount(t, bin)) {
-		t.Error(p)
+	for _, format := range countFormats() {
+		for _, p := range countProblems(len(files), len(all), len(embedded), len(listed), reportRuleCount(t, bin, format)) {
+			t.Errorf("%s report: %s", format, p)
+		}
+	}
+
+	names, err := asiNameTable(string(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, row := range rows {
+		switch stdout, stderr, err := execSecruna(t, bin, t.TempDir(), "rules", "show", row.ID); {
+		case !reports[i].InBuild || reports[i].Pending:
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || stdout != "" {
+				t.Errorf("rules show %s, not a rule of this build: %v, output %.200q; want exit code 2 and no output", row.ID, err, stdout)
+			}
+		case err != nil:
+			t.Errorf("rules show %s: %v\n%s", row.ID, err, stderr)
+		default:
+			for _, p := range showProblems(stdout, row, names) {
+				t.Errorf("rules show %s: %s", row.ID, p)
+			}
+		}
 	}
 
 	switch err := releaseCheck(buildRelease, reports); {
@@ -703,7 +771,12 @@ func TestCatalogueCompleteCatchesDrift(t *testing.T) {
 		{"MUST rule missing", "SCN-501", "MUST rule missing", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
 			return r, slices.Delete(e, row(e, "SCN-501"), row(e, "SCN-501")+1), slices.Delete(l, row(l, "SCN-501"), row(l, "SCN-501")+1)
 		}},
-		{"SHOULD rule missing", "SCN-108", "", true, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+		{"SHOULD rule not merged yet", "SCN-199", "", true, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
+			x := r[row(r, "SCN-108")]
+			x.ID = "SCN-199"
+			return append(r, x), e, l
+		}},
+		{"SHOULD rule not active", "SCN-108", "rule file not active", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {
 			return r, slices.Delete(e, row(e, "SCN-108"), row(e, "SCN-108")+1), slices.Delete(l, row(l, "SCN-108"), row(l, "SCN-108")+1)
 		}},
 		{"later release active", "SCN-510", "active in a scan-0.1 build", false, func(r, e, l []catalogueRow, _ map[string]string) ([]catalogueRow, []catalogueRow, []catalogueRow) {

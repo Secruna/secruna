@@ -6,6 +6,7 @@ package parse
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -122,6 +123,58 @@ func TestLinesContinuationPS1(t *testing.T) {
 	}
 }
 
+// TestLinesContinuationPS1Context: only a backtick in code continues a line.
+// At the end of a comment or inside a string it does not, so a command after
+// a comment is never joined into the comment. A "#" that starts no comment
+// does not stop a continuation.
+func TestLinesContinuationPS1Context(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, src string
+		want      []string // number-end:text of every line
+	}{
+		{"comment", "# note `\niex $x\n", []string{"1-1:# note `", "2-2:iex $x"}},
+		{"indented comment", "\t# note `\niex $x\n", []string{"1-1:\t# note `", "2-2:iex $x"}},
+		{"trailing comment", "a # note `\nb\n", []string{"1-1:a # note `", "2-2:b"}},
+		{"comment after separator", "a;# note `\nb\n", []string{"1-1:a;# note `", "2-2:b"}},
+		{"comment ends a chain", "a `\n# note `\nb\n", []string{"1-2:a  # note `", "3-3:b"}},
+		{"quote in comment", "# don't `\na `\nb\n", []string{"1-1:# don't `", "2-3:a  b"}},
+		{"hash in token", "a#b `\nc\n", []string{"1-2:a#b  c"}},
+		{"escaped hash", "a `# `\nc\n", []string{"1-2:a `#  c"}},
+		{"hash after escaped space", "a` # `\nc\n", []string{"1-2:a` #  c"}},
+		{"hash in double quotes", "a \" # \" `\nc\n", []string{"1-2:a \" # \"  c"}},
+		{"hash in single quotes", "a ' # ' `\nc\n", []string{"1-2:a ' # '  c"}},
+		{"hash in curly quotes", "a “ # ” ‘ # ’ `\nc\n", []string{"1-2:a “ # ” ‘ # ’  c"}},
+		{"escaped quote", "a \"`\" # \" `\nc\n", []string{"1-2:a \"`\" # \"  c"}},
+		{"doubled quote", "a 'it''s # ' `\nc\n", []string{"1-2:a 'it''s # '  c"}},
+		{"block comment", "<# a `\nb ' `\n#> c `\nd\n", []string{"1-1:<# a `", "2-2:b ' `", "3-4:#> c  d"}},
+		{"inline block comment", "a <# ' #> `\nb\n", []string{"1-2:a <# ' #>  b"}},
+		{"comment after block comment", "<# ' #># x `\nb\n", []string{"1-1:<# ' #># x `", "2-2:b"}},
+		{"open double quotes", "a \"x `\n# y `\nz\" `\nb\n", []string{"1-1:a \"x `", "2-2:# y `", "3-4:z\"  b"}},
+		{"open single quotes", "a 'x `\nz' `\nb\n", []string{"1-1:a 'x `", "2-3:z'  b"}},
+		{
+			"double here-string", "$a=@\"\nit's \" `\n \"@ `\n\"@ `\nb\n",
+			[]string{"1-1:$a=@\"", "2-2:it's \" `", "3-3: \"@ `", "4-5:\"@  b"},
+		},
+		{
+			"single here-string", "$a=@' \ndon't `\n\"@ `\n'@ `\nb\n",
+			[]string{"1-1:$a=@' ", "2-2:don't `", "3-3:\"@ `", "4-5:'@  b"},
+		},
+	} {
+		doc, diags := parseLinesOK(t, "a.ps1", tc.src)
+		if len(diags) != 0 {
+			t.Errorf("%s: diagnostics = %+v, want none", tc.name, diags)
+		}
+		var got []string
+		for _, l := range doc.Lines {
+			got = append(got, fmt.Sprintf("%d-%d:%s", l.Number, l.End, l.Text))
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: lines = %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestLinesContinuationTooLong: continuation lines cannot build a line above
 // the limit.
 func TestLinesContinuationTooLong(t *testing.T) {
@@ -234,6 +287,7 @@ func TestLinesFile(t *testing.T) {
 func FuzzLines(f *testing.F) {
 	for _, s := range []string{
 		"A=1\nB=2\n", "a\r\nb\rc\n\n", "x `\ny `\r\nz", "``\n`", "\xEF\xBB\xBF---\n", "\r\r\n\n\r",
+		"# a `\nb", "<# `\n#> c `\nd", "$a=@\"\n' `\n\"@ `\nb", "a \"` # “ `\n” `\nb",
 		strings.Repeat("z", MaxLineBytes+3) + "\nq",
 	} {
 		f.Add([]byte(s), false)
