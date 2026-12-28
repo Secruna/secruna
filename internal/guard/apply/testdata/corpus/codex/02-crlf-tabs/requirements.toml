@@ -1,0 +1,6 @@
+# Managed by Acme IT
+[features]
+	web_search = false	# off
+
+[otel]
+	environment = "prod"
