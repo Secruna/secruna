@@ -15,6 +15,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1008,6 +1009,56 @@ func TestLateRedactionEmitsWarning(t *testing.T) {
 	}
 }
 
+// TestLateRedactionRuleWithHTMLEscapes checks attribution when a detected
+// value contains characters that json.Marshal would HTML-escape.
+func TestLateRedactionRuleWithHTMLEscapes(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 5)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "basic_auth_url")
+	text = strings.Replace(text, core, core[:20]+"<>&"+core[20:], 1)
+	res := loadResult(t, sampleMarkdownResult)
+	res.Findings[0].Message = text
+
+	for name, out := range renderedOutputs(t, res) {
+		var stdout bytes.Buffer
+
+		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), out)
+		if err != nil {
+			t.Fatalf("%s: write: %v", name, err)
+		}
+
+		if shows(stdout.Bytes(), core) || !lateReported(diags, out.Format, res.Findings[0].RuleID) {
+			t.Errorf("%s: want no secret and late redaction naming rule %s; diagnostics %+v", name, res.Findings[0].RuleID, diags)
+		}
+	}
+}
+
+// TestLateRedactionRuleWithPunctuation checks attribution when the renderer
+// writes punctuation straight after a value and the detected span takes it in:
+// the finding holds the value without it.
+func TestLateRedactionRuleWithPunctuation(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 6)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "password_pair")
+	res := loadResult(t, sampleMarkdownResult)
+	res.Findings[0].Title = text
+
+	for _, data := range []string{text + ". Then a sentence.", "(field " + text + ")", `{"text":"` + text + `. Then a sentence."}`} {
+		var stdout bytes.Buffer
+
+		diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "sarif", Data: []byte(data), Findings: res.Findings})
+		if err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if shows(stdout.Bytes(), core) || !lateReported(diags, "sarif", res.Findings[0].RuleID) {
+			t.Errorf("want no secret and late redaction naming rule %s; diagnostics %+v", res.Findings[0].RuleID, diags)
+		}
+	}
+}
+
 // TestLateRedactionLimit: an output over the limit is not scanned and not
 // written (fail closed); the default limit is MaxOutputBytes.
 func TestLateRedactionLimit(t *testing.T) {
@@ -1084,6 +1135,109 @@ func TestLateSpansSortedAndDisjoint(t *testing.T) {
 	for format, data := range map[string][]byte{"json": doc, "md": []byte(value), "table": []byte(value), "diagnostics": []byte(value)} {
 		if ms := lateMatches(data, json.Valid(data), format); len(ms) == 0 || !disjoint(ms) {
 			t.Errorf("format %s: %d spans, sorted and disjoint %t; want some, true", format, len(ms), disjoint(ms))
+		}
+	}
+}
+
+// TestLateRedactionLongLines: the table of a finding whose path, like that of
+// an unreadable file, is longer than the width. wrap cuts these lines hard as
+// well, so none is wider than the width and a token cut hard on any line is
+// still redacted late. Three widths, because each case scans a whole table and
+// the race detector makes that slow.
+func TestLateRedactionLongLines(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 4)) //nolint:gosec // G404: deterministic test input, not a secret
+	long := strings.Repeat("services/", 14) + "mcp.json"
+
+	for _, pattern := range renderedPatterns() {
+		text, core := synthetic(r, pattern)
+
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings[0].Message = "token " + text
+		res.Findings[0].Location.Path = long
+		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Class: "error", Path: long, Message: "cannot be read"})
+
+		for _, opts := range []TableOptions{{Width: 40, Color: true}, {Width: 57}, {Width: 100, Color: true}} {
+			width := opts.Width
+			data := []byte(renderTable(t, res, opts))
+
+			var stdout bytes.Buffer
+
+			diags, err := SafeWriter{Stdout: &stdout}.ToStdout(t.Context(), Output{Format: "table", Data: data, Findings: res.Findings})
+			if err != nil {
+				t.Fatalf("%s, width %d: write: %v", pattern, width, err)
+			}
+
+			if !shows(data, core) || shows(stdout.Bytes(), core) || !lateReported(diags, "table", res.Findings[0].RuleID) {
+				t.Errorf("%s, width %d: secret in the input %t, in the output %t, diagnostics %+v; want true, false and %s",
+					pattern, width, shows(data, core), shows(stdout.Bytes(), core), diags, CodeSecretRedactedLate)
+			}
+		}
+	}
+}
+
+// TestLateViewsMemory: a normalised view of a large output takes about the
+// size of the output, not a multiple of it. It measures the allocations of
+// the process, so it does not run in parallel.
+func TestLateViewsMemory(t *testing.T) {
+	line := findingIndent + strings.Repeat("word ", 17) + "\n"
+
+	for format, data := range map[string][]byte{
+		"table": []byte(strings.Repeat(line, 20000)),
+		"md":    []byte(strings.Repeat("| a\\_b | "+line, 20000)),
+		"junit": []byte(strings.Repeat("a&#34;b "+line, 20000)),
+	} {
+		views := normalisedViews(data, format)
+		if len(views) == 0 {
+			t.Fatalf("%s: no view: the case would prove nothing", format)
+		}
+
+		for i, build := range views {
+			var before, after runtime.MemStats
+
+			runtime.ReadMemStats(&before)
+
+			v := build(data)
+
+			runtime.ReadMemStats(&after)
+
+			if got := after.TotalAlloc - before.TotalAlloc; len(v.text) == 0 || got > 3*uint64(len(data)) {
+				t.Errorf("%s, view %d: %d bytes allocated for an output of %d bytes, want at most 3 times its size", format, i, got, len(data))
+			}
+		}
+	}
+}
+
+// TestLateViewsOrigin: every byte of a view maps to the original byte it was
+// read from, or to the first byte of the escape or the line break it stands
+// for, and the positions rise strictly.
+func TestLateViewsOrigin(t *testing.T) {
+	t.Parallel()
+
+	res := loadResult(t, hostileResult)
+
+	for name, out := range renderedOutputs(t, res) {
+		views := normalisedViews(out.Data, out.Format)
+		if len(views) == 0 {
+			t.Errorf("%s: no view", name)
+		}
+
+		for n, build := range views {
+			v, last := build(out.Data), -1
+
+			for i := range len(v.text) {
+				at := v.origin(i)
+				if at <= last || v.text[i] != out.Data[at] && !bytes.ContainsRune([]byte("\\&\n"), rune(out.Data[at])) {
+					t.Fatalf("%s, view %d: byte %d maps to %d after %d", name, n, i, at, last)
+				}
+
+				last = at
+			}
+
+			if got := v.endOf(len(v.text), len(out.Data)); got != len(out.Data) {
+				t.Errorf("%s, view %d: the end maps to %d of %d", name, n, got, len(out.Data))
+			}
 		}
 	}
 }

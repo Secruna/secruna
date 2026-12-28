@@ -42,17 +42,8 @@ func rowsOf(client string) []Row {
 func walkUserFixture(t *testing.T, dir, goos string, vars map[string]string, rows []Row) (UserResult, *countingFS) {
 	t.Helper()
 	fsys := fixtureFS{root: filepath.Join(dir, goos), goos: goos}
-	r, err := paths.New(paths.Env{
-		OS:        goos,
-		Home:      fixtureHome(goos),
-		LookupEnv: func(n string) (string, bool) { v, ok := vars[n]; return v, ok },
-		Exists:    fsys.isDir,
-	})
-	if err != nil {
-		t.Fatalf("paths.New: %v", err)
-	}
 	c := &countingFS{inner: fsys, denied: map[string]bool{}}
-	res, err := walkUser(context.Background(), c, r, goos, rows)
+	res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, vars), goos, rows)
 	if err != nil {
 		t.Fatalf("walkUser: %v", err)
 	}
@@ -387,6 +378,40 @@ func TestCodexAuthAndPackagesNeverOpened(t *testing.T) {
 				segs := strings.FieldsFunc(call, func(r rune) bool { return r == '/' || r == '\\' || r == ' ' })
 				if slices.Contains(segs, "auth.json") || slices.Contains(segs, "packages") {
 					t.Errorf("never-read location touched: %s", call)
+				}
+			}
+		})
+	}
+}
+
+// Relocation must not broaden discovery into credentials or package contents,
+// even when a package contains names that match the configuration table.
+func TestCodexRelocatedHomeNeverReadsPrivatePaths(t *testing.T) {
+	t.Parallel()
+	for _, goos := range allOS() {
+		t.Run(goos, func(t *testing.T) {
+			t.Parallel()
+			home := strings.ReplaceAll(fixtureHome(goos), `\`, "/")
+			root := home + "/codex-relocated"
+			image := strings.TrimPrefix(strings.ReplaceAll(root, ":", ""), "/")
+			res, c := walkUserFiles(t, goos, []string{
+				image + "/work.config.toml",
+				image + "/hooks.json",
+				image + "/rules/default.rules",
+				image + "/auth.json",
+				image + "/packages/standalone/config.toml",
+				image + "/packages/standalone/work.config.toml",
+				image + "/packages/standalone/hooks.json",
+				image + "/packages/standalone/rules/default.rules",
+			}, map[string]string{"CODEX_HOME": root}, rowsOf("codex"))
+			eq(t, "files", filePaths(res.WalkResult), []string{
+				"$CODEX_HOME/work.config.toml", "$CODEX_HOME/hooks.json", "$CODEX_HOME/rules/default.rules",
+			})
+			eq(t, "complete", res.Complete, true)
+			for _, call := range c.calls {
+				segs := strings.FieldsFunc(call, func(r rune) bool { return r == '/' || r == '\\' || r == ' ' })
+				if slices.Contains(segs, "auth.json") || slices.Contains(segs, "packages") {
+					t.Errorf("never-read location touched after relocation: %s", call)
 				}
 			}
 		})

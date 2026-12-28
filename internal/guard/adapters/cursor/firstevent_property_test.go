@@ -101,7 +101,7 @@ type world struct {
 // worlds are an import-only installation, a complete native install and native installs that
 // lack one specific event, each on a client that the co-firing rows list and on another one.
 func worlds() []world {
-	var out []world
+	out := []world{{"shipped", true, permissionEvents(), false}}
 	for _, cofires := range []bool{false, true} {
 		out = append(out,
 			world{"import only", false, nil, cofires},
@@ -117,6 +117,9 @@ func worlds() []world {
 // rows are co-firing rows for every kind that has a specific event; they list the client
 // version of the corpus only when the client of the world co-fires.
 func (w world) rows() []CofiringRow {
+	if w.name == "shipped" {
+		return DefaultCofiring()
+	}
 	versions := ">=3.22.0"
 	if w.cofires {
 		versions = ">=3.21.0, <3.22.0"
@@ -219,6 +222,8 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 	payloads := corpus(t)
 	calls, alone := 0, 0
 	deferred := map[string]bool{}
+	soloTools := map[string]bool{}
+	refusedCount := 0
 	for _, name := range sortedKeys(payloads) {
 		event, raw := eventOf(name), payloads[name]
 		p, err := Decode(event, bytes.NewReader(raw))
@@ -231,6 +236,7 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 			}
 		}
 		if err != nil {
+			refusedCount++
 			if got := checkSchema(t, event, Render(event, FailClosed, "")); got != "" {
 				t.Errorf("%s: a payload that cannot be used is answered %q", name, got)
 			}
@@ -249,6 +255,7 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 			}
 		} else {
 			alone++
+			soloTools[pre.p.ToolName] = true
 		}
 		if pre.event != EventPreToolUse {
 			t.Errorf("%s: no preToolUse payload for the call", name)
@@ -256,6 +263,18 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 		}
 		for _, w := range worlds() {
 			for orderName, order := range w.orders(pre, spec) {
+				for _, f := range order {
+					if f.event != EventPreToolUse {
+						continue
+					}
+					// Check eligibility independently of Followed: the registration guard
+					// must not hide a co-firing match for an unrelated tool kind.
+					wantDefer := w.native && w.cofires && pre.p.CursorVersion == "3.21.18" &&
+						slices.Contains([]string{"shell", "mcp_call", "file_read"}, pre.a.Kind)
+					if f.canDefer != wantDefer {
+						t.Fatalf("%s, %s: CanDefer=%v, want %v", name, w.name, f.canDefer, wantDefer)
+					}
+				}
 				if order[0].canDefer && order[0].followed {
 					deferred[order[0].a.Kind] = true
 				}
@@ -296,6 +315,14 @@ func TestNoSilentAllowWhicheverEventsFire(t *testing.T) {
 	}
 	if calls < 1000 || alone == 0 {
 		t.Errorf("only %d simulated calls, %d payloads without a specific event", calls, alone)
+	}
+	if refusedCount != len(refused)+len(unnormalised) {
+		t.Errorf("checked %d refused payloads, want %d", refusedCount, len(refused)+len(unnormalised))
+	}
+	for _, tool := range []string{"Write", "Delete", "Grep", "Task", "WebFetch", "WebSearch", "Glob", "AcmeFutureTool", "MCP:"} {
+		if !soloTools[tool] {
+			t.Errorf("no single-event %s call was exercised", tool)
+		}
 	}
 	for _, kind := range []string{"shell", "mcp_call", "file_read"} {
 		if !deferred[kind] {

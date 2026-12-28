@@ -350,10 +350,6 @@ func (c *classifier) substitutions(s *syntax.Stmt, depth int) (inner verdict, su
 func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effective, v verdict, rule, sub string) {
 	e, words, local, tooMany := unwrapShallow(seg)
 	spec, interp := interpreterFor(e.Program)
-	if interp && c.t.MatchEntry(e.Program, e.Args).Rule != "" {
-		// A table entry decides (bun install), inline code and files excepted.
-		interp = spec.inlineIn(e.Args) || spec.runsFile(e.Args)
-	}
 	switch {
 	case tooMany:
 		v, rule = c.limit(LimitWrappers), LimitWrappers
@@ -375,6 +371,12 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 		e.Form, v = FormSource, failClosed()
 	case interp:
 		v = c.interpreter(&e, s, spec)
+		if e.Form == FormFile || e.Form == FormStdin {
+			// Table entries can raise an opaque script's verdict, but cannot
+			// remove the interpreter's unknown floor or indirection tag.
+			m := c.t.MatchEntry(e.Program, e.Args)
+			v.raise(m.Class, m.Tags...)
+		}
 	}
 	if e.Form == FormPlain && !tooMany {
 		v, rule, sub = c.plain(e)

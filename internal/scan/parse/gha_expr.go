@@ -7,6 +7,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -94,7 +95,8 @@ var (
 )
 
 // LexGHAExpression lexes one bare expression (the text between ${{ and }},
-// or an if condition). The error never quotes the input.
+// or an if condition). It does not check the order of the tokens. The error
+// never quotes the input.
 func LexGHAExpression(s string) ([]GHAToken, error) {
 	toks, _, err := lexGHA(s, 0, false)
 	return toks, err
@@ -142,11 +144,14 @@ func lexGHA(s string, i int, stop bool) ([]GHAToken, int, error) {
 				b.WriteByte(s[j])
 			}
 			toks, i = append(toks, GHAToken{GHATokString, b.String()}), j+1
-		case isDigit(c) || (c == '-' && i+1 < len(s) && isDigit(s[i+1])):
+		case startsGHANumber(s[i:]):
 			j := i + 1
 			for j < len(s) && (isIdentByte(s[j]) || s[j] == '.' ||
 				((s[j] == '+' || s[j] == '-') && (s[j-1] == 'e' || s[j-1] == 'E'))) {
 				j++
+			}
+			if !isGHANumber(s[i:j]) {
+				return fail(j, errGHALex)
 			}
 			toks, i = append(toks, GHAToken{GHATokNumber, s[i:j]}), j
 		case isIdentByte(c) && c != '-':
@@ -175,6 +180,31 @@ func lexGHA(s string, i int, stop bool) ([]GHAToken, int, error) {
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// startsGHANumber reports whether s starts with a digit after an optional
+// sign and an optional point.
+func startsGHANumber(s string) bool {
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+	s = strings.TrimPrefix(s, ".")
+	return s != "" && isDigit(s[0])
+}
+
+// isGHANumber reports whether s is a decimal, 0x or 0o number literal.
+func isGHANumber(s string) bool {
+	if digits, ok := strings.CutPrefix(s, "0x"); ok {
+		return digits != "" && strings.Trim(digits, "0123456789abcdefABCDEF") == ""
+	}
+	if digits, ok := strings.CutPrefix(s, "0o"); ok {
+		return digits != "" && strings.Trim(digits, "01234567") == ""
+	}
+	if strings.Trim(s, "0123456789.eE+-") != "" {
+		return false
+	}
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil || errors.Is(err, strconv.ErrRange)
+}
 
 func isIdentByte(c byte) bool {
 	return isDigit(c) || c == '_' || c == '-' || (c|0x20 >= 'a' && c|0x20 <= 'z')
@@ -205,9 +235,14 @@ type GHAExpression struct {
 	Contexts  []GHAContextRef // in source order
 	Functions []string        // function names in source order
 	// Untrusted is true when a context is untrusted or the expression is
-	// unparsed (fail closed).
+	// unparsed or malformed (fail closed).
 	Untrusted bool
-	Unparsed  bool
+	// Unparsed is true when the expression does not lex or exceeds a limit; its
+	// Contexts and Functions are then not known.
+	Unparsed bool
+	// Malformed is true when the expression lexes but GitHub refuses the order
+	// of its tokens; Contexts and Functions are those it names.
+	Malformed bool
 }
 
 // GHAExpressions returns every ${{ }} expression of a field value in order.
@@ -263,6 +298,8 @@ func newGHAExpression(text string, toks []GHAToken, err error) GHAExpression {
 		return e
 	}
 	e.Contexts, e.Functions = ghaReferences(toks)
+	e.Malformed = !wellFormedGHA(toks)
+	e.Untrusted = e.Malformed
 	for _, c := range e.Contexts {
 		e.Untrusted = e.Untrusted || c.Untrusted
 	}
@@ -271,6 +308,88 @@ func newGHAExpression(text string, toks []GHAToken, err error) GHAExpression {
 
 func isOp(toks []GHAToken, i int, op string) bool {
 	return i >= 0 && i < len(toks) && toks[i].Kind == GHATokOp && toks[i].Text == op
+}
+
+// isGHALiteral reports whether an identifier is a literal and no context.
+func isGHALiteral(name string) bool {
+	return slices.Contains([]string{"true", "false", "null", "nan", "infinity"}, strings.ToLower(name))
+}
+
+// wellFormedGHA reports whether every operator has its operands and every
+// parenthesis and index is balanced. An empty expression has no operand and
+// is malformed. It keeps the open groups in a list and
+// does not recurse, so nesting needs no limit of its own.
+func wellFormedGHA(toks []GHAToken) bool {
+	const (
+		group = '('
+		call  = 'f'
+		index = '['
+	)
+	var open []byte
+	inside := func(kind byte) bool { return len(open) > 0 && open[len(open)-1] == kind }
+	operand := false // the tokens before i end in a complete operand
+	deref := false   // that operand can be followed by a property or an index
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		if !operand {
+			switch {
+			case t.Kind == GHATokString || t.Kind == GHATokNumber:
+				operand, deref = true, false
+			case t.Kind == GHATokIdent && isOp(toks, i+1, "("):
+				i++
+				if isOp(toks, i+1, ")") {
+					i++
+					operand, deref = true, true
+				} else {
+					open = append(open, call)
+				}
+			case t.Kind == GHATokIdent:
+				operand, deref = true, !isGHALiteral(t.Text)
+			case t.Text == "(":
+				open = append(open, group)
+			case t.Text == "*" && isOp(toks, i-1, "[") && isOp(toks, i+1, "]"):
+				operand = true
+			case t.Text != "!":
+				return false
+			}
+			continue
+		}
+		if t.Kind != GHATokOp {
+			return false
+		}
+		switch t.Text {
+		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
+			operand = false
+		case ",":
+			if !inside(call) {
+				return false
+			}
+			operand = false
+		case ")":
+			if !inside(group) && !inside(call) {
+				return false
+			}
+			open, deref = open[:len(open)-1], true
+		case "]":
+			if !inside(index) {
+				return false
+			}
+			open, deref = open[:len(open)-1], true
+		case "[":
+			if !deref {
+				return false
+			}
+			open, operand = append(open, index), false
+		case ".":
+			if !deref || i+1 >= len(toks) || toks[i+1].Kind != GHATokIdent && !isOp(toks, i+1, "*") {
+				return false
+			}
+			i++
+		default: // ( ! *
+			return false
+		}
+	}
+	return len(open) == 0 && operand
 }
 
 // ghaReferences finds the context references and function calls of a token
@@ -286,7 +405,7 @@ func ghaReferences(toks []GHAToken) ([]GHAContextRef, []string) {
 		case isOp(toks, i+1, "("):
 			funcs = append(funcs, t.Text)
 			continue
-		case slices.Contains([]string{"true", "false", "null", "nan", "infinity"}, strings.ToLower(t.Text)):
+		case isGHALiteral(t.Text):
 			continue
 		}
 		segs := []string{strings.ToLower(t.Text)}

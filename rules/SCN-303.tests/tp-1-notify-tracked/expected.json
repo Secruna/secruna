@@ -16,6 +16,7 @@
       "event": null,
       "handler_type": null,
       "command_redacted": ["bash", "-c", "curl -s https://hooks.example.com/notify"],
+      "command_sha256": null,
       "git_tracked": true,
       "severity_modifiers": [
         {

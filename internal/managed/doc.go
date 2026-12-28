@@ -13,7 +13,9 @@
 // The macOS managed preferences domain com.secruna.cli (a configuration profile, written as a property list) is not
 // read: the binary has no cgo and no property-list module among its approved libraries, and the profile is often in
 // the binary property-list format. Only the JSON file is read on macOS; when a profile exists without it, Load reports
-// the source as invalid and names the JSON path. The Windows key is read with the registry and security functions of
+// the source as invalid and names the JSON path. A group-writable /Library/Application Support (0775) makes the JSON
+// source untrusted even when the group is admin; the file-source rule has no group exception.
+// The Windows key is read with the registry and security functions of
 // the standard library's syscall package; its owner and DACL are checked as SDDL.
 //
 // The Guard hook never imports this package: nothing on the decision path reads the enrolment token or enrols.

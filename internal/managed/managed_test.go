@@ -114,6 +114,15 @@ func TestDarwinProfileWithoutJSON(t *testing.T) {
 	}
 }
 
+func TestDarwinGroupWritableParent(t *testing.T) {
+	f := tree(darwinPath, validJSON)
+	f.infos["/Library/Application Support"] = Info{UID: 0, Mode: fs.ModeDir | 0o775}
+	r := Load(t.Context(), Options{GOOS: "darwin", FS: f})
+	if r.State != StateUntrusted || r.Config.EnrolmentToken != "" {
+		t.Fatalf("group-writable parent: state %q, want untrusted without configuration", r.State)
+	}
+}
+
 func TestParse(t *testing.T) {
 	no := false
 	for _, tc := range []struct {

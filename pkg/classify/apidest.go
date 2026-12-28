@@ -56,7 +56,8 @@ func (t *Table) matchNetwork(e *Effective, git GitInfo, exprs exprCache) NetMatc
 		entry = &entryRow{Hosts: t.DNSPrograms["hosts"]}
 		// There is no DNS option schema here. Keep option words so an
 		// option's value cannot be mistaken for the destination. An option
-		// before the host conservatively yields unknown via firstHostArg.
+		// before the host conservatively yields unknown via firstHostArg;
+		// pingHost knows the options of ping.
 		p.args = e.Args
 	}
 	var urls []urlArg
@@ -221,10 +222,11 @@ func (t *Table) markedWith(args, methods []string) bool {
 	if slices.ContainsFunc(methods, t.isMethod) {
 		return true
 	}
+	more := moreBodyOptions()
 	for _, a := range args { // a property of each word: the caller may leave out repeats
 		name, _, eq := strings.Cut(a, "=")
 		switch {
-		case t.isMethod(a), slices.Contains(wm.Options, a),
+		case t.isMethod(a), slices.Contains(wm.Options, a), slices.Contains(more, name),
 			eq && strings.HasPrefix(name, "--") && slices.Contains(wm.Options, name),
 			slices.ContainsFunc(wm.ArgumentPrefixes, func(pre string) bool { return strings.HasPrefix(a, pre) }),
 			clusterMarker(a, wm.Options):
@@ -234,14 +236,74 @@ func (t *Table) markedWith(args, methods []string) bool {
 	return false
 }
 
+// moreBodyOptions are options of curl and wget that send a body and that
+// write_markers.options of the table does not name.
+func moreBodyOptions() []string {
+	return []string{"--data-ascii", "--form-string", "--post-data", "--post-file"}
+}
+
+// bodyValues returns the values of the options opts in args, in order: the
+// next word, the text after "=", or the rest of a short-option cluster
+// (-sd@f). A missing value, and that of an option which always names a file,
+// is "@": a body that the words do not show.
+func bodyValues(args, opts []string) (values []string) {
+	for i, a := range args {
+		name, v, attached := strings.Cut(a, "=")
+		if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+			at := clusterOption(a, opts)
+			if at == 0 || strings.ContainsAny(a[:at], "XH") { // -XPOST, -Hname: the rest is a method or a header
+				continue
+			}
+			name, v = "-"+a[at:at+1], a[at+1:]
+			attached = v != ""
+		}
+		if !slices.Contains(opts, name) {
+			continue
+		}
+		switch {
+		case slices.Contains([]string{"-T", "--upload-file", "--input", "--post-file"}, name), !attached && i+1 == len(args):
+			v = "@"
+		case !attached:
+			v = args[i+1]
+		}
+		values = append(values, v)
+	}
+	return values
+}
+
+// bodyHidden reports whether the body of an HTTP request may hold text that
+// the words do not show: a value with an expansion or from a file (@f,
+// name@f, name=@f, name=<f), or an operand of http and xh (@f, name=@f,
+// name=$V).
+func (t *Table) bodyHidden(args []string) bool {
+	hidden := func(v string) bool {
+		_, field, _ := strings.Cut(v, "=")
+		return strings.HasPrefix(v, "@") || strings.IndexAny(field, "@<$`") == 0
+	}
+	if slices.ContainsFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") && hidden(a) }) {
+		return true
+	}
+	opts := slices.Concat(t.WriteMarkers.Options, moreBodyOptions())
+	return slices.ContainsFunc(bodyValues(args, opts), func(v string) bool {
+		name, _, at := strings.Cut(v, "@")
+		return hidden(v) || strings.ContainsAny(v, "$`") || at && !strings.ContainsAny(name, "{\"'= ") // --data-urlencode name@f
+	})
+}
+
 // clusterMarker reports whether a word of short options ("-sd", "-sSd",
-// "-d@f", "-fsSd@f") has a letter that is one of opts and takes the rest of
-// the word, or the next word when it is the last letter, as its value. One
+// "-d@f", "-fsSd@f") has a letter that is one of opts (clusterOption).
+func clusterMarker(a string, opts []string) bool {
+	return clusterOption(a, opts) > 0
+}
+
+// clusterOption returns the index in a, a word of short options, of the
+// letter that is one of opts and takes the rest of the word, or the next
+// word when it is the last letter, as its value; 0 without one. One
 // exception keeps curl's flag cluster -fsSL a flag cluster: after "f"
 // (curl --fail, gh api --raw-field) a rest of letters only is more flags.
-func clusterMarker(a string, opts []string) bool {
+func clusterOption(a string, opts []string) int {
 	if len(a) < 3 || a[0] != '-' || a[1] == '-' {
-		return false
+		return 0
 	}
 	notLetter := func(r rune) bool { return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') }
 	for j := 1; j < len(a); j++ {
@@ -249,16 +311,18 @@ func clusterMarker(a string, opts []string) bool {
 			continue
 		}
 		if rest := a[j+1:]; a[j] != 'f' || rest == "" || strings.ContainsFunc(rest, notLetter) {
-			return true
+			return j
 		}
 	}
-	return false
+	return 0
 }
 
 // destination returns the id of the first api_destinations row that a URL
 // argument matches (§7.3): the host is the row's exact name or glob ("*"
 // alone is any host, an unknown one included), the URL path matches path,
-// and for a row with body_matches a word of the segment matches it. A row
+// and for a row with body_matches a word of the segment matches it or the
+// body is not visible (bodyHidden). The expression is tried on every word,
+// not on the body alone, which can only raise the class. A row
 // with needs_write applies only when write is set. Fail closed: an unknown
 // host (an expansion, a name idnaMap does not hold) may be the row's host,
 // so it matches a row whose path is not empty on that path alone; and an
@@ -272,7 +336,8 @@ func (t *Table) destination(urls []urlArg, args []string, write bool, exprs expr
 		expr, _ := row["path"].(string)
 		for _, u := range urls {
 			hostOK := hostGlob(host, u.ref.Host) || u.ref.Host == HostUnknown && expr != ""
-			if hostOK && exprs.matchesAny(expr, []string{u.path}) && exprs.matchesAny(row["body_matches"], args) {
+			if hostOK && exprs.matchesAny(expr, []string{u.path}) &&
+				(exprs.matchesAny(row["body_matches"], args) || t.bodyHidden(args)) {
 				id, _ := row["id"].(string)
 				return id
 			}

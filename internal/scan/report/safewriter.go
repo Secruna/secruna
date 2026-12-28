@@ -263,8 +263,8 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 		// besides data.
 		for _, build := range normalisedViews(data, format) {
 			v := build(data)
-			for _, m := range secrets.Detect(string(v.text), "") {
-				out = append(out, lateMatch{Pattern: m.Pattern, Start: v.start[m.Start], End: v.endOf(m.End, len(data)), texts: [][]byte{v.text[m.Start:m.End]}})
+			for _, m := range secrets.Detect(v.text, "") {
+				out = append(out, lateMatch{Pattern: m.Pattern, Start: v.origin(m.Start), End: v.endOf(m.End, len(data)), texts: [][]byte{[]byte(v.text[m.Start:m.End])}})
 			}
 		}
 
@@ -334,17 +334,17 @@ func lateMatches(data []byte, isJSON bool, format string) []lateMatch {
 	return mergeSpans(out)
 }
 
-// view is a normalised copy of output bytes: text[i] stands for the
-// original bytes from start[i] up to start[i+1], the last one up to the end
-// of the output. The views cover the output in order without a gap, so no
-// end is stored.
+// view is a normalised copy of output bytes with one offset per byte:
+// text[i] stands for the original bytes from start[i] up to start[i+1], the
+// last one up to the end of the output. RenderHTML checks its page with it;
+// the late scan uses runView, which takes less memory.
 type view struct {
 	text  []byte
 	start []int
 }
 
-func (v *view) add(b byte, start int) {
-	v.text, v.start = append(v.text, b), append(v.start, start)
+func (v *view) add(c byte, start int) {
+	v.text, v.start = append(v.text, c), append(v.start, start)
 }
 
 // endOf returns the end in the original bytes of a span of text that ends
@@ -357,6 +357,66 @@ func (v *view) endOf(i, n int) int {
 	return n
 }
 
+// runView is a normalised copy of output bytes. text[i] stands for the
+// original bytes from origin(i) up to origin(i+1), the last one up to the end
+// of the output: the view covers the output in order without a gap.
+type runView struct {
+	text string
+	runs []viewRun
+}
+
+// viewRun is a stretch of view text whose bytes stand one for one for original
+// bytes: text[at+k] is at start+k, up to the next run. Offsets are stored only
+// where normalisation breaks a contiguous run.
+type viewRun struct{ at, start int }
+
+// origin returns the original position of text[i].
+func (v runView) origin(i int) int {
+	n, found := slices.BinarySearchFunc(v.runs, i, func(r viewRun, i int) int { return cmp.Compare(r.at, i) })
+	if !found {
+		n--
+	}
+
+	return v.runs[n].start + i - v.runs[n].at
+}
+
+// endOf returns the end in the original bytes of a span of text that ends
+// before text[i]; n is the length of the original bytes.
+func (v runView) endOf(i, n int) int {
+	if i < len(v.text) {
+		return v.origin(i)
+	}
+
+	return n
+}
+
+// viewBuilder builds a runView one byte at a time.
+type viewBuilder struct {
+	text strings.Builder
+	runs []viewRun
+	next int // the original position that continues the last run
+}
+
+func newViewBuilder(size int) *viewBuilder {
+	var b viewBuilder
+
+	b.text.Grow(size)
+
+	return &b
+}
+
+func (b *viewBuilder) add(c byte, start int) {
+	if len(b.runs) == 0 || start != b.next {
+		b.runs = append(b.runs, viewRun{at: b.text.Len(), start: start})
+	}
+
+	b.text.WriteByte(c)
+
+	b.next = start + 1
+}
+
+func (b *viewBuilder) view() runView { return runView{text: b.text.String(), runs: b.runs} }
+
 // normalisedViews undoes what a renderer does to a value after the value is
 // final (project decision): for md the backslash escapes and
 // the character references of md(); for junit the references of the XML
@@ -364,16 +424,16 @@ func (v *view) endOf(i, n int) int {
 // cuts joined and once read as spaces only.
 // Other formats, and Markdown or JUnit without an escape, have no view. The views are
 // returned unbuilt, so that the caller holds one at a time.
-func normalisedViews(data []byte, format string) []func([]byte) view {
+func normalisedViews(data []byte, format string) []func([]byte) runView {
 	switch {
 	case format == "md" && (bytes.IndexByte(data, '\\') >= 0 || bytes.Contains(data, []byte("&#"))):
-		return []func([]byte) view{markdownView}
+		return []func([]byte) runView{markdownView}
 	case format == "junit" && bytes.IndexByte(data, '&') >= 0:
-		return []func([]byte) view{xmlView}
+		return []func([]byte) runView{xmlView}
 	case format == "table":
-		return []func([]byte) view{
-			func(d []byte) view { return joinedView(d, true) },
-			func(d []byte) view { return joinedView(d, false) },
+		return []func([]byte) runView{
+			func(d []byte) runView { return joinedView(d, true) },
+			func(d []byte) runView { return joinedView(d, false) },
 		}
 	}
 
@@ -382,8 +442,8 @@ func normalisedViews(data []byte, format string) []func([]byte) view {
 
 // markdownView turns \X into X for ASCII punctuation X and &#N; into the
 // ASCII character N.
-func markdownView(data []byte) view {
-	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
+func markdownView(data []byte) runView {
+	v := newViewBuilder(len(data))
 
 	for i := 0; i < len(data); i++ {
 		if data[i] == '\\' && i+1 < len(data) && isASCIIPunct(data[i+1]) {
@@ -403,13 +463,13 @@ func markdownView(data []byte) view {
 		v.add(data[i], i)
 	}
 
-	return v
+	return v.view()
 }
 
 // xmlView turns the character references that encoding/xml writes into the
 // characters they stand for.
-func xmlView(data []byte) view {
-	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
+func xmlView(data []byte) runView {
+	v := newViewBuilder(len(data))
 
 	for i := 0; i < len(data); {
 		c, n := xmlRef(data[i:])
@@ -421,7 +481,7 @@ func xmlView(data []byte) view {
 		i += n
 	}
 
-	return v
+	return v.view()
 }
 
 // xmlRef decodes a reference of encoding/xml at the start of b; n is 0 when
@@ -470,14 +530,14 @@ func isASCIIPunct(c byte) bool {
 // the next line, as one space, except that with hard set a break after a
 // line of the full width is dropped: wrap cuts a line at a space, which it
 // drops, or, when the part has no space, hard at the width, inside a token.
-func joinedView(data []byte, hard bool) view {
+func joinedView(data []byte, hard bool) runView {
 	full := 0
 
 	if hard {
 		full = fullWidth(data)
 	}
 
-	v := view{text: make([]byte, 0, len(data)), start: make([]int, 0, len(data))}
+	v := newViewBuilder(len(data))
 
 	lineStart := 0
 
@@ -495,14 +555,14 @@ func joinedView(data []byte, hard bool) view {
 
 		// A dropped break goes with the byte before it: the next byte added
 		// starts at j.
-		if !hard || visibleWidth(data[lineStart:i]) != full || len(v.text) == 0 {
+		if !hard || visibleWidth(data[lineStart:i]) != full || v.text.Len() == 0 {
 			v.add(' ', i)
 		}
 
 		lineStart, i = i+1, j-1
 	}
 
-	return v
+	return v.view()
 }
 
 // fullWidth is the width of a table: its longest line counted in visible
@@ -668,7 +728,9 @@ func findingTexts(findings []schema.Finding) findingJSON {
 // JSON string (a span of a Markdown output), in both forms also with the
 // character references of an HTML output decoded. White space is left out on
 // both sides, because a view cannot always tell a wrapped line from a line cut
-// inside a token.
+// inside a token. A span is also looked for without the punctuation at its
+// end, which can be the renderer's: SARIF writes "title. message", Markdown
+// "(field key)".
 func (fj findingJSON) holding(texts [][]byte) schema.Finding {
 	var want [][]byte
 
@@ -676,6 +738,12 @@ func (fj findingJSON) holding(texts [][]byte) schema.Finding {
 		forms := []string{string(text)}
 		if plain := html.UnescapeString(forms[0]); plain != forms[0] {
 			forms = append(forms, plain)
+		}
+
+		for _, form := range forms {
+			if bare := strings.TrimRight(form, ".,;:)"); bare != form {
+				forms = append(forms, bare)
+			}
 		}
 
 		for _, form := range forms {

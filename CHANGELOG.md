@@ -112,6 +112,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Security
 
+- `secruna sync` no longer treats the version of a held policy bundle, or of one rejected at runtime, as the lower limit for the next bundle once the key that signed the held bundle is revoked. Before, whoever had used that key could give a device a bundle with a very high version, and the device refused every genuine bundle after the key was replaced. A key that is only retired, expired or unknown still keeps the limit.
+- `secruna sync` refuses an earlier membership document also while the bundle or the membership on the device does not verify, as after its signing key was revoked; before, the check was off until the next publication. The teams of a membership that still verifies stay in force meanwhile. When the device has no verified membership and the one it receives is refused, it takes no new bundle in that run, because the bundle would select the stage for devices without a team.
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
 - `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
 - `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
