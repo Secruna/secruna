@@ -1389,6 +1389,7 @@ func TestScanE2ENegativeControls(t *testing.T) {
 		home.Base, unread.NotRead = discover.BaseHome, "no file format"
 		unread.Path.Linux = "/etc/acme/b.json"
 		wantInputs := append([]string{filepath.FromSlash("/etc/acme/a.json")}, hostTrustPaths...)
+		slices.Sort(wantInputs) // hostInputs sorts: on Windows `\etc` comes after "/work"
 		if diff := cmp.Diff(wantInputs, hostInputs([]discover.Row{system, home, unread}, "linux")); diff != "" {
 			t.Errorf("host inputs (-want +got):\n%s", diff)
 		}
@@ -1778,6 +1779,11 @@ func assessmentViolations(r e2eResult, skippedRules func(user bool) []string) []
 				got = append(got, n.RuleID)
 			case n.Reason == "scope_not_scanned" && (n.RuleID == "SCN-507" || n.RuleID == "SCN-304") && u.ID != "user" && len(r.Units) == 1:
 			case n.Reason == "unsupported_in_mode" && n.RuleID == "" && u.ID == "user" && slices.Contains(unsupportedUserSources, n.Detail):
+			// The fixture's trusted paths are rooted with a slash and no drive
+			// (/work/acme-app). On Windows such a path is not absolute, so the
+			// bounded probe cannot count its work trees and SCN-304 records them
+			// as not assessed.
+			case n.Reason == "tree_truncated" && n.RuleID == "SCN-304" && u.ID == "user" && runtime.GOOS == "windows":
 			default:
 				violations = append(violations, "unexpected not_assessed: "+n.RuleID+" "+n.Reason+" "+n.Path)
 			}
