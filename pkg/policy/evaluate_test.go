@@ -935,6 +935,31 @@ func TestEffModeFailsClosed(t *testing.T) {
 	equal(t, "an explicit observe still observes", brief(Evaluate(subject(fetch()), p)), "blocked by org/no-fetch, enforced false, mode observe")
 }
 
+// TestLowerDocumentWithoutMode: the mode of a document is observe unless it says enforce
+// (A.2.1, mode), also below an enforcing organisation policy. Its rules do not decide, but
+// they are never silent: the record lists them as observe_only and carries would when they are
+// stricter. A rule of the enforcing document needs no mode of its own.
+func TestLowerDocumentWithoutMode(t *testing.T) {
+	above := org(rules(rule("fetch-asks", anyFetch, "ask")))
+	noFetch := rule("no-fetch", anyFetch, "blocked")
+	would := &schema.Would{Decision: "blocked", RuleID: "user/no-fetch", Reason: "Reason of no-fetch."}
+
+	for _, tc := range []struct {
+		name, text, want, status string
+		would                    *schema.Would
+	}{
+		{"no mode", "rules:\n" + noFetch, "ask self by org/fetch-asks", "observe_only", would},
+		{"an explicit observe", "mode: observe\nrules:\n" + noFetch, "ask self by org/fetch-asks", "observe_only", would},
+		{"an explicit enforce", enforce + "rules:\n" + noFetch, "blocked by user/no-fetch", "applied", nil},
+		{"no mode, an enforcing rule", "rules:\n" + rule("no-fetch", anyFetch, "blocked", "mode: enforce"), "blocked by user/no-fetch", "applied", nil},
+	} {
+		d := Evaluate(subject(fetch()), policyOf(t, above, user(tc.text)))
+		equal(t, tc.name, brief(d), tc.want+", enforced true, mode enforce")
+		equal(t, tc.name+": status", statuses(d)[1], "user/no-fetch blocked "+tc.status)
+		equal(t, tc.name+": would", d.Would, tc.would)
+	}
+}
+
 // TestTimeInTheZoneOfItsDocument: a freeze or a window is read in the zone of the document
 // that defines it, also when a rule of another document refers to it (A.2.1 time, A.3.2).
 // The organisation document is in Pacific/Auckland (UTC+13 in this season); the user rules
@@ -1089,7 +1114,8 @@ func TestUnattendedApproverFallback(t *testing.T) {
 
 // TestMissingActionFailsClosed: absent action data matches no rule, not even a broad
 // auto rule, and yields the blocked default (SEC-3); an observing policy keeps its mode
-// and does not enforce it (FR-3.9).
+// and does not enforce it (FR-3.9). A missing fingerprint stays empty: a made-up one could
+// bind a grant, and the hook refuses an ask without one.
 func TestMissingActionFailsClosed(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		p := policyOf(t, org("mode: "+mode+"\nrules:\n"+
@@ -1107,6 +1133,9 @@ func TestMissingActionFailsClosed(t *testing.T) {
 				equal(t, "record", brief(d), fmt.Sprintf("blocked by default/other, enforced %t, mode %s", mode == "enforce", mode))
 				equal(t, "policy_hash", d.PolicyHash, fixedHash)
 				equal(t, "matched_rules", len(d.MatchedRules), 0)
+				if tc.a == nil || tc.a.Fingerprint == "" {
+					equal(t, "action_fingerprint", d.ActionFingerprint, "")
+				}
 				if tc.a != nil && tc.a.Fingerprint != "" {
 					data, err := json.Marshal(d)
 					if err != nil {
@@ -1159,23 +1188,38 @@ func TestEvaluateIsTotal(t *testing.T) {
 	}
 }
 
-// TestDefaultReasons: every default key has its fixed sentence (A.7, reason).
+// TestDefaultReasons: every default key has its fixed sentence (A.7, reason). The sentences
+// are shown to users and agents, so the test holds each one word for word.
 func TestDefaultReasons(t *testing.T) {
-	keys := append(slices.Sorted(maps.Keys(productDefaults())), "mcp.github.get_*", "no.such.key")
-	seen := map[string]string{}
+	const other = "No rule of the policy names this kind of action."
 
-	for _, key := range keys {
-		reason := defaultReason(key)
-		if reason == "" || len(reason) > 200 || !strings.HasSuffix(reason, ".") {
-			t.Errorf("defaultReason(%q) = %q; want one sentence of at most 200 characters", key, reason)
-		}
-
-		if other, dup := seen[reason]; dup && key != "no.such.key" && other != "other" {
-			t.Errorf("defaultReason(%q) is the sentence of %q", key, other)
-		}
-
-		seen[reason] = key
+	want := map[string]string{
+		"shell.read":              "Reads local state only.",
+		"shell.local":             "Changes local state only.",
+		"shell.publish":           "This command changes shared or remote state.",
+		"shell.outbound":          "This command sends a message or data to a destination outside this machine.",
+		"shell.unknown":           "This command could not be classified.",
+		"file_read.in_workspace":  "Reads a file inside the workspace.",
+		"file_read.elsewhere":     "Reads a file outside the workspace.",
+		"file_write.in_workspace": "Writes a file inside the workspace.",
+		"file_write.elsewhere":    "Writes a file outside the workspace.",
+		"net_fetch":               "Fetches content from the network.",
+		"subagent":                "Starts a subagent.",
+		"other":                   other,
+		"mcp.unlisted":            "This MCP server is not in the policy.",
 	}
 
-	equal(t, "shell.read", defaultReason("shell.read"), "Reads local state only.")
+	equal(t, "keys", slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(productDefaults())))
+
+	want["mcp.github.get_*"] = "The MCP registry of the policy decides this tool."
+	want["no.such.key"] = other
+
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		reason := defaultReason(key)
+		equal(t, key, reason, want[key])
+
+		if len(reason) > maxRecordReason || !strings.HasSuffix(reason, ".") {
+			t.Errorf("defaultReason(%q) = %q; want one sentence of at most %d characters", key, reason, maxRecordReason)
+		}
+	}
 }
