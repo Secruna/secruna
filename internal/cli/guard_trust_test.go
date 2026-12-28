@@ -23,6 +23,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 )
 
 const (
@@ -446,6 +447,108 @@ func TestGuardTrustRevokeAndAbsent(t *testing.T) {
 	}
 	if code, _, stderr := g.run(t, confirms("y")); code != 1 || !strings.Contains(stderr, "No repository policy") {
 		t.Fatalf("absent policy: exit %d %q", code, stderr)
+	}
+}
+
+// gitDir makes dir a directory that holds .git, the root of a repository.
+func gitDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuardTrustRepositoryRoot: from a directory below the repository root, trust and --revoke
+// act on the root that the hook uses for an action there, not on the directory itself.
+func TestGuardTrustRepositoryRoot(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	f.opts.Path = filepath.Join(f.root, "src", "app")
+	if err := os.MkdirAll(f.opts.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := f.run(t, confirms("y"))
+	if code != cli.ExitOK || !strings.Contains(stdout, prompt(trustV1)) {
+		t.Fatalf("trust below the root: exit %d\n%s%s", code, stdout, stderr)
+	}
+	if got := f.entries(t); len(got) != 1 || got[0].RepoRoot != f.root {
+		t.Fatalf("entries = %+v, want one for %s", got, f.root)
+	}
+	hookRoot := filepath.FromSlash(action.RepoIdentity(f.opts.Path).Root)
+	if ok, err := f.store.Trusted(t.Context(), hookRoot, state.Digest([]byte(trustV1))); err != nil || !ok {
+		t.Fatalf("the hook's root %s is not trusted: %v, %v", hookRoot, ok, err)
+	}
+	f.opts.Revoke = true
+	if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK || len(f.entries(t)) != 0 {
+		t.Fatalf("revoke below the root: exit %d %q", code, stderr)
+	}
+}
+
+// TestGuardTrustOtherRoots: a repository inside another one and a path that does not exist never
+// lead to the policy of the enclosing repository.
+func TestGuardTrustOtherRoots(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	nested := filepath.Join(f.root, "vendor", "nested")
+	gitDir(t, nested)
+	for _, path := range []string{nested, filepath.Join(f.root, "absent")} {
+		f.opts.Path = path
+		if code, stdout, stderr := f.run(t, confirms("y")); code != cli.ExitFindings || stdout != "" || !strings.Contains(stderr, "No repository policy") {
+			t.Fatalf("trust %s: exit %d, stdout %q, stderr %q", path, code, stdout, stderr)
+		}
+	}
+	if len(f.entries(t)) != 0 {
+		t.Fatal("the enclosing repository was trusted")
+	}
+}
+
+// TestGuardTrustRevokeExactPath: an entry recorded for the path itself is the one --revoke
+// removes, also when the path is inside a repository or no longer exists.
+func TestGuardTrustRevokeExactPath(t *testing.T) {
+	t.Parallel()
+	for _, removed := range []bool{false, true} {
+		f := newTrustFixture(t, trustV1)
+		gitDir(t, f.root)
+		sub := filepath.Join(f.root, "sub")
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, root := range []string{f.root, sub} {
+			if _, err := f.store.Trust(t.Context(), root, "", []byte(trustV1), state.TrustLint{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if removed {
+			if err := os.Remove(sub); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.opts.Path, f.opts.Revoke = sub, true
+		if code, _, stderr := f.run(t, typist(&codeTerm{})); code != cli.ExitOK {
+			t.Fatalf("revoke (removed %v): exit %d %q", removed, code, stderr)
+		}
+		if got := f.entries(t); len(got) != 1 || got[0].RepoRoot != f.root {
+			t.Fatalf("revoke (removed %v) left %+v, want the entry of %s", removed, got, f.root)
+		}
+	}
+}
+
+// TestGuardTrustUserPolicy: in a home directory that is itself a repository, the file at the
+// repository path is the user policy, which is not offered as a repository policy.
+func TestGuardTrustUserPolicy(t *testing.T) {
+	t.Parallel()
+	f := newTrustFixture(t, trustV1)
+	gitDir(t, f.root)
+	f.store.Home = filepath.Join(f.root, ".secruna")
+	f.opts.Path = filepath.Join(f.root, "src")
+	if err := os.Mkdir(f.opts.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := f.run(t, confirms("y"))
+	if code != cli.ExitFindings || stdout != "" || !strings.Contains(stderr, "is the user policy") || len(f.entries(t)) != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, entries %d", code, stdout, stderr, len(f.entries(t)))
 	}
 }
 

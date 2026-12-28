@@ -47,6 +47,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard trust` can be run in any directory of a repository, with or without `--revoke`: it uses the repository root, as the hook does. Before, it looked for the policy in the named directory only. In a home directory that is a git repository, it does not offer the user policy as a repository policy.
 - `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
 - The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
 - `secruna guard explain` shows an absolute path among the arguments of a command as it is; before, a long path could be redacted as a high-entropy value. For Cursor, it says when the pinned identity of an MCP server was not checked.

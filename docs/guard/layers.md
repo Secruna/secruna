@@ -39,4 +39,5 @@ the file. When the file changes, it is untrusted again until it is trusted anew;
 
 The command that trusts a repository policy, `secruna guard trust [PATH]`, validates the file, shows the rules it
 adds, every attempted relaxation and the changes since the last trusted version, and asks for confirmation;
-`--revoke` removes the entry. Both ask for a code that is shown on the terminal.
+`--revoke` removes the entry. Both ask for a code that is shown on the terminal. `PATH` (default: the current
+directory) can be any directory of the repository: the command uses the repository root, as the hook does.
