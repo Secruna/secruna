@@ -616,6 +616,17 @@ func extendsBomb(n, m int) string {
 	return b.String()
 }
 
+// triggerBomb is n jobs that extend one trigger: with m included files, so
+// that the number of references grows with n*m.
+func triggerBomb(n, m int) string {
+	var b strings.Builder
+	b.WriteString(".t:\n  trigger:\n    include:\n      - project: acme/a\n        file: [" + strings.Repeat("x,", m) + "]\n")
+	for i := range n {
+		fmt.Fprintf(&b, "j%d: {extends: .t}\n", i)
+	}
+	return b.String()
+}
+
 // Criterion 3: a YAML bomb and a 6 MB file are refused with a diagnostic
 // and without nodes, inside the memory bound of the scan (300 MB resident;
 // the test bounds everything allocated during one parse).
@@ -634,6 +645,7 @@ func TestBombs(t *testing.T) { //nolint:paralleltest // measures the allocation 
 		{name: "alias bomb", entry: aliasBomb(), code: parse.CodeParseLimitExceeded, limit: parse.LimitYAMLAliases},
 		{name: "nesting", entry: "job: " + strings.Repeat("[", 200) + strings.Repeat("]", 200) + "\n", code: parse.CodeParseLimitExceeded, limit: parse.LimitDepth},
 		{name: "extends fan-in", entry: extendsBomb(120, 100), code: parse.CodeParseLimitExceeded, limit: parse.LimitYAMLNodes},
+		{name: "trigger fan-out", entry: triggerBomb(2000, 5000), code: parse.CodeParseLimitExceeded, limit: parse.LimitYAMLNodes},
 		{name: "included six megabytes", entry: includeEntry, included: sixMB, code: parse.CodeFileTooLarge},
 		{name: "included alias bomb", entry: includeEntry, included: aliasBomb(), code: parse.CodeParseLimitExceeded, limit: parse.LimitYAMLAliases},
 	} {
@@ -792,6 +804,9 @@ func TestSecretsAreRedacted(t *testing.T) {
 
 // Criterion 4: no input crashes the parser, a failed parse has no nodes,
 // and the parser never asks for a path outside the unit.
+//
+// Stretches of 0 execs/sec are the fuzzing engine minimising an interesting
+// input, not a slow parse: with -fuzzminimizetime 1x the rate stays level.
 func FuzzGitlabCI(f *testing.F) {
 	seeds := os.DirFS(goldenDir)
 	err := fs.WalkDir(seeds, ".", func(p string, d fs.DirEntry, err error) error {

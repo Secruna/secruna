@@ -31,6 +31,9 @@ const (
 	// extends and job fields are expanded, so that a small file cannot ask
 	// for a quadratic expansion.
 	maxWork = 1_000_000
+	// referenceWork is the work of one include or trigger reference, which
+	// takes far more memory than a map member.
+	referenceWork = 100
 	// maxIncludeBytes bounds the bytes read from local includes of one
 	// pipeline; no further include is read beyond it.
 	maxIncludeBytes = 2 * parse.MaxFileBytes
@@ -267,29 +270,51 @@ func count(v *parse.YAMLValue) int {
 // the unit, returns its loaded mapping. ok is false for an entry of no
 // known form.
 func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*parse.YAMLValue, bool) {
-	if e.Kind == parse.YAMLString {
-		if strings.HasPrefix(e.Text, "http://") || strings.HasPrefix(e.Text, "https://") {
-			l.external("remote", e, file, model.CIPinNone)
-			return nil, true
-		}
-		return l.local(e, file, stack), true
-	}
-	if e.Kind != parse.YAMLMap {
-		return nil, false
-	}
-	if v := member(e, "local"); v != nil {
+	if v := localTarget(e); v != nil {
 		return l.local(v, file, stack), true
 	}
+	refs, ok := l.external(e, file)
+	if ok {
+		l.includes = append(l.includes, refs...)
+		l.complete = false
+	}
+	return nil, ok
+}
+
+// localTarget returns the path of an include entry of kind local, or nil.
+func localTarget(e *parse.YAMLValue) *parse.YAMLValue {
+	if e.Kind == parse.YAMLString && !strings.HasPrefix(e.Text, "http://") && !strings.HasPrefix(e.Text, "https://") {
+		return e
+	}
+	return member(e, "local")
+}
+
+// external returns the references of an include entry of file that is not
+// local: one, or one per file of a project. ok is false for an entry of no
+// known form. The pin class is read from the form of the reference: a ref
+// that looks like a version may be a branch.
+func (l *loader) external(e *parse.YAMLValue, file string) (refs []model.Value, ok bool) {
+	ref := func(kind string, target *parse.YAMLValue, pin string, extra ...model.Member) {
+		if !l.spend(referenceWork) {
+			return
+		}
+		extra = append([]model.Member{{Key: "file", Value: str(file)}}, extra...)
+		refs = append(refs, reference(kind, l.scalar(target, ""), pin, false, "external", extra...))
+	}
+	if e.Kind == parse.YAMLString {
+		ref("remote", e, model.CIPinNone)
+		return refs, true
+	}
 	if v := member(e, "project"); v != nil {
-		ref := member(e, "ref")
+		at := member(e, "ref")
 		pin := model.CIPinNone
 		switch {
-		case ref == nil:
-		case strings.Contains(ref.Text, "$"):
+		case at == nil:
+		case strings.Contains(at.Text, "$"):
 			pin = ""
-		case isHex(ref.Text, 40) || isHex(ref.Text, 64):
+		case isHex(at.Text, 40) || isHex(at.Text, 64):
 			pin = model.CIPinCommit
-		case versionParts(ref.Text) == 3:
+		case versionParts(at.Text) == 3:
 			pin = model.CIPinExactVersion
 		}
 		files := []*parse.YAMLValue{member(e, "file")}
@@ -297,21 +322,21 @@ func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*pars
 			files = files[0].Elems
 		}
 		for _, f := range files {
-			l.external("project", f, file, pin, model.Member{Key: "project", Value: l.scalar(v, "")}, model.Member{Key: "ref", Value: l.scalar(ref, "")})
+			ref("project", f, pin, model.Member{Key: "project", Value: l.scalar(v, "")}, model.Member{Key: "ref", Value: l.scalar(at, "")})
 		}
-		return nil, true
+		return refs, true
 	}
 	if v := member(e, "remote"); v != nil {
 		pin := model.CIPinNone
 		if in := member(e, "integrity"); in != nil && strings.HasPrefix(in.Text, "sha256-") {
 			pin = model.CIPinDigest
 		}
-		l.external("remote", v, file, pin)
-		return nil, true
+		ref("remote", v, pin)
+		return refs, true
 	}
 	if v := member(e, "template"); v != nil {
-		l.external("template", v, file, model.CIPinNone)
-		return nil, true
+		ref("template", v, model.CIPinNone)
+		return refs, true
 	}
 	if v := member(e, "component"); v != nil {
 		version, found := afterLast(v.Text, "@")
@@ -327,16 +352,10 @@ func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*pars
 		case parts > 0 || version == "~latest":
 			pin = model.CIPinRange
 		}
-		l.external("component", v, file, pin, model.Member{Key: "ref", Value: model.NewString(version, "", loc(v))})
-		return nil, true
+		ref("component", v, pin, model.Member{Key: "ref", Value: model.NewString(version, "", loc(v))})
+		return refs, true
 	}
 	return nil, false
-}
-
-func (l *loader) external(kind string, target *parse.YAMLValue, file, pin string, extra ...model.Member) {
-	extra = append([]model.Member{{Key: "file", Value: str(file)}}, extra...)
-	l.includes = append(l.includes, reference(kind, l.scalar(target, ""), pin, false, "external", extra...))
-	l.complete = false
 }
 
 // localPath returns the unit-relative path of a local include, or the
@@ -350,8 +369,12 @@ func localPath(target string) (string, string) {
 		return "", "wildcard"
 	}
 	p := path.Clean(strings.TrimPrefix(target, "/"))
-	if p == "." || !fs.ValidPath(p) || strings.ContainsAny(p, "\\:\x00") {
+	switch {
+	case p == "." || !fs.ValidPath(p):
 		return "", "outside_unit"
+	case strings.ContainsAny(p, "\\:\x00"):
+		// A file name on Linux; a drive, a stream or a folder on Windows.
+		return "", "unsupported_path"
 	}
 	return p, ""
 }

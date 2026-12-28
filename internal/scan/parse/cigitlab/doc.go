@@ -3,7 +3,8 @@
 
 // Package cigitlab turns a .gitlab-ci.yml and the local files it includes
 // into the platform-neutral CI model: one ci_pipeline node, one ci_job node
-// per job and one ci_step node per script line.
+// per job and one ci_step node per entry of a script: a multi-line block is
+// one step, as GitLab runs it, and its text keeps the variables it names.
 //
 // Local includes are read through the injected reader of the unit, at most
 // five levels deep; a cycle, a path outside the unit and every project,
@@ -11,6 +12,24 @@
 // reference and never opened or fetched. extends, YAML anchors and merge
 // keys are expanded. A file that does not parse yields a diagnostic and no
 // node.
+//
+// What the model does not hold is Unknown or marked incomplete, never absent:
+//   - A !reference tag is not expanded. In a script it is an Unknown step;
+//     for a whole image, services, variables, secrets or id_tokens key the
+//     job lists the entry it names under extends_unresolved.
+//   - The external_references of a trigger: job name the downstream project
+//     or the configuration of the child pipeline. The jobs of a child
+//     pipeline are not modelled, so its job and pipeline are incomplete.
+//   - A local include whose name holds a backslash or a colon means another
+//     file on Windows: it is not read on any system (unsupported_path).
+//   - agent_steps is Unknown; the rules look for agent commands in the steps.
+//
+// The pin class of a reference is read from its form alone. A 40- or
+// 64-digit hexadecimal ref is a commit; v1.2.3 is an exact version, although
+// a branch may have that name; any other project ref has no pin. A component
+// version of one or two parts and ~latest are ranges. An image tag other than
+// latest is an exact version. A name with a variable has an Unknown pin, and
+// a local file has the commit of the pipeline.
 //
 // Design notes (private): scan-engine §3; the GitLab CI integration reference.
 package cigitlab
