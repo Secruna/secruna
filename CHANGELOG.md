@@ -14,6 +14,12 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.1.9.
+
+## [0.1.9] - 2026-12-28
+
 ### Added
 
 - Documentation only, the binary is unchanged: this changelog did not name the command `secruna evidence verify`, which the binary has since 0.1.7. It checks the signature, the files and the audit log position of an evidence pack; `secruna evidence verify --help` lists the flags and exit codes.
@@ -422,7 +428,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/Secruna/secruna/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/Secruna/secruna/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Secruna/secruna/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Secruna/secruna/compare/v0.1.5...v0.1.6
