@@ -6,6 +6,8 @@ package sign
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -138,27 +140,35 @@ func FuzzSeal(f *testing.F) {
 	for _, raw := range []string{`{"schema":"secruna.bundle/v1"}`, "null", `{"schema":"x","schema":"y"}`} {
 		f.Add([]byte(raw))
 	}
-	signer, err := NewEd25519Signer("test-fuzz-sign", testKey("secruna-public-test-fuzz-fixture"))
-	if err != nil {
-		f.Fatal(err)
-	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		if len(raw) > MaxEnvelopeBytes {
 			return
 		}
-		wire, err := Seal(t.Context(), signer, feedType, raw)
-		if err != nil {
-			if wire != nil {
-				t.Fatal("output on error")
+		for _, c := range signingCases(t) {
+			wire, err := Seal(t.Context(), c.signer, feedType, raw)
+			if err != nil {
+				if wire != nil {
+					t.Fatal("output on error")
+				}
+				continue
 			}
-			return
-		}
-		env, err := ParseEnvelope(wire)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(env.payload) == 0 || len(env.signatures) != 1 {
-			t.Fatal("empty signed output")
+			env, err := ParseEnvelope(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(env.payload) == 0 || len(env.signatures) != 1 {
+				t.Fatal("empty signed output")
+			}
+			// What Seal signs verifies, and a one-byte change of it does not; the input chooses the byte.
+			k, sig := key{alg: c.signer.Algorithm(), public: c.public}, env.signatures[0].sig
+			if !k.verifies(PAE(feedType, env.payload), sig) {
+				t.Fatal("sealed envelope does not verify")
+			}
+			at := sha256.Sum256(raw)
+			env.payload[uint64(binary.BigEndian.Uint32(at[:4]))%uint64(len(env.payload))] ^= 1 + at[4]%255
+			if k.verifies(PAE(feedType, env.payload), sig) {
+				t.Fatal("changed payload verifies")
+			}
 		}
 	})
 }
