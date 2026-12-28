@@ -40,8 +40,9 @@
 // caller that needs the class of a command has to do the same.
 //
 // I/O: Normalise only reads. It resolves paths (NormalisePath), finds the repository
-// (RepoIdentity) and reads <repository root>/.git/config for the remotes of git commands. A
-// remote of another repository or of an included config is the host "<unknown>".
+// (RepoIdentity) and reads its config for the remotes of git commands, in a linked work tree and
+// a submodule through the .git file. A remote of another repository, of an included config or of
+// a config.worktree is the host "<unknown>".
 //
 // FingerprintV2 is the version-2 fingerprint of an approver-routed request (§2.3, ADR 0024):
 // the version-1 members and the content bindings that ComputeBindings reads from the work
