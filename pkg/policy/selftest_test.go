@@ -587,10 +587,11 @@ func TestExampleRecordsValidate(t *testing.T) {
 	r := exampleRun{"02-org-approvers.yaml", LayerOrg, "", ""}
 
 	for _, res := range runExample(t, r, "") {
-		// policy_hash is the hash of C.6, which pkg/policy does not compute yet: the self-test
-		// leaves it empty, and the record is validated with a placeholder in its place.
+		// policy_hash (C.6, Hash) needs the digests of the document texts and the engine versions,
+		// which RunTests is not given: the self-test leaves it empty, and the record is validated
+		// with a placeholder in its place.
 		if res.Record.PolicyHash != "" {
-			t.Errorf("test %d: policy_hash %q; want empty until C.6 is implemented", res.Index, res.Record.PolicyHash)
+			t.Errorf("test %d: policy_hash %q; want empty without digests", res.Index, res.Record.PolicyHash)
 		}
 
 		res.Record.PolicyHash = fixedHash
@@ -660,6 +661,56 @@ func TestExpectationText(t *testing.T) {
 	if compare(Expect{Decision: DecisionAsk, Rule: "org/a\nb"}, nil, schema.Decision{}, schema.Decision{Decision: "ask", RuleID: "org/a?b"}) == "" {
 		t.Error("sanitized lookalikes must not compare equal")
 	}
+}
+
+// TestSecretInEveryTestString: the secrets check of A.8 reads every string of a test case, the keys
+// of the MCP arguments included; neither the message nor the name of the result repeats the value.
+func TestSecretInEveryTestString(t *testing.T) {
+	token := githubLiteral()
+	task, issue := TestAction{Tool: "Task"}, func(args map[string]any) TestAction {
+		return TestAction{MCP: "github.create_issue", Args: args}
+	}
+
+	for _, tc := range []struct {
+		name string
+		test Test
+	}{
+		{"session", Test{Action: task, Session: token}},
+		{"client", Test{Action: task, Client: token}},
+		{"permission mode", Test{Action: task, PermissionMode: token}},
+		{"at", Test{Action: task, At: token}},
+		{"repo", Test{Action: task, Repo: "github.com/acme/" + token}},
+		{"branch", Test{Action: task, Branch: token}},
+		{"team", Test{Action: task, Teams: []string{"docs", token}}},
+		{"cwd", Test{Action: task, Cwd: "/work/" + token}},
+		{"identity", Test{Action: TestAction{MCP: "github.get_issue", Identity: token}}},
+		{"argument key", Test{Action: issue(map[string]any{token: 1})}},
+		{"nested argument key", Test{Action: issue(map[string]any{"items": []any{map[string]any{token: "x"}}})}},
+		{"on_unreachable", Test{Action: task, Expect: Expect{Then: &Then{Decision: DecisionAsk, Ask: AskOptions{OnUnreachable: token}}}}},
+		{"context", Test{Action: task, Expect: Expect{Then: &Then{Decision: DecisionAsk, Ask: AskOptions{Context: token}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.test.Expect.Then == nil {
+				tc.test.Expect.Decision = DecisionAsk
+			}
+
+			d := doc(t, "t.yaml", LayerOrg, head)
+			d.Tests = []Test{tc.test}
+
+			r := RunTests(Source{Doc: d}, builtinOptions(t))[0]
+			if r.Failure == nil || !strings.Contains(r.Failure.Message, "credential-shaped value (github_token)") {
+				t.Fatal("want a POL-E050 about a credential-shaped value")
+			}
+
+			if strings.Contains(r.Failure.Message, token) || strings.Contains(r.Name, token) {
+				t.Error("the result repeats the value")
+			}
+		})
+	}
+
+	// A key that only names a credential is no finding.
+	d := doc(t, "t.yaml", LayerOrg, head+"tests:\n  - {action: {mcp: github.get_issue, args: {token: {password: 1}}}, teams: [docs], expect: ask}\n")
+	equal(t, "ordinary keys", failures(RunTests(Source{Doc: d}, builtinOptions(t))), []string{})
 }
 
 func TestFetchUnknownHost(t *testing.T) {

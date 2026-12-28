@@ -371,18 +371,21 @@ func testLabel(tc Test, secret bool) string {
 	return clean(kinds[0])
 }
 
-// testSecrets returns the names of the secret patterns found in the strings of a test case,
-// sorted and unique (A.8: such values belong in the Go test suite).
+// testSecrets returns the names of the secret patterns found in the strings of a test case, the
+// keys of its arguments included, sorted and unique (A.8: such values belong in the Go test
+// suite).
 func testSecrets(tc Test) []string {
-	values := []string{tc.Name, tc.PermissionMode, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	values := []string{tc.Name, tc.Session, tc.Client, tc.PermissionMode, tc.At, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	values = append(values, tc.Teams...)
 	values = append(values, string(tc.Expect.Decision), tc.Expect.Route, tc.Expect.Rule)
-	if tc.Expect.Then != nil {
-		values = append(values, string(tc.Expect.Then.Decision), tc.Expect.Then.Ask.Approvers)
+	if then := tc.Expect.Then; then != nil {
+		values = append(values, string(then.Decision), then.Ask.Approvers, then.Ask.OnUnreachable, then.Ask.Context)
 	}
 	for _, k := range shorthands(tc.Action) {
 		_, v, _ := strings.Cut(k, ": ")
 		values = append(values, v)
 	}
+	values = append(values, argKeys(tc.Action.Args)...)
 
 	var names []string
 
@@ -397,6 +400,24 @@ func testSecrets(tc Test) []string {
 	}
 
 	return slices.Compact(slices.Sorted(slices.Values(names)))
+}
+
+// argKeys returns the keys of MCP arguments, at any depth, in no fixed order.
+func argKeys(v any) []string {
+	var out []string
+
+	switch t := v.(type) {
+	case map[string]any:
+		for k, item := range t {
+			out = append(append(out, k), argKeys(item)...)
+		}
+	case []any:
+		for _, item := range t {
+			out = append(out, argKeys(item)...)
+		}
+	}
+
+	return out
 }
 
 // argSecrets finds secrets in the string values of MCP arguments, at any depth.
