@@ -112,6 +112,9 @@ type systemSeam struct {
 	chown func(string, int, int) error
 	now   func() time.Time
 	newID func() string
+	// plist and registry replace the readers of apply.DefaultManagedEnv; nil on a real machine.
+	plist    func(context.Context, string) ([]byte, error)
+	registry func(context.Context) ([]byte, error)
 }
 
 // guardApply runs guard-runtime §11.1 steps 1-4 and calls apply.Apply, or apply.System for --scope system. Every
@@ -145,6 +148,12 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		home, goos, stateHome = h.Dir, s.id.GOOS, apply.SystemStateRoot(s.id.GOOS)
 		managed := apply.DefaultManagedEnv(goos, "", "", "", "")
 		managed.Root = s.root
+		if s.plist != nil {
+			managed.Plist = s.plist
+		}
+		if s.registry != nil {
+			managed.Registry = s.registry
+		}
 		sys = &apply.SystemOptions{Identity: s.id, Root: s.root, EmitFragment: f.emitFragment, Managed: managed, Chown: s.chown}
 		if s.now != nil {
 			now = s.now
