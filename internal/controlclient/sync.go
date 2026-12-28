@@ -75,11 +75,12 @@ type SyncConfig struct {
 }
 
 // Held is the verified state on the device: the held bundle with the stage selected for the held membership's
-// teams, and the sync state status shows.
+// teams, the digests of the two payloads ("" when the document is not held), and the sync state status shows.
 type Held struct {
 	Bundle                                 *bundle.Bundle
 	Stage                                  *bundle.Selection
 	Membership                             *bundle.Membership
+	BundleDigest, MembershipDigest         string
 	BundleFetchedAt, PolicyHash, LastError string
 }
 
@@ -525,7 +526,8 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 	for _, doc := range []struct {
 		name, payloadType string
 		into              any
-	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership}, {bundleName, bundle.BundlePayloadType, &h.Bundle}} {
+		digest            *string
+	}{{membershipFile, bundle.MembershipPayloadType, &h.Membership, &h.MembershipDigest}, {bundleName, bundle.BundlePayloadType, &h.Bundle, &h.BundleDigest}} {
 		data, err := readFile(ctx, home, doc.name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -542,6 +544,7 @@ func readHeld(ctx context.Context, home, bundleName string) (Held, error) {
 		if err != nil || json.Unmarshal(payload, doc.into) != nil {
 			return Held{}, fmt.Errorf("%w: %s", errHeldUnverified, filepath.Base(doc.name))
 		}
+		*doc.digest = policy.Digest(payload)
 	}
 	if (h.Bundle != nil && h.Bundle.OrgID != device.OrgID) || (h.Membership != nil && (h.Membership.OrgID != device.OrgID || h.Membership.DeviceID != device.DeviceID)) {
 		return Held{}, fmt.Errorf("%w: another organisation or device", errHeldUnverified)

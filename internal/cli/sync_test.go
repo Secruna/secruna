@@ -263,11 +263,22 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	// With another bundle, a damaged stage or none in the cache of the hook, status does not present the layers
 	// of the held bundle as in force.
 	stage := readStage(t, home)
-	damaged := maps.Clone(stage)
+	damaged, changed := maps.Clone(stage), maps.Clone(stage)
 	for name := range damaged {
 		if strings.HasPrefix(name, "held-") {
 			damaged[name] = []byte("{}")
+			changed[name] = append(bytes.Clone(stage[name]), ' ') // the same documents, not the recorded bytes
 		}
+	}
+	unrecorded, otherBundle := maps.Clone(stage), maps.Clone(stage)
+	var recorded map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(stage["index.json"], &recorded), json.Unmarshal(stage["index.json"], &index)); err != nil {
+		t.Fatal(err)
+	}
+	otherBundle["index.json"] = bytes.Replace(stage["index.json"], []byte(index.Held.Bundle), []byte("sha256:"+strings.Repeat("0", 64)), 1)
+	delete(recorded, "held")
+	if unrecorded["index.json"], err = json.Marshal(recorded); err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -275,6 +286,9 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 	}{
 		{"earlier bundle", firstStage},
 		{"damaged stage", damaged},
+		{"stage changed after it was recorded", changed},
+		{"stage not recorded", unrecorded},
+		{"index of another bundle", otherBundle},
 		{"damaged index", map[string][]byte{"index.json": []byte("{")}},
 		{"no stage", nil},
 	} {
@@ -289,6 +303,36 @@ func TestSyncCommandBundleStatus(t *testing.T) {
 		}
 	}
 	writeStage(t, home, stage)
+	// A held document replaced since the stage was recorded is not confirmed either, also when it selects the same
+	// stage: the hook judges the policy age by the recorded membership.
+	var member bundle.Membership
+	if err := errors.Join(json.Unmarshal(envs["BV-04"], &e), json.Unmarshal(e.Payload, &member)); err != nil {
+		t.Fatal(err)
+	}
+	member.UserDisplay = "Bob"
+	reissued := next
+	reissued.ChangeComment = "reissued"
+	for _, tc := range []struct {
+		name, file string
+		envelope   []byte
+	}{
+		{"another membership", "membership.dsse.json", sealConformance(t, bundle.MembershipPayloadType, &member)},
+		{"another bundle of the same version", "bundle.dsse.json", sealConformance(t, bundle.BundlePayloadType, &reissued)},
+	} {
+		path := filepath.Join(home, "control", tc.file)
+		applied, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statusWrite(t, path, tc.envelope)
+		if text := status(day); !strings.Contains(text, unconfirmed) || !strings.Contains(text, "bundle 13") || strings.Contains(text, "organisation ✓") {
+			t.Errorf("%s: status text presents the held bundle as in force:\n%s", tc.name, text)
+		}
+		statusWrite(t, path, applied)
+	}
+	if text := status(day); strings.Contains(text, unconfirmed) {
+		t.Fatalf("status does not confirm the restored documents:\n%s", text)
+	}
 	compiled, held, err := heldPolicy(ctx, home)
 	if err != nil || held.Bundle == nil || held.Bundle.BundleVersion != 13 || compiled.PolicyHash != second.PolicyHash {
 		t.Fatalf("held policy = %v, %v", held.Bundle, err)

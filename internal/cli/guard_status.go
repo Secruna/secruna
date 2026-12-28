@@ -323,15 +323,17 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	return p
 }
 
-// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: the same
-// bundle version, mode and documents. A stage that is absent, unreadable or another one is not.
+// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: recorded
+// from the same bundle and membership, by which the hook also judges the policy age, with the same bundle version,
+// mode and documents. A stage that is absent, unreadable or another one is not.
 func hookUsesHeld(ctx context.Context, home string, held controlclient.Held) bool {
 	staged, err := (&runtimecache.Cache{Home: home}).Staged(ctx)
 	if err != nil || staged == nil || held.Bundle == nil || held.Stage == nil {
 		return false
 	}
 	docs := append([]bundle.Document{held.Stage.OrgPolicy}, held.Stage.Overlays...)
-	return int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
+	return staged.Bundle == held.BundleDigest && staged.Membership == held.MembershipDigest &&
+		int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
 		slices.EqualFunc(staged.Docs, docs, func(in policy.Input, d bundle.Document) bool {
 			return in.File == d.ID && in.Team == d.TeamName && string(in.Data) == d.Content
 		})
