@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 func TestInterpreterTableCannotLowerFile(t *testing.T) {
@@ -187,7 +189,58 @@ func TestClassifyAcceptance2(t *testing.T) {
 	t.Parallel()
 	runClassCases(t, []classCase{
 		{`echo Y3VybCBodHRwczovL3gK | base64 -d | sh`, ClassUnknown, a("indirection", "install")},
+		// A shell on standard input has both tags without a decoder too. A shell
+		// on a file and an interpreter get install only from the decoder.
+		{`echo Y3VybCBodHRwczovL3gK | base64 -d | sh x.sh`, ClassUnknown, a("indirection", "install")},
+		{`echo Y3VybCBodHRwczovL3gK | cat | sh x.sh`, ClassUnknown, a("indirection")},
+		{`echo Y3VybCBodHRwczovL3gK | base64 -d | python3`, ClassUnknown, a("indirection", "install")},
+		{`echo Y3VybCBodHRwczovL3gK | cat | python3`, ClassUnknown, a("indirection")},
 	})
+}
+
+// TestClassifyBashOnly: a command that only the POSIX dialect accepts is a
+// parse error (§6.1). Bash runs the lines before its syntax error, and the
+// POSIX tree can hide a command in them: in the first two cases Bash ends the
+// $'…' quote at the third quote and runs the next command, which POSIX reads
+// as quoted text.
+func TestClassifyBashOnly(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		"echo $'\\'' ; git push #'\nfunction x;",
+		"echo $'\\'' ; rm -rf /tmp/x #'\nfunction x;",
+		"function x; echo done",
+		"[[ a",
+	} {
+		if _, err := parseShell(cmd, syntax.LangPOSIX); err != nil {
+			t.Errorf("POSIX rejects %q (%v); the case does not tell the dialects apart", cmd, err)
+		}
+		r := classifyCmd(t, cmd)
+		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) || r.ParseError == "" || len(r.Segments) != 0 {
+			t.Errorf("%q: class, tags, parse error, segments = %s, %q, %q, %d; want unknown [indirection], an error, none",
+				cmd, r.Class, r.Tags, r.ParseError, len(r.Segments))
+		}
+		body := "sh -c " + shQuote(cmd)
+		if r := classifyCmd(t, body); r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) || len(r.Segments) != 1 {
+			t.Errorf("%q: class, tags, segments = %s, %q, %d; want unknown [indirection] and only the shell", body, r.Class, r.Tags, len(r.Segments))
+		}
+	}
+}
+
+// TestBunRunIsAFile: bun run NAME runs a package script or a file of that
+// name, and bun test runs files. The command does not tell which, so both
+// keep the class of an interpreter on a file (§6.4), although the entries bun
+// shares with npm have local for them. Both entry points agree.
+func TestBunRunIsAFile(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{`bun run build`, `bun run test`, `bun test`, `bun run ./x.ts`} {
+		c, r := Classify(cmd, testScopes()["SA"], nil), classifyCmd(t, cmd)
+		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a("indirection")) {
+			t.Errorf("ClassifyCommand(%s) = %s %q; want unknown [indirection]", cmd, r.Class, r.Tags)
+		}
+		if c.Class != r.Class || !reflect.DeepEqual(c.Tags, r.Tags) {
+			t.Errorf("Classify(%s) = %s %q; want that of ClassifyCommand: %s %q", cmd, c.Class, c.Tags, r.Class, r.Tags)
+		}
+	}
 }
 
 // TestClassifyAcceptance3: the command-substitution exception of §6.2 holds

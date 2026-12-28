@@ -442,6 +442,9 @@ func matchAny(res []*regexp.Regexp, s string) bool {
 // urlHosts returns the hosts (hostOf) of the http and https URL literals
 // in text, in the order found.
 func urlHosts(text string) []string {
+	if !strings.Contains(text, "://") {
+		return nil // much faster than the expression on a long text
+	}
 	d, err := detectorFor("generic_inline")
 	if err != nil {
 		return nil
