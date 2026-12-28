@@ -52,7 +52,7 @@ func TestGuardPlatformJobs(t *testing.T) {
 	jobs := platformJobs(t)
 	for _, tc := range []struct{ name, runner string }{
 		{"guard_linux", "ubuntu-24.04"},
-		{"guard_macos", "macos-15"},
+		{"guard_macos", "macos-26"},
 		{"keychain_macos", "macos-latest"},
 		{"keychain_windows", "windows-latest"},
 	} {
