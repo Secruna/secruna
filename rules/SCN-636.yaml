@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-636
-version: 1
+version: 2
 title: Agent image, template or install not pinned
 target: azure-pipelines
 priority: should
@@ -38,11 +38,11 @@ report:
   message: "Mutable {{kind}} reference in job {{job}} of {{file}}. Repository commit ref support and defaults are UNVERIFIED."
   location: detector
   evidence:
-    file: {from: detector}
-    job: {from: detector}
-    kind: {from: detector}
+    file: {from: detector, upload: true}
+    job: {from: detector, upload: true}
+    kind: {from: detector, upload: true}
     reference: {from: detector}
-    ref_kind: {from: detector}
+    ref_kind: {from: detector, upload: true}
   fingerprint:
     discriminator: "{{job}}|{{kind}}|{{reference}}"
 tests:
