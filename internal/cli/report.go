@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +91,8 @@ type pdfFlags struct {
 	title, client, assessor, policy string
 }
 
+func pdfOnlyFlags() []string { return []string{"title", "client-name", "assessor", "policy"} }
+
 // newReport builds secruna report --format md|pdf SCAN.json and secruna report
 // merge (scan-engine §6.5, §6.6).
 func newReport(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
@@ -105,13 +108,17 @@ func newReport(ctx context.Context, stdout, stderr io.Writer, b Build, code *int
 			"self-contained HTML page that loads nothing from the network and prints to A4. PDF output " +
 			"needs Typst 0.14 or 0.15 on PATH and writes report.pdf unless -o names another file. HTML " +
 			"output exits with the exit code recorded in the result.",
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if format != "md" && format != "pdf" && format != "html" {
 				return usage("--format takes md, pdf or html")
 			}
 
 			if len(args) != 1 {
 				return usage("report takes one result file")
+			}
+
+			if format != "pdf" && slices.ContainsFunc(pdfOnlyFlags(), cmd.Flags().Changed) {
+				return usage("--title, --client-name, --assessor and --policy take effect only with --format pdf")
 			}
 
 			if format == "html" {
@@ -361,6 +368,8 @@ var (
 	// ErrTypstNoFonts means the embedded font probe failed or listed no fonts.
 	ErrTypstNoFonts error = &typstRefusal{"typst lists no embedded font with --ignore-system-fonts, " +
 		"so it cannot render the report without system fonts."}
+	// ErrPDFOutput means the PDF could not be put at the output path.
+	ErrPDFOutput = errors.New("write the report: the PDF output file cannot be written")
 	// ErrTypstRun means a Typst invocation or its working directory setup failed.
 	ErrTypstRun = errors.New("typst did not finish successfully")
 )
@@ -389,8 +398,9 @@ type TypstRunner struct {
 }
 
 // Render locates a supported Typst, creates a private temporary directory (0700), lets write put the
-// data file and the template into it and return the creation timestamp, compiles dir/main.typ into
-// out and removes the directory. Nothing is written when Typst is refused.
+// data file and the template into it and return the creation timestamp, compiles dir/main.typ,
+// moves the PDF to out and removes the directory. Nothing is written when Typst is refused, and an
+// earlier file at out stays as it is until the new PDF is complete.
 func (r TypstRunner) Render(ctx context.Context, out string, write func(dir string) (int64, error)) error {
 	out, err := filepath.Abs(out)
 	if err != nil {
@@ -410,7 +420,59 @@ func (r TypstRunner) Render(ctx context.Context, out string, write func(dir stri
 		return err
 	}
 
-	return r.Compile(ctx, bin, dir, out, epoch)
+	return replacePDF(out, func(tmp string) error { return r.Compile(ctx, bin, dir, tmp, epoch) })
+}
+
+// replacePDF lets compile write a new file beside out and renames it to out when it is complete.
+// On an error the new file is removed. The name ends in .pdf, because Typst takes the output format
+// from the extension.
+func replacePDF(out string, compile func(tmp string) error) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(out), ".secruna-report-*.pdf")
+	if err != nil {
+		return ErrPDFOutput // the error of the system names the path
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if f.Close() != nil {
+		return ErrPDFOutput
+	}
+	if err := compile(tmp); err != nil {
+		return err
+	}
+	if err := finishPDF(tmp); err != nil {
+		return err
+	}
+	if os.Rename(tmp, out) != nil {
+		return ErrPDFOutput
+	}
+
+	return nil
+}
+
+// finishPDF refuses an empty file, which a Typst that wrote nothing leaves, and gives the new PDF
+// the mode of the other report files on stable storage.
+func finishPDF(tmp string) error {
+	f, err := os.OpenFile(tmp, os.O_RDWR, 0) //nolint:gosec // G304: the file that replacePDF created
+	if err != nil {
+		return ErrPDFOutput
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return ErrPDFOutput
+	}
+	if fi.Size() == 0 {
+		return fmt.Errorf("%w: it wrote no PDF", ErrTypstRun)
+	}
+	if f.Chmod(0o644) != nil || f.Sync() != nil {
+		return ErrPDFOutput
+	}
+
+	return nil
 }
 
 // Locate finds typst in the first absolute PATH entry and requires a supported version and a bundled font.

@@ -8,8 +8,8 @@ import "crypto/subtle"
 // Token is a secret bearer value, such as an enrolment or an API token. Two tokens are compared in constant time
 // (SEC-6), with Equal, which never matches an absent token. hmac.Equal and subtle.ConstantTimeCompare are constant
 // time too, but they report two empty values as equal, so a caller that uses them rejects an absent value first.
-// == does not compile on a Token, and the check tools/repo-checks/cryptolint rejects bytes.Equal, bytes.Compare,
-// reflect.DeepEqual and == after a conversion.
+// == does not compile on a Token, and the check tools/repo-checks/cryptolint rejects bytes.Equal, slices.Equal,
+// reflect.DeepEqual and the like, == after a conversion, and a helper that compares its parameters with one of them.
 type Token []byte
 
 // Nonce is a value used once, such as a challenge or an approval link nonce. It is compared like a Token (SEC-6).

@@ -83,6 +83,10 @@ the currently pinned v1.0.1 does not include it.
 - Guard: a hook waits for the lock of the event log until shortly before its own deadline and no longer for at most 500 ms, so that it does not drop its record while it still has time to write it. The lock is held for less time, because the head of the log is overwritten in place.
 - Guard: a hook needs less memory. It decodes the compiled policy once per call and not twice, parses its built-in rules only when it finds no current compiled policy, collects garbage earlier on calls with a large input, and runs on one processor.
 - `secruna scan`: an empty (0-byte) `mcp.json` in the VS Code user directory or one of its profiles is read as a file without MCP servers; before, it was reported as `parse_error` and the MCP rules were not assessed for it.
+- `secruna report --format pdf` replaces an earlier file at the output path only when the new PDF is complete; before, a failed render could damage it. A Typst that writes no PDF is an error (exit 3), and the output name need not end in `.pdf`.
+- `secruna report --format md` and `--format html` refuse `--title`, `--client-name`, `--assessor` and `--policy` (exit 2); before, they ignored them.
+- `secruna guard apply --client cursor` compares the Cursor IDE with its own version. Before, when the Cursor CLI was also in `PATH`, the CLI's version was used, so an IDE below 3.0.0 was not refused. An IDE whose version cannot be read is refused too. When only the CLI is found, the installation is recorded for the CLI, which has no fixed minimum version.
+- SCN-505 (rule version 2): the message no longer lists the matched patterns; the evidence field `pattern` still does.
 
 ### Security
 
@@ -95,6 +99,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna mcp serve` answers a call of an unknown tool, prompt or resource with a fixed error text and no longer repeats the name or URI that the client sent.
 - `secruna guard approve` shows the pending action without hidden text: zero-width, tag and other invisible characters are removed, a line break is shown as a space, and a secret that such a character splits is redacted. `secruna status`, `secruna guard trust` and `secruna guard except` remove the same characters from the values they print.
 - An approval given by one approver group no longer releases an action after the policy has moved the rule to another group: the earlier request is cancelled and the new group is asked.
+- `secruna guard`: the body of `cmd /c` and `cmd /k` is read correctly also after a switch that is not ASCII or not valid UTF-8; before, such a switch could crash the classifier or make it read another text.
 - On Windows, enrolment restricts the Secruna state directory (`%USERPROFILE%\.secruna`) to the current user before it writes the device record, and refuses to enrol when it cannot.
 
 ## [0.1.8] - 2026-12-26

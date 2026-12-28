@@ -239,10 +239,17 @@ func (w *cwdWalk) stmt(s *syntax.Stmt) bool {
 func isOptionWord(w string) bool { return len(w) > 1 && w[0] == '-' }
 
 // looksLikePath is the test of §4.1 for a word that is not an option: it
-// contains "/", or starts with "." or "~", or starts with a drive letter. A
-// URL is not a path.
+// contains "/", or starts with "." or "~", or starts with a drive letter, or
+// is a UNC path. A URL is not a path.
 func looksLikePath(w string) bool {
-	return w != "" && !strings.Contains(w, "://") && (strings.Contains(w, "/") || w[0] == '.' || w[0] == '~' || drivePath(w))
+	return w != "" && !strings.Contains(w, "://") &&
+		(strings.Contains(w, "/") || w[0] == '.' || w[0] == '~' || drivePath(w) || uncPath(w))
+}
+
+// uncPath reports whether w starts like a quoted UNC path: \\server\….
+func uncPath(w string) bool {
+	rest, ok := strings.CutPrefix(w, `\\`)
+	return ok && strings.IndexByte(rest, '\\') > 0
 }
 
 // drivePath reports whether w starts with a drive letter and a colon: C:,

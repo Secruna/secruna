@@ -21,9 +21,11 @@
 // A Set (Default, NewSet) adds the custom patterns, switches and fingerprint
 // allow-list of guard-classification §8.5; Set.Detect, Set.Redact,
 // Set.RedactLimit and Set.RedactJSON apply it in one of the redaction forms of
-// §8.4. Fingerprint is the value fingerprint of §8.5, IsReference recognises a
-// reference or a placeholder (§8.3), and Summarise describes a finding without
-// its value.
+// §8.4. The package function Redact writes the display form, which carries a
+// length and a hash prefix of the value; text for a log or an upload needs
+// FormLog (TestPackageRedactForm). Fingerprint is the value fingerprint of
+// §8.5, IsReference recognises a reference or a placeholder (§8.3), and
+// Summarise describes a finding without its value.
 //
 // # Stated limits
 //

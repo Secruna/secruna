@@ -39,9 +39,6 @@ const (
 // protectedTypes are the types of pkg/sign whose values are compared only in constant time.
 func protectedTypes() []string { return []string{"MAC", "Nonce", "Token"} }
 
-// variableTime are the functions that compare their arguments in variable time.
-func variableTime() []string { return []string{"bytes.Compare", "bytes.Equal", "reflect.DeepEqual"} }
-
 // Main runs the check on the module in the directory of -C (default: the current directory).
 func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("cryptolint", flag.ContinueOnError)
@@ -251,14 +248,15 @@ func checkTarget(ctx context.Context, root string, env, policy []string, built m
 	var (
 		findings []string
 		checked  int
+		compared = map[source]bool{}
 	)
 
-	for _, p := range pkgs {
+	for _, p := range pkgs { // a package comes after its dependencies, so compared has the helpers that it imports
 		if p.DepOnly || p.Standard {
 			continue
 		}
 
-		found, err := checkPackage(fset, imp, root, p, policy, standards)
+		found, err := checkPackage(fset, imp, root, p, policy, standards, compared)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -329,7 +327,11 @@ func checkImports(fset *token.FileSet, root string, f *ast.File, policy []string
 	return findings, nil
 }
 
-func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed, policy []string, standards map[string]bool) ([]string, error) {
+// checkPackage checks the imports and the comparisons of the package p. It reads from compared the parameters that the
+// packages checked before compare in variable time, and adds those of p.
+func checkPackage(
+	fset *token.FileSet, imp types.Importer, root string, p listed, policy []string, standards map[string]bool, compared map[source]bool,
+) ([]string, error) {
 	files := make([]*ast.File, 0, len(p.GoFiles))
 
 	for _, name := range p.GoFiles {
@@ -349,7 +351,9 @@ func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed
 		findings = append(findings, located(root, fset.Position(pos), msg))
 	}
 
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+	}
 	conf := types.Config{Importer: imp, Error: func(err error) {
 		var terr types.Error
 		if errors.As(err, &terr) {
@@ -368,56 +372,10 @@ func checkPackage(fset *token.FileSet, imp types.Importer, root string, p listed
 		}
 
 		findings = append(findings, found...)
-
-		ast.Inspect(f, func(n ast.Node) bool {
-			if what, name := comparison(info, n); name != "" {
-				at(n.Pos(), "SEC-6: "+what+" on sign."+name+"; "+advice)
-			}
-
-			return true
-		})
 	}
+
+	values := flow{path: p.ImportPath, fset: fset, info: info, sources: map[*types.Var][]source{}, compared: compared}
+	values.run(files, func(pos token.Pos, what, name string) { at(pos, "SEC-6: "+what+" on sign."+name+"; "+advice) })
 
 	return findings, nil
-}
-
-// comparison returns the comparison that n makes in variable time and the protected type it compares, or "".
-func comparison(info *types.Info, n ast.Node) (string, string) {
-	switch n := n.(type) {
-	case *ast.BinaryExpr:
-		if (n.Op == token.EQL || n.Op == token.NEQ) && !info.Types[n.X].IsNil() && !info.Types[n.Y].IsNil() {
-			return n.Op.String(), protected(info, n.X, n.Y)
-		}
-	case *ast.CallExpr:
-		if sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr); ok {
-			if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && slices.Contains(variableTime(), fn.FullName()) {
-				return fn.FullName(), protected(info, n.Args...)
-			}
-		}
-	}
-
-	return "", ""
-}
-
-// protected returns the name of the protected type of the first expression that has one, also through a
-// conversion such as string(token) or []byte(token), or "".
-func protected(info *types.Info, exprs ...ast.Expr) string {
-	for _, e := range exprs {
-		e = ast.Unparen(e)
-
-		if named, ok := types.Unalias(info.TypeOf(e)).(*types.Named); ok {
-			obj := named.Obj()
-			if obj.Pkg() != nil && obj.Pkg().Path() == signPath && slices.Contains(protectedTypes(), obj.Name()) {
-				return obj.Name()
-			}
-		}
-
-		if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType() {
-			if name := protected(info, call.Args[0]); name != "" {
-				return name
-			}
-		}
-	}
-
-	return ""
 }
