@@ -182,7 +182,7 @@ func (run observeRun) undecided() []string {
 // is rendered by the failure rule, as the output of the binary does.
 func runObserveCase(t *testing.T, p corpusPayload, policy, mode, repo string, r *rand.Rand) observeRun {
 	t.Helper()
-	h := &hookIOHome{t: t, home: t.TempDir()}
+	h := &hookIOHome{t: t, home: privateDir(t)}
 	h.write(h.home, "policy.yaml", policy)
 	h.write(h.home, "state/applied.json", `{"schema":"secruna.applied/v1","installs":[`+
 		`{"client":"claude-code","mode":"`+mode+`","files":[]},{"client":"cursor","mode":"`+mode+`","files":[]},`+

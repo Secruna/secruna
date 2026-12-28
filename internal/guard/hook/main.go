@@ -38,7 +38,7 @@ const (
 type Invocation struct {
 	Client string // claude-code, cursor or codex
 	Event  string // the client's native event name; the adapter validates it
-	Home   string // absolute state directory; its owner and mode are not checked here
+	Home   string // absolute state directory; the pipeline checks its owner and mode (homeTrustOf)
 }
 
 // answer is everything one hook process says: the bytes for each stream and the

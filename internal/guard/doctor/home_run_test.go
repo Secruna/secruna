@@ -55,7 +55,7 @@ func TestDoctorReportsRegistrationHome(t *testing.T) {
 }
 
 func TestDoctorManifestHome(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	file := filepath.Join(home, "hooks.json")
 	for _, tc := range []struct {
 		name, stateHome, data, status string
@@ -90,7 +90,7 @@ func TestDoctorManifestHome(t *testing.T) {
 
 func homeDefect(t *testing.T, client, mutation string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	file := filepath.Join(home, "hooks.json")
 	raw := clientFile(t, client, "/nonexistent/secruna", home, true, false)
 	intact := bytes.Clone(raw)
@@ -141,7 +141,7 @@ func TestDoctorSettingsEnv(t *testing.T) {
 		{"oversized", "claude-code", "conf/settings.local.json", strings.Repeat(" ", maxManifest) + clean, StatusFail, "not assessed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			hooks, native := filepath.Join(home, "conf", "hooks.json"), filepath.Join(home, "conf", "native.json")
 			write(t, hooks, clientFile(t, tc.client, "/nonexistent/secruna", home, true, false))
 			write(t, native, []byte(`{"permissions":{}}`))

@@ -33,7 +33,7 @@ func expiredPause(t *testing.T, home string) time.Time {
 // Both readers have read the same expired file before either tries to remove it.
 // Only the remover may emit guard.resumed (guard-runtime §12.4 item 5).
 func TestPauseExpiryConcurrentReaders(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	now := expiredPause(t, home)
 	read, release := make(chan struct{}, 2), make(chan struct{})
 	events, done := make(chan string, 2), make(chan error, 2)
@@ -72,7 +72,7 @@ func TestPauseExpiryConcurrentReaders(t *testing.T) {
 }
 
 func TestPauseExpiryPreservesReplacement(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	now := expiredPause(t, home)
 	read, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	logged := false

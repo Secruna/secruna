@@ -75,7 +75,7 @@ type statusFixture struct {
 // binary, the client files, applied.json and an event log with one decision per client.
 func statusInstalls(t *testing.T, codexVerification string) statusFixture {
 	t.Helper()
-	home, cfg := t.TempDir(), t.TempDir()
+	home, cfg := privateDir(t), t.TempDir()
 	f := statusFixture{home: home, bin: filepath.Join(cfg, "secruna"), files: map[string]string{}}
 	write(t, f.bin, []byte("\x7fELF fixture"))
 	if err := os.Chmod(f.bin, 0o700); err != nil {
@@ -675,7 +675,7 @@ func logRecord(typ, client, ts string) string {
 // once every installed client has its last decision. The oldest file holds a record with a later time, so that
 // reading it shows.
 func TestStatusLogReadStopsEarly(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	day := func(name, content string) { write(t, filepath.Join(home, "events", name+".jsonl"), []byte(content)) }
 	day("2026-11-22", logRecord("guard.decision", "cursor", "2026-11-22T10:00:00Z"))
 	day("2026-11-21", logRecord("guard.error", "", "2026-11-21T20:00:00Z")+logRecord("guard.error", "", "2026-11-21T01:00:00Z"))
@@ -712,7 +712,7 @@ func TestStatusLogReadIncomplete(t *testing.T) {
 		"file over the bound": strings.Repeat(strings.Repeat(" ", maxLogLine/2)+"\n", 2*maxLogFile/maxLogLine) + line,
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(content))
 			if _, _, complete := readLog(t.Context(), home, statusNow(), []string{"cursor"}); complete {
 				t.Error("a truncated read counts as complete")
@@ -784,7 +784,7 @@ func TestStatusMalformedState(t *testing.T) {
 		{"not UTF-8", "\xff\xfe", "\x00\xff\n", "\xff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			write(t, filepath.Join(home, "state", "applied.json"), []byte(tc.manifest))
 			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(tc.log))
 			write(t, filepath.Join(home, "state", "log-failures.json"), []byte(tc.counter))
