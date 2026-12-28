@@ -1,0 +1,545 @@
+{
+  "schema": "secruna.claims-evidence.latency/v1",
+  "date": "2026-12-28",
+  "requirement": "NFR-3.1 (guard-runtime §20.1 item 5) and NFR-3.5 (§20.3) on the reference developer machine",
+  "result": "fail",
+  "summary": "Per hook process p50 111-171 ms, p95 139-287 ms, p99 174-2014 ms against 20/50/150 ms; peak RSS 36.4 MiB (limit 40 MiB, pass); concurrency: 16,000 records, chain intact, lock hold p99 11.3 ms and maximum 96.7 ms against 5/20 ms. The step timings put most of the time in step 3 (parse and normalise, p50 64 ms), step 6 (policy load, p50 27 ms) and step 7 (classify and detect, p95 90 ms).",
+  "machine": {
+    "model": "MacBook Pro (Mac16,1), Apple M4, 10 cores",
+    "memory_gib": 32,
+    "os": "macOS 15.1 (24B2083)",
+    "reference": "The project's reference developer machine for this measurement is this Apple M4 by the maintainer's decision of 2026-12-28; NFR-0.5 names an Apple M1 with 8 GB, which was not measured. An M1 is expected to be slower, so these figures are a lower bound for it."
+  },
+  "binary": {
+    "version": "v0.1.9-rc.1",
+    "commit": "254bf3ff04db489ac0aae9c41f52ca02d8c2e35e",
+    "build": "GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=true -ldflags \"-s -w -X main.version=... -X main.commit=... -X main.date=...\" ./cmd/secruna (the flags of make build); steps run: the same with -tags benchsteps",
+    "signature": "ad-hoc (linker-signed), not the notarised release signature"
+  },
+  "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+  "conditions": "Agent build sessions on the machine were drained before and during the runs; desktop applications and Spotlight indexing kept running. The 1-minute load average sampled every 10 s is given per run; /usr/bin/true through the same harness took p50 2.4-3.1 ms.",
+  "gates": {
+    "per_process": {
+      "limits_ms": {
+        "p50": 20,
+        "p95": 50,
+        "p99": 150
+      },
+      "result": "fail",
+      "failures_run_1": [
+        "claude-code PreToolUse p50 116.6 ms > 20 ms",
+        "claude-code PreToolUse p95 252.9 ms > 50 ms",
+        "claude-code PreToolUse p99 2012.8 ms > 150 ms",
+        "codex PreToolUse p50 121.8 ms > 20 ms",
+        "codex PreToolUse p95 279.5 ms > 50 ms",
+        "codex PreToolUse p99 2013.7 ms > 150 ms",
+        "cursor beforeMCPExecution p50 114.4 ms > 20 ms",
+        "cursor beforeMCPExecution p95 182.8 ms > 50 ms",
+        "cursor beforeMCPExecution p99 281.9 ms > 150 ms",
+        "cursor beforeReadFile p50 115.7 ms > 20 ms",
+        "cursor beforeReadFile p95 204.1 ms > 50 ms",
+        "cursor beforeReadFile p99 265.5 ms > 150 ms",
+        "cursor beforeShellExecution p50 178.1 ms > 20 ms",
+        "cursor beforeShellExecution p95 334.4 ms > 50 ms",
+        "cursor beforeShellExecution p99 2013.5 ms > 150 ms",
+        "cursor preToolUse p50 118.9 ms > 20 ms",
+        "cursor preToolUse p95 222.9 ms > 50 ms",
+        "cursor preToolUse p99 297.3 ms > 150 ms",
+        "per call cursor beforeMCPExecution p95 350.6 ms > 100 ms",
+        "per call cursor beforeReadFile p95 354.6 ms > 100 ms",
+        "per call cursor beforeShellExecution p95 650.9 ms > 100 ms"
+      ],
+      "failures_run_2": [
+        "claude-code PreToolUse p50 112.4 ms > 20 ms",
+        "claude-code PreToolUse p95 225.9 ms > 50 ms",
+        "claude-code PreToolUse p99 2012.5 ms > 150 ms",
+        "codex PreToolUse p50 116.2 ms > 20 ms",
+        "codex PreToolUse p95 220.1 ms > 50 ms",
+        "codex PreToolUse p99 2013.9 ms > 150 ms",
+        "cursor beforeMCPExecution p50 111.2 ms > 20 ms",
+        "cursor beforeMCPExecution p95 138.7 ms > 50 ms",
+        "cursor beforeMCPExecution p99 174.0 ms > 150 ms",
+        "cursor beforeReadFile p50 111.9 ms > 20 ms",
+        "cursor beforeReadFile p95 154.0 ms > 50 ms",
+        "cursor beforeReadFile p99 219.3 ms > 150 ms",
+        "cursor beforeShellExecution p50 170.8 ms > 20 ms",
+        "cursor beforeShellExecution p95 287.5 ms > 50 ms",
+        "cursor beforeShellExecution p99 2013.2 ms > 150 ms",
+        "cursor preToolUse p50 114.0 ms > 20 ms",
+        "cursor preToolUse p95 204.1 ms > 50 ms",
+        "cursor preToolUse p99 234.4 ms > 150 ms",
+        "per call cursor beforeMCPExecution p95 273.4 ms > 100 ms",
+        "per call cursor beforeReadFile p95 282.2 ms > 100 ms",
+        "per call cursor beforeShellExecution p95 527.8 ms > 100 ms"
+      ]
+    },
+    "per_call_cursor": {
+      "limit_ms": {
+        "p95": 100
+      },
+      "result": "fail"
+    },
+    "peak_rss": {
+      "limit_mib": 40,
+      "measured_mib": 36.4,
+      "result": "pass"
+    },
+    "concurrency_lock_hold": {
+      "limits_ms": {
+        "p99": 5,
+        "max": 20
+      },
+      "measured_ms": {
+        "n": 16000,
+        "p50": 0.116,
+        "p99": 11.319,
+        "max": 96.737
+      },
+      "result": "fail"
+    }
+  },
+  "latency_runs": [
+    {
+      "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20",
+      "load_average_1m": {
+        "mean": 8.48,
+        "max": 29.3
+      },
+      "duration_s": 941.2,
+      "report_schema": "secruna.bench.latency/v1",
+      "report": {
+        "goos": "darwin",
+        "goarch": "arm64",
+        "runs": 500,
+        "warmup": 20,
+        "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+        "per_process": [
+          {
+            "client": "claude-code",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 116.612,
+            "p95_ms": 252.911,
+            "p99_ms": 2012.787,
+            "max_ms": 2024.8,
+            "peak_rss_kib": 37120,
+            "failed_closed": 88
+          },
+          {
+            "client": "codex",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 121.801,
+            "p95_ms": 279.452,
+            "p99_ms": 2013.694,
+            "max_ms": 2030.662,
+            "peak_rss_kib": 31664,
+            "failed_closed": 84
+          },
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 114.421,
+            "p95_ms": 182.848,
+            "p99_ms": 281.917,
+            "max_ms": 412.396,
+            "peak_rss_kib": 32384,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 115.667,
+            "p95_ms": 204.083,
+            "p99_ms": 265.537,
+            "max_ms": 349.549,
+            "peak_rss_kib": 30864,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 178.051,
+            "p95_ms": 334.444,
+            "p99_ms": 2013.513,
+            "max_ms": 2052.54,
+            "peak_rss_kib": 31760,
+            "failed_closed": 75
+          },
+          {
+            "client": "cursor",
+            "event": "preToolUse",
+            "n": 500,
+            "p50_ms": 118.86,
+            "p95_ms": 222.914,
+            "p99_ms": 297.268,
+            "max_ms": 350.491,
+            "peak_rss_kib": 32320,
+            "failed_closed": 45
+          }
+        ],
+        "per_call": [
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 223.3,
+            "p95_ms": 350.565,
+            "p99_ms": 463.862,
+            "max_ms": 826.436,
+            "peak_rss_kib": 32848,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 226.439,
+            "p95_ms": 354.631,
+            "p99_ms": 481.591,
+            "max_ms": 641.355,
+            "peak_rss_kib": 30480,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 356.916,
+            "p95_ms": 650.852,
+            "p99_ms": 4028.169,
+            "max_ms": 4090.241,
+            "peak_rss_kib": 32640,
+            "failed_closed": 75
+          }
+        ],
+        "cache_miss": {
+          "n": 10,
+          "p50_ms": 203.651,
+          "p95_ms": 324.079,
+          "p99_ms": 324.079,
+          "max_ms": 324.079
+        },
+        "harness_overhead": {
+          "n": 500,
+          "p50_ms": 3.103,
+          "p95_ms": 7.643,
+          "p99_ms": 14.754,
+          "max_ms": 43.328
+        },
+        "peak_rss_kib": 37120
+      }
+    },
+    {
+      "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20",
+      "load_average_1m": {
+        "mean": 4.33,
+        "max": 6.4
+      },
+      "duration_s": 878.0,
+      "report_schema": "secruna.bench.latency/v1",
+      "report": {
+        "goos": "darwin",
+        "goarch": "arm64",
+        "runs": 500,
+        "warmup": 20,
+        "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+        "per_process": [
+          {
+            "client": "claude-code",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 112.401,
+            "p95_ms": 225.936,
+            "p99_ms": 2012.518,
+            "max_ms": 2021.229,
+            "peak_rss_kib": 37280,
+            "failed_closed": 88
+          },
+          {
+            "client": "codex",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 116.158,
+            "p95_ms": 220.051,
+            "p99_ms": 2013.919,
+            "max_ms": 2016.726,
+            "peak_rss_kib": 31984,
+            "failed_closed": 84
+          },
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 111.15,
+            "p95_ms": 138.699,
+            "p99_ms": 174.027,
+            "max_ms": 227.099,
+            "peak_rss_kib": 32208,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 111.876,
+            "p95_ms": 153.962,
+            "p99_ms": 219.312,
+            "max_ms": 387.044,
+            "peak_rss_kib": 30544,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 170.823,
+            "p95_ms": 287.467,
+            "p99_ms": 2013.162,
+            "max_ms": 2013.646,
+            "peak_rss_kib": 31600,
+            "failed_closed": 75
+          },
+          {
+            "client": "cursor",
+            "event": "preToolUse",
+            "n": 500,
+            "p50_ms": 113.963,
+            "p95_ms": 204.139,
+            "p99_ms": 234.418,
+            "max_ms": 359.326,
+            "peak_rss_kib": 32096,
+            "failed_closed": 45
+          }
+        ],
+        "per_call": [
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 217.615,
+            "p95_ms": 273.442,
+            "p99_ms": 342.381,
+            "max_ms": 444.359,
+            "peak_rss_kib": 32480,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 218.175,
+            "p95_ms": 282.23,
+            "p99_ms": 351.427,
+            "max_ms": 696.079,
+            "peak_rss_kib": 30112,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 340.217,
+            "p95_ms": 527.776,
+            "p99_ms": 4026.551,
+            "max_ms": 4112.725,
+            "peak_rss_kib": 31552,
+            "failed_closed": 75
+          }
+        ],
+        "cache_miss": {
+          "n": 10,
+          "p50_ms": 192.174,
+          "p95_ms": 279.08,
+          "p99_ms": 279.08,
+          "max_ms": 279.08
+        },
+        "harness_overhead": {
+          "n": 500,
+          "p50_ms": 2.395,
+          "p95_ms": 3.232,
+          "p99_ms": 3.824,
+          "max_ms": 11.012
+        },
+        "peak_rss_kib": 37280
+      }
+    }
+  ],
+  "steps_run": {
+    "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 --steps (benchsteps build)",
+    "load_average_1m": {
+      "mean": 7.54,
+      "max": 31.0
+    },
+    "per_process": [
+      {
+        "client": "claude-code",
+        "event": "PreToolUse",
+        "p50_ms": 114.048,
+        "p95_ms": 225.336,
+        "p99_ms": 2012.53,
+        "failed_closed": 88
+      },
+      {
+        "client": "codex",
+        "event": "PreToolUse",
+        "p50_ms": 118.576,
+        "p95_ms": 208.85,
+        "p99_ms": 2013.66,
+        "failed_closed": 84
+      },
+      {
+        "client": "cursor",
+        "event": "beforeMCPExecution",
+        "p50_ms": 112.001,
+        "p95_ms": 136.771,
+        "p99_ms": 157.667,
+        "failed_closed": 95
+      },
+      {
+        "client": "cursor",
+        "event": "beforeReadFile",
+        "p50_ms": 112.487,
+        "p95_ms": 153.44,
+        "p99_ms": 219.632,
+        "failed_closed": 45
+      },
+      {
+        "client": "cursor",
+        "event": "beforeShellExecution",
+        "p50_ms": 169.075,
+        "p95_ms": 269.2,
+        "p99_ms": 2013.515,
+        "failed_closed": 75
+      },
+      {
+        "client": "cursor",
+        "event": "preToolUse",
+        "p50_ms": 115.557,
+        "p95_ms": 199.425,
+        "p99_ms": 229.347,
+        "failed_closed": 45
+      }
+    ],
+    "steps": [
+      {
+        "step": "step_00_ms",
+        "n": 2568,
+        "p50_ms": 0.002,
+        "p95_ms": 0.005,
+        "mean_ms": 0.003
+      },
+      {
+        "step": "step_01_ms",
+        "n": 2568,
+        "p50_ms": 0.014,
+        "p95_ms": 0.054,
+        "mean_ms": 0.018
+      },
+      {
+        "step": "step_02_ms",
+        "n": 2568,
+        "p50_ms": 0.164,
+        "p95_ms": 0.277,
+        "mean_ms": 0.175
+      },
+      {
+        "step": "step_03_ms",
+        "n": 2568,
+        "p50_ms": 64.179,
+        "p95_ms": 84.147,
+        "mean_ms": 67.466
+      },
+      {
+        "step": "step_04_ms",
+        "n": 2568,
+        "p50_ms": 0.017,
+        "p95_ms": 0.026,
+        "mean_ms": 0.032
+      },
+      {
+        "step": "step_05_ms",
+        "n": 2568,
+        "p50_ms": 0.057,
+        "p95_ms": 0.164,
+        "mean_ms": 0.121
+      },
+      {
+        "step": "step_06_ms",
+        "n": 2568,
+        "p50_ms": 26.625,
+        "p95_ms": 34.334,
+        "mean_ms": 27.675
+      },
+      {
+        "step": "step_07_ms",
+        "n": 2568,
+        "p50_ms": 0.001,
+        "p95_ms": 90.357,
+        "mean_ms": 17.553
+      },
+      {
+        "step": "step_08_ms",
+        "n": 2568,
+        "p50_ms": 0.364,
+        "p95_ms": 0.978,
+        "mean_ms": 0.458
+      },
+      {
+        "step": "step_09_ms",
+        "n": 2568,
+        "p50_ms": 0.072,
+        "p95_ms": 7.927,
+        "mean_ms": 2.981
+      },
+      {
+        "step": "step_10_ms",
+        "n": 2568,
+        "p50_ms": 5.836,
+        "p95_ms": 9.107,
+        "mean_ms": 5.766
+      },
+      {
+        "step": "step_11_ms",
+        "n": 2568,
+        "p50_ms": 0.009,
+        "p95_ms": 0.031,
+        "mean_ms": 0.013
+      },
+      {
+        "step": "step_12_ms",
+        "n": 2568,
+        "p50_ms": 0.106,
+        "p95_ms": 5.677,
+        "mean_ms": 1.136
+      }
+    ]
+  },
+  "concurrency": {
+    "command": "benchhook concurrency --workers 16 --calls 1000 --binary <secruna built with -tags benchlock,testkeys>",
+    "records": 16000,
+    "records_wanted": 16000,
+    "duplicate_seq": 0,
+    "daily_files": 2,
+    "chain": "intact",
+    "lock_hold_ms": {
+      "n": 16000,
+      "p50": 0.116,
+      "p99": 11.319,
+      "max": 96.737
+    },
+    "limits_ms": {
+      "p99": 5,
+      "max": 20
+    },
+    "result": "fail",
+    "load_average_1m": {
+      "mean": 30.81,
+      "max": 38.7
+    },
+    "note": "16 workers on a 10-core machine; the load during this run is the benchmark's own"
+  }
+}
