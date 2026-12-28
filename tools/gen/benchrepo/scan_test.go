@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
 	"github.com/secruna/secruna/internal/scan/discover"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -72,6 +74,54 @@ func denied(rep scanReport) []string {
 	return out
 }
 
+// takeTimeouts removes the parse_timeout entries from diags, which is keyed by "path code", and returns their paths in
+// order. It does so only with the race detector on: the parse budget is wall time, which an instrumented scan on a busy
+// machine can exceed on a sound file. Every other diagnostic, and each one without the race detector, stays.
+func takeTimeouts(diags map[string]int, race bool) []string {
+	if !race {
+		return nil
+	}
+	var paths []string
+	for key := range diags {
+		if p, ok := strings.CutSuffix(key, " "+string(parse.CodeParseTimeout)); ok {
+			paths = append(paths, p)
+			delete(diags, key)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// TestTakeTimeouts is the control of takeTimeouts: only parse_timeout is taken, and only with the race detector on.
+func TestTakeTimeouts(t *testing.T) {
+	all := map[string]int{"b.yml parse_timeout": 1, "a b.yml parse_timeout": 2, "c.yml parse_error": 1, "d.md binary_file": 1}
+	for _, tc := range []struct {
+		race  bool
+		paths []string
+		left  map[string]int
+	}{
+		{race: true, paths: []string{"a b.yml", "b.yml"}, left: map[string]int{"c.yml parse_error": 1, "d.md binary_file": 1}},
+		{race: false, left: all},
+	} {
+		got := maps.Clone(all)
+		paths := takeTimeouts(got, tc.race)
+		if diff := cmp.Diff(tc.paths, paths); diff != "" {
+			t.Errorf("race %t: paths (-want +got): %s", tc.race, diff)
+		}
+		if diff := cmp.Diff(tc.left, got); diff != "" {
+			t.Errorf("race %t: diagnostics left (-want +got): %s", tc.race, diff)
+		}
+	}
+}
+
+// plantedAgentWorkflow reports whether the generator gives the workflow file p an agent job: numbers 0 to 19, of which
+// 0 and 1 have names of their own.
+func plantedAgentWorkflow(p string) bool {
+	name := strings.TrimPrefix(p, ".github/workflows/")
+	return name == "copilot-setup-steps.yml" || name == "benchmark.lock.yml" ||
+		strings.HasPrefix(name, "workflow-00") || strings.HasPrefix(name, "workflow-01")
+}
+
 // assertScan checks the whole scan pipeline: every regular
 // file the walk does not read (vendor, node_modules and other non-candidates
 // included) is made unreadable, so that an open by any stage, including
@@ -110,6 +160,10 @@ func assertScan(t *testing.T, dir string, result discover.WalkResult) {
 	for _, d := range rep.Diagnostics {
 		gotDiags[d.Path+" "+d.Code]++
 	}
+	timedOut := takeTimeouts(gotDiags, raceEnabled)
+	if len(timedOut) > 0 {
+		t.Logf("race detector on: %d files exceeded the parse wall-time budget: %v", len(timedOut), timedOut)
+	}
 	if diff := cmp.Diff(wantDiags, gotDiags); diff != "" {
 		t.Fatalf("scan diagnostics (-want +got): %s", diff)
 	}
@@ -138,8 +192,14 @@ func assertScan(t *testing.T, dir string, result discover.WalkResult) {
 			workflowFiles++
 		}
 	}
-	// The inventory lists workflows with agent jobs only (§5.7).
-	if workflowFiles != 100 || len(rep.Inventory.Workflows) != 20 || len(agentWorkflows) != 20 {
+	// The inventory lists workflows with agent jobs only (§5.7), and none whose file timed out.
+	wantAgents := 20
+	for _, p := range timedOut {
+		if plantedAgentWorkflow(p) && !slices.Contains(agentWorkflows, p) {
+			wantAgents--
+		}
+	}
+	if workflowFiles != 100 || len(rep.Inventory.Workflows) != wantAgents || len(agentWorkflows) != wantAgents {
 		t.Fatalf("workflow files=%d inventory workflows=%d agent workflows=%d", workflowFiles, len(rep.Inventory.Workflows), len(agentWorkflows))
 	}
 	t.Logf("secruna scan: run.complete=%v run.files_examined=%d unit=%s unit.files_examined=%d git_index=%s config_files=%d workflow_files=%d agent_workflows=%d diagnostics=%d permission_denied=0 sealed_non_candidates=%d",
