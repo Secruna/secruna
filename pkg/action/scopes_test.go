@@ -540,6 +540,67 @@ func TestScopesDirectoryWithGlobCharacters(t *testing.T) {
 	}
 }
 
+// The value of a temp variable that is inside a location of secrets or guard, or above one, is
+// refused: a redirected environment would otherwise make that location temporary.
+func TestScopesTempOverlapsProtected(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, os, variable, value string
+		refused                   bool
+	}{
+		{"credential directory", osLinux, "TMPDIR", "/home/u/.ssh", true},
+		{"below a credential directory", osLinux, "TMPDIR", "/home/u/.aws/cache", true},
+		{"above a credential directory", osLinux, "TMPDIR", "/home/u/.config", true},
+		{"above a credential file", osLinux, "TMPDIR", "/home/u/.docker", true},
+		{"above a pattern segment", osLinux, "TMPDIR", "/home/u/.kube", true},
+		{"secret name anywhere", osLinux, "TMPDIR", "/srv/.secrets/x", true},
+		{"guard directory", osLinux, "TMPDIR", "/var/lib/secruna", true},
+		{"below a guard directory", osLinux, "TMPDIR", "/srv/.secruna/x", true},
+		{"above a guard directory", osLinux, "TMPDIR", "/var/lib", true},
+		{"above a guard file", osLinux, "TMPDIR", "/home/u/.claude", true},
+		{"another case on linux", osLinux, "TMPDIR", "/home/u/.SSH", false},
+		{"beside a credential directory", osLinux, "TMPDIR", "/home/u/.ssh2", false},
+		{"below the parent of a credential directory", osLinux, "TMPDIR", "/home/u/.config/tmp", false},
+		{"another case on macOS", osDarwin, "TMPDIR", "/Home/U/.SSH", true},
+		{"above the keychains", osDarwin, "TMPDIR", "/Library", true},
+		{"system default on macOS", osDarwin, "TMPDIR", "/private/var/folders/ab/cdef/T/", false},
+		{"credential directory in TEMP", osWindows, "TEMP", `C:\Profiles\Me\.SSH`, true},
+		{"credential directory in TMP", osWindows, "TMP", `C:\Profiles\Me\.aws`, true},
+		{"above the credential store", osWindows, "TEMP", `C:\Profiles\Me\AppData\Local`, true},
+		{"above a guard directory on windows", osWindows, "TMP", `C:\ProgramData`, true},
+		{"system default on windows", osWindows, "TEMP", `C:\Profiles\Me\AppData\Local\Temp`, false},
+	}
+
+	guards := map[string][]string{
+		osLinux:   {"/var/lib/secruna/**", "**/.secruna/**", "~/.claude/settings.json"},
+		osDarwin:  {"/var/db/secruna/**"},
+		osWindows: {`C:\ProgramData\Secruna\**`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, _ := scopeEnv(t, tc.os)
+			ctx.Env = map[string]string{tc.variable: tc.value}
+
+			scopes, err := newScopes(ctx, nil, guards[tc.os], noFS())
+			if tc.refused && (scopes != nil || !errors.Is(err, ErrBadScope)) {
+				t.Errorf("%s=%s: newScopes gives a set = %t, error %v; want no set and ErrBadScope", tc.variable, tc.value, scopes != nil, err)
+			}
+
+			if !tc.refused && (scopes == nil || err != nil) {
+				t.Errorf("%s=%s: newScopes: %v", tc.variable, tc.value, err)
+			}
+
+			if err != nil && strings.Contains(err.Error(), tc.value) {
+				t.Error("the error repeats the value")
+			}
+		})
+	}
+}
+
 // Scopes that cannot be built are refused; a nil set and an absent variable match nothing.
 func TestNewScopesFailsClosed(t *testing.T) {
 	t.Parallel()
