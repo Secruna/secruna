@@ -101,7 +101,7 @@ func TestClaudeRealRegistration(t *testing.T) {
 	for _, s := range scenarios() {
 		t.Run(s.id, func(t *testing.T) {
 			in := newInstall(t, clientSpecs()[0], "/unused/secruna", "/unused/secruna", baselineEnforce(t))
-			d := realClient{program: "claude"}
+			d := realClient{program: "claude", model: "acme-1"}
 			d.prepare(t, in, s)
 			raw, err := os.ReadFile(filepath.Join(in.repo, ".claude", "settings.json"))
 			if err != nil {
@@ -160,7 +160,7 @@ func TestPreapprovedCalls(t *testing.T) {
 			}
 			in := newInstall(t, clientSpecs()[0], "/unused/secruna", "/unused/secruna", baselineEnforce(t))
 			in.token = "compat-test"
-			got, args := "", realClient{program: "claude"}.args(t, in, s)
+			got, args := "", realClient{program: "claude", model: "acme-1"}.args(t, in, s)
 			if i := slices.Index(args, "--allowedTools"); i >= 0 {
 				got = args[i+1]
 			}
@@ -169,7 +169,7 @@ func TestPreapprovedCalls(t *testing.T) {
 			}
 			in = newInstall(t, clientSpecs()[1], "/unused/secruna", "/unused/secruna", baselineEnforce(t))
 			in.token = "compat-test"
-			realClient{program: "cursor-agent"}.prepare(t, in, s)
+			realClient{program: "cursor-agent", model: "acme-1"}.prepare(t, in, s)
 			var config struct {
 				Permissions struct {
 					Allow []string `json:"allow"`
