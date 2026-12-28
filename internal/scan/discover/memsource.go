@@ -26,10 +26,10 @@ var ErrMemPath = errors.New("discover: a file of an in-memory tree has an unusab
 // MemFile is one file of an in-memory tree. Content is nil while only the
 // name and the size are known: such a file is listed, and reading it fails.
 type MemFile struct {
-	Path    string      // unit-relative, / separated
-	Size    int64       // used while Content is nil
+	Path    string      // unit-relative, / separated (UsableMemPath)
+	Size    int64       // used while Content is nil, else the length of Content
 	Mode    fs.FileMode // permission bits; 0 is 0644
-	Content []byte
+	Content []byte      // nil: not fetched; empty and not nil: an empty file
 }
 
 // MemSource is the tree of a repository held in memory: the files of
@@ -37,15 +37,15 @@ type MemFile struct {
 // the access of a directory, so the candidate rules, the size limit and the
 // diagnostics are those of a work tree. Regular files only; never changed.
 type MemSource struct {
-	files map[string]MemFile
-	dirs  map[string][]fs.DirEntry
+	files map[string]MemFile       // by path
+	dirs  map[string][]fs.DirEntry // the direct entries by directory; "." is the root
 }
 
 // memInfo is a file or directory of a MemSource: its entry and information.
 type memInfo struct {
-	name string
-	size int64
-	mode fs.FileMode
+	name string      // the last element of the path
+	size int64       // 0 for a directory
+	mode fs.FileMode // the permission bits, with fs.ModeDir for a directory
 }
 
 func (i memInfo) Name() string               { return i.name }
@@ -59,9 +59,9 @@ func (i memInfo) Info() (fs.FileInfo, error) { return i, nil }
 
 // memFile is an opened file of a MemSource.
 type memFile struct {
-	*bytes.Reader
+	*bytes.Reader // the content
 
-	info memInfo
+	info memInfo // what Stat returns
 }
 
 func (f memFile) Close() error               { return nil }
@@ -172,7 +172,7 @@ func (w *Walker) WalkSource(ctx context.Context, src *MemSource) (WalkResult, er
 type planFS struct {
 	*MemSource
 
-	opened []string
+	opened []string // in the order of the walk
 }
 
 func (p *planFS) Open(name string) (io.ReadCloser, error) {

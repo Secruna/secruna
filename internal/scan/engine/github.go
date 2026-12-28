@@ -24,8 +24,14 @@ import (
 // walked with the repository rows of the discovery table, modelled and
 // evaluated as a repository unit of a local scan is, in mode github. A file
 // is tracked when the tree lists it, followed files are read through the
-// unit, and the disk is not touched. Of opts it uses Rules, Feed and
-// ExcludePaths. The unit's default workflow permission decides has_write of
+// unit, and the disk is not touched. Of opts it uses Rules, Feed,
+// ExcludePaths, MaxFileBytes and AllowLists. The options that would add to the
+// findings and that it cannot honour (the user index, the staged index, the
+// client versions of this machine, the changed paths of a pull request) are
+// refused with ErrUsage for every repository, so that no result looks as if
+// they had been applied. The others describe a local scan and have no meaning
+// here: a repository of the API holds no path of this machine, so Home is not
+// used. The unit's default workflow permission decides has_write of
 // a job without a permissions block; unknown stays Unknown. A walk that a
 // limit cut gives the findings of the files it reached and the reason. A
 // failed walk or model is an error: the repository has no result, which is
@@ -38,12 +44,15 @@ func GitHubPipeline(opts Options) github.Pipeline {
 		if u.Source == nil {
 			return github.RepoResult{}, fmt.Errorf("%w: a unit without a tree", ErrUsage)
 		}
+		if opts.UserNodes != nil || len(opts.UserUnparsed) > 0 || opts.Staged || opts.DetectVersions || len(opts.ConfigChanged) > 0 {
+			return github.RepoResult{}, fmt.Errorf("%w: an option of a local scan in organisation mode", ErrUsage)
+		}
 		parse.SetMemoryLimit()
 		parsers := newPool()
 		defer parsers.close()
 
 		patterns, rowOf := repoPatterns()
-		w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, Tracked: discover.AllTracked})
+		w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, ExcludePaths: opts.ExcludePaths, MaxFileBytes: opts.MaxFileBytes, Tracked: discover.AllTracked})
 		if err != nil {
 			return github.RepoResult{}, fmt.Errorf("engine: compile the discovery table: %w", err)
 		}
@@ -95,7 +104,7 @@ func GitHubPipeline(opts Options) github.Pipeline {
 		if u.WorkflowPermissions != "" {
 			ru.Facts.Flags = append(ru.Facts.Flags, "github_settings")
 		}
-		if err := runRules(ctx, rs, ru, "repo", &res, map[string]bool{}, parsers); err != nil {
+		if err := runRulesWith(ctx, rs, ru, opts.AllowLists, "repo", &res, map[string]bool{}, parsers); err != nil {
 			return github.RepoResult{}, err
 		}
 		sortResult(&res)

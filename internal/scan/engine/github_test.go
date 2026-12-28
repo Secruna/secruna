@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/github"
 	"github.com/secruna/secruna/internal/scan/github/ghsim"
+	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -677,6 +679,79 @@ func TestGitHubPipelineKeepsFindingsOfALimitedWalk(t *testing.T) {
 
 	if !slices.Contains(got.NotAssessed, schema.NotAssessed{Unit: u.ID, Reason: "tree_truncated"}) {
 		t.Errorf("not assessed %+v; want a tree_truncated record of the unit", got.NotAssessed)
+	}
+}
+
+// TestGitHubPipelineRefusesOptionsOfALocalScan: an option that organisation
+// mode cannot honour fails the repository. Leaving it out silently would show
+// the rules that need it as assessed without what the caller gave.
+func TestGitHubPipelineRefusesOptionsOfALocalScan(t *testing.T) {
+	t.Parallel()
+
+	src, err := discover.NewMemSource([]discover.MemFile{{Path: "AGENTS.md", Content: []byte("# Agents\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u := github.Unit{ID: "github.com/acme/app", Source: src}
+
+	for name, opts := range map[string]Options{
+		"user index":          {UserNodes: model.NewIndex()},
+		"unparsed user files": {UserUnparsed: []rules.UnparsedFile{{}}},
+		"staged":              {Staged: true},
+		"detect versions":     {DetectVersions: true},
+		"config changed":      {ConfigChanged: []string{"AGENTS.md"}},
+	} {
+		if _, err := GitHubPipeline(opts)(t.Context(), u); !errors.Is(err, ErrUsage) {
+			t.Errorf("%s: error %v, want ErrUsage", name, err)
+		}
+	}
+
+	if _, err := GitHubPipeline(Options{Home: "/home/user"})(t.Context(), u); err != nil {
+		t.Errorf("a home directory, which has no meaning here: %v", err)
+	}
+}
+
+// TestGitHubPipelineAppliesTheScanConfiguration: the size limit and the
+// allow-lists of the scan configuration work as in a local scan: a file over
+// the limit is not read, and a trusted host lowers the severity of a finding.
+func TestGitHubPipelineAppliesTheScanConfiguration(t *testing.T) {
+	t.Parallel()
+
+	src, err := discover.NewMemSource([]discover.MemFile{
+		{Path: ".github/workflows/audit.yml", Content: []byte(auditWorkflow)},
+		{Path: ".claude/settings.json", Content: []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.com"}}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u := github.Unit{ID: "github.com/acme/app", Source: src, WorkflowPermissions: "write"}
+	run := func(opts Options) github.RepoResult {
+		res, err := settled(opts)(t.Context(), u)
+		if err != nil {
+			t.Fatalf("pipeline: %v", err)
+		}
+
+		return res
+	}
+
+	if n := len(run(Options{Rules: only(t, "SCN-601")}).Findings); n != 1 {
+		t.Fatalf("%d findings without a limit, want 1", n)
+	}
+
+	limited := run(Options{Rules: only(t, "SCN-601"), MaxFileBytes: 16})
+	if len(limited.Findings) != 0 || !slices.ContainsFunc(limited.Diagnostics, func(d schema.Diagnostic) bool { return d.Code == "file_too_large" }) {
+		t.Errorf("limit of 16 bytes: %d findings, diagnostics %+v; want none and file_too_large", len(limited.Findings), limited.Diagnostics)
+	}
+
+	host := model.NewList([]model.Value{model.NewString("gateway.example.com", "", model.Loc{})}, model.Loc{})
+	trusted := model.NewMap([]model.Member{{Key: "trusted_hosts", Value: host}}, model.Loc{})
+
+	for want, lists := range map[string]model.Value{"critical": model.NewMap(nil, model.Loc{}), "medium": trusted} {
+		if f := run(Options{Rules: only(t, "SCN-102"), AllowLists: lists}).Findings; len(f) != 1 || f[0].Severity != want {
+			t.Errorf("findings %+v; want one of severity %s", f, want)
+		}
 	}
 }
 

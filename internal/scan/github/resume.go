@@ -36,13 +36,13 @@ const (
 func (o Options) FlagSet() []string {
 	set := []string{
 		"version=" + o.Version,
-		"github-org=" + o.Org,
+		"github-org=" + o.Org, // empty for named repositories
 		"github-settings=" + strconv.FormatBool(o.Settings),
 		"include-archived=" + strconv.FormatBool(o.Filter.IncludeArchived),
 		"include-forks=" + strconv.FormatBool(o.Filter.IncludeForks),
 		"max-repos=" + strconv.Itoa(o.Filter.MaxRepos),
 	}
-	for prefix, values := range map[string][]string{"include=": o.Filter.Include, "exclude=": o.Filter.Exclude, "extra:": o.Extra} {
+	for prefix, values := range map[string][]string{"include=": o.Filter.Include, "exclude=": o.Filter.Exclude, "extra:": o.Extra, "github-repo=": o.Repos} {
 		for _, v := range values {
 			set = append(set, prefix+v) // sorted below, so the map order does not show
 		}
@@ -76,19 +76,27 @@ func ResumePath(home, org string, flags []string) (string, error) {
 	return filepath.Join(home, "state", "github", org+"-"+hex.EncodeToString(h.Sum(nil))[:12]+".json"), nil
 }
 
-// repoState is the record of one repository in the state file: the SHA of
-// the tree of its default branch, the status, and the result (never content).
+// repoState is the record of one repository in the state file.
 type repoState struct {
-	SHA    string      `json:"sha"`
-	Status string      `json:"status"`
+	// SHA is the commit that was scanned, "" when it is not known: such a
+	// record is never reused.
+	SHA string `json:"sha"`
+	// Status is StatusDone, StatusIncomplete or StatusFailed.
+	Status string `json:"status"`
+	// Result is the result of a done repository, never file content; the
+	// other ones have none, because they are scanned again.
 	Result *RepoResult `json:"result,omitempty"`
 }
 
 // state is the content of the state file.
 type state struct {
-	Schema string               `json:"schema"`
-	Flags  []string             `json:"flags"`
-	Repos  map[string]repoState `json:"repos"` // by owner/name
+	// Schema is stateSchema; a file with another value is not read.
+	Schema string `json:"schema"`
+	// Flags is the flag set of the run that wrote the file
+	// (Client.FlagSet); a run with another set does not read it.
+	Flags []string `json:"flags"`
+	// Repos are the repositories finished so far, by owner/name.
+	Repos map[string]repoState `json:"repos"`
 }
 
 // loadState reads the state file of a run with the given flag set. A file
@@ -144,7 +152,8 @@ func (s state) save(file string) error {
 }
 
 // done returns the recorded result of a repository when it need not be
-// fetched again: done, with a result, at the SHA its default branch has now.
+// fetched again: done, with a result, at sha, the commit that its default
+// branch has now. An unknown commit ("") matches nothing.
 func (s state) done(repo, sha string) (*RepoResult, bool) {
 	r, ok := s.Repos[repo]
 	if !ok || r.Status != StatusDone || r.Result == nil || sha == "" || r.SHA != sha {
