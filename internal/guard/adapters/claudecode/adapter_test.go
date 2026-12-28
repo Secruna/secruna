@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
+	"github.com/secruna/secruna/pkg/mcpid"
 )
 
 // everyMember is a payload with every member the adapter reads for some event and every member
@@ -242,6 +243,30 @@ func TestMCPServerName(t *testing.T) {
 					a.Kind, a.MCP.Server, a.MCP.ServerSource, a.MCP.Tool, tt.server, tt.source, tt.mcpTool)
 			}
 		})
+	}
+}
+
+// TestMCPServerSourceFromConfiguration: without mcp_server the source is the one of the server's
+// definition in the client configuration, also for a name that looks like a plugin server.
+func TestMCPServerSourceFromConfiguration(t *testing.T) {
+	t.Parallel()
+
+	for _, source := range []string{"project", "plugin"} {
+		p, err := Decode(EventPreToolUse, []byte(`{"cwd":"/work/acme","tool_name":"mcp__plugin_acme_docs__search","tool_input":{"q":"x"}}`), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := testEnv(p.CWD)
+		env.MCPServers = map[string]action.MCPServer{
+			"plugin_acme_docs": {Source: source, Entry: mcpid.Entry{Command: "npx", Args: []string{"-y", "docs-server@1.0.0"}}},
+		}
+		a, err := p.Action(env)
+		if err != nil || a.MCP == nil {
+			t.Fatalf("Action: mcp %v, error %v", a.MCP, err)
+		}
+		if a.MCP.ServerSource != source || a.MCP.IdentitySource != "client_config" {
+			t.Errorf("source %q, identity source %q; want %q, client_config", a.MCP.ServerSource, a.MCP.IdentitySource, source)
+		}
 	}
 }
 

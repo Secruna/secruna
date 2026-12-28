@@ -22,6 +22,10 @@ type Action = schema.Action
 // presence or absence rule of guard-classification §2.1.
 var ErrPresence = errors.New("action: a member is present or absent against the rules")
 
+// errMemberType is the error of Decode for a value that the schema accepts and the Go type of
+// its member cannot hold, such as an integer written with an exponent.
+var errMemberType = errors.New("action: decode: a member does not fit its type")
+
 // ContentMembers names the members of an Action that hold content of the tool call
 // (guard-classification §2.2). They are meant for memory and `explain` output only. This list
 // and WithoutContent are a convention: nothing in this package makes a projection use them, so
@@ -66,6 +70,11 @@ func WithoutContent(a Action) Action {
 // is absent when the device is not enrolled, bindings and fingerprint_v2 are absent outside the
 // approver route, and client_version, tool_use_id and session.id are absent when their source
 // has none.
+//
+// Validate does not compare the member fingerprint with Fingerprint(a): a redacted action that
+// `explain` shows keeps the fingerprint of the original. A valid action, and so the result of
+// Decode, can carry a forged fingerprint; whoever binds a grant to an action that this process
+// did not normalise must compute Fingerprint again.
 func Validate(a Action) error {
 	_, err := Encode(a)
 
@@ -120,7 +129,8 @@ func Decode(doc []byte) (Action, error) {
 
 	var a Action
 	if err := json.Unmarshal(doc, &a); err != nil {
-		return Action{}, fmt.Errorf("action: decode: %w", err)
+		// The text of the encoding/json error quotes the number that did not fit.
+		return Action{}, errMemberType
 	}
 
 	if err := checkPresence(a); err != nil {

@@ -129,6 +129,9 @@ func InputSHA256(toolInput []byte) (string, error) {
 // an error that wraps ErrMember when a member is absent, is not a known client, kind or session
 // mode, is not a digest (input_sha256) or has no canonical form (invalid UTF-8).
 //
+// repo_remote is repo.remote as it stands, including the markers RemoteLocal and RemoteNone, so
+// that a grant given outside a repository does not cover a repository without a remote.
+//
 // An absent input_sha256 is not refused: such a fingerprint does not tell two inputs of one
 // tool apart and must not bind a grant. Normalise always sets the member, and Validate refuses
 // an action without it.

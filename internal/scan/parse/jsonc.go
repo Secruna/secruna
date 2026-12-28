@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -35,14 +36,23 @@ const maxPointerBytes = 64 << 20
 // check every token, not every N tokens, also keeps the fuzzer from chasing
 // coverage that only a large input reaches, which it then cannot minimize.
 //
+// A file of 0 bytes is a parse error, except the user mcp.json of VS Code, which
+// the client creates empty: that one is an empty object. Nil data was not read
+// and is an error for every path.
+//
 // The backend is the standard library: a pre-pass turns comments and trailing
 // commas into spaces, keeping every byte offset (the contract of
 // hujson.Standardize), and encoding/json Decoder.Token reads the result.
 func JSONC(ctx context.Context, in Input) (*Tree, []Diagnostic) {
+	empty := in.Data != nil && len(in.Data) == 0
 	data := bytes.TrimPrefix(in.Data, []byte(bom))
 	in.Data, in.Syntax = data, SyntaxJSON
 	if d, ok := Prescan(ctx, in); !ok {
 		return nil, []Diagnostic{d}
+	}
+	if empty && isVSCodeUserMCPPath(in.Path) {
+		start := Position{Line: 1, Column: 1}
+		return &Tree{Root: &Node{Kind: KindObject, Start: start, End: start}}, nil
 	}
 	p := newJSONCParser(ctx, Location{Unit: in.Unit, Path: in.Path}, data)
 	if !utf8.Valid(data) {
@@ -69,6 +79,18 @@ func JSONC(ctx context.Context, in Input) (*Tree, []Diagnostic) {
 		return nil, []Diagnostic{NewDiagnostic(CodeParseError, p.loc(int(p.dec.InputOffset()), ""), err.Error())}
 	}
 	return &Tree{Root: root}, append(diags, p.diags...)
+}
+
+// isVSCodeUserMCPPath reports whether p is the mcp.json of the VS Code user
+// directory or of one of its profiles, as discovery names them.
+func isVSCodeUserMCPPath(p string) bool {
+	for _, dir := range []string{"/Code/User/", "/Code - Insiders/User/"} {
+		if _, rest, ok := strings.Cut(p, dir); ok {
+			profile, err := path.Match("profiles/*/mcp.json", rest)
+			return rest == "mcp.json" || (err == nil && profile)
+		}
+	}
+	return false
 }
 
 // invalidUTF8 returns the offset of the first byte that is not valid UTF-8,

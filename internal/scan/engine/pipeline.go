@@ -1321,9 +1321,9 @@ func notAssessedReason(reason string) (string, string) {
 		// not kept whole.
 		return "rule_limit_exceeded", reason
 	case "runner_unknown", "script_path_unresolved", "symlink_unknown", "not_detected", "codeowners_unavailable",
-		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved",
-		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_secrets_not_in_file",
-		"ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
+		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved", "ci_matrix_value",
+		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_run_steps_not_modelled",
+		"ci_secrets_not_in_file", "ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
 		"ci_trigger_trust_unknown", "ci_value_set_at_start":
 		// The input parsed, but the files give no static answer: a custom
 		// runner label, an expression, a setting kept by the CI service or a

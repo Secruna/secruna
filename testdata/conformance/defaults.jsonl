@@ -1,0 +1,17 @@
+{"provenance": {"origin": "the product defaults and the defaults of an approver request of the policy language", "date": "2026-12-26", "reviewed_for_client_names": true, "reviewed_for_confidential_content": true}}
+{"id": "DEF-01", "origin": "new", "default": "shell.read", "action": {"kind": "shell", "shell": {"class": "read"}}, "interactive": "auto", "unattended": "auto"}
+{"id": "DEF-02", "origin": "new", "default": "shell.local", "action": {"kind": "shell", "shell": {"class": "local"}}, "interactive": "auto", "unattended": "auto"}
+{"id": "DEF-03", "origin": "new", "default": "shell.publish", "action": {"kind": "shell", "shell": {"class": "publish"}}, "interactive": "ask", "unattended": "blocked"}
+{"id": "DEF-04", "origin": "new", "default": "shell.outbound", "action": {"kind": "shell", "shell": {"class": "outbound"}}, "interactive": "blocked", "unattended": "blocked"}
+{"id": "DEF-05", "origin": "new", "default": "shell.unknown", "action": {"kind": "shell", "shell": {"class": "unknown"}}, "interactive": "ask", "unattended": "blocked"}
+{"id": "DEF-06", "origin": "new", "default": "shell.unknown", "action": {"kind": "shell", "shell": {"class": ""}}, "interactive": "ask", "unattended": "blocked", "why": "a missing class is unknown"}
+{"id": "DEF-07", "origin": "new", "default": "file_read.in_workspace", "action": {"kind": "file_read", "paths": [{"path": "{W}/notes.txt", "op": "read"}]}, "interactive": "auto", "unattended": "auto"}
+{"id": "DEF-08", "origin": "new", "default": "file_read.elsewhere", "action": {"kind": "file_read", "paths": [{"path": "/srv/notes.txt", "op": "read"}]}, "interactive": "ask", "unattended": "blocked"}
+{"id": "DEF-09", "origin": "new", "default": "file_read.elsewhere", "action": {"kind": "file_read", "paths": []}, "interactive": "ask", "unattended": "blocked", "why": "an action without a path is not in the workspace"}
+{"id": "DEF-10", "origin": "new", "default": "file_write.in_workspace", "action": {"kind": "file_write", "paths": [{"path": "{W}/notes.txt", "op": "write"}]}, "interactive": "auto", "unattended": "auto"}
+{"id": "DEF-11", "origin": "new", "default": "file_write.elsewhere", "action": {"kind": "file_write", "paths": [{"path": "{W}/notes.txt", "op": "write"}, {"path": "/srv/notes.txt", "op": "write"}]}, "interactive": "ask", "unattended": "blocked", "why": "one path outside the workspace is enough"}
+{"id": "DEF-12", "origin": "new", "default": "net_fetch", "action": {"kind": "net_fetch"}, "interactive": "ask", "unattended": "blocked"}
+{"id": "DEF-13", "origin": "new", "default": "subagent", "action": {"kind": "subagent"}, "interactive": "auto", "unattended": "auto"}
+{"id": "DEF-14", "origin": "new", "default": "other", "action": {"kind": "no_such_kind"}, "interactive": "ask", "unattended": "blocked", "why": "an unknown tool asks"}
+{"id": "DEF-15", "origin": "new", "default": "mcp.unlisted", "action": {"kind": "mcp_call", "mcp": {"server": "example", "tool": "get"}}, "interactive": "ask", "unattended": "blocked"}
+{"id": "DEF-16", "origin": "new", "default": "on_unreachable", "rules": "rules:\n  - {id: fetch-leads, when: {kind: net_fetch}, then: {ask: {approvers: leads}}, reason: \"A lead approves.\"}\n", "action": {"kind": "net_fetch"}, "interactive": "ask", "unattended": "ask", "on_unreachable": "deny", "why": "an approver who cannot be reached denies"}

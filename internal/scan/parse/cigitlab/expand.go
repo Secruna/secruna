@@ -91,6 +91,17 @@ func versionParts(s string) int {
 	return len(parts)
 }
 
+// isPreRelease reports whether s is a semantic version with a pre-release or
+// build suffix (1.2.3-rc.1), which names one version as 1.2.3 does.
+func isPreRelease(s string) bool {
+	i := strings.IndexAny(s, "-+")
+	if i < 0 || versionParts(s[:i]) != 3 {
+		return false
+	}
+	suffix := s[i+1:]
+	return suffix != "" && strings.Trim(suffix, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-+.") == ""
+}
+
 // afterLast returns what follows the last sep of s.
 func afterLast(s, sep string) (after string, found bool) {
 	i := strings.LastIndex(s, sep)
