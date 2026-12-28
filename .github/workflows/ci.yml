@@ -559,7 +559,7 @@ jobs:
           fi
           grep -Eq '^### [A-Z]+ · SCN-6[0-9]{2} ' "$report"
           grep -Eq '^### HIGH · SCN-601 .*' "$report"
-          grep -Fq 'Where: .github/workflows/selfscan-negative-control.yml' "$report"
+          grep -Fq 'Where: `.github/workflows/selfscan-negative-control.yml' "$report"
 
   # The whole pipeline is deterministic (FR-1.21, NFR-0.10; scan-engine.md §13.2): every
   # corpus fixture and rule case scanned with --deterministic from two checkouts with different
