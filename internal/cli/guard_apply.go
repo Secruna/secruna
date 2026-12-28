@@ -69,7 +69,7 @@ func newGuard(ctx context.Context, stdout, stderr io.Writer, b Build, code *int)
 			return nil
 		},
 	}
-	c.Flags().StringSliceVar(&f.clients, "client", []string{"claude-code"}, "Clients to install into (claude-code, cursor, codex)")
+	c.Flags().StringSliceVar(&f.clients, "client", nil, "Clients to install into (claude-code, cursor, codex; default: detected clients)")
 	c.Flags().StringVar(&f.scope, "scope", "user", "Scope: user or system (project is not in this build; system only for claude-code)")
 	c.Flags().BoolVar(&f.emitFragment, "emit-fragment", false, "With --scope system: print the managed drop-in and keep a copy in ~/.secruna/state/managed-fragment; install nothing")
 	c.Flags().BoolVar(&f.dryRun, "dry-run", false, "Print the diff and the compile report; write nothing")
@@ -119,7 +119,7 @@ type systemSeam struct {
 // $SECRUNA_HOME of the invoking user (SUDO_USER). Except for a dry run and the unattended case of personAt, the
 // caller check of §12.5 comes next and the typed code of §10.2 confirms the summary on the controlling terminal.
 func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (string, error) {
-	if f.scope == "project" || len(f.clients) == 0 ||
+	if f.scope == "project" ||
 		slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" && c != "cursor" && c != "codex" }) ||
 		f.scope == "system" && slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" }) {
 		return "", errors.New("guard apply supports --client claude-code,cursor,codex with --scope user, and --client claude-code with --scope system, in this build")
@@ -203,9 +203,18 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 			return confirmCode(ctx, term, nil)
 		}
 	}
-	clientVersions := map[string]string{}
-	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
-		clientVersions[v.Client] = v.Version
+	clientVersions := detectedApplyClients(versions.Detect(ctx, versions.Options{}))
+	if len(f.clients) == 0 {
+		for client := range clientVersions {
+			f.clients = append(f.clients, client)
+		}
+		slices.Sort(f.clients)
+		if len(f.clients) == 0 {
+			return "", errors.New("no supported client detected; use --client to select a client")
+		}
+	}
+	if f.scope == "system" && slices.ContainsFunc(f.clients, func(c string) bool { return c != "claude-code" }) {
+		return "", errors.New("system scope supports only claude-code in this build; select --client claude-code")
 	}
 	t := applyTarget{goos: goos, stateHome: stateHome, exe: exe, resolved: resolved, system: sys != nil}
 	if sys != nil {
@@ -231,6 +240,34 @@ func guardApply(ctx context.Context, f guardApplyFlags, b Build, who caller) (st
 		}
 	}
 	return res.Output, err
+}
+
+// detectedApplyClients keeps discovered clients with unreadable or refused versions too: an actual apply
+// must refuse them rather than silently omit them. Cursor IDE takes precedence over its CLI for the shared plan.
+func detectedApplyClients(d versions.Result) map[string]string {
+	programs := map[string]string{}
+	for _, f := range d.Failed {
+		programs[f.Program] = ""
+	}
+	for _, r := range d.Refused {
+		programs[r.Program] = ""
+	}
+	for _, v := range d.Versions {
+		programs[v.Program] = v.Version
+	}
+	clients := map[string]string{}
+	for _, p := range versions.Programs() {
+		if p.Client != "claude-code" && p.Client != "cursor" && p.Client != "codex" {
+			continue
+		}
+		if _, present := programs["cursor"]; p.Name == "cursor-agent" && present {
+			continue
+		}
+		if v, present := programs[p.Name]; present {
+			clients[p.Client] = v
+		}
+	}
+	return clients
 }
 
 // verifyWithDoctor is §11.1 step 10 for one plan: the checks of guard doctor on the install and its live round trip
