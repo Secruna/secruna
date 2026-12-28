@@ -134,7 +134,7 @@ type members struct {
 	MCPServer      *struct {
 		Name   string `json:"name,omitempty"`
 		Source string `json:"source,omitempty"`
-	} `json:"mcp_server,omitempty"`
+	} `json:"mcp_server,omitempty"` // Decode keeps these two members and no other
 	AgentID     string  `json:"agent_id,omitempty"`
 	AgentType   string  `json:"agent_type,omitempty"`
 	DurationMS  float64 `json:"duration_ms,omitempty"`
@@ -161,30 +161,35 @@ func allowList(event string) []string {
 }
 
 // Decode reads the payload of an event. Of a Claude Code payload it reads the members of the
-// event's allow-list and no other: tool_response, error and transcript_path are skipped as
-// raw bytes and dropped. A payload of Cursor (cursor_version or conversation_id is present)
-// or of GitHub Copilot (timestamp is present and transcript_path is not) is recognised by the
-// presence of those names alone and gets the handling CursorImport, Ignore or Unsupported.
+// event's allow-list and no other: tool_response, error and transcript_path are checked for
+// their JSON structure and dropped without a copy. A payload of Cursor (cursor_version or
+// conversation_id is present) or of GitHub Copilot (timestamp is present and transcript_path is
+// not) is recognised by the presence of those names alone and gets the handling CursorImport,
+// Ignore or Unsupported.
 //
 // A ConfigChange always gets the handling TamperCheck and no error, whatever the payload: the
-// tamper check needs nothing from it. Source and FilePath are kept when they are strings.
+// tamper check needs nothing from it. Source and FilePath are kept when they are strings and
+// the payload is one JSON object without a repeated member.
 //
 // Otherwise it returns the zero Payload and an error wrapping ErrPayload for an event that is not
 // registered, for input larger than action.MaxInputSize or that is not one JSON object, for a
-// member of an unexpected type, and for a tool event without a tool name or a tool input object.
+// repeated member at the top level or in mcp_server, for a member of an unexpected type, and for
+// a tool event without a tool name or a tool input object. A repeated member inside the tool
+// input is refused by Action.
 func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	if event == EventConfigChange {
 		return configChange(stdin), nil
 	}
 	keys := allowList(event)
-	var top map[string]json.RawMessage
 	switch {
 	case keys == nil:
 		return Payload{}, fmt.Errorf("%w: the event is not registered", ErrPayload)
 	case len(stdin) > action.MaxInputSize:
 		return Payload{}, fmt.Errorf("%w: larger than %d bytes", ErrPayload, action.MaxInputSize)
-	case json.Unmarshal(stdin, &top) != nil || top == nil:
-		return Payload{}, fmt.Errorf("%w: not one JSON object", ErrPayload)
+	}
+	top, ok := objectMembers(stdin)
+	if !ok {
+		return Payload{}, fmt.Errorf("%w: not one JSON object with unique members", ErrPayload)
 	}
 
 	has := func(name string) bool { _, ok := top[name]; return ok }
@@ -194,8 +199,14 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	case has("cursor_version") || has("conversation_id"):
 		return Payload{Event: event, Handling: Ignore}, nil
 	case has("timestamp") && !has("transcript_path"):
+		// The session of the one log record. Copilot names it session_id in the payloads that
+		// follow Claude Code and sessionId in its own; a value that is not a string is none.
 		p := Payload{Event: event, Handling: Unsupported}
-		_ = json.Unmarshal(top["session_id"], &p.SessionID) // the session of the one log record, when the payload names it so
+		for _, name := range []string{"session_id", "sessionId"} {
+			if p.SessionID == "" {
+				_ = json.Unmarshal(top[name], &p.SessionID)
+			}
+		}
 		return p, nil
 	}
 
@@ -203,6 +214,16 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	for _, name := range keys {
 		if has(name) {
 			kept[name] = top[name]
+		}
+	}
+	if raw, present := kept["mcp_server"]; present {
+		delete(kept, "mcp_server")
+		if string(raw) != "null" {
+			server, ok := objectMembers(raw)
+			if !ok {
+				return Payload{}, fmt.Errorf("%w: mcp_server is not one JSON object with unique members", ErrPayload)
+			}
+			kept["mcp_server"] = document([]string{"name", "source"}, server)
 		}
 	}
 	var m members
@@ -239,14 +260,6 @@ func Decode(event string, stdin []byte, opts Options) (Payload, error) {
 	case m.ToolName == "" || len(m.ToolInput) == 0 || m.ToolInput[0] != '{':
 		return Payload{}, fmt.Errorf("%w: no tool name or no tool input object", ErrPayload)
 	}
-	delete(kept, "mcp_server")
-	if m.MCPServer != nil {
-		server, err := json.Marshal(m.MCPServer) // name and source only
-		if err != nil {
-			return Payload{}, fmt.Errorf("%w: the members have no encoding", ErrPayload)
-		}
-		kept["mcp_server"] = server
-	}
 	p.doc = document(keys, kept)
 	return p, nil
 }
@@ -275,10 +288,10 @@ func document(keys []string, kept map[string]json.RawMessage) []byte {
 // configChange reads a ConfigChange payload for the tamper check, which runs whatever it holds.
 func configChange(stdin []byte) Payload {
 	p := Payload{Event: EventConfigChange, Handling: TamperCheck}
-	var top map[string]json.RawMessage
-	if len(stdin) > action.MaxInputSize || json.Unmarshal(stdin, &top) != nil {
+	if len(stdin) > action.MaxInputSize {
 		return p
 	}
+	top, _ := objectMembers(stdin)                    // no members when they are ambiguous
 	_ = json.Unmarshal(top["source"], &p.Source)      // kept only when a string
 	_ = json.Unmarshal(top["file_path"], &p.FilePath) // kept only when a string
 	return p
@@ -289,6 +302,11 @@ func configChange(stdin []byte) Payload {
 // server-name rule of §3.4 (mcp_server.name when present, else the split at the first "__").
 // Server source comes from the payload or configuration through Normalise; the server's
 // name alone does not establish its source.
+//
+// The allow-list of the post-execution events has neither permission_mode nor mcp_server
+// (guard-runtime §4.1), so their Action has no client permission mode and names the server by
+// the split; both may differ from the Action of the PreToolUse of the same call. The input
+// hash, which tells whether the decided input was executed, depends on neither.
 //
 // It returns the zero Action and an error wrapping ErrPayload for an event without a tool
 // input, a payload of another client and whatever pkg/action refuses; the hook fails closed.
