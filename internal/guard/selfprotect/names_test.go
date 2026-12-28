@@ -30,15 +30,37 @@ func isPrefixCheck(name string) bool {
 	return name == "HasPrefix" || name == "CutPrefix" || name == "TrimPrefix"
 }
 
+// lastOperand returns the operand at the right end of a concatenation: what a further "+"
+// appends to.
+func lastOperand(e ast.Expr) ast.Expr {
+	for {
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.BinaryExpr:
+			e = x.Y
+		default:
+			return e
+		}
+	}
+}
+
 // builtinLiterals returns the string literals of file that are whole built-in rule ids, and
 // the literals that start with "builtin/" but are not a whole id, so that the id they build
-// cannot be enumerated (a concatenation "builtin/"+x, a constant prefix). The bare "builtin/"
+// cannot be enumerated (a concatenation "builtin/"+x, a constant prefix). A whole id to which
+// the source appends something ("builtin/guard-state"+x) is partial too. The bare "builtin/"
 // as an argument of a prefix check of package strings is neither.
 func builtinLiterals(file *ast.File) (ids, partial []string) {
-	checks := map[*ast.BasicLit]bool{}
+	checks, extended := map[*ast.BasicLit]bool{}, map[*ast.BasicLit]bool{}
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if n.Op == token.ADD {
+				if lit, ok := lastOperand(n.X).(*ast.BasicLit); ok {
+					extended[lit] = true
+				}
+			}
 		case *ast.CallExpr:
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && isPrefixCheck(sel.Sel.Name) {
 				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "strings" {
@@ -53,7 +75,7 @@ func builtinLiterals(file *ast.File) (ids, partial []string) {
 			s, err := strconv.Unquote(n.Value)
 			switch {
 			case n.Kind != token.STRING || err != nil || !strings.HasPrefix(s, "builtin/"):
-			case ruleLiteral.MatchString(s):
+			case ruleLiteral.MatchString(s) && !extended[n]:
 				ids = append(ids, s)
 			case s != "builtin/" || !checks[n]:
 				partial = append(partial, s)
@@ -130,7 +152,8 @@ func emittedBuiltins(t *testing.T) []string {
 }
 
 // TestBuiltinLiteralsFlagsBuiltIds is the sabotage twin of the enumeration: an id built from a
-// "builtin/" prefix is reported, a whole id is enumerated, and a prefix check is neither.
+// "builtin/" prefix, or by appending to a whole id, is reported, a whole id is enumerated, and
+// a prefix check is neither.
 func TestBuiltinLiteralsFlagsBuiltIds(t *testing.T) {
 	const src = `package p
 
@@ -141,6 +164,10 @@ const prefix = "builtin/"
 func f(x string) (string, string, bool) {
 	return "builtin/" + x, "builtin/guard-" + x, strings.HasPrefix(x, "builtin/") && x != "builtin/policy-stale"
 }
+
+func g(x string) (string, string, string) {
+	return "builtin/guard-state" + x, "rule " + "builtin/guard-commands" + "-" + x, "rule " + "builtin/internal-error"
+}
 `
 
 	file, err := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.SkipObjectResolution)
@@ -149,11 +176,11 @@ func f(x string) (string, string, bool) {
 	}
 
 	ids, partial := builtinLiterals(file)
-	if !slices.Equal(ids, []string{"builtin/policy-stale"}) {
-		t.Errorf("ids = %v, want [builtin/policy-stale]", ids)
+	if want := []string{"builtin/policy-stale", "builtin/internal-error"}; !slices.Equal(ids, want) {
+		t.Errorf("ids = %v, want %v", ids, want)
 	}
 
-	if want := []string{"builtin/", "builtin/", "builtin/guard-"}; !slices.Equal(partial, want) {
+	if want := []string{"builtin/", "builtin/", "builtin/guard-", "builtin/guard-state", "builtin/guard-commands"}; !slices.Equal(partial, want) {
 		t.Errorf("partial = %q, want %q", partial, want)
 	}
 }
@@ -199,6 +226,40 @@ func TestEveryBuiltinRuleHasText(t *testing.T) {
 
 	if len(noRule) > 0 {
 		t.Errorf("catalogue entries that no built-in rule reaches: %v", noRule)
+	}
+}
+
+// TestRuleTextStatesTheDecision: a description that says what Guard does agrees with the rule it
+// describes. The two rules outside the built-in layer are decided by the hook, whose own tests
+// (TestInternalErrorFollowsFailureRule, TestPolicyStale) cover the behaviour stated here.
+func TestRuleTextStatesTheDecision(t *testing.T) {
+	doc, err := selfprotect.Builtin(host())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		id, says string
+		decision policy.Decision // empty: decided by the hook
+		final    bool
+	}{
+		{"builtin/guard-unresolved-operand", "Guard blocks it", policy.DecisionBlocked, true},
+		{"builtin/guard-introspect", "an unattended agent is refused", policy.DecisionAsk, false},
+		{"builtin/secrets-in-args", "The developer confirms", policy.DecisionAsk, false},
+		{"builtin/guard-commands", "A person does these, not an agent", policy.DecisionBlocked, true},
+		{"builtin/internal-error", "blocked, unless your policy only observes or allows actions on errors", "", false},
+		{"builtin/policy-stale", "actions are blocked until the device has fetched a current policy", "", false},
+	} {
+		if text, _ := policy.RuleTextOf(tc.id); !strings.Contains(text.Description, tc.says) {
+			t.Errorf("%s: the description %q does not say %q", tc.id, text.Description, tc.says)
+		}
+
+		i := slices.IndexFunc(doc.Rules, func(r policy.Rule) bool { return "builtin/"+r.ID == tc.id })
+		if (i < 0) != (tc.decision == "") {
+			t.Errorf("%s: in the built-in layer: %t", tc.id, i >= 0)
+		} else if i >= 0 && (doc.Rules[i].Then.Decision != tc.decision || doc.Rules[i].Final != tc.final) {
+			t.Errorf("%s: decision %s, final %t; want %s, %t", tc.id, doc.Rules[i].Then.Decision, doc.Rules[i].Final, tc.decision, tc.final)
+		}
 	}
 }
 

@@ -125,11 +125,11 @@ func RuleTexts() map[string]RuleText {
 		},
 		"builtin/policy-stale": {
 			"Policy too old for unattended work",
-			"An unattended session on a device whose policy is older than your limit. It waits until the device has fetched the current policy.",
+			"An unattended session on a device whose policy is older than your limit. Its actions are blocked until the device has fetched a current policy.",
 		},
 		"builtin/internal-error": {
 			"Guard could not decide",
-			"Guard met an internal error. It blocks the action instead of guessing.",
+			"Guard met an internal error while it checked an action. The action is blocked, unless your policy only observes or allows actions on errors.",
 		},
 	}
 }
