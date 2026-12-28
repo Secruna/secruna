@@ -6,11 +6,14 @@
 # (rule-v1.schema.json), so the catalogue's all_shell and write_outside are all-shell and write-outside.
 # wildcard_after_first_token is true for a wildcard in any later token, so the interpreter and downloader
 # branches also require the wildcard directly after the first token: Bash(python scripts/gen.py *) is narrow.
-# Publishing prefixes are multi-word and first_token in_list cannot match them: the publish branch repeats the
-# data list publish_command_prefixes as a regular expression (keep the two in step).
+# first_token in_list cannot match a multi-word entry: the publish branch repeats the data list
+# publish_command_prefixes, and the interpreter branch the multi-word entries of package_runners, as a regular
+# expression (TestSCN105AllowRuleLists keeps them in step). The lists are lower case, hence transform: lower.
+# A wildcard attached to the program name, Bash(curl*), is part of the first token: in_list cannot match it and
+# wildcard_after_first_token is false, so both branches repeat their programs as a regular expression for it.
 schema: secruna.rule/v1
 id: SCN-105
-version: 1
+version: 3
 title: Over-broad allow rules
 target: claude-code
 priority: must
@@ -24,10 +27,10 @@ severity:
 description:
   checks: >-
     permissions.allow[] of every Claude Code settings file: bare Bash or Bash(*); PowerShell or PowerShell(*);
-    shell rules whose first token is an interpreter, a package runner or a downloader followed directly by a
-    wildcard (Bash(curl *), Bash(python3 *), Bash(npx *), Bash(sudo *)); publishing commands with a wildcard
-    (Bash(git push*), Bash(npm publish *)); bare WebFetch; bare Write or Edit when the same file adds a directory
-    outside the repository. Legacy colon syntax (Bash(curl:*)) is treated the same.
+    shell rules that start with an interpreter, a package runner or a downloader followed directly by a
+    wildcard (Bash(curl *), Bash(curl*), Bash(python3 *), Bash(npx *), Bash(pnpm dlx *), Bash(sudo *)); publishing
+    commands with a wildcard (Bash(git push*), Bash(npm publish *)); bare WebFetch; bare Write or Edit when the
+    same file adds a directory outside the repository. Legacy colon syntax (Bash(curl:*)) is treated the same.
   rationale: >-
     High in project scope, which applies to everyone after workspace trust; medium in user scope. Interpreter
     and downloader wildcards defeat every narrower rule because any command can be wrapped in them.
@@ -58,20 +61,29 @@ match:
       where:
         all_of:
           - { path: /tool, in: [Bash, PowerShell] }
-          - { path: /wildcard_after_first_token, equals: true }
-          - { path: /specifier, matches: '^\S+\s+\*' }
           - any_of:
-              - { path: /first_token, in_list: interpreter_programs }
-              - { path: /first_token, in_list: package_runners }
-              - { path: /first_token, in: ["python*", "node*", eval, sudo, ssh] }
+              - all_of:
+                  - { path: /wildcard_after_first_token, equals: true }
+                  - { path: /specifier, matches: '^\S+\s+\*' }
+                  - any_of:
+                      - { path: /first_token, transform: lower, in_list: interpreter_programs }
+                      - { path: /first_token, transform: lower, in_list: package_runners }
+                      - { path: /first_token, transform: lower, in: ["node*", eval, sudo, ssh] }
+                      # A versioned or wildcard python: python3.11, python*, python3*.
+                      - { path: /first_token, matches: '(?i)^python[0-9.]*\*?$' }
+              - { path: /specifier, matches: '(?i)^(pnpm dlx|yarn dlx|uv tool run|pipx run)\s*\*' }
+              - { path: /specifier, matches: '(?i)^(sh|bash|zsh|dash|ksh|fish|source|\.|python[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell(\.exe)?|npx|bunx|uvx|eval|sudo|ssh)\*' }
     - name: downloader
       subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
       where:
         all_of:
           - { path: /tool, in: [Bash, PowerShell] }
-          - { path: /wildcard_after_first_token, equals: true }
-          - { path: /specifier, matches: '^\S+\s+\*' }
-          - { path: /first_token, in_list: downloader_programs }
+          - any_of:
+              - all_of:
+                  - { path: /wildcard_after_first_token, equals: true }
+                  - { path: /specifier, matches: '^\S+\s+\*' }
+                  - { path: /first_token, transform: lower, in_list: downloader_programs }
+              - { path: /specifier, matches: '(?i)^(curl|wget|iwr|invoke-webrequest)\*' }
     - name: publish
       subject: { kind: permission_rule, filter: { client: claude-code, list: allow } }
       where:
@@ -110,6 +122,7 @@ report:
     discriminator: "{{rule}}"
 tests:
   - { case: tp-1-project-shell-downloader, kind: true_positive, description: "Project shell, interpreter, downloader, package-runner and publishing wildcards: high" }
+  - { case: tp-2-runner-variants, kind: true_positive, description: "Two-word package runner, versioned and wildcard python, capitalised downloader, wildcards attached to the program name: high" }
   - { case: tp-3-user-scope, kind: true_positive, description: "~/.claude/settings.json allows Bash, WebFetch and Bash(wget *): medium" }
   - { case: tp-4-write-outside, kind: true_positive, description: "Bare Write and Edit with additionalDirectories / in settings.local.json: high, write-outside" }
   - { case: tn-1-narrow-rules, kind: true_negative, description: "Catalogue false positives Bash(npm run test:*) and Bash(python scripts/gen.py *), other narrow rules and writes inside the repository" }

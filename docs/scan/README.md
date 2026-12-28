@@ -59,7 +59,7 @@ paths, has the suffix `#2`. Naming one work tree twice exits 2.
 | `--today YYYY-MM-DD` | Fix the run date used for suppression expiry and feed staleness |
 | `--strict` | Exit 2 on any error-class diagnostic (for example a file that does not parse) or an incomplete run |
 | `--detect-versions` | Run `claude`, `cursor`, `cursor-agent`, `codex`, `copilot` and `code` with `--version` (2 s each) to record client versions |
-| `--report assessment` | Add the organisation and per-unit roll-up |
+| `--report assessment` | Add the organisation and per-unit roll-up to the JSON and Markdown outputs ([example](reports.md#summary-over-several-repositories)) |
 | `--unit-label LABEL` | With `--scope user` or `all`: name the user unit `user:LABEL` |
 | `--sarif-category NAME` | With SARIF output: the `automationDetails.id` prefix (default `secruna-scan`) |
 | `--sarif-include-user` | With SARIF output: add user-scope findings in a separate run |
@@ -75,13 +75,13 @@ Run `secruna scan --help` for the installed binary's help.
 
 On an enrolled device, `secruna scan` sends its upload projection to the organisation's saved Control origin
 after local outputs have been written, without an upload flag. The projection contains inventory and finding
-metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#unreleased).
+metadata, relative locations and diagnostic codes. See the [automatic-upload release note](../../CHANGELOG.md#015---2026-12-16).
 
 A device is enrolled when `$SECRUNA_HOME/control/device.json` exists. On a device that is not enrolled,
-`secruna scan` behaves as before: it contacts no host and uploads nothing, and `--upload` or
-`--upload-required` without `--workload-identity` is refused with exit 2 before the scan. The `secruna scan` row of the
-[hosts per command](../../PRIVACY.md#hosts-per-command) table in `PRIVACY.md` lists the same cases,
-except an upload with `--workload-identity`, which contacts Control from a machine that is not enrolled.
+`secruna scan` without `--workload-identity` contacts no host and uploads nothing, and `--upload` or
+`--upload-required` is then refused with exit 2 before the scan. The [hosts per command](../../PRIVACY.md#hosts-per-command)
+table in `PRIVACY.md` lists the same cases in the `secruna scan` row, and an upload with `--workload-identity`, which
+contacts Control from a machine that is not enrolled, in the row "CI identity".
 
 - `--upload`: default false; explicitly request upload even when the stored preference is off.
 - `--no-upload`: default false; suppress upload for this run. Combining it with `--upload` or
@@ -182,6 +182,7 @@ The upload setting is reported as follows:
 | `user` | `on` | `on (your setting)` |
 | `user` | `off` | `off (your setting)` |
 | `organisation` | `enforced` | `enforced by your organisation` |
+| `managed` | `on` | `on (managed by your IT department)` |
 
 The scan schema defines optional `run.upload` with `mode` (`automatic`, `explicit`, `off`, `enforced`), `status`
 (`sent`, `queued`, `failed`, `skipped`) and an optional receipt `id`. This build does not populate that member;

@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -16,10 +20,11 @@ import (
 const Refusal = "--allow-exec needs a container runtime to start stdio MCP servers in, and neither docker nor podman was found on PATH; " +
 	"no server was started. Install docker or podman, or run without --allow-exec"
 
-// RefusalExitCode is the exit code of a command that ends with ErrNoRuntime.
+// RefusalExitCode is the exit code of a command that ends with ErrNoRuntime or
+// ErrUntrustedRuntime.
 const RefusalExitCode = 2
 
-// The errors of RunStdio. With either, nothing was started.
+// The errors of RunStdio. With each of them, nothing was started.
 var (
 	// ErrNoRuntime: --allow-exec was given and there is no container runtime. Its text is Refusal.
 	ErrNoRuntime = errors.New(Refusal)
@@ -27,34 +32,88 @@ var (
 	ErrSandboxNetwork = errors.New("introspect: --sandbox-network takes none or bridge")
 	// ErrNoTimer: StdioOptions.Timeout is nil. The time limits have no default timer.
 	ErrNoTimer = errors.New("introspect: StdioOptions.Timeout is required")
+	// ErrNoRoots: StdioOptions.Roots is empty or holds a path that is not absolute.
+	ErrNoRoots = errors.New("introspect: StdioOptions.Roots must hold the absolute path of every scanned root")
+	// ErrUntrustedRuntime: the runtime that PATH finds is a file of a scanned tree, or cannot be
+	// shown not to be one. The command ends with RefusalExitCode.
+	ErrUntrustedRuntime = errors.New("--allow-exec does not start the docker or podman found on PATH: it is inside a scanned directory, " +
+		"or its location cannot be checked; no server was started. Remove that directory from PATH, or run without --allow-exec")
 )
 
 // Host is how RunStdio reaches the machine. This package starts no program by itself: every
 // program goes through the Host that the caller supplies, and RunStdio asks it only for the
 // container runtime.
 type Host interface {
-	// LookPath returns the absolute path of the program name found on PATH.
+	// LookPath returns the absolute path of the program name found on PATH. RunStdio refuses a
+	// path inside StdioOptions.Roots; whether another user can write to the program is for the
+	// Host to check.
 	LookPath(name string) (string, error)
 	// Start runs the program at path with args, without a shell. The result writes to the
 	// program's standard input and reads its standard output; Close ends the program and
-	// makes a pending Read return.
+	// makes a pending Read return. RunStdio limits the size of the standard output only: the
+	// Host discards the standard error, which holds text of the server, and neither keeps nor
+	// reports it.
 	Start(ctx context.Context, path string, args []string) (io.ReadWriteCloser, error)
 	// Run runs the program at path with args, without a shell, and waits for its end.
 	Run(ctx context.Context, path string, args []string) error
 }
 
-// findRuntime returns the path of docker, else of podman.
-func findRuntime(h Host) (path string, podman bool, err error) {
+// findRuntime returns the path of docker, else of podman. The first one found is the runtime:
+// when it may be a file of a scanned tree the other is not tried, so that the user learns of it.
+func findRuntime(h Host, roots []string) (path string, podman bool, err error) {
 	if h == nil {
 		return "", false, ErrNoRuntime
 	}
 	for _, name := range []string{"docker", "podman"} {
-		if p, err := h.LookPath(name); err == nil && p != "" {
-			return p, name == "podman", nil
+		p, err := h.LookPath(name)
+		if err != nil || p == "" {
+			continue
 		}
+		// a runtime that does not exist cannot be started; its path is still compared
+		target, err := filepath.EvalSymlinks(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			target, err = p, nil
+		}
+		if err != nil || !rooted(p) || insideRoot(p, roots) || insideRoot(target, roots) {
+			return "", false, ErrUntrustedRuntime
+		}
+
+		return p, name == "podman", nil
 	}
 
 	return "", false, ErrNoRuntime
+}
+
+// rooted reports whether p does not depend on the working directory. A path that starts with a
+// separator counts on every system.
+func rooted(p string) bool {
+	return p != "" && (filepath.IsAbs(p) || os.IsPathSeparator(p[0]))
+}
+
+// insideRoot reports whether path is a scanned root or below one, by name or because a
+// directory above it is the same directory as the root (a link, or a name in another letter
+// case). What cannot be read counts as inside; what does not exist is compared by name only.
+func insideRoot(path string, roots []string) bool {
+	for _, root := range roots {
+		scanned, err := os.Stat(root)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+			if dir == filepath.Clean(root) {
+				return true
+			}
+			info, err := os.Stat(dir)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && scanned != nil && os.SameFile(info, scanned) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+
+	return false
 }
 
 // sandboxArgs returns the arguments of the container runtime (scan-engine §8.6): the
@@ -207,25 +266,42 @@ func plan(canonical []byte, images map[string]string, bridge bool) (image string
 	return images[o.Cmd], append(run, o.Args...), "bridge", ""
 }
 
-// hostPath reports whether an argument, its value after "=", or the value after ":" of an
-// option ("--dir:/x") names a path of the host. In a container of the server's own image an
-// absolute or relative path is a path of the image, so only the home directory and the
-// repository count there.
+// pathStart matches the start of a path of the host: absolute, relative with a leading dot, a
+// Windows drive or share, or a file URL.
+var pathStart = regexp.MustCompile(`^(?:/|\.\.?(?:[/\\=:,;"]|$)|[A-Za-z]:[/\\]|\\\\|(?i:file):)`)
+
+// endsWithScheme reports whether s, the text before a "://", ends with the scheme of a URL. The
+// name of an option ("--dir") is none, since a scheme starts with a letter.
+func endsWithScheme(s string) bool {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	scheme := s[len(strings.TrimRight(s, letters+"0123456789+.-")):]
+
+	return scheme != "" && strings.Contains(letters, scheme[:1])
+}
+
+// hostPath reports whether an argument names a path of the host: at its start, after one of
+// = : , ; " or joined to a one-letter option ("-d/x"). In a container of the server's own image
+// an absolute or relative path is a path of the image, so only the home directory and the
+// repository count there. A relative name without a leading dot ("data") cannot be told from
+// any other word and is not detected; the container has no host directory in which it, or a
+// path that is missed, could be found.
 func hostPath(arg string, container bool) bool {
 	if strings.Contains(arg, "<home>") || strings.Contains(arg, "<workspace>") {
 		return true
 	}
-	values := []string{arg}
-	if _, v, ok := strings.Cut(arg, "="); ok {
-		values = append(values, v)
+	if !container && len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && arg[2] == '/' {
+		return true
 	}
-	if _, v, ok := strings.Cut(arg, ":"); ok && strings.HasPrefix(arg, "-") {
-		values = append(values, v)
-	}
-	for _, s := range values {
-		drive := len(s) > 2 && s[1] == ':' && (s[2] == '/' || s[2] == '\\')
-		prefixed := slices.ContainsFunc([]string{"/", "./", "../", "file:"}, func(p string) bool { return strings.HasPrefix(s, p) })
-		if strings.HasPrefix(s, "~") || !container && (prefixed || drive || s == "." || s == "..") {
+	for i := range len(arg) {
+		if i > 0 && !strings.ContainsRune(`=:,;"`, rune(arg[i-1])) {
+			continue
+		}
+		s := arg[i:]
+		if i > 0 && arg[i-1] == ':' && strings.HasPrefix(s, "//") && endsWithScheme(arg[:i-1]) {
+			continue // the "//" of a URL
+		}
+		// "~=" is an operator of a Python version range
+		if strings.HasPrefix(s, "~") && !strings.HasPrefix(s, "~=") || !container && pathStart.MatchString(s) {
 			return true
 		}
 	}

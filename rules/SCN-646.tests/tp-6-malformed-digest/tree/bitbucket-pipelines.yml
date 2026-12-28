@@ -1,0 +1,9 @@
+# Draft fixture: it rests on Bitbucket Pipelines facts that are not yet
+# verified against the vendor documentation.
+pipelines:
+  default:
+    - step:
+        name: AI review
+        image: node:20@sha256:0123456789abcdef
+        script:
+          - claude -p "Review the change"

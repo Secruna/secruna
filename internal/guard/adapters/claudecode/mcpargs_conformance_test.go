@@ -26,7 +26,8 @@ import (
 // The MCP-P vectors of SG-5 (SEC-27; guard-classification §3.4): every path-like or URL
 // string in the arguments of an MCP call reaches paths or hosts, and the path and host rules,
 // including the built-in self-protection and secrets rules, decide on it. The built-in layer
-// and the scope guard are the ones of the binary (internal/guard/selfprotect), not a copy.
+// and the protected set are the ones the hook ships (selfprotect.Builtin and Protected), not a
+// copy, so a change to the shipped self-protection shows here.
 const (
 	mcpArgsDir    = "../../../../testdata/conformance"
 	mcpArgsFile   = "action/mcpargs.jsonl"
@@ -132,11 +133,11 @@ func TestMCPArgsConformance(t *testing.T) {
 		Time: &schema.ActionTime{Local: "2026-11-28T12:00:00", Weekday: "sat"},
 	}
 	compiled := mcpArgsCompiled(t, action.PathContext{OS: env.OS, Home: home}, []string{home + "/src/app"})
-	fold := func(s string) string { // case folding by OS (§4.2 step 9): Linux keeps the case
-		if env.OS == "linux" {
-			return s
-		}
-		return strings.ToLower(s)
+	// The expected path is folded where NormalisePath folds (§4.2 step 9: macOS and Windows);
+	// the path found is compared as it is, so a wrong case fails on Linux.
+	fold := func(s string) string { return s }
+	if env.OS == "darwin" || env.OS == "windows" {
+		fold = strings.ToLower
 	}
 
 	for _, line := range f.Vectors {
@@ -170,7 +171,7 @@ func TestMCPArgsConformance(t *testing.T) {
 			type hostRef struct{ Host, Scheme, Source string }
 			gotPaths, wantPaths := []pathRef{}, []pathRef{}
 			for _, r := range a.Paths {
-				gotPaths = append(gotPaths, pathRef{fold(r.Path), r.Op, r.ArgPointer, r.Source})
+				gotPaths = append(gotPaths, pathRef{r.Path, r.Op, r.ArgPointer, r.Source})
 			}
 			for _, r := range v.Expect.Paths {
 				wantPaths = append(wantPaths, pathRef{fold(r.Path), r.Op, r.ArgPointer, "mcp_argument"})

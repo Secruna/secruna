@@ -21,7 +21,9 @@ import (
 const GenesisHash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 // MaxRecordBytes bounds one stored record. A longer line fails verification with
-// ReasonParseError, and Append refuses to produce one.
+// ReasonParseError, and Append refuses to produce one. The value is this package's own memory
+// bound for both logs, not part of the chain construction: a caller whose records are smaller by
+// design (guard-runtime §8.6 bounds an event at 16 KiB) checks the length of the line itself.
 const MaxRecordBytes = 1 << 20
 
 // Members that the construction itself owns.

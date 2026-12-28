@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -26,9 +27,10 @@ const (
 	MaxIndexBytes = 64 << 20
 	// maxPathBytes bounds one path; maxTotalPathBytes bounds the expanded
 	// paths of a version 4 index, whose prefix compression could otherwise
-	// grow quadratically.
+	// grow quadratically. The paths of versions 2 and 3 are part of the file,
+	// so version 4 gets no more than the largest file either.
 	maxPathBytes      = 32 << 10
-	maxTotalPathBytes = 128 << 20
+	maxTotalPathBytes = MaxIndexBytes
 	maxGitFileBytes   = 4096
 	maxConfigBytes    = 1 << 20
 	headerBytes       = 12
@@ -201,21 +203,14 @@ func LoadFile(ctx context.Context, root, indexPath string) Index {
 	if !explicit {
 		indexPath = filepath.Join(gitDir, "index")
 	}
-	fi, err := os.Stat(indexPath)
+	data, err := readLimited(indexPath, MaxIndexBytes)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && !explicit:
 		return Index{State: StateAbsent, Format: format}
-	case err != nil || !fi.Mode().IsRegular():
-		return failed(CodeUnreadable, "index is not a readable regular file")
-	case fi.Size() > MaxIndexBytes:
-		return failed(CodeUnsupported, "index larger than 64 MiB")
-	}
-	data, err := readLimited(indexPath, MaxIndexBytes)
-	switch {
 	case errors.Is(err, errTooLarge):
 		return failed(CodeUnsupported, "index larger than 64 MiB")
 	case err != nil:
-		return failed(CodeUnreadable, "index cannot be read")
+		return failed(CodeUnreadable, "index is not a readable regular file")
 	}
 	return parse(ctx, data, format, func(name string) ([]byte, error) {
 		return readLimited(filepath.Join(gitDir, name), MaxIndexBytes)
@@ -465,7 +460,8 @@ func (p *decoder) entry() (Entry, error) {
 		return Entry{}, err
 	}
 	mode := binary.BigEndian.Uint32(fixed[24:28])
-	oid := hex.EncodeToString(fixed[fixedEntryFields : fixedEntryFields+p.hashLen])
+	var oidHex [2 * sha256.Size]byte // on the stack: one allocation per object name, not two
+	oid := string(oidHex[:hex.Encode(oidHex[:], fixed[fixedEntryFields:fixedEntryFields+p.hashLen])])
 	flags := binary.BigEndian.Uint16(fixed[len(fixed)-2:])
 	skipWorktree := false
 	if flags&flagExtended != 0 {
@@ -615,29 +611,63 @@ func existingDir(base, p string) (string, error) {
 }
 
 // readLimited reads at most limit bytes; a larger file is errTooLarge. Only a
-// regular file (after links) is opened: os.Open of a FIFO or a device can
-// block indefinitely, so anything else is errNotRegular.
+// regular file (after links) is opened; anything else is errNotRegular.
 func readLimited(path string, limit int64) ([]byte, error) {
 	fi, err := os.Stat(path)
-	if err != nil {
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
+	case !fi.Mode().IsRegular():
 		return nil, errNotRegular
+	case fi.Size() > limit:
+		return nil, errTooLarge
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: fixed git file names under the scanned work tree's git directory.
+	f, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	// Sized for the file, so that reading a large index leaves no outgrown
+	// buffers behind. The limit holds for a file that has grown since.
+	buf := bytes.NewBuffer(make([]byte, 0, fi.Size()+bytes.MinRead))
+	if _, err = buf.ReadFrom(io.LimitReader(f, limit+1)); err != nil {
+		return nil, err
+	}
+	if int64(buf.Len()) > limit {
+		return nil, errTooLarge
+	}
+	return buf.Bytes(), nil
+}
+
+// openRegular opens path for reading and refuses anything but a regular file.
+// It checks the opened file, because the path can be replaced after a check by
+// name, and it does not wait for the writer of a named pipe.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblockFlag(runtime.GOOS), 0) //nolint:gosec // G304: a git file of the scanned work tree or the index the user selected.
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > limit {
-		return nil, errTooLarge
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
 	}
-	return data, nil
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// nonblockFlag is O_NONBLOCK of the operating system goos, 0 where it is not
+// known. The value is written out because this package imports no syscall.
+func nonblockFlag(goos string) int {
+	switch goos {
+	case "linux":
+		return 0x800
+	case "darwin":
+		return 0x4
+	}
+	return 0
 }
 
 func firstLine(data []byte) string {

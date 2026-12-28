@@ -29,7 +29,7 @@ type Input struct {
 // CheckOptions are what Validate knows beyond the documents.
 type CheckOptions struct {
 	Checks   ValidateOptions // the options of the semantic checks; Today and Control are read by lint too
-	Merge    MergeOptions    // RepoTrusted is ignored: every supplied document is validated
+	Merge    MergeOptions    // RepoTrusted is ignored: Validate checks every supplied document
 	Builtin  *Document       // the built-in layer the embedded tests run with; nil is none
 	Enrolled bool            // the device is enrolled in Control (POL-W022)
 	Notes    []CompileNote   // compile notes for POL-I002 (guard validate --compile)
@@ -110,8 +110,9 @@ func Validate(docs []Input, opt CheckOptions) Result {
 
 	stages := []string{StageSchema}
 
-	// Merge leaves an untrusted repository document out; validating nothing would report it valid.
-	// This local merge neither grants trust nor changes which documents runtime evaluation accepts.
+	// Validation inspects the supplied sources before trust is granted: Merge leaves an untrusted
+	// repository document out, and validating nothing would report it valid. This local merge
+	// neither grants trust nor changes which documents runtime evaluation accepts.
 	mergeOpt := opt.Merge
 	mergeOpt.RepoTrusted = true
 	e := Merge(sources, mergeOpt)

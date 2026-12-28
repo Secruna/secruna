@@ -29,41 +29,31 @@ type toolhelpTree struct{}
 func systemTree() ProcessTree { return toolhelpTree{} }
 
 // Process returns the executable name and command-line arguments of pid and its parent. A pid
-// that is not in the snapshot is an error, so Check refuses. A command line that cannot be
-// read leaves the name alone, except for a script interpreter, whose script is only in its
-// arguments: that refuses. A parent that has exited, or whose id now names a younger process,
-// is 0, the end of the walk.
+// that is not in the snapshot, and a snapshot that cannot be read to its end, are errors, so
+// Check refuses. A command line that cannot be read leaves the name alone, which Check refuses
+// for a script interpreter (agentProcess). A parent that has exited, or whose id now names a
+// younger process, is 0, the end of the walk.
 func (toolhelpTree) Process(_ context.Context, pid int) ([]string, int, error) {
-	if pid <= 0 {
-		return nil, 0, errors.New("process tree: not a process id")
-	}
 	procs, err := snapshot()
 	if err != nil {
 		return nil, 0, err
 	}
-	e, ok := procs[uint32(pid)] //nolint:gosec // G115: pid is positive
-	if !ok {
-		return nil, 0, errors.New("process tree: process not found")
+	args, parent, err := snapshotProcess(procs, pid)
+	if err != nil {
+		return nil, 0, err
 	}
-	name := syscall.UTF16ToString(e.ExeFile[:])
-	if name == "" {
-		return nil, 0, errors.New("process tree: process without a name")
-	}
-	args := []string{name}
-	if line, err := commandLine(e.ProcessID); err == nil {
+	if line, err := commandLine(uint32(pid)); err == nil { //nolint:gosec // G115: a process id of the snapshot
 		args = append(args, line[1:]...)
-	} else if n := base(name); n == "node" || n == "bun" || n == "deno" {
-		return nil, 0, errors.New("process tree: command line of a script interpreter not readable")
 	}
-	live := func(p uint32) bool { _, ok := procs[p]; return ok }
-	return args, parentLink(e.ProcessID, e.ParentProcessID, live, startTime), nil
+	return args, parentLink(uint32(pid), uint32(parent), startTime), nil //nolint:gosec // G115: as above
 }
 
-// parentLink returns the parent to follow from child: 0 when ppid is 0, no longer running, or
-// started after child (Windows does not re-parent an orphan, so its id may be reused). A start
-// time that cannot be read keeps the parent: the walk continues, which can only refuse more.
-func parentLink(child, ppid uint32, live func(uint32) bool, start func(uint32) (int64, error)) int {
-	if ppid == 0 || !live(ppid) {
+// parentLink returns the parent to follow from child: 0 when ppid is 0 (snapshotProcess gives
+// that for one no longer running) or started after child (Windows does not re-parent an orphan,
+// so its id may be reused). A start time that cannot be read keeps the parent: the walk
+// continues, which can only refuse more.
+func parentLink(child, ppid uint32, start func(uint32) (int64, error)) int {
+	if ppid == 0 {
 		return 0
 	}
 	c, cerr := start(child)
@@ -74,18 +64,22 @@ func parentLink(child, ppid uint32, live func(uint32) bool, start func(uint32) (
 	return int(ppid)
 }
 
-// snapshot returns the running processes by id.
-func snapshot() (map[uint32]syscall.ProcessEntry32, error) {
+// snapshot returns every running process by id.
+func snapshot() (map[int]snapshotEntry, error) {
 	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, fmt.Errorf("process tree: snapshot: %w", err)
 	}
 	defer func() { _ = syscall.CloseHandle(snap) }()
-	procs := map[uint32]syscall.ProcessEntry32{}
+	procs := map[int]snapshotEntry{}
 	var e syscall.ProcessEntry32
 	e.Size = uint32(unsafe.Sizeof(e))
 	for err = syscall.Process32First(snap, &e); err == nil; err = syscall.Process32Next(snap, &e) {
-		procs[e.ProcessID] = e
+		procs[int(e.ProcessID)] = snapshotEntry{name: syscall.UTF16ToString(e.ExeFile[:]), parent: int(e.ParentProcessID)}
+	}
+	// Only a complete list tells that a parent has exited.
+	if !errors.Is(err, syscall.ERROR_NO_MORE_FILES) {
+		return nil, fmt.Errorf("process tree: snapshot: %w", err)
 	}
 	return procs, nil
 }

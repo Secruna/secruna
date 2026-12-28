@@ -364,6 +364,9 @@ func TestCodexShellPrefixRule(t *testing.T) {
 		policy.CompiledRule{ID: "user/odd", When: json.RawMessage(`{"kind":["shell"],"program":["a\"b"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
 		policy.CompiledRule{ID: "user/no-rm-rf", When: json.RawMessage(`{"kind":["shell"],"program":["rm"],"args_match":["-rf"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
 		policy.CompiledRule{ID: "user/no-env-file", When: json.RawMessage(`{"kind":["file"],"path_glob":["**/.env"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		policy.CompiledRule{ID: "user/any-kind", When: json.RawMessage(`{"program":["shred"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		policy.CompiledRule{ID: "user/two-kinds", When: json.RawMessage(`{"kind":["shell","file_write"],"path_glob":["**/*.key"]}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
+		policy.CompiledRule{ID: "user/no-mcp-tool", When: json.RawMessage(`{"mcp":{"tool":["delete_*"]}}`), Then: policy.CompiledThen{Decision: policy.DecisionBlocked}, Mode: policy.ModeEnforce},
 	)
 	p, err := compile.Codex(c, o)
 	if err != nil {
@@ -375,8 +378,11 @@ func TestCodexShellPrefixRule(t *testing.T) {
 			noted[n.RuleID] = true
 		}
 	}
-	// user/no-destructive-outside-workspace is the baseline's path-scoped shell rule.
-	if diff := cmp.Diff(map[string]bool{"user/odd": true, "user/no-rm-rf": true, "user/no-destructive-outside-workspace": true}, noted); diff != "" {
+	// The rules user/no-destructive-* are the baseline's path-scoped shell rules.
+	if diff := cmp.Diff(map[string]bool{
+		"user/odd": true, "user/no-rm-rf": true, "user/any-kind": true, "user/two-kinds": true,
+		"user/no-destructive-outside-workspace": true, "user/no-destructive-temp-directory": true,
+	}, noted); diff != "" {
 		t.Errorf("blocking shell rules without a prefix form (-want +got):\n%s", diff)
 	}
 	rules := string(file(t, p, "owned_file").Data)
@@ -384,7 +390,7 @@ func TestCodexShellPrefixRule(t *testing.T) {
 	if !strings.HasSuffix(rules, want) {
 		t.Fatalf("N10 rule missing:\n%s", rules)
 	}
-	if strings.Contains(rules, "curl") || strings.Contains(rules, `a\"b`) || strings.Contains(rules, `"rm"`) || strings.Contains(rules, "prompt") {
+	if strings.Contains(rules, "curl") || strings.Contains(rules, `a\"b`) || strings.Contains(rules, `"rm"`) || strings.Contains(rules, "shred") || strings.Contains(rules, "prompt") {
 		t.Fatalf("ask or unrepresentable rule compiled:\n%s", rules)
 	}
 	o.Scope, o.StateHome = "system", "/var/db/secruna"

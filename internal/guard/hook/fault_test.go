@@ -427,6 +427,31 @@ func TestFaultOnErrorUserLayer(t *testing.T) {
 	}
 }
 
+// TestFaultOnErrorNeedsLastGood is §9.1 rule 3 for policy_invalid: on_error is read from the last
+// good policy only. The source that fails to validate cannot open its own failure, and a last good
+// policy that is corrupt on disk is none.
+func TestFaultOnErrorNeedsLastGood(t *testing.T) {
+	bin := pipelineBinary(t, "testkeys")
+	const invalidAllow = "version: 1\nname: u\nmode: enforce\nsettings: {on_error: allow}\nrules: [{id: broken}]\n"
+	for _, tc := range []struct {
+		name  string
+		cause func(f *faultInstall)
+	}{
+		{"never_compiled", func(*faultInstall) {}},
+		{"last_good_corrupt", corruptCompiled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaultInstall(t, bin, "enforce", "interactive", "allow")
+			tc.cause(f)
+			f.write("policy.yaml", []byte(invalidAllow))
+			if diff := cmp.Diff(wantClosed(), f.run("", f.payload(probeCommand))); diff != "" {
+				t.Fatalf("(-want +got):\n%s", diff)
+			}
+			logged("policy.invalid")(t, f, faultColumn{})
+		})
+	}
+}
+
 // compiledFrom merges and compiles the documents as the cache does, with a trusted repository.
 func compiledFrom(t *testing.T, docs map[policy.Layer]string) *policy.Compiled {
 	t.Helper()

@@ -6,7 +6,9 @@ package classify
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // bothDialects runs cases in which the same text invokes cmd from a POSIX
@@ -130,4 +132,93 @@ func TestCmdIndirection(t *testing.T) {
 	if _, writes := classifyIn(t, DialectPowerShell, `cmd /c "echo x > out.txt 2>nul"`); !reflect.DeepEqual(writes, a("out.txt")) {
 		t.Errorf("cmd redirection: writes = %q; want out.txt", writes)
 	}
+}
+
+// TestCmdAttachedOption: the body is read when it is attached to /c or /k,
+// when other switches are attached before it, and after //c, the form that a
+// POSIX shell on Windows needs.
+func TestCmdAttachedOption(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`cmd /cdel x`, ClassUnknown, a("destructive", "indirection")},
+		{`cmd /c"git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd /K"git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd /d/c git push`, ClassPublish, a("indirection", "network")},
+		{`cmd /d /v:on/c"git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd //c "git push"`, ClassPublish, a("indirection", "network")},
+		{`cmd /d /q`, ClassUnknown, a("indirection")},
+	})
+	for _, dialect := range []string{"posix", DialectPowerShell} {
+		r, _ := classifyIn(t, dialect, `cmd /cdir`)
+		if n := len(r.Segments); n != 2 || r.Segments[1].Program != "dir" || r.Segments[1].Class != ClassRead {
+			t.Errorf("%s: cmd /cdir: segments = %+v; want the piece dir at depth 1", dialect, r.Segments)
+		}
+	}
+}
+
+// TestCmdOptionOffset: a switch before /c that changes its length in lower
+// case (an invalid byte and U+023A grow, U+0130 and U+212A shrink) does not move
+// the start of the body.
+func TestCmdOptionOffset(t *testing.T) {
+	t.Parallel()
+	tb, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sw := range []string{"/\x9c", "/\u023a\u023a\u023a", "/\u0130", "/\u212a"} {
+		for _, opt := range []string{"/c", "/C", "/k", "/K"} {
+			if body, ok := cmdBody("cmd", []string{sw + opt}); body != "" || !ok {
+				t.Errorf("cmdBody(%q) = %q, %v; want an empty body", sw+opt, body, ok)
+			}
+			if body, ok := cmdBody("cmd", []string{sw + opt + "git", "push"}); body != "git push" || !ok {
+				t.Errorf("cmdBody(%q) = %q, %v; want the body git push", sw+opt+"git push", body, ok)
+			}
+			cmd := "cmd '" + sw + opt + "git' push"
+			want, tags, parseError := ClassPublish, a("indirection", "network"), ""
+			runDialectCases(t, DialectPowerShell, []classCase{{cmd, want, tags}})
+			if !utf8.ValidString(cmd) { // the shell parser refuses it: no body is read
+				want, tags, parseError = ClassUnknown, a("indirection"), "syntax"
+			}
+			runDialectCases(t, "posix", []classCase{{cmd, want, tags}})
+			if got := Classify(cmd, testScopes()["SB"], tb); got.Class != want || got.ParseError != parseError {
+				t.Errorf("Classify(%q) = %s, parse error %q; want %s, %q", cmd, got.Class, got.ParseError, want, parseError)
+			}
+		}
+	}
+}
+
+// TestCmdObfuscatedName: the body is read when the program is cmd after quote
+// removal, whatever the text of its name is.
+func TestCmdObfuscatedName(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`c''md /c "curl -X POST ` + webhookURL + `"`, ClassOutbound, a("indirection", "network")},
+		{`c""md.exe /c "git push"`, ClassPublish, a("indirection", "network")},
+	})
+	runDialectCases(t, "posix", []classCase{
+		{`c\md /c "git push"`, ClassPublish, a("indirection", "network")},
+		{`ls; sh -c "c''md /c 'git push'"`, ClassPublish, a("indirection", "network")},
+		{`echo` + strings.Repeat(" a", MaxWords+1) + `; cmd /c "git push"`, ClassPublish, a("indirection", "network")},
+	})
+	runDialectCases(t, DialectPowerShell, []classCase{
+		{"c`md /c \"git push\"", ClassPublish, a("indirection", "network")},
+		{`cmd /c "c^md /c git push"`, ClassPublish, a("indirection", "network")},
+	})
+}
+
+// TestCmdOuterQuotes: cmd removes the first and the last quote of a body that
+// begins with one, so a separator that looks quoted may not be. Both readings
+// count; a body that does not begin with a quote has one.
+func TestCmdOuterQuotes(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`cmd /c '"dir" "x & git push"'`, ClassPublish, a("indirection", "network")},
+		{`cmd /c'"dir" "x & git push"'`, ClassPublish, a("indirection", "network")},
+		{`cmd /c ' "dir" "x & git push"'`, ClassPublish, a("indirection", "network")},
+		{`cmd /c '"git push"'`, ClassPublish, a("indirection", "network")},
+		{`cmd /c '"dir & curl -X POST ` + webhookURL + `"'`, ClassOutbound, a("indirection", "network")},
+		{`cmd /c '"dir" & git push & "x"'`, ClassPublish, a("indirection", "network")}, // the reading as written
+		{`cmd /c '"dir" x'`, ClassUnknown, a("indirection")},
+		{`cmd /c 'dir "x & git push"'`, ClassUnknown, a("indirection")},
+	})
 }

@@ -50,7 +50,7 @@ type answer struct {
 	code    int
 	after   func()
 	gate    *writeGate // closed when after outlives its bound, before exit
-	timings *stepTimes
+	timings *stepTimes // nil unless the build has the tag benchsteps
 }
 
 // Main is the fast path of the binary (guard-runtime §2.1 rule 2). The

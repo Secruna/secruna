@@ -616,10 +616,10 @@ deps: repo-checks ## SEC-128: lock drift, no install scripts, 7-day cooling-off 
 	@echo "== deps: cooling-off period (the label vulnerability-fix waives it)"
 	@mkdir -p .cache
 	@base=$${DEPS_BASE:-main}; \
-	git show "$$base:go.mod" >.cache/deps-base.go.mod || exit 2; \
+	git show --end-of-options "$$base:go.mod" >.cache/deps-base.go.mod || exit 2; \
 	"$(CHECKS)" deps cooling-off -base .cache/deps-base.go.mod -head go.mod \
 		-labels "$${DEPS_LABELS:-}" || exit $$?; \
-	git show "$$base:$(AZURE)/pnpm-lock.yaml" >.cache/deps-base.pnpm-lock.yaml || exit 2; \
+	git show --end-of-options "$$base:$(AZURE)/pnpm-lock.yaml" >.cache/deps-base.pnpm-lock.yaml || exit 2; \
 	"$(CHECKS)" deps cooling-off -kind pnpm -base .cache/deps-base.pnpm-lock.yaml \
 		-head $(AZURE)/pnpm-lock.yaml -labels "$${DEPS_LABELS:-}"
 
@@ -631,6 +631,7 @@ negative-controls: repo-checks ## G16: each sabotaged build must make its test f
 # bound here (internal/cli scan_e2e_test.go), the bench job keeps NFR-1.1.
 required-tests: repo-checks ## G15: every test of testdata/required-tests.yaml ran and passed (not deleted, renamed, skipped)
 	@echo "== required-tests"
+	@$(GO) mod download
 	@mkdir -p .cache && rm -f .cache/required-tests.json && printf '%s\n' '$(COMMIT)' >.cache/required-tests.json.commit
 	@packages=$$("$(CHECKS)" required-tests -packages) || exit 2; \
 		code=0; SECRUNA_E2E_NO_TIMING=1 $(GO) test -timeout 30m -json $$packages >.cache/required-tests.json 2>.cache/required-tests.log || code=$$?; \

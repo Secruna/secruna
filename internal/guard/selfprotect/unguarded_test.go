@@ -6,6 +6,7 @@ package selfprotect_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -19,13 +20,15 @@ import (
 
 // unguardedVector is one line of testdata/conformance/selfprotect/unguarded.jsonl.
 type unguardedVector struct {
-	ID     string `json:"id"`
-	Client string `json:"client"`
-	Form   string `json:"form"` // flag, env or none
-	Match  string `json:"match"`
-	Why    string `json:"why"`
-	Cmd    string `json:"cmd"`
-	Expect struct {
+	ID      string `json:"id"`
+	Client  string `json:"client"`
+	Form    string `json:"form"` // flag, env or none
+	Match   string `json:"match"`
+	Why     string `json:"why"`
+	OS      string `json:"os"`      // linux when absent
+	Dialect string `json:"dialect"` // posix when absent
+	Cmd     string `json:"cmd"`
+	Expect  struct {
 		Decision string `json:"decision"`
 		RuleID   string `json:"rule_id"`
 	} `json:"expect"`
@@ -76,9 +79,9 @@ type unguardedFile struct {
 }
 
 // TestUnguardedVectors is acceptance criterion 3 (SEC-38): for each client, every listed flag
-// and every listed environment variable, as a prefix assignment, behind env or exported earlier
-// in the command line, is blocked by builtin/unguarded-agent; a plain run, the variable on
-// another program and an empty value are not.
+// and every listed environment variable, as a prefix assignment, behind env, in its split string
+// or set earlier in the command line, in a POSIX shell, PowerShell or cmd, is blocked by
+// builtin/unguarded-agent; a plain run, the variable on another program and an empty value are not.
 func TestUnguardedVectors(t *testing.T) {
 	t.Parallel()
 	ev := newEvaluator(t)
@@ -89,7 +92,7 @@ func TestUnguardedVectors(t *testing.T) {
 	for _, v := range vs {
 		t.Run(v.ID, func(t *testing.T) {
 			t.Parallel()
-			d, _ := ev.shell(t, "linux", "posix", "interactive", v.Cmd)
+			d, _ := ev.shell(t, cmp.Or(v.OS, "linux"), cmp.Or(v.Dialect, "posix"), "interactive", v.Cmd)
 			if d.Decision != v.Expect.Decision || v.Expect.RuleID != "" && d.RuleID != v.Expect.RuleID {
 				t.Errorf("%q: %s by %s, want %s by %q", v.Cmd, d.Decision, d.RuleID, v.Expect.Decision, v.Expect.RuleID)
 			}

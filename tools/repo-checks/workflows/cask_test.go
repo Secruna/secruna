@@ -216,12 +216,12 @@ func publishStep(t *testing.T, prefix string) string {
 }
 
 // releaseDouble answers `gh release view` with FOUND and DRAFT and
-// `gh release download` with the files of ASSETS.
+// `gh release download TAG --dir DIR` with the files of ASSETS.
 const releaseDouble = `#!/bin/sh
 case "$1 $2 $5" in
   "release view tagName") echo "$FOUND" ;;
   "release view isDraft") echo "$DRAFT" ;;
-  "release download "*) cp "$ASSETS"/* . ;;
+  "release download "*) mkdir -p "$5" && cp "$ASSETS"/* "$5" ;;
   *) exit 2 ;;
 esac
 `
@@ -281,40 +281,44 @@ func TestCaskPublishRefusesAnythingButAPublishedRelease(t *testing.T) {
 	}
 }
 
-// The second script of cask-publish accepts a cask with four SHA-256 values
-// that are all sums of archives in checksums.txt, and nothing else.
+// The download step of cask-publish refuses a draft, and the check step accepts
+// the cask of the release only when its four SHA-256 values are the sums of the
+// archives in checksums.txt. TestCaskCheckAcceptsOnlyTheRenderedCask covers the
+// rest of the cask.
 func TestCaskPublishRefusesACaskWithAnUnlistedArchive(t *testing.T) {
 	t.Parallel()
 
-	script := publishStep(t, "The cask of the published release")
-
-	var cask, sums strings.Builder
-
-	for i, platform := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"} {
-		sum := strings.Repeat(string(rune('a'+i)), 64)
-		cask.WriteString("    sha256 \"" + sum + "\"\n")
-		sums.WriteString(sum + "  secruna_1.2.3_" + platform + ".tar.gz\n")
+	check, err := filepath.Abs(caskCheck)
+	if err != nil {
+		t.Fatal(err)
 	}
 
+	script := "set -euo pipefail\n" + publishStep(t, "The cask, checksums.txt and its signature bundle") + "\n" +
+		strings.Replace(publishStep(t, "The cask equals the template"), "tools/release/cask-check.sh", `"$CHECK"`, 1)
+
+	const version = "1.2.3"
+
+	cask, sums := renderedCask(t, version, "v"+version), caskSums(version)
 	first := strings.Repeat("a", 64)
 
 	for _, tc := range []struct {
 		name, cask, sums, draft string
 		ok                      bool
 	}{
-		{"every archive listed", cask.String(), sums.String(), "false", true},
-		{"draft", cask.String(), sums.String(), "true", false},
-		{"one sum not listed", strings.Replace(cask.String(), first, strings.Repeat("0", 64), 1), sums.String(), "false", false},
-		{"sum of another file", cask.String(), strings.Replace(sums.String(), first+"  secruna_", first+"  other_", 1), "false", false},
-		{"three sums", strings.Replace(cask.String(), first, "", 1), sums.String(), "false", false},
-		{"no sum", caskFixture, sums.String(), "false", false},
-		{"empty checksums.txt", cask.String(), "", "false", false},
+		{"every archive listed", cask, sums, "false", true},
+		{"draft", cask, sums, "true", false},
+		{"one sum not listed", strings.Replace(cask, first, strings.Repeat("0", 64), 1), sums, "false", false},
+		{"sum of another file", cask, strings.Replace(sums, first+"  secruna_", first+"  other_", 1), "false", false},
+		{"three sums", strings.Replace(cask, first, "", 1), sums, "false", false},
+		{"no sum", caskFixture, sums, "false", false},
+		{"empty checksums.txt", cask, "", "false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			temp := t.TempDir()
 			out, err := runPublishStep(t, script, map[string]string{"secruna.rb": tc.cask, "checksums.txt": tc.sums},
-				"TAG=v1.2.3", "DRAFT="+tc.draft)
+				"TAG=v"+version, "DRAFT="+tc.draft, "RUNNER_TEMP="+temp, "TMPDIR="+temp, "CHECK="+check)
 			if (err == nil) != tc.ok {
 				t.Fatalf("err = %v, want ok = %v; output:\n%s", err, tc.ok, out)
 			}

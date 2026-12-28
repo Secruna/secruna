@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/secruna/secruna/internal/platform/fslock"
@@ -39,7 +40,7 @@ type ErrorEvent struct {
 // Configuration is immutable during Lookup. Home and SystemPath are resolved by
 // the caller; an empty SystemPath means no system file on this device.
 // Builtin and Engine come from the binary, and Version must change when they do.
-// Now, Emit and Builtin are required. Emit must durably append before returning.
+// Now, Emit and Builtin (or LoadBuiltin with Guard) are required. Emit must durably append before returning.
 // The returned policy is session-independent; the caller binds it before evaluation.
 type Cache struct {
 	Home, SystemPath, Version string
@@ -54,6 +55,12 @@ type Cache struct {
 	// that digest.
 	TrustedRoots func(context.Context) []string
 	LockOptions  fslock.Options
+	// LoadBuiltin gives the built-in layer when there is no warm hit, for a caller that leaves Builtin nil:
+	// a warm hit needs only Guard, the protected set that the layer carries as its scope guard. Only Lookup uses them.
+	LoadBuiltin func() (*policy.Document, error)
+	Guard       []string
+	// Decoded, when set, is shared by the caches of one hook call, which then decode the same policy file once.
+	Decoded *Decoded
 }
 
 // LookupResult distinguishes a hit, compilation, corruption recovery and fallback.
@@ -68,7 +75,7 @@ type LookupResult struct {
 // Lookup resolves sources with a lock-free warm hit, locking misses and index changes (§2.3).
 // A failed read, write, event append or fallback returns an error and no policy.
 func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResult, err error) {
-	if c.Now == nil || c.Emit == nil || c.Builtin == nil || c.Builtin.Layer != policy.LayerBuiltin ||
+	if c.Now == nil || c.Emit == nil || !c.hasBuiltin() ||
 		!filepath.IsAbs(c.Home) || !filepath.IsAbs(repo.Root) || c.Version == "" || len(c.Version) > 256 || len(repo.Remote) > 4096 {
 		return result, ErrInput
 	}
@@ -89,16 +96,12 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return result, fileError(err)
 	}
-	lock, err := fslock.Acquire(ctx, filepath.Join(dir, ".lock"), c.LockOptions)
-	if errors.Is(err, fslock.ErrTimeout) {
-		// Hooks that start together on a cold cache wait for the first to compile. What it published meanwhile
-		// is a warm hit under the same checks; anything else stays a failure.
-		if w, err := c.warm(ctx, repo); err == nil && w.policy != nil {
-			return LookupResult{Policy: w.policy, InputsDigest: w.in.digest, Hit: true}, nil
-		}
-	}
+	lock, published, err := c.lockOrWarm(ctx, repo, filepath.Join(dir, ".lock"))
 	if err != nil {
 		return result, ErrCache
+	}
+	if published != nil {
+		return LookupResult{Policy: published.policy, InputsDigest: published.in.digest, Hit: true}, nil
 	}
 	defer func() {
 		if releaseErr := lock.Release(); releaseErr != nil {
@@ -153,7 +156,13 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if err != nil {
 		return result, err
 	}
-	compiled, compileErr := c.effective(in)
+	// Parsed only by the hook that compiles: the ones that wait take its policy (lockOrWarm), and on a busy machine
+	// the parse, about half the work of a hook, would keep it from the processor.
+	compiler, err := c.withBuiltin()
+	if err != nil {
+		return result, err
+	}
+	compiled, compileErr := compiler.effective(in)
 	if err := ctx.Err(); err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInput, err)
 	}
@@ -186,6 +195,36 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	}
 	result.Policy = compiled
 	return result, nil
+}
+
+// warmPoll is the longest wait for the lock between two looks for a policy that its holder published meanwhile.
+const warmPoll = 100 * time.Millisecond
+
+// lockOrWarm takes the lock within the budget of LockOptions, or returns without it a warm hit that appeared during
+// the wait. Hooks that start together on a cold cache wait for the first to compile; without the look they would
+// load its policy one after the other under the lock, and the last ones would run out of their budget.
+func (c *Cache) lockOrWarm(ctx context.Context, repo Repository, path string) (*fslock.Lock, *warmRead, error) {
+	opt, now := c.LockOptions, c.LockOptions.Now
+	if now == nil {
+		now = time.Now
+	}
+	left := opt.Budget
+	if left <= 0 {
+		left = fslock.DefaultBudget
+	}
+	for end := now().Add(left); ; left = end.Sub(now()) {
+		opt.Budget = max(min(left, warmPoll), 1)
+		lock, err := fslock.Acquire(ctx, path, opt)
+		if !errors.Is(err, fslock.ErrTimeout) {
+			return lock, nil, err
+		}
+		if w, warmErr := c.warm(ctx, repo); warmErr == nil && w.policy != nil {
+			return nil, &w, nil
+		}
+		if !now().Before(end) {
+			return nil, nil, err
+		}
+	}
 }
 
 // warmRead is what warm read without the lock: the inputs and the held reference they were read under, which is
@@ -293,7 +332,33 @@ func (c *Cache) LastGood(ctx context.Context, repo Repository) (*policy.Compiled
 // The built-in layer is not an input of the inputs digest, so an entry compiled before the
 // protected set was embedded, or for another set, matches the digest and is compiled again.
 func (c *Cache) guardCurrent(compiled *policy.Compiled) bool {
-	return slices.Equal(compiled.Scopes[action.ScopeGuard], c.Builtin.Scopes[action.ScopeGuard])
+	guard := c.Guard
+	if c.Builtin != nil {
+		guard = c.Builtin.Scopes[action.ScopeGuard]
+	}
+	return slices.Equal(compiled.Scopes[action.ScopeGuard], guard)
+}
+
+func (c *Cache) hasBuiltin() bool {
+	if c.Builtin == nil {
+		return c.LoadBuiltin != nil && len(c.Guard) > 0
+	}
+	return c.Builtin.Layer == policy.LayerBuiltin
+}
+
+// withBuiltin returns c with its built-in layer loaded. A layer that does not carry Guard is refused: every
+// policy compiled from it would be a miss.
+func (c *Cache) withBuiltin() (*Cache, error) {
+	if c.Builtin != nil {
+		return c, nil
+	}
+	doc, err := c.LoadBuiltin()
+	if err != nil || doc == nil || doc.Layer != policy.LayerBuiltin || !slices.Equal(doc.Scopes[action.ScopeGuard], c.Guard) {
+		return nil, ErrInput
+	}
+	loaded := *c
+	loaded.Builtin = doc
+	return &loaded, nil
 }
 
 func (c *Cache) policyPath(hash string) string {
@@ -301,12 +366,39 @@ func (c *Cache) policyPath(hash string) string {
 	return filepath.Join(c.Home, "state", "compiled", strings.TrimPrefix(hash, "sha256:")+".json")
 }
 
+// Decoded holds the policy file that was decoded last, by the digest of its bytes; the zero value holds none. A
+// hook loads one file through LastGood and through Lookup, and the decoded policy is the largest allocation of a
+// call. The policy is never handed out itself: Bind and InputsDigest write into a policy, and only into its own fields.
+type Decoded struct {
+	mu     sync.Mutex
+	digest string
+	policy *policy.Compiled
+}
+
+// decode returns a policy of the caller's own for data, whose digest the caller has checked. A nil d decodes always.
+func (d *Decoded) decode(data []byte, digest string) (*policy.Compiled, error) {
+	if d == nil {
+		return policy.Decode(data)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.policy == nil || d.digest != digest {
+		compiled, err := policy.Decode(data)
+		if err != nil {
+			return nil, err
+		}
+		d.digest, d.policy = digest, compiled
+	}
+	own := *d.policy
+	return &own, nil
+}
+
 func (c *Cache) loadPolicy(ctx context.Context, entry cacheEntry) (*policy.Compiled, error) {
 	data, present, err := readBounded(ctx, c.policyPath(entry.PolicyHash), 8<<20)
 	if err != nil || !present || policy.Digest(data) != entry.FileSHA256 {
 		return nil, ErrCache
 	}
-	compiled, err := policy.Decode(data)
+	compiled, err := c.Decoded.decode(data, entry.FileSHA256)
 	if err != nil || compiled.PolicyHash != entry.PolicyHash || compiled.SecrunaVersion != c.Version {
 		return nil, ErrCache
 	}

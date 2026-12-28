@@ -33,7 +33,7 @@ import (
 	"github.com/secruna/secruna/pkg/schema"
 )
 
-// newGuardDoctor is secruna guard doctor [--client ...] (guard-runtime §13.2 checks 1 to 8): one
+// newGuardDoctor is secruna guard doctor [--client ...] (guard-runtime §13.2 checks 1 to 9): one
 // line per check with ok, warn or fail and a remedy; exit 1 when any check fails.
 func newGuardDoctor(ctx context.Context, stdout, stderr io.Writer, b Build, code *int) *cobra.Command {
 	return newGuardDoctorUsing(ctx, stdout, stderr, b, code, doctorOptions, deviceTimer)
@@ -46,10 +46,11 @@ func newGuardDoctorUsing(ctx context.Context, stdout, stderr io.Writer, b Build,
 		Short: "Check Guard's installs and run a live round trip of each registered hook",
 		Long: "Checks the registered binary, the hook registrations in each client file, the client version, managed settings,\n" +
 			"the policy and the event log, and runs each registered hook command with a self-test payload (an answer for a\n" +
-			"fixed synthetic action, nothing logged) and with an injected internal error. Exits 1 when any check fails.\n" +
-			"On an enrolled device it also checks the connection to Control and the clock.\n" +
-			"On a device enrolled with the scheduled sync, it also runs launchctl, systemctl or schtasks to ask the\n" +
-			"operating system whether the sync job is loaded.",
+			"fixed synthetic action, nothing logged) and with an injected internal error. On an enrolled device it also\n" +
+			"contacts Control: GET /healthz answers within 3 seconds, a signed membership request is accepted and this\n" +
+			"machine's clock is within 30 seconds of Control's. On a device enrolled with the scheduled sync, it also\n" +
+			"runs launchctl, systemctl or schtasks to ask the operating system whether the sync job is loaded.\n" +
+			"Exits 1 when any check fails.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			home := secrunaHome()

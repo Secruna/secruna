@@ -53,10 +53,11 @@ func TestVerifyProduct(t *testing.T) {
 
 // TestVerifyProductUserScope: a case of scope user or all is scanned by
 // engine.Scan through an injected operating system and file system that serve
-// home/ and managed/. The broken goldens are the negative controls.
+// home/ and managed/, and by the harness, with the same result. The broken
+// goldens are the negative controls.
 func TestVerifyProductUserScope(t *testing.T) {
 	t.Parallel()
-	_, r := builtinSet(t)
+	set, r := builtinSet(t)
 	const (
 		entry   = `{"mcpServers":{"acme":{"command":"acme-mcp","env":{"API_KEY":"{{secret:github_token:1}}"}}}}`
 		finding = `{"rule_id":"SCN-501","severity":"high","location":{"path":"%PATH%"}}`
@@ -69,6 +70,7 @@ func TestVerifyProductUserScope(t *testing.T) {
 		{"darwin app config", "{scope: user, os: darwin}", "home/Library/Application Support/Claude/claude_desktop_config.json", "~/Library/Application Support/Claude/claude_desktop_config.json"},
 		{"windows app config", "{scope: user, os: windows}", "home/AppData/Roaming/Claude/claude_desktop_config.json", "~/AppData/Roaming/Claude/claude_desktop_config.json"},
 		{"managed", "scope: user", "managed/etc/claude-code/managed-mcp.json", "/etc/claude-code/managed-mcp.json"},
+		{"windows managed", "{scope: user, os: windows}", "managed/Program Files/ClaudeCode/managed-mcp.json", "C:/Program Files/ClaudeCode/managed-mcp.json"},
 		{"all", "scope: all", "home/dot-cursor/mcp.json", "~/.cursor/mcp.json"},
 	} {
 		want := strings.ReplaceAll(finding, "%PATH%", tc.path)
@@ -76,7 +78,7 @@ func TestVerifyProductUserScope(t *testing.T) {
 			{"match", entry, "[" + want + "]", ""},
 			{"wrong severity", entry, "[" + strings.ReplaceAll(want, "high", "low") + "]", "severity"},
 			{"missing finding", entry, "[" + want + "," + want + "]", "scan yields 1 findings, want 2"},
-			{"unparsed file", "{", "[" + want + "]", "product scan not assessed"},
+			{"unparsed file", "{", "[" + want + "]", "not assessed"},
 		} {
 			t.Run(tc.name+"/"+golden.name, func(t *testing.T) {
 				t.Parallel()
@@ -102,6 +104,11 @@ func TestVerifyProductUserScope(t *testing.T) {
 				err = VerifyProduct(t.Context(), c, work, values)
 				if (golden.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), golden.want)) {
 					t.Errorf("VerifyProduct = %v, want %q", err, golden.want)
+				}
+				// The harness, which checks every other rule, reads the same layouts.
+				_, err = Verify(t.Context(), set, c, t.TempDir())
+				if (golden.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), golden.want)) {
+					t.Errorf("Verify = %v, want %q", err, golden.want)
 				}
 			})
 		}

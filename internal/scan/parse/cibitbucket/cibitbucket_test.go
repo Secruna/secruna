@@ -703,6 +703,10 @@ func TestBudgetEndsBetweenStrings(t *testing.T) {
 
 // Criterion 4: no input crashes the parser, a failed parse has no nodes, a
 // parsed file starts with its ci_pipeline node, and no file is asked for.
+//
+// Run it with -fuzzminimizetime 200x, as the nightly job does. By default Go
+// spends up to a minute shrinking each new input, and the log then shows long
+// stretches of 0 execs/sec that are not a slow parse.
 func FuzzBitbucketCI(f *testing.F) {
 	seeds, err := filepath.Glob(filepath.Join(goldenDir, "*", entryFile))
 	if err != nil || len(seeds) < 3 {

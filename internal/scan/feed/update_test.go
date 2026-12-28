@@ -522,6 +522,9 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 			want = "`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`"
 		case "`secruna login`", "`secruna logout`", "`secruna sync`", "`secruna scan --upload`":
 			want = "configured Control origin"
+		// The CI identity contacts the token service of the job as well as Control; the cell is pinned word for word.
+		case "`secruna scan --upload --workload-identity …`, `secruna login --workload-identity …`":
+			want = "the host of `ACTIONS_ID_TOKEN_REQUEST_URL` (the GitHub Actions token service; only with the GitHub identity); configured Control origin, here the value of `--control-url` (default `https://app.secruna.com`)"
 		// Guard's doctor runs its Control check only on an enrolled device; the cell is pinned word for word.
 		case "`secruna guard doctor`":
 			want = "none on a device that is not enrolled; on an enrolled device the configured Control origin"
@@ -539,7 +542,7 @@ func TestUpdatePrivacyHosts(t *testing.T) {
 			t.Errorf("%s hosts (-want +got):\n%s", command, diff)
 		}
 	}
-	for _, command := range []string{"`secruna feed update`", "`secruna scan`", "`secruna rules`", "`secruna version`", "`secruna login`", "`secruna logout`", "`secruna guard doctor`"} {
+	for _, command := range []string{"`secruna feed update`", "`secruna scan`", "`secruna rules`", "`secruna version`", "`secruna login`", "`secruna logout`", "`secruna guard doctor`", "`secruna scan --upload --workload-identity …`, `secruna login --workload-identity …`"} {
 		if !seen[command] {
 			t.Errorf("missing command row: %s", command)
 		}

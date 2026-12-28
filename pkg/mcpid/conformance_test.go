@@ -24,8 +24,10 @@ const (
 	pythonCheck  = "python3 tools/gen/mcpid_ref.py --check"
 	goVectorTest = "go test -count=1 -run '^TestVectors$' -v ./pkg/mcpid"
 
-	// mismatchMessage is what the reference prints when a vector file differs from its computation.
-	mismatchMessage = "vectors.json differs from the reference computation"
+	// mismatchMessage is what the reference prints when a vector file differs from its computation:
+	// the name of the file, which is vectors.json for the file argument too, and mismatchText.
+	mismatchMessage = "vectors.json" + mismatchText
+	mismatchText    = " differs from the reference computation"
 
 	// negativeControl requires the mismatch outcome: exit code 1 and the mismatch message as a
 	// whole line of stderr. A crash of the script also exits with 1, but prints a traceback.
@@ -59,7 +61,9 @@ func TestConformanceJob(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"testdata" / "conformance" / "mcpid" / "vectors.json"`,
-		`print("` + mismatchMessage + `", file=sys.stderr)`,
+		`"testdata" / "conformance" / "mcpid" / "random.json"`,
+		`targets = [("vectors.json", Path(rest[0]), render_vectors())]`,
+		`print(f"{name}` + mismatchText + `", file=sys.stderr)`,
 	} {
 		if !strings.Contains(string(ref), want) {
 			t.Errorf("the Python reference does not contain %s", want)
@@ -202,10 +206,10 @@ func unexpectedKeys(where string, m map[string]any, allowed ...string) []string 
 }
 
 // TestNegativeControlOneByte is the test of the vector test: changing one byte of the
-// canonical form or of a hash of any launch_id or surface vector must be reported as a mismatch.
+// canonical form or of a hash of any launch_id, random or surface vector must be reported as a mismatch.
 func TestNegativeControlOneByte(t *testing.T) {
 	t.Parallel()
-	for _, v := range loadVectors(t).LaunchID {
+	for _, v := range slices.Concat(loadVectors(t).LaunchID, loadVectorFile(t, randomPath).LaunchID) {
 		e, c := v.entry()
 		got, err := LaunchID(e, c)
 		if err != nil {

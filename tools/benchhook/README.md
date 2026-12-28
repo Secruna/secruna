@@ -42,11 +42,12 @@ its native event, but the log keeps no generation, workspace roots, sandbox flag
 directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
 A Cursor record without a member that its event needs is skipped and counted.
 
-`latency` prints its progress in rounds to standard error. A hook process still running after `--timeout`
-(3 s to 10 min, default 10 s) is killed and stops the run. `--steps` needs a binary built with
-`-tags benchsteps`. `--enrolled` makes each home look enrolled, so that the hook starts `secruna sync` detached; the
-run stops when the first call of a home started none. The device record is not a complete enrolment: that sync
-ends at once and contacts no server. `compare` exits with 1 when a p95 (per hook
+`latency` builds nothing: `--binary` names the program under test. Build it with
+`tools/go build -o dist/secruna ./cmd/secruna`, adding `-tags benchsteps` for `--steps`. `latency` prints its
+progress in rounds to standard error. A hook process still running after `--timeout` (3 s to 10 min, default
+10 s) is killed and stops the run. `--enrolled` makes each home look enrolled, so that the hook starts
+`secruna sync` detached; the run stops when the first call of a home started none. The device record is not a
+complete enrolment: that sync ends at once and contacts no server. `compare` exits with 1 when a p95 (per hook
 process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 

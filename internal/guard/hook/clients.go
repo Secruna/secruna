@@ -195,8 +195,8 @@ type cursorSteps struct {
 	evaluate   func() schema.Decision
 	resolve    func(schema.Decision) Result
 	log        func(schema.Decision, Result) (event.Record, error)
+	now        func() time.Time // dates the record: after a hold, the event's own stamp is too old
 	unreadable func()
-	now        func() time.Time
 	known      *failures
 	after      func()
 }
@@ -251,7 +251,7 @@ func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a a
 		eventID = rec.ID
 	}
 	if turn.Save != nil && key != "" {
-		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: stamp, Message: res.Message, EventID: eventID}) // absent on failure
+		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: s.now(), Message: res.Message, EventID: eventID}) // absent on failure
 	}
 	out.after = s.after
 	return out

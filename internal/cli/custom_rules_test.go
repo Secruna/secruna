@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -307,8 +308,8 @@ func TestScanCustomRulesInvalid(t *testing.T) {
 }
 
 // TestRulesTestCommand: secruna rules test DIR runs the co-located cases of
-// the custom rules: exit 0 when they pass, 1 when a case fails or there is
-// no case, 2 when a rule is invalid.
+// the custom rules: exit 0 when they pass, 1 when a case fails, a case
+// directory is not listed or there is no case, 2 when a rule is invalid.
 func TestRulesTestCommand(t *testing.T) {
 	bin := buildBinary(t)
 	withTests := cliCustomRule + "tests:\n  - { case: tp-1-internal, kind: true_positive, description: internal server }\n  - { case: tn-1-public, kind: true_negative, description: public server }\n"
@@ -324,6 +325,12 @@ func TestRulesTestCommand(t *testing.T) {
 		fail[k] = v
 	}
 	fail["ACME-001.tests/tn-1-public/tree/dot-mcp.json"] = internalMCP
+	// with returns the passing suite with one more file.
+	with := func(name, content string) map[string]string {
+		files := maps.Clone(pass)
+		files[name] = content
+		return files
+	}
 
 	for _, tc := range []struct {
 		name  string
@@ -334,6 +341,11 @@ func TestRulesTestCommand(t *testing.T) {
 		{"pass", pass, 0, "ok   ACME-001/tp-1-internal"},
 		{"fail", fail, 1, "FAIL ACME-001/tn-1-public: ruletest: ACME-001/tn-1-public: true_negative case has 0 expected and 1 actual findings"},
 		{"no case", map[string]string{"ACME-001.yaml": cliCustomRule}, 1, ""},
+		{"unlisted case", with("ACME-001.tests/tn-2-other/expected.json", `[]`), 1, "FAIL ACME-001/tn-2-other: the case directory is not listed in tests of the rule\n1 of 3 cases failed"},
+		{"only an unlisted case", map[string]string{"ACME-001.yaml": cliCustomRule, "ACME-001.tests/tn-2-other/expected.json": `[]`}, 1, "FAIL ACME-001/tn-2-other: the case directory is not listed"},
+		{"tests of no rule", with("ACME-009.tests/tn-1-public/expected.json", `[]`), 1, "FAIL ACME-009.tests: no custom rule has this id"},
+		{"unlisted name escaped", with("ACME-001.tests/x\x1b[31m/expected.json", `[]`), 1, `FAIL ACME-001/x\x1b[31m: the case directory is not listed`},
+		{"file beside the cases", with("ACME-001.tests/README.md", "text"), 0, "2 cases passed"},
 		{"invalid", map[string]string{"ACME-001.yaml": strings.Replace(cliCustomRule, "ACME-001", "SCN-999", 1)}, 2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

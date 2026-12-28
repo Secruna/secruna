@@ -23,6 +23,10 @@ One operating system:
 | Claude Desktop | `AppData/Roaming/Claude/claude_desktop_config.json` | `Library/Application Support/Claude/claude_desktop_config.json` | none (no Linux location) |
 | VS Code: `settings.json` and `mcp.json` of the user and of one profile, for `Code` and `Code - Insiders` | `AppData/Roaming/…/User/` | `Library/Application Support/…/User/` | `.config/…/User/` |
 | Codex | `.codex/managed_config.toml` | none (Windows only) | none (Windows only) |
+| PowerShell profiles | `Documents/PowerShell/` (two files), `Documents/WindowsPowerShell/` (one file) | `.config/powershell/` (two files) | as macOS |
+
+Windows PowerShell has no counterpart on macOS and Linux. Their `Microsoft.PowerShell_profile.ps1` therefore has two
+lines that SCN-702 reports, so that every home gives the same number of findings.
 
 `expected-rule-ids.txt` lists the rule id of every expected finding; it is one list for Windows and macOS, so a
 Windows run must report the same rules as the macOS fixture. `expected-rule-ids-linux.txt` is the same list without
@@ -35,10 +39,18 @@ each user-scope location Scan reads on Windows (the table of `internal/scan/disc
 A path segment that starts with `dot-` stands for one that starts with a dot, and `CLAUDE.fixture.md` for
 `CLAUDE.md`. Synthetic names only.
 
-Not covered here:
+`machine/` holds the machine-wide Windows locations, one directory per drive (`internal/cli/windows_machine_test.go`):
 
-- The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are fixed paths that a test cannot
-  relocate without writing to the runner's system directories; they are covered by the in-process tests of
-  `internal/scan/discover` and `testdata/fixtures/corpus/windows-paths/`.
-- PowerShell profiles (`Documents\PowerShell\…`, `Documents\WindowsPowerShell\…`): discovery finds them, but Scan
-  derives neither a finding nor an inventory entry from them, so a native run cannot show that they were read.
+| Client | Files |
+|---|---|
+| Claude Code | in `C/Program Files/ClaudeCode/`: `managed-settings.json`, `managed-settings.d/10-acme.json`, `managed-mcp.json` |
+| Cursor | `C/ProgramData/Cursor/hooks.json` |
+| Codex | in `C/ProgramData/OpenAI/Codex/`: `requirements.toml`, `hooks.json` |
+| Copilot | `C/Program Files/GitHubCopilot/managed-settings.json`, `C/ProgramData/GitHub/Copilot/policy.d/10-acme.json` |
+| Gemini | `C/ProgramData/gemini-cli/settings.json` |
+
+`TestWindowsPathsFixtureMachine` scans them in two ways. On every operating system it reads them from a temporary
+directory that stands for the drive, and requires a file for each machine-wide location of the discovery table. On
+Windows with `-args machine-paths` it also copies them to `C:\Program Files` and `C:\ProgramData`, runs the
+built binary and removes them. That needs an elevated shell and is meant for a disposable runner; the test fails
+rather than replace a file that exists.

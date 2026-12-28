@@ -570,7 +570,7 @@ func mdLocation(l schema.Location, table bool) string {
 func mdWhy(f schema.Finding) string {
 	id := md(f.RuleID)
 	if f.Custom || !strings.HasPrefix(f.RuleID, "SCN-") {
-		return id + " is a custom rule; its rationale is in its rule file"
+		return "the rationale of " + id + " is in the custom rule file that defines it"
 	}
 
 	return "the rationale of " + id + " is shown by secruna rules show " + id

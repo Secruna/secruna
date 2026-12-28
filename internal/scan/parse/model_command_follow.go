@@ -19,9 +19,12 @@ const (
 	MaxFollowLines = 200
 	MaxFollowBytes = 512 << 10
 	// MaxFollowScripts is the number of distinct scripts followed per unit;
-	// a further script is recorded unparsed. Not in §3.2: it bounds the
-	// followed nodes of a unit to MaxFollowScripts*MaxFollowLines.
+	// a further script is recorded unparsed. Not in §3.2.
 	MaxFollowScripts = 64
+	// MaxFollowNodes is the number of followed_script nodes per unit, since
+	// one line can hold many commands. The script that crosses it keeps the
+	// nodes below it and is recorded unparsed. Not in §3.2.
+	MaxFollowNodes = MaxFollowScripts * MaxFollowLines
 )
 
 // reasonUnresolvedPath is the Unknown reason of runs_tracked_script when the
@@ -36,8 +39,9 @@ var scriptInterpreters = []string{"sh", "bash", "node", "python", "python3", "de
 // rootDirs are the expansions that name the unit root in hook, workflow and
 // MCP commands and directories; a path below one is resolved from the root.
 var rootDirs = []string{ //nolint:gochecknoglobals // immutable data list
-	"$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}", "$GITHUB_WORKSPACE", "${GITHUB_WORKSPACE}",
-	"${{ github.workspace }}", "${{github.workspace}}", "${workspaceFolder}",
+	"$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}", "$CURSOR_PROJECT_DIR", "${CURSOR_PROJECT_DIR}",
+	"$GITHUB_WORKSPACE", "${GITHUB_WORKSPACE}", "${{ github.workspace }}", "${{github.workspace}}",
+	"${workspaceFolder}", "${workspaceRoot}",
 }
 
 // programToken returns the program token of producer rule 2: the first
@@ -269,7 +273,8 @@ func runsTrackedScript(u UnitInput, s cmdSource) (model.Value, string) {
 // node and an Unparsed record naming command. A script is followed once per
 // unit, linked to its first invoker; later invokers name it by script_path.
 // Past MaxFollowScripts distinct scripts, or when the parse budget has ended,
-// a script is not read and is recorded unparsed.
+// a script is not read and is recorded unparsed. The script whose nodes would
+// pass MaxFollowNodes is cut there and recorded unparsed.
 func (p *commandProducer) follow(inv model.Node, s cmdSource, script string) {
 	if p.followed[script] {
 		return
@@ -289,14 +294,17 @@ func (p *commandProducer) follow(inv model.Node, s cmdSource, script string) {
 		p.unparsed(script)
 		return
 	}
-	text := firstLines(normalizeEOL(strings.TrimPrefix(string(data), "\ufeff")), MaxFollowLines)
-	in := Input{Unit: p.u.ID, Path: script}
-	doc, diags := ShellScripts(p.ctx, in, []Script{NewScript(text, 1, true)})
+	doc, diags := p.followedCommands(s, script, normalizeEOL(strings.TrimPrefix(string(data), "\ufeff")))
 	p.out.Diagnostics = append(p.out.Diagnostics, diags...)
 	if doc == nil {
 		p.unparsed(script)
 		return
 	}
+	if room := MaxFollowNodes - p.followedNodes; len(doc.Commands) > room {
+		doc.Commands = doc.Commands[:room]
+		p.unparsed(script)
+	}
+	p.followedNodes += len(doc.Commands)
 	none := model.Loc{}
 	by := model.NewMap([]model.Member{
 		{Key: "file", Value: model.NewString(inv.File, "", none)},
@@ -310,6 +318,57 @@ func (p *commandProducer) follow(inv model.Node, s cmdSource, script string) {
 		GitTracked: model.NewBool(true, none),
 	}
 	p.emitShell(common, doc, cmdFollowed, s.dir, by)
+}
+
+// followedCommands returns the commands that start on the first
+// MaxFollowLines lines of the script that s runs. A statement that goes on
+// past them is kept whole. A script that no shell reads is not parsed as
+// shell: its lines are fallback commands.
+func (p *commandProducer) followedCommands(s cmdSource, script, text string) (*ShellDoc, []Diagnostic) {
+	in, first := Input{Unit: p.u.ID, Path: script}, firstLines(text, MaxFollowLines)
+	if isPS1(script) {
+		in.Data = []byte(first)
+		return powerShell(p.ctx, in)
+	}
+	sc := NewScript(first, 1, true)
+	sc.raw = !shellReads(s.text, text)
+	doc, diags := ShellScripts(p.ctx, in, []Script{sc})
+	split := doc != nil && (doc.Fallback || endsEscaped(strings.TrimSuffix(first, "\n"), false))
+	if sc.raw || len(first) == len(text) || !split {
+		return doc, diags
+	}
+	// The cut may have split a statement: read the script whole. When it does
+	// not parse either, the cut text is what is known.
+	whole, more := ShellScripts(p.ctx, in, []Script{NewScript(text, 1, true)})
+	if whole == nil {
+		return nil, more
+	}
+	if whole.Fallback {
+		return doc, diags
+	}
+	whole.Commands = slices.DeleteFunc(whole.Commands, func(c ShellCommand) bool { return c.Line > MaxFollowLines })
+	return whole, slices.DeleteFunc(more, func(d Diagnostic) bool { return d.Line > MaxFollowLines })
+}
+
+// shellReads reports whether a shell reads the script text that command
+// runs: the interpreter that the command names, behind the wrappers that
+// unwrapped removes, decides, else the shebang. The kernel leaves a script
+// without a shebang to the shell.
+func shellReads(command, text string) bool {
+	shells := []string{"sh", "bash", "zsh", "dash", "ksh", "source", "."}
+	if parsed, err := classify.Parse(command); err == nil && len(parsed.Segments) > 0 {
+		seg, _, _ := unwrapped(command, parsed.Segments[0])
+		base := programBase(seg.Program)
+		if slices.Contains(shells, base) {
+			return true
+		}
+		if slices.Contains(scriptInterpreters, base) {
+			return false
+		}
+	}
+	first, _, _ := strings.Cut(text, "\n")
+	line, ok := strings.CutPrefix(first, "#!")
+	return !ok || slices.Contains(shells, runProgram(strings.Fields(line)))
 }
 
 // firstLines returns the first n lines of text.

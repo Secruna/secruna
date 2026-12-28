@@ -53,11 +53,14 @@ def case(cid, client, kind, native_tool, tool_input, cwd=CWD, repo_remote=ACME, 
 
 PUSH = {"command": "git push origin feature/x"}
 CASES = [
-    # The tool inputs of two design examples (docs/examples/classification/actions,
-    # member mcp.args); their input_sha256 comes out as those examples publish it.
+    # The tool inputs of three design examples (docs/examples/classification/actions); their
+    # input_sha256 comes out as those examples publish it. The first two publish the input as
+    # mcp.args. The third publishes the command only: the description was found by matching the
+    # published digest.
     case("example-cursor-mcp-linear", "cursor", "mcp_call", "MCP:create_issue", {"title": "x", "team": "ENG"}),
     case("example-claude-code-mcp-github", "claude-code", "mcp_call", "mcp__github__create_pull_request",
          {"owner": "acme", "repo": "app", "title": "Fix login", "head": "feature/x", "base": "main"}),
+    case("example-claude-code-bash-git-push", "claude-code", "shell", "Bash", {**PUSH, "description": "Push branch"}),
     case("shell-interactive", "claude-code", "shell", "Bash", PUSH),
     case("shell-unattended", "claude-code", "shell", "Bash", PUSH, session_mode="unattended"),
     case("shell-local-repository", "codex", "shell", "shell", PUSH, repo_remote="<local>"),

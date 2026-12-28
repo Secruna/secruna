@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -166,7 +167,8 @@ func (w *Walker) WalkSource(ctx context.Context, src *MemSource) (WalkResult, er
 	return w.walk(ctx, src, Unit{})
 }
 
-// planFS records the files a walk opens and shows each as empty.
+// planFS records the files a walk opens and shows each as binary, not as
+// empty: a workflow without content would reference no local action.
 type planFS struct {
 	*MemSource
 
@@ -179,15 +181,49 @@ func (p *planFS) Open(name string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("discover: in-memory file: %w", fs.ErrNotExist)
 	}
 	p.opened = append(p.opened, name)
-	return memFile{Reader: bytes.NewReader(nil), info: p.info(f)}, nil
+	return memFile{Reader: bytes.NewReader([]byte{0}), info: p.info(f)}, nil
 }
 
-// Wanted returns, in walk order, the paths whose content a walk of src reads
-// (candidates within the size limit, not name-only): what organisation mode fetches.
+// Looks reports whether a walk of src looks for configuration at p, a symbolic
+// link or a submodule that src cannot hold: p is a candidate or may be a
+// directory that a pattern names candidates below, and it is not excluded and
+// not below a directory the walk skips. A pattern that starts with a wildcard
+// has candidates below any directory; that alone makes no directory a place.
+func (w *Walker) Looks(src *MemSource, p string) bool {
+	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+		if w.skipDir(src, dir, path.Base(dir)) {
+			return false
+		}
+	}
+	return !w.excluded(p) && (w.matchIndex(p) >= 0 || slices.ContainsFunc(w.globs, func(g glob) bool { return g.leadsInto(p) }))
+}
+
+// leadsInto reports whether the leading segments of the pattern, at least one
+// of them without a wildcard, match the directory p and the pattern goes on below it.
+func (g glob) leadsInto(p string) bool {
+	segs := strings.Split(p, "/")
+	for _, pat := range g.alts {
+		named := false
+		for i, ok := range prefixMatches(pat, segs)[:len(pat)] {
+			named = named || (i > 0 && !strings.ContainsAny(pat[i-1], `*?[\`))
+			if ok && named {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Wanted returns, in walk order, the paths whose content a walk of src may
+// read (candidates within the size limit, not name-only): what organisation
+// mode fetches. It holds the local actions whenever there is a workflow,
+// because what a workflow references is known only from its content.
 func (w *Walker) Wanted(ctx context.Context, src *MemSource) ([]string, error) {
 	p := &planFS{MemSource: src}
 	if _, err := w.walk(ctx, p, Unit{}); err != nil {
 		return nil, err
 	}
+	// The walk opens the local actions last.
+	sort.SliceStable(p.opened, func(i, j int) bool { return walkBefore(p.opened[i], p.opened[j]) })
 	return p.opened, nil
 }

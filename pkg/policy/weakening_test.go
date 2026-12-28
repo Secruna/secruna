@@ -364,6 +364,54 @@ func TestWeakeningRelaxationAdded(t *testing.T) {
 	}
 }
 
+// TestWeakeningNamesLoosenedOptions: an entry of a rule that stays an ask names every option that became less
+// strict with its old and new value, so that the two sides never read the same; tightened options are left out.
+func TestWeakeningNamesLoosenedOptions(t *testing.T) {
+	ask := func(options string) WeakeningSide {
+		return side(t, ModeEnforce, "rules:\n  - id: push\n    when: { program: git }\n    then: { ask: { approvers: admins"+options+" } }\n    reason: r\n")
+	}
+
+	cases := []struct{ name, old, new, want string }{
+		{
+			"allow_self_approval", "", ", allow_self_approval: true",
+			`Rule (allow_self_approval) org/push changed from "ask admins, allow_self_approval false" to "ask admins, allow_self_approval true".`,
+		},
+		{
+			"two_person", ", two_person: true", "",
+			`Rule (two_person) org/push changed from "ask admins, two_person true" to "ask admins, two_person false".`,
+		},
+		{
+			"on_unreachable from the built-in value", "", ", on_unreachable: ask_self",
+			`Rule (on_unreachable) org/push changed from "ask admins, on_unreachable deny" to "ask admins, on_unreachable ask_self".`,
+		},
+		{
+			"context to the built-in value", ", context: full", "",
+			`Rule (context) org/push changed from "ask admins, context full" to "ask admins, context redacted".`,
+		},
+		{
+			"timeout from the built-in value", "", ", timeout: 2h",
+			`Rule (timeout) org/push changed from "ask admins, timeout 30m" to "ask admins, timeout 2h".`,
+		},
+		{
+			"grant_validity", ", grant_validity: 90s", ", grant_validity: 120s",
+			`Rule (grant_validity) org/push changed from "ask admins, grant_validity 90s" to "ask admins, grant_validity 2m".`,
+		},
+		{
+			"several options, one tightened", ", two_person: true, timeout: 10m, grant_validity: 300s", ", timeout: 20m, grant_validity: 60s",
+			`Rule (two_person, timeout) org/push changed from "ask admins, two_person true, timeout 10m" to "ask admins, two_person false, timeout 20m".`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := WeakeningSummary(ask(tc.old), ask(tc.new))
+			if len(got) != 1 || got[0].Kind != WeakRuleLoosened || got[0].Summary != tc.want {
+				t.Fatalf("summary = %+v; want one rule_loosened entry\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWeakeningEmpty(t *testing.T) {
 	rich := askRule + `  - id: rm
     when: { program: rm }

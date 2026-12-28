@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -55,13 +54,24 @@ func TestGuardDoctorWithoutInstallExitsOne(t *testing.T) {
 	}
 }
 
-// TestGuardDoctorHelpNamesControl: the help names the request to Control that doctor makes.
-func TestGuardDoctorHelpNamesControl(t *testing.T) {
+// TestGuardDoctorHelpNamesControlCheck: --help says that doctor contacts Control, on which devices, and what it
+// checks there.
+func TestGuardDoctorHelpNamesControlCheck(t *testing.T) {
+	var stdout, stderr bytes.Buffer
 	code := ExitOK
-	long := newGuardDoctor(t.Context(), io.Discard, io.Discard, Build{}, &code).Long
-	for _, want := range []string{"On an enrolled device", "connection to Control"} {
-		if !strings.Contains(long, want) {
-			t.Errorf("guard doctor help does not say %q:\n%s", want, long)
+	cmd := newGuardDoctor(t.Context(), &stdout, &stderr, Build{Version: "0.0.0-test"}, &code)
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(stdout.String()), " ")
+	for _, want := range []string{
+		"On an enrolled device it also contacts Control", "answers within 3 seconds", "signed membership request",
+		"clock is within 30 seconds",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("--help does not say %q:\n%s", want, stdout.String())
 		}
 	}
 }

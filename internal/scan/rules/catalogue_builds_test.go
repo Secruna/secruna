@@ -176,3 +176,68 @@ func TestCatalogueLaterBuilds(t *testing.T) {
 		}
 	})
 }
+
+// TestCatalogueRemovedRule is the negative control for a rule that was merged
+// and is gone, or is no longer active: it fails, and is not reported as a rule
+// that is not written yet. Only a row whose rule never was merged is pending.
+func TestCatalogueRemovedRule(t *testing.T) {
+	t.Parallel()
+
+	rows, active, files := readTSV(t), embeddedRows(t), fileRows(t)
+	without := func(set []catalogueRow, id string) []catalogueRow {
+		return slices.DeleteFunc(slices.Clone(set), func(r catalogueRow) bool { return r.ID == id })
+	}
+	report := func(rows, active, files []catalogueRow, id string) rowReport {
+		reports := compare(buildRelease, rows, active, active, files, allowedPending())
+
+		i := slices.IndexFunc(reports, func(r rowReport) bool { return r.ID == id })
+		if i < 0 {
+			return rowReport{ID: id, Status: "no report"}
+		}
+
+		return reports[i]
+	}
+
+	const (
+		should = "SCN-108" // a SHOULD rule of this build
+		gone   = "the rule was merged and its file is gone"
+	)
+
+	fresh := catalogueRow{
+		ID: "SCN-199", Title: "New rule", Target: "claude-code", Priority: "SHOULD",
+		Severity: "low", ASI: []string{"ASI02"}, Release: "S1",
+	}
+	written := fresh
+	written.Priority, written.Release, written.TP, written.TN = "should", "scan-0.1", 3, 3
+
+	moved := slices.Clone(files)
+	moved[slices.IndexFunc(moved, func(r catalogueRow) bool { return r.ID == should })].Release = "scan-0.2"
+
+	withRow, less := append(slices.Clone(rows), fresh), without(active, should)
+
+	for _, c := range []struct {
+		name string
+		got  rowReport
+		want string
+	}{
+		{"SHOULD rule deleted", report(rows, less, without(files, should), should), gone},
+		{"later-release rule deleted", report(rows, active, without(files, "SCN-512"), "SCN-512"), gone},
+		{"Guard rule deleted", report(rows, active, without(files, "SCN-711"), "SCN-711"), gone},
+		{"row and rule deleted", report(without(rows, should), less, without(files, should), should), "no catalogue row"},
+		{"moved to a later release", report(rows, less, moved, should), `release "scan-0.2", catalogue "scan-0.1"`},
+		{"file present, not active", report(rows, less, files, should), "not active in a scan-0.1 build"},
+		{
+			"merged, not on the merged list",
+			report(withRow, append(slices.Clone(active), written), append(slices.Clone(files), written), fresh.ID),
+			"not on the merged list",
+		},
+	} {
+		if len(c.got.Problems) == 0 || !strings.Contains(c.got.line(), c.want) {
+			t.Errorf("%s: got %q, want a failure containing %q", c.name, c.got.line(), c.want)
+		}
+	}
+
+	if r := report(withRow, active, files, fresh.ID); len(r.Problems) > 0 || !r.Pending || r.Status != "pending (SHOULD)" {
+		t.Errorf("a rule not merged yet: got %q, want pending (SHOULD) without failure", r.line())
+	}
+}

@@ -5,6 +5,7 @@ package mcpid
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -140,13 +141,24 @@ func TestPropertyIdempotent(t *testing.T) {
 	}
 }
 
+// nestedEscapeRe matches an escape inside another one, such as "%%36b" or "%6%62": both decode
+// to "%6b".
+var nestedEscapeRe = regexp.MustCompile(`%[0-9A-Fa-f]?%[0-9A-Fa-f]{2}`)
+
 // urlProblem returns "" when canonical(raw) carries no credential that step 8 removes: no
 // fragment and no userinfo in a parsed URL, and no unredacted password or credential query
 // value in either form.
 func urlProblem(canonical func(string) (string, bool), raw string) string {
 	u, parsed := canonical(raw)
-	if m := userinfoRe.FindStringSubmatch(u); m != nil && m[2] != redacted && !refFullRe.MatchString(m[2]) {
+	// In a parsed URL the authority is checked below; userinfoRe also matches an "@" in the query.
+	if m := userinfoRe.FindStringSubmatch(u); !parsed && m != nil && m[2] != redacted && !refFullRe.MatchString(m[2]) {
 		return "userinfo password kept"
+	}
+	// Step 8 decodes once. Decoding its result again catches an escape that it left, except where
+	// the first decoding built a new escape.
+	decode := pctNormalise
+	if parsed && nestedEscapeRe.MatchString(raw) {
+		decode = func(s string) string { return s }
 	}
 	head, query, _ := strings.Cut(u, "?")
 	if parsed {
@@ -160,7 +172,7 @@ func urlProblem(canonical func(string) (string, bool), raw string) string {
 	}
 	for _, p := range strings.Split(query, "&") {
 		k, v, _ := strings.Cut(p, "=")
-		if v == "" || !queryPairIsCredential(pctNormalise(k), pctNormalise(v)) {
+		if v == "" || !queryPairIsCredential(decode(k), decode(v)) {
 			continue
 		}
 		if parsed || (v != redacted && !refFullRe.MatchString(v)) {
@@ -168,6 +180,18 @@ func urlProblem(canonical func(string) (string, bool), raw string) string {
 		}
 	}
 	return ""
+}
+
+// uncredentialedURLs returns URLs that seem to carry a credential and carry none: an "@" in the query is not
+// userinfo, and "to%%36ben" decodes once, to "to%6ben", which is not "token".
+func uncredentialedURLs() []string {
+	return []string{
+		"A://?:0@",
+		"http://[::1]:80/?@",
+		"https://mcp.example.com:8443?a@b",
+		"https://mcp.example.com/mcp?to%%36ben=x",
+		"https://mcp.example.com/mcp?to%6%62en=x",
+	}
 }
 
 // TestURLProblem: the check of the fuzz target passes the real canonicalisation and catches
@@ -193,5 +217,16 @@ func TestURLProblem(t *testing.T) {
 	}
 	if urlProblem(asWritten(true), "https://mcp.example.com/mcp#frag") == "" {
 		t.Error("a kept fragment was not detected")
+	}
+	for _, raw := range uncredentialedURLs() {
+		if msg := urlProblem(canonicalURL, raw); msg != "" {
+			t.Errorf("%s: %s", raw, msg)
+		}
+	}
+	// The relaxed cases still report userinfo in the authority and a credential decoded once.
+	for _, u := range []string{"https://user:pw@mcp.example.com/mcp?a@b", "https://mcp.example.com/mcp?token=x&a=%%36b"} {
+		if urlProblem(asWritten(true), u) == "" {
+			t.Errorf("%s: a kept credential was not detected", u)
+		}
 	}
 }

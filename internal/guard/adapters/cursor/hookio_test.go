@@ -177,6 +177,7 @@ func TestHookIOGolden(t *testing.T) {
 				}
 				turn := Run(Call{
 					Event: g.Event, CanDefer: Deferrable(rows, true, row.Surface, p.CursorVersion, a.Kind),
+					Followed: Followed(permissionEvents(), p, a),
 					Evaluate: func() Verdict { return Verdict{Decision: g.Preconditions.Decision, Route: g.Preconditions.Route} },
 					Resolve:  func(Verdict) Resolved { t.Error("a deferral resolved the Ask"); return Resolved{} },
 				})

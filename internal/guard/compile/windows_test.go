@@ -5,6 +5,7 @@ package compile_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -67,6 +68,24 @@ func TestWindowsCodexCommandWindows(t *testing.T) {
 	}
 	if v, ok := hookValue(t, p.Files[0].JSON, "PreToolUse")[0]["hooks"].([]any)[0].(map[string]any)["commandWindows"]; ok {
 		t.Errorf("commandWindows %v written for %s", v, o.OS)
+	}
+}
+
+// TestWindowsCodexUnquotablePaths: double quotes do not stop cmd.exe from expanding %VAR%,
+// so a Windows path with a percent sign or a quote refuses the plan.
+func TestWindowsCodexUnquotablePaths(t *testing.T) {
+	for _, dir := range []string{`C:\Users\%USERNAME%`, `C:\Users\100%`, `C:\Users\a"b`, `C:\Users\a'b`} {
+		for name, change := range map[string]func(*compile.CodexOptions){
+			"binary": func(o *compile.CodexOptions) { o.BinaryPath = dir + `\secruna.exe` },
+			"home":   func(o *compile.CodexOptions) { o.StateHome = dir + `\.secruna` },
+		} {
+			c, o := codexFixture(t)
+			o.OS, o.Scope, o.UserHome, o.StateHome, o.BinaryPath = "windows", "user", `C:\Users\Alice`, winHome, winBinary
+			change(&o)
+			if p, err := compile.Codex(c, o); !errors.Is(err, compile.ErrInput) || len(p.Files) != 0 {
+				t.Errorf("%s under %s: files %v, error %v", name, dir, p.Files, err)
+			}
+		}
 	}
 }
 

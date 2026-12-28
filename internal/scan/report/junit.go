@@ -40,7 +40,9 @@ type junitSkip struct {
 
 // RenderJUnit implements ADR 0028's per-unit, per-rule test results. Selected
 // contains the rules actually selected for each unit (including rules with
-// no findings). Missing selection evidence is skipped, never passed.
+// no findings). Missing selection evidence is skipped, never passed. A
+// selection or a not-assessed record of a unit that res does not list is
+// ErrInvalid: without its suite the gap would not show.
 // A failure follows the severity of the finding alone: a finding that
 // counts_for_fail_on leaves out of the exit code (low confidence, or known
 // with --fail-on-new) is still a failure here. The caller must send the returned bytes through SafeWriter before writing.
@@ -51,6 +53,19 @@ func RenderJUnit(res schema.Result, selected map[string][]RuleInfo) ([]byte, err
 	units, findings, err := ciInputs(res)
 	if err != nil {
 		return nil, err
+	}
+	known := func(id string) bool {
+		return slices.ContainsFunc(units, func(u unitJSON) bool { return u.ID == id })
+	}
+	for id := range selected {
+		if !known(id) {
+			return nil, fmt.Errorf("%w: JUnit rule selection of an unknown unit", ErrInvalid)
+		}
+	}
+	for _, na := range res.NotAssessed {
+		if na.Unit != "" && !known(na.Unit) {
+			return nil, fmt.Errorf("%w: JUnit not-assessed record of an unknown unit", ErrInvalid)
+		}
 	}
 	var run struct {
 		Complete bool   `json:"complete"`

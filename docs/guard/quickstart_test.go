@@ -190,9 +190,15 @@ func (f *fixture) setEnforce(t *testing.T) {
 // PreToolUse payload for "git status": the agent's first tool call after the installation.
 func (f *fixture) toolCall(t *testing.T, bin string) (int, string) {
 	t.Helper()
+	return f.hook(t, bin, "git status", "toolu_docs_01")
+}
+
+// hook runs the hook with one Claude Code PreToolUse payload for a Bash command.
+func (f *fixture) hook(t *testing.T, bin, command, id string) (int, string) {
+	t.Helper()
 	payload := `{"session_id":"docs-quickstart","transcript_path":null,"cwd":` + strconv.Quote(f.repo) +
 		`,"permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash",` +
-		`"tool_input":{"command":"git status","description":"quick start"},"tool_use_id":"toolu_docs_01"}`
+		`"tool_input":{"command":` + strconv.Quote(command) + `,"description":"quick start"},"tool_use_id":` + strconv.Quote(id) + `}`
 	cmd := exec.CommandContext(t.Context(), bin, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse",
 		"--home", filepath.Join(f.user, ".secruna"))
 	cmd.Dir, cmd.Env, cmd.Stdin = f.repo, f.env(cmd.Environ()), strings.NewReader(payload)

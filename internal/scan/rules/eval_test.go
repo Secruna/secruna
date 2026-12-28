@@ -516,14 +516,17 @@ func TestUnsupportedIsNotAssessed(t *testing.T) {
 		`{"subject":{"kind":"k"},"let":{"a":{"path":"/s","equals":"x"}},"where":{"path":"/s","equals":"zzz"}}`,
 	}
 	for _, cond := range []string{
-		`{"path":"/s","in_list":"no_such_list"}`, `{"path":"/s","equals":"HELLO","transform":"lower"}`,
+		// in_list on a name one letter off an embedded list: the lookup is exact.
+		`{"path":"/s","in_list":"package_runner"}`, `{"path":"/s","equals":"HELLO","transform":"lower"}`,
 		`{"path":"/s","equals":"zzz","every":true}`, `{"unit_has":{"subject":{"kind":"k"}}}`,
 		`{"unit_lacks":{"subject":{"kind":"k"}}}`, `{"config":"a.b","equals":"x"}`, `{"scan":"/os","equals":"x"}`,
 		`{"let":"a","equals":true}`, `{"evidence":"/x","equals":"x"}`, `{}`, `{"path":"/s"}`,
 		`{"path":"/s","equals":"zzz","in":["zzz"]}`, `{"path":"/s","exists":"yes"}`, `{"path":"/s","in":"hello"}`,
 		`{"path":"/s","equals":["hello"]}`, `{"path":"/s","type":"text"}`, `{"path":"/s","secret":false}`,
 		`{"path":"/s","reference":"no"}`, `{"path":"no-slash","equals":"x"}`, `{"value":"/~2","equals":"x"}`,
-		`{"all_of":[{"path":"/s","equals":"hello"},{"path":"/s","in_list":"no_such_list"}]}`,
+		// in_list whose operand is not a list name.
+		`{"all_of":[{"path":"/s","equals":"hello"},{"path":"/s","in_list":["package_runners"]}]}`,
+		`{"path":"/s","in_list":""}`,
 		`{"none_of":[{"path":"/s","in_list":"no_such_list"}]}`,
 		// each_key outside an each context has no key to test.
 		`{"each_key":true,"equals":"x"}`, `{"each_key":true,"not_equals":"x"}`,

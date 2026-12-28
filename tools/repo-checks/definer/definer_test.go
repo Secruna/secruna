@@ -121,12 +121,20 @@ func TestViolations(t *testing.T) {
 		"alter to definer": {pinned + "ALTER FUNCTION auth.g() SECURITY DEFINER;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
 		"alter path":       {pinned + "ALTER FUNCTION auth.f() RESET search_path;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
 		"alter reset all":  {pinned + "ALTER FUNCTION auth.f() RESET ALL;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
-		"dynamic sql":      {pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY DEFINER AS ''SELECT 1'''; END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
-		"procedure":        {"CREATE PROCEDURE auth.p() LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$ SELECT 1 $$;\n", nothing, "auth.p: SECURITY DEFINER function is not in the allow-list"},
-		"quoted name":      {strings.Replace(pinned, "auth.f", `"auth"."F"`, 1), listed, "auth.F: SECURITY DEFINER function is not in the allow-list"},
-		"unqualified name": {strings.Replace(pinned, "auth.f", "f", 1), "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation (TestBound).\n", "f: SECURITY DEFINER function is not in the allow-list"},
-		"stale entry":      {"CREATE TABLE public.t (id int);\n", listed, "allow-list entry auth.f names no SECURITY DEFINER function"},
-		"string literal":   {pinned + "CREATE FUNCTION app.g() RETURNS void LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE FUNCTION app.h() RETURNS int SECURITY DEFINER AS $x$ SELECT 1 $x$''; END';\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
+		// Another setting before or beside it does not hide a reset of the path, nor does a function named reset; a name
+		// the lint cannot read as a plain setting is refused.
+		"alter reset two":      {pinned + "ALTER FUNCTION auth.f() RESET timezone RESET search_path;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"alter reset quoted":   {pinned + "ALTER FUNCTION auth.f() RESET \"search_path\";\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"alter reset unicode":  {pinned + "ALTER FUNCTION auth.f() RESET U&\"search\\005fpath\";\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"alter reset case":     {pinned + "ALTER FUNCTION auth.f() reset /* x */ Search_Path;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"function named reset": {pinned + "ALTER FUNCTION auth.reset RESET search_path;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"reset then definer":   {pinned + "ALTER FUNCTION auth.f() RESET timezone SECURITY DEFINER;\n", listed, "ALTER changes SECURITY DEFINER or search_path"},
+		"dynamic sql":          {pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION auth.h() RETURNS int LANGUAGE sql SECURITY DEFINER AS ''SELECT 1'''; END $$;\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
+		"procedure":            {"CREATE PROCEDURE auth.p() LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$ SELECT 1 $$;\n", nothing, "auth.p: SECURITY DEFINER function is not in the allow-list"},
+		"quoted name":          {strings.Replace(pinned, "auth.f", `"auth"."F"`, 1), listed, "auth.F: SECURITY DEFINER function is not in the allow-list"},
+		"unqualified name":     {strings.Replace(pinned, "auth.f", "f", 1), "functions:\n  - name: auth.f\n    note: Maps one credential hash to its organisation (TestBound).\n", "f: SECURITY DEFINER function is not in the allow-list"},
+		"stale entry":          {"CREATE TABLE public.t (id int);\n", listed, "allow-list entry auth.f names no SECURITY DEFINER function"},
+		"string literal":       {pinned + "CREATE FUNCTION app.g() RETURNS void LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE FUNCTION app.h() RETURNS int SECURITY DEFINER AS $x$ SELECT 1 $x$''; END';\n", listed, "SECURITY DEFINER outside a CREATE FUNCTION header"},
 		// A quoted list is one schema named "public, pg_temp": pg_temp is then not listed and is searched first.
 		"single-quoted list": {strings.Replace(pinned, "public, pg_temp", "'public, pg_temp'", 1), listed, "does not pin search_path"},
 		"double-quoted list": {strings.Replace(pinned, "public, pg_temp", `"public, pg_temp"`, 1), listed, "does not pin search_path"},
@@ -163,14 +171,15 @@ func TestViolations(t *testing.T) {
 	}
 }
 
-// Forms the stricter rules must still accept: several schemas before pg_temp, another parameter after the path,
-// row-level security and SECURITY INVOKER in dynamic SQL.
+// Forms the stricter rules must still accept: several schemas before pg_temp, another parameter after the path, a
+// reset of another parameter, row-level security and SECURITY INVOKER in dynamic SQL.
 func TestAccepted(t *testing.T) {
 	t.Parallel()
 
 	for name, sql := range map[string]string{
 		"catalog first":   strings.Replace(pinned, "public, pg_temp AS", "pg_catalog, public, pg_temp SET timezone = 'UTC' AS", 1),
 		"no spaces":       strings.Replace(pinned, "search_path = public, pg_temp", "search_path=public,pg_temp", 1),
+		"reset another":   pinned + "ALTER FUNCTION auth.f() RESET timezone RESET app.note;\n",
 		"row security":    pinned + "DO $$ BEGIN EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', 'public.t'); END $$;\n",
 		"invoker dynamic": pinned + "DO $$ BEGIN EXECUTE 'CREATE FUNCTION app.h() RETURNS int LANGUAGE sql SECURITY INVOKER AS ''SELECT 1'''; END $$;\n",
 	} {

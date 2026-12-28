@@ -229,26 +229,36 @@ func FuzzRedact(f *testing.F) {
 		set := Default()
 		full := set.Redact(text, form)
 		out := set.RedactLimit(text, form, int(limit))
+		fail := func(err error) { t.Helper(); t.Fatal(fuzzRedactFailure(err, text, form, int(limit))) }
 		switch {
 		case len(out) > int(limit):
-			t.Fatalf("output of %d bytes exceeds the limit %d", len(out), limit)
+			fail(fmt.Errorf("output of %d bytes exceeds the limit", len(out)))
 		case !strings.HasPrefix(full, out):
-			t.Fatal("the truncated output is not a prefix of the redacted output")
+			fail(errors.New("the truncated output is not a prefix of the redacted output"))
 		case utf8.ValidString(text) && !utf8.ValidString(out):
-			t.Fatal("truncation cut a UTF-8 sequence")
+			fail(errors.New("truncation cut a UTF-8 sequence"))
 		}
 		if open := strings.LastIndex(out, "[REDACTED:"); open >= 0 && !strings.Contains(out[open:], "]") &&
 			strings.Count(full, "[REDACTED:") > strings.Count(text, "[REDACTED:") {
-			t.Fatal("truncation cut inside a replacement token")
+			fail(errors.New("truncation cut inside a replacement token"))
 		}
 		spans := redactSpans(text)
 		if err := checkRedaction(text, spans, full, form); err != nil {
-			t.Fatalf("Redact: %v", err)
+			fail(err)
 		}
 		if again := set.Redact(full, form); again != full && !tokenBeforeAt.MatchString(full) {
 			t.Fatalf("Redact is not idempotent:\n  text:   %q\n  first:  %q\n  second: %q", text, full, again)
 		}
 	})
+}
+
+// fuzzRedactFailure returns the failure message of FuzzRedact: the error, the
+// form and the limit, then the text and both outputs in %q form and the spans
+// (pattern id and byte offsets) that Redact replaces.
+func fuzzRedactFailure(err error, text string, form Form, limit int) string {
+	set := Default()
+	return fmt.Sprintf("Redact: %v\n  form %d, limit %d\n  text: %q\n  Redact spans of text: %s\n  Redact(text): %q\n  RedactLimit(text): %q",
+		err, form, limit, text, formatSpans(redactSpans(text)), set.Redact(text, form), set.RedactLimit(text, form, limit))
 }
 
 // checkKeyedRedaction returns an error unless redact, applied to the keyed
@@ -477,5 +487,28 @@ func TestFuzzFailureMessage(t *testing.T) {
 	}
 	if got := formatSpans(nil); got != "none" {
 		t.Errorf("formatSpans(nil) = %q, want %q", got, "none")
+	}
+}
+
+// TestFuzzRedactFailureMessage checks that a FuzzRedact failure message names
+// the text in %q form, the form, the limit and the pattern id and byte offsets
+// of every span that Redact replaces.
+func TestFuzzRedactFailureMessage(t *testing.T) {
+	t.Parallel()
+
+	text := "\t" + j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx") + " after"
+	spans := redactSpans(text)
+	if len(spans) == 0 {
+		t.Fatal("Redact replaces no span in the control input")
+	}
+	msg := fuzzRedactFailure(errors.New("injected"), text, FormDisplay, 20)
+	want := []string{"Redact: injected", fmt.Sprintf("%q", text), fmt.Sprintf("form %d", FormDisplay), "limit 20"}
+	for _, m := range spans {
+		want = append(want, fmt.Sprintf("%s[%d,%d)", m.Pattern, m.Start, m.End))
+	}
+	for _, w := range want {
+		if !strings.Contains(msg, w) {
+			t.Errorf("the failure message lacks %q:\n%s", w, msg)
+		}
 	}
 }

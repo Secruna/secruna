@@ -143,6 +143,55 @@ func TestWatchdogEndsTheProcessWhileTheMainAnswerIsBlockedInAWrite(t *testing.T)
 	}
 }
 
+// TestWatchdogKeepsAWrittenAnswer: the deadline fires while the maintenance after a whole answer still runs. The
+// watchdog ends the process with the code of that answer: another code would turn a decision that the client has
+// and the log records into a block without a message.
+func TestWatchdogKeepsAWrittenAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		answer answer
+		want   int
+	}{
+		"no objection":              {answer: answer{}, want: 0},
+		"answer on standard output": {answer: answer{stdout: "{}\n"}, want: 0},
+		"another code":              {answer: answer{stderr: "note\n", code: 1}, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec, out := newRecorder()
+			out.maintenanceDeadline = make(chan time.Time) // never: only the watchdog can end the process
+			deadline, entered, release, done := make(chan time.Time), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			a := tc.answer
+			a.after = func() { close(entered); <-release }
+
+			go func() {
+				defer close(done)
+
+				run(validArgs(), out, deadline, func(Invocation) answer { return a })
+			}()
+
+			<-entered
+			deadline <- time.Time{}
+
+			if code := <-rec.exits; code != tc.want {
+				t.Errorf("exit code = %d, want %d of the written answer", code, tc.want)
+			}
+
+			close(release)
+			<-done
+
+			if codes := rec.codes(); len(codes) != 0 {
+				t.Errorf("a second exit happened after the watchdog's: %v", codes)
+			}
+			if rec.stdout.String() != tc.answer.stdout || rec.stderr.String() != tc.answer.stderr {
+				t.Errorf("output = (%q, %q), want the answer only", rec.stdout.String(), rec.stderr.String())
+			}
+		})
+	}
+}
+
 // TestMainGoroutineAnswersFirstAndTheWatchdogStaysSilent is the other order:
 // the answer is out, then the deadline fires.
 func TestMainGoroutineAnswersFirstAndTheWatchdogStaysSilent(t *testing.T) {

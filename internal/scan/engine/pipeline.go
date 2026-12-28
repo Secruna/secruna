@@ -155,10 +155,19 @@ type Options struct {
 	// it lowers, never raises, the repository walk's file limit; 0 keeps the
 	// default. The user unit ignores it.
 	MaxFileBytes int64
+	// AllowLists are the allow-lists of the unit's scan configuration in the
+	// form of its schema (scan-engine §7.1), read by in_config; the zero value
+	// leaves every list unknown, so that a rule whose match needs one is not
+	// assessed.
+	AllowLists model.Value
+	// UserAllowLists are AllowLists for the user unit: a repository must not
+	// lower the findings of the user's own configuration.
+	UserAllowLists model.Value
 	// Scope is --scope: repo, user or all; "" is repo (FR-1.2).
 	Scope string
 	// MaxDepth is --max-depth, the depth of the work-tree search under a
-	// PATH (scan-engine §2.6). Recorded only: the engine does not search with it.
+	// PATH (scan-engine §2.6). The caller does that search and passes each work
+	// tree it found in Paths; Scan itself does not search and ignores the value.
 	MaxDepth int
 	// Staged reads indexed repository content and excludes user scope (§2.8).
 	Staged bool
@@ -263,10 +272,11 @@ const detailBuild = "finding construction failed"
 
 // Scan runs discover, parse, model, rules and finding construction over the
 // PATH arguments (scan-engine §1.1, stages 1 to 5). It reads only: no
-// scanned file is written, executed or followed out of its unit root
-// (FR-1.20). An error wraps ErrUsage for a bad PATH; any other error is an
-// internal error, after which the caller writes no result; FailedStep names
-// its step.
+// scanned file is written or executed, and no link of a repository is
+// followed out of its unit root (FR-1.20). A link of a user-scope file is
+// followed wherever it leads and recorded as symlink_followed (§2.5). An
+// error wraps ErrUsage for a bad PATH; any other error is an internal error,
+// after which the caller writes no result; FailedStep names its step.
 func Scan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Staged {
 		if opts.GitIndexFile != "" && len(opts.Paths) > 1 {
@@ -367,8 +377,34 @@ type walked struct {
 	discover.File
 
 	row discover.Row
+	// link is the symlink fact of the file node: linkNone, linkInside,
+	// linkOutside or linkUnknown.
+	link string
 	// gha is the repository's Actions configuration; zero leaves the default permission Unknown.
 	gha parse.GHAConfig
+}
+
+// The symlink facts of a file node (scan-engine §3.4). The model knows no
+// value linkUnknown, which therefore leaves the field Unknown.
+const (
+	linkNone    = "none"
+	linkInside  = "inside"
+	linkOutside = "outside"
+	linkUnknown = "unknown"
+)
+
+// repoLink is the symlink fact of a repository candidate. A link that was
+// refused because it leaves the unit root or does not resolve is Unknown,
+// never inside; the diagnostic symlink_outside_root records it.
+func repoLink(f discover.File) string {
+	switch {
+	case !f.Symlink:
+		return linkNone
+	case f.LinkTarget == discover.LinkInside:
+		return linkInside
+	}
+
+	return linkUnknown
 }
 
 // withDiscoveryRows binds each candidate to its model producers before modelling.
@@ -379,7 +415,7 @@ func withDiscoveryRows(files []discover.File, rowOf map[string]discover.Row) ([]
 		if !ok || len(row.Nodes) == 0 {
 			return nil, errors.New("engine: discovery candidate has no model producer")
 		}
-		out = append(out, walked{File: f, row: row})
+		out = append(out, walked{File: f, row: row, link: repoLink(f)})
 	}
 	return out, nil
 }
@@ -492,7 +528,7 @@ func scanUnit(ctx context.Context, u discover.Unit, opts Options, user *model.In
 		scope = "all"
 	}
 
-	return inStep(stepRules, runRules(ctx, opts.Rules, ru, scope, res, kinds, parsers))
+	return inStep(stepRules, runRulesWith(ctx, opts.Rules, ru, opts.AllowLists, scope, res, kinds, parsers))
 }
 
 // scanUser discovers, models and evaluates the user unit: the user,
@@ -513,7 +549,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	rows := discover.Table()
 
 	// Links and trust paths are probed on the process file system, so an
-	// injected one records no link and leaves every trust path unknown.
+	// injected one leaves every link fact and every trust path unknown.
 	links := newLinkFS(r)
 	var fsys discover.UserFS = links
 	if opts.User != nil {
@@ -546,8 +582,16 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		return rules.Unit{}, inStep(stepRows, err)
 	}
 
-	for _, f := range wr.Files {
-		if links.followed[f.Path] {
+	for i, f := range files {
+		// A path that no access resolved, and every path of an injected file
+		// system, has no fact.
+		fact, noted := links.facts[f.Path]
+		if !noted {
+			fact = linkUnknown
+		}
+
+		files[i].link = fact
+		if fact == linkInside || fact == linkOutside {
 			d := parse.NewDiagnostic(parse.CodeSymlinkFollowed, parse.Location{Unit: unit, Path: f.Path}, "")
 			res.Diagnostics = append(res.Diagnostics, schemaDiagnostic(d))
 		}
@@ -578,7 +622,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 	ru.Facts.Inputs = append(ru.Facts.Inputs, "local_filesystem")
 	applyVersions(ru.Nodes, opts.detected)
 
-	return ru, inStep(stepRules, runRules(ctx, opts.Rules, ru, opts.Scope, res, kinds, parsers))
+	return ru, inStep(stepRules, runRulesWith(ctx, opts.Rules, ru, opts.UserAllowLists, opts.Scope, res, kinds, parsers))
 }
 
 // addWalk records a unit's walk: its unit entry, diagnostics and, for a
@@ -608,14 +652,16 @@ func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes
 
 // linkFS is the process file system of the user unit (discover.UserFS). It
 // follows links and notes, while a file is looked up and opened, whether its
-// path went through one, so the record describes the access itself.
+// path went through one and where that led, so the record describes the
+// access itself.
 type linkFS struct {
 	r *paths.Resolver
 	// dirs are the directories a user file is located from: the home
 	// directory and each relocated root.
 	dirs []linkDir
-	// followed holds the logical paths reached through a link.
-	followed map[string]bool
+	// facts holds the symlink fact of each logical path that was reached:
+	// linkNone, linkInside or linkOutside.
+	facts map[string]string
 }
 
 // linkDir is a directory that holds user files and the base below which a
@@ -624,7 +670,7 @@ type linkFS struct {
 type linkDir struct{ dir, base string }
 
 func newLinkFS(r *paths.Resolver) *linkFS {
-	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, followed: map[string]bool{}}
+	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, facts: map[string]string{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
@@ -667,20 +713,33 @@ func (l *linkFS) Open(name string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// note records name when a link lies below the outermost base it is located
-// from. A file outside all of them (a system file) is judged by its
-// own name only, because a system directory may be a link by design.
+// note records the symlink fact of name: whether a link lies below the
+// outermost base it is located from, and whether the target stays below a
+// directory it is located from or below the home directory. A file outside
+// all of them (a system file) is judged by its own name and directory only,
+// because a system directory may be a link by design. Of several accesses the
+// one that led furthest counts; a path that does not resolve adds nothing.
 func (l *linkFS) note(name string) {
 	base, rest := filepath.Dir(name), filepath.Base(name)
+
+	var within []linkDir
 
 	for _, d := range l.dirs {
 		if in, err := filepath.Rel(d.dir, name); err != nil || !filepath.IsLocal(in) {
 			continue
 		}
 
+		within = append(within, d)
+
 		if rel, err := filepath.Rel(d.base, name); err == nil && len(rel) > len(rest) {
 			base, rest = d.base, rel
 		}
+	}
+
+	if within == nil {
+		within = []linkDir{{base, base}}
+	} else {
+		within = append(within, linkDir{l.r.Home(), l.r.Home()})
 	}
 
 	realBase, err := filepath.EvalSymlinks(base)
@@ -688,9 +747,41 @@ func (l *linkFS) note(name string) {
 		return
 	}
 
-	if target, err := filepath.EvalSymlinks(name); err == nil && target != filepath.Join(realBase, rest) {
-		l.followed[l.r.Logical(name)] = true
+	target, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return
 	}
+
+	fact, logical := linkNone, l.r.Logical(name)
+	if target != filepath.Join(realBase, rest) {
+		fact = linkOutside
+		if slices.ContainsFunc(within, func(d linkDir) bool { return d.holds(target) }) {
+			fact = linkInside
+		}
+	}
+
+	if old := l.facts[logical]; old == "" || old == linkNone || fact == linkOutside {
+		l.facts[logical] = fact
+	}
+}
+
+// holds reports whether the resolved path target is below d.dir. Only links
+// at or above d.base are followed: a relocated root that is itself a link
+// does not hold its target.
+func (d linkDir) holds(target string) bool {
+	realBase, err := filepath.EvalSymlinks(d.base)
+	if err != nil {
+		return false
+	}
+
+	below, err := filepath.Rel(d.base, d.dir)
+	if err != nil {
+		return false
+	}
+
+	rel, err := filepath.Rel(filepath.Join(realBase, below), target)
+
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // modelUnit runs every model producer over the unit's candidates (stage 3,
@@ -709,10 +800,7 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	for _, f := range files {
 		fi := parse.FileInput{
 			Path: f.Path, Client: f.Pattern.Client, Scope: model.Scope(f.Pattern.Scope), Format: f.Pattern.Format,
-			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys,
-		}
-		if f.Symlink {
-			fi.Symlink = "inside"
+			Size: f.Size, AlsoReadBy: f.Pattern.AlsoReadBy, Keys: f.row.Keys, Symlink: f.link,
 		}
 
 		// A found file makes its client present even when it was refused or
@@ -794,13 +882,19 @@ func modelUnit(ctx context.Context, ui parse.UnitInput, files []walked, ids mcpi
 	return ru, nil
 }
 
-// runRules evaluates the rules over one modelled unit (stages 4 and 5). The
+// runRules is runRulesWith without a scan configuration.
+func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool, p *workPool) error {
+	return runRulesWith(ctx, rs, ru, model.Value{}, scope, res, kinds, p)
+}
+
+// runRulesWith evaluates the rules over one modelled unit (stages 4 and 5)
+// with the allow-lists of its scan configuration (Options.AllowLists). The
 // rules are independent until combined_with, so each is scored as one job on
 // the shared pool p, which bounds the workers of the whole scan; the unit is
 // only read. The results are merged in rule order, so the output does not
 // depend on the number of workers (TestRunRulesSpreadsRulesOverThePool). A
 // rule that fails or panics fails the unit: nothing is appended to res.
-func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string, res *Result, kinds map[string]bool, p *workPool) error {
+func runRulesWith(ctx context.Context, rs []*rules.Rule, ru rules.Unit, lists model.Value, scope string, res *Result, kinds map[string]bool, p *workPool) error {
 	facts := slices.DeleteFunc(slices.Clone(ru.Scan.Members()), func(m model.Member) bool { return m.Key == "scope" })
 	facts = append(facts, model.Member{Key: "scope", Value: model.NewString(scope, "", model.Loc{})})
 	ru.Scan = model.NewMap(facts, model.Loc{})
@@ -817,7 +911,7 @@ func runRules(ctx context.Context, rs []*rules.Rule, ru rules.Unit, scope string
 	out := make([]ruleResult, len(rs))
 	if err := p.run(ctx, len(rs), func(i int) error {
 		var err error
-		out[i].scored, out[i].notAssessed, err = scoreRule(ctx, rs[i], ru.ID, ru)
+		out[i].scored, out[i].notAssessed, err = scoreRule(ctx, rs[i], ru.ID, ru, lists)
 		return err
 	}); err != nil {
 		return err
@@ -1033,7 +1127,7 @@ func mcpCommandsUnparsed(r *rules.Rule, in []rules.UnparsedFile) []rules.Unparse
 // runRule evaluates one rule in one unit and builds its findings with the
 // final severity (stages 4 and 5); it is the single-rule form of runRules.
 func runRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]schema.Finding, []schema.NotAssessed, error) {
-	scored, na, err := scoreRule(ctx, r, unit, ru)
+	scored, na, err := scoreRule(ctx, r, unit, ru, model.Value{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1089,10 +1183,10 @@ func GroupOf(n model.Node) Group {
 // findings (stages 4 and 5, steps 1 to 4 of §4.6), leaving combined_with to
 // finishFindings. A rule whose hits cannot all be built is not assessed for
 // the unit, and yields no finding (fail closed).
-func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, lists model.Value) ([]Scored, []schema.NotAssessed, error) {
 	ru.Unparsed = mcpCommandsUnparsed(r, ru.Unparsed)
 	if planOnly(r) {
-		return scorePlan(ctx, r, unit, ru)
+		return scorePlan(ctx, r, unit, ru, lists)
 	}
 
 	ev := rules.EvaluateContext(ctx, r, ru)
@@ -1111,7 +1205,7 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 	// rules.EvaluateContext carry no node index, which grouping needs, so an
 	// aggregate runs on the compiled plan.
 	if r.Report.AggregateOrDefault() != rules.DefaultAggregate {
-		return scorePlan(ctx, r, unit, ru)
+		return scorePlan(ctx, r, unit, ru, lists)
 	}
 
 	raws := make([]Raw, 0, len(ev.Hits))
@@ -1135,22 +1229,27 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		if MissingJobGroup(ev.Hits[i].Node) {
 			notAssessed = append(notAssessed, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: ev.Hits[i].Node.File, Reason: "input_unparsed"})
 		}
-		// Score applies the cases of a detector hit itself.
+
+		confidence := ""
 		if d := ev.Hits[i].Detector; d != nil {
-			scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: d.Confidence, Group: group, When: func(c *rules.Condition) rules.Tri {
-				return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan})
-			}})
-			if err != nil {
-				return nil, nil, err
-			}
+			confidence = d.Confidence
+		}
+		fallback, _ := nodeValue(ev.Hits[i].Node, "parse_fallback").Bool()
 
-			out = append(out, scored)
-
-			continue
+		scored, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: group, When: func(c *rules.Condition) rules.Tri {
+			return (rules.PlanHit{Hit: ev.Hits[i]}).When(c, ru, rules.Env{Scan: ru.Scan, Config: lists})
+		}})
+		if err != nil {
+			return nil, nil, err
 		}
 
-		applyCases(r, ev.Hits[i], ru, &f)
-		out = append(out, Scored{Finding: f, rule: r, group: group})
+		// A selector hit whose severity no step changed keeps the evidence
+		// fields of its rule only; a detector hit records the empty list.
+		if mods, ok := scored.Finding.Evidence[evidenceModifiers].([]Modifier); ok && len(mods) == 0 && ev.Hits[i].Detector == nil {
+			delete(scored.Finding.Evidence, evidenceModifiers)
+		}
+
+		out = append(out, scored)
 	}
 
 	return out, notAssessed, nil
@@ -1159,16 +1258,16 @@ func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 // planOnly reports a rule that rules.EvaluateContext leaves not assessed
 // and that therefore runs on its compiled plan, as in the rule-test harness:
 // a branch rule with severity cases, modifiers, combined_with or branch lets,
-// and a selector rule with let bindings or a unit_has/unit_lacks join in its
-// where (scan-engine §4.3). A rule with a requires block stays with
-// rules.EvaluateContext, which checks it.
+// and a selector rule with let bindings or a condition in its where that only
+// a plan evaluates (needsPlan; scan-engine §4.3). A rule with a requires block
+// stays with rules.EvaluateContext, which checks it.
 func planOnly(r *rules.Rule) bool {
 	if r.Requires != nil || r.Match.Detector != "" {
 		return false
 	}
 
 	if s := r.Match.Selector; s != nil && len(r.Match.Branches) == 0 {
-		return len(s.Let) > 0 || (s.Where != nil && hasJoin(s.Where))
+		return len(s.Let) > 0 || (s.Where != nil && needsPlan(s.Where))
 	}
 
 	if len(r.Match.Branches) == 0 || r.Match.Selector != nil {
@@ -1182,16 +1281,22 @@ func planOnly(r *rules.Rule) bool {
 	return slices.ContainsFunc(r.Match.Branches, func(b rules.Branch) bool { return len(b.Let) > 0 })
 }
 
-// hasJoin reports whether c or a condition nested in it is a unit_has or
-// unit_lacks join, which rules.EvaluateContext does not evaluate.
-func hasJoin(c *rules.Condition) bool {
+// needsPlan reports whether c or a condition nested in it is one that
+// rules.EvaluateContext does not evaluate in a selector rule: a unit_has or
+// unit_lacks join, or a predicate with a transform, every, or a config, scan
+// or evidence source. A reference to a let needs a let, which planOnly checks.
+func needsPlan(c *rules.Condition) bool {
 	if c.UnitHas != nil || c.UnitLacks != nil {
+		return true
+	}
+
+	if c.Transform != "" || (c.Every != nil && *c.Every) || c.Config != "" || c.Scan != "" || c.Evidence != nil {
 		return true
 	}
 
 	for _, list := range [][]rules.Condition{c.AllOf, c.AnyOf, c.NoneOf} {
 		for i := range list {
-			if hasJoin(&list[i]) {
+			if needsPlan(&list[i]) {
 				return true
 			}
 		}
@@ -1267,13 +1372,13 @@ func compileRule(r *rules.Rule) (*rules.Plan, error) {
 // scorePlan is scoreRule for a planOnly rule and for a rule with an
 // aggregate: evaluation, aggregation, evidence and scoring as the rule-test
 // harness does them. It does not check the requires block.
-func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) ([]Scored, []schema.NotAssessed, error) {
+func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, lists model.Value) ([]Scored, []schema.NotAssessed, error) {
 	p, err := compileRule(r)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	env := rules.Env{Scan: ru.Scan}
+	env := rules.Env{Scan: ru.Scan, Config: lists}
 	ev := p.EvaluateContext(ctx, ru, env)
 
 	var na []schema.NotAssessed
@@ -1282,7 +1387,7 @@ func scorePlan(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit) (
 		na = append(na, schema.NotAssessed{RuleID: r.ID, Unit: unit, Path: n.Path, Reason: reason, Detail: detail})
 	}
 
-	return scoreGroups(p, r, unit, ru, ev.Hits, na)
+	return scoreGroups(p, r, unit, ru, env, ev.Hits, na)
 }
 
 // notAssessedReason maps a rule's not_assessed reason onto the closed list of
@@ -1310,9 +1415,9 @@ func notAssessedReason(reason string) (string, string) {
 		// not kept whole.
 		return "rule_limit_exceeded", reason
 	case "runner_unknown", "script_path_unresolved", "symlink_unknown", "not_detected", "codeowners_unavailable",
-		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved",
-		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_secrets_not_in_file",
-		"ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
+		"ci_agent_steps_not_assessed", "ci_agent_steps_not_modelled", "ci_external_unresolved", "ci_matrix_value",
+		"ci_no_pipeline_in_file", "ci_pin_unknown", "ci_reference_tag_unresolved", "ci_run_steps_not_modelled",
+		"ci_secrets_not_in_file", "ci_settings_not_in_file", "ci_token_scope_not_in_file", "ci_trigger_not_derived",
 		"ci_trigger_trust_unknown", "ci_value_set_at_start":
 		// The input parsed, but the files give no static answer: a custom
 		// runner label, an expression, a setting kept by the CI service or a
@@ -1340,9 +1445,7 @@ func modelDiagnostic(detail string) (parse.Code, string) {
 
 // scoreGroups aggregates, builds and scores the plan hits of rule r in one
 // unit; na are the not_assessed records of the evaluation.
-func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, hits []rules.PlanHit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
-	env := rules.Env{Scan: ru.Scan}
-
+func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, env rules.Env, hits []rules.PlanHit, na []schema.NotAssessed) ([]Scored, []schema.NotAssessed, error) {
 	groups := p.Aggregate(hits, env)
 	if len(groups) == 0 {
 		return nil, na, nil
@@ -1482,48 +1585,6 @@ func originOf(n model.Node) Origin {
 	}
 
 	return o
-}
-
-// applyCases applies the severity and confidence cases of the rule
-// (scan-engine §4.6 step 2): the first case with a severity whose when is
-// T sets the severity, likewise for confidence; a case that is U does not
-// apply. Standard modifiers, managed scope and combined_with are not built
-// yet.
-func applyCases(r *rules.Rule, h rules.Hit, ru rules.Unit, f *Finding) {
-	// []Modifier, so that combined_with appends to it (Combine).
-	var mods []Modifier
-
-	sevSet, confSet := false, false
-	ph := rules.PlanHit{Hit: h}
-
-	for _, c := range r.Severity.Cases {
-		if ph.When(&c.When, ru, rules.Env{Scan: ru.Scan}) != rules.True {
-			continue
-		}
-
-		if c.Severity != "" && !sevSet {
-			sevSet = true
-
-			if c.Severity != f.Severity {
-				m := Modifier{Modifier: "case:" + c.ID, From: f.Severity, To: c.Severity}
-				if c.Note != nil {
-					m.Note = *c.Note
-				}
-
-				mods = append(mods, m)
-				f.Severity = c.Severity
-			}
-		}
-
-		if c.Confidence != "" && !confSet {
-			confSet = true
-			f.Confidence = c.Confidence
-		}
-	}
-
-	if len(mods) > 0 {
-		f.Evidence["severity_modifiers"] = mods
-	}
 }
 
 // schemaFinding converts a finding to the record of secruna.scan/v1.

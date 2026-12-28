@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -261,6 +262,105 @@ func TestGuardApplyClientFloors(t *testing.T) {
 				}
 				if got := tree(t, sysroot); len(got) != 0 {
 					t.Errorf("a refused apply wrote system files: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// TestGuardApplyCursorSurfaces follows the Cursor rows of policy-language B.9: the IDE, when it is installed, is held
+// to its own version, never to the CLI's date-stamped one, which is above every IDE floor; a machine with only the CLI
+// has no fixed minimum and is recorded as such. An IDE or a CLI whose version cannot be read refuses. The Cursor hook must name a binary called
+// secruna, so the test runs in a copy of this test binary under that name.
+func TestGuardApplyCursorSurfaces(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(self) != "secruna" {
+		data, err := os.ReadFile(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(t.TempDir(), "secruna")
+		if err := os.WriteFile(bin, data, 0o700); err != nil { //nolint:gosec // G306: an executable under t.TempDir
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(t.Context(), bin, "-test.v", "-test.run=^TestGuardApplyCursorSurfaces$").CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestGuardApplyCursorSurfaces/none_enforce")) {
+			t.Fatalf("as secruna: %v\n%s", err, out)
+		}
+		return
+	}
+	const (
+		cliBuild = "echo 2026.01.28-fd13201\n"
+		unknown  = "Cursor IDE (version unknown) is below the minimum supported version 3.0.0"
+		cliOnly  = "note: only the Cursor CLI was found in PATH"
+	)
+	for _, tc := range []struct {
+		name, ide, cli   string // the body of the fake cursor and cursor-agent; "" is not installed
+		writable         bool   // anyone may write the fake cursor, so it is not run
+		surface, version string // the recorded install
+		refusal          string
+	}{
+		{name: "ide", ide: "echo 3.21.18\n", surface: "any", version: "3.21.18"},
+		{name: "cli", cli: cliBuild, surface: "cli", version: "2026.01.28-fd13201"},
+		{name: "both", ide: "echo 3.21.18\n", cli: cliBuild, surface: "any", version: "3.21.18"},
+		{name: "old ide", ide: "echo 2.9.0\n", refusal: "Cursor IDE 2.9.0 is below the minimum supported version 3.0.0"},
+		{name: "old ide beside the cli", ide: "echo 2.9.0\n", cli: cliBuild, refusal: "Cursor IDE 2.9.0 is below the minimum supported version 3.0.0"},
+		{name: "unreadable ide beside the cli", ide: "exit 1\n", cli: cliBuild, refusal: unknown},
+		{name: "untrusted ide beside the cli", ide: "echo 3.21.18\n", writable: true, cli: cliBuild, refusal: unknown},
+		{name: "unreadable cli", cli: "exit 1\n", refusal: unknown},
+		{name: "none", refusal: unknown},
+	} {
+		for _, mode := range []string{"observe", "enforce"} {
+			t.Run(tc.name+" "+mode, func(t *testing.T) {
+				dir, _ := guardHome(t, mode, "2.1.327")
+				t.Setenv("CURSOR_CONFIG_DIR", "")
+				t.Setenv("XDG_CONFIG_HOME", "")
+				bin := t.TempDir()
+				t.Setenv("PATH", bin)
+				if tc.ide != "" {
+					script(t, filepath.Join(bin, "cursor"), tc.ide)
+				}
+				if tc.writable {
+					if err := os.Chmod(filepath.Join(bin, "cursor"), 0o777); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.cli != "" {
+					script(t, filepath.Join(bin, "cursor-agent"), tc.cli)
+				}
+				before := tree(t, dir)
+				if tc.refusal == "" {
+					code, out, errs := guardApply(t, "--client", "cursor", "--dry-run")
+					if code != cli.ExitOK || strings.Contains(out, cliOnly) != (tc.surface == "cli") {
+						t.Errorf("dry run: exit %d, stderr %q; want exit 0 and the CLI note only for the CLI alone:\n%s", code, errs, out)
+					}
+				}
+				code, out, errs := guardApply(t, "--client", "cursor", "--yes")
+				if tc.refusal != "" {
+					if code != cli.ExitUsage || out != "" || !strings.Contains(errs, tc.refusal) {
+						t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and %q", code, out, errs, tc.refusal)
+					}
+					if diff := cmp.Diff(before, tree(t, dir)); diff != "" {
+						t.Errorf("a refused apply wrote (-before +after):\n%s", diff)
+					}
+					return
+				}
+				if code != cli.ExitOK {
+					t.Fatalf("exit %d; stderr:\n%s", code, errs)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "home", ".secruna", "state", "applied.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m apply.Manifest
+				if err := json.Unmarshal(data, &m); err != nil || len(m.Installs) != 1 {
+					t.Fatalf("manifest: %v\n%s", err, data)
+				}
+				if in := m.Installs[0]; in.Surface != tc.surface || in.ClientVersion != tc.version {
+					t.Errorf("recorded surface %q version %q, want %q %q", in.Surface, in.ClientVersion, tc.surface, tc.version)
 				}
 			})
 		}

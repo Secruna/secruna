@@ -23,6 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 
 	"github.com/secruna/secruna/internal/controlclient"
@@ -577,6 +578,199 @@ func TestScanQueueDue(t *testing.T) {
 	forgeMembership(t, forged, "user_choice", false)
 	if scanQueueDue(t.Context(), forged, uploadNow, nil) {
 		t.Fatal("the queue is due under an unverifiable membership")
+	}
+}
+
+// TestHomeVariableNamesOneHome: with $SECRUNA_HOME outside the home directory, secruna config, scan and sync use
+// that one directory: the opt-out written by config stops the upload of the scan, a failed upload is queued there
+// and secruna sync without --home delivers it. The enrolment in ~/.secruna is not used.
+func TestHomeVariableNamesOneHome(t *testing.T) {
+	repo := uploadRepo(t)
+	user, other := t.TempDir(), t.TempDir()
+	unused := enrolledHome(t, user)
+	home := enrolledHome(t, other)
+	t.Setenv("SECRUNA_HOME", home)
+	before := treeDigest(t, unused)
+
+	control := &fakeControl{fail: func(*http.Request) (*http.Response, error) { return nil, errors.New("dial tcp: connection refused") }}
+	if _, stderr := scanWith(t, user, control, time.Second, repo); len(control.scans) != 1 || len(queued(t, home)) != 1 {
+		t.Fatalf("%d uploads, queue %v; want one attempt queued in $SECRUNA_HOME; stderr %q", len(control.scans), queued(t, home), stderr)
+	}
+
+	control = &fakeControl{}
+	ctx := withSyncDeps(t.Context(), syncDeps{
+		now: func() time.Time { return uploadNow }, jitter: func() float64 { return 0 },
+		key: func(context.Context) (ed25519.PrivateKey, error) {
+			return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil
+		},
+		transport: control,
+	})
+	if code, _, stderr := runCLI(ctx, t, "sync"); code != ExitOK || len(control.scans) != 1 || len(queued(t, home)) != 0 {
+		t.Fatalf("sync exit %d, %d uploads, queue %v: %s", code, len(control.scans), queued(t, home), stderr)
+	}
+
+	if code, _, stderr := runCLI(t.Context(), t, "config", "set", "control.scan_upload", "off"); code != ExitOK {
+		t.Fatalf("config set: exit %d: %s", code, stderr)
+	}
+	control = &fakeControl{}
+	if _, stderr := scanWith(t, user, control, time.Second, repo); len(control.scans) != 0 || !strings.Contains(stderr, "not uploaded: turned off (secruna config)") {
+		t.Fatalf("%d uploads after the opt-out; stderr %q", len(control.scans), stderr)
+	}
+	if diff := cmp.Diff(before, treeDigest(t, unused)); diff != "" {
+		t.Errorf("~/.secruna changed (-before +after):\n%s", diff)
+	}
+}
+
+// TestSecrunaHome: $SECRUNA_HOME, else ~/.secruna, always absolute: hooks and the scheduled sync register it.
+func TestSecrunaHome(t *testing.T) {
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for variable, want := range map[string]string{
+		"":                             filepath.Join(user, ".secruna"),
+		filepath.Join(user, "secruna"): filepath.Join(user, "secruna"),
+		"relative":                     filepath.Join(wd, "relative"),
+	} {
+		t.Setenv("SECRUNA_HOME", variable)
+		if got := secrunaHome(); got != want {
+			t.Errorf("SECRUNA_HOME=%q: %q, want %q", variable, got, want)
+		}
+	}
+}
+
+// TestGuardRequiredInDefaultHome: a $SECRUNA_HOME that points away from an enrolment in ~/.secruna whose
+// organisation requires Guard, or whose settings cannot be verified, does not lift the refusal of guard remove,
+// and it does not lock the uploads or the configuration of the other home.
+func TestGuardRequiredInDefaultHome(t *testing.T) {
+	user := statusHome(t)
+	home := enforcedHome(t, user, "enforced", true)
+	other := filepath.Join(t.TempDir(), "other")
+	t.Setenv("SECRUNA_HOME", other)
+
+	remove := func() (int, string, int) {
+		term := &scriptTerm{answers: []string{"{code}"}}
+		var stdout, stderr bytes.Buffer
+		code := RunGuardRemove(withCaller(t.Context(), scriptedPerson(term, true), false), nil, &stdout, &stderr)
+		return code, stderr.String(), len(term.prompts)
+	}
+	if code, stderr, prompts := remove(); code != ExitUsage || prompts != 0 || !strings.Contains(stderr, requiredText) {
+		t.Errorf("Guard required in ~/.secruna: exit %d, %d prompts, stderr %q", code, prompts, stderr)
+	}
+	forgeMembership(t, home, "enforced", false)
+	if code, stderr, prompts := remove(); code != ExitUsage || prompts != 0 || !strings.Contains(stderr, unverified) {
+		t.Errorf("unverified settings in ~/.secruna: exit %d, %d prompts, stderr %q", code, prompts, stderr)
+	}
+	if e := readEnforcement(t.Context(), other); e.Unverified || e.Uploads || e.Guard {
+		t.Errorf("the settings of ~/.secruna apply to another home: %+v", e)
+	}
+	setMembership(t, home, "enforced", false)
+	if _, stderr, prompts := remove(); prompts == 0 || strings.Contains(stderr, "your organisation") {
+		t.Errorf("Guard not required: %d prompts, stderr %q", prompts, stderr)
+	}
+}
+
+// TestSyncDryRunListsQueuedScans: secruna sync --dry-run --show lists the queued scan uploads after the other
+// requests, with the uncompressed body that the next sync sends, and changes nothing. A device whose held
+// membership has expired sends no queued scan, and none is listed.
+func TestSyncDryRunListsQueuedScans(t *testing.T) {
+	home := enrolledHome(t, t.TempDir())
+	q := controlclient.ScanQueue{Home: home, Now: func() time.Time { return uploadNow }}
+	var want []string
+	for i := range 2 {
+		id, err := newUUIDv7(uploadNow.Add(time.Duration(i)*time.Second), bytes.NewReader(bytes.Repeat([]byte{0xa5}, 16)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"client_scan_id":"` + id + `","scan":{"title":"a <b> & c"}}`
+		want = append(want, body)
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		_, _ = io.WriteString(zw, body)
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.Put(t.Context(), controlclient.ScanUpload{ClientScanID: id, Gzip: gz.Bytes()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := uploadNow
+	var sent []string
+	control := &fakeControl{}
+	ctx := withSyncDeps(t.Context(), syncDeps{
+		now: func() time.Time { return now }, jitter: func() float64 { return 0 },
+		key: func(context.Context) (ed25519.PrivateKey, error) {
+			return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), nil
+		},
+		transport: syncRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/device/scans" {
+				zr, err := gzip.NewReader(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				body, err := io.ReadAll(zr)
+				if err != nil {
+					return nil, err
+				}
+				sent = append(sent, string(body))
+			}
+			return control.RoundTrip(r)
+		}),
+	})
+	listed := func() (scans []string, others int) {
+		t.Helper()
+		before := treeDigest(t, home)
+		code, stdout, stderr := runCLI(ctx, t, "sync", "--home", home, "--dry-run", "--show")
+		if code != ExitOK || strings.Count(stdout, "\n") != 1 {
+			t.Fatalf("dry run exit %d: %s%s", code, stdout, stderr)
+		}
+		if diff := cmp.Diff(before, treeDigest(t, home)); diff != "" {
+			t.Errorf("the dry run changed a file (-before +after):\n%s", diff)
+		}
+		var doc struct {
+			Requests []struct {
+				Method, Path string
+				Body         json.RawMessage
+			}
+		}
+		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range doc.Requests {
+			switch {
+			case r.Method == "POST" && r.Path == "/v1/device/scans":
+				scans = append(scans, string(r.Body))
+			case len(scans) > 0:
+				t.Errorf("%s %s is listed after a scan upload", r.Method, r.Path)
+			default:
+				others++
+			}
+		}
+		return scans, others
+	}
+
+	got, others := listed()
+	if diff := cmp.Diff(want, got); diff != "" || others == 0 {
+		t.Fatalf("listed scan uploads (-want +got), after %d other requests:\n%s", others, diff)
+	}
+	if len(sent) != 0 || len(control.scans) != 0 {
+		t.Fatal("the dry run sent a scan")
+	}
+	now = time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)
+	if got, _ := listed(); len(got) != 0 {
+		t.Errorf("listed under an expired membership: %v", got)
+	}
+	now = uploadNow
+	if code, _, stderr := runCLI(ctx, t, "sync", "--home", home); code != ExitOK {
+		t.Fatalf("sync exit %d: %s", code, stderr)
+	}
+	if diff := cmp.Diff(want, sent); diff != "" {
+		t.Errorf("sent scan uploads (-listed +sent):\n%s", diff)
 	}
 }
 

@@ -417,9 +417,36 @@ func TestCIOutputBaselineAndSuppression(t *testing.T) {
 	}
 }
 
+// TestCIOutputConfiguredExclusions: a finding below walk.exclude_paths is in
+// neither CI format. A rule removed by rules.exclude is skipped in the JUnit
+// file, not passed.
+func TestCIOutputConfiguredExclusions(t *testing.T) {
+	repo := hookRepo(t)
+	for name, tc := range map[string]struct {
+		config  string
+		skipped bool
+	}{
+		"paths": {"walk:\n  exclude_paths: [\".claude/**\"]\n", false},
+		"rules": {"rules:\n  exclude: [SCN-701]\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "scan.yaml")
+			writeFile(t, config, "schema: secruna.scan-config/v1\n"+tc.config)
+			code, findings, paths, doc := ciScan(t, repo, "--rule", "SCN-701", "--config", config)
+			if code != cli.ExitOK || len(findings) != 0 || len(paths) != 0 {
+				t.Errorf("exit %d, findings %v, codequality %v; want 0 and none", code, ruleIDs(findings), paths)
+			}
+			if c := doc.Suites[0].Cases[0]; c.Name != "SCN-701" || len(c.Failures) != 0 || (c.Skipped != nil) != tc.skipped {
+				t.Errorf("junit case %+v, want SCN-701 without failure, skipped %v", c, tc.skipped)
+			}
+		})
+	}
+}
+
 // TestCIOutputUserScope: a finding in the home directory has its path
 // relative to it. A finding below a directory that a variable names has no
-// unit-relative path: the run ends with exit 3 and writes no output.
+// unit-relative path: the run ends with exit 3, writes no output and names
+// the formats that can show the finding.
 func TestCIOutputUserScope(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -450,6 +477,11 @@ func TestCIOutputUserScope(t *testing.T) {
 		code := cli.Run(t.Context(), append([]string{"scan", "--output", "json", "--output", format + "=" + file}, args...), &stdout, &stderr, cli.Build{Version: "0.1.0"})
 		if _, err := os.Stat(file); code != cli.ExitInternal || stdout.Len() != 0 || !os.IsNotExist(err) {
 			t.Errorf("%s: exit %d, %d bytes on stdout, file error %v; want 3, none and no file; stderr %s", format, code, stdout.Len(), err, &stderr)
+		}
+		want := "secruna scan: the " + format + " output cannot be written: a finding is in a file outside its repository or home directory, " +
+			"for example a system settings file or a directory named by an environment variable; use --output json or --output md for this scan\n"
+		if !bytes.HasSuffix(stderr.Bytes(), []byte(want)) || bytes.Contains(stderr.Bytes(), []byte(moved)) {
+			t.Errorf("%s: stderr %q, want it to end with %q and not to name the directory", format, &stderr, want)
 		}
 	}
 }

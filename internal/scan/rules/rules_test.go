@@ -330,10 +330,6 @@ func TestRules(t *testing.T) {
 	if len(set) == 0 {
 		t.Fatal("no built-in rule")
 	}
-	plans, err := rules.LoadPlans(nil, rules.BuiltinRegistry())
-	if err != nil {
-		t.Fatalf("built-in rules fail the load-time checks: %v", err)
-	}
 	fsys := os.DirFS(rulesDir)
 
 	var (
@@ -349,8 +345,8 @@ func TestRules(t *testing.T) {
 	for _, r := range set {
 		t.Run(r.ID, func(t *testing.T) {
 			t.Parallel()
-			if !slices.ContainsFunc(plans, func(p *rules.Plan) bool { return p.Rule.ID == r.ID }) {
-				t.Fatalf("%s has no validated plan", r.ID)
+			if err := ruletest.CheckLoaded(r); err != nil {
+				t.Fatalf("the rule file does not pass the load-time checks: %v", err)
 			}
 			if err := ruletest.CheckSuite(fsys, r); err != nil {
 				t.Fatal(err)

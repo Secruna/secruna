@@ -6,9 +6,16 @@ package controlclient
 import (
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// absentPin is a system pin path without a file, so that a test never reads the pin of the host that runs it.
+func absentPin(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "control.yaml")
+}
 
 func TestPostEnrolmentValidation(t *testing.T) {
 	for _, tc := range []struct {
@@ -44,7 +51,7 @@ func TestPostEnrolmentValidation(t *testing.T) {
 				calls++
 				_, _ = io.WriteString(w, `{}`)
 			})}
-			_, _, err := PostEnrolment(t.Context(), transport, tc.origin, body)
+			_, _, err := postEnrolment(t.Context(), transport, tc.origin, body, absentPin(t))
 			if err == nil || calls != 0 {
 				t.Fatalf("err=%v, requests=%d; want refusal before network", err, calls)
 			}
@@ -64,7 +71,7 @@ func TestPostEnrolmentEndpoint(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	})}
 	body := TokenEnrolmentRequest{ClientID: "secruna-cli", KeyAlg: "ed25519", KeyStorage: "os_keychain", Label: "laptop", OS: "linux", OSVersion: "1", Arch: "amd64", Version: "0.1.0"}
-	_, status, err := PostEnrolment(t.Context(), transport, "https://example.com", body)
+	_, status, err := postEnrolment(t.Context(), transport, "https://example.com", body, absentPin(t))
 	if err != nil || status != http.StatusTemporaryRedirect || calls != 1 {
 		t.Fatalf("err=%v, status=%d, requests=%d", err, status, calls)
 	}

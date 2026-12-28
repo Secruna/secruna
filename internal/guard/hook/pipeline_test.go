@@ -607,6 +607,9 @@ func TestPipelineStepBoundaries(t *testing.T) {
 	shell := nativePipelinePayload(t, []byte(`{"conversation_id":"acme","generation_id":"gen-1","cursor_version":"2.0.0","workspace_roots":["/tmp"],"hook_event_name":"beforeShellExecution","command":"true"}`))
 	session := nativePipelinePayload(t, []byte(`{"session_id":"acme"}`))
 	home := pipelineHome(t)
+	// One clock over all calls: a decision that is dated after a later call is not replayed to it.
+	clock := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 	for _, tc := range []struct {
 		name, client, event string
 		payload             []byte
@@ -620,8 +623,6 @@ func TestPipelineStepBoundaries(t *testing.T) {
 		{"session", "claude-code", "SessionStart", session, []int{4, 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clock := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-			now := func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 			steps := &stepTimes{now: now, last: clock}
 			in := pipelineInputs{env: func(string) string { return "" }, version: "0.0.0-test", now: now, newID: eventlog.NewEventID, timings: steps}
 			if got := runPipeline(t.Context(), Invocation{Client: tc.client, Event: tc.event, Home: home}, bytes.NewReader(tc.payload), in); got.kind != "" {
@@ -817,6 +818,47 @@ func TestPipelineRecordsPathForm(t *testing.T) {
 	}
 }
 
+// TestPipelineRecordsHomePathForm (SEC-152): a working directory under the home directory of the
+// user and outside a repository is recorded with "~"; the absolute form is only in
+// local.paths_abs. The directory does not exist, so nothing is written to the real home.
+func TestPipelineRecordsHomePathForm(t *testing.T) {
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const missing = ".secruna-test-absent/work"
+	cwd := filepath.Join(account.HomeDir, missing)
+	raw, err := json.Marshal(map[string]any{"session_id": "acme", "cwd": cwd, "tool_name": "Bash", "tool_input": map[string]any{"command": "true"}, "tool_use_id": "call-home-form"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := pipelineHome(t)
+	got := runPipeline(t.Context(), Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, bytes.NewReader(raw), pipelineInputs{
+		env: func(string) string { return "" }, version: "0.0.0-test",
+		now:       func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+		newID:     func() string { return "evt_00000000000000000000000001" },
+		parentPID: hookParent,
+		processes: &fakeTree{procs: map[int]fakeProc{hookParent: {args: []string{"claude"}}}},
+	})
+	recs := pipelineRecords(t, home)
+	if got.kind != "" || got.code != 0 || len(recs) != 1 {
+		t.Fatalf("answer %+v, %d records; want one record", got, len(recs))
+	}
+	if recs[0]["cwd"] != "~/"+missing {
+		t.Errorf("hashed cwd = %v, want ~/%s", recs[0]["cwd"], missing)
+	}
+	local, _ := recs[0]["local"].(map[string]any)
+	abs, _ := local["paths_abs"].(map[string]any)
+	// The absolute form is the normalised working directory: lower-case on macOS and Windows.
+	normal, info := action.NormalisePath(cwd, action.PathContext{OS: runtime.GOOS, Home: account.HomeDir})
+	if info.Unresolved {
+		t.Fatal("the working directory cannot be normalised")
+	}
+	if want := secrets.Default().RedactLimit(normal, secrets.FormLog, 4096); abs["cwd"] != want {
+		t.Errorf("local.paths_abs.cwd = %v, want %s", abs["cwd"], want)
+	}
+}
+
 // TestPipelineTamperPathForm (SEC-152): the tamper record of the hook writes a path under the
 // home directory of the user with "~". An absolute one would carry the user name, and the sync
 // path re-check would withhold the finding from Control.
@@ -921,7 +963,7 @@ func TestPipelineBindsApproverAsk(t *testing.T) {
 			in := pipelineInputs{
 				env: getenv, version: "0.1.0", now: goldenStart, approvals: factory,
 				newID:     func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
-				resolving: func(r Request) { requests = append(requests, r) },
+				resolving: func(_ schema.Decision, r Request) { requests = append(requests, r) },
 			}
 			runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, nil)), in)
 			if len(requests) != 1 {
@@ -976,21 +1018,36 @@ func BenchmarkPipelineLargeNormalization(b *testing.B) {
 	}
 }
 
-// TestPipelineCarriesBuiltinHint: the deciding built-in rule's agent_hint travels in the decision
-// into the request (guard-runtime §3.2), so the BLOCKED message for a credential read ends
+// TestPipelineCarriesBuiltinHint: the deciding built-in rule's agent_hint travels in the
+// secruna.decision/v1 record, which stays schema-valid, into the request (guard-runtime §3.2), so the BLOCKED message for a credential read ends
 // with the hint of builtin/secrets-read.
 func TestPipelineCarriesBuiltinHint(t *testing.T) {
 	f := readHookIO(t, "cursor-beforeReadFile-deny.json")
 	c := hookIOCases()["cursor-beforeReadFile-deny.json"]
 	h := newHookIOHome(t, "", c)
+	var decisions []schema.Decision
 	var requests []Request
 	in := pipelineInputs{
 		env: func(string) string { return "" }, version: "0.1.0", now: goldenStart, newID: func() string { return fmt.Sprintf("evt_%026d", 1) },
-		resolving: func(r Request) { requests = append(requests, r) },
+		resolving: func(d schema.Decision, r Request) { decisions, requests = append(decisions, d), append(requests, r) },
 	}
 	a := runPipeline(t.Context(), Invocation{Client: f.Client, Event: f.Event, Home: h.home}, bytes.NewReader(h.payload(f.Stdin, c.stdin)), in)
 	const hint = "If the task needs a credential, ask the user to provide it through an environment variable."
 	if len(requests) != 1 || requests[0].RuleID != "builtin/secrets-read" || requests[0].AgentHint != hint {
 		t.Fatalf("requests = %+v, answer %+v; want one for builtin/secrets-read with its agent_hint", requests, a)
+	}
+	raw, err := json.Marshal(decisions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(schema.DecisionV1, raw); err != nil {
+		t.Fatalf("the decision does not validate: %v", err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["agent_hint"] != hint {
+		t.Fatalf("agent_hint of the decision record = %v, want %q", record["agent_hint"], hint)
 	}
 }

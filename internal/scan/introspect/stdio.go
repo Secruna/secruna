@@ -58,6 +58,9 @@ type StdioOptions struct {
 	// Images are the entry values of the data list introspect_images, "<launcher> <image>".
 	Images []string
 	Host   Host // nil is a machine without a container runtime
+	// Roots is required: the absolute path of every scanned root. A container runtime found
+	// inside one is a file of the scanned tree and is not started (ErrUntrustedRuntime).
+	Roots []string
 	// Limits: Connect is the time the container has for the handshake (60 s when not
 	// positive), Total the time for everything (90 s); the others are as for remote servers.
 	Limits Limits
@@ -80,12 +83,13 @@ type StdioResult struct {
 // RunStdio introspects the stdio servers of the inventory, one after the other, each inside a
 // container without a host directory and without a variable of the configuration
 // (scan-engine §8.6). The network is none, or bridge for a package launcher when Network is
-// bridge. It does nothing unless both flags are set. A
-// server is never started on the host: without docker or podman RunStdio returns ErrNoRuntime
-// before it looks at a server, and a server that cannot run in a container is recorded as
-// not introspected with an introspection_unavailable diagnostic. A container gets the
-// handshake and tools/list and no other call, and is killed when its time limit passes; a kill
-// that fails or does not end within 10 s gives a diagnostic of its own (DetailKillFailed).
+// bridge. It does nothing unless both flags are set. A server is never started on the host:
+// without docker or podman RunStdio returns ErrNoRuntime before it looks at a server, with one
+// that is a file of a scanned tree it returns ErrUntrustedRuntime, and a server that cannot run
+// in a container is recorded as not introspected with an introspection_unavailable diagnostic.
+// A container gets the handshake and tools/list and no other call, and is killed when its time
+// limit passes; a kill that fails or does not end within 10 s gives a diagnostic of its own
+// (DetailKillFailed).
 func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 	res := StdioResult{Servers: []ServerRecord{}, Diagnostics: []Diagnostic{}, Executed: []string{}, Flags: []string{}}
 	if !o.Enabled || !o.AllowExec {
@@ -103,7 +107,10 @@ func RunStdio(ctx context.Context, o StdioOptions) (StdioResult, error) {
 	default:
 		return res, ErrSandboxNetwork
 	}
-	runtime, podman, err := findRuntime(o.Host)
+	if len(o.Roots) == 0 || slices.ContainsFunc(o.Roots, func(r string) bool { return !rooted(r) }) {
+		return res, ErrNoRoots
+	}
+	runtime, podman, err := findRuntime(o.Host, o.Roots)
 	if err != nil {
 		return res, err
 	}

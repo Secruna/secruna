@@ -1,0 +1,12 @@
+[
+  {
+    "rule_id": "SCN-203",
+    "severity": "medium",
+    "location": { "path": ".cursor/environment.json" },
+    "evidence": {
+      "file": ".cursor/environment.json",
+      "dangerous_patterns": [],
+      "severity_modifiers": []
+    }
+  }
+]

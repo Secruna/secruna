@@ -519,7 +519,9 @@ func header(d tableData) string {
 		SanitiseTerminal(d.tool.Version), SanitiseTerminal(d.tool.RulesVersion), d.tool.RulesCount, feed, network)
 }
 
-// clientNames are the display names of the client ids of the inventory.
+// clientName is the display name of a client id of the inventory. The id
+// generic stands for several products; it and every id without a name here are
+// printed neutralised as they are.
 func clientName(id string) string {
 	switch id {
 	case "claude-code":
@@ -532,6 +534,10 @@ func clientName(id string) string {
 		return "GitHub Copilot"
 	case "vscode":
 		return "VS Code"
+	case "gemini-cli":
+		return "Gemini CLI"
+	case "windsurf":
+		return "Windsurf"
 	case "github-actions":
 		return "GitHub Actions"
 	default:

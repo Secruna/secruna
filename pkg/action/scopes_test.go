@@ -154,18 +154,10 @@ func TestScopesConformance(t *testing.T) {
 
 // Every secrets glob of §4.4 has an in-scope and an out-of-scope
 // vector. A witness names its glob in the member glob; the named glob itself must match the
-// in-scope witness, and no secrets glob may match the out-of-scope one. A Windows glob is
-// counted with "~" for %USERPROFILE%, as the table writes the list once.
+// in-scope witness, and no secrets glob may match the out-of-scope one. A %USERPROFILE% glob
+// needs Windows witnesses of its own: a vector for the "~" form does not count for it.
 func TestScopesSecretsCoverage(t *testing.T) {
 	t.Parallel()
-
-	canonical := func(glob string) string {
-		if rest, ok := strings.CutPrefix(glob, "%USERPROFILE%/"); ok {
-			return "~/" + rest
-		}
-
-		return glob
-	}
 
 	type witnesses struct{ in, out []string }
 
@@ -178,12 +170,13 @@ func TestScopesSecretsCoverage(t *testing.T) {
 		}
 
 		for _, glob := range globs {
-			seen[canonical(glob)] = &witnesses{}
+			seen[glob] = &witnesses{}
 		}
 	}
 
-	if len(seen) != 43 {
-		t.Errorf("%d distinct secrets globs, want the 43 of §4.4", len(seen))
+	// 43 entries of the table, and the 23 home entries again in their %USERPROFILE% form.
+	if len(seen) != 66 {
+		t.Errorf("%d distinct secrets globs, want the 66 of §4.4", len(seen))
 	}
 
 	for _, v := range loadScopeVectors(t) {
@@ -191,7 +184,7 @@ func TestScopesSecretsCoverage(t *testing.T) {
 			continue
 		}
 
-		w := seen[canonical(v.Glob)]
+		w := seen[v.Glob]
 		if w == nil || !slices.Contains(builtinGlobs(v.OS, ScopeSecrets), v.Glob) {
 			t.Errorf("%s: its glob is not a secrets glob of %s", v.ID, v.OS)
 

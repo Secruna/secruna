@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/grants"
 	"github.com/secruna/secruna/internal/guard/hook"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -301,6 +304,100 @@ func TestGuardApproveAbsentAndMistyped(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "../") {
 		t.Fatalf("the argument was echoed: %q", stderr.String())
+	}
+}
+
+// TestGuardApproveShowsCleanFields: a pending decision is a file an agent may have written. A
+// secret split by an invisible character is redacted, no invisible character reaches the
+// terminal, and a line break stays visible as a space.
+func TestGuardApproveShowsCleanFields(t *testing.T) {
+	t.Parallel()
+	raw, _, err := ruletest.Expand([]byte("{{secret:github_token:1}}"), "guard-approve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := string(raw)
+	split := func(sep string) string { return "echo " + token[:4] + sep + token[4:] }
+	const redacted = "echo [REDACTED"
+	cases := []struct{ name, summary, want string }{
+		{"secret split by a control character", split("\x01"), redacted},
+		{"secret split by a zero-width space", split("\u200b"), redacted},
+		{"secret split by a word joiner", split("\u2060"), redacted},
+		{"secret split by a tag character", split("\U000e0041"), redacted},
+		{"secret after a removed character", "echo\x01" + token, "[REDACTED"},
+		{"secret after a line break", "echo\n" + token, redacted},
+		{"escape sequence", "rm\x1b[2K -rf build", "rm[2K -rf build\n"},
+		{"zero-width characters", "rm\u200b\u200c\u200d\u2060\ufeff -rf build", "rm -rf build\n"},
+		{"tag characters", "rm\U000e0000\U000e0001\U000e0020\U000e007f -rf build", "rm -rf build\n"},
+		{"bidirectional and other format characters", "rm\u202e\u2066\u00ad\u061c -rf build", "rm -rf build\n"},
+		{"variation selector and blank filler", "rm\ufe0f\u3164 -rf build", "rm -rf build\n"},
+		{"line breaks", "true\nrm\t-rf\u2028build", "true rm -rf build\n"},
+		{"only invisible characters", "\u200b\x01", "(not recorded)\n"},
+		{"visible text", "echo 日本 é ✓", "echo 日本 é ✓\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := approveStore(t)
+			did, err := s.CreatePending(t.Context(), grants.Record{ActionFingerprint: "sha256:aa", RuleID: approveRule, Summary: c.summary})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := cli.GuardApprove(t.Context(), did, person("no\n"), s, &stdout, &stderr); code != cli.ExitFindings {
+				t.Fatalf("exit %d, want 1 (stderr %q)", code, stderr.String())
+			}
+			out := stdout.String()
+			if !strings.Contains(out, "\nAction:     "+c.want) {
+				t.Errorf("output lacks the action %q:\n%q", c.want, out)
+			}
+			if strings.Contains(out, token) {
+				t.Error("the secret is printed whole")
+			}
+			if i := strings.IndexFunc(out, func(r rune) bool {
+				return r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r))
+			}); i >= 0 {
+				t.Errorf("an invisible character reaches the terminal at byte %d: %q", i, out)
+			}
+		})
+	}
+}
+
+// TestGuardApproveRedactsAroundInvisible: for each kind of secret, neither a character inside it
+// nor one that alone sets it apart from the text before it brings it to the terminal.
+func TestGuardApproveRedactsAroundInvisible(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"aws_access_key_id", "github_token", "gitlab_token", "jwt", "private_key_pem", "slack_token"} {
+		raw, _, err := ruletest.Expand([]byte("{{secret:"+name+":1}}"), "guard-approve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := string(raw)
+		half := len(secret) / 2
+		for _, sep := range []string{"\x01", "\u200b", "\U000e0041"} {
+			for where, summary := range map[string]string{
+				"inside": "echo " + secret[:half] + sep + secret[half:],
+				"before": "echo" + sep + secret,
+			} {
+				t.Run(fmt.Sprintf("%s %s %+q", name, where, sep), func(t *testing.T) {
+					t.Parallel()
+					s, _ := approveStore(t)
+					did, err := s.CreatePending(t.Context(), grants.Record{ActionFingerprint: "sha256:aa", RuleID: approveRule, Summary: summary})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var stdout, stderr bytes.Buffer
+					if code := cli.GuardApprove(t.Context(), did, person("no\n"), s, &stdout, &stderr); code != cli.ExitFindings {
+						t.Fatalf("exit %d, want 1 (stderr %q)", code, stderr.String())
+					}
+					out := stdout.String()
+					flat := strings.ReplaceAll(secret, "\n", " ")
+					if !strings.Contains(out, "[REDACTED") || strings.Contains(out, flat[:half]) || strings.Contains(out, flat[half:]) {
+						t.Errorf("half of the secret or more is printed: %q", out)
+					}
+				})
+			}
+		}
 	}
 }
 

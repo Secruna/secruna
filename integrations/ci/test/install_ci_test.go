@@ -21,6 +21,14 @@ func TestInstallCI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installer harness: %v", err)
 	}
+	// A status of 0 is not enough: every security case must have run on every platform.
+	for _, platform := range []string{"Linux:x86_64", "Linux:aarch64", "Darwin:x86_64", "Darwin:arm64", "MINGW64_NT:AMD64"} {
+		for _, name := range []string{"good", "mismatch", "parent", "absolute", "production", "production-unset"} {
+			if line := "ok " + platform + " " + name + "\n"; !strings.Contains(string(out), line) {
+				t.Errorf("the installer harness did not report %q", strings.TrimSpace(line))
+			}
+		}
+	}
 }
 
 // TestInstallTestSwitchStaysInTests keeps the installer's test switch out of the recipes and

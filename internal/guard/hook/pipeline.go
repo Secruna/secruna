@@ -30,7 +30,6 @@ import (
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/action"
-	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/schema"
@@ -38,9 +37,10 @@ import (
 )
 
 type pipelineInputs struct {
-	failed      func(FailureKind) // benchmark diagnostics only; never changes the answer
-	lockTimeout func()            // benchmark diagnostics only: an append did not get events/.lock in budget
-	failures    *failures         // nil: a fresh one
+	failed      func(FailureKind)    // benchmark diagnostics only; never changes the answer
+	lockTimeout func()               // benchmark diagnostics only: an append did not get events/.lock in budget
+	lockBudget  func() time.Duration // the longest wait for events/.lock or the lock of the compiled policies; nil: the default
+	failures    *failures            // nil: a fresh one
 	env         func(string) string
 	version     string
 	now         func() time.Time
@@ -48,12 +48,13 @@ type pipelineInputs struct {
 	timings     *stepTimes
 	opened      func(holdSource) // set by the benchlock seam (benchlock.go)
 	tearPause   time.Duration    // set by the benchlock seam (benchlock.go)
+	inputRead   func()           // called once the payload is read; nil: nothing
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
-	resolving   func(Request)         // tests only: sees each request before it is resolved; nil in a release
-	selftested  func(schema.Decision) // tests only: sees the decision of a self-test's first action; nil in a release
-	parentPID   int                   // the parent of the hook process, read with processes
-	processes   ProcessTree           // tests only: nil in a release, so signal 5 of §5 is not evaluated
+	resolving   func(schema.Decision, Request) // tests only: sees each decision and its request before it is resolved; nil in a release
+	selftested  func(schema.Decision)          // tests only: sees the decision of a self-test's first action; nil in a release
+	parentPID   int                            // the parent of the hook process, read with processes
+	processes   ProcessTree                    // tests only: nil in a release, so signal 5 of §5 is not evaluated
 }
 
 // recordedSource is the session_mode_source that the action and event schemas know for a
@@ -67,14 +68,23 @@ func recordedSource(s ModeSource) string {
 }
 
 func pipeline(inv Invocation, env func(string) string, version string, timings *stepTimes, known *failures, approvals ApprovalsFactory, watchdog func(time.Duration)) answer {
+	// The memory limit is soft: with a second processor the call allocates on while a collection waits for its turn on a
+	// busy machine, which took a call with a 2 MiB payload past the budget.
+	runtime.GOMAXPROCS(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	deadline := time.AfterFunc(LocalDeadline, cancel)
 	defer deadline.Stop()
+	var until atomic.Pointer[time.Time]
+	setUntil := func(d time.Duration) { t := time.Now().Add(d); until.Store(&t) }
+	setUntil(LocalDeadline)
 	in := pipelineInputs{failures: known, timings: timings, env: env, version: version, now: time.Now, newID: eventlog.NewEventID}
 	in.approvals = approvals
+	in.inputRead = func() { debug.SetMemoryLimit(residentLimit) } // until then the limit of MainWith holds (§2.1 rule 4)
+	in.lockBudget = func() time.Duration { return lockBudget(time.Until(*until.Load())) }
 	in.extend = func(d time.Duration) { // the approver deadline moves the context and the watchdog together
 		deadline.Reset(d)
+		setUntil(d)
 		if watchdog != nil {
 			watchdog(d)
 		}
@@ -84,6 +94,34 @@ func pipeline(inv Invocation, env func(string) string, version string, timings *
 		return withBenchlock(true, os.Stderr, in, run)
 	}
 	return run(in)
+}
+
+// residentLimit is the soft memory limit of the pipeline once its input is read, below the one MainWith starts
+// with. The limit does not count the pages of the binary, about 19 MiB on linux/amd64, and both together have to
+// stay below the 40 MiB of resident memory of guard-runtime §2.4 on a call that compiles the policy or carries a
+// large payload.
+const residentLimit = 20 << 20
+
+// lockMargin is what a hook keeps of its deadline to write the record and answer after the wait
+// for the log's lock.
+const lockMargin = 200 * time.Millisecond
+
+// lockBudget returns the longest wait for the lock of the log or of the compiled policies with left
+// until the hook's deadline. A record dropped while time is left is lost for nothing; a wait up to
+// the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
+func lockBudget(left time.Duration) time.Duration {
+	if left <= lockMargin {
+		return fslock.DefaultBudget
+	}
+	return left - lockMargin
+}
+
+// logLock is how a record that a later event of the call reads waits for the log's lock: as long as an append does.
+func (in pipelineInputs) logLock() fslock.Options {
+	if in.lockBudget == nil {
+		return fslock.Options{}
+	}
+	return fslock.Options{Budget: in.lockBudget()}
 }
 
 func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
@@ -118,7 +156,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if recover() != nil {
 			out = failure(FailureEvaluatorPanic)
 		}
-		steps.mark(11)
+		steps.mark(11) // rendering the answer
 		if spawn != "" {
 			startSync(ctx, inv.Home, spawn == "session_start", in)
 		}
@@ -148,6 +186,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	known.prepare(ctx)
 	steps.mark(5)
 	raw, err := io.ReadAll(io.LimitReader(input, (8<<20)+1))
+	if in.inputRead != nil {
+		in.inputRead()
+	}
 	steps.mark(2)
 	if len(raw) > 8<<20 {
 		return failure(FailureInputTooLarge)
@@ -189,7 +230,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return answer{}
 	}
 	stamp := now()
-	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, TearPause: in.tearPause})
+	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, LockBudget: in.lockBudget, TearPause: in.tearPause})
 	if err != nil {
 		if p.handling != handleEvaluate {
 			countLogFailure(ctx, inv.Home, stamp)
@@ -298,8 +339,8 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
 	steps.mark(5)
 	// The adapter performs normalization and its initial secret scan together. That is step 3,
-	// which runs in two parts: the Action carries the session mode of step 4, and a duplicate is
-	// answered from the state of step 5 without it.
+	// which runs in two parts: the action carries the session mode of step 4 and the client
+	// version, and a duplicate is answered from the state of step 5 without it.
 	a, err := p.action(env)
 	steps.mark(3)
 	var first *action.Action
@@ -324,6 +365,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if a.CWD != "" || a.Repo.Root != "" {
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
 	}
+	slot := newDecisionSlot()
 	// The record of a failure that observe answered (§9.1, observe wins). The watchdog runs it
 	// after its answer with its own context (deadline_exceeded), also while the policy is loaded.
 	var policyHash atomic.Pointer[string] // of the loaded policy
@@ -345,9 +387,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(ResolutionInternalError), Failure: &schema.Failure{Kind: string(kind)}})
 		if err == nil {
-			err = appendRecord(ctx, rec)
+			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errDecisionLogged) {
 			// The record budget of the watchdog may have cancelled ctx: the drop is counted all the same.
 			countLogFailure(context.WithoutCancel(ctx), inv.Home, stamp)
 		}
@@ -361,7 +403,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if st != nil {
 			return answer{}
 		}
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, in.logLock()) // absent on failure
 		steps.mark(10)
 		return answer{after: background, gate: gate}
 	}
@@ -403,12 +445,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return hostFailure()
 	}
-	// The built-in layer carries the protected set as its scope guard, which the cache embeds in
-	// every policy it compiles and stores.
-	builtin, err := selfprotect.Embedded(host)
-	if err != nil {
-		return hostFailure()
-	}
 	// The built-in layer depends on the Guard home and applied.json, which are no inputs of the
 	// cache key (guard-runtime §2.3). The protected set holds the same paths, resolved, and the
 	// cache compiles again when an entry embeds another set, so a manifest that names other
@@ -418,7 +454,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	// use the same.
 	known.prepare(ctx)
 	cache := runtimecache.Cache{
-		Home: inv.Home, Version: in.version, Builtin: builtin, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades,
+		Home: inv.Home, Version: in.version, Engine: engine(), Now: now, Downgrades: policy.BuiltinDowngrades, Decoded: &known.decoded,
+		// The built-in layer carries the protected set as its scope guard, which the cache embeds in every policy
+		// it compiles and stores. It is parsed only to compile: a warm hit needs the set alone.
+		Guard: guardSet, LoadBuiltin: func() (*policy.Document, error) {
+			doc, err := selfprotect.Embedded(host)
+			if err != nil {
+				hostFailure() // Lookup returns the error; the failure rule must forget the home as above
+			}
+			return doc, err
+		},
 		Emit: func(ctx context.Context, e runtimecache.ErrorEvent) error {
 			rec, err := event.NewError(envelope(), schema.EventError{Code: e.Code})
 			if err != nil {
@@ -431,7 +476,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	// back to the last good policy there (guard-runtime §2.3 steps 3 and 5).
 	// The repository layer takes part only while its content hash is trusted (§12.1, PR-31).
 	trust := state.TrustStore{Home: inv.Home, Now: now, Log: func(ctx context.Context, _, root, sum string) error {
-		rec, err := event.NewUntrusted(envelope(), state.DisplayRoot(env.Home, root), sum)
+		rec, err := event.NewUntrusted(envelope(), event.PathForm(env.Home, "", root), sum)
 		if err != nil {
 			return err
 		}
@@ -439,6 +484,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}}
 	cache.Trusted = func(ctx context.Context, r runtimecache.Repository, sum string) (bool, error) {
 		return trust.Trusted(ctx, r.Root, sum)
+	}
+	if in.lockBudget != nil {
+		cache.LockOptions.Budget = in.lockBudget() // the wait for another hook that compiles the same policy
 	}
 	root := cmp.Or(a.Repo.Root, a.CWD)
 	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: root, Remote: a.Repo.Remote})
@@ -491,14 +539,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	steps.mark(6)
 	if first != nil {
-		s := classifyAction(first, paths, scopes, table, extra)
+		s := policy.ClassifyAction(first, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
 		d := loaded.Policy.Evaluate(s) // decides nothing: the self-test answers for the second action
 		if in.selftested != nil {
 			in.selftested(d)
 		}
 	}
-	subject := classifyAction(&a, paths, scopes, table, extra)
+	subject := policy.ClassifyAction(&a, paths, scopes, table, extra)
 	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
 	subject.Now = stamp
 	steps.mark(7)
@@ -523,9 +571,14 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return d
 	}
 	paused := session.Mode == ModeInteractive && loaded.Policy.Settings.AllowPause && pauseActive && stamp.Before(pause.Until)
+	var (
+		decisionID  string // of the decision record, which a pending decision and an approver request name
+		grantEvents []grantEvent
+	)
 	resolve := func(d schema.Decision) Result {
-		r := Resolver{Grants: localGrants{home: inv.Home, now: now}, NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
-		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: newID(), Paused: paused}
+		decisionID = newID()
+		r := Resolver{Grants: newLocalGrants(inv.Home, now, a, d.Reason, &grantEvents), NativePrompt: askingRows(DefaultNativePrompt(), p.resolveClient, p.resolveEvent)}
+		req := Request{Decision: d.Decision, Mode: d.Mode, Route: d.Route, RuleID: d.RuleID, Reason: d.Reason, AgentHint: d.AgentHint, ActionFingerprint: d.ActionFingerprint, SessionMode: d.SessionMode, SkipNativePrompt: d.SkipNativePrompt, UnattendedTransform: d.UnattendedTransform, Client: p.resolveClient, Surface: "cli", ClientVersion: a.ClientVersion, Event: p.resolveEvent, PermissionMode: p.permissionMode, EventID: decisionID, Paused: paused}
 		req.StaleHours = staleHours
 		req.SessionID, req.Kind, req.NativeTool = a.Session.ID, a.Kind, a.NativeTool
 		approverRoute(ctx, &r, &req, d, inv.Home, in, stamp)
@@ -533,7 +586,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			req.Bind = Binder(a, in.env)
 		}
 		if in.resolving != nil {
-			in.resolving(req)
+			in.resolving(d, req)
 		}
 		res := staleResult(r.Secrets, d, r.Resolve(ctx, req), staleHours)
 		steps.mark(9)
@@ -541,15 +594,30 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	logDecision := func(d schema.Decision, res Result) (event.Record, error) {
 		d.Enforced = res.Enforced
-		rec, err := event.NewDecision(envelope(), call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
+		env := envelope()
+		env.ID = cmp.Or(decisionID, env.ID)
+		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
-			err = appendRecord(ctx, rec)
+			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
 		}
-		return rec, err
+		if err != nil {
+			return rec, err
+		}
+		for _, e := range grantEvents {
+			grant, err := e.record(envelope())
+			if err == nil {
+				err = appendRecord(ctx, grant)
+			}
+			if err != nil {
+				countLogFailure(ctx, inv.Home, stamp) // the decision itself is in the log
+			}
+		}
+		return rec, nil
 	}
 	// decided is the record of the decision that a later delivery and the post-execution event read.
+	// It is dated now, not stamp: after a hold, the event's own stamp is too old to be replayed.
 	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
-		return dedupRecord{CreatedAt: stamp, Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
+		return dedupRecord{CreatedAt: now(), Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
 	}
 	if p.cursor != nil {
 		after := background
@@ -559,7 +627,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			if err == nil && inv.Event == cursor.EventPreToolUse && p.toolUseID != "" {
 				after = func() {
 					_ = gate.write(func(ctx context.Context) error {
-						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), fslock.Options{})
+						return saveDedup(ctx, inv.Home, dedupKey(inv.Client, p.toolUseID, inv.Event, "", ""), decided(d, res, rec.ID), in.logLock())
 					})
 					background()
 				}
@@ -586,7 +654,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
 	}
 	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), fslock.Options{}) // absent on failure
+		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), in.logLock()) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)
@@ -653,7 +721,7 @@ func recordError(ctx context.Context, home string, in pipelineInputs, code strin
 	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: code})
 	if err == nil {
 		var log *eventlog.Log
-		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID}); err == nil {
+		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID, LockBudget: in.lockBudget}); err == nil {
 			err = log.Append(ctx, rec)
 		}
 	}
@@ -709,64 +777,6 @@ func decidingHint(compiled *policy.Compiled, ruleID string) string {
 // chainID is the chain identifier of a home, the one every writer of its log uses (eventlog.HomeChainID).
 func chainID(home string) string { return eventlog.HomeChainID(home) }
 
-// classifyAction classifies a POSIX shell command with table and extra, the classification table
-// and the resolved classify_scope of the effective policy, and returns the subject to evaluate.
-func classifyAction(a *action.Action, paths action.PathContext, scopes *action.Scopes, table *classify.Table, extra policy.ClassifyScope) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}), table)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd, Rule: seg.Rule, Wrappers: seg.Wrappers, Depth: &seg.Depth}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source, Exists: &ref.Exists})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
-}
-
 func randomID(bytes int) string {
 	raw := make([]byte, bytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -775,16 +785,17 @@ func randomID(bytes int) string {
 	return base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
 }
 
-// stepTimes are the durations of the steps of guard-runtime §2.2 (§20.2). A step that runs in
-// parts has their sum. A nil *stepTimes, which is every build without the tag benchsteps,
-// reads no clock.
+// stepTimes adds up the time of each step of guard-runtime §2.2 (§20.2). A step that runs in two
+// parts has one sum, so the figures say what a step costs and not when it ran. A nil *stepTimes,
+// which is every build without the tag benchsteps, reads no clock.
 type stepTimes struct {
 	now  func() time.Time
 	last time.Time
 	ms   [13]float64
 }
 
-// newStepTimes starts with step 0, which began before the entry of the hook.
+// newStepTimes starts the step timings of a benchsteps build with step 0, which began before the
+// entry of the hook. In any other build it returns nil, on which mark does nothing.
 func newStepTimes() *stepTimes {
 	if !benchstepsBuild() {
 		return nil
@@ -813,8 +824,9 @@ func (s *stepTimes) line() string {
 	return string(raw) + "\n"
 }
 
-// benchstepsBuild reports whether the binary was built with the tag benchsteps. Like the tag
-// benchlock (benchlockBuild), it is read from the build information.
+// benchstepsBuild reports whether the binary was built with the tag benchsteps. Like
+// benchlockBuild it reads the build information, once per process, because the structure check
+// refuses a file that only another build compiles.
 func benchstepsBuild() bool {
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {

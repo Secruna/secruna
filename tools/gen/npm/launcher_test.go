@@ -11,14 +11,15 @@ package main
 // container test of a release.
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,40 +30,26 @@ import (
 )
 
 // stubBinary stands in for the secruna binary: it prints its arguments, and
-// "exit N" exits with N, "signal" ends itself with SIGTERM.
+// "exit N" exits with N, "signal" ends itself with SIGTERM, "wait" prints
+// "ready" and exits with 7 once a signal reaches it.
 const stubBinary = `#!/bin/sh
 printf 'args:%s\n' "$*"
 case "${1:-}" in
 exit) exit "$2" ;;
 signal) kill -TERM $$ ;;
+wait)
+	trap 'got INT' INT
+	trap 'got TERM' TERM
+	trap 'got HUP' HUP
+	got() { kill "$pid"; echo "got $1"; exit 7; }
+	sleep 20 &
+	pid=$!
+	echo ready
+	wait "$pid"
+	;;
 esac
 exit 0
 `
-
-func lookTool(t *testing.T, name string) string {
-	t.Helper()
-
-	path, err := exec.LookPath(name)
-	if err != nil {
-		t.Fatalf("%s is needed on PATH for the launcher tests: %v", name, err)
-	}
-
-	return path
-}
-
-func hostPlatform(t *testing.T) platform {
-	t.Helper()
-
-	for _, p := range platforms() {
-		if p.goos == runtime.GOOS && p.goarch == runtime.GOARCH {
-			return p
-		}
-	}
-
-	t.Fatalf("no npm platform package for %s/%s", runtime.GOOS, runtime.GOARCH)
-
-	return platform{}
-}
 
 // stubDist is fakeDist with stubBinary as every platform's binary.
 func stubDist(t *testing.T) string {
@@ -192,6 +179,56 @@ func TestLauncherPassesTheBinaryExitCodeThrough(t *testing.T) {
 	})
 }
 
+// A signal sent to the Node.js process alone (a supervisor, kill <pid>)
+// reaches the binary, and the launcher ends with the binary's exit code
+// instead of leaving it running.
+func TestLauncherForwardsSignalsToTheBinary(t *testing.T) {
+	t.Parallel()
+
+	app := installed(t, hostPlatform(t).npmKey())
+
+	for name, sig := range map[string]syscall.Signal{"INT": syscall.SIGINT, "TERM": syscall.SIGTERM, "HUP": syscall.SIGHUP} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.CommandContext(t.Context(), lookTool(t, "node"), filepath.Join("node_modules", "@secruna", "cli", "bin", "secruna.js"), "wait")
+			cmd.Dir = app
+			cmd.Env = append(os.Environ(), "NODE_OPTIONS=")
+
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start node: %v", err)
+			}
+
+			out := bufio.NewReader(stdout)
+			for line := ""; line != "ready\n"; {
+				if line, err = out.ReadString('\n'); err != nil {
+					t.Fatalf("the binary did not get ready: %v", err)
+				}
+			}
+
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+
+			rest, err := io.ReadAll(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_ = cmd.Wait() // the exit code is compared below
+
+			if code := cmd.ProcessState.ExitCode(); code != 7 || string(rest) != "got "+name+"\n" {
+				t.Errorf("launcher after SIG%s = %v, output %q; want exit 7 and %q", name, cmd.ProcessState, rest, "got "+name+"\n")
+			}
+		})
+	}
+}
+
 func TestLauncherFailsClosedWithExitTwo(t *testing.T) {
 	t.Parallel()
 
@@ -205,6 +242,10 @@ func TestLauncherFailsClosedWithExitTwo(t *testing.T) {
 		{name: "missing platform package", want: "the package @secruna/cli-" + host.npmKey() + " is not installed"},
 		{name: "other platform package only", keys: []string{otherKey(host)}, want: "is not installed"},
 		{name: "unsupported platform", preload: presentPlatform("aix", "ppc64"), keys: []string{host.npmKey()}, want: "the platform aix-ppc64 is not supported"},
+		{
+			name: "start of the binary throws", keys: []string{host.npmKey()}, want: "cannot run ",
+			preload: "require('node:child_process').spawn = () => { throw Object.assign(new Error('x'), { code: 'ENOEXEC' }); };\n",
+		},
 		{name: "binary cannot start", keys: []string{host.npmKey()}, breakBinary: true, want: "cannot run "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

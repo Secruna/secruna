@@ -568,15 +568,21 @@ secrets: {disable: [jwt]}
 	} {
 		for _, lower := range []src{repo(tc.lower), team("docs", tc.lower)} {
 			t.Run(tc.name+" in "+string(lower.layer), func(t *testing.T) {
-				lowerLayerRow(t, merged(t, org(higher), lower), tc.codes)
+				getX := DecisionAuto
+				if strings.Contains(tc.lower, `"get_*": ask`) {
+					getX = DecisionAsk
+				}
+
+				lowerLayerRow(t, merged(t, org(higher), lower), tc.codes, getX)
 			})
 		}
 	}
 }
 
 // lowerLayerRow checks one row of TestLowerLayerTable: the codes of the lower document, and
-// that nothing of the higher document is relaxed.
-func lowerLayerRow(t *testing.T, e *Effective, codes []string) {
+// that nothing of the higher document is relaxed. getX is the decision of github.get_x, which
+// the higher document sets to auto: only a row that tightens it may change it.
+func lowerLayerRow(t *testing.T, e *Effective, codes []string, getX Decision) {
 	t.Helper()
 
 	var got []string
@@ -610,13 +616,23 @@ func lowerLayerRow(t *testing.T, e *Effective, codes []string) {
 		t.Errorf("net_fetch = auto; want ask or stricter")
 	}
 
-	for tool, min := range map[string]int{"get_x": 0, "push": 1, "delete_x": 4} {
-		a := act("mcp_call", "interactive", "")
-		a.MCP = &schema.ActionMCP{Server: "github", Tool: tool, ServerIdentity: "sl1:de4cghcb09mbxbdtw94n8dgr1g"}
+	for tool, want := range map[string]Decision{"get_x": getX, "push": DecisionAsk, "delete_x": DecisionBlocked} {
+		a := call("github", tool, "sl1:de4cghcb09mbxbdtw94n8dgr1g")
+		equal(t, "github."+tool, e.Default(a, LayerUser, nil).Then, Then{Decision: want})
+	}
+}
 
-		if got := strictness(e.Default(a, LayerUser, nil).Then); got < min {
-			t.Errorf("github.%s has strictness %d; want at least %d", tool, got, min)
-		}
+// TestReallowPausingIsReported: a team or repository document that re-allows pausing changes
+// nothing, and the message names the key, its position and the layer that forbids it, so that
+// the attempt can be shown before the document is trusted (SEC-34).
+func TestReallowPausingIsReported(t *testing.T) {
+	const doc = "settings:\n  allow_pause: true\n"
+
+	for file, lower := range map[string]src{"repo.yaml": repo(doc), "docs.yaml": team("docs", doc)} {
+		e := merged(t, org("settings: {allow_pause: false}\n"), lower)
+		equal(t, file+" allow_pause", e.Settings.AllowPause, false)
+		equal(t, file+" diagnostics", lines(e),
+			[]string{file + ":4:3: POL-E025 settings.allow_pause: true is less strict than false set by org"})
 	}
 }
 

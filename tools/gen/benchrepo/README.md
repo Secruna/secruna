@@ -25,4 +25,5 @@ No objects or commits are created: this fixture is for worktree scans, not
 staged scans. The source tree reaches depth 8; instruction files occupy depths
 0–9, with only depths 0–3 eligible for discovery.
 
-Validation: `tools/go test ./tools/gen/benchrepo -v`.
+Validation: `tools/go test ./tools/gen/benchrepo -v`. The test writes one tree
+and compares it with a second run that keeps its files in memory.

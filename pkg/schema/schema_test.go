@@ -38,6 +38,25 @@ func readFile(t *testing.T, path string) []byte {
 	return b
 }
 
+// yamlFile returns the YAML document at path as JSON.
+func yamlFile(t *testing.T, path string) []byte {
+	t.Helper()
+
+	doc, dup, err := yamlToJSON(readFile(t, path))
+	if err != nil || dup != nil {
+		t.Fatalf("yamlToJSON(%s) = %v, %v", path, dup, err)
+	}
+
+	return doc
+}
+
+// scanConfigExample returns docs/examples/scan/scan.yaml as JSON.
+func scanConfigExample(t *testing.T) []byte {
+	t.Helper()
+
+	return yamlFile(t, examplesDir+"/scan.yaml")
+}
+
 // withMember returns doc (a JSON object) with the top-level member key set to value.
 func withMember(t *testing.T, doc []byte, key string, value any) []byte {
 	t.Helper()
@@ -111,7 +130,7 @@ func TestEmbeddedSchemasAreThePublishedCopies(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		ActionV1, "applied-v1", "audit-export-v1", "audit-v1", BaselineV1, "bundle-v1", ClassifyTableV1, "compile-report-v1", DecisionV1, EventV1, "evidence-manifest-v1", FeedV1, "framework-v1", KeysetV1, "licence-v1", "managed-config-v1", "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, "siem-event-v1", TrustV1,
+		ActionV1, "applied-v1", "audit-export-v1", "audit-v1", BaselineV1, "bundle-v1", ClassifyTableV1, "compile-report-v1", DecisionV1, EventV1, "evidence-manifest-v1", FeedV1, "framework-v1", KeysetV1, "licence-v1", LockV1, "managed-config-v1", "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, "siem-event-v1", TrustV1,
 	}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %q, want %q", got, want)
@@ -192,26 +211,46 @@ func TestRuleBypassPatternSchema(t *testing.T) {
 func TestExamplesValidate(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	var upload struct {
+		Scan json.RawMessage `json:"scan"`
+	}
+	if err := json.Unmarshal(readFile(t, examplesDir+"/upload-request.json"), &upload); err != nil {
+		t.Fatal(err)
+	}
+
+	type example struct {
 		schema string
-		path   string
-	}{
-		{ScanV1, examplesDir + "/scan-result.json"},
-		// Hand-converted from examples/scan/scan.yaml (see testdata/README.md).
-		{ScanConfigV1, "testdata/scan.json"},
-		{BaselineV1, examplesDir + "/baseline.json"},
-		{FeedV1, examplesDir + "/feed.json"},
+		file   string
+		doc    []byte
+	}
+
+	tests := []example{
+		{ScanV1, "scan-result.json", readFile(t, examplesDir+"/scan-result.json")},
+		{ScanV1, "upload-request.json member scan", upload.Scan},
+		{ScanConfigV1, "scan.yaml", scanConfigExample(t)},
+		{BaselineV1, "baseline.json", readFile(t, examplesDir+"/baseline.json")},
+		{FeedV1, "feed.json", readFile(t, examplesDir+"/feed.json")},
+		{LockV1, "secruna.lock", readFile(t, examplesDir+"/secruna.lock")},
+	}
+
+	rules := glob(t, examplesDir+"/rules/*.yaml")
+	if len(rules) == 0 {
+		t.Fatal("docs/examples/scan/rules/ holds no rule file")
+	}
+
+	for _, file := range rules {
+		tests = append(tests, example{RuleV1, filepath.Base(file), yamlFile(t, file)})
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.schema, func(t *testing.T) {
+		t.Run(tt.schema+"/"+tt.file, func(t *testing.T) {
 			t.Parallel()
 
-			if err := Validate(tt.schema, readFile(t, tt.path)); err != nil {
-				t.Fatalf("Validate(%s, %s) = %v, want nil", tt.schema, tt.path, err)
+			if err := Validate(tt.schema, tt.doc); err != nil {
+				t.Fatalf("Validate(%s, %s) = %v, want nil", tt.schema, tt.file, err)
 			}
 
-			t.Logf("valid against %s: %s", tt.schema, tt.path)
+			t.Logf("valid against %s: %s", tt.schema, tt.file)
 		})
 	}
 }
@@ -219,11 +258,11 @@ func TestExamplesValidate(t *testing.T) {
 // TestUnknownMember: configuration documents are closed (SEC-9), so an unknown member is rejected
 // with its pointer; the scan result is an open record (conventions §6), so
 // it validates. Every closed document type the package doc names (scan-config,
-// rule, baseline) has an extra-key case (SEC-9 verification).
+// rule, baseline, lock) has an extra-key case (SEC-9 verification).
 func TestUnknownMember(t *testing.T) {
 	t.Parallel()
 
-	scanConfig := readFile(t, "testdata/scan.json")
+	scanConfig := scanConfigExample(t)
 
 	var nested map[string]any
 	if err := json.Unmarshal(scanConfig, &nested); err != nil {
@@ -290,6 +329,13 @@ func TestUnknownMember(t *testing.T) {
 			schema:  BaselineV1,
 			doc:     baselineNestedDoc,
 			want:    []Problem{{Pointer: "/entries/1/x_unknown", Keyword: "additionalProperties"}},
+			exactly: true,
+		},
+		{
+			name:    "lock top level",
+			schema:  LockV1,
+			doc:     withMember(t, readFile(t, examplesDir+"/secruna.lock"), "x_unknown", true),
+			want:    []Problem{{Pointer: "/x_unknown", Keyword: "additionalProperties"}},
 			exactly: true,
 		},
 		{

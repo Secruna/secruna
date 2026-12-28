@@ -194,6 +194,12 @@ func (b *builder) build() {
 // default, branches, tags and pull-requests; a pull request from a fork
 // starts nothing. A custom pipeline is started with values that its caller
 // may relay from others. Any other section has no known class.
+//
+// The class of pull-requests rests on forks starting no run. That no
+// repository or workspace setting changes this is not confirmed by the vendor
+// documentation, and the file cannot show such a setting. A rule must
+// therefore not take trusted on pull-requests as proof that outside
+// contributors cannot reach a step.
 func trust(section string) string {
 	switch section {
 	case "default", "branches", "tags", "pull-requests":

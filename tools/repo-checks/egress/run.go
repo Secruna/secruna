@@ -400,7 +400,10 @@ func suite(ctx context.Context, binary, privacy string, out io.Writer) error {
 			}
 		}
 	}
-	return d.hookCorpus(ctx, hookCorpusDir, hookPolicyDir)
+	if err := d.hookCorpus(ctx, hookCorpusDir, hookPolicyDir); err != nil {
+		return err
+	}
+	return d.hookRouted(ctx)
 }
 
 // checkPrivacy reads the host table and the Control destinations of

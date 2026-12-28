@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,6 +107,7 @@ func (c *eventsControl) RoundTrip(r *http.Request) (*http.Response, error) {
 		return respond(400, map[string]string{"code": "events.invalid"})
 	}
 	seen.status = status
+	breaks := c.breaks
 	if store && status == 200 {
 		seen.accepted, seen.dup = c.store(b)
 	}
@@ -129,10 +131,14 @@ func (c *eventsControl) RoundTrip(r *http.Request) (*http.Response, error) {
 	if len(b.Gaps) > 0 {
 		chainStatus = "gap_recorded"
 	}
+	if c.breaks > breaks {
+		chainStatus = "discontinuity_recorded"
+	}
 	return respond(200, map[string]any{"accepted": seen.accepted, "duplicates": seen.dup, "acknowledged_through_seq": c.lastSeq, "acknowledged_through_hash": c.lastHash, "chain_status": chainStatus, "server_time": "2026-11-22T14:31:07.020Z"})
 }
 
-// store keeps new records by id and checks chain continuity; it returns accepted and duplicates.
+// store keeps new records by id and checks chain continuity; it returns accepted and duplicates. A new record at
+// or below the acknowledged position is stored and breaks the chain; the position never moves back.
 func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 	if c.ids == nil {
 		c.ids = map[string]bool{}
@@ -169,9 +175,17 @@ func (c *eventsControl) store(b EventUpload) (accepted, duplicates int) {
 		} else if c.lastSeq != 0 && (e.seq != c.lastSeq+1 || (!e.skipped && e.prev != c.lastHash)) {
 			c.breaks++
 		}
-		c.lastSeq, c.lastHash = e.seq, e.hash
+		if e.seq > c.lastSeq {
+			c.lastSeq, c.lastHash = e.seq, e.hash
+		}
 	}
 	return accepted, duplicates
+}
+
+// backup returns a function that puts the stored events back to what they are now, as a restore does.
+func (c *eventsControl) backup() (restore func()) {
+	ids, seqs, seq, hash := maps.Clone(c.ids), slices.Clone(c.seqs), c.lastSeq, c.lastHash
+	return func() { c.ids, c.seqs, c.lastSeq, c.lastHash = ids, seqs, seq, hash }
 }
 
 // controlAccepts applies Control's checks to an event batch: the envelope's chain_id against the chain_id
@@ -880,6 +894,47 @@ func TestUploadGapsMerged(t *testing.T) {
 	}
 }
 
+// TestUploadPrunedDuringRun: retention may delete a daily file between two batches of a run. The run ends with
+// an error, the cursor stays at the last acknowledged record, and the next run declares the deleted range.
+func TestUploadPrunedDuringRun(t *testing.T) {
+	h := newUploadHome(t, "")
+	for d := range 3 { // seq 1..6, two a day
+		for i := range 2 {
+			h.decision(epoch().Add(time.Duration(d)*24*time.Hour+time.Duration(i)*time.Hour), "", "interactive", "default", "")
+		}
+	}
+	h.control.answer = func(n int, _ EventUpload) (int, error, bool) {
+		switch n {
+		case 0:
+			return http.StatusRequestEntityTooLarge, nil, false // the next batch holds seq 1..3
+		case 1:
+			for _, day := range []string{"2026-11-01", "2026-11-02"} {
+				if err := os.Remove(filepath.Join(h.home, "events", day+".jsonl")); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return http.StatusOK, nil, true
+	}
+	now := epoch().Add(3 * 24 * time.Hour)
+	if err := h.run("timer", now); err == nil {
+		t.Fatal("Sync with a queued record deleted: no error")
+	}
+	if got := h.uploaded(); got != 3 || len(h.control.seen()) != 2 {
+		t.Fatalf("uploaded_through_seq = %d after %d batches, want 3 after 2", got, len(h.control.seen()))
+	}
+	if err := h.run("timer", now.Add(time.Hour)); err != nil {
+		t.Fatalf("next run: %v", err)
+	}
+	c := h.control
+	if diff := cmp.Diff([]int64{1, 2, 3, 5, 6}, c.seqs); diff != "" {
+		t.Errorf("records the server stored (-want +got):\n%s", diff)
+	}
+	if c.gaps != 1 || c.breaks != 0 || h.uploaded() != 6 {
+		t.Errorf("server: %d gaps, %d breaks; uploaded_through_seq %d; want 1, 0, 6", c.gaps, c.breaks, h.uploaded())
+	}
+}
+
 // TestUploadReconnectAfterTwoDays: two days of failed runs, then the queue uploads in order and
 // the server records no gap and no break (US-4.7).
 func TestUploadReconnectAfterTwoDays(t *testing.T) {
@@ -1015,6 +1070,124 @@ func TestUploadWithheldWindowDoesNotStall(t *testing.T) {
 			t.Logf("batch %d: status %d, seq %d..%d, %d records, %d skipped", i, s.status, s.first, s.last, s.records, s.skip)
 		}
 		t.Error("want the second batch to hold seq 1..2 as skipped entries only")
+	}
+}
+
+// TestUploadAfterServerRestore: a server restored from a backup no longer holds the records that it acknowledged
+// since. The first batch after the restore breaks its chain, so the device sends the records of the last 7 days
+// once more, in the same run; what the server still holds is a duplicate. A withheld record is not logged again.
+func TestUploadAfterServerRestore(t *testing.T) {
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		name     string
+		lost     []time.Duration // the times of the records acknowledged after the backup
+		next     time.Duration   // the time of the first record after the restore
+		withheld bool            // one more record after lost is withheld
+		batches  int             // the batches of the run after the restore
+		want     []int64         // what the server holds at the end, sorted
+	}{
+		{"everything lost is recent", []time.Duration{time.Hour, 2 * time.Hour, 3 * time.Hour}, day, false, 2, seqRange(1, 6)},
+		{"a withheld record among the lost", []time.Duration{time.Hour, 2 * time.Hour}, day, true, 2, []int64{1, 2, 3, 4, 6, 7}},
+		{"a part is over 7 days old", []time.Duration{time.Hour, 5 * day}, 8 * day, false, 2, []int64{1, 2, 4, 5}},
+		{"everything is over 7 days old", []time.Duration{time.Hour, 2 * time.Hour}, 9 * day, false, 1, []int64{1, 2, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUploadHome(t, "")
+			c := h.control
+			record := func(at time.Duration) { h.decision(epoch().Add(at), "", "interactive", "default", "") }
+			run := func(at time.Duration) {
+				t.Helper()
+				if err := h.run("timer", epoch().Add(at)); err != nil {
+					t.Fatalf("Sync: %v", err)
+				}
+			}
+			record(0)
+			record(time.Minute)
+			run(2 * time.Minute)
+			restore := c.backup()
+			last := time.Duration(0)
+			for _, at := range tc.lost {
+				record(at)
+				last = at
+			}
+			if tc.withheld {
+				last += time.Minute
+				forged, err := event.NewError(h.env(epoch().Add(last), ""), schema.EventError{Code: "test.forged"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				forged.Detail = "full"
+				h.appendRecord(forged)
+			}
+			run(last + time.Minute)
+			restore()
+
+			record(tc.next)
+			n := len(c.seen())
+			run(tc.next + time.Minute)
+			if got := len(c.seen()) - n; got != tc.batches {
+				t.Errorf("%d batches after the restore, want %d", got, tc.batches)
+			}
+			if diff := cmp.Diff(tc.want, slices.Sorted(slices.Values(c.seqs))); diff != "" {
+				t.Errorf("records the server holds (-want +got):\n%s", diff)
+			}
+			newest := tc.want[len(tc.want)-1]
+			if h.uploaded() != newest {
+				t.Errorf("uploaded_through_seq = %d, want %d", h.uploaded(), newest)
+			}
+			wantGaps := 0
+			if tc.withheld {
+				wantGaps = 1
+			}
+			if got := len(h.gapRecords()); got != wantGaps {
+				t.Errorf("%d guard.sync.gap records, want %d", got, wantGaps)
+			}
+
+			// It happens once: the next run sends nothing, and a new record goes alone.
+			n = len(c.seen())
+			run(tc.next + time.Hour)
+			if got := len(c.seen()); got != n {
+				t.Errorf("the next run sent %d batches, want none", got-n)
+			}
+			record(tc.next + 2*time.Hour)
+			run(tc.next + 3*time.Hour)
+			if b := c.seen()[n:]; len(b) != 1 || b[0].first != newest+1 || b[0].records != 1 {
+				t.Errorf("after a new record: %d batches, want one with seq %d", len(b), newest+1)
+			}
+		})
+	}
+}
+
+// TestUploadBrokenLogIsNotSentAgain: a chain that is broken in the device's own log is no loss of the server, so
+// the answer discontinuity_recorded does not make the device send its records again.
+func TestUploadBrokenLogIsNotSentAgain(t *testing.T) {
+	h := newUploadHome(t, "")
+	h.decision(epoch(), "", "interactive", "default", "")
+	if err := h.run("timer", epoch().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 { // seq 2..4
+		h.decision(epoch().Add(time.Hour+time.Duration(i)*time.Second), "", "interactive", "default", "")
+	}
+	third := h.records()[2]
+	file := filepath.Join(h.home, "events", epoch().Format("2006-01-02")+".jsonl")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := bytes.Replace(raw, []byte(`"prev_hash":"`+third.PrevHash), []byte(`"prev_hash":"sha256:`+strings.Repeat("1", 64)), 1)
+	if bytes.Equal(broken, raw) || os.WriteFile(file, broken, 0o600) != nil { //nolint:gosec // G703: a file of the test's own temporary home.
+		t.Fatal("fixture: the log is not changed")
+	}
+	if err := h.run("timer", epoch().Add(2*time.Hour)); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	c := h.control
+	if c.breaks == 0 {
+		t.Fatal("fixture: the server saw no broken chain")
+	}
+	if len(c.seen()) != 2 || h.uploaded() != 4 {
+		t.Errorf("%d batches, uploaded_through_seq = %d; want 2 and 4", len(c.seen()), h.uploaded())
 	}
 }
 

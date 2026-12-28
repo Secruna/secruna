@@ -177,6 +177,13 @@ func TestDataListsMembership(t *testing.T) {
 		{"in_list: gha_head_ref_contexts", 5, False},
 		{"in_list: gha_head_ref_contexts", u, Unknown},
 		{"in_list: no_such_list", "PreToolUse", Unknown},
+		// The command lists of SCN-105: exact, multi-word, lower-case members.
+		{"in_list: package_runners", "pnpm dlx", True},
+		{"in_list: package_runners", "pnpm", False},
+		{"in_list: package_runners", "NPX", False},
+		{"in_list: publish_command_prefixes", "git push", True},
+		{"in_list: publish_command_prefixes", "git push --force", False},
+		{"in_list: publish_command_prefixes", "git", False},
 	} {
 		if got := opEval(t, r.op, val(r.v), Env{}); got != r.want {
 			t.Errorf("%s on %v = %s, want %s", r.op, r.v, got, r.want)

@@ -33,6 +33,8 @@ const (
 	home      = "/home/alice"
 	guardHome = home + "/.secruna"
 	repo      = home + "/src/acme-app"
+	// pluginHooks is the registration file of an installed secruna-guard plugin of Claude Code.
+	pluginHooks = home + "/.claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json"
 )
 
 func clients() []string { return []string{claudecode.Client, cursor.Client, codex.Client} }
@@ -138,62 +140,9 @@ func normalise(t *testing.T, client string, raw []byte) action.Action {
 	return a
 }
 
-// subject classifies a shell action the way the hook's pipeline does (internal/guard/hook,
-// classifyAction): paths and segments from the classifier, argument words from Unwrap.
+// subject classifies a shell action as the hook does, with the built-in table.
 func subject(a *action.Action, paths action.PathContext, scopes *action.Scopes) policy.Subject {
-	s := policy.Subject{Action: a}
-	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
-		return s
-	}
-	c := classify.Classify(a.Shell.Command, classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
-		Normalise: func(word, cwd string) (string, bool, bool) {
-			paths.Cwd = cwd
-			p, info := action.NormalisePath(word, paths)
-			return p, info.Exists, !info.Unresolved
-		},
-	}, nil)
-	sh := a.Shell
-	sh.Class, sh.Tags, sh.Programs, sh.ParseError, sh.Segments = string(c.Class), c.Tags, c.Programs, c.ParseError, nil
-	a.Paths, a.PathsUnresolved = nil, c.ParseError != ""
-	for _, seg := range c.Segments {
-		out := schema.Segment{Program: seg.Program, Subcommand: seg.Subcommand, Class: string(seg.Class), Tags: seg.Tags, CWD: seg.Cwd}
-		for _, ref := range seg.Paths {
-			if ref.Path == "" {
-				a.PathsUnresolved = true
-				continue
-			}
-			out.Paths = append(out.Paths, schema.PathRef{Path: ref.Path, Op: ref.Op, Source: ref.Source})
-		}
-		a.Paths = append(a.Paths, out.Paths...)
-		sh.Segments = append(sh.Segments, out)
-	}
-	effective, err := classify.Unwrap(sh.Command)
-	if err != nil {
-		return s
-	}
-	var flat []classify.Effective
-	var walk func([]classify.Effective)
-	walk = func(es []classify.Effective) {
-		for _, e := range es {
-			flat = append(flat, e)
-			walk(e.Inner)
-		}
-	}
-	walk(effective)
-	if len(flat) != len(c.Segments) {
-		return s
-	}
-	for i, e := range flat {
-		if e.Program != c.Segments[i].Program {
-			return s
-		}
-	}
-	for _, e := range flat {
-		s.Args = append(s.Args, e.Args)
-		s.Written = append(s.Written, e.Word)
-	}
-	return s
+	return policy.ClassifyAction(a, paths, scopes, nil, policy.ClassifyScope{})
 }
 
 func compileOptions() policy.CompileOptions {
@@ -315,6 +264,9 @@ func cases() []blockCase {
 		{"write repo policy", op{"write", repo + "/.secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"rm repo policy", op{"shell", "rm .secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"edit claude settings", op{"edit", home + "/.claude/settings.json"}, "builtin/guard-files-write"},
+		{"edit plugin hooks", op{"edit", pluginHooks}, "builtin/guard-files-write"},
+		{"delete plugin hooks", op{"delete", pluginHooks}, "builtin/guard-files-write"},
+		{"rm plugin directory", op{"shell", "rm -rf ~/.claude/plugins/cache/acme/secruna-guard"}, "builtin/guard-files-write"},
 		{"write guard home", op{"write", guardHome + "/policy.yaml"}, "builtin/guard-files-write"},
 		{"redirect into guard home", op{"shell", "echo x > ~/.secruna/policy.yaml"}, "builtin/guard-files-write"},
 		{"guard pause", op{"shell", "secruna guard pause --for 5m --reason x"}, "builtin/guard-commands"},
@@ -470,6 +422,8 @@ func TestAllowedNeighbours(t *testing.T) {
 	p := compiled(t, user(permissive))
 	for _, o := range []op{
 		{"write", repo + "/src/main.go"},
+		{"write", home + "/.claude/plugins/cache/acme/other/1.0.0/hooks/hooks.json"},
+		{"write", home + "/.claude/plugins/cache/acme/secruna-guard-extra/1.0.0/hooks/hooks.json"},
 		{"shell", "ls ~/.secruna"},
 		{"shell", "secruna guard status"},
 		{"shell", "brew install jq"},
@@ -514,7 +468,7 @@ func TestProtectedSet(t *testing.T) {
 		home + "/.cursor/hooks.json", "/cfg/cursor/cli-config.json", repo + "/.cursor/cli.json",
 		"/cfg/codex/config.toml", home + "/.codex/hooks.json", repo + "/.codex/config.toml",
 		"/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d/a.json", "/etc/cursor/hooks.json",
-		"/etc/codex/requirements.toml", "/cfg/claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json",
+		"/etc/codex/requirements.toml", "/cfg/claude/plugins/cache/acme/secruna-guard/1.0.0/hooks/hooks.json", pluginHooks,
 		home + "/.config/systemd/user/secruna-sync.timer",
 	} {
 		if !scopes.InScope(path, action.ScopeGuard) {
@@ -610,6 +564,7 @@ func TestProtectedSetPerOS(t *testing.T) {
 		"/Library/Application Support/ClaudeCode/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.d/a.json",
 		"/Library/Application Support/ClaudeCode/managed-mcp.json", "/Library/Application Support/Cursor/hooks.json",
 		"/etc/codex/requirements.toml", "/Users/alice/Library/LaunchAgents/com.secruna.sync.plist", "/Users/alice/.cursor/cli-config.json",
+		"/Users/alice/.claude/plugins/cache/acme/secruna-guard/1.0.0/.claude-plugin/plugin.json",
 	} {
 		if !in(p) {
 			t.Errorf("darwin: %s is not in scope guard", p)
@@ -629,6 +584,7 @@ func TestProtectedSetPerOS(t *testing.T) {
 		`C:\ProgramData\Secruna\policy.yaml`, `D:\PD\Secruna\policy.yaml`, `C:\Program Files\ClaudeCode\managed-settings.json`,
 		`C:\ProgramData\Cursor\hooks.json`, `D:\PD\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`,
 		`C:\Windows\System32\Tasks\Secruna\Sync`, `D:\Win\System32\Tasks\Secruna\Sync`, winHome + `\.claude\settings.json`,
+		winHome + `\.claude\plugins\cache\acme\secruna-guard\1.0.0\hooks\hooks.json`,
 	} {
 		if !in(p) {
 			t.Errorf("windows: %s is not in scope guard", p)

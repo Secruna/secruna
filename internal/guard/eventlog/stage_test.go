@@ -52,8 +52,8 @@ func tmpFiles(t *testing.T, home string) []string {
 }
 
 // TestAppendOpensFilesBeforeLock: when the head is intact and the record stays in the same daily
-// file, Append opens that file and creates the head's temporary file before it takes the lock.
-// Under the lock it only reads the head, seals and writes the record and renames the head, so
+// file, Append opens that file and the head before it takes the lock. Under the lock it only
+// reads the head, seals and writes the record and overwrites the head, so
 // that the lock is held for as few file system operations as possible (NFR-3.5). No temporary
 // file is left behind, also when the lock is not acquired.
 func TestAppendOpensFilesBeforeLock(t *testing.T) {
@@ -83,7 +83,7 @@ func TestAppendOpensFilesBeforeLock(t *testing.T) {
 	mustAppend(t, l, clk, day(24), "test.b")
 
 	if len(opened) == 0 || len(underLock) != 0 {
-		t.Errorf("opened %q, of them under the lock %q; want the daily file and the head's temporary file opened, none under the lock",
+		t.Errorf("opened %q, of them under the lock %q; want the daily file and the head opened, none under the lock",
 			opened, underLock)
 	}
 

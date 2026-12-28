@@ -100,6 +100,11 @@ check that comparison with a hook that fails closed once and one that always doe
 
 ## Not covered here
 
+- Codex as a real client: every Codex row is `client(modelled)`, and its missing-binary row is `not assessed`, so the
+  acceptance run fails on that row until a real Codex driver exists.
+- The Cursor IDE, and Claude Code outside print mode. A native prompt that a person answers is therefore never
+  observed; the suite only shows that a scripted run gets the out-of-band grant.
+- An imported Claude Code registration in Cursor: the suite registers the native Cursor hooks only.
 - Grant approval and consumption: `internal/guard/hook`, `internal/guard/grants` and `internal/cli`.
 - The other PRD §11.4 criteria: `test/acceptance/guard`, `test/integration/selfprotect` and `internal/guard/apply`.
 - Windows, and client versions other than those of the installed bundle.
@@ -117,7 +122,8 @@ empty `guard log --json` is `FAIL` even when a matching event file is present, t
 output is `FAIL` even beside a matching event, and runs one interactive (forced)
 and one unattended scenario per client over recorded payloads, checking the session of each decision event. A second stand-in client runs the missing-binary
 registration through the real driver and either refuses the call or runs it. That row fails
-on Claude Code and Cursor when the call ran, and on Codex when it was refused.
+on Claude Code and Cursor when the call ran, and on Codex when it was refused. A third never attempts the call and
+claims a denial: no row passes, because a refusal by the model is not a refusal by Guard.
 `install_test.go` runs the workflow installation step against a local download double,
 including a corrupt archive and absent or invalid digest pins. These tests use no client API.
 

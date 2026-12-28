@@ -388,7 +388,8 @@ func TestValidateBase(t *testing.T) {
 
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 
-	// The user rule blocks the command, so the organisation's test passes only without it.
+	// A lower layer blocks an action that the higher layer's test expects to allow: the
+	// organisation's test passes only without the user rule.
 	r = Validate([]Input{
 		orgInput("tests:\n  - { action: { shell: \"git status\" }, expect: auto }\n"),
 		{
@@ -418,6 +419,21 @@ func TestValidateUntrustedRepository(t *testing.T) {
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, Errors: 1, Warnings: 1, TestsFailed: 1, ExitCode: 1})
 	equal(t, "codes", codesOf(r), []string{CodeRegex, CodeRegexMatcher, CodeTest})
 	equal(t, "trusted", Validate(in, CheckOptions{Merge: MergeOptions{RepoTrusted: true}}), r)
+}
+
+// TestValidateUnknownLayerAmongDocuments: Parse refuses a document of no known layer without a
+// diagnostic of its own; next to a valid document the result still shows and counts one error,
+// at the refused file.
+func TestValidateUnknownLayerAmongDocuments(t *testing.T) {
+	t.Parallel()
+
+	r := Validate([]Input{orgInput(""), {Data: []byte(head), File: "lost.yaml", Layer: "galaxy"}}, CheckOptions{})
+
+	equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
+	equal(t, "stages", r.Stages, []string{StageSchema})
+	equal(t, "diagnostics", r.Diagnostics, []Diagnostic{
+		{File: "lost.yaml", Line: 1, Column: 1, Code: CodeParse, Message: "cannot parse: unknown policy layer"},
+	})
 }
 
 // TestValidateDeterministic: the result does not depend on the order of the inputs.

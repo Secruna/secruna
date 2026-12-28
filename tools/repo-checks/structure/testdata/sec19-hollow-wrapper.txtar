@@ -9,4 +9,6 @@ import (
 	_ "github.com/secruna/secruna/pkg/secrets"
 )
 
-func Write(path string, data []byte) error { return os.WriteFile(path, data, 0o600) }
+type SafeWriter struct{}
+
+func (SafeWriter) ToFile(path string, data []byte) error { return os.WriteFile(path, data, 0o600) }

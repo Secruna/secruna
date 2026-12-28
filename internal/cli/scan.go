@@ -477,14 +477,14 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 
 	if sf.scope == "user" {
 		// No repository unit: only the flags and --config select rules.
-		sel, _, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
+		sel, set, code := selectRules(ctx, sf, all, "", sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
 
 		r, err := engine.Scan(ctx, engine.Options{
 			Home: home, Rules: sel.Run, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel,
-			DetectVersions: sf.detectVersions, Detector: engine.NewDetector(), Feed: fd,
+			DetectVersions: sf.detectVersions, Detector: engine.NewDetector(), Feed: fd, UserAllowLists: set.userLists,
 		})
 		if err != nil {
 			return sc, scanFailed(stderr, err)
@@ -562,12 +562,12 @@ func scanUnits(ctx context.Context, sf *scanFlags, all []*rules.Rule, fd *rules.
 			}
 		}
 
-		sel, walk, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
+		sel, set, code := selectRules(ctx, sf, all, u.Root, sf.minSeverity, stderr)
 		if code != ExitOK {
 			return sc, code
 		}
 
-		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, UnitID: u.ID, Home: home, Rules: sel.Run, ExcludePaths: walk.ExcludePaths, MaxFileBytes: walk.MaxFileBytes, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
+		r, err := engine.Scan(ctx, engine.Options{Paths: []string{p}, UnitID: u.ID, Home: home, Rules: sel.Run, ExcludePaths: set.walk.ExcludePaths, MaxFileBytes: set.walk.MaxFileBytes, AllowLists: set.lists, UserAllowLists: set.userLists, Scope: sf.scope, MaxDepth: sf.maxDepth, UnitLabel: sf.unitLabel, Staged: sf.staged, GitIndexFile: indexPath, DetectVersions: sf.detectVersions, Detector: det, Feed: fd, ConfigChanged: changed})
 		if errors.Is(err, engine.ErrExcludePaths) {
 			_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: walk.exclude_paths holds more than %d entries, a glob longer than %d bytes or a malformed glob\n", discover.MaxExcludePaths, discover.MaxGlobBytes)
 			return sc, ExitUsage
@@ -783,10 +783,9 @@ func recordJUnitRules(sc *scanned, res *engine.Result, sel rules.Selected) {
 
 // selectRules loads the scan configuration of the unit at root ("" for no
 // repository) and applies the rule selection (scan-engine §4.12). It also
-// returns the walk settings of that configuration for the repository walk
-// (§2.5 steps 4 and 7); root "" returns none, since only a repository is
-// walked. An invalid configuration, custom rule or selection exits 2.
-func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, config.Walk, int) {
+// returns the settings of that configuration for the engine. An invalid
+// configuration, custom rule or selection exits 2.
+func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, minSev string, stderr io.Writer) (rules.Selected, unitSettings, int) {
 	cfg := config.Default()
 
 	if sf.config != "" || root != "" {
@@ -804,10 +803,10 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 			var inv *config.InvalidError
 			if errors.As(err, &inv) {
 				_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", inv.Error())
-				return rules.Selected{}, config.Walk{}, ExitUsage
+				return rules.Selected{}, unitSettings{}, ExitUsage
 			}
 
-			return rules.Selected{}, config.Walk{}, internalError(stderr, "the scan configuration cannot be loaded")
+			return rules.Selected{}, unitSettings{}, internalError(stderr, "the scan configuration cannot be loaded")
 		}
 
 		cfg = c
@@ -816,11 +815,11 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	custom, err := unitCustomRules(sf, cfg, all, root)
 	if errors.Is(err, errCustomDir) {
 		_, _ = fmt.Fprintf(stderr, "secruna scan: invalid scan configuration: %s\n", err)
-		return rules.Selected{}, config.Walk{}, ExitUsage
+		return rules.Selected{}, unitSettings{}, ExitUsage
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "secruna scan: rule_invalid: %s\n", err)
-		return rules.Selected{}, config.Walk{}, ExitUsage
+		return rules.Selected{}, unitSettings{}, ExitUsage
 	}
 	all = slices.Concat(all, custom)
 
@@ -830,19 +829,65 @@ func selectRules(ctx context.Context, sf *scanFlags, all []*rules.Rule, root, mi
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna scan: --rule and --skip-rule take rule ids or globs (SCN-6*) that select at least one rule")
-		return rules.Selected{}, config.Walk{}, ExitUsage
+		return rules.Selected{}, unitSettings{}, ExitUsage
 	}
 
 	for _, id := range sel.Deprecated {
 		warn(sf, stderr, "rule "+id+" is deprecated")
 	}
 
-	var walk config.Walk
+	set := unitSettings{lists: allowListValues(cfg), userLists: allowListValues(config.Default())}
 	if root != "" {
-		walk = cfg.Walk
+		set.walk = cfg.Walk
 	}
 
-	return sel, walk, ExitOK
+	if sf.config != "" {
+		set.userLists = set.lists
+	}
+
+	return sel, set, ExitOK
+}
+
+// unitSettings are the parts of a scan configuration that the engine applies.
+type unitSettings struct {
+	// walk is for the repository walk (scan-engine §2.5 steps 4 and 7); zero
+	// without a repository.
+	walk config.Walk
+	// lists are the allow-lists for the repository unit, userLists those for
+	// the user unit: only --config, as for suppressions, because a repository
+	// must not lower a finding of the user's own configuration.
+	lists, userLists model.Value
+}
+
+// allowListValues is cfg's allow-lists in the form of the configuration
+// schema, which in_config reads (scan-engine §7.1). A list that cfg does not
+// set is empty. accept_tag_pinning_for is not applied yet (the text of SCN-606
+// says so): one that is set stays unknown, so that no rule takes it as empty.
+func allowListValues(cfg *config.Config) model.Value {
+	var none model.Loc
+
+	list := func(entries []string) model.Value {
+		items := make([]model.Value, len(entries))
+		for i, e := range entries {
+			items[i] = model.NewString(e, "", none)
+		}
+
+		return model.NewList(items, none)
+	}
+
+	owners := list(nil)
+	if len(cfg.AcceptTagPinningFor) > 0 {
+		owners = model.NewUnknown("unsupported_in_mode", none)
+	}
+
+	return model.NewMap([]model.Member{
+		{Key: "trusted_hosts", Value: list(cfg.TrustedHosts)},
+		{Key: "trusted_marketplaces", Value: list(cfg.TrustedMarketplaces)},
+		{Key: "readonly_servers", Value: list(cfg.ReadonlyServers)},
+		{Key: "trusted_helpers", Value: list(cfg.TrustedHelpers)},
+		{Key: "accept_tag_pinning_for", Value: owners},
+		{Key: "gha", Value: model.NewMap([]model.Member{{Key: "expected_write_scopes", Value: list(cfg.GHA.ExpectedWriteScopes)}}, none)},
+	}, none)
 }
 
 // errCustomDir refuses a base rules.custom_dir that the base copies lack.
@@ -1269,5 +1314,23 @@ func internalError(stderr io.Writer, what string) int {
 	return ExitInternal
 }
 
-// trimV drops the leading v of a version.
-func trimV(v string) string { return strings.TrimPrefix(v, "v") }
+// buildVersionPattern is the form of tool.version in the result schema. It is
+// compiled on use for the reason given at sarifCategoryPattern.
+const buildVersionPattern = `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+
+// trimV is the build version without its leading v. One that is not a
+// semantic version, such as the commit that git describe gives without a tag,
+// becomes a pre-release of 0.0.0: as it is, it would make every result
+// invalid.
+func trimV(v string) string {
+	v = strings.TrimPrefix(v, "v")
+
+	valid := regexp.MustCompile(buildVersionPattern)
+	for _, candidate := range []string{v, "0.0.0-" + v} {
+		if valid.MatchString(candidate) {
+			return candidate
+		}
+	}
+
+	return "0.0.0-dev"
+}

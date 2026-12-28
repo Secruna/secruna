@@ -68,11 +68,13 @@ func addUploadFlags(c *cobra.Command, uf *uploadFlags) {
 
 // orgEnforcement is what the organisation of the enrolment in home enforces on this device (FR-4.21), read from
 // the retained membership whose signature is checked at this read. Unverified means settings could not be read
-// from a verified membership: automatic scans, secruna config, guard remove and guard pause refuse.
+// from a verified membership: automatic scans, secruna config, guard remove and guard pause refuse. Default is the
+// guard refusal of the enrolment in ~/.secruna when home is another directory: $SECRUNA_HOME does not lift it.
 type orgEnforcement struct {
 	Org            string
 	Uploads, Guard bool
 	Unverified     bool
+	Default        string
 }
 
 // The texts of the enforcement refusals. enforcementLimit states what enforcement on the device cannot do.
@@ -81,8 +83,18 @@ const (
 	enforcementLimit   = "This is a setting the device honours, not a lock: anyone who can change this account's Secruna files, run secruna logout or remove Secruna can lift it; Control then sees the changed device state or the silence."
 )
 
-// readEnforcement reads the organisation's enforcement for home; a device that is not enrolled has none.
+// readEnforcement reads the organisation's enforcement for home, and the guard refusal of ~/.secruna when that is
+// another directory; a device that is not enrolled has none.
 func readEnforcement(ctx context.Context, home string) orgEnforcement {
+	e := enforcementIn(ctx, home)
+	if d := defaultHome(); d != absoluteHome(home) {
+		e.Default = enforcementIn(ctx, d).guardRefusal()
+	}
+	return e
+}
+
+// enforcementIn is readEnforcement for the enrolment in home alone.
+func enforcementIn(ctx context.Context, home string) orgEnforcement {
 	if !enrolled(home) {
 		return orgEnforcement{}
 	}
@@ -110,7 +122,7 @@ func (e orgEnforcement) guardRefusal() string {
 	case e.Guard:
 		return "Guard is required by your organisation " + e.Org + ". " + enforcementLimit
 	}
-	return ""
+	return e.Default
 }
 
 // enrolled reports whether home holds an enrolment ($SECRUNA_HOME/control/device.json).

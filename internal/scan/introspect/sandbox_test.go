@@ -6,7 +6,9 @@ package introspect
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -101,6 +103,92 @@ func TestRuntimeLookup(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestRuntimeOfScannedTree: a docker that PATH finds inside a scanned root is a file the
+// repository supplies. It is not started, by its own path or through a link, and podman is not
+// taken in its place: RunStdio refuses. A runtime beside the root is used.
+func TestRuntimeOfScannedTree(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	root, outside := filepath.Join(base, "repo"), filepath.Join(base, "repo-tools")
+	inRepo, trusted := filepath.Join(root, "bin", "docker"), filepath.Join(outside, "docker")
+	for _, p := range []string{inRepo, trusted} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type runtimeCase struct {
+		name, path, root string
+		want             error
+	}
+	cases := []runtimeCase{
+		{"beside the root", trusted, root, nil},
+		{"inside the root", inRepo, root, ErrUntrustedRuntime},
+		{"inside the root, not clean", outside + "/../repo/bin/docker", root, ErrUntrustedRuntime},
+		{"inside a root that does not exist", "/srv/acme/scanned/bin/docker", "/srv/acme/scanned", ErrUntrustedRuntime},
+		{"relative path", "bin/docker", root, ErrUntrustedRuntime},
+	}
+	if runtime.GOOS != "windows" { // creating a link needs a privilege there
+		intoRepo, rootLink, outOfRepo := filepath.Join(outside, "link"), filepath.Join(base, "alias"), filepath.Join(root, "docker")
+		loop := filepath.Join(outside, "loop")
+		for link, target := range map[string]string{intoRepo: inRepo, rootLink: root, outOfRepo: trusted, loop: loop} {
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cases = append(
+			cases,
+			runtimeCase{"link into the root", intoRepo, root, ErrUntrustedRuntime},
+			runtimeCase{"link of the root to a program outside", outOfRepo, root, ErrUntrustedRuntime},
+			runtimeCase{"root given through a link", inRepo, rootLink, ErrUntrustedRuntime},
+			runtimeCase{"link that cannot be resolved", loop, root, ErrUntrustedRuntime},
+			runtimeCase{"root that cannot be resolved", trusted, loop, ErrUntrustedRuntime},
+		)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := &fakeHost{onPath: map[string]string{"docker": c.path, "podman": "/usr/bin/podman"}}
+			o := stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+			o.Roots = []string{"/srv/acme/other", c.root}
+			res, err := RunStdio(t.Context(), o)
+			if !errors.Is(err, c.want) {
+				t.Fatalf("error = %v, want %v", err, c.want)
+			}
+			calls := h.recorded()
+			if c.want != nil && len(calls)+len(res.Executed)+len(res.Servers) != 0 {
+				t.Errorf("programs started = %v, result = %+v; want nothing", calls, res)
+			}
+			if c.want == nil && (len(calls) != 2 || calls[0][0] != c.path) {
+				t.Errorf("programs started = %v, want %s twice", calls, c.path)
+			}
+		})
+	}
+}
+
+// TestStdioNeedsRoots: without the scanned roots, or with one that is not absolute, the place of
+// the runtime cannot be judged: RunStdio refuses before it looks up or starts anything.
+func TestStdioNeedsRoots(t *testing.T) {
+	t.Parallel()
+
+	for _, roots := range [][]string{nil, {}, {""}, {"."}, {"/srv/acme/scanned", "repo"}} {
+		h := &fakeHost{}
+		o := stdioOptions(h, stdioTarget(t, "docker", "run", "acme/files:1.0"))
+		o.Roots = roots
+		res, err := RunStdio(t.Context(), o)
+		if !errors.Is(err, ErrNoRoots) {
+			t.Errorf("roots %q: error = %v, want ErrNoRoots", roots, err)
+		}
+		if len(h.looked)+len(h.recorded())+len(res.Executed)+len(res.Servers) != 0 {
+			t.Errorf("roots %q: looked up = %v, started = %v, result = %+v; want nothing", roots, h.looked, h.recorded(), res)
 		}
 	}
 }

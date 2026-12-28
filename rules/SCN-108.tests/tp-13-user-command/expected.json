@@ -1,0 +1,18 @@
+[
+  {
+    "rule_id": "SCN-108",
+    "severity": "medium",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.claude/commands/acme.md", "start_line": 2 },
+    "evidence": { "key": "allowed-tools", "value": "Bash", "kind": "command" }
+  },
+  {
+    "rule_id": "SCN-108",
+    "severity": "high",
+    "unit": "user",
+    "scope": "user",
+    "location": { "path": "~/.claude/commands/acme.md" },
+    "evidence": { "key": "hooks", "kind": "command" }
+  }
+]

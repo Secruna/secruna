@@ -7,7 +7,7 @@ the built `secruna` binary with the payload corpus of `testdata/payloads`.
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | never released: test code only |
-| May import (besides the standard library and approved libraries) | `test/acceptance/guard/guardtest`; it runs the `secruna` binary it builds with the tag `testkeys` |
+| May import (besides the standard library and approved libraries) | `test/acceptance/guard/guardtest`, `internal/guard/state` (to trust a repository policy without a terminal), `pkg/secrets`; it runs the `secruna` binary it builds with the tag `testkeys` |
 | Imported by | — |
 | Design | Design notes (private): guard-runtime §22 rows "Redaction" and "`explain` writes nothing" |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../docs/dependency-rules.md)) |
@@ -22,18 +22,29 @@ the built `secruna` binary with the payload corpus of `testdata/payloads`.
 | `dead-hook` | A hook killed before the end of its input leaves no exit 0 and no standard output, and the next call is still decided; the Claude Code registration of `guard apply --dry-run` in enforce mode carries `onFailure: block` |
 | `session-switch` | `SECRUNA_TEST_SESSION=interactive` and `=unattended` set the session mode and source of the logged decision |
 | `criterion-7` | A command line with a literal token is Ask by `builtin/secrets-in-args` naming the pattern; the token is in no answer, no `guard log` line and no file under `SECRUNA_HOME` (`grep -r` exits 1); the same command with `$TOKEN` does not match the secret rule |
-| `criterion-8` | `guard explain --shell "terraform apply"` prints a rule and a decision and changes no file of the test directory |
+| `criterion-8` | `guard explain --shell "terraform apply"` with no other flag, and with `--client`, in a project at an ordinary long path: prints the decision and the deciding rule (the publish default; with a trusted repository policy, that policy's rule) and changes no file of the test directory |
 | `introspect` | An agent's shell call of `guard log`, `report`, `explain` and `doctor` is Ask by `builtin/guard-introspect…` when interactive and Blocked when unattended |
 
 `TestNegativeControl` runs the same checks on broken input (an enforce home in place of the observe home, forged
 observe records, observe answers that allow, deny or ask, an observe home for the introspection and registration checks, a
-killed hook that had already answered, a token planted under `SECRUNA_HOME`) and requires each to fail.
+killed hook that had already answered, a token planted under `SECRUNA_HOME`, a repository policy changed since it was
+trusted, an `explain` that writes a file) and requires each to fail.
 
 `guardtest` holds the helpers that this suite shares with the redaction marker test of `internal/guard`: the synthetic
 token and its search, the environment without the caller's CI variables, and the baseline policy in a given mode.
 
 Not covered here: what a real client does when the hook is killed or its binary is missing. The `missing-binary` scenario
 of [`test/integration/clients`](../../integration/clients/README.md) covers the missing binary and needs a real client.
+
+The marker test of `internal/guard` places the token in the working directory and in every tool-input field of
+`testdata/payloads`: every value at any depth and a member name of every object. Not covered there:
+
+- The other payload members. The event log keeps `session_id`, `tool_use_id`, `permission_mode` and the tool name as the
+  client sent them, so a token in one of them is written unredacted.
+- Upload batches: `TestAdmitDetailCapAndRedaction` of `internal/controlclient` checks that a record with a secret is
+  withheld.
+- Approval request bodies. They are sent at the level `minimal`, without a summary, paths, hosts or arguments, and no
+  test places a token in the call behind one.
 
 The suite builds the binary without an `.exe` name and shells out to `grep`, so its files carry `//go:build !windows`.
 

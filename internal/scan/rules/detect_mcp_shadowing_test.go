@@ -4,7 +4,9 @@
 package rules_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -572,6 +574,102 @@ func TestMCPShadowingSameScopeDuplicates(t *testing.T) {
 				t.Errorf("unassessed = %+v, want none", out.Unassessed)
 			}
 		})
+	}
+}
+
+// TestMCPShadowingManagedExcluded: managed definitions take no part in the
+// comparison: they neither win, nor are overridden, nor are listed.
+func TestMCPShadowingManagedExcluded(t *testing.T) {
+	t.Parallel()
+	managed := def{"claude-code", model.ScopeManaged, "/etc/claude-code/managed-mcp.json", "github", launchC, 1}
+	project := def{"claude-code", model.ScopeProject, ".mcp.json", "github", launchB, 4}
+	user := def{"claude-code", model.ScopeUser, "~/.claude.json", "github", launchA, 3}
+	for _, tc := range []struct {
+		name string
+		defs []def
+		want []shadowHit
+	}{
+		{"managed and project", []def{managed, project}, nil},
+		{"managed and user", []def{managed, user}, nil},
+		{"all three", []def{managed, project, user}, []shadowHit{{
+			Subject: 1, Path: ".mcp.json", Line: 4, Related: []string{"~/.claude.json"},
+			WinningScope: "project", ProjectOverUser: true, Launches: []string{"sl1:CCCCCCCCCCCC", "sl1:AAAAAAAAAAAA"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.MCPShadowing{}, shadowInput("all", tc.defs...))
+			if d := cmp.Diff(tc.want, summarise(t, out)); d != "" {
+				t.Errorf("hits (-want +got):\n%s", d)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unassessed = %+v, want none", out.Unassessed)
+			}
+		})
+	}
+}
+
+// remoteShadowNode is the node of d as a remote server: it has the host of
+// its URL and no launcher.
+func remoteShadowNode(d def, unit, host string, private bool) model.Node {
+	n := d.node()
+	n.Unit, n.PrivacyRestricted = unit, private
+	for i := range n.Fields {
+		switch n.Fields[i].Key {
+		case "command_base":
+			n.Fields[i].Value = model.NewNull(model.Loc{})
+		case "url_host":
+			n.Fields[i].Value = model.NewString(host, "url", model.Loc{})
+		}
+	}
+	return n
+}
+
+// TestMCPShadowingRemoteHost: the evidence of a remote server names the host
+// of its URL, except for ~/.claude.json and files marked private.
+func TestMCPShadowingRemoteHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, userFile string
+		private        bool
+		want           string // command_or_host of the user definition
+	}{
+		{"user file", "~/.example/mcp.json", false, "user.example.com"},
+		{"claude user file", "~/.claude.json", false, ""},
+		{"private file", "$CLAUDE_CONFIG_DIR/.claude.json", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			project := def{"claude-code", model.ScopeProject, ".mcp.json", "github", launchB, 4}
+			user := def{"claude-code", model.ScopeUser, tc.userFile, "github", launchA, 3}
+			in := shadowInput("all")
+			in.Nodes = model.NewIndex(remoteShadowNode(project, "u1", "project.example.com", false))
+			in.UserNodes = model.NewIndex(remoteShadowNode(user, "user", "user.example.com", tc.private))
+			out := dettest.Run(t, rules.MCPShadowing{}, in)
+			if len(out.Hits) != 1 {
+				t.Fatalf("hits = %d, want 1", len(out.Hits))
+			}
+			var got []string
+			for _, d := range out.Hits[0].Evidence["definitions"].Items() {
+				v, _ := d.Get("command_or_host")
+				s, _ := v.Str()
+				got = append(got, s)
+			}
+			if d := cmp.Diff([]string{"project.example.com", tc.want}, got); d != "" {
+				t.Errorf("command_or_host (-want +got):\n%s", d)
+			}
+		})
+	}
+}
+
+// TestMCPShadowingCancelled: a cancelled run is an error, not an empty result.
+func TestMCPShadowingCancelled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	in := shadowInput("all", def{"claude-code", model.ScopeProject, ".mcp.json", "github", launchB, 4})
+	if _, err := (rules.MCPShadowing{}).Detect(ctx, in); !errors.Is(err, context.Canceled) {
+		t.Errorf("Detect after cancel = %v, want context.Canceled", err)
 	}
 }
 

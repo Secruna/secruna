@@ -32,8 +32,9 @@ const absoluteStart = `(?:[A-Za-z]:[\\/]|\\\\|/)`
 // absolutePath recognises host paths without consulting the host OS or a
 // directory allow-list. Group 2 includes enclosing quotes when present, so
 // spaces inside a quoted path do not leave a machine-specific suffix behind.
-// The boundary excludes relative/logical paths such as dir/file and ~/file.
-var absolutePath = regexp.MustCompile(`(^|[^\pL\pN_./\\~$-])("` + absoluteStart + `[^\"]*"?|'` + absoluteStart + `[^']*'?|` + "`" + absoluteStart + "[^`]*`?" + `|` + absoluteStart + `[^\s"'` + "`" + `()<>\[\]{},;]*)`)
+// The boundary excludes relative/logical paths such as dir/file and ~/file;
+// a path joined to a one-letter option (-I/usr/include) starts there.
+var absolutePath = regexp.MustCompile(`((?:^|[^\pL\pN_./\\~$-])(?:-\pL)?)("` + absoluteStart + `[^\"]*"?|'` + absoluteStart + `[^']*'?|` + "`" + absoluteStart + "[^`]*`?" + `|` + absoluteStart + `[^\s"'` + "`" + `()<>\[\]{},;]*)`)
 
 func deterministicMessage(message, key string) string {
 	var out strings.Builder
@@ -86,9 +87,11 @@ func deterministicMessage(message, key string) string {
 // once). The caller's flags keep their order. With Deterministic it omits
 // run.started_at, run.finished_at, run.duration_ms, run.host, run.roots,
 // run.os and units[].root, replaces absolute paths in diagnostic messages and
-// in flag values and sets run.deterministic; without it, it
-// writes the start, end and duration. It fails closed: an unreadable result,
-// a malformed Today, or, without Deterministic, a zero start or an end before
+// in flag values and sets run.deterministic; without it, it writes the start,
+// end and duration. Findings, evidence and not_assessed keep their text:
+// Assemble has replaced the host roots of the run, and any other path there
+// was read from the scanned files. It fails closed: an unreadable result, a
+// malformed Today, or, without Deterministic, a zero start or an end before
 // the start is an error wrapping ErrInvalid and no result.
 func Finish(res schema.Result, f RunFacts) (schema.Result, error) {
 	var run map[string]json.RawMessage

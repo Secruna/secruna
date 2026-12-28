@@ -35,10 +35,11 @@ suppress:
 
 // suppressionResult is the part of secruna.scan/v1 these tests read.
 type suppressionResult struct {
-	Findings    []schema.Finding    `json:"findings"`
-	Suppressed  []schema.Suppressed `json:"suppressed"`
-	Baselined   baseline.Summary    `json:"baselined"`
-	Diagnostics []schema.Diagnostic `json:"diagnostics"`
+	Findings    []schema.Finding     `json:"findings"`
+	Suppressed  []schema.Suppressed  `json:"suppressed"`
+	Baselined   baseline.Summary     `json:"baselined"`
+	Diagnostics []schema.Diagnostic  `json:"diagnostics"`
+	NotAssessed []schema.NotAssessed `json:"not_assessed"`
 	Summary     struct {
 		Suppressed int `json:"suppressed"`
 	} `json:"summary"`

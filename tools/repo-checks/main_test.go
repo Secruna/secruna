@@ -6,7 +6,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // G505: git object names, not security
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -18,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -408,11 +412,14 @@ func fetchStep(t *testing.T) (script string, env map[string]string) {
 
 // The fetch step of the fork job, executed with a gh double that serves the
 // API answers after their --jq filter: it fails closed with exit code 2 when
-// a count is absent or not a number, when the file list is incomplete, when
-// a path is refused (control characters included) and when the content served
-// for a file is not the blob the list names, and otherwise adds every
-// file to the index, those a .gitignore of the change hides as well. Git runs
-// without system and global configuration in every step of the job.
+// a count is absent or not a number, when the file list is incomplete, when a
+// path is refused (control characters included), when an entry cannot be read
+// as a file (a submodule), when a file or the whole change is too large, when
+// the content served for a file is not the blob the list names and when git
+// refuses a path. It otherwise adds every file to the index, those a
+// .gitignore of the change hides as well. Git runs without system and global
+// configuration in every step of the job, so a .gitattributes of the change
+// starts no filter program that the runner's configuration defines.
 func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -421,11 +428,15 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		t.Errorf("the pull-request job does not isolate git from the system and global configuration for every step: env = %v", env)
 	}
 
-	// The git object names of the two contents that the gh double serves.
-	const (
-		ignoreBlob = "72e8ffc0db8aad71a934dd11e5968bd5109e54b4"
-		hiddenBlob = "b898d92a27694872e90cb1b0492153822657758d"
-	)
+	// The contents that the gh double serves, each under its git object name.
+	const ignore, hidden, filter = "*\n", "a hidden line\n", "* filter=canary\n"
+
+	blobName := func(content string) string {
+		sum := sha1.Sum([]byte("blob " + strconv.Itoa(len(content)) + "\x00" + content)) //nolint:gosec // G401: the object name of git
+
+		return hex.EncodeToString(sum[:])
+	}
+	ignoreBlob, hiddenBlob, filterBlob := blobName(ignore), blobName(hidden), blobName(filter)
 
 	encode := func(path string) string { return base64.StdEncoding.EncodeToString([]byte(path)) }
 	files := strings.Join([]string{
@@ -434,11 +445,48 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"removed\tb3\t" + encode("gone.md"),
 	}, "\n") + "\n"
 
+	const megabyte = 1 << 20
+
+	added := func(blob string, count int) string {
+		var list strings.Builder
+		for i := range count {
+			list.WriteString("added\t" + blob + "\t" + encode("big/"+strconv.Itoa(i)) + "\n")
+		}
+
+		return list.String()
+	}
+
+	over, full := strings.Repeat("a", 10*megabyte+1), strings.Repeat("a", 10*megabyte)
+	overBlob, fullBlob := blobName(over), blobName(full)
+	// Per case: the blobs served besides the small ones, and what the output must explain.
+	large := map[string]map[string]string{
+		"file too large":      {overBlob: over},
+		"change too large":    {fullBlob: full},
+		"change at the limit": {fullBlob: full},
+	}
+	explains := map[string]string{
+		"submodule entry":    "object c0ffee",
+		"file too large":     "larger than 10 MB",
+		"change too large":   "50 MB in total",
+		"path git refuses":   "git cannot add",
+		"content of no blob": "not the listed blob",
+		"blob not served":    "object absent",
+	}
+	indexed := map[string][]string{
+		"complete change":     {".gitignore", "docs/hidden.md"},
+		"change at the limit": {"big/0", "big/1", "big/2", "big/3", "big/4"},
+		"names a filter":      {".gitattributes", "docs/hidden.md"},
+	}
+
 	for name, tc := range map[string]struct {
 		pull, files string
 		want        int
 	}{
 		"complete change":       {"3\n1\ntitle\n", files, 0},
+		"submodule entry":       {"1\n1\ntitle\n", "added\tc0ffee\t" + encode("vendor/dep") + "\n", 2},
+		"file too large":        {"1\n1\ntitle\n", added(overBlob, 1), 2},
+		"change too large":      {"6\n1\ntitle\n", added(fullBlob, 6), 2},
+		"change at the limit":   {"5\n1\ntitle\n", added(fullBlob, 5), 0},
 		"count is null":         {"null\n1\ntitle\n", files, 2},
 		"count is empty":        {"\n1\ntitle\n", files, 2},
 		"commits not a number":  {"3\nmany\ntitle\n", files, 2},
@@ -451,6 +499,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
 		"content of no blob":    {"1\n1\ntitle\n", "added\tother\t" + encode("docs/x.md") + "\n", 2},
 		"blob not served":       {"1\n1\ntitle\n", "added\tabsent\t" + encode("docs/x.md") + "\n", 2},
+		"path git refuses":      {"1\n1\ntitle\n", "added\t" + ignoreBlob + "\t" + encode("a/.GIT/config") + "\n", 2},
+		"names a filter":        {"2\n1\ntitle\n", "added\t" + filterBlob + "\t" + encode(".gitattributes") + "\nadded\t" + hiddenBlob + "\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -458,11 +508,16 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			dir := t.TempDir()
 			for rel, content := range map[string]string{
 				"api/pull": tc.pull, "api/files": tc.files, "api/commits": "A U Thor\na@example.com\nC O Mitter\nc@example.com\nfix: a change\n",
-				"api/blob-" + ignoreBlob: "*\n", "api/blob-" + hiddenBlob: "a hidden line\n",
+				"api/blob-" + ignoreBlob: ignore, "api/blob-" + hiddenBlob: hidden, "api/blob-" + filterBlob: filter,
 				"api/blob-other": `{"encoding":"base64","content":"YSBoaWRkZW4gbGluZQo="}`,
 				"bin/gh":         namesGhDouble, "tmp/.keep": "",
+				".gitconfig": "[filter \"canary\"]\n\tclean = touch \\\"$HOME/filter-ran\\\" && cat\n",
 			} {
 				writeTestFile(t, filepath.Join(dir, rel), content)
+			}
+
+			for blob, content := range large[name] {
+				writeTestFile(t, filepath.Join(dir, "api", "blob-"+blob), content)
 			}
 
 			if err := os.Chmod(filepath.Join(dir, "bin", "gh"), 0o700); err != nil {
@@ -473,7 +528,9 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			cmd.Env = []string{
 				"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + dir,
 				"API=" + filepath.Join(dir, "api"), "RUNNER_TEMP=" + filepath.Join(dir, "tmp"), "REPO=o/r", "PR=7",
-				"GIT_CONFIG_NOSYSTEM=" + env["GIT_CONFIG_NOSYSTEM"], "GIT_CONFIG_GLOBAL=" + env["GIT_CONFIG_GLOBAL"],
+			}
+			for key, value := range env {
+				cmd.Env = append(cmd.Env, key+"="+value)
 			}
 
 			out, err := cmd.CombinedOutput()
@@ -482,11 +539,15 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 			}
 
 			if tc.want != 0 {
-				if !strings.Contains(string(out), "failing closed") {
-					t.Errorf("output does not say it fails closed:\n%s", out)
+				if !strings.Contains(string(out), "failing closed") || !strings.Contains(string(out), explains[name]) {
+					t.Errorf("output does not say that it fails closed and why (%q):\n%s", explains[name], out)
 				}
 
 				return
+			}
+
+			if _, err := os.Stat(filepath.Join(dir, "filter-ran")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("git add started the filter program of the user configuration (stat: %v)", err)
 			}
 
 			list := exec.CommandContext(t.Context(), "git", "-C", filepath.Join(dir, "tmp", "change"), "ls-files")
@@ -497,8 +558,8 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 				t.Fatalf("git ls-files: %v", err)
 			}
 
-			if got := strings.Fields(string(listed)); !slices.Equal(got, []string{".gitignore", "docs/hidden.md"}) {
-				t.Errorf("files in the index = %q, want the two that are not removed", got)
+			if got := strings.Fields(string(listed)); !slices.Equal(got, indexed[name]) {
+				t.Errorf("files in the index = %q, want those that are not removed: %q", got, indexed[name])
 			}
 		})
 	}
@@ -745,6 +806,12 @@ func TestMakeCheckAndCIRunDependencyGates(t *testing.T) {
 				t.Errorf("target %s does not run %q:\n%s", target, run, joined)
 			}
 		}
+	}
+
+	// DEPS_BASE comes from the environment: git must never read it as an option.
+	if _, lines := recipe(t, makefile, "deps"); strings.Count(strings.Join(lines, "\n"), `git show --end-of-options "$$base:`) != 2 ||
+		strings.Count(strings.Join(lines, "\n"), "git show") != 2 {
+		t.Errorf("target deps passes DEPS_BASE to git without --end-of-options:\n%s", strings.Join(lines, "\n"))
 	}
 
 	security, err := os.ReadFile("../../.github/workflows/security.yml")

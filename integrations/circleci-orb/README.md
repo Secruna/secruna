@@ -16,7 +16,12 @@ sh integrations/circleci-orb/tool.sh validate .cache/circleci-orb.yml
 ```
 
 `tool.sh` compares the version output only and downloads nothing. Install the CLI from its release archive after
-checking the archive's SHA-256; the `ciwrappers` job of `.github/workflows/release.yml` pins it for linux/amd64.
+checking the archive's SHA-256, as the `ciwrappers` job of `.github/workflows/release.yml` does for the linux/amd64
+archive it installs.
+
+`tool.sh` hands `CIRCLE_TOKEN` to `validate` only. It drops every other `CIRCLE*` variable and
+points the CLI at empty configuration directories, so a developer's own CLI settings are not used.
+`test/validate_test.sh` runs render, pack and validate in one step; without a token it exits 2.
 
 `tool.sh` hands `CIRCLE_TOKEN` to `validate` only. It drops every other `CIRCLE*` variable and
 points the CLI at empty configuration directories, so a developer's own CLI settings are not used.

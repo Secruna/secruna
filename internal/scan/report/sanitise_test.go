@@ -6,9 +6,12 @@ package report
 import (
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
@@ -37,6 +40,11 @@ func TestSanitiseTerminal(t *testing.T) {
 		{"bidi marks and isolates", "\u200e\u200f\u061c\u2066\u2069\u202a", `\u{200E}\u{200F}\u{61C}\u{2066}\u{2069}\u{202A}`},
 		{"zero width", "a\u200bb\u200c\u200d\u2060\ufeff", `a\u{200B}b\u{200C}\u{200D}\u{2060}\u{FEFF}`},
 		{"tag character", "x\U000E0041", `x\u{E0041}`},
+		{"unassigned tag character", "x\U000E0002", `x\u{E0002}`},
+		{"line and paragraph separators", "a\u2028b\u2029c", `a\u{2028}b\u{2029}c`},
+		{"soft hyphen and vowel separator", "pass\u00adword\u180e", `pass\u{AD}word\u{180E}`},
+		{"invisible operators and annotations", "f\u2061x\u2064\u206a\ufff9", `f\u{2061}x\u{2064}\u{206A}\u{FFF9}`},
+		{"other spaces are kept", "a\u00a0b\u3000c", "a\u00a0b\u3000c"},
 		{"invalid UTF-8 with an 8-bit CSI byte", "a\x9b31mb\xff", "a" + string(utf8.RuneError) + "31mb" + string(utf8.RuneError)},
 		{"backticks and pipes are kept for the terminal", "`rm` | x", "`rm` | x"},
 		{"512 characters are kept", strings.Repeat("a", 512), strings.Repeat("a", 512)},
@@ -57,7 +65,8 @@ func TestSanitiseTerminal(t *testing.T) {
 
 // forbiddenRune reports whether r must never reach the terminal from
 // scanned content: C0 other than the line feed the renderer writes, DEL, C1,
-// bidirectional controls, zero-width and tag characters.
+// bidirectional controls, zero-width and tag characters, line and paragraph
+// separators and every other invisible format character.
 func forbiddenRune(r rune) bool {
 	switch {
 	case r == '\n':
@@ -70,7 +79,60 @@ func forbiddenRune(r rune) bool {
 		return true
 	}
 
-	return false
+	return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// TestSanitiseTerminalProperty: for any input the value is valid UTF-8 on one
+// line without a forbidden rune, and holds at most 512 characters before the
+// …[+N] mark, N being at least 1. The inputs are joined from hostile and plain
+// pieces by a generator with a fixed seed.
+func TestSanitiseTerminalProperty(t *testing.T) {
+	t.Parallel()
+
+	pieces := []string{
+		"a", "é", "界", " ", "\\u{", "…[+1]", "\n", "\r", "\t", "\x00", "\x1b[31m", "\x1b]0;x\x07", "\x7f", "\u009b", "\x9b", "\xff", "\xe2\x80",
+		"\u061c", "\u200b", "\u200f", "\u202e", "\u2066", "\u2060", "\ufeff", "\u2028", "\u2029", "\u00ad", "\u180e", "\U000e0002", "\U000e0041",
+		strings.Repeat("a", 100), strings.Repeat("b", 505),
+	}
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a fixed seed for test inputs, not a secret
+	cuts := 0
+
+	for range 5000 {
+		var b strings.Builder
+		for range rng.IntN(60) {
+			b.WriteString(pieces[rng.IntN(len(pieces))])
+		}
+
+		in := b.String()
+		got := SanitiseTerminal(in)
+
+		if !utf8.ValidString(got) {
+			t.Fatalf("SanitiseTerminal(%q) is not valid UTF-8", in)
+		}
+
+		if i := strings.IndexFunc(got, func(r rune) bool { return r == '\n' || forbiddenRune(r) }); i >= 0 {
+			t.Fatalf("SanitiseTerminal(%q) has a forbidden rune at byte %d: %q", in, i, got)
+		}
+
+		if utf8.RuneCountInString(got) <= maxValueChars {
+			continue
+		}
+
+		cuts++
+
+		cut := strings.LastIndex(got, "…[+")
+		if cut < 0 || utf8.RuneCountInString(got[:cut]) > maxValueChars {
+			t.Fatalf("SanitiseTerminal(%q) keeps more than %d characters", in, maxValueChars)
+		}
+
+		if n, err := strconv.Atoi(strings.TrimSuffix(got[cut+len("…[+"):], "]")); err != nil || n < 1 {
+			t.Fatalf("SanitiseTerminal(%q) ends with %q, want …[+N]", in, got[cut:])
+		}
+	}
+
+	if cuts == 0 {
+		t.Error("no input was cut: the test does not reach the limit")
+	}
 }
 
 // TestHostileNamesTable: criterion 3. The hostile-names fixture renders
@@ -206,7 +268,7 @@ func filledResult(t *testing.T, b bool) schema.Result {
 func TestEveryStringNeutralised(t *testing.T) {
 	t.Parallel()
 
-	const hostile = "2026-11-01\x1b[31m\n\u202e\u200b\u0085\x07\U000E0041"
+	const hostile = "2026-11-01\x1b[31m\n\u202e\u200b\u0085\x07\U000E0041\u2028\u00ad"
 
 	detail := func(res schema.Result) CompareDetail { return CompareDetail{New: res.Findings} }
 	renderers := map[string]func(schema.Result) ([]byte, error){

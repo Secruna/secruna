@@ -7,19 +7,22 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
 // The shell parser of scan-engine §3.1: *.sh, *.bash, *.zsh and shell
 // profiles, and the shell text inside package.json scripts, Makefile and
-// justfile recipes, Taskfile commands, Dockerfile RUN lines, devcontainer.json
-// and compose commands (extract_scripts.go), workflow run: blocks and hook or
-// helper command strings (ShellScripts). Each script is parsed with
+// justfile recipes, Taskfile commands, Dockerfile RUN, CMD and ENTRYPOINT
+// lines, devcontainer.json and compose commands (extract_scripts.go), workflow
+// run: blocks and hook or helper command strings (ShellScripts). Each script
+// is parsed with
 // mvdan.cc/sh/v3/syntax, the parser pkg/classify uses, in the Bash dialect, or
 // POSIX for .profile and sh shebangs; it is never executed. The result is a
 // list of command lines with the source line where each starts, addressed as
@@ -71,6 +74,31 @@ type Script struct {
 	// raw marks text that is not parsed because it is not known to be the
 	// shell text that runs; its lines are fallback commands.
 	raw bool
+	// templated marks text with {{…}} interpolations of just or Task.
+	templated bool
+}
+
+// shellTemplate matches an interpolation, and the {{{{ with which just writes
+// {{. It is compiled on first use.
+var shellTemplate = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:gochecknoglobals // immutable, compiled once
+	return regexp.Compile(`\{\{\{\{|\{\{[^\n]*?\}\}`)
+})
+
+// source returns the text to parse. The value of an interpolation is not
+// known: it is replaced by a word of the same length, so that its operators
+// are not taken for shell syntax and every offset is also one of Text. ok is
+// false when the interpolations cannot be found.
+func (s Script) source() (src string, ok bool) {
+	if !s.templated {
+		return s.Text, true
+	}
+	template, err := shellTemplate()
+	if err != nil {
+		return "", false
+	}
+	return template.ReplaceAllStringFunc(s.Text, func(m string) string {
+		return strings.Repeat("x", len(m))
+	}), true
 }
 
 // NewScript returns the script of shell text taken from a value of another
@@ -229,18 +257,19 @@ func parseScript(ctx context.Context, s Script) (cmds []ShellCommand, errLine in
 	if s.POSIX || shShebang(s.Text) {
 		lang = syntax.LangPOSIX
 	}
-	if s.raw || bracketsDeeperThan(s.Text, MaxDepth) {
+	src, ok := s.source()
+	if !ok || s.raw || bracketsDeeperThan(src, MaxDepth) {
 		return nil, 1, false
 	}
 	// Parser.StmtsSeq would let the budget be checked between statements,
 	// but in v3.14.1 it yields again after the loop has stopped (a panic
 	// found by FuzzShell), so the whole script is parsed at once.
 	p := syntax.NewParser(syntax.Variant(lang), syntax.KeepComments(false))
-	f, err := p.Parse(&shellReader{ctx: ctx, text: strings.NewReader(s.Text)}, "")
+	f, err := p.Parse(&shellReader{ctx: ctx, text: strings.NewReader(src)}, "")
 	if err != nil {
 		return nil, syntaxErrLine(err), false
 	}
-	bodies, shallow := heredocSpans(f, s.Text)
+	bodies, shallow := heredocSpans(f, src)
 	if !shallow {
 		return nil, 1, false
 	}

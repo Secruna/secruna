@@ -7,12 +7,12 @@ Stored benchmark baselines per operating system and architecture.
 | Licence | Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | Design | Design notes (private): nfr §9, tech-stack §6, scan-engine §11 |
-| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails |
+| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails. `baseline-windows-amd64.json` (the job `latency (windows)` of `platforms.yml`) is **not recorded yet** either: until the owner copies it from the report of that job, the job only reports |
 
 `latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
-sum of the `preToolUse` process and the specific-event process of one call), `cache_miss` (the first call
-on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
+sum of the `preToolUse` process and the specific-event process of one call; its `peak_rss_kib` is the
+larger of the two), `cache_miss` (the first call on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
 `--steps`, the 13 step timings. `steps_missing` counts the answered processes that wrote no step line; a hook
 that fails closed writes none by design and is counted in `failed_closed` only. `failed_closed` counts, per row, the measured calls that the hook did not
 answer with its pipeline (exit other than 0); a few corpus payloads are refused by design. The run stops

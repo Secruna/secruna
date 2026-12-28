@@ -275,13 +275,16 @@ func TestYAMLRefusals(t *testing.T) {
 		line int
 	}{
 		{"syntax", context.Background(), "a: [1, 2\nb: 'secret-value\n", CodeParseError, 2},
-		// Library errors that quote or follow the input; the library gives no
-		// line for an error on the first line or for an unknown anchor.
+		// Library errors that quote or follow the input. The library names no
+		// line for an unknown anchor, wherever it is.
 		{"unknown anchor", context.Background(), "a: *secret-value\n", CodeParseError, 0},
+		{"unknown anchor on line 2", context.Background(), "a: 1\nb: *secret-value\n", CodeParseError, 0},
 		{"unclosed flow", context.Background(), "[secret-value\n", CodeParseError, 1},
-		{"tag handle", context.Background(), "a: !secret-value!x y\n", CodeParseError, 0},
-		{"escape", context.Background(), "a: \"secret-value\\q\"\n", CodeParseError, 0},
-		{"block header", context.Background(), "a: |secret-value\n  x\n", CodeParseError, 0},
+		{"tag handle", context.Background(), "a: !secret-value!x y\n", CodeParseError, 1},
+		{"escape", context.Background(), "a: \"secret-value\\q\"\n", CodeParseError, 1},
+		{"escape after BOM", context.Background(), "\xEF\xBB\xBFa: \"secret-value\\q\"\n", CodeParseError, 1},
+		{"escape on line 2", context.Background(), "a: 1\nb: \"secret-value\\q\"\n", CodeParseError, 2},
+		{"block header", context.Background(), "a: |secret-value\n  x\n", CodeParseError, 1},
 		{"tab indent", context.Background(), "a:\n\tsecret-value: 1\n", CodeParseError, 2},
 		{"nested value", context.Background(), "key: secret-value\n  bad: x\n", CodeParseError, 2},
 		{"complex key", context.Background(), "? [a]\n: b\n", CodeParseError, 1},
@@ -468,7 +471,8 @@ func BenchmarkYAMLBillionLaughs(b *testing.B) {
 // diagnostics or no tree and exactly one diagnostic that is not info, never a
 // panic, and messages stay within the schema limit. The workflow producer
 // takes the same input: a file without a workflow node, or with fewer job
-// nodes than jobs, always has an Unparsed record.
+// nodes than jobs, always has an Unparsed record. The step producer takes it
+// as the workflow and as the local file that a workflow uses.
 func FuzzYAMLWorkflow(f *testing.F) {
 	for _, data := range readYAMLBombs(f) {
 		f.Add(data)
@@ -483,6 +487,9 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		"# gh-aw-metadata: {\"a\":[1]}\non: [issues, workflow_call]\npermissions: {contents: write}\njobs:\n  a: {uses: ./x.yml, secrets: inherit}\n" +
 			"  b: {runs-on: [self-hosted], env: {K: \"${{ secrets['A'] || toJSON(secrets) }}\"}, steps: [{uses: a/b@v1, with: {k: \"${{ secrets.B\"}}, 3]}\n",
 		"on: push\npermissions: 3\njobs: {a: 1, a: {steps: x, runs-on: {group: g}}}\n",
+		fuzzCaller, "# gh-aw-metadata: {}\n" + fuzzCaller, fuzzCalled, compositeAction,
+		"on: push\njobs: {a: {steps: x}, b: {uses: [1]}, c: {steps: [1, {run: [x]}, {uses: ./../y}, {uses: ./x, env: 1}]}}\n",
+		"runs: {using: composite, steps: [1, {env: 2}]}\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -513,5 +520,8 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		if len(p.Unparsed) == 0 && (len(nodesOf(p, KindWorkflow)) != 1 || len(nodesOf(p, KindJob)) != jobs) {
 			t.Fatalf("%d nodes for %d jobs without an Unparsed record", len(p.Nodes), jobs)
 		}
+		checkWorkflowSteps(t, data, []byte(compositeAction))
+		checkWorkflowSteps(t, data, []byte(fuzzCalled))
+		checkWorkflowSteps(t, []byte(fuzzCaller), data)
 	})
 }

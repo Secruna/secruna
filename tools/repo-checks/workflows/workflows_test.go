@@ -404,6 +404,84 @@ func writeFile(t *testing.T, dir, rel, content string) {
 	}
 }
 
+// The rules read jobs line by line, so a workflow whose jobs are written in a
+// form those lines do not show is refused, and so is a runner or a secret that
+// only a YAML parser sees. Each case is the good workflow with one defect.
+func TestCheckRefusesFormsTheLineRulesCannotRead(t *testing.T) {
+	t.Parallel()
+
+	const (
+		jobs   = "jobs:\n  test:\n    name: test\n    runs-on: ubuntu-24.04\n"
+		runsOn = "    runs-on: ubuntu-24.04"
+		title  = "      PR_TITLE: ${{ github.event.pull_request.title }}"
+	)
+
+	for name, tc := range map[string]struct {
+		old, replacement string
+		want             string
+	}{
+		"job in flow style":         {jobs, "jobs:\n  other: { runs-on: \"${{ vars.ANY_RUNNER }}\", steps: [] }\n  test:\n    name: test\n    runs-on: ubuntu-24.04\n", workflows.RuleRunner},
+		"quoted job key":            {"  test:\n", "  \"test\":\n", workflows.RuleRunner},
+		"quoted jobs key":           {"jobs:\n", "\"jobs\":\n", workflows.RuleRunner},
+		"quoted runs-on":            {runsOn, "    \"runs-on\": ${{ vars.ANY_RUNNER }}", workflows.RuleRunner},
+		"space before the colon":    {runsOn, "    runs-on : ${{ vars.ANY_RUNNER }}", workflows.RuleRunner},
+		"runner list on two lines":  {runsOn, "    runs-on: [self-hosted,\n      linux]", workflows.RuleRunner},
+		"runner group in flow":      {runsOn, "    runs-on: { group: builders }", workflows.RuleRunner},
+		"tagged label":              {runsOn, "    runs-on: !!str self-hosted", workflows.RuleRunner},
+		"escaped label":             {runsOn, `    runs-on: "self\x2dhosted"`, workflows.RuleRunner},
+		"secret over two lines":     {title, title + "\n      KEY: ${{\n        secrets.DEPLOY_KEY }}", workflows.RuleForkCode},
+		"secret in a folded block":  {title, title + "\n      KEY: >-\n        ${{\n        secrets.DEPLOY_KEY\n        }}", workflows.RuleForkCode},
+		"escaped secret expression": {title, title + "\n      KEY: \"\\x24{{ secrets.DEPLOY_KEY }}\"", workflows.RuleForkCode},
+		"quoted secrets inherit":    {"    steps:", "    secrets: \"inherit\"\n    steps:", workflows.RuleForkCode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if !strings.Contains(goodWorkflow, tc.old) {
+				t.Fatalf("the good workflow does not contain %q", tc.old)
+			}
+
+			refusedOnlyBy(t, strings.Replace(goodWorkflow, tc.old, tc.replacement, 1), tc.want)
+		})
+	}
+
+	// Jobs indented by four spaces: valid YAML that the line rules see as no job at all.
+	refusedOnlyBy(t, "on: push\npermissions: {}\njobs:\n    test:\n        runs-on: ${{ vars.ANY_RUNNER }}\n        steps:\n            - run: make check\n", workflows.RuleRunner)
+
+	// Not YAML at all: every rule that reads the decoded workflow refuses it by itself.
+	broken := strings.Replace(goodWorkflow, runsOn, runsOn+"\n   broken: [", 1)
+	if broken == goodWorkflow {
+		t.Fatalf("the good workflow does not contain %q", runsOn)
+	}
+
+	got := rulesOf(workflows.Check("ci.yml", broken, workflows.AllowedActions(governance)))
+	slices.Sort(got)
+
+	if want := []string{workflows.RuleEnvironment, workflows.RulePrivate, workflows.RuleRunner}; !slices.Equal(got, want) {
+		t.Errorf("not YAML: rules = %q, want exactly %q", got, want)
+	}
+}
+
+// refusedOnlyBy fails unless the workflow has violations, all of one rule.
+func refusedOnlyBy(t *testing.T, workflow, rule string) {
+	t.Helper()
+
+	got := rulesOf(workflows.Check("ci.yml", workflow, workflows.AllowedActions(governance)))
+	if len(got) == 0 || slices.ContainsFunc(got, func(found string) bool { return found != rule }) {
+		t.Errorf("rules = %q, want %q at least once and no other, for:\n%s", got, rule, workflow)
+	}
+}
+
+// GITHUB_TOKEN stays permitted in every form, and a comment is not a value.
+func TestCheckAcceptsTheJobTokenAndComments(t *testing.T) {
+	t.Parallel()
+
+	workflow := strings.Replace(goodWorkflow, "    steps:\n", "      TOKEN: >-\n        ${{\n        secrets.GITHUB_TOKEN\n        }}\n    # KEY: ${{\n    #   secrets.DEPLOY_KEY }}\n    steps:\n", 1)
+	if got := workflows.Check("ci.yml", workflow, workflows.AllowedActions(governance)); len(got) != 0 {
+		t.Fatalf("violations = %v, want none", got)
+	}
+}
+
 func TestCommentedOutLinesAreIgnored(t *testing.T) {
 	t.Parallel()
 

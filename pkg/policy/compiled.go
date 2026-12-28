@@ -44,7 +44,7 @@ type CompileOptions struct {
 	// compiled form (guard-classification §6.8 rule 2; fail closed).
 	Downgrades     func(LayerClassify) ([]string, error)
 	Engine         Engine            // the versions of the data of the binary (A.10 rule 4)
-	Digests        map[string]string // Digest of the text of every document, by Document.File
+	Digests        map[string]string // Digest of the text of every document, by Document.File; the names are distinct
 	InputsDigest   string            // identity of the cache entry; computed by the cache (part G1B)
 	CompiledAt     string            // RFC 3339, given by the caller: this package reads no clock
 	SecrunaVersion string
@@ -138,6 +138,12 @@ type compiledNative struct {
 // Compiled is secruna.compiled-policy/v1 (C.6): the effective policy in resolved form, as the
 // cache file holds it. Defaults, UnattendedDefaults and MCP have one entry per layer prefix:
 // entry n is the fold over the layers of rank below n. A Compiled evaluates after Bind.
+//
+// Scopes and HostSets are merged by name but hold the globs as written: ${workspace}, ${home},
+// ${temp} and ~ are not expanded, and the built-in scopes are not among them. The identity of
+// a cache entry does not name the workspace, so one file is read by calls of several
+// workspaces, and a file with the directories of one would protect the wrong ones in another.
+// Bind expands the globs for the device and takes the built-in scopes from it.
 type Compiled struct {
 	Schema                 string                      `json:"schema"`
 	PolicyHash             string                      `json:"policy_hash"`
@@ -174,8 +180,9 @@ func notCompiled(what string) error { return fmt.Errorf("%w: %s", ErrCompiled, w
 func validMode(m Mode) bool { return m == ModeEnforce || m == ModeObserve }
 
 // Compile gives the compiled form of an effective policy with its policy_hash. A policy
-// without the digest of a document or without the engine numbers, and one with a regular
-// expression that RE2 refuses, has no compiled form.
+// without the digest of a document or without the engine numbers, one with a regular
+// expression that RE2 refuses, and one with a document whose file name another document has
+// too (one digest would stand for two texts) has no compiled form.
 func Compile(e *Effective, opt CompileOptions) (*Compiled, error) {
 	if e == nil {
 		return nil, notCompiled("no effective policy")
@@ -190,12 +197,21 @@ func Compile(e *Effective, opt CompileOptions) (*Compiled, error) {
 	})
 
 	digests := make([]string, len(e.Layers))
+	files := map[string]int{}
+
+	for _, l := range e.Layers {
+		files[l.Doc.File]++
+	}
 
 	var hashed []HashLayer
 
 	for i, l := range e.Layers {
 		digests[i] = opt.Digests[l.Doc.File]
 		if l.Layer != LayerBuiltin { // the built-in rules are covered by their engine number
+			if files[l.Doc.File] > 1 {
+				return nil, notCompiled("two documents have the same file name")
+			}
+
 			hashed = append(hashed, HashLayer{Layer: l.Layer, Qualifier: strings.TrimSuffix(l.Qualifier, "/"), SHA256: digests[i], Mode: l.Mode})
 		}
 	}

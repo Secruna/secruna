@@ -15,7 +15,7 @@ agent more reach than it needs: shell commands allowed without a prompt, MCP ser
 approval, unpinned servers, credentials in configuration, an agent that runs on untrusted text with a write token.
 Every finding names its file, line and fix. The [Scan user guide](docs/scan/README.md) covers every flag and format.
 
-On a device that is not enrolled in Control, `secruna scan` contacts no host. <!-- claim: CLM-scan-no-host -->
+On a device that is not enrolled in Control, `secruna scan` without `--workload-identity` contacts no host. <!-- claim: CLM-scan-no-host -->
 
 This pre-alpha CLI has no usage telemetry; `secruna feed update`, `secruna login` (including `--refresh-keys`) and `secruna logout` use the network as documented in PRIVACY.md. <!-- claim: CLM-no-telemetry -->
 [PRIVACY.md](PRIVACY.md) lists, per command, the hosts contacted, what is read and where output goes.
@@ -146,22 +146,23 @@ Windows 10 22H2 and later and Windows 11 (x86_64) are tier 2 for Scan (NFR-0.3, 
 [Scan v0.2 release notes](docs/release-notes/scan-v0.2.md) describe the Windows release job. The Windows job of
 `.github/workflows/platforms.yml` builds `secruna.exe`, runs the unit suite and runs one end-to-end smoke test
 (`internal/cli/windows_smoke_test.go`) on a fixture repository and on a fixture user profile found through
-`%USERPROFILE%` and `%APPDATA%`. A failure of the smoke test fails that job. The release workflow
-(`.github/workflows/release.yml`, job `platforms`) calls `platforms.yml` on the release commit, and its publishing jobs
-need that job.
+`%USERPROFILE%` and `%APPDATA%`. The release notes state which failures in this job block a release.
 
-The same job also runs a required Scan step with two parts:
+The same job also runs a Scan step with two parts:
 
 - all tests of `internal/scan/...`, which include the rule fixtures;
 - the tests of `secruna scan` in `internal/cli` that the step names: end-to-end, corpus, rule selection, exit codes,
   strict mode, redaction, output formats, pre-commit, upload, and `TestWindowsPathsFixture`, a fixture home with the
   user-level files of each supported client in their Windows locations.
 
-A failure of these fails the job, and the job `determinism` fails when the list of passed tests differs from a Linux
-run of the same tests; tests built for one operating system only are left out of that comparison. This step has not
-yet run on a hosted runner. It does not run the tests of the other commands, such as `report`, `feed` and `config`:
-like the other unit tests outside the Guard and Scan suites, their failures are listed in the job summary and do not
-fail the job.
+The job `determinism` compares the list of passed tests with a Linux run of the same tests; tests built for one
+operating system only are left out of that comparison. The Scan step has not yet run on a hosted runner. It does not run
+the tests of the other commands, such as `report`, `feed` and `config`: like the other unit tests outside the Guard
+and Scan suites, their failures are listed in the job summary and do not fail the job.
+
+The Windows jobs also run the checks of enrolment, key storage in the Credential Manager and detached sync, and measure
+the latency of the Guard hook. These are tier 2: a failure is listed in the job summary and does not fail a job. The
+latency is compared with a stored baseline once one is recorded; none is recorded yet.
 
 Known gaps:
 
@@ -172,11 +173,14 @@ Known gaps:
    profile under `/mnt/c/…`; to scan the Windows side, run `secruna.exe` on Windows.
 4. Windows becomes tier 1 for Scan only once the Scan suites above have passed on a hosted Windows runner; no
    such run is recorded yet.
-5. The shell-profile rule SCN-702 never fires on a PowerShell profile (`Documents\PowerShell\…`,
-   `Documents\WindowsPowerShell\…`), and the report does not list these files as not assessed. Bash, zsh and fish
-   profiles in the Windows user profile are checked.
-6. The machine-wide Windows locations (`C:\Program Files\…`, `C:\ProgramData\…`) are tested only through a
-   simulated Windows file system, not on a Windows runner.
+5. PowerShell profiles are read only below `Documents` in the user profile
+   (`Documents\PowerShell\Microsoft.PowerShell_profile.ps1`, `Documents\PowerShell\Profile.ps1`,
+   `Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`). Scan does not read
+   `Documents\WindowsPowerShell\Profile.ps1`, the profiles for all users, or a `Documents` folder that was moved, for
+   example to OneDrive, and the report does not list them as not assessed.
+6. The Windows job has a required step that writes a fixture to the machine-wide locations (`C:\Program Files\…`,
+   `C:\ProgramData\…`) and scans it there. This step has not yet run on a hosted runner; until then these locations
+   are tested only in a directory that stands for the drive.
 7. Guard does not read the command line of the client process on Windows, so an unattended run is recognised only
    through another session signal ([Client compatibility](docs/compatibility.md#windows)).
 

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/schema"
 
@@ -173,23 +174,45 @@ func TestFaultObserveDeadlineRecordsWould(t *testing.T) {
 }
 
 // TestDeadlineRecordBeforePolicy: the deadline can pass while the policy is still being loaded (a
-// cold cache on a slow machine). The call is known by then, so the watchdog has a record to write.
+// cold cache on a slow machine). The call is known by then, so the watchdog has a record to write,
+// unless the pipeline has logged the failure of the call: a call has one guard.decision (§8.3).
 func TestDeadlineRecordBeforePolicy(t *testing.T) {
 	for _, session := range bothSessions() {
-		t.Run(session, func(t *testing.T) {
-			f := newFaultInstall(t, "", "observe", session, "")
-			f.write("policy.yaml", []byte(invalidPolicy)) // the pipeline ends in the policy look-up
-			known := &failures{}
-			if got := f.runKnown(f.payload(probeCommand), known); got.kind != FailurePolicyInvalid {
-				t.Fatalf("failure kind %q, want %q", got.kind, FailurePolicyInvalid)
-			}
-			record, _ := known.deadlineRecord(FailureDeadlineExceeded)
-			if record == nil {
-				t.Fatal("a deadline during the policy look-up has no record")
-			}
-			record(t.Context())
-			f.wantFailureDecisions(FailurePolicyInvalid, FailureDeadlineExceeded)
-		})
+		for _, logged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/logged=%t", session, logged), func(t *testing.T) {
+				f := newFaultInstall(t, "", "observe", session, "")
+				f.write("policy.yaml", []byte(invalidPolicy)) // the pipeline ends in the policy look-up
+				want := FailurePolicyInvalid
+				var lock *fslock.Lock
+				if !logged { // the log is not writable for the pipeline
+					want = FailureDeadlineExceeded
+					path := filepath.Join(f.home, "events", ".lock")
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					if lock, err = fslock.Acquire(t.Context(), path, fslock.Options{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				known := &failures{}
+				got := f.runKnown(f.payload(probeCommand), known)
+				if lock != nil {
+					if err := lock.Release(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got.kind != FailurePolicyInvalid {
+					t.Fatalf("failure kind %q, want %q", got.kind, FailurePolicyInvalid)
+				}
+				record, _ := known.deadlineRecord(FailureDeadlineExceeded)
+				if record == nil {
+					t.Fatal("a deadline during the policy look-up has no record")
+				}
+				record(t.Context())
+				f.wantFailureDecisions(want)
+			})
+		}
 	}
 }
 
@@ -232,5 +255,45 @@ func TestFaultEnforceUnattendedDeadlineRecordsNoWould(t *testing.T) {
 		if rec["would"] != nil {
 			t.Fatalf("enforce recorded observe evidence: %v", rec)
 		}
+	}
+}
+
+// TestDeadlineAfterDecisionLogged: a call has one guard.decision (guard-runtime §8.3). A deadline
+// that fires after the pipeline appended the decision, but before its answer is out, finds the
+// call recorded and adds no second record, and it counts no log failure.
+func TestDeadlineAfterDecisionLogged(t *testing.T) {
+	for _, tc := range []struct{ client, event, payload string }{
+		{"claude-code", "PreToolUse", `{"session_id":"acme-session","cwd":%q,"permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"toolu_acme"}`},
+		{"cursor", cursor.EventBeforeShell, `{"conversation_id":"acme-conversation","generation_id":"acme-generation","hook_event_name":"beforeShellExecution","cwd":%[1]q,"workspace_roots":[%[1]q],"command":"ls"}`},
+	} {
+		t.Run(tc.client, func(t *testing.T) {
+			f := newFaultInstall(t, "", "observe", "unattended", "")
+			known, ids := &failures{}, 0
+			in := pipelineInputs{
+				failures: known,
+				env: func(name string) string {
+					return map[string]string{"SECRUNA_HOME": f.home, "SECRUNA_UNATTENDED": "1"}[name]
+				},
+				version: "0.0.0-test",
+				now:     func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
+				newID:   func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+			}
+			got := runPipeline(t.Context(), Invocation{Client: tc.client, Event: tc.event, Home: f.home}, strings.NewReader(fmt.Sprintf(tc.payload, f.repo)), in)
+			if got.kind != "" {
+				t.Fatalf("the call failed: %q", got.kind)
+			}
+			record, gate := known.deadlineRecord(FailureDeadlineExceeded)
+			if record == nil {
+				t.Fatal("the pipeline published no deadline record")
+			}
+			recordWithin(record, gate, make(chan time.Time))
+			decisions := f.records("guard.decision")
+			if len(decisions) != 1 || decisions[0]["failure"] != nil {
+				t.Fatalf("want only the decision of the call, got %v", decisions)
+			}
+			if _, err := os.Stat(filepath.Join(f.home, "state", "log-failures.json")); !os.IsNotExist(err) {
+				t.Fatalf("a call that is in the log was counted as a log failure: %v", err)
+			}
+		})
 	}
 }

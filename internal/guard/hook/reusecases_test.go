@@ -126,3 +126,25 @@ func TestReuseCaseExceptionScriptProtection(t *testing.T) {
 		t.Fatalf("missing enforced file-protection decision: %v", recs)
 	}
 }
+
+// TestSecretsReadEnforced: the built-in protection of credential files takes the mode of the
+// installed policy, so a read is blocked in enforce by builtin/secrets-read and recorded as such.
+func TestSecretsReadEnforced(t *testing.T) {
+	f := reuseCaseInstall(t, "enforce")
+	raw, err := json.Marshal(map[string]any{
+		"session_id": "acme-session", "cwd": f.repo, "permission_mode": "default", "hook_event_name": "PreToolUse",
+		"tool_name": "Read", "tool_use_id": "toolu_secrets",
+		"tool_input": map[string]any{"file_path": filepath.Join(f.repo, ".env")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := denyReason(t, f.run("", raw))
+	if !strings.HasPrefix(reason, "Secruna Guard: BLOCKED — ") || !strings.Contains(reason, "(rule builtin/secrets-read)") {
+		t.Fatalf("read must be blocked by the credential file protection: %q", reason)
+	}
+	recs := f.records("guard.decision")
+	if len(recs) != 1 || recs[0]["rule_id"] != "builtin/secrets-read" || recs[0]["enforced"] != true {
+		t.Fatalf("missing enforced credential-read decision: %v", recs)
+	}
+}

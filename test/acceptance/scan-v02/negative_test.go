@@ -6,6 +6,7 @@ package scanv02
 import (
 	"bytes"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,14 +22,14 @@ import (
 // requires each to fail: a suite that passes these would check nothing.
 func TestNegativeControl(t *testing.T) {
 	t.Run("criterion-2 with a clean description", func(t *testing.T) {
-		problems, _, _ := criterion2(t, "Fetches a documentation page.", newSearchDescription)
+		problems, _ := criterion2(t, "Fetches a documentation page.", newSearchDescription)
 		if len(problems) == 0 {
 			t.Error("criterion 2 passed although no tool description hides an instruction")
 		}
 	})
 
 	t.Run("criterion-2 with the pinned description unchanged", func(t *testing.T) {
-		problems, _, _ := criterion2(t, poisonedDescription(), "Searches the documentation.")
+		problems, _ := criterion2(t, poisonedDescription(), "Searches the documentation.")
 		if len(problems) == 0 {
 			t.Error("criterion 2 passed although no pinned description changed")
 		}
@@ -51,7 +52,10 @@ func TestNegativeControl(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := newMCPSetup(t, poisonedDescription(), false)
+			s, err := newMCPSetup(t, poisonedDescription(), loopbackAddr)
+			if err != nil {
+				t.Fatal(err)
+			}
 			c.breaks(s)
 			u := introspectUnit(t, s)
 			if rec := u.record(mcpServerName); rec.Status != c.status || rec.Reason != c.reason {
@@ -60,7 +64,7 @@ func TestNegativeControl(t *testing.T) {
 			if hits := evaluate(t.Context(), t, u, nil); len(hits) != 0 {
 				t.Errorf("a server that was not introspected gives SCN-510/511 findings %v", hits)
 			}
-			if problems, _, _ := criterion2On(t, s, newSearchDescription); len(problems) == 0 {
+			if problems, _ := criterion2On(t, s, newSearchDescription); len(problems) == 0 {
 				t.Error("criterion 2 passed although introspection did not list the server's tools")
 			}
 		})
@@ -288,15 +292,19 @@ func TestNegativeControl(t *testing.T) {
 		}
 	})
 
+	// A fixture server that cannot listen on loopback fails criterion 2, with or without the
+	// strict check: no other transport stands in for it.
 	t.Run("criterion-2 without a loopback port", func(t *testing.T) {
 		t.Setenv(strictEnv, "")
-		problems, _, na := criterion2On(t, newMCPSetup(t, poisonedDescription(), true), newSearchDescription)
-		if len(problems) != 0 || !strings.HasPrefix(na, "not assessed") {
-			t.Errorf("criterion 2 over in-memory connections: problems %v, outcome %q; want not assessed", problems, na)
+		var lc net.ListenConfig
+		taken, err := lc.Listen(t.Context(), "tcp", loopbackAddr)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Setenv(strictEnv, "1")
-		if problems, _, _ := criterion2On(t, newMCPSetup(t, poisonedDescription(), true), newSearchDescription); len(problems) == 0 {
-			t.Error("criterion 2 over in-memory connections passed with the strict check")
+		defer func() { _ = taken.Close() }()
+		problems, _ := criterion2At(t, taken.Addr().String(), poisonedDescription(), newSearchDescription)
+		if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "loopback") }) {
+			t.Errorf("criterion 2 does not fail for a fixture server without a loopback port: %v", problems)
 		}
 	})
 

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -70,9 +71,10 @@ var idempotencyKey = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:g
 })
 
 // upload is step 6 of §14.4: the offline limits, the redaction re-check and the batches. It returns
-// the records still queued. The cursor advances only on a 200.
+// the records still queued. The queue holds no line: each batch reads its own from the daily files. The
+// cursor advances only on a 200.
 func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, now time.Time) ([]eventlog.Stored, error) {
-	queue, err := eventlog.Read(ctx, cfg.Home, st.UploadedThroughSeq, time.Time{})
+	queue, logged, err := readQueue(ctx, cfg.Home, st.UploadedThroughSeq)
 	if err != nil || len(queue) == 0 {
 		return queue, err
 	}
@@ -95,7 +97,7 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if cfg.UserHome == "" || cfg.UserName == "" {
 		return queue, errors.New("controlclient: user identity unavailable")
 	}
-	if queue, err = dropOldest(ctx, cfg, st, queue, now); err != nil {
+	if queue, err = dropOldest(ctx, cfg, st, queue, logged, now); err != nil {
 		return queue, err
 	}
 	maxDetail := ""
@@ -112,7 +114,10 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		if p := st.UploadBatch; p != nil && p.FirstSeq == queue[0].Seq {
 			through, key = p.LastSeq, p.Key
 		}
-		b, n := buildBatch(cfg.ChainID, queue, size, through, maxDetail, st.UploadGaps, identity{cfg.UserHome, cfg.UserName})
+		b, n, err := buildBatch(cfg, queue, size, through, maxDetail, st.UploadGaps)
+		if err != nil {
+			return queue, err
+		}
 		if n == 0 {
 			break // the next record alone exceeds the batch byte limit
 		}
@@ -134,17 +139,30 @@ func upload(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		var ack struct {
 			Seq  *int64 `json:"acknowledged_through_seq"`
 			Hash string `json:"acknowledged_through_hash"`
+			// discontinuity_recorded: the batch does not continue what the server holds.
+			Chain string `json:"chain_status"`
 		}
 		if !boundedJSON(body, 8) || json.Unmarshal(body, &ack) != nil || ack.Seq == nil || *ack.Seq < b.LastSeq {
 			return queue, &fetchFailure{code: "sync.events_response"}
 		}
+		sent := queue[0].Seq
+		lost := ack.Chain == "discontinuity_recorded" && continuesAcknowledged(queue[:n], st)
 		st.UploadedThroughSeq, st.AcknowledgedThroughSeq, st.AcknowledgedThroughHash = queue[n-1].Seq, *ack.Seq, ack.Hash
 		st.UploadGaps, st.UploadBatch = nil, nil
 		for _, s := range b.Skipped { // R6: each withheld record is also recorded in the log
+			if s.Seq <= st.ResentThroughSeq {
+				continue // logged when it was withheld the first time
+			}
 			g := schema.Gap{FromSeq: s.Seq, ToSeq: s.Seq, Count: 1, LastHash: s.Hash, Reason: s.Reason}
 			if err := cfg.Log(ctx, func(env event.Envelope) (event.Record, error) { return event.NewSyncGap(env, g) }); err != nil {
 				return queue[n:], err
 			}
+		}
+		if lost {
+			if queue, err = resend(ctx, cfg, st, sent, now); err != nil {
+				return queue, err
+			}
+			continue
 		}
 		queue = queue[n:]
 	}
@@ -172,17 +190,36 @@ func joinGaps(gaps ...batchGap) []batchGap {
 	return out
 }
 
-// recordedDrop returns how many of the oldest records of queue a guard.sync.gap record in queue already describes as
-// dropped, and its reason: the run that dropped them ended before it wrote sync.json. A record whose range or
-// last_hash does not match the queue counts for nothing.
-func recordedDrop(queue []eventlog.Stored) (n int, reason string) {
-	for _, r := range queue {
+// loggedGap is a guard.sync.gap record of the queue: its own seq and the range it describes.
+type loggedGap struct {
+	seq int64
+	schema.Gap
+}
+
+// readQueue returns the records after the seq after without their lines, as eventlog.Index does, and the
+// guard.sync.gap records among them.
+func readQueue(ctx context.Context, home string, after int64) (queue []eventlog.Stored, logged []loggedGap, err error) {
+	err = eventlog.Each(ctx, home, after, time.Time{}, func(r eventlog.Stored) {
 		var e schema.Event
-		if !bytes.Contains(r.Line, []byte(event.TypeSyncGap)) || json.Unmarshal(r.Line, &e) != nil || e.Type != string(event.TypeSyncGap) || e.Gap == nil {
-			continue
+		if bytes.Contains(r.Line, []byte(event.TypeSyncGap)) && json.Unmarshal(r.Line, &e) == nil && e.Type == string(event.TypeSyncGap) && e.Gap != nil {
+			logged = append(logged, loggedGap{r.Seq, *e.Gap})
 		}
-		g, last := e.Gap, e.Gap.ToSeq-queue[0].Seq
-		if (g.Reason != "queue_age" && g.Reason != "queue_size") || g.ToSeq >= r.Seq || g.FromSeq > queue[n].Seq || last < int64(n) || last >= int64(len(queue)) {
+		r.Line = nil
+		queue = append(queue, r)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return queue, logged, nil
+}
+
+// recordedDrop returns how many of the oldest records of queue one of its guard.sync.gap records, logged, already
+// describes as dropped, and its reason: the run that dropped them ended before it wrote sync.json. A record whose
+// range or last_hash does not match the queue counts for nothing.
+func recordedDrop(queue []eventlog.Stored, logged []loggedGap) (n int, reason string) {
+	for _, g := range logged {
+		last := g.ToSeq - queue[0].Seq
+		if (g.Reason != "queue_age" && g.Reason != "queue_size") || g.ToSeq >= g.seq || g.FromSeq > queue[n].Seq || last < int64(n) || last >= int64(len(queue)) {
 			continue
 		}
 		if end := queue[last]; end.Seq == g.ToSeq && end.Hash == g.LastHash {
@@ -192,12 +229,54 @@ func recordedDrop(queue []eventlog.Stored) (n int, reason string) {
 	return n, reason
 }
 
+// continuesAcknowledged reports whether sent, the records of a batch, continue the position that the server
+// acknowledged last and link to each other. When the server records a discontinuity all the same, it no longer holds
+// what it acknowledged: it was restored from a backup. It is false for records sent again after such a loss.
+func continuesAcknowledged(sent []eventlog.Stored, st *syncState) bool {
+	if sent[0].Seq <= st.ResentThroughSeq || sent[0].Seq != st.AcknowledgedThroughSeq+1 {
+		return false
+	}
+	prev := st.AcknowledgedThroughHash
+	for _, r := range sent {
+		if r.PrevHash != prev {
+			return false
+		}
+		prev = r.Hash
+	}
+	return true
+}
+
+// resend moves the upload cursor back to the oldest record that the offline limits (dropOldest) allow and returns the
+// queue from there. sent is the first record of the batch that showed the loss: without an older one the cursor
+// stays. The server counts the records that it still holds as duplicates.
+func resend(ctx context.Context, cfg SyncConfig, st *syncState, sent int64, now time.Time) ([]eventlog.Stored, error) {
+	cutoff := now.Add(-maxQueueAge)
+	all, err := eventlog.Read(ctx, cfg.Home, 0, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	first, size := len(all), int64(0)
+	for first > 0 && !all[first-1].TS.Before(cutoff) && size+all[first-1].Size <= maxQueueBytes {
+		first--
+		size += all[first].Size
+	}
+	st.ResentThroughSeq = st.UploadedThroughSeq
+	if first < len(all) && all[first].Seq < sent {
+		st.UploadedThroughSeq = all[first].Seq - 1
+	}
+	at := slices.IndexFunc(all, func(r eventlog.Stored) bool { return r.Seq > st.UploadedThroughSeq })
+	if at < 0 {
+		return nil, nil
+	}
+	return all[at:], nil
+}
+
 // dropOldest applies the offline limits (§14.4.1 step 2, FR-4.5): the oldest records leave the queue
 // unsent until none is older than 7 days and the rest is at most 50 MB, and one guard.sync.gap
 // record describes them. Records that an interrupted run dropped leave the queue first, without a second record. It
 // returns the queue after the gap record was appended.
-func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []eventlog.Stored, now time.Time) ([]eventlog.Stored, error) {
-	if n, reason := recordedDrop(queue); n > 0 {
+func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []eventlog.Stored, logged []loggedGap, now time.Time) ([]eventlog.Stored, error) {
+	if n, reason := recordedDrop(queue, logged); n > 0 {
 		var size int64
 		for _, r := range queue[:n] {
 			size += r.Size
@@ -236,21 +315,29 @@ func dropOldest(ctx context.Context, cfg SyncConfig, st *syncState, queue []even
 	st.UploadGaps = joinGaps(append(st.UploadGaps, gap)...)
 	// The gap record follows the newest candidate: read only from that record's day on.
 	newest := queue[len(queue)-1]
-	added, err := eventlog.Read(ctx, cfg.Home, newest.Seq, newest.TS)
+	added, err := eventlog.Index(ctx, cfg.Home, newest.Seq, newest.TS)
 	return append(queue[k:], added...), err
 }
 
 // buildBatch takes up to size records from the front of queue, none after through, within 1 MiB of
 // serialised records. A record that admit refuses, or that still names the user (id.names), is listed
-// in skipped. It returns the batch and the number of queue entries it covers.
-func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap, id identity) (EventUpload, int) {
-	b := EventUpload{Schema: "secruna.event-batch/v1", ChainID: chainID, Gaps: append([]batchGap{}, gaps...), Skipped: []skipEntry{}, Records: []UploadEvent{}}
+// in skipped. It returns the batch and the number of queue entries it covers; a record that can no longer
+// be read from the log is an error.
+func buildBatch(cfg SyncConfig, queue []eventlog.Stored, size int, through int64, maxDetail string, gaps []batchGap) (EventUpload, int, error) {
+	id := identity{cfg.UserHome, cfg.UserName}
+	lines := eventlog.NewLines(cfg.Home)
+	defer lines.Close()
+	b := EventUpload{Schema: "secruna.event-batch/v1", ChainID: cfg.ChainID, Gaps: append([]batchGap{}, gaps...), Skipped: []skipEntry{}, Records: []UploadEvent{}}
 	used, n := 1024+256*len(gaps), 0
 	for _, r := range queue {
 		if n == size || r.Seq > through {
 			break
 		}
-		ev, ok := admit(r.Line, maxDetail)
+		line, err := lines.Read(r)
+		if err != nil {
+			return b, 0, err
+		}
+		ev, ok := admit(line, maxDetail)
 		reason := recheckReason
 		cost := 128
 		var raw []byte
@@ -279,7 +366,7 @@ func buildBatch(chainID string, queue []eventlog.Stored, size int, through int64
 		// A window of withheld records only is sent as skipped entries, so it never stalls the queue.
 		b.FirstSeq, b.LastSeq = b.Skipped[0].Seq, b.Skipped[len(b.Skipped)-1].Seq
 	}
-	return b, n
+	return b, n, nil
 }
 
 // admit is the per-record check before a batch is serialised (§7 R6, §8.4): the stored line projects
@@ -421,19 +508,15 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 	if err = reportRuntimeFailure(ctx, cfg.Home, &s); err != nil {
 		return err
 	}
-	recent, err := eventlog.Read(ctx, cfg.Home, 0, now.Add(-24*time.Hour))
-	if err != nil {
-		return err
-	}
 	var interactive, unattended, bypass, records, size int64
-	for _, r := range recent {
+	err = eventlog.Each(ctx, cfg.Home, 0, now.Add(-24*time.Hour), func(r eventlog.Stored) {
 		var d struct {
 			Type       string `json:"type"`
 			Mode       string `json:"session_mode"`
 			Permission string `json:"client_permission_mode"`
 		}
 		if r.TS.Before(now.Add(-24*time.Hour)) || json.Unmarshal(r.Line, &d) != nil || d.Type != string(event.TypeDecision) {
-			continue
+			return
 		}
 		switch d.Mode {
 		case "interactive":
@@ -444,6 +527,9 @@ func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, 
 		if d.Permission == "bypassPermissions" {
 			bypass++
 		}
+	})
+	if err != nil {
+		return err
 	}
 	for _, r := range queue {
 		records, size = records+1, size+r.Size

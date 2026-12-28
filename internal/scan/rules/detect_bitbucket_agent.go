@@ -6,6 +6,7 @@ package rules
 import (
 	"cmp"
 	"context"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -46,13 +47,15 @@ type agentStep struct {
 }
 
 // agentLine is one script or after-script line: a pipe, or shell commands
-// split into words.
+// split into words. The commands of a nested script (sh -c, eval, a
+// here-document) follow the command that holds it.
 type agentLine struct {
-	at    int
-	loc   Location
-	pipe  model.Value
-	cmds  []shellCommand
-	words [][]string
+	at       int
+	loc      Location
+	pipe     model.Value
+	pipeVars model.Value // what the variables key of the pipe sets
+	cmds     []shellCommand
+	words    [][]string
 	// args are words with the variables that the step sets expanded; open
 	// marks a command that shellVars.expand reports as open.
 	args [][]string
@@ -85,6 +88,7 @@ func agentSteps(nodes []model.Node, clis []agentCLI) []agentStep {
 			l := agentLine{at: i, loc: lineLocation(nodes[i])}
 			l.pipe, _ = root.Get("pipe")
 			if l.pipe.Kind() != model.KindNull {
+				l.pipeVars, _ = root.Get("pipe_variables")
 				s.lines = append(s.lines, l)
 				continue
 			}
@@ -99,22 +103,72 @@ func agentSteps(nodes []model.Node, clis []agentCLI) []agentStep {
 			if p := stringAt(root, "phase"); p != phase || vars == nil {
 				phase, vars = p, shellVars{} // each phase is its own shell
 			}
-			l.cmds = shellCommands(text)
-			for _, c := range l.cmds {
-				expanded, open := vars.expand(c.text)
-				all := shellWords(expanded)
-				words, args := commandWords(shellWords(c.text)), commandWords(all)
-				l.words, l.args, l.open = append(l.words, words), append(l.args, args), append(l.open, open)
-				if len(args) > 0 && agentOf(args, clis) != "" {
-					s.agent = true
-				}
-				vars.read(all)
-			}
+			s.read(&l, text, vars, clis, 0)
 			s.lines = append(s.lines, l)
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// read adds the commands of a shell text to the line l and reports whether
+// one of them calls an agent CLI. A here-document runs in a child shell or is
+// data; its text is read as commands too, except when it is the prompt of an
+// agent.
+func (s *agentStep) read(l *agentLine, text string, vars shellVars, clis []agentCLI, depth int) bool {
+	if depth > maxShellDepth {
+		s.unparsed = cmp.Or(s.unparsed, reasonUnsupported)
+		return false
+	}
+	calls := false
+	for text != "" {
+		head, body, rest, _ := cutHeredoc(text)
+		if len(head)+1+len(body) >= len(text) { // none, or its end is missing
+			head, body, rest = text, "", ""
+		}
+		stdin, prompt := false, false // the command reads the document
+		for _, c := range shellCommands(head) {
+			stdin = (stdin && c.piped) || (opensHeredoc(c.text) && !shellDocumentCode(c.text))
+			call := s.command(l, c, vars, clis, depth)
+			calls, prompt = calls || call, prompt || (call && stdin)
+		}
+		if body != "" && !prompt && s.read(l, body, maps.Clone(vars), clis, depth+1) {
+			calls = true
+		}
+		text = rest
+	}
+	return calls
+}
+
+// opensHeredoc reports whether a simple command has a here-document; the
+// here-string <<< is none.
+func opensHeredoc(seg string) bool {
+	head, _, _, _ := cutHeredoc(seg + "\n")
+	return len(head) <= len(seg)
+}
+
+// command adds a simple command to the line l, then the commands of the
+// script that it runs with sh -c (in a child shell, which gets every variable
+// as if it were exported) or eval. It reports whether one of them calls an
+// agent CLI.
+func (s *agentStep) command(l *agentLine, c shellCommand, vars shellVars, clis []agentCLI, depth int) bool {
+	expanded, open := vars.expand(c.text)
+	all := shellWords(expanded)
+	args := commandWords(all)
+	l.cmds, l.words = append(l.cmds, c), append(l.words, commandWords(shellWords(c.text)))
+	l.args, l.open = append(l.args, args), append(l.open, open)
+	call := false
+	if len(args) > 0 {
+		call = agentOf(args, clis) != ""
+		s.agent = s.agent || call
+		if args[0] == "eval" {
+			call = s.read(l, strings.Join(args[1:], " "), vars, clis, depth+1)
+		} else if script, ok := shellScript(args[1:]); ok && isShell(path.Base(args[0])) {
+			call = s.read(l, script, maps.Clone(vars), clis, depth+1)
+		}
+	}
+	vars.read(all)
+	return call
 }
 
 // commandWords drops the assignments before the command.
@@ -158,6 +212,9 @@ func runAgentSteps(ctx context.Context, in DetectInput, hits func(*agentStep, *D
 		}
 	}
 	slices.SortStableFunc(out.Hits, CompareHits)
+	// A step used twice in a pipeline, or a flag used twice on a line, is one
+	// finding.
+	out.Hits = slices.CompactFunc(out.Hits, func(a, b DetectHit) bool { return CompareHits(a, b) == 0 })
 	slices.SortFunc(out.Unassessed, func(a, b Unassessed) int {
 		return strings.Compare(a.Path+"\x00"+a.Reason+"\x00"+a.Detail, b.Path+"\x00"+b.Reason+"\x00"+b.Detail)
 	})
@@ -170,7 +227,7 @@ func runAgentSteps(ctx context.Context, in DetectInput, hits func(*agentStep, *D
 type agentDetector struct{}
 
 // Version is the detector version.
-func (agentDetector) Version() int { return 1 }
+func (agentDetector) Version() int { return 2 }
 
 // Kinds lists the node kinds the detector reads.
 func (agentDetector) Kinds() []string { return []string{model.KindCIJob, model.KindCIStep} }
@@ -197,6 +254,12 @@ func (BitbucketBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput
 	table := cliBypasses()
 	return runAgentSteps(ctx, in, func(s *agentStep, out *DetectOutput) {
 		for _, l := range s.lines {
+			if l.pipe.Kind() != model.KindNull {
+				if reason := pipeUndecided(l.pipeVars, table); reason != "" {
+					out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: reason, Detail: detailAgentPipe})
+				}
+				continue
+			}
 			for k, words := range l.args {
 				flag := bypassOf(words, table)
 				if flag == "" {
@@ -214,7 +277,46 @@ func (BitbucketBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput
 	})
 }
 
-const detailBypassVariable = "a variable of an agent call may hold a bypass flag"
+const (
+	detailBypassVariable = "a variable of an agent call may hold a bypass flag"
+	detailAgentPipe      = "a pipe of the agent step may pass a bypass flag"
+)
+
+// pipeUndecided returns why the variables of a pipe leave the step not
+// assessed, or "": one cannot be read (a text with a credential is redacted
+// as a whole), or they hold a bypass flag of any agent CLI. What the pipe does
+// with the flag is not in the file.
+func pipeUndecided(vars model.Value, table map[string]bypass) string {
+	var words []string
+	reason := ""
+	var walk func(v model.Value)
+	walk = func(v model.Value) {
+		if _, redacted := v.Secret(); redacted || v.IsUnknown() {
+			reason = cmp.Or(reason, unjudged(v))
+		}
+		for _, m := range v.Members() {
+			walk(m.Value)
+		}
+		for _, it := range v.Items() {
+			walk(it)
+		}
+		text, _ := v.Str()
+		words = append(words, strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'\\;&|", r) })...)
+	}
+	walk(vars)
+	// A "--" may end the options of another command.
+	words = slices.DeleteFunc(words, func(w string) bool { return w == "--" })
+	for prog, b := range table {
+		call := []string{prog}
+		if b.sub != "" {
+			call = append(call, b.sub)
+		}
+		if bypassOf(append(call, words...), table) != "" {
+			return cmp.Or(reason, reasonUnsupported)
+		}
+	}
+	return reason
+}
 
 // bypassOf returns the bypass flag of an agent CLI call, as written, or "".
 func bypassOf(words []string, table map[string]bypass) string {
@@ -361,7 +463,8 @@ func acceptedOwner(config, ref model.Value) bool {
 }
 
 // refKindOf classifies an image or pipe reference as variable, digest, tag
-// or none (no tag, latest); a docker:// pipe is graded as an image.
+// or none (no tag, latest, or an @ without a well-formed sha256 digest, which
+// fixes nothing); a docker:// pipe is graded as an image.
 func refKindOf(ref string) string {
 	name := strings.TrimPrefix(ref, "docker://")
 	_, tag, hasTag := strings.Cut(name[strings.LastIndex(name, "/")+1:], ":")
@@ -370,7 +473,7 @@ func refKindOf(ref string) string {
 		return "variable"
 	case pinnedByDigest(name):
 		return "digest"
-	case hasTag && tag != "" && tag != "latest":
+	case hasTag && tag != "" && tag != "latest" && !strings.Contains(name, "@"):
 		return "tag"
 	}
 	return "none"

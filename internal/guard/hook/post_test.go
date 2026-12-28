@@ -466,8 +466,7 @@ func recheck(t *testing.T, home string, log *eventlog.Log, envelope func() event
 	return pipelineRecords(t, home)
 }
 
-// A saved result that no check can have stored is ignored and never copied into a record: the
-// file is hashed again.
+// A saved result that does not belong to the manifest is ignored: the file is hashed again.
 func TestMaintenanceIgnoresInvalidSavedResult(t *testing.T) {
 	home, log, envelope, stamp := maintenanceFixture(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
@@ -481,10 +480,7 @@ func TestMaintenanceIgnoresInvalidSavedResult(t *testing.T) {
 	if _, err := readState(t.Context(), file, &saved); err != nil || len(saved.Checked) != 1 {
 		t.Fatalf("saved results: %+v, %v", saved.Checked, err)
 	}
-	for key, k := range saved.Checked {
-		k.State = "acme"
-		saved.Checked[key] = k
-	}
+	saved.Checked[0].BaseSHA256 = "acme"
 	if err := writeState(t.Context(), file, saved); err != nil {
 		t.Fatal(err)
 	}

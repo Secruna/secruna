@@ -82,15 +82,19 @@ type loader struct {
 	limited map[parse.Limit]bool
 }
 
-// Parse builds the CI nodes of one pipeline file: a ci_pipeline node, then
-// each job followed by its steps. A file that does not parse, or that
-// exceeds a limit, yields diagnostics, no node and an Unparsed record.
-func Parse(ctx context.Context, in Input) parse.Produced {
-	l := &loader{
+func newLoader(ctx context.Context, in Input) *loader {
+	return &loader{
 		ctx: ctx, in: in, complete: true, fileOf: map[*parse.YAMLValue]string{},
 		values: map[*parse.YAMLValue]model.Value{}, names: map[string]model.Value{},
 		limited: map[parse.Limit]bool{},
 	}
+}
+
+// Parse builds the CI nodes of one pipeline file: a ci_pipeline node, then
+// each job followed by its steps. A file that does not parse, or that
+// exceeds a limit, yields diagnostics, no node and an Unparsed record.
+func Parse(ctx context.Context, in Input) parse.Produced {
+	l := newLoader(ctx, in)
 	var nodes []model.Node
 	root, ok := l.load(in.Path, in.Data, []string{in.Path})
 	if ok && l.failed == nil {
@@ -157,6 +161,11 @@ func (l *loader) load(file string, data []byte, stack []string) (*parse.YAMLValu
 		l.fileOf[m.Value] = file
 		for _, mm := range m.Value.Members {
 			l.fileOf[mm.Value] = file
+			if mm.Name == "hooks" {
+				for _, h := range mm.Value.Members {
+					l.fileOf[h.Value] = file
+				}
+			}
 		}
 	}
 	var acc *parse.YAMLValue
@@ -322,7 +331,7 @@ func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*pars
 			pin = ""
 		case isHex(version, 40) || isHex(version, 64):
 			pin = model.CIPinCommit
-		case parts == 3:
+		case parts == 3 || isPreRelease(version):
 			pin = model.CIPinExactVersion
 		case parts > 0 || version == "~latest":
 			pin = model.CIPinRange
@@ -412,6 +421,9 @@ func (l *loader) local(target *parse.YAMLValue, file string, stack []string) *pa
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return unresolved("not_found")
+	case errors.Is(err, fs.ErrPermission):
+		l.diags = append(l.diags, l.diag(parse.CodePermissionDenied, p, parse.YAMLPos{}, "a local include could not be opened"))
+		return unresolved("unreadable")
 	case err != nil:
 		return unresolved("unreadable")
 	}

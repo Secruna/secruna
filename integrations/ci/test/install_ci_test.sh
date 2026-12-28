@@ -25,7 +25,10 @@ for case in ['good','mismatch','parent','absolute']:
     lines = []
     for platform in platforms:
         exe = 'secruna.exe' if platform.endswith('.zip') else 'secruna'
-        members = [(exe,b'#!/bin/sh\necho fixture\n'),('NOTICE',b'fixture')]
+        # Different bytes per platform: the tests also see the archive of another platform.
+        binary = b'#!/bin/sh\necho fixture '+platform.encode()+b'\n'
+        members = [(exe,binary),('NOTICE',b'fixture')]
+        if case == 'good': open(root+'/binary-'+platform.split('.')[0],'wb').write(binary)
         if case == 'parent': members.append(('../escape',b'x'))
         if case == 'absolute': members.append((root+'/escape',b'x'))
         buf = io.BytesIO()
@@ -48,8 +51,6 @@ for case in ['good','mismatch','parent','absolute']:
     open(release+'/checksums.txt','w').writelines(lines)
     open(release+'/checksums.txt.sigstore.json','w').write('fixture bundle')
 PY
-# The bytes of the binary in every fixture archive: an installed binary must equal them.
-printf '#!/bin/sh\necho fixture\n' >"$work/binary"
 # Controlled verifier substitute for transport tests, never a production verification bypass.
 printf '#!/bin/sh\nexit 0\n' >"$work/cosign"
 chmod +x "$work/cosign"
@@ -155,7 +156,9 @@ run() {
   TEST_CURL="$(command -v curl)" CURL_CA_BUNDLE="$work/cert.pem" \
   SECRUNA_DOWNLOAD_BASE="$base/$fixture" "$@" "$shell" "$script" >"$work/output" 2>&1 || status=$?
 }
-for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT:AMD64; do
+for spec in Linux:x86_64=linux_amd64 Linux:aarch64=linux_arm64 Darwin:x86_64=darwin_amd64 \
+ Darwin:arm64=darwin_arm64 MINGW64_NT:AMD64=windows_amd64; do
+ platform=${spec%%=*}
  for case in good mismatch parent absolute production production-unset; do
   fixture=$case; [[ $case != production* ]] || fixture=good
   switch=(SECRUNA_CI_INSTALL_TEST=1)
@@ -167,7 +170,7 @@ for platform in Linux:x86_64 Linux:aarch64 Darwin:x86_64 Darwin:arm64 MINGW64_NT
    [[ $status == 0 ]] || { cat "$work/output"; exit 1; }
    exe=secruna; [[ $platform != MINGW* ]] || exe=secruna.exe
    [[ -x $target/$exe && -x $target/secruna-pr-base && ! -e $target/NOTICE ]]
-   cmp "$work/binary" "$target/$exe"
+   cmp "$work/binary-${spec#*=}" "$target/$exe"
    cmp integrations/ci/secruna-pr-base "$target/secruna-pr-base"
   else
    [[ $status != 0 && ! -e $target && ! -e $work/escape ]]
@@ -200,7 +203,7 @@ run Linux:x86_64 good "$good" "$on"
 cd "$root"
 [[ $status == 0 && -x $work/checkout/.secruna/bin/secruna && -x $work/checkout/.secruna/bin/secruna-pr-base ]] ||
  fail 'default directory'
-cmp "$work/binary" "$work/checkout/.secruna/bin/secruna"
+cmp "$work/binary-linux_amd64" "$work/checkout/.secruna/bin/secruna"
 printf 'ok default directory\n'
 
 for spec in 'FreeBSD:x86_64 unsupported OS' 'Linux:riscv64 unsupported architecture' 'Linux:i686 unsupported architecture'; do
@@ -255,7 +258,7 @@ chmod +x "$work/winroot/System32/tar.exe" "$work/no-unzip/cygpath"
 wintar=(SYSTEMROOT="$work/winroot" PATH="$work/no-unzip")
 run MINGW64_NT:AMD64 good "$good" "$on" SECRUNA_INSTALL_DIR="$work/wintar" "${wintar[@]}"
 [[ $status == 0 && -x $work/wintar/secruna.exe && -x $work/wintar/secruna-pr-base ]] || fail 'tar.exe'
-cmp "$work/binary" "$work/wintar/secruna.exe"
+cmp "$work/binary-windows_amd64" "$work/wintar/secruna.exe"
 printf 'ok tar.exe\n'
 run MINGW64_NT:AMD64 parent "$work/parent/install-ci.sh" "$on" SECRUNA_INSTALL_DIR="$work/wintar-parent" "${wintar[@]}"
 refused 'tar.exe parent' 'unsafe path' "$work/wintar-parent"
@@ -320,7 +323,7 @@ for fault in fail signal; do
   # The recovery is to run the installer again.
   run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
   [[ $status == 0 && -x $target/secruna && -x $target/secruna-pr-base ]] || fail "$fault $before: rerun"
-  cmp "$work/binary" "$target/secruna"
+  cmp "$work/binary-linux_amd64" "$target/secruna"
   printf 'ok move %s, previous files %s\n' "$fault" "$before"
  done
 done
@@ -333,7 +336,7 @@ printf 'old helper\n' >"$target/secruna-pr-base"
 run Linux:x86_64 good "$good" "$on" SECRUNA_INSTALL_DIR="$target"
 [[ $status == 0 ]] || fail 'replace'
 cmp integrations/ci/secruna-pr-base "$target/secruna-pr-base"
-cmp "$work/binary" "$target/secruna"
+cmp "$work/binary-linux_amd64" "$target/secruna"
 [[ $(find "$target" -mindepth 1 | wc -l) -eq 2 ]] || fail 'replace: files left behind'
 printf 'ok replace\n'
 for kind in link directory; do

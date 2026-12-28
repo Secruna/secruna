@@ -9,17 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/claudecode"
 	"github.com/secruna/secruna/internal/guard/adapters/codex"
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/grants"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/action"
@@ -64,48 +64,78 @@ func inputMismatch(ctx context.Context, home string, p decoded, a action.Action)
 	return &schema.InputMismatch{DecisionEventID: rec.EventID, EvaluatedFingerprint: rec.Fingerprint, ExecutedFingerprint: a.Fingerprint}, nil
 }
 
+// localGrants is the hook's view of the store of pending decisions and grants (§12.2). It adds
+// what guard approve shows a person about the call.
 type localGrants struct {
-	home string
-	now  func() time.Time
+	store  grants.Store
+	call   action.Action
+	reason string // of the decision
 }
 
-type grantRecord struct {
-	DecisionRef    string    `json:"decision_ref"`
-	GrantKey       string    `json:"grant_key"`
-	Fingerprint    string    `json:"action_fingerprint"`
-	RuleID         string    `json:"rule_id"`
-	EventID        string    `json:"event_id"`
-	CreatedAt      time.Time `json:"created_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	GrantExpiresAt time.Time `json:"grant_expires_at,omitempty"`
+// grantEvent is one guard.grant.* event of a store operation; typ is its event type.
+type grantEvent struct {
+	typ   string
+	grant event.Grant
+}
+
+// newLocalGrants collects the events of the store in events: the pipeline logs them after the
+// decision they belong to.
+func newLocalGrants(home string, now func() time.Time, call action.Action, reason string, events *[]grantEvent) localGrants {
+	return localGrants{call: call, reason: reason, store: grants.Store{Home: home, Now: now, Log: func(_ context.Context, typ string, rec grants.Record) error {
+		// Anyone may have edited the file of a grant. An id that no event can carry is an error,
+		// on which the store does not allow the call.
+		if !grants.ValidDecisionID(rec.DecisionRef) {
+			return errors.New("invalid decision id in the grant store")
+		}
+		*events = append(*events, grantEvent{typ, event.Grant{
+			DecisionRef: auditDecisionRef(rec.DecisionRef), ActionFingerprint: rec.ActionFingerprint, RuleID: rec.RuleID, Client: call.Client,
+		}})
+		return nil
+	}}}
 }
 
 func (g localGrants) Consume(ctx context.Context, ref GrantRef) (bool, error) {
-	var rec grantRecord
-	path := filepath.Join(g.home, "state", "grants", "granted", ref.Key+".json")
-	present, err := readState(ctx, path, &rec)
-	if err != nil || !present {
-		return false, err
-	}
-	if rec.Fingerprint != ref.Fingerprint || rec.RuleID != ref.RuleID || !g.now().Before(rec.GrantExpiresAt) {
-		return false, nil
-	}
-	dir := filepath.Join(g.home, "state", "grants", "consumed")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, errors.New("grant store not writable")
-	}
-	if err := os.Rename(path, filepath.Join(dir, ref.Key+"."+ref.EventID+".json")); err != nil {
-		return false, errors.New("grant not consumed")
-	}
-	return true, nil
+	return g.store.Consume(ctx, ref.Fingerprint, ref.RuleID, ref.EventID)
 }
 
 func (g localGrants) CreatePending(ctx context.Context, ref GrantRef) (string, error) {
-	id := "d_" + randomID(4)[:6]
-	now := g.now()
-	rec := grantRecord{DecisionRef: id, GrantKey: ref.Key, Fingerprint: ref.Fingerprint, RuleID: ref.RuleID, EventID: ref.EventID, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
-	err := writeState(ctx, filepath.Join(g.home, "state", "grants", "pending", id+".json"), rec)
-	return id, err
+	rec := describeCall(g.call) // only here: the redaction of a long command costs time
+	rec.Reason = secrets.Redact(g.reason)
+	rec.ActionFingerprint, rec.RuleID, rec.EventID = ref.Fingerprint, ref.RuleID, ref.EventID
+	return g.store.CreatePending(ctx, rec)
+}
+
+func (e grantEvent) record(env event.Envelope) (event.Record, error) {
+	if e.typ == grants.EventConsumed {
+		return event.NewGrantConsumed(env, e.grant)
+	}
+	return event.NewGrantCreated(env, e.grant)
+}
+
+// describeCall is what a pending decision says about the call. The agent chose its text, so it
+// is redacted before it is written (§7, R4); the arguments of an MCP call appear by name only.
+func describeCall(a action.Action) grants.Record {
+	text := a.NativeTool
+	switch {
+	case a.Shell != nil:
+		text = a.Shell.Command
+	case a.MCP != nil:
+		text = "mcp " + a.MCP.Server + "." + a.MCP.Tool + " {" + strings.Join(a.MCP.ArgKeys, ", ") + "}"
+	case a.Fetch != nil:
+		text = "fetch " + cmp.Or(a.Fetch.URL, a.Fetch.Query)
+	case len(a.Paths) > 0:
+		words := []string{strings.TrimPrefix(a.Kind, "file_")}
+		for _, p := range a.Paths {
+			words = append(words, p.Path)
+		}
+		text = strings.Join(words, " ")
+	}
+	set := secrets.Default()
+	summary, _ := event.Summary(set, text)
+	return grants.Record{
+		Client: a.Client, NativeTool: a.NativeTool, Kind: a.Kind, Summary: summary,
+		CWD: set.Redact(a.CWD, secrets.FormLog), RepoRemote: set.Redact(a.Repo.Remote, secrets.FormLog), SessionMode: a.Session.Mode,
+	}
 }
 
 // maintenanceFile is the hook's own schedule. state/tamper.json belongs to the checks of guard
@@ -121,54 +151,75 @@ type maintenanceState struct {
 	RetentionDay string    `json:"retention_day"`
 	Digest       string    `json:"last_digest"` // of the last findings; "" after a clean check
 	LastEvent    time.Time `json:"last_event_at,omitzero"`
-	// Checked is what the last check, or one that was cut off, learnt by hashing.
-	Checked    map[string]checkedFile `json:"checked,omitempty"`
-	Unreadable bool                   `json:"was_unreadable,omitempty"` // found by a check that was cut off
+	// Checked is what the last check, or the one that was cut off, read from files that were
+	// touched after apply.
+	Checked []checkedFile `json:"checked,omitempty"`
+	// Unreadable: a check that was cut off found this file unreadable and has not reported it.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
-// checkedFile is the result for a file whose size and time differ from the manifest. It holds
-// while both stay the same, as an accepted change does.
+// checkedFile is the comparison of one file, in one state, with the hash apply wrote.
 type checkedFile struct {
-	Size    int64  `json:"size"`
-	MtimeNS int64  `json:"mtime_ns"`
-	State   string `json:"state"` // of fileState
+	Path       string `json:"path"`
+	BaseSHA256 string `json:"base"`
+	Size       int64  `json:"size"`
+	MtimeNS    int64  `json:"mtime_ns"`
+	Modified   bool   `json:"modified,omitempty"`
 }
 
-// checkSaveBytes is how much a check hashes before it saves its results. A save costs an fsync,
-// so the usual edit of a few small files causes none, and one large file fits the time bound.
-const checkSaveBytes = 256 << 10
-
-// fileChecks lets a check that is cut off go on in a later hook. Its key is a digest, because
-// the paths are not redacted. A nil *fileChecks remembers nothing.
-type fileChecks struct {
-	known   map[string]checkedFile // of earlier checks, and of this one
-	used    map[string]checkedFile // of this check only
-	unsaved int64
-	save    func(known map[string]checkedFile)
+// hashMemo keeps the files that a check had to read, so that no hook reads one again in the same
+// state and a check that takes longer than one hook has is finished by the next ones.
+type hashMemo struct {
+	gate  *writeGate
+	known []checkedFile // of earlier checks
+	used  []checkedFile // of this check
+	save  func(context.Context, []checkedFile)
 }
 
-func (c *fileChecks) lookup(key string, info os.FileInfo) (string, bool) {
-	if c == nil {
-		return "", false
+// modified compares the file f names with its base hash, from memory or by reading it. Reading
+// (at most 1 MiB) and saving pass the gate as one write: a hook that is about to exit still
+// keeps the file it began, so every hook gets at least one file further. Only a file that must be
+// read asks whether the time of the check is up, so the known files never use up a hook. A nil m
+// only reads.
+func (m *hashMemo) modified(f checkedFile) (bool, error) {
+	if m == nil {
+		return f.differs()
 	}
-	k, ok := c.known[key]
-	if !ok || k.Size != info.Size() || k.MtimeNS != info.ModTime().UnixNano() || k.State != "" && k.State != "modified" {
-		return "", false
+	for _, k := range m.known {
+		same := k
+		same.Modified = false
+		if same == f {
+			m.used = append(m.used, k)
+			return k.Modified, nil
+		}
 	}
-	c.used[key] = k
-	return k.State, true
+	if err := m.gate.ctx.Err(); err != nil {
+		return false, err
+	}
+	err := m.gate.write(func(ctx context.Context) (err error) {
+		if f.Modified, err = f.differs(); err != nil {
+			return err
+		}
+		m.known, m.used = append(m.known, f), append(m.used, f)
+		m.save(context.WithoutCancel(ctx), m.known)
+		return nil
+	})
+	return f.Modified, err
 }
 
-func (c *fileChecks) add(key string, info os.FileInfo, st string) {
-	if c == nil {
-		return
+func (f checkedFile) differs() (bool, error) {
+	file, err := os.Open(f.Path)
+	if err != nil {
+		return false, err
 	}
-	k := checkedFile{Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), State: st}
-	c.known[key], c.used[key] = k, k
-	if c.unsaved += k.Size; c.unsaved >= checkSaveBytes {
-		c.save(c.known)
-		c.unsaved = 0
+	raw, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	if err := errors.Join(err, file.Close()); err != nil {
+		return false, err
 	}
+	if len(raw) > 1<<20 {
+		return false, errors.New("file too large")
+	}
+	return policy.Digest(raw) != f.BaseSHA256, nil
 }
 
 // Maintenance is serialized across hook processes; the output owner separately caps
@@ -204,27 +255,21 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 	if saved.Unreadable {
 		findings = append(findings, schema.TamperFinding{Client: "secruna", Path: "state/" + maintenanceFile, State: "unreadable"})
 	}
-	next, stamp := saved, now()
-	next.Unreadable = false
+	next, stamp, changed := saved, now(), false
 	save := func(ctx context.Context, s maintenanceState) error {
 		return writeState(ctx, filepath.Join(home, "state", maintenanceFile), s)
 	}
 	if force || due(saved.LastCheck, stamp, 10*time.Minute) {
-		checks := &fileChecks{known: map[string]checkedFile{}, used: map[string]checkedFile{}, save: func(known map[string]checkedFile) {
-			part := saved
-			part.LastCheck, part.Checked = time.Time{}, known // still due, also when it was forced
-			_ = gate.write(func(ctx context.Context) error { return save(ctx, part) })
+		memo := &hashMemo{gate: gate, known: saved.Checked, save: func(ctx context.Context, files []checkedFile) {
+			progress := saved
+			progress.LastCheck, progress.Checked = time.Time{}, files // still due, also when it was forced
+			_ = save(ctx, progress)                                   // on failure a later check reads the file again
 		}}
-		maps.Copy(checks.known, saved.Checked)
-		findings = append(findings, tamperFindings(ctx, home, checks)...)
+		findings = append(findings, tamperFindings(ctx, home, memo)...)
 		if ctx.Err() != nil {
 			return // the check was cut off: a later hook goes on with it
 		}
-		next.LastCheck, next.Checked = stamp, nil
-		if len(checks.used) > 0 {
-			next.Checked = checks.used
-		}
-		next.Digest = ""
+		next.LastCheck, next.Digest, next.Checked, next.Unreadable, changed = stamp, "", memo.used, false, true
 		if len(findings) > 0 {
 			raw, err := json.Marshal(findings)
 			if err != nil {
@@ -243,7 +288,7 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 					}
 					// Saved with the record, even past the time bound: without the note a later
 					// hook adds the same record again. A failure is tried again below.
-					_ = save(context.WithoutCancel(ctx), next)
+					changed = save(context.WithoutCancel(ctx), next) != nil
 					return nil
 				}) != nil {
 					return
@@ -257,9 +302,9 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 		if gate.write(func(ctx context.Context) error { _, err := log.Prune(ctx); return err }) != nil {
 			return
 		}
-		next.RetentionDay = day
+		next.RetentionDay, changed = day, true
 	}
-	if reflect.DeepEqual(next, saved) {
+	if !changed {
 		return
 	}
 	_ = gate.write(func(ctx context.Context) error { return save(ctx, next) })
@@ -273,8 +318,8 @@ func due(last, now time.Time, interval time.Duration) bool {
 
 // tamperFindings compares every file of the manifest with what apply wrote or a check of guard
 // status or sync accepted. The order of the findings does not depend on the manifest's. When ctx
-// ends, the result is incomplete and the caller must not use it.
-func tamperFindings(ctx context.Context, home string, checks *fileChecks) []schema.TamperFinding {
+// ends, the result is incomplete and the caller must not use it; memo keeps what was read.
+func tamperFindings(ctx context.Context, home string, memo *hashMemo) []schema.TamperFinding {
 	var manifest struct {
 		Schema   string `json:"schema"`
 		Installs []struct {
@@ -305,7 +350,7 @@ func tamperFindings(ctx context.Context, home string, checks *fileChecks) []sche
 			client = "secruna" // the event schema knows no other client
 		}
 		for _, file := range install.Files {
-			if st := fileState(ctx, file.Path, file.Size, file.Mtime, file.Hash, accepted.Accepted, checks); st != "" {
+			if st := fileState(file.Path, file.Size, file.Mtime, file.Hash, accepted.Accepted, memo); st != "" {
 				changed = append(changed, schema.TamperFinding{Client: client, Path: file.Path, State: st})
 			}
 		}
@@ -325,8 +370,7 @@ func tamperFindings(ctx context.Context, home string, checks *fileChecks) []sche
 }
 
 // fileState is the finding state of one manifest file, "" when it is as written or accepted.
-// Only a file that must be hashed asks whether ctx has ended, and counts as unreadable then.
-func fileState(ctx context.Context, path string, size, mtime int64, hash string, accepted []state.AcceptedChange, checks *fileChecks) string {
+func fileState(path string, size, mtime int64, hash string, accepted []state.AcceptedChange, memo *hashMemo) string {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -340,25 +384,12 @@ func fileState(ctx context.Context, path string, size, mtime int64, hash string,
 	}):
 		return ""
 	}
-	key := conversationDigest(path + "\x00" + hash)
-	if st, ok := checks.lookup(key, info); ok {
-		return st
-	}
-	if ctx.Err() != nil {
+	modified, err := memo.modified(checkedFile{Path: path, BaseSHA256: hash, Size: info.Size(), MtimeNS: info.ModTime().UnixNano()})
+	switch {
+	case err != nil:
 		return "unreadable"
+	case modified:
+		return "modified"
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: a path of the manifest that apply wrote.
-	if err != nil {
-		return "unreadable"
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if cerr := f.Close(); err != nil || cerr != nil || len(raw) > 1<<20 {
-		return "unreadable"
-	}
-	st := ""
-	if policy.Digest(raw) != hash {
-		st = "modified"
-	}
-	checks.add(key, info, st)
-	return st
+	return ""
 }

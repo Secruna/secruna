@@ -13,7 +13,7 @@
       "profile": null,
       "approval_policy": "never",
       "sandbox_mode": "danger-full-access",
-      "requirements_present": false,
+      "requirements_present": null,
       "environment": "workstation",
       "severity_modifiers": [
         {

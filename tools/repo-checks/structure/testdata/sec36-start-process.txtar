@@ -1,0 +1,3 @@
+SEC-36: the hook starts a program with os.StartProcess outside startSync.
+-- internal/guard/hook/run.go --
+package hook; import "os"; func run() { _, _ = os.StartProcess("/bin/sh", nil, nil) }

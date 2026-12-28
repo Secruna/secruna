@@ -10,9 +10,16 @@ image=$3
 out=$4
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 [[ "$image" =~ ^ghcr\.io/secruna/secruna-ci@sha256:[0-9a-f]{64}$ ]] || exit 2
-# Preload through the release-image preparation process. Do not fetch a mutable tag.
-docker image inspect "$image" >/dev/null
-scratch=$(mktemp -d)
+# The pipe is built on both architectures of the image. This script pulls nothing: creating a
+# container (never started) fails unless that variant is loaded under this digest.
+for arch in amd64 arm64; do
+  if ! container=$(docker create --pull=never --platform "linux/$arch" "$image" true); then
+    echo "ciwrappers: the CI image is not loaded for linux/$arch; load both architectures by digest first" >&2
+    exit 2
+  fi
+  docker rm "$container" >/dev/null
+done
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ciwrappers-rehearsal.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 export COSIGN_PASSWORD=''
 export SNAPSHOT_SIGNING_KEY="$scratch/cosign.key"
