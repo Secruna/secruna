@@ -43,7 +43,7 @@ const maxAzureAliases = 1000
 // request, commit or branch author writes. Build.SourceBranch and
 // Build.SourceBranchName are left out: in a pull-request run they hold the
 // merge ref. Build.BuildNumber is added when the run name holds the branch.
-// UNVERIFIED Azure reference sections 5, A6.
+// Azure reference section 5, A6; rules/SCN-634.yaml names what is UNVERIFIED.
 var azureContributorValues = []string{ //nolint:gochecknoglobals // immutable table
 	"System.PullRequest.SourceBranch", "System.PullRequest.SourceRepositoryURI", "Build.SourceVersionMessage",
 	"Build.SourceVersionAuthor", "Build.RequestedFor", "Build.RequestedForEmail", "Build.QueuedBy",
@@ -81,8 +81,7 @@ func azurePatterns() *azureForms {
 // bash -c string or an unquoted expansion. Runtime parameters, queue-time
 // variables, task.setvariable and API reads are not traced. It walks the
 // lines with the walker of bitbucket_untrusted_text; each step has its own
-// shell. A hit is located in the file that holds the step. The platform
-// reference is UNVERIFIED.
+// shell. A hit is located in the file that holds the step.
 type AzureUntrustedText struct{ BitbucketUntrustedText }
 
 // Name is the detector name used in rule files.

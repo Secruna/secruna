@@ -1,0 +1,6 @@
+# Azure reference §7, A11: the local template is not in the tree, so
+# the steps of the job are unknown.
+jobs:
+- job: review
+  steps:
+  - template: ci/review-steps.yml

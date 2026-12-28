@@ -22,7 +22,7 @@ import (
 
 // TestAzureTextVariableProvenance requires distinguishable detector inputs
 // for contributor text and a fixed value carried by the same variable.
-// UNVERIFIED Azure reference sections 4 and 5, A7 and A17.
+// Azure reference sections 4 and 5, A7 and A17.
 func TestAzureTextVariableProvenance(t *testing.T) {
 	const pipeline = `variables:
   TEXT: SOURCE
@@ -131,7 +131,7 @@ func TestAzureTextFixtures(t *testing.T) {
 	}
 }
 
-// UNVERIFIED Azure reference sections 4 and 5, A6, A7, A17, A32 and A35:
+// Azure reference sections 4 and 5, A6, A7, A17, A32 and A35:
 // the sources, syntaxes and sinks of SCN-634 and its exclusions.
 func TestAzureTextCases(t *testing.T) {
 	d := azureTextDetector(t)
@@ -160,6 +160,9 @@ func TestAzureTextCases(t *testing.T) {
 		{"webhook template", hook + head + step(`claude -p "${{ parameters.issueHook.resource.title }}"`), []string{"8 parameters.issueHook template prompt"}},
 		{"variable alias macro", alias + head + step(`claude -p "$(TEXT)"`), []string{"6 Build.SourceVersionMessage macro prompt"}},
 		{"variable alias template", alias + head + step(`claude -p "${{ variables.TEXT }}"`), []string{"6 Build.SourceVersionMessage template prompt"}},
+		// The variable exists only at step level, so this expression is empty in a
+		// run: the false positive that the rule text states.
+		{"commit message template", head + step(`claude -p "${{ variables['Build.SourceVersionMessage'] }}"`), []string{"4 Build.SourceVersionMessage template prompt"}},
 		{"build number from branch", "name: $(Build.SourceBranchName)-$(Rev:r)\n" + head + step(`claude -p "$(Build.BuildNumber)"`), []string{"5 Build.BuildNumber macro prompt"}},
 		{"env prompt", head + step(`claude -p "$MSG"`) + msgEnv, []string{"4 Build.SourceVersionMessage env prompt"}},
 		{"predefined env", head + step(`claude -p "$BUILD_SOURCEVERSIONMESSAGE"`), []string{"4 Build.SourceVersionMessage env prompt"}},
