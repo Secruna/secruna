@@ -1095,7 +1095,8 @@ func TestModelCoversSchema(t *testing.T) {
 }
 
 // FuzzParsePolicy: acceptance criterion 5. Parse never panics and never
-// returns both or neither of a document and an error.
+// returns both or neither of a document and an error. checkRunTests holds for the embedded tests
+// of an accepted document.
 func FuzzParsePolicy(f *testing.F) {
 	for _, pattern := range []string{examplesDir + "/*.yaml", invalidDir + "/*.yaml", goldenDir + "/*.yaml"} {
 		for _, file := range glob(f, pattern) {
@@ -1124,12 +1125,18 @@ func FuzzParsePolicy(f *testing.F) {
 	f.Add([]byte("version: 1\rname: ! t\r"))
 	f.Add([]byte("\xff\xfe[\x00!\x00 \x001\x00]\x00"))
 
+	for _, text := range runTestsSeeds() {
+		f.Add([]byte(text))
+	}
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		d, err := Parse(data, Options{File: "fuzz\r\n\x1b.yaml", Layer: LayerRepo})
 		if err == nil {
 			if d == nil || d.Version != 1 || d.Name == "" || d.Layer != LayerRepo {
 				t.Fatalf("accepted without a valid document: %+v", d)
 			}
+
+			checkRunTests(t, d)
 
 			return
 		}

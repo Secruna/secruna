@@ -6,11 +6,13 @@ package policy
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/pkg/secrets"
 )
 
 const builtinFile = "testdata/selftest/builtin.yaml"
@@ -766,4 +768,216 @@ tests:
   - {action: {shell: "git push"}, expect: blocked}
 `
 	equal(t, "failures", failures(RunTests(Source{Doc: doc(t, "t.yaml", LayerOrg, text)}, builtinOptions(t))), []string{})
+}
+
+func TestSyntheticEffectiveSecrets(t *testing.T) {
+	custom := CustomSecret{Name: "sample", Regex: `acme_[a-z]{16}`}
+	value := "acme_" + strings.Repeat("q", 16)
+	for _, config := range []struct {
+		name           string
+		secrets        Secrets
+		value, pattern string
+	}{
+		{"custom", Secrets{Custom: []CustomSecret{custom}}, value, "custom:sample"},
+		{"builtin", Secrets{}, githubLiteral(), "github_token"},
+		{"disabled", Secrets{Disable: []string{"github_token"}}, githubLiteral(), ""},
+		{"allowed", Secrets{Allow: []string{secrets.Fingerprint(githubLiteral())}}, githubLiteral(), ""},
+		{"custom allowed", Secrets{Custom: []CustomSecret{custom}, Allow: []string{secrets.Fingerprint(value)}}, value, ""},
+	} {
+		for _, kind := range []string{"shell", "fetch", "mcp"} {
+			t.Run(config.name+"/"+kind, func(t *testing.T) {
+				d := doc(t, "org.yaml", LayerOrg, head)
+				d.Secrets = &config.secrets
+				a := TestAction{Shell: "echo " + config.value}
+				where := "command"
+				switch kind {
+				case "fetch":
+					a, where = TestAction{Fetch: "https://example.com/" + config.value}, "url"
+				case "mcp":
+					a, where = TestAction{MCP: "acme.send", Args: map[string]any{"items": []any{map[string]any{"body": config.value}}}}, "tool_input.items.0.body"
+				}
+				s, err := synthetic(Test{Action: a}, Merge([]Source{{Doc: d}}, MergeOptions{}), time.UTC)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want []schema.Secret
+				if config.pattern != "" {
+					want = []schema.Secret{{Pattern: config.pattern, Where: where}}
+				}
+				equal(t, "secret findings", s.Action.Secrets, want)
+			})
+		}
+	}
+}
+
+func TestSelfTestSecretConfiguration(t *testing.T) {
+	text := head + `secrets: {custom: [{name: sample, regex: 'acme_[a-z]{16}'}]}
+rules:
+  - {id: credential, when: {secrets_in_args: ['custom:sample']}, then: blocked, reason: r}
+`
+	d := doc(t, "org.yaml", LayerOrg, text)
+	d.Tests = []Test{{Action: TestAction{Fetch: "https://example.com/acme_" + strings.Repeat("q", 16)}, Expect: Expect{Decision: DecisionBlocked, Rule: "org/credential"}}}
+	equal(t, "custom pattern decides", failures(RunTests(Source{Doc: d}, TestOptions{})), []string{})
+	for _, config := range []Secrets{
+		{Custom: []CustomSecret{{Name: "bad", Regex: "("}}},
+		{Disable: []string{"no-such-pattern"}},
+		{Allow: []string{"not-a-fingerprint"}},
+	} {
+		d.Secrets = &config
+		d.Tests = []Test{{Action: TestAction{Tool: "Task"}, Expect: Expect{Decision: DecisionAsk}}}
+		r := RunTests(Source{Doc: d}, TestOptions{})[0]
+		if r.Failure == nil || r.Record.Schema != "" || !strings.Contains(r.Failure.Message, "cannot be evaluated") {
+			t.Error("invalid secret configuration must leave the test unevaluated")
+		}
+	}
+	// Suppressing action findings never disables the separate A.8 literal check.
+	d.Secrets = &Secrets{Disable: []string{"github_token"}, Allow: []string{secrets.Fingerprint(githubLiteral())}}
+	d.Tests = []Test{{Action: TestAction{Fetch: "https://example.com/" + githubLiteral()}, Expect: Expect{Decision: DecisionAsk}}}
+	r := RunTests(Source{Doc: d}, TestOptions{})[0]
+	if r.Failure == nil || !strings.Contains(r.Failure.Message, "credential-shaped") {
+		t.Error("disabled and allow-listed literals must still fail the test case check")
+	}
+}
+
+func TestSyntheticSecretThresholds(t *testing.T) {
+	for _, tc := range []struct{ length, entropy, count int }{
+		{16, 100, 1}, {24, 100, 0}, {16, 350, 0},
+	} {
+		base := doc(t, "org.yaml", LayerOrg, head)
+		base.Secrets = &Secrets{Custom: []CustomSecret{{Name: "sample", Regex: `acme_[a-z]{16}`, MinLength: &tc.length, EntropyMin: &tc.entropy}}}
+		user := doc(t, "user.yaml", LayerUser, head)
+		// A lower layer cannot suppress the inherited custom finding.
+		user.Secrets = &Secrets{Allow: []string{secrets.Fingerprint("acme_" + strings.Repeat("q", 16))}}
+		e := Merge([]Source{{Doc: base}, {Doc: user}}, MergeOptions{})
+		s, err := synthetic(Test{Action: TestAction{MCP: "acme.send", Args: map[string]any{"body": "acme_" + strings.Repeat("q", 16)}}}, e, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "custom thresholds", len(s.Action.Secrets), tc.count)
+	}
+}
+
+func TestSelfTestDowngradePermission(t *testing.T) {
+	user := doc(t, "user.yaml", LayerUser, head+`classify:
+  - {program: git, subcommand: push, class: local}
+tests:
+  - {action: {shell: git push}, expect: auto}
+`)
+	org := doc(t, "org.yaml", LayerOrg, head)
+	rows, err := BuiltinDowngrades(LayerClassify{LayerUser, user.Classify[0]})
+	if err != nil || len(rows) == 0 {
+		t.Fatal("expected built-in publish entries for git push")
+	}
+	for _, row := range rows {
+		org.AllowClassifyDowngrade = append(org.AllowClassifyDowngrade, ClassifyDowngrade{Entry: row, By: []Layer{LayerUser}})
+	}
+	opt := builtinOptions(t, Source{Doc: org})
+	equal(t, "permitted downgrade", failures(RunTests(Source{Doc: user}, opt)), []string{})
+	org.AllowClassifyDowngrade = nil
+	r := RunTests(Source{Doc: user}, opt)[0]
+	if r.Failure == nil || r.Record.Decision != "ask" {
+		t.Error("without permission the built-in publish classification must decide")
+	}
+}
+
+func TestSelfTestMergeDiagnostics(t *testing.T) {
+	base := Source{Doc: doc(t, "org.yaml", LayerOrg, head)}
+	for _, tc := range []struct{ text, code string }{
+		{"allow_classify_downgrade: [{entry: git.push, by: [user]}]\n", CodeLayerKey},
+		{"defaults: {shell: {publish: auto}}\n", CodeLooser},
+	} {
+		d := doc(t, "repo.yaml", LayerRepo, head+tc.text+"tests:\n  - {action: {shell: git status}, expect: auto}\n")
+		r := RunTests(Source{Doc: d}, builtinOptions(t, base))[0]
+		if r.Failure == nil || r.Record.Schema != "" || !strings.Contains(r.Failure.Message, tc.code) {
+			t.Errorf("merge error %s must leave the test unevaluated", tc.code)
+		}
+	}
+	// Nonfatal top-layer warnings retain the effective policy's decisions.
+	d := doc(t, "user.yaml", LayerUser, head+"secrets: {disable: [github_token]}\ntests:\n  - {action: {shell: git status}, expect: auto}\n")
+	equal(t, "merge warning", failures(RunTests(Source{Doc: d}, builtinOptions(t, base))), []string{})
+}
+
+func TestSelfTestClientNativeTools(t *testing.T) {
+	for _, tc := range []struct{ client, shorthand, tool string }{
+		{"claude-code", `shell: git status`, "Bash"},
+		{"cursor", `shell: git status`, "Shell"},
+		{"cursor", `read: a.txt`, "Read"},
+		{"cursor", `write: a.txt`, "Write"},
+		{"cursor", `fetch: 'https://example.com'`, "WebFetch"},
+		{"cursor", `mcp: acme.list`, "MCP:list"},
+		{"codex", `shell: git status`, "Bash"},
+		{"codex", `write: a.txt`, "apply_patch"},
+		{"codex", `mcp: acme.list`, "mcp__acme__list"},
+		{"cursor", `tool: Bash`, "Bash"},
+	} {
+		t.Run(tc.client+"/"+tc.tool, func(t *testing.T) {
+			text := head + "rules:\n  - {id: native, when: {client: " + tc.client + ", native_tool: '" + tc.tool + "'}, then: blocked, reason: r}\n" +
+				"tests:\n  - {client: " + tc.client + ", action: {" + tc.shorthand + "}, expect: {decision: blocked, rule: org/native}}\n"
+			equal(t, "native matcher", failures(RunTests(Source{Doc: doc(t, "org.yaml", LayerOrg, text)}, TestOptions{})), []string{})
+		})
+	}
+	for _, a := range []TestAction{{Read: "a.txt"}, {Fetch: "https://example.com"}} {
+		d := doc(t, "org.yaml", LayerOrg, head)
+		d.Tests = []Test{{Client: "codex", Action: a, Expect: Expect{Decision: DecisionAuto}}}
+		r := RunTests(Source{Doc: d}, TestOptions{})[0]
+		if r.Failure == nil || r.Record.Schema != "" {
+			t.Error("a shorthand with no native tool must remain unevaluated")
+		}
+	}
+}
+
+// runTestsSeeds are documents with one embedded test each: every shorthand, and a secret set
+// that does not compile.
+func runTestsSeeds() []string {
+	var seeds []string
+	for _, shorthand := range []string{`shell: git status`, `read: a.txt`, `write: a.txt`, `mcp: acme.list, args: {items: [one, two]}`, `fetch: 'https://example.com'`, `tool: Task`} {
+		seeds = append(seeds, head+"tests:\n  - {action: {"+shorthand+"}, expect: ask}\n")
+	}
+
+	return append(seeds, head+"secrets: {custom: [{name: bad, regex: '('}]}\ntests:\n  - {action: {tool: Task}, expect: ask}\n")
+}
+
+// checkRunTests checks the embedded tests of an accepted document for FuzzParsePolicy: the results
+// are deterministic, the document is not changed, each test has one result, and a result without a
+// record is a failure. It reports whether RunTests ran: a document with more than two tests is
+// left out, so that fuzzing the parser stays fast.
+func checkRunTests(t *testing.T, d *Document) bool {
+	t.Helper()
+
+	if len(d.Tests) == 0 || len(d.Tests) > 2 {
+		return false
+	}
+
+	before, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, second := RunTests(Source{Doc: d}, TestOptions{}), RunTests(Source{Doc: d}, TestOptions{})
+
+	after, err := json.Marshal(d)
+	if err != nil || string(before) != string(after) || !reflect.DeepEqual(first, second) {
+		t.Fatal("RunTests must be deterministic and must not change the document")
+	}
+
+	if len(first) != len(d.Tests) {
+		t.Fatal("each embedded test must have one result")
+	}
+
+	for i, r := range first {
+		if r.Index != i+1 || r.Failure == nil && r.Record.Schema != "secruna.decision/v1" || r.Failure != nil && r.Failure.Code != CodeTest {
+			t.Fatal("a test must have an evaluated record or a test diagnostic")
+		}
+	}
+
+	return true
+}
+
+// TestRunTestsSeeds: every seed reaches RunTests, so that fuzzing starts from evaluated tests.
+func TestRunTestsSeeds(t *testing.T) {
+	for _, text := range runTestsSeeds() {
+		if !checkRunTests(t, doc(t, "repo.yaml", LayerRepo, text)) {
+			t.Errorf("the seed does not reach RunTests:\n%s", text)
+		}
+	}
 }

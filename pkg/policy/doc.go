@@ -44,6 +44,11 @@
 // guard-classification §11 (PR-22) bound what a rule can express: a rule matches the
 // arguments of a tool call, not what a program does after it starts.
 //
+// RunTests applies the secrets settings of the effective policy (custom, disable, allow) to the
+// synthetic action, as A.2.1 defines them. The normalisation of a real tool call in pkg/action
+// detects with the built-in patterns only. A passing embedded test that depends on one of these
+// settings therefore does not show that the hook decides the same way.
+//
 // Compiling a policy into a client's native settings and hooks (Part B) is not done here but in
 // internal/guard/compile; POL-I002 takes its compile notes from the caller. WeakeningSummary
 // (C.13) does not detect the structural kinds that weakening.go names, so an empty summary does
