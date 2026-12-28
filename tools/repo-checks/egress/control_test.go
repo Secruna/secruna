@@ -166,8 +166,10 @@ func TestControlRequestRecording(t *testing.T) {
 }
 
 // recordSync runs a real sync of an enrolled device with no held documents:
-// the membership and then the bundle are fetched, each answered with a
-// document that fails verification, so nothing is applied.
+// the membership is fetched and answered with a document that fails
+// verification, so nothing is applied. Without a verified membership the
+// device takes no bundle in that run (the bundle would select the stage of
+// devices without a team); recordConditionalSync records the bundle fetch.
 func recordSync(t *testing.T, rows map[string][]string, home, origin string, key ed25519.PrivateKey, now time.Time) {
 	t.Helper()
 	var paths []string
@@ -201,7 +203,7 @@ func recordSync(t *testing.T, rows map[string][]string, home, origin string, key
 	if !errors.Is(err, controlclient.ErrRejected) {
 		t.Fatalf("sync of rejected documents: %v", err)
 	}
-	if !reflect.DeepEqual(paths, []string{"GET /v1/device/membership", "GET /v1/device/bundle"}) {
+	if !reflect.DeepEqual(paths, []string{"GET /v1/device/membership"}) {
 		t.Fatalf("missing sync recording: %v", paths)
 	}
 	for _, name := range []string{"membership", "bundle"} {
