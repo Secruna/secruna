@@ -38,4 +38,5 @@ the file. When the file changes, it is untrusted again until it is trusted anew;
 `guard.untrusted` once per new content, and `guard status` shows the policy as present but not trusted.
 
 The command that trusts a repository policy, `secruna guard trust [PATH]`, validates the file, shows the rules it
-adds and every attempted relaxation, and asks for confirmation; `--revoke` removes the entry.
+adds, every attempted relaxation and the changes since the last trusted version, and asks for confirmation;
+`--revoke` removes the entry. Both ask for a code that is shown on the terminal.
