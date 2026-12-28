@@ -4,8 +4,6 @@
 package discover
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -304,28 +302,73 @@ func unitsAt(dir string, depth, maxDepth int) ([]Unit, error) {
 	return units, nil
 }
 
-// submodulePaths returns the path values of <root>/.gitmodules that are
-// local, cleaned and /-separated. An absent or unreadable file yields none.
+// submodulePaths returns the submodule paths of <root>/.gitmodules. An absent
+// or unreadable file yields none.
 func submodulePaths(root string) []string {
 	data, err := readLimited(filepath.Join(root, ".gitmodules"), maxGitConfigBytes)
 	if err != nil {
 		return nil
 	}
+	return parseSubmodulePaths(data)
+}
+
+// parseSubmodulePaths returns the path values of the submodule sections of a
+// .gitmodules file that are local: cleaned, /-separated, sorted and each
+// listed once, so that a repeated path is not searched again. A value git
+// would refuse is left out.
+func parseSubmodulePaths(data []byte) []string {
 	var out []string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 4096), maxGitConfigBytes)
-	for sc.Scan() {
-		key, value, ok := strings.Cut(strings.TrimSpace(sc.Text()), "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "path") {
+	s := strings.ReplaceAll(strings.TrimPrefix(string(data), bom), "\r\n", "\n")
+	in := false
+	for {
+		s = strings.TrimLeft(s, " \t\r\n\v\f")
+		if s == "" {
+			break
+		}
+		if s[0] == '[' {
+			// A key may follow the header on the same line.
+			_, rest := cutHeader(s)
+			in = isSubmoduleHeader(s[:len(s)-len(rest)])
+			s = rest
 			continue
 		}
-		p := filepath.Clean(filepath.FromSlash(configValue(value)))
+		// A line without = is a comment or a key without a value.
+		end := strings.IndexAny(s, "=#;\n")
+		if end < 0 {
+			break
+		}
+		if s[end] != '=' {
+			s = skipLine(s)
+			continue
+		}
+		key := strings.TrimSpace(s[:end])
+		var value string
+		var ok bool
+		value, s, ok = cutValue(s[end+1:])
+		if !in || !ok || !strings.EqualFold(key, "path") {
+			continue
+		}
+		p := filepath.Clean(filepath.FromSlash(value))
 		if p != "." && filepath.IsLocal(p) {
 			out = append(out, filepath.ToSlash(p))
 		}
 	}
-	sort.Strings(out)
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// isSubmoduleHeader reports whether h, a section header as cutHeader cuts it,
+// is [submodule "name"] or the deprecated [submodule.name].
+func isSubmoduleHeader(h string) bool {
+	end := strings.IndexAny(h, "] \t")
+	if end < 0 {
+		return false
+	}
+	name := strings.ToLower(h[1:end])
+	if h[end] == ']' {
+		return strings.HasPrefix(name, "submodule.")
+	}
+	return name == "submodule" && strings.HasPrefix(strings.TrimLeft(h[end:], " \t"), `"`) && strings.HasSuffix(h, `"]`)
 }
 
 func isUnder(root, p string) bool {

@@ -123,6 +123,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna scan` with a PATH outside a git work tree: submodules of a work tree found below it are read from `.gitmodules` with the git syntax, and only from its `submodule` sections. Before, a `path` key of any section was taken for a submodule, and one on the header line was missed.
 - npm package `@secruna/cli`: SIGINT, SIGTERM and SIGHUP sent to the launcher process alone now reach the `secruna` binary on macOS and Linux; before, the launcher ended and left the binary running.
 - The Markdown report of `secruna scan` says that the rationale of a custom rule is in its rule file, instead of pointing to `secruna rules show`, which knows the built-in rules only.
 - The template `baseline` can be the user policy and a trusted repository policy (`secruna guard init --scope project`) or an organisation policy at the same time. Version 4 defined a scope of its own, so two layers with it were refused with `POL-E024` and the hook failed closed. Version 5 defines none; a new rule, `no-destructive-temp-directory`, keeps the deletion of a temporary directory itself blocked. A policy file written from version 4 is not changed: where both layers have it, write one of them again with `secruna guard init --force`.
