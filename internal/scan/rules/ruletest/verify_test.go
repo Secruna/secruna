@@ -83,7 +83,7 @@ func TestVerifyCatchesBrokenCases(t *testing.T) {
 		{rules.Test{Case: "bad-tree-user", Kind: KindTrueNegative}, "tree/ is not read in scope user"},
 		{rules.Test{Case: "bad-user-empty", Kind: KindTrueNegative}, "home/ or managed/"},
 		{rules.Test{Case: "bad-flags", Kind: KindTrueNegative}, "case.yaml: flags supports only detect_versions"},
-		{rules.Test{Case: "bad-scan-yaml", Kind: KindTrueNegative}, "case.yaml: scan_yaml is not supported by the runner yet"},
+		{rules.Test{Case: "bad-scan-yaml", Kind: KindTrueNegative}, "case.yaml: scan_yaml does not match"},
 	} {
 		t.Run(tc.test.Case, func(t *testing.T) {
 			t.Parallel()

@@ -87,6 +87,8 @@ func TestVerifyCustomRefusesInputs(t *testing.T) {
 		{"tag pinning", "accept_tag_pinning_for: [acme/tool]\n", errCustomCaseUnsupported},
 		{"feed", "feed: {}\n", errCustomCaseUnsupported},
 		{"config changed", "config_changed: [.mcp.json]\n", errCustomCaseUnsupported},
+		{"scan walk", "scan_yaml: {walk: {exclude_paths: ['*.json']}}\n", errCustomCaseUnsupported},
+		{"scan helpers", "scan_yaml: {trusted_helpers: [acme]}\n", errCustomCaseUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := customCase(t, tc.config)

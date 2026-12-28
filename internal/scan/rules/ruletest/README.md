@@ -19,7 +19,7 @@ with an injected home directory: relocated configuration roots and an installed 
 | Imported by | `internal/cli` (`VerifyCustom` for `secruna rules test`, so the package is part of the `secruna` binary), `tools/repo-checks/determinism`, `test/acceptance/guard/guardtest`, and tests of other packages |
 | Design | Design notes (private): scan-engine §4.14, §13.1 |
 | Dependency rules | R1, R3, R4, R5 and R10 ([dependency rules](../../../../docs/dependency-rules.md)) |
-| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. Flags other than `detect_versions` and `mcp_introspect`, `scan_yaml` and any unknown key are refused |
+| Status | Repository, user and all scope; permission rule nodes and `$CURSOR_CLI`: `tree/`, `home/`, `managed/`, `introspect/` and the `case.yaml` keys below. Flags other than `detect_versions` and `mcp_introspect`, unsupported `scan_yaml` settings and any unknown key are refused |
 
 ## Case layout
 
@@ -39,10 +39,21 @@ does not read is refused, never ignored. File and directory names beginning `dot
 `mcp_introspect`), `client_versions` (the version of each client, only with `detect_versions`), `trusted_hosts`,
 `readonly_servers`, `trusted_marketplaces` and `accept_tag_pinning_for` (the lists of the scan configuration, each
 empty when omitted), `feed` (the known-bad feed payload), `config_changed` (the `--config-changed` paths) and
-`expected_not_assessed` (below). `scan_yaml`, any other key and a second YAML document are refused. In `home/` and `managed/`
+`expected_not_assessed` (below), and `scan_yaml` (below). Any other key and a second YAML document are refused. In `home/` and `managed/`
 only the Claude Code user and managed locations, the `~/…` locations of every client, `$CURSOR_CLI` (as `~/.cursor`)
 `$CODEX` (as `~/.codex`, `home/dot-codex/`), the zsh profiles (`$ZDOTDIR` unset, so `home/dot-zshrc`) and the fish
 profile (`$XDG_CONFIG_HOME` unset, so `home/dot-config/fish/config.fish`) are matched yet.
+
+`scan_yaml` is a mapping of scan configuration overrides, validated against `secruna.scan-config/v1`
+(the `schema` member defaults to that value). Supported settings are `trusted_hosts`, `readonly_servers`,
+`trusted_marketplaces`, `accept_tag_pinning_for`, `trusted_helpers`, and `walk.exclude_paths`/`walk.max_file_bytes`.
+Lists apply to every scanned unit; walk settings apply only to the repository. Setting a list both at the
+case's top level and in `scan_yaml` is an error. Empty mappings/lists are accepted; null, invalid schema values,
+and unsupported settings (including `walk.max_depth`, rule selection, suppression and baseline settings) fail
+the case. `TestScanYAMLLists`, `TestScanYAMLSeverity` and `TestScanYAMLWalk` check the supported settings and
+negative controls; `TestScanYAMLInvalid` checks refusals. Product verification remains limited to SCN-501;
+environment and flag overrides still require engine inputs that this verifier does not inject.
+`VerifyCustom` continues to refuse scan configuration overrides, including `scan_yaml`.
 
 `feed` in `case.yaml` is the known-bad feed of the case and makes the input `feed` available in every unit. Without
 the key, a rule with `requires.inputs: [feed]` is not run and is recorded as `rule_skipped`. The key holds the

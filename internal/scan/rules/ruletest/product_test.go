@@ -183,11 +183,9 @@ func TestVerifyProductRefusesOverrides(t *testing.T) {
 	t.Parallel()
 	_, r := builtinSet(t)
 	for _, cfg := range []string{
-		"env: {CI: 'true'}", "flags: [mcp_introspect]", "readonly_servers: [acme]",
-		"accept_tag_pinning_for: [acme]", "config_changed: [.mcp.json]", "feed: {}",
+		"env: {CI: 'true'}", "flags: [mcp_introspect]", "config_changed: [.mcp.json]", "feed: {}",
 		"expected_not_assessed: ['SCN-501: input_unparsed']",
-		"container: true", "rules: [SCN-502]", "trusted_hosts: [example.com]",
-		"trusted_marketplaces: [example.com]",
+		"container: true", "rules: [SCN-502]",
 	} {
 		t.Run(cfg, func(t *testing.T) {
 			t.Parallel()

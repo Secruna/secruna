@@ -46,7 +46,7 @@ func VerifyCustom(ctx context.Context, set []*rules.Rule, c Case, work string) (
 	}
 	if (cfg.Scope != "" && cfg.Scope != "repo") || cfg.OS != "" || len(cfg.Env) > 0 || cfg.Container ||
 		len(cfg.TrustedHosts) > 0 || len(cfg.ReadonlyServers) > 0 || len(cfg.TrustedMarketplaces) > 0 ||
-		len(cfg.Flags) > 0 || len(cfg.AcceptTagPinningFor) > 0 || cfg.Feed != nil || len(cfg.ConfigChanged) > 0 {
+		len(cfg.Flags) > 0 || len(cfg.AcceptTagPinningFor) > 0 || cfg.Feed != nil || len(cfg.ConfigChanged) > 0 || cfg.ScanYAML.Kind != 0 {
 		return errCustomCaseUnsupported
 	}
 	if _, err := os.Lstat(filepath.Join(c.Dir, treeIntrospect)); err == nil {

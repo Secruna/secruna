@@ -31,7 +31,7 @@ func TestMarketplaceCaseConfig(t *testing.T) {
 		{"trusted", "trusted_marketplaces: [acme]\n", false, []string{"acme"}},
 		{"absent", "", false, []string{}},
 		{"unknown", "unknown: true\n", true, nil},
-		{"scan", "scan_yaml: {}\n", true, nil},
+		{"scan", "scan_yaml: {}\n", false, []string{}},
 		{"flags", "flags: [fail_on]\n", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
