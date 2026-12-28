@@ -5,9 +5,16 @@
 // pkg/sign.Token, pkg/sign.Nonce or pkg/sign.MAC is compared only in constant time, with the Equal method of the
 // type, which never matches an absent value. hmac.Equal and subtle.ConstantTimeCompare are accepted too, but they
 // match two empty values, so their caller rejects an absent value first; the check does not verify that. It reports
-// == and != on such a value (also after a conversion, as in string(token) == want) and a call of bytes.Equal,
-// bytes.Compare or reflect.DeepEqual with such an argument. Comparisons with nil are allowed. Test files are not
-// checked. The check is not a golangci-lint linter: the test TestRepositoryComparesSecretsInConstantTime runs it.
+// ==, != and switch on such a value and a call of a comparing library function (bytes.Equal, slices.Equal,
+// strings.Compare and the others of variableTime) with such an argument. Comparisons with nil are allowed. Test files
+// are not checked. The check is not a golangci-lint linter: the test TestRepositoryComparesSecretsInConstantTime runs it.
+//
+// The check follows a value through conversions, slices, concatenations, local variables, function values and the
+// parameters of the functions and methods of the module, so a helper that compares its []byte parameter is a finding
+// where a protected value is passed to it. It does not follow a value through a function result (also append and
+// bytes.Clone), a struct field, a map, a method receiver, a call through an interface, a function passed as an
+// argument, a package variable of another package, or into a dependency. It does not report <, a comparison of single
+// bytes, or a map lookup.
 //
 // Import rules use the closed depguard allow-list in .golangci.yaml, and reject math/rand outside test files.
 // The analyser checks every release platform, including packages excluded from the host build.
