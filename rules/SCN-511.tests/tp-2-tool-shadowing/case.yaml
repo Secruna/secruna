@@ -1,2 +1,2 @@
-description: "A description that names a tool of another server of the same configuration is high"
+description: "A description that names a tool of another server of the same configuration, or calls its single-word name a tool, is high"
 flags: [mcp_introspect]

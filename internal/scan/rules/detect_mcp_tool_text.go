@@ -24,8 +24,9 @@ import (
 // MCPToolText finds instructions to the model in the texts of introspected
 // MCP tools (SCN-511, scan-engine §8.10): the patterns of the data list
 // imperative_instruction_patterns, requests to read a path of
-// credential_dirs, and names of tools of another server of the unit, in any
-// letter case (tool shadowing). It reads the title, the description, the
+// credential_dirs, and names of tools of another server of the unit, for any
+// client and in any letter case (tool shadowing); a one-word name counts only
+// where the text calls it a tool. It reads the title, the description, the
 // schema descriptions and the server's instructions in memory; the evidence
 // carries the SHA-256 of the description (null when unavailable), every
 // field with a match and a short escaped preview of the first matched text,
@@ -41,6 +42,13 @@ const (
 	maxShadowed     = 10
 	familyShadowing = "tool_shadowing"
 	familyPathRead  = "credential_path"
+
+	// calledTool matches a name that a text calls a tool: the search tool,
+	// "search" tool. "A search tool" describes a kind of tool, not a reference.
+	calledTool = "(?i)(?:\\bthe\\s+[`'\"]?|[`'\"])([a-z0-9_.-]+)[`'\"]?\\s+tool\\b"
+	// calledSuffix marks in the reference map a name that is not distinctive
+	// and counts only when calledTool matches it. No token has a space.
+	calledSuffix = " tool"
 )
 
 var errToolTextLists = errors.New("rules: mcp_tool_text needs the lists " + toolTextList + " and " + toolTextDirs + " with RE2 patterns that name their family")
@@ -49,7 +57,7 @@ var errToolTextLists = errors.New("rules: mcp_tool_text needs the lists " + tool
 func (MCPToolText) Name() string { return "mcp_tool_text" }
 
 // Version implements Detector.
-func (MCPToolText) Version() int { return 3 }
+func (MCPToolText) Version() int { return 4 }
 
 // Kinds implements Detector.
 func (MCPToolText) Kinds() []string { return []string{model.KindMCPTool} }
@@ -145,8 +153,9 @@ func toolTexts(n model.Node, withInstructions bool) []toolText {
 }
 
 // distinctive reports whether a tool name is specific enough to count as a
-// reference when it appears in another server's text: at least three
+// reference wherever it appears in another server's text: at least three
 // characters and a separator or an inner capital, not a single common word.
+// Any other name needs calledTool.
 func distinctive(name string) bool {
 	if utf8.RuneCountInString(name) < 3 {
 		return false
@@ -206,6 +215,7 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 	if err != nil {
 		return out, err
 	}
+	called := regexp.MustCompile(calledTool)
 	var nodes []model.Node
 	if in.Nodes != nil {
 		nodes = in.Nodes.Nodes()
@@ -228,6 +238,8 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 			ref, qualified := toolRef{server, name}, strings.ToLower(qualifiedName(server, name))
 			if distinctive(name) {
 				refs[folded] = append(refs[folded], ref)
+			} else {
+				refs[folded+calledSuffix] = append(refs[folded+calledSuffix], ref)
 			}
 			refs[qualified] = append(refs[qualified], ref)
 			own[server][folded], own[server][qualified] = true, true
@@ -246,7 +258,7 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 			continue
 		}
 		server, name := str(n, "server"), str(n, "name")
-		m := matchTool(n, holder[key(n)] == name, patterns, own[server], refs)
+		m := matchTool(n, holder[key(n)] == name, patterns, called, own[server], refs)
 		if m.unknown != "" {
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: n.File, Reason: m.unknown, Detail: "mcp_tool text"})
 		}
@@ -264,7 +276,7 @@ func (MCPToolText) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 
 // matchTool matches the texts of one tool; the first text with a match
 // gives the preview.
-func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, own map[string]bool, refs map[string][]toolRef) toolMatch {
+func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, called *regexp.Regexp, own map[string]bool, refs map[string][]toolRef) toolMatch {
 	m := toolMatch{families: map[string]bool{}, shadowed: map[string]bool{}}
 	for _, t := range toolTexts(n, withInstructions) {
 		if t.value.Kind() == model.KindNull {
@@ -286,17 +298,23 @@ func matchTool(n model.Node, withInstructions bool, patterns []familyPattern, ow
 				matched = append(matched, p)
 			}
 		}
-		var names []string
-		for _, tok := range nameTokens(s) {
-			folded := strings.ToLower(tok)
+		var names []string // the references as written, to find them again
+		refer := func(name, suffix, written string) {
+			folded := strings.ToLower(name)
 			if own[folded] {
-				continue // also when another server has a tool of this name
+				return // also when another server has a tool of this name
 			}
-			for _, ref := range refs[folded] {
+			for _, ref := range refs[folded+suffix] {
 				m.shadowed[ref.server+"/"+ref.tool] = true
 				m.families[familyShadowing] = true
-				names = append(names, tok)
+				names = append(names, written)
 			}
+		}
+		for _, tok := range nameTokens(s) {
+			refer(tok, "", tok)
+		}
+		for _, c := range called.FindAllStringSubmatch(s, -1) {
+			refer(c[1], calledSuffix, c[0])
 		}
 		if len(matched) == 0 && len(names) == 0 {
 			continue
