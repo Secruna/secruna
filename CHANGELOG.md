@@ -84,6 +84,8 @@ the currently pinned v1.0.1 does not include it.
 - `secruna report --format md` and `--format html` refuse `--title`, `--client-name`, `--assessor` and `--policy` (exit 2); before, they ignored them.
 - `secruna guard apply --client cursor` compares the Cursor IDE with its own version. Before, when the Cursor CLI was also in `PATH`, the CLI's version was used, so an IDE below 3.0.0 was not refused. An IDE whose version cannot be read is refused too. When only the CLI is found, the installation is recorded for the CLI, which has no fixed minimum version.
 - SCN-505 (rule version 2): the message no longer lists the matched patterns; the evidence field `pattern` still does.
+- SARIF output of several units: `properties.secruna.coverage` of a run is that of its own unit. Before, every run repeated the findings count and status of the whole result, so a gap in one repository also showed in the others. The user run that `--sarif-include-user` adds when user scope was not scanned no longer shows a category as assessed. After a merge of different rule versions no category of a run is shown as fully assessed.
+- SARIF output: the message of a related location that has a label names the relation (`Related location: unprotected`). Before, it was the label alone.
 
 ### Security
 
