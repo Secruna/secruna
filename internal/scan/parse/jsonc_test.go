@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -598,7 +599,7 @@ func checkTree(t *testing.T, tree *Tree, data []byte) {
 }
 
 // FuzzJSONC checks the fuzz properties: no
-// panic, under one second per input, and either a complete tree or an error
+// panic, under one second per input, and either a complete tree or a refusal
 // diagnostic, never both and never neither. The time is checked only while
 // fuzzing: the seeds also run as a unit test, which reads no clock.
 func FuzzJSONC(f *testing.F) {
@@ -606,10 +607,15 @@ func FuzzJSONC(f *testing.F) {
 	for _, seed := range []string{
 		`{"a":1,"a":2}`, `[1, 2,]`, "// c\n{\"a\": /* x */ [\"日本\"]}", "\xef\xbb\xbf{\"x\":null}",
 		`{"a":"é\"//"}`, `[[[[]]]]`, `{"a":`, `/*`, `1e400`, `"\ud800"`,
-		"{ // c\r\"a\":1\n}",
+		"{ // c\r\"a\":1\n}", "\x00", "\xff",
 	} {
 		f.Add([]byte(seed))
 	}
+	data, err := os.ReadFile("../../../testdata/fixtures/parse-bombs/duplicate-json-keys/input.json")
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(data)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var start time.Time
 		if fuzzing {
@@ -621,24 +627,78 @@ func FuzzJSONC(f *testing.F) {
 				t.Fatalf("parse took %v", elapsed)
 			}
 		}
-		errs := 0
-		for _, d := range diags {
-			if d.Class == ClassError || d.Code == CodeInvalidUTF8 {
-				errs++
-			}
-			if d.Message == "" {
-				t.Fatalf("diagnostic %+v has no message", d)
-			}
-		}
-		switch {
-		case tree == nil && errs == 0:
-			t.Fatalf("no tree and no error diagnostic: %v", codes(diags))
-		case tree != nil && errs > 0:
-			t.Fatalf("a tree and an error diagnostic: %v", codes(diags))
-		case tree != nil:
-			checkTree(t, tree, data)
-		case utf8.Valid(data) && json.Valid(data) && diags[0].Code != CodeParseLimitExceeded:
-			t.Fatalf("valid JSON refused: %+v", diags)
-		}
+		checkJSONCFuzzResult(t, tree, diags, data)
 	})
+}
+
+func checkJSONCFuzzResult(t *testing.T, tree *Tree, diags []Diagnostic, data []byte) {
+	t.Helper()
+	errs := 0
+	for _, d := range diags {
+		if leavesUnparsed(d) {
+			errs++
+		}
+		if d.Message == "" {
+			t.Fatalf("diagnostic %+v has no message", d)
+		}
+	}
+	switch {
+	case tree == nil && errs == 0:
+		t.Fatalf("no tree and no refusal diagnostic: %v", codes(diags))
+	case tree != nil && errs > 0:
+		t.Fatalf("a tree and a refusal diagnostic: %v", codes(diags))
+	case tree != nil:
+		checkTree(t, tree, data)
+	case utf8.Valid(data) && json.Valid(data) && diags[0].Code != CodeParseLimitExceeded && diags[0].Code != CodeFileTooLarge:
+		t.Fatalf("valid JSON refused: %+v", diags)
+	}
+}
+
+// TestJSONCFuzzRefusals exercises warning-class refusals without relying on
+// random mutations to reach invalid bytes or the file-size boundary.
+func TestJSONCFuzzRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data []byte
+		code Code
+	}{
+		{"nul", []byte{0}, CodeParseError},
+		{"invalid UTF-8", []byte{0xff}, CodeInvalidUTF8},
+		{"oversized", append([]byte("{}"), bytes.Repeat([]byte{' '}, MaxFileBytes-1)...), CodeFileTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, diags := JSONC(t.Context(), Input{Path: "f.json", Data: tc.data})
+			if tree != nil || len(diags) != 1 || diags[0].Code != tc.code {
+				t.Fatalf("tree %v, diagnostics %v; want no tree and %s", tree != nil, codes(diags), tc.code)
+			}
+			checkJSONCFuzzResult(t, tree, diags, tc.data)
+		})
+	}
+}
+
+func TestJSONCDuplicateBomb(t *testing.T) {
+	t.Parallel()
+	dir := "../../../testdata/fixtures/parse-bombs/duplicate-json-keys"
+	data, err := os.ReadFile(filepath.Join(dir, "input.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []Diagnostic
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	tree, diags := JSONC(t.Context(), Input{Path: "input.json", Data: data})
+	if !reflect.DeepEqual(diags, want) {
+		t.Fatalf("diagnostics = %+v, want %+v", diags, want)
+	}
+	n := mustLookup(t, tree, "/a~1b/~0")
+	if n.Number != "2" || len(tree.Root.Members) != 2 || tree.Root.Members[0].Value.Get("~").Number != "1" {
+		t.Fatal("duplicate names must retain both subtrees and use the last")
+	}
+	checkTree(t, tree, data)
 }
