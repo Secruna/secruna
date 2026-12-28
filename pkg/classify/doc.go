@@ -75,5 +75,9 @@
 //   - a class is a statement about the command text, not about what a program does after it
 //     starts (item 1).
 //
+// Facts does not model downloader output destinations: file-writing options can still
+// yield a download fact. Script process substitutions use immediate producer segments;
+// nested producer shells, substitutions and indirect file-descriptor flows are not followed.
+//
 // Design notes (private): guard-classification §1, §4.1, §6, §7, §9, §11.
 package classify

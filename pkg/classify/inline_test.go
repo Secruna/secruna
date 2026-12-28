@@ -20,11 +20,11 @@ func TestDenoEvalTableEntry(t *testing.T) {
 	if err != nil || bytes.Equal(y, builtinYAML) {
 		t.Fatalf("the table copy with a deno entry does not load or is unchanged: %v", err)
 	}
-	if r := tab.ClassifyCommand("deno fmt"); r.Class != ClassLocal {
-		t.Fatalf("deno fmt: class = %s, want local (the synthetic entry must match)", r.Class)
+	if r := tab.MatchEntry("deno", []string{"run", "main.ts"}); r.Class != ClassLocal || r.Rule != "deno.any" {
+		t.Fatalf("deno run: match = %#v, want the synthetic local entry", r)
 	}
 	if r := tab.ClassifyCommand("deno run main.ts"); r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) {
-		t.Errorf("deno run: class, tags = %s, %q; want unknown with indirection", r.Class, r.Tags)
+		t.Fatalf("deno run: class, tags = %s, %q; want unknown with indirection", r.Class, r.Tags)
 	}
 	r := tab.ClassifyCommand(`deno eval 'fetch("https://example.com")'`)
 	if r.Class != ClassUnknown || !slices.Contains(r.Tags, TagIndirection) || !slices.Contains(r.Tags, TagNetwork) {
@@ -33,8 +33,9 @@ func TestDenoEvalTableEntry(t *testing.T) {
 }
 
 // TestInterpreterFileBeforeTableEntry: bun has table entries as a package
-// manager, but bun on a file or a URL is an interpreter on a file (§6.4). A
-// package script and the package commands keep their entry.
+// manager, but bun on a file or a URL is an interpreter on a file (§6.4), and
+// so is a package script, whose entry cannot lower the class. The package
+// commands keep their entry.
 func TestInterpreterFileBeforeTableEntry(t *testing.T) {
 	t.Parallel()
 	runClassCases(t, []classCase{
@@ -46,9 +47,9 @@ func TestInterpreterFileBeforeTableEntry(t *testing.T) {
 		{`bun --watch run x.mjs --port 1`, ClassUnknown, a("indirection")},
 		{`bun run --cwd app x.tsx`, ClassUnknown, a("indirection")},
 		{`base64 -d p | bun run -`, ClassUnknown, a("indirection", "install")},
-		{`bun run build`, ClassLocal, nil},
-		{`bun run build ./src/x.ts`, ClassLocal, nil},
-		{`bun test ./x.test.ts`, ClassLocal, nil},
+		{`bun run build`, ClassUnknown, a("indirection")},
+		{`bun run build ./src/x.ts`, ClassUnknown, a("indirection")},
+		{`bun test ./x.test.ts`, ClassUnknown, a("indirection")},
 		{`bun install`, ClassLocal, a("install", "network")},
 		{`bun --version`, ClassRead, nil},
 	})
@@ -164,6 +165,13 @@ func TestInlineDetectorsInCommands(t *testing.T) {
 		{`deno eval 'fetch("https://example.com")'`, a("indirection", "network"), a("example.com")},
 		{`perl -e 'print $ENV{HOME}'`, a("credential_access", "indirection"), nil},
 		{`perl -MLWP::Simple -e 'getprint "https://example.com"'`, a("indirection", "network"), a("example.com")},
+		{`perl -M LWP::Simple -e 'getprint "https://example.com"'`, a("indirection", "network"), a("example.com")},
+		{`perl -le 'use LWP::Simple; getprint "https://example.com"'`, a("indirection", "network"), a("example.com")},
+		{`perl -ne 'use LWP::Simple; getprint "https://example.com"'`, a("indirection", "network"), a("example.com")},
+		{`python3 -Ic 'import requests; requests.get("https://example.com")'`, a("indirection", "network"), a("example.com")},
+		{`python -uc 'import requests; requests.get("https://example.com")'`, a("indirection", "network"), a("example.com")},
+		{`perl -le 'print "https://example.com"'`, a("indirection"), nil},
+		{`python -uc 'print("https://example.com")'`, a("indirection"), nil},
 		{`perl -e 'print 1'`, a("indirection"), nil},
 		{`ruby -e 'puts ENV["HOME"]'`, a("credential_access", "indirection"), nil},
 		{`ruby -e 'require "open-uri"; URI.open("https://example.com")'`, a("indirection", "network"), a("example.com")},
@@ -196,6 +204,7 @@ func TestDialectInterpreterOptions(t *testing.T) {
 		rule Form
 	}{
 		{`pwsh -c 'git status'`, FormInline},
+		{`pwsh -c 'Invoke-WebRequest https://example.com'`, FormInline},
 		{`pwsh -NoProfile -Command 'git status'`, FormInline},
 		{`powershell -command 'git status'`, FormInline},
 		{`powershell.exe -EncodedCommand AAAA`, FormInline},

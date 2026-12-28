@@ -610,6 +610,78 @@ func TestGraphQLBlobBatchWithRateLimit(t *testing.T) {
 	}
 }
 
+// TestGraphQLDefaultBranchAndPush: the default branch of a repository is
+// answered with its commit, and null for an unknown repository. The log
+// counts the repositories asked for. A push gives the branch another commit;
+// the commit before it can still be read.
+func TestGraphQLDefaultBranchAndPush(t *testing.T) {
+	t.Parallel()
+
+	s, _ := newSim(t, 1, func(c *ghsim.Config) { c.Inject = nil })
+	r := s.Repos()[0]
+
+	head := func() string {
+		body, _ := json.Marshal(map[string]string{"query": fmt.Sprintf(`query {
+			r0: repository(owner: "acme", name: %q) { nameWithOwner isArchived defaultBranchRef { name target { oid } } }
+			r1: repository(owner: "acme", name: "absent") { nameWithOwner defaultBranchRef { name target { oid } } } }`, r.Name)})
+
+		var out struct {
+			Data map[string]*struct {
+				NameWithOwner    string `json:"nameWithOwner"`
+				IsArchived       bool   `json:"isArchived"`
+				DefaultBranchRef struct {
+					Name   string `json:"name"`
+					Target struct {
+						OID string `json:"oid"`
+					} `json:"target"`
+				} `json:"defaultBranchRef"`
+			} `json:"data"`
+		}
+
+		decode(t, call(t, s, http.MethodPost, "/graphql", nil, string(body)), &out)
+
+		r0 := out.Data["r0"]
+		if r1, ok := out.Data["r1"]; r0 == nil || !ok || r1 != nil {
+			t.Fatalf("answer %+v; want r0 and a null r1", out.Data)
+		}
+
+		if r0.NameWithOwner != "acme/"+r.Name || r0.IsArchived != r.Archived || r0.DefaultBranchRef.Name != "main" {
+			t.Errorf("repository %+v, want %+v", *r0, r)
+		}
+
+		return r0.DefaultBranchRef.Target.OID
+	}
+
+	if got := head(); got != r.Commit {
+		t.Fatalf("commit %q, want %q", got, r.Commit)
+	}
+
+	if log := s.Log(); log[len(log)-1].Commits != 2 {
+		t.Errorf("log entry %+v; want 2 commits asked for", log[len(log)-1])
+	}
+
+	s.Push(r.Name)
+
+	pushed := s.Repos()[0].Commit
+	if got := head(); got != pushed || got == r.Commit || len(got) != 40 {
+		t.Errorf("commit after the push %q, listed %q, before %q", got, pushed, r.Commit)
+	}
+
+	for _, ref := range []string{r.Commit, pushed, "main"} {
+		if a := get(t, s, "/repos/acme/"+r.Name+"/git/trees/"+ref); a.Status != http.StatusOK {
+			t.Errorf("tree at %s: status %d", ref, a.Status)
+		}
+
+		if a := get(t, s, "/repos/acme/"+r.Name+"/contents/README.md?ref="+ref); a.Status != http.StatusOK {
+			t.Errorf("file at %s: status %d", ref, a.Status)
+		}
+	}
+
+	if a := get(t, s, "/repos/acme/"+s.Repos()[1].Name+"/git/trees/"+r.Commit); a.Status != http.StatusNotFound {
+		t.Errorf("the old commit in another repository: status %d, want 404", a.Status)
+	}
+}
+
 func TestLatencyAdvancesTheFakeClock(t *testing.T) {
 	t.Parallel()
 

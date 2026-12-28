@@ -306,6 +306,52 @@ func TestManagedLoginControlURL(t *testing.T) {
 	}
 }
 
+func TestInteractiveLoginManagedControlRefusal(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		home := t.TempDir()
+		term := &scriptTerm{}
+		ctx := withCaller(managedCommandContext(t, rootOwned(managedDoc(""))), scriptedPerson(term, false), false)
+		var out, errOut bytes.Buffer
+		code := runLoginWith(ctx, loginFlags{origin: "https://other.example.com", refresh: refresh}, home, &out, &errOut, Build{}, loginOperations{})
+		if code != ExitUsage || !strings.Contains(errOut.String(), "IT department") || term.written() != "" {
+			t.Fatalf("refresh %t: exit %d, stderr %q, terminal %q", refresh, code, errOut.String(), term.written())
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+			t.Fatalf("home changed: %v %v", entries, err)
+		}
+	}
+}
+
+func TestInteractiveLoginManagedControl(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, host string
+		src                managedFS
+		prompt             bool
+	}{
+		{"managed default", "", "control.example.com", rootOwned(managedDoc("")), false},
+		{"matching flag", "https://control.example.com/", "control.example.com", rootOwned(managedDoc("")), false},
+		{"untrusted prompt", "", "app.secruna.com", managedFS{content: managedDoc(""), owner: 501, mode: 0o644}, true},
+		{"untrusted flag", "https://app.secruna.com", "app.secruna.com", managedFS{content: managedDoc(""), owner: 501, mode: 0o644}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// With a trusted configuration, the second answer must never be read as a Control URL.
+			fx := newWizardFixture(t, "{code}", "https://app.secruna.com")
+			ctx := withCaller(managedCommandContext(t, tc.src), scriptedPerson(fx.term, true), false)
+			var out, errOut bytes.Buffer
+			code := runLoginWith(ctx, loginFlags{origin: tc.origin, label: "laptop", yes: true, guard: "skip"}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, fx.ops(t))
+			if code != ExitOK || strings.Contains(fx.term.written(), "Control [") != tc.prompt {
+				t.Fatalf("exit %d, stderr %q, terminal %q", code, errOut.String(), fx.term.written())
+			}
+			if len(fx.requests) != 2 || fx.requests[0] != tc.host+"/v1/device-auth/start" || fx.requests[1] != tc.host+"/v1/device-auth/poll" {
+				t.Fatalf("requests: %q", fx.requests)
+			}
+			if !fx.installed || !strings.Contains(fx.term.written(), "type this code") {
+				t.Fatal("missing timer or typed confirmation")
+			}
+		})
+	}
+}
+
 // TestManagedLoginIfNeeded is criterion 4: --if-needed on an enrolled device exits 0 without network and without
 // reading the managed configuration; without --if-needed an enrolled device is refused; --if-needed alone is a usage
 // error.

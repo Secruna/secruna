@@ -41,11 +41,10 @@ type coRule struct {
 }
 
 // ReadCodeowners parses a CODEOWNERS file with GitHub's semantics. Lines
-// GitHub treats as invalid (negation, character ranges, an owner that is
-// not of the form @name, @org/team or name@domain) are skipped, as GitHub
-// skips them. A file over MaxCodeownersBytes, or whose valid lines together
-// have more than MaxCodeownersSegments pattern segments, yields nil and
-// false.
+// GitHub treats as invalid (negation, character ranges, an owner that
+// validOwner refuses) are skipped, as GitHub skips them. A file over
+// MaxCodeownersBytes, or whose valid lines together have more than
+// MaxCodeownersSegments pattern segments, yields nil and false.
 func ReadCodeowners(data []byte) (*Codeowners, bool) {
 	if len(data) > MaxCodeownersBytes {
 		return nil, false
@@ -65,17 +64,26 @@ func ReadCodeowners(data []byte) (*Codeowners, bool) {
 
 // validOwner reports whether o has the form @name, @org/team or
 // name@domain: exactly one "@", every part non-empty, at most one "/" and
-// only in a team.
+// only in a team, and no character GitHub does not allow in that part. So
+// "@alice," and "@<team>" are not owners.
 func validOwner(o string) bool {
-	if strings.Count(o, "@") != 1 {
+	local, rest, ok := strings.Cut(o, "@")
+	if !ok {
 		return false
 	}
-	if name, ok := strings.CutPrefix(o, "@"); ok {
-		org, team, isTeam := strings.Cut(name, "/")
-		return org != "" && (!isTeam || (team != "" && !strings.Contains(team, "/")))
+	if local != "" {
+		return onlyChars(local, "!#$%&'*+-=?^_`{|}~.") && onlyChars(rest, "-.")
 	}
-	local, domain, _ := strings.Cut(o, "@")
-	return local != "" && domain != "" && !strings.Contains(o, "/")
+	org, team, isTeam := strings.Cut(rest, "/")
+	return onlyChars(org, "-_") && (!isTeam || onlyChars(team, "-_"))
+}
+
+// onlyChars reports whether s is not empty and holds only ASCII letters,
+// digits and the characters of extra.
+func onlyChars(s, extra string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune(extra, r)
+	}) < 0
 }
 
 // patternEnd returns the end of the pattern at the start of line: the first

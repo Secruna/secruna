@@ -142,7 +142,8 @@ func (l *lines) Write(b []byte) (int, error) {
 // fetched attributes the requests of a log to repositories. Requests are
 // sent one after the other, so a blob batch belongs to the repository whose
 // tree was asked for last. It returns, per repository name, the kinds of
-// request: "tree", "blobs" (a GraphQL batch or a raw file) and "settings".
+// request: "tree", "blobs" (a GraphQL batch or a raw file) and "settings". A
+// commit lookup serves up to 100 repositories and belongs to none of them.
 func fetched(log []ghsim.Entry) map[string][]string {
 	out := map[string][]string{}
 	current := ""
@@ -151,6 +152,7 @@ func fetched(log []ghsim.Entry) map[string][]string {
 		parts := strings.Split(strings.Trim(e.Path, "/"), "/")
 
 		switch {
+		case e.Commits > 0:
 		case e.Path == "/graphql" || e.Path == "/api/graphql":
 			out[current] = append(out[current], "blobs")
 		case len(parts) >= 4 && parts[0] == "repos":
@@ -166,9 +168,10 @@ func fetched(log []ghsim.Entry) map[string][]string {
 // TestScanResumesAfterInterruption: a run over 300 repositories is
 // interrupted after repository 120. The rerun with the same flags fetches
 // content for repositories 121 to 300 only: for the first 120 the request
-// log holds one tree request each, which tells the SHA to compare, and no
-// blob request; their results come from the state file. A third run
-// fetches no content at all (FR-2.1, NFR-2.1).
+// log holds no request at all, because the commit lookup of up to 100
+// repositories at once tells the commit to compare; their results come from
+// the state file. A third run sends the listing and the lookups only (FR-2.1,
+// NFR-2.1).
 func TestScanResumesAfterInterruption(t *testing.T) {
 	t.Parallel()
 
@@ -224,8 +227,8 @@ func TestScanResumesAfterInterruption(t *testing.T) {
 		case r.Status != github.StatusDone:
 			t.Errorf("repository %d %s has status %q, want done", i+1, r.Repo.Name, r.Status)
 		case i < 120:
-			if !r.Resumed || !slices.Equal(got, []string{"tree"}) {
-				t.Errorf("repository %d %s: resumed %v, requests %v; want resumed with one tree request", i+1, r.Repo.Name, r.Resumed, got)
+			if !r.Resumed || len(got) != 0 {
+				t.Errorf("repository %d %s: resumed %v, requests %v; want resumed without a request", i+1, r.Repo.Name, r.Resumed, got)
 			}
 
 			if diff := cmp.Diff(part.Repos[i].Result, r.Result); diff != "" {
@@ -271,10 +274,9 @@ func TestScanResumesAfterInterruption(t *testing.T) {
 		t.Fatalf("third run: %v", err)
 	}
 
-	for name, kinds := range fetched(e.sim.Log()[mark:]) {
-		if !slices.Equal(kinds, []string{"tree"}) {
-			t.Errorf("third run: repository %s got requests %v, want one tree request", name, kinds)
-		}
+	// Three pages of the listing and three lookups for 300 repositories.
+	if log := e.sim.Log()[mark:]; len(fetched(log)) != 0 || len(log) != 6 {
+		t.Errorf("third run: %d requests, of repositories %v; want 6 and none", len(log), fetched(log))
 	}
 
 	if len(third.units()) != 0 {
@@ -845,11 +847,11 @@ func TestScanReadsAFollowedFileOnDemand(t *testing.T) {
 	}
 }
 
-// TestScanFailsOnContentOfAnotherCommit: when the default branch moves
-// between the tree request and the blob requests, the fetched content is
-// not the blob that the tree lists. Such a repository fails: it has no
-// findings, and the state file does not record it as done at the old SHA,
-// so the next run scans it again. The other repositories are done.
+// TestScanFailsOnContentOfAnotherCommit: when the API answers a blob request
+// with the content of another commit, the fetched content is not the blob
+// that the tree lists. Such a repository fails: it has no findings, and the
+// state file does not record it as done, so the next run scans it again. The
+// other repositories are done.
 func TestScanFailsOnContentOfAnotherCommit(t *testing.T) {
 	t.Parallel()
 

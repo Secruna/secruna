@@ -61,3 +61,42 @@ func TestScanConfigFilesFound(t *testing.T) {
 		})
 	}
 }
+
+// TestScanConfigFilesInventoryOnly checks that the repository files that Scan
+// only inventories (.cursorignore and each Codex rules file) are listed one
+// by one for their client, so that their presence and number are in the
+// inventory, and that they give no finding and no diagnostic.
+func TestScanConfigFilesInventoryOnly(t *testing.T) {
+	repo := t.TempDir()
+	for name, data := range map[string]string{
+		".git/config":              "[remote \"origin\"]\n\turl = https://github.com/acme/found.git\n",
+		".cursorignore":            "dist/\n",
+		".codex/rules/build.rules": "prefix_rule(pattern=[\"make\"], decision=\"allow\")\n",
+		".codex/rules/team.rules":  "not ( starlark",
+		".codex/rules/notes.txt":   "not a rules file\n",
+	} {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Scan(t.Context(), Options{Paths: []string{repo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(client, path string) ConfigFile {
+		return ConfigFile{Unit: "github.com/acme/found", Client: client, Scope: "project", Path: path}
+	}
+	want := []ConfigFile{
+		file("codex", ".codex/rules/build.rules"), file("codex", ".codex/rules/team.rules"), file("cursor", ".cursorignore"),
+	}
+	if diff := cmp.Diff(want, res.ConfigFiles); diff != "" {
+		t.Errorf("config files (-want +got):\n%s", diff)
+	}
+	if len(res.Findings) != 0 || len(res.Diagnostics) != 0 {
+		t.Errorf("findings %v, diagnostics %v; want none", res.Findings, res.Diagnostics)
+	}
+}

@@ -1,0 +1,31 @@
+image: node:20.11.1
+
+definitions:
+  services:
+    postgres:
+      image: postgres:16.2.0
+      variables:
+        POSTGRES_DB: test
+    cache:
+      image:
+        name: registry.example.com/acme/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        username: $REGISTRY_USER
+        password: $REGISTRY_PASSWORD
+    docker:
+      memory: 2048
+    search:
+      image: acme/search:$SEARCH_TAG
+    unused:
+      image: acme/unused:1.0.0
+
+pipelines:
+  default:
+    - step:
+        name: Integration tests
+        services: [postgres, cache, docker, search]
+        script:
+          - make integration
+    - step:
+        name: Unit tests
+        script:
+          - make test

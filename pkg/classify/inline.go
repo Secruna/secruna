@@ -6,7 +6,6 @@ package classify
 import (
 	"fmt"
 	"net/url"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,13 +42,14 @@ type interpSpec struct {
 	evalSub  string   // deno eval '<code>'
 	evalVals []string // options of evalSub that take a value
 	evalOpts []string // options of evalSub without a value of their own
-	runVals  []string // options before a file or a package script that take a value
 	table    []string // first words that the table decides (bun install)
 	detector string
 	tags     []string // extra tags of inline code
 }
 
-// interpreterFor returns the interpreter entry of prog.
+// interpreterFor returns the interpreter entry of prog. As in §6.7, osascript,
+// PowerShell and cmd have no detector: generic_inline is the detector of php,
+// not a fallback. Classify reads the body of cmd /c by the rules of §6.10.
 func interpreterFor(prog string) (interpSpec, bool) {
 	node := interpSpec{
 		inline:   []string{"-e", "--eval", "-p", "--print"},
@@ -66,7 +66,6 @@ func interpreterFor(prog string) (interpSpec, bool) {
 	case prog == "node" || prog == "nodejs":
 		return node, true
 	case prog == "bun":
-		node.runVals = []string{"--cwd", "--preload", "--env-file", "--filter", "-F", "--config", "--conditions", "--port"}
 		// The package commands that bun shares with npm, whose table entries it
 		// has. bun run and bun x run a file or a package and stay FormFile.
 		node.table = []string{"install", "i", "add", "remove", "rm", "update", "link", "publish"}
@@ -194,52 +193,6 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 		return w[:2], w[2:], true
 	}
 	return "", "", false
-}
-
-// inlineIn reports whether one of args carries inline code.
-func (s interpSpec) inlineIn(args []string) bool {
-	if len(args) > 0 && s.evalSub != "" && args[0] == s.evalSub {
-		return true
-	}
-	for i := range args {
-		if _, _, ok := s.inlineAt(args[i:]); ok {
-			return true
-		}
-	}
-	return false
-}
-
-// runsFile reports whether the first operand of args, or the operand after
-// run, is written as a file, a URL or standard input. Another name can be a
-// package script (bun run build), which the table entry classifies.
-func (s interpSpec) runsFile(args []string) bool {
-	run := false
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		switch {
-		case w == "-":
-			return true
-		case strings.HasPrefix(w, "-"):
-			if slices.Contains(s.values, w) || slices.Contains(s.runVals, w) {
-				i++
-			}
-		case w == "run" && !run:
-			run = true
-		default:
-			return strings.Contains(w, "/") || isScriptName(w)
-		}
-	}
-	return false
-}
-
-// isScriptName reports a file name extension of a JavaScript or TypeScript,
-// Python, Perl, Ruby or PHP file.
-func isScriptName(w string) bool {
-	switch strings.ToLower(path.Ext(w)) {
-	case ".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".py", ".pl", ".rb", ".php":
-		return true
-	}
-	return false
 }
 
 // interpreter applies the interpreter rows of §6.4 to e.

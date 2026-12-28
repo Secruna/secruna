@@ -1,0 +1,2 @@
+# http_headers_helper is a string (a command); a value of another type is reported, not dropped
+tracked: [.codex/config.toml]

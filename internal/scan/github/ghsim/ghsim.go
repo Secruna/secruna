@@ -134,6 +134,7 @@ type Entry struct {
 	TokenPresent    bool
 	Status          int
 	Resource        string // core or graphql; empty when refused for authentication
+	Commits         int    // repositories whose default branch the GraphQL query asks for
 	RemainingBefore int    // primary-limit remaining when the request arrived
 	Remaining       int
 }
@@ -157,6 +158,7 @@ type Server struct {
 	cfg     Config
 	repos   []*repo
 	byName  map[string]*repo
+	past    map[string]*repo // by a commit that a push replaced
 	inject  map[injectKey]Injection
 	reRepo  *regexp.Regexp
 	reObj   *regexp.Regexp
@@ -209,7 +211,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg: cfg, byName: map[string]*repo{}, inject: map[injectKey]Injection{},
+		cfg: cfg, byName: map[string]*repo{}, past: map[string]*repo{}, inject: map[injectKey]Injection{},
 		reRepo: regexp.MustCompile(`(?:(\w+)\s*:\s*)?repository\s*\(\s*owner\s*:\s*"([^"\\]*)"\s*,\s*name\s*:\s*"([^"\\]*)"\s*\)`),
 		reObj:  regexp.MustCompile(`(?:(\w+)\s*:\s*)?object\s*\(\s*expression\s*:\s*"([^"\\]*)"\s*\)`),
 	}
@@ -240,8 +242,29 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// Push gives the default branch of the repository name a new commit with the
+// same tree. The commits before it can still be read.
+func (s *Server) Push(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if rp, ok := s.byName[name]; ok {
+		s.past[rp.Commit] = rp
+		rp.Commit = sha40(s.cfg.Seed, rp.Name, "push", rp.Commit)
+	}
+}
+
+// names reports whether ref is the default branch of rp or one of its
+// commits.
+func (s *Server) names(rp *repo, ref string) bool {
+	return ref == "main" || ref == "HEAD" || ref == rp.Commit || s.past[ref] == rp
+}
+
 // Repos returns the generated repositories in listing order.
 func (s *Server) Repos() []Repo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	out := make([]Repo, len(s.repos))
 	for i, r := range s.repos {
 		out[i] = r.Repo
@@ -375,7 +398,7 @@ func (s *Server) serve(r *http.Request, now time.Time, e *Entry) reply {
 		res = message(http.StatusForbidden, "API rate limit exceeded")
 	default:
 		b.remaining--
-		res = s.route(r, b)
+		res = s.route(r, b, e)
 
 		if res.status == http.StatusOK && r.Method == http.MethodGet {
 			sum := sha256.Sum256(res.body)
@@ -406,14 +429,15 @@ func (b *bucket) block(now time.Time, in Injection) {
 	b.blocked, b.status = now.Add(time.Duration(in.RetryAfter)*time.Second), in.Status
 }
 
-// route dispatches an admitted request; b is its primary-limit bucket.
-func (s *Server) route(r *http.Request, b *bucket) reply {
+// route dispatches an admitted request; b is its primary-limit bucket and e
+// its log line.
+func (s *Server) route(r *http.Request, b *bucket, e *Entry) reply {
 	if r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql" {
 		if r.Method != http.MethodPost {
 			return message(http.StatusNotFound, "Not Found")
 		}
 
-		return s.graphql(r, b)
+		return s.graphql(r, b, e)
 	}
 
 	notFound := message(http.StatusNotFound, "Not Found")
@@ -468,6 +492,14 @@ type repoJSON struct {
 	DefaultBranch string    `json:"default_branch"`
 }
 
+func visibility(rp *repo) string {
+	if rp.Private {
+		return "private"
+	}
+
+	return "public"
+}
+
 // list answers GET /orgs/{org}/repos with per_page (default 30, at most 100),
 // page and a Link header.
 func (s *Server) list(r *http.Request) reply {
@@ -496,15 +528,9 @@ func (s *Server) list(r *http.Request) reply {
 
 	for i := (page - 1) * per; i < min(page*per, len(s.repos)); i++ {
 		rp := s.repos[i]
-		vis := "public"
-
-		if rp.Private {
-			vis = "private"
-		}
-
 		out = append(out, repoJSON{
 			ID: i + 1, Name: rp.Name, FullName: s.cfg.Org + "/" + rp.Name, Owner: ownerJSON{s.cfg.Org},
-			Private: rp.Private, Visibility: vis, Fork: rp.Fork, Archived: rp.Archived, DefaultBranch: "main",
+			Private: rp.Private, Visibility: visibility(rp), Fork: rp.Fork, Archived: rp.Archived, DefaultBranch: "main",
 		})
 	}
 
@@ -544,10 +570,10 @@ func base(r *http.Request) string {
 	return "http://" + r.Host
 }
 
-// resolve returns the directory a tree reference names: main, the commit or
-// a tree SHA of r; ok is false when the reference is unknown.
+// resolve returns the directory a tree reference names: main, HEAD, a commit
+// or a tree SHA of r; ok is false when the reference is unknown.
 func (s *Server) resolve(rp *repo, nodes []node, ref string) (dir, sha string, ok bool) {
-	if ref == "main" || ref == rp.Commit || ref == sha40(s.cfg.Seed, rp.Name, "tree", "") {
+	if s.names(rp, ref) || ref == sha40(s.cfg.Seed, rp.Name, "tree", "") {
 		return "", sha40(s.cfg.Seed, rp.Name, "tree", ""), true
 	}
 
@@ -630,10 +656,10 @@ func (s *Server) cut(rp *repo, nodes []node) int {
 	return 1 + below(rnd(s.cfg.Seed, "cut", rp.Name), end-1)
 }
 
-// find returns the entry at p on ref (empty, main or the commit); the empty
+// find returns the entry at p on ref (empty, main, HEAD or a commit); the empty
 // path is the root directory.
 func (s *Server) find(rp *repo, ref, p string) (node, bool) {
-	if ref != "" && ref != "main" && ref != rp.Commit {
+	if ref != "" && !s.names(rp, ref) {
 		return node{}, false
 	}
 
@@ -723,12 +749,14 @@ type blobJSON struct {
 // graphql answers the subset of queries organisation mode sends:
 // ALIAS: repository(owner: "O", name: "R") { ALIAS: object(expression:
 // "REF:PATH") { ... on Blob { ... } } ... } and rateLimit { ... }. Every
-// field of a blob is returned whatever the selection. A query costs 1, the
+// field of a blob is returned whatever the selection. A repository block that
+// selects defaultBranchRef also gets the branch with its commit and what the
+// listing says of the repository. A query costs 1, the
 // minimum of GitHub's formula, which counts connections and finds none here,
 // unless ObjectsPerPoint is set; one that costs more than what remains is
 // answered and leaves 0. Answers have no ETag: conditional requests are part
 // of the REST API.
-func (s *Server) graphql(r *http.Request, b *bucket) reply {
+func (s *Server) graphql(r *http.Request, b *bucket, e *Entry) reply {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
 	if err != nil {
 		return message(http.StatusBadRequest, "Problems reading the body")
@@ -776,14 +804,25 @@ func (s *Server) graphql(r *http.Request, b *bucket) reply {
 			end = repos[i+1][0]
 		}
 
-		rp, ok := s.byName[q[m[6]:m[7]]]
-		if !ok || q[m[4]:m[5]] != s.cfg.Org {
+		head := strings.Contains(q[m[1]:end], "defaultBranchRef")
+		if head {
+			e.Commits++
+		}
+
+		// Letter case does not count; the generated names are lower case.
+		rp, ok := s.byName[strings.ToLower(q[m[6]:m[7]])]
+		if !ok || !strings.EqualFold(q[m[4]:m[5]], s.cfg.Org) {
 			data[alias] = nil
 
 			continue
 		}
 
 		objs := map[string]any{}
+		if head {
+			objs["nameWithOwner"], objs["visibility"] = s.cfg.Org+"/"+rp.Name, strings.ToUpper(visibility(rp))
+			objs["isPrivate"], objs["isArchived"], objs["isFork"] = rp.Private, rp.Archived, rp.Fork
+			objs["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]string{"oid": rp.Commit}}
+		}
 
 		for _, o := range s.reObj.FindAllStringSubmatch(q[m[1]:end], -1) {
 			oalias := "object"

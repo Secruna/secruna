@@ -32,6 +32,9 @@ var ErrPipeline = errors.New("github: a run needs a pipeline")
 // results of another version could be reused.
 var ErrVersion = errors.New("github: a run with a state file needs the scanner version")
 
+// ErrTarget means that Options name both an organisation and repositories.
+var ErrTarget = errors.New("github: a run scans an organisation or named repositories, not both")
+
 // ErrNotFetched means that a file is, or may be, in the repository, but
 // organisation mode does not fetch its content: it is over MaxBlob, a
 // symbolic link, or not listed by a truncated tree. Its content is unknown,
@@ -39,7 +42,8 @@ var ErrVersion = errors.New("github: a run with a state file needs the scanner v
 var ErrNotFetched = errors.New("github: the content of the file is not fetched")
 
 // ErrContentChanged means that a fetched file is not the blob that the tree
-// lists: the default branch moved after the tree was read.
+// lists: the API gave other content for the commit or, when the commit is not
+// known, the default branch moved after the tree was read.
 var ErrContentChanged = errors.New("github: a fetched file is not the one the tree lists")
 
 const (
@@ -62,7 +66,7 @@ func failure(unit string, err error) schema.Diagnostic {
 	cause := "the scan stopped on an internal error"
 	switch {
 	case errors.Is(err, ErrContentChanged):
-		cause = "the default branch moved during the scan"
+		cause = "the content of a file is not the one the tree lists"
 	case errors.Is(err, ErrTooLarge):
 		cause = "an answer of the API is over the size limit"
 	case errors.Is(err, ErrStatus):
@@ -84,23 +88,25 @@ func usable(p string) bool {
 	return discover.UsableMemPath(p) && !strings.ContainsRune(p, utf8.RuneError)
 }
 
-// Unit is one repository as the pipeline receives it, none of it on disk. ID
-// is github.com/<owner>/<repo>, or the Enterprise Server host instead. Source
-// is the tree of the default branch with the content of the files a scan
-// reads; every file of it is tracked. When Truncated, a path that Source does
-// not hold may still be a file of the repository. WorkflowPermissions is
-// default_workflow_permissions ("read" or "write"), or "" when unknown (not
-// asked for, or the token may not read it): unknown is never "read". ReadFile
-// reads as Source.ReadFile does and also fetches into memory a listed file
-// that is no candidate (a script or local action that a configuration file
-// names); it is safe for concurrent use, and a failed fetch fails the
-// repository.
+// Unit is one repository as the pipeline receives it, none of it on disk.
 type Unit struct {
-	ID                  string
-	Source              *discover.MemSource
-	Truncated           bool
+	// ID is github.com/<owner>/<repo>, or the Enterprise Server host instead.
+	ID string
+	// Source is the tree of the default branch with the content of the files
+	// a scan reads; every file of it is tracked.
+	Source *discover.MemSource
+	// Truncated: the API cut the tree, so a path that Source does not hold
+	// may still be a file of the repository.
+	Truncated bool
+	// WorkflowPermissions is default_workflow_permissions ("read" or
+	// "write"), or "" when unknown (not asked for, or the token may not read
+	// it): unknown is never "read".
 	WorkflowPermissions string
-	ReadFile            func(name string, limit int64) ([]byte, error)
+	// ReadFile reads as Source.ReadFile does and also fetches into memory a
+	// listed file that is no candidate (a script or local action that a
+	// configuration file names). It is safe for concurrent use, and a failed
+	// fetch fails the repository.
+	ReadFile func(name string, limit int64) ([]byte, error)
 	// Tracked is the git state of a path by the tree: true when the tree
 	// lists it (a symbolic link too), unknown when a truncated tree may not
 	// list it, false otherwise. nil leaves it to the pipeline.
@@ -114,15 +120,15 @@ func listedWhole(top string) bool {
 }
 
 // follower fetches the files of a tree that the scan stages follow by name
-// and keeps them until the repository is done; err is the first failed fetch.
+// and keeps them until the repository is done.
 type follower struct {
-	src       *discover.MemSource
-	blobs     map[string]Entry // the blob entries of the tree by path
-	truncated bool
-	get       func(name string) ([]byte, error)
-	mu        sync.Mutex
-	got       map[string][]byte
-	err       error
+	src       *discover.MemSource               // the candidates, fetched already
+	blobs     map[string]Entry                  // the blob entries of the tree by path
+	truncated bool                              // the API cut the tree
+	get       func(name string) ([]byte, error) // fetches one file
+	mu        sync.Mutex                        // guards got and err, and makes fetches serial
+	got       map[string][]byte                 // the files fetched so far by path
+	err       error                             // the first failed fetch
 }
 
 func newFollower(tree Tree, src *discover.MemSource, get func(string) ([]byte, error)) *follower {
@@ -202,14 +208,20 @@ func sameBlob(id string, content []byte) bool {
 
 // RepoResult is the result of one repository and what the state file keeps:
 // findings and the records of the result, never file content.
-// IncompleteReason names the limit that stopped the scan of the repository:
-// the findings are then those made before it. It is empty for a whole result.
 type RepoResult struct {
-	Findings         []schema.Finding     `json:"findings"`
-	Inventory        json.RawMessage      `json:"inventory,omitempty"`
-	NotAssessed      []schema.NotAssessed `json:"not_assessed,omitempty"`
-	Diagnostics      []schema.Diagnostic  `json:"diagnostics,omitempty"`
-	IncompleteReason string               `json:"incomplete_reason,omitempty"`
+	// Findings are the findings with their final severity.
+	Findings []schema.Finding `json:"findings"`
+	// Inventory is the JSON document of the pipeline about the configuration
+	// files it saw; it names them and holds no content.
+	Inventory json.RawMessage `json:"inventory,omitempty"`
+	// NotAssessed are the rules, files and patterns without an answer.
+	NotAssessed []schema.NotAssessed `json:"not_assessed,omitempty"`
+	// Diagnostics are the warnings and errors about the repository.
+	Diagnostics []schema.Diagnostic `json:"diagnostics,omitempty"`
+	// IncompleteReason names the limit that stopped the scan of the
+	// repository: the findings are then those made before it. It is empty
+	// for a whole result.
+	IncompleteReason string `json:"incomplete_reason,omitempty"`
 }
 
 // Pipeline runs the scan stages after discovery over one repository held in
@@ -218,53 +230,110 @@ type RepoResult struct {
 // dropped from its result: organisation mode reports them as not assessed.
 type Pipeline func(ctx context.Context, u Unit) (RepoResult, error)
 
-// Options configure a run of organisation mode. Settings asks for the Actions
-// workflow permissions of each repository (needs Administration: read). Extra
-// are the other scan flags that change findings, for the flag set of the
-// state file. ResumeFile is the state file; "" keeps no state. Version is
-// the version of the scanner and its rule catalogue, required with a state
-// file: results of another version are not reused. Progress (the caller
-// passes standard error) gets one line per repository unless Quiet.
+// Options configure a run of organisation mode: Org or Repos, and Pipeline.
 type Options struct {
-	Org        string
-	Filter     Filter
-	Settings   bool
-	Extra      []string
+	// Org is the organisation whose repositories are listed and scanned.
+	Org string
+	// Repos are single repositories, each as owner/name, to scan instead of
+	// an organisation. Letter case and repetitions do not count, and Filter
+	// does not apply: a repository that the caller names is scanned.
+	Repos []string
+	// Filter selects repositories of the listing.
+	Filter Filter
+	// Settings asks for the Actions workflow permissions of each repository
+	// (needs Administration: read).
+	Settings bool
+	// Extra are the other scan flags that change findings, for the flag set
+	// of the state file.
+	Extra []string
+	// ResumeFile is the state file; "" keeps no state.
 	ResumeFile string
-	Progress   io.Writer
-	Quiet      bool
-	Pipeline   Pipeline
-	Version    string
+	// Progress gets one line per repository unless Quiet; nil gets none. The
+	// caller passes standard error.
+	Progress io.Writer
+	// Quiet turns the progress lines off.
+	Quiet bool
+	// Pipeline runs the scan stages over each repository; required.
+	Pipeline Pipeline
+	// Version is the version of the scanner and its rule catalogue, required
+	// with a state file: results of another version are not reused.
+	Version string
 }
 
-// Outcome is one repository of a run; SHA is that of the tree of its default
-// branch, "" for a repository without a commit. Only StatusDone was assessed
-// as a whole: a failed repository has no findings and an incomplete one at
-// most those made before a limit, which does not mean that it is clean; a
-// diagnostic or Result.IncompleteReason names the cause. Resumed: the result
-// comes from the state file, the tree is unchanged, no content was fetched.
+// Outcome is one repository of a run.
 type Outcome struct {
-	Repo    Repo
-	Unit    string
-	SHA     string
-	Status  string
+	// Repo is the repository as the API describes it.
+	Repo Repo
+	// Unit is the id of its unit (Unit.ID).
+	Unit string
+	// SHA is the commit that was scanned; "" when it is not known, when the
+	// repository has no commit and when its tree could not be read.
+	SHA string
+	// Status is StatusDone, StatusIncomplete or StatusFailed. Only a done
+	// repository was assessed as a whole: a failed one has no findings and an
+	// incomplete one at most those made before a limit, which does not mean
+	// that it is clean. A diagnostic or Result.IncompleteReason names the
+	// cause.
+	Status string
+	// Resumed: the result comes from the state file, because the default
+	// branch still has the commit SHA; nothing was fetched.
 	Resumed bool
-	Result  RepoResult
+	// Result is what the scan found.
+	Result RepoResult
 }
 
 // Result is the outcome of a run: the repositories in listing order (by
-// name) and the records of the run itself. Complete is false when a
-// repository is not done or the run stopped early.
+// name) and the records of the run itself.
 type Result struct {
-	Repos       []Outcome
+	// Repos are the repositories finished so far.
+	Repos []Outcome
+	// NotAssessed are the records of the run that belong to no repository.
 	NotAssessed []schema.NotAssessed
-	Complete    bool
+	// Complete is false when a repository is not done or the run stopped
+	// early.
+	Complete bool
 }
 
-// Scan scans the repositories of an organisation without a clone, one after
-// the other: tree, candidate files by the repository rows of the discovery
-// table, their content into memory, the pipeline, the state file. A repository
-// recorded as done at the SHA its tree has now costs that tree request only.
+// named returns the repositories that names lists as owner/name, sorted as a
+// listing is, each once. HEAD stands for the default branch, whose name only
+// the API knows.
+func named(names []string) ([]Repo, error) {
+	out := make([]Repo, 0, len(names))
+	for _, n := range names {
+		owner, repo, _ := strings.Cut(n, "/")
+		if !name(owner) || !name(repo) {
+			return nil, ErrName
+		}
+		out = append(out, Repo{Owner: owner, Name: repo, DefaultBranch: "HEAD"})
+	}
+	fold := func(a, b Repo) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(strings.ToLower(a.Owner), strings.ToLower(b.Owner)))
+	}
+	slices.SortStableFunc(out, fold)
+	return slices.CompactFunc(out, func(a, b Repo) bool { return fold(a, b) == 0 }), nil
+}
+
+// targets returns the repositories of a run: the named ones, or the listing
+// of the organisation.
+func (c *Client) targets(ctx context.Context, o Options) ([]Repo, error) {
+	switch {
+	case len(o.Repos) == 0:
+		repos, _, err := c.ListRepos(ctx, o.Org, o.Filter)
+		return repos, err
+	case o.Org != "":
+		return nil, ErrTarget
+	}
+	return named(o.Repos)
+}
+
+// Scan scans the repositories of an organisation, or the named ones, without a
+// clone, one after the other: tree, candidate files by the repository rows of
+// the discovery table, their content into memory, the pipeline, the state
+// file. The commits of the default branches are asked for up to 100
+// repositories at once, and every request for a repository names its commit:
+// a push during the run changes nothing. A repository recorded as done at the
+// commit it has now costs no request of its own. One whose commit the lookup
+// does not tell is scanned at the branch, and its result is not reused.
 // When the context ends, the repositories finished so far are returned with
 // its error; the state file holds them, so the next run continues after them.
 func (c *Client) Scan(ctx context.Context, o Options) (Result, error) {
@@ -278,7 +347,7 @@ func (c *Client) Scan(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("github: compile the discovery table: %w", err)
 	}
-	repos, _, err := c.ListRepos(ctx, o.Org, o.Filter)
+	repos, err := c.targets(ctx, o)
 	if err != nil {
 		return Result{}, err
 	}
@@ -287,11 +356,21 @@ func (c *Client) Scan(ctx context.Context, o Options) (Result, error) {
 	res := Result{Repos: make([]Outcome, 0, len(repos)), NotAssessed: []schema.NotAssessed{
 		{Unit: "user", Reason: reasonUnsupported, Detail: "user-scope locations are not read in organisation mode"},
 	}}
-	for i, r := range repos {
-		out, err := c.scanRepo(ctx, w, r, o, st)
+	for i := range repos {
+		// Late, so that the commits are not those of the start of a long run.
+		// A failed lookup leaves them unknown; the end of the context is
+		// reported by scanRepo.
+		if i%commitBatch == 0 {
+			batch := repos[i:min(i+commitBatch, len(repos))]
+			if known, err := c.Commits(ctx, batch); err == nil {
+				copy(batch, known)
+			}
+		}
+		out, err := c.scanRepo(ctx, w, repos[i], o, st)
 		if err != nil {
 			return res, err
 		}
+		r := out.Repo
 		res.Repos = append(res.Repos, out)
 		note := out.Status
 		if out.Status == StatusDone {
@@ -328,14 +407,16 @@ func (c *Client) scanRepo(ctx context.Context, w *discover.Walker, r Repo, o Opt
 		host, _, _ = strings.Cut(strings.ToLower(c.host), ":")
 	}
 	out := Outcome{Repo: r, Unit: host + "/" + r.Owner + "/" + r.Name}
+	if prev, ok := st.done(r.Owner+"/"+r.Name, r.Commit); ok && hasCopilotRecord(*prev, out.Unit) {
+		out.SHA, out.Status, out.Resumed, out.Result = r.Commit, StatusDone, true, *prev
+		return out, nil
+	}
 
 	tree, err := c.Tree(ctx, r)
 	empty := errors.Is(err, ErrEmptyRepository)
 	if err == nil || empty {
-		out.SHA = tree.SHA
-		if prev, ok := st.done(r.Owner+"/"+r.Name, tree.SHA); ok && hasCopilotRecord(*prev, out.Unit) {
-			out.Status, out.Resumed, out.Result = StatusDone, true, *prev
-			return out, nil
+		if !empty {
+			out.SHA = r.Commit
 		}
 		out.Result, err = c.scanTree(ctx, w, r, tree, out.Unit, o)
 	}
@@ -421,12 +502,13 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 		return RepoResult{}, fmt.Errorf("github: select the candidates: %w", err)
 	}
 	if len(wanted) > 0 {
-		blobs, err := c.Blobs(ctx, r, r.DefaultBranch, wanted)
+		blobs, err := c.Blobs(ctx, r, r.ref(), wanted)
 		if err != nil {
 			return RepoResult{}, err
 		}
-		// The blobs are fetched at the branch, which may have moved since
-		// the tree was read: content that is not the listed blob fails.
+		// Without a known commit the blobs are fetched at the branch, which
+		// may have moved since the tree was read: content that is not the
+		// listed blob fails.
 		for i, e := range tree.Entries {
 			if b, ok := blobs[e.Path]; ok && !sameBlob(e.SHA, b) {
 				return RepoResult{}, fmt.Errorf("github: candidate %d of the tree: %w", i, ErrContentChanged)
@@ -444,7 +526,7 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 	}
 
 	follow := newFollower(tree, src, func(name string) ([]byte, error) {
-		blobs, err := c.Blobs(ctx, r, r.DefaultBranch, []string{name})
+		blobs, err := c.Blobs(ctx, r, r.ref(), []string{name})
 		if b, ok := blobs[name]; err == nil && ok {
 			return b, nil
 		}

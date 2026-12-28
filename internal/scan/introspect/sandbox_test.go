@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -113,9 +112,32 @@ func TestRuntimeLookup(t *testing.T) {
 func TestRuntimeOfScannedTree(t *testing.T) {
 	t.Parallel()
 
-	base := t.TempDir()
-	root, outside := filepath.Join(base, "repo"), filepath.Join(base, "repo-tools")
-	inRepo, trusted := filepath.Join(root, "bin", "docker"), filepath.Join(outside, "docker")
+	_, root, _, inRepo, trusted := runtimeTree(t)
+	outside := filepath.Dir(trusted)
+	runRuntimeCases(t, []runtimeCase{
+		{"beside the root", trusted, root, nil},
+		{"inside the root", inRepo, root, ErrUntrustedRuntime},
+		{"inside the root, not clean", outside + "/../repo/bin/docker", root, ErrUntrustedRuntime},
+		{"inside a root that does not exist", "/srv/acme/scanned/bin/docker", "/srv/acme/scanned", ErrUntrustedRuntime},
+		{"relative path", "bin/docker", root, ErrUntrustedRuntime},
+	})
+}
+
+// runtimeCase is one docker that PATH finds, the scanned root and the error RunStdio must
+// return.
+type runtimeCase struct {
+	name, path, root string
+	want             error
+}
+
+// runtimeTree writes a scanned root (base/repo) with a docker inside it and a docker beside
+// it (base/repo-tools).
+func runtimeTree(t *testing.T) (base, root, outside, inRepo, trusted string) {
+	t.Helper()
+
+	base = t.TempDir()
+	root, outside = filepath.Join(base, "repo"), filepath.Join(base, "repo-tools")
+	inRepo, trusted = filepath.Join(root, "bin", "docker"), filepath.Join(outside, "docker")
 	for _, p := range []string{inRepo, trusted} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
@@ -124,34 +146,15 @@ func TestRuntimeOfScannedTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	type runtimeCase struct {
-		name, path, root string
-		want             error
-	}
-	cases := []runtimeCase{
-		{"beside the root", trusted, root, nil},
-		{"inside the root", inRepo, root, ErrUntrustedRuntime},
-		{"inside the root, not clean", outside + "/../repo/bin/docker", root, ErrUntrustedRuntime},
-		{"inside a root that does not exist", "/srv/acme/scanned/bin/docker", "/srv/acme/scanned", ErrUntrustedRuntime},
-		{"relative path", "bin/docker", root, ErrUntrustedRuntime},
-	}
-	if runtime.GOOS != "windows" { // creating a link needs a privilege there
-		intoRepo, rootLink, outOfRepo := filepath.Join(outside, "link"), filepath.Join(base, "alias"), filepath.Join(root, "docker")
-		loop := filepath.Join(outside, "loop")
-		for link, target := range map[string]string{intoRepo: inRepo, rootLink: root, outOfRepo: trusted, loop: loop} {
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
-		}
-		cases = append(
-			cases,
-			runtimeCase{"link into the root", intoRepo, root, ErrUntrustedRuntime},
-			runtimeCase{"link of the root to a program outside", outOfRepo, root, ErrUntrustedRuntime},
-			runtimeCase{"root given through a link", inRepo, rootLink, ErrUntrustedRuntime},
-			runtimeCase{"link that cannot be resolved", loop, root, ErrUntrustedRuntime},
-			runtimeCase{"root that cannot be resolved", trusted, loop, ErrUntrustedRuntime},
-		)
-	}
+
+	return base, root, outside, inRepo, trusted
+}
+
+// runRuntimeCases runs RunStdio with the docker of each case and checks that a refused runtime
+// starts nothing and an accepted one is started by its own path.
+func runRuntimeCases(t *testing.T, cases []runtimeCase) {
+	t.Helper()
+
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

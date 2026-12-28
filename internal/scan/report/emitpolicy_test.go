@@ -301,13 +301,7 @@ func TestEmitPolicyTarget(t *testing.T) {
 		{"empty unit root", report.EmitTarget{Path: filepath.Join(sibling, "h.yaml"), UnitRoots: []string{""}}, false},
 		{"directory missing", report.EmitTarget{Path: filepath.Join(base, "gone", "i.yaml"), UnitRoots: []string{unit}}, false},
 	}
-	if runtime.GOOS != "windows" { // creating a symbolic link needs a privilege there
-		link := filepath.Join(base, "link")
-		if err := os.Symlink(filepath.Join(unit, "sub"), link); err != nil {
-			t.Fatal(err)
-		}
-		rows = append(rows, row{"link into the unit", report.EmitTarget{Path: filepath.Join(link, "j.yaml"), UnitRoots: []string{unit}}, false})
-	}
+	// A path through a link into the unit: TestWriteEmitPolicyThroughLink (Unix only).
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			err := report.WriteEmitPolicy(context.Background(), c.target, in)
@@ -649,6 +643,78 @@ func TestScriptPublishTooling(t *testing.T) {
 	}
 	if string(b) != want {
 		t.Errorf("got %s\nwant %s", b, want)
+	}
+}
+
+// toolingOf returns the "<program> <sub-command>" of the records of one script.
+func toolingOf(script string) []string {
+	out := []string{}
+	for _, p := range report.ScriptPublishTooling(emitUnit, "scripts/x.sh", []byte(script)) {
+		out = append(out, strings.TrimSpace(p.Program+" "+p.Subcommand))
+	}
+	return out
+}
+
+// TestScriptPublishToolingMultiLine: a command that spans lines is read as one command, and
+// the text of a here-document or a quoted string is data unless a shell reads it. The same
+// holds, statement by statement, in a script that does not parse as a whole or is over the
+// limits of pkg/classify.
+func TestScriptPublishToolingMultiLine(t *testing.T) {
+	const body = "kind: List\nitems: []\n"
+	cases := map[string]struct {
+		script string
+		want   []string
+	}{
+		"continuation":              {"terraform \\\n  apply \\\n  -auto-approve\n", []string{"terraform apply"}},
+		"continuation, CRLF":        {"terraform \\\r\n  apply\r\necho done\r\n", []string{"terraform apply"}},
+		"comment ends in backslash": {"# note \\\nnpm publish\n", []string{"npm publish"}},
+		"list over lines":           {"make build &&\n  npm publish\n", []string{"npm publish"}},
+		"here-document header":      {"kubectl apply -f - <<EOF\n" + body + "EOF\n", []string{"kubectl apply"}},
+		"tab here-document":         {"kubectl apply -f - <<-EOF\n\tkind: List\n\tEOF\n", []string{"kubectl apply"}},
+		"here-document is data":     {"cat <<EOF\nterraform apply\nEOF\n", []string{}},
+		"here-document for a shell": {"bash <<'EOF'\nterraform apply\nEOF\n", []string{"terraform apply"}},
+		"quoted text is data":       {"echo 'usage:\nnpm publish\n'\n", []string{}},
+		"function body":             {"deploy() {\n  npm \\\n    publish\n}\ndeploy\n", []string{"npm publish"}},
+		"substitution":              {"url=$(\n  gh release \\\n  create v1\n)\n", []string{"gh release create"}},
+		"case arm":                  {"case $1 in\nprod)\n  terraform \\\n    apply ;;\nesac\n", []string{"terraform apply"}},
+	}
+	// Every wrapper but the first keeps the script from being classified as a whole.
+	wrappers := map[string]func(string) string{
+		"whole":        func(s string) string { return s },
+		"syntax error": func(s string) string { return "fi\n" + s + "done\n" },
+		"many segments": func(s string) string {
+			return strings.Repeat("echo step\n", 200) + s + strings.Repeat("echo step\n", 200)
+		},
+		"large": func(s string) string { return strings.Repeat("# filler line\n", 6000) + s },
+	}
+	for name, c := range cases {
+		for how, wrap := range wrappers {
+			if got := toolingOf(wrap(c.script)); !slices.Equal(got, c.want) {
+				t.Errorf("%s, %s: got %q, want %q", name, how, got, c.want)
+			}
+		}
+	}
+}
+
+// TestScriptPublishToolingLimits: a construct that never closes or is longer than the
+// statement limit does not hide the commands after it, constructs that use up the budget do
+// not hide a command on one line, and a script over the size limit gives nothing.
+func TestScriptPublishToolingLimits(t *testing.T) {
+	npm := []string{"npm publish"}
+	for name, c := range map[string]struct {
+		script string
+		want   []string
+	}{
+		"quote never closes":        {"echo 'open\nnpm publish\n", npm},
+		"block over the line limit": {"fi\nif x; then\n" + strings.Repeat("echo a\n", 300) + "npm \\\n publish\nfi\n", npm},
+		"budget":                    {strings.Repeat("if x; then\n", 60000) + "npm publish\n", npm},
+		"over 1 MiB":                {strings.Repeat("npm publish\n", 90000), []string{}},
+		"empty":                     {"", []string{}},
+		"not a script":              {"\x00\xff\xfe(((((", []string{}},
+	} {
+		if got := toolingOf(c.script); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
 	}
 }
 
