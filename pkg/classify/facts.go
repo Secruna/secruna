@@ -30,9 +30,9 @@ const (
 	// unless an inner pipeline feeds it.
 	FactDownloadIntoInterpreter Fact = "download_into_interpreter"
 	// FactDecodeExec: a decoder (base64 or base32 -d, uudecode, xxd -r,
-	// openssl enc -d) in an earlier stage or a script process substitution
-	// feeds this shell or interpreter, or the segment is PowerShell
-	// -EncodedCommand (decode_exec).
+	// openssl enc -d or a cipher command with -d) in an earlier stage or a
+	// script process substitution feeds this shell or interpreter, or the
+	// segment is PowerShell -EncodedCommand (decode_exec).
 	FactDecodeExec Fact = "decode_and_execute"
 	// FactInlineInterpreter: the segment runs inline code: sh -c, eval, or an
 	// interpreter with inline code such as python -c (inline_interpreter).
@@ -53,9 +53,11 @@ type SegmentFacts struct {
 	Args     []string // words after the effective program; nil when none
 	Wrappers []string // removed wrappers, outermost first
 	// Flags are the words of Args that start with '-', up to "--", with the
-	// value of --name=value removed; sorted and unique. For nc/ncat, known
-	// short option clusters also expose their individual flags; option values
-	// are not split. Other programs retain their option words.
+	// value of --name=value removed; sorted and unique. For netcat (nc, ncat
+	// and netcat, also as .exe), known short option clusters also expose their
+	// individual flags; option values are not split. Other programs retain
+	// their option words: a consumer that looks for a short flag must also
+	// look inside clusters.
 	Flags  []string
 	Redirs []Redir
 	Depth  int
@@ -167,7 +169,7 @@ func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdi
 		if isInline(e) {
 			facts = append(facts, FactInlineInterpreter)
 		}
-		if e.Form == FormInline && slices.Contains([]string{"-EncodedCommand", "-enc", "-e"}, e.Inline.Option) && isPowerShell(e.Program) {
+		if e.Form == FormInline && e.Inline.Option == "-EncodedCommand" && isPowerShell(e.Program) {
 			facts = append(facts, FactDecodeExec)
 		}
 		facts = append(facts, substitutionFacts(e, effs)...)
@@ -207,6 +209,9 @@ func readsCodeFromStdin(e Effective) bool {
 	if isLocalPath(e.Word) {
 		return false
 	}
+	if e.Form == FormSource { // . /dev/stdin runs the input in the current shell
+		return len(e.Args) > 0 && isStdinPath(e.Args[0])
+	}
 	if isShell(e.Program) && e.Form == FormShellFile {
 		form, _ := shellForm(e.Args)
 		return form == FormShellStdin
@@ -223,49 +228,105 @@ func isPowerShell(p string) bool {
 	return p == "pwsh" || p == "powershell"
 }
 
+// What a PowerShell option does with the word after it.
+const (
+	psNone    = iota // not a known option
+	psFlag           // takes no value
+	psValue          // the next word is its value
+	psCommand        // the next word is code
+	psEncoded        // the next word is encoded code
+	psFile           // the next word is a script
+)
+
+// powerShellOption returns what the option w does. PowerShell accepts every
+// prefix of an option name from a shortest one on (-exec, -NoP), after -, --
+// or /, in any case.
+func powerShellOption(w string) int {
+	name, ok := strings.CutPrefix(w, "--")
+	if !ok && w != "" && (w[0] == '-' || w[0] == '/') {
+		name, ok = w[1:], true
+	}
+	if !ok || name == "" {
+		return psNone
+	}
+	name = strings.ToLower(name)
+	for _, o := range []struct {
+		shortest, name string
+		kind           int
+	}{
+		{"e", "encodedcommand", psEncoded},
+		{"ec", "ec", psEncoded},
+		{"c", "command", psCommand},
+		{"commandw", "commandwithargs", psCommand},
+		{"cwa", "cwa", psCommand},
+		{"f", "file", psFile},
+		{"ex", "executionpolicy", psValue},
+		{"ep", "ep", psValue},
+		{"encodeda", "encodedarguments", psValue},
+		{"ea", "ea", psValue},
+		{"inp", "inputformat", psValue},
+		{"if", "if", psValue},
+		{"o", "outputformat", psValue},
+		{"of", "of", psValue},
+		{"w", "windowstyle", psValue},
+		{"wo", "workingdirectory", psValue},
+		{"wd", "wd", psValue},
+		{"config", "configurationname", psValue},
+		{"configurationf", "configurationfile", psValue},
+		{"cus", "custompipename", psValue},
+		{"settings", "settingsfile", psValue},
+		{"psc", "psconsolefile", psValue},
+		{"v", "version", psValue},
+		{"nop", "noprofile", psFlag},
+		{"nol", "nologo", psFlag},
+		{"noe", "noexit", psFlag},
+		{"noni", "noninteractive", psFlag},
+		{"i", "interactive", psFlag},
+		{"l", "login", psFlag},
+		{"sta", "sta", psFlag},
+		{"mta", "mta", psFlag},
+	} {
+		if strings.HasPrefix(name, o.shortest) && strings.HasPrefix(o.name, name) {
+			return o.kind
+		}
+	}
+	return psNone
+}
+
 // powerShellFacts reads CLI options without the POSIX attached-short-option
 // rule (which would read -ExecutionPolicy as -e plus code). Keep the original
 // program and arguments for callers; this only adjusts the Scan facts.
 func powerShellFacts(e Effective) Effective {
 	e.Form, e.Inline = FormPlain, nil
 	for i := 0; i < len(e.Args); i++ {
-		opt := strings.ToLower(e.Args[i])
-		encoded := opt == "-ec" || (len(opt) >= 2 && strings.HasPrefix("-encodedcommand", opt))
-		command := len(opt) >= 2 && strings.HasPrefix("-command", opt)
+		next := ""
+		if i+1 < len(e.Args) {
+			next = e.Args[i+1]
+		}
+		kind := powerShellOption(e.Args[i])
 		switch {
-		case encoded || command:
-			if i+1 == len(e.Args) || e.Args[i+1] == "" {
-				return e
-			}
-			if command && e.Args[i+1] == "-" {
-				e.Form = FormStdin
+		case e.Args[i] == "-" || (next == "-" && (kind == psCommand || kind == psFile)):
+			e.Form = FormStdin // - reads the script from standard input
+			return e
+		case kind == psCommand || kind == psEncoded:
+			if next == "" {
 				return e
 			}
 			option := "-Command"
-			if encoded {
+			if kind == psEncoded {
 				option = "-EncodedCommand"
 			}
-			e.Form, e.Inline = FormInline, &Inline{Option: option, Code: e.Args[i+1]}
+			e.Form, e.Inline = FormInline, &Inline{Option: option, Code: next}
 			return e
-		case opt == "-" || ((opt == "-file" || opt == "-f") && i+1 < len(e.Args) && e.Args[i+1] == "-"):
-			e.Form = FormStdin // - reads the script from standard input
-			return e
-		case opt == "-file" || opt == "-f" || !strings.HasPrefix(opt, "-"):
+		case kind == psFile || (kind == psNone && !strings.HasPrefix(e.Args[i], "-")):
 			e.Form = FormFile
 			return e
-		case slices.Contains([]string{
-			"-executionpolicy", "-ep", "-ex", "-inputformat", "-inp", "-outputformat", "-o", "-of",
-			"-windowstyle", "-w", "-workingdirectory", "-wd", "-configurationname", "-encodedarguments", "-ea",
-		}, opt):
+		case kind == psValue:
 			i++ // option value, never inline code or another option
 			if i == len(e.Args) {
 				return e
 			}
-		case slices.Contains([]string{
-			"-noprofile", "-nop", "-nologo", "-nol", "-noexit", "-noe",
-			"-noninteractive", "-noni", "-sta", "-mta",
-		}, opt):
-		default:
+		case kind == psNone:
 			return e // unrecognised syntax is not a known execution shape
 		}
 	}
@@ -330,7 +391,7 @@ options:
 			break options
 		case shell && slices.Contains([]string{"--rcfile", "--init-file", "--emulate"}, a):
 			i++
-		case !shell && slices.Contains(spec.values, a):
+		case !shell && spec.takesNext(a):
 			i++
 		case shell && len(a) > 1 && (a[0] == '-' || a[0] == '+') && a[1] != '-':
 			i += strings.Count(a[1:], "o") + strings.Count(a[1:], "O")
@@ -373,20 +434,45 @@ func isDecoder(e Effective) bool {
 	return false
 }
 
+// cipherAlias reports a cipher command of openssl: a cipher family followed
+// by key sizes, variants and modes only (aes-256-cbc, des-ede3-cbc, rc4).
 func cipherAlias(cmd string) bool {
-	parts := strings.Split(cmd, "-")
-	if len(parts) == 3 && (parts[0] == "aes" || parts[0] == "camellia") &&
-		slices.Contains([]string{"128", "192", "256"}, parts[1]) {
-		return slices.Contains([]string{"cbc", "cfb", "cfb1", "cfb8", "ctr", "ecb", "ofb"}, parts[2])
+	family, rest, more := strings.Cut(cmd, "-")
+	switch family {
+	case "aes", "aria", "camellia":
+		if !more { // the family alone is no command
+			return false
+		}
+	case "aes128", "aes192", "aes256", "aria128", "aria192", "aria256", "camellia128", "camellia192", "camellia256",
+		"bf", "blowfish", "cast", "cast5", "chacha20", "des", "des3", "desx", "idea", "rc2", "rc4", "rc5", "seed", "sm4":
+	default:
+		return false
 	}
-	return slices.Contains([]string{"aes128", "aes192", "aes256", "des", "des3", "chacha20"}, cmd)
+	for more {
+		var part string
+		part, rest, more = strings.Cut(rest, "-")
+		if !slices.Contains([]string{
+			"40", "64", "128", "192", "256", "ede", "ede3", "cbc", "cfb", "cfb1", "cfb8", "ctr", "ecb", "ofb",
+		}, part) {
+			return false
+		}
+	}
+	return true
 }
 
-// commandFlags expands the nc/ncat clusters needed by reverse_shell. Stop at
+func isNetcat(p string) bool {
+	switch strings.TrimSuffix(strings.ToLower(p), ".exe") {
+	case "nc", "ncat", "netcat", "nc.traditional", "nc.openbsd":
+		return true
+	}
+	return false
+}
+
+// commandFlags expands the netcat clusters needed by reverse_shell. Stop at
 // a value-taking option: -e/bin/sh contains one option, not flags from the path.
 func commandFlags(e Effective) []string {
 	out := flagsOf(e.Args)
-	if e.Program != "nc" && e.Program != "ncat" {
+	if !isNetcat(e.Program) {
 		return out
 	}
 	for i := 0; i < len(e.Args); i++ {
@@ -406,7 +492,7 @@ func commandFlags(e Effective) []string {
 				}
 				break
 			}
-			if !strings.ContainsRune("46DdhklnrtUuvz", rune(c)) {
+			if !strings.ContainsRune("46bCDdhklNnrtUuvz", rune(c)) {
 				break
 			}
 			out = append(out, "-"+string(c))

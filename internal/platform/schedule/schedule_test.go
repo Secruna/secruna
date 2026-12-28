@@ -9,16 +9,63 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
 
+// hostPath makes a slash-rooted path absolute on this host: Windows needs a drive letter.
+func hostPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return "C:" + path
+	}
+	return path
+}
+
+// Drive paths are recognised on every host, and each spelling of a path gives the same task.
+func TestWindowsDrivePaths(t *testing.T) {
+	const wantCommand, wantHome = `<Command>C:\Program Files\Secruna\secruna.exe</Command>`, `--home &quot;C:\Users\alice\.secruna&quot;<`
+	for _, tc := range []struct{ name, binary, home, userHome string }{
+		{"backslashes", `C:\Program Files\Secruna\secruna.exe`, `C:\Users\alice\.secruna`, `C:\Users\alice`},
+		{"slashes and a lower-case drive", `c:/Program Files/Secruna/secruna.exe`, `c:/Users/alice/.secruna`, `c:/Users/alice`},
+		{"mixed separators", `C:/Program Files\Secruna/secruna.exe`, `c:\Users/alice\.secruna`, `C:\Users/alice`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := Files(Config{OS: "windows", Binary: tc.binary, Home: tc.home, UserHome: tc.userHome})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 1 || !strings.Contains(files[0].Content, wantCommand) || !strings.Contains(files[0].Content, wantHome) {
+				t.Fatalf("task definition: %+v", files)
+			}
+		})
+	}
+	valid := Config{OS: "windows", Binary: `C:\acme\secruna.exe`, Home: `C:\acme`, UserHome: `C:\acme`}
+	for _, path := range []string{"", `acme\secruna.exe`, "C:", `C:secruna.exe`, `1:\secruna.exe`, `CC:\secruna.exe`, `C:\acme\%TEMP%\secruna.exe`, "C:\\acme\"", "c:/acme\r\n"} {
+		for name, set := range map[string]func(*Config){
+			"binary": func(c *Config) { c.Binary = path }, "home": func(c *Config) { c.Home = path }, "user home": func(c *Config) { c.UserHome = path },
+		} {
+			cfg := valid
+			set(&cfg)
+			if _, err := Files(cfg); err == nil {
+				t.Errorf("%s %q accepted", name, path)
+			}
+		}
+	}
+	if runtime.GOOS != "windows" {
+		valid.OS = "linux"
+		if _, err := Files(valid); err == nil {
+			t.Error("drive path accepted for a Linux job")
+		}
+	}
+}
+
 func TestTimerLifecycle(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		t.Run(platform, func(t *testing.T) {
 			var commands []string
-			cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(_ context.Context, name string, args ...string) error {
+			cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(_ context.Context, name string, args ...string) error {
 				commands = append(commands, name+" "+strings.Join(args, " "))
 				return nil
 			}}
@@ -66,7 +113,7 @@ func TestStatusUsesScheduler(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		for _, variation := range []string{"other executable", "reformatted definition", "removed definition"} {
 			t.Run(platform+"/"+variation, func(t *testing.T) {
-				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
 				if err := Install(t.Context(), cfg); err != nil {
 					t.Fatal(err)
 				}
@@ -76,7 +123,7 @@ func TestStatusUsesScheduler(t *testing.T) {
 				}
 				switch variation {
 				case "other executable":
-					cfg.Binary = "/opt/acme/new-version/secruna"
+					cfg.Binary = hostPath("/opt/acme/new-version/secruna")
 				case "reformatted definition":
 					for _, file := range files {
 						content := strings.ReplaceAll(file.Content, "><", ">\n<") + "\n"
@@ -163,7 +210,7 @@ func TestStatusPreservesChoicesAndFailsClosed(t *testing.T) {
 
 func TestTimerCommandAndRefusal(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
-		cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return errors.New("unavailable") }}
+		cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(context.Context, string, ...string) error { return errors.New("unavailable") }}
 		files, err := Files(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -184,7 +231,7 @@ func TestTimerCommandAndRefusal(t *testing.T) {
 		if Status(t.Context(), cfg, "installed") != "missing" {
 			t.Fatal("disabled job hidden")
 		}
-		cfg.Binary = "/opt/acme/$(unsafe)"
+		cfg.Binary = hostPath("/opt/acme/$(unsafe)")
 		if _, err = Files(cfg); err == nil {
 			t.Fatal("unsafe executable accepted")
 		}
@@ -198,7 +245,7 @@ func TestRemoveAlreadyUnregistered(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		for _, stillRegistered := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/registered=%t", platform, stillRegistered), func(t *testing.T) {
-				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+				cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
 				if err := Install(t.Context(), cfg); err != nil {
 					t.Fatal(err)
 				}
@@ -233,7 +280,7 @@ func TestInstallRecoversFromPartialInstall(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		t.Run(platform, func(t *testing.T) {
 			fail := true
-			cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error {
+			cfg := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(context.Context, string, ...string) error {
 				if fail {
 					return errors.New("job operation failed")
 				}
@@ -288,7 +335,7 @@ func TestTimerScheduleContract(t *testing.T) {
 		{"windows", "<Arguments>sync --background --reason timer --home &quot;", "<Interval>PT5M</Interval>"},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
-			cfg := Config{OS: tc.platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501"}
+			cfg := Config{OS: tc.platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501"}
 			files, err := Files(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -310,7 +357,7 @@ func TestReinstallReplacesJobForMovedBinary(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		t.Run(platform, func(t *testing.T) {
 			var commands []string
-			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(_ context.Context, name string, args ...string) error {
+			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(_ context.Context, name string, args ...string) error {
 				commands = append(commands, name+" "+strings.Join(args, " "))
 				return nil
 			}}
@@ -318,7 +365,7 @@ func TestReinstallReplacesJobForMovedBinary(t *testing.T) {
 				t.Fatal(err)
 			}
 			moved := old
-			moved.Binary = "/usr/local/bin/secruna"
+			moved.Binary = hostPath("/usr/local/bin/secruna")
 			if err := Install(t.Context(), moved); err == nil {
 				t.Fatal("install replaced a definition for another binary")
 			}
@@ -347,12 +394,12 @@ func TestReinstallReplacesJobForMovedBinary(t *testing.T) {
 func TestReinstallRefusesWhileOldJobStaysRegistered(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		t.Run(platform, func(t *testing.T) {
-			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: "/opt/acme/secruna", UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
+			old := Config{OS: platform, UserHome: t.TempDir(), Home: t.TempDir(), Binary: hostPath("/opt/acme/secruna"), UID: "501", Run: func(context.Context, string, ...string) error { return nil }}
 			if err := Install(t.Context(), old); err != nil {
 				t.Fatal(err)
 			}
 			moved := old
-			moved.Binary = "/usr/local/bin/secruna"
+			moved.Binary = hostPath("/usr/local/bin/secruna")
 			// Unloading fails while every query still finds the job.
 			moved.Run = func(_ context.Context, _ string, args ...string) error {
 				if slices.ContainsFunc(args, func(a string) bool { return a == "bootout" || a == "disable" || a == "/delete" }) {

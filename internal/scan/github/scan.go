@@ -460,16 +460,27 @@ func unseenPatterns() []string {
 
 // scanTree selects the candidates of a tree, fetches them into memory, runs
 // the pipeline and adds the records of organisation mode. A file whose name
-// the in-memory tree cannot hold is left out and counted in a record.
+// the in-memory tree cannot hold is left out and counted in a record; a
+// symbolic link or a submodule where a scan looks for configuration has a
+// record of its own, because its content is unknown and not absent.
 func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree Tree, unit string, o Options) (RepoResult, error) {
 	files, unusable := make([]discover.MemFile, 0, len(tree.Entries)), 0
+	var unread []schema.NotAssessed
 	for _, e := range tree.Entries {
-		// A symbolic link (mode 120000) and a submodule are no regular files.
-		if e.Type != "blob" || e.Mode == "120000" {
+		if e.Type == "tree" {
 			continue
 		}
 		if !usable(e.Path) {
 			unusable++
+			continue
+		}
+		// A symbolic link (mode 120000) and a submodule are no regular files.
+		if e.Type != "blob" || e.Mode == "120000" {
+			detail := "a submodule; organisation mode does not read its files"
+			if e.Type == "blob" {
+				detail = "a symbolic link; organisation mode does not read its target"
+			}
+			unread = append(unread, schema.NotAssessed{Unit: unit, Path: e.Path, Reason: reasonUnparsed, Detail: detail})
 			continue
 		}
 		f := discover.MemFile{Path: e.Path, Size: e.Size}
@@ -482,6 +493,8 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 	if err != nil {
 		return RepoResult{}, fmt.Errorf("github: tree of the repository: %w", err)
 	}
+
+	unread = slices.DeleteFunc(unread, func(n schema.NotAssessed) bool { return !w.Looks(listed, n.Path) })
 
 	// The walk names what it would read: no blob over MaxBlob, its size limit.
 	wanted, err := w.Wanted(ctx, listed)
@@ -547,6 +560,7 @@ func (c *Client) scanTree(ctx context.Context, w *discover.Walker, r Repo, tree 
 		schema.NotAssessed{RuleID: "SCN-702", Unit: unit, Reason: reasonUnsupported, Detail: "user-scope part"},
 		schema.NotAssessed{RuleID: "SCN-707", Unit: unit, Reason: reasonUnsupported},
 	)
+	res.NotAssessed = append(res.NotAssessed, unread...)
 	if unusable > 0 {
 		res.NotAssessed = append(res.NotAssessed, schema.NotAssessed{
 			Unit: unit, Reason: reasonUnparsed, Detail: fmt.Sprintf("files with a name that cannot be used: %d", unusable),

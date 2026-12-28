@@ -1104,6 +1104,73 @@ func TestScanLeavesOutUnusablePaths(t *testing.T) {
 	}
 }
 
+// TestScanRecordsLinksAndSubmodules: a symbolic link or a submodule at a
+// place where a scan looks for configuration has no content in the tree. It
+// is listed as not assessed by its path, never left out as absent. One at
+// another place, or below a directory that the walk skips, has no record.
+func TestScanRecordsLinksAndSubmodules(t *testing.T) {
+	t.Parallel()
+
+	const (
+		link      = "a symbolic link; organisation mode does not read its target"
+		submodule = "a submodule; organisation mode does not read its files"
+	)
+
+	var target string
+
+	e := setup(t, eightRepos, func(next http.Handler) http.Handler {
+		return rewriting(next, func(r *http.Request, body []byte) []byte {
+			if target == "" || !treeOf(r, target) {
+				return body
+			}
+
+			added := `"tree":[`
+
+			for _, en := range []github.Entry{
+				{Path: ".codex", Mode: "120000", Type: "blob"},
+				{Path: ".vscode", Mode: "160000", Type: "commit"},
+				{Path: "CLAUDE.md", Mode: "120000", Type: "blob"},
+				{Path: "docs/logo.png", Mode: "120000", Type: "blob"},
+				{Path: "libs/dependency", Mode: "160000", Type: "commit"},
+				{Path: "node_modules/dep/AGENTS.md", Mode: "120000", Type: "blob"},
+				{Path: "services/api/AGENTS.md", Mode: "120000", Type: "blob"},
+			} {
+				added += `{"path":"` + en.Path + `","mode":"` + en.Mode + `","type":"` + en.Type + `","sha":"0123456789012345678901234567890123456789"},`
+			}
+
+			return bytes.Replace(body, []byte(`"tree":[`), []byte(added), 1)
+		})
+	})
+	target = e.sim.Repos()[3].Name
+
+	res, err := e.client(t, nil).Scan(t.Context(), github.Options{Org: "acme", Pipeline: newPipe(t).run})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	o := outcomeOf(t, res, target)
+	if o.Status != github.StatusDone {
+		t.Fatalf("status %q, diagnostics %+v; want done", o.Status, o.Result.Diagnostics)
+	}
+
+	for _, r := range res.Repos {
+		var want []schema.NotAssessed
+		if r.Unit == o.Unit {
+			want = []schema.NotAssessed{
+				{Unit: r.Unit, Path: ".codex", Reason: "input_unparsed", Detail: link},
+				{Unit: r.Unit, Path: ".vscode", Reason: "input_unparsed", Detail: submodule},
+				{Unit: r.Unit, Path: "CLAUDE.md", Reason: "input_unparsed", Detail: link},
+				{Unit: r.Unit, Path: "services/api/AGENTS.md", Reason: "input_unparsed", Detail: link},
+			}
+		}
+
+		got := slices.DeleteFunc(slices.Clone(r.Result.NotAssessed), func(n schema.NotAssessed) bool { return n.Reason != "input_unparsed" })
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s: records of links and submodules (-want +got):\n%s", r.Unit, diff)
+		}
+	}
+}
+
 // TestScanKeepsPartialFindings: when the pipeline stops at a limit, the
 // repository is incomplete with the findings made before it, and so is the
 // run. The state file keeps no result for it: the next run scans it again.

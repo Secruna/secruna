@@ -755,6 +755,46 @@ func TestGitHubPipelineAppliesTheScanConfiguration(t *testing.T) {
 	}
 }
 
+// TestGitHubInventoryIsStable: the inventory of a repository names each
+// configuration file in walk order with its clients. A file that no other
+// client reads has an empty also_read_by list, not null, and a repository
+// without configuration an empty list of files.
+func TestGitHubInventoryIsStable(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		files []discover.MemFile
+		want  string
+	}{
+		{"no configuration", nil, `{"config_files":[]}`},
+		{
+			"two files",
+			[]discover.MemFile{
+				{Path: ".cursor/mcp.json", Content: []byte("{}\n")},
+				{Path: ".claude/settings.json", Content: []byte("{}\n")},
+			},
+			`{"config_files":[` +
+				`{"client":"claude-code","scope":"project","path":".claude/settings.json","also_read_by":["cursor"]},` +
+				`{"client":"cursor","scope":"project","path":".cursor/mcp.json","also_read_by":[]}]}`,
+		},
+	} {
+		src, err := discover.NewMemSource(tc.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := GitHubPipeline(Options{})(t.Context(), github.Unit{ID: "github.com/acme/app", Source: src})
+		if err != nil {
+			t.Fatalf("%s: pipeline: %v", tc.name, err)
+		}
+
+		if diff := cmp.Diff(tc.want, string(got.Inventory)); diff != "" {
+			t.Errorf("%s: inventory (-want +got):\n%s", tc.name, diff)
+		}
+	}
+}
+
 // TestCompileRuleOncePerBuiltinRule: a built-in rule is compiled once and
 // every unit uses that plan, from several goroutines too. A rule that has the
 // id of a built-in one and differs from it gets a plan of its own.

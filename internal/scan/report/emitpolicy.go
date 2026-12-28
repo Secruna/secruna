@@ -481,8 +481,9 @@ func testsText(servers []starterServer, rules []publishRule) string {
 
 	for _, s := range servers {
 		if strings.Contains(s.name, ".") {
-			// A test names the call server.tool, which cannot hold a server name with a dot:
-			// the output says so instead of leaving the default untested in silence.
+			// A test names the call server.tool and is cut at the first dot, so a test of this
+			// server would call another one: the output says so instead of leaving the default
+			// untested in silence.
 			fmt.Fprintf(&notes, "# No embedded test for the default of %s: a test action names the call"+
 				" server.tool, which cannot hold a server name with a dot.\n", strconv.Quote(s.name))
 
@@ -510,9 +511,10 @@ func testsText(servers []starterServer, rules []publishRule) string {
 	return notes.String() + "tests:\n" + t.String()
 }
 
-// EmitTarget is where WriteEmitPolicy writes: Path, the roots of the scanned units, and
-// whether the user named Path as a path inside a scanned unit (scan-engine §9: never into
-// a scanned unit unless the user names such a path).
+// EmitTarget is where WriteEmitPolicy writes: Path, the root directories of the scanned
+// units, and whether the user named Path as a path that may lie inside a scanned unit
+// (scan-engine §9: never into a scanned unit unless the user names such a path). UnitRoots
+// is required unless NamedInUnit is set.
 type EmitTarget struct {
 	Path        string
 	UnitRoots   []string
@@ -522,9 +524,10 @@ type EmitTarget struct {
 // WriteEmitPolicy writes the starter policy of EmitPolicy to the target atomically through
 // the SafeWriter in strict mode: an output that looks like it holds a secret is not
 // written. A path inside a unit root (after symbolic links) is refused unless NamedInUnit
-// is set; a directory or root that cannot be resolved is refused. The cleaned path is
-// checked and written, so a ".." after a symbolic link cannot lead elsewhere than the
-// check. Nothing is written on error.
+// is set, and so is a path without unit roots to check it against or with a directory or
+// root that cannot be resolved. The cleaned path is checked, and the file is written to the
+// resolved directory that was checked, so neither a ".." after a symbolic link nor a link
+// that is changed after the check leads elsewhere. Nothing is written on error.
 func WriteEmitPolicy(ctx context.Context, to EmitTarget, in EmitPolicyInput) error {
 	if to.Path == "" {
 		return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
@@ -533,9 +536,12 @@ func WriteEmitPolicy(ctx context.Context, to EmitTarget, in EmitPolicyInput) err
 	path := filepath.Clean(to.Path)
 
 	if !to.NamedInUnit {
-		if inside, err := insideUnit(path, to.UnitRoots); err != nil || inside {
+		dir, inside, err := insideUnit(path, to.UnitRoots)
+		if err != nil || inside || len(to.UnitRoots) == 0 {
 			return fmt.Errorf("%w: %w", ErrEmitPolicy, ErrEmitInUnit)
 		}
+
+		path = filepath.Join(dir, filepath.Base(path))
 	}
 
 	data, err := EmitPolicy(in)
@@ -557,15 +563,16 @@ func writeStarter(ctx context.Context, path string, data []byte) error {
 
 // insideUnit reports whether the directory of path, with its symbolic links resolved, is a
 // unit root or below one, or path is a unit root itself. Directories are compared as files,
-// not by name, so a file system that ignores case gives no way around the check.
-func insideUnit(path string, roots []string) (bool, error) {
-	dir, err := filepath.Abs(filepath.Dir(path))
+// not by name, so a file system that ignores case gives no way around the check. It also
+// returns the resolved directory.
+func insideUnit(path string, roots []string) (dir string, inside bool, err error) {
+	dir, err = filepath.Abs(filepath.Dir(path))
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		return false, err
+		return "", false, err
 	}
 
 	var above []os.FileInfo
@@ -578,7 +585,7 @@ func insideUnit(path string, roots []string) (bool, error) {
 	for d := dir; ; d = filepath.Dir(d) {
 		info, err := os.Stat(d)
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
 
 		above = append(above, info)
@@ -591,15 +598,15 @@ func insideUnit(path string, roots []string) (bool, error) {
 	for _, root := range roots {
 		r, err := os.Stat(root)
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
 
 		if slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, r) }) {
-			return true, nil
+			return dir, true, nil
 		}
 	}
 
-	return false, nil
+	return dir, false, nil
 }
 
 // scriptStatements returns the segments of the statements of a script that cannot be

@@ -19,6 +19,20 @@ import (
 	"github.com/secruna/secruna/pkg/mcpid"
 )
 
+// githubInventory is the inventory of a repository result. Its lists are
+// empty, never null.
+type githubInventory struct {
+	ConfigFiles []githubConfigFile `json:"config_files"`
+}
+
+// githubConfigFile is one configuration file of the inventory.
+type githubConfigFile struct {
+	Client     string   `json:"client"`
+	Scope      string   `json:"scope"`
+	Path       string   `json:"path"`
+	AlsoReadBy []string `json:"also_read_by"`
+}
+
 // GitHubPipeline returns the scan stages after discovery for one repository
 // of organisation mode (scan-engine §2.10 step 6): the in-memory tree is
 // walked with the repository rows of the discovery table, modelled and
@@ -110,11 +124,13 @@ func GitHubPipeline(opts Options) github.Pipeline {
 		sortResult(&res)
 
 		// The inventory names each configuration file and its client, never content.
-		inv := make([]map[string]any, 0, len(res.ConfigFiles))
+		inv := githubInventory{ConfigFiles: make([]githubConfigFile, 0, len(res.ConfigFiles))}
 		for _, f := range res.ConfigFiles {
-			inv = append(inv, map[string]any{"client": f.Client, "scope": f.Scope, "path": f.Path, "also_read_by": f.AlsoReadBy})
+			inv.ConfigFiles = append(inv.ConfigFiles, githubConfigFile{
+				Client: f.Client, Scope: f.Scope, Path: f.Path, AlsoReadBy: append([]string{}, f.AlsoReadBy...),
+			})
 		}
-		inventory, err := json.Marshal(map[string]any{"config_files": inv})
+		inventory, err := json.Marshal(inv)
 		if err != nil {
 			return github.RepoResult{}, fmt.Errorf("engine: encode the inventory: %w", err)
 		}

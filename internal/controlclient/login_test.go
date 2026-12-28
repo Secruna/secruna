@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,7 +207,8 @@ func TestLoginPollingPinningAndRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(cfg.Home, "control/device.json"))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	// Windows has no permission bits; the access list is checked in device_windows_test.go.
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatal("mode", err)
 	}
 	before, err := os.ReadFile(filepath.Join(cfg.Home, "control/device.json"))

@@ -32,6 +32,29 @@ func TestDenoEvalTableEntry(t *testing.T) {
 	}
 }
 
+// TestInterpreterFileBeforeTableEntry: bun has table entries as a package
+// manager, but bun on a file or a URL is an interpreter on a file (§6.4), and
+// so is a package script, whose entry cannot lower the class. The package
+// commands keep their entry.
+func TestInterpreterFileBeforeTableEntry(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`bun x.ts`, ClassUnknown, a("indirection")},
+		{`bun ./x`, ClassUnknown, a("indirection")},
+		{`bun run x.ts`, ClassUnknown, a("indirection")},
+		{`bun run ./scripts/x`, ClassUnknown, a("indirection")},
+		{`bun run https://example.com/x.ts`, ClassUnknown, a("indirection")},
+		{`bun --watch run x.mjs --port 1`, ClassUnknown, a("indirection")},
+		{`bun run --cwd app x.tsx`, ClassUnknown, a("indirection")},
+		{`base64 -d p | bun run -`, ClassUnknown, a("indirection", "install")},
+		{`bun run build`, ClassUnknown, a("indirection")},
+		{`bun run build ./src/x.ts`, ClassUnknown, a("indirection")},
+		{`bun test ./x.test.ts`, ClassUnknown, a("indirection")},
+		{`bun install`, ClassLocal, a("install", "network")},
+		{`bun --version`, ClassRead, nil},
+	})
+}
+
 // TestDetectorExpressions: every expression of guard-classification §6.5
 // hits its text and misses a near text. The rows are in the order of §6.5;
 // a detector with more or fewer expressions than rows fails.

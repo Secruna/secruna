@@ -73,6 +73,11 @@ type Effective struct {
 	// Inner are the unwrapped segments of a shell body, of eval words or of
 	// the commands that find runs.
 	Inner []Effective
+	// DynamicBody says that the shell body or the eval words are not literal
+	// (§6.4): an expansion, a glob or $'…' quoting is part of the text, or
+	// env -S made the words, so the shell may run commands that Inner does not
+	// hold. A body with an expansion is not parsed at all and has no Inner.
+	DynamicBody bool
 	// Depth is the nesting depth (§6.9); inner segments are one deeper.
 	Depth int
 	// Source is the parsed segment this was unwrapped from.
@@ -239,12 +244,25 @@ func segmentWords(f *syntax.File) [][]*syntax.Word {
 // literalArgs checks a range in a suffix of the original arguments. Words
 // rewritten by env -S cannot be proved literal here and stay opaque.
 func (e *Effective) literalArgs(tail []string, from, to int) bool {
+	return e.everyWord(tail, from, to, literalWord)
+}
+
+// dynamicArgs reports whether the shell may turn a word of the same range
+// into another text than its quote-removed one (dynamicWord): beside the
+// expansions that literalArgs refuses, a glob or $'…' quoting.
+func (e *Effective) dynamicArgs(tail []string, from, to int) bool {
+	return !e.everyWord(tail, from, to, func(wd *syntax.Word) bool { return !dynamicWord(wd) })
+}
+
+// everyWord reports whether tail is a suffix of the original arguments and ok
+// holds for the original words of tail[from:to].
+func (e *Effective) everyWord(tail []string, from, to int, ok func(*syntax.Word) bool) bool {
 	off := len(e.Source.Args) - len(tail)
 	if off < 0 || len(e.words) != len(e.Source.Args)+1 || !slices.Equal(e.Source.Args[off:], tail) {
 		return false
 	}
 	for i := from; i < to; i++ {
-		if !literalWord(e.words[off+1+i]) {
+		if !ok(e.words[off+1+i]) {
 			return false
 		}
 	}
@@ -302,7 +320,7 @@ func (u *unwrapper) segment(seg Segment, words []*syntax.Word) (Effective, error
 			// watch runs its words through sh -c unless -x is given.
 			e.Program, e.Args, e.Form = prog, args, FormShellCommand
 			e.Wrappers = e.Wrappers[:len(e.Wrappers)-1]
-			e.body = strings.Join(rest, " ")
+			e.body, e.DynamicBody = strings.Join(rest, " "), e.dynamicArgs(rest, 0, len(rest))
 			if e.literalArgs(rest, 0, len(rest)) {
 				if err := u.nested(&e, e.body, e.word(rest, 0)); err != nil {
 					return Effective{}, err
@@ -438,7 +456,7 @@ func (u *unwrapper) effective(e *Effective) error {
 	case e.Program == "eval":
 		e.Form = FormEval
 		e.Tags = append(e.Tags, TagIndirection)
-		e.body = strings.Join(e.Args, " ")
+		e.body, e.DynamicBody = strings.Join(e.Args, " "), e.dynamicArgs(e.Args, 0, len(e.Args))
 		if len(e.Args) == 0 || !e.literalArgs(e.Args, 0, len(e.Args)) {
 			return nil
 		}
@@ -543,7 +561,7 @@ options:
 	rest := args[min(i, len(args)):]
 	switch {
 	case cmd && len(rest) > 0:
-		e.Form, e.body = FormShellCommand, rest[0]
+		e.Form, e.body, e.DynamicBody = FormShellCommand, rest[0], e.dynamicArgs(args, i, i+1)
 		if e.literalArgs(args, i, i+1) {
 			return u.nested(e, e.body, e.word(args, i))
 		}
