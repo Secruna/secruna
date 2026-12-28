@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 /opt/acme/check.py" }
+        ]
+      }
+    ]
+  }
+}

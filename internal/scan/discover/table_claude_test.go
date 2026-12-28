@@ -124,19 +124,6 @@ func fixtureHome(goos string) string {
 	return map[string]string{"darwin": "/Volumes/Data/bob", "linux": "/home/bob", "windows": `C:\Profiles\bob`}[goos]
 }
 
-// walkFixtureUser walks the user scope of the goos fixture with the given
-// environment variables through a counting file system.
-func walkFixtureUser(t *testing.T, goos string, vars map[string]string) (UserResult, *countingFS) {
-	t.Helper()
-	fsys := fixtureFS{root: filepath.Join(claudeFixtures, goos), goos: goos}
-	c := &countingFS{inner: fsys, denied: map[string]bool{}}
-	res, err := walkUser(context.Background(), c, fixtureResolver(t, fsys, vars), goos, rowsOf("claude-code"))
-	if err != nil {
-		t.Fatalf("walkUser: %v", err)
-	}
-	return res, c
-}
-
 // fixtureResolver resolves the roots of the fixture's OS with vars.
 func fixtureResolver(t *testing.T, fsys fixtureFS, vars map[string]string) *paths.Resolver {
 	t.Helper()
@@ -209,7 +196,7 @@ func TestClaudeUserRowsPerOS(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			t.Parallel()
-			res, _ := walkFixtureUser(t, goos, nil)
+			res, _ := walkUserFixture(t, claudeFixtures, goos, nil, rowsOf("claude-code"))
 			eq(t, "files", summarise(res.Files), userWant(managedDir(goos)))
 			eq(t, "not assessed", res.NotAssessedRecords, wantNA[goos])
 			eq(t, "diagnostics", res.Diagnostics, []WalkDiagnostic(nil))
@@ -353,7 +340,7 @@ func TestClaudeConfigDirRelocation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			res, c := walkFixtureUser(t, "linux", map[string]string{"CLAUDE_CONFIG_DIR": tc.dir})
+			res, c := walkUserFixture(t, claudeFixtures, "linux", map[string]string{"CLAUDE_CONFIG_DIR": tc.dir}, rowsOf("claude-code"))
 			m := func(p string) found { return found{"/etc/claude-code/" + p, FindingManaged, "json"} }
 			eq(t, "files", summarise(res.Files), []found{
 				{"$CLAUDE_CONFIG_DIR/settings.json", FindingUser, "json"},
@@ -457,7 +444,7 @@ func TestClaudeLegacyWindowsPathNotRead(t *testing.T) {
 		t.Fatalf("want one managed not-read row for C:/ProgramData/ClaudeCode, got %+v", legacy)
 	}
 	// The walk has the Claude Code rows only, so nothing below ProgramData.
-	_, c := walkFixtureUser(t, "windows", nil)
+	_, c := walkUserFixture(t, claudeFixtures, "windows", nil, rowsOf("claude-code"))
 	for _, call := range c.calls {
 		if strings.Contains(call, "ProgramData") {
 			t.Errorf("legacy path touched: %s", call)
@@ -557,7 +544,7 @@ func TestRepoRowsSameOnEveryOS(t *testing.T) {
 // not "same": CLAUDE_CONFIG_DIR does not relocate it there.
 func TestClaudeWindowsClaudeJSONNotRelocated(t *testing.T) {
 	t.Parallel()
-	res, c := walkFixtureUser(t, "windows", map[string]string{"CLAUDE_CONFIG_DIR": `C:\Profiles\bob\relocated`})
+	res, c := walkUserFixture(t, claudeFixtures, "windows", map[string]string{"CLAUDE_CONFIG_DIR": `C:\Profiles\bob\relocated`}, rowsOf("claude-code"))
 	m := func(p string) found { return found{"C:/Program Files/ClaudeCode/" + p, FindingManaged, "json"} }
 	eq(t, "files", summarise(res.Files), []found{
 		{"$CLAUDE_CONFIG_DIR/settings.json", FindingUser, "json"},
@@ -761,7 +748,7 @@ func TestClaudeUserScopeOpensOnlyTablePaths(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			t.Parallel()
-			res, c := walkFixtureUser(t, goos, nil)
+			res, c := walkUserFixture(t, claudeFixtures, goos, nil, rowsOf("claude-code"))
 			// The walk has the Claude Code rows only. Whole paths, not prefixes:
 			// a directory below a listed one needs a glob of its own.
 			listable := slices.DeleteFunc(otherListable(goos), func(p string) bool {

@@ -53,7 +53,8 @@ func classifyInvariants(n int, res, again Classification) error {
 // the invariants of classifyInvariants (guard-classification §10, NFR-0.2).
 // The workflow fuzz-nightly.yml runs it. The first seeds and the
 // scope SB are those of the earlier FuzzClassify of precedence_test.go, which
-// this one replaces.
+// this one replaces. NetworkCommand reads the same input: no panic, no result
+// next to an error, and only hosts that networkProblem accepts.
 func FuzzClassify(f *testing.F) {
 	for _, s := range []string{
 		"cd src && cat main.go", "(cd /etc; ls) | tee out.txt &", "echo a &>out.txt", "pushd a; popd; popd",
@@ -63,6 +64,8 @@ func FuzzClassify(f *testing.F) {
 		"git push origin main", "ls & git push", `c'u'rl -X POST https://example.com -d a=b`, "env -i nohup sudo git push",
 		"sh -c 'eval \"git push\"'", `echo "$(git push)"`, "cat <(npm publish) | head -n 1", "( git push ) >/dev/null 2>&1 &",
 		"git push # x", "cd /etc && touch x", "f() { git push; }; f", "echo x | base64 -d | sh", `find . -name -exec -ok git push {} + -exec sh -c 'ls' \;`, "bash <<'EOF'\ngit push\nEOF",
+		"dig @192.0.2.53 example.com", "ping -qc 1 example.com", "socat - TCP:[::1]:80,fork", "gh api graphql -f query=@f",
+		"curl -sd @f https://api.linear.app/graphql", "rsync -e ssh a b::c", "scp -P 1 a [::1]:b", "docker push a.b:1/c",
 		"", "# only a comment", strings.Repeat("a;", MaxSegments+1), fill("$(", 2000), fill("a|", 2000),
 	} {
 		f.Add(s)
@@ -75,6 +78,13 @@ func FuzzClassify(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		if err := classifyInvariants(len(in), Classify(in, sc, tab), Classify(in, sc, tab)); err != nil {
 			t.Fatalf("Classify(%q): %v", in, err)
+		}
+		ms, err := tab.NetworkCommand(in, GitInfo{})
+		if err != nil && ms != nil {
+			t.Fatalf("NetworkCommand(%q): error %v with %d segments", in, err, len(ms))
+		}
+		if err := networkProblem(ms); err != nil {
+			t.Fatalf("NetworkCommand(%q): %v", in, err)
 		}
 	})
 }

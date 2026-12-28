@@ -146,9 +146,17 @@ func runLoginWith(ctx context.Context, f loginFlags, home string, out, errOut io
 		_, _ = fmt.Fprintf(errOut, "secruna login: %v\n", err)
 		return ExitUsage
 	}
-	if text := lockedOptOut(loadManaged(ctx), f); text != "" {
+	m := loadManaged(ctx)
+	if text := lockedOptOut(m, f); text != "" {
 		_, _ = fmt.Fprintf(errOut, "secruna login: %s\n", text)
 		return ExitUsage
+	}
+	if m.State == managed.StateTrusted {
+		if f.origin != "" && strings.TrimSuffix(f.origin, "/") != m.Config.ControlURL {
+			_, _ = fmt.Fprintln(errOut, "secruna login: --control-url differs from the Control set by your IT department")
+			return ExitUsage
+		}
+		f.origin = m.Config.ControlURL
 	}
 	term, err := loginTerminal(ctx, out, errOut)
 	if err != nil {

@@ -5,6 +5,7 @@ package controlclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
 )
 
@@ -74,6 +76,79 @@ func TestSyncRefusesReplayedMembership(t *testing.T) {
 			}
 			if diff := cmp.Diff([]logged{{Type: string(event.TypeBundleRejected), Rejection: string(bundle.Rollback)}}, h.logs); diff != "" {
 				t.Fatalf("events (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestSyncRefusesReplayedMembershipUnverified: the held membership keeps refusing an earlier one while a held document
+// does not verify, as after its key was revoked. A membership that verifies by itself stays in force, so the next
+// bundle gets the stage of its teams. When it does not verify either, only its issue time counts, and no bundle is taken
+// until a membership is accepted: without teams the bundle would select the stage of everyone else.
+func TestSyncRefusesReplayedMembershipUnverified(t *testing.T) {
+	vs := syncVectors(t)
+	v := vs["BV-01"]
+	now := at(t, v.Now)
+	issued := func(kid string, from time.Time, change func(*bundle.Membership)) []byte {
+		m := payloadOf[bundle.Membership](t, vs["BV-04"].Envelope)
+		m.IssuedAt, m.ValidUntil = from.UTC().Format(stampLayout), now.Add(24*time.Hour).UTC().Format(stampLayout)
+		if change != nil {
+			change(m)
+		}
+		return sealWith(t, kid, bundle.MembershipPayloadType, m)
+	}
+	noTeams := func(m *bundle.Membership) { m.Teams = m.Teams[:0] }
+	old := payloadOf[bundle.Bundle](t, v.Envelope)
+	old.BundleVersion = heldBundleVersion
+	revokedBundle := sealWith(t, kidNext, bundle.BundlePayloadType, old)
+	held, revoked := issued(kidPinned, now.Add(-time.Hour), nil), issued(kidNext, now.Add(-time.Hour), nil)
+	earlier, later := issued(kidPinned, now.Add(-2*time.Hour), noTeams), issued(kidPinned, now, nil)
+	otherDevice := issued(kidPinned, now, func(m *bundle.Membership) { m.DeviceID = "dev_01jd3m9x7k2q4w8e6r5t1y0v9y" })
+	otherOrg := issued(kidPinned, now, func(m *bundle.Membership) { m.OrgID = "org_01jcz8p4m2n6q8r0s2t4v6w8x1" })
+	for _, tc := range []struct {
+		name                 string
+		held, bundle, served []byte
+		refused, newBundle   bool
+	}{
+		{name: "earlier, the bundle does not verify", held: held, bundle: revokedBundle, served: earlier, refused: true, newBundle: true},
+		{name: "earlier, the bundle is corrupted", held: held, bundle: []byte("{not a bundle"), served: earlier, refused: true, newBundle: true},
+		{name: "later, the bundle does not verify", held: held, bundle: revokedBundle, served: later, newBundle: true},
+		{name: "earlier, neither verifies", held: revoked, bundle: revokedBundle, served: earlier, refused: true},
+		{name: "earlier, the membership does not verify", held: revoked, bundle: heldBundle(t, vs), served: earlier, refused: true},
+		{name: "later, neither verifies", held: revoked, bundle: revokedBundle, served: later, newBundle: true},
+		{name: "earlier than one of another device", held: otherDevice, bundle: revokedBundle, served: held, newBundle: true},
+		{name: "earlier than one of another organisation", held: otherOrg, bundle: revokedBundle, served: held, newBundle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, keySetOf(t, kidPinned), tc.held, tc.bundle, "")
+			h.now, h.fake.serve = now, serveBoth(ok200(tc.served), ok200(v.Envelope))
+			cfg := h.config("manual")
+			var modes []string
+			cfg.Compile = func(_ context.Context, held Held) (string, error) {
+				modes = append(modes, held.Stage.Mode)
+				return policy.Digest([]byte(held.Stage.Mode)), nil
+			}
+			if err := Sync(t.Context(), cfg); errors.Is(err, ErrRejected) != tc.refused || !tc.refused && err != nil {
+				t.Fatalf("Sync = %v, refused: want %t", err, tc.refused)
+			}
+			wantMembership, wantBundle, wantModes := tc.served, tc.bundle, []string(nil)
+			if tc.refused {
+				wantMembership = tc.held
+			}
+			if tc.newBundle {
+				wantBundle, wantModes = v.Envelope, []string{"enforce"}
+			}
+			if !bytes.Equal(h.file("control/membership.dsse.json"), wantMembership) {
+				t.Error("the wrong membership is held after the sync")
+			}
+			if !bytes.Equal(h.file("control/bundle.dsse.json"), wantBundle) {
+				t.Error("the wrong bundle is held after the sync")
+			}
+			if diff := cmp.Diff(wantModes, modes); diff != "" {
+				t.Errorf("compiled stages (-want +got):\n%s", diff)
+			}
+			if got := len(h.logs) > 0 && h.logs[0].Rejection == string(bundle.Rollback); got != tc.refused {
+				t.Errorf("rollback logged: want %t, events %+v", tc.refused, h.logs)
 			}
 		})
 	}
