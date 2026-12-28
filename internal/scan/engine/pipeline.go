@@ -1389,7 +1389,7 @@ func scoreGroups(p *rules.Plan, r *rules.Rule, unit string, ru rules.Unit, env r
 			evidence, confidence = h.Detector.Evidence, h.Detector.Confidence
 		}
 
-		f.Evidence = p.Fields(groups[i], evidence)
+		f.Evidence = GroupEvidence(p, groups[i], evidence)
 		fallback, _ := nodeValue(h.Node, "parse_fallback").Bool()
 
 		s, err := Score(Input{Finding: f, Rule: r, DetectorConfidence: confidence, Fallback: fallback, Group: GroupOf(h.Node), When: func(c *rules.Condition) rules.Tri {
@@ -1419,6 +1419,53 @@ func OtherHits(r *rules.Rule, g rules.Group) []rules.Hit {
 	}
 
 	return out
+}
+
+// GroupEvidence is rules.Plan.Fields of group g, used by the pipeline and the
+// rule-test harness alike. For a rule with aggregate: unit it drops a hit whose
+// evidence repeats that of an earlier hit in the same file, such as the second
+// agent job of one workflow, from every list; hits that differ in any field
+// keep their rows, so the lists stay aligned.
+func GroupEvidence(p *rules.Plan, g rules.Group, detector map[string]model.Value) map[string]any {
+	fields := p.Fields(g, detector)
+	if p.Rule.Report.Aggregate != "unit" || len(g.Hits) < 2 {
+		return fields
+	}
+
+	lists := map[string][]any{}
+	for name, v := range fields {
+		// A detector field holds one value for the group, not one per hit.
+		if l, ok := v.([]any); ok && len(l) == len(g.Hits) && p.Rule.Report.Evidence[name].From != "detector" {
+			lists[name] = l
+		}
+	}
+
+	seen := map[string]bool{}
+	var keep []int
+	for i, h := range g.Hits {
+		row := make(map[string]any, len(lists))
+		for name, l := range lists {
+			row[name] = l[i]
+		}
+		key, err := json.Marshal([]any{h.Node.File, row}) // map keys are sorted
+		if err != nil {
+			return fields
+		}
+		if !seen[string(key)] {
+			seen[string(key)] = true
+			keep = append(keep, i)
+		}
+	}
+
+	for name, l := range lists {
+		rows := make([]any, 0, len(keep))
+		for _, i := range keep {
+			rows = append(rows, l[i])
+		}
+		fields[name] = rows
+	}
+
+	return fields
 }
 
 // OriginOf is the origin of a node, used by the pipeline and the rule-test

@@ -162,6 +162,8 @@ the currently pinned v1.0.1 does not include it.
   program name (`Bash(curl*)`).
 - `secruna scan`: a rule with a `requires` block and `aggregate: file` or `aggregate: subject` is evaluated; before, it was reported as `rule_skipped` in every unit where it matched. A path that two branches of an aggregated rule match is listed once.
 - `secruna scan`, rule SCN-608: secrets in the `env` of a step that calls a local composite action with an agent step are reported; before, they were missed. A model-credential input such as `openai-api-key` is left out only on the action of its vendor, and in any letter case. A step id that ends in `-secrets` is no longer read as a secret reference.
+- `secruna scan`, rule SCN-704: a workflow with several agent jobs is listed once in `unprotected_paths`; before, it was listed once per job.
+- `secruna scan`, rule SCN-705: the evidence of an HTTP hook has its URL, redacted, in `handler_url`; before, such a finding named no handler. The field is not uploaded.
 - `secruna report --format pdf` of a merged result names every rules version, and every version of a rule with a finding, that the merged results used; before, it showed only one.
 - `secruna scan --scope user` and `--scope all`: when no agent configuration is found, the "Checked" line of the terminal table names the user and machine settings that the scope covers; before, it listed only the repository paths.
 - `secruna scan`: the "Scanned" line of the terminal table ends with the duration of the run in seconds, for example `0.8 s`; with `--deterministic` there is none.
