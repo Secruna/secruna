@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -124,8 +125,15 @@ with tempfile.TemporaryDirectory(prefix='azure-task-') as tmp:
     archive = work / 'release.tar.gz'
     digest = release(archive, binary.read_bytes())
     pin(digest)
-    (bindir / 'curl').write_text('#!/bin/sh\nset -eu\nwhile [ "$1" != -o ]; do shift; done\ncp "$FIXTURE_ARCHIVE" "$2"\n')
-    variables['FIXTURE_ARCHIVE'] = str(archive)
+    seen_env, seen_url = work / 'transport-env', work / 'transport-url'
+
+    def transport(served):
+        # Paths are written into the script: the handler passes no fixture variable on to its children.
+        served, names, url = (shlex.quote(str(p)) for p in (served, seen_env, seen_url))
+        (bindir / 'curl').write_text(f'#!/bin/sh\nset -eu\nenv >{names}\nwhile [ "$1" != -o ]; do shift; done\n'
+                                     f'printf "%s" "$3" >{url}\ncp {served} "$2"\n')
+
+    transport(archive)
 
     def git(*args):
         return run(['git', '-c', 'core.hooksPath=/dev/null', *args]).strip()
@@ -159,6 +167,21 @@ with tempfile.TemporaryDirectory(prefix='azure-task-') as tmp:
     assert {'SCN-101', 'SCN-501', 'SCN-701', 'SCN-710'} <= clean.keys(), sorted(clean)
     assert not (directory / 'sarif/scan.sarif').exists()
     print('ok: clean fixture succeeded; JUnit and Markdown published; SARIF opt-in', flush=True)
+
+    # Pipeline variables become environment variables: only listed ones reach the installer and the scanner.
+    refused = ('SECRUNA_CI_INSTALL_TEST', 'SECRUNA_DOWNLOAD_BASE', 'SECRUNA_INSTALL_DIR', 'SECRUNA_TASK',
+               'SECRUNA_FUTURE_OVERRIDE', 'SYSTEM_ACCESSTOKEN', 'GIT_DIR', 'UNLISTED_VARIABLE')
+    overrides = {name: 'refused-value' for name in refused}
+    overrides.update(SECRUNA_CI_INSTALL_TEST='1', HTTPS_PROXY='http://proxy.example.com:8080')
+    assert 'result=Succeeded' in handler(overrides)
+    seen = dict(line.split('=', 1) for line in seen_env.read_text().splitlines() if '=' in line)
+    assert 'refused-value' not in seen.values(), sorted(k for k, v in seen.items() if v == 'refused-value')
+    assert {name for name in seen if name.startswith('SECRUNA_')} == {
+        'SECRUNA_TASK', 'SECRUNA_OUT', 'SECRUNA_PATH', 'SECRUNA_FAIL_ON', 'SECRUNA_BASELINE', 'SECRUNA_ARGS',
+        'SECRUNA_JSON', 'SECRUNA_SARIF', 'SECRUNA_INSTALL_DIR'}, sorted(seen)
+    assert seen.get('HTTPS_PROXY') == overrides['HTTPS_PROXY'], 'the proxy setting did not reach the download'
+    assert seen_url.read_text() == f'https://github.com/secruna/secruna/releases/download/v0.1.0/{filename}'
+    print('ok: only listed environment variables reach the installer', flush=True)
 
     # Clean pull request: a merge whose head changes no watched path succeeds in PR mode.
     git('checkout', '-qb', 'tidy', base)
@@ -263,16 +286,16 @@ with tempfile.TemporaryDirectory(prefix='azure-task-') as tmp:
     # checksum comparison can stop it. Control: pinned to its own digest, it is installed and runs.
     marker = work / 'substitute-ran'
     substitute = work / 'substitute.tar.gz'
-    other = release(substitute, b'#!/bin/sh\n: >"$FIXTURE_MARKER"\nexit 0\n')
+    other = release(substitute, f'#!/bin/sh\n: >{shlex.quote(str(marker))}\nexit 0\n'.encode())
     assert other != digest
-    swapped = dict(FIXTURE_ARCHIVE=str(substitute), FIXTURE_MARKER=str(marker))
+    transport(substitute)
     pin(other)
-    handler(swapped, want=2)
+    handler(want=2)
     assert marker.exists(), 'control: the substitute archive was not installed and run'
     marker.unlink()
     pin(digest)
     before = sorted(agent.rglob('*'))
-    output = handler(swapped, want=2)
+    output = handler(want=2)
     assert 'result=Failed' in output and 'task.uploadsummary' not in output
     assert not marker.exists(), 'an archive with a different digest was executed'
     assert not [p for p in agent.rglob('*') if p not in before and p.name.startswith('scan.')]

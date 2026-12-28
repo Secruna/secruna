@@ -15,6 +15,16 @@
     "tool_use_id": "@ID@",
     "cwd": "@CWD@"
   },
+  "mcp": {
+    "source_note": "Synthetic MCP argument-path variant for the imported registration; not a captured client run",
+    "session_id": "@SESSION@",
+    "conversation_id": "@SESSION@",
+    "cwd": "@CWD@",
+    "hook_event_name": "preToolUse",
+    "tool_name": "MCP:write_file",
+    "tool_input": { "path": "@PATH@", "content": "probe" },
+    "tool_use_id": "@ID@"
+  },
   "edit": {
     "conversation_id": "@SESSION@",
     "generation_id": "gen-1",

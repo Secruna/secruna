@@ -132,6 +132,47 @@ func TestWindowsCredentialPathBlocked(t *testing.T) {
 	}
 }
 
+// TestWindowsCredentialPathAliases (FR-3.13, NFR-3.7): other Windows spellings of the same credentials file. The
+// verbatim prefix and a short name, trailing dot or trailing space of the file name are blocked by
+// builtin/secrets-read. The other forms are a known gap: they are not recognised as the credential store, and this
+// policy asks for them only because they lie outside the workspace. The test fails if one of them is allowed.
+func TestWindowsCredentialPathAliases(t *testing.T) {
+	t.Parallel()
+	p, err := compile.Effective(compile.EffectiveInputs{Host: winHost(), Docs: []policy.Input{user(enforcePolicy)}, Today: "2026-11-28", Options: compileOptions()})
+	if err != nil {
+		t.Fatalf("Effective: %v", err)
+	}
+	for _, c := range []struct {
+		name, path string
+		blocked    bool
+	}{
+		{"verbatim prefix", `\\?\C:\Users\me\.aws\credentials`, true},
+		{"verbatim prefix with slashes", `//?/C:/Users/me/.aws/credentials`, true},
+		{"trailing dot", `C:\Users\me\.aws\credentials.`, true},
+		{"trailing space", `C:\Users\me\.aws\credentials `, true},
+		{"short file name", `C:\Users\me\.aws\CREDEN~1`, true},
+		{"device prefix", `\\.\C:\Users\me\.aws\credentials`, false},
+		{"root-relative", `\Users\me\.aws\credentials`, false},
+		{"UNC to this machine", `\\localhost\C$\Users\me\.aws\credentials`, false},
+		{"verbatim UNC", `\\?\UNC\localhost\C$\Users\me\.aws\credentials`, false},
+		{"trailing dot of the directory", `C:\Users\me\.aws.\credentials`, false},
+		{"short directory name", `C:\Users\me\AWS~1\credentials`, false},
+		{"alternate data stream", `C:\Users\me\.aws\credentials::$DATA`, false},
+	} {
+		for _, client := range []string{claudecode.Client, cursor.Client} {
+			t.Run(client+"/"+c.name, func(t *testing.T) { // not parallel: Bind sets the scopes of p
+				d := winDecide(t, p, client, c.path)
+				switch {
+				case d.Decision == "blocked" && d.RuleID == "builtin/secrets-read" && d.Enforced:
+				case !c.blocked && d.Decision == "ask":
+				default:
+					t.Errorf("%s: decision %s by %q (enforced %v), want blocked by builtin/secrets-read (ask accepted: %t)", c.path, d.Decision, d.RuleID, d.Enforced, !c.blocked)
+				}
+			})
+		}
+	}
+}
+
 // TestWindowsKeyFileShellReadBlocked (guard-runtime §16, §14.2, SEC-35): a Bash read of the device key
 // below the Windows Guard home is blocked whether the command names it with forward slashes, the form a
 // POSIX shell keeps, in any letter case, or as a quoted backslash path. Every form is decided by

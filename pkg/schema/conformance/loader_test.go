@@ -99,6 +99,10 @@ func TestLoadSamples(t *testing.T) {
 			date = "2026-12-02"
 		}
 
+		if f.Name == "paths.jsonl" {
+			date = "2026-12-23"
+		}
+
 		if f.Name == "defaults.jsonl" {
 			date = "2026-12-26"
 		}

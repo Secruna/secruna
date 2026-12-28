@@ -20,7 +20,8 @@
       "git_tracked": true,
       "secret": {
         "pattern": "password_pair",
-        "length": 20
+        "length": 20,
+        "sha256_8": "df28ca21"
       },
       "severity_modifiers": [
         {

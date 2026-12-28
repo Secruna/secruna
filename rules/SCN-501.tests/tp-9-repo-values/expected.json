@@ -10,6 +10,7 @@
       "key": "/plugins/acme/mcp_servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
         "pattern": "github_token",
@@ -30,6 +31,7 @@
       "key": "/mcpServers/acme/url"
     },
     "evidence": {
+      "server": "acme",
       "field": "url",
       "secret": {
         "pattern": "github_token",
@@ -50,6 +52,7 @@
       "key": "/mcpServers/acme/args/1"
     },
     "evidence": {
+      "server": "acme",
       "field": "args.1",
       "secret": {
         "pattern": "github_token",
@@ -71,6 +74,7 @@
       "key": "/mcpServers/acme/args/3"
     },
     "evidence": {
+      "server": "acme",
       "field": "args.3",
       "secret": {
         "pattern": "npm_token",
@@ -90,6 +94,7 @@
       "key": "/mcpServers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "secret": {
         "pattern": "npm_token",
         "prefix4": "npm_",
@@ -112,6 +117,7 @@
       "key": "/servers/acme/headers/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "headers.API_KEY",
       "secret": {
         "pattern": "github_token",

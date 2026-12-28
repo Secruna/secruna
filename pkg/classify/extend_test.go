@@ -4,6 +4,7 @@
 package classify
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -518,7 +519,7 @@ func TestExtendRefusesWhatItCannotCompile(t *testing.T) {
 		{"no class", "user", entry(func(e *PolicyEntry) { e.Class = "" })},
 		{"unknown class", "user", entry(func(e *PolicyEntry) { e.Class = "safe" })},
 		{"unknown tag", "user", entry(func(e *PolicyEntry) { e.Tags = []string{"network", "harmless"} })},
-		{"too many entries", "user", make([]PolicyEntry, maxPolicyEntries+1)},
+		{"too many entries", "user", slices.Repeat([]PolicyEntry{makeShip()}, 257)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -549,6 +550,74 @@ func TestExtendRefusesWhatItCannotCompile(t *testing.T) {
 			t.Fatal("AllowDowngrade on the table of Builtin = nil, want an error")
 		}
 	})
+}
+
+// TestExtendLimits: every limit accepts input of exactly its size and refuses
+// one more. All patterns and entries are valid, so only the limit can refuse.
+func TestExtendLimits(t *testing.T) {
+	t.Parallel()
+	entries := func(n int) []PolicyEntry {
+		out := make([]PolicyEntry, n)
+		for i := range out {
+			out[i] = PolicyEntry{Program: []string{fmt.Sprintf("tool%d", i+1)}, Class: ClassPublish}
+		}
+		return out
+	}
+	// patterns returns n distinct words, the last of which is "last".
+	patterns := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("word%d", i)
+		}
+		out[n-1] = "last"
+		return out
+	}
+	one := func(e PolicyEntry) []PolicyEntry {
+		e.Class = ClassPublish
+		return []PolicyEntry{e}
+	}
+	for _, c := range []struct {
+		name    string
+		limit   int
+		entries func(n int) []PolicyEntry
+		command string // matches the last entry or pattern at the limit
+		rule    string
+		err     error
+	}{
+		{"entries", 256, entries, "tool256", "policy:user/256", errExtendLayer},
+		{"program patterns", 64, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: patterns(n)})
+		}, "last", "policy:user/1", errPolicyEntry},
+		{"subcommand patterns", 64, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: []string{"tool"}, Subcommand: patterns(n)})
+		}, "tool last", "policy:user/1", errPolicyEntry},
+		{"args_match patterns", 64, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: []string{"tool"}, ArgsMatch: patterns(n)})
+		}, "tool run last", "policy:user/1", errPolicyEntry},
+		{"program bytes", 512, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: []string{strings.Repeat("a", n)}})
+		}, strings.Repeat("a", 512), "policy:user/1", errPolicyEntry},
+		{"subcommand bytes", 512, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: []string{"tool"}, Subcommand: []string{strings.Repeat("a", n)}})
+		}, "tool " + strings.Repeat("a", 512), "policy:user/1", errPolicyEntry},
+		{"args_match bytes", 512, func(n int) []PolicyEntry {
+			return one(PolicyEntry{Program: []string{"tool"}, ArgsMatch: []string{strings.Repeat("a", n)}})
+		}, "tool " + strings.Repeat("a", 512), "policy:user/1", errPolicyEntry},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tab := extendable(t)
+			before := len(tab.Programs)
+			if err := tab.Extend(c.entries(c.limit+1), "user"); !errors.Is(err, c.err) {
+				t.Fatalf("Extend with %d = %v, want %v", c.limit+1, err, c.err)
+			}
+			if len(tab.Programs) != before {
+				t.Error("the refused call changed the table")
+			}
+			extend(t, tab, "user", c.entries(c.limit)...)
+			checkVerdicts(t, tab, []policyVerdict{{c.command, ClassPublish, c.rule, nil}})
+		})
+	}
 }
 
 // TestCloneIsIndependent: extending a copy changes neither the built-in

@@ -46,6 +46,9 @@ var (
 	ErrWrite     = errors.New("feed: the feed cannot be written")
 )
 
+// errNotDir is the reason of restrictDir; the callers report ErrWrite.
+var errNotDir = errors.New("feed: the feed directory is not a directory")
+
 // UpdateOptions are the inputs of Update. The caller supplies the clock reading and the keys.
 type UpdateOptions struct {
 	Keys      *sign.FeedKeys    // the certified feed keys of the build; nil verifies nothing
@@ -233,19 +236,30 @@ func currentVersion(o UpdateOptions) int {
 }
 
 // restrictDir sets an existing directory to owner-only access (0700), so that a directory left over with a wider
-// mode is tightened before the feed is written into it.
+// mode is tightened before the feed is written into it. dir itself must be a directory: a symbolic link is refused,
+// not followed, and the opened directory must be the one that was checked (the portable form of O_NOFOLLOW).
 func restrictDir(dir string) error {
+	before, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+
+	if !before.IsDir() {
+		return errNotDir
+	}
+
 	d, err := os.Open(filepath.Clean(dir))
 	if err != nil {
 		return err
 	}
 
-	cerr := d.Chmod(0o700)
-	if err := d.Close(); err != nil && cerr == nil {
-		cerr = err
+	defer func() { _ = d.Close() }()
+
+	if opened, err := d.Stat(); err != nil || !os.SameFile(before, opened) {
+		return errNotDir
 	}
 
-	return cerr
+	return d.Chmod(0o700)
 }
 
 func errNoHome() error { return fmt.Errorf("%w: no home directory", ErrWrite) }

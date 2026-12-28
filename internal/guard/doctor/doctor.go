@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ const (
 	lockBudget      = 50 * time.Millisecond  // check 8
 	nonceTTL        = 30 * time.Second       // check 6
 	hookLimit       = 10 * time.Second       // the longest doctor waits for one hook process
+	pipeLimit       = time.Second            // the longest its output may stay open after it ended
 	maxAnswer       = 64 << 10               // bytes of one hook answer doctor keeps
 	maxManifest     = 1 << 20
 
@@ -288,6 +290,7 @@ func expectedEvents(client string) []expected {
 // registration is one Guard registration read from a client file.
 type registration struct {
 	argv       []string
+	line       string // shell form outside Windows: the command line the client gives to a shell
 	timeout    int
 	failClosed bool
 }
@@ -359,11 +362,11 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 					continue
 				}
 				for _, h := range handlers {
-					lines, ok := commandLines(h)
+					argv, line, ok := clientCommand(h, runtime.GOOS)
 					if !ok {
 						continue
 					}
-					if argv := lines[0]; guardRegistration(argv) && slices.Contains(argv, in.Client) {
+					if guardRegistration(argv) && slices.Contains(argv, in.Client) {
 						var r struct {
 							Timeout    int    `json:"timeout"`
 							OnFailure  string `json:"onFailure"`
@@ -372,6 +375,7 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 						_ = json.Unmarshal(mustJSON(h), &r)
 						regs[event] = append(regs[event], registration{
 							argv:       argv,
+							line:       line,
 							timeout:    r.Timeout,
 							failClosed: hasFailClosed(in.Client, r.OnFailure, r.FailClosed),
 						})
@@ -389,6 +393,8 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 			switch {
 			case !filepath.IsAbs(r.argv[0]):
 				return regs, fail(w.event+": the binary path is not absolute", "re-run secruna guard apply")
+			case !shellPlain(r.line):
+				return regs, fail(w.event+": a shell would change the command line", "re-run secruna guard apply")
 			case r.timeout != w.timeout:
 				return regs, fail(fmt.Sprintf("%s: timeout %d s, expected %d s", w.event, r.timeout, w.timeout), "re-run secruna guard apply")
 			case in.Mode == "enforce" && w.failClosed && !r.failClosed:
@@ -403,6 +409,45 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 		return regs, fail("unexpected Guard registration for another event", "re-run secruna guard apply; if it persists, remove the extra Guard hook from the client file")
 	}
 	return regs, Result{Status: StatusOK, Detail: fmt.Sprintf("%d registrations", len(want))}
+}
+
+// clientCommand is the command of a handler as the client runs it on goos: its argument vector and,
+// for the shell form (no args) outside Windows, the command line the client gives to a shell. On
+// Windows Codex runs commandWindows, and line is always empty: doctor starts argv without a shell.
+func clientCommand(h map[string]json.RawMessage, goos string) (argv []string, line string, ok bool) {
+	lines, ok := commandLines(h)
+	if !ok {
+		return nil, "", false
+	}
+	if goos == "windows" {
+		return lines[len(lines)-1], "", true
+	}
+	if raw := h["args"]; raw == nil || string(raw) == "null" {
+		line, _ = jsonString(h["command"])
+	}
+	return lines[0], line, true
+}
+
+// shellPlain reports whether a POSIX shell reads line as splitCommand does: no expansion, operator,
+// comment or escape. doctor runs no other line.
+func shellPlain(line string) bool {
+	var quote rune
+	for _, r := range line {
+		switch {
+		case r == quote:
+			quote = 0
+		case quote == '\'':
+		case quote == '"':
+			if strings.ContainsRune("$`\\!", r) {
+				return false
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case strings.ContainsRune("$`\\!;&|<>(){}[]*?~#\n\r", r):
+			return false
+		}
+	}
+	return quote == 0
 }
 
 func mustJSON(h map[string]json.RawMessage) []byte {
@@ -428,7 +473,7 @@ func checkBinary(ctx context.Context, regs map[string][]registration) Result {
 	res := Result{Status: StatusOK, Detail: "answers --version"}
 	for _, bin := range bins {
 		info, err := os.Stat(bin)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		if err != nil || !runnable(info, runtime.GOOS) {
 			return fail("the registered binary is missing or not executable", "reinstall secruna, then re-run secruna guard apply")
 		}
 		vctx, cancel := context.WithTimeout(ctx, versionBudget)
@@ -442,6 +487,12 @@ func checkBinary(ctx context.Context, regs map[string][]registration) Result {
 		}
 	}
 	return res
+}
+
+// runnable reports whether info is a regular file that goos lets run. Windows has no execute
+// permission; there the start for --version decides.
+func runnable(info os.FileInfo, goos string) bool {
+	return info.Mode().IsRegular() && (goos == "windows" || info.Mode().Perm()&0o111 != 0)
 }
 
 // shim reports whether bin is not the native binary: it does not start like an executable of a
@@ -488,6 +539,11 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 	if len(events) == 0 || (in.Mode != "enforce" && in.Mode != "observe") {
 		return notAssessed, notAssessed
 	}
+	for _, e := range events {
+		if slices.ContainsFunc(regs[e], func(r registration) bool { return !shellPlain(r.line) }) {
+			return notAssessed, notAssessed // never run what the shell would expand
+		}
+	}
 	nonce := o.NewNonce()
 	dir := filepath.Join(o.Home, "state", "selftest")
 	file := filepath.Join(dir, nonce)
@@ -507,7 +563,7 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 	var slowest time.Duration
 	for _, e := range events {
 		for _, reg := range regs[e] {
-			out, errOut, code, took, err := runHook(ctx, o.Now, reg.argv, payload(in.Client, e, nonce, cwd, false))
+			out, errOut, code, took, err := runHook(ctx, o.Now, reg, payload(in.Client, e, nonce, cwd, false))
 			slowest = max(slowest, took)
 			switch {
 			case trip.Status != StatusOK:
@@ -518,7 +574,7 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 			case took > o.RoundTripBudget:
 				trip = fail(fmt.Sprintf("%s: %d ms, more than %d ms", e, took.Milliseconds(), o.RoundTripBudget.Milliseconds()), remedy)
 			}
-			out, errOut, code, _, err = runHook(ctx, o.Now, reg.argv, payload(in.Client, e, nonce, cwd, true))
+			out, errOut, code, _, err = runHook(ctx, o.Now, reg, payload(in.Client, e, nonce, cwd, true))
 			switch {
 			case path.Status != StatusOK:
 			case err != nil:
@@ -536,12 +592,18 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 	return trip, path
 }
 
-// runHook runs argv with payload on standard input and returns what the client would see.
-func runHook(ctx context.Context, now func() time.Time, argv []string, payload []byte) (stdout, stderr string, code int, took time.Duration, err error) {
+// runHook runs reg with payload on standard input and returns what the client would see. A shell form
+// runs through /bin/sh in place of the client's own shell, which reads a plain line the same way.
+func runHook(ctx context.Context, now func() time.Time, reg registration, payload []byte) (stdout, stderr string, code int, took time.Duration, err error) {
 	ctx, cancel := context.WithTimeout(ctx, hookLimit)
 	defer cancel()
+	argv := reg.argv
+	if reg.line != "" {
+		argv = []string{"/bin/sh", "-c", reg.line}
+	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the exact command line of a Guard registration (§13.2).
 	cmd.Stdin = bytes.NewReader(payload)
+	cmd.WaitDelay = pipeLimit // a child of a killed shell may still hold the output
 	var out, errOut limited
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	start := now()

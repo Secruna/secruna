@@ -137,6 +137,27 @@ func TestWindowsCursorCLIGlobs(t *testing.T) {
 	}
 }
 
+// TestWindowsCursorTypographicQuotes: PowerShell also ends a single-quoted string at U+2018,
+// U+2019, U+201A and U+201B, so each one in a path is doubled, which PowerShell reads back as
+// the character itself; the path cannot leave the quoted string.
+func TestWindowsCursorTypographicQuotes(t *testing.T) {
+	for _, q := range []string{"\u2018", "\u2019", "\u201a", "\u201b"} {
+		c, o := cursorFixture(t, "enforce", "user")
+		o.OS, o.UserHome, o.BinaryPath = "windows", `C:\Users\O`+q+`Brien`, `C:\Users\O`+q+`Brien\secruna.exe`
+		o.StateHome = o.UserHome + `\.secruna`
+		p := mustCursor(t, c, o)
+		got := hookValue(t, p.Hooks.Elements, "preToolUse")[0]["command"]
+		want := `& 'C:\Users\O` + q + q + `Brien\secruna.exe' guard hook --client cursor --event preToolUse --home 'C:\Users\O` + q + q + `Brien\.secruna'`
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("U+%04X command (-want +got):\n%s", []rune(q)[0], diff)
+		}
+		raw, _ := json.Marshal(map[string]any{"command": got, "timeout": 120})
+		if !apply.OwnedCursorEntry(raw) {
+			t.Errorf("U+%04X entry is not recognised as Guard's: %s", []rune(q)[0], raw)
+		}
+	}
+}
+
 // TestWindowsClaudeExecForm: Claude Code gets the exec form (command plus args) with the
 // absolute path of a real .exe; any other binary path refuses the plan on Windows ([R-10]).
 func TestWindowsClaudeExecForm(t *testing.T) {

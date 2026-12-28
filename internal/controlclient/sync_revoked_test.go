@@ -103,10 +103,11 @@ func TestSyncDropsRuntimeRejectionOfRevokedKey(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		pinned []byte
-		want   error
+		taken  bool
 	}{
-		{"revoked", revokedKeySet(t), nil},
-		{"good", keySetOf(t, kidPinned, kidNext), ErrRejected},
+		{"revoked", revokedKeySet(t), true},
+		// The refusal of a version that failed here at runtime is no failure of the run: the device state reports it.
+		{"good", keySetOf(t, kidPinned, kidNext), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newSyncHome(t, tc.pinned, membership, heldBundle(t, vs), "")
@@ -114,10 +115,10 @@ func TestSyncDropsRuntimeRejectionOfRevokedKey(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(h.home, runtimeFailuresFile), []byte(failures), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.sync("timer", now, serveBoth(ok200(membership), ok200(genuine))); !errors.Is(err, tc.want) {
-				t.Fatalf("Sync = %v, want %v", err, tc.want)
+			if err := h.sync("timer", now, serveBoth(ok200(membership), ok200(genuine))); err != nil {
+				t.Fatalf("Sync = %v", err)
 			}
-			if got := bytes.Equal(h.file(bundleFile), genuine); got != (tc.want == nil) {
+			if got := bytes.Equal(h.file(bundleFile), genuine); got != tc.taken {
 				t.Fatalf("genuine bundle taken = %v", got)
 			}
 		})

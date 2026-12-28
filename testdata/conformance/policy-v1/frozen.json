@@ -27,6 +27,7 @@
     "cases/template-protected-branches-2.yaml": "sha256:d4ec268b8e02cc38f15962f5de8c53f98f11a730b2004eaf56d3b4a8e0d96afa",
     "cases/template-protected-branches.yaml": "sha256:aa65f94f1240b2a8f2b53d3f44a3b7b3e5fe44ed11d3073d22a8b94af96da675",
     "cases/template-strict.yaml": "sha256:3f6896a52f8e5212eb7858bf75235d4f746b4fbe623371e6f7f5f2f09b225a73",
+    "cases/template-unattended-2.yaml": "sha256:61bd7a2ef75dcb05029dc9560bcdb2cb0e80bda6db6a3d71c75541385aa136c3",
     "cases/template-unattended.yaml": "sha256:c98de661b2dcc2983717ebfb51d449c1908118da05544ede0f2604a0a78119c0"
   },
   "actions": {

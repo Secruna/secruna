@@ -198,11 +198,16 @@ jobs:
           python3 tools/gen/mcpid_ref.py --check
       - name: Go vector test over the same file (launch_id and surface vectors)
         run: go test -count=1 -run '^TestVectors$' -v ./pkg/mcpid
+      # A crash of the script exits with 1 as well, so the mismatch message is required too.
       - name: Negative control, one changed byte of a canonical form fails the Python check
         run: |
           sed '1,/"canonical": "{/s/"canonical": "{/"canonical": "[/' testdata/conformance/mcpid/vectors.json > "$RUNNER_TEMP/broken.json"
           cmp -s testdata/conformance/mcpid/vectors.json "$RUNNER_TEMP/broken.json" && exit 1
-          ! python3 tools/gen/mcpid_ref.py --check "$RUNNER_TEMP/broken.json"
+          code=0
+          python3 tools/gen/mcpid_ref.py --check "$RUNNER_TEMP/broken.json" 2> "$RUNNER_TEMP/broken.err" || code=$?
+          cat "$RUNNER_TEMP/broken.err"
+          test "$code" -eq 1
+          grep -qxF 'vectors.json differs from the reference computation' "$RUNNER_TEMP/broken.err"
 
   generated:
     name: generated
@@ -554,7 +559,7 @@ jobs:
           fi
           grep -Eq '^### [A-Z]+ · SCN-6[0-9]{2} ' "$report"
           grep -Eq '^### HIGH · SCN-601 .*' "$report"
-          grep -Fq 'Where: .github/workflows/selfscan-negative-control.yml' "$report"
+          grep -Fq 'Where: `.github/workflows/selfscan-negative-control.yml' "$report"
 
   # The whole pipeline is deterministic (FR-1.21, NFR-0.10; scan-engine.md §13.2): every
   # corpus fixture and rule case scanned with --deterministic from two checkouts with different

@@ -21,7 +21,6 @@ import (
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/platform/fslock"
 	"github.com/secruna/secruna/pkg/policy"
-	"github.com/secruna/secruna/pkg/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -562,27 +561,16 @@ func TestWatchdogDoesNotLoadFailurePolicy(t *testing.T) {
 	}
 }
 
-func TestFaultObserveUnattendedRecordsWould(t *testing.T) {
-	f := newFaultInstall(t, pipelineBinary(t, "testkeys"), "observe", "unattended", "")
-	if diff := cmp.Diff(faultAnswer{}, f.run("evaluator_panic", f.payload(probeCommand))); diff != "" {
-		t.Fatal(diff)
-	}
-	recs := f.records("guard.decision")
-	if len(recs) != 1 {
-		t.Fatalf("want one failure decision, got %v", recs)
-	}
-	rec := recs[0]
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(schema.EventV1, raw); err != nil {
-		t.Fatal(err)
-	}
-	would, _ := rec["would"].(map[string]any)
-	failure, _ := rec["failure"].(map[string]any)
-	if rec["resolution"] != "internal_error" || rec["enforced"] != false || rec["mode"] != "observe" || rec["session_mode"] != "unattended" || would["decision"] != "blocked" || failure["kind"] != "evaluator_panic" {
-		t.Fatalf("missing observe failure evidence: %v", rec)
+func TestFaultObserveRecordsWould(t *testing.T) {
+	bin := pipelineBinary(t, "testkeys")
+	for _, session := range bothSessions() {
+		t.Run(session, func(t *testing.T) {
+			f := newFaultInstall(t, bin, "observe", session, "")
+			if diff := cmp.Diff(faultAnswer{}, f.run(string(FailureEvaluatorPanic), f.payload(probeCommand))); diff != "" {
+				t.Fatal(diff)
+			}
+			f.wantFailureDecisions(FailureEvaluatorPanic)
+		})
 	}
 }
 

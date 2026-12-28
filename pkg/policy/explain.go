@@ -214,7 +214,7 @@ func (e Explanation) session() string {
 	return orNone(escaped(e.Decision.SessionMode)) + " · client " + client + " · repo " + repo + " · team " + teams
 }
 
-// matched is the rows of matched_rules in a table: rule id, decision, status.
+// matched is the rows of matched_rules in a table: rule id with its layer, decision, status.
 func (e Explanation) matched() []string {
 	rules := e.Decision.MatchedRules
 	if len(rules) == 0 {
@@ -280,7 +280,9 @@ func status(r schema.MatchedRule) string {
 	return orNone(escaped(r.Status))
 }
 
-// decision is the decision line: the word, the route and the resolved ask options.
+// decision is the decision line: the word, the route and the resolved ask options. Of
+// on_unreachable only a value other than the default deny is shown (A.5.5); display has
+// refused a record without a valid value.
 func (e Explanation) decision() string {
 	d := e.Decision
 	out := upper(d.Decision, d.Route)

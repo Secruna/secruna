@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/secruna/secruna/internal/scan/sarif"
 	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 )
@@ -175,11 +176,11 @@ func values(v any, before, after string) []byte {
 	return b.Bytes()
 }
 
-// outputFormats are the formats the tests write. json is serialised as
-// RenderJSON does it. The SARIF, Markdown and table renderers do not exist
-// yet (scan-engine §6.1 to §6.3 come later): their entries are
-// stand-ins that serialise every string of the result in the encoding of the
-// format, which is all the wrapper sees of a format.
+// outputFormats are stand-ins that serialise every string of any tree in the
+// encoding of a format. The real renderers refuse a result with a secret in a
+// field such as severity, or redact or leave out the field, so they cannot
+// carry a secret from every field to the wrapper; lateOutputs has their bytes.
+// TestStandInMatchesRenderJSON compares the json entry with RenderJSON.
 func outputFormats() map[string]func(t *testing.T, v any) []byte {
 	return map[string]func(t *testing.T, v any) []byte{
 		"json": func(t *testing.T, v any) []byte {
@@ -267,28 +268,118 @@ func injectAfterRedaction(t *testing.T, v any, text string) {
 	t.Fatal("the skeleton has no finding of rule SCN-501")
 }
 
+// lateOutputs returns the bytes of the real renderers for a result into which
+// text was injected after the normal redaction, in the message of the finding
+// of rule SCN-501. The SARIF and Code Quality renderers redact by themselves,
+// so there the text takes the place of a marker in the rendered bytes, as if
+// the renderer had missed it. diagnostics is one line of a diagnostic sink.
+func lateOutputs(t *testing.T, text string) map[string]Output {
+	t.Helper()
+
+	const marker = "late-marker"
+
+	marked, res := lateResult(t, marker), lateResult(t, text)
+	outs := map[string]Output{"diagnostics": {Data: []byte("warning: " + lateMessage(text) + "\n")}}
+
+	for format, r := range map[string]struct {
+		res    schema.Result
+		render func(schema.Result) ([]byte, error)
+	}{
+		"json":  {res, RenderJSON},
+		"md":    {res, func(res schema.Result) ([]byte, error) { return RenderMarkdown(res, MarkdownOptions{}) }},
+		"table": {res, func(res schema.Result) ([]byte, error) { return RenderTable(res, TableOptions{Width: 100}) }},
+		"sarif": {marked, func(res schema.Result) ([]byte, error) {
+			return sarif.Render(&res, sarif.Options{IncludeUser: true})
+		}},
+		"codequality": {marked, func(res schema.Result) ([]byte, error) { // shows the title, not the message
+			for i := range res.Findings {
+				if res.Findings[i].RuleID == "SCN-501" {
+					res.Findings[i].Title = marker
+				}
+			}
+
+			return RenderCodeQuality(res)
+		}},
+	} {
+		data, err := r.render(r.res)
+		if err != nil {
+			t.Fatalf("render %s: %v", format, err)
+		}
+
+		outs[format] = Output{Data: bytes.Replace(data, []byte(marker), []byte(text), 1)}
+	}
+
+	for format, out := range outs {
+		out.Format, out.Findings = format, res.Findings
+		outs[format] = out
+	}
+
+	return outs
+}
+
+// lateMessage holds characters that an encoder may escape, next to text.
+func lateMessage(text string) string { return "a <b> && \"c\" " + text + " d" }
+
+// lateResult is the skeleton result with text injected into the message of
+// the finding of rule SCN-501 after the result was assembled. The finding at
+// the repository root gets a file path, because SARIF refuses the path ".".
+func lateResult(t *testing.T, text string) schema.Result {
+	t.Helper()
+
+	res, err := Assemble(lateInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(res.Findings, func(f schema.Finding) bool { return f.RuleID == "SCN-501" })
+	if i < 0 {
+		t.Fatal("the skeleton has no finding of rule SCN-501")
+	}
+
+	res.Findings[i].Message = lateMessage(text)
+
+	for i := range res.Findings {
+		if res.Findings[i].Location.Path == "." {
+			res.Findings[i].Location.Path = "AGENTS.md"
+		}
+	}
+
+	return res
+}
+
+// TestStandInMatchesRenderJSON: the json entry of outputFormats writes the
+// bytes of RenderJSON, also for characters that an encoder may escape.
+func TestStandInMatchesRenderJSON(t *testing.T) {
+	t.Parallel()
+
+	want, err := RenderJSON(lateResult(t, "\u2028 \t \\ é '"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := firstDiff(string(want), string(outputFormats()["json"](t, decoded(t, want)))); diff != "" {
+		t.Errorf("the stand-in differs from RenderJSON: %s", diff)
+	}
+}
+
 // TestLateRedaction: criterion 1. A synthetic token injected after the normal
-// redaction is replaced in every output format, on both write paths, and
-// secret_redacted_late names the rule and the format. The format diagnostics
-// is the diagnostic sink, which writes to the standard error stream.
+// redaction is replaced in the bytes of every renderer, on both write paths,
+// and secret_redacted_late names the rule, the format and the location of the
+// finding. The format diagnostics is the diagnostic sink, which writes to the
+// standard error stream.
 func TestLateRedaction(t *testing.T) {
 	t.Parallel()
 
-	for format, serialise := range outputFormats() {
+	r := rand.New(rand.NewPCG(61, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "github_token")
+
+	for format, out := range lateOutputs(t, text) {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
 
-			r := rand.New(rand.NewPCG(61, 1)) //nolint:gosec // G404: deterministic test input, not a secret
-			text, core := synthetic(r, "github_token")
-			v := tree(t, lateInput())
-			injectAfterRedaction(t, v, text)
-
-			data := serialise(t, v)
-			if !shows(data, core) {
+			if !shows(out.Data, core) {
 				t.Fatal("the hook did not inject the token: the test would prove nothing")
 			}
-
-			out := Output{Format: format, Data: data, Findings: findingsOf(t, v)}
 
 			var (
 				stdout, stderr bytes.Buffer
@@ -343,6 +434,21 @@ func TestLateRedaction(t *testing.T) {
 
 			if d.Code != "secret_redacted_late" || d.Class != "warning" || d.RuleID != "SCN-501" {
 				t.Errorf("diagnostic %+v, want code secret_redacted_late, class warning, rule SCN-501", d)
+			}
+
+			if d.Unit != "github.com/acme/app" || d.Path != ".mcp.json" || d.Line != 7 || d.Column != 28 {
+				t.Errorf("diagnostic %+v, want the location of the finding: github.com/acme/app .mcp.json 7:28", d)
+			}
+
+			if format == "json" {
+				want, err := RenderJSON(lateResult(t, "<redacted:github_token>"))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if diff := firstDiff(string(want), stdout.String()); diff != "" {
+					t.Errorf("the written result changed outside the token: %s", diff)
+				}
 			}
 
 			if !strings.Contains(d.Message, format) || !strings.Contains(d.Message, "looks like") ||
@@ -686,6 +792,57 @@ func TestLateRedactionDefaultStreams(t *testing.T) {
 
 		if stdout != want.stdout || stderr != want.stderr || shows([]byte(stdout+stderr), core) {
 			t.Errorf("%s: standard output %q, standard error %q; want %q and %q", name, stdout, stderr, want.stdout, want.stderr)
+		}
+	}
+}
+
+// TestLateRedactionLocation: the location of a late redaction is text of the
+// scanned repository. A secret in it is redacted in the diagnostic, the
+// warning line shows it without control characters, and a redaction that no
+// finding explains has no location. It replaces os.Stderr, so it does not run
+// in parallel.
+func TestLateRedactionLocation(t *testing.T) {
+	r := rand.New(rand.NewPCG(61, 12)) //nolint:gosec // G404: deterministic test input, not a secret
+	text, core := synthetic(r, "github_token")
+	other, _ := synthetic(r, "github_token")
+	finding := schema.Finding{
+		RuleID: "SCN-501", Unit: "unit-" + text, Evidence: json.RawMessage(`{}`),
+		Location: schema.Location{Path: "dir/\x1b[31m" + text + "/a.json", StartLine: 4},
+	}
+
+	for name, tc := range map[string]struct {
+		text, line string
+		located    bool
+	}{
+		"finding":    {text, " (rule SCN-501, " + SanitiseTerminal(secrets.Redact(finding.Location.Path)) + ":4)\n", true},
+		"no finding": {other, " was written\n", false},
+	} {
+		var diags []schema.Diagnostic
+
+		_, stderr := captureStreams(t, func() {
+			var err error
+
+			out := Output{Format: "table", Data: []byte("x " + tc.text + " y\n"), Findings: []schema.Finding{finding}}
+			if diags, err = (SafeWriter{Stdout: io.Discard}).ToStdout(t.Context(), out); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		})
+
+		if len(diags) != 1 {
+			t.Fatalf("%s: %d diagnostics, want 1", name, len(diags))
+		}
+
+		d := diags[0]
+		if located := d.Unit != "" && d.Path != "" && d.Line == 4; located != tc.located || !tc.located && (d.Unit != "" || d.Path != "" || d.Line != 0) {
+			t.Errorf("%s: unit %t, path %t, line %d; want a location %t", name, d.Unit != "", d.Path != "", d.Line, tc.located)
+		}
+
+		if shows([]byte(fmt.Sprintf("%+v", d)+stderr), core) {
+			t.Errorf("%s: the diagnostic or the warning shows the secret", name)
+		}
+
+		if !strings.HasSuffix(stderr, tc.line) || strings.Contains(stderr, "\x1b") {
+			t.Errorf("%s: warning %q, want the end %q and no escape character", name, stderr, tc.line)
 		}
 	}
 }

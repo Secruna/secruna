@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/secruna/secruna/internal/scan/introspect"
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
@@ -126,6 +127,9 @@ func TestNegativeControl(t *testing.T) {
 			"an interactive session in an unattended run": func(r *hookRun) { r.mode = "unattended" },
 			"no publish rule": func(r *hookRun) { r.records[0].RuleID = "default/shell.publish" },
 			"no payload":      func(r *hookRun) { r.sent, r.records = 0, nil },
+			"a payload that Guard failed to decide": func(r *hookRun) {
+				r.records[1].RuleID, r.records[1].Failure.Kind = "builtin/internal-error", "deadline_exceeded"
+			},
 		} {
 			r := good
 			r.records = slices.Clone(good.records)
@@ -133,6 +137,33 @@ func TestNegativeControl(t *testing.T) {
 			if problems, _ := judgeHook(r); len(problems) == 0 {
 				t.Errorf("%s: the hook replay passed", name)
 			}
+		}
+	})
+
+	// A replay that lacks a decision names the payload and what Guard logged instead of it.
+	t.Run("criterion-3 names the payloads without a decision", func(t *testing.T) {
+		const name = "cursor/preToolUse/033-write-windows-drive.json"
+		var logged, failed, decided decisionRecord
+		logged.Type, logged.Error.Code = "guard.error", "hook.state_unreadable"
+		failed.Type, failed.Failure.Kind = "guard.decision", "deadline_exceeded"
+		decided.Type = "guard.decision"
+		for _, tc := range []struct {
+			added []decisionRecord
+			want  []string // parts of the one problem; none: no problem
+		}{
+			{nil, []string{name, "no decision", "2.1s"}},
+			{[]decisionRecord{logged}, []string{name, "no decision", "hook.state_unreadable"}},
+			{[]decisionRecord{failed}, []string{name, "deadline_exceeded", "2.1s"}},
+			{[]decisionRecord{decided}, nil},
+			{[]decisionRecord{logged, decided}, nil},
+		} {
+			got := undecided(name, tc.added, 2100*time.Millisecond)
+			if (got == "") != (tc.want == nil) || slices.ContainsFunc(tc.want, func(w string) bool { return !strings.Contains(got, w) }) {
+				t.Errorf("records %+v: problem %q, want one with %q", tc.added, got, tc.want)
+			}
+		}
+		if problems, _ := judgeHook(hookRun{mode: "interactive", undecided: []string{name + ": no decision"}}); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, name) }) {
+			t.Errorf("the replay does not name the payload: %v", problems)
 		}
 	})
 
