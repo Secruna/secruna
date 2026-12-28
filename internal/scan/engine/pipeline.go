@@ -172,7 +172,8 @@ type Options struct {
 	GitIndexFile string
 	// DetectVersions enables the opt-in execution of scan-engine §1.3.
 	DetectVersions bool
-	// Detector is shared across units and must know every scanned root.
+	// Detector is shared across units and must know every scanned root when
+	// it first runs; a root it learns of later only withholds versions.
 	Detector *versions.Detector
 	// Feed is the selected known-bad feed (scan-engine §8.8); nil makes
 	// the input feed unavailable, so SCN-503 is not assessed.
@@ -901,7 +902,9 @@ func NewDetector(roots ...string) *versions.Detector {
 // detect runs the client version detection when DetectVersions is set and
 // records the programs run, the versions, one binary_untrusted_location
 // warning per program refused for its location (scan-engine §1.3) and one
-// client_version_unknown warning per other program that gave no version.
+// client_version_unknown warning per other program that gave no version. A
+// later scan with the same Detector gets the cached versions, less those its
+// own roots rule out, each with a binary_untrusted_location warning.
 func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 	if !opts.DetectVersions {
 		return
@@ -914,11 +917,6 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 	vr, first := d.Detect(ctx, roots...)
 	opts.detected = vr.Versions
-	if !first {
-		return
-	}
-
-	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
 	// The path is quoted, so that --deterministic replaces all of a path that
 	// holds a space.
@@ -930,6 +928,16 @@ func detect(ctx context.Context, opts *Options, roots []string, res *Result) {
 
 		res.Diagnostics = append(res.Diagnostics, schema.Diagnostic{Code: code, Class: "warning", Message: msg})
 	}
+
+	for _, w := range vr.Withheld {
+		warn(versions.DiagUntrusted, w.Program, w.Path, "was run before a scanned root was known; its version is not used: "+w.Reason)
+	}
+
+	if !first {
+		return
+	}
+
+	res.Executed, res.ExecutedPrograms, res.Versions = vr.Executed, vr.Ran, vr.Versions
 
 	for _, r := range vr.Refused {
 		warn(versions.DiagUntrusted, r.Program, r.Path, "was not run: "+r.Reason)

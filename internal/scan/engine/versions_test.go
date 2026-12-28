@@ -131,7 +131,8 @@ func clientFile(program string) string {
 	return program
 }
 
-// flagRule is a rule that needs --detect-versions, as SCN-707 will; its
+// flagRule is a rule that needs --detect-versions under the id of the built-in
+// SCN-707, whose own match is covered by the TestScanClientVersion tests; its
 // subject kind never occurs, so it only shows whether it was assessed.
 func flagRule() *rules.Rule {
 	return &rules.Rule{
@@ -381,6 +382,73 @@ func TestDetectVersionsResult(t *testing.T) {
 	}
 	if len(second.Executed)+len(second.Versions) != 0 {
 		t.Errorf("second unit: executed %q, versions %+v; want them reported once", second.Executed, second.Versions)
+	}
+}
+
+// TestDetectVersionsLateRoot: a caller that shares a detector and scans a
+// work tree the detector did not know when it ran does not get the version
+// of a client inside that tree; the client is not run again and a warning
+// names it.
+func TestDetectVersionsLateRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := workTree(t)
+	bin := filepath.Join(repo, "bin")
+
+	for name, data := range map[string]string{filepath.Join("bin", clientFile("codex")): "x", filepath.Join(".codex", "config.toml"): ""} {
+		f := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(f, []byte(data), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	det := versions.NewDetector(versions.Options{
+		Getenv: func(k string) string { return map[string]string{"PATH": bin}[k] },
+		Runner: okRunner{},
+	})
+
+	if _, err := Scan(t.Context(), Options{Paths: []string{workTree(t)}, DetectVersions: true, Detector: det}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Scan(t.Context(), Options{Paths: []string{repo}, DetectVersions: true, Detector: det})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clients := 0
+
+	for _, n := range res.Nodes {
+		if n.Kind != parse.KindClient || n.Client != "codex" {
+			continue
+		}
+
+		clients++
+
+		for _, f := range n.Fields {
+			if v, ok := f.Value.Str(); f.Key == "version" && ok {
+				t.Errorf("client.version = %q, want unknown", v)
+			}
+		}
+	}
+
+	if clients == 0 {
+		t.Error("no codex client in the model")
+	}
+
+	if !slices.ContainsFunc(res.Diagnostics, func(d schema.Diagnostic) bool {
+		return d.Code == versions.DiagUntrusted && d.Class == "warning" &&
+			strings.Contains(d.Message, clientFile("codex")) && strings.Contains(d.Message, "version is not used")
+	}) {
+		t.Errorf("diagnostics = %+v, want %s for the codex of the late root", res.Diagnostics, versions.DiagUntrusted)
+	}
+
+	if len(res.Executed) != 0 {
+		t.Errorf("executed = %q, want no second run", res.Executed)
 	}
 }
 
