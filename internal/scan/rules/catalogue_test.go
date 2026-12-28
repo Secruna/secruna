@@ -135,9 +135,10 @@ func ruleRow(r *rules.Rule, rulesDir string) catalogueRow {
 // compare checks, for a build of release build, every catalogue row against
 // the rules active in it (embedded), the rows of `secruna rules list --format json` and every rule
 // file whatever its release (files), and every rule against the catalogue. A
-// later-release row must not be active or listed; its rule file, when there
-// is one, must match the row. It returns one report per catalogue row in
-// catalogue order, then one per rule without a row.
+// row of the release build or an earlier one needs its rule. A later-release
+// row must not be active or listed; its rule file, when there is one, must
+// match the row. It returns one report per catalogue row in catalogue order,
+// then one per rule without a row.
 func compare(build string, rows, embedded, listed, files []catalogueRow, allowed map[string]string) []rowReport {
 	byID := func(set []catalogueRow) map[string]catalogueRow {
 		m := make(map[string]catalogueRow, len(set))
@@ -153,12 +154,12 @@ func compare(build string, rows, embedded, listed, files []catalogueRow, allowed
 	for _, row := range rows {
 		seen[row.ID] = true
 		rel := releases[row.Release]
-		in, err := rules.InBuild(rel.file, build) // an unknown release column is an error too
+		in, err := rules.InBuild(rel.file, build)
 		rep := rowReport{ID: row.ID, InBuild: in}
 		rule, ok := active[row.ID]
 
 		switch {
-		case err != nil:
+		case err != nil: // a release column outside the map, or an unknown build
 			rep.Problems = append(rep.Problems, "unknown release column or build")
 		case !in:
 			rep.Status = "later release (" + rel.name + ")"
@@ -609,11 +610,12 @@ func TestCatalogueComplete(t *testing.T) {
 		t.Error(p)
 	}
 
-	// §1.2 lists the rules of Scan v0.1; a row still pending contributes its
-	// catalogue mapping until its rule exists.
-	mapped := slices.Clone(embedded)
+	// §1.2 lists the rules of Scan v0.1, whatever the build; a row still
+	// pending contributes its catalogue mapping until its rule exists.
+	later := func(r catalogueRow) bool { return r.Release != "scan-0.1" }
+	mapped := slices.DeleteFunc(slices.Clone(embedded), later)
 	for i, r := range reports {
-		if i < len(rows) && r.Pending {
+		if i < len(rows) && r.Pending && rows[i].Release == "S1" {
 			mapped = append(mapped, rows[i])
 		}
 	}
@@ -628,7 +630,7 @@ func TestCatalogueComplete(t *testing.T) {
 	}
 
 	for _, id := range []string{"ASI07", "ASI08", "ASI10"} {
-		if got := asiMapping(embedded)[id]; len(got) != 0 {
+		if got := asiMapping(mapped)[id]; len(got) != 0 {
 			t.Errorf("%s is not assessed in Scan v0.1, but rules %v map to it", id, got)
 		}
 	}
@@ -819,6 +821,44 @@ func TestCatalogueGuardRuleNotActive(t *testing.T) {
 	wrong[slices.IndexFunc(wrong, func(r catalogueRow) bool { return r.ID == "SCN-711" })].Release = "scan-0.1"
 	if r := report(slices.Clone(embedded), wrong); !strings.Contains(r.line(), `release "scan-0.1", catalogue "guard-0.1"`) {
 		t.Errorf("SCN-711 file with release scan-0.1: %q, want a release failure", r.line())
+	}
+}
+
+// TestCatalogueGuardBuild: in a guard-0.1 build the rules of every release up
+// to Guard v0.1 are active, so each row must be complete, and a rule that is
+// missing or not listed fails, SCN-711 and an earlier release's rule alike.
+func TestCatalogueGuardBuild(t *testing.T) {
+	t.Parallel()
+
+	const build = "guard-0.1"
+
+	rows, files := readTSV(t), fileRows(t)
+	without := func(id string) []catalogueRow {
+		return slices.DeleteFunc(slices.Clone(files), func(r catalogueRow) bool { return r.ID == id })
+	}
+
+	for _, r := range compare(build, rows, files, files, files, allowedPending()) {
+		if r.Status != "ok" || len(r.Problems) > 0 || !r.InBuild {
+			t.Errorf("complete %s build: %q, want ok and in the build", build, r.line())
+		}
+	}
+
+	for _, tc := range []struct {
+		name, id, want   string
+		embedded, listed []catalogueRow
+	}{
+		{"Guard rule missing", "SCN-711", "MUST rule missing", without("SCN-711"), without("SCN-711")},
+		{"Scan rule missing", "SCN-501", "MUST rule missing", without("SCN-501"), without("SCN-501")},
+		{"Guard rule not listed", "SCN-711", "not shown by rules list", files, without("SCN-711")},
+	} {
+		for _, r := range compare(build, rows, tc.embedded, tc.listed, files, allowedPending()) {
+			switch {
+			case r.ID == tc.id && !slices.Contains(r.Problems, tc.want):
+				t.Errorf("%s: got %q, want a failure %q", tc.name, r.line(), tc.want)
+			case r.ID != tc.id && len(r.Problems) > 0:
+				t.Errorf("%s: unrelated report %q", tc.name, r.line())
+			}
+		}
 	}
 }
 
