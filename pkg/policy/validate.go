@@ -201,20 +201,18 @@ func sortDiagnostics(diags []Diagnostic) {
 }
 
 // countDiagnostics gives the number of error, warning and info messages of diags; a failed
-// test (CodeTest) is neither, since Result counts it separately.
+// test (CodeTest) is neither, since Result counts it separately. A code that is not one of a
+// warning or an info counts as an error, so that no message leaves a policy valid by its shape.
 func countDiagnostics(diags []Diagnostic) (errs, warns, infos int) {
 	for _, d := range diags {
-		if d.Code == CodeTest || len(d.Code) <= 4 {
-			continue
-		}
-
-		switch d.Code[4] {
-		case 'E':
-			errs++
-		case 'W':
+		switch {
+		case d.Code == CodeTest:
+		case strings.HasPrefix(d.Code, "POL-W"):
 			warns++
-		case 'I':
+		case strings.HasPrefix(d.Code, "POL-I"):
 			infos++
+		default:
+			errs++
 		}
 	}
 

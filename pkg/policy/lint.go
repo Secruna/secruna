@@ -39,55 +39,72 @@ const (
 	CodeCompileNote       = "POL-I002" // compile note of Part B, given by the caller
 )
 
-// The kinds of an action, and the kinds the matchers of A.3.2 apply to (general rule 2).
-var allKinds = []string{"shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "other"} //nolint:gochecknoglobals // immutable data list
-
-var shellKinds = []string{"shell"} //nolint:gochecknoglobals // immutable data list
-
-var pathKinds = []string{"shell", "file_read", "file_write"} //nolint:gochecknoglobals // immutable data list
-
-var hostKinds = []string{"shell", "net_fetch", "mcp_call"} //nolint:gochecknoglobals // immutable data list
-
-// kindLimits names, for a matcher key that applies to some kinds only, the kinds it applies to
-// (general rule 2); a key absent here applies to every kind.
-var kindLimits = []struct { //nolint:gochecknoglobals // immutable data list
+// kindLimit names a matcher key that applies to some kinds only, and those kinds.
+type kindLimit struct {
 	key   string
 	kinds []string
-}{
-	{"class", shellKinds},
-	{"tags", shellKinds},
-	{"tags_any", shellKinds},
-	{"tags_none", shellKinds},
-	{"program", shellKinds},
-	{"subcommand", shellKinds},
-	{"args_match", shellKinds},
-	{"args_match_none", shellKinds},
-	{"command_exact", shellKinds},
-	{"command_regex", shellKinds},
-	{"path_in", pathKinds},
-	{"path_any_in", pathKinds},
-	{"path_not_in", pathKinds},
-	{"path_glob", pathKinds},
-	{"path_op", pathKinds},
-	{"file_exists", pathKinds},
-	{"host_in", hostKinds},
-	{"host_any_in", hostKinds},
-	{"host_not_in", hostKinds},
-	{"scheme", hostKinds},
-	{"port", hostKinds},
-	{"mcp", []string{"mcp_call"}},
 }
 
-// orKeys are the matcher keys whose list is an OR (a shorter list matches less) and andKeys the
-// keys whose list is an AND (a longer list matches less), for the inclusion test of covers.
-var orKeys = []string{ //nolint:gochecknoglobals // immutable data list
-	"kind", "client", "native_tool", "class", "tags_any", "program", "subcommand", "args_match", "command_exact",
-	"path_in", "path_any_in", "path_glob", "host_in", "host_any_in", "scheme", "port", "repo", "branch",
+// allKinds are the kinds of an action.
+func allKinds() []string {
+	return []string{"shell", "file_read", "file_write", "mcp_call", "net_fetch", "subagent", "other"}
 }
 
-var andKeys = []string{"tags", "tags_none", "args_match_none", "path_not_in", "host_not_in"} //nolint:gochecknoglobals // immutable data list
+// kindLimits lists the matcher keys of A.3.2 that apply to some kinds only (general rule 2); a
+// key absent here applies to every kind.
+func kindLimits() []kindLimit {
+	var (
+		shell = []string{"shell"}
+		paths = []string{"shell", "file_read", "file_write"}
+		hosts = []string{"shell", "net_fetch", "mcp_call"}
+	)
 
-var pathKeys = []string{"path_in", "path_any_in", "path_not_in", "path_glob", "path_op", "file_exists"} //nolint:gochecknoglobals // immutable data list
+	return []kindLimit{
+		{"class", shell},
+		{"tags", shell},
+		{"tags_any", shell},
+		{"tags_none", shell},
+		{"program", shell},
+		{"subcommand", shell},
+		{"args_match", shell},
+		{"args_match_none", shell},
+		{"command_exact", shell},
+		{"command_regex", shell},
+		{"path_in", paths},
+		{"path_any_in", paths},
+		{"path_not_in", paths},
+		{"path_glob", paths},
+		{"path_op", paths},
+		{"file_exists", paths},
+		{"host_in", hosts},
+		{"host_any_in", hosts},
+		{"host_not_in", hosts},
+		{"scheme", hosts},
+		{"port", hosts},
+		{"mcp", []string{"mcp_call"}},
+	}
+}
+
+// isOrKey reports whether the list of matcher key k is an OR: a shorter list matches less.
+func isOrKey(k string) bool {
+	switch k {
+	case "kind", "client", "native_tool", "class", "tags_any", "program", "subcommand", "args_match", "command_exact",
+		"path_in", "path_any_in", "path_glob", "host_in", "host_any_in", "scheme", "port", "repo", "branch":
+		return true
+	default:
+		return false
+	}
+}
+
+// isAndKey reports whether the list of matcher key k is an AND: a longer list matches less.
+func isAndKey(k string) bool {
+	switch k {
+	case "tags", "tags_none", "args_match_none", "path_not_in", "host_not_in":
+		return true
+	default:
+		return false
+	}
+}
 
 // linter holds the state of one Lint.
 type linter struct {
@@ -250,17 +267,17 @@ func (l *linter) kinds(i int, x lintEntry) bool {
 	listed := []string(x.when.Kind)
 
 	if len(listed) == 0 {
-		listed = allKinds
+		listed = allKinds()
 	}
 
-	reachable := false
+	limits, reachable := kindLimits(), false
 
 	var pending []Diagnostic
 
 	for _, kind := range listed {
 		var excluding []string
 
-		for _, m := range kindLimits {
+		for _, m := range limits {
 			if _, ok := set[m.key]; ok && !slices.Contains(m.kinds, kind) {
 				excluding = append(excluding, m.key+" applies to "+strings.Join(m.kinds, ", ")+" only")
 			}
@@ -468,20 +485,44 @@ func (l *linter) shadows(o, r lintRule, relaxed map[string]bool) bool {
 	return strictness(o.rule.Then) >= strictness(r.rule.Then) && covers(o.set, r.set)
 }
 
-// notes reports the compile notes of the caller (POL-I002) at the rule they name.
+// notes reports the compile notes of the caller (POL-I002) at the rule they name. A note whose
+// id names no rule of the documents is reported with its full id at the start of the highest
+// document. Only a note for a built-in rule (builtin/…) or a default (default/…) is left out
+// when no document has it: neither is a rule of the author, and the compile report lists both.
 func (l *linter) notes() {
 	for _, n := range l.opt.Notes {
+		text, found := ": "+clean(n.Client)+": "+clean(n.Note), false
+
 		for i, layer := range l.e.Layers {
 			id, ok := strings.CutPrefix(n.RuleID, layer.Qualifier)
 			if !ok {
 				continue
 			}
 
-			if k := slices.IndexFunc(lintEntries(layer.Doc), func(x lintEntry) bool { return x.id == id }); k >= 0 {
-				l.report(i, CodeCompileNote, lintEntries(layer.Doc)[k].at+"/id", clean(id)+": "+clean(n.Client)+": "+clean(n.Note))
+			entries := lintEntries(layer.Doc)
+			if k := slices.IndexFunc(entries, func(x lintEntry) bool { return x.id == id }); k >= 0 {
+				found = true
+
+				l.report(i, CodeCompileNote, entries[k].at+"/id", clean(id)+text)
 			}
 		}
+
+		if !found && !strings.HasPrefix(n.RuleID, "builtin/") && !strings.HasPrefix(n.RuleID, "default/") {
+			l.out = append(l.out, Diagnostic{
+				File: l.file(), Line: 1, Column: 1, Code: CodeCompileNote, Message: cmp.Or(clean(n.RuleID), "(no rule)") + text,
+			})
+		}
 	}
+}
+
+// file is the file of the highest document that is not the built-in layer; empty without one.
+func (l *linter) file() string {
+	k := slices.IndexFunc(l.e.Layers, func(x EffectiveLayer) bool { return x.Layer != LayerBuiltin })
+	if k < 0 {
+		return ""
+	}
+
+	return l.e.Layers[k].Doc.File
 }
 
 // matcherSet returns the keys of a when block that are set, with their values as JSON. It
@@ -516,7 +557,7 @@ func covers(o, r map[string]json.RawMessage) bool {
 	_, all := o["path_in"]
 	_, exists := o["file_exists"]
 
-	for _, k := range pathKeys {
+	for _, k := range []string{"path_in", "path_any_in", "path_not_in", "path_glob", "path_op", "file_exists"} {
 		if (all || exists) && !bytes.Equal(o[k], r[k]) {
 			return false
 		}
@@ -528,11 +569,11 @@ func covers(o, r map[string]json.RawMessage) bool {
 		switch {
 		case !ok:
 			return false
-		case slices.Contains(orKeys, k) && !included(rv, ov):
+		case isOrKey(k) && !included(rv, ov):
 			return false
-		case slices.Contains(andKeys, k) && !included(ov, rv):
+		case isAndKey(k) && !included(ov, rv):
 			return false
-		case !slices.Contains(orKeys, k) && !slices.Contains(andKeys, k) && !bytes.Equal(ov, rv):
+		case !isOrKey(k) && !isAndKey(k) && !bytes.Equal(ov, rv):
 			return false
 		}
 	}
