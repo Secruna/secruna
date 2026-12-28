@@ -95,7 +95,7 @@ jobs:
     name: test (macos)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: macos-15
+    runs-on: macos-26 # 2026-12-28: hosted macos-15 arm64 runners were not acquired for hours (capacity)
     timeout-minutes: 100 # make test took ~65 min on 2026-12-12; internal/scan/rules alone passed 30 min
     permissions:
       contents: read
@@ -580,7 +580,7 @@ jobs:
     name: guard (macos)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: macos-15
+    runs-on: macos-26 # 2026-12-28: hosted macos-15 arm64 runners were not acquired for hours (capacity)
     timeout-minutes: 45
     permissions:
       contents: read
