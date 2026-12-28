@@ -594,8 +594,8 @@ func TestOutcomeRows(t *testing.T) {
 		{NoObjection, "blocked", false, []Resolution{ResolutionNone}},
 		{PreApprove, "auto", true, []Resolution{ResolutionNone}},
 		{AskNative, "ask", true, []Resolution{ResolutionNativePrompt}},
-		{DenyGrantNeeded, "ask", true, []Resolution{ResolutionLocalGrantPending}},
-		{AllowByGrant, "ask", true, []Resolution{ResolutionLocalGrant, ResolutionApproverApproved}},
+		{DenyGrantNeeded, "ask", true, []Resolution{ResolutionLocalGrantPending, ResolutionUnreachableAskSelf}},
+		{AllowByGrant, "ask", true, []Resolution{ResolutionLocalGrant, ResolutionApproverApproved, ResolutionUnreachableAskSelf}},
 		{DenyWaiting, "ask", true, []Resolution{ResolutionHoldElapsed}},
 		{Deny, "blocked", true, []Resolution{
 			ResolutionNone, ResolutionApproverDenied, ResolutionExpired, ResolutionLapsed,

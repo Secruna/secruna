@@ -978,9 +978,9 @@ func TestApprovalOutcomesThroughTheHook(t *testing.T) {
 			message: "Secruna Guard: WAITING FOR APPROVAL — request " + rid + " was sent to payments-leads and expires at 15:01 UTC. Do not retry before the user confirms it was approved; then retry the same command once.",
 		},
 		{name: "unreachable, deny", onUnreachable: "deny", down: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
-		{name: "unreachable, ask_self", onUnreachable: "ask_self", down: true, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: `~"secruna guard approve d_7KQ2M"`},
+		{name: "unreachable, ask_self", onUnreachable: "ask_self", down: true, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionUnreachableAskSelf, message: `~"secruna guard approve d_7KQ2M"`},
 		{name: "unreachable, ask_self unattended", session: "unattended", onUnreachable: "ask_self", down: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
-		{name: "server error, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionLocalGrantPending, message: "~d_7KQ2M"},
+		{name: "server error, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 503, code: "server.unavailable"}}, outcome: hook.DenyGrantNeeded, resolution: hook.ResolutionUnreachableAskSelf, message: "~d_7KQ2M"},
 		{name: "bindings unavailable, ask_self", onUnreachable: "ask_self", unbound: true, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
 		{name: "refused, ask_self", onUnreachable: "ask_self", faults: map[string]*apFault{"create": {status: 422, code: "approval.invalid"}}, outcome: hook.Deny, resolution: hook.ResolutionUnreachableDenied, message: unreachable},
 		{
@@ -1286,13 +1286,13 @@ func TestApprovalBindingsFailClosed(t *testing.T) {
 // TestApprovalCreateCarriesTheCallAndTheRuleOptions: Control refuses a creation without the bundle
 // version, a session id, the action's kind and native tool (400 approval.invalid), and it applies
 // two_person and allow_self_approval only as the device states them. The create body carries all six
-// from the query, so an approver-routed Ask reaches the approvers.
+// from the query, and the permission mode the card shows, so an approver-routed Ask reaches the approvers.
 func TestApprovalCreateCarriesTheCallAndTheRuleOptions(t *testing.T) {
 	f, a := newApprovalControl(t)
 	f.plan = []apPlan{{after: time.Second, decision: "approved"}}
 	q := apQuery("/work/app", apRule, f.Now())
 	q.BundleVersion, q.SessionID, q.Kind, q.NativeTool = 7, "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b9001", "shell", "Bash"
-	q.ClientVersion, q.AllowSelfApproval = "2.1.3", true
+	q.ClientVersion, q.PermissionMode, q.AllowSelfApproval = "2.1.3", "acceptEdits", true
 	if got := a.Resolve(t.Context(), q); got.State != ApprovalAllowed {
 		t.Fatalf("resolve: %+v, want allowed", got)
 	}
@@ -1301,11 +1301,13 @@ func TestApprovalCreateCarriesTheCallAndTheRuleOptions(t *testing.T) {
 	act, _ := body["action"].(map[string]any)
 	got := map[string]any{
 		"bundle_version": body["bundle_version"], "session_id": session["session_id"], "client_version": session["client_version"],
-		"kind": act["kind"], "native_tool": act["native_tool"], "two_person": body["two_person"], "allow_self_approval": body["allow_self_approval"],
+		"client_permission_mode": session["client_permission_mode"],
+		"kind":                   act["kind"], "native_tool": act["native_tool"], "two_person": body["two_person"], "allow_self_approval": body["allow_self_approval"],
 	}
 	want := map[string]any{
 		"bundle_version": float64(7), "session_id": "4f1c2a90-7b3e-4d1a-9c55-2e8f0a6b9001", "client_version": "2.1.3",
-		"kind": "shell", "native_tool": "Bash", "two_person": false, "allow_self_approval": true,
+		"client_permission_mode": "acceptEdits",
+		"kind":                   "shell", "native_tool": "Bash", "two_person": false, "allow_self_approval": true,
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("create body (-want +got):\n%s", diff)
