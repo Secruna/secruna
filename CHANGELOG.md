@@ -63,6 +63,7 @@ the currently pinned v1.0.1 does not include it.
 
 - `secruna rules test`: reject non-regular case metadata before opening it, and reject unsupported `introspect/` fixtures that were previously ignored.
 - The hook no longer replays a recorded answer that names no rule, whose resolution does not fit its outcome, or that waits for a grant without a decision id. It evaluates the call again and logs `state.unreadable`.
+- Documentation only: since 0.1.7, `secruna feed update` also downloads the key set of the known-bad feed, accepts it only with the signature of a root key built into the binary and a higher version, and so adds or revokes a signing key without a new binary. The help of the command and the [known-bad feed](docs/scan/feed.md) page now describe it.
 - `secruna scan`: SCN-501 now also finds a credential of an MCP server that only the name before it marks as one: the argument after a flag (`--api-key VALUE`), and a number or a list in `env` or `headers`. Before, only `--api-key=VALUE` and string values were checked under their name.
 - `secruna scan`: the decoded preview of SCN-703 redacts a credential that stands behind more than 4 KiB of tag characters on one line; before, a part of it could be shown.
 - `secruna scan`: the table and the Markdown, HTML, PDF, JUnit and Code Quality reports also show line and paragraph separators (U+2028, U+2029), the soft hyphen (U+00AD) and every other invisible Unicode format character in a scanned name or value as `\u{…}` text; before, only bidirectional controls, zero-width and tag characters were shown.
