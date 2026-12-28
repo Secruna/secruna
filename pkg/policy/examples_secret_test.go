@@ -299,8 +299,8 @@ func TestExample7AllowEntryAsWritten(t *testing.T) {
 }
 
 // example7Literals are the joined credential-shaped values of examples_secret_test.go, with
-// the tracked files known to hold the same value (values 3 and 4 are still to be removed from
-// them). No message names a value.
+// the tracked files known to hold the same value (value 3 is also an input of the tests of
+// pkg/secrets). No message names a value.
 func example7Literals() []struct {
 	name  string
 	value string
@@ -314,10 +314,9 @@ func example7Literals() []struct {
 		{"value 1 (row 1)", githubLiteral(), nil},
 		{"value 2 (row 2)", stripeLiteral(), nil},
 		{"value 3 (row 5)", dbPassword(), []string{
-			"pkg/secrets/hardening_test.go", "testdata/conformance/policy-example-rows.md",
-			"testdata/conformance/secrets/vectors.jsonl",
+			"pkg/secrets/hardening_test.go", "testdata/conformance/secrets/vectors.jsonl",
 		}},
-		{"value 4 (rows 7, 8)", acmeLiteral(), []string{"testdata/conformance/policy-example-rows.md"}},
+		{"value 4 (rows 7, 8)", acmeLiteral(), nil},
 		{"value 5 (row 6 dummy)", example7Dummy(), nil},
 	}
 }
