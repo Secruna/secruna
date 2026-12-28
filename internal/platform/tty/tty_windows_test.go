@@ -8,10 +8,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestWindowsConsoleHandles(t *testing.T) {
@@ -48,7 +51,16 @@ func TestWindowsConsoleHandles(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); err != nil {
+				// The files stand for a console but have no input buffer to flush: Confirm refuses them
+				// as they are, and reads the answer once their descriptor is hidden.
+				if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); !errors.Is(err, ErrNotConfirmed) {
+					t.Fatalf("confirmation without the flush of the console input: %v", err)
+				}
+				plain := struct {
+					io.Reader
+					io.Writer
+				}{term, term}
+				if err := Confirm(t.Context(), plain, bytes.NewReader(make([]byte, 6))); err != nil {
 					t.Fatalf("confirmation using separate handles: %v", err)
 				}
 				if err := term.Close(); err != nil {
@@ -97,7 +109,8 @@ func TestWindowsConfirmationRefusesBlindAndBrokenIO(t *testing.T) {
 }
 
 // TestToolhelpTreeReadsThisProcess (guard-runtime §16, §12.5): the Windows process tree
-// (CreateToolhelp32Snapshot) names the executable of this test process and its parent.
+// (CreateToolhelp32Snapshot) names the executable of this test process, followed by the
+// arguments of its command line, and its parent.
 func TestToolhelpTreeReadsThisProcess(t *testing.T) {
 	args, parent, err := systemTree().Process(t.Context(), os.Getpid())
 	if err != nil {
@@ -107,8 +120,11 @@ func TestToolhelpTreeReadsThisProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(args) != 1 || !strings.EqualFold(args[0], filepath.Base(exe)) {
-		t.Errorf("args %q, want [%q]", args, filepath.Base(exe))
+	if len(args) == 0 || !strings.EqualFold(args[0], filepath.Base(exe)) {
+		t.Fatalf("args %q, want the executable %q first", args, filepath.Base(exe))
+	}
+	if diff := cmp.Diff(os.Args[1:], args[1:]); diff != "" {
+		t.Errorf("arguments (-want +got):\n%s", diff)
 	}
 	if parent != os.Getppid() {
 		t.Errorf("parent %d, want %d", parent, os.Getppid())
@@ -121,6 +137,71 @@ func TestToolhelpTreeRefusesUnknown(t *testing.T) {
 	for _, pid := range []int{-1, 0, 0x7ffffff0} {
 		if args, _, err := systemTree().Process(t.Context(), pid); err == nil {
 			t.Errorf("Process(%d) = %q, want an error", pid, args)
+		}
+	}
+}
+
+// TestHelperBlocks is the child process of TestToolhelpTreeSeesHookArguments: it waits until
+// its standard input is closed. In a normal run it returns at once.
+func TestHelperBlocks(_ *testing.T) {
+	if os.Getenv("SECRUNA_TTY_HELPER") != "1" {
+		return
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// TestToolhelpTreeSeesHookArguments: the caller check matches on command-line arguments
+// ("guard hook" under any program name), so the Windows tree must return them for another
+// process, not only its executable name.
+func TestToolhelpTreeSeesHookArguments(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperBlocks$", "--", "guard", "hook") //nolint:gosec // G204: the test binary itself
+	cmd.Env = append(os.Environ(), "SECRUNA_TTY_HELPER=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+
+	args, parent, err := systemTree().Process(t.Context(), cmd.Process.Pid)
+	if err != nil {
+		t.Fatalf("Process(child): %v", err)
+	}
+	if !agentProcess(args) {
+		t.Errorf("args %q are not recognised as a Guard hook", args)
+	}
+	if parent != os.Getpid() {
+		t.Errorf("parent %d, want %d", parent, os.Getpid())
+	}
+}
+
+// TestParentLink: Windows does not re-parent an orphan, so a parent id that now names a process
+// started after the child (a reused id) ends the walk as the root of the tree does; an older
+// parent is followed, and so is one whose start time cannot be read. TestCheckOverSnapshot
+// covers a parent that is no longer running.
+func TestParentLink(t *testing.T) {
+	starts := map[uint32]int64{10: 100, 20: 50, 30: 200}
+	start := func(pid uint32) (int64, error) {
+		if s, ok := starts[pid]; ok {
+			return s, nil
+		}
+		return 0, errors.New("access denied")
+	}
+	for _, tc := range []struct {
+		name        string
+		child, ppid uint32
+		want        int
+	}{
+		{"older parent", 10, 20, 20},
+		{"parent id reused", 10, 30, 0},
+		{"parent start unreadable", 10, 40, 40},
+		{"child start unreadable", 40, 30, 30},
+		{"no parent", 10, 0, 0},
+	} {
+		if got := parentLink(tc.child, tc.ppid, start); got != tc.want {
+			t.Errorf("%s: parentLink(%d, %d) = %d, want %d", tc.name, tc.child, tc.ppid, got, tc.want)
 		}
 	}
 }
@@ -142,8 +223,9 @@ func TestToolhelpTreeWalksToTheTop(t *testing.T) {
 	}
 }
 
-// TestControllingConsoleWrites: the controlling terminal accepts the prompt of Confirm. The
-// input handle CONIN$ alone cannot be written to.
+// TestControllingConsoleWrites: the controlling terminal accepts the prompt of Confirm, and
+// what was typed ahead on it can be discarded. The input handle CONIN$ alone cannot be written
+// to.
 func TestControllingConsoleWrites(t *testing.T) {
 	term, err := openControlling()
 	if err != nil { // the test runner has no console: give this process one
@@ -157,5 +239,11 @@ func TestControllingConsoleWrites(t *testing.T) {
 	defer func() { _ = term.Close() }()
 	if _, err := term.Write([]byte("console test\n")); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+	if _, ok := term.(syscall.Conn); !ok {
+		t.Fatal("the console hides its input handle: Confirm would not discard what was typed ahead")
+	}
+	if err := discardTypeAhead(term); err != nil {
+		t.Fatalf("discard what was typed ahead: %v", err)
 	}
 }

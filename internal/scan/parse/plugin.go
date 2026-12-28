@@ -9,12 +9,14 @@ import (
 	"slices"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/pkg/mcpid"
 )
 
 // sourcePlugin is the source_kind of the nodes modelled from an installed
 // Claude Code plugin or a script bundled with a skill (scan-engine §2.2.1,
-// §3.4, FR-2.6): hook nodes of a plugin's hooks/hooks.json, the agent_doc
-// node of its manifest, and command nodes of a bundled shell script.
+// §3.4, FR-2.6): hook nodes of a plugin's hooks/hooks.json and of the inline
+// hooks of its manifest, the agent_doc node of the manifest, and command nodes
+// of a bundled shell script.
 const sourcePlugin = "plugin"
 
 // docKindPluginManifest is the doc_kind of a plugin manifest's agent_doc node.
@@ -61,11 +63,19 @@ var pluginComponents = []struct { //nolint:gochecknoglobals // immutable data li
 // unreadComponents returns the node kinds of the manifest components that
 // are not modelled: files outside the default locations, inline definitions
 // and values of an unexpected type. Rules on these kinds then report not
-// assessed for the manifest instead of no match.
+// assessed for the manifest instead of no match. An inline hooks object is
+// modelled (pluginManifest); of an inline mcpServers object only the
+// commands are (inlineMCP), so its servers are not.
 func unreadComponents(manifest *Node) []string {
 	var kinds []string
 	for _, c := range pluginComponents {
-		if v := manifest.Get(c.key); v != nil && !readByDefault(v, c.defaults) {
+		v := manifest.Get(c.key)
+		switch {
+		case v == nil || readByDefault(v, c.defaults):
+		case v.Kind == KindObject && c.key == "hooks":
+		case v.Kind == KindObject && c.key == "mcpServers":
+			kinds = appendNew(kinds, KindMCPServer)
+		default:
 			kinds = appendNew(kinds, c.kinds...)
 		}
 	}
@@ -95,10 +105,12 @@ func readByDefault(v *Node, defaults []string) bool {
 }
 
 // pluginManifest builds the agent_doc node of a plugin manifest: doc_kind
-// plugin_manifest, the manifest object as front_matter, source_kind plugin.
-// A manifest that does not parse or is not an object yields no node, its
-// diagnostics and an Unparsed record naming agent_doc. The components that
-// the scan does not model (unreadComponents) are an Unparsed record too.
+// plugin_manifest, the manifest object as front_matter, source_kind plugin,
+// and one hook node per handler of its inline hooks. A manifest that does not
+// parse or is not an object yields no node, its diagnostics and an Unparsed
+// record naming every kind it can define. Inline hooks of another shape, and
+// the components that the scan does not model (unreadComponents), are an
+// Unparsed record too.
 func pluginManifest(ctx context.Context, u UnitInput, f FileInput) Produced {
 	tree, diags := JSONC(ctx, Input{Unit: u.ID, Path: f.Path, Data: f.Data})
 	if tree == nil || tree.Root.Kind != KindObject {
@@ -106,16 +118,30 @@ func pluginManifest(ctx context.Context, u UnitInput, f FileInput) Produced {
 			l := Location{Unit: u.ID, Path: f.Path, Line: tree.Root.Start.Line, Column: tree.Root.Start.Column}
 			diags = append(diags, NewDiagnostic(CodeParseError, l, "root is not an object"))
 		}
-		return Produced{Diagnostics: diags, Unparsed: []Unparsed{{Unit: u.ID, Path: f.Path, Kinds: []string{KindAgentDoc}}}}
+		return Produced{Diagnostics: diags, Unparsed: []Unparsed{{
+			Unit: u.ID, Path: f.Path, Kinds: []string{KindAgentDoc, KindHook, KindMCPServer, KindCommand},
+		}}}
 	}
+	doc := object(tree.Root)
 	n := commonNode(u, f, KindAgentDoc)
 	n.Fields = []model.Member{
 		{Key: "doc_kind", Value: str(docKindPluginManifest)},
-		{Key: "front_matter", Value: redactKeys(object(tree.Root))},
+		{Key: "front_matter", Value: redactKeys(doc)},
 		{Key: "source_kind", Value: str(sourcePlugin)},
 	}
 	out := Produced{Nodes: []model.Node{n}, Diagnostics: diags}
-	if kinds := unreadComponents(tree.Root); len(kinds) > 0 {
+	kinds := unreadComponents(tree.Root)
+	if h := tree.Root.Get("hooks"); h != nil && h.Kind == KindObject {
+		hosts := urlHosts{}
+		hosts.json(tree.Root, "")
+		hooks, bad := hookNodes(u, f, sourcePlugin, doc, hosts, false)
+		if bad != nil {
+			out.Diagnostics = append(out.Diagnostics, *bad)
+			kinds = appendNew(kinds, KindHook, KindCommand)
+		}
+		out.Nodes = append(out.Nodes, hooks...)
+	}
+	if len(kinds) > 0 {
 		out.Unparsed = []Unparsed{{Unit: u.ID, Path: f.Path, Kinds: kinds}}
 	}
 	return out
@@ -156,4 +182,37 @@ func (p *commandProducer) pluginMCP(f FileInput) {
 	l := Location{Unit: p.u.ID, Path: f.Path, Line: at.Line, Column: at.Column}
 	p.out.Diagnostics = append(p.out.Diagnostics, NewDiagnostic(CodeParseError, l, "no mcpServers object; servers at the top level are not read"))
 	p.out.Unparsed = append(p.out.Unparsed, Unparsed{Unit: p.u.ID, Path: f.Path, Kinds: []string{KindMCPServer, KindCommand}})
+}
+
+// inlineMCP emits the launch and header-helper commands of the inline
+// mcpServers object of a plugin manifest, as fromMCP does for a server node.
+// The servers themselves are not modelled: their launch identity needs the
+// machine paths, which this producer does not have. An entry that is not an
+// object with a command or a url is unparsed. The diagnostics of the parse
+// come from pluginManifest, except a timeout of this second one.
+func (p *commandProducer) inlineMCP(f FileInput) {
+	tree, diags := JSONC(p.ctx, p.input(f))
+	if tree == nil {
+		p.timeouts(diags)
+		p.unparsed(f.Path)
+		return
+	}
+	servers := tree.Root.Get("mcpServers")
+	if servers == nil || servers.Kind != KindObject {
+		return
+	}
+	entries, bad := serverEntries(servers)
+	unread := len(bad) > 0
+	for _, m := range entries.Members {
+		if m.Value.Get("command") == nil && m.Value.Get("url") == nil {
+			unread = true
+			continue
+		}
+		n := commonNode(p.u, f, KindMCPServer)
+		n.Fields = serverFields(m, dialectOf(f.Client), mcpid.Context{}, false)
+		p.fromMCP(n)
+	}
+	if unread {
+		p.unparsed(f.Path)
+	}
 }

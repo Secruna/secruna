@@ -100,6 +100,24 @@ func TestFeedUpdateCommand(t *testing.T) {
 	}
 }
 
+// TestFeedUpdateHelp: the help of "secruna feed update" says that the command also updates the signing keys, where it
+// keeps them, and that a refused key set ends the command before the feed is requested.
+func TestFeedUpdateHelp(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"feed", "update", "--help"}, &stdout, &stderr, Build{Version: "0.1.0"}); code != ExitOK {
+		t.Fatalf("exit %d, want %d; stderr %s", code, ExitOK, &stderr)
+	}
+
+	help := strings.Join(strings.Fields(stdout.String()), " ")
+	for _, want := range []string{"github.com and its asset hosts", "key set", "$SECRUNA_HOME/" + feed.StateFile, "before the feed is requested"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help does not contain %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 // TestFeedInputsOfTheBuild: without injected inputs the feed commands use the keys of the build and the system
 // clock, and leave the URL, the transport and the timeout to the defaults of feed.Update.
 func TestFeedInputsOfTheBuild(t *testing.T) {

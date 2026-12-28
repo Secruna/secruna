@@ -79,7 +79,8 @@ func instructionKind(f FileInput) string {
 // an agent document and the instruction_file node of every file in SCN-703's
 // list (scan-engine §3.4). A file over the size limit yields no node, a
 // diagnostic and an Unparsed record; front matter that does not parse is
-// Unknown and the file still yields its instruction_file node.
+// Unknown and the file still yields its instruction_file node. A plugin
+// manifest yields the nodes of pluginManifest.
 func ModelDocs(ctx context.Context, u UnitInput) Produced {
 	var out Produced
 	for _, f := range u.Files {

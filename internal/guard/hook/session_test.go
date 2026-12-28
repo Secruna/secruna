@@ -8,10 +8,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -516,6 +518,138 @@ func TestSessionPersistsAcrossCalls(t *testing.T) {
 				t.Errorf("separate session = %+v, want interactive", got)
 			}
 		})
+	}
+}
+
+// TestSessionMarkerVanishedFailsClosed covers the exclusive-create race: the
+// marker existed when the create failed and is gone when it is read. The
+// result is the closed session, never an empty mode or source.
+func TestSessionMarkerVanishedFailsClosed(t *testing.T) {
+	t.Parallel()
+	want := unattended(SourceClientSessionStart)
+	if got := existingMarker(t.TempDir(), "unattended-absent"); got != want {
+		t.Fatalf("vanished marker = %+v, want %+v", got, want)
+	}
+	if got := existingMarker(filepath.Join(t.TempDir(), "absent"), "unattended-absent"); got != want {
+		t.Fatalf("vanished directory = %+v, want %+v", got, want)
+	}
+}
+
+// TestSessionMarkerSymlinkNotFollowed shows that the marker is read inside the
+// sessions directory only: a marker replaced by a link to a file elsewhere is
+// unreadable, which keeps the session unattended with the closed source.
+func TestSessionMarkerSymlinkNotFollowed(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	in := SessionInputs{Client: "claude-code", SessionID: "session-1", Home: home, Env: env(nil)}
+	dir := filepath.Join(home, "state", "sessions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "marker")
+	if err := os.WriteFile(outside, []byte(SourceEnvCI), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "unattended-"+conversationDigest("claude-code\x00session-1"))); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := DetectSession(t.Context(), in), unattended(SourceClientSessionStart); got != want {
+		t.Fatalf("linked marker = %+v, want %+v", got, want)
+	}
+}
+
+// TestSessionMarkerIncomplete covers a process or a disk that stopped between creating the
+// marker and writing its source: whatever part of the content is there, the session stays
+// unattended for later calls without a signal.
+func TestSessionMarkerIncomplete(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{"", "env", "client_", "env_ci\n"} {
+		t.Run(fmt.Sprintf("%q", content), func(t *testing.T) {
+			t.Parallel()
+			in := SessionInputs{Client: "codex", SessionID: "session-1", Home: t.TempDir(), Env: env(nil)}
+			dir := filepath.Join(in.Home, "state", "sessions")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "unattended-"+conversationDigest("codex\x00session-1")), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := DetectSession(t.Context(), in), unattended(SourceClientSessionStart); got != want {
+				t.Errorf("DetectSession = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestSessionMarkerDoesNotExpire pins the lifetime of the marker: its age is not read, because a
+// client can resume a session under its old id long after the unattended run.
+func TestSessionMarkerDoesNotExpire(t *testing.T) {
+	t.Parallel()
+	in := SessionInputs{Client: "claude-code", SessionID: "session-1", Home: t.TempDir(), Env: env(map[string]string{"CI": "true"})}
+	first := DetectSession(t.Context(), in)
+	marker := filepath.Join(in.Home, "state", "sessions", "unattended-"+conversationDigest("claude-code\x00session-1"))
+	old := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	in.Env = env(nil)
+	if got := DetectSession(t.Context(), in); first != unattended(SourceEnvCI) || got != first {
+		t.Errorf("first call %+v, resumed call %+v; want %+v twice", first, got, unattended(SourceEnvCI))
+	}
+}
+
+// TestSessionMarkerDeletionBlocked checks the hook's built-in policy for an agent tool
+// call targeting the marker. It does not claim to stop deletion outside the hook.
+func TestSessionMarkerDeletionBlocked(t *testing.T) {
+	f := reuseCaseInstall(t, "enforce")
+	in := SessionInputs{Client: "claude-code", SessionID: "acme-session", Home: f.home, Env: env(map[string]string{"CI": "true"})}
+	if got := DetectSession(t.Context(), in); got != unattended(SourceEnvCI) {
+		t.Fatalf("initial session = %+v, want unattended", got)
+	}
+	marker := filepath.Join(f.home, "state", "sessions", "unattended-"+conversationDigest("claude-code\x00acme-session"))
+	denyReason(t, f.run("", f.payload(fmt.Sprintf("rm %q", marker))))
+	recs := f.records("guard.decision")
+	if len(recs) != 1 || recs[0]["decision"] != "blocked" || recs[0]["rule_id"] != "builtin/guard-files-write" {
+		t.Fatalf("marker deletion did not produce the built-in blocked decision: %v", recs)
+	}
+	in.Env = env(nil)
+	if got := DetectSession(t.Context(), in); got != unattended(SourceEnvCI) {
+		t.Fatalf("later session = %+v, want the persisted unattended signal", got)
+	}
+}
+
+// TestSessionMarkerConcurrentWriters runs the first calls of one session at once, each with its
+// own signal. Every call is unattended, also one that reads the marker while another writes it,
+// and exactly one of the signals is latched for the later calls.
+func TestSessionMarkerConcurrentWriters(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	signals := []SessionInputs{
+		{Env: env(map[string]string{"SECRUNA_UNATTENDED": "1"})},
+		{Env: env(map[string]string{"CI": "true"})},
+		{Env: env(nil), PermissionMode: "bypassPermissions"},
+	}
+	got := make([]Session, 24)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range got {
+		in := signals[i%len(signals)]
+		in.Client, in.SessionID, in.Home = "claude-code", "session-1", home
+		wg.Go(func() {
+			<-start
+			got[i] = DetectSession(t.Context(), in)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, s := range got {
+		if s.Mode != ModeUnattended {
+			t.Errorf("call %d = %+v, want unattended", i, s)
+		}
+	}
+	later := DetectSession(t.Context(), SessionInputs{Client: "claude-code", SessionID: "session-1", Home: home, Env: env(nil)})
+	if later.Mode != ModeUnattended || !slices.Contains([]ModeSource{SourceEnvExplicit, SourceEnvCI, SourceClientPermissionMode}, later.Source) {
+		t.Errorf("later call = %+v, want one of the signals latched", later)
 	}
 }
 

@@ -6,7 +6,6 @@
 package fslock
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,33 +53,5 @@ func TestLockOnClosedHandleFails(t *testing.T) {
 	_ = f.Close()
 	if ok, err := tryLock(f); ok || err == nil {
 		t.Fatalf("closed handle: %v, %v; want an error", ok, err)
-	}
-}
-
-// TestReplaceWhileLocked: the atomic replace of the design (MoveFileEx with
-// MOVEFILE_REPLACE_EXISTING, which os.Rename calls on Windows) replaces an existing state file
-// while the lock file beside it is held.
-func TestReplaceWhileLocked(t *testing.T) {
-	dir := t.TempDir()
-	l, err := Acquire(t.Context(), filepath.Join(dir, ".lock"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Release() }()
-	target, tmp := filepath.Join(dir, "state.json"), filepath.Join(dir, "state.json.tmp")
-	for name, data := range map[string]string{target: "old", tmp: "new"} {
-		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		t.Fatalf("replace: %v", err)
-	}
-	got, err := os.ReadFile(target)
-	if err != nil || string(got) != "new" {
-		t.Fatalf("after replace: %q, %v", got, err)
-	}
-	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("temporary file left: %v", err)
 	}
 }

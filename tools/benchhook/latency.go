@@ -63,7 +63,7 @@ type latencyConfig struct {
 	Steps                  bool
 	Groups                 []group
 	NewHome                func() (string, error)                // a fresh state directory with the policy
-	Ready                  func(home string) error               // the compiled cache of home exists
+	Ready                  func(home string) error               // the first call of home did what is measured (homeReady)
 	Spawn                  spawner                               // one hook process
 	Overhead               func(context.Context) (sample, error) // one /usr/bin/true
 	Progress               func(done, total int)                 // after each round, warm-up included; nil: none
@@ -122,7 +122,7 @@ type report struct {
 // homes, then on one pre-compiled home a warm-up and runs rounds over every group, each round
 // sending the next payload of the group round-robin; Cursor shell, MCP and read payloads are
 // also replayed as a pair. Every call gets fresh call ids so that the duplicate fast path never
-// answers a measured run. Any spawn error, a home without a compiled cache after its first
+// answers a measured run. Any spawn error, a home that is not Ready after its first
 // call, a cache-miss call that fails closed, or a group whose measured calls all fail closed
 // stops the measurement: the figures of a failing hook are not its latency.
 func measure(ctx context.Context, cfg latencyConfig) (report, error) {
@@ -165,7 +165,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 		}
 
 		if err := cfg.Ready(home); err != nil {
-			return rep, fmt.Errorf("a cache-miss home is not compiled after its call: %w", err)
+			return rep, fmt.Errorf("a cache-miss home is not ready after its call: %w", err)
 		}
 
 		miss = append(miss, s.MS)
@@ -197,7 +197,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 
 			if round == -1 && g == 0 {
 				if err := cfg.Ready(home); err != nil {
-					return rep, fmt.Errorf("the home is not pre-compiled after the first call: %w", err)
+					return rep, fmt.Errorf("the home is not ready after the first call: %w", err)
 				}
 			}
 
@@ -425,10 +425,7 @@ func latencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 			return home, err
 		},
-		Ready: func(home string) error {
-			_, err := os.Stat(filepath.Join(home, "state", "compiled", "index.json"))
-			return err
-		},
+		Ready: func(home string) error { return homeReady(home, *enrolled) },
 		Spawn: hookSpawner(bin, *timeout),
 		Overhead: func(ctx context.Context) (sample, error) {
 			return timeCommand(ctx, spawnTimeout, overheadCommand)
@@ -520,6 +517,30 @@ func enrol(home, bin string) error {
 		if os.MkdirAll(filepath.Dir(path), 0o700) != nil || os.WriteFile(path, content, 0o600) != nil {
 			return errors.New("cannot enrol a home")
 		}
+	}
+
+	return nil
+}
+
+// homeReady reports what the first call of a home did not do: compile the policy and, when enrolled, start secruna
+// sync. The hook writes state/sync.spawn when it decides to spawn and state/sync.spawn_failed when the start
+// failed; without this check a hook that spawns nothing would be measured as that of an enrolled device.
+func homeReady(home string, enrolled bool) error {
+	state := filepath.Join(home, "state")
+	if _, err := os.Stat(filepath.Join(state, "compiled", "index.json")); err != nil {
+		return errors.New("no compiled policy")
+	}
+
+	if !enrolled {
+		return nil
+	}
+
+	if _, err := os.Stat(filepath.Join(state, "sync.spawn")); err != nil {
+		return errors.New("the hook of an enrolled home spawned no sync")
+	}
+
+	if _, err := os.Stat(filepath.Join(state, "sync.spawn_failed")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("the hook of an enrolled home could not start its sync")
 	}
 
 	return nil

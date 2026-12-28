@@ -37,9 +37,9 @@ func (c *Client) Probe(ctx context.Context) error {
 	if err != nil {
 		return ErrHealth
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if err != nil || response.StatusCode != http.StatusOK { // an answer not finished within the 3 s is no answer
 		return ErrHealth
 	}
 	at, err := http.ParseTime(response.Header.Get("Date"))

@@ -12,9 +12,11 @@
 // v0.1: one HTTPS GET of the latest release feed from github.com, redirects only to github.com,
 // objects.githubusercontent.com and release-assets.githubusercontent.com, verified as in selection before
 // anything is written, no downgrade, atomic write to $SECRUNA_HOME/feed/feed.dsse.json. Only the feed update
-// command calls it; secruna scan never does. The command runs UpdateInUseWith, which first accepts a newer
-// root-signed key set and keeps it, with the highest accepted feed_version (§8.8 steps 1 and 4), in
-// $SECRUNA_HOME/feed/state.json; LoadInUseWith selects under them and ignores an updated feed of a lower version.
+// command calls it; secruna scan never does. Update compares with the feeds that are present. The command runs
+// UpdateInUseWith, which first accepts a newer root-signed key set from the same hosts and keeps it, with the
+// highest accepted feed_version (§8.8 steps 1 and 4), in $SECRUNA_HOME/feed/state.json, and refuses a feed of a
+// lower version; LoadInUseWith selects under them and ignores an updated feed of a lower version. Neither update
+// writes through a symbolic link in place of the feed directory.
 //
 // Design notes (private): scan-engine §8.8.
 package feed

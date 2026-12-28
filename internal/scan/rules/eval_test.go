@@ -455,6 +455,10 @@ func TestContextLimit(t *testing.T) {
 			t.Errorf("contextsOf(%v) built %d contexts, want %d", each, got, MaxContexts+1)
 		}
 	}
+	// Invalid pointers also consume contexts; they cannot bypass the cap.
+	if got := len(contextsOf(slices.Repeat([]string{"/~2"}, 2*MaxContexts), root)); got != MaxContexts+1 {
+		t.Errorf("invalid pointers built %d contexts, want %d", got, MaxContexts+1)
+	}
 }
 
 // TestWildcardDepthLimit: a value deeper than ** reaches is not assessed with

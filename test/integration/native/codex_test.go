@@ -4,6 +4,7 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,54 +50,44 @@ func execPolicy(t *testing.T, n nativeFile, argvs [][]string) (string, string) {
 	return resultPass, "forbidden: " + strings.Join(checked, ", ") + "; " + strings.Join(controlArgv, " ") + " not forbidden"
 }
 
-// codexDecision is the strictest "decision" in the JSON that codex execpolicy check prints, or
-// "none" when no rule matched (JSON without a decision). Output that is not JSON is an error.
+// codexDecision reads the aggregate decision of a successful checker invocation.
+// Only an explicit empty matchedRules array without a decision means no match.
+// Unknown shapes fail the probe; nested decisions are not aggregate decisions.
 func codexDecision(ctx context.Context, codex, rules string, argv []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, codex, append([]string{"execpolicy", "check", "--rules", rules, "--"}, argv...)...)
-	out, err := cmd.Output()
-	if cmd.ProcessState == nil {
-		return "", fmt.Errorf("codex did not run: %w", err)
+	var out checkerOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("codex execpolicy check failed: %w", err)
 	}
-	var v any
-	if json.Unmarshal(out, &v) != nil {
-		return "", errors.New("codex execpolicy check printed no JSON")
+	var result struct {
+		Decision     json.RawMessage   `json:"decision"`
+		MatchedRules []json.RawMessage `json:"matchedRules"`
 	}
-	found := decisions(v)
-	switch {
-	case len(found) == 0:
+	if json.Unmarshal(out.data.Bytes(), &result) != nil || result.MatchedRules == nil {
+		return "", errors.New("codex execpolicy check printed an unsupported result")
+	}
+	if len(result.Decision) == 0 && len(result.MatchedRules) == 0 {
 		return "none", nil
-	case containsString(found, "forbidden"):
-		return "forbidden", nil
 	}
-	return found[0], nil
+	var decision string
+	if json.Unmarshal(result.Decision, &decision) == nil {
+		switch decision {
+		case "allow", "prompt", "forbidden":
+			return decision, nil
+		}
+	}
+	return "", errors.New("codex execpolicy check printed no recognized aggregate decision")
 }
 
-// decisions collects the string values of every "decision" member, depth first.
-func decisions(v any) []string {
-	var out []string
-	switch v := v.(type) {
-	case map[string]any:
-		if d, ok := v["decision"].(string); ok {
-			out = append(out, d)
-		}
-		for _, x := range v {
-			out = append(out, decisions(x)...)
-		}
-	case []any:
-		for _, x := range v {
-			out = append(out, decisions(x)...)
-		}
-	}
-	return out
-}
+// checkerOutput bounds stdout even when the checker is broken.
+type checkerOutput struct{ data bytes.Buffer }
 
-func containsString(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
+func (b *checkerOutput) Write(p []byte) (int, error) {
+	if len(p) > (1<<20)-b.data.Len() {
+		return 0, errors.New("codex execpolicy check output exceeds 1 MiB")
 	}
-	return false
+	return b.data.Write(p)
 }

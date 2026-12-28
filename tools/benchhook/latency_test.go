@@ -785,17 +785,7 @@ func TestCompareCommandFailsClosedOnMissingFiles(t *testing.T) {
 func TestLatencyEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	bin := filepath.Join(t.TempDir(), "secruna")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-
-	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
-	build := exec.CommandContext(t.Context(), "go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
-	}
-
+	bin := buildBench(t)
 	out := filepath.Join(t.TempDir(), "latency.json")
 
 	var stdout, stderr bytes.Buffer
@@ -854,5 +844,112 @@ func TestLatencyEndToEnd(t *testing.T) {
 
 	if !strings.Contains(stdout.String(), "step_12") {
 		t.Errorf("--steps printed no step table: %q", stdout.String())
+	}
+}
+
+// buildBench builds the secruna binary with step timings into a temporary directory.
+func buildBench(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "secruna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	// `go test` puts the go command of its own toolchain first on PATH, on every platform.
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=benchsteps", "-o", bin, "../../cmd/secruna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	return bin
+}
+
+// TestLatencyEnrolled: with --enrolled the real hook spawns secruna sync on the measured path. The negative
+// control enrols a home for a binary that does not exist: the hook answers, but its spawn fails, and the check
+// that latency runs after the first call of a home refuses it.
+func TestLatencyEnrolled(t *testing.T) {
+	t.Parallel()
+
+	bin := buildBench(t)
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"latency", "--binary", bin, "--runs", "1", "--warmup", "0", "--miss-runs", "1", "--corpus", "../../testdata/fixtures/hook-payloads", "--out", filepath.Join(t.TempDir(), "latency.json"), "--enrolled"}
+	if code := run(args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+
+	groups, err := loadCorpus("../../testdata/fixtures/hook-payloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pol, err := genPolicy(200, 20, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := newHome(t.TempDir(), 1, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := enrol(home, filepath.Join(t.TempDir(), "absent")); err != nil {
+		t.Fatal(err)
+	}
+
+	first := groups[0]
+
+	s, err := hookSpawner(bin, spawnTimeout)(t.Context(), home, first.Client, first.Event, first.Payloads[0])
+	if err != nil || s.failedClosed() {
+		t.Fatalf("hook: %+v, %v", s, err)
+	}
+
+	if err := homeReady(home, false); err != nil {
+		t.Errorf("not enrolled: %v, want ready (the policy is compiled)", err)
+	}
+
+	if err := homeReady(home, true); err == nil {
+		t.Error("a home whose sync could not be started counts as enrolled")
+	}
+}
+
+// TestHomeReady: a home is measured only when its policy is compiled and, when enrolled, a sync was spawned
+// (state/sync.spawn) and did not fail to start (state/sync.spawn_failed).
+func TestHomeReady(t *testing.T) {
+	t.Parallel()
+
+	const compiled, spawned, failed = "state/compiled/index.json", "state/sync.spawn", "state/sync.spawn_failed"
+
+	for _, tc := range []struct {
+		name     string
+		files    []string
+		enrolled bool
+		ready    bool
+	}{
+		{name: "empty home"},
+		{name: "compiled", files: []string{compiled}, ready: true},
+		{name: "enrolled, compiled and spawned", files: []string{compiled, spawned}, enrolled: true, ready: true},
+		{name: "enrolled, no spawn", files: []string{compiled}, enrolled: true},
+		{name: "enrolled, the spawn failed", files: []string{compiled, spawned, failed}, enrolled: true},
+		{name: "enrolled, not compiled", files: []string{spawned}, enrolled: true},
+	} {
+		home := t.TempDir()
+
+		for _, name := range tc.files {
+			path := filepath.Join(home, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := homeReady(home, tc.enrolled); (err == nil) != tc.ready {
+			t.Errorf("%s: %v, want ready = %t", tc.name, err, tc.ready)
+		}
 	}
 }

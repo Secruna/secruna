@@ -178,7 +178,9 @@ type hashMemo struct {
 
 // modified compares the file f names with its base hash, from memory or by reading it. Reading
 // (at most 1 MiB) and saving pass the gate as one write: a hook that is about to exit still
-// keeps the file it began, so every hook gets at least one file further. A nil m only reads.
+// keeps the file it began, so every hook gets at least one file further. Only a file that must be
+// read asks whether the time of the check is up, so the known files never use up a hook. A nil m
+// only reads.
 func (m *hashMemo) modified(f checkedFile) (bool, error) {
 	if m == nil {
 		return f.differs()
@@ -190,6 +192,9 @@ func (m *hashMemo) modified(f checkedFile) (bool, error) {
 			m.used = append(m.used, k)
 			return k.Modified, nil
 		}
+	}
+	if err := m.gate.ctx.Err(); err != nil {
+		return false, err
 	}
 	err := m.gate.write(func(ctx context.Context) (err error) {
 		if f.Modified, err = f.differs(); err != nil {
@@ -251,18 +256,20 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 		findings = append(findings, schema.TamperFinding{Client: "secruna", Path: "state/" + maintenanceFile, State: "unreadable"})
 	}
 	next, stamp, changed := saved, now(), false
+	save := func(ctx context.Context, s maintenanceState) error {
+		return writeState(ctx, filepath.Join(home, "state", maintenanceFile), s)
+	}
 	if force || due(saved.LastCheck, stamp, 10*time.Minute) {
 		memo := &hashMemo{gate: gate, known: saved.Checked, save: func(ctx context.Context, files []checkedFile) {
 			progress := saved
-			progress.Checked = files
-			// On failure a later check reads the file again.
-			_ = writeState(ctx, filepath.Join(home, "state", maintenanceFile), progress)
+			progress.LastCheck, progress.Checked = time.Time{}, files // still due, also when it was forced
+			_ = save(ctx, progress)                                   // on failure a later check reads the file again
 		}}
 		findings = append(findings, tamperFindings(ctx, home, memo)...)
 		if ctx.Err() != nil {
 			return // the check was cut off: a later hook goes on with it
 		}
-		next.Digest, next.Checked, next.Unreadable, changed = "", memo.used, false, true
+		next.LastCheck, next.Digest, next.Checked, next.Unreadable, changed = stamp, "", memo.used, false, true
 		if len(findings) > 0 {
 			raw, err := json.Marshal(findings)
 			if err != nil {
@@ -271,13 +278,23 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 			next.Digest = conversationDigest(string(raw))
 			if next.Digest != saved.Digest || due(saved.LastEvent, stamp, tamperRepeat) {
 				rec, err := event.NewTamperDetected(envelope(), schema.Tamper{Trigger: "hook", Findings: findings})
-				if err != nil || appendRecord(rec) != nil {
+				if err != nil {
 					return
 				}
 				next.LastEvent = stamp
+				if gate.write(func(ctx context.Context) error {
+					if err := log.Append(ctx, rec); err != nil {
+						return err
+					}
+					// Saved with the record, even past the time bound: without the note a later
+					// hook adds the same record again. A failure is tried again below.
+					changed = save(context.WithoutCancel(ctx), next) != nil
+					return nil
+				}) != nil {
+					return
+				}
 			}
 		}
-		next.LastCheck = stamp
 		pruneDedup(gate, home, stamp)
 	}
 	day := stamp.UTC().Format("2006-01-02")
@@ -290,9 +307,7 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 	if !changed {
 		return
 	}
-	_ = gate.write(func(ctx context.Context) error {
-		return writeState(ctx, filepath.Join(home, "state", maintenanceFile), next)
-	})
+	_ = gate.write(func(ctx context.Context) error { return save(ctx, next) })
 }
 
 // due reports whether interval has passed since last. A last in the future, after the clock was
@@ -335,9 +350,6 @@ func tamperFindings(ctx context.Context, home string, memo *hashMemo) []schema.T
 			client = "secruna" // the event schema knows no other client
 		}
 		for _, file := range install.Files {
-			if ctx.Err() != nil {
-				return nil
-			}
 			if st := fileState(file.Path, file.Size, file.Mtime, file.Hash, accepted.Accepted, memo); st != "" {
 				changed = append(changed, schema.TamperFinding{Client: client, Path: file.Path, State: st})
 			}

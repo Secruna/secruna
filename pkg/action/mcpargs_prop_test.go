@@ -53,14 +53,14 @@ func argKey(r *rand.Rand) string {
 }
 
 // argPathWord returns a path-like word that NormalisePath resolves: absolute, home-relative or
-// relative to cwd, or a file URL.
+// relative to cwd, or a file URL; some have white space around them.
 func argPathWord(r *rand.Rand) string {
 	segs := make([]string, 1+r.IntN(4))
 	for i := range segs {
 		segs[i] = pick(r, "a", "src", ".aws", "credentials", ".secruna", "policy.yaml", "x-1_y.txt", "..", ".")
 	}
 	rest := strings.Join(segs, "/")
-	return pick(r, "~/", "/", "./", "../", "file:///", "sub/") + rest
+	return pick(r, "", "", " ", "\t\n") + pick(r, "~/", "/", "./", "../", "file:///", "sub/") + rest + pick(r, "", "", "\n")
 }
 
 // argPlace returns an argument tree whose value at JSON pointer depth depth (at least 1) is
@@ -100,6 +100,24 @@ func argPlace(r *rand.Rand, value any, depth int) (map[string]any, string) {
 	return top, "/" + escape.Replace(k) + pointer
 }
 
+// argStrings counts the string values of an argument tree.
+func argStrings(v any) int {
+	n := 0
+	switch t := v.(type) {
+	case string:
+		n = 1
+	case map[string]any:
+		for _, item := range t {
+			n += argStrings(item)
+		}
+	case []any:
+		for _, item := range t {
+			n += argStrings(item)
+		}
+	}
+	return n
+}
+
 func normaliseArgs(t *testing.T, env Env, tool string, args map[string]any) Action {
 	t.Helper()
 	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, tool, args), env)
@@ -114,21 +132,27 @@ func normaliseArgs(t *testing.T, env Env, tool string, args map[string]any) Acti
 
 // Any path-like string placed anywhere in the argument tree within the limits (depth ≤ 8,
 // at most 256 strings, at most 4 KiB) is normalised and evaluated: it is in paths with its
-// pointer, and nothing is unresolved.
+// pointer, and nothing is unresolved. Every third tree holds exactly the 256 strings of the
+// limit. Case i draws from a generator of its own, so a failure names the case that repeats it.
 func TestMCPArgsPathAnywhereIsEvaluated(t *testing.T) {
 	t.Parallel()
 
 	env := fakeEnv(normVector{})
-	r := argRand(5)
 	for i := range propIterations {
+		r := argRand(5<<32 | uint64(i))
 		word, depth := argPathWord(r), 1+r.IntN(maxArgDepth)
 		args, pointer := argPlace(r, word, depth)
+		if i%3 == 0 {
+			fill := []any{}
+			for range maxArgStrings - argStrings(args) {
+				fill = append(fill, "qfiller")
+			}
+			args[pick(r, "!fill", "~~fill")] = fill // walked before or after the path
+		}
 		a := normaliseArgs(t, env, "mcp__files__"+pick(r, "read_file", "write_file", "get"), args)
 
 		ctx := PathContext{OS: env.OS, Home: env.Home, Env: env.Vars, Cwd: a.CWD}
-		if u, ok := strings.CutPrefix(word, "file://"); ok {
-			word = u
-		}
+		word = strings.TrimPrefix(strings.TrimSpace(word), "file://")
 		want, info := normalisePath(word, ctx, *env.host)
 		if info.Unresolved {
 			t.Fatalf("%d: generator gave an unresolvable word %q", i, word)
@@ -180,6 +204,13 @@ func TestMCPArgsURLVariantsAnywhere(t *testing.T) {
 		{"invalid escape", "http://%zz/latest", unknownName, true},
 		{"empty authority", "https://", unknownName, true},
 		{"embedded control", "http://169.254.169.254/a\x00b", unknownName, true},
+		{"one slash", "http:/169.254.169.254/latest", "169.254.169.254", false},
+		{"decimal address", "http://2852039166/", "169.254.169.254", false},
+		{"hexadecimal address", "http://0xA9FEA9FE/", "169.254.169.254", false},
+		{"octal parts", "http://0251.0376.0251.0376/", "169.254.169.254", false},
+		{"short address", "http://169.254.43518/", "169.254.169.254", false},
+		{"IPv4-mapped address", "http://[::ffff:169.254.169.254]/", "169.254.169.254", false},
+		{"number over 32 bits", "http://4294967296/", "4294967296", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

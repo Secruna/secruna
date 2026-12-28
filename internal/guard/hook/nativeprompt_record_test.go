@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,8 +17,8 @@ import (
 // TestNativePromptRowsRecordObservations proves that every native_prompt row of
 // internal/guard/adapters/nativeprompt.yaml records the client versions and the prompt answers
 // that the client runs really observed, and that each observed version lies inside the row's range.
-// A row whose range is wider than what was seen, or whose "No" answer was never sent, then says
-// so in the data instead of only in prose.
+// A row names exactly one observed version, so a version nobody ran resolves Ask to the local
+// grant. A row whose "No" answer was never sent says so in the data instead of only in prose.
 func TestNativePromptRowsRecordObservations(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "adapters", "nativeprompt.yaml"))
 	if err != nil {
@@ -41,6 +42,10 @@ func TestNativePromptRowsRecordObservations(t *testing.T) {
 			if !inVersions(r.Versions, v) {
 				t.Errorf("native_prompt row %d: observed version %q is outside versions %q", i, v, r.Versions)
 			}
+		}
+		// A range would also list the versions between and around the observed ones.
+		if !slices.Contains(r.ObservedVersions, r.Versions) {
+			t.Errorf("native_prompt row %d: versions %q is not one observed version of %q", i, r.Versions, r.ObservedVersions)
 		}
 		if len(r.AnswersObserved) == 0 {
 			t.Errorf("native_prompt row %d: no answers_observed", i)

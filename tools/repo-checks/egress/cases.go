@@ -117,8 +117,8 @@ func cases(command string) ([]invocation, error) {
 		// requires exactly one CONNECT, to the host PRIVACY.md lists for it.
 		return []invocation{
 			{args: []string{"evidence", "verify"}, code: 2},
-			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
-			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no readable manifest.dsse.json"},
+			{args: []string{"evidence", "verify", "repo"}, code: 2, await: "the pack has no manifest.dsse.json that is a readable regular file"},
+			{args: []string{"evidence", "verify", "repo", "--fetch-keyset"}, code: 2, await: "the pack has no manifest.dsse.json that is a readable regular file"},
 			{args: []string{"evidence", "verify", "pack", "--keyset", "keyset.json", "--anchor", "pack/anchor.json"}, code: 0, await: "anchor matches"},
 			{args: []string{"evidence", "verify", "pack"}, code: 1, await: "self-consistent; signer not verified"},
 			{args: []string{"evidence", "verify", "pack", "--trust-embedded-keys"}, code: 0, await: "embedded key set trusted with --trust-embedded-keys"},
@@ -157,14 +157,16 @@ func cases(command string) ([]invocation, error) {
 		// no Claude Code installed its version is unknown, and enforce on an
 		// unknown version is refused before the plan. The dry run detects client
 		// versions as scan --detect-versions does (guard_apply.go), so it may
-		// run only the documented clients, each with --version alone.
+		// run only the documented clients, each with --version alone. --client:
+		// apply targets the detected clients by default, and the fixture home
+		// has none installed.
 		var probes []string
 		for _, p := range versions.Programs() {
 			probes = append(probes, p.Name)
 		}
 		return []invocation{
 			{args: []string{"guard", "apply", "--scope", "project"}, code: 2},
-			{args: []string{"guard", "apply", "--dry-run", "--allow-fail-open"}, code: 0, await: "claude-code: mode enforce, policy sha256:", programs: probes},
+			{args: []string{"guard", "apply", "--dry-run", "--client", "claude-code", "--allow-fail-open"}, code: 0, await: "claude-code: mode enforce, policy sha256:", programs: probes},
 		}, nil
 	case "guard status":
 		// Local state only, in the fixture home where Guard is not installed;

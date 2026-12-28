@@ -20,7 +20,8 @@ import (
 //
 //   - gh_api: a write-marked call whose method options do not all say GET
 //     (gh sends the fields of a GET as query) and that has a word that is a
-//     path ending in comments, reviews or replies is outbound.
+//     path ending in comments, reviews or replies is outbound, and so is a
+//     graphql call whose query is or may be a commentMutation.
 //   - az_devops_invoke: a --http-method other than GET with --resource
 //     threads or comments, or a resource that is not visible, is outbound,
 //     and any other visible method that is not GET is publish (project
@@ -34,7 +35,8 @@ func applyDetector(name string, m *NetMatch, p *parsed, args []string, write boo
 	switch name {
 	case "gh_api":
 		onlyGet := len(methods) > 0 && !slices.ContainsFunc(methods, func(s string) bool { return s != "GET" })
-		if write && !onlyGet && slices.ContainsFunc(p.args, commentPath) {
+		graphql := slices.ContainsFunc(p.args, func(w string) bool { return strings.TrimPrefix(w, "/") == "graphql" })
+		if write && !onlyGet && (slices.ContainsFunc(p.args, commentPath) || graphql && commentMutation(args)) {
 			set(ClassOutbound)
 		}
 	case "az_devops_invoke":
@@ -134,6 +136,29 @@ func actionsRead(words []string) bool {
 		}
 	}
 	return paths == 1
+}
+
+// commentMutation reports whether the fields of a gh api graphql call name a
+// mutation that writes a comment, a review, an issue or a discussion. A
+// query that is a file or begins with an expansion is not visible, so it may
+// be one. An expansion further on is not enough: "$" also begins the
+// variables of GraphQL.
+func commentMutation(args []string) bool {
+	return slices.ContainsFunc(bodyValues(args, []string{"-f", "--raw-field", "-F", "--field", "--input"}), func(v string) bool {
+		name, query, field := strings.Cut(v, "=")
+		if !field {
+			query = v
+		} else if name != "query" {
+			return strings.ContainsAny(name, "$`") // the name of the field is not visible either
+		}
+		if query != "" && strings.ContainsRune("@$`", rune(query[0])) {
+			return true
+		}
+		return slices.ContainsFunc([]string{
+			"addComment", "addPullRequestReview", "submitPullRequestReview", "addDiscussionComment",
+			"updateIssueComment", "updatePullRequestReview", "updateDiscussionComment", "createIssue", "createDiscussion",
+		}, func(mutation string) bool { return strings.Contains(query, mutation) })
+	})
 }
 
 // commentPath reports whether the last segment of an API path, without

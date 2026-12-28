@@ -47,7 +47,7 @@ func pluginRows() []Row {
 		return r
 	}
 	return []Row{
-		plugin(".claude-plugin/plugin.json", json, jsonc, []string{"file", "agent_doc"}),
+		plugin(".claude-plugin/plugin.json", json, jsonc, []string{"file", "agent_doc", "hook", "command"}),
 		plugin("hooks/hooks.json", json, jsonc, []string{"file", "hook", "command"}),
 		plugin(".mcp.json", json, jsonc, []string{"file", "mcp_server", "command"}),
 		plugin("skills/*/SKILL.md", markdown, fm, nodesDoc),
@@ -64,8 +64,8 @@ func pluginRows() []Row {
 		{
 			// Listed so the limits page names the plugin content no row reads.
 			Client: cc, Scope: FindingUser, Base: BaseClaude,
-			Path:    same("$CLAUDE/plugins/ bin/, monitors/, .lsp.json, skill scripts below skills/SKILL/DIR/, components at custom manifest paths or inline in the manifest"),
-			NotRead: "Scan v0.2 (FR-2.6): not modelled; rules on such manifest components and on a flat .mcp.json (no mcpServers) report not assessed",
+			Path:    same("$CLAUDE/plugins/ bin/, monitors/, .lsp.json, skill scripts below skills/SKILL/DIR/, known_marketplaces.json, components at custom manifest paths, inline MCP servers of the manifest"),
+			NotRead: "Scan v0.2 (FR-2.6): not modelled; rules on such manifest components and on a flat .mcp.json (no mcpServers) report not assessed. SCN-701 reads the commands of inline MCP servers; SCN-109 reads the marketplaces of project settings only",
 		},
 	}
 }

@@ -4,6 +4,7 @@
 package classify
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -86,12 +87,79 @@ func TestNormaliseHost(t *testing.T) {
 	}
 }
 
+// networkProblem says what is wrong with ms, the result of NetworkCommand:
+// a class that is none, a network segment without a host, or a host that is
+// neither a bare HostUnknown nor in its normal form with a possible port.
+func networkProblem(ms []NetMatch) error {
+	for _, m := range ms {
+		if rank(m.Class) < 0 || slices.Contains(m.Tags, TagNetwork) && len(m.Hosts) == 0 {
+			return fmt.Errorf("class %q, tags %q, hosts %+v", m.Class, m.Tags, m.Hosts)
+		}
+		for _, h := range m.Hosts {
+			if h == (HostRef{Host: HostUnknown}) {
+				continue
+			}
+			if again, ok := NormaliseHost(h.Host); !ok || again != h.Host || h.Port < 0 || h.Port > 65535 || h.Source == "" {
+				return fmt.Errorf("host %+v is not normalised", h)
+			}
+		}
+	}
+	return nil
+}
+
+// TestNetworkProblem is the negative control of the fuzz targets that use
+// networkProblem: each broken result is a problem.
+func TestNetworkProblem(t *testing.T) {
+	t.Parallel()
+	match := func(class Class, hosts ...HostRef) []NetMatch {
+		return []NetMatch{{EntryMatch: EntryMatch{Class: class, Tags: []string{TagNetwork}}, Hosts: hosts}}
+	}
+	good := HostRef{"example.com", "", 443, SourceArgument}
+	if err := networkProblem(match(ClassRead, good, HostRef{Host: HostUnknown})); err != nil {
+		t.Fatalf("a valid result is a problem: %v", err)
+	}
+	for name, ms := range map[string][]NetMatch{
+		"no class":          match("", good),
+		"no host":           match(ClassRead),
+		"not normal":        match(ClassRead, HostRef{"Example.com", "", 443, SourceArgument}),
+		"port":              match(ClassRead, HostRef{"example.com", "", 65536, SourceArgument}),
+		"no source":         match(ClassRead, HostRef{Host: "example.com"}),
+		"unknown with port": match(ClassRead, HostRef{HostUnknown, "", 22, SourceArgument}),
+	} {
+		if networkProblem(ms) == nil {
+			t.Errorf("%s: no problem found", name)
+		}
+	}
+}
+
 // FuzzNormaliseHost: a host is unknown, or ASCII and its own normal form.
+// The input is also read as a git config, for the hosts of git push and git
+// fetch: the reader ends, and a config that git refuses gives no value.
 func FuzzNormaliseHost(f *testing.F) {
-	for _, s := range []string{"bücher.example", "ｓlack.com", "例え。テスト", "[2001:db8::1]", "xn--a.example"} {
+	for _, s := range []string{
+		"bücher.example", "ｓlack.com", "例え。テスト", "[2001:db8::1]", "xn--a.example",
+		"[remote \"origin\"]\n\turl = git@a.example.com:x.git\n\tpushurl = \"https://b.example.com:8443/x\" ; c\n",
+		"[url \"ssh://b.example.com/\"] insteadOf = a: \n[remote.origin]\nurl = a:\\\nx", "[remote \"origin\"]\nurl = \"x",
+	} {
 		f.Add(s)
 	}
+	tab, err := Builtin()
+	if err != nil {
+		f.Fatal(err)
+	}
 	f.Fuzz(func(t *testing.T, s string) {
+		if c, ok := readGitConfig(s); !ok && len(c.values)+len(c.insteadOf)+len(c.pushInsteadOf) > 0 {
+			t.Fatalf("readGitConfig(%q) refuses the config but gives %+v", s, c)
+		}
+		for _, cmd := range []string{"git push", "git fetch origin"} {
+			ms, err := tab.NetworkCommand(cmd, GitInfo{Config: s, Branch: "main"})
+			if err == nil {
+				err = networkProblem(ms)
+			}
+			if err != nil {
+				t.Fatalf("%s with the config %q: %v", cmd, s, err)
+			}
+		}
 		h, ok := NormaliseHost(s)
 		if !ok {
 			if h != HostUnknown {
@@ -181,6 +249,40 @@ func TestHostExtraction(t *testing.T) {
 		{name: "nc host and port", cmd: "nc example.com 443", want: []HostRef{{"example.com", "", 443, SourceArgument}}},
 		{name: "nc listen", cmd: "nc -l 4444", want: unknownHost},
 		{name: "nc nothing", cmd: "nc", want: unknownHost},
+		{name: "ping count", cmd: "ping -c 1 example.com", want: []HostRef{{"example.com", "", 0, SourceArgument}}},
+		{name: "ping attached and clustered options", cmd: "ping -nqc3 -W2 example.com", want: []HostRef{{"example.com", "", 0, SourceArgument}}},
+		{name: "ping options last", cmd: "ping example.com -c 1", want: []HostRef{{"example.com", "", 0, SourceArgument}}},
+		{name: "ping option that differs between systems", cmd: "ping -b en0 example.com", want: unknownHost},
+		{name: "ping long option", cmd: "ping --count 1 example.com", want: unknownHost},
+		{name: "ping hops", cmd: "ping -c 1 a.example.com b.example.com", want: unknownHost},
+		{name: "ping variable", cmd: `ping -c 1 "$H"`, want: unknownHost},
+		{name: "ping without a host", cmd: "ping -c 1", want: unknownHost},
+		{name: "dig server", cmd: "dig @192.0.2.53 example.com", want: []HostRef{
+			{"192.0.2.53", "", 0, SourceArgument}, {"example.com", "", 0, SourceArgument},
+		}},
+		{name: "dig server last", cmd: "dig example.com TXT @ns.example.net", want: []HostRef{
+			{"ns.example.net", "", 0, SourceArgument}, {"example.com", "", 0, SourceArgument},
+		}},
+		{name: "dig server only", cmd: "dig @ns.example.net", want: []HostRef{{"ns.example.net", "", 0, SourceArgument}}},
+		{name: "dig server and option", cmd: "dig @ns.example.net -t TXT example.com", want: []HostRef{
+			{"ns.example.net", "", 0, SourceArgument}, {Host: HostUnknown},
+		}},
+		{name: "dig server variable", cmd: `dig "@$NS" example.com`, want: []HostRef{
+			{Host: HostUnknown}, {"example.com", "", 0, SourceArgument},
+		}},
+		{name: "socat connect", cmd: "socat - TCP:example.com:443", want: []HostRef{{"example.com", "", 443, SourceArgument}}},
+		{name: "socat options", cmd: "socat -d -T 10 STDIO openssl-connect:example.com:443,verify=0", want: []HostRef{{"example.com", "", 443, SourceArgument}}},
+		{name: "socat ipv6", cmd: "socat - 'UDP6-SENDTO:[2001:db8::1]:53'", want: []HostRef{{"[2001:db8::1]", "", 53, SourceArgument}}},
+		{name: "socat forwarder", cmd: "socat TCP-LISTEN:4444,fork TCP4:example.com:80", want: []HostRef{
+			{Host: HostUnknown}, {"example.com", "", 80, SourceArgument},
+		}},
+		{name: "socat program", cmd: "socat EXEC:/bin/sh TCP:example.com:80", want: []HostRef{
+			{Host: HostUnknown}, {"example.com", "", 80, SourceArgument},
+		}},
+		{name: "socat dual address", cmd: "socat - 'TCP:example.com:80!!TCP:b.example.com:80'", want: unknownHost},
+		{name: "socat proxy", cmd: "socat - PROXY:proxy.example.com:example.com:443", want: unknownHost},
+		{name: "socat variable", cmd: `socat - "TCP:$H:443"`, want: unknownHost},
+		{name: "socat nothing", cmd: "socat", want: unknownHost},
 
 		// image_registry
 		{name: "image registry", cmd: "docker push ghcr.io/acme/app:1", want: []HostRef{{"ghcr.io", "", 0, SourceArgument}}},

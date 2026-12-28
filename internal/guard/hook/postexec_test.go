@@ -155,6 +155,9 @@ func TestPostExecutionInputMismatchReplay(t *testing.T) {
 	if got.Type != string(event.TypeInputMismatch) || got.Client != post.Client || got.NativeTool != post.NativeTool || cmp.Diff(want, got.Mismatch) != "" {
 		t.Fatalf("mismatch payload (-want +got): %s; type %s", cmp.Diff(want, got.Mismatch), got.Type)
 	}
+	if typ := event.Type(got.Type); typ.Class() != event.ClassTamper || !typ.ImmediateSync() {
+		t.Fatal("logged input mismatch lacks tamper classification or immediate-sync eligibility")
+	}
 	for _, content := range []string{"git status", "git diff", "not logged", "tool_input", "tool_response"} {
 		if bytes.Contains(raw, []byte(content)) {
 			t.Fatalf("content leaked: %s", content)
@@ -224,5 +227,163 @@ func TestPostExecutionFingerprintAndFailures(t *testing.T) {
 				t.Fatalf("fault not propagated: %v, %v, appended %v", mismatch, err, appended)
 			}
 		})
+	}
+}
+
+// TestPostExecutionNonObjectInputAfterDecision covers a second hook that replaces the
+// evaluated object with a JSON value that is not an object: the evaluated
+// fingerprint exists and the executed input differs, so the tamper event is appended.
+// Without a matching decision nothing is compared (guard-runtime.md §4 rule 7).
+func TestPostExecutionNonObjectInputAfterDecision(t *testing.T) {
+	pre, post := postFixture(t)
+	fp, err := postFingerprint(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{`"git diff"`, `["git","diff"]`, `7`, `true`} {
+		for _, found := range []bool{true, false} {
+			var appended []InputMismatch
+			x := PostExecutor{
+				Lookup: func(context.Context, string, string, string) (EvaluatedDecision, bool, error) {
+					return EvaluatedDecision{EventID: decisionID, Fingerprint: fp}, found, nil
+				},
+				Append: func(_ context.Context, m InputMismatch) error {
+					appended = append(appended, m)
+					return nil
+				},
+			}
+			p := post
+			p.ToolInput = []byte(input)
+			want := 0
+			if found {
+				want = 1
+			}
+			got, err := x.Check(t.Context(), p)
+			if err != nil || got != found || len(appended) != want {
+				t.Fatalf("input %s, decision found %v: Check = %v, %v; appended %d", input, found, got, err, len(appended))
+			}
+			if found && (appended[0].ExecutedFingerprint == fp || !validFingerprint(appended[0].ExecutedFingerprint)) {
+				t.Fatalf("input %s: executed fingerprint %q", input, appended[0].ExecutedFingerprint)
+			}
+		}
+	}
+}
+
+// TestPostExecutionFingerprintCorpus compares postFingerprint with the fingerprint that each
+// client's adapter gives the pre-execution call, over the payload corpora: every tool kind and
+// the bindings the adapters normalise (working directory, repository remote, MCP tool names).
+// An unchanged input that hashed differently here would be reported as tampering.
+func TestPostExecutionFingerprintCorpus(t *testing.T) {
+	kinds := map[string]map[string]bool{}
+	hookEnv := action.Env{OS: "linux", Home: "/home/alice", Mode: "interactive", ModeSource: "default", Time: &schema.ActionTime{Local: "2026-11-25T12:00:00", Weekday: "wed"}}
+	for client, event := range map[string]string{"claude-code": "PreToolUse", "codex": "PreToolUse", "cursor": "preToolUse"} {
+		kinds[client] = map[string]bool{}
+		files, err := filepath.Glob(filepath.Join("../../../testdata/fixtures/hook-payloads", client, event, "*.json"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s corpus: %d files, %v", client, len(files), err)
+		}
+		for _, file := range files {
+			t.Run(client+"/"+filepath.Base(file), func(t *testing.T) {
+				raw, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var payload struct {
+					Input json.RawMessage `json:"tool_input"`
+				}
+				if err := json.Unmarshal(raw, &payload); err != nil {
+					t.Fatal(err)
+				}
+				p, err := decodePayload(t.Context(), Invocation{Client: client, Event: event, Home: t.TempDir()}, raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := p.action(hookEnv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kinds[client][a.Kind] = true
+				got, err := postFingerprint(PostExecution{
+					Client: a.Client, NativeTool: a.NativeTool, Kind: a.Kind, CWD: a.CWD,
+					RepoRemote: a.Repo.Remote, SessionMode: a.Session.Mode, ToolInput: payload.Input,
+				})
+				if err != nil || got != a.Fingerprint {
+					t.Fatalf("kind %s: fingerprint = %s, %v; want %s", a.Kind, got, err, a.Fingerprint)
+				}
+			})
+		}
+		if len(kinds[client]) < 3 {
+			t.Errorf("%s corpus covers only the kinds %v", client, kinds[client])
+		}
+	}
+}
+
+// TestPostExecutionAdapterFaults covers the adapters of the check: an absent one is an error
+// where it is needed, and a context cancelled while the lookup runs ends the check before the
+// append, so the caller never reads an unassessed call as unchanged.
+func TestPostExecutionAdapterFaults(t *testing.T) {
+	pre, post := postFixture(t)
+	fp, err := postFingerprint(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelInLookup := false
+	appended := 0
+	x := PostExecutor{
+		Lookup: func(context.Context, string, string, string) (EvaluatedDecision, bool, error) {
+			if cancelInLookup {
+				cancel()
+			}
+			return EvaluatedDecision{EventID: decisionID, Fingerprint: fp}, true, nil
+		},
+		Append: func(context.Context, InputMismatch) error { appended++; return nil },
+	}
+	for name, x := range map[string]PostExecutor{"no lookup": {Append: x.Append}, "no append": {Lookup: x.Lookup}} {
+		if got, err := x.Check(t.Context(), post); err == nil || got {
+			t.Errorf("%s: Check = %v, %v; want an error", name, got, err)
+		}
+	}
+	cancelInLookup = true
+	if got, err := x.Check(ctx, post); !errors.Is(err, context.Canceled) || got || appended != 0 {
+		t.Errorf("cancelled during the lookup: Check = %v, %v; appended %d", got, err, appended)
+	}
+}
+
+// TestPostExecutionRepeatedEvent pins the delivery of a post-execution event that the client
+// sends twice, or again after a failed append: every delivery is compared and logged on its own.
+// The check keeps no state, so a repeat is a second record of the same call, never a lost one.
+func TestPostExecutionRepeatedEvent(t *testing.T) {
+	pre, post := postFixture(t)
+	fp, err := postFingerprint(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing := true
+	var appended []InputMismatch
+	x := PostExecutor{
+		Lookup: func(context.Context, string, string, string) (EvaluatedDecision, bool, error) {
+			return EvaluatedDecision{EventID: decisionID, Fingerprint: fp}, true, nil
+		},
+		Append: func(_ context.Context, m InputMismatch) error {
+			if failing {
+				return errors.New("unwritable")
+			}
+			appended = append(appended, m)
+			return nil
+		},
+	}
+	if got, err := x.Check(t.Context(), post); err == nil || got {
+		t.Fatalf("failed append: Check = %v, %v; want an error", got, err)
+	}
+	failing = false
+	for range 2 {
+		if got, err := x.Check(t.Context(), post); err != nil || !got {
+			t.Fatalf("Check = %v, %v; want a mismatch", got, err)
+		}
+	}
+	if len(appended) != 2 || cmp.Diff(appended[0], appended[1]) != "" {
+		t.Fatalf("appended = %+v; want the same mismatch twice", appended)
 	}
 }

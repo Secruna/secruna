@@ -114,21 +114,32 @@ func (s *scanner) timeout() Diagnostic {
 	return NewDiagnostic(CodeParseTimeout, s.at, "parse wall-time budget exceeded")
 }
 
-// tooDeep builds the depth diagnostic for byte offset i. The position is
-// computed only here, so that the scan loops do not track lines.
+// tooDeep builds the depth diagnostic for byte offset i.
 func (s *scanner) tooDeep(i int) Diagnostic {
+	d := s.diagnosticAt(CodeParseLimitExceeded, i, "limit: "+string(LimitDepth))
+	d.Limit = LimitDepth
+	return d
+}
+
+// diagnosticAt computes a position only on failure; scan loops do not track lines.
+func (s *scanner) diagnosticAt(code Code, i int, message string) Diagnostic {
 	at := s.at
 	at.Line = bytes.Count(s.data[:i], []byte{'\n'}) + 1
 	lineStart := bytes.LastIndexByte(s.data[:i], '\n') + 1
 	at.Column = utf8.RuneCount(s.data[lineStart:i]) + 1
-	d := NewDiagnostic(CodeParseLimitExceeded, at, "limit: "+string(LimitDepth))
-	d.Limit = LimitDepth
-	return d
+	return NewDiagnostic(code, at, message)
 }
 
 // stringEnd returns the offset just past the string whose delimiter q opens at
 // offset i, or len(data) when the string is not closed.
 func stringEnd(data []byte, i int, q byte, escapes, triple bool) int {
+	end, _ := quotedEnd(data, i, q, escapes, triple)
+	return end
+}
+
+// quotedEnd also reports whether a closing delimiter was found, distinguishing
+// a string closed at EOF from an unterminated one.
+func quotedEnd(data []byte, i int, q byte, escapes, triple bool) (int, bool) {
 	width := 1
 	if triple {
 		width = 3
@@ -136,7 +147,7 @@ func stringEnd(data []byte, i int, q byte, escapes, triple bool) int {
 	for j := i + width; j < len(data); {
 		k := bytes.IndexByte(data[j:], q)
 		if k < 0 {
-			return len(data)
+			return len(data), false
 		}
 		k += j
 		j = k + 1
@@ -158,15 +169,15 @@ func stringEnd(data []byte, i int, q byte, escapes, triple bool) int {
 					end++
 				}
 			}
-			return end
+			return end, true
 		}
 	}
-	return len(data)
+	return len(data), false
 }
 
 // flow counts brackets of JSON, JSONC and TOML, skipping strings and comments.
-// It does not count TOML dotted keys and headers (see MaxDepth), nor brackets
-// after an unterminated string or comment, where the parser refuses the file.
+// It refuses unterminated JSON strings and block comments. TOML dotted keys,
+// headers and unterminated strings are checked by the parser (see MaxDepth).
 func (s *scanner) flow(syn Syntax) (Diagnostic, bool) {
 	data := s.data
 	depth := 0
@@ -177,7 +188,11 @@ func (s *scanner) flow(syn Syntax) (Diagnostic, bool) {
 		switch c := data[i]; {
 		case c == '"' || (c == '\'' && syn == SyntaxTOML):
 			triple := syn == SyntaxTOML && bytes.HasPrefix(data[i:], []byte{c, c, c})
-			i = stringEnd(data, i, c, c == '"', triple) - 1
+			end, closed := quotedEnd(data, i, c, c == '"', triple)
+			if !closed && syn == SyntaxJSON {
+				return s.diagnosticAt(CodeParseError, end, "unterminated string"), false
+			}
+			i = end - 1
 		case c == '#' && syn == SyntaxTOML, c == '/' && syn == SyntaxJSON && i+1 < len(data) && data[i+1] == '/':
 			if nl := bytes.IndexByte(data[i:], '\n'); nl >= 0 {
 				i += nl
@@ -187,7 +202,7 @@ func (s *scanner) flow(syn Syntax) (Diagnostic, bool) {
 		case c == '/' && syn == SyntaxJSON && i+1 < len(data) && data[i+1] == '*':
 			end := bytes.Index(data[i+2:], []byte("*/"))
 			if end < 0 {
-				return Diagnostic{}, true // the rest is a comment; the parser rejects it
+				return s.diagnosticAt(CodeParseError, i, "unterminated block comment"), false
 			}
 			i += 2 + end + 1
 		case c == '[' || c == '{':

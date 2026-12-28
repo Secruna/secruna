@@ -1,0 +1,3 @@
+# The git index of repo/ for a scan that knows its git state: every file is committed.
+tracked:
+  - .mcp.json

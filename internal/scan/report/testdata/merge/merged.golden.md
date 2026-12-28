@@ -34,33 +34,33 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 | Client | Scope | Unit | Configuration files |
 |---|---|---|---|
-| Claude Code | project | github.com/acme/api | .claude/settings.json |
-| Claude Code | local | github.com/acme/app | .claude/settings.local.json |
-| Claude Code | project | github.com/acme/app | .claude/settings.json |
-| Cursor | project | github.com/acme/app | .cursor/mcp.json |
-| Codex | project | github.com/acme/docs | .codex/config.toml |
-| Claude Code | project | github.com/acme/web | .claude/settings.json |
-| Claude Code | user | user:3 | \~/.claude.json |
-| Claude Code | user | user:alice-laptop | \~/.claude.json |
+| Claude Code | project | github.com/acme/api | `.claude/settings.json` |
+| Claude Code | local | github.com/acme/app | `.claude/settings.local.json` |
+| Claude Code | project | github.com/acme/app | `.claude/settings.json` |
+| Cursor | project | github.com/acme/app | `.cursor/mcp.json` |
+| Codex | project | github.com/acme/docs | `.codex/config.toml` |
+| Claude Code | project | github.com/acme/web | `.claude/settings.json` |
+| Claude Code | user | user:3 | `~/.claude.json` |
+| Claude Code | user | user:alice-laptop | `~/.claude.json` |
 
 ### MCP servers
 
-| Name | Client | Scope | Transport | Command or host | Pinned | Identity |
-|---|---|---|---|---|---|---|
-| docs | Claude Code | project | stdio | npx | no | sl1:111111111111 |
-| docs | Claude Code | project | stdio | npx | no | sl1:111111111111 |
-| linear | Claude Code | project | stdio | npx | yes | sl1:222222222222 |
-| docs-search | Cursor | project | stdio | npx | no | sl1:111111111111 |
-| search | Codex | project | stdio | npx | unknown | sl1:333333333333 |
-| documentation | Claude Code | project | stdio | npx | no | sl1:111111111111 |
+| Name | Client | Scope | Unit | Transport | Command or host | Pinned | Identity |
+|---|---|---|---|---|---|---|---|
+| docs | Claude Code | project | github.com/acme/api | stdio | `npx` | no | sl1:111111111111 |
+| docs | Claude Code | project | github.com/acme/app | stdio | `npx` | no | sl1:111111111111 |
+| linear | Claude Code | project | github.com/acme/app | stdio | `npx` | yes | sl1:222222222222 |
+| docs-search | Cursor | project | github.com/acme/app | stdio | `npx` | no | sl1:111111111111 |
+| search | Codex | project | github.com/acme/docs | stdio | `npx` | unknown | sl1:333333333333 |
+| documentation | Claude Code | project | github.com/acme/web | stdio | `npx` | no | sl1:111111111111 |
 
 ### Workflows with agents
 
-| Workflow | Triggers | Agent jobs | Permissions |
-|---|---|---|---|
-| .github/workflows/claude-review.yml | pull\_request | review: anthropics/claude-code-action | review: not recorded |
-| .github/workflows/claude.yml | pull\_request | review: anthropics/claude-code-action | review: not recorded |
-| .github/workflows/claude.yml | pull\_request | review: anthropics/claude-code-action | review: not recorded |
+| Workflow | Unit | Triggers | Agent jobs | Permissions |
+|---|---|---|---|---|
+| `.github/workflows/claude-review.yml` | github.com/acme/app | pull\_request | review: anthropics/claude-code-action | review: not recorded |
+| `.github/workflows/claude.yml` | github.com/acme/app | pull\_request | review: anthropics/claude-code-action | review: not recorded |
+| `.github/workflows/claude.yml` | github.com/acme/web | pull\_request | review: anthropics/claude-code-action | review: not recorded |
 
 ## Organisation summary
 
@@ -115,7 +115,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### CRITICAL · SCN-602 · Untrusted pull-request code checked out before the agent runs
 
-- Where: .github/workflows/agent.yml:12 · unit github.com/acme/api
+- Where: `.github/workflows/agent.yml:12` · unit github.com/acme/api
 - Evidence: fixture finding
 - Why: the rationale of SCN-602 is shown by secruna rules show SCN-602
 - Incident: none recorded
@@ -124,7 +124,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### CRITICAL · SCN-501 · Hard-coded secret in MCP server configuration
 
-- Where: .mcp.json:9 · unit github.com/acme/app
+- Where: `.mcp.json:9` · unit github.com/acme/app
 - Evidence: fixture finding
 - Why: the rationale of SCN-501 is shown by secruna rules show SCN-501
 - Incident: none recorded
@@ -133,7 +133,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### CRITICAL · SCN-602 · Untrusted pull-request code checked out before the agent runs
 
-- Where: .github/workflows/claude.yml:21 · unit github.com/acme/web
+- Where: `.github/workflows/claude.yml:21` · unit github.com/acme/web
 - Evidence: fixture finding
 - Why: the rationale of SCN-602 is shown by secruna rules show SCN-602
 - Incident: none recorded
@@ -142,7 +142,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### HIGH · SCN-502 · MCP server not pinned to a version
 
-- Where: .mcp.json:3 · unit github.com/acme/web
+- Where: `.mcp.json:3` · unit github.com/acme/web
 - Evidence: fixture finding
 - Why: the rationale of SCN-502 is shown by secruna rules show SCN-502
 - Incident: none recorded
@@ -151,7 +151,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### HIGH · SCN-501 · Literal secret in MCP server configuration
 
-- Where: \~/.claude.json (field /mcpServers/acme-tracker/env/ACME\_TOKEN) · unit user:3
+- Where: `~/.claude.json` (field /mcpServers/acme-tracker/env/ACME\_TOKEN) · unit user:3
 - Evidence: fixture finding
 - Why: the rationale of SCN-501 is shown by secruna rules show SCN-501
 - Incident: none recorded
@@ -160,7 +160,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### HIGH · SCN-501 · Literal secret in MCP server configuration
 
-- Where: \~/.claude.json (field /mcpServers/acme-tracker/env/ACME\_TOKEN) · unit user:alice-laptop
+- Where: `~/.claude.json` (field /mcpServers/acme-tracker/env/ACME\_TOKEN) · unit user:alice-laptop
 - Evidence: fixture finding
 - Why: the rationale of SCN-501 is shown by secruna rules show SCN-501
 - Incident: none recorded
@@ -169,7 +169,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### MEDIUM · SCN-606 · Agent workflow token has write permissions
 
-- Where: .github/workflows/agent.yml:4 · unit github.com/acme/api
+- Where: `.github/workflows/agent.yml:4` · unit github.com/acme/api
 - Evidence: fixture finding
 - Why: the rationale of SCN-606 is shown by secruna rules show SCN-606
 - Incident: none recorded
@@ -178,7 +178,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### MEDIUM · SCN-606 · Agent workflow token has write permissions
 
-- Where: .github/workflows/claude.yml:5 · unit github.com/acme/app
+- Where: `.github/workflows/claude.yml:5` · unit github.com/acme/app
 - Evidence: fixture finding
 - Why: the rationale of SCN-606 is shown by secruna rules show SCN-606
 - Incident: none recorded
@@ -187,7 +187,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### LOW · SCN-704 · Agent configuration is not protected by code-owner review
 
-- Where: . · unit github.com/acme/docs
+- Where: `.` · unit github.com/acme/docs
 - Evidence: fixture finding
 - Why: the rationale of SCN-704 is shown by secruna rules show SCN-704
 - Incident: none recorded
@@ -196,7 +196,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### INFO · SCN-708 · Agent instructions file present
 
-- Where: AGENTS.md:1 · unit github.com/acme/docs
+- Where: `AGENTS.md:1` · unit github.com/acme/docs
 - Evidence: fixture finding
 - Why: the rationale of SCN-708 is shown by secruna rules show SCN-708
 - Incident: none recorded
@@ -205,7 +205,7 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 ### INFO · SCN-708 · Agent instructions file present
 
-- Where: docs/AGENTS.md:1 · unit github.com/acme/docs
+- Where: `docs/AGENTS.md:1` · unit github.com/acme/docs
 - Evidence: fixture finding
 - Why: the rationale of SCN-708 is shown by secruna rules show SCN-708
 - Incident: none recorded
@@ -216,9 +216,9 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 | Rule | Location | Reason | Expires |
 |---|---|---|---|
-| SCN-501 | .codex/config.toml:2 | test credential, reviewed by Alice | 2027-01-31 |
-| SCN-702 | \~/.zshrc:3 | alias reviewed | never |
-| SCN-702 | \~/.zshrc:3 | alias reviewed | never |
+| SCN-501 | `.codex/config.toml:2` | test credential, reviewed by Alice | 2027-01-31 |
+| SCN-702 | `~/.zshrc:3` | alias reviewed | never |
+| SCN-702 | `~/.zshrc:3` | alias reviewed | never |
 
 ## Baselined
 
@@ -236,8 +236,8 @@ Scope: 4 repositories, user configuration (github.com/acme/api, github.com/acme/
 
 | Path | Class | Message |
 |---|---|---|
-| \~/.codex/config.toml | warning | does not parse |
-| \~/.codex/config.toml | warning | does not parse |
+| `~/.codex/config.toml` | warning | does not parse |
+| `~/.codex/config.toml` | warning | does not parse |
 
 ## Not assessed
 

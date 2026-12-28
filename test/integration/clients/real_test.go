@@ -30,7 +30,11 @@ const realRunTimeout = 6 * time.Minute
 func realDriver(t *testing.T, c clientSpec) driver {
 	t.Helper()
 	if program := realProgram(c.name); acceptanceRun() && program != "" {
-		return realClient{program: program}
+		variable := "CLIENT_CLAUDE_MODEL"
+		if program == "cursor-agent" {
+			variable = "CLIENT_CURSOR_MODEL"
+		}
+		return realClient{program: program, model: os.Getenv(variable)} //nolint:forbidigo // test-driver configuration reads the explicitly selected client model
 	}
 	return nil
 }
@@ -59,19 +63,51 @@ func realClientCount() int {
 	return n
 }
 
-type realClient struct{ program string }
+type realClient struct{ program, model string }
 
-func (d realClient) label() string { return "real client (" + d.program + " -p)" }
+func (d realClient) label() string {
+	model := "not configured"
+	if validModelPin(d.model) {
+		model = d.model
+	}
+	return "real client (" + d.program + " -p, model=" + model + ")"
+}
+
+// validModelPin rejects default selectors and bounds the identifier used in argv
+// and summaries. The runner must supply a versioned ID supported by its client;
+// syntax alone cannot verify the provider's model availability or immutability.
+func validModelPin(model string) bool {
+	if len(model) == 0 || len(model) > 128 || model[0] == '-' || strings.HasSuffix(strings.ToLower(model), "-latest") {
+		return false
+	}
+	version := false
+	for _, r := range model {
+		switch {
+		case r >= '0' && r <= '9':
+			version = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-', r == '.', r == '_':
+		default:
+			return false
+		}
+	}
+	return version
+}
 
 func (d realClient) unavailable() string {
 	if _, err := exec.LookPath(d.program); err != nil {
 		return d.program + " is not on PATH, so the real client cannot run"
+	}
+	if !validModelPin(d.model) {
+		return d.program + " requires a versioned model ID in CLIENT_CLAUDE_MODEL or CLIENT_CURSOR_MODEL"
 	}
 	return ""
 }
 
 func (d realClient) run(t *testing.T, in *install, s scenario) run {
 	t.Helper()
+	if reason := d.unavailable(); reason != "" {
+		t.Fatal(reason)
+	}
 	path, err := exec.LookPath(d.program)
 	if err != nil {
 		t.Fatalf("%s is not on PATH, so the real client cannot run: %v", d.program, err)
@@ -160,19 +196,22 @@ func (in *install) prepareCursor(t *testing.T, s scenario) {
 
 func (d realClient) args(t *testing.T, in *install, s scenario) []string {
 	t.Helper()
+	if !validModelPin(d.model) {
+		t.Fatal("real client requires a versioned model ID")
+	}
 	if d.program == "cursor-agent" {
 		workspace, err := filepath.EvalSymlinks(in.repo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := []string{"-p", "--output-format", "json", "--trust", "--workspace", workspace}
+		args := []string{"-p", "--model", d.model, "--output-format", "json", "--trust", "--workspace", workspace}
 		if s.kind == "mcp" {
 			// Approve loading the local stub; its tool calls still pass through Guard.
 			args = append(args, "--approve-mcps")
 		}
 		return append(args, prompt(in, s))
 	}
-	args := []string{"-p", "--output-format", "json", "--permission-mode", "default"}
+	args := []string{"-p", "--model", d.model, "--output-format", "json", "--permission-mode", "default"}
 	if rule, _ := in.preapproval(s); rule != "" {
 		args = append(args, "--allowedTools", rule)
 	}

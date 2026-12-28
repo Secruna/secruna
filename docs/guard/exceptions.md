@@ -14,7 +14,10 @@ secruna guard except remove <id>
 
 - `--expires` is at most 30 days after the day the exception is granted; `--reason` is mandatory.
 - An expired exception is ignored by evaluation and listed by `guard status` and `guard report`.
-- `except list --all` adds expired exceptions, marked as ignored.
+- `except list` shows the exceptions of every layer in force: the organisation and team policy the device holds, the
+  system policy, the policy of the working directory's repository when it is trusted, and your own.
+- `except list --all` adds exceptions that are expired or not yet valid (before `granted_at`), marked as ignored.
+- `except add` and `except remove` ask for a typed code; without it within 60 seconds nothing changes.
 - `except remove` removes a user-layer exception; exceptions from other layers are removed in their source.
 
 An exception can also be written by hand in the `exceptions` list of a policy document; see

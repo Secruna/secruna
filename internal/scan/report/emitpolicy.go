@@ -38,7 +38,11 @@ const (
 	maxEmitTools   = 200
 	maxScriptBytes = 1 << 20
 	maxScriptLine  = 4096
-	maxIDBase      = 60
+	// maxStatementLines and maxRereadBytes bound the search for the end of a statement in a
+	// script that pkg/classify does not read as a whole.
+	maxStatementLines = 64
+	maxRereadBytes    = 2 << 20
+	maxIDBase         = 60
 	// defaultCheckTool is the tool name the embedded test of a server default calls.
 	defaultCheckTool = "starter-default-check"
 )
@@ -605,28 +609,83 @@ func insideUnit(path string, roots []string) (dir string, inside bool, err error
 	return dir, false, nil
 }
 
+// scriptStatements returns the segments of the statements of a script that cannot be
+// classified as a whole. A statement starts at a line and takes in the next lines, at most
+// maxStatementLines, until it parses. A line that starts no such statement is left out and
+// the next line starts one, so a block that is broken or too long is read by the statements
+// inside it. Once maxRereadBytes are read again for longer statements, every line is a
+// statement of its own. Comments, empty lines and first lines longer than maxScriptLine give
+// nothing.
+func scriptStatements(text string, table *classify.Table) (out []classify.SegmentResult) {
+	budget := maxRereadBytes
+
+	for text != "" {
+		line, rest, _ := strings.Cut(text, "\n")
+		first := strings.TrimSpace(line)
+
+		if first == "" || strings.HasPrefix(first, "#") || len(line) > maxScriptLine {
+			text = rest
+			continue
+		}
+
+		end, after := len(line), rest
+		c := classify.Classify(text[:end], classify.Scope{}, table)
+
+		for n := 1; n < maxStatementLines && after != "" && budget > 0; n++ {
+			if c.ParseError != "syntax" && !continued(text[:end]) {
+				break
+			}
+
+			next, more, _ := strings.Cut(after, "\n")
+			end, after = end+1+len(next), more
+			budget -= end
+			c = classify.Classify(text[:end], classify.Scope{}, table)
+		}
+
+		if c.ParseError != "" {
+			text = rest
+			continue
+		}
+
+		out = append(out, c.Segments...)
+		text = after
+	}
+
+	return out
+}
+
+// continued reports whether s ends in a backslash that is not itself escaped: a line that
+// continues on the next one also parses without it.
+func continued(s string) bool {
+	return (len(s)-len(strings.TrimRight(s, `\`)))%2 == 1
+}
+
 // ScriptPublishTooling returns the publish_tooling records of one repository script: each
-// distinct (program, sub-command) of a segment that pkg/classify classifies as publish, one
-// line at a time, sorted. Arguments are never kept. A script larger than 1 MiB, and lines
-// longer than 4 KiB, comments and empty lines, give nothing.
+// distinct (program, sub-command) of a segment that pkg/classify classifies as publish,
+// sorted. Arguments are never kept. The script is classified as a whole, so a command may
+// span lines, and a here-document or a quoted string is data unless pkg/classify reads it as
+// the body of a shell (a here-document with expansions is not read). A script that does not
+// parse or is over the limits of pkg/classify is read statement by statement
+// (scriptStatements). A script larger than 1 MiB gives nothing.
 func ScriptPublishTooling(unit, source string, script []byte) []PublishTool {
 	table, err := classify.Builtin()
 	if err != nil || len(script) > maxScriptBytes {
 		return []PublishTool{}
 	}
 
+	text := strings.ReplaceAll(string(script), "\r\n", "\n")
+	whole := classify.Classify(text, classify.Scope{}, table)
+	segments := whole.Segments
+
+	if whole.ParseError != "" {
+		segments = scriptStatements(text, table)
+	}
+
 	seen := map[[2]string]bool{}
 
-	for line := range strings.SplitSeq(string(script), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || len(line) > maxScriptLine {
-			continue
-		}
-
-		for _, s := range classify.Classify(line, classify.Scope{}, table).Segments {
-			if s.Class == classify.ClassPublish && s.Program != "" {
-				seen[[2]string{s.Program, s.Subcommand}] = true
-			}
+	for _, s := range segments {
+		if s.Class == classify.ClassPublish && s.Program != "" {
+			seen[[2]string{s.Program, s.Subcommand}] = true
 		}
 	}
 

@@ -168,6 +168,70 @@ func TestGHAExpressionsExtraction(t *testing.T) {
 	}
 }
 
+// TestGHAExpressionGrammar: an expression that lexes but that GitHub refuses
+// is malformed and untrusted (fail closed) and keeps the references it names;
+// a number that is none does not lex; a well-formed expression is trusted by
+// its contexts alone.
+func TestGHAExpressionGrammar(t *testing.T) {
+	for _, good := range []string{
+		"github.sha", "'x'", "!!matrix.a", "(github.sha)", "((matrix.a) || !(matrix.b && true))",
+		"matrix.a == 1 && matrix.b != null || matrix.c <= -1.5", "hashFiles()", "format('{0}{1}', matrix.a, (matrix.b))",
+		"fromJSON('[1]')[0].x", "(matrix.a).b", "matrix.a[matrix.b[0]].*.c", "matrix[*]", "matrix['a'].b", "matrix.true",
+		"0xfF", "0o17", "+1", ".5", "-.5", "1.", "1.5e-3", "1E+3", "matrix.a == .5",
+	} {
+		if es := GHAExpressions("${{ "+good+" }}", false); len(es) != 1 || es[0].Unparsed || es[0].Malformed || es[0].Untrusted {
+			t.Errorf("%q: got %+v, want one well-formed trusted expression", good, es)
+		}
+	}
+	malformed := []string{
+		"(github.sha", "github.sha)", "github.sha github.sha", "github.sha ==", "== github.sha", "github.sha && || true",
+		"github.sha !", "github.sha.", ".github", "github..sha", "github.'sha'", "github[", "github[]", "github['sha'", "github.sha]",
+		"github[('sha'])", "format('{0}', github.sha", "format('{0}',)", "format(,github.sha)", "format('{0}' github.sha)",
+		"github.sha, github.ref", "(github.sha, github.ref)", "()", "*", "github.sha * 1", "'x'.y", "1[0]", "true.x", "matrix[*", "!",
+		"github.5",
+	}
+	unlexed := []string{"1abc", "0x", "0xg", "0o8", "1.2.3", "1e", "1_0"}
+	for i, bad := range slices.Concat(malformed, unlexed) {
+		lexes := i < len(malformed)
+		for _, es := range [][]GHAExpression{GHAExpressions("${{ "+bad+" }}", false), GHAExpressions(bad, true)} {
+			if len(es) != 1 || es[0].Malformed != lexes || es[0].Unparsed == lexes || !es[0].Untrusted {
+				t.Errorf("%q: got %+v, want one untrusted expression, malformed %v, unparsed %v", bad, es, lexes, !lexes)
+			}
+		}
+	}
+	es := GHAExpressions("${{ (secrets.Key || github.head_ref }}", false)
+	want := []GHAContextRef{{Path: "secrets.key", Name: "Key"}, {Path: "github.head_ref", Untrusted: true}}
+	if diff := cmp.Diff(want, es[0].Contexts); diff != "" {
+		t.Errorf("references of a malformed expression (-want +got):\n%s", diff)
+	}
+}
+
+// TestGHAExpressionEmpty distinguishes missing expression operands from a
+// valid empty string literal and propagates malformed env definitions.
+func TestGHAExpressionEmpty(t *testing.T) {
+	for _, text := range []string{"${{}}", "${{ }}", "${{ \t\r\n }}"} {
+		for _, bare := range []bool{false, true} {
+			es := GHAExpressions(text, bare)
+			if len(es) != 1 || !es[0].Malformed || !es[0].Untrusted || es[0].Unparsed {
+				t.Errorf("%q (bare %v): got %+v, want one malformed untrusted expression", text, bare, es)
+			}
+		}
+	}
+	if es := GHAExpressions("${{ '' }}", false); len(es) != 1 || es[0].Malformed || es[0].Untrusted || es[0].Unparsed {
+		t.Errorf("empty string literal: got %+v, want one valid trusted expression", es)
+	}
+	a := analyseJob(t, `env:
+  TITLE: ${{ }}
+jobs:
+  j:
+    steps:
+      - run: echo "$TITLE"
+`)
+	if f := fieldOf(t, a, 0, "run"); !f.Tainted || !f.ViaEnv {
+		t.Errorf("empty env expression: got %+v, want tainted via env", f)
+	}
+}
+
 // analyseJob parses a workflow and analyses its job "j".
 func analyseJob(t *testing.T, src string) GHAJobExprs {
 	t.Helper()
@@ -618,7 +682,7 @@ func BenchmarkGHAField(b *testing.B) {
 }
 
 // FuzzGHAExpression is acceptance criterion 4: no panic, output bounded by
-// the input and the limits, and an unparsed expression is always untrusted.
+// the input and the limits, and an unparsed or malformed expression is always untrusted.
 // It reads no clock: the fuzz engine reports a hang, and BenchmarkGHAField
 // measures the time.
 func FuzzGHAExpression(f *testing.F) {
@@ -636,8 +700,8 @@ func FuzzGHAExpression(f *testing.F) {
 				t.Fatalf("%d expressions of %d bytes", len(exprs), len(s))
 			}
 			for _, e := range exprs {
-				if e.Unparsed && !e.Untrusted {
-					t.Fatalf("unparsed but trusted: %+v", e)
+				if (e.Unparsed || e.Malformed) && !e.Untrusted {
+					t.Fatalf("unparsed or malformed but trusted: %+v", e)
 				}
 				if n := len(e.Contexts) + len(e.Functions); n > min(len(s), MaxGHAExprTokens) {
 					t.Fatalf("%d references of %d bytes", n, len(s))

@@ -57,6 +57,9 @@ func (l *loader) imageReference(kind string, v *parse.YAMLValue) model.Value {
 		name = v.Text
 	}
 	pin := model.CIPinNone
+	if v != nil && v.Kind == parse.YAMLSeq { // a !reference tag
+		pin = ""
+	}
 	digest, hasDigest := afterLast(name, "@sha256:")
 	switch tag := name[strings.LastIndex(name, "/")+1:]; {
 	case strings.Contains(name, "$"):
@@ -126,7 +129,7 @@ type step struct {
 func (l *loader) lines(v *parse.YAMLValue, phase, file string, out []step) []step {
 	switch {
 	case v == nil || v.Kind == parse.YAMLNull:
-	case strings.HasPrefix(v.Tag, "!") && !strings.HasPrefix(v.Tag, "!!"):
+	case isReference(v):
 		out = append(out, step{phase, file, model.NewUnknown(reasonReference, loc(v)), loc(v)})
 	case v.Kind == parse.YAMLSeq:
 		for _, e := range v.Elems {
@@ -134,6 +137,27 @@ func (l *loader) lines(v *parse.YAMLValue, phase, file string, out []step) []ste
 		}
 	default:
 		out = append(out, step{phase, file, l.scalar(v, ""), loc(v)})
+	}
+	return out
+}
+
+// isReference reports whether v is a tag such as !reference, which is not
+// expanded.
+func isReference(v *parse.YAMLValue) bool {
+	return v != nil && strings.HasPrefix(v.Tag, "!") && !strings.HasPrefix(v.Tag, "!!")
+}
+
+// referenced returns the entries from which the maps take a whole key by a
+// !reference tag. The scripts are left out, since lines gives them an Unknown
+// step, and so are the conditions, which leave the triggers Unknown.
+func referenced(maps ...*parse.YAMLValue) []string {
+	var out []string
+	for _, m := range maps {
+		for _, key := range []string{"image", "services", "variables", "secrets", "id_tokens", "hooks", "parallel", "matrix"} {
+			if v := member(m, key); isReference(v) {
+				out = append(out, slices.Concat(names(v), []string{""})[0])
+			}
+		}
 	}
 	return out
 }
@@ -190,6 +214,47 @@ func (l *loader) matrix(job *parse.YAMLValue, env []model.Member) []model.Member
 	return out
 }
 
+// trigger returns the references of a trigger: value of file. child is true
+// when it starts a child pipeline, whose jobs belong to this pipeline and
+// are not modelled, or when its form is not known.
+func (l *loader) trigger(v *parse.YAMLValue, file string) (refs []model.Value, child bool) {
+	if v == nil {
+		return nil, false
+	}
+	from := model.Member{Key: "file", Value: str(file)}
+	invalid := reference("downstream", model.NewUnknown(reasonUnparsed, loc(v)), "", false, "invalid", from)
+	project, include := v, member(v, "include")
+	if v.Kind == parse.YAMLMap {
+		project = member(v, "project")
+	}
+	if include == nil {
+		if project == nil || project.Kind != parse.YAMLString {
+			return []model.Value{invalid}, true
+		}
+		return []model.Value{reference("downstream", l.scalar(project, ""), model.CIPinNone, false, "external",
+			from, model.Member{Key: "ref", Value: l.scalar(member(v, "branch"), "")})}, false
+	}
+	entries := []*parse.YAMLValue{include}
+	if include.Kind == parse.YAMLSeq && len(include.Elems) > 0 {
+		entries = include.Elems
+	}
+	for _, e := range entries {
+		if !l.spend(referenceWork) {
+			break
+		}
+		if t := localTarget(e); t != nil {
+			refs = append(refs, reference("local", l.scalar(t, ""), model.CIPinCommit, false, "child_pipeline", from))
+		} else if t := member(e, "artifact"); t != nil {
+			refs = append(refs, reference("artifact", l.scalar(t, ""), model.CIPinNone, false, "generated", from))
+		} else if ext, ok := l.external(e, file); ok {
+			refs = append(refs, ext...)
+		} else {
+			refs = append(refs, invalid)
+		}
+	}
+	return refs, true
+}
+
 // build returns the nodes of the merged pipeline: the pipeline, then each
 // job followed by its steps, in document order.
 func (l *loader) build(root *parse.YAMLValue) []model.Node {
@@ -202,6 +267,8 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 	wfMR, wfFork := l.mentions(member(member(root, "workflow"), "rules"))
 	r := newResolver(l, root)
 	anyMR := wfMR
+	shared := referenced(def, root)
+	children := false // a job starts a child pipeline
 	nodes := []model.Node{{}}
 	for _, m := range root.Members {
 		if strings.HasPrefix(m.Name, ".") || slices.Contains(reserved(), m.Name) {
@@ -220,7 +287,12 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		job, at := e.job, model.Loc{Line: m.KeyPos.Line, Col: m.KeyPos.Column}
 		id := model.NewString(m.Name, "", at)
 		file := l.fileOf[job]
-		complete := l.complete && len(e.missing) == 0
+		missing := slices.Concat(e.missing, shared, referenced(job, member(job, "parallel")))
+		slices.Sort(missing)
+		missing = slices.Compact(missing)
+		downstream, child := l.trigger(member(job, "trigger"), file)
+		children = children || child
+		complete := l.complete && len(missing) == 0 && !child
 		mr, fork := l.mentions(member(job, "rules"), member(job, "only"), member(job, "except"))
 		mr, fork = mr || wfMR, fork || wfFork
 		anyMR = anyMR || mr
@@ -238,12 +310,15 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		case !complete:
 			imageValue = model.NewUnknown(reasonUnresolved, at)
 		}
-		if services := first("services", job, def, root); services != nil {
+		if services := first("services", job, def, root); isReference(services) {
+			refs = append(refs, l.imageReference("service", services))
+		} else if services != nil {
 			l.spend(len(services.Elems))
 			for _, s := range services.Elems {
 				refs = append(refs, l.imageReference("service", s))
 			}
 		}
+		refs = append(refs, downstream...)
 		var env []model.Member
 		for _, vars := range []*parse.YAMLValue{member(root, "variables"), member(job, "variables")} {
 			if vars == nil || !l.spend(len(vars.Members)) {
@@ -280,7 +355,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 			{Key: "id", Value: id},
 			{Key: "stage", Value: l.scalar(member(job, "stage"), "")},
 			{Key: "extends", Value: list(names(member(job, "extends")))},
-			{Key: "extends_unresolved", Value: list(e.missing)},
+			{Key: "extends_unresolved", Value: list(missing)},
 			{Key: "model_complete", Value: model.NewBool(complete, at)},
 			{Key: "fork_condition", Value: model.NewBool(fork, at)},
 		}
@@ -318,7 +393,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 	})
 	common.Fields = []model.Member{
 		{Key: "includes", Value: model.NewList(l.includes, at)},
-		{Key: "model_complete", Value: model.NewBool(l.complete, at)},
+		{Key: "model_complete", Value: model.NewBool(l.complete && !children, at)},
 	}
 	nodes[0] = model.CINode(common, model.KindCIPipeline, at, platform,
 		model.Member{Key: "triggers", Value: triggers(anyMR, at)},

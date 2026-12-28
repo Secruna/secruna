@@ -244,6 +244,38 @@ func TestExceptionExpired(t *testing.T) {
 	}
 }
 
+// TestExceptionNotYetValid: an exception is ignored before granted_at without being reported as
+// expired, valid from granted_at to expires inclusive, and expired after it.
+func TestExceptionNotYetValid(t *testing.T) {
+	t.Parallel()
+	f := newExcFixture(t)
+	if _, _, err := f.store.Add(t.Context(), fetchRequest("2026-11-30"), f.base); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := f.store.Input(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		today            string
+		pending, ignored bool
+		text             string
+	}{
+		{"2026-11-19", true, true, ""},
+		{"2026-11-20", false, false, ""},
+		{"2026-11-30", false, false, ""},
+		{"2026-12-01", false, true, "1 expired exception"},
+	} {
+		views, err := state.ListExceptions(docs, tc.today)
+		if err != nil || len(views) != 1 {
+			t.Fatalf("%s: views = %+v, %v", tc.today, views, err)
+		}
+		if v := views[0]; v.NotYetValid != tc.pending || v.Expired != tc.ignored || state.ExpiredText(views) != tc.text {
+			t.Errorf("%s: NotYetValid %t, Expired %t, text %q; want %t, %t, %q", tc.today, v.NotYetValid, v.Expired, state.ExpiredText(views), tc.pending, tc.ignored, tc.text)
+		}
+	}
+}
+
 // TestExceptionRemove: remove deletes a user-layer exception and logs guard.exception.removed;
 // an unknown id is ErrNoException and changes nothing.
 func TestExceptionRemove(t *testing.T) {

@@ -119,7 +119,7 @@ func TestRealBinaryCorpusRun(t *testing.T) {
 	t.Run("dry run without --allow-fail-open", func(t *testing.T) {
 		d, _ := run(t, clean, true)
 		d.scripted = true
-		inv := invocation{args: []string{"guard", "apply", "--dry-run"}, code: 2, await: "cannot fail closed"}
+		inv := invocation{args: []string{"guard", "apply", "--dry-run", "--client", "claude-code"}, code: 2, await: "cannot fail closed"}
 		if err := d.proxied(context.Background(), inv, nil); err != nil {
 			t.Fatal(err)
 		}

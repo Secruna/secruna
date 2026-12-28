@@ -5,11 +5,13 @@ package cli_test
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/secruna/secruna/internal/cli"
@@ -152,4 +154,46 @@ func TestGuardExceptRefused(t *testing.T) {
 	if _, err := os.Stat(f.store.Path()); err == nil || events(t, f.store.Home) != "" {
 		t.Fatal("--scope repo wrote the user file or logged")
 	}
+}
+
+// TestGuardExceptListNotYetValid: an exception whose granted_at is after today is not called
+// expired; list leaves it out and counts it, and --all shows it as not yet valid.
+func TestGuardExceptListNotYetValid(t *testing.T) {
+	t.Parallel()
+	f := newExceptFixture(t)
+	if code, _, stderr := f.add(t, typist(&codeTerm{})); code != cli.ExitOK {
+		t.Fatalf("add: exit %d %s", code, stderr)
+	}
+	f.clock.Add(-24 * time.Hour)
+	if got := f.list(t, false); got != "No active exceptions.\n(1 exception not yet valid, ignored; --all lists it)\n" {
+		t.Fatalf("list before granted_at:\n%s", got)
+	}
+	if got := f.list(t, true); !strings.Contains(got, "not yet valid, ignored") || strings.Contains(got, "expired") {
+		t.Fatalf("list --all before granted_at:\n%s", got)
+	}
+}
+
+// TestGuardExceptCodeTimeout: a code that is not typed within 60 seconds adds and removes
+// nothing, and the message names the time limit (guard-runtime §10.2).
+func TestGuardExceptCodeTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newExceptFixture(t)
+		silent := person("")
+		silent.Open = func() (io.ReadWriteCloser, error) { return &silentTerm{closed: make(chan struct{})}, nil }
+		start := time.Now()
+		if code, _, stderr := f.add(t, silent); code != cli.ExitUsage || !strings.Contains(stderr, "within 60 seconds") {
+			t.Fatalf("add: exit %d, stderr %q; want 2 and the time limit", code, stderr)
+		}
+		var out, errOut bytes.Buffer
+		if code := cli.GuardExceptRemove(t.Context(), "exc-0000000a", f.opts, silent, f.store, &out, &errOut); code != cli.ExitUsage || !strings.Contains(errOut.String(), "within 60 seconds") {
+			t.Fatalf("remove: exit %d, stderr %q; want 2 and the time limit", code, errOut.String())
+		}
+		if waited := time.Since(start); waited != 2*time.Minute {
+			t.Fatalf("waited %s for two codes, want 2m", waited)
+		}
+		if _, err := os.Stat(f.store.Path()); err == nil {
+			t.Fatal("an unconfirmed exception wrote exceptions.yaml")
+		}
+	})
 }

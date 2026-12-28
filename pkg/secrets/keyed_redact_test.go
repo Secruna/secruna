@@ -26,13 +26,14 @@ func TestKeyedRedactionConsumedHint(t *testing.T) {
 		if len(keyed) == 0 {
 			t.Fatal("regression input has no detected span")
 		}
-		if err := checkKeyedRedaction(value, key, keyed, logRedact); err != nil {
-			t.Fatal(err)
-		}
 		for _, form := range []Form{FormLog, FormDisplay} {
 			text := key + "=" + value
 			set := Default()
-			out := set.Redact(text, form)
+			redact := func(s string) string { return set.Redact(s, form) }
+			if err := checkKeyedRedaction(value, key, keyed, redact, form); err != nil {
+				t.Fatal(err)
+			}
+			out := redact(text)
 			if strings.Contains(out, "00000000") {
 				t.Fatal("nested assignment value survived redaction")
 			}

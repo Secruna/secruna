@@ -4,6 +4,7 @@
 package rules_test
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -98,7 +99,7 @@ func TestCircleCIReferenceSeverity(t *testing.T) {
 		{"image", "acme/agent:1.2", "acme", "low"},
 		{"image", "registry.example.com/acme/agent:1.2", "registry.example.com/acme", "low"},
 		{"image", "acme/agent:latest", "", "medium"},
-		{"image", "acme/agent", "acme", "low"},
+		{"image", "acme/agent", "acme", "high"},
 		{"machine", "ubuntu-2204:current", "", "high"},
 		{"orb", "acme/tools@1", "", "high"},
 		{"orb", "acme/tools@1.2", "", "medium"},
@@ -106,7 +107,9 @@ func TestCircleCIReferenceSeverity(t *testing.T) {
 		{"orb", "acme/tools@dev:test", "", "high"},
 		{"orb", "https://example.com/orb.yml", "", "high"},
 		{"orb", "acme/tools@1.2", "acme", "low"},
-		{"orb", "acme/tools@volatile", "acme", "low"},
+		{"orb", "acme/tools@volatile", "acme", "high"},
+		{"orb", "acme/tools@dev:test", "acme", "high"},
+		{"orb", "acme/tools@1", "acme", "high"},
 	} {
 		t.Run(tc.kind+tc.ref+tc.owner, func(t *testing.T) {
 			extra, executor, step := "", "docker: [{image: '"+tc.ref+"'}]", ""
@@ -249,10 +252,121 @@ func TestCircleCIPins(t *testing.T) {
 			if kind != tc.kind || refKind != tc.refKind {
 				t.Errorf("kind=%s ref_kind=%s", kind, refKind)
 			}
-			if h.Location.Path != ccPath || h.Location.Line < 1 {
+			wantLine := 4 // executor in the job definition
+			switch tc.kind {
+			case "orb":
+				wantLine = 7 // the orb command used by the job
+			case "install":
+				wantLine = 6
+			}
+			if h.Location.Path != ccPath || h.Location.Line != wantLine {
 				t.Errorf("location: %+v", h.Location)
 			}
 		})
+	}
+}
+
+// UNVERIFIED C8, C12, C27: scripts hide agent calls; literal data does not.
+func TestCircleCIAgentOpaqueScripts(t *testing.T) {
+	for _, id := range []string{"SCN-655", "SCN-656"} {
+		p := circleAgentPlan(t, id)
+		for _, tc := range []struct {
+			script  string
+			unknown bool
+		}{
+			{"./review.sh", true},
+			{"./review", true},
+			{"review.sh", true},
+			{"env MODE=review ./review.sh", true},
+			{"bash review.sh", true},
+			{"bash -c './review.sh'", true},
+			{"source review.sh", true},
+			{". review.sh", true},
+			{"python3 review.py", true},
+			{"node review.js", true},
+			{"./review.sh; claude -p review", true},
+			{"echo ./review.sh", false},
+			{"printf '%s' review.sh", false},
+			{"bash -c 'echo ./review.sh'", false},
+			{"claude -p review", false},
+			{"/usr/bin/claude -p review", false},
+		} {
+			t.Run(id+"/"+tc.script, func(t *testing.T) {
+				in := circleInput(t, "version: 2.1\njobs:\n  review:\n    machine: true\n    steps:\n      - run: "+tc.script+"\n")
+				res := p.EvaluateContext(t.Context(), rules.Unit{ID: in.Unit, Nodes: in.Nodes.Nodes()}, rules.Env{})
+				if len(res.Hits) != 0 {
+					t.Fatalf("opaque script is not proof of a finding: %+v", res.Hits)
+				}
+				var want []rules.NotAssessed
+				if tc.unknown {
+					want = []rules.NotAssessed{{Path: ccPath, Reason: "rule_skipped"}}
+				}
+				if diff := cmp.Diff(want, res.NotAssessed); diff != "" {
+					t.Errorf("not_assessed (-want +got): %s", diff)
+				}
+				if tc.unknown && res.Outcome != rules.OutcomeNotAssessed {
+					t.Errorf("outcome = %v, want not_assessed", res.Outcome)
+				}
+			})
+		}
+	}
+}
+
+// UNVERIFIED C12: an image named after an agent CLI may run the agent out of
+// sight of the steps; without a visible call that is not a negative result.
+func TestCircleCIAgentImageWithoutCall(t *testing.T) {
+	for _, name := range []string{"circleci_bypass", "circleci_unpinned"} {
+		d := circleAgentDetector(t, name)
+		for _, tc := range []struct {
+			images, run string
+			unknown     bool
+		}{
+			{"{image: acme/claude-code:1.2}", "make review", true},
+			{"{image: 'registry.example.com:5000/acme/codex'}", "make review", true},
+			{"{image: 'acme/gemini-cli@sha256:" + strings.Repeat("a", 64) + "'}", "make review", true},
+			{"{image: acme/build:1.2}, {image: acme/aider}", "make review", true},
+			{"{image: acme/build:1.2}", "make review", false},
+			{"{image: codex/build:1.2}", "make review", false},
+			{"{image: 'acme/build:codex'}", "make review", false},
+			{"{image: acme/agent:1.2}", "make review", false}, // too generic a name
+			{"{image: acme/claude-code:1.2}", "claude -p review", false},
+		} {
+			t.Run(name+"/"+tc.images+"/"+tc.run, func(t *testing.T) {
+				out := dettest.Run(t, d, circleInput(t, "version: 2.1\njobs:\n  review:\n    docker: ["+tc.images+"]\n    steps:\n      - run: "+tc.run+"\n"))
+				if tc.unknown && len(out.Hits) != 0 {
+					t.Errorf("an image name is not proof of a finding: %+v", out.Hits)
+				}
+				if got := len(out.Unassessed) != 0; got != tc.unknown {
+					t.Errorf("not_assessed = %v, want %v: %+v", got, tc.unknown, out.Unassessed)
+				}
+			})
+		}
+	}
+}
+
+// UNVERIFIED C9, C12: a reference that a job uses several times is one
+// finding, at its first use.
+func TestCircleCIRepeatedReference(t *testing.T) {
+	out := dettest.Run(t, circleAgentDetector(t, "circleci_unpinned"), circleInput(t, `version: 2.1
+orbs: {acme: acme/tools@volatile}
+jobs:
+  review:
+    docker:
+      - image: "acme/build@sha256:`+strings.Repeat("a", 64)+`"
+      - image: acme/db:1
+      - image: acme/db:1
+    steps:
+      - acme/setup
+      - acme/report
+      - run: claude -p review
+`))
+	var got []string
+	for _, h := range out.Hits {
+		kind, _ := h.Evidence["kind"].Str()
+		got = append(got, fmt.Sprintf("%s:%d", kind, h.Location.Line))
+	}
+	if diff := cmp.Diff([]string{"service:7", "orb:10"}, got); diff != "" {
+		t.Errorf("hits (-want +got): %s", diff)
 	}
 }
 

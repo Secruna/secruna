@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/policies"
 )
 
@@ -139,10 +140,46 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// preparePayload rewrites cwd and every workspace root to checkouts/<base name> when it does not
-// exist and that checkout does, and in an interactive replay turns a client permission mode that
-// signals an unattended session into "default".
-func preparePayload(raw []byte, session, checkouts string) ([]byte, error) {
+// indexCheckouts maps the remote of every work tree directly under dir to its path, the first in name
+// order when several have the same remote. A work tree without a usable remote is left out. An empty
+// dir gives no checkouts.
+func indexCheckouts(dir string) (map[string]string, error) {
+	if dir == "" {
+		return nil, nil //nolint:nilnil // no directory, no checkouts: a nil map reads as empty
+	}
+
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, errors.New("--checkouts is not a usable path")
+	}
+
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, errors.New("--checkouts is not a readable directory") // the error names the path
+	}
+
+	checkouts := map[string]string{}
+
+	for _, e := range entries {
+		checkout := filepath.Join(abs, e.Name())
+		if _, err := os.Stat(filepath.Join(checkout, ".git")); err != nil {
+			continue // RepoIdentity would name the repository that holds dir
+		}
+
+		remote := action.RepoIdentity(checkout).Remote
+		if _, ok := checkouts[remote]; !ok && remote != action.RemoteLocal && remote != action.RemoteNone {
+			checkouts[remote] = checkout
+		}
+	}
+
+	return checkouts, nil
+}
+
+// preparePayload takes the repository that import recorded out of the payload. When checkouts, by
+// remote, has a checkout of it, cwd and every workspace root that does not exist is rewritten to the
+// same directory of that checkout; a directory of an unknown repository is kept. In an interactive
+// replay a client permission mode that signals an unattended session becomes "default".
+func preparePayload(raw []byte, session string, checkouts map[string]string) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 
@@ -151,14 +188,25 @@ func preparePayload(raw []byte, session, checkouts string) ([]byte, error) {
 		return nil, errors.New("a corpus payload is not a JSON object")
 	}
 
+	repo, _ := m[repositoryMember].(map[string]any)
+	delete(m, repositoryMember)
+
+	remote, _ := repo["remote"].(string)
+	root, _ := repo["root"].(string)
+	checkout := checkouts[remote]
+
 	rewrite := func(v any) any {
-		if dir, ok := v.(string); ok && checkouts != "" && !isDir(dir) {
-			if candidate := filepath.Join(checkouts, filepath.Base(dir)); isDir(candidate) {
-				return candidate
-			}
+		dir, ok := v.(string)
+		if !ok || checkout == "" || root == "" || isDir(dir) {
+			return v
 		}
 
-		return v
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || !filepath.IsLocal(rel) {
+			return v
+		}
+
+		return filepath.Join(checkout, rel)
 	}
 
 	if cwd, ok := m["cwd"]; ok {
@@ -288,7 +336,7 @@ func (o outcome) carriedOut(answer string) bool {
 // decision the hook logged. A decision that the hook's answer does not carry out, as when the hook
 // failed closed after logging it, is undecided; a process that cannot run is an error that stops
 // the replay.
-func hookDecider(bin, tmp string, pol []byte, session, checkouts string) func(context.Context, call) (outcome, error) {
+func hookDecider(bin, tmp string, pol []byte, session string, checkouts map[string]string) func(context.Context, call) (outcome, error) {
 	n := 0
 
 	return func(ctx context.Context, c call) (outcome, error) {
@@ -414,7 +462,7 @@ func replayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	template := fset.String("template", "baseline", "policy template: baseline, strict or unattended")
 	mode := fset.String("mode", "enforce", "enforce or observe")
 	session := fset.String("session", "interactive", "interactive or unattended")
-	checkouts := fset.String("checkouts", "", "directory of checkouts that a missing cwd is rewritten to, by base name")
+	checkouts := fset.String("checkouts", "", "directory of checkouts; a missing cwd is rewritten to the one with the same remote")
 	review := fset.String("review", filepath.Join(userHome, ".secruna-bench", "review"), "review directory, outside every repository")
 	evDir := fset.String("evidence-dir", filepath.Join("docs", "claims-evidence"), "directory of replay-<date>.json")
 	labelFile := fset.String("labels", "", "the owner's label file (JSON lines of id and label)")
@@ -432,6 +480,11 @@ func replayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 
 	if insideWorkTree(*review, os.Getenv) {
 		return fail(stderr, exitUsage, "replay: --review is inside a git work tree; review files are Content and are never committed")
+	}
+
+	checkoutOf, err := indexCheckouts(*checkouts)
+	if err != nil {
+		return fail(stderr, exitUsage, "replay: %v", err)
 	}
 
 	labels, err := readLabels(*labelFile)
@@ -468,7 +521,7 @@ func replayCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	results, err := replayCalls(ctx, calls, withProgress(stderr, len(calls), hookDecider(bin, tmp, pol, *session, *checkouts)))
+	results, err := replayCalls(ctx, calls, withProgress(stderr, len(calls), hookDecider(bin, tmp, pol, *session, checkoutOf)))
 	if err != nil {
 		return fail(stderr, exitFail, "replay: %v", err)
 	}

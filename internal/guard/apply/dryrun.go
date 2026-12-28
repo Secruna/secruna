@@ -53,7 +53,14 @@ func unifiedDiff(name string, a, b []byte, redact func(string) string) string {
 			}
 		}
 		if show[i] {
-			fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", aAt, na, bAt, nb)
+			aStart, bStart := aAt, bAt
+			if na == 0 {
+				aStart--
+			}
+			if nb == 0 {
+				bStart--
+			}
+			fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", aStart, na, bStart, nb)
 			for _, e := range es[i:j] {
 				out.WriteString(string(e.kind) + redact(strings.TrimSuffix(e.text, "\n")) + "\n")
 			}
@@ -66,7 +73,7 @@ func unifiedDiff(name string, a, b []byte, redact func(string) string) string {
 // editScript is a longest-common-subsequence edit script of x into y.
 func editScript(x, y []string) []edit {
 	var es []edit
-	if len(x)*len(y) > maxDiffCells {
+	if len(x)+1 > maxDiffCells/(len(y)+1) {
 		for _, l := range x {
 			es = append(es, edit{'-', l})
 		}

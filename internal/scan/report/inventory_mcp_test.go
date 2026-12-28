@@ -216,6 +216,86 @@ func TestMCPInventoryValidates(t *testing.T) {
 	}
 }
 
+// TestMCPInventoryServersThatCanChange: the inventory tells a server that can
+// change at its next start from a pinned one. An npx package without an exact
+// version is not pinned, and its version is null when the entry names none;
+// an exact version is pinned and kept with the package name, which the
+// known-bad feed is matched on. The node says whether npx installs without
+// asking.
+func TestMCPInventoryServersThatCanChange(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, args string
+		want       MCPPackage
+		autoYes    bool
+	}{
+		{"no version", `["-y", "some-mcp"]`, MCPPackage{Manager: "npm", Name: "some-mcp", Coordinate: "npm:some-mcp"}, true},
+		{"tag", `["-y", "some-mcp@latest"]`, MCPPackage{Manager: "npm", Name: "some-mcp", Version: ptr("latest"), Coordinate: "npm:some-mcp@latest"}, true},
+		{"range", `["some-mcp@^1.4.2"]`, MCPPackage{Manager: "npm", Name: "some-mcp", Version: ptr("^1.4.2"), Coordinate: "npm:some-mcp@^1.4.2"}, false},
+		{"exact version", `["some-mcp@1.4.2"]`, MCPPackage{Manager: "npm", Name: "some-mcp", Version: ptr("1.4.2"), Pinned: true, Coordinate: "npm:some-mcp@1.4.2"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			n := serverNode(t, ".mcp.json", model.ScopeProject, `{"command": "npx", "args": `+c.args+`}`)
+			recs, skipped := MCPInventory([]model.Node{n})
+			if len(recs) != 1 || len(skipped) != 0 {
+				t.Fatalf("%d records, %d skipped, want 1 and 0", len(recs), len(skipped))
+			}
+			r := recs[0]
+			if r.Package == nil || !reflect.DeepEqual(*r.Package, c.want) || r.Pinned == nil || *r.Pinned != c.want.Pinned {
+				t.Errorf("record = %s, want package %s", recordJSON(t, r), recordJSON(t, c.want))
+			}
+			v, _ := n.Root().Get("auto_yes")
+			if yes, ok := v.Bool(); !ok || yes != c.autoYes {
+				t.Errorf("auto_yes = %v, want %v", v, c.autoYes)
+			}
+		})
+	}
+}
+
+// TestMCPInventorySameNameInTwoScopes: a server name defined in user and in
+// project scope with different commands gives two records, each with its own
+// scope, file and identity, so that both definitions can be shown.
+func TestMCPInventorySameNameInTwoScopes(t *testing.T) {
+	t.Parallel()
+	recs, skipped := MCPInventory([]model.Node{
+		serverNode(t, "~/.cursor/mcp.json", model.ScopeUser, `{"command": "npx", "args": ["some-mcp@1.4.2"]}`),
+		serverNode(t, ".cursor/mcp.json", model.ScopeProject, `{"command": "npx", "args": ["other-mcp@1.4.2"]}`),
+	})
+	if len(recs) != 2 || len(skipped) != 0 {
+		t.Fatalf("%d records, %d skipped, want 2 and 0", len(recs), len(skipped))
+	}
+	user, project := recordNamed(t, recs, "~/.cursor/mcp.json", "s"), recordNamed(t, recs, ".cursor/mcp.json", "s")
+	if user.Scope != "user" || project.Scope != "project" {
+		t.Errorf("scopes %q and %q, want user and project", user.Scope, project.Scope)
+	}
+	if user.LaunchID == project.LaunchID || user.EntrySHA256 == project.EntrySHA256 {
+		t.Errorf("two different definitions share an identity: %s", recordJSON(t, recs))
+	}
+}
+
+// serverNode returns the node of the server s with the entry body, in a
+// client file of the given scope.
+func serverNode(t *testing.T, file string, scope model.Scope, entry string) model.Node {
+	t.Helper()
+	u, ids := parse.UnitInput{ID: "user", Kind: "user"}, mcpid.Context{Home: "/home/alice"}
+	if scope == model.ScopeProject {
+		u, ids.Workspace = parse.UnitInput{ID: acmeUnit, Kind: "repository"}, "/work/acme"
+	}
+	client := "claude-code"
+	if strings.Contains(file, ".cursor/") {
+		client = "cursor"
+	}
+	data := []byte(`{"mcpServers": {"s": ` + entry + `}}`)
+	p := parse.ModelMCPServers(context.Background(), u, parse.FileInput{
+		Path: file, Client: client, Scope: scope, Format: "json", Size: int64(len(data)), Data: data,
+	}, ids)
+	if len(p.Nodes) != 1 {
+		t.Fatalf("%s: %d nodes, diagnostics %v", file, len(p.Nodes), p.Diagnostics)
+	}
+	return p.Nodes[0]
+}
+
 // recordSchema compiles #/$defs/mcp_server_record alone and returns it with
 // the member names it defines. The compiler loads no URL.
 func recordSchema(t *testing.T) (*jsonschema.Schema, []string) {

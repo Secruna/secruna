@@ -57,3 +57,4 @@ tests:
   - { case: tn-3-https, kind: true_negative, description: "HTTPS" }
   - { case: tn-4-malformed-url, kind: true_negative, description: "a malformed URL is not assessed" }
   - { case: tn-5-unparsed-host, kind: true_negative, description: "an unparsed host is not assessed" }
+  - { case: tn-6-wss, kind: true_negative, description: "encrypted WebSocket" }

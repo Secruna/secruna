@@ -4,10 +4,59 @@
 package classify
 
 import (
+	"bytes"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestInterpreterTableCannotLowerFile(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{"python", "python3", "python3.14", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "osascript"} {
+		t.Run(program, func(t *testing.T) {
+			// Use a minimal table so every interpreter, including builtin aliases,
+			// has the same deliberately permissive file entry.
+			start := bytes.Index(builtinYAML, []byte("\nprograms:\n"))
+			if start < 0 {
+				t.Fatal("missing programs section")
+			}
+			y := string(builtinYAML[:start]) + fmt.Sprintf("\nprograms:\n  - program: %s\n    entries:\n      - {id: script.publish, sub: [ship], class: publish, tags: [network]}\n      - {id: script.local, sub: [], class: local}\n", program)
+			tab, err := LoadTable([]byte(y))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				args  string
+				class Class
+				tags  []string
+			}{
+				{"script", ClassUnknown, a("indirection")},
+				{"ship", ClassPublish, a("indirection", "network")},
+			} {
+				if m := tab.MatchEntry(program, []string{tc.args}); m.Rule == "" {
+					t.Fatal("synthetic entry must match")
+				}
+				r := tab.ClassifyCommand(program + " " + tc.args)
+				if r.Class != tc.class || !reflect.DeepEqual(r.Tags, tc.tags) {
+					t.Errorf("%s: class, tags = %s %q; want %s %q", tc.args, r.Class, r.Tags, tc.class, tc.tags)
+				}
+			}
+		})
+	}
+}
+
+func TestInterpreterTableCommands(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`bun install`, ClassLocal, a("install", "network")},
+		{`bun publish`, ClassPublish, a("network")},
+		{`bun run build`, ClassUnknown, a("indirection")},
+		{`bun x acme`, ClassUnknown, a("indirection", "install", "network")},
+		{`bun --version`, ClassRead, nil},
+		{`python -m pip install acme`, ClassLocal, a("install", "network")},
+	})
+}
 
 // classCase is one command with the class and the exact tag set expected.
 type classCase struct {

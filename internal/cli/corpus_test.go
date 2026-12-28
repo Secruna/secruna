@@ -363,7 +363,7 @@ func sarifFindings(data []byte) ([]corpusFinding, error) {
 // The heading and the location line of a finding in the markdown report.
 var (
 	markdownHeading = regexp.MustCompile(`^### ([A-Z]+) · ([A-Z]+-[0-9]+) · `)
-	markdownWhere   = regexp.MustCompile(`^- Where: (.+?)(?::([0-9]+))?(?: \(field .*\))? · unit (\S+)$`)
+	markdownWhere   = regexp.MustCompile("^- Where: `(.+?)(?::([0-9]+))?`" + `(?: \(field .*\))? · unit (\S+)$`)
 )
 
 // markdownFindings reads the findings of the Findings section of a markdown
@@ -1013,6 +1013,41 @@ func TestCorpusRealWorldNegativeControls(t *testing.T) {
 			t.Error("a missing corpus passed")
 		}
 	})
+}
+
+// TestCorpusRealWorldUnit pins the unit a real-world fixture must name in its
+// expected.json: the harness keeps the nested fixture name, so the unit is
+// github.com/acme/realworld/<fixture>. It scans an incident fixture copied to
+// that place; the same expectation without the directory is the negative
+// control and must fail.
+func TestCorpusRealWorldUnit(t *testing.T) {
+	const (
+		incident = "cve-2025-59536"
+		name     = realworldDir + "/fx"
+	)
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, filepath.FromSlash(name)), os.DirFS(filepath.Join(corpusDir, incident))); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture copy names its files relative to the module that holds them (fixtureSeed).
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := scanCorpusAll(t, buildBinary(t), materialiseCorpusFrom(t, dir, name, t.TempDir()))
+
+	expect := func(unit string) corpusExpectation {
+		want := readExpectation(t, incident)
+		for i := range want.Findings {
+			want.Findings[i].Unit = unit
+		}
+		return want
+	}
+	for _, p := range corpusProblems(name, expect("github.com/acme/"+name), res) {
+		t.Error(p)
+	}
+	if len(corpusProblems(name, expect("github.com/acme/fx"), res)) == 0 {
+		t.Error("an expectation with the wrong unit passed")
+	}
 }
 
 // TestCorpusRealWorldPending is the test of the PENDING marker: alone it

@@ -550,6 +550,104 @@ func evaluateCase(v exampleVector, c exampleCase, builtin *Document, docs []Sour
 	return Evaluate(s, actual), Evaluate(s, all), nil
 }
 
+// selfTestDrift runs one case through RunTests, the embedded-test runner of the product, and
+// returns what differs from the records of evaluateCase: the two build and evaluate the action
+// separately. want are the records of evaluateCase; the one with every rule enforced is the
+// expectation of the embedded test, the real one is compared whole.
+func selfTestDrift(c exampleCase, builtin *Document, docs []Source, rec, would schema.Decision) []string {
+	under := docs[len(docs)-1]
+	d := *under.Doc
+	d.Tests = []Test{{
+		Action: c.Action, Session: c.Session, Client: c.Client, PermissionMode: c.PermissionMode,
+		At: c.At, Repo: c.Repo, Teams: c.Teams,
+		Expect: Expect{Decision: Decision(would.Decision), Route: would.Route, Rule: would.RuleID, Enforced: &rec.Enforced},
+	}}
+	under.Doc = &d
+
+	var out []string
+
+	for _, r := range RunTests(under, TestOptions{Builtin: builtin, Base: docs[:len(docs)-1]}) {
+		if r.Failure != nil {
+			out = append(out, r.Failure.Message)
+		}
+
+		if !reflect.DeepEqual(rec, r.Record) {
+			out = append(out, fmt.Sprintf("record of the examples %+v, of the embedded test %+v", rec, r.Record))
+		}
+	}
+
+	return out
+}
+
+// TestPolicyExamplesMatchSelfTest: the runner of the examples and RunTests give the same records
+// for every row that an embedded test can state. The rows with an untrusted repository, the
+// rejected and the fault rows, and the rows with a credential-shaped value cannot be stated.
+// As a negative control, a changed expectation and a changed record are each reported.
+func TestPolicyExamplesMatchSelfTest(t *testing.T) {
+	cache := docCache{}
+
+	builtin, err := cache.get(t, exampleLayer{File: builtinFile, Layer: LayerBuiltin})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compared := 0
+
+	for _, v := range readExampleVectors(t) {
+		if v.Check != "decide" || v.Untrusted {
+			continue
+		}
+
+		var docs []Source
+
+		for _, l := range v.Layers {
+			d, err := cache.get(t, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			docs = append(docs, Source{Doc: d, Team: l.Team})
+		}
+
+		for i, c := range append([]exampleCase{v.exampleCase}, v.Also...) {
+			rec, would, err := evaluateCase(v, c, builtin, docs)
+			if err != nil {
+				t.Fatalf("%s case %d: %v", v.name(), i+1, err)
+			}
+
+			for _, msg := range selfTestDrift(c, builtin, docs, rec, would) {
+				t.Errorf("%s case %d: %s", v.name(), i+1, msg)
+			}
+
+			compared++
+
+			if compared > 1 {
+				continue
+			}
+
+			other := would
+			other.RuleID = "org/other"
+
+			if len(selfTestDrift(c, builtin, docs, rec, other)) == 0 {
+				t.Error("negative control: another deciding rule passed")
+			}
+
+			other = rec
+			other.SessionMode = "other"
+
+			if len(selfTestDrift(c, builtin, docs, other, would)) == 0 {
+				t.Error("negative control: another record passed")
+			}
+		}
+	}
+
+	if compared == 0 {
+		t.Fatal("no row was compared")
+	}
+
+	t.Logf("%d cases compared", compared)
+}
+
 // detectWith returns the findings of a configured pattern set in the input of an action: the
 // command line, the MCP argument values, the fetched URL or the content of a write.
 func detectWith(set *secrets.Set, a *action.Action, content string) []schema.Secret {

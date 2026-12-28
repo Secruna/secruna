@@ -23,6 +23,10 @@ archive it installs.
 points the CLI at empty configuration directories, so a developer's own CLI settings are not used.
 `test/validate_test.sh` runs render, pack and validate in one step; without a token it exits 2.
 
+`tool.sh` hands `CIRCLE_TOKEN` to `validate` only. It drops every other `CIRCLE*` variable and
+points the CLI at empty configuration directories, so a developer's own CLI settings are not used.
+`test/validate_test.sh` runs render, pack and validate in one step; without a token it exits 2.
+
 Required render variables: `SECRUNA_CI_IMAGE` (the CI repository plus `@sha256:`
 and 64 lowercase hex characters) and `SECRUNA_VERSION` (without a leading `v`).
 Use a new render destination. The release process supplies verified matching release values;

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -64,14 +65,14 @@ func FuzzDetectRedact(f *testing.F) {
 		if err := checkCovered(Detect(value, ""), spans); err != nil {
 			t.Fatal(fuzzFailure("Redact", err, value, key))
 		}
-		if err := checkKeyedRedaction(value, key, Detect(value, key), logRedact); err != nil {
-			t.Fatal(fuzzFailure("keyed redaction", err, value, key))
-		}
-		if err := checkKeyNameRedaction(value, key, keyNameRedact); err != nil {
-			t.Fatal(fuzzFailure("redaction with a key name", err, value, key))
-		}
 		for _, form := range []Form{FormLog, FormDisplay} {
 			redact := func(s string) string { return Default().Redact(s, form) }
+			if err := checkKeyedRedaction(value, key, Detect(value, key), redact, form); err != nil {
+				t.Fatal(fuzzFailure(fmt.Sprintf("keyed redaction, form %d", form), err, value, key))
+			}
+			if err := checkKeyNameRedaction(value, key, keyNameRedact(form), form); err != nil {
+				t.Fatal(fuzzFailure(fmt.Sprintf("redaction with a key name, form %d", form), err, value, key))
+			}
 			if err := checkStable(redact(value), redact); err != nil {
 				t.Fatal(fuzzFailure(fmt.Sprintf("second redaction, form %d", form), err, value, key))
 			}
@@ -82,19 +83,21 @@ func FuzzDetectRedact(f *testing.F) {
 	})
 }
 
-// keyNameRedact is the redaction of value held by the key name key, in the
-// log form, as RedactJSON applies it to a member value.
-func keyNameRedact(value, key string) string {
-	out, _ := Default().redact(value, key, FormLog)
-	return out
+// keyNameRedact returns the redaction in form of a value held by a key name,
+// as RedactJSON applies it to a member value.
+func keyNameRedact(form Form) func(value, key string) string {
+	return func(value, key string) string {
+		out, _ := Default().redact(value, key, form)
+		return out
+	}
 }
 
-// checkKeyNameRedaction returns an error unless redact replaces exactly the
-// spans of value under the key name key, and these cover every span that
+// checkKeyNameRedaction returns an error unless redact replaces in form exactly
+// the spans of value under the key name key, and these cover every span that
 // Detect(value, key) reports.
-func checkKeyNameRedaction(value, key string, redact func(value, key string) string) error {
+func checkKeyNameRedaction(value, key string, redact func(value, key string) string, form Form) error {
 	spans := Default().redactMatches(value, key)
-	if err := checkRedaction(value, spans, redact(value, key), FormLog); err != nil {
+	if err := checkRedaction(value, spans, redact(value, key), form); err != nil {
 		return err
 	}
 	return checkCovered(Detect(value, key), spans)
@@ -192,18 +195,31 @@ func checkCovered(detected, redacted []Match) error {
 	return nil
 }
 
+// tokenBeforeAt matches a log-form token before an @ in a URL, which a second
+// redaction reads as user:password.
+var tokenBeforeAt = regexp.MustCompile(`://[^\s/?#@]*\[REDACTED:[a-z_]+\][^\s/?#@]*@`)
+
 // FuzzRedact checks, for any text, form and limit, that redaction does not
 // panic, that the truncated output is never longer than the limit, is a
 // prefix of the untruncated output, ends on a UTF-8 boundary for valid input
-// and never ends inside a replacement token, and that no span Redact replaces
-// survives in either output (§8.4).
+// and never ends inside a replacement token, that no span Redact replaces
+// survives in either output (§8.4), and that redacting the output again
+// changes nothing, except in the open case of settle (tokenBeforeAt). The seeds are the conformance vectors and every positive
+// case of the pattern table tests.
 func FuzzRedact(f *testing.F) {
 	for _, v := range loadVectors(f, "vectors.jsonl") {
 		f.Add(v.value(), false, uint16(512))
 		f.Add(v.value(), true, uint16(7))
 	}
+	fams := families()
+	for _, id := range slices.Sorted(maps.Keys(fams)) {
+		for _, c := range fams[id].pos {
+			f.Add(c.pre+c.span+c.post, true, uint16(64))
+		}
+	}
 	f.Add("x "+j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8tUvWx")+" \u00e9\u00e9", true, uint16(20))
 	f.Add(`{"a": "b"}`, false, uint16(0))
+	f.Add(longKeyName+j("PASS", "WORD=", "Zq7mWp2xLk"), true, uint16(30))
 	f.Fuzz(func(t *testing.T, text string, display bool, limit uint16) {
 		if len(text) > maxFuzzInput {
 			return
@@ -232,6 +248,9 @@ func FuzzRedact(f *testing.F) {
 		if err := checkRedaction(text, spans, full, form); err != nil {
 			fail(err)
 		}
+		if again := set.Redact(full, form); again != full && !tokenBeforeAt.MatchString(full) {
+			t.Fatalf("Redact is not idempotent:\n  text:   %q\n  first:  %q\n  second: %q", text, full, again)
+		}
 	})
 }
 
@@ -245,21 +264,21 @@ func fuzzRedactFailure(err error, text string, form Form, limit int) string {
 }
 
 // checkKeyedRedaction returns an error unless redact, applied to the keyed
-// form key + "=" + value in the log form, is exact for the spans Redact
+// form key + "=" + value in form, is exact for the spans Redact
 // replaces on that form (checkRedaction), and the spans Detect reports on that
 // form cover every byte of every span in keyed, the spans of
 // Detect(value, key) shifted past the prefix. So a span found only because of
 // the key name cannot survive the keyed redaction. An empty key name has no
 // keyed form; FuzzDetectRedact checks it with Redact(value). No error carries
 // text of the value or the key name.
-func checkKeyedRedaction(value, key string, keyed []Match, redact func(string) string) error {
+func checkKeyedRedaction(value, key string, keyed []Match, redact func(string) string, form Form) error {
 	if key == "" {
 		return nil
 	}
 	prefix := key + "="
 	text := prefix + value
 	whole := Detect(text, "")
-	if err := checkRedaction(text, redactSpans(text), redact(text), FormLog); err != nil {
+	if err := checkRedaction(text, redactSpans(text), redact(text), form); err != nil {
 		return err
 	}
 	if err := checkCovered(whole, redactSpans(text)); err != nil {
@@ -292,22 +311,29 @@ func covered(ms []Match, s, e int) bool {
 }
 
 // keyNameCase is a value that Detect flags only when a credential-like key
-// name is passed, so that only the keyed redaction form can redact it.
-type keyNameCase struct{ value, key string }
+// name is passed. alone tells that Redact(value) replaces it without the key
+// name too, as a long random run (high_entropy_unkeyed).
+type keyNameCase struct {
+	value, key string
+	alone      bool
+}
 
 // keyNameCases returns values whose detection depends on the key name.
 func keyNameCases() []keyNameCase {
 	run := run33()
 	return []keyNameCase{
-		{run, "signing_key"},
-		{run, "password"},
-		{run, "client_secret"},
+		{run, "signing_key", true},
+		{run, "password", true},
+		{run, "client_secret", true},
+		{"Zq7mWp2xLk9v", "password", false},
+		{"Zq7mWp2xLk9v", "client_secret", false},
 	}
 }
 
 // TestKeyedRedaction checks that every value that Detect flags only because
-// of its key name is detected, is not redacted by Redact(value) alone, and is
-// redacted by the keyed form Redact(key + "=" + value).
+// of its key name is redacted by the keyed form Redact(key + "=" + value), in
+// both forms. Redact(value) alone replaces only the long random runs among
+// them; it returns the others unchanged.
 func TestKeyedRedaction(t *testing.T) {
 	t.Parallel()
 
@@ -320,8 +346,14 @@ func TestKeyedRedaction(t *testing.T) {
 		if len(Detect(c.value, "")) != 0 {
 			t.Errorf("case %d: Detect without a key name found a span; the case does not isolate key-name detection", i)
 		}
-		if err := checkKeyedRedaction(c.value, c.key, keyed, logRedact); err != nil {
-			t.Errorf("case %d (key name %q): %v", i, c.key, err)
+		for _, form := range []Form{FormLog, FormDisplay} {
+			redact := func(s string) string { return Default().Redact(s, form) }
+			if err := checkKeyedRedaction(c.value, c.key, keyed, redact, form); err != nil {
+				t.Errorf("case %d form %d (key name %q): %v", i, form, c.key, err)
+			}
+			if alone := redact(c.value) != c.value; alone != c.alone {
+				t.Errorf("case %d form %d: Redact without the key name replaces the value: %v, want %v", i, form, alone, c.alone)
+			}
 		}
 	}
 }
@@ -344,7 +376,7 @@ func TestKeyedRedactionNegativeControl(t *testing.T) {
 		"redactor off":     func(s string) string { return s },
 	}
 	for name, r := range redactors {
-		if checkKeyedRedaction(c.value, c.key, keyed, r) == nil {
+		if checkKeyedRedaction(c.value, c.key, keyed, r, FormLog) == nil {
 			t.Errorf("%s: the keyed property did not catch it", name)
 		}
 	}
@@ -353,7 +385,7 @@ func TestKeyedRedactionNegativeControl(t *testing.T) {
 		t.Fatal("the uncovered-span control input is detected")
 	}
 	fake := []Match{{Pattern: "p", Start: 0, End: len(plain)}}
-	if checkKeyedRedaction(plain, c.key, fake, logRedact) == nil {
+	if checkKeyedRedaction(plain, c.key, fake, logRedact, FormLog) == nil {
 		t.Error("uncovered key-name span: the keyed property did not catch it")
 	}
 	if !covered([]Match{{Start: 0, End: 2}, {Start: 2, End: 5}}, 1, 4) || covered([]Match{{Start: 0, End: 2}, {Start: 3, End: 5}}, 1, 4) {
@@ -413,10 +445,10 @@ func TestFuzzStabilityNegativeControl(t *testing.T) {
 	t.Parallel()
 
 	c := keyNameCases()[0]
-	if err := checkKeyNameRedaction(c.value, c.key, keyNameRedact); err != nil {
+	if err := checkKeyNameRedaction(c.value, c.key, keyNameRedact(FormLog), FormLog); err != nil {
 		t.Errorf("the real redactor fails the key-name property: %v", err)
 	}
-	if checkKeyNameRedaction(c.value, c.key, func(value, _ string) string { return logRedact(value) }) == nil {
+	if checkKeyNameRedaction(c.value, c.key, func(value, _ string) string { return logRedact(value) }, FormLog) == nil {
 		t.Error("key name ignored: the key-name property did not catch it")
 	}
 

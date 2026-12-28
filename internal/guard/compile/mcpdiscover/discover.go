@@ -76,29 +76,38 @@ func discoverClaudeMCP(ctx context.Context, resolver *paths.Resolver, goos, repo
 		if len(produced.Unparsed) > 0 || len(produced.Diagnostics) > 0 {
 			return nil, fmt.Errorf("%w: malformed MCP configuration", compile.ErrInput)
 		}
-		for _, n := range produced.Nodes {
-			nodeIDs := ids // per node: a local entry's workspace must not reach later nodes
-			if n.Scope == model.ScopeLocal {
-				key, _ := n.Root().Get("key")
-				pointer, ok := key.Str()
-				parts := strings.Split(pointer, "/")
-				if !ok || len(parts) < 3 {
-					return nil, fmt.Errorf("%w: unresolved local MCP source", compile.ErrInput)
-				}
-				root := strings.ReplaceAll(strings.ReplaceAll(parts[2], "~1", "/"), "~0", "~")
-				if root != repo || repo == "" {
-					continue
-				}
-				nodeIDs.Workspace = repo
+		if servers, err = appendClaudeServers(servers, produced.Nodes, repo, ids); err != nil {
+			return nil, err
+		}
+	}
+	return servers, nil
+}
+
+// appendClaudeServers adds the servers of one file. ids is the launch context of the file;
+// the result does not depend on the order of the nodes.
+func appendClaudeServers(servers []compile.ClaudeMCPServer, nodes []model.Node, repo string, ids mcpid.Context) ([]compile.ClaudeMCPServer, error) {
+	for _, n := range nodes {
+		nodeIDs := ids // per node: a local entry's workspace must not reach later nodes
+		if n.Scope == model.ScopeLocal {
+			key, _ := n.Root().Get("key")
+			pointer, ok := key.Str()
+			parts := strings.Split(pointer, "/")
+			if !ok || len(parts) < 3 {
+				return nil, fmt.Errorf("%w: unresolved local MCP source", compile.ErrInput)
 			}
-			s, err := claudeServer(n, nodeIDs)
-			if err != nil {
-				return nil, err
+			root := strings.ReplaceAll(strings.ReplaceAll(parts[2], "~1", "/"), "~0", "~")
+			if root != repo || repo == "" {
+				continue
 			}
-			servers = append(servers, s)
-			if len(servers) > 4096 {
-				return nil, fmt.Errorf("%w: MCP server limit", compile.ErrInput)
-			}
+			nodeIDs.Workspace = repo
+		}
+		s, err := claudeServer(n, nodeIDs)
+		if err != nil {
+			return nil, err
+		}
+		servers = append(servers, s)
+		if len(servers) > 4096 {
+			return nil, fmt.Errorf("%w: MCP server limit", compile.ErrInput)
 		}
 	}
 	return servers, nil

@@ -1,0 +1,25 @@
+[
+  {
+    "rule_id": "SCN-303",
+    "severity": "high",
+    "scope": "project",
+    "git_tracked": true,
+    "location": {
+      "path": ".codex/config.toml",
+      "start_line": 3
+    },
+    "evidence": {
+      "kind": "headers-helper",
+      "key": "doc.mcp_servers.remote.http_headers_helper",
+      "command_redacted": ["./scripts/token.sh", "--json"],
+      "command_sha256": null,
+      "severity_modifiers": [
+        {
+          "modifier": "git_tracked",
+          "from": "medium",
+          "to": "high"
+        }
+      ]
+    }
+  }
+]

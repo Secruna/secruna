@@ -129,6 +129,10 @@ tests:
   - { case: tp-9-notify-beside-lowered-hook, kind: true_positive, description: "a notify command stays high beside a Stop hook of the same file that is lowered to medium" }
   - { case: tp-10-unreadable-hook-command, kind: true_positive, description: "a hook command that is not a string is not assessed; the notify command of the same file is still reported" }
   - { case: tp-11-long-names, kind: true_positive, description: "a server id of 250 and an event name of 100 characters: key and event are cut to 200 and 64 characters" }
+  - { case: tp-12-handler-types, kind: true_positive, description: "mcp_tool, http and prompt handlers of a tracked hooks.json have no command and are still reported, not lowered: high each" }
+  - { case: tp-13-helper-not-a-string, kind: true_positive, description: "an http_headers_helper that is a list, not a string, is reported with the list as its command" }
+  - { case: tp-14-unparsable-config-toml, kind: true_positive, description: "a config.toml that does not parse is not assessed; the hook of the tracked hooks.json is still reported: high" }
   - { case: tn-1-model-only, kind: true_negative, description: "tracked config.toml with model and approval settings only" }
   - { case: tn-2-mcp-url-only, kind: true_negative, description: "remote MCP server with a url and no command or headers helper" }
   - { case: tn-3-claude-hooks, kind: true_negative, description: "Claude Code hooks are SCN-101, not SCN-303" }
+  - { case: tn-4-unparsable-hooks-json, kind: true_negative, description: "a hooks.json that does not parse is not assessed beside a config.toml without commands" }

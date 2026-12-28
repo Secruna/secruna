@@ -311,12 +311,14 @@ jobs:
           set -euo pipefail
           since=$(date -u -d '8 days ago' +%Y-%m-%d)
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/sarif-upload.yml/runs?branch=main&created=%3E%3D$since&per_page=100" \
-            --jq '.workflow_runs[].id' > "$RUNNER_TEMP/runs.txt"
+            --jq '.workflow_runs[] | {id, path, event, head_branch}' > "$RUNNER_TEMP/runs.ndjson"
+          jq -r .id "$RUNNER_TEMP/runs.ndjson" > "$RUNNER_TEMP/runs.txt"
           : > "$RUNNER_TEMP/jobs.ndjson"
           while read -r id; do
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs[]' >> "$RUNNER_TEMP/jobs.ndjson"
           done < "$RUNNER_TEMP/runs.txt"
-          jq -s '{jobs: .}' "$RUNNER_TEMP/jobs.ndjson" > "$RUNNER_TEMP/jobs.json"
+          jq -n --slurpfile runs "$RUNNER_TEMP/runs.ndjson" --slurpfile jobs "$RUNNER_TEMP/jobs.ndjson" \
+            '{runs: $runs, jobs: $jobs}' > "$RUNNER_TEMP/jobs.json"
       - name: Job upload succeeded on main within 7 days; a skipped upload does not count
         run: go run ./tools/repo-checks/sarifupload/cmd/sarifupload fresh -jobs "$RUNNER_TEMP/jobs.json" -now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

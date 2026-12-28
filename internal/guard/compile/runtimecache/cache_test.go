@@ -139,7 +139,15 @@ func TestCacheCorrupt(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "flipped byte":
-				data[len(data)/2] ^= 1
+				// The flipped file is still a valid compiled policy with the right identity: only its checksum differs.
+				i := bytes.Index(data, []byte(first.Policy.CompiledAt))
+				if i < 0 {
+					t.Fatal("the cache file has no compilation time")
+				}
+				data[i+len("2026-11-2")] ^= 1
+				if flipped, err := policy.Decode(data); err != nil || flipped.PolicyHash != first.Policy.PolicyHash || flipped.CompiledAt == first.Policy.CompiledAt {
+					t.Fatalf("the flipped file must decode, or this case does not prove the checksum: %v", err)
+				}
 				writePolicy(t, path, string(data))
 			default:
 				if kind == "decode" {
@@ -310,6 +318,46 @@ func TestCacheUntrustedLargeRepository(t *testing.T) {
 	}
 }
 
+// A repository file that cannot be read within the limits has no content hash and so cannot be trusted: it is
+// ignored like any untrusted file and does not stop the policy of the other layers.
+func TestCacheUnreadableRepositoryIsUntrusted(t *testing.T) {
+	for _, kind := range []string{"oversized", "directory", "parent is a file"} {
+		t.Run(kind, func(t *testing.T) {
+			c, repo, _ := fixture(t)
+			dir := filepath.Join(repo.Root, ".secruna")
+			path := filepath.Join(dir, "policy.yaml")
+			writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+			baseline := lookup(t, c, repo)
+			c.Trusted = func(context.Context, Repository, string) (bool, error) { return true, nil }
+			writePolicy(t, path, "version: 1\nname: repo\n")
+			if r := lookup(t, c, repo); r.Hit || r.InputsDigest == baseline.InputsDigest {
+				t.Fatal("the trusted repository document was not applied")
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "oversized":
+				writePolicy(t, path, strings.Repeat("x", policy.MaxFileSize+1))
+			case "directory":
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "parent is a file":
+				writePolicy(t, dir, "")
+			}
+			c.Trusted = func(context.Context, Repository, string) (bool, error) {
+				t.Error("trust was asked for a file without a content hash")
+				return true, nil
+			}
+			r := lookup(t, c, repo)
+			if !r.Hit || r.InputsDigest != baseline.InputsDigest || decision(t, r.Policy) != policy.DecisionBlocked {
+				t.Fatalf("unreadable repository file changed the policy: %+v", r)
+			}
+		})
+	}
+}
+
 func TestInputsDigest(t *testing.T) {
 	c, repo, _ := fixture(t)
 	repo.Remote = "example.com/acme/<>&\u2028\x01\"\\\n"
@@ -331,6 +379,162 @@ func TestCacheMalformedIndex(t *testing.T) {
 		if r.Hit || r.FailureKind != "compiled_cache_corrupt" || decision(t, r.Policy) != policy.DecisionBlocked {
 			t.Fatal("malformed index was used")
 		}
+	}
+}
+
+// "reported" is optional: an index with only the entries and last_good keeps both.
+func TestCacheIndexWithoutReported(t *testing.T) {
+	for _, reported := range []string{"absent", "null"} {
+		t.Run(reported, func(t *testing.T) {
+			c, repo, events := fixture(t)
+			user, path := filepath.Join(c.Home, "policy.yaml"), filepath.Join(c.Home, "state", "compiled", "index.json")
+			writePolicy(t, user, document("blocked"))
+			first := lookup(t, c, repo)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var idx map[string]json.RawMessage
+			if err := json.Unmarshal(data, &idx); err != nil {
+				t.Fatal(err)
+			}
+			delete(idx, "contexts")
+			delete(idx, "reported")
+			if reported == "null" {
+				idx["reported"] = json.RawMessage("null")
+			}
+			if data, err = json.Marshal(idx); err != nil {
+				t.Fatal(err)
+			}
+			writePolicy(t, path, string(data))
+			if r := lookup(t, c, repo); !r.Hit || r.FailureKind != "" || r.InputsDigest != first.InputsDigest {
+				t.Fatalf("the entries were discarded: %+v", r)
+			}
+			writePolicy(t, path, string(data))
+			writePolicy(t, user, "version: [invalid]\n")
+			for range 3 {
+				if r := lookup(t, c, repo); !r.LastGood || r.Policy.PolicyHash != first.Policy.PolicyHash {
+					t.Fatalf("last good was discarded: %+v", r)
+				}
+			}
+			if len(*events) != 1 {
+				t.Fatalf("events: %d, want 1", len(*events))
+			}
+		})
+	}
+}
+
+// An index that is larger than any this package writes is rebuilt like a corrupt one, not refused until repaired by hand.
+func TestCacheOversizedIndexIsRebuilt(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	lookup(t, c, repo)
+	writePolicy(t, filepath.Join(c.Home, "state", "compiled", "index.json"), strings.Repeat(" ", maxIndexBytes+1))
+	if r := lookup(t, c, repo); r.Hit || r.FailureKind != "compiled_cache_corrupt" || decision(t, r.Policy) != policy.DecisionBlocked {
+		t.Fatalf("oversized index: %+v", r)
+	}
+	if !lookup(t, c, repo).Hit {
+		t.Fatal("the rebuilt index did not hit")
+	}
+}
+
+// indexSize is the size of index.json on disk.
+func indexSize(tb testing.TB, c *Cache) int64 {
+	tb.Helper()
+	info, err := os.Stat(filepath.Join(c.Home, "state", "compiled", "index.json"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return info.Size()
+}
+
+// An index filled with contexts up to its size limit still accepts a new context: old contexts make room.
+func TestCacheContextsAreBounded(t *testing.T) {
+	c, repo, _ := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("blocked"))
+	hash := lookup(t, c, repo).Policy.PolicyHash
+	idx := indexOf(t, c)
+	for i := range 250 {
+		idx.LastGood[fmt.Sprintf("example.com/acme/%03d/", i)+strings.Repeat("x", 4000)] = hash
+	}
+	putIndex(t, c, idx)
+	if size := indexSize(t, c); size > maxIndexBytes || size < maxIndexBytes*9/10 {
+		t.Fatalf("seed: the index has %d bytes", size)
+	}
+	for i := range 3 {
+		repo.Remote = fmt.Sprintf("example.com/acme/new-%d/", i) + strings.Repeat("<", 4000) // six bytes each in JSON
+		first := lookup(t, c, repo)
+		if r := lookup(t, c, repo); !r.Hit || r.InputsDigest != first.InputsDigest {
+			t.Fatal("the new context was not recorded")
+		}
+		if last, err := c.LastGood(t.Context(), repo); err != nil || last.PolicyHash != hash {
+			t.Fatalf("the new context has no last good policy: %v", err)
+		}
+	}
+	if size := indexSize(t, c); size > maxIndexBytes/2 {
+		t.Fatalf("the index still has %d bytes", size)
+	}
+}
+
+// The contexts of the least recently used policies make room first, then by key; the context of the lookup stays.
+func TestIndexBoundOrder(t *testing.T) {
+	hash := func(s string) string { return policy.Digest([]byte(s)) }
+	idx := cacheIndex{
+		Entries:  []cacheEntry{{PolicyHash: hash("old")}, {PolicyHash: hash("new")}},
+		LastGood: map[string]string{"keep": hash("old"), "gone": hash("old")},
+		Contexts: map[string]contextRef{"keep": {}, "gone": {}, "no policy": {}},
+		Reported: map[string]bool{},
+	}
+	long := strings.Repeat("x", 4000)
+	for i := range 20 {
+		idx.LastGood[fmt.Sprintf("%02d", i)+long] = hash("new")
+	}
+	idx.bound("keep")
+	if _, ok := idx.LastGood["gone"]; ok || idx.LastGood["keep"] != hash("old") {
+		t.Fatal("the context of the lookup must stay and the other context of the old policy must go")
+	}
+	if _, ok := idx.Contexts["keep"]; !ok || len(idx.Contexts) != 1 {
+		t.Fatalf("contexts: %d, want only the one of the lookup", len(idx.Contexts))
+	}
+	kept := len(idx.LastGood) - 1
+	if kept == 0 || kept == 20 {
+		t.Fatalf("kept %d of 20 contexts", kept)
+	}
+	for i := range 20 {
+		if _, ok := idx.LastGood[fmt.Sprintf("%02d", i)+long]; ok != (i < kept) {
+			t.Fatalf("context %d kept=%v; want the first %d by key", i, ok, kept)
+		}
+	}
+}
+
+// Many distinct invalid policies neither fill the index nor cost the fallback, and each is still reported once.
+func TestCacheReportedIsBounded(t *testing.T) {
+	c, repo, events := fixture(t)
+	path := filepath.Join(c.Home, "policy.yaml")
+	writePolicy(t, path, document("blocked"))
+	good := lookup(t, c, repo)
+	idx := indexOf(t, c)
+	const member = 79 // bytes of one reported digest in the file: the seed leaves no room for another one
+	for i := range (maxIndexBytes - indexSize(t, c)) / member {
+		idx.Reported[policy.Digest(fmt.Appendf(nil, "%d", i))] = true
+	}
+	putIndex(t, c, idx)
+	if size := indexSize(t, c); size > maxIndexBytes || size+member <= maxIndexBytes {
+		t.Fatalf("seed: the index has %d bytes", size)
+	}
+	for i := range 3 {
+		writePolicy(t, path, fmt.Sprintf("version: [invalid]\n# revision %d\n", i))
+		for range 10 {
+			if r := lookup(t, c, repo); !r.LastGood || r.Policy.PolicyHash != good.Policy.PolicyHash {
+				t.Fatalf("fallback: %+v", r)
+			}
+		}
+		if len(*events) != i+1 {
+			t.Fatalf("events: %d, want %d", len(*events), i+1)
+		}
+	}
+	if n := len(indexOf(t, c).Reported); n != 3 {
+		t.Fatalf("reported digests: %d, want 3", n)
 	}
 }
 

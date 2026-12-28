@@ -165,7 +165,15 @@ func newFeed(ctx context.Context, stdout, stderr io.Writer, code *int) *cobra.Co
 	update := &cobra.Command{
 		Use:   "update",
 		Short: "Download, verify and install a newer signed known-bad feed (contacts github.com and its asset hosts)",
-		Args:  cobra.NoArgs,
+		Long: `Download, verify and install a newer signed known-bad feed (contacts github.com and its asset hosts).
+
+The command first downloads the key set that lists the keys which may sign the feed. It accepts a
+key set only when a root key built into this binary signed it and its version is higher than the
+one in use, and keeps it in $SECRUNA_HOME/` + feed.StateFile + ` (default ~/.secruna). A new key set can
+add or revoke a signing key without a new binary. When the key set is refused or cannot be
+downloaded, the command exits 1 before the feed is requested. An accepted key set stays in use
+also when the feed that follows is refused.`,
+		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			*code = feedUpdate(ctx, func(ctx context.Context) (feed.UpdateResult, error) {
 				in := inputsForFeed(ctx)

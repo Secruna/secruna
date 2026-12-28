@@ -273,22 +273,69 @@ func TestRedactIdempotent(t *testing.T) {
 	t.Parallel()
 
 	lines := corpus(t)
-	changed := 0
+	redacted := 0 // lines, not line and form pairs
 	for i, x := range lines {
+		changed := false
 		for _, form := range []Form{FormLog, FormDisplay} {
 			once := Default().Redact(x, form)
-			if once != x {
-				changed++
-			}
+			changed = changed || once != x
 			if twice := Default().Redact(once, form); twice != once {
 				t.Errorf("line %d form %d: Redact is not idempotent: %q then %q", i, form, once, twice)
 			}
 		}
+		if changed {
+			redacted++
+		}
 	}
-	if changed == 0 {
+	if redacted == 0 {
 		t.Error("no corpus line was redacted; the idempotence check would be vacuous")
 	}
-	t.Logf("%d corpus lines, %d redacted, all idempotent in both forms", len(lines), changed)
+	t.Logf("%d corpus lines, %d redacted, all idempotent in both forms", len(lines), redacted)
+}
+
+// longKeyName starts a key name that looks like a random run; only the
+// replacement token after its "=" tells the redact profile that it is a key.
+const longKeyName = "svc7Kq2_Prod9Xw4_eu1Zt8_Nb5_DB_"
+
+// TestRedactSettles checks idempotence where a replacement can change what the
+// text before it matches: the key name of a replaced value, which is kept, and
+// a configured pattern that matches only before a token or the end of the text,
+// so that each pass uncovers one more match. Over the pass limit the whole text
+// is replaced.
+func TestRedactSettles(t *testing.T) {
+	t.Parallel()
+
+	tab, err := compileTable(append(Patterns(), Pattern{ID: "custom:chain", Expr: `(?P<s>acme_[a-z]+;)(?:$|\[)`}), placeholderExprs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const link = "acme_link;"
+	value := "Zq7mWp2xLk"
+	assignment := longKeyName + j("PASS", "WORD=") + value
+	cases := []struct {
+		name, in, secret, want string // want is the log form
+	}{
+		{"key name", assignment, value, longKeyName + j("PASS", "WORD=") + "[REDACTED:password_pair]"},
+		{"key name in text", "run " + assignment + " now", value, "run " + longKeyName + j("PASS", "WORD=") + "[REDACTED:password_pair] now"},
+		{"short key name", j("DB_PASS", "WORD=") + value, value, j("DB_PASS", "WORD=") + "[REDACTED:password_pair]"},
+		{"chain", "run " + strings.Repeat(link, 3), link, "run " + strings.Repeat("[REDACTED:custom:chain]", 3)},
+		{"chain over the pass limit", "run " + strings.Repeat(link, 40), link, "[REDACTED:custom:chain]"},
+	}
+	set := &Set{t: tab}
+	for _, c := range cases {
+		if got := set.Redact(c.in, FormLog); got != c.want {
+			t.Errorf("%s: Redact = %q, want %q", c.name, got, c.want)
+		}
+		for _, form := range []Form{FormLog, FormDisplay} {
+			once := set.Redact(c.in, form)
+			if strings.Contains(once, c.secret) {
+				t.Errorf("%s form %d: the secret survives: %q", c.name, form, once)
+			}
+			if twice := set.Redact(once, form); twice != once {
+				t.Errorf("%s form %d: Redact is not idempotent: %q then %q", c.name, form, once, twice)
+			}
+		}
+	}
 }
 
 // TestReplacementTokensAreStable checks the reason Redact is idempotent: the

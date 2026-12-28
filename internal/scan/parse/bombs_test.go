@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +30,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/tools/gen/bombs"
 )
 
@@ -80,6 +82,9 @@ type bomb struct {
 	links    map[string]string
 	// git selects the probe rule that depends on the git state.
 	git bool
+	// stall is the time each budget check of the parser costs. The unit then
+	// runs in a synctest bubble, so the time is that of a fake clock.
+	stall time.Duration
 }
 
 func generated(name string) func(t *testing.T) []byte {
@@ -118,7 +123,8 @@ func one(path, format string, content func(t *testing.T) []byte) bomb {
 
 // bombSet returns the eleven bombs of §13.4, in the order of that section, and
 // after them one bomb for each limit and parser of §3.2 that those leave out:
-// members per object, elements per array, front matter and shell.
+// members per object, elements per array, front matter, shell and the parse
+// wall time.
 func bombSet() []bomb {
 	named := func(name string, b bomb) bomb {
 		b.name = name
@@ -128,6 +134,11 @@ func bombSet() []bomb {
 	gitIndex.files[".git/HEAD"] = literal("ref: refs/heads/main\n")
 	gitIndex.files[".git/index"] = generated(bombs.GitIndex)
 	gitIndex.git = true
+
+	// A valid file within every size limit, on a machine too slow for it: the
+	// JSON parser checks its budget before each of its more than 10,000 tokens.
+	wallTime := one("input.json", "json", generated(bombs.MCPServers))
+	wallTime.stall = time.Millisecond
 
 	return []bomb{
 		named("billion-laughs-yaml", one("billion-laughs.yaml", "yaml", committed("yaml/billion-laughs.yaml"))),
@@ -156,6 +167,7 @@ func bombSet() []bomb {
 		named("elements", one("input.json", "json", generated(bombs.Elements))),
 		named("front-matter-nesting", one("AGENT.md", "frontmatter", generated(bombs.FrontMatter))),
 		named("shell-command", one("input.sh", "shell", generated(bombs.ShellCommand))),
+		named("parse-wall-time", wallTime),
 	}
 }
 
@@ -212,9 +224,32 @@ func probeRule(t *testing.T, git bool) *rules.Rule {
 	return &rules.Rule{ID: "SCN-999", Match: m}
 }
 
+// stalledContext makes every budget check of a parser take time.
+type stalledContext struct {
+	context.Context
+	stall time.Duration
+}
+
+func (c *stalledContext) Err() error {
+	time.Sleep(c.stall)
+	return c.Context.Err()
+}
+
+func withStall(ctx context.Context, stall time.Duration) context.Context {
+	return &stalledContext{Context: ctx, stall: stall}
+}
+
 // parser adapts one parser to the pipeline; guarded selects parse.Guard,
-// otherwise the parser runs bare (the negative control).
-func parser[T any](guarded bool, p func(context.Context, parse.Input) (*T, []parse.Diagnostic)) func(context.Context, parse.Input) (bool, []parse.Diagnostic) {
+// otherwise the parser runs bare (the negative control). A stall above zero
+// slows the budget checks of the parser, not those of the guard.
+func parser[T any](guarded bool, stall time.Duration, run func(context.Context, parse.Input) (*T, []parse.Diagnostic)) func(context.Context, parse.Input) (bool, []parse.Diagnostic) {
+	p := run
+	if stall > 0 {
+		p = func(ctx context.Context, in parse.Input) (*T, []parse.Diagnostic) {
+			return run(withStall(ctx, stall), in)
+		}
+	}
+
 	return func(ctx context.Context, in parse.Input) (bool, []parse.Diagnostic) {
 		if !guarded {
 			doc, diags := p(ctx, in)
@@ -228,23 +263,23 @@ func parser[T any](guarded bool, p func(context.Context, parse.Input) (*T, []par
 }
 
 // parseFile runs the parser of the format. An unknown format is unparsed.
-func parseFile(ctx context.Context, in parse.Input, format string, guarded bool) (bool, []parse.Diagnostic) {
+func parseFile(ctx context.Context, in parse.Input, format string, guarded bool, stall time.Duration) (bool, []parse.Diagnostic) {
 	switch format {
 	case "json":
 		in.Syntax = parse.SyntaxJSON
-		return parser(guarded, parse.JSONC)(ctx, in)
+		return parser(guarded, stall, parse.JSONC)(ctx, in)
 	case "toml":
 		in.Syntax = parse.SyntaxTOML
-		return parser(guarded, parse.TOML)(ctx, in)
+		return parser(guarded, stall, parse.TOML)(ctx, in)
 	case "yaml":
 		in.Syntax = parse.SyntaxYAML
-		return parser(guarded, parse.YAML)(ctx, in)
+		return parser(guarded, stall, parse.YAML)(ctx, in)
 	case "lines":
-		return parser(guarded, parse.Lines)(ctx, in)
+		return parser(guarded, stall, parse.Lines)(ctx, in)
 	case "frontmatter":
-		return parser(guarded, parse.FrontMatter)(ctx, in)
+		return parser(guarded, stall, parse.FrontMatter)(ctx, in)
 	case "shell":
-		return parser(guarded, parse.Shell)(ctx, in)
+		return parser(guarded, stall, parse.Shell)(ctx, in)
 	default:
 		return false, []parse.Diagnostic{parse.NewDiagnostic(parse.CodeParseError, parse.Location{Path: in.Path}, "no parser for this format")}
 	}
@@ -312,7 +347,7 @@ func scan(t *testing.T, root string, b bomb, guarded bool) outcome {
 		var p parse.Produced
 
 		if f.Refused == "" {
-			ok, diags := parseFile(ctx, parse.Input{Path: f.Path, Data: f.Content}, f.Pattern.Format, guarded)
+			ok, diags := parseFile(ctx, parse.Input{Path: f.Path, Data: f.Content}, f.Pattern.Format, guarded, b.stall)
 			p.Diagnostics = diags
 
 			if ok {
@@ -360,16 +395,8 @@ func scan(t *testing.T, root string, b bomb, guarded bool) outcome {
 func violations(want, got outcome) []string {
 	var v []string
 
-	// Limit is not serialised; the golden pins it through the message, and
-	// the check below holds the two together.
-	if d := cmp.Diff(want, got, cmpopts.IgnoreFields(parse.Diagnostic{}, "Limit"), cmpopts.EquateEmpty()); d != "" {
+	if d := cmp.Diff(want, got, cmpopts.EquateEmpty()); d != "" {
 		v = append(v, "outcome differs from expected.json (-want +got):\n"+d)
-	}
-
-	for _, d := range got.Diagnostics {
-		if d.Code == parse.CodeParseLimitExceeded && (d.Limit == "" || d.Message != "limit: "+string(d.Limit)) {
-			v = append(v, "limit "+string(d.Limit)+" of "+d.Path+" does not match message "+d.Message)
-		}
 	}
 
 	if len(got.Diagnostics) == 0 {
@@ -429,6 +456,23 @@ func readGolden(t *testing.T) []golden {
 		t.Fatalf("golden: %v", err)
 	}
 
+	// Limit is not serialised: a parse_limit_exceeded entry names it in its
+	// message, and any other entry expects none.
+	for _, g := range doc.Bombs {
+		for i, d := range g.Diagnostics {
+			if d.Code != parse.CodeParseLimitExceeded {
+				continue
+			}
+
+			name, ok := strings.CutPrefix(d.Message, "limit: ")
+			if !ok || name == "" {
+				t.Fatalf("golden: %s: message %q names no limit", g.Name, d.Message)
+			}
+
+			g.Diagnostics[i].Limit = parse.Limit(name)
+		}
+	}
+
 	return doc.Bombs
 }
 
@@ -441,6 +485,29 @@ func goldenOf(t *testing.T, all []golden, name string) outcome {
 	}
 
 	return all[i].outcome
+}
+
+// outcomeOf builds the unit of b and scans it under the guard, on a fake clock
+// when b stalls its parser.
+func outcomeOf(t *testing.T, b bomb) outcome {
+	t.Helper()
+
+	if b.stall == 0 {
+		return scan(t, build(t, b), b, true)
+	}
+
+	var got outcome
+
+	synctest.Test(t, func(t *testing.T) {
+		got = scan(t, build(t, b), b, true)
+
+		// The guard left at its deadline: let the parser reach its next budget
+		// check and end, since the clock of the bubble stops with this function.
+		time.Sleep(time.Second)
+		synctest.Wait()
+	})
+
+	return got
 }
 
 func codesOf(o outcome) string {
@@ -488,8 +555,7 @@ func TestBombs(t *testing.T) {
 	start := time.Now()
 	for _, b := range set {
 		t.Run(b.name, func(t *testing.T) {
-			root := build(t, b)
-			got := scan(t, root, b, true)
+			got := outcomeOf(t, b)
 
 			runtime.ReadMemStats(&ms)
 			peak = max(peak, ms.HeapSys)
@@ -535,6 +601,54 @@ func TestBombsNegativeControl(t *testing.T) {
 		for _, part := range []string{"outcome differs", "no diagnostic", "the probe rule was assessed"} {
 			if !strings.Contains(v, part) {
 				t.Errorf("violations do not report %q:\n%s", part, v)
+			}
+		}
+	})
+
+	t.Run("the wall-time bomb without the stall is not accepted", func(t *testing.T) {
+		t.Parallel()
+
+		// The file itself is valid: only the spent budget refuses it.
+		set := bombSet()
+		b := set[slices.IndexFunc(set, func(b bomb) bool { return b.name == "parse-wall-time" })]
+		b.stall = 0
+
+		got := outcomeOf(t, b)
+		if d := cmp.Diff([]string{"input.json"}, got.Modelled); d != "" {
+			t.Errorf("modelled files (-want +got):\n%s", d)
+		}
+
+		v := strings.Join(violations(goldenOf(t, want, b.name), got), "\n")
+		for _, part := range []string{"outcome differs", "no diagnostic", "the probe rule was assessed"} {
+			if !strings.Contains(v, part) {
+				t.Errorf("violations do not report %q:\n%s", part, v)
+			}
+		}
+	})
+
+	t.Run("a diagnostic with a wrong limit is not accepted", func(t *testing.T) {
+		t.Parallel()
+
+		set := bombSet()
+
+		// The message stays right in each case: only Limit is wrong.
+		for _, tc := range []struct {
+			bomb  string
+			limit parse.Limit
+		}{
+			{"json-nesting", parse.LimitMembers},
+			{"json-nesting", ""},
+			{"single-line", parse.LimitDepth}, // line_too_long names no limit
+		} {
+			got := outcomeOf(t, set[slices.IndexFunc(set, func(b bomb) bool { return b.name == tc.bomb })])
+			if v := violations(goldenOf(t, want, tc.bomb), got); len(v) != 0 {
+				t.Fatalf("%s before the change: %v", tc.bomb, v)
+			}
+
+			got.Diagnostics[0].Limit = tc.limit
+
+			if v := strings.Join(violations(goldenOf(t, want, tc.bomb), got), "\n"); !strings.Contains(v, "outcome differs") {
+				t.Errorf("%s with limit %q: violations do not report the limit:\n%s", tc.bomb, tc.limit, v)
 			}
 		}
 	})
@@ -840,6 +954,92 @@ func TestBombsModelLimitHeadroom(t *testing.T) {
 	}
 }
 
+// TestBombsModelLimitProperty admits random sequences of files, from a fixed
+// seed, and checks what holds for each of them: a file keeps all its nodes or
+// none, the first refusal refuses the rest of the unit, model_limit_exceeded
+// is reported once, a file that lost nodes is unparsed for exactly their
+// kinds, and no diagnostic or record of the producer is lost.
+func TestBombsModelLimitProperty(t *testing.T) {
+	t.Parallel()
+
+	const (
+		units    = 50
+		maxFile  = 40_000
+		maxFiles = 30
+	)
+
+	kinds := []string{parse.KindCommand, parse.KindMCPServer, parse.KindSettings}
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: seeded test data, not a security value.
+
+	// Files are windows into one slice, so that a unit allocates no nodes.
+	pool := make([]model.Node, 2*maxFile)
+	for i := range pool {
+		pool[i].Kind = kinds[rng.IntN(len(kinds))]
+	}
+
+	crossed := 0
+
+	for u := range units {
+		var (
+			budget   parse.UnitBudget
+			admitted int
+			refused  bool
+		)
+
+		for i := range maxFiles {
+			at := parse.Location{Unit: "bombs", Path: "f" + strconv.Itoa(i) + ".json"}
+			// Small files are as likely as large ones: they are what could
+			// slip in after the limit was crossed.
+			size := rng.IntN([]int{3, maxFile + 1}[rng.IntN(2)])
+			from := rng.IntN(maxFile)
+			in := parse.Produced{
+				Nodes:       pool[from : from+size],
+				Diagnostics: []parse.Diagnostic{parse.NewDiagnostic(parse.CodeDuplicateKey, at, "kept")},
+				Unparsed:    []parse.Unparsed{{Unit: at.Unit, Path: at.Path, Kinds: []string{parse.KindAgentDoc}}},
+			}
+			want := parse.Produced{Diagnostics: slices.Clone(in.Diagnostics), Unparsed: slices.Clone(in.Unparsed)}
+
+			first := !refused && admitted+size > parse.MaxModelNodes
+			if first {
+				refused = true
+				crossed++
+				want.Diagnostics = append(want.Diagnostics, parse.NewDiagnostic(parse.CodeModelLimitExceeded, at, "limit: model_nodes"))
+			}
+
+			got := budget.Admit(at, in)
+
+			if !refused {
+				admitted += size
+				if len(got.Nodes) != size || (size > 0 && &got.Nodes[0] != &in.Nodes[0]) {
+					t.Fatalf("unit %d, %s: %d of %d nodes admitted within the limit", u, at.Path, len(got.Nodes), size)
+				}
+			} else {
+				if len(got.Nodes) != 0 {
+					t.Fatalf("unit %d, %s: %d nodes admitted beyond the limit", u, at.Path, len(got.Nodes))
+				}
+
+				lost := map[string]bool{}
+				for _, n := range in.Nodes {
+					lost[n.Kind] = true
+				}
+
+				if len(lost) > 0 {
+					want.Unparsed = append(want.Unparsed, parse.Unparsed{Unit: at.Unit, Path: at.Path, Kinds: slices.Sorted(maps.Keys(lost))})
+				}
+			}
+
+			got.Nodes = nil
+			if d := cmp.Diff(want, got); d != "" {
+				t.Fatalf("unit %d, %s, %d nodes after %d (-want +got):\n%s", u, at.Path, size, admitted, d)
+			}
+		}
+	}
+
+	if crossed == 0 || crossed == units {
+		t.Errorf("%d of %d units crossed the limit; the property needs units on both sides", crossed, units)
+	}
+}
+
 // TestBombsModelLimitRealInput crosses the model-node limit with the nodes of
 // a parsed file instead of synthetic ones: an MCP configuration of 10,000
 // servers, which is within every limit of a file, at 21 paths of one unit. The
@@ -958,21 +1158,21 @@ func TestBombsEngine(t *testing.T) {
 		t.Fatal("every built-in rule is exempt, so the bombs test nothing")
 	}
 
-	// The code is pinned: a refusal of the walk (binary_file) must not turn
-	// into another diagnostic, such as a parse_error, on the way through the engine.
-	for name, tc := range map[string]struct {
-		content func(t *testing.T) []byte
-		code    parse.Code
-	}{
-		"json-nesting":   {generated(bombs.JSONNesting), parse.CodeParseLimitExceeded},
-		"file-too-large": {generated(bombs.FileTooLarge), parse.CodeFileTooLarge},
-		"nul-at-7999":    {committed("nul-at-7999/input"), parse.CodeBinaryFile},
-		"invalid-utf8":   {generated(bombs.InvalidUTF8), parse.CodeInvalidUTF8},
+	// The engine must report what expected.json holds for the same bomb: a
+	// refusal of the walk (binary_file) must not turn into another diagnostic,
+	// such as a parse_error, on the way through the engine.
+	goldens := readGolden(t)
+
+	for name, content := range map[string]func(t *testing.T) []byte{
+		"json-nesting":   generated(bombs.JSONNesting),
+		"file-too-large": generated(bombs.FileTooLarge),
+		"nul-at-7999":    committed("nul-at-7999/input"),
+		"invalid-utf8":   generated(bombs.InvalidUTF8),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			b := one(".mcp.json", "json", tc.content)
+			b := one(".mcp.json", "json", content)
 			b.files[".git/HEAD"] = literal("ref: refs/heads/main\n")
 
 			res, err := engine.Scan(context.Background(), engine.Options{Paths: []string{build(t, b)}, Rules: builtin})
@@ -980,16 +1180,25 @@ func TestBombsEngine(t *testing.T) {
 				t.Fatalf("Scan: %v", err)
 			}
 
-			if len(res.Findings) != 0 || len(res.Diagnostics) == 0 {
-				t.Errorf("Scan = %d findings, %d diagnostics; want no finding and a diagnostic", len(res.Findings), len(res.Diagnostics))
+			if len(res.Findings) != 0 {
+				t.Errorf("Scan = %d findings, want none", len(res.Findings))
+			}
+
+			// The bomb is .mcp.json here and input.json in the golden. The
+			// message is left out: the engine gives a refusal of the walk none.
+			var wantDiags, gotDiags []schema.Diagnostic
+			for _, d := range goldenOf(t, goldens, name).Diagnostics {
+				wantDiags = append(wantDiags, schema.Diagnostic{Code: string(d.Code), Class: string(d.Class), Path: ".mcp.json", Line: d.Line, Column: d.Column, Key: d.Key})
 			}
 
 			for _, d := range res.Diagnostics {
 				t.Logf("diagnostic: %s (%s) at %s", d.Code, d.Class, d.Path)
 
-				if d.Path != ".mcp.json" || d.Code != string(tc.code) {
-					t.Errorf("diagnostic %s at %q, want %s at .mcp.json", d.Code, d.Path, tc.code)
-				}
+				gotDiags = append(gotDiags, schema.Diagnostic{Code: d.Code, Class: d.Class, Path: d.Path, Line: d.Line, Column: d.Column, Key: d.Key})
+			}
+
+			if d := cmp.Diff(wantDiags, gotDiags); d != "" || len(gotDiags) == 0 {
+				t.Errorf("%d diagnostics (-expected.json +engine):\n%s", len(gotDiags), d)
 			}
 
 			w := wantRefused

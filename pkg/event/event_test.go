@@ -207,7 +207,7 @@ func hasNull(v any) bool {
 	return false
 }
 
-// TestTypesAreTheTableOfSection83 pins the event types to guard-runtime §8.3.
+// TestTypesAreTheTableOfSection83 pins the event types to the guard-runtime §8.3 table.
 func TestTypesAreTheTableOfSection83(t *testing.T) {
 	t.Parallel()
 

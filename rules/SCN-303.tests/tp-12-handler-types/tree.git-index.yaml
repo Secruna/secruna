@@ -1,0 +1,2 @@
+# Handlers without a command are entries of the file too: each is reported, with no command, and never lowered
+tracked: [.codex/hooks.json]

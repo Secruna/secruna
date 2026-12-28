@@ -18,7 +18,7 @@ type RuleInfo struct {
 
 // CoverageEntry is one category of coverage (#/$defs/coverage_entry).
 type CoverageEntry struct {
-	Name             string   `json:"name"`
+	Name             string   `json:"name"`   // OWASP title of the category
 	Status           string   `json:"status"` // assessed, partially_assessed, not_assessed
 	Findings         int      `json:"findings"`
 	Rules            []string `json:"rules"`
@@ -44,16 +44,18 @@ type CoverageInput struct {
 // for every unit (or for the whole run), and partially_assessed otherwise.
 func Coverage(in CoverageInput) map[string]CoverageEntry {
 	out := make(map[string]CoverageEntry, asiCount)
-	for i := 1; i <= asiCount; i++ {
-		id := fmt.Sprintf("ASI%02d", i)
-		out[id] = categoryCoverage(id, in)
+	for i, title := range asiTitles() {
+		id := fmt.Sprintf("ASI%02d", i+1)
+		e := categoryCoverage(id, in)
+		e.Name = title
+		out[id] = e
 	}
 
 	return out
 }
 
 func categoryCoverage(id string, in CoverageInput) CoverageEntry {
-	e := CoverageEntry{Name: id, Rules: []string{}, RulesNotAssessed: []string{}}
+	e := CoverageEntry{Rules: []string{}, RulesNotAssessed: []string{}}
 
 	for _, r := range in.Rules {
 		if slices.Contains(r.ASI, id) && !slices.Contains(e.Rules, r.ID) {
@@ -123,4 +125,14 @@ func categoryCoverage(id string, in CoverageInput) CoverageEntry {
 	}
 
 	return e
+}
+
+// asiTitles are the titles of ASI01 to ASI10 in the OWASP Top 10 for Agentic
+// Applications.
+func asiTitles() [asiCount]string {
+	return [asiCount]string{
+		"Agent Goal Hijack", "Tool Misuse", "Identity & Privilege Abuse", "Agentic Supply Chain Vulnerabilities",
+		"Unexpected Code Execution", "Memory & Context Poisoning", "Insecure Inter-Agent Communication",
+		"Cascading Failures", "Human-Agent Trust Exploitation", "Rogue Agents",
+	}
 }

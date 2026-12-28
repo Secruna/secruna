@@ -90,7 +90,7 @@ func TestDoctorManifestHome(t *testing.T) {
 
 func homeDefect(t *testing.T, client, mutation string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := filepath.ToSlash(t.TempDir()) // a backslash would be escaped in the JSON the mutations edit
 	file := filepath.Join(home, "hooks.json")
 	raw := clientFile(t, client, "/nonexistent/secruna", home, true, false)
 	intact := bytes.Clone(raw)

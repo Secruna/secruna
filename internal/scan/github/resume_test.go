@@ -72,6 +72,12 @@ func TestFlagSetKey(t *testing.T) {
 		}
 	}
 
+	// Named repositories have no listing; their order does not count.
+	ab, ba := Options{Repos: []string{"acme/a", "acme/b"}}, Options{Repos: []string{"acme/b", "acme/a"}}
+	if one := (Options{Repos: []string{"acme/a"}}); !slices.Equal(ab.FlagSet(), ba.FlagSet()) || slices.Equal(ab.FlagSet(), one.FlagSet()) {
+		t.Errorf("flag sets of named repositories: %q, %q, %q", ab.FlagSet(), ba.FlagSet(), one.FlagSet())
+	}
+
 	// The same organisation name on another host is another organisation.
 	if a, b := public.FlagSet(base), enterprise.FlagSet(base); slices.Equal(a, b) {
 		t.Errorf("the flag set does not name the API host: %q", a)

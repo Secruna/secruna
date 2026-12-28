@@ -271,18 +271,7 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 		echo "== snapshot: goreleaser release --snapshot --clean$${skip:+ --skip=$$skip}"; \
 		"$(BIN)/goreleaser" release --snapshot --clean $${skip:+--skip=$$skip}
 	@$(MAKE) snapshot-binaries
-	@echo "== snapshot: archives hold the binary, $(RELEASE_FILES) and nothing else"
-	@n=0; for a in $$(find $(RELEASE_DIST) -maxdepth 1 -type f \( -name 'secruna_*.tar.gz' -o -name 'secruna_*.zip' \) | LC_ALL=C sort); do \
-		n=$$((n + 1)); \
-		case "$$a" in \
-		*.zip) list=$$(unzip -Z1 "$$a") || exit 2; want="$(RELEASE_FILES) secruna.exe" ;; \
-		*) list=$$(tar -tzf "$$a") || exit 2; want="$(RELEASE_FILES) secruna" ;; \
-		esac; \
-		got=$$(printf '%s\n' "$$list" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $$//'); \
-		if [ "$$got" != "$$want" ]; then echo "$$a: holds '$$got', want '$$want'"; exit 1; fi; \
-		echo "$$a: $$got"; \
-	done; \
-	if [ "$$n" -ne 5 ]; then echo "snapshot: $$n archives, want 5"; exit 1; fi
+	@$(MAKE) snapshot-archives
 	@echo "== snapshot: checksums.txt lists the 5 archives and matches them"
 	@lines=$$(grep -c . $(RELEASE_DIST)/checksums.txt) || { echo "snapshot: no checksums.txt"; exit 1; }; \
 		if [ "$$lines" -ne 5 ]; then echo "snapshot: checksums.txt has $$lines lines, want 5"; exit 1; fi
@@ -291,8 +280,26 @@ snapshot: ## GoReleaser snapshot: 5 archives, checksums.txt, both images; checks
 	@$(MAKE) release-sums
 	@echo "snapshot: done ($(RELEASE_DIST))"
 
+# Python lists the zip (as it reads the feed in snapshot-binaries), so that the check needs no unzip.
+.PHONY: snapshot-archives
+snapshot-archives:
+	@echo "== snapshot: archives hold the binary, $(RELEASE_FILES) and nothing else"
+	@n=0; for a in $$(find $(RELEASE_DIST) -maxdepth 1 -type f \( -name 'secruna_*.tar.gz' -o -name 'secruna_*.zip' \) | LC_ALL=C sort); do \
+		n=$$((n + 1)); \
+		case "$$a" in \
+		*.zip) list=$$(python3 -c 'import sys, zipfile; print(*zipfile.ZipFile(sys.argv[1]).namelist(), sep="\n")' "$$a") || \
+			{ echo "snapshot: cannot list $$a"; exit 2; }; want="$(RELEASE_FILES) secruna.exe" ;; \
+		*) list=$$(tar -tzf "$$a") || { echo "snapshot: cannot list $$a"; exit 2; }; want="$(RELEASE_FILES) secruna" ;; \
+		esac; \
+		got=$$(printf '%s\n' "$$list" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $$//'); \
+		if [ "$$got" != "$$want" ]; then echo "$$a: holds '$$got', want '$$want'"; exit 1; fi; \
+		echo "$$a: $$got"; \
+	done; \
+	if [ "$$n" -ne 5 ]; then echo "snapshot: $$n archives, want 5"; exit 1; fi
+
 # `secruna version` from the archive of this host must start with the version of the archive name, then the commit
 # and the commit time: a binary that lost one of its -X flags prints its default there and fails.
+# Python extracts the zip without the file modes, hence the chmod.
 .PHONY: snapshot-version
 snapshot-version:
 	@echo "== snapshot: secruna version from the archive of this host"
@@ -302,8 +309,10 @@ snapshot-version:
 		version=$${a##*/secruna_}; version=$${version%_$${os}_$${arch}.*}; \
 		case "$$version" in ''|0.0.0-dev|*[!A-Za-z0-9.+-]*) echo "snapshot: no release version in the name of $$a"; exit 1 ;; esac; \
 		tmp=.cache/snapshot-host; rm -rf "$$tmp"; mkdir -p "$$tmp" || exit 2; \
-		case "$$a" in *.zip) unzip -q "$$a" -d "$$tmp" ;; *) tar -xzf "$$a" -C "$$tmp" ;; esac || exit 2; \
-		out=$$("$$tmp/secruna" version) || { echo "snapshot: secruna version failed"; exit 1; }; \
+		bin=$$tmp/secruna; case "$$a" in \
+		*.zip) bin=$$bin.exe; python3 -m zipfile -e "$$a" "$$tmp" && chmod +x "$$bin" ;; \
+		*) tar -xzf "$$a" -C "$$tmp" ;; esac || exit 2; \
+		out=$$("$$bin" version) || { echo "snapshot: secruna version failed"; exit 1; }; \
 		echo "$$out"; \
 		commit=$$($(GIT) rev-parse HEAD) && iso=$$($(GIT) log -1 --format=%cI) && \
 		utc=$$(TZ=UTC0 $(GIT) log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd) || exit 2; \

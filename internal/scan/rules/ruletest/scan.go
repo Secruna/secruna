@@ -86,7 +86,7 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 				rows = append(rows, r)
 			}
 		}
-		files, err := walk(ctx, u.Root, idx.Tracked, rows, "")
+		files, err := walkConfigured(ctx, u.Root, idx.Tracked, rows, "", cfg.walk)
 		if err != nil {
 			return nil, err
 		}
@@ -112,11 +112,11 @@ func scanUnits(ctx context.Context, work string, cfg caseConfig) ([]caseUnit, er
 		out = append(out, caseUnit{unit: ru, env: env, facts: facts})
 	}
 	if cfg.reads(treeHome) {
-		home, err := walk(ctx, filepath.Join(work, treeHome), nil, userRows(ui.OS, false), "~/")
+		home, err := walk(ctx, filepath.Join(work, treeHome), userRows(ui.OS, false), "~/")
 		if err != nil {
 			return nil, err
 		}
-		managed, err := walk(ctx, filepath.Join(work, treeManaged), nil, userRows(ui.OS, true), systemRoot(ui.OS))
+		managed, err := walk(ctx, filepath.Join(work, treeManaged), userRows(ui.OS, true), systemRoot(ui.OS))
 		if err != nil {
 			return nil, err
 		}
@@ -301,7 +301,11 @@ func userRows(goos string, managed bool) []discover.Row {
 // kinds and keys, or the second row's would be lost, so a conflict is refused.
 // So are a row naming a node kind that modelUnit does not produce and a walk
 // that a limit stopped: a rule would not see everything the case holds.
-func walk(ctx context.Context, root string, tracked func(string) gitindex.Tracked, rows []discover.Row, prefix string) ([]candidate, error) {
+func walk(ctx context.Context, root string, rows []discover.Row, prefix string) ([]candidate, error) {
+	return walkConfigured(ctx, root, nil, rows, prefix, scanWalk{})
+}
+
+func walkConfigured(ctx context.Context, root string, tracked func(string) gitindex.Tracked, rows []discover.Row, prefix string, cfg scanWalk) ([]candidate, error) {
 	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -323,7 +327,7 @@ func walk(ctx context.Context, root string, tracked func(string) gitindex.Tracke
 			}
 		}
 	}
-	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, Tracked: tracked})
+	w, err := discover.NewWalker(discover.WalkConfig{Patterns: patterns, Tracked: tracked, ExcludePaths: cfg.ExcludePaths, MaxFileBytes: cfg.MaxFileBytes})
 	if err != nil {
 		return nil, fmt.Errorf("walker: %w", err)
 	}
@@ -521,8 +525,8 @@ func gitlabIncludes(read func(string, int64) ([]byte, error)) func(context.Conte
 	return func(_ context.Context, name string, limit int64) ([]byte, error) { return read(name, limit-1) }
 }
 
-// scanConfig is the scan configuration of a case: trusted_hosts, readonly_servers, trusted_marketplaces and
-// accept_tag_pinning_for of case.yaml (an empty list when absent).
+// scanConfig is the scan configuration of a case: the allow-lists of
+// case.yaml and scan_yaml (an empty list when absent).
 func scanConfig(cfg caseConfig) model.Value {
 	var none model.Loc
 	hosts := make([]model.Value, len(cfg.TrustedHosts))
@@ -541,11 +545,16 @@ func scanConfig(cfg caseConfig) model.Value {
 	for i, owner := range cfg.AcceptTagPinningFor {
 		owners[i] = model.NewString(owner, "", none)
 	}
+	helpers := make([]model.Value, len(cfg.trustedHelpers))
+	for i, helper := range cfg.trustedHelpers {
+		helpers[i] = model.NewString(helper, "", none)
+	}
 	return model.NewMap([]model.Member{
 		{Key: "trusted_hosts", Value: model.NewList(hosts, none)},
 		{Key: "readonly_servers", Value: model.NewList(readonly, none)},
 		{Key: "trusted_marketplaces", Value: model.NewList(marketplaces, none)},
 		{Key: "accept_tag_pinning_for", Value: model.NewList(owners, none)},
+		{Key: "trusted_helpers", Value: model.NewList(helpers, none)},
 	}, none)
 }
 

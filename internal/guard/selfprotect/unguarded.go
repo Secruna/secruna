@@ -220,9 +220,10 @@ func runTargets(args []string) []string {
 // client is appended to the argument words of that segment, where the rule's pattern NAME=*
 // matches it; the argument matchers do not see assignments otherwise. In a POSIX shell that is a
 // prefix of the segment or of a shell around it, an assignment word of their env or sudo wrapper,
-// or an assignment or export earlier in the command line. A command whose unwrapped segments do
-// not line up with the classified ones, or a list that does not parse, is left as it is (the
-// flag patterns still apply).
+// or an assignment or export anywhere in the command line: a function body or a loop runs after
+// what follows it in the text, so the order is not read, nor is a reset by unset, env -u or
+// env -i. Segments whose unwrapped form does not line up with the classified one, and every
+// segment when the list does not parse, are left as they are (the flag patterns still apply).
 func markUnguardedEnv(s *policy.Subject) {
 	sh := s.Action.Shell
 	list, err := unguarded()
@@ -258,20 +259,22 @@ func markUnguardedEnv(s *policy.Subject) {
 	if len(flat) != len(sh.Segments) {
 		return
 	}
-	var earlier []string
+	var exported []string
 	for i, e := range flat {
 		if e.Program != sh.Segments[i].Program {
-			return
+			flat = flat[:i] // the segments before it still line up
+			break
 		}
 		switch e.Program {
 		case "export", "declare", "typeset", "readonly":
-			earlier = append(earlier, e.Args...)
+			exported = append(exported, e.Args...)
 		case classify.ProgramNone:
 			// Exported when the variable already is, by a later export NAME, or by set -a.
-			earlier = append(earlier, e.assigns...)
-		default:
-			markAssigned(s, list, i, append(slices.Clone(earlier), e.assigns...))
+			exported = append(exported, e.assigns...)
 		}
+	}
+	for i, e := range flat {
+		markAssigned(s, list, i, append(slices.Clone(exported), e.assigns...))
 	}
 }
 

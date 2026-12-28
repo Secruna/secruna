@@ -19,11 +19,12 @@ const (
 	detailBitbucketRedacted   = "a script line of the agent step is redacted as a secret"
 	detailBitbucketLong       = "a script line of the agent step is too long to be judged"
 	detailBitbucketPipe       = "a pipe of the agent step or its variables cannot be read"
+	detailBitbucketCustom     = "the custom-pipeline variable names of the agent step cannot be read"
 )
 
 // ciModelKeys are the model credentials of an agent step on Azure Pipelines,
 // Bitbucket Pipelines and CircleCI. GitLab CI has a longer list of its own,
-// gitlabModelKeys.
+// gitlabModelKeys; SCN-638 adds those of ghaCLICredentialEnv.
 var ciModelKeys = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} //nolint:gochecknoglobals // immutable table
 
 // shellNames are the shell and process variables that a workspace or
@@ -148,9 +149,9 @@ func (BitbucketSecretExposure) Detect(ctx context.Context, in DetectInput) (Dete
 			out.Unassessed = append(out.Unassessed, Unassessed{Path: s.file, Reason: unjudged(dep), Detail: detailBitbucketDeployment})
 		}
 		names, unread := s.secretNames(nodes)
+		// Incomplete evidence stays unassessed even with a deployment finding.
+		out.Unassessed = append(out.Unassessed, unread...)
 		if !named && len(names) == 0 {
-			// What is not read may reference a variable: not assessed, never clean.
-			out.Unassessed = append(out.Unassessed, unread...)
 			return
 		}
 		ev := s.evidence()
@@ -171,9 +172,13 @@ func (BitbucketSecretExposure) Detect(ctx context.Context, in DetectInput) (Dete
 // earlier in the same phase (the phases are separate shells) is the step's
 // own. unread holds a record for each line that the parser replaced as a
 // secret and each pipe whose variables cannot be read: their references are
-// not known.
+// not known. Unreadable custom declarations prevent classifying references
+// as secrets: any referenced name may belong to those declarations.
 func (s *agentStep) secretNames(nodes []model.Node) (names []string, unread []Unassessed) {
 	env, _ := ghaField(s.job, "reachable_variables").Get("env")
+	if env.Kind() != model.KindMap {
+		return nil, []Unassessed{{Path: s.file, Reason: unjudged(env), Detail: detailBitbucketCustom}}
+	}
 	var custom []string
 	for _, m := range env.Members() {
 		custom = append(custom, m.Key)
