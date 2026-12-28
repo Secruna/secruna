@@ -49,3 +49,19 @@ func TestWatchdogAnswersWhileFailureMetadataReadStalls(t *testing.T) {
 	}
 	t.Logf("stalled manifest: exit 2, exact fail-closed answer, process wall time %v", elapsed)
 }
+
+// TestFaultObserveForeignDirectory pins a known gap: a working directory that is no path of this
+// operating system names no repository here, so no policy is loaded (policy_invalid). An unattended
+// call that observe lets through has its record; an interactive one leaves none.
+func TestFaultObserveForeignDirectory(t *testing.T) {
+	for session, want := range map[string][]FailureKind{"interactive": nil, "unattended": {FailurePolicyInvalid}} {
+		t.Run(session, func(t *testing.T) {
+			f := newFaultInstall(t, "", "observe", session, "")
+			f.repo = `C:\Users\alice\src\acme-app`
+			if got := f.runHere(f.payload(probeCommand)); got.kind != FailurePolicyInvalid {
+				t.Fatalf("failure kind %q, want %q", got.kind, FailurePolicyInvalid)
+			}
+			f.wantFailureDecisions(want...)
+		})
+	}
+}

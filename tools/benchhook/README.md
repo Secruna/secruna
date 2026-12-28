@@ -14,7 +14,7 @@ Hook latency, concurrency and replay harness.
 
 ```sh
 go run ./tools/benchhook gen-policy --rules 200 --scopes 20 --mcp-servers 50 [--out FILE]
-go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--timeout 10s] [--out bench/latency.json]
+go run ./tools/benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 [--steps] [--enrolled] [--timeout 10s] [--out bench/latency.json]
 go run ./tools/benchhook compare --baseline bench/baseline-linux-amd64.json [--current bench/latency.json]
 go run -tags benchlock ./tools/benchhook concurrency --workers 16 --calls 1000 [--binary FILE] [--midnight T] [--step 10ms]
 go run -tags benchlock ./tools/benchhook kill --kills 200 [--workers 8] [--max-delay D] [--binary FILE]
@@ -34,8 +34,10 @@ or gave the client an answer that contradicts the logged decision. Progress goes
 
 Limits of the corpus: a transcript payload carries the permission mode the transcript last stated (`default`
 before any); a guard-log payload carries the redacted arguments, so a decision that depends on the exact value of
-a secret can differ at replay; `--checkouts` matches by base name only, because a missing `cwd` no longer tells
-its remote, so name the checkouts after the original directories. A Cursor guard-log payload has the shape of
+a secret can differ at replay. `--checkouts` rewrites a missing `cwd` to the checkout directly under `DIR` that has
+the same remote (`origin`, else the first), whatever its directory name. `import` records that remote in the corpus: from the
+guard log, or for a transcript from the `cwd`, which must still exist at import. Without a recorded remote, also in a
+corpus of an older `import`, the `cwd` is kept; import again into an empty directory to record it. A Cursor guard-log payload has the shape of
 its native event, but the log keeps no generation, workspace roots, sandbox flag or MCP server URL: the working
 directory is the only root, and a rule that pins the identity of an MCP server can decide differently at replay.
 A Cursor record without a member that its event needs is skipped and counted.
@@ -43,8 +45,10 @@ A Cursor record without a member that its event needs is skipped and counted.
 `latency` builds nothing: `--binary` names the program under test. Build it with
 `tools/go build -o dist/secruna ./cmd/secruna`, adding `-tags benchsteps` for `--steps`. `latency` prints its
 progress in rounds to standard error. A hook process still running after `--timeout` (3 s to 10 min, default
-10 s) is killed and stops the run. `compare` exits with 1 when a p95 (per hook process or per Cursor tool
-call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
+10 s) is killed and stops the run. `--enrolled` makes each home look enrolled, so that the hook starts
+`secruna sync` detached; the run stops when the first call of a home started none. The device record is not a
+complete enrolment: that sync ends at once and contacts no server. `compare` exits with 1 when a p95 (per hook
+process or per Cursor tool call) is more than 20 % above the baseline, when the peak RSS reaches 40 MiB,
 or when a figure or the baseline is missing.
 
 Without `--binary`, `concurrency` and `kill` build `secruna` with `-tags benchlock,testkeys` into a

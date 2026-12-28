@@ -163,18 +163,20 @@ func TestXDGOnDarwin(t *testing.T) {
 
 // TestLogicalEdgeForms: dot segments and repeated separators, characters that
 // are separators on one system only, a variable that names the home directory,
-// and Windows case folding of characters outside ASCII.
+// names that only the file system knows to be the same (a link target, another
+// Unicode composition), and Windows case folding of characters outside ASCII.
 func TestLogicalEdgeForms(t *testing.T) {
 	t.Parallel()
 	linux := mustNew(t, fakeEnv("linux",
 		map[string]string{"ZDOTDIR": "/home/alice/", "CLAUDE_CONFIG_DIR": "/srv/x/../alt//claude/"},
 		"/home/alice/", "/srv/x/../alt//claude/"))
 	windows := mustNew(t, fakeEnv("windows", nil))
-	homeAt := func(home string) *Resolver {
-		env := fakeEnv("windows", nil)
+	at := func(goos, home string) *Resolver {
+		env := fakeEnv(goos, nil)
 		env.Home = home
 		return mustNew(t, env)
 	}
+	homeAt := func(home string) *Resolver { return at("windows", home) }
 	rows := []struct {
 		name string
 		r    *Resolver
@@ -189,6 +191,10 @@ func TestLogicalEdgeForms(t *testing.T) {
 		{"backslash in a POSIX name", linux, `/home/alice/a\b`, `~/a\b`},
 		{"POSIX name after home with a backslash", linux, `/home/alice\x`, `/home/alice\x`},
 		{"empty", linux, "", ""},
+		{"home below a link, by its own name", at("darwin", "/var/alice"), "/var/alice/.zshrc", "~/.zshrc"},
+		{"home below a link, by the link target", at("darwin", "/var/alice"), "/private/var/alice/.zshrc", "/private/var/alice/.zshrc"},
+		{"composition of the rest is kept", at("darwin", "/Volumes/Data/alice"), "/Volumes/Data/alice/cafe\u0301/x", "~/cafe\u0301/x"},
+		{"home in another composition", at("darwin", "/Volumes/Data/J\u00F6rg"), "/Volumes/Data/Jo\u0308rg/x", "/Volumes/Data/Jo\u0308rg/x"},
 		{"windows parent segment leaves home", windows, `C:\Users\alice\..\bob\x`, "C:/Users/bob/x"},
 		{"windows parent segments stop at the drive", windows, `C:\..\..\x`, "C:/x"},
 		{"windows umlaut in another case", homeAt(`C:\Users\Jörg`), `c:\users\JÖRG\x`, "~/x"},

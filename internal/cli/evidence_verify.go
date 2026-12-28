@@ -28,6 +28,8 @@ const (
 	evidenceKeySetURL = hostedControl + controlclient.KeySetPath
 	// evidenceUnverifiable is the status of a pack that verifies while its anchor is for another position.
 	evidenceUnverifiable = "unverifiable"
+	// evidenceNoAnchor is the anchor result of a run without --anchor.
+	evidenceNoAnchor = "not supplied"
 	// maxEvidenceBytes limits the sum of the sizes that a manifest declares, and so the time spent on hashing.
 	maxEvidenceBytes = 1 << 30
 )
@@ -94,8 +96,9 @@ func newEvidence(ctx context.Context, stdout, stderr io.Writer, code *int) *cobr
 		Short: "Verify an evidence pack offline",
 		Long: "Verifies an evidence pack: the signature of manifest.dsse.json, the manifest against its schema, the\n" +
 			"SHA-256 and size of every file the manifest lists, the embedded checkpoint against the manifest's chain\n" +
-			"head and, with --anchor, a checkpoint you kept. The command needs no account. It makes no network call,\n" +
-			"except with --fetch-keyset: then it downloads the key set once from\n" + evidenceKeySetURL + "\n" +
+			"head and, with --anchor, a checkpoint you kept, whose signature is checked with the same key set as the\n" +
+			"pack. The command needs no account. It makes no network call, except with --fetch-keyset: then it\n" +
+			"downloads the key set once from\n" + evidenceKeySetURL + "\n" +
 			"(for a self-hosted installation, download the key set from your own host and pass it with --keyset).\n" +
 			"Exit 0 only when the signer is verified against a key set you supplied with --keyset or fetched with\n" +
 			"--fetch-keyset, or with --trust-embedded-keys, which the output states. With only the key set embedded in\n" +
@@ -244,7 +247,7 @@ func evidenceVerify(ctx context.Context, dir string, f evidenceVerifyFlags) (evi
 	}
 
 	// (5) the anchor.
-	sum.Anchor = "not supplied"
+	sum.Anchor = evidenceNoAnchor
 
 	if f.anchor != "" {
 		anchor, err := openCheckpoint(rawAnchor, trust)
@@ -474,6 +477,12 @@ func (r evidenceResult) rows() (string, [][2]string) {
 		how = "embedded key set only; signer not verified"
 	}
 
+	// An embedded key set came with the pack: a signature that only it verifies does not verify the anchor's signer.
+	anchor := r.Anchor
+	if anchor != evidenceNoAnchor && r.KeySet != "supplied" && r.KeySet != "fetched" {
+		anchor += "; anchor signature checked with the embedded key set only"
+	}
+
 	unlisted := ""
 
 	if r.UnlistedCount > 0 {
@@ -490,7 +499,7 @@ func (r evidenceResult) rows() (string, [][2]string) {
 		[2]string{"unlisted", unlisted},
 		[2]string{"state", r.State},
 		[2]string{"head", "seq " + strconv.FormatInt(r.HeadSeq, 10) + ", " + r.HeadHash},
-		[2]string{"anchor", r.Anchor},
+		[2]string{"anchor", anchor},
 		[2]string{"signature", "valid (key " + r.KeyID + ", " + how + ")"},
 		[2]string{"key set", r.KeySetSHA256},
 	)

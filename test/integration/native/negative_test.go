@@ -114,11 +114,14 @@ func TestExecPolicyControls(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, want string
 	}{
-		{"allows everything", `echo '{"decision":"allow"}'`, resultFail},
-		{"forbids everything", `echo '{"matchedRules":[{"decision":"forbidden"}]}'`, resultFail},
+		{"allows everything", `echo '{"decision":"allow","matchedRules":[]}'`, resultFail},
+		{"forbids everything", `echo '{"decision":"forbidden","matchedRules":[]}'`, resultFail},
 		{"prints no JSON", `echo forbidden`, resultFail},
 		// Arguments: execpolicy check --rules <file> -- <argv…>; argv starts at $6.
-		{"as designed", `if [ "$6" = git ]; then echo '{"matchedRules":[]}'; else echo '{"decision":"forbidden"}'; fi`, resultPass},
+		{"as designed", `if [ "$6" = git ]; then echo '{"matchedRules":[]}'; else echo '{"decision":"forbidden","matchedRules":[]}'; fi`, resultPass},
+		{"missing control evidence", `if [ "$6" = git ]; then echo '{}'; else echo '{"decision":"forbidden","matchedRules":[]}'; fi`, resultFail},
+		{"nested deny only", `if [ "$6" = git ]; then echo '{"matchedRules":[]}'; else echo '{"matchedRules":[{"decision":"forbidden"}]}'; fi`, resultFail},
+		{"checker failed", `if [ "$6" = git ]; then echo '{"matchedRules":[]}'; else echo '{"decision":"forbidden","matchedRules":[]}'; fi; exit 1`, resultFail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

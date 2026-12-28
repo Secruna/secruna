@@ -53,7 +53,7 @@ type mdFinding struct {
 }
 
 // mdView is what the template lays out. Every string in it is neutralised
-// and escaped for Markdown, or is fixed text of this file.
+// and escaped or enclosed in a code span, or is fixed text of this file.
 type mdView struct {
 	Title, StaleFeed, Scope                string
 	Severities, ASI, BaselineSeverities    [][]string
@@ -84,7 +84,7 @@ type mdWorkflow struct {
 // (control characters removed, invisible characters shown as \u{…}, line
 // breaks as \n, cut at 512 characters), then a backslash before every
 // character that could start Markdown syntax: emphasis, code spans, links
-// and images, HTML, table cells, headings, strike-through and entities.
+// and images, HTML, table cells, headings, lists, strike-through and entities.
 // Character references interrupt GFM URL, www and email autolinks before
 // inline parsing, while preserving their displayed text.
 // The value renders as text and stays on one line and in one table cell.
@@ -92,6 +92,7 @@ func md(s string) string {
 	var b strings.Builder
 
 	clean := SanitiseTerminal(s)
+	marker := mdListMarker(clean)
 	for i, r := range clean {
 		switch {
 		case r == ':' && strings.HasPrefix(clean[i+1:], "//"):
@@ -104,7 +105,7 @@ func md(s string) string {
 			b.WriteString("&#64;")
 			continue
 		}
-		if strings.ContainsRune("\\`*_[]<>|#!~&", r) {
+		if i == marker || strings.ContainsRune("\\`*_[]<>|#!~&", r) {
 			b.WriteByte('\\')
 		}
 
@@ -112,6 +113,54 @@ func md(s string) string {
 	}
 
 	return b.String()
+}
+
+// mdListMarker finds a leading unordered or ordered list marker after spaces.
+// CommonMark ordered markers have one to nine ASCII digits followed by . or ).
+func mdListMarker(s string) int {
+	text := strings.TrimLeft(s, " ")
+	start := len(s) - len(text)
+	if strings.HasPrefix(text, "-") || strings.HasPrefix(text, "+") {
+		return start
+	}
+	for i := 0; i < len(text) && i <= 9; i++ {
+		if text[i] < '0' || text[i] > '9' {
+			if i > 0 && (text[i] == '.' || text[i] == ')') && (i+1 == len(text) || text[i+1] == ' ') {
+				return start + i
+			}
+			break
+		}
+	}
+	return -1
+}
+
+// mdCode keeps paths and commands literal, with a fence longer than any
+// backtick run in the value. Code spans do not interpret HTML, entities or
+// links. GFM splits table cells before inline parsing, so only table values
+// need a backslash before each pipe; other backslashes stay literal.
+func mdCode(s string, table bool) string {
+	text := SanitiseTerminal(s)
+	if text == "" {
+		return "—"
+	}
+	longest, run := 0, 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if table {
+		text = strings.ReplaceAll(text, "|", `\|`)
+	}
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") ||
+		strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ") && strings.Trim(text, " ") != "" {
+		text = " " + text + " "
+	}
+	return fence + text + fence
 }
 
 // cell is md(s), or a dash for an empty value.
@@ -406,7 +455,11 @@ func mdASI(cov map[string]CoverageEntry, version string) [][]string {
 func mdClients(cs []clientJSON) mdTable {
 	t := mdTable{Header: []string{"Client", "Scope", "Unit", "Configuration files"}, Empty: "No agent client was found."}
 	for _, c := range cs {
-		t.Rows = append(t.Rows, []string{mdClient(c.Client), cell(c.Scope), cell(c.Unit), mdList(c.ConfigFiles)})
+		files := make([]string, 0, len(c.ConfigFiles))
+		for _, path := range c.ConfigFiles {
+			files = append(files, mdCode(path, true))
+		}
+		t.Rows = append(t.Rows, []string{mdClient(c.Client), cell(c.Scope), cell(c.Unit), strings.Join(files, ", ")})
 	}
 
 	return t
@@ -423,12 +476,12 @@ func mdClient(id string) string {
 
 func mdMCP(servers []MCPServerRecord) mdTable {
 	t := mdTable{
-		Header: []string{"Name", "Client", "Scope", "Transport", "Command or host", "Pinned", "Identity"},
+		Header: []string{"Name", "Client", "Scope", "Unit", "Transport", "Command or host", "Pinned", "Identity"},
 		Empty:  "No MCP server was found.",
 	}
 
 	for _, s := range servers {
-		launcher := md(s.Command)
+		launcher := mdCode(s.Command, true)
 		if s.Command == "" && s.URLHost != "" {
 			launcher = md(s.URLScheme + "://" + s.URLHost)
 		}
@@ -445,7 +498,7 @@ func mdMCP(servers []MCPServerRecord) mdTable {
 		}
 
 		t.Rows = append(t.Rows, []string{
-			cell(s.Name), mdClient(s.Client), cell(s.Scope), cell(s.Transport), cmp.Or(launcher, "—"), pinned, id,
+			cell(s.Name), mdClient(s.Client), cell(s.Scope), cell(s.Unit), cell(s.Transport), cmp.Or(launcher, "—"), pinned, id,
 		})
 	}
 
@@ -453,7 +506,7 @@ func mdMCP(servers []MCPServerRecord) mdTable {
 }
 
 func mdWorkflows(ws []mdWorkflow) (mdTable, error) {
-	t := mdTable{Header: []string{"Workflow", "Triggers", "Agent jobs", "Permissions"}, Empty: "No workflow with an agent was found."}
+	t := mdTable{Header: []string{"Workflow", "Unit", "Triggers", "Agent jobs", "Permissions"}, Empty: "No workflow with an agent was found."}
 
 	for _, w := range ws {
 		jobs := make([]string, 0, len(w.AgentJobs))
@@ -467,7 +520,7 @@ func mdWorkflows(ws []mdWorkflow) (mdTable, error) {
 			permissions = append(permissions, md(j.Job)+": "+permission)
 		}
 
-		t.Rows = append(t.Rows, []string{cell(w.Path), cmp.Or(mdList(w.Triggers), "—"), strings.Join(jobs, "; "), cmp.Or(strings.Join(permissions, "; "), "not recorded")})
+		t.Rows = append(t.Rows, []string{mdCode(w.Path, true), cell(w.Unit), cmp.Or(mdList(w.Triggers), "—"), strings.Join(jobs, "; "), cmp.Or(strings.Join(permissions, "; "), "not recorded")})
 	}
 
 	return t, nil
@@ -499,8 +552,28 @@ func location(l schema.Location) string {
 	if l.StartLine > 0 {
 		s += ":" + strconv.Itoa(l.StartLine)
 	}
-
 	return s
+}
+
+func mdLocation(l schema.Location, table bool) string {
+	s := l.Path
+	if l.StartLine > 0 {
+		s += ":" + strconv.Itoa(l.StartLine)
+	}
+
+	return mdCode(s, table)
+}
+
+// mdWhy says where the rationale of the rule is; the result does not carry
+// it. secruna rules show knows only the embedded catalogue, so a rule marked
+// custom or without the reserved SCN- prefix is never sent there.
+func mdWhy(f schema.Finding) string {
+	id := md(f.RuleID)
+	if f.Custom || !strings.HasPrefix(f.RuleID, "SCN-") {
+		return "the rationale of " + id + " is in the custom rule file that defines it"
+	}
+
+	return "the rationale of " + id + " is shown by secruna rules show " + id
 }
 
 // mdFindings orders the findings by severity, critical first, keeping the
@@ -524,24 +597,18 @@ func mdFindings(in []schema.Finding) ([]mdFinding, error) {
 	out := make([]mdFinding, 0, len(fs))
 
 	for _, f := range fs {
-		where := location(f.Location)
+		where := mdLocation(f.Location, false)
 		if f.Location.Key != "" {
 			// "key <pointer>" resembles a credential assignment to the late
 			// entropy detector. Use a location label without key context.
 			where += " (field " + md(f.Location.Key) + ")"
 		}
 
-		// secruna rules show knows the built-in rules only.
-		why := "the rationale of " + md(f.RuleID) + " is shown by secruna rules show " + md(f.RuleID)
-		if f.Custom {
-			why = "the rationale of " + md(f.RuleID) + " is in the custom rule file that defines it"
-		}
-
 		out = append(out, mdFinding{
 			Heading:  strings.ToUpper(f.Severity) + " · " + md(f.RuleID) + " · " + md(f.Title),
 			Where:    where + " · unit " + cell(f.Unit),
 			Evidence: cmp.Or(md(f.Message), "none recorded"),
-			Why:      why,
+			Why:      mdWhy(f),
 			Incident: cmp.Or(mdList(f.References), "none recorded"),
 			Fix:      cmp.Or(md(f.Remediation), "none given"),
 			OWASP:    cmp.Or(mdList(f.ASI), "none"),
@@ -561,7 +628,7 @@ func mdSuppressed(ss []schema.Suppressed) mdTable {
 		}
 
 		t.Rows = append(t.Rows, []string{
-			cell(s.Finding.RuleID), location(s.Finding.Location), cell(s.Suppression.Reason), expires,
+			cell(s.Finding.RuleID), mdLocation(s.Finding.Location, true), cell(s.Suppression.Reason), expires,
 		})
 	}
 
@@ -577,12 +644,12 @@ func mdUnread(ds []schema.Diagnostic) mdTable {
 			continue
 		}
 
-		path := cell(cmp.Or(dg.Path, dg.Unit))
+		path := cmp.Or(dg.Path, dg.Unit)
 		if dg.Line > 0 {
 			path += ":" + strconv.Itoa(dg.Line)
 		}
 
-		t.Rows = append(t.Rows, []string{path, dg.Class, cell(dg.Message)})
+		t.Rows = append(t.Rows, []string{mdCode(path, true), dg.Class, cell(dg.Message)})
 	}
 
 	return t
@@ -613,7 +680,7 @@ func mdNotAssessed(d tableData, nas []schema.NotAssessed) (string, mdTable) {
 
 	t := mdTable{Header: []string{"Rule", "ASI", "Unit", "Path", "Reason", "Detail"}, Empty: "No rule or input was skipped."}
 	for _, na := range nas {
-		t.Rows = append(t.Rows, []string{cell(na.RuleID), cell(na.ASI), cell(na.Unit), cell(na.Path), cell(na.Reason), cell(na.Detail)})
+		t.Rows = append(t.Rows, []string{cell(na.RuleID), cell(na.ASI), cell(na.Unit), mdCode(na.Path, true), cell(na.Reason), cell(na.Detail)})
 	}
 
 	return line, t

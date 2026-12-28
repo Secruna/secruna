@@ -272,8 +272,8 @@ func TestAtomicWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "config.yaml" {
-		t.Errorf("directory holds %v, want only config.yaml", names(entries))
+	if diff := cmp.Diff([]string{"config.yaml", "state"}, names(entries)); diff != "" { // state holds the lock
+		t.Errorf("directory (-want +got):\n%s", diff)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(s.Path)

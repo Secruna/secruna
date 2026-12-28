@@ -610,6 +610,75 @@ func TestUnattendedDebtRegressions(t *testing.T) {
 	}
 }
 
+// TestUnattendedDestructiveOnEveryDevice: un-destructive-in-scratch decides a work-losing command
+// on every operating system, so also for a drive path and a network path of Windows. The action is
+// built by hand in the form pkg/action gives it, with class local: no default blocks it.
+func TestUnattendedDestructiveOnEveryDevice(t *testing.T) {
+	doc, _ := parseEmbedded(t, "unattended.yaml")
+	doc.Mode = policy.ModeEnforce
+	e := policy.Merge([]policy.Source{{Doc: doc}}, policy.MergeOptions{RepoTrusted: true})
+	if len(e.Diagnostics) != 0 {
+		t.Fatalf("merge diagnostics: %+v", e.Diagnostics)
+	}
+	const rule = "user/un-destructive-in-scratch"
+	for _, device := range []struct {
+		os, home, workspace string
+		blocked             []string // paths outside scratch
+	}{
+		{"linux", "/nonexistent/home", "/nonexistent/home/src/app", []string{"/", "/data/old", "/nonexistent/home/old"}},
+		{"darwin", "/nonexistent/home", "/nonexistent/home/src/app", []string{"/", "/data/old", "/nonexistent/home/old"}},
+		{"windows", "c:/users/dev", "c:/users/dev/src/app", []string{"c:/", "c:/users/dev/old", "d:/data/old", "//server/share/old"}},
+	} {
+		ctx := action.PathContext{OS: device.os, Home: device.home}
+		roots := []string{device.workspace}
+		scopes, err := action.NewScopes(ctx, roots, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := policy.NewPolicy(e, policy.Sets{Builtin: scopes, Paths: ctx, WorkspaceRoots: roots})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decide := func(paths ...string) schema.Decision {
+			refs := []schema.PathRef{}
+			for _, path := range paths {
+				refs = append(refs, schema.PathRef{Path: path, Op: "delete", Source: "argument"})
+			}
+			tags := []string{"destructive"}
+			return policy.Evaluate(policy.Subject{Args: [][]string{paths}, Written: []string{"rm"}, Action: &action.Action{
+				Kind: "shell", Client: "claude-code", NativeTool: "Bash", Session: schema.Session{Mode: "unattended"}, Paths: refs,
+				Shell: &schema.ActionShell{Command: "rm", Dialect: "posix", Class: "local", Tags: tags, Programs: []string{"rm"}, Segments: []schema.Segment{
+					{Program: "rm", Class: "local", Tags: tags, Paths: refs},
+				}},
+			}}, p)
+		}
+		inside := device.workspace + "/dist"
+		if rec := decide(inside); rec.Decision != "auto" {
+			t.Errorf("%s %s: %s by %s, want auto", device.os, inside, rec.Decision, rec.RuleID)
+		}
+		for _, path := range device.blocked {
+			if rec := decide(inside, path); rec.Decision != "blocked" || rec.RuleID != rule {
+				t.Errorf("%s %s: %s by %s, want blocked by %s", device.os, path, rec.Decision, rec.RuleID, rule)
+			}
+		}
+	}
+}
+
+// TestUnattendedCommandWithoutPath pins a limit that the template's header states: no matcher
+// sees the working directory, so a work-losing command is judged by the paths it names only.
+func TestUnattendedCommandWithoutPath(t *testing.T) {
+	doc, _ := parseEmbedded(t, "unattended.yaml")
+	doc.Mode = policy.ModeEnforce
+	doc.Tests = nil
+	for _, cwd := range []string{policy.SyntheticWorkspace, policy.SyntheticHome + "/other", "/srv/other"} {
+		doc.Tests = append(doc.Tests, policy.Test{Name: "bare in " + cwd, Session: "unattended", Cwd: cwd, Action: policy.TestAction{Shell: "git stash"}, Expect: policy.Expect{Decision: policy.DecisionAuto}})
+	}
+	for _, cmd := range []string{"cd /srv/other && git stash", "git -C /srv/other stash"} {
+		doc.Tests = append(doc.Tests, policy.Test{Name: cmd, Session: "unattended", Action: policy.TestAction{Shell: cmd}, Expect: policy.Expect{Decision: policy.DecisionBlocked}})
+	}
+	runTemplateTests(t, doc, policy.TestOptions{})
+}
+
 // TestUnattendedUnresolvedWrites exercises what the template's comments say about write
 // targets: a write that the classifier recognises, to a target that is unresolved or outside
 // the classification roots, makes the command unknown, and the default for unknown blocks it.

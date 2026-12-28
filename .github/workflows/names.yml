@@ -10,10 +10,12 @@
 # file and the check come from the base branch, never from the change. The job `pull-request`
 # checks out the BASE only, reads the changed files, their names and the commit messages through
 # the API as data into the runner's temporary directory, and matches them. Nothing of the change is
-# executed, and the step that holds the secret runs only the check built from the base. Matches are
-# printed as file, line and the ordinal of the term, never the term. `tools/repo-checks workflows`
-# (rule W4) refuses a ref or repository input, a head expression or a git fetch in this file, and
-# any command of a run: step that is not on its allow-list (so nothing of the change is executed).
+# executed, every file must hash to the blob the API lists for it, and the step that holds the
+# secret runs only the check built from the base. Matches are printed as file, line and the ordinal
+# of the term, never the term. `tools/repo-checks workflows`
+# (rule W4) refuses a ref or repository input, a head expression, a git fetch or a redirection out of
+# the temporary directory in this file, and any command of a run: step that is not on its allow-list
+# (so nothing of the change is executed).
 #
 # No concurrency group: on pull_request_target github.ref is the base branch, so runs of different
 # pull requests would cancel each other.
@@ -136,6 +138,10 @@ jobs:
             cat "$TREE/$path" >>"$RUNNER_TEMP/all.bin"
             if ! [ "$(wc -c <"$TREE/$path")" -le 10485760 ] || ! [ "$(wc -c <"$RUNNER_TEMP/all.bin")" -le 52428800 ]; then
               echo "names: object $blob is larger than 10 MB, or the changed files are larger than 50 MB in total: failing closed"; exit 2
+            fi
+            # Only the content the list names is checked: an answer in another form would hide a match.
+            if [ "$(git -C "$TREE" hash-object --no-filters -- "$path" </dev/null)" != "$blob" ]; then
+              echo "names: the content of a changed file is not the listed blob: failing closed"; exit 2
             fi
           done <"$RUNNER_TEMP/files.tsv"
           gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \

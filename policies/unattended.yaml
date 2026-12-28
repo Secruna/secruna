@@ -7,6 +7,8 @@
 # What these rules cannot see: what a program does after it starts. A script, a build tool or an
 # interpreter that runs is judged by its command line only. Name the project
 # scripts a run may start in a classify entry or an exact-command rule of your own layer.
+# Nor the folder a command runs in: a work-losing command that names no path (git stash) is
+# allowed in every folder, also in a workspace that you take out of the scope scratch.
 version: 1
 name: unattended
 mode: observe
@@ -18,8 +20,8 @@ scopes:
   scratch: ["${workspace}/**", "${temp}/secruna-job-*/**"]
   # Where a run may write: shell redirections and write arguments, and the file tools.
   write_roots: ["${workspace}/**", "${temp}/secruna-job-*/**"]
-  # Every absolute path: a rule with path_any_in: anywhere needs one resolved path.
-  anywhere: ["/**"]
+  # Every resolved path, a drive of Windows included: a rule with path_any_in: anywhere needs one.
+  anywhere: ["**"]
   protected_writes:
     - "**/{CLAUDE.md,AGENTS.md}"
     - "**/{.profile,.bashrc,.bash_profile,.bash_login,.bash_logout,.zshenv,.zshrc,.zprofile,.zlogin,.zlogout,.gitconfig}"

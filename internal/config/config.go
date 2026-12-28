@@ -14,8 +14,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/secruna/secruna/internal/platform/fslock"
 )
 
 // Source is where an effective value comes from.
@@ -32,6 +35,9 @@ const (
 
 // MaxFileBytes caps the size of config.yaml that is read (SEC-4).
 const MaxFileBytes = 64 << 10
+
+// lockBudget is the longest wait for another process that is changing the file.
+const lockBudget = 10 * time.Second
 
 // header is the first line of a written file.
 const header = "# secruna configuration; change it with: secruna config set|unset <key>\n"
@@ -134,6 +140,8 @@ func (v Value) String() string { return v.Value + " (" + string(v.Source) + ")" 
 type Store struct {
 	Path  string
 	Locks []Value
+	// LockOptions tunes the wait for another change of the same file; a zero budget is lockBudget.
+	LockOptions fslock.Options
 }
 
 // Get returns the effective value of key.
@@ -171,7 +179,7 @@ func (s Store) Set(ctx context.Context, key, value string) error {
 	if !k.Valid(value) {
 		return ErrInvalidValue
 	}
-	return s.change(ctx, key, func(user map[string]string) { user[key] = value })
+	return s.change(ctx, key, value, true)
 }
 
 // Unset removes key from the user's file; the default or a lock applies again.
@@ -179,25 +187,45 @@ func (s Store) Unset(ctx context.Context, key string) error {
 	if _, ok := Lookup(key); !ok {
 		return ErrUnknownKey
 	}
-	return s.change(ctx, key, func(user map[string]string) { delete(user, key) })
+	return s.change(ctx, key, "", false)
 }
 
-// change refuses a locked key, then reads, edits and writes the user's file. An unchanged
-// absent file is not created.
-func (s Store) change(ctx context.Context, key string, edit func(map[string]string)) error {
+// change refuses a locked key, then reads, edits and writes the user's file under the lock
+// state/config.lock beside it, so that of two concurrent changes none is lost. An unset has
+// nothing to do in an absent file and does not create it.
+func (s Store) change(ctx context.Context, key, value string, set bool) error {
 	if i := slices.IndexFunc(s.Locks, func(v Value) bool { return v.Key == key }); i >= 0 {
 		return &LockedError{Key: key, Source: s.Locks[i].Source, By: s.Locks[i].By}
 	}
-	user, err := s.read(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := os.Stat(s.Path); errors.Is(err, os.ErrNotExist) && !set {
+		return nil
+	}
+	state := filepath.Join(filepath.Dir(s.Path), "state")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return fmt.Errorf("config: config.yaml cannot be locked: %w", err)
+	}
+	opt := s.LockOptions
+	if opt.Budget == 0 {
+		opt.Budget = lockBudget
+	}
+	lock, err := fslock.Acquire(ctx, filepath.Join(state, "config.lock"), opt)
+	if err != nil {
+		return fmt.Errorf("config: config.yaml cannot be locked: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	data, user, err := s.load(ctx)
 	if err != nil {
 		return err
 	}
-	before := len(user)
-	edit(user)
-	if _, statErr := os.Stat(s.Path); errors.Is(statErr, os.ErrNotExist) && before == 0 && len(user) == 0 {
-		return nil
+	if set {
+		user[key] = value
+	} else {
+		delete(user, key)
 	}
-	return s.write(ctx, user, os.Rename)
+	return s.write(ctx, edit(data, user, key), os.Rename)
 }
 
 // effective is the value of k: a lock, else the user's file, else the default.
@@ -211,32 +239,39 @@ func (s Store) effective(k Key, user map[string]string) Value {
 	return Value{Key: k.Name, Value: k.Default, Source: SourceDefault}
 }
 
-// read returns the values of the user's file by dotted key. An absent file has none. A file
-// over MaxFileBytes, that does not parse, or that holds anything but tables of registry keys
-// with valid scalar values is ErrInvalidFile.
+// read returns the values of the user's file by dotted key.
 func (s Store) read(ctx context.Context) (map[string]string, error) {
+	_, user, err := s.load(ctx)
+	return user, err
+}
+
+// load returns the text of the user's file and its values by dotted key. An absent file has
+// none. A file over MaxFileBytes, that does not parse, or that holds anything but tables of
+// registry keys with valid scalar values is ErrInvalidFile.
+func (s Store) load(ctx context.Context) ([]byte, map[string]string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	f, err := os.Open(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
+		return nil, map[string]string{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("config: config.yaml cannot be read: %w", err)
+		return nil, nil, fmt.Errorf("config: config.yaml cannot be read: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("config: config.yaml cannot be read: %w", err)
+		return nil, nil, fmt.Errorf("config: config.yaml cannot be read: %w", err)
 	}
 	if len(data) > MaxFileBytes {
-		return nil, ErrInvalidFile
+		return nil, nil, ErrInvalidFile
 	}
-	return parse(data)
+	user, err := parse(data)
+	return data, user, err
 }
 
-// parse is the strict reading of read: a mapping of table names to mappings of key names to
+// parse is the strict reading of load: a mapping of table names to mappings of key names to
 // plain or quoted scalars in one document, without aliases, duplicates, unknown keys or invalid
 // values.
 func parse(data []byte) (map[string]string, error) {
@@ -300,17 +335,22 @@ func render(user map[string]string) []byte {
 			b.WriteString(t + ":\n")
 			table = t
 		}
-		if len(k.Values) > 0 {
-			v = strconv.Quote(v)
-		}
-		b.WriteString("  " + name + ": " + v + "\n")
+		b.WriteString("  " + name + ": " + scalar(k.Name, v) + "\n")
 	}
 	return []byte(b.String())
 }
 
-// write replaces the user's file atomically: a temporary file in the same directory with mode
-// 0600, synced, then renamed over the file. On any error the old file is left as it was.
-func (s Store) write(ctx context.Context, user map[string]string, rename func(string, string) error) (err error) {
+// scalar is the text of a valid value of key: quoted, or plain for a number.
+func scalar(key, value string) string {
+	if k, _ := Lookup(key); len(k.Values) > 0 {
+		return strconv.Quote(value)
+	}
+	return value
+}
+
+// write replaces the user's file with data atomically: a temporary file in the same directory
+// with mode 0600, synced, then renamed over the file. On any error the old file is left as it was.
+func (s Store) write(ctx context.Context, data []byte, rename func(string, string) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -331,7 +371,7 @@ func (s Store) write(ctx context.Context, user map[string]string, rename func(st
 	if err = tmp.Chmod(0o600); err != nil {
 		return fmt.Errorf("config: config.yaml cannot be written: %w", err)
 	}
-	if _, err = tmp.Write(render(user)); err != nil {
+	if _, err = tmp.Write(data); err != nil {
 		return fmt.Errorf("config: config.yaml cannot be written: %w", err)
 	}
 	if err = tmp.Sync(); err != nil {

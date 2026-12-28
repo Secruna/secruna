@@ -61,20 +61,29 @@ func TestValidateUnknownMatcher(t *testing.T) {
 	equal(t, "stages", r.Stages, []string{StageSchema})
 }
 
-// TestValidateUnknownLayer covers Parse errors that do not carry diagnostics.
+// TestValidateUnknownLayer: Parse refuses a document of no known layer without a diagnostic of
+// its own; the result still shows and counts one error for it, also beside a valid document.
 func TestValidateUnknownLayer(t *testing.T) {
 	t.Parallel()
 
-	for _, layer := range []Layer{"", "unknown"} {
-		t.Run(string(layer), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		layer Layer
+		valid []Input
+	}{
+		{"no layer", "", nil},
+		{"unknown layer", "unknown", nil},
+		{"beside a valid document", "galaxy", []Input{orgInput("")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			in := orgInput("")
-			in.Layer = layer
-			r := Validate([]Input{in}, CheckOptions{})
+
+			in := append(slices.Clone(tc.valid), Input{Data: []byte(head), File: "lost.yaml", Layer: tc.layer})
+			r := Validate(in, CheckOptions{})
 			equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
 			equal(t, "stages", r.Stages, []string{StageSchema})
 			equal(t, "diagnostics", r.Diagnostics, []Diagnostic{{
-				File: "org.yaml", Line: 1, Column: 1, Code: CodeParse,
+				File: "lost.yaml", Line: 1, Column: 1, Code: CodeParse,
 				Message: "cannot parse: unknown policy layer",
 			}})
 		})
@@ -390,22 +399,7 @@ func TestValidateBase(t *testing.T) {
 		},
 	}, CheckOptions{Builtin: builtinOptions(t).Builtin})
 
-	equal(t, "higher layer isolation", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
-}
-
-// TestValidateUnknownLayerAmongDocuments: Parse refuses a document of no known layer without a
-// diagnostic of its own; next to a valid document the result still shows and counts one error,
-// at the refused file.
-func TestValidateUnknownLayerAmongDocuments(t *testing.T) {
-	t.Parallel()
-
-	r := Validate([]Input{orgInput(""), {Data: []byte(head), File: "lost.yaml", Layer: "galaxy"}}, CheckOptions{})
-
-	equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
-	equal(t, "stages", r.Stages, []string{StageSchema})
-	equal(t, "diagnostics", r.Diagnostics, []Diagnostic{
-		{File: "lost.yaml", Line: 1, Column: 1, Code: CodeParse, Message: "cannot parse: unknown policy layer"},
-	})
+	equal(t, "counts with a stricter lower layer", countsOf(r), counts{SchemaOK: true, TestsPassed: 2, Valid: true})
 }
 
 // TestValidateUntrustedRepository: trust decides whether a repository document takes part in
@@ -425,6 +419,21 @@ func TestValidateUntrustedRepository(t *testing.T) {
 	equal(t, "counts", countsOf(r), counts{SchemaOK: true, Errors: 1, Warnings: 1, TestsFailed: 1, ExitCode: 1})
 	equal(t, "codes", codesOf(r), []string{CodeRegex, CodeRegexMatcher, CodeTest})
 	equal(t, "trusted", Validate(in, CheckOptions{Merge: MergeOptions{RepoTrusted: true}}), r)
+}
+
+// TestValidateUnknownLayerAmongDocuments: Parse refuses a document of no known layer without a
+// diagnostic of its own; next to a valid document the result still shows and counts one error,
+// at the refused file.
+func TestValidateUnknownLayerAmongDocuments(t *testing.T) {
+	t.Parallel()
+
+	r := Validate([]Input{orgInput(""), {Data: []byte(head), File: "lost.yaml", Layer: "galaxy"}}, CheckOptions{})
+
+	equal(t, "counts", countsOf(r), counts{Errors: 1, ExitCode: 1})
+	equal(t, "stages", r.Stages, []string{StageSchema})
+	equal(t, "diagnostics", r.Diagnostics, []Diagnostic{
+		{File: "lost.yaml", Line: 1, Column: 1, Code: CodeParse, Message: "cannot parse: unknown policy layer"},
+	})
 }
 
 // TestValidateDeterministic: the result does not depend on the order of the inputs.

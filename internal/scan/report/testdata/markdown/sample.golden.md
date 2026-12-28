@@ -34,29 +34,29 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 | Client | Scope | Unit | Configuration files |
 |---|---|---|---|
-| Claude Code | project | github.com/acme/app | .claude/settings.json |
-| Cursor | project | github.com/acme/app | .cursor/mcp.json |
+| Claude Code | project | github.com/acme/app | `.claude/settings.json` |
+| Cursor | project | github.com/acme/app | `.cursor/mcp.json` |
 
 ### MCP servers
 
-| Name | Client | Scope | Transport | Command or host | Pinned | Identity |
-|---|---|---|---|---|---|---|
-| docs | Claude Code | project | stdio | npx | no | sl1:3f9a0c1b2d4e |
-| linear | Claude Code | project | stdio | npx | yes | sl1:a1b2c3d4e5f6 |
-| search | Cursor | project | http | https&#58;//mcp.example.com | unknown | sl1:0123456789ab |
+| Name | Client | Scope | Unit | Transport | Command or host | Pinned | Identity |
+|---|---|---|---|---|---|---|---|
+| docs | Claude Code | project | github.com/acme/app | stdio | `npx` | no | sl1:3f9a0c1b2d4e |
+| linear | Claude Code | project | github.com/acme/app | stdio | `npx` | yes | sl1:a1b2c3d4e5f6 |
+| search | Cursor | project | github.com/acme/app | http | https&#58;//mcp.example.com | unknown | sl1:0123456789ab |
 
 ### Workflows with agents
 
-| Workflow | Triggers | Agent jobs | Permissions |
-|---|---|---|---|
-| .github/workflows/claude-review.yml | pull\_request\_target | review: anthropics/claude-code-action | review: not recorded |
-| .github/workflows/claude.yml | issue\_comment | claude: anthropics/claude-code-action | claude: not recorded |
+| Workflow | Unit | Triggers | Agent jobs | Permissions |
+|---|---|---|---|---|
+| `.github/workflows/claude-review.yml` | github.com/acme/app | pull\_request\_target | review: anthropics/claude-code-action | review: not recorded |
+| `.github/workflows/claude.yml` | github.com/acme/app | issue\_comment | claude: anthropics/claude-code-action | claude: not recorded |
 
 ## Findings
 
 ### CRITICAL · SCN-602 · Untrusted pull-request code checked out before the agent runs
 
-- Where: .github/workflows/claude-review.yml:21 (field /jobs/review) · unit github.com/acme/app
+- Where: `.github/workflows/claude-review.yml:21` (field /jobs/review) · unit github.com/acme/app
 - Evidence: job review · pull\_request\_target
 - Why: the rationale of SCN-602 is shown by secruna rules show SCN-602
 - Incident: https&#58;//example.com/incidents/pwn-request
@@ -65,7 +65,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### CRITICAL · SCN-501 · Hard-coded secret in MCP server configuration
 
-- Where: .mcp.json:9 (field /mcpServers/linear/env/LINEAR\_API\_KEY) · unit github.com/acme/app
+- Where: `.mcp.json:9` (field /mcpServers/linear/env/LINEAR\_API\_KEY) · unit github.com/acme/app
 - Evidence: server "linear" · env.LINEAR\_API\_KEY · looks like bearer\_literal (lin\_…, 48 chars)
 - Why: the rationale of SCN-501 is shown by secruna rules show SCN-501
 - Incident: none recorded
@@ -74,7 +74,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### HIGH · SCN-101 · Repository-committed Claude Code hooks
 
-- Where: .claude/settings.json:14 · unit github.com/acme/app
+- Where: `.claude/settings.json:14` · unit github.com/acme/app
 - Evidence: PreToolUse → "node .claude/hooks/check.js"   (tracked script)
 - Why: the rationale of SCN-101 is shown by secruna rules show SCN-101
 - Incident: none recorded
@@ -83,7 +83,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### HIGH · SCN-502 · MCP server not pinned to a version
 
-- Where: .mcp.json:4 · unit github.com/acme/app
+- Where: `.mcp.json:4` · unit github.com/acme/app
 - Evidence: server "docs" · npx -y &#64;acme/docs-mcp (no version)
 - Why: the rationale of SCN-502 is shown by secruna rules show SCN-502
 - Incident: none recorded
@@ -92,7 +92,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### MEDIUM · SCN-606 · Agent action not pinned to a commit
 
-- Where: .github/workflows/claude-review.yml:27 · unit github.com/acme/app
+- Where: `.github/workflows/claude-review.yml:27` · unit github.com/acme/app
 - Evidence: anthropics/claude-code-action&#64;v1 (tag)
 - Why: the rationale of SCN-606 is shown by secruna rules show SCN-606
 - Incident: none recorded
@@ -101,7 +101,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### LOW · SCN-704 · Agent configuration is not protected by code-owner review
 
-- Where: . · unit github.com/acme/app
+- Where: `.` · unit github.com/acme/app
 - Evidence: .claude/, .cursor/, .mcp.json — no CODEOWNERS entry
 - Why: the rationale of SCN-704 is shown by secruna rules show SCN-704
 - Incident: none recorded
@@ -110,7 +110,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 ### INFO · SCN-708 · Agent instructions file present
 
-- Where: AGENTS.md:1 · unit github.com/acme/app
+- Where: `AGENTS.md:1` · unit github.com/acme/app
 - Evidence: read by Claude Code and Codex
 - Why: the rationale of SCN-708 is shown by secruna rules show SCN-708
 - Incident: none recorded
@@ -121,7 +121,7 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 | Rule | Location | Reason | Expires |
 |---|---|---|---|
-| SCN-502 | .cursor/mcp.json:3 | internal mirror pins the package \| reviewed by Alice | 2027-01-31 |
+| SCN-502 | `.cursor/mcp.json:3` | internal mirror pins the package \| reviewed by Alice | 2027-01-31 |
 
 ## Baselined
 
@@ -139,8 +139,8 @@ Scope: 1 repository (github.com/acme/app) · scope repo · scan complete
 
 | Path | Class | Message |
 |---|---|---|
-| .codex/config.toml:7 | error | expected '=' after key |
-| .cursor/rules/big.mdc | warning | file larger than the limit; not read |
+| `.codex/config.toml:7` | error | expected '=' after key |
+| `.cursor/rules/big.mdc` | warning | file larger than the limit; not read |
 
 ## Not assessed
 
@@ -148,7 +148,7 @@ ASI categories without rules in Scan 0.1.0: ASI07, ASI08, ASI10.
 
 | Rule | ASI | Unit | Path | Reason | Detail |
 |---|---|---|---|---|---|
-| SCN-303 | ASI05 | github.com/acme/app | .codex/config.toml | input\_unparsed | configuration did not parse |
+| SCN-303 | ASI05 | github.com/acme/app | `.codex/config.toml` | input\_unparsed | configuration did not parse |
 
 Scopes not scanned: user (this machine's agent settings; use --scope user or --scope all).
 
