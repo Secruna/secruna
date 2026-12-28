@@ -39,7 +39,7 @@ const MaxOutputBytes = 256 << 20
 type Output struct {
 	Format   string           // the output format: json, sarif, md, table, diagnostics, …; an empty one is refused with ErrWrite
 	Data     []byte           // the serialised bytes
-	Findings []schema.Finding // optional: the findings of the result, read only to name the rule of a late redaction
+	Findings []schema.Finding // optional: the findings of the result, read only to name the rule and the location of a late redaction
 }
 
 // SafeWriter is the last line of defence of scan-engine §5.4 step 5 and the
@@ -49,11 +49,13 @@ type Output struct {
 // standard streams, the file functions of os, fmt.Print*, the types of writers
 // that a renderer could be handed, and fmt, io and encoding/json writes to
 // anything but a local buffer; a writer that a function of another package
-// returns is not seen. Before the bytes are written they are
-// scanned with secrets.Detect; each hit is replaced by <redacted:pattern> and
-// reported as a diagnostic secret_redacted_late that names the output format,
-// the pattern and, where a finding holds the text, its rule. The diagnostics
-// are returned and emitted (Warn). Bytes without a hit are written unchanged.
+// returns is not seen. Before the bytes are written they are scanned with
+// secrets.Detect; each hit is replaced by <redacted:pattern> and reported as a
+// diagnostic secret_redacted_late that names the output format, the pattern
+// and, where a finding holds the text, its rule and its location (unit, path,
+// line and column of the first such finding; a secret in the unit or the path
+// is redacted there too). The diagnostics are returned and emitted (Warn).
+// Bytes without a hit are written unchanged.
 // No provider is asked whether a hit is a real secret (FR-1.8): the wording is
 // "looks like".
 //
@@ -97,11 +99,23 @@ func (w SafeWriter) emit(diags []schema.Diagnostic) {
 		case w.Stderr == nil:
 			line := "warning: " + d.Code + ": " + d.Message
 			if d.RuleID != "" {
-				line += " (rule " + d.RuleID + ")"
+				line += " (rule " + d.RuleID + place(d) + ")"
 			}
 
 			_, _ = io.WriteString(os.Stderr, line+"\n")
 		}
+	}
+}
+
+// place is the location of d for a terminal line, "" when it has none.
+func place(d schema.Diagnostic) string {
+	switch {
+	case d.Path == "":
+		return ""
+	case d.Line == 0:
+		return ", " + SanitiseTerminal(d.Path)
+	default:
+		return fmt.Sprintf(", %s:%d", SanitiseTerminal(d.Path), d.Line)
 	}
 }
 
@@ -170,7 +184,7 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 		return out.Data, nil, nil
 	}
 
-	rules := findingTexts(out.Findings)
+	findings := findingTexts(out.Findings)
 
 	var b bytes.Buffer
 
@@ -189,8 +203,13 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 
 		last = m.End
 
+		f := findings.holding(m.texts)
+
+		// The unit and the path are text of the scanned repository, and the
+		// diagnostic does not pass the late scan: they are redacted here.
 		diags = append(diags, schema.Diagnostic{
-			Code: CodeSecretRedactedLate, Class: "warning", RuleID: rules.ruleOf(m.texts),
+			Code: CodeSecretRedactedLate, Class: "warning", RuleID: f.RuleID,
+			Unit: secrets.Redact(f.Unit), Path: secrets.Redact(f.Location.Path), Line: f.Location.StartLine, Column: f.Location.StartColumn,
 			Message: fmt.Sprintf("output format %s: text that looks like a secret of pattern %s was redacted when the output was written",
 				out.Format, m.Pattern),
 		})
@@ -212,7 +231,7 @@ func (w SafeWriter) checked(ctx context.Context, out Output) ([]byte, []schema.D
 
 // lateMatch is one span of the output bytes that looks like a secret; texts
 // are the span as detected in each view that found it (mergeSpans joins
-// them), and name the rule of the finding that holds one of them.
+// them), and select the finding that holds one of them.
 type lateMatch struct {
 	Pattern    string
 	Start, End int
@@ -684,11 +703,11 @@ func memberName(token []byte) string {
 	return s
 }
 
-// findingJSON is the JSON form of each finding, without HTML escapes and
-// without white space, for ruleOf.
+// findingJSON is each finding with its JSON form, without HTML escapes and
+// without white space, for holding.
 type findingJSON struct {
-	ids []string
-	raw [][]byte
+	findings []schema.Finding
+	raw      [][]byte
 }
 
 func findingTexts(findings []schema.Finding) findingJSON {
@@ -696,22 +715,23 @@ func findingTexts(findings []schema.Finding) findingJSON {
 
 	for _, f := range findings {
 		if raw, err := marshalPlain(f); err == nil {
-			fj.ids, fj.raw = append(fj.ids, f.RuleID), append(fj.raw, squeeze(raw))
+			fj.findings, fj.raw = append(fj.findings, f), append(fj.raw, squeeze(raw))
 		}
 	}
 
 	return fj
 }
 
-// ruleOf names the rule of the first finding whose JSON form holds one of
-// texts, as it is (a span of a JSON output, or of a table, which shows a
-// line break as \n) or as a JSON string (a span of a Markdown output), in both
-// forms also with the character references of an HTML output decoded. White
-// space is left out on both sides, because a view cannot always tell a
-// wrapped line from a line cut inside a token. A span is also looked for
-// without the punctuation at its end, which can be the renderer's: SARIF writes
-// "title. message", Markdown "(field key)".
-func (fj findingJSON) ruleOf(texts [][]byte) string {
+// holding returns the first finding whose JSON form holds one of texts, or
+// the zero finding when there is none. A text is looked for as it is (a span
+// of a JSON output, or of a table, which shows a line break as \n) and as a
+// JSON string (a span of a Markdown output), in both forms also with the
+// character references of an HTML output decoded. White space is left out on
+// both sides, because a view cannot always tell a wrapped line from a line cut
+// inside a token. A span is also looked for without the punctuation at its
+// end, which can be the renderer's: SARIF writes "title. message", Markdown
+// "(field key)".
+func (fj findingJSON) holding(texts [][]byte) schema.Finding {
 	var want [][]byte
 
 	for _, text := range texts {
@@ -737,12 +757,12 @@ func (fj findingJSON) ruleOf(texts [][]byte) string {
 	for i, raw := range fj.raw {
 		for _, w := range want {
 			if len(w) > 0 && bytes.Contains(raw, w) {
-				return fj.ids[i]
+				return fj.findings[i]
 			}
 		}
 	}
 
-	return ""
+	return schema.Finding{}
 }
 
 // squeeze returns b without spaces, tabs and line breaks.

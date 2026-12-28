@@ -52,6 +52,7 @@ type pipelineInputs struct {
 	approvals   ApprovalsFactory // nil: Control is unreachable from this process
 	extend      func(time.Duration)
 	resolving   func(schema.Decision, Request) // tests only: sees each decision and its request before it is resolved; nil in a release
+	selftested  func(schema.Decision)          // tests only: sees the decision of a self-test's first action; nil in a release
 	parentPID   int                            // the parent of the hook process, read with processes
 	processes   ProcessTree                    // tests only: nil in a release, so signal 5 of §5 is not evaluated
 }
@@ -125,7 +126,7 @@ func (in pipelineInputs) logLock() fslock.Options {
 
 func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipelineInputs) (out answer) {
 	now, newID := in.now, in.newID
-	steps := in.timings
+	steps := in.timings // nil unless the build has the tag benchsteps
 	known := in.failures
 	if known == nil {
 		known = &failures{}
@@ -139,12 +140,12 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	// Events that never answer and always exit 0 (§4 rule 1).
 	silent := postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange"
-	// recordFailure records a failure that observe lets through in an unattended session (§9.1).
+	// recordFailure records a failure that observe lets through (§9.1).
 	// Until the action is known the event schema has no decision to write: guard.error names it.
 	var recordFailure func(FailureKind)
 	if !silent {
 		recordFailure = func(kind FailureKind) {
-			if known.observedUnattended() {
+			if known.observed() {
 				recordSilentFailure(ctx, inv.Home, in, kind)
 			}
 		}
@@ -155,11 +156,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if recover() != nil {
 			out = failure(FailureEvaluatorPanic)
 		}
+		steps.mark(11) // rendering the answer
 		if spawn != "" {
-			steps.mark(11) // rendering the answer
 			startSync(ctx, inv.Home, spawn == "session_start", in)
-			steps.mark(12)
 		}
+		steps.mark(12)
 		if out.kind != "" {
 			if in.failed != nil {
 				in.failed(out.kind)
@@ -183,6 +184,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		out.timings = steps
 	}()
 	known.prepare(ctx)
+	steps.mark(5)
 	raw, err := io.ReadAll(io.LimitReader(input, (8<<20)+1))
 	if in.inputRead != nil {
 		in.inputRead()
@@ -223,6 +225,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			s := *p.cursorSession
 			s.StartedAt = now()
 			_ = WriteCursorSession(ctx, inv.Home, s) // best effort: the lifecycle event answers nothing either way
+			steps.mark(4)
 		}
 		return answer{}
 	}
@@ -329,15 +332,15 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		pause, pauseActive = state.Pause{}, false
 		unreadable()
 	}
-	steps.mark(5)
 	account, err := user.Current()
 	if err != nil {
 		return failure(FailureStateUnreadable)
 	}
 	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
-	// The adapter performs normalization and its initial secret scan together, and the action
-	// carries the session mode and the client version, so this half of step 3 runs after steps 4
-	// and 5. Its time is added to step 3, never to policy loading.
+	steps.mark(5)
+	// The adapter performs normalization and its initial secret scan together. That is step 3,
+	// which runs in two parts: the action carries the session mode of step 4 and the client
+	// version, and a duplicate is answered from the state of step 5 without it.
 	a, err := p.action(env)
 	steps.mark(3)
 	var first *action.Action
@@ -363,14 +366,17 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		call.PathsAbs = &schema.PathsAbs{CWD: a.CWD, RepoRoot: a.Repo.Root}
 	}
 	slot := newDecisionSlot()
-	// The record of a failure that observe answered in an unattended session (§9.1, observe
-	// wins). The watchdog runs it after its answer with its own context (deadline_exceeded).
-	policyHash := "" // of the loaded policy; written before the watchdog can see the recorder
+	// The record of a failure that observe answered (§9.1, observe wins). The watchdog runs it
+	// after its answer with its own context (deadline_exceeded), also while the policy is loaded.
+	var policyHash atomic.Pointer[string] // of the loaded policy
 	recordObserved := failureRecorder(func(ctx context.Context, kind FailureKind) {
-		if !known.observedUnattended() {
+		if !known.observed() {
 			return
 		}
-		hash := policyHash
+		hash := ""
+		if h := policyHash.Load(); h != nil {
+			hash = *h
+		}
 		if hash == "" { // no policy loaded: only the built-in layer is in force
 			hash, _ = policy.Hash(engine(), nil) // "" on failure, which NewDecision refuses
 		}
@@ -403,6 +409,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	if p.handling == handleEvaluate && st == nil {
 		recordFailure = func(kind FailureKind) { recordObserved(ctx, kind) }
+		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
 	}
 	if p.handling == handleLog {
 		if m, err := inputMismatch(ctx, inv.Home, p, a); err != nil {
@@ -481,11 +488,17 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if in.lockBudget != nil {
 		cache.LockOptions.Budget = in.lockBudget() // the wait for another hook that compiles the same policy
 	}
-	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: cmp.Or(a.Repo.Root, a.CWD), Remote: a.Repo.Remote})
+	root := cmp.Or(a.Repo.Root, a.CWD)
+	loaded, err := cache.Lookup(ctx, runtimecache.Repository{Root: root, Remote: a.Repo.Remote})
 	if err != nil {
+		// Known gap: a directory that is no path of this operating system cannot be looked up, and
+		// an interactive call from it that observe lets through leaves no record.
+		if !filepath.IsAbs(root) && session.Mode != ModeUnattended {
+			recordFailure = nil
+		}
 		return failure(FailurePolicyInvalid)
 	}
-	policyHash = loaded.Policy.PolicyHash
+	policyHash.Store(&loaded.Policy.PolicyHash)
 	if loaded.Policy.TopLayer == "" { // the built-in layer only: no policy although installed
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "policy.missing"}); err == nil {
 			_ = appendRecord(ctx, rec)
@@ -498,9 +511,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return failure(FailurePolicyInvalid)
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
-	if p.handling == handleEvaluate {
-		known.recorder.Store(&deadlineRecorder{record: recordObserved, gate: gate})
-	}
 
 	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD}
 	scopes, err := action.NewScopes(paths, a.WorkspaceRoots, guardSet)
@@ -531,7 +541,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if first != nil {
 		s := policy.ClassifyAction(first, paths, scopes, table, extra)
 		selfprotect.MarkOperands(&s, paths, scopes)
-		_ = loaded.Policy.Evaluate(s) // the self-test answers for the second action
+		d := loaded.Policy.Evaluate(s) // decides nothing: the self-test answers for the second action
+		if in.selftested != nil {
+			in.selftested(d)
+		}
 	}
 	subject := policy.ClassifyAction(&a, paths, scopes, table, extra)
 	selfprotect.MarkOperands(&subject, paths, scopes) // builtin/guard-state, guard-commands-login (SEC-25, SEC-26)
@@ -543,7 +556,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return recordOutcome(loaded.Policy.Evaluate(subject).RuleID, "")
 	}
 	evaluate := func() schema.Decision {
-		switch fault { // test builds only
+		switch fault { // SECRUNA_TEST_FAULT of a test build, or in any build the panic of a guard doctor self-test
 		case string(FailureEvaluatorPanic):
 			panic("injected fault")
 		case string(FailureDeadlineExceeded):
@@ -621,10 +634,16 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 			}
 			return rec, err
 		}
+		last := 5 // a replay only reads the first-event record of the call
+		firstEvaluate := func() schema.Decision {
+			steps.mark(5)
+			last = 10
+			return evaluate()
+		}
 		out := cursorFirstEvent(ctx, inv, *p.cursor, a, stamp, cursorSteps{
-			evaluate: evaluate, resolve: resolve, log: logCursor, now: now, unreadable: unreadable, known: known, after: func() { after() },
+			evaluate: firstEvaluate, resolve: resolve, log: logCursor, unreadable: unreadable, now: now, known: known, after: func() { after() },
 		})
-		steps.mark(10)
+		steps.mark(last)
 		out.gate = gate
 		return out
 	}
@@ -766,26 +785,27 @@ func randomID(bytes int) string {
 	return base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding).EncodeToString(raw)
 }
 
-// stepTimes adds up the time of each step of guard-runtime §2.2. A step that runs in two parts
-// has one sum, so the figures say what a step costs and not when it ran. The hook cannot see its
-// own exec and runtime start: step 0 begins at the entry into MainWith, and the rest of the
-// process start is the wall time of the process less the sum of the steps.
+// stepTimes adds up the time of each step of guard-runtime §2.2 (§20.2). A step that runs in two
+// parts has one sum, so the figures say what a step costs and not when it ran. A nil *stepTimes,
+// which is every build without the tag benchsteps, reads no clock.
 type stepTimes struct {
 	now  func() time.Time
 	last time.Time
 	ms   [13]float64
 }
 
-// newStepTimes starts the step timings of a benchsteps build. In any other build it returns nil,
-// on which mark does nothing.
+// newStepTimes starts the step timings of a benchsteps build with step 0, which began before the
+// entry of the hook. In any other build it returns nil, on which mark does nothing.
 func newStepTimes() *stepTimes {
 	if !benchstepsBuild() {
 		return nil
 	}
-	return &stepTimes{now: time.Now, last: time.Now()}
+	s := &stepTimes{now: time.Now, last: time.Now()}
+	s.ms[0] = float64(sinceProcessStart()) / float64(time.Millisecond)
+	return s
 }
 
-// mark adds the time since the last mark to step n.
+// mark charges the time since the last mark to step n.
 func (s *stepTimes) mark(n int) {
 	if s == nil {
 		return

@@ -73,6 +73,7 @@ tests:
   - { case: tp-6-user-linux, kind: true_positive, description: "Linux user files including Copilot mcp-config.json" }
   - { case: tp-7-user-darwin, kind: true_positive, description: "user darwin" }
   - { case: tp-8-user-windows, kind: true_positive, description: "user windows" }
-  - { case: tp-9-repo-values, kind: true_positive, description: "Tracked repository values; a plugin root's .mcp.json is read as a project .mcp.json (installed-plugin attribution is Scan v0.2)" }
+  - { case: tp-9-repo-values, kind: true_positive, description: "Tracked Claude Code, Codex, Copilot and VS Code repository files; two literals in one args array" }
   - { case: tp-10-managed, kind: true_positive, description: " managed" }
+  - { case: tp-11-installed-plugin, kind: true_positive, description: ".mcp.json of an installed Claude Code plugin, reported at its path in the plugin cache with scope user" }
   - { case: tn-5-references-and-commit, kind: true_negative, description: "references and commit" }

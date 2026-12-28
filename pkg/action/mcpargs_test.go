@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // mcpArgs50 is the input of an MCP call with 50 arguments: 25 paths (half of them nested),
@@ -154,6 +156,99 @@ func TestMCPWriteVerbKeepsCredentialRead(t *testing.T) {
 			a := normaliseArgs(t, env, tc.tool, map[string]any{tc.key: tc.value, "name": "deploy"})
 			if got := ops(a, "/"+tc.key); !slices.Equal(got, tc.want) || a.PathsUnresolved {
 				t.Errorf("%s {%s: %s}: %v (unresolved %v); want %v", tc.tool, tc.key, tc.value, got, a.PathsUnresolved, tc.want)
+			}
+		})
+	}
+}
+
+// TestMCPArgsOtherAuthority: a value with an authority that is not a URL of a listed scheme
+// gives the host of the authority and stays a path, so neither rule set is bypassed.
+func TestMCPArgsOtherAuthority(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, value, host, scheme string
+		unresolved                bool
+	}{
+		{"scheme-relative", "//metadata.internal.test/x", "metadata.internal.test", "", false},
+		{"scheme-relative with a backslash", `//metadata.internal.test\x`, "metadata.internal.test", "", false},
+		{"UNC path", `\\files.internal.test\x`, "", "", false},
+		{"scheme-relative decimal address", "//2852039166/x", "169.254.169.254", "", false},
+		{"postgres", "postgres://app:pw@DB.internal.test:5432/app", "db.internal.test", "postgres", false},
+		{"redis", "redis://cache.internal.test", "cache.internal.test", "redis", false},
+		{"ldap", "ldap://dir.internal.test/dc=x", "dir.internal.test", "ldap", false},
+		{"smb", "smb://files.internal.test/share", "files.internal.test", "smb", false},
+		{"s3", "s3://bucket/key", s3Host, "s3", false},
+		{"s3 option", "--from=s3://bucket/key", s3Host, "s3", false},
+		{"gopher", " gopher://169.254.169.254/x", "169.254.169.254", "gopher", false},
+		{"nested scheme", "jdbc:postgresql://db.internal.test/app", "db.internal.test", "postgresql", false},
+		{"letter outside ASCII before the scheme", "é2ab://db.internal.test/x", "db.internal.test", "ab", false},
+		{"option", "--proxy=http://169.254.169.254/x", "169.254.169.254", "http", false},
+		{"scheme longer than the schema holds", "averyveryverylongscheme://db.internal.test/x", "db.internal.test", "", false},
+		{"several hosts", "mongodb://a.internal.test:1,b.internal.test:2/x", unknownName, "mongodb", true},
+		{"traversal behind an authority", "x-y://h/../../../../.aws/credentials", "h", "x-y", false},
+		{"comment", "// Package a/b does", "", "", false},
+		{"three slashes", "///srv/data", "", "", false},
+		{"double slash inside a path", "docs//readme.md", "", "", false},
+		{"plain path", "/srv/data", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := normaliseArgs(t, fakeEnv(normVector{}), "mcp__any__get", map[string]any{"v": tc.value})
+			want := []schema.HostRef{}
+			if tc.host != "" {
+				want = append(want, schema.HostRef{Host: tc.host, Scheme: tc.scheme, Source: "mcp_argument"})
+			}
+			got := []schema.HostRef{}
+			for _, h := range a.Hosts {
+				h.Port = 0
+				got = append(got, h)
+			}
+			if !slices.Equal(got, want) || len(a.Paths) != 1 || a.PathsUnresolved != tc.unresolved {
+				t.Errorf("%q: hosts %s, paths %s, unresolved %v; want hosts %s, one path, unresolved %v",
+					tc.value, pretty(a.Hosts), pretty(a.Paths), a.PathsUnresolved, pretty(want), tc.unresolved)
+			}
+		})
+	}
+}
+
+// TestMCPArgsFileURL: a file URL gives the path it names, and the one through its server
+// (TestMCPFileURLServer), or marks the Action; an opaque one is never read as a path relative to
+// the working directory.
+func TestMCPArgsFileURL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, os, value, paths string
+		unresolved             bool
+	}{
+		{"absolute", goosDarwin, "file:///srv/data", "/srv/data", false},
+		{"one slash", goosDarwin, "file:/srv/data", "/srv/data", false},
+		{"localhost", goosDarwin, "file://LOCALHOST/srv/data", "/srv/data", false},
+		{"escaped", goosDarwin, "file:///srv/%64ata", "/srv/data", false},
+		{"opaque relative", goosDarwin, "file:.secruna/policy.yaml", "", true},
+		{"opaque home", goosDarwin, "file:~/x", "", true},
+		{"empty", goosDarwin, "file://", "", true},
+		{"invalid escape", goosDarwin, "file:///srv/%zz", "", true},
+		{"directory in the place of the host", goosDarwin, "file://.secruna/policy.yaml", "/policy.yaml " + strings.ToLower(vectorHome) + "/src/app/.secruna/policy.yaml", false},
+		{"another host", goosDarwin, "file://files.internal.test/srv/data", "/srv/data //files.internal.test/srv/data", false},
+		{"Windows drive", goosWindows, "file:///C:/Users/a/.aws/credentials", "c:/users/a/.aws/credentials", false},
+		{"Windows drive in the place of the host", goosWindows, "file://C:/Users/a/x", "c:/users/a/x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeEnv(normVector{})
+			env.OS = tc.os
+			a := normaliseArgs(t, env, "mcp__files__open", map[string]any{"uri": tc.value})
+			paths := []string{}
+			for _, p := range a.Paths {
+				paths = append(paths, p.Path)
+			}
+			if got := strings.Join(paths, " "); got != tc.paths || len(a.Hosts) != 0 || a.PathsUnresolved != tc.unresolved {
+				t.Errorf("%q: paths %s, hosts %s, unresolved %v; want %q, no host, %v",
+					tc.value, pretty(a.Paths), pretty(a.Hosts), a.PathsUnresolved, tc.paths, tc.unresolved)
 			}
 		})
 	}

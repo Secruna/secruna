@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,42 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 CHECKER = ROOT / "tools" / "gen" / "mcpid_ref.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+CONTROL_STEP = "      - name: Negative control, one changed byte of a canonical form fails the Python check\n        run: |\n"
+MISMATCH = "vectors.json differs from the reference computation"
+
+
+def control_script():
+    """Return the script of the negative control of the CI job mcpid-conformance.
+
+    The standard library has no YAML parser, so the block is read by its indentation; the Go test
+    TestConformanceJob parses the workflow and compares this script with the expected one.
+    """
+    _, found, rest = WORKFLOW.read_text(encoding="utf-8").partition(CONTROL_STEP)
+    if not found:
+        raise AssertionError("ci.yml has no negative control step")
+    indent = " " * 10
+    lines = []
+    for line in rest.splitlines():
+        if not line.startswith(indent):
+            break
+        lines.append(line[len(indent):])
+    return "\n".join(lines) + "\n"
+
+
+def run_control(python3):
+    """Run the negative control with the shell script python3 as the command of that name."""
+    with tempfile.TemporaryDirectory() as directory:
+        stand_in = Path(directory) / "python3"
+        stand_in.write_text("#!/bin/sh\n" + python3 + "\n", encoding="utf-8")
+        stand_in.chmod(0o700)
+        env = {"PATH": directory + os.pathsep + os.environ["PATH"], "RUNNER_TEMP": directory}
+        # A runner executes a step that names no shell with bash -e.
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", control_script()], cwd=ROOT, env=env,
+                                capture_output=True, text=True, check=False, timeout=60)
+        if not (Path(directory) / "broken.json").is_file():
+            raise AssertionError("the step wrote no broken vector file: " + result.stderr)
+        return result
 
 
 class MCPIdentityReferenceTests(unittest.TestCase):
@@ -57,6 +94,31 @@ class MCPIdentityReferenceTests(unittest.TestCase):
                     result = subprocess.run([sys.executable, "-B", str(CHECKER), "--check", str(target)], capture_output=True, text=True, check=False, timeout=30)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn("differs from the reference computation", result.stderr)
+
+    def test_ci_control_passes_on_a_mismatch(self):
+        for name, python3 in {
+            "real reference": f'exec "{sys.executable}" -B "$@"',
+            "mismatch reported": f"echo '{MISMATCH}' >&2; exit 1",
+        }.items():
+            with self.subTest(name):
+                result = run_control(python3)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(MISMATCH, result.stdout)
+
+    def test_ci_control_fails_on_any_other_outcome(self):
+        """A crash exits with 1 like a mismatch; it proves nothing about the comparison."""
+        for name, python3 in {
+            "broken file accepted": "exit 0",
+            "crash": f'exec "{sys.executable}" -B "$1" --check "$RUNNER_TEMP/absent.json"',
+            "crash that quotes the message": f"echo '    print(\"{MISMATCH}\", file=sys.stderr)' >&2; exit 1",
+            "usage error": "echo 'usage: mcpid_ref.py [--check [FILE]]' >&2; exit 2",
+            "message with another code": f"echo '{MISMATCH}' >&2; exit 2",
+            "message not on stderr": f"echo '{MISMATCH}'; exit 1",
+            "silent failure": "exit 1",
+        }.items():
+            with self.subTest(name):
+                result = run_control(python3)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_corrupt_random_vector(self):
         """--check also fails when only random.json differs, for any changed vector."""

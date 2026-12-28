@@ -679,6 +679,10 @@ func TestFixtureCorpusHookIO(t *testing.T) {
 	}
 }
 
+// filler is n bytes of one-letter words. It has no long run of word characters, so the secret
+// patterns rule out a 2 MiB text without running their expressions over it.
+func filler(n int) string { return strings.Repeat("b ", (n+1)/2)[:n] }
+
 // syntheticCorpus builds a minimal corpus in memory that passes checkCorpus with limits. It is the
 // base of the negative control: each mutation below must turn it into a corpus that fails.
 func syntheticCorpus(limits corpusLimits) fstest.MapFS {
@@ -729,7 +733,7 @@ func syntheticCorpus(limits corpusLimits) fstest.MapFS {
 	})}
 	fsys["claude-code/PreToolUse/big-write.json"] = &fstest.MapFile{Data: mustJSON(map[string]any{
 		"session_id": "s", "transcript_path": "t", "cwd": "/work/acme", "hook_event_name": "PreToolUse",
-		"tool_name": "Write", "tool_use_id": "u", "tool_input": map[string]any{"file_path": "/work/acme/a.txt", "content": strings.Repeat("b", limits.write)},
+		"tool_name": "Write", "tool_use_id": "u", "tool_input": map[string]any{"file_path": "/work/acme/a.txt", "content": filler(limits.write)},
 	})}
 	fsys["codex/PreToolUse/secret.json"] = &fstest.MapFile{Data: mustJSON(map[string]any{
 		"session_id": "s", "transcript_path": nil, "cwd": "/work/acme", "hook_event_name": "PreToolUse", "model": "m",
@@ -885,7 +889,7 @@ func TestFixtureCorpusSizeNegativeControl(t *testing.T) {
 			"longest command has 65535 characters, want at least 65536",
 		},
 		{
-			"Write payload one byte short", "claude-code/PreToolUse/big-write.json", "bb", "b",
+			"Write payload one byte short", "claude-code/PreToolUse/big-write.json", "b b", "bb",
 			corpusLimits{command: controlLimits().command, write: fixtureLimits().write},
 			"largest Write payload has 2097151 bytes, want at least 2097152",
 		},
@@ -1035,14 +1039,15 @@ func TestFixtureCorpusLargeTailNegativeControl(t *testing.T) {
 	for _, size := range []int{minCommandChars, minWriteBytes} {
 		t.Run(fmt.Sprintf("after-%d-bytes", size), func(t *testing.T) {
 			t.Parallel()
-			prefix := `{"content":"` + strings.Repeat("a", size)
+			prefix := `{"content":"` + filler(size)
 			if problem := fixtureTextProblem([]byte(prefix + `"}`)); problem != "" {
 				t.Fatalf("valid large string fails: %s", problem)
 			}
 			for _, tc := range []struct{ name, tail, want string }{
 				{"hidden", `\u202e`, "hidden character"},
 				{"credential", " " + syntheticSecrets()["github_token:1"], "credential-shaped literal"},
-				{"escaped credential", " " + strings.Replace(syntheticSecrets()["github_token:1"], "p", `\u0070`, 1), "credential-shaped literal"},
+				// Shorter than the 32-character run that starts a full search of the raw text.
+				{"escaped credential", ` xo\u0078b-` + strings.Repeat("A1", 8), "escaped credential-shaped literal"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()

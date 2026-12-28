@@ -95,7 +95,7 @@ jobs:
     name: test (macos)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: macos-15
+    runs-on: macos-26 # 2026-12-28: hosted macos-15 arm64 runners were not acquired for hours (capacity)
     timeout-minutes: 100 # make test took ~65 min on 2026-12-12; internal/scan/rules alone passed 30 min
     permissions:
       contents: read
@@ -131,16 +131,10 @@ jobs:
       - name: "Action: tests of scan.sh and action.yml"
         shell: bash
         run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
-      - name: "Action: serve the build as the release of the action's default version"
+      - name: "Action: serve the build as the release of the action's default version and copy the fixture"
         id: release
         shell: bash
-        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.9 "$RUNNER_TEMP/release"
-      - name: "Action: copy the fixture with a high finding into a new git work tree"
-        shell: bash
-        env:
-          # A directory name that runs `touch pwned` if a shell ever evaluates the path input.
-          FIXTURE: fixture-high-$(touch${IFS}pwned)
-        run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/$FIXTURE" && git init -q "$RUNNER_TEMP/$FIXTURE"
+        run: bash integrations/scan-action/test/e2e.sh prepare "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
       - name: "Action: run the action from the working tree"
         id: action
         uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
@@ -162,21 +156,7 @@ jobs:
           SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
           JSON_FILE: ${{ steps.action.outputs.json-file }}
           MARKDOWN_FILE: ${{ steps.action.outputs.markdown-file }}
-        run: |
-          set -euo pipefail
-          printf 'exit-code=%s findings=%s fail-on-count=%s\n' "$EXIT_CODE" "$FINDINGS" "$FAIL_ON_COUNT"
-          test "$EXIT_CODE" = 0
-          test "$FINDINGS" -ge 1
-          test "$FAIL_ON_COUNT" = 0
-          test -s "$SARIF_FILE"
-          test -s "$JSON_FILE"
-          test -s "$MARKDOWN_FILE"
-          grep -q SCN-601 "$JSON_FILE"
-          grep -q SCN-601 "$MARKDOWN_FILE"
-          # The path input reached secruna as data: nothing ran, the literal path is in the result.
-          test ! -e pwned && test ! -e "$RUNNER_TEMP/pwned"
-          grep -qF 'fixture-high-$(touch${IFS}pwned)' "$JSON_FILE"
-          grep -qF 'e2e/secruna-action/' "$SARIF_FILE"
+        run: bash integrations/scan-action/test/e2e.sh check
       # The corpus with --deterministic; the job `determinism` compares the hashes with Linux.
       - name: "Determinism: scan the corpus and pack the results"
         id: determinism
@@ -200,7 +180,8 @@ jobs:
 
   windows:
     # Scan is tier 1 on Windows (FR-2.12, NFR-0.3): the step "Scan: rule-fixture and end-to-end
-    # suites" fails this job. Guard and the other packages stay tier 2 (reported, not blocking).
+    # suites" fails this job, and so does the Scan acceptance suite at its end. Guard and the other
+    # packages stay tier 2 (reported, not blocking).
     # The Go tests run without the race detector and without make.
     name: test (windows)
     needs: plan
@@ -455,16 +436,10 @@ jobs:
       - name: "Action: tests of scan.sh and action.yml"
         shell: bash
         run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
-      - name: "Action: serve the build as the release of the action's default version"
+      - name: "Action: serve the build as the release of the action's default version and copy the fixture"
         id: release
         shell: bash
-        run: bash integrations/scan-action/test/fixture_release.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)" 0.1.9 "$RUNNER_TEMP/release"
-      - name: "Action: copy the fixture with a high finding into a new git work tree"
-        shell: bash
-        env:
-          # A directory name that runs `touch pwned` if a shell ever evaluates the path input.
-          FIXTURE: fixture-high-$(touch${IFS}pwned)
-        run: cp -R testdata/fixtures/scan-action/high "$RUNNER_TEMP/$FIXTURE" && git init -q "$RUNNER_TEMP/$FIXTURE"
+        run: bash integrations/scan-action/test/e2e.sh prepare "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
       - name: "Action: run the action from the working tree"
         id: action
         uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
@@ -486,21 +461,7 @@ jobs:
           SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
           JSON_FILE: ${{ steps.action.outputs.json-file }}
           MARKDOWN_FILE: ${{ steps.action.outputs.markdown-file }}
-        run: |
-          set -euo pipefail
-          printf 'exit-code=%s findings=%s fail-on-count=%s\n' "$EXIT_CODE" "$FINDINGS" "$FAIL_ON_COUNT"
-          test "$EXIT_CODE" = 0
-          test "$FINDINGS" -ge 1
-          test "$FAIL_ON_COUNT" = 0
-          test -s "$SARIF_FILE"
-          test -s "$JSON_FILE"
-          test -s "$MARKDOWN_FILE"
-          grep -q SCN-601 "$JSON_FILE"
-          grep -q SCN-601 "$MARKDOWN_FILE"
-          # The path input reached secruna as data: nothing ran, the literal path is in the result.
-          test ! -e pwned && test ! -e "$RUNNER_TEMP/pwned"
-          grep -qF 'fixture-high-$(touch${IFS}pwned)' "$JSON_FILE"
-          grep -qF 'e2e/secruna-action/' "$SARIF_FILE"
+        run: bash integrations/scan-action/test/e2e.sh check
       # .gitattributes keeps fixture bytes on a Windows checkout: every file of testdata/ (nested
       # ones too) and rules/ has the line endings of its index entry in the working tree.
       - name: "Determinism: fixtures keep their line endings"
@@ -528,6 +489,47 @@ jobs:
           cat "$RUNNER_TEMP/table-b.txt"
           { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      # The Scan acceptance suite reads the PDF report on this runner. Typst is pinned as in the job
+      # `pdf` of ci.yml: a pin that is empty or malformed, or a missing tool, fails the job here; the
+      # value is recorded by the first commit made with access to the release assets.
+      - name: "Scan acceptance: install the pinned Typst and require pdftotext"
+        id: pdf_tools
+        shell: bash
+        env:
+          TYPST_VERSION: 0.15.1
+          TYPST_SHA256: "" # SHA-256 of typst-x86_64-pc-windows-msvc.zip of v0.15.1 (not recorded yet)
+        run: |
+          set -euo pipefail
+          if ! command -v pdftotext; then echo "Job setup: pdftotext is not on PATH."; exit 1; fi
+          if ! [[ "$TYPST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$TYPST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Job setup: the Typst pin (TYPST_VERSION, TYPST_SHA256) is empty or malformed."; exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 67108864 --output typst.zip \
+            "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-pc-windows-msvc.zip"
+          printf '%s  %s\n' "$TYPST_SHA256" typst.zip | sha256sum --check --strict
+          mkdir -p typst
+          unzip -j typst.zip typst-x86_64-pc-windows-msvc/typst.exe -d typst
+          ./typst/typst.exe --version
+          echo "$RUNNER_TEMP/typst" >> "$GITHUB_PATH"
+      # Required. It also runs when the setup above failed, so that the criteria that need no PDF tool
+      # are still reported; the strict switch makes a criterion that is not assessed a failure.
+      - name: "Scan: acceptance suite against the built binary (required)"
+        if: ${{ !cancelled() && steps.pdf_tools.outcome != 'skipped' }}
+        shell: bash
+        env:
+          SECRUNA_ACCEPTANCE_STRICT: "1"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-acceptance.log"
+          go test -count=1 -timeout 20m -v ./test/acceptance/scan-v02 2>&1 | tee "$log"
+          for name in TestAcceptance TestNegativeControl; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
 
   # Guard on Linux and macOS. The package suites: the public packages (the classifier and its
   # conformance vectors), internal/guard and internal/platform, on this operating system. The
@@ -578,7 +580,7 @@ jobs:
     name: guard (macos)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: macos-15
+    runs-on: macos-26 # 2026-12-28: hosted macos-15 arm64 runners were not acquired for hours (capacity)
     timeout-minutes: 45
     permissions:
       contents: read

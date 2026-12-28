@@ -129,6 +129,26 @@ func ReadPrevious(r io.Reader) (schema.Result, error) {
 		return schema.Result{}, invalid
 	}
 
+	seen := make(map[string]bool, len(res.Findings)+len(res.Suppressed))
+	duplicate := &PreviousError{Reason: "the previous result has duplicate finding keys"}
+	for _, f := range res.Findings {
+		k := key(f.Unit, f.Fingerprint)
+		if seen[k] {
+			return schema.Result{}, duplicate
+		}
+
+		seen[k] = true
+	}
+
+	for _, s := range res.Suppressed {
+		k := key(s.Finding.Unit, s.Finding.Fingerprint)
+		if seen[k] {
+			return schema.Result{}, duplicate
+		}
+
+		seen[k] = true
+	}
+
 	return res, nil
 }
 

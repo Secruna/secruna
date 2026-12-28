@@ -141,6 +141,12 @@ func (r *Resolver) Diagnostics() []Diagnostic { return slices.Clone(r.diags) }
 // relocated root as "$VARIABLE/…", under the home directory as "~/…",
 // otherwise the path itself. Separators are always "/"; dot segments and
 // repeated separators are resolved without reading the file system.
+//
+// The comparison is by name. Links are not resolved, so a caller passes the
+// path as it was built from Home or Roots, not its link target, which would
+// keep its absolute form. Unicode is not normalised: the result has the
+// composition of the path given, and a prefix in another composition does not
+// match.
 func (r *Resolver) Logical(abs string) string {
 	p := r.clean(abs)
 	best, bestRest, bestLen := "", "", -1

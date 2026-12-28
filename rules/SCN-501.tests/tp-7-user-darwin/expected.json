@@ -10,9 +10,13 @@
       "key": "/mcpServers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
-        "pattern": "github_token"
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "7798792c"
       }
     }
   },
@@ -27,9 +31,13 @@
       "key": "/servers/acme/env/API_KEY"
     },
     "evidence": {
+      "server": "acme",
       "field": "env.API_KEY",
       "secret": {
-        "pattern": "github_token"
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "7798792c"
       }
     }
   }

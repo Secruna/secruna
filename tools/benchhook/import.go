@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/secruna/secruna/internal/guard/adapters/cursor"
+	"github.com/secruna/secruna/pkg/action"
 )
 
 // Limits of the import (guard-runtime §20.4 item 1).
@@ -36,6 +37,10 @@ const (
 	sourceGuardLog  = "guard-log"
 	defaultPermMode = "default"
 	unknownServer   = "<unknown>" // the log's name of an MCP server that the payload did not name
+
+	// repositoryMember is the corpus member that holds the remote and the root of the call's
+	// repository. It is not part of the hook payload: replay takes it out.
+	repositoryMember = "benchhook_repository"
 )
 
 // errTooManyFiles refuses a source with more files than its limit; its text names no path.
@@ -195,6 +200,15 @@ func scanLines(name string, line func([]byte)) error {
 	return sc.Err()
 }
 
+// addRepository records the repository of the call in the payload p, so that replay can find another
+// checkout of it when the working directory is gone. A repository without a usable remote cannot be
+// recognised later and is not recorded.
+func addRepository(p map[string]any, remote, root string) {
+	if remote != "" && remote != action.RemoteLocal && remote != action.RemoteNone && root != "" {
+		p[repositoryMember] = map[string]string{"remote": remote, "root": root}
+	}
+}
+
 // transcriptFiles lists the *.jsonl files under root, recursively, and refuses more than limit.
 func transcriptFiles(root string, limit int) ([]string, error) {
 	var files []string
@@ -225,7 +239,8 @@ func transcriptFiles(root string, limit int) ([]string, error) {
 
 // importTranscripts converts every tool_use of the assistant records of the Claude Code session
 // transcripts under root (*.jsonl, recursively) into a PreToolUse payload with the permission mode
-// the transcript last stated, or default before any. A record without a valid time stamp, an
+// the transcript last stated, or default before any. A transcript does not name the repository: it is
+// read from the working directory, and is unknown when that no longer exists. A record without a valid time stamp, an
 // unparsable line and an overlong file are skipped and counted.
 func importTranscripts(root string, w *corpusWriter) error {
 	files, err := transcriptFiles(root, maxImportFiles)
@@ -277,10 +292,16 @@ func importTranscripts(root string, w *corpusWriter) error {
 					continue
 				}
 
-				emitErr = w.emit("claude-code", "PreToolUse", ts, map[string]any{
+				p := map[string]any{
 					"session_id": rec.SessionID, "cwd": rec.CWD, "permission_mode": mode,
 					"hook_event_name": "PreToolUse", "tool_name": it.Name, "tool_input": it.Input, "tool_use_id": it.ID,
-				})
+				}
+				if isDir(rec.CWD) {
+					repo := action.RepoIdentity(rec.CWD)
+					addRepository(p, repo.Remote, repo.Root)
+				}
+
+				emitErr = w.emit("claude-code", "PreToolUse", ts, p)
 			}
 		})
 		if err != nil {
@@ -400,12 +421,16 @@ func importGuardLog(home string, w *corpusWriter) error {
 				MCP            struct {
 					Server string `json:"server"`
 				} `json:"mcp"`
+				Repo struct {
+					Remote string `json:"remote"`
+				} `json:"repo"`
 				Local *struct {
 					Level     string `json:"level"`
 					Args      string `json:"args_redacted"`
 					Truncated bool   `json:"args_truncated"`
 					PathsAbs  struct {
-						CWD string `json:"cwd"`
+						CWD      string `json:"cwd"`
+						RepoRoot string `json:"repo_root"`
 					} `json:"paths_abs"`
 				} `json:"local"`
 			}
@@ -442,6 +467,8 @@ func importGuardLog(home string, w *corpusWriter) error {
 					return
 				}
 			}
+
+			addRepository(p, rec.Repo.Remote, rec.Local.PathsAbs.RepoRoot)
 
 			emitErr = w.emit(rec.Client, rec.NativeEvent, ts, p)
 		})

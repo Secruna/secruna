@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,9 @@ const (
 	evidenceManifestPT = "application/vnd.secruna.evidence-manifest.v1+json"
 	evidenceXLSX       = "pack.xlsx"
 	evidenceKeySetURL  = "https://app.secruna.com/.well-known/secruna-keyset.json"
-	evidenceHead       = "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+	// evidenceEmbeddedNote ends the anchor line when no independent key set was given.
+	evidenceEmbeddedNote = "; anchor signature checked with the embedded key set only\n"
+	evidenceHead         = "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
 )
 
 // evidencePrivacyHosts returns the hosts cell of each PRIVACY.md row whose command cell starts with
@@ -211,9 +214,12 @@ key set    ` + auditDigest(auditCanon(t, key.keySet())) + "\n"
 
 // TestEvidenceVerifyCases covers acceptance criteria 2 and 3 and the conformance cases of the command: each
 // failure exits 1 and names the failing step, the reason and, for a file, the file; an anchor for another
-// position exits 3; nothing of an unverified manifest is printed.
+// position exits 3; nothing of an unverified manifest is printed. The reasons are those of the reference script,
+// and each of them has a case.
 func TestEvidenceVerifyCases(t *testing.T) {
 	t.Parallel()
+
+	reasons := map[string]bool{}
 
 	for _, tc := range []struct {
 		name   string
@@ -307,6 +313,12 @@ func TestEvidenceVerifyCases(t *testing.T) {
 			},
 		},
 	} {
+		for _, s := range tc.want {
+			if reason, ok := strings.CutPrefix(s, "reason     "); ok {
+				reasons[strings.TrimSuffix(reason, "\n")] = true
+			}
+		}
+
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -344,6 +356,31 @@ func TestEvidenceVerifyCases(t *testing.T) {
 			}
 		})
 	}
+
+	if diff := cmp.Diff(evidenceReferenceReasons(t), reasons); diff != "" {
+		t.Errorf("reasons of the reference script and of the cases (-want +got):\n%s", diff)
+	}
+}
+
+// evidenceReferenceReasons returns the failure reasons that verify_pack of the reference script can give.
+func evidenceReferenceReasons(t *testing.T) map[string]bool {
+	t.Helper()
+
+	script := string(auditRead(t, "../../docs/examples/evidence/gen_evidence_examples.py"))
+
+	_, body, found := strings.Cut(script, "\ndef verify_pack(")
+	if !found {
+		t.Fatal("the reference script has no verify_pack")
+	}
+
+	body, _, _ = strings.Cut(body, "\ndef ")
+	reasons := map[string]bool{}
+
+	for _, m := range regexp.MustCompile(`"failed", "([a-z_]+)`).FindAllStringSubmatch(body, -1) {
+		reasons[m[1]] = true
+	}
+
+	return reasons
 }
 
 // TestEvidenceVerifyForeignKey is acceptance criterion 4 (SEC-98): a manifest re-signed with an unknown key that
@@ -392,6 +429,44 @@ func TestEvidenceVerifyForeignKey(t *testing.T) {
 
 			if diff := cmp.Diff(tc.wantStderr, stderr); diff != "" {
 				t.Errorf("stderr (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestEvidenceVerifyAnchorEmbeddedKeySet: without an independent key set the anchor's signature is checked with the
+// key set that came with the pack, and the anchor line says so, whether or not the positions are equal. Without an
+// anchor the line stays "not supplied".
+func TestEvidenceVerifyAnchorEmbeddedKeySet(t *testing.T) {
+	t.Parallel()
+
+	p := loadEvidencePack(t, auditGeneratedKey(t, "secruna-audit-run"))
+	same := p.write(t)
+	p.anchor["seq"] = 7
+	other := p.write(t)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"embedded only", []string{same, "--anchor", filepath.Join(same, "anchor.json")}, 1, "anchor     anchor matches" + evidenceEmbeddedNote},
+		{"trusted", []string{same, "--trust-embedded-keys", "--anchor", filepath.Join(same, "anchor.json")}, 0, "anchor     anchor matches" + evidenceEmbeddedNote},
+		{
+			"trusted, other position",
+			[]string{other, "--trust-embedded-keys", "--anchor", filepath.Join(other, "anchor.json")},
+			3,
+			"anchor     anchor is for another position (anchor seq 7, pack seq 1)" + evidenceEmbeddedNote,
+		},
+		{"no anchor", []string{same, "--trust-embedded-keys"}, 0, "anchor     not supplied\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, _, code := runCLI(t, append([]string{"evidence", "verify"}, tc.args...)...)
+			if code != tc.code || !strings.Contains(stdout, tc.want) {
+				t.Errorf("exit %d (want %d), output lacks %q:\n%s", code, tc.code, tc.want, stdout)
 			}
 		})
 	}
@@ -456,6 +531,9 @@ func TestEvidenceVerifyCommittedFixture(t *testing.T) {
 			wantCode, want := 1, "detail     test_key_refused\n"
 			if keysets.TestKeys {
 				wantCode, want = 0, "anchor     anchor matches\n"
+				if name == "--trust-embedded-keys" {
+					want = "anchor     anchor matches" + evidenceEmbeddedNote
+				}
 			}
 
 			if code != wantCode || !strings.Contains(stdout, want) {

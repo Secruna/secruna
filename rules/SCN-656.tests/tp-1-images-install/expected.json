@@ -6,7 +6,7 @@
     "scope": "project",
     "location": {
       "path": ".circleci/config.yml",
-      "start_line": 6
+      "start_line": 10
     },
     "evidence": {
       "file": ".circleci/config.yml",
@@ -24,7 +24,7 @@
     "scope": "project",
     "location": {
       "path": ".circleci/config.yml",
-      "start_line": 6
+      "start_line": 10
     },
     "evidence": {
       "file": ".circleci/config.yml",

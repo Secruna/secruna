@@ -1,0 +1,23 @@
+[
+  {
+    "rule_id": "SCN-501",
+    "client": "claude-code",
+    "severity": "high",
+    "scope": "user",
+    "git_tracked": null,
+    "location": {
+      "path": "~/.claude/plugins/cache/acme-market/acme/1.0.0/.mcp.json",
+      "key": "/mcpServers/acme-plugin/env/API_KEY"
+    },
+    "evidence": {
+      "server": "acme-plugin",
+      "field": "env.API_KEY",
+      "secret": {
+        "pattern": "github_token",
+        "prefix4": "ghp_",
+        "length": 40,
+        "sha256_8": "d4056cb2"
+      }
+    }
+  }
+]

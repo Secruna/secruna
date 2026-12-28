@@ -25,6 +25,8 @@ var (
 	ErrInput         = errors.New("compile: local input could not be read")
 	ErrCache         = errors.New("compile: cache operation failed")
 	ErrPolicyInvalid = errors.New("compile: policy invalid; no usable last good policy")
+
+	errTooLarge = errors.New("over the size limit") // always returned wrapped in ErrInput
 )
 
 // ErrorEvent is the allow-listed payload delivered to the caller's event writer.
@@ -142,7 +144,7 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 		if contextChanged || i != len(idx.Entries)-1 || idx.LastGood[key] != entry.PolicyHash {
 			idx.Entries = append(append(idx.Entries[:i:i], idx.Entries[i+1:]...), entry)
 			idx.LastGood[key] = entry.PolicyHash
-			if err := c.saveIndex(ctx, idx); err != nil {
+			if err := c.saveIndex(ctx, idx, key); err != nil {
 				return result, err
 			}
 		}
@@ -167,11 +169,12 @@ func (c *Cache) Lookup(ctx context.Context, repo Repository) (result LookupResul
 	if compileErr != nil {
 		result.FailureKind = "policy_invalid"
 		if !idx.Reported[in.digest] {
+			// The event is written first: a crash before the index is saved repeats it, the other order would lose it.
 			if err := c.Emit(ctx, ErrorEvent{Type: "guard.error", Code: "policy.invalid", InputsDigest: in.digest}); err != nil {
 				return result, ErrCache
 			}
-			idx.Reported[in.digest] = true
-			if err := c.saveIndex(ctx, idx); err != nil {
+			idx.report(in.digest)
+			if err := c.saveIndex(ctx, idx, key); err != nil {
 				return result, err
 			}
 		}
@@ -281,7 +284,7 @@ func (c *Cache) store(ctx context.Context, idx *cacheIndex, compiled *policy.Com
 		return err
 	}
 	removed := idx.insert(entry, key)
-	if err := c.saveIndex(ctx, *idx); err != nil {
+	if err := c.saveIndex(ctx, *idx, key); err != nil {
 		return err
 	}
 	for _, hash := range removed {
@@ -421,8 +424,11 @@ func readBounded(ctx context.Context, path string, limit int64) ([]byte, bool, e
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+	if err != nil || !info.Mode().IsRegular() {
 		return nil, false, ErrInput
+	}
+	if info.Size() > limit {
+		return nil, false, fmt.Errorf("%w: %w", ErrInput, errTooLarge)
 	}
 	f, err := os.Open(path) //nolint:gosec // G304: caller-resolved local policy or validated cache path.
 	if err != nil {

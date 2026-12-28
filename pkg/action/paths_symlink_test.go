@@ -175,6 +175,45 @@ func mapFS(osName string, dirs []string, links map[string]string) hostFS {
 	}
 }
 
+// The walk makes one lstat for each component of the path and of every link target followed,
+// also when absolute targets start it at the root again.
+func TestLstatCount(t *testing.T) {
+	t.Parallel()
+
+	links := map[string]string{}
+	for i := 1; i < MaxLinkHops; i++ {
+		links[fmt.Sprintf("/d/l%d", i)] = fmt.Sprintf("/d/l%d", i+1)
+	}
+
+	links[fmt.Sprintf("/d/l%d", MaxLinkHops)] = "/d/end"
+
+	for _, tc := range []struct {
+		name, in, want string
+		lstats         int
+	}{
+		{"no link", strings.Repeat("/x", 1000), strings.Repeat("/x", 1000), 1000},
+		{"absolute links up to the limit", "/d/l1/x", "/d/end/x", 3 + 2*MaxLinkHops},
+	} {
+		calls := 0
+		host := hostFS{
+			os: osLinux,
+			lstat: func(name string) (bool, error) {
+				calls++
+				_, ok := links[name]
+
+				return ok, nil
+			},
+			readlink: func(name string) (string, error) { return links[name], nil },
+		}
+
+		got, info := normalisePath(tc.in, PathContext{OS: osLinux}, host)
+		if got != tc.want || !info.Exists || calls != tc.lstats {
+			t.Errorf("%s: %d bytes, %+v, %d lstat calls; want %d bytes, existing, %d calls",
+				tc.name, len(got), info, calls, len(tc.want), tc.lstats)
+		}
+	}
+}
+
 // A ".." after a symbolic link climbs from the link target, as the kernel does on Linux and
 // macOS, not from the directory that holds the link: src/link/../.aws with src/link → ~/.ssh
 // is ~/.aws, never a path in the workspace. Windows collapses ".." lexically before it opens

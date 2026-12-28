@@ -7,13 +7,14 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
 
-// The weakening kinds of policy-language C.13 that WeakeningSummary detects. The structural kinds
-// rule_narrowed, scope_narrowed, freeze_removed, classify_downgrade and mcp_registry_loosened are not
-// detected yet.
+// The weakening kinds of policy-language C.13 that WeakeningSummary detects. It does not detect
+// top_rule_added and top_rule_widened: a new or wider rule of the organisation document that is less strict
+// than blocked yields no entry.
 const (
 	WeakStageModeObserve = "stage_mode_observe"
 	WeakRuleModeObserve  = "rule_mode_observe"
@@ -29,6 +30,14 @@ const (
 	WeakIntrospection    = "introspection_allowed"
 	WeakNativeLock       = "native_lock_removed"
 	WeakSecretPattern    = "secret_pattern_disabled"
+
+	// The structural kinds: they compare what is written and evaluate nothing, so a change that cannot be
+	// ordered is reported.
+	WeakRuleNarrowed      = "rule_narrowed"
+	WeakScopeNarrowed     = "scope_narrowed"
+	WeakFreezeRemoved     = "freeze_removed"
+	WeakClassifyDowngrade = "classify_downgrade"
+	WeakMCPRegistry       = "mcp_registry_loosened"
 )
 
 // Weakening is one entry of a weakening summary (C.13). Old and New are policy text, never action
@@ -103,6 +112,9 @@ func WeakeningSummary(prev, next WeakeningSide) []Weakening {
 		}
 		if o.rule.Final && !n.rule.Final || slices.ContainsFunc(n.rule.RelaxableBy, func(l Layer) bool { return !slices.Contains(o.rule.RelaxableBy, l) }) {
 			add(WeakFinalRemoved, id, fmt.Sprintf("final %v, relaxable_by %v", o.rule.Final, o.rule.RelaxableBy), fmt.Sprintf("final %v, relaxable_by %v", n.rule.Final, n.rule.RelaxableBy), "Rule finality of")
+		}
+		if o.rule.Then.Decision != DecisionAuto && narrows(o.rule.When, n.rule.When) {
+			add(WeakRuleNarrowed, id, whenText(o.rule.When), whenText(n.rule.When), "Condition of rule")
 		}
 	}
 	for _, id := range sortedKeys(rn) {
@@ -179,6 +191,10 @@ func WeakeningSummary(prev, next WeakeningSide) []Weakening {
 		add(WeakSecretPattern, "secrets.allow."+fp, "absent", "allowed", "Secret allow entry")
 	}
 
+	weakSets(eo, en, ro, add)
+	weakClassify(eo, en, add)
+	weakRegistry(eo, en, fo[unlistedKey], fn[unlistedKey], add)
+
 	slices.SortFunc(out, func(a, b Weakening) int {
 		return cmp.Or(strings.Compare(a.Element, b.Element), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Summary, b.Summary))
 	})
@@ -231,6 +247,71 @@ func renameOf(o weakRule, ro, rn map[string]weakRule) (weakRule, bool) {
 		}
 	}
 	return weakRule{}, false
+}
+
+// allOf reports whether every member of the named matcher restricts the rule, so that a gained member narrows it. In
+// every other list the members are alternatives.
+func allOf(matcher string) bool {
+	switch matcher {
+	case "tags", "tags_none", "args_match_none", "path_not_in", "host_not_in", "arg_present", "outside":
+		return true
+	}
+	return false
+}
+
+// narrows reports whether n may match fewer actions than o, by the structure of C.13: a matcher was added, a list
+// of alternatives lost a member, a list of restrictions gained one, or a matcher changed in a way that cannot be
+// ordered. The members path_any_in and host_any_in of n take the place of path_in and host_in of o, which they widen.
+func narrows(o, n When) bool {
+	if len(o.PathAnyIn) == 0 && len(n.PathIn) == 0 {
+		o.PathIn, o.PathAnyIn = nil, o.PathIn
+	}
+	if len(o.HostAnyIn) == 0 && len(n.HostIn) == 0 {
+		o.HostIn, o.HostAnyIn = nil, o.HostIn
+	}
+	return narrowsStruct(reflect.ValueOf(o), reflect.ValueOf(n))
+}
+
+func narrowsStruct(o, n reflect.Value) bool {
+	for i := range n.NumField() {
+		name, _, _ := strings.Cut(n.Type().Field(i).Tag.Get("json"), ",")
+		of, nf := o.Field(i), n.Field(i)
+		switch {
+		case nf.Kind() == reflect.Slice && allOf(name):
+			if !containsAll(of, nf) {
+				return true
+			}
+		case nf.IsZero(), nf.Kind() == reflect.Slice && nf.Len() == 0: // the matcher is absent
+		case nf.Kind() == reflect.Slice:
+			if of.Len() == 0 || !containsAll(nf, of) {
+				return true
+			}
+		case nf.Kind() == reflect.Pointer && nf.Elem().Kind() == reflect.Struct && name != "secrets_in_args":
+			if of.IsNil() {
+				of = reflect.New(nf.Type().Elem())
+			}
+			if narrowsStruct(of.Elem(), nf.Elem()) {
+				return true
+			}
+		case !reflect.DeepEqual(of.Interface(), nf.Interface()):
+			return true
+		}
+	}
+	return false
+}
+
+// containsAll reports whether the list a holds every member of the list b.
+func containsAll(a, b reflect.Value) bool {
+	for i := range b.Len() {
+		found := false
+		for j := range a.Len() {
+			found = found || a.Index(j).Equal(b.Index(i))
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func weakExceptions(e *Effective) map[string]Exception {
@@ -346,6 +427,145 @@ func loosened(o, n Then) (what, from, to string) {
 	longer("timeout", oa.Timeout, na.Timeout, DefaultTimeout)
 	longer("grant_validity", oa.GrantValidity, na.GrantValidity, DefaultGrantValidity)
 	return strings.Join(names, ", "), from, to
+}
+
+// weakSets reports the custom scopes, host sets and freezes that a non-auto rule of the old policy uses and that
+// now make it match less: a set in a positive matcher lost members, one in a negative matcher gained them, or a
+// freeze was removed or shortened.
+func weakSets(eo, en *Effective, ro map[string]weakRule, add func(kind, element, from, to, what string)) {
+	sets := func(prefix string, o, n map[string][]string, positive, negative []string) {
+		for _, name := range sortedKeys(o) {
+			if slices.Contains(positive, name) && len(newMembers(n[name], o[name])) > 0 || slices.Contains(negative, name) && len(newMembers(o[name], n[name])) > 0 {
+				add(WeakScopeNarrowed, prefix+name, strings.Join(o[name], ", "), cmp.Or(strings.Join(n[name], ", "), "absent"), "Named set")
+			}
+		}
+	}
+	var paths, notPaths, hosts, notHosts, freezes []string
+	for _, r := range ro {
+		if w := r.rule.When; r.rule.Then.Decision != DecisionAuto {
+			paths, notPaths = slices.Concat(paths, w.PathIn, w.PathAnyIn), append(notPaths, w.PathNotIn...)
+			hosts, notHosts = slices.Concat(hosts, w.HostIn, w.HostAnyIn), append(notHosts, w.HostNotIn...)
+			if w.Time != nil {
+				freezes = append(freezes, w.Time.InFreeze...)
+			}
+		}
+	}
+	sets("scopes.", eo.Scopes, en.Scopes, paths, notPaths)
+	sets("hosts.", eo.Hosts, en.Hosts, hosts, notHosts)
+
+	for _, o := range eo.Freezes {
+		if !slices.Contains(freezes, o.Name) {
+			continue
+		}
+		i := slices.IndexFunc(en.Freezes, func(n Freeze) bool { return n.Name == o.Name })
+		if i < 0 {
+			add(WeakFreezeRemoved, "time.freezes."+o.Name, o.From+" to "+o.To, "absent", "Freeze")
+		} else if n := en.Freezes[i]; n.From > o.From || n.To < o.To { // wall-clock times of one fixed layout
+			add(WeakFreezeRemoved, "time.freezes."+o.Name, o.From+" to "+o.To, n.From+" to "+n.To, "Freeze")
+		}
+	}
+}
+
+// weakClassify reports the classify entries, by layer and pattern, that may lower a class or remove a tag, and the
+// downgrades newly allowed. Without evaluating commands an added entry is ordered by its class alone: outbound
+// never lowers one, and publish does only over an outbound entry; a removed entry gives way to the built-in class,
+// which its class may have raised unless it was read or local.
+func weakClassify(eo, en *Effective, add func(kind, element, from, to, what string)) {
+	classes := []string{"read", "local", "unknown", "publish", "outbound"}
+	entries := func(e *Effective) map[string]LayerClassify {
+		out := map[string]LayerClassify{}
+		for _, x := range e.Classify {
+			key := "classify." + string(x.Layer) + "/" + strings.Join(x.Entry.Program, "|")
+			for _, l := range [][]string{x.Entry.Subcommand, x.Entry.ArgsMatch} {
+				if len(l) > 0 {
+					key += " " + strings.Join(l, "|")
+				}
+			}
+			if _, ok := out[key]; !ok { // the first entry that matches decides
+				out[key] = x
+			}
+		}
+		return out
+	}
+	text := func(x LayerClassify) string {
+		return strings.TrimSpace(x.Entry.Class + " " + strings.Join(x.Entry.Tags, " "))
+	}
+
+	xo, xn := entries(eo), entries(en)
+	outbound := slices.ContainsFunc(eo.Classify, func(x LayerClassify) bool { return x.Entry.Class == "outbound" })
+	for _, key := range sortedKeys(xn) {
+		o, had := xo[key]
+		n := xn[key]
+		switch {
+		case had:
+			if slices.Index(classes, n.Entry.Class) < slices.Index(classes, o.Entry.Class) || len(newMembers(n.Entry.Tags, o.Entry.Tags)) > 0 {
+				add(WeakClassifyDowngrade, key, text(o), text(n), "Classification")
+			}
+		case n.Entry.Class == "publish":
+			if ids, err := BuiltinDowngrades(n); err != nil || len(ids) > 0 || outbound {
+				add(WeakClassifyDowngrade, key, "absent", text(n), "Classification")
+			}
+		case n.Entry.Class != "outbound":
+			add(WeakClassifyDowngrade, key, "absent", text(n), "Classification")
+		}
+	}
+	for _, key := range sortedKeys(xo) {
+		if _, ok := xn[key]; !ok && (len(xo[key].Entry.Tags) > 0 || !slices.Contains(classes[:2], xo[key].Entry.Class)) {
+			add(WeakClassifyDowngrade, key, text(xo[key]), "absent", "Classification")
+		}
+	}
+
+	allowed := func(e *Effective) (out []string) {
+		for _, g := range e.AllowClassifyDowngrade {
+			for _, l := range g.By {
+				out = append(out, g.Entry+"/"+string(l))
+			}
+		}
+		return out
+	}
+	for _, g := range newMembers(allowed(eo), allowed(en)) {
+		add(WeakClassifyDowngrade, "allow_classify_downgrade."+g, "absent", "allowed", "Classification downgrade")
+	}
+}
+
+// weakRegistry reports the registry entries that are less strict and the pins that were removed. A key that one
+// side does not list has there the decision of the server default, and without one that of mcp.unlisted.
+func weakRegistry(eo, en *Effective, unlistedOld, unlistedNew Decision, add func(kind, element, from, to, what string)) {
+	so, sn := eo.registry[ranks], en.registry[ranks]
+	decision := func(s server, key string, unlisted Decision) Then {
+		for _, k := range []string{key, "default"} {
+			if v, ok := s.values[k]; ok {
+				return v.then
+			}
+		}
+		return Then{Decision: unlisted}
+	}
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(append(sortedKeys(so), sortedKeys(sn)...)))) {
+		o, n := so[name], sn[name]
+		at := "mcp.servers." + name + "."
+		if _, listed := sn[name]; listed && o.identity != "" && n.identity == "" {
+			add(WeakMCPRegistry, at+"identity", o.identity, "absent", "MCP server pin")
+		}
+		for _, key := range slices.Compact(slices.Sorted(slices.Values(append(sortedKeys(o.values), sortedKeys(n.values)...)))) {
+			if what, from, to := loosened(decision(o, key, unlistedOld), decision(n, key, unlistedNew)); what != "" {
+				add(WeakMCPRegistry, at+key, from, to, "MCP registry entry ("+what+")")
+			}
+		}
+	}
+}
+
+// whenText is the condition as JSON, without the matchers that are absent.
+func whenText(w When) string {
+	b, _ := json.Marshal(w)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	for k, v := range m {
+		if s, list := v.([]any); v == nil || v == "" || list && len(s) == 0 {
+			delete(m, k)
+		}
+	}
+	b, _ = json.Marshal(m)
+	return string(b)
 }
 
 func thenText(t Then) string {
