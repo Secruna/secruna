@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -483,6 +485,51 @@ func TestModelSettingsFormat(t *testing.T) {
 				t.Errorf("diagnostics = %v, want one parse_error", p.Diagnostics)
 			}
 		})
+	}
+}
+
+// TestModelSettingsHostileInput: content that is empty, cut short, too deep,
+// not text or not an object at the root never yields a settings node, with
+// and without an allow-list. The file is parsed false, with an Unparsed
+// record and a diagnostic, so it is never read as empty settings.
+func TestModelSettingsHostileInput(t *testing.T) {
+	t.Parallel()
+	const depth = 100_000
+	for _, tc := range []struct{ name, format, data string }{
+		{"empty", "json", ""},
+		{"comment only", "jsonc", "// nothing\n"},
+		{"cut short", "json", `{"version": 1, "permissions": {`},
+		{"null root", "json", "null"},
+		{"list root", "json", `[{"version": 1}]`},
+		{"string root", "jsonc", `"version"`},
+		{"trailing document", "json", `{"version": 1} {"version": 2}`},
+		{"deep lists", "json", `{"version": ` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "}"},
+		{"deep objects", "jsonc", strings.Repeat(`{"version":`, depth) + "1" + strings.Repeat("}", depth)},
+		{"binary", "json", "\x00\x01\xff"},
+		{"cut short", "toml", "version = 1\n[permissions\n"},
+		{"duplicate key", "toml", "version = 1\nversion = 2\n"},
+		{"deep lists", "toml", "version = " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "\n"},
+		{"binary", "toml", "\x00\x01\xff"},
+	} {
+		for _, keys := range [][]string{nil, {"version"}} {
+			t.Run(fmt.Sprintf("%s/%s/keys=%d", tc.format, tc.name, len(keys)), func(t *testing.T) {
+				t.Parallel()
+				f := FileInput{Path: "settings", Client: "codex", Format: tc.format, Settings: true, Keys: keys, Data: []byte(tc.data)}
+				p := ModelUnit(context.Background(), UnitInput{ID: "user", Kind: "user", Files: []FileInput{f}})
+				if n := len(nodesOfKind(p, KindSettings)); n != 0 {
+					t.Errorf("%d settings nodes, want none", n)
+				}
+				if got := resolveOne(t, nodeFor(t, p, KindFile, f.Path), "/parsed"); got.String() != "false" {
+					t.Errorf("parsed = %v, want false", got)
+				}
+				if diff := cmp.Diff([]Unparsed{{Unit: "user", Path: f.Path, Kinds: []string{KindSettings}}}, p.Unparsed); diff != "" {
+					t.Errorf("unparsed mismatch (-want +got):\n%s", diff)
+				}
+				if len(p.Diagnostics) == 0 {
+					t.Error("no diagnostic")
+				}
+			})
+		}
 	}
 }
 
