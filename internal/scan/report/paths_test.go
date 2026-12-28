@@ -6,6 +6,7 @@ package report
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,7 +134,7 @@ func TestStrayAbsolutePathFailsClosed(t *testing.T) {
 	}
 
 	in = homeFixture()
-	in.Findings[0].Remediation = "see /tmp/x/home/notes"
+	in.Findings[0].Target = "see /tmp/x/home/notes"
 
 	if _, err := Assemble(in); !errors.Is(err, ErrInvalid) {
 		t.Errorf("Assemble with a root left in free text: %v, want ErrInvalid", err)
@@ -163,7 +164,7 @@ func TestEscapedHostRoots(t *testing.T) {
 		{"backslash", `/tmp/acme\home`, `/tmp/acme\home/config.json`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, field := range []string{"message", "diagnostic", "detail", "evidence", "remediation", "evidence key"} {
+			for _, field := range []string{"message", "diagnostic", "detail", "evidence", "remediation", "target", "evidence key"} {
 				t.Run(field, func(t *testing.T) {
 					in := skeletonInput()
 					in.Paths.Home = tc.root
@@ -181,6 +182,8 @@ func TestEscapedHostRoots(t *testing.T) {
 						f.Evidence, err = json.Marshal(map[string]any{"paths": []string{tc.path}, "number": json.Number("9007199254740993")})
 					case "remediation":
 						f.Remediation = tc.path
+					case "target":
+						f.Target = tc.path
 					case "evidence key":
 						f.Evidence, err = json.Marshal(map[string]string{tc.path: "value"})
 					}
@@ -188,7 +191,7 @@ func TestEscapedHostRoots(t *testing.T) {
 						t.Fatal(err)
 					}
 					res, err := Assemble(in)
-					if field == "remediation" {
+					if field == "target" {
 						if !errors.Is(err, ErrInvalid) {
 							t.Fatalf("host root in unsanitised text: got %v, want ErrInvalid", err)
 						}
@@ -410,5 +413,42 @@ func TestKeepProjectText(t *testing.T) {
 	in.Findings[0].Location.Path = "/srv/elsewhere/AGENTS.md"
 	if _, err := Assemble(in); !errors.Is(err, ErrInvalid) {
 		t.Errorf("stray absolute path: %v, want ErrInvalid", err)
+	}
+}
+
+// TestRuleTextHidesHostRoots: the text of a custom rule, the label of a
+// related location and the source of a suppression may name a host path; they
+// are made logical and do not refuse the result. A URL stays as it is.
+func TestRuleTextHidesHostRoots(t *testing.T) {
+	in := homeFixture()
+	f := &in.Findings[0]
+	f.Remediation = "see /tmp/x/home/notes"
+	f.References = []string{"https://example.com/tmp/x/home/a", "/tmp/x/home/rules.md"}
+	f.RelatedLocations = []schema.RelatedLocation{{Location: schema.Location{Path: "/tmp/x/home/.zshrc"}, Label: "set in /tmp/x/home/.zshrc"}}
+	given := *f
+	in.Suppressed = []schema.Suppressed{{
+		Finding:     given,
+		Suppression: schema.Suppression{Rule: f.RuleID, Reason: "known", Source: "/tmp/x/home/scan.yaml"},
+	}}
+
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	i := slices.IndexFunc(res.Findings, func(g schema.Finding) bool { return g.ID == given.ID })
+	for _, g := range []schema.Finding{res.Findings[i], res.Suppressed[0].Finding} {
+		got := append([]string{g.Remediation, g.RelatedLocations[0].Label}, g.References...)
+		if diff := cmp.Diff([]string{"see ~/notes", "set in ~/.zshrc", "https://example.com/tmp/x/home/a", "~/rules.md"}, got); diff != "" {
+			t.Errorf("rule text (-want +got):\n%s", diff)
+		}
+	}
+
+	if got := res.Suppressed[0].Suppression.Source; got != "~/scan.yaml" {
+		t.Errorf("suppression source = %q, want ~/scan.yaml", got)
+	}
+
+	if given.References[1] != "/tmp/x/home/rules.md" {
+		t.Error("the references of the caller were changed")
 	}
 }

@@ -368,7 +368,8 @@ func logicalise(in Input) (Input, error) {
 		for j := range f.RelatedLocations {
 			conv(&f.RelatedLocations[j].Path, false)
 			if !keep {
-				f.RelatedLocations[j].Key = hosts.scrubKey(f.RelatedLocations[j].Key)
+				r := &f.RelatedLocations[j]
+				r.Key, r.Label = hosts.scrubKey(r.Key), hosts.scrub(r.Label)
 			}
 		}
 
@@ -378,6 +379,11 @@ func logicalise(in Input) (Input, error) {
 
 		f.Location.Key = hosts.scrubKey(f.Location.Key)
 		f.Title, f.Message = hosts.scrub(f.Title), hosts.scrub(f.Message)
+		f.Remediation, f.References = hosts.scrub(f.Remediation), slices.Clone(f.References)
+		for j, r := range f.References {
+			f.References[j] = hosts.scrub(r)
+		}
+
 		if len(f.Evidence) > 0 {
 			var err error
 			f.Evidence, err = rewriteJSONStrings(f.Evidence, hosts.scrubMember)
@@ -394,8 +400,10 @@ func logicalise(in Input) (Input, error) {
 	for i := range in.Suppressed {
 		s := &in.Suppressed[i]
 		finding(&s.Finding)
-		// The reason and the path glob are the user's own text.
+		// The reason and the path glob are the user's own text; the source
+		// may be a file outside the unit.
 		s.Suppression.Reason, s.Suppression.Path = hosts.scrub(s.Suppression.Reason), hosts.scrub(s.Suppression.Path)
+		s.Suppression.Source = hosts.scrub(s.Suppression.Source)
 	}
 
 	in.Diagnostics = slices.Clone(in.Diagnostics)

@@ -6,10 +6,13 @@ package report
 import (
 	"cmp"
 	"encoding/json"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/internal/scan/parse"
+	"github.com/secruna/secruna/pkg/classify"
 )
 
 // ConfigFile is a configuration file that discovery found and read; it
@@ -36,6 +39,10 @@ type clientJSON struct {
 	Version       string   `json:"version,omitempty"`
 	VersionSource string   `json:"version_source"`
 	AlsoReadBy    []string `json:"also_read_by"`
+	// ManagedPolicyPresent is only ever written as true. Policies that are no
+	// files (MDM, registry) are not read, so without a managed file it is not
+	// known whether there is a policy, and the member is absent.
+	ManagedPolicyPresent bool `json:"managed_policy_present,omitempty"`
 }
 
 type agentJobJSON struct {
@@ -72,6 +79,7 @@ type inventoryJSON struct {
 	MCPServers  []MCPServerRecord `json:"mcp_servers"`
 	Workflows   []workflowJSON    `json:"workflows"`
 	ConfigRoots []configRootJSON  `json:"config_roots"`
+	Publish     []PublishTool     `json:"publish_tooling,omitempty"`
 }
 
 // buildInventory builds the inventory from the configuration files, the
@@ -83,6 +91,7 @@ func buildInventory(files []ConfigFile, nodes []model.Node, roots []ConfigRoot) 
 	inv.Workflows, unknown = workflows(nodes)
 
 	inv.MCPServers, skipped = MCPInventory(nodes)
+	inv.Publish = publishTooling(nodes)
 
 	for _, r := range roots {
 		inv.ConfigRoots = append(inv.ConfigRoots, configRootJSON(r))
@@ -133,6 +142,7 @@ func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
 	}
 
 	byKey := map[[3]string]*clientJSON{}
+	managed := map[[2]string]bool{}
 	out := []clientJSON{}
 
 	for _, f := range files {
@@ -145,6 +155,12 @@ func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
 			byKey[k] = &clientJSON{Client: f.Client, Scope: f.Scope, Unit: f.Unit, VersionSource: "not_detected"}
 		}
 
+		// remote-settings.json is where Claude Code caches the settings that
+		// the organisation's server sends.
+		if f.Scope == string(model.ScopeManaged) || f.Client == parse.ClientClaudeCode && path.Base(f.Path) == "remote-settings.json" {
+			managed[[2]string{f.Unit, f.Client}] = true
+		}
+
 		c := byKey[k]
 		c.ConfigFiles = append(c.ConfigFiles, f.Path)
 
@@ -155,6 +171,7 @@ func clients(files []ConfigFile, nodes []model.Node) []clientJSON {
 	}
 
 	for _, c := range byKey {
+		c.ManagedPolicyPresent = managed[[2]string{c.Unit, c.Client}]
 		c.ConfigFiles = slices.Compact(slices.Sorted(slices.Values(c.ConfigFiles)))
 		c.AlsoReadBy = slices.Compact(slices.Sorted(slices.Values(c.AlsoReadBy)))
 
@@ -283,4 +300,51 @@ func jobPermissions(v model.Value) json.RawMessage {
 	b, _ := json.Marshal(out) // a map of strings always encodes
 
 	return b
+}
+
+// publishTooling lists the commands of repository scripts that pkg/classify
+// classifies as publish: one record per unit, program and sub-command with the
+// scripts that hold it, or nil. The program is its base name, and neither
+// arguments nor a word that may be a secret are kept. A command that the shell
+// parser did not read is not listed.
+func publishTooling(nodes []model.Node) []PublishTool {
+	sources := map[[3]string][]string{}
+
+	for _, n := range nodes {
+		if n.Kind != parse.KindCommand {
+			continue
+		}
+
+		if kind, _ := nodeField(n, "source_kind").Str(); kind != "script_line" && kind != "followed_script" {
+			continue
+		}
+
+		for _, s := range nodeField(n, "segments").Items() {
+			str := func(key string) string { v, _ := s.Get(key); t, _ := v.Str(); return t }
+
+			program, sub := path.Base(str("program")), str("subcommand")
+			if str("class") != string(classify.ClassPublish) || !copyable(program, forms().word) {
+				continue
+			}
+
+			if slices.ContainsFunc(strings.Fields(sub), func(w string) bool { return !copyable(w, forms().word) }) {
+				sub = ""
+			}
+
+			k := [3]string{n.Unit, program, sub}
+			sources[k] = append(sources[k], n.File)
+		}
+	}
+
+	var out []PublishTool
+	for k, files := range sources {
+		slices.Sort(files)
+		out = append(out, PublishTool{Unit: k[0], Program: k[1], Subcommand: k[2], Sources: slices.Compact(files)})
+	}
+
+	slices.SortFunc(out, func(a, b PublishTool) int {
+		return cmp.Or(strings.Compare(a.Unit, b.Unit), strings.Compare(a.Program, b.Program), strings.Compare(a.Subcommand, b.Subcommand))
+	})
+
+	return out
 }
