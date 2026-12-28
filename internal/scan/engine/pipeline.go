@@ -128,8 +128,10 @@ func classifyResolve(ctx context.Context, p string, err error) error {
 
 // Options are the inputs of Scan besides the context.
 type Options struct {
-	// UserNodes is the read-only user MCP index from scope-all discovery.
+	// UserNodes supplies read-only user MCP context to a repository-only scan.
 	// Nil means user scope was not scanned; an empty index means it was scanned.
+	// Scope user and all always discover and report their own user unit, and
+	// replace this index and UserUnparsed with that scan's evidence.
 	UserNodes *model.Index
 	// UserUnparsed lists user files that could not be assessed.
 	UserUnparsed []rules.UnparsedFile
@@ -331,8 +333,9 @@ func Scan(ctx context.Context, opts Options) (Result, error) {
 	detect(ctx, &opts, roots, &res)
 
 	// Scope user and all scan the user unit first, so that the repository
-	// rules see its MCP entries (scope all); a given index is used as is.
-	if (opts.Scope == "user" || opts.Scope == "all") && user == nil {
+	// rules see its MCP entries (scope all). A supplied MCP index alone cannot
+	// stand in for the user unit's findings, diagnostics and assessment records.
+	if opts.Scope == "user" || opts.Scope == "all" {
 		ru, err := scanUser(ctx, opts, &res, kinds, parsers)
 		if err != nil {
 			return Result{}, err

@@ -15,17 +15,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/secruna/secruna/internal/platform/paths"
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/discover/gitindex"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/engine/enginetest"
 	"github.com/secruna/secruna/internal/scan/model"
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
@@ -403,12 +407,20 @@ func makeLinks(t *testing.T, spec, home string) {
 	}
 }
 
+type snapshotEntry struct {
+	mode     fs.FileMode
+	modified int64
+	content  string
+}
+
 // snapshot maps every entry below dir (dir-relative, / separated) to its
-// type, mode and content hash, or link target. Links are not followed.
-func snapshot(t *testing.T, dir string) map[string]string {
+// mode, modification time and content hash, or link target. Directory times
+// expose transient creates/deletes unless their timestamps are restored.
+// Links are not followed.
+func snapshot(t *testing.T, dir string) map[string]snapshotEntry {
 	t.Helper()
 
-	out := map[string]string{}
+	out := map[string]snapshotEntry{}
 
 	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
@@ -425,7 +437,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 			return err
 		}
 
-		state := fi.Mode().String()
+		state := snapshotEntry{mode: fi.Mode(), modified: fi.ModTime().UnixNano()}
 
 		switch {
 		case fi.Mode()&fs.ModeSymlink != 0:
@@ -434,7 +446,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 				return err
 			}
 
-			state += " -> " + target
+			state.content = target
 		case fi.Mode().IsRegular():
 			data, err := os.ReadFile(p) //nolint:gosec // G304: a file of the test's own temporary tree.
 			if err != nil {
@@ -442,7 +454,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 			}
 
 			sum := sha256.Sum256(data)
-			state += " " + hex.EncodeToString(sum[:])
+			state.content = hex.EncodeToString(sum[:])
 		}
 
 		out[filepath.ToSlash(rel)] = state
@@ -459,11 +471,24 @@ func snapshot(t *testing.T, dir string) map[string]string {
 // readOnlyViolations compares two snapshots: every changed or removed entry
 // and every new entry other than the allowed outputs is a violation
 // (FR-1.20, NFR-1.4), in byte order.
-func readOnlyViolations(before, after map[string]string, outputs []string) []string {
+func readOnlyViolations(before, after map[string]snapshotEntry, outputs []string) []string {
 	var out []string
+	outputParents := map[string]bool{}
+	for _, p := range outputs {
+		_, existed := before[p]
+		if _, created := after[p]; created && !existed {
+			outputParents[filepath.ToSlash(filepath.Dir(p))] = true
+		}
+	}
 
 	for p, s := range before {
-		switch a, ok := after[p]; {
+		a, ok := after[p]
+		// Creating a named output changes its immediate directory's mtime.
+		// Its mode and every other directory's mtime must still be checked.
+		if s.mode.IsDir() && a.mode.IsDir() && outputParents[p] {
+			a.modified = s.modified
+		}
+		switch {
 		case !ok:
 			out = append(out, "removed "+p)
 		case a != s:
@@ -1223,7 +1248,7 @@ func TestScanE2ENegativeControls(t *testing.T) {
 		}
 
 		got := readOnlyViolations(before, snapshot(t, fx.work), []string{"out/repo.json"})
-		want := []string{"changed home/.claude.json", "created home/sentinel-format-sh-executed", "removed repo/Makefile"}
+		want := []string{"changed home", "changed home/.claude.json", "changed repo", "created home/sentinel-format-sh-executed", "removed repo/Makefile"}
 
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("violations (-want +got):\n%s", diff)
@@ -1324,7 +1349,7 @@ func TestScanE2ETemporaryWriteNegativeControl(t *testing.T) {
 	if got.code != 0 {
 		t.Fatalf("temporary directory is outside the snapshot: exit %d", got.code)
 	}
-	if diff := cmp.Diff([]string{"created tmp/scan-copy"}, readOnlyViolations(before, snapshot(t, fx.work), nil)); diff != "" {
+	if diff := cmp.Diff([]string{"changed tmp", "created tmp/scan-copy"}, readOnlyViolations(before, snapshot(t, fx.work), nil)); diff != "" {
 		t.Errorf("temporary write (-want +got): %s", diff)
 	}
 }
@@ -2027,5 +2052,183 @@ func TestScanE2EUserUnitLabel(t *testing.T) {
 	// Negative control: the unlabelled result is caught.
 	if problems := unitLabelProblems(plain, "user:"+label); !slices.Contains(problems, "unit on unit user") || !slices.Contains(problems, "no unit user:"+label) {
 		t.Errorf("an unlabelled result passes the label check: %v", problems)
+	}
+}
+
+func TestScanE2ESuppliedUserIndex(t *testing.T) {
+	clearRelocation(t)
+	fx := materialiseCorpus(t, "multi-client", t.TempDir())
+	t.Setenv("HOME", fx.home)
+	t.Setenv("USERPROFILE", fx.home)
+	var cat rules.Catalogue
+	set, err := cat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"user", "all"} {
+		t.Run(scope, func(t *testing.T) {
+			opts := engine.Options{Paths: []string{fx.repo}, Home: fx.home, Scope: scope, Rules: set, UnitLabel: "laptop"}
+			want, err := engine.Scan(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if problems := unitLabelProblems(want, "user:laptop"); len(problems) != 0 {
+				t.Fatalf("baseline lacks user evidence: %v", problems)
+			}
+			for _, index := range []*model.Index{model.NewIndex(), model.NewIndex(want.Nodes...)} {
+				opts.UserNodes = index
+				// Supplied repository context cannot replace a fresh user scan,
+				// including its assessment records.
+				opts.UserUnparsed = []rules.UnparsedFile{{Path: "~/absent.json", Kinds: []string{parse.KindMCPServer}}}
+				got, err := engine.Scan(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, got, cmp.Comparer(func(a, b model.Value) bool { return reflect.DeepEqual(a, b) })); diff != "" {
+					t.Errorf("supplied index changed scan (-want +got):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
+// recordingUserFS tracks opens of an in-memory home, including directory
+// listings and metadata probes made by DriveFS. No host files are reachable.
+type recordingUserFS struct {
+	fs.FS
+	opened []string
+}
+
+func (s *recordingUserFS) Open(name string) (fs.File, error) {
+	s.opened = append(s.opened, name)
+	return s.FS.Open(name) //nolint:wrapcheck // preserve the injected filesystem error
+}
+
+func TestScanE2EUserPrivacy(t *testing.T) {
+	const home = "/home/alice"
+	const marker = "discarded-private-state"
+	const data = `{"account":"discarded-private-state","mcpServers":{"acme":{"command":"example","private":"discarded-private-state"}},"projects":{"/home/alice/app":{"hasTrustDialogAccepted":true,"history":"discarded-private-state"}}}`
+	never := []string{
+		".codex/auth.json", ".codex/packages/example",
+		".copilot/config.json", ".copilot/mcp-oauth-config/example",
+		".copilot/mcp-secrets/example", ".copilot/logs/example",
+		".copilot/session-state/example", ".copilot/session-store.db",
+	}
+	for _, scope := range []string{"user", "all"} {
+		t.Run(scope, func(t *testing.T) {
+			files := fstest.MapFS{"home/alice/.claude.json": {Data: []byte(data)}}
+			for _, name := range never {
+				files["home/alice/"+name] = &fstest.MapFile{}
+			}
+			recorded := &recordingUserFS{FS: files}
+			drive := enginetest.DriveFS{FS: recorded}
+			fx := materialiseCorpus(t, "clean", t.TempDir())
+			res, err := engine.Scan(t.Context(), engine.Options{
+				Scope: scope, Paths: []string{fx.repo}, Home: home,
+				User: &engine.UserEnv{FS: drive, Env: paths.Env{
+					OS: "linux", Home: home, Exists: drive.IsDir,
+					LookupEnv: func(string) (string, bool) { return "", false },
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Complete || !slices.Contains(recorded.opened, "home/alice/.claude.json") {
+				t.Fatal("user privacy input was not scanned")
+			}
+			for _, name := range recorded.opened {
+				for _, forbidden := range never {
+					// Also reject a listing of a never-read directory.
+					p := "home/alice/" + strings.TrimSuffix(forbidden, "/example")
+					if name == p || strings.HasPrefix(name, p+"/") {
+						t.Errorf("never-read location accessed: %s", name)
+					}
+				}
+			}
+			var kinds []string
+			for _, n := range res.Nodes {
+				if n.File != "~/.claude.json" {
+					continue
+				}
+				if n.Kind == parse.KindMCPServer || n.Kind == parse.KindTrustEntry {
+					kinds = append(kinds, n.Kind)
+					if !n.PrivacyRestricted {
+						t.Errorf("%s is not privacy restricted", n.Kind)
+					}
+				}
+				encoded, err := json.Marshal(n.Root())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(encoded, []byte(marker)) {
+					t.Errorf("%s retained discarded state", n.Kind)
+				}
+			}
+			for _, kind := range []string{parse.KindMCPServer, parse.KindTrustEntry} {
+				if !slices.Contains(kinds, kind) {
+					t.Errorf("privacy reader dropped allowed %s input", kind)
+				}
+			}
+			// Negative control: opening each synthetic never-read entry must
+			// be observable through the same filesystem used by the scan.
+			for _, name := range never {
+				f, err := drive.Open(home + "/" + name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Contains(recorded.opened, "home/alice/"+name) {
+					t.Fatal("filesystem observer missed a forbidden open")
+				}
+			}
+		})
+	}
+}
+
+func TestScanE2ESnapshotMetadataNegativeControls(t *testing.T) {
+	for _, mutation := range []string{"rewrite", "timestamp", "transient"} {
+		t.Run(mutation, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "settings.json")
+			data := []byte("{}")
+			if err := os.WriteFile(file, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Unix(946684800, 0)
+			for _, p := range []string{file, dir} {
+				if err := os.Chtimes(p, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := snapshot(t, dir)
+			if got := readOnlyViolations(before, snapshot(t, dir), nil); len(got) != 0 {
+				t.Fatalf("unchanged tree rejected: %v", got)
+			}
+			want := "changed settings.json"
+			switch mutation {
+			case "rewrite":
+				if err := os.WriteFile(file, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "timestamp":
+				if err := os.Chtimes(file, old, old.Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+			case "transient":
+				tmp := filepath.Join(dir, "scan-copy")
+				if err := os.WriteFile(tmp, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(tmp); err != nil {
+					t.Fatal(err)
+				}
+				want = "changed ."
+			}
+			if got := readOnlyViolations(before, snapshot(t, dir), nil); !slices.Contains(got, want) {
+				t.Fatalf("mutation escaped snapshot: got %v, want %s", got, want)
+			}
+		})
 	}
 }
