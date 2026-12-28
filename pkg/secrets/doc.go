@@ -9,7 +9,7 @@
 // Detect(text, "") reports is a span that Redact(text) replaces (rule S-R1 of
 // the earlier classifier; TestDetectedNeverSurvives). Redact takes no key name:
 // a span that Detect(value, keyName) finds only because of keyName is not
-// replaced by Redact(value). A caller that holds a key name redacts the keyed
+// replaced by Redact(value), unless it is a long random run. A caller that holds a key name redacts the keyed
 // form Redact(keyName + "=" + value), which replaces every span of
 // Detect(value, keyName), or replaces the whole value (TestKeyedRedaction,
 // FuzzDetectRedact). Detect returns the pattern family and the byte span of
@@ -39,13 +39,21 @@
 //     minimum length, split across values, or encoded (base64 of a token, for
 //     example) (TestStatedLimits).
 //   - Redact does not see key names: it does not redact a value that is a
-//     secret only because of the key that holds it. Use the keyed form above
-//     (TestKeyedRedaction).
+//     secret only because of the key that holds it, unless the value is a long
+//     random run. Use the keyed form above (TestKeyedRedaction).
 //   - Redaction errs towards removing random-looking strings: Redact replaces
 //     a long random run that Detect does not report (TestDetect, pattern
 //     high_entropy_unkeyed).
 //   - Redact does not truncate; callers truncate its result (or use
-//     Set.RedactLimit) (TestStatedLimits).
+//     Set.RedactLimit, which does not mark the cut) (TestStatedLimits,
+//     TestTruncateNeverInsideToken).
+//   - The display form is not anonymous: it shows the length and an unsalted
+//     SHA-256 prefix of the value, and the first four characters for families
+//     with a public prefix, so a guess of a weak value can be confirmed. The log
+//     form carries none of it (TestRedactForms).
+//   - NewSet refuses a custom pattern that matches one of its non-secret texts.
+//     That does not prove an accepted pattern narrow: one for any 100 characters
+//     without a space is accepted (TestNewSetRejectsUnsafeCustom).
 //
 // # Defects removed
 //

@@ -20,8 +20,9 @@ func names(ms []Match) []string {
 }
 
 // TestNewSetRejectsUnsafeCustom is acceptance criterion 2 (§8.5): a custom
-// pattern is rejected when it does not compile, matches the empty string, or
-// matches a built-in non-secret vector (SK-*, SN-05 to SN-17).
+// pattern is rejected when it does not compile, matches the empty string,
+// matches a built-in non-secret vector (SK-*, SN-05 to SN-17), or matches by
+// its length alone.
 func TestNewSetRejectsUnsafeCustom(t *testing.T) {
 	t.Parallel()
 
@@ -50,6 +51,18 @@ func TestNewSetRejectsUnsafeCustom(t *testing.T) {
 		if err == nil || !errors.Is(err, ErrInvalidSet) || !strings.Contains(err.Error(), "matches the empty string") {
 			t.Errorf("NewSet(custom %q) = %v; want the empty-string refusal", re, err)
 		}
+	}
+	// Patterns that match any text of enough characters. The last ones are
+	// longer than every vector, so only the long ordinary text refuses them.
+	for _, re := range []string{`.{20,}`, `.{300,}`, `.{1000}`, `(?s)^.{999,}`, `[^\n]{500,}$`, `(?P<s>.{400,})`} {
+		_, err := NewSet(Patterns(), []Custom{{Name: "long", Regex: re}}, nil, nil)
+		if !errors.Is(err, ErrInvalidSet) {
+			t.Errorf("NewSet(custom %q) = %v; want ErrInvalidSet", re, err)
+		}
+	}
+	// A long run without a space is a shape that a token can have (doc.go).
+	if _, err := NewSet(Patterns(), []Custom{{Name: "run", Regex: `\S{100,}`}}, nil, nil); err != nil {
+		t.Errorf("NewSet refused a long run without spaces: %v", err)
 	}
 	dup := []Custom{{Name: "x", Regex: `acme_[A-Z0-9]{24}`}, {Name: "x", Regex: `acme_[A-Z0-9]{24}`}}
 	if _, err := NewSet(Patterns(), dup, nil, nil); err == nil {
@@ -306,5 +319,28 @@ func TestRedactJSON(t *testing.T) {
 	var none *Set
 	if out, _ := none.RedactJSON(`{"a": "plain"}`, FormLog); strings.Contains(out, "plain") {
 		t.Errorf("RedactJSON on a nil set kept a value: %s", out)
+	}
+}
+
+// TestRedactJSONLimits checks that a document nested deeper than encoding/json
+// accepts is refused without output, that a deep one below that limit is
+// redacted, and that a repeated member name keeps its last value, redacted.
+func TestRedactJSONLimits(t *testing.T) {
+	t.Parallel()
+
+	tok := j("gl", "pat-", "Ab3dEf6hIj9kLm2nOp5q")
+	nested := func(depth int) string {
+		return strings.Repeat("[", depth) + `"` + tok + `"` + strings.Repeat("]", depth)
+	}
+	if out, err := Default().RedactJSON(nested(10_001), FormLog); !errors.Is(err, ErrNotJSON) || out != "" {
+		t.Errorf("too deep: %d bytes of output, %v; want none and ErrNotJSON", len(out), err)
+	}
+	want := strings.Replace(nested(10_000), tok, "[REDACTED:gitlab_token]", 1)
+	if out, err := Default().RedactJSON(nested(10_000), FormLog); err != nil || out != want {
+		t.Errorf("deep document: %v, or its string is not redacted", err)
+	}
+	out, err := Default().RedactJSON(`{"a": "first", "a": "`+tok+`"}`, FormLog)
+	if err != nil || out != `{"a":"[REDACTED:gitlab_token]"}` {
+		t.Errorf("repeated member name: %q, %v", out, err)
 	}
 }

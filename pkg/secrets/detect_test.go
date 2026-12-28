@@ -685,8 +685,11 @@ func TestUnusualKeyNames(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("Detect(%q, %q) = %+v, want %+v", c.value, c.key, got, want)
 		}
-		if err := checkKeyedRedaction(c.value, c.key, got, logRedact); err != nil {
-			t.Errorf("key %q: %v", c.key, err)
+		for _, form := range []Form{FormLog, FormDisplay} {
+			redact := func(s string) string { return Default().Redact(s, form) }
+			if err := checkKeyedRedaction(c.value, c.key, got, redact, form); err != nil {
+				t.Errorf("key %q form %d: %v", c.key, form, err)
+			}
 		}
 	}
 }

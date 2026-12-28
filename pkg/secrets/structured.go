@@ -24,8 +24,9 @@ var ErrNotJSON = errors.New("not one JSON value")
 // every log and message). The result is compact JSON
 // with members sorted by their output name and then by their input name, so
 // two names redacted to the same token both stay, in a fixed order. Numbers
-// are kept exactly. Input that is not one JSON value gives "" and ErrNotJSON
-// (fail closed: nothing of the input is returned).
+// are kept exactly, and of a repeated member name the last value. Input that is
+// not one JSON value, or that is nested deeper than encoding/json accepts (10,000
+// levels), gives "" and ErrNotJSON (fail closed: nothing of the input is returned).
 func (s *Set) RedactJSON(doc string, form Form) (string, error) {
 	dec := json.NewDecoder(strings.NewReader(doc))
 	dec.UseNumber()

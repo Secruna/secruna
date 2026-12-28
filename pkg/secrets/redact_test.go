@@ -256,22 +256,24 @@ func TestRedactIdempotent(t *testing.T) {
 	t.Parallel()
 
 	lines := corpus(t)
-	changed := 0
+	redacted := 0 // lines, not line and form pairs
 	for i, x := range lines {
+		changed := false
 		for _, form := range []Form{FormLog, FormDisplay} {
 			once := Default().Redact(x, form)
-			if once != x {
-				changed++
-			}
+			changed = changed || once != x
 			if twice := Default().Redact(once, form); twice != once {
 				t.Errorf("line %d form %d: Redact is not idempotent: %q then %q", i, form, once, twice)
 			}
 		}
+		if changed {
+			redacted++
+		}
 	}
-	if changed == 0 {
+	if redacted == 0 {
 		t.Error("no corpus line was redacted; the idempotence check would be vacuous")
 	}
-	t.Logf("%d corpus lines, %d redacted, all idempotent in both forms", len(lines), changed)
+	t.Logf("%d corpus lines, %d redacted, all idempotent in both forms", len(lines), redacted)
 }
 
 // TestReplacementTokensAreStable checks the reason Redact is idempotent: the
