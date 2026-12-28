@@ -1,0 +1,8 @@
+name: fetch
+description: Check out the pull request
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}

@@ -39,8 +39,8 @@ func TestCICompatibility(t *testing.T) {
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
 	// them in rule_version only.
-	const wantAdded = "f0708d7e256de618bbc107ee76728542989deee55d584aeff62c41c5c8656853"
-	added := []string{"SCN-603/tp-4-credential", "SCN-603/tp-5-unreadable-trigger", "SCN-605/tn-4-prompt", "SCN-605/tp-8-arguments", "SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
+	const wantAdded = "d111d2342ed16fabea6dee20d0a5db4f7078422a5a3d2efd9e705a40f302aa0e"
+	added := []string{"SCN-602/tp-6-composite-checkout", "SCN-603/tp-4-credential", "SCN-603/tp-5-unreadable-trigger", "SCN-605/tn-4-prompt", "SCN-605/tp-8-arguments", "SCN-608/tp-6-multi-job", "SCN-608/tp-7-composite", "SCN-608/tp-8-gh-aw", "SCN-608/tp-9-malformed"}
 	digest, addedDigest := sha256.New(), sha256.New()
 	count, addedCount := 0, 0
 	for _, r := range set {
