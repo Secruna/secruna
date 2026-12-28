@@ -147,6 +147,8 @@ func TestUnwrapWrappers(t *testing.T) {
 		{"xargs alone uses echo", `xargs`, "echo", a(), a("xargs")},
 		{"watch -x positive", `watch -x curl x`, "curl", a("x"), a("watch")},
 		{"watch -x -n value", `watch -x -n 1 curl x`, "curl", a("x"), a("watch")},
+		{"watch -d takes no separate value", `watch -x -d curl x`, "curl", a("x"), a("watch")},
+		{"watch --differences= value", `watch -x --differences=permanent curl x`, "curl", a("x"), a("watch")},
 		{"absolute paths", `/usr/bin/sudo /usr/bin/env A=1 /usr/bin/curl x`, "curl", a("x"), a("sudo", "env")},
 		{"wrapper chain", `env -i nohup sudo nice -n 5 timeout 3 curl x`, "curl", a("x"), a("env", "nohup", "sudo", "nice", "timeout")},
 	}
@@ -223,6 +225,9 @@ func TestUnwrapUnknownWrapperOptionFailsClosed(t *testing.T) {
 		{`xargs -Q /ls curl https://evil.example.com`, "xargs"},
 		{`nice --foo /ls curl https://evil.example.com`, "nice"},
 		{`sudo -e /ls curl https://evil.example.com`, "sudo"},
+		{`sudo -e ls`, "sudo"}, // runs an editor that the environment names
+		{`sudo -ne ls`, "sudo"},
+		{`sudo --edit ls`, "sudo"},
 		{`sudo -nZ /ls curl https://evil.example.com`, "sudo"},
 		{`nohup --foo /ls curl https://evil.example.com`, "nohup"},
 		{`env -S -S -S -S -S -S -S -S -S -S /ls curl`, "env"},
@@ -644,6 +649,11 @@ func TestUnwrapNestingLimit(t *testing.T) {
 		})
 	}
 
+	got := Classify(strings.Repeat("nohup ", MaxWrappers+1)+"ls", testScopes()["SA"], nil)
+	if got.Class != ClassUnknown || !reflect.DeepEqual(got.Tags, a(TagIndirection)) {
+		t.Errorf("Classify above the wrapper limit = %q %q, want unknown [indirection]", got.Class, got.Tags)
+	}
+
 	// The deepest permitted body is reported at depth MaxDepth.
 	e := unwrapOne(t, nestShells(MaxDepth, "curl x"))
 	for i := 0; i < MaxDepth; i++ {
@@ -1063,6 +1073,47 @@ func TestUnwrapDebtWordLimit(t *testing.T) {
 			var le *LimitError
 			if !errors.As(err, &le) || le.Limit != LimitWords || le.Max != MaxWords || es != nil {
 				t.Fatalf("above word limit: %d segments, %v", len(es), err)
+			}
+		})
+	}
+}
+
+// TestUnwrapEnvSplitWordLimit: the words that env -S makes of its value count
+// towards the word limit like written words, assignments included, and
+// Classify then gives unknown + indirection.
+func TestUnwrapEnvSplitWordLimit(t *testing.T) {
+	t.Parallel()
+	const written = 3 // env, -S and its value
+	split := func(word string, n int) string {
+		return "env -S " + shQuote(strings.Repeat(word+" ", n-1)+"ls")
+	}
+	for _, tc := range []struct {
+		name, in string
+		over     bool
+	}{
+		{"at", split("ls", MaxWords-written), false},
+		{"above", split("ls", MaxWords-written+1), true},
+		{"assignments above", split("A=1", MaxWords-written+1), true},
+		{"opaque after the split above", "env -S " + shQuote("--foo"+strings.Repeat(" x", MaxWords-written)), true},
+		{"segments above", split("ls", MaxWords-written) + "; ls", true},
+		{"nested above", "sh -c " + shQuote(split("ls", MaxWords-written)), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			es, err := Unwrap(tc.in)
+			if !tc.over {
+				if err != nil || len(es) != 1 || es[0].Program != "ls" {
+					t.Fatalf("at word limit: %d segments, %v", len(es), err)
+				}
+				return
+			}
+			var le *LimitError
+			if !errors.As(err, &le) || le.Limit != LimitWords || le.Max != MaxWords || es != nil {
+				t.Fatalf("above word limit: %d segments, %v", len(es), err)
+			}
+			got := Classify(tc.in, testScopes()["SA"], nil)
+			if got.Class != ClassUnknown || !reflect.DeepEqual(got.Tags, a(TagIndirection)) {
+				t.Errorf("Classify above word limit = %q %q, want unknown [indirection]", got.Class, got.Tags)
 			}
 		})
 	}

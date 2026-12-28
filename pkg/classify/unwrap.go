@@ -81,6 +81,7 @@ type Effective struct {
 	body  string         // the text of the shell body or eval words
 	tree  *syntax.File   // its syntax tree; nil when the body is not literal
 	words []*syntax.Word // original command words, before wrappers and quote removal
+	split int            // words that env -S made of its values
 }
 
 // Unwrap parses command and unwraps every segment to its effective program
@@ -136,8 +137,8 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 		if u.segments++; u.segments > MaxSegments {
 			return nil, nil, &LimitError{Limit: LimitSegments, Max: MaxSegments}
 		}
-		if u.words += 1 + len(seg.Args); u.words > MaxWords && !u.allWords {
-			return nil, nil, &LimitError{Limit: LimitWords, Max: MaxWords}
+		if err := u.count(1 + len(seg.Args)); err != nil {
+			return nil, nil, err
 		}
 		e, err := u.segment(seg, words[i])
 		if err != nil {
@@ -146,6 +147,14 @@ func (u *unwrapper) tree(s string, base int) ([]Effective, *syntax.File, error) 
 		out = append(out, e)
 	}
 	return out, f, nil
+}
+
+// count adds n words to the total that MaxWords bounds.
+func (u *unwrapper) count(n int) error {
+	if u.words += n; u.words > MaxWords && !u.allWords {
+		return &LimitError{Limit: LimitWords, Max: MaxWords}
+	}
+	return nil
 }
 
 // nested unwraps body as the Inner segments of e. at is the first word of
@@ -278,7 +287,11 @@ func (u *unwrapper) segment(seg Segment, words []*syntax.Word) (Effective, error
 		if !ok {
 			break
 		}
+		e.split = 0
 		rest, viaShell, done := e.wrapper(prog, spec)
+		if err := u.count(e.split); err != nil {
+			return Effective{}, err
+		}
 		if done {
 			break
 		}
@@ -341,6 +354,7 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 		case prog == "env" && (opt == "-S" || opt == "--split-string"):
 			// Only env -S splits its value into words; xargs -S takes a size.
 			words, ok := splitEnv(val)
+			e.split += len(words)
 			if splits++; splits > MaxWrappers || !ok {
 				return e.opaque(spec)
 			}
@@ -672,7 +686,11 @@ func (s wrapperSpec) opensShell(w string) bool {
 }
 
 // wrapperSpecFor returns the wrapper entry of prog (§6.7 wrappers:). An
-// option an entry does not list makes unwrapping stop (wrapper, opaque).
+// option an entry does not list makes unwrapping stop (wrapper, opaque), so
+// the entries here also list the long options and the platform options that
+// the table leaves out. -d of watch is a flag here and a value option in the
+// table: watch takes its value only attached (--differences=permanent), and
+// as a value option it would swallow the program.
 func wrapperSpecFor(prog string) (wrapperSpec, bool) {
 	switch prog {
 	case "env":

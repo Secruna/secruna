@@ -44,7 +44,9 @@ type interpSpec struct {
 	cluster  string   // short flags allowed before an inline option
 }
 
-// interpreterFor returns the interpreter entry of prog.
+// interpreterFor returns the interpreter entry of prog. As in §6.7, osascript,
+// PowerShell and cmd have no detector: generic_inline is the detector of php,
+// not a fallback. Classify reads the body of cmd /c by the rules of §6.10.
 func interpreterFor(prog string) (interpSpec, bool) {
 	node := interpSpec{
 		inline:   []string{"-e", "--eval", "-p", "--print"},

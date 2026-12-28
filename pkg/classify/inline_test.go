@@ -181,6 +181,7 @@ func TestDialectInterpreterOptions(t *testing.T) {
 		rule Form
 	}{
 		{`pwsh -c 'git status'`, FormInline},
+		{`pwsh -c 'Invoke-WebRequest https://example.com'`, FormInline},
 		{`pwsh -NoProfile -Command 'git status'`, FormInline},
 		{`powershell -command 'git status'`, FormInline},
 		{`powershell.exe -EncodedCommand AAAA`, FormInline},
