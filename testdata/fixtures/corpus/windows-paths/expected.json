@@ -1,5 +1,5 @@
 {
-  "comment": "Every finding of a --scope user scan of the Windows layout under drive/, with its whole evidence (home C:\\Profiles\\alice, APPDATA unset so the default AppData\\Roaming is used), run in-process through the injected operating system on any runner. SCN-104: managed scope, info. SCN-401: high (user scope, not a container). SCN-502: user scope, medium; its subject is the MCP server node, which has no position, so start_line is 0.",
+  "comment": "Every finding of a --scope user scan of the Windows layout under drive/, with its whole evidence (home C:\\Profiles\\alice, APPDATA unset so the default AppData\\Roaming is used), run in-process through the injected operating system on any runner. SCN-104: managed scope, info. SCN-105: user scope, medium. SCN-401: high (user scope, not a container). SCN-502: user scope, medium; managed scope, info. SCN-705: managed scope, info. A subject without a position (MCP server, permission rule, hook) has start_line 0. The legacy ProgramData\\ClaudeCode settings have no finding, because the client does not read them.",
   "findings": [
     {"rule_id": "SCN-104", "severity": "info", "unit": "user", "path": "C:/Program Files/ClaudeCode/managed-settings.json", "start_line": 3, "evidence": {
       "environment": "workstation",
@@ -9,11 +9,38 @@
       "severity_modifiers": [{"from": "high", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}],
       "value": "bypassPermissions"
     }},
+    {"rule_id": "SCN-105", "severity": "medium", "unit": "user", "path": "~/.claude/settings.json", "start_line": 0, "evidence": {
+      "category": "interpreter",
+      "git_tracked": null,
+      "rule": "Bash(npx *)",
+      "scope": "user",
+      "severity_modifiers": [{"from": "high", "modifier": "user_scope", "to": "medium"}]
+    }},
     {"rule_id": "SCN-401", "severity": "high", "unit": "user", "path": "~/AppData/Roaming/Code/User/settings.json", "start_line": 3, "evidence": {
       "environment": "workstation",
       "key": "chat.tools.global.autoApprove",
       "scope": "user",
       "value": true
+    }},
+    {"rule_id": "SCN-502", "severity": "info", "unit": "user", "path": "C:/ProgramData/gemini-cli/settings.json", "start_line": 0, "evidence": {
+      "auto_yes": true,
+      "image_ref": null,
+      "manager": "npm",
+      "package": "@acme/search-mcp",
+      "runner": "npx",
+      "server": "acme-search",
+      "severity_modifiers": [{"from": "high", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}],
+      "version_spec": null
+    }},
+    {"rule_id": "SCN-502", "severity": "medium", "unit": "user", "path": "~/.claude.json", "start_line": 0, "evidence": {
+      "auto_yes": true,
+      "image_ref": null,
+      "manager": "npm",
+      "package": "@acme/notes-mcp",
+      "runner": "npx",
+      "server": "acme-notes",
+      "severity_modifiers": [{"from": "high", "modifier": "case:user-scope", "note": "User scope affects one user's configuration.", "to": "medium"}],
+      "version_spec": null
     }},
     {"rule_id": "SCN-502", "severity": "medium", "unit": "user", "path": "~/AppData/Roaming/Claude/claude_desktop_config.json", "start_line": 0, "evidence": {
       "auto_yes": true,
@@ -24,6 +51,50 @@
       "server": "acme-files",
       "severity_modifiers": [{"from": "high", "modifier": "case:user-scope", "note": "User scope affects one user's configuration.", "to": "medium"}],
       "version_spec": null
+    }},
+    {"rule_id": "SCN-705", "severity": "info", "unit": "user", "path": "C:/Program Files/GitHubCopilot/managed-settings.json", "start_line": 0, "evidence": {
+      "client": "copilot",
+      "disable_all_hooks": null,
+      "event": "preToolUse",
+      "fail_closed": null,
+      "handler": "C:/Acme/hooks/check-tool.cmd",
+      "handler_type": "command",
+      "kind": "copilot",
+      "on_failure": null,
+      "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
+    }},
+    {"rule_id": "SCN-705", "severity": "info", "unit": "user", "path": "C:/ProgramData/Cursor/hooks.json", "start_line": 0, "evidence": {
+      "client": "cursor",
+      "disable_all_hooks": null,
+      "event": "beforeShellExecution",
+      "fail_closed": false,
+      "handler": "C:/Acme/hooks/check-shell.cmd",
+      "handler_type": "command",
+      "kind": "cursor",
+      "on_failure": null,
+      "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
+    }},
+    {"rule_id": "SCN-705", "severity": "info", "unit": "user", "path": "C:/ProgramData/GitHub/Copilot/policy.d/10-acme.json", "start_line": 0, "evidence": {
+      "client": "copilot",
+      "disable_all_hooks": null,
+      "event": "preToolUse",
+      "fail_closed": null,
+      "handler": "C:/Acme/hooks/policy.cmd",
+      "handler_type": "command",
+      "kind": "copilot",
+      "on_failure": null,
+      "severity_modifiers": [{"from": "low", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
+    }},
+    {"rule_id": "SCN-705", "severity": "info", "unit": "user", "path": "C:/ProgramData/OpenAI/Codex/hooks.json", "start_line": 0, "evidence": {
+      "client": "codex",
+      "disable_all_hooks": null,
+      "event": "PreToolUse",
+      "fail_closed": "unsupported",
+      "handler": "C:/Acme/hooks/check-codex.cmd",
+      "handler_type": "command",
+      "kind": "codex",
+      "on_failure": null,
+      "severity_modifiers": [{"from": "low", "modifier": "case:codex-note", "note": "Codex documents no fail-closed option: treat its hooks as visibility, not as a gate.", "to": "info"}, {"from": "info", "modifier": "managed_scope", "note": "set by your organisation", "to": "info"}]
     }}
   ],
   "not_assessed": []

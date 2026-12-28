@@ -192,7 +192,9 @@ type Options struct {
 }
 
 // UserEnv is the injected operating system and environment of the user
-// unit (paths.Env) and the read-only file system its paths are read from.
+// unit (paths.Env) and the read-only file system its paths are read from. A
+// link on a path is recorded when FS also resolves links (linkResolver);
+// without that the link facts stay unknown.
 type UserEnv struct {
 	Env paths.Env
 	FS  discover.UserFS
@@ -534,15 +536,12 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	rows := discover.Table()
 
-	// Links and trust paths are probed on the process file system, so an
-	// injected one leaves every link fact and every trust path unknown.
 	links := newLinkFS(r)
-	var fsys discover.UserFS = links
 	if opts.User != nil {
-		fsys = opts.User.FS
+		links = newInjectedLinkFS(r, opts.User.FS, goos)
 	}
 
-	wr, err := discover.WalkUserFS(ctx, fsys, r, goos, rows)
+	wr, err := discover.WalkUserFS(ctx, links, r, goos, rows)
 	if err != nil {
 		return rules.Unit{}, inStep(stepUserWalk, err)
 	}
@@ -570,7 +569,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 
 	for i, f := range files {
 		// A path that no access resolved, and every path of an injected file
-		// system, has no fact.
+		// system that cannot resolve links, has no fact.
 		fact, noted := links.facts[f.Path]
 		if !noted {
 			fact = linkUnknown
@@ -583,6 +582,7 @@ func scanUser(ctx context.Context, opts Options, res *Result, kinds map[string]b
 		}
 	}
 
+	// Trust paths are probed on the process file system only.
 	probe := func(ctx context.Context, p string) parse.TrustProbe {
 		if opts.User != nil {
 			return parse.TrustProbe{Unknown: discover.ReasonUnsupportedInMode}
@@ -636,12 +636,58 @@ func addRefusals(res *Result, unit string, walk []discover.WalkDiagnostic, codes
 	}
 }
 
-// linkFS is the process file system of the user unit (discover.UserFS). It
+// linkResolver is the part of a user file system that resolves the links on a
+// path, as filepath.EvalSymlinks does. Both paths are absolute, in the
+// separators of the operating system being scanned.
+type linkResolver interface {
+	EvalSymlinks(name string) (string, error)
+}
+
+// processFS is the file system of the process. Lstat reports the link
+// target, as discover.UserFS requires.
+type processFS struct{}
+
+func (processFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
+	d, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	defer func() { _ = d.Close() }()
+
+	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (processFS) Lstat(name string) (fs.FileInfo, error) {
+	return os.Stat(name) //nolint:wrapcheck // the walker classifies fs errors
+}
+
+func (processFS) Open(name string) (io.ReadCloser, error) {
+	f, err := os.Open(filepath.Clean(name))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the walker classifies fs errors
+	}
+
+	return f, nil
+}
+
+func (processFS) EvalSymlinks(name string) (string, error) {
+	return filepath.EvalSymlinks(name) //nolint:wrapcheck // a path that does not resolve has no fact
+}
+
+// linkFS is the file system of the user unit (discover.UserFS). It
 // follows links and notes, while a file is looked up and opened, whether its
 // path went through one and where that led, so the record describes the
 // access itself.
 type linkFS struct {
+	discover.UserFS
+
 	r *paths.Resolver
+	// local gives a path of the scanned system the separators of the process,
+	// so that path/filepath can take it apart, and eval resolves the links on
+	// a local path. A nil eval leaves every fact unknown.
+	local func(string) string
+	eval  func(string) (string, error)
 	// dirs are the directories a user file is located from: the home
 	// directory and each relocated root.
 	dirs []linkDir
@@ -655,32 +701,47 @@ type linkFS struct {
 // that the root itself may be the link; it applies to files of that root only.
 type linkDir struct{ dir, base string }
 
+// newLinkFS is the linkFS of the process file system.
 func newLinkFS(r *paths.Resolver) *linkFS {
-	l := &linkFS{r: r, dirs: []linkDir{{r.Home(), r.Home()}}, facts: map[string]string{}}
+	return linkFSOf(r, processFS{}, func(p string) string { return p }, processFS{}.EvalSymlinks)
+}
+
+// newInjectedLinkFS is the linkFS of an injected file system of goos, which
+// need not be the operating system of the process.
+func newInjectedLinkFS(r *paths.Resolver, fsys discover.UserFS, goos string) *linkFS {
+	local, scanned := filepath.FromSlash, filepath.ToSlash
+	if goos == "windows" {
+		local = func(p string) string { return filepath.FromSlash(strings.ReplaceAll(p, `\`, "/")) }
+		scanned = func(p string) string { return strings.ReplaceAll(filepath.ToSlash(p), "/", `\`) }
+	}
+
+	var eval func(string) (string, error)
+	if res, ok := fsys.(linkResolver); ok {
+		eval = func(p string) (string, error) {
+			target, err := res.EvalSymlinks(scanned(p))
+			return local(target), err //nolint:wrapcheck // a path that does not resolve has no fact
+		}
+	}
+
+	return linkFSOf(r, fsys, local, eval)
+}
+
+func linkFSOf(r *paths.Resolver, fsys discover.UserFS, local func(string) string, eval func(string) (string, error)) *linkFS {
+	home := local(r.Home())
+	l := &linkFS{UserFS: fsys, r: r, local: local, eval: eval, dirs: []linkDir{{home, home}}, facts: map[string]string{}}
 
 	for _, root := range r.Roots() {
 		if root.Var != "" {
-			l.dirs = append(l.dirs, linkDir{root.Dir, filepath.Dir(root.Dir)})
+			dir := local(root.Dir)
+			l.dirs = append(l.dirs, linkDir{dir, filepath.Dir(dir)})
 		}
 	}
 
 	return l
 }
 
-func (l *linkFS) ReadDir(name string, n int) ([]fs.DirEntry, error) {
-	d, err := os.Open(filepath.Clean(name))
-	if err != nil {
-		return nil, err //nolint:wrapcheck // the walker classifies fs errors
-	}
-
-	defer func() { _ = d.Close() }()
-
-	return d.ReadDir(n) //nolint:wrapcheck // the walker classifies fs errors
-}
-
-// Lstat reports the link target, as discover.UserFS requires.
 func (l *linkFS) Lstat(name string) (fs.FileInfo, error) {
-	fi, err := os.Stat(name)
+	fi, err := l.UserFS.Lstat(name)
 	if err == nil {
 		l.note(name)
 	}
@@ -689,7 +750,7 @@ func (l *linkFS) Lstat(name string) (fs.FileInfo, error) {
 }
 
 func (l *linkFS) Open(name string) (io.ReadCloser, error) {
-	f, err := os.Open(filepath.Clean(name))
+	f, err := l.UserFS.Open(name)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the walker classifies fs errors
 	}
@@ -706,6 +767,12 @@ func (l *linkFS) Open(name string) (io.ReadCloser, error) {
 // because a system directory may be a link by design. Of several accesses the
 // one that led furthest counts; a path that does not resolve adds nothing.
 func (l *linkFS) note(name string) {
+	if l.eval == nil {
+		return
+	}
+
+	logical := l.r.Logical(name)
+	name = l.local(name)
 	base, rest := filepath.Dir(name), filepath.Base(name)
 
 	var within []linkDir
@@ -725,23 +792,24 @@ func (l *linkFS) note(name string) {
 	if within == nil {
 		within = []linkDir{{base, base}}
 	} else {
-		within = append(within, linkDir{l.r.Home(), l.r.Home()})
+		home := l.local(l.r.Home())
+		within = append(within, linkDir{home, home})
 	}
 
-	realBase, err := filepath.EvalSymlinks(base)
+	realBase, err := l.eval(base)
 	if err != nil {
 		return
 	}
 
-	target, err := filepath.EvalSymlinks(name)
+	target, err := l.eval(name)
 	if err != nil {
 		return
 	}
 
-	fact, logical := linkNone, l.r.Logical(name)
+	fact := linkNone
 	if target != filepath.Join(realBase, rest) {
 		fact = linkOutside
-		if slices.ContainsFunc(within, func(d linkDir) bool { return d.holds(target) }) {
+		if slices.ContainsFunc(within, func(d linkDir) bool { return d.holds(target, l.eval) }) {
 			fact = linkInside
 		}
 	}
@@ -754,8 +822,8 @@ func (l *linkFS) note(name string) {
 // holds reports whether the resolved path target is below d.dir. Only links
 // at or above d.base are followed: a relocated root that is itself a link
 // does not hold its target.
-func (d linkDir) holds(target string) bool {
-	realBase, err := filepath.EvalSymlinks(d.base)
+func (d linkDir) holds(target string, eval func(string) (string, error)) bool {
+	realBase, err := eval(d.base)
 	if err != nil {
 		return false
 	}

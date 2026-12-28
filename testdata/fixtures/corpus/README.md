@@ -32,9 +32,12 @@ their units) and of the SARIF and markdown reports (rule, severity, unit, path a
 - `ms-actions-writeup/`: `pull_request_target`, checkout of the pull-request head, the agent action with a
   personal-access-token-like secret and a job-level secret (SCN-601, 602, 604, 608).
   `TestCorpusInterpolationViaEnv` appends a step that reads event text through `env` (SCN-604 at medium).
+  `TestCorpusCommentTrigger` runs the same workflow on `issue_comment` (SCN-601 at high, no SCN-602).
 
 `windows-paths/` has no `tree/` or `home/`: `drive/C/` is a Windows drive (home `C:\Profiles\alice`, with Claude
-Desktop and VS Code under `AppData\Roaming` and Claude Code managed settings under `Program Files`).
+Code in `.claude.json` and `.claude\`, Claude Desktop and VS Code under `AppData\Roaming`, managed settings of Claude
+Code and Copilot under `Program Files`, and system files of Copilot, Cursor, Codex and Gemini CLI under `ProgramData`).
+`ProgramData\ClaudeCode` is a place Claude Code no longer reads; nothing in it may be reported.
 `TestCorpusWindows` scans its user unit in-process through `engine.Options.User` (an injected operating system,
 environment and read-only file system), so it runs on any runner; `expected.json` holds every user-scope finding.
 `TestCorpusWindowsAppData` scans the same files with `APPDATA` set to another drive, to an empty directory and to a

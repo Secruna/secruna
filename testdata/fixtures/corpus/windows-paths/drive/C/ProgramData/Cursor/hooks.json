@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "C:/Acme/hooks/check-shell.cmd" }
+    ]
+  }
+}
