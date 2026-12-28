@@ -21,8 +21,6 @@ var (
 	pyVersionRe   = regexp.MustCompile(`^[0-9][0-9A-Za-z.+!-]*\n?$`)
 	nugetExactRe  = regexp.MustCompile(`^\p{Nd}+(\.\p{Nd}+){1,3}(-[0-9A-Za-z.-]+)?\n?$`)
 	ociDigestRe   = regexp.MustCompile(`^sha256:[0-9a-f]{64}\n?$`)
-	// urlUserinfoRe finds the scheme and the user information, up to the last "@" of the authority.
-	urlUserinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^/?#` + pySpace + `]*)@`)
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -142,8 +140,11 @@ func outputPackage(coord string) string {
 	if !strings.Contains(coord, "://") {
 		return coord
 	}
-	coord = urlUserinfoRe.ReplaceAllStringFunc(coord, func(s string) string {
-		m := urlUserinfoRe.FindStringSubmatch(s)
+	// The scheme and the user information, up to the last "@" of the authority. Compiled here and
+	// not at package level: only a URL coordinate needs it, and the hook links this package.
+	userinfo := regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^/?#` + pySpace + `]*)@`)
+	coord = userinfo.ReplaceAllStringFunc(coord, func(s string) string {
+		m := userinfo.FindStringSubmatch(s)
 		user, password, hasPassword := strings.Cut(m[2], ":")
 		if refFullRe.MatchString(m[2]) { // "${NAME:-default}" holds a colon
 			user, password, hasPassword = m[2], "", false

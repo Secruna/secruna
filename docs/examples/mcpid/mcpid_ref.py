@@ -484,6 +484,8 @@ def canon_opt(flag: str, value: str | None) -> str:
     return flag if value is None else flag + "=" + value
 
 
+# A launcher without a package or image is not pinned (False). None, "does not apply", is only for a
+# local path and for an entry that is not a package launcher.
 def resolve_package_launcher(name: str, toks: list[str]):
     t = LAUNCHERS[name]
     eco = t["eco"]
@@ -538,7 +540,7 @@ def resolve_package_launcher(name: str, toks: list[str]):
         else:
             pkg_spec = positional[0] if positional else None
             server_args = positional[1:]
-        coord, pinned = npm_coordinate(pkg_spec) if pkg_spec else (None, None)
+        coord, pinned = npm_coordinate(pkg_spec) if pkg_spec else (None, False)
         if bin_name is not None and coord and coord.startswith("npm:"):
             unscoped = coord[4:].split("@")[0] if not coord[4:].startswith("@") else coord[4:].split("/")[1].split("@")[0]
             if bin_name == unscoped:
@@ -551,7 +553,7 @@ def resolve_package_launcher(name: str, toks: list[str]):
         else:
             pkg_spec = positional[0] if positional else None
             server_args = positional[1:]
-        coord, pinned = pypi_coordinate(pkg_spec) if pkg_spec else (None, None)
+        coord, pinned = pypi_coordinate(pkg_spec) if pkg_spec else (None, False)
         if bin_name is not None and coord:
             pkg_name = re.split(r"[\[@]", coord.split(":", 1)[1])[0]
             if pep503(bin_name) == pkg_name:
@@ -578,7 +580,7 @@ def resolve_package_launcher(name: str, toks: list[str]):
                 continue
             server_args.append(a)
             j += 1
-        coord, pinned = nuget_coordinate(pkg_spec) if pkg_spec else (None, None)
+        coord, pinned = nuget_coordinate(pkg_spec) if pkg_spec else (None, False)
     return coord, pinned, opts, bin_name, server_args
 
 
@@ -647,7 +649,7 @@ def resolve_docker(toks: list[str], ctx: dict):
         image = a
         rest = toks[i + 1:]
         break
-    coord, pinned = oci_coordinate(image) if image else (None, None)
+    coord, pinned = oci_coordinate(image) if image else (None, False)
     return coord, pinned, opts, rest
 
 
