@@ -227,7 +227,11 @@ func userUnitID(opts Options) string {
 
 // UnitResult is one scanned unit (units[] of the result).
 type UnitResult struct {
-	ID            string
+	ID string
+	// FilesExamined counts the regular files the walk visited, not only those
+	// it read: in a repository every file not skipped or excluded, a candidate or
+	// not (scan-engine §2.5); in the user unit, which looks up fixed locations
+	// instead of walking the home, the files found there.
 	FilesExamined int
 }
 
