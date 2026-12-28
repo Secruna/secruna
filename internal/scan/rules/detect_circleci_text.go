@@ -249,6 +249,12 @@ func circleTextSource(seg string) string {
 	if (words[0] == "curl" || words[0] == "wget" || words[0] == "gh" || words[0] == "glab") && pr {
 		return refSourcePRAPI
 	}
+	return gitLogSource(words)
+}
+
+// gitLogSource is the source of the commit text that the words of a git log
+// or git show print; "" for another command and for a log of hashes and dates.
+func gitLogSource(words []string) string {
 	if words[0] != "git" {
 		return ""
 	}
