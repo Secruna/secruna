@@ -88,13 +88,15 @@ func (ps *postings) add(ordinal int, w When, always bool) {
 
 // candidates returns the ordinals of the entries that can match a, ascending and distinct.
 func (ps *postings) candidates(a *action.Action) []int {
-	out := slices.Concat(ps.always, ps.byKind[a.Kind])
+	lists := [][]int{ps.always, ps.byKind[a.Kind]}
 
 	if a.Shell != nil {
 		for _, seg := range a.Shell.Segments {
-			out = append(out, ps.byProgram[seg.Program]...)
+			lists = append(lists, ps.byProgram[seg.Program])
 		}
 	}
+
+	out := slices.Concat(lists...)
 
 	slices.Sort(out)
 
@@ -103,8 +105,9 @@ func (ps *postings) candidates(a *action.Action) []int {
 
 // index finds the candidate rules and exceptions of an action. A rule has an ordinal: its
 // position in the order of the layers, the rules of a layer before its unattended rules; so
-// has an exception. The index only leaves out what cannot match, so the evaluation over the
-// candidates gives the record of the evaluation over every rule and exception.
+// has an exception. The index only leaves out what cannot match an action without an overlong
+// value, so the evaluation over the candidates gives the record of the evaluation over every
+// rule and exception.
 type index struct {
 	postings // of rules
 
@@ -147,7 +150,8 @@ func newIndex(e *Effective) *index {
 }
 
 // view returns p with the candidate rules and exceptions of a as the only ones of its layers.
-// Defaults, registry and matchers are those of p.
+// Defaults, registry and matchers are those of p. The ordinals ascend by layer and list, so
+// every list is a part of one copy of the candidates.
 func (ix *index) view(p *Policy, a *action.Action) *Policy {
 	layers := p.Effective.Layers
 	docs, unattended := make([]Document, len(layers)), make([]Unattended, len(layers))
@@ -160,13 +164,28 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 		e.Layers[i].Doc = &docs[i]
 	}
 
-	for _, ordinal := range ix.candidates(a) {
-		r := &ix.rules[ordinal]
-		if r.unattended {
-			unattended[r.layer].Rules = append(unattended[r.layer].Rules, r.rule)
-		} else {
-			docs[r.layer].Rules = append(docs[r.layer].Rules, r.rule)
+	ordinals := ix.candidates(a)
+	rules := make([]Rule, len(ordinals))
+
+	for from := 0; from < len(ordinals); {
+		first, to := &ix.rules[ordinals[from]], from
+
+		for ; to < len(ordinals); to++ {
+			r := &ix.rules[ordinals[to]]
+			if r.layer != first.layer || r.unattended != first.unattended {
+				break
+			}
+
+			rules[to] = r.rule
 		}
+
+		if list := rules[from:to:to]; first.unattended {
+			unattended[first.layer].Rules = list
+		} else {
+			docs[first.layer].Rules = list
+		}
+
+		from = to
 	}
 
 	for _, ordinal := range ix.exceptionsBy.candidates(a) {
@@ -179,15 +198,36 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 	return &v
 }
 
+// overlong reports whether the action holds a value over the cap of SEC-5 that a matcher other
+// than an argument matcher may read. Such a value is unknown to the rule that reads it, and a
+// rule with an argument matcher then holds whatever its kind and program are (Policy.holds).
+func overlong(s Subject) bool {
+	a := s.Action
+	long := func(v string) bool { return len(v) > maxSubjectBytes }
+
+	if long(a.NativeTool) || long(a.Repo.Remote) || long(a.Repo.Branch) || slices.ContainsFunc(s.Written, long) {
+		return true
+	}
+
+	if a.MCP != nil && (long(a.MCP.Server) || long(a.MCP.Tool) || len(a.MCP.Args) > maxSubjectBytes) {
+		return true
+	}
+
+	return a.Shell != nil && (long(a.Shell.Command) || slices.ContainsFunc(a.Shell.Segments, func(g schema.Segment) bool {
+		return long(g.Program) || long(g.Subcommand)
+	}))
+}
+
 // Evaluate is Evaluate of A.5.3 over a decoded and bound policy. It visits only the rules
-// and exceptions that the index gives as candidates for the action, and the record is the one
-// that the evaluation over all of them gives. A policy that is not bound has no rules to
-// trust: the record is blocked, as for Evaluate without a policy.
+// and exceptions that the index gives as candidates for the action, or all of them for an
+// action with an overlong value. For a policy that Check accepts the record is the one that
+// the evaluation over all of them gives. A policy that is not bound has no rules to trust: the
+// record is blocked, as for Evaluate without a policy.
 func (c *Compiled) Evaluate(s Subject) schema.Decision {
 	switch {
 	case c == nil || c.policy == nil || c.index == nil:
 		return Evaluate(s, nil)
-	case s.Action == nil:
+	case s.Action == nil || overlong(s):
 		return Evaluate(s, c.policy)
 	}
 
