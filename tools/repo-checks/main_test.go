@@ -480,8 +480,10 @@ func TestNamesPullRequestFetchStepFailsClosed(t *testing.T) {
 		"path with a tab":       {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/x\t.md") + "\n", 2},
 		"path out of the tree":  {"1\n1\ntitle\n", "added\tb1\t" + encode("docs/../../x.md") + "\n", 2},
 		"path into a git store": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.git/config") + "\n", 2},
-		"path git refuses":      {"1\n1\ntitle\n", "added\tb1\t" + encode("a/.GIT/config") + "\n", 2},
-		"names a filter":        {"2\n1\ntitle\n", "added\tb4\t" + encode(".gitattributes") + "\nadded\tb2\t" + encode("docs/hidden.md") + "\n", 0},
+		// git refuses the NTFS short name of .git on every system; a case variant such as .GIT is
+		// skipped without an error where core.ignorecase is set (macOS), so it is not used here.
+		"path git refuses": {"1\n1\ntitle\n", "added\tb1\t" + encode("a/git~1/config") + "\n", 2},
+		"names a filter":   {"2\n1\ntitle\n", "added\tb4\t" + encode(".gitattributes") + "\nadded\tb2\t" + encode("docs/hidden.md") + "\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
