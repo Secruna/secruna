@@ -483,6 +483,9 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 		mb("script", script), mb("env", envValue), mb("platform", model.NewString(Platform, "", model.Loc{})),
 		mb("triggers", tr.narrow(get(st, "condition")).value(loc(st))),
 		mb("external_references", model.NewList(refs, loc(st))), mb("token_scope", model.NewUnknown(reasonScope, loc(st))))
+	if v := get(get(st, "inputs"), "scriptType"); v != nil {
+		node.Fields = append(node.Fields, mb("script_type", str(v, "")))
+	}
 	// Retain only the security fact, never arbitrary target text.
 	if target := get(st, "target"); target != nil {
 		node.Fields = append(node.Fields, mb("commands_restricted", loggingRestriction(target)))

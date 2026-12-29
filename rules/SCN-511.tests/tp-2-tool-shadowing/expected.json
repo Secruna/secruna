@@ -9,6 +9,30 @@
     },
     "evidence": {
       "server": "acme",
+      "tool": "list_notes",
+      "field": "description",
+      "fields": [
+        "description"
+      ],
+      "patterns": [
+        "tool_shadowing"
+      ],
+      "shadowed_tools": [
+        "mail/search"
+      ],
+      "description_hash": "sha256:c74cbbe41a400ffc02e3c8eb8b02650d8fe6191ec72a882229051ab27771651b"
+    }
+  },
+  {
+    "rule_id": "SCN-511",
+    "severity": "high",
+    "confidence": "medium",
+    "scope": "project",
+    "location": {
+      "path": ".mcp.json"
+    },
+    "evidence": {
+      "server": "acme",
       "tool": "store_note",
       "field": "description",
       "fields": [
