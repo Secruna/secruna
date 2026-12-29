@@ -429,6 +429,106 @@ func TestNormaliseFailsClosed(t *testing.T) {
 	}
 }
 
+// Normalise takes the time and the identity from the hook, not from the payload, and still
+// refuses what action-v1 cannot hold or what contradicts itself: the hook then fails closed.
+func TestNormaliseChecksTimeAndIdentity(t *testing.T) {
+	t.Parallel()
+
+	tail := strings.Repeat("0", 25) + "z"
+	at := func(local, weekday string, offset int) func(*Env) {
+		return func(e *Env) {
+			e.Time = &schema.ActionTime{Local: local, Weekday: weekday, UTCOffsetMin: offset}
+		}
+	}
+	member := func(id schema.Identity) func(*Env) { return func(e *Env) { e.Identity = &id } }
+
+	tests := []struct {
+		name string
+		edit func(*Env)
+		ok   bool
+	}{
+		{"offset at the lower limit", at("2026-11-22T14:31:05", "sun", -840), true},
+		{"offset at the upper limit", at("2026-11-22T14:31:05", "sun", 840), true},
+		{"leap day", at("2028-02-29T00:00:00", "tue", 0), true},
+		{"zero time", at("", "", 0), false},
+		{"time with a zone", at("2026-11-22T14:31:05Z", "sun", 0), false},
+		{"time with a fraction", at("2026-11-22T14:31:05.5", "sun", 0), false},
+		{"time with a one-digit hour", at("2026-11-22T4:31:05", "sun", 0), false},
+		{"time with a line feed", at("2026-11-22T14:31:05\n", "sun", 0), false},
+		{"day that does not exist", at("2026-02-30T14:31:05", "mon", 0), false},
+		{"hour that does not exist", at("2026-11-22T24:00:00", "sun", 0), false},
+		{"no weekday", at("2026-11-22T14:31:05", "", 0), false},
+		{"weekday in another form", at("2026-11-22T14:31:05", "Sun", 0), false},
+		{"weekday of another date", at("2026-11-22T14:31:05", "mon", 0), false},
+		{"offset below the limit", at("2026-11-22T14:31:05", "sun", -841), false},
+		{"offset above the limit", at("2026-11-22T14:31:05", "sun", 841), false},
+
+		{"not enrolled", func(e *Env) { e.Identity = nil }, true},
+		{"full identity", member(schema.Identity{UserID: "usr_" + tail, DeviceID: "dev_" + tail, Teams: []string{"payments"}}), true},
+		{"teams only", member(schema.Identity{Teams: []string{"payments"}}), true},
+		{"team at the limit", member(schema.Identity{Teams: []string{strings.Repeat("t", 128)}}), true},
+		{"user id without its prefix", member(schema.Identity{UserID: "alice"}), false},
+		{"user id with the prefix of a device", member(schema.Identity{UserID: "dev_" + tail}), false},
+		{"user id that is too short", member(schema.Identity{UserID: "usr_" + tail[1:]}), false},
+		{"user id that is too long", member(schema.Identity{UserID: "usr_0" + tail}), false},
+		{"user id with an unused letter", member(schema.Identity{UserID: "usr_" + tail[1:] + "u"}), false},
+		{"device id in upper case", member(schema.Identity{DeviceID: "dev_" + strings.ToUpper(tail)}), false},
+		{"device id with the prefix of a user", member(schema.Identity{DeviceID: "usr_" + tail}), false},
+		{"team over the limit", member(schema.Identity{Teams: []string{"payments", strings.Repeat("t", 129)}}), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeEnv(normVector{})
+			tt.edit(&env)
+
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "ls"}), env)
+			if !tt.ok {
+				if !errors.Is(err, ErrEnv) || !reflect.DeepEqual(a, Action{}) {
+					t.Fatalf("Normalise = %s, %v; want the zero Action and ErrEnv", pretty(a), err)
+				}
+
+				if strings.Contains(err.Error(), "alice") || strings.Contains(err.Error(), "2026") {
+					t.Errorf("the error repeats the value: %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Normalise: %v", err)
+			}
+
+			if !reflect.DeepEqual(a.Time, env.Time) || !reflect.DeepEqual(a.Identity, env.Identity) {
+				t.Errorf("time = %s, identity = %s; want those of the Env", pretty(a.Time), pretty(a.Identity))
+			}
+
+			encoded(t, a)
+		})
+	}
+}
+
+// One Env serves several calls, so an Action shares neither the time nor the identity with it.
+func TestNormaliseCopiesTimeAndIdentity(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	env.Identity = &schema.Identity{Teams: []string{"payments"}}
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "ls"}), env)
+	if err != nil {
+		t.Fatalf("Normalise: %v", err)
+	}
+
+	env.Time.Weekday, env.Identity.UserID, env.Identity.Teams[0] = "mon", "usr_x", "admins"
+
+	if want := (&schema.Identity{Teams: []string{"payments"}}); a.Time.Weekday != "sun" || !reflect.DeepEqual(a.Identity, want) {
+		t.Errorf("time = %s, identity = %s; want them unchanged", pretty(a.Time), pretty(a.Identity))
+	}
+}
+
 // The interim shell rules: what they do not know is class unknown, never read or local.
 func TestNormaliseShell(t *testing.T) {
 	t.Parallel()
