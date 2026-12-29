@@ -1,0 +1,21 @@
+# An organisation policy: one rule that a user policy may relax and one final rule.
+version: 1
+name: acme-org
+mode: enforce
+
+rules:
+  - id: publish-default
+    when: { kind: shell, class: publish }
+    then: ask
+    reason: "This command changes shared state."
+    relaxable_by: [user]
+  - id: no-deploy
+    when: { kind: shell, program: kubectl }
+    then: blocked
+    reason: "Deployments run in the pipeline."
+    final: true
+
+tests:
+  - name: "publishing asks"
+    action: { shell: "npm publish" }
+    expect: ask

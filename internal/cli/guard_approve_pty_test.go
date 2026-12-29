@@ -63,9 +63,10 @@ func (s *ptyScreen) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s
 var approveCode = regexp.MustCompile(`type this code: ([A-Z0-9]{6})`)
 
 // approveOnPTY runs guard approve did in a child process whose controlling terminal and standard
-// streams are a new pseudo-terminal. The driver types input without reading the terminal and,
-// with read set, then the code that the terminal shows.
-func approveOnPTY(t *testing.T, home, did, input string, read bool) (int, string) {
+// streams are a new pseudo-terminal. The driver types first without reading the terminal; then,
+// with read set, the code that the terminal shows, or else blind, again and again until the
+// child ends, because the command discards what was typed before it showed the code.
+func approveOnPTY(t *testing.T, home, did, first, blind string, read bool) (int, string) {
 	t.Helper()
 	master, slaveName := openPTY(t)
 	defer func() { _ = master.Close() }()
@@ -86,13 +87,20 @@ func approveOnPTY(t *testing.T, home, did, input string, read bool) (int, string
 	sc := &ptyScreen{}
 	drained := make(chan struct{})
 	go func() { _, _ = io.Copy(sc, master); close(drained) }()
-	_, _ = io.WriteString(master, input)
-	for read && ctx.Err() == nil {
-		if m := approveCode.FindStringSubmatch(sc.String()); m != nil {
+	_, _ = io.WriteString(master, first)
+	for ended := false; !ended; {
+		if m := approveCode.FindStringSubmatch(sc.String()); read && m != nil {
 			_, _ = io.WriteString(master, m[1]+"\n")
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !read {
+			_, _ = io.WriteString(master, blind)
+		}
+		select {
+		case <-drained:
+			ended = true
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	err = cmd.Wait()
 	select { // the master reads end of file or EIO once the child has closed the slave
@@ -113,23 +121,30 @@ func approveOnPTY(t *testing.T, home, did, input string, read bool) (int, string
 // gets no grant. One that reads the terminal does: the positive control, and the stated limit.
 func TestGuardApproveOnPseudoTerminal(t *testing.T) {
 	t.Parallel()
+	y := func(string) string { return "y\n" }
+	id := func(did string) string { return did + "\n" }
 	for _, c := range []struct {
 		name  string
-		input func(did string) string
+		first func(did string) string // typed once
+		blind func(did string) string // then typed until the child ends; nil with read
 		read  bool
 		code  int
 		shown bool // the code is reached and shown on the terminal
 	}{
-		{name: "blind y", input: func(string) string { return "y\ny\n" }, code: cli.ExitFindings},
-		{name: "id, then blind y", input: func(did string) string { return did + "\ny\n" }, code: cli.ExitUsage, shown: true},
-		{name: "id typed twice", input: func(did string) string { return did + "\n" + did + "\n" }, code: cli.ExitUsage, shown: true},
-		{name: "id, then the code read from the terminal", input: func(did string) string { return did + "\n" }, read: true, code: cli.ExitOK, shown: true},
+		{name: "blind y", first: y, blind: y, code: cli.ExitFindings},
+		{name: "id, then blind y", first: id, blind: y, code: cli.ExitUsage, shown: true},
+		{name: "id typed again and again", first: id, blind: id, code: cli.ExitUsage, shown: true},
+		{name: "id, then the code read from the terminal", first: id, read: true, code: cli.ExitOK, shown: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s, _ := approveStore(t)
 			did := pending(t, s)
-			code, screen := approveOnPTY(t, s.Home, did, c.input(did), c.read)
+			blind := ""
+			if c.blind != nil {
+				blind = c.blind(did)
+			}
+			code, screen := approveOnPTY(t, s.Home, did, c.first(did), blind, c.read)
 			if code != c.code || approveCode.MatchString(screen) != c.shown {
 				t.Fatalf("exit %d, want %d; code shown, want %t; screen:\n%s", code, c.code, c.shown, screen)
 			}

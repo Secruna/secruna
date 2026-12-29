@@ -222,34 +222,31 @@ func TestPublishingWaitsForFresh(t *testing.T) {
 	}
 }
 
-// The doubles of the job list step. gh answers after its --jq filter: the run
-// ids of RUNS, then the jobs of each run; FAIL names a request that fails. Any
-// other call or filter exits 2. jq joins the lines into one list.
+// The doubles of the job list step. gh applies the --jq filter with jq, as the
+// real one does with its own: it answers with the runs RUNS and the jobs of
+// each run; FAIL names a request that fails. Any other call exits 2.
 const (
-	ghJobsDouble = `#!/bin/sh
-[ "$1 $2 $4" = "api --paginate --jq" ] || exit 2
-case "$3 $5" in
-  "repos/acme/secruna/actions/workflows/sarif-upload.yml/runs?branch=main&created=%3E%3D2026-11-23&per_page=100 .workflow_runs[].id")
+	ghJobsDouble = `#!/usr/bin/env bash
+set -eo pipefail
+[ "$1 $2 $4 $#" = "api --paginate --jq 5" ] || exit 2
+case "$3" in
+  "repos/acme/secruna/actions/workflows/sarif-upload.yml/runs?branch=main&created=%3E%3D2026-11-23&per_page=100")
     [ "$FAIL" != runs ] || exit 1
-    for id in $RUNS; do echo "$id"; done ;;
-  "repos/acme/secruna/actions/runs/1301/jobs?per_page=100 .jobs[]")
-    echo '{"run_id":1301,"workflow_name":"sarif-upload","head_branch":"main","name":"replay","status":"completed","conclusion":"success","completed_at":"2026-11-29T03:31:00Z"}'
-    echo '{"run_id":1301,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"success","completed_at":"2026-11-29T03:52:00Z"}' ;;
-  "repos/acme/secruna/actions/runs/1302/jobs?per_page=100 .jobs[]")
+    for id in $RUNS; do
+      echo '{"workflow_runs":[{"id":'"$id"',"name":"sarif-upload","path":".github/workflows/sarif-upload.yml","event":"schedule","head_branch":"main","status":"completed"}]}'
+    done ;;
+  "repos/acme/secruna/actions/runs/1301/jobs?per_page=100")
+    echo '{"jobs":[{"run_id":1301,"workflow_name":"sarif-upload","head_branch":"main","name":"replay","status":"completed","conclusion":"success","completed_at":"2026-11-29T03:31:00Z"},'
+    echo '{"run_id":1301,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"success","completed_at":"2026-11-29T03:52:00Z"}]}' ;;
+  "repos/acme/secruna/actions/runs/1302/jobs?per_page=100")
     [ "$FAIL" != jobs ] || exit 1
-    echo '{"run_id":1302,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"skipped","completed_at":"2026-11-30T03:31:01Z"}' ;;
-  *) echo "unexpected request: $3 $5" >&2; exit 2 ;;
-esac
+    echo '{"jobs":[{"run_id":1302,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"skipped","completed_at":"2026-11-30T03:31:01Z"}]}' ;;
+  *) echo "unexpected request: $3" >&2; exit 2 ;;
+esac | jq -c "$5"
 `
 	dateDouble = `#!/bin/sh
 [ "$*" = "-u -d 8 days ago +%Y-%m-%d" ] || exit 2
 echo 2026-11-23
-`
-	jqDouble = `#!/bin/sh
-[ "$1 $2" = "-s {jobs: .}" ] || exit 2
-echo '{"jobs": ['
-paste -s -d , "$3"
-echo ']}'
 `
 )
 
@@ -260,7 +257,7 @@ func TestFreshJobListStep(t *testing.T) {
 	t.Parallel()
 
 	step := stepNamed(t, workflowJobs(t, readWorkflow(t, releaseWorkflow))["sarif-fresh"], jobsStep)
-	doubles := map[string]string{"gh": ghJobsDouble, "date": dateDouble, "jq": jqDouble}
+	doubles := map[string]string{"gh": ghJobsDouble, "date": dateDouble}
 
 	for _, tc := range []struct {
 		name, runs, fail string

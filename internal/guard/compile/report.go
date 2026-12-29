@@ -109,10 +109,13 @@ type NativeSetting struct {
 	Count   int    `json:"count"`
 }
 
-// ReportLock is one native lock and whether the policy requested it.
+// ReportLock is one native lock and whether the policy requested it. A requested lock has its
+// outcome per client in the notes; Written is true only when every compiled client has the setting.
 type ReportLock struct {
 	Lock      string   `json:"lock"`
 	Requested bool     `json:"requested"`
+	Written   *bool    `json:"written,omitempty"`
+	Verified  string   `json:"verified,omitempty"`
 	Notes     []string `json:"notes,omitempty"`
 }
 
@@ -357,7 +360,7 @@ func BuildReport(in ReportInput) (*Report, error) {
 		}
 	}
 	bypass := ReportLock{Lock: "bypass_mode", Requested: c.Native.LockBypassModes}
-	if in.Codex != nil {
+	if in.Codex != nil && !bypass.Requested {
 		bypass.Notes = []string{"codex: when requested at system scope, written as allowed_sandbox_modes and [allowed_permission_profiles]; not verified on this client version"}
 	}
 	unlisted := defaults["mcp.unlisted"]
@@ -369,16 +372,23 @@ func BuildReport(in ReportInput) (*Report, error) {
 	// (test/integration/native, B.14 row 7): marked like N13 until a run observes them.
 	managed := ReportLock{Lock: "managed_hooks_only", Requested: c.Native.ManagedHooksOnly}
 	if in.Claude != nil && in.Scope == "system" {
-		managed.Notes = append(managed.Notes,
-			"claude-code: when requested at system scope, written as allowManagedHooksOnly (N15); not verified on a real client",
-			"claude-code: at system scope, the version floor requiredMinimumVersion is written in the same drop-in (N18); not verified on a real client")
+		if !managed.Requested {
+			managed.Notes = append(managed.Notes, "claude-code: when requested at system scope, written as allowManagedHooksOnly (N15); not verified on a real client")
+		}
+		managed.Notes = append(managed.Notes, "claude-code: at system scope, the version floor requiredMinimumVersion is written in the same drop-in (N18); not verified on a real client")
 	}
 	if in.Codex != nil && in.Scope == "system" {
-		managed.Notes = append(managed.Notes,
-			"codex: when requested at system scope, written as allow_managed_hooks_only (N16); not verified on a real client",
-			"codex: at system scope, [features] hooks = true is written (N17); not verified on a real client")
+		if !managed.Requested {
+			managed.Notes = append(managed.Notes, "codex: when requested at system scope, written as allow_managed_hooks_only (N16); not verified on a real client")
+		}
+		managed.Notes = append(managed.Notes, "codex: at system scope, [features] hooks = true is written (N17); not verified on a real client")
+	}
+	if in.Codex != nil && in.Scope == "system" && !mcpLock.Requested {
 		mcpLock.Notes = append(mcpLock.Notes, "codex: when requested at system scope, written as [mcp_servers.<id>] identity (N20); not verified on a real client")
 	}
+	bypass.outcome(in, "permissions.disableBypassPermissionsMode", "allowed_approval_policies", "allowed_sandbox_modes", "allowed_permission_profiles")
+	managed.outcome(in, "allowManagedHooksOnly", "allow_managed_hooks_only")
+	mcpLock.outcome(in, "allowedMcpServers", "mcp_servers")
 	r.Locks = []ReportLock{bypass, managed, mcpLock}
 	r.Warnings = append(r.Warnings, failOpen...)
 	if in.Codex != nil {
@@ -394,6 +404,55 @@ func BuildReport(in ReportInput) (*Report, error) {
 		r.Warnings = append(r.Warnings, "claude-code: ask uses the native prompt only where nativeprompt.yaml lists this version and permission mode")
 	}
 	return r, nil
+}
+
+// outcome records per compiled client whether its plan has the settings of the requested lock l:
+// the member claude of Claude Code and every top-level key or table of codex. Cursor has no
+// setting in files for a lock (B.6 N14). No input says that a client honours a lock on its
+// version, so a written lock is never reported as verified.
+func (l *ReportLock) outcome(in ReportInput, claude string, codex ...string) {
+	if !l.Requested {
+		return
+	}
+	all := true
+	add := func(client, settings string, written bool) {
+		if written {
+			l.Verified = "not verified on this client version"
+			l.Notes = append(l.Notes, client+": written as "+settings+"; "+l.Verified)
+			return
+		}
+		all = false
+		l.Notes = append(l.Notes, client+": not written at "+in.Scope+" scope: "+settings)
+	}
+	if in.Claude != nil {
+		add(TargetClaudeCode, claude, slices.ContainsFunc(in.Claude.Elements, func(e ClaudeElement) bool { return strings.Join(e.Path, ".") == claude }))
+	}
+	if in.Cursor != nil {
+		all = false
+		l.Notes = append(l.Notes, "cursor: not written: no setting in files for this lock")
+	}
+	if in.Codex != nil {
+		written := true
+		for _, name := range codex {
+			written = written && codexWrites(in.Codex, name)
+		}
+		add(TargetCodex, strings.Join(codex, ", "), written)
+	}
+	l.Written = &all
+}
+
+// codexWrites reports whether a Codex plan writes the top-level key name, or a table that is name
+// or below it.
+func codexWrites(p *CodexPlan, name string) bool {
+	for _, f := range p.Files {
+		for _, t := range f.TOML {
+			if t.Name == name || strings.HasPrefix(t.Name, name+".") ||
+				t.Name == "" && slices.ContainsFunc(t.Keys, func(k TOMLKey) bool { return k.Key == name }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cmpOr(d policy.Decision, fallback policy.Decision) policy.Decision {
@@ -740,6 +799,17 @@ func (r *Report) Text() string {
 			what = fmt.Sprintf("%d prefix_rule (forbidden)", totals[f])
 		}
 		fmt.Fprintf(&b, "  %-43s %s\n", f, what)
+	}
+	var locks strings.Builder
+	for _, l := range r.Locks {
+		for _, n := range l.Notes {
+			if l.Requested {
+				fmt.Fprintf(&locks, "  %s: %s\n", l.Lock, n)
+			}
+		}
+	}
+	if locks.Len() > 0 {
+		b.WriteString("\nNative locks requested:\n" + locks.String())
 	}
 	b.WriteString("\nWarnings:\n")
 	for _, w := range r.Warnings {

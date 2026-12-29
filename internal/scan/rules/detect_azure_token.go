@@ -121,17 +121,22 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 				continue
 			}
 			raw := d.text(fieldValue(st, "script"), st.File)
-			if !d.agent(st, raw) {
+			agents := d.agents(st, raw)
+			if len(agents) == 0 {
 				continue
 			}
 			agentJob = true
+			modelKeys := slices.Clone(ciModelKeys)
+			for _, program := range agents {
+				modelKeys = append(modelKeys, ghaCLICredentialEnv(program)...)
+			}
 			env := fieldValue(st, "env")
 			if env.Kind() != model.KindNull && env.Kind() != model.KindMap {
 				d.unknown(st.File)
 			}
 			modelNames := []string{}
 			for _, m := range env.Members() {
-				if slices.Contains(ciModelKeys, strings.ToUpper(m.Key)) {
+				if slices.Contains(modelKeys, strings.ToUpper(m.Key)) {
 					modelNames = append(modelNames, d.names(d.text(m.Value, st.File), st.File)...)
 				}
 			}
@@ -144,7 +149,7 @@ func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOu
 			for _, m := range env.Members() {
 				refs := d.names(d.text(m.Value, st.File), st.File)
 				envToken = envToken || slices.ContainsFunc(refs, azureAccessToken)
-				if !slices.Contains(ciModelKeys, strings.ToUpper(m.Key)) {
+				if !slices.Contains(modelKeys, strings.ToUpper(m.Key)) {
 					names = append(names, refs...)
 				}
 			}
@@ -211,43 +216,47 @@ func (d *azureScan) names(s, file string) []string {
 	return names
 }
 
-func (d *azureScan) agent(st model.Node, raw string) bool {
+// agents returns the programs of the agent CLI calls of a step, none when the
+// step runs no agent or cannot be read.
+func (d *azureScan) agents(st model.Node, raw string) []string {
 	kind := azureTokenStepKind(st)
 	if kind == "task" {
 		task := stringAt(st.Root(), "task") + "@" + stringAt(st.Root(), "task_major")
 		if !slices.Contains([]string{"Bash@3", "CmdLine@2", "PowerShell@2", "AzureCLI@2"}, task) {
 			d.unknown(st.File)
-			return false
+			return nil
 		}
 	} else if !slices.Contains([]string{"script", "bash", "pwsh", "powershell"}, kind) {
 		if kind == "" {
 			d.unknown(st.File)
 		}
-		return false
+		return nil
 	}
 	if raw == "" {
 		d.unknown(st.File)
-		return false
+		return nil
 	}
 	// A placeholder is for shell parsing only; the original supplies evidence.
 	masked := d.macros.ReplaceAllString(raw, "AZURE_VALUE")
 	if strings.Contains(masked, "${{") || strings.Contains(masked, "$[") {
 		d.unknown(st.File)
-		return false
+		return nil
 	}
 	facts, err := classify.Facts(masked)
 	if err != nil {
 		d.unknown(st.File)
-		return false
+		return nil
 	}
-	agent := false
+	var agents []string
 	for _, seg := range facts.Segments {
 		if strings.Contains(seg.Program, "AZURE_VALUE") || strings.Contains(seg.Program, "$") {
 			d.unknown(st.File)
 		}
-		agent = agent || agentOf(append([]string{seg.Program}, seg.Args...), d.clis) != ""
+		if program := agentOf(append([]string{seg.Program}, seg.Args...), d.clis); program != "" {
+			agents = append(agents, program)
+		}
 	}
-	return agent
+	return agents
 }
 
 // azureTokenStepKind reads the parser's step kind (script, task, checkout, …).

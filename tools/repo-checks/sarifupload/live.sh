@@ -10,11 +10,12 @@
 # Environment: TEST_REPO (owner/name of the public test repository), GH_TOKEN (token restricted to that
 # repository: contents and code-scanning alerts, read and write; administration, read). Steps:
 #   0. before every push, refuse unless GitHub Actions is disabled on TEST_REPO (sarifupload actions-off);
+#      before the first one, read the alerts an earlier run left, so that the result names its start;
 #   1. materialise the corpus fixture ms-actions-writeup as a git repository, force-push it to the default
 #      branch of TEST_REPO, scan it and upload the SARIF through the code-scanning API; read the alerts;
 #   2. upload the same SARIF for the same commit again; read the alerts;
 #   3. insert MOVE_LINES comment lines at the top of MOVE_PATH, commit, push, scan, upload; read the alerts;
-#   4. run the checker over the three alert lists. Its exit code is the result.
+#   4. run the checker over the alert lists. Its exit code is the result.
 # Every failure exits non-zero: nothing here can end in a pass without the checker's exit 0.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -103,12 +104,28 @@ upload() {
 	exit 1
 }
 
+alerts_url="repos/$TEST_REPO/code-scanning/alerts?tool_name=Secruna%20Scan&ref=$ref&per_page=100"
+
 # alerts FILE: every alert of the tool on the branch, pages joined into one array.
 alerts() {
-	gh api --paginate "repos/$TEST_REPO/code-scanning/alerts?tool_name=Secruna%20Scan&ref=$ref&per_page=100" |
-		jq -s 'add // []' > "$1"
+	gh api --paginate "$alerts_url" | jq -s 'add // []' > "$1"
 }
 
+# alerts_before FILE: the alerts before the first upload. The state of the test repository persists across runs.
+# GitHub answers "no analysis found" while nothing was ever uploaded: no alerts. Any other error is unknown
+# (null): the checker reports it as not-assessed, never as a start without alerts.
+alerts_before() {
+	if gh api --paginate "$alerts_url" > "$work/before.pages"; then
+		jq -s 'add // []' "$work/before.pages" > "$1"
+	elif jq -e '.message == "no analysis found"' "$work/before.pages" > /dev/null 2>&1; then
+		echo '[]' > "$1"
+	else
+		echo "sarif-upload: the alerts before the first upload are not readable: start unknown" >&2
+		echo null > "$1"
+	fi
+}
+
+alerts_before "$work/before.json"
 scan "$work/first.sarif"
 commit=$(push)
 upload "$work/first.sarif" "$commit"
@@ -129,14 +146,15 @@ commit=$(push)
 upload "$work/moved.sarif" "$commit"
 alerts "$work/moved.json"
 
-jq -n --slurpfile first "$work/first.json" --slurpfile second "$work/second.json" --slurpfile moved "$work/moved.json" \
-	'{first: $first[0], second: $second[0], moved: $moved[0]}' > "$work/session.json"
+jq -n --slurpfile before "$work/before.json" --slurpfile first "$work/first.json" \
+	--slurpfile second "$work/second.json" --slurpfile moved "$work/moved.json" \
+	'{before: $before[0], first: $first[0], second: $second[0], moved: $moved[0]}' > "$work/session.json"
 
 # The session as one log line, reduced to the fields of the sessions in testdata, so that a real run can be
 # recorded there. The test repository and its alerts are public.
 printf 'sarif-upload: session '
-jq -c 'map_values(map({number, state, rule: {id: .rule.id}, tool: {name: .tool.name},
-	most_recent_instance: (.most_recent_instance | {ref, location})}))' "$work/session.json"
+jq -c 'map_values(if . == null then null else map({number, state, rule: {id: .rule.id}, tool: {name: .tool.name},
+	most_recent_instance: (.most_recent_instance | {ref, location})}) end)' "$work/session.json"
 
 "$checker" -expected "$fixture/expected.json" -session "$work/session.json" \
 	-move-path "$move_path" -move-lines "$move_lines"

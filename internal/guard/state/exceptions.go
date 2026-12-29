@@ -65,6 +65,7 @@ type ExceptionStore struct {
 	Log         ExceptionEventFunc
 	NewID       func() string
 	LockOptions fslock.Options
+	Builtin     *policy.Document // the built-in layer below the validated ones; nil is none
 }
 
 // ExceptionView is one exception for guard except list and guard status.
@@ -74,6 +75,9 @@ type ExceptionView struct {
 	RuleID    string // the qualified id of the relaxed rule when relaxes_layer is known
 	Exception policy.Exception
 	Expired   bool // outside granted_at..expires today: ignored by evaluation
+	// NotYetValid: ignored because granted_at is after today. Expired is then true as well, so a
+	// caller that reads only Expired never counts the exception as active.
+	NotYetValid bool
 }
 
 // exceptionsDoc is the only form guard except reads and writes (decision W5-34). Mode is
@@ -244,7 +248,7 @@ func (s ExceptionStore) entry(req ExceptionRequest, taken []exceptionEntry) (exc
 func (s ExceptionStore) validate(base []policy.Input, data []byte, file string, layer policy.Layer) ([]policy.Diagnostic, bool) {
 	res := policy.Validate(append(slices.Clip(base), policy.Input{Data: data, File: file, Layer: layer}), policy.CheckOptions{
 		Checks: policy.ValidateOptions{Today: s.Now().UTC().Format(time.DateOnly)},
-		Merge:  policy.MergeOptions{RepoTrusted: true},
+		Merge:  policy.MergeOptions{RepoTrusted: true}, Builtin: s.Builtin,
 	})
 	errs := slices.DeleteFunc(slices.Clone(res.Diagnostics), func(d policy.Diagnostic) bool { return !strings.HasPrefix(d.Code, "POL-E") })
 	if len(errs) == 0 {
@@ -253,7 +257,7 @@ func (s ExceptionStore) validate(base []policy.Input, data []byte, file string, 
 	return errs, res.Valid
 }
 
-// Add validates req against base (the other layers: system, user policy) and appends it to
+// Add validates req against base (the other layers in force) and appends it to
 // exceptions.yaml atomically, then logs guard.exception.added. A rejected exception leaves the
 // file unchanged and returns ErrExceptionInvalid with the diagnostics; one that cannot be logged
 // is not written.
@@ -371,7 +375,8 @@ func (s ExceptionStore) update(ctx context.Context, change func(*exceptionsDoc) 
 }
 
 // ListExceptions lists the exceptions of docs in input and document order, each marked expired
-// when today (YYYY-MM-DD, UTC) is outside granted_at..expires (policy-language A.5.4 rule 4).
+// when today (YYYY-MM-DD, UTC) is outside granted_at..expires (policy-language A.5.4 rule 4), and
+// not yet valid when it is before granted_at.
 func ListExceptions(docs []policy.Input, today string) ([]ExceptionView, error) {
 	var views []ExceptionView
 	for _, in := range docs {
@@ -384,16 +389,16 @@ func ListExceptions(docs []policy.Input, today string) ([]ExceptionView, error) 
 			_, gErr := time.Parse(time.DateOnly, x.GrantedAt)
 			_, xErr := time.Parse(time.DateOnly, x.Expires)
 			expired := gErr != nil || xErr != nil || today < x.GrantedAt || today > x.Expires
-			views = append(views, ExceptionView{Source: in.File, Layer: in.Layer, RuleID: e.ruleID(), Exception: x, Expired: expired})
+			views = append(views, ExceptionView{Source: in.File, Layer: in.Layer, RuleID: e.ruleID(), Exception: x, Expired: expired, NotYetValid: gErr == nil && xErr == nil && today < x.GrantedAt})
 		}
 	}
 	return views, nil
 }
 
-// ExpiredText is the guard status text of the expired exceptions ("1 expired exception"); empty
-// when there is none.
+// ExpiredText is the guard status text of the expired exceptions ("1 expired exception"), without
+// those not yet valid; empty when there is none.
 func ExpiredText(views []ExceptionView) string {
-	n := len(slices.DeleteFunc(slices.Clone(views), func(v ExceptionView) bool { return !v.Expired }))
+	n := len(slices.DeleteFunc(slices.Clone(views), func(v ExceptionView) bool { return !v.Expired || v.NotYetValid }))
 	if n == 1 {
 		return "1 expired exception"
 	} else if n > 1 {

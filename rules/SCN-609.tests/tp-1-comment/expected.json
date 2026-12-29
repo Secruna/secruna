@@ -1,1 +1,1 @@
-[{"rule_id":"SCN-609","severity":"high","confidence":"high","evidence":{"workflow":".github/workflows/agent.yml","job":"respond","input":"with.show_full_output"}}]
+[{"rule_id":"SCN-609","severity":"high","confidence":"high","evidence":{"workflow":".github/workflows/agent.yml","job":"respond","step":0,"input":"with.show_full_output","trigger":["issue_comment"]}}]

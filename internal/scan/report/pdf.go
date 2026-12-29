@@ -44,6 +44,19 @@ type PDFOptions struct {
 	Policy                      []byte // text of --policy; nil generates the starter policy
 }
 
+// pdfPolicyServer retains the saved tool annotations alongside their originating
+// server identity; the display inventory does not include tool records.
+type pdfPolicyServer struct {
+	MCPServerRecord
+	Tools []struct {
+		Name        string `json:"name"`
+		Annotations struct {
+			ReadOnly    *bool `json:"readOnlyHint"`
+			Destructive *bool `json:"destructiveHint"`
+		} `json:"annotations"`
+	} `json:"tools"`
+}
+
 // ReadResult decodes one secruna.scan/v1 result for the report. A document that does not
 // validate against the schema and an upload projection are refused.
 func ReadResult(raw []byte) (schema.Result, error) {
@@ -135,13 +148,23 @@ func pdfData(res schema.Result, opts PDFOptions) ([]byte, int64, error) {
 		FinishedAt string `json:"finished_at"`
 	}
 	var inv struct {
-		Workflows []mdWorkflow  `json:"workflows"`
-		Publish   []PublishTool `json:"publish_tooling"`
+		Workflows []mdWorkflow      `json:"workflows"`
+		Publish   []PublishTool     `json:"publish_tooling"`
+		Servers   []pdfPolicyServer `json:"mcp_servers"`
 	}
 	if json.Unmarshal(res.Run, &run) != nil || json.Unmarshal(res.Inventory, &inv) != nil {
 		return nil, 0, fmt.Errorf("%w: pdf: member run or inventory does not decode", ErrInvalid)
 	}
-	policy, err := pdfPolicy(d, dateOf(run.FinishedAt), inv.Publish, opts.Policy)
+	var tools []IntrospectedTool
+	for _, server := range inv.Servers {
+		for _, tool := range server.Tools {
+			tools = append(tools, IntrospectedTool{
+				Server: server.Name, LaunchID: server.LaunchID, Name: tool.Name,
+				ReadOnlyHint: tool.Annotations.ReadOnly, DestructiveHint: tool.Annotations.Destructive,
+			})
+		}
+	}
+	policy, err := pdfPolicy(d, dateOf(run.FinishedAt), inv.Publish, tools, opts.Policy)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -397,7 +420,7 @@ func pdfPlan(findings []schema.Finding) obj {
 
 // pdfPolicy is the text of --policy, or the starter policy generated from the inventory of the
 // result (scan-engine §9). A result without an end date is dated 1970-01-01.
-func pdfPolicy(d tableData, date string, publish []PublishTool, given []byte) (string, error) {
+func pdfPolicy(d tableData, date string, publish []PublishTool, tools []IntrospectedTool, given []byte) (string, error) {
 	if given != nil {
 		if len(given) > maxPolicyBytes {
 			return "", fmt.Errorf("%w: the policy file is larger than %d bytes", ErrInvalid, maxPolicyBytes)
@@ -411,6 +434,7 @@ func pdfPolicy(d tableData, date string, publish []PublishTool, given []byte) (s
 	}
 	policy, err := EmitPolicy(EmitPolicyInput{
 		Unit: unit, Version: d.tool.Version, ScanDate: cmp.Or(date, "1970-01-01"), Servers: d.inventory.MCPServers, Publish: publish,
+		Tools: tools,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%w: pdf: %w", ErrInvalid, err)

@@ -74,10 +74,10 @@ func TestWalkConflictingRows(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
-	if _, err := walk(t.Context(), root, nil, []discover.Row{row(parse.KindFile), row(parse.KindFile)}, ""); err != nil {
+	if _, err := walk(t.Context(), root, []discover.Row{row(parse.KindFile), row(parse.KindFile)}, ""); err != nil {
 		t.Errorf("walk of two equal rows = %v, want nil", err)
 	}
-	_, err := walk(t.Context(), root, nil, []discover.Row{row(parse.KindFile, parse.KindMCPServer), row(parse.KindFile)}, "")
+	_, err := walk(t.Context(), root, []discover.Row{row(parse.KindFile, parse.KindMCPServer), row(parse.KindFile)}, "")
 	if err == nil || !strings.Contains(err.Error(), "share the pattern") {
 		t.Errorf("walk of conflicting rows = %v, want a refusal", err)
 	}
@@ -87,12 +87,12 @@ func TestWalkConflictingRows(t *testing.T) {
 			repo = append(repo, r)
 		}
 	}
-	if _, err := walk(t.Context(), root, nil, repo, ""); err != nil {
+	if _, err := walk(t.Context(), root, repo, ""); err != nil {
 		t.Errorf("walk of the repository rows = %v", err)
 	}
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		for _, managed := range []bool{false, true} {
-			if _, err := walk(t.Context(), root, nil, userRows(goos, managed), ""); err != nil {
+			if _, err := walk(t.Context(), root, userRows(goos, managed), ""); err != nil {
 				t.Errorf("walk of the user rows (%s, managed %v) = %v", goos, managed, err)
 			}
 		}

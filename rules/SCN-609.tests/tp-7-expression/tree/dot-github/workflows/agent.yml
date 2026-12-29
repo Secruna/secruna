@@ -1,0 +1,14 @@
+on: workflow_dispatch
+permissions: {contents: read}
+env:
+  ACTIONS_STEP_DEBUG: ${{ vars.STEP_DEBUG }}
+jobs:
+  review:
+    steps:
+      - uses: anthropics/claude-code-action@v1
+        with:
+          show_full_output: ${{ inputs.verbose }}
+      - uses: google-github-actions/run-gemini-cli@v0
+        with:
+          gemini_debug: ${{ inputs.verbose }}
+          upload_artifacts: ${{ inputs.verbose }}

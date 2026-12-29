@@ -21,6 +21,7 @@ the built `secruna` binary with the payload corpus of `testdata/payloads`.
 | `criterion-3` | Unattended (`SECRUNA_UNATTENDED=1`): an unknown command is Blocked; a crashed evaluator (`SECRUNA_TEST_FAULT=evaluator_panic`) exits 2 with no standard output; on Codex `guard status --json` reports `fail_closed: false` |
 | `dead-hook` | A hook killed before the end of its input leaves no exit 0 and no standard output, and the next call is still decided; the Claude Code registration of `guard apply --dry-run` in enforce mode carries `onFailure: block` |
 | `session-switch` | `SECRUNA_TEST_SESSION=interactive` and `=unattended` set the session mode and source of the logged decision |
+| `unattended-observe` | The criterion-1 actions and an unknown command leave the client unaffected in unattended observe mode; decisions match enforce, an evaluator panic logs a would-be block, and no pending approval is created |
 | `criterion-7` | A command line with a literal token is Ask by `builtin/secrets-in-args` naming the pattern; the token is in no answer, no `guard log` line and no file under `SECRUNA_HOME` (`grep -r` exits 1); the same command with `$TOKEN` does not match the secret rule |
 | `criterion-8` | `guard explain --shell "terraform apply"` with no other flag, and with `--client`, in a project at an ordinary long path: prints the decision and the deciding rule (the publish default; with a trusted repository policy, that policy's rule) and changes no file of the test directory |
 | `introspect` | An agent's shell call of `guard log`, `report`, `explain` and `doctor` is Ask by `builtin/guard-introspect…` when interactive and Blocked when unattended |
@@ -37,7 +38,16 @@ Not covered here: what a real client does when the hook is killed or its binary 
 of [`test/integration/clients`](../../integration/clients/README.md) covers the missing binary and needs a real client.
 
 The marker test of `internal/guard` places the token in the working directory and in every tool-input field of
-`testdata/payloads`: every value at any depth and a member name of every object. Not covered there:
+`testdata/payloads`: every value at any depth and a member name of every object. The corpus includes MultiEdit,
+NotebookEdit, PowerShell and Cursor native shell, read and MCP events. Native MCP arguments retain their string-encoded
+JSON wire format; native decisions are checked by session because those events carry no tool-use id.
+`TestRedactionCorpusSurfaces` fails if these tool surfaces disappear from the corpus.
+
+`TestCustomPatternExplain` checks custom-pattern display redaction in text and JSON for each client's supported
+shell, MCP, read and fetch actions, with no writes. Its negative control removes the custom pattern from the policy.
+The marker is outside the built-in pattern set, so built-in redaction cannot satisfy the custom-pattern assertion.
+
+Not covered here:
 
 - The other payload members. The event log keeps `session_id`, `tool_use_id`, `permission_mode` and the tool name as the
   client sent them, so a token in one of them is written unredacted.
@@ -45,6 +55,8 @@ The marker test of `internal/guard` places the token in the working directory an
   withheld.
 - Approval request bodies. They are sent at the level `minimal`, without a summary, paths, hosts or arguments, and no
   test places a token in the call behind one.
+- Custom-pattern detection by the hook and redaction in its stored events; the custom-pattern test covers `explain` output only.
+- Full-detail hook records: `log.detail` is a stored preference that the hook does not yet apply.
 
 The suite builds the binary without an `.exe` name and shells out to `grep`, so its files carry `//go:build !windows`.
 
@@ -55,3 +67,6 @@ CI: `make test` (`go test -race ./...`) runs the suite on Linux (`ci.yml`, job `
 (`platforms.yml`, job `test (macos)`).
 
 Run: `tools/go test -count=1 -v ./test/acceptance/guard/`.
+
+Both this package and the marker suite accept `-guard.bin /absolute/path/to/secruna` for a shared binary built with
+`-tags=testkeys`. Pass the flag to each package separately. Scratch builds that disable redaction remain separate builds.

@@ -112,6 +112,8 @@ func cliBypasses() map[string]bypass {
 		}
 		out[program] = b
 	}
+	// Cursor ships the same CLI under both executable names.
+	out["agent"] = out["cursor-agent"]
 	return out
 }
 

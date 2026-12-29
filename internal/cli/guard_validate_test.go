@@ -43,20 +43,30 @@ func TestGuardValidateGolden(t *testing.T) {
 		testsOnly    bool
 		code         int
 		contains     []string
+		base         string
 	}{
-		{"valid.golden", "valid.yaml", false, cli.ExitOK, []string{"POL-W022", "result   valid"}},
-		{"failing-test.golden", "failing-test.yaml", false, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   invalid"}},
-		{"unknown-matcher.golden", "unknown-matcher.yaml", false, cli.ExitFindings, []string{"POL-E002", "result   invalid"}},
-		{"failing-test.test.golden", "failing-test.yaml", true, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   failed"}},
-		{"valid.test.golden", "valid.yaml", true, cli.ExitOK, []string{"tests    2 passed, 0 failed", "result   passed"}},
+		{"valid.golden", "valid.yaml", false, cli.ExitOK, []string{"POL-W022", "result   valid"}, ""},
+		{"failing-test.golden", "failing-test.yaml", false, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   invalid"}, ""},
+		{"unknown-matcher.golden", "unknown-matcher.yaml", false, cli.ExitFindings, []string{"POL-E002", "result   invalid"}, ""},
+		{"failing-test.test.golden", "failing-test.yaml", true, cli.ExitFindings, []string{"POL-E050 test 2 (status is blocked)", "result   failed"}, ""},
+		{"valid.test.golden", "valid.yaml", true, cli.ExitOK, []string{"tests    2 passed, 0 failed", "result   passed"}, ""},
 		// policy-language A.3.3: a rule with a title and a description validates; a title of 81
 		// characters is a schema violation, POL-E002 at the key, exit code 1.
-		{"named.golden", "named.yaml", false, cli.ExitOK, []string{"schema   ok", "result   valid"}},
-		{"long-title.golden", "long-title.yaml", false, cli.ExitFindings, []string{"POL-E002 /rules/0/title", "result   invalid"}},
+		{"named.golden", "named.yaml", false, cli.ExitOK, []string{"schema   ok", "result   valid"}, ""},
+		{"long-title.golden", "long-title.yaml", false, cli.ExitFindings, []string{"POL-E002 /rules/0/title", "result   invalid"}, ""},
+		// --base: the overlay is checked and tested on top of the base; alone, its relaxation and
+		// two of its tests have no rule to refer to.
+		{"overlay.golden", "overlay.yaml", false, cli.ExitOK, []string{"base.yaml   (acme-org", "tests    4 passed, 0 failed", "result   valid"}, "base.yaml"},
+		{"overlay-alone.golden", "overlay.yaml", false, cli.ExitFindings, []string{"POL-E030", "result   invalid"}, ""},
+		{"overlay-refused.golden", "overlay-refused.yaml", false, cli.ExitFindings, []string{"relaxes a final rule", "result   invalid"}, "base.yaml"},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			file := filepath.ToSlash(filepath.Join("testdata", "validate", tc.file))
-			code, out, errs := validate(t, cli.GuardValidateOptions{File: file, TestsOnly: tc.testsOnly})
+			opts := cli.GuardValidateOptions{File: file, TestsOnly: tc.testsOnly}
+			if tc.base != "" {
+				opts.Base = filepath.ToSlash(filepath.Join("testdata", "validate", tc.base))
+			}
+			code, out, errs := validate(t, opts)
 			if code != tc.code {
 				t.Errorf("exit %d, want %d; stderr:\n%s", code, tc.code, errs)
 			}
@@ -282,5 +292,156 @@ func TestGuardValidateHostileInput(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+const (
+	layersSystem = "version: 1\nname: acme-system\nmode: enforce\nrules:\n" +
+		"  - {id: no-fetch, when: {kind: net_fetch}, then: blocked, reason: No fetches., relaxable_by: [user]}\n"
+	layersUser = "version: 1\nname: acme-user\nmode: enforce\nrules:\n" +
+		"  - {id: lead-publish, when: {kind: shell, class: publish}, then: {ask: {approvers: leads}}, reason: Ask a lead.}\n"
+	layersRepo = "version: 1\nname: acme-repo\nmode: enforce\nrules:\n" +
+		"  - {id: no-make, when: {kind: shell, program: make}, then: blocked, reason: Use the pipeline.}\n"
+)
+
+// layersException is an exceptions file with one exception to the rule relaxes of the system layer.
+func layersException(relaxes, granted, expires string) string {
+	return "version: 1\nname: exc-00000001\nmode: enforce\nexceptions:\n  - {id: exc-00000002, relaxes: " + relaxes +
+		", relaxes_layer: system, when: {kind: net_fetch}, then: auto, reason: Release rehearsal., granted_by: alice, granted_at: \"" +
+		granted + "\", expires: \"" + expires + "\"}\n"
+}
+
+// layersDevice is a device with a system policy, a user policy, a repository policy and, unless
+// empty, an exceptions file. The working directory is below the repository root.
+func layersDevice(t *testing.T, exceptions string) (opts cli.GuardValidateOptions, repo string) {
+	t.Helper()
+	root := t.TempDir()
+	home, repo := filepath.Join(root, "home"), filepath.Join(root, "repo")
+	opts = cli.GuardValidateOptions{
+		Layers: true, Home: home, Dir: filepath.Join(repo, "src"), SystemPath: filepath.Join(root, "etc", "policy.yaml"), Now: initClock,
+	}
+	for _, dir := range []string{filepath.Join(repo, ".git"), opts.Dir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLayer(t, opts.SystemPath, layersSystem)
+	writeLayer(t, filepath.Join(home, "policy.yaml"), layersUser)
+	writeLayer(t, filepath.Join(repo, ".secruna", "policy.yaml"), layersRepo)
+	if exceptions != "" {
+		writeLayer(t, filepath.Join(home, "exceptions.yaml"), exceptions)
+	}
+	return opts, repo
+}
+
+func writeLayer(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuardValidateLayers: --layers validates the system, user and repository policy and the
+// exceptions file of this machine together, with the validation date of the exceptions.
+func TestGuardValidateLayers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		exceptions string
+		code       int
+		want       string
+	}{
+		"no exceptions":        {"", cli.ExitOK, "result   valid"},
+		"valid exception":      {layersException("no-fetch", "2026-11-20", "2026-12-05"), cli.ExitOK, "result   valid"},
+		"expired exception":    {layersException("no-fetch", "2026-11-01", "2026-11-20"), cli.ExitOK, "POL-W021"},
+		"forward-dated":        {layersException("no-fetch", "2027-02-01", "2027-02-20"), cli.ExitFindings, "POL-E033"},
+		"rule of no layer":     {layersException("no-such-rule", "2026-11-20", "2026-12-05"), cli.ExitFindings, "POL-E030"},
+		"malformed exceptions": {"exceptions: [", cli.ExitFindings, "result   invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts, repo := layersDevice(t, tc.exceptions)
+			code, out, errs := validate(t, opts)
+			if code != tc.code || !strings.Contains(out, tc.want) {
+				t.Errorf("exit %d, want %d and %q; stdout:\n%s\nstderr:\n%s", code, tc.code, tc.want, out, errs)
+			}
+			paths := []string{opts.SystemPath, filepath.Join(opts.Home, "policy.yaml"), filepath.Join(repo, ".secruna", "policy.yaml")}
+			if tc.exceptions != "" {
+				paths = append(paths, filepath.Join(opts.Home, "exceptions.yaml"))
+			}
+			if n := strings.Count("\n"+out, "\npolicy   "); n != len(paths) {
+				t.Errorf("%d policy lines, want %d:\n%s", n, len(paths), out)
+			}
+			for _, path := range paths {
+				if !strings.Contains(out, "policy   "+path+"   (") {
+					t.Errorf("stdout lacks the layer %s:\n%s", path, out)
+				}
+			}
+		})
+	}
+	t.Run("exceptions not a file", func(t *testing.T) {
+		opts, _ := layersDevice(t, "")
+		if err := os.Mkdir(filepath.Join(opts.Home, "exceptions.yaml"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errs := validate(t, opts); code != cli.ExitUsage || out != "" || !strings.Contains(errs, "exceptions.yaml") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want 2 and the file name", code, out, errs)
+		}
+	})
+	t.Run("no clock", func(t *testing.T) {
+		opts, _ := layersDevice(t, layersException("no-fetch", "2027-02-01", "2027-02-20"))
+		opts.Now = nil
+		if code, out, _ := validate(t, opts); code != cli.ExitInternal || out != "" {
+			t.Errorf("exit %d, stdout %q; want 3 and nothing", code, out)
+		}
+	})
+}
+
+// TestGuardValidateLayersHomeRepository: when the user's home directory is a git repository, its
+// .secruna/policy.yaml is the user policy, not a second repository layer.
+func TestGuardValidateLayersHomeRepository(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, ".secruna")
+	writeLayer(t, filepath.Join(home, "policy.yaml"), layersUser)
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := validate(t, cli.GuardValidateOptions{Layers: true, Home: home, Dir: root, SystemPath: filepath.Join(root, "none.yaml"), Now: initClock})
+	if code != cli.ExitOK || strings.Count(out, "(acme-user, ") != 1 {
+		t.Fatalf("exit %d, want 0 and the policy once; stdout:\n%s\nstderr:\n%s", code, out, errs)
+	}
+}
+
+// TestGuardValidateLayersHeldBundle: on an enrolled device the organisation and team documents of
+// the held bundle take part, so a repository policy that relaxes an organisation rule is an
+// error, and approvers do not fall back to local approval.
+func TestGuardValidateLayersHeldBundle(t *testing.T) {
+	opts, repo := layersDevice(t, "")
+	opts.Home, opts.Version = cli.HeldDevice(t, "BV-01")
+	writeLayer(t, filepath.Join(opts.Home, "policy.yaml"), layersUser)
+	opts.Compile, opts.BinaryPath = true, filepath.Join(opts.Home, "bin", "secruna")
+	code, out, errs := validate(t, opts)
+	if code != cli.ExitOK || strings.Contains(out, "POL-W022") {
+		t.Fatalf("exit %d, want 0 without POL-W022; stdout:\n%s\nstderr:\n%s", code, out, errs)
+	}
+	for _, want := range []string{"org/push-protected-branch", "team:payments/", "user/lead-publish", "repo/no-make"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the compile report lacks %q:\n%s", want, out)
+		}
+	}
+	writeLayer(t, filepath.Join(repo, ".secruna", "policy.yaml"), "version: 1\nname: acme-repo\nmode: enforce\nrules:\n"+
+		"  - {id: open, relaxes: push-protected-branch, when: {kind: shell, program: git}, then: auto, reason: Push.}\n")
+	if code, out, _ := validate(t, opts); code != cli.ExitFindings || !strings.Contains(out, "POL-E032") {
+		t.Errorf("relaxation: exit %d, want 1 and POL-E032; stdout:\n%s", code, out)
+	}
+}
+
+// TestGuardValidateLayersUnverifiedBundle: when the held bundle does not verify, the organisation
+// layer is unknown and nothing is reported as valid.
+func TestGuardValidateLayersUnverifiedBundle(t *testing.T) {
+	opts, _ := layersDevice(t, "")
+	opts.Home, opts.Version = cli.HeldDevice(t, "BV-13")
+	if code, out, errs := validate(t, opts); code != cli.ExitInternal || out != "" || !strings.Contains(errs, "cannot be verified") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 3 and nothing", code, out, errs)
 	}
 }

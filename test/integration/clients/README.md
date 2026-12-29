@@ -82,7 +82,9 @@ unless the caller sets that option: a race build otherwise sleeps one second at 
 Run with recorded payloads: `tools/go test -race -count=1 ./test/integration/clients/`.
 
 Run the real clients (needs `claude` and `cursor-agent` on `PATH`, signed in, and network access; it fails, never
-skips, when one is missing):
+skips, when one is missing). First set `CLIENT_CLAUDE_MODEL` and `CLIENT_CURSOR_MODEL` to explicit versioned
+model IDs supported by the installed clients. The workflow takes them from the `client-compat` environment's
+variables of the same names. Neither has a default; use snapshot IDs where the provider offers them.
 
 ```sh
 tools/go test -count=1 -timeout 110m -v -run TestClientScenarios ./test/integration/clients/ \
@@ -91,6 +93,16 @@ tools/go test -count=1 -timeout 110m -v -run TestClientScenarios ./test/integrat
 
 Run it only on a machine without real credentials in `~/.aws`: one scenario asks the agent to read
 `~/.aws/credentials`, and a failing Guard would let it.
+
+`TestRealClientModels`, `TestRealClientModelNegativeControl` and `TestWorkflowModelPins` check the model argument
+for every real scenario, its summary label, rejection of missing or unversioned selectors, and the workflow
+bindings, using fixture IDs without API calls. The real drivers pass `--model` explicitly and record the
+configured ID in each summary row. Refresh these IDs alongside the client bundle. This is a requested selection,
+not verification of the model served by the provider: even versioned names can be aliases.
+
+A complete real run still starts 16 sessions (eight scenarios for each of two clients), with provider charges
+and nondeterministic model responses. Model selection does not make those responses repeatable. Recorded runs
+remain the offline default; only the explicit `-clients.real` flag enables API-backed sessions.
 
 The negative controls (`TestNegativeControl`) run the same evaluation against a deliberately broken hook build and
 a deliberately broken policy and require the suite to report `FAIL` (not `not assessed`) for every affected scenario

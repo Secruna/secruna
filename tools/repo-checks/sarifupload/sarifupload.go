@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,8 +85,10 @@ func (a Alert) finding() Finding {
 	return Finding{RuleID: a.Rule.ID, Path: a.MostRecentInstance.Location.Path, StartLine: a.MostRecentInstance.Location.StartLine}
 }
 
-// Session holds the alert lists read after each step.
+// Session holds the alert lists read before the first upload and after each
+// step. Before is nil when it was not read or the answer was unclear.
 type Session struct {
+	Before []Alert `json:"before"`
 	First  []Alert `json:"first"`
 	Second []Alert `json:"second"`
 	Moved  []Alert `json:"moved"`
@@ -101,11 +104,16 @@ type Move struct {
 // order, sorted within a step, and the two behaviours scan-engine.md §6.1
 // marks UNVERIFIED ("yes", "no" or "not-assessed" when the first upload
 // already failed or, for duplicates, the re-upload only lost alerts).
+// StartedWithoutAlerts tells which start the result is about: "yes" when the
+// test repository held no alert of the tool before the first upload, "no" when
+// an earlier run left some, "not-assessed" when that is unknown. It is no
+// problem either way.
 type Result struct {
-	Problems          []string
-	FirstAlerts       int
-	ReuploadDuplicate string
-	MovedKeptIdentity string
+	Problems             []string
+	FirstAlerts          int
+	StartedWithoutAlerts string
+	ReuploadDuplicate    string
+	MovedKeptIdentity    string
 }
 
 // ParseExpected decodes the expected.json of a corpus fixture. An empty list
@@ -137,17 +145,18 @@ func ParseExpected(content []byte) ([]Finding, error) {
 
 // ParseSession decodes a session. Every step must be present (an empty list
 // is a valid answer, a missing one is not) and every alert must have a number.
+// Only the list before the first upload may be absent.
 func ParseSession(content []byte) (Session, error) {
 	var session Session
 	if err := json.Unmarshal(content, &session); err != nil {
 		return Session{}, fmt.Errorf("the session is not JSON: %w", err)
 	}
 
-	for _, step := range [][]Alert{session.First, session.Second, session.Moved} {
-		if step == nil {
-			return Session{}, errStepMissing
-		}
+	if session.First == nil || session.Second == nil || session.Moved == nil {
+		return Session{}, errStepMissing
+	}
 
+	for _, step := range [][]Alert{session.Before, session.First, session.Second, session.Moved} {
 		if len(step) > maxAlerts {
 			return Session{}, errTooMany
 		}
@@ -231,7 +240,12 @@ func sameNumbers(step string, expected []Finding, first, numbers []int) []string
 // lines the moved-line commit inserted.
 func Check(expected []Finding, session Session, move Move) Result {
 	firstNumbers, problems, firstCount, _ := match("first upload", expected, session.First)
-	result := Result{FirstAlerts: firstCount, ReuploadDuplicate: "not-assessed", MovedKeptIdentity: "not-assessed"}
+	result := Result{
+		FirstAlerts:          firstCount,
+		StartedWithoutAlerts: startedWithoutAlerts(session.Before),
+		ReuploadDuplicate:    "not-assessed",
+		MovedKeptIdentity:    "not-assessed",
+	}
 	firstOK := len(problems) == 0
 
 	secondNumbers, secondProblems, _, secondExtra := match("re-upload", expected, session.Second)
@@ -258,6 +272,16 @@ func Check(expected []Finding, session Session, move Move) Result {
 	result.Problems = append(append(problems, secondProblems...), movedProblems...)
 
 	return result
+}
+
+// startedWithoutAlerts: an alert of the tool in any state counts, because
+// GitHub can reopen a closed one.
+func startedWithoutAlerts(before []Alert) string {
+	if before == nil {
+		return "not-assessed"
+	}
+
+	return yesNo(!slices.ContainsFunc(before, func(a Alert) bool { return a.Tool.Name == ToolName }))
 }
 
 // reuploadVerdict: duplicates are proven by an added or a renumbered alert. A
@@ -312,7 +336,7 @@ func run(args []string, out, errs *kit.Printer) int {
 	flags := flag.NewFlagSet("sarifupload", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	expectedFile := flags.String("expected", "", "expected.json of the uploaded corpus fixture")
-	sessionFile := flags.String("session", "", "alert lists after the first upload, the re-upload and the moved-line upload (JSON)")
+	sessionFile := flags.String("session", "", "alert lists before and after the first upload, after the re-upload and the moved-line upload (JSON)")
 	movePath := flags.String("move-path", "", "file whose top received the inserted lines")
 	moveLines := flags.Int("move-lines", 0, "number of lines inserted at the top of -move-path")
 
@@ -362,6 +386,7 @@ func run(args []string, out, errs *kit.Printer) int {
 		out.Printf("sarifupload: %s\n", problem)
 	}
 
+	out.Printf("sarifupload: RESULT started-without-alerts=%s\n", result.StartedWithoutAlerts)
 	out.Printf("sarifupload: RESULT reupload-duplicates=%s\n", result.ReuploadDuplicate)
 	out.Printf("sarifupload: RESULT moved-line-kept-identity=%s\n", result.MovedKeptIdentity)
 	out.Printf("sarifupload: %d problems\n", len(result.Problems))

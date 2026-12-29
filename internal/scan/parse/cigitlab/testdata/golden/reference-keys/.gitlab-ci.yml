@@ -1,0 +1,30 @@
+.shared:
+  image: alpine:3.20
+  services: [redis:7]
+  variables:
+    TARGET: release
+  id_tokens:
+    CLOUD_TOKEN:
+      aud: https://sts.example.com
+  script:
+    - echo shared
+
+whole-keys:
+  image: !reference [.shared, image]
+  services: !reference [.shared, services]
+  variables: !reference [.shared, variables]
+  id_tokens: !reference [.shared, id_tokens]
+  script:
+    - echo own
+
+one-service:
+  image: alpine:3.20
+  services:
+    - !reference [.shared, services]
+  script:
+    - echo own
+
+script-only:
+  image: alpine:3.20
+  script:
+    - !reference [.shared, script]

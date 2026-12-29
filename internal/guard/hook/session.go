@@ -100,9 +100,11 @@ type CursorSession struct {
 // The session is unattended as soon as one signal says so, the source is the
 // first signal that matched. With a client and stable session identity, an
 // unattended marker under Home preserves the mode across later hook calls
-// (SEC-28). Missing or invalid identity or state home is unattended: without
-// them a later invocation cannot recover the session's earlier unattended
-// signal, so it fails closed.
+// (SEC-28). The marker has no expiry and nothing here removes it, because a
+// client can resume a session under its old id; an empty or partial marker
+// counts as unattended. Missing or invalid identity or state home is
+// unattended: without them a later invocation cannot recover the session's
+// earlier unattended signal, so it fails closed.
 // A session record that exists and cannot be read counts as a match; a process
 // that cannot be looked up ends signal 5 with SourceProcessUnavailable.
 func DetectSession(ctx context.Context, in SessionInputs) Session {
@@ -116,21 +118,26 @@ func DetectSession(ctx context.Context, in SessionInputs) Session {
 		(client != "claude-code" && client != "cursor" && client != "codex") {
 		return closed
 	}
-	path := filepath.Join(in.Home, "state", "sessions", "unattended-"+conversationDigest(client+"\x00"+id))
-	if previous, exists := readUnattended(path); exists {
+	dir := filepath.Join(in.Home, "state", "sessions")
+	name := "unattended-" + conversationDigest(client+"\x00"+id)
+	if previous, exists := readUnattended(dir, name); exists {
 		return previous
 	}
 	if current.Mode != ModeUnattended {
 		return current
 	}
-	if err := os.MkdirAll(filepath.Dir(path), sessionDirPerm); err != nil {
+	if err := os.MkdirAll(dir, sessionDirPerm); err != nil {
 		return closed
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return closed
+	}
+	defer func() { _ = root.Close() }()
 	// Exclusive creation latches the first signal across processes; never overwrite or remove it.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, sessionRecordPerm) //nolint:gosec // G304: path is under registration home, named only by a SHA-256 digest.
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, sessionRecordPerm)
 	if errors.Is(err, fs.ErrExist) {
-		previous, _ := readUnattended(path)
-		return previous
+		return existingMarker(dir, name)
 	}
 	if err != nil {
 		return closed
@@ -141,12 +148,29 @@ func DetectSession(ctx context.Context, in SessionInputs) Session {
 	if writeErr != nil || syncErr != nil || closeErr != nil {
 		return closed
 	}
+	// The directory entry is durable only after its own sync. Not every platform can sync a
+	// directory; this call is unattended whether it works or not.
+	if d, err := root.Open("."); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return current
 }
 
-func readUnattended(path string) (Session, bool) {
+// existingMarker reads the marker that exclusive creation found. A marker that vanished
+// between the two steps gives the closed session, never an empty mode or source.
+func existingMarker(dir, name string) Session {
+	if previous, exists := readUnattended(dir, name); exists {
+		return previous
+	}
+	return Session{ModeUnattended, SourceClientSessionStart}
+}
+
+// readUnattended reads the marker name inside dir through openRegular, so that a marker
+// replaced by a link or a FIFO is unreadable (closed), not followed or waited for.
+func readUnattended(dir, name string) (Session, bool) {
 	closed := Session{ModeUnattended, SourceClientSessionStart}
-	f, err := openRegular(path)
+	f, err := openRegular(filepath.Join(dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Session{}, false
 	}
@@ -171,11 +195,22 @@ func readUnattended(path string) (Session, bool) {
 
 // openRegular opens a session record or marker for reading. Anything but a
 // regular file (a FIFO, a device, a symbolic link) is refused, and the open
-// never blocks; an absent file reports fs.ErrNotExist.
+// never blocks; an absent file or directory reports fs.ErrNotExist. The file is
+// opened through os.Root, so that a link swapped in after the check cannot lead
+// out of the directory.
 func openRegular(path string) (*os.File, error) {
 	errNotRegular := errors.New("session record: not a regular file")
 
-	info, err := os.Lstat(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { _ = root.Close() }() // an opened file stays valid
+
+	name := filepath.Base(path)
+
+	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +219,7 @@ func openRegular(path string) (*os.File, error) {
 		return nil, errNotRegular
 	}
 
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: callers pass only paths under the registration home named by a digest.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

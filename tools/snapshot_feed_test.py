@@ -15,6 +15,8 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -345,6 +347,91 @@ class SnapshotFeedTest(unittest.TestCase):
                 result = self.run_make("snapshot-version")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("snapshot: want 'secruna " + version, result.stdout)
+
+    def test_version_check_of_a_windows_host_needs_no_unzip(self):
+        self.write("go", FAKE_GO.replace("echo " + HOST_OS + " ;;", "echo windows ;;")
+                   .replace("echo " + HOST_ARCH + " ;;", "echo amd64 ;;"), executable=True)
+        self.write("nounzip/unzip", "#!/bin/sh\nexit 127\n", executable=True)
+        path = str(self.root / "nounzip") + os.pathsep + os.environ["PATH"]
+        cases = {"1.2.3": 0, "9.9.9": 1}
+        for printed, failures in cases.items():
+            with self.subTest(printed=printed), mock.patch.dict(os.environ, {"PATH": path}):
+                line = f"secruna {printed} (commit {COMMIT}, built {COMMIT_UTC}, rules 1)"
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as archive:
+                    archive.writestr("secruna.exe", f"#!/bin/sh\nprintf '%s\\n' '{line}'\n")
+                self.write("dist/release/secruna_1.2.3_windows_amd64.zip", buf.getvalue())
+                result = self.run_make("snapshot-version")
+                self.assertEqual(result.returncode != 0, bool(failures), result.stdout)
+                self.assertIn("snapshot: want 'secruna 1.2.3" if failures else "commit time present", result.stdout)
+
+    def release_archives(self, extra=None, drop=None):
+        """Write the five release archives; extra adds and drop removes one entry, given as (platform, name)."""
+        for target in PLATFORMS:
+            windows = target.startswith("windows")
+            names = ["secruna.exe" if windows else "secruna", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
+            if extra and extra[0] == target:
+                names.append(extra[1])
+            if drop and drop[0] == target:
+                names.remove(drop[1])
+            buf = io.BytesIO()
+            if windows:
+                with zipfile.ZipFile(buf, "w") as archive:
+                    for name in names:
+                        archive.writestr(zipfile.ZipInfo(name), b"fixture")
+            else:
+                with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+                    for name in names:
+                        archive.addfile(tarfile.TarInfo(name))
+            suffix = "zip" if windows else "tar.gz"
+            self.write(f"dist/release/secruna_1.2.3_{target}.{suffix}", buf.getvalue())
+
+    def test_archives_hold_the_release_files_and_nothing_else(self):
+        self.release_archives()
+        result = self.run_make("snapshot-archives")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        cases = {
+            "extra file in the zip": ({"extra": ("windows_amd64", "README.md")}, "holds 'LICENSE NOTICE README.md"),
+            "notices missing in the zip": (
+                {"drop": ("windows_amd64", "THIRD_PARTY_NOTICES")}, "holds 'LICENSE NOTICE secruna.exe'"),
+            "extra file in a tar": ({"extra": ("linux_arm64", "README.md")}, "holds 'LICENSE NOTICE README.md"),
+            "licence missing in a tar": (
+                {"drop": ("darwin_arm64", "LICENSE")}, "holds 'NOTICE THIRD_PARTY_NOTICES secruna'"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name=name):
+                self.release_archives(**change)
+                result = self.run_make("snapshot-archives")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+
+    def test_unreadable_or_missing_archive_is_refused(self):
+        self.release_archives()
+        archive = self.root / "dist/release/secruna_1.2.3_windows_amd64.zip"
+        archive.write_bytes(b"not a zip")
+        result = self.run_make("snapshot-archives")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("snapshot: cannot list", result.stdout)
+        archive.unlink()
+        result = self.run_make("snapshot-archives")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("snapshot: 4 archives, want 5", result.stdout)
+
+    def test_archive_check_needs_no_unzip(self):
+        self.release_archives()
+        self.write("nounzip/unzip", "#!/bin/sh\nexit 127\n", executable=True)
+        path = str(self.root / "nounzip") + os.pathsep + os.environ["PATH"]
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            result = self.run_make("snapshot-archives")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("windows_amd64.zip: LICENSE NOTICE THIRD_PARTY_NOTICES secruna.exe", result.stdout)
+
+    def test_snapshot_checks_the_archives(self):
+        self.write("bin/goreleaser", "#!/bin/sh\nexit 0\n", executable=True)
+        self.release_archives(extra=("windows_amd64", "README.md"))
+        result = self.run_make("snapshot")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("holds 'LICENSE NOTICE README.md", result.stdout)
 
     def test_goreleaser_must_not_override_the_base_pin(self):
         result = self.run_make("snapshot-base-pins")

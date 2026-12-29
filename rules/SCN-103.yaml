@@ -98,6 +98,7 @@ tests:
   - { case: tn-3-list-no-mcp-json, kind: true_negative, description: "A non-empty enabledMcpjsonServers but the repository has no .mcp.json" }
   - { case: tp-5-pinned-not-owned, kind: true_positive, description: "Every server pinned but CODEOWNERS does not cover .mcp.json: high" }
   - { case: tp-6-owned-not-pinned, kind: true_positive, description: ".mcp.json covered by CODEOWNERS but a server is unpinned: high" }
+  - { case: tp-7-tracked-project, kind: true_positive, description: "Both approval keys in git-tracked project settings: high with git_tracked evidence" }
   - { case: tn-4-untracked-local, kind: true_negative, description: "settings.local.json enables all project servers but git does not track it" }
   - { case: tn-5-no-git-index, kind: true_negative, description: "settings.local.json enables all project servers but the git index is unreadable: not assessed" }
   - { case: tn-6-user-settings, kind: true_negative, description: "enableAllProjectMcpServers true only in ~/.claude/settings.json" }

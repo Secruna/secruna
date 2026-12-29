@@ -124,7 +124,7 @@ func TestMultiClientResult(t *testing.T) {
 	}
 
 	want := CoverageEntry{
-		Name: "ASI02", Status: "partially_assessed", Rules: []string{"SCN-702"}, RulesNotAssessed: []string{"SCN-702"}, Findings: 1,
+		Name: "Tool Misuse", Status: "partially_assessed", Rules: []string{"SCN-702"}, RulesNotAssessed: []string{"SCN-702"}, Findings: 1,
 	}
 	if diff := cmp.Diff(want, doc.Coverage["ASI02"]); diff != "" {
 		t.Errorf("ASI02 (-want +got):\n%s", diff)
@@ -217,7 +217,7 @@ func TestScrubRootBoundaries(t *testing.T) {
 				t.Errorf("Assemble refused an unrelated path: %v", err)
 			}
 			// A host root in text that nothing replaces still does.
-			in.Findings[0].Remediation = tc.text
+			in.Findings[0].Target = tc.text
 			if _, err := Assemble(in); (tc.want != tc.text) != errors.Is(err, ErrInvalid) {
 				t.Errorf("remaining host root must refuse the result: %v", err)
 			}

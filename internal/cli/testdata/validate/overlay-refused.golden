@@ -1,0 +1,7 @@
+policy   testdata/validate/base.yaml   (acme-org, version 1, sha256:4e571e005463…)
+policy   testdata/validate/overlay-refused.yaml   (acme-overlay-refused, version 1, sha256:c905cb039d0e…)
+schema   ok
+lint     1 error
+           testdata/validate/overlay-refused.yaml:8:5: POL-E031 deploy-anyway relaxes a final rule (org/no-deploy)
+tests    1 passed, 0 failed
+result   invalid

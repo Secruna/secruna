@@ -135,6 +135,14 @@
         {"code": "line_too_long", "class": "warning", "path": "input.sh", "line": 1, "message": "command exceeds the length limit"}
       ],
       "not_assessed": [{"path": "input.sh", "reason": "input_unparsed"}]
+    },
+    {
+      "name": "parse-wall-time",
+      "source": "generated: tools/gen/bombs mcp-servers (a valid file of 10,000 servers); the test makes each budget check of the parser take 1 ms of a fake clock",
+      "diagnostics": [
+        {"code": "parse_timeout", "class": "error", "path": "input.json", "message": "parse wall-time budget exceeded"}
+      ],
+      "not_assessed": [{"path": "input.json", "reason": "input_unparsed"}]
     }
   ]
 }

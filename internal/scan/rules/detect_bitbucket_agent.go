@@ -28,14 +28,6 @@ func isAssign(w string) bool {
 		strings.Trim(name, "_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == ""
 }
 
-// agentPackages are the npm and PyPI packages of the CLIs of gha_agent_clis.
-func agentPackages() []string {
-	return []string{
-		"@anthropic-ai/claude-code", "@openai/codex", "@google/gemini-cli", "@github/copilot",
-		"@sourcegraph/amp", "opencode-ai", "aider-chat",
-	}
-}
-
 // agentStep is one Bitbucket Pipelines step (ci_job) with its script lines.
 type agentStep struct {
 	file     string
@@ -154,7 +146,7 @@ func opensHeredoc(seg string) bool {
 func (s *agentStep) command(l *agentLine, c shellCommand, vars shellVars, clis []agentCLI, depth int) bool {
 	expanded, open := vars.expand(c.text)
 	all := shellWords(expanded)
-	args := commandWords(all)
+	args := runnerCall(commandWords(all))
 	l.cmds, l.words = append(l.cmds, c), append(l.words, commandWords(shellWords(c.text)))
 	l.args, l.open = append(l.args, args), append(l.open, open)
 	call := false
@@ -442,6 +434,10 @@ func (BitbucketUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutp
 				var prev []string
 				if k > 0 && l.cmds[k].piped {
 					prev = l.words[k-1]
+				} else if k > 0 {
+					if ref := savedInstall(words, l.words[k-1]); ref != "" {
+						hit(l.at, l.loc, "install", bbString(ref), "none")
+					}
 				}
 				for _, ref := range unpinnedInstalls(words, prev) {
 					hit(l.at, l.loc, "install", bbString(ref), "none")
@@ -487,6 +483,9 @@ func unpinnedInstalls(words, prev []string) []string {
 	if len(words) == 0 {
 		return nil
 	}
+	if args, ok := packageRunnerArgs(words); ok {
+		return unpinnedRunner(args)
+	}
 	var pos []string
 	for _, a := range words[1:] {
 		if !strings.HasPrefix(a, "-") {
@@ -506,11 +505,7 @@ func unpinnedInstalls(words, prev []string) []string {
 			if a == "" {
 				continue
 			}
-			name, version := a, ""
-			if i := strings.Index(a[1:], "@"); i >= 0 {
-				name, version = a[:i+1], a[i+2:]
-			}
-			if slices.Contains(agentPackages(), name) && !isVersion(version) {
+			if name := unpinnedPackage(a); name != "" {
 				out = append(out, name)
 			}
 		}
@@ -519,13 +514,18 @@ func unpinnedInstalls(words, prev []string) []string {
 			return nil
 		}
 		for _, a := range pos {
-			name, version, pinned := strings.Cut(a, "==")
-			if slices.Contains(agentPackages(), name) && (!pinned || strings.Contains(version, "*")) {
+			if name := unpinnedPackage(a); name != "" {
 				out = append(out, name)
 			}
 		}
 	case "sh", "bash", "zsh":
 		if len(prev) == 0 || !slices.Contains([]string{"curl", "wget"}, path.Base(prev[0])) {
+			return nil
+		}
+		if _, stdin := installShellInput(words); !stdin {
+			return nil
+		}
+		if file, _ := downloadFile(prev); file != "" && file != "-" {
 			return nil
 		}
 		if i := slices.Index(words, "-s"); i >= 0 && i+1 < len(words) && isVersion(words[i+1]) {

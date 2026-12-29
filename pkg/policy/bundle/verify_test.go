@@ -4,9 +4,12 @@
 package bundle
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,5 +218,110 @@ func TestBuildBundleLimits(t *testing.T) {
 	bigDocuments(at256, 1, MaxDocumentBytes)
 	if _, err := BuildBundle(at256); err != nil {
 		t.Errorf("a document of exactly 256 KiB: %v", err)
+	}
+}
+
+// TestVerifySizeBoundaries (C.2, C.5 check 1): a payload of exactly 1 MiB in the largest envelope that
+// conventions §5.1 allows (16 signatures, each with the longest key id and the longest ECDSA P-256 signature) is
+// accepted; one more payload byte, or one byte of envelope text above maxEnvelopeBytes, is too_large.
+func TestVerifySizeBoundaries(t *testing.T) {
+	t.Parallel()
+	pinned, dev, now := pinnedKeySet(t), paymentsDevice(), mustTime(t, vectorNow)
+	// withPayloadSize is the example bundle with documents that no stage names, filled up to a payload of size bytes.
+	withPayloadSize := func(size int) []byte {
+		b := exampleBundle(t)
+		fill := func(i, n int) Document {
+			content := strings.Repeat("a", n)
+			return Document{
+				ID: fmt.Sprintf("pv_%026d", i), PolicyID: "pol_01jd0b0a0a0a0a0a0a0a0a0a0a",
+				Kind: "org", Version: 1, SHA256: policy.Digest([]byte(content)), Content: content,
+			}
+		}
+		for i := range 3 {
+			b.Documents = append(b.Documents, fill(i, MaxDocumentBytes))
+		}
+		b.Documents = append(b.Documents, fill(3, 0))
+		last := len(b.Documents) - 1
+		b.Documents[last] = fill(3, size-len(mustCanon(t, b)))
+		payload := mustCanon(t, b)
+		if len(payload) != size {
+			t.Fatalf("payload of %d bytes, want %d", len(payload), size)
+		}
+		return seal(t, kidPinned, BundlePayloadType, payload)
+	}
+	largest := withSignatures(t, withPayloadSize(MaxPayloadBytes), 15)
+	for _, tc := range []struct {
+		name string
+		env  []byte
+		want Rejection
+	}{
+		{"payload of 1 MiB with 16 signatures", largest, ""},
+		{"payload of 1 MiB and one byte", withPayloadSize(MaxPayloadBytes + 1), TooLarge},
+		{"envelope text at the limit", padTo(largest, maxEnvelopeBytes), ""},
+		{"envelope text one byte above the limit", padTo(largest, maxEnvelopeBytes+1), TooLarge},
+	} {
+		if res, rej := Verify(tc.env, BundlePayloadType, pinned, nil, dev, now); rej != tc.want || (res.Bundle != nil) != (tc.want == "") {
+			t.Errorf("%s: rejection %q (bundle %v), want %q", tc.name, rej, res.Bundle != nil, tc.want)
+		}
+	}
+}
+
+// withSignatures adds n signatures of unknown keys to env, each with a key id of 96 characters and 72 bytes, the
+// longest DER form of an ECDSA P-256 signature.
+func withSignatures(t *testing.T, env []byte, n int) []byte {
+	t.Helper()
+	type signature struct {
+		KeyID string `json:"keyid"`
+		Sig   []byte `json:"sig"`
+	}
+	var e struct {
+		PayloadType string      `json:"payloadType"`
+		Payload     string      `json:"payload"`
+		Signatures  []signature `json:"signatures"`
+	}
+	if err := json.Unmarshal(env, &e); err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		e.Signatures = append(e.Signatures, signature{KeyID: fmt.Sprintf("%096d", i), Sig: make([]byte, 72)})
+	}
+	out, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// padTo appends spaces to env up to size bytes.
+func padTo(env []byte, size int) []byte {
+	return append(slices.Clone(env), bytes.Repeat([]byte(" "), size-len(env))...)
+}
+
+// TestVerifyStageModeLeavesEmbeddedTests (C.5 check 8, C.5.1): the embedded tests run under the modes the documents
+// are written with, not under the stage mode. Organisation policy v11 observes and its tests expect
+// `enforced: false`; it stays valid when its stage is promoted to enforce. A test that is wrong under the
+// document's own mode is policy_invalid in either stage mode.
+func TestVerifyStageModeLeavesEmbeddedTests(t *testing.T) {
+	t.Parallel()
+	pinned, dev, now := pinnedKeySet(t), paymentsDevice(), mustTime(t, vectorNow)
+	dev.TeamIDs = nil // the last stage, organisation policy v11
+	for _, mode := range []string{"observe", "enforce"} {
+		b := exampleBundle(t)
+		b.Rollout[1].Mode = mode
+		res, rej := Verify(signedBundle(t, b), BundlePayloadType, pinned, nil, dev, now)
+		if rej != "" || res.Stage == nil || res.Stage.Index != 1 || res.Stage.Mode != mode {
+			t.Errorf("stage mode %s: rejection %q, stage %+v, want the last stage accepted", mode, rej, res.Stage)
+		}
+
+		i := slices.IndexFunc(b.Documents, func(d Document) bool { return d.ID == b.Rollout[1].OrgPolicy })
+		d := &b.Documents[i]
+		wrong := strings.Replace(d.Content, "enforced: false", "enforced: true", 1)
+		if wrong == d.Content {
+			t.Fatal("organisation policy v11 has no test that expects enforced: false")
+		}
+		d.Content, d.SHA256 = wrong, policy.Digest([]byte(wrong))
+		if _, rej := Verify(signedBundle(t, b), BundlePayloadType, pinned, nil, dev, now); rej != PolicyInvalid {
+			t.Errorf("stage mode %s with a wrong embedded test: %q, want %q", mode, rej, PolicyInvalid)
+		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/secruna/secruna/internal/guard/compile"
+	"github.com/secruna/secruna/internal/guard/compile/runtimecache"
 	"github.com/secruna/secruna/internal/platform/tty"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
@@ -59,7 +60,7 @@ type guardValidateOptions struct {
 	OS              string           // the host the policy is compiled for (--compile); "" is this one
 	BinaryPath      string           // the binary the compile report names (--compile); "" is this one
 	Version         string           // secruna_version of the compile report
-	Now             func() time.Time // generated_at of the compile report
+	Now             func() time.Time // generated_at of the compile report; the validation date (--layers)
 }
 
 // newGuardValidate returns guard validate [FILE] [--layers] [--base FILE] [--compile
@@ -97,7 +98,8 @@ func newGuardValidate(ctx context.Context, stdout, stderr io.Writer, b Build, co
 }
 
 // guardValidate is guard validate and, with TestsOnly, guard test: exit 0 when valid (all tests
-// passed), 1 for an error or a failed test, 2 for a usage error (ux §2.1).
+// passed), 1 for an error or a failed test, 2 for a usage error (ux §2.1), 3 when the held Control
+// bundle cannot be verified (--layers).
 func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stderr io.Writer) int {
 	name := "validate"
 	if opts.TestsOnly {
@@ -119,16 +121,31 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 	case opts.Format == "json" && !opts.Compile:
 		return refuse("--format json needs --compile")
 	}
-	inputs, err := validateInputs(opts)
-	if err != nil {
-		return refuse(err.Error())
-	}
 	builtin := mustBuiltin()
 	if builtin == nil {
 		return ExitInternal
 	}
 	// A repository document is validated as if trusted: trust is decided by guard trust.
 	check := policy.CheckOptions{Builtin: builtin, Merge: policy.MergeOptions{RepoTrusted: true}}
+	var held *runtimecache.Held
+	if opts.Layers {
+		if opts.Now == nil {
+			return ExitInternal
+		}
+		check.Checks.Today = opts.Now().UTC().Format(time.DateOnly)
+		var err error
+		if held, err = explainHeld(ctx, explainDevice{Home: opts.Home, Version: opts.Version}); err != nil {
+			_, _ = fmt.Fprintln(stderr, "secruna guard validate: the held Control bundle cannot be verified. Run secruna sync.")
+			return ExitInternal
+		}
+		if held != nil {
+			check.Enrolled, check.Merge.StageMode = true, held.Mode
+		}
+	}
+	inputs, err := validateInputs(opts, held)
+	if err != nil {
+		return refuse(err.Error())
+	}
 	res := policy.Validate(inputs, check)
 	report, document := "", []byte(nil)
 	if !opts.TestsOnly && res.Valid {
@@ -137,7 +154,7 @@ func guardValidate(ctx context.Context, opts guardValidateOptions, stdout, stder
 		}
 	}
 	if opts.Compile && res.Valid {
-		r, notes, err := validateCompile(inputs, opts)
+		r, notes, err := validateCompile(inputs, opts, check.Merge, held)
 		if err != nil {
 			report, res.Valid = "compile  error: "+oneLine(err.Error())+"\n", false
 		} else {
@@ -187,8 +204,10 @@ func validateScope(inputs []policy.Input) error {
 }
 
 // validateInputs reads the documents to validate: FILE (default $SECRUNA_HOME/policy.yaml) on
-// top of --base, or with --layers every layer present on this machine.
-func validateInputs(opts guardValidateOptions) ([]policy.Input, error) {
+// top of --base, or with --layers every layer present on this machine: the organisation and team
+// documents of the held Control bundle (nil: none), the system policy, the user's exceptions and
+// policy, and the policy of the repository.
+func validateInputs(opts guardValidateOptions, held *runtimecache.Held) ([]policy.Input, error) {
 	read := func(path string, layer policy.Layer, required bool) ([]policy.Input, error) {
 		data, ok, err := readPolicyFile(path)
 		switch {
@@ -203,21 +222,32 @@ func validateInputs(opts guardValidateOptions) ([]policy.Input, error) {
 	}
 	userPath := filepath.Join(opts.Home, "policy.yaml")
 	if opts.Layers {
-		system, err := read(cmp.Or(opts.SystemPath, systemPolicyPath()), policy.LayerSystem, false)
-		if err != nil {
-			return nil, err
+		var inputs []policy.Input
+		if held != nil {
+			inputs = append(inputs, held.Docs...)
 		}
-		user, err := read(userPath, policy.LayerUser, false)
-		if err != nil {
-			return nil, err
+		type file struct {
+			path  string
+			layer policy.Layer
 		}
-		inputs := append(system, user...)
+		// The compile report has the name of the last document, so the exceptions precede the policy.
+		files := []file{
+			{cmp.Or(opts.SystemPath, systemPolicyPath()), policy.LayerSystem},
+			{filepath.Join(opts.Home, "exceptions.yaml"), policy.LayerUser},
+			{userPath, policy.LayerUser},
+		}
 		if root, ok := repoRoot(opts.Dir); ok {
-			repo, err := read(filepath.Join(root, ".secruna", "policy.yaml"), policy.LayerRepo, false)
+			// In a home directory that is a repository, this path is the user policy.
+			if path := filepath.Join(root, ".secruna", "policy.yaml"); fileLayer(path, opts.Home) == policy.LayerRepo {
+				files = append(files, file{path, policy.LayerRepo})
+			}
+		}
+		for _, f := range files {
+			in, err := read(f.path, f.layer, false)
 			if err != nil {
 				return nil, err
 			}
-			inputs = append(inputs, repo...)
+			inputs = append(inputs, in...)
 		}
 		return inputs, nil
 	}
@@ -351,8 +381,8 @@ func count(n int, one, other string) string {
 
 // validateCompile compiles the valid documents for Claude Code at user scope, builds the compile
 // report (policy-language B.12), writes its JSON form to $SECRUNA_HOME/state and returns
-// its per-rule notes as compile notes for POL-I002.
-func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile.Report, []policy.CompileNote, error) {
+// its per-rule notes as compile notes for POL-I002. The documents merge as they were validated.
+func validateCompile(inputs []policy.Input, opts guardValidateOptions, merge policy.MergeOptions, held *runtimecache.Held) (*compile.Report, []policy.CompileNote, error) {
 	if opts.Now == nil {
 		return nil, nil, errors.New("no clock")
 	}
@@ -367,10 +397,13 @@ func validateCompile(inputs []policy.Input, opts guardValidateOptions) (*compile
 		digests[in.File] = policy.Digest(in.Data)
 	}
 	now := opts.Now().UTC().Format(time.RFC3339)
-	version := cmp.Or(opts.Version, "0.0.0-dev")
-	c, err := policy.Compile(policy.Merge(sources, policy.MergeOptions{RepoTrusted: true}), policy.CompileOptions{
-		Downgrades: policy.BuiltinDowngrades,
-		Engine:     policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
+	version, bundle := cmp.Or(opts.Version, "0.0.0-dev"), 0
+	if held != nil {
+		bundle = held.Version
+	}
+	c, err := policy.Compile(policy.Merge(sources, merge), policy.CompileOptions{
+		Downgrades: policy.BuiltinDowngrades, BundleVersion: bundle,
+		Engine: policy.Engine{BuiltinRules: 1, ClassifyTable: 1, SecretPatterns: 1}, Digests: digests, CompiledAt: now, SecrunaVersion: version,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("the policy cannot be compiled: %w", err)

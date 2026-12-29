@@ -45,7 +45,7 @@ func TestCursorNativeRegistration(t *testing.T) {
 	for _, s := range scenarios() {
 		t.Run(s.id, func(t *testing.T) {
 			in := newInstall(t, c, "/unused/secruna", "/unused/secruna", baselineEnforce(t))
-			d := realClient{program: "cursor-agent"}
+			d := realClient{program: "cursor-agent", model: "acme-1"}
 			d.prepare(t, in, s)
 			if _, err := os.Stat(filepath.Join(in.repo, ".claude", "settings.json")); !os.IsNotExist(err) {
 				t.Error("Cursor must not also import a Claude registration")
@@ -99,7 +99,7 @@ func TestCursorNativePermissionHooks(t *testing.T) {
 			t.Run(s.id+"/"+event, func(t *testing.T) {
 				t.Parallel()
 				in := newInstall(t, clientSpecs()[1], bin, bin, policy)
-				(realClient{program: "cursor-agent"}).prepare(t, in, s)
+				(realClient{program: "cursor-agent", model: "acme-1"}).prepare(t, in, s)
 				config := readCursorRegistration(t, in)
 				invoke := func(event string, raw []byte) {
 					t.Helper()

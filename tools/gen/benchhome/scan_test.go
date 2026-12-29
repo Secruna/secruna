@@ -199,7 +199,7 @@ func TestUserScan(t *testing.T) {
 		servers[app+"/Claude/claude_desktop_config.json"] = clientServers
 	}
 	for _, p := range []string{
-		".claude/plugins/.mcp.json", ".cursor/mcp.json", ".codex/config.toml", ".codex/acme.config.toml",
+		pluginRoot + ".mcp.json", ".cursor/mcp.json", ".codex/config.toml", ".codex/acme.config.toml",
 		".copilot/mcp-config.json", ".gemini/settings.json", ".codeium/windsurf/mcp_config.json", ".aws/amazonq/mcp.json",
 		app + "/Code/User/mcp.json", app + "/Code/User/profiles/acme/mcp.json",
 		app + "/Code - Insiders/User/mcp.json", app + "/Code - Insiders/User/profiles/acme/mcp.json",
@@ -212,7 +212,7 @@ func TestUserScan(t *testing.T) {
 	// One broad shell rule per permission file, and the plugin's own hook.
 	findings := map[string]int{
 		".claude/settings.json SCN-105": 1, ".cursor/cli-config.json SCN-202": 1,
-		".claude/plugins/hooks/hooks.json SCN-108": 1,
+		pluginRoot + "hooks/hooks.json SCN-108": 1,
 	}
 	if diff := cmp.Diff(findings, want.Findings); diff != "" {
 		t.Fatalf("findings by file (-want +got):\n%s", diff)
@@ -260,7 +260,7 @@ func TestUserScan(t *testing.T) {
 // scan's hook model reads all of its hooks. The report does not list hooks.
 func TestHookFiles(t *testing.T) {
 	for p, client := range map[string]string{
-		".claude/settings.json": "claude-code", ".claude/plugins/hooks/hooks.json": "claude-code",
+		".claude/settings.json": "claude-code", pluginRoot + "hooks/hooks.json": "claude-code",
 		".cursor/hooks.json": "cursor", ".cursor/managed/team_acme/hooks/acme.json": "cursor",
 		".codex/hooks.json": "codex", ".copilot/hooks/acme.json": "copilot",
 	} {
@@ -275,7 +275,7 @@ func TestHookFiles(t *testing.T) {
 			}})
 		})
 		want := clientHooks
-		if strings.HasPrefix(p, ".claude/plugins/") {
+		if strings.HasPrefix(p, pluginRoot) {
 			want = 1
 		}
 		if len(got.Nodes) != want || len(got.Diagnostics) != 0 {

@@ -74,6 +74,7 @@ tests:
   - { case: tp-11-plugin-mcp, kind: true_positive, description: Installed plugin MCP server starts a shell that downloads and runs code }
   - { case: tp-12-repo-skill-script, kind: true_positive, description: Script bundled with a project skill decodes into sh }
   - { case: tp-13-plugin-skill-script, kind: true_positive, description: Script bundled with a skill of an installed plugin downloads and runs code }
+  - { case: tp-15-plugin-manifest-inline, kind: true_positive, description: Inline hook and inline MCP server of a plugin manifest download and run code }
   - { case: tn-5-skill-script-benign, kind: true_negative, description: "Skill script without dangerous commands; a commented download line is ignored" }
   - { case: tp-10-mcp-collectors, kind: true_positive, description: "MCP launch, tracked server script and headers helper; SCN-505 and SCN-508 cross-references" }
   - { case: tp-11-setup-collector, kind: true_positive, description: "Cursor setup command and the tracked script it runs; SCN-203 cross-references" }

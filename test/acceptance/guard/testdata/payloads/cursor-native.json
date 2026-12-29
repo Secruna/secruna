@@ -1,0 +1,33 @@
+{
+  "source": "Cursor native permission events from pkg/action/clientmap.yaml and the cursor adapter; synthetic placeholder values",
+  "shell": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "@ID@",
+    "cursor_version": "3.21.18",
+    "workspace_roots": ["@CWD@"],
+    "hook_event_name": "beforeShellExecution",
+    "cwd": "@CWD@",
+    "command": "git status"
+  },
+  "read": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "@ID@",
+    "cursor_version": "3.21.18",
+    "workspace_roots": ["@CWD@"],
+    "hook_event_name": "beforeReadFile",
+    "file_path": "@CWD@/notes.txt",
+    "content": "draft",
+    "attachments": [{"type": "file", "file_path": "@CWD@/attachment.txt"}]
+  },
+  "mcp-nested": {
+    "conversation_id": "@SESSION@",
+    "generation_id": "@ID@",
+    "cursor_version": "3.21.18",
+    "workspace_roots": ["@CWD@"],
+    "hook_event_name": "beforeMCPExecution",
+    "tool_name": "create_issue",
+    "mcp_server_name": "acme",
+    "url": "https://example.com/mcp",
+    "tool_input": "{\"title\":\"acceptance\",\"labels\":[\"triage\"],\"fields\":{\"note\":\"issue text\",\"links\":[{\"url\":\"https://example.com/issue\"}]},\"priority\":2,\"draft\":true,\"parent\":null}"
+  }
+}
