@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -84,6 +85,12 @@ func fake(t *testing.T, parent, mode, program string) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create %s: %v", dir, err)
 	}
+
+	// A process that a parallel test forks while the file is open for writing
+	// inherits the descriptor until its exec, and Linux refuses to start a
+	// program that is open for writing. The lock keeps forks out of the write.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 
 	if err := os.WriteFile(filepath.Join(dir, exe(program)), data, 0o700); err != nil { //nolint:gosec // G703: writes the fake client into the test's own temporary directory
 		t.Fatalf("write fake: %v", err)

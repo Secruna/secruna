@@ -26,12 +26,20 @@ the currently pinned v1.0.1 does not include it.
 
 ### Changed
 
+- `secruna scan`: SCN-656 is at version 3. Two separate changes of the CircleCI rule had both raised it to version 2 (moving references kept at high severity, and the unversioned agent installs); together they change its results again.
 - `secruna scan`: `coverage` in the JSON result names each category by its OWASP title (`Agent Goal Hijack`) instead of repeating its id. The inventory marks a client with a managed policy file (`managed_policy_present`) and lists the publish commands of repository scripts (`publish_tooling`), without their arguments.
 - A custom secret pattern of a policy (`secrets.custom`) that matches any long text, such as `.{300,}`, is refused like `.*` already was: it would redact every long line. `secruna guard validate` reports it as `POL-E012`. A pattern for a long run without spaces is still accepted.
 - `secruna guard validate --compile`: the compile report says for each native lock that the policy requests (`bypass_mode`, `managed_hooks_only`, `mcp_allowlist`) whether the setting is written for each client. The JSON form has the new members `written` and `verified` on a requested lock; `written` is true only when every client of the report has the setting.
 - `secruna scan` reads the hooks defined inline in the manifest of an installed Claude Code plugin, and the commands of its inline MCP servers, so SCN-701 reports a download-and-run command there. Rules on the MCP servers themselves still report not assessed for such a manifest. A manifest that does not parse is now listed as not assessed for the rules on hooks, MCP servers and commands too; before, only for the rules on agent documents.
 
 - `secruna guard except list` marks an exception whose `granted_at` is in the future as not yet valid; before, it was called expired.
+
+### Added
+
+- `secruna guard trust` shows up to three unchanged lines around each change since the last trusted version, and shows a small change in a policy of more than 1000 lines; before, such a policy had no diff.
+
+- `secruna guard trust` can be run in any directory of a repository, with or without `--revoke`: it uses the repository root, as the hook does. Before, it looked for the policy in the named directory only. In a home directory that is a git repository, it does not offer the user policy as a repository policy.
+- `secruna guard log --verify` no longer reports a break, and the retention no longer stops deleting old files, after a clean-up of the event log that was interrupted before it had deleted every file.
 
 ### Security
 
@@ -46,6 +54,11 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard hook` for Claude Code refuses a payload that names a member twice, at the top level or in `mcp_server`, as input that cannot be read; before, the last value counted. The members of `mcp_server` are read by their exact names only; before, `Name` could replace `name`.
 - `secruna guard pause` and `secruna guard except` read every policy layer in force: also the organisation and team policy an enrolled device holds and the trusted policy of the working directory's repository. Before, `allow_pause: false` in one of these did not refuse a pause, and an exception to one of their rules could not be added. When a held policy does not verify, pausing and adding an exception are refused.
 - The typed code that confirms `secruna login`, `secruna logout`, `secruna guard apply`, `guard approve`, `guard pause` and `guard except add|remove` must be typed after it is shown: input typed before is discarded; before, it was taken as the answer and the command refused. A terminal whose waiting input cannot be discarded is refused.
+- `secruna scan`: the package of an MCP server in the inventory no longer shows a URL credential written as `name @ URL`, as a token in place of the user name, or in a query parameter. The `launch_id` does not change.
+- `secruna scan`: an MCP server started through a package launcher (`npx`, `uvx`, `docker run` and the others) with an empty or missing package is recorded as not pinned. Before, `pinned` was left out, as for a direct binary.
+- `secruna scan`: a repository directory that cannot be read now makes the run incomplete (`incomplete_reason` is `permission_denied`), so `--strict` exits 2; before, the run counted as complete although the files below the directory were not assessed.
+- `secruna guard trust` and `secruna guard trust --revoke` ask for a code that is shown on the controlling terminal only, as the other state-changing Guard commands do. Before, `y` was enough to trust a policy and `--revoke` asked nothing, so a process could answer without reading the terminal. A wrong code exits 2 and changes nothing.
+- The local event log no longer follows a file name from `state/chain-head.json` that is not the name of a daily log file. Before, a changed head file could make the hook append records to a file outside `events/`; now the hook takes the position from the log itself. State files of the log larger than 64 KiB are not read.
 
 ## [0.1.9] - 2026-12-28
 

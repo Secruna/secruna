@@ -206,3 +206,97 @@ func TestRetentionRefusesTamperedFile(t *testing.T) {
 		t.Errorf("anchor written for a modified file: %v", err)
 	}
 }
+
+// TestRetentionInterrupted: a crash after the anchor is written and before every file is deleted
+// (§8.7 step 3) leaves files that the anchor already covers. Verification starts after them, an
+// append continues the chain, and the next Prune deletes them without moving the anchor back.
+func TestRetentionInterrupted(t *testing.T) {
+	t.Parallel()
+
+	for name, left := range map[string][]string{
+		"no file deleted":  {"2026-11-20.jsonl", "2026-11-22.jsonl"},
+		"one file deleted": {"2026-11-22.jsonl"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(24)}
+			l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+			appendDays(t, l, clk)
+
+			content := map[string][]byte{}
+
+			for _, f := range left {
+				b, err := os.ReadFile(filepath.Join(home, eventsDir, f))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				content[f] = b
+			}
+
+			if _, err := l.Prune(t.Context()); err != nil {
+				t.Fatalf("Prune: %v", err)
+			}
+
+			for f, b := range content { // as if the deletion had not happened
+				if err := os.WriteFile(filepath.Join(home, eventsDir, f), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			verifyIntact(t, home, 2)
+			mustAppend(t, l, clk, day(25), "test.b")
+			verifyIntact(t, home, 3)
+
+			clk.set(day(25)) // the file of the 23rd is due too
+
+			deleted, err := l.Prune(t.Context())
+			if want := append(slices.Clone(left), "2026-11-23.jsonl"); err != nil || !slices.Equal(deleted, want) {
+				t.Errorf("Prune after the crash = %v, %v; want %v", deleted, err, want)
+			}
+
+			if rep := verifyIntact(t, home, 2); rep.Head.Seq != 7 {
+				t.Errorf("verified head seq %d, want 7", rep.Head.Seq)
+			}
+		})
+	}
+}
+
+// TestRetentionAnchorHidesNothing: an anchor that names a later file than the last record it
+// stands for does not hide records: verification fails at the first one it skips.
+func TestRetentionAnchorHidesNothing(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+	appendDays(t, l, clk)
+
+	if _, err := l.Prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(home, stateDir, anchorFile)
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, bytes.Replace(b, []byte("2026-11-22"), []byte("2026-11-23"), 1), 0o600); err != nil { //nolint:gosec // G703: the anchor of the test log in a temporary directory.
+		t.Fatal(err)
+	}
+
+	rep, err := Verify(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rep.Intact() || rep.Failure == nil || rep.Failure.Seq != 5 || rep.Failure.Reason != chain.ReasonSeqGap {
+		t.Errorf("Verify = %q, want seq_gap at seq 5", rep)
+	}
+}

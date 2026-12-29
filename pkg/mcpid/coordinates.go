@@ -133,6 +133,39 @@ func redactPackageURL(spec string) string {
 	return s
 }
 
+// outputPackage is coord for Launch.Package: without the credentials of a URL anywhere in it,
+// also those that R1 leaves in the hashed pkg member ("name @ URL", a token as the user name, a
+// credential query pair). A whole ${...} reference is kept.
+func outputPackage(coord string) string {
+	if !strings.Contains(coord, "://") {
+		return coord
+	}
+	// The scheme and the user information, up to the last "@" of the authority. Compiled here and
+	// not at package level: only a URL coordinate needs it, and the hook links this package.
+	userinfo := regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^/?#` + pySpace + `]*)@`)
+	coord = userinfo.ReplaceAllStringFunc(coord, func(s string) string {
+		m := userinfo.FindStringSubmatch(s)
+		user, password, hasPassword := strings.Cut(m[2], ":")
+		if refFullRe.MatchString(m[2]) { // "${NAME:-default}" holds a colon
+			user, password, hasPassword = m[2], "", false
+		}
+		// Over HTTP a user without a password is a token; over SSH it is an account name.
+		scheme := alower(m[1])
+		http := strings.HasSuffix(scheme, "http") || strings.HasSuffix(scheme, "https")
+		if user != "" && !refFullRe.MatchString(user) && (valueIsSecret(user) || (http && password == "")) {
+			user = redacted
+		}
+		if password != "" && !refFullRe.MatchString(password) {
+			password = redacted
+		}
+		if hasPassword {
+			user += ":" + password
+		}
+		return m[1] + "://" + user + "@"
+	})
+	return redactUnparsed(coord)
+}
+
 // nugetCoordinate returns the canonical coordinate of a NuGet Name[@version] and whether it is
 // pinned (an exact numeric version).
 func nugetCoordinate(spec string) (string, *bool) {

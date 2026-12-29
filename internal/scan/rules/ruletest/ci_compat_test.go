@@ -34,11 +34,11 @@ func TestCICompatibility(t *testing.T) {
 	// adds its fixture; the other fixtures change in rule_version only.
 	// SCN-603 v2 changes the note of the issue-labelling case and SCN-605 v3 the
 	// fingerprint; the severities and the number of findings do not change.
-	// SCN-601 v3 changes the results of these fixtures in rule_version only.
-	// SCN-609 v2 adds the step index and the id to its evidence, the id to its
-	// fingerprint, and five fixtures, which are in the second hash: job and step
-	// variables, expressions, unreadable triggers.
-	const want = "e1af610a6d915869794af9f01562bda72271fe9b7bf93ee8f6e4c34015df8112"
+	// SCN-601 v3 changes the results of these fixtures in rule_version only, and
+	// so does SCN-602 v2. SCN-609 v2 adds the step index and the id to its
+	// evidence, the id to its fingerprint, and five fixtures, which are in the
+	// second hash: job and step variables, expressions, unreadable triggers.
+	const want = "6b24c83ae74f29692efa40df73fad1d4cdb174ee0c5b048a56f5ddd327edb411"
 	// Cases added since have their own hash, so that the one above still shows
 	// that the results of the earlier fixtures did not change. SCN-608 v4 changes
 	// them in rule_version only.

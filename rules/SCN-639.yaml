@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-639
-version: 2
+version: 3
 title: Agent output can issue logging commands
 target: azure-pipelines
 priority: should

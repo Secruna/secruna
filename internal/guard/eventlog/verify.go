@@ -103,7 +103,7 @@ func Verify(ctx context.Context, home string) (Report, error) {
 		return Report{}, err
 	}
 
-	from, err := readAnchor(home)
+	from, through, err := readAnchor(home)
 	if err != nil {
 		return Report{}, err
 	}
@@ -136,11 +136,11 @@ func Verify(ctx context.Context, home string) (Report, error) {
 	next := from.Seq + 1
 
 	for _, file := range files {
-		if err := ctx.Err(); err != nil {
-			return Report{}, fmt.Errorf("eventlog: verify: %w", err)
+		if file <= through {
+			continue
 		}
 
-		fail, err := verifyFile(filepath.Join(home, eventsDir, file), v, &next, func(rec chain.Verified) { note(rec.Seq, rec.Hash) })
+		fail, err := verifyFile(ctx, filepath.Join(home, eventsDir, file), v, &next, func(rec chain.Verified) { note(rec.Seq, rec.Hash) })
 		if err != nil {
 			return Report{}, fmt.Errorf("eventlog: verify %s: %w", file, err)
 		}
@@ -181,8 +181,9 @@ func Verify(ctx context.Context, home string) (Report, error) {
 
 // verifyFile feeds every line of the daily file at path to v, at most maxLine bytes each, and
 // calls each for every verified record; next is the seq expected next. A failing line is a Report
-// without its File; an error means unreadable.
-func verifyFile(path string, v *chain.Verifier, next *int64, each func(chain.Verified)) (*Report, error) {
+// without its File; an error means unreadable, or ctx done: a file has no size limit, so ctx is asked
+// before every line.
+func verifyFile(ctx context.Context, path string, v *chain.Verifier, next *int64, each func(chain.Verified)) (*Report, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: a daily file of the log.
 	if err != nil {
 		return nil, err
@@ -192,6 +193,10 @@ func verifyFile(path string, v *chain.Verifier, next *int64, each func(chain.Ver
 	r := bufio.NewReaderSize(f, maxLine)
 
 	for n := 1; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
 		line, err := r.ReadSlice('\n')
 
 		switch {
@@ -221,15 +226,15 @@ func verifyFile(path string, v *chain.Verifier, next *int64, each func(chain.Ver
 	}
 }
 
-// readStable reads a file that an append may be overwriting, until two reads agree: one read alone can
+// readStable reads a state file that an append may be overwriting, until two reads agree: one read alone can
 // hold the seq of one head and the hash of the next.
-func readStable(path string) ([]byte, error) {
+func readStable(home, name string) ([]byte, error) {
 	const reads = 10
 
 	var last []byte
 
 	for i := range reads {
-		b, err := os.ReadFile(path) //nolint:gosec // G304: the head of the log.
+		b, err := readState(home, name)
 		if err != nil {
 			return nil, err
 		}
@@ -246,7 +251,7 @@ func readStable(path string) ([]byte, error) {
 
 // loadHead returns state/chain-head.json of home and whether it exists.
 func loadHead(home string) (head, bool, error) {
-	b, err := readStable(filepath.Join(home, stateDir, headFile))
+	b, err := readStable(home, headFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return head{}, false, nil
 	}
@@ -266,24 +271,14 @@ func loadHead(home string) (head, bool, error) {
 // loadAcknowledged returns the last seq and hash that Control acknowledged, from state/sync.json of
 // home; the zero link when nothing was uploaded.
 func loadAcknowledged(home string) (chain.Link, error) {
-	f, err := os.Open(filepath.Join(home, stateDir, syncFile)) //nolint:gosec // G304: the sync state beside the log.
+	b, err := readState(home, syncFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return chain.Link{}, nil
 	}
 
-	if err != nil {
-		return chain.Link{}, fmt.Errorf("eventlog: read the sync state: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
 	var ack struct {
 		Seq  int64  `json:"acknowledged_through_seq"`
 		Hash string `json:"acknowledged_through_hash"`
-	}
-
-	b, err := io.ReadAll(io.LimitReader(f, maxSyncState+1))
-	if err == nil && len(b) > maxSyncState {
-		err = fmt.Errorf("it exceeds %d bytes", maxSyncState)
 	}
 
 	if err == nil {

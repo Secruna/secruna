@@ -4,8 +4,10 @@
 package hook
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +76,59 @@ func TestPipelineGrantFlow(t *testing.T) {
 		if lifecycle["decision_ref"] != auditDecisionRef(rec.DecisionRef) {
 			t.Errorf("consumed decision_ref %v, want %s", lifecycle["decision_ref"], auditDecisionRef(rec.DecisionRef))
 		}
+	}
+}
+
+// Of parallel calls that race for one grant through the store wiring of the hook, exactly one is
+// allowed and reports the grant consumed; every other one gets a decision id of its own.
+func TestLocalGrantsConcurrentConsume(t *testing.T) {
+	const calls = 100
+	home := t.TempDir()
+	req := decision("ask", "self", "enforce", "interactive")
+	setup := newLocalGrants(home, recordTime, action.Action{}, testReason, new([]grantEvent))
+	did, err := setup.CreatePending(t.Context(), GrantRef{Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, EventID: "evt_setup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := setup.store.Pending(t.Context(), did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.store.Approve(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+
+	results, events := make([]Result, calls), make([][]grantEvent, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			r := Resolver{Grants: newLocalGrants(home, recordTime, action.Action{}, testReason, &events[i])}
+			call := req
+			call.EventID = fmt.Sprintf("evt_%d", i)
+			<-start
+			results[i] = r.Resolve(t.Context(), call)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	allowed, ids := 0, map[string]bool{}
+	for i, res := range results {
+		want := grants.EventCreated
+		if res.Outcome == AllowByGrant {
+			allowed++
+			want = grants.EventConsumed
+		}
+		if res.Outcome == DenyGrantNeeded {
+			ids[res.DecisionID] = true
+		}
+		if len(events[i]) != 1 || events[i][0].typ != want {
+			t.Errorf("call %d (%s): events %+v, want one %s", i, res.Outcome, events[i], want)
+		}
+	}
+	if allowed != 1 || len(ids) != calls-1 {
+		t.Errorf("%d calls allowed and %d decision ids, want 1 and %d", allowed, len(ids), calls-1)
 	}
 }
 

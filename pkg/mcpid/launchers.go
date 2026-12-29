@@ -202,6 +202,9 @@ func resolvePackage(name string, t launcherTable, toks []string) resolved {
 			r.coord, r.pinned = nugetCoordinate(spec)
 		}
 	}
+	if r.coord == "" {
+		r.pinned = boolPtr(false) // no package to pin is not "pinned does not apply"
+	}
 	// Explicit bin names bypass the argument redaction in stdio.
 	r.bin = redactArgs([]string{r.bin})[0]
 	return r
@@ -327,6 +330,7 @@ func resolveDocker(toks []string, c Context) resolved {
 		}
 		r.opts = append(r.opts, dockerOption(flag, val, c))
 	}
+	r.pinned = boolPtr(false) // no image
 	return r
 }
 
