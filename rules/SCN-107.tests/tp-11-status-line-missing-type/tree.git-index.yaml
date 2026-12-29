@@ -1,0 +1,3 @@
+# The settings file is tracked.
+tracked:
+  - .claude/settings.json
