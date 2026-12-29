@@ -6,6 +6,11 @@ package keychain
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,6 +67,9 @@ func (secretService) call(ctx context.Context, fn func() (string, error)) (strin
 // When ctx ends, the connection is closed: every pending call returns and a pending prompt loses its client, so
 // the operation cannot complete after the caller gave up. The next operation connects again.
 func onSessionBus(ctx context.Context, fn func() (string, error)) (value string, err error) {
+	if !localBus(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), filepath.Join("/run/user", strconv.Itoa(os.Getuid()))) {
+		return "", errBusNotLocal
+	}
 	// Discovery without autostart keeps headless systems from spawning dbus-launch.
 	probe, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
 	if err != nil {
@@ -91,6 +99,35 @@ func onSessionBus(ctx context.Context, fn func() (string, error)) (value string,
 		return "", errors.New("keychain: oversized Secret Service item")
 	}
 	return value, err
+}
+
+// errBusNotLocal refuses a session bus that is not a Unix socket. It is not errUnavailable: the file is not selected.
+var errBusNotLocal = errors.New("keychain: the session bus address is not a Unix socket")
+
+// localBus reports whether the library can reach the session bus only through a Unix socket: it also dials the tcp:
+// and nonce-tcp: transports, over which the key could leave this machine. address is the one of the environment;
+// without one the library looks in runtimeDir for the socket "bus", then for the address in the file "dbus-session".
+// Finding no address is not a refusal: the library reports it.
+func localBus(address, runtimeDir string) bool {
+	if address == "" || address == "autolaunch:" {
+		if _, err := os.Stat(filepath.Join(runtimeDir, "bus")); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		content, err := fs.ReadFile(os.DirFS(runtimeDir), "dbus-session")
+		if err != nil {
+			return true
+		}
+		found := false
+		if address, found = strings.CutPrefix(strings.TrimRight(string(content), "\r\n"), "DBUS_SESSION_BUS_ADDRESS="); !found {
+			return true
+		}
+	}
+	for one := range strings.SplitSeq(address, ";") {
+		if one != "" && !strings.HasPrefix(one, "unix:") {
+			return false
+		}
+	}
+	return true
 }
 
 func secretServiceError(err error) error {

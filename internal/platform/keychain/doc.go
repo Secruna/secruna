@@ -8,7 +8,8 @@
 // go-keyring, and the Windows Credential Manager through the Win32 credential API hold the base64 of the
 // 32-byte seed under service "com.secruna.device" (Windows target "com.secruna.device:<device_id>"), account
 // <device_id> or "pending" before enrolment. Linux permits the file fallback only when the session bus or
-// Secret Service is unavailable; a reachable service refusing access returns an error. Other platforms
+// Secret Service is unavailable; a reachable service refusing access returns an error, and so does a session bus
+// address that is not a Unix socket, which is never connected to. Other platforms
 // retain fallback on operating-system store errors. The file is $SECRUNA_HOME/control/device.key
 // (PKCS #8 PEM, mode 0600, directory 0700), with a one-line warning when fallback is selected;
 // SECRUNA_KEY_STORAGE=file forces it. A key file that is not a regular file or, except on Windows, that other

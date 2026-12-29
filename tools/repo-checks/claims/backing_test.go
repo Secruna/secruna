@@ -208,11 +208,16 @@ func isStandard(importPath string) bool {
 	return !strings.Contains(first, ".")
 }
 
+// tier1OS lists the operating systems of tier 1. The build graph differs
+// between them (the key store of each has its own backend), so the graph tests
+// read it once for each and find the same on every development machine.
+func tier1OS() []string { return []string{"darwin", "linux"} }
+
 // goListGraph returns one line "path [imports]" for pkg and each package that
-// it links, read offline with go list -deps. The go command itself says which
-// packages are outside the standard library; their imports start with
+// it links on goos, read offline with go list -deps. The go command itself says
+// which packages are outside the standard library; their imports start with
 // moduleMark.
-func goListGraph(t *testing.T, dir, pkg string) string {
+func goListGraph(t *testing.T, dir, pkg, goos string) string {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -222,11 +227,11 @@ func goListGraph(t *testing.T, dir, pkg string) string {
 
 	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-f", format, pkg)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly")
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=readonly", "GOOS="+goos)
 
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list -deps %s: %v", pkg, err)
+		t.Fatalf("GOOS=%s go list -deps %s: %v", goos, pkg, err)
 	}
 
 	return string(out)
@@ -248,16 +253,18 @@ func goListGraph(t *testing.T, dir, pkg string) string {
 func TestSecrunaVersionContactsNoHost(t *testing.T) {
 	t.Parallel()
 
-	graph := goListGraph(t, "../../..", "./cmd/secruna")
+	for _, goos := range tier1OS() {
+		graph := goListGraph(t, "../../..", "./cmd/secruna", goos)
 
-	count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
-	if count < 5 {
-		t.Fatalf("go list -deps ./cmd/secruna listed %d packages; a graph that small was not read", count)
-	}
+		count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
+		if count < 5 {
+			t.Fatalf("%s: go list -deps ./cmd/secruna listed %d packages; a graph that small was not read", goos, count)
+		}
 
-	problems = append(problems, secrunaVersionPath(t, "../../../internal/cli", graph)...)
-	for _, p := range problems {
-		t.Error(p)
+		problems = append(problems, secrunaVersionPath(t, "../../../internal/cli", graph)...)
+		for _, p := range problems {
+			t.Errorf("%s: %s", goos, p)
+		}
 	}
 
 	refs, outside := updateReferences(t, "../../../cmd/secruna", "../../../internal/cli")
@@ -504,22 +511,28 @@ func TestUpdateReferences(t *testing.T) {
 // synthetic violations of the exact execution-import allowances.
 func TestExecutionImportBoundary(t *testing.T) {
 	t.Parallel()
-	t.Run("binary graph", func(t *testing.T) {
-		graph := goListGraph(t, "../../..", "./cmd/secruna")
-		count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
-		if count < 5 || !strings.Contains(graph, "github.com/secruna/secruna/cmd/secruna [") {
-			t.Fatal("the binary import graph was not read")
-		}
-		for _, problem := range problems {
-			t.Error(problem)
-		}
-		// A forbidden execution importer added to the real graph must fail.
-		const importer = "github.com/secruna/secruna/internal/scan/engine"
-		_, broken := linkViolations("./cmd/secruna", graph+importer+" [os/exec]\n", secrunaNetworkImporters())
-		if !strings.Contains(strings.Join(broken, "\n"), "os/exec through "+importer) {
-			t.Fatal("the real graph with a forbidden execution importer passed")
-		}
-	})
+	for _, goos := range tier1OS() {
+		t.Run("binary graph "+goos, func(t *testing.T) {
+			graph := goListGraph(t, "../../..", "./cmd/secruna", goos)
+			count, problems := linkViolations("./cmd/secruna", graph, secrunaNetworkImporters())
+			if count < 5 || !strings.Contains(graph, "github.com/secruna/secruna/cmd/secruna [") {
+				t.Fatal("the binary import graph was not read")
+			}
+			// Only the Linux key store speaks D-Bus: its absence elsewhere shows that goos took effect.
+			if linked := strings.Contains(graph, "\ngithub.com/godbus/dbus/v5 ["); linked != (goos == "linux") {
+				t.Fatalf("the graph links the D-Bus transport: %v", linked)
+			}
+			for _, problem := range problems {
+				t.Error(problem)
+			}
+			// A forbidden execution importer added to the real graph must fail.
+			const importer = "github.com/secruna/secruna/internal/scan/engine"
+			_, broken := linkViolations("./cmd/secruna", graph+importer+" [os/exec]\n", secrunaNetworkImporters())
+			if !strings.Contains(strings.Join(broken, "\n"), "os/exec through "+importer) {
+				t.Fatal("the real graph with a forbidden execution importer passed")
+			}
+		})
+	}
 	const detector = "github.com/secruna/secruna/internal/scan/versions"
 	for _, tc := range []struct{ name, binary, graph, want string }{
 		{"detector", "./cmd/secruna", "os/exec []\n" + detector + " [os/exec]\n", ""},

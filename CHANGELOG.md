@@ -46,6 +46,7 @@ the currently pinned v1.0.1 does not include it.
 ### Security
 
 - No security-relevant change since 0.1.9.
+- On Linux, `secruna` reaches the Secret Service only through a Unix socket: a session bus address with another transport, such as `tcp:` in `DBUS_SESSION_BUS_ADDRESS`, is refused with an error and the key file is neither written nor read. Before, `secruna` connected to such an address and could send the device key over TCP.
 - The tamper check of the Guard hook goes on where the previous hook stopped when the changed files take longer to hash than one hook may spend; before, it started again at every call and reported nothing. A finding whose schedule could not be saved in time is no longer logged again by the next hook.
 - Guard finds more hosts and paths in the arguments of MCP calls. Host rules now also see a URL of any other scheme (for example `postgres://` or `s3://`), a scheme-relative URL (`//host/x`), and an IPv4 address written as a decimal, octal or hexadecimal number or as an IPv4-mapped IPv6 address. Path rules see a path with white space around it and, on Windows, the drive of a `file:` URL. A `file:` URL that names another host gives the local path and the path on that host.
 - The weakening summary of `pkg/policy` also reports a rule whose condition matches less, a named scope or host set that makes such a rule match less, a removed or shortened freeze window, a `classify` entry that may lower the class of a command or remove a tag, and an MCP server entry that is loosened or loses its identity pin.
