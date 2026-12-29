@@ -80,7 +80,7 @@ func TestWrapperReleaseBoundary(t *testing.T) {
 			signerRef = ref
 		}
 	}
-	if cli["CLI_VERSION"] != "0.1.31151" || cli["CLI_SHA256"] != "682d6e63cab8109d09dd456942ff10a3ef2c57a02d0f14ad37a509e7e5825070" ||
+	if cli["CLI_VERSION"] != "1.23.0" || cli["CLI_SHA256"] != "263a30dec51382018aec019ea0a67a0cb5b6bc263a4a9589a4422461ccdd6e99" ||
 		!strings.Contains(commands, `sha256sum --check --strict`) {
 		t.Fatalf("the CircleCI CLI is not the pinned, checked one: %v", cli)
 	}

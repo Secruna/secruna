@@ -287,3 +287,164 @@ func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b 
 	_, err = install(ctx, opt, plans)
 	return err
 }
+
+// confirmationLink shows the browser confirmation link of origin with the issued code filled in, as text and as a
+// QR code, so that a phone can confirm. The link is built from the checked origin and code, not from Control's text.
+func confirmationLink(term io.Writer, origin, userCode string) error {
+	link := origin + "/device?user_code=" + userCode
+	_, err := io.WriteString(term, "Or open this link, on a phone too; it has the code filled in:\n"+link+"\n"+qrText(link))
+	return err
+}
+
+// qrText renders text as a QR code for a terminal, two modules per character with a quiet zone of four. The colours
+// are fixed to black on white, because not every reader accepts the inverted code of a dark theme. It returns ""
+// when text does not fit.
+func qrText(text string) string {
+	m := qrMatrix(text)
+	if m == nil {
+		return ""
+	}
+	dark := func(r, c int) bool { return r >= 0 && r < len(m) && c >= 0 && c < len(m) && m[r][c] }
+	var b strings.Builder
+	for r := -4; r < len(m)+4; r += 2 {
+		b.WriteString("\x1b[38;5;16;48;5;231m")
+		for c := -4; c < len(m)+4; c++ {
+			switch top, bottom := dark(r, c), dark(r+1, c); {
+			case top && bottom:
+				b.WriteString("█")
+			case top:
+				b.WriteString("▀")
+			case bottom:
+				b.WriteString("▄")
+			default:
+				b.WriteString(" ")
+			}
+		}
+		b.WriteString("\x1b[0m\n")
+	}
+	return b.String()
+}
+
+// qrMatrix encodes text as a QR code (ISO/IEC 18004) in byte mode at error-correction level L with mask 0; true is a
+// dark module. It knows versions 3 to 5, which are one block each and hold 106 bytes, and returns nil for more.
+func qrMatrix(text string) [][]bool {
+	var size, data, ecc int
+	switch n := len(text) + 2; { // the mode, the length and the terminator are two bytes
+	case n <= 55:
+		size, data, ecc = 29, 55, 15
+	case n <= 80:
+		size, data, ecc = 33, 80, 20
+	case n <= 108:
+		size, data, ecc = 37, 108, 26
+	default:
+		return nil
+	}
+
+	// The four mode bits shift every later byte by half a byte.
+	words, half := make([]byte, 0, data+ecc), byte(4)
+	for _, b := range append([]byte{byte(len(text))}, text...) { //nolint:gosec // G115: at most 106, checked above
+		words, half = append(words, half<<4|b>>4), b&15
+	}
+	words = append(words, half<<4)
+	for pad := byte(0xec); len(words) < data; pad ^= 0xec ^ 0x11 {
+		words = append(words, pad)
+	}
+	words = append(words, qrCorrection(words, ecc)...)
+
+	m, fixed := make([][]bool, size), make([][]bool, size)
+	for i := range m {
+		m[i], fixed[i] = make([]bool, size), make([]bool, size)
+	}
+	set := func(r, c int, dark bool) { m[r][c], fixed[r][c] = dark, true }
+	for i := range size { // timing patterns
+		set(6, i, i%2 == 0)
+		set(i, 6, i%2 == 0)
+	}
+	// square draws rings around a centre; the rings in light are light.
+	square := func(row, col, radius int, light ...int) {
+		for r := max(row-radius, 0); r <= min(row+radius, size-1); r++ {
+			for c := max(col-radius, 0); c <= min(col+radius, size-1); c++ {
+				set(r, c, !slices.Contains(light, max(r-row, row-r, c-col, col-c)))
+			}
+		}
+	}
+	square(3, 3, 4, 2, 4) // finder patterns with their separators
+	square(3, size-4, 4, 2, 4)
+	square(size-4, 3, 4, 2, 4)
+	square(size-7, size-7, 2, 1) // alignment pattern
+	const format = 0b111011111000100
+	for i := range 15 {
+		dark := format>>i&1 == 1
+		switch {
+		case i < 6:
+			set(i, 8, dark)
+		case i < 8:
+			set(i+1, 8, dark)
+		case i == 8:
+			set(8, 7, dark)
+		default:
+			set(8, 14-i, dark)
+		}
+		if i < 8 {
+			set(8, size-1-i, dark)
+		} else {
+			set(size-15+i, 8, dark)
+		}
+	}
+	set(size-8, 8, true)
+
+	// The codewords run in column pairs from the right, up and down in turn, around the fixed modules.
+	bit := 0
+	for right := size - 1; right > 0; right -= 2 {
+		if right == 6 {
+			right--
+		}
+		for i := range size {
+			r := i
+			if (right+1)&2 == 0 {
+				r = size - 1 - i
+			}
+			for _, c := range []int{right, right - 1} {
+				if fixed[r][c] {
+					continue
+				}
+				one := bit < 8*len(words) && words[bit/8]>>(7-bit%8)&1 == 1
+				m[r][c] = one != ((r+c)%2 == 0)
+				bit++
+			}
+		}
+	}
+	return m
+}
+
+// qrCorrection returns the n Reed-Solomon codewords of data over GF(256) with the polynomial 0x11d.
+func qrCorrection(data []byte, n int) []byte {
+	mul := func(a, b byte) byte {
+		var p byte
+		for ; b > 0; b >>= 1 {
+			if b&1 == 1 {
+				p ^= a
+			}
+			carry := a >> 7
+			a = a<<1 ^ carry*0x1d
+		}
+		return p
+	}
+	// The generator is the product of (x - 2^i) for i below n, without its leading 1.
+	generator, root := make([]byte, n+1), byte(1)
+	generator[n-1] = 1
+	for range n {
+		for i := range n {
+			generator[i] = mul(generator[i], root) ^ generator[i+1]
+		}
+		root = mul(root, 2)
+	}
+	rest := make([]byte, n+1)
+	for _, b := range data {
+		factor := b ^ rest[0]
+		for i := range n {
+			rest[i] = rest[i+1] ^ mul(generator[i], factor)
+		}
+	}
+	return rest[:n]
+}

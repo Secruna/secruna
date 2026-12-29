@@ -64,7 +64,10 @@ func TestBenchrepo(t *testing.T) {
 		}
 		if strings.HasPrefix(p, ".github/workflows/") && (strings.HasSuffix(p, ".yml") || strings.HasSuffix(p, ".yaml")) {
 			counts["workflow"]++
-			produced := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "benchmark"}, parse.FileInput{Path: p, Data: data}, parse.StepInput{})
+			var produced parse.Produced
+			withoutClock(t, func(t *testing.T) {
+				produced = parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: "benchmark"}, parse.FileInput{Path: p, Data: data}, parse.StepInput{})
+			})
 			for _, node := range produced.Nodes {
 				value, _ := node.Root().Get("is_agent")
 				if agent, _ := value.Bool(); node.Kind == parse.KindStep && agent {
