@@ -93,6 +93,8 @@ func TestAppendOpensFilesBeforeLock(t *testing.T) {
 		t.Errorf("temporary files left after an append: %q", left)
 	}
 
+	blockPending(t, home) // the record cannot wait there: the lock timeout is an error
+
 	lk, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
 	if err != nil {
 		t.Fatal(err)

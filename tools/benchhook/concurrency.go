@@ -13,15 +13,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+
+	"github.com/secruna/secruna/internal/guard/eventlog"
+	"github.com/secruna/secruna/internal/guard/hook"
 )
 
 // Limits and gates of the concurrency benchmark (guard-runtime §20.3, NFR-3.5).
@@ -38,6 +44,8 @@ const (
 	hookBuildTags   = "benchlock,testkeys" // benchlock: hold times; testkeys: SECRUNA_TEST_NOW (SEC-7)
 	buildTimeout    = 10 * time.Minute     // a build with an empty cache on a busy runner
 	verifyTimeout   = time.Minute
+	maxStderrTail   = 512 // bytes of stderr kept of a hook that did not say why it failed
+	maxEndGroups    = 20  // lines of the summary of such hooks
 )
 
 var dayFileName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.jsonl$`)
@@ -57,6 +65,7 @@ type concurrencyConfig struct {
 	Step           time.Duration // simulated time between two consecutive calls
 	Home           string
 	Spawn          func(ctx context.Context, c hookCall) ([]time.Duration, error) // the hold times of one hook
+	Flush          func(ctx context.Context) ([]time.Duration, error)             // appends the records that still wait for the lock; nil: none can
 	Verify         func(ctx context.Context) (line string, code int, err error)   // guard log --verify
 }
 
@@ -117,9 +126,10 @@ type concurrencyReport struct {
 	logScan
 	Verify     string
 	VerifyExit int
-	Hold       stats          // lock hold times in milliseconds, from the benchlock instrumentation
-	Unmeasured int            // hooks that wrote no hold line
-	Failures   map[int]string // failure kind per call; never payload or error text
+	Hold       stats                // lock hold times in milliseconds, from the benchlock instrumentation
+	Unmeasured int                  // hooks that wrote no hold line
+	Failures   map[int]string       // failure kind per call; never payload or error text
+	Ends       map[int]hookEndState // how the process ended, for the calls whose hook named no failure kind
 }
 
 // errNoHoldLine: a hook's stderr has no hold line; the run counts it and goes on.
@@ -129,7 +139,7 @@ var errNoHoldLine = errors.New("no lock hold line: build the hook with -tags " +
 // numbered in start order so that the simulated clock crosses Midnight; then it reads the log and
 // verifies it. A hook without a hold line is counted; any other spawn error stops the run.
 func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyReport, error) {
-	rep := concurrencyReport{Workers: cfg.Workers, Calls: cfg.Calls, Failures: map[int]string{}}
+	rep := concurrencyReport{Workers: cfg.Workers, Calls: cfg.Calls, Failures: map[int]string{}, Ends: map[int]hookEndState{}}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -156,6 +166,9 @@ func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyRepo
 				var failure *hookFailure
 				if errors.As(err, &failure) {
 					rep.Failures[n] = failure.reason
+					if failure.end != nil {
+						rep.Ends[n] = *failure.end
+					}
 					err = failure.cause
 				}
 				switch {
@@ -181,6 +194,17 @@ func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyRepo
 
 	if err := ctx.Err(); err != nil {
 		return rep, err
+	}
+
+	if cfg.Flush != nil {
+		h, err := cfg.Flush(ctx)
+		if err != nil {
+			return rep, err
+		}
+
+		for _, d := range h {
+			holds = append(holds, float64(d)/float64(time.Millisecond))
+		}
 	}
 
 	scan, err := scanLog(cfg.Home)
@@ -510,6 +534,26 @@ func verifyLog(bin, home string) func(context.Context) (string, int, error) {
 	}
 }
 
+// flushLog appends the records of home that still wait for the lock after the last hook, as the next
+// hook would, and returns the hold times of these appends. now dates the log's own records.
+func flushLog(home string, now time.Time) func(context.Context) ([]time.Duration, error) {
+	return func(ctx context.Context) ([]time.Duration, error) {
+		log, err := eventlog.Open(eventlog.Config{
+			Home: home, ChainID: eventlog.HomeChainID(home), OS: runtime.GOOS, Version: "0.0.0-benchhook",
+			Now: func() time.Time { return now }, NewID: eventlog.NewEventID,
+		})
+		if err != nil {
+			return nil, errors.New("cannot open the event log")
+		}
+
+		if err := log.Flush(ctx); err != nil {
+			return nil, errors.New("the waiting records could not be appended")
+		}
+
+		return log.Holds(), nil
+	}
+}
+
 // benchEnv is the binary and the home of a run: --binary, or secruna built with the bench tags.
 func benchEnv(ctx context.Context, binary string, stderr io.Writer) (bin, home, tmp string, err error) {
 	if tmp, err = os.MkdirTemp("", "benchhook-"); err != nil {
@@ -570,13 +614,11 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	cfg := concurrencyConfig{
 		Workers: *workers, Calls: *calls, Midnight: mid, Step: *step, Home: home, Verify: verifyLog(bin, home),
+		Flush: flushLog(home, mid),
 		Spawn: func(ctx context.Context, c hookCall) ([]time.Duration, error) {
-			s, err := timeProcess(ctx, hookCmd(ctx, bin, home, c.Event, c.Payload, "SECRUNA_TEST_NOW="+c.Now.Format(time.RFC3339Nano)))
-			if err != nil {
-				return nil, err
-			}
-
-			return concurrencySample(s)
+			return spawnHook(ctx, spawnTimeout, func(ctx context.Context) *exec.Cmd {
+				return hookCmd(ctx, bin, home, c.Event, c.Payload, "SECRUNA_TEST_NOW="+c.Now.Format(time.RFC3339Nano))
+			})
 		},
 	}
 
@@ -600,8 +642,10 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		return exitInternal
 	}
 
-	if _, err := fmt.Fprintln(stdout, failureSummary(rep)); err != nil {
-		return exitInternal
+	for _, line := range append([]string{failureSummary(rep)}, endSummary(rep)...) {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return exitInternal
+		}
 	}
 	return verdict(stdout, stderr, concurrencyViolations(rep))
 }
@@ -629,12 +673,147 @@ func verdict(stdout, stderr io.Writer, violations []string) int {
 type hookFailure struct {
 	reason string
 	cause  error
+	end    *hookEndState // set when the hook named no failure kind
+}
+
+// hookEndState is how a hook process ended that did not say why.
+type hookEndState struct {
+	Exit    int    // -1: no exit code
+	Signal  string // "" for none
+	Elapsed time.Duration
+	Stderr  string // stderrTail
 }
 
 func (f *hookFailure) Error() string { return "hook failure: " + f.reason }
 func (f *hookFailure) Unwrap() error { return f.cause }
 
-// concurrencySample accepts only fixed failure kinds; raw process stderr is never reported.
+// spawnHook runs one hook, which build makes for a context ending after timeout, and returns its lock hold
+// times. A hook that names a failure kind, does not start, is killed or exits non-zero without a reason
+// is a *hookFailure, so that the run goes on; only the end of ctx and telemetry that is malformed stop it.
+func spawnHook(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) ([]time.Duration, error) {
+	r := runMeasured(ctx, timeout, build)
+	if ctx.Err() != nil {
+		return nil, errors.New("the run ended before the hook")
+	}
+
+	end := hookEndState{Exit: -1, Elapsed: sampleTime(r.sample), Stderr: stderrTail(r.sample.Stderr)}
+
+	if r.startErr != nil {
+		var errno syscall.Errno
+		if end.Stderr = "the process did not start"; errors.As(r.startErr, &errno) {
+			end.Stderr = errno.Error() // the text without the path
+		}
+
+		return nil, &hookFailure{reason: "start_failure", cause: errNoHoldLine, end: &end}
+	}
+
+	end.Exit, end.Signal = r.sample.Exit, signalOf(r.state)
+
+	reason := ""
+	switch {
+	case r.timedOut:
+		reason, end.Elapsed = "benchhook_timeout", max(end.Elapsed, timeout)
+	case end.Signal != "":
+		reason = "signal"
+	case !r.exited():
+		return nil, errors.New("the process did not exit normally")
+	default:
+		return concurrencySample(r.sample)
+	}
+
+	h, err := parseHolds(r.sample.Stderr)
+	if err != nil {
+		h, err = nil, errNoHoldLine
+	}
+
+	return h, &hookFailure{reason: reason, cause: err, end: &end}
+}
+
+func sampleTime(s sample) time.Duration { return time.Duration(s.MS * float64(time.Millisecond)) }
+
+// signalOf returns the name of the signal that ended the process, or "".
+func signalOf(state *os.ProcessState) string {
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String()
+	}
+
+	return ""
+}
+
+// stderrTail returns the end of a hook's stderr without the lines of the instrumentation. The payloads of the
+// benchmark are its own, so the text holds nothing of a user.
+func stderrTail(stderr []byte) string {
+	var b []byte
+
+	for l := range bytes.Lines(stderr) {
+		instrumented := slices.ContainsFunc([]string{holdLinePrefix, holdAfterPrefix, `{"hook_failure":`, `{"cause":`}, func(prefix string) bool {
+			return bytes.HasPrefix(l, []byte(prefix))
+		})
+		if !instrumented {
+			b = append(b, l...)
+		}
+	}
+
+	return string(b[max(len(b)-maxStderrTail, 0):])
+}
+
+// endSummary groups the hooks that named no failure kind by how they ended: a crash, a kill, a process that
+// did not start and the timeout of this program differ in exit code, signal, time and text.
+func endSummary(rep concurrencyReport) []string {
+	type key struct {
+		reason string
+		exit   int
+		signal string
+		late   int // 1: at or after the hook's own deadline
+		stderr string
+	}
+
+	type group struct {
+		calls    []int
+		min, max time.Duration
+	}
+
+	groups := map[key]group{}
+
+	for n, end := range rep.Ends {
+		k := key{reason: rep.Failures[n], exit: end.Exit, signal: cmp.Or(end.Signal, "none"), stderr: end.Stderr}
+		if end.Elapsed >= hook.LocalDeadline {
+			k.late = 1
+		}
+
+		g, ok := groups[k]
+		if !ok {
+			g.min = end.Elapsed
+		}
+
+		groups[k] = group{calls: append(g.calls, n), min: min(g.min, end.Elapsed), max: max(g.max, end.Elapsed)}
+	}
+
+	keys := slices.SortedFunc(maps.Keys(groups), func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.reason, b.reason), cmp.Compare(a.exit, b.exit), cmp.Compare(a.signal, b.signal),
+			cmp.Compare(a.late, b.late), cmp.Compare(a.stderr, b.stderr))
+	})
+
+	lines := make([]string, 0, len(keys))
+
+	for i, k := range keys {
+		if i == maxEndGroups {
+			lines = append(lines, fmt.Sprintf("%d more kinds of end", len(keys)-i))
+
+			break
+		}
+
+		g := groups[k]
+		lines = append(lines, fmt.Sprintf("%s ×%d: exit %d, signal %s, %d-%d ms (%s the %d ms hook deadline), stderr %q (first: call %d)",
+			k.reason, len(g.calls), k.exit, k.signal, g.min.Milliseconds(), g.max.Milliseconds(),
+			[]string{"before", "at or after"}[k.late], hook.LocalDeadline.Milliseconds(), k.stderr, slices.Min(g.calls)))
+	}
+
+	return lines
+}
+
+// concurrencySample accepts only fixed failure kinds. Of a hook that exits non-zero without one, it keeps how
+// the process ended.
 func concurrencySample(s sample) ([]time.Duration, error) {
 	reason := ""
 	for line := range bytes.Lines(s.Stderr) {
@@ -667,7 +846,7 @@ func concurrencySample(s sample) ([]time.Duration, error) {
 		return h, err
 	}
 	if reason == "" && s.Exit != 0 {
-		reason = "unknown"
+		return h, &hookFailure{reason: "unknown", cause: err, end: &hookEndState{Exit: s.Exit, Elapsed: sampleTime(s), Stderr: stderrTail(s.Stderr)}}
 	}
 	if reason != "" {
 		return h, &hookFailure{reason: reason, cause: err}

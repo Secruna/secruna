@@ -22,6 +22,7 @@ type output struct {
 	exit                func(code int)
 	exited              atomic.Bool         // set by the one call of exit
 	maintenanceDeadline <-chan time.Time    // injected by tests; production uses a six millisecond timer
+	appendDeadline      <-chan time.Time    // injected by tests; production uses appendGrace
 	recordDeadline      <-chan time.Time    // injected by tests; production uses failureRecordBudget
 	graceDeadline       <-chan time.Time    // injected by tests; production uses maintenanceGrace
 	failures            *failures           // what the failure rule may trust; nil fails closed
@@ -31,6 +32,13 @@ type output struct {
 // maintenanceGrace is what the watchdog leaves to background work that is still running at the
 // process deadline: more than the lock hold and the fsync of one append (§8.5).
 const maintenanceGrace = 50 * time.Millisecond
+
+// appendGrace is what the watchdog leaves to an append of the call's record that is in progress at the
+// deadline: more than one append takes once it has the lock (§8.5).
+const appendGrace = 250 * time.Millisecond
+
+// reportBound ends the diagnostics of a benchlock build when nobody drains standard error.
+const reportBound = time.Second
 
 // deliver writes the answer and exits with its code, unless an answer was
 // delivered before. It reports whether this call was the one that answered. The
@@ -203,7 +211,9 @@ func (o *output) exitOnce(code int) {
 
 // watchdog enforces the hook's own deadline (SEC-22): when the deadline fires
 // before the main goroutine has answered, it answers with failure kind
-// deadline_exceeded. It runs in its own goroutine. When the main goroutine
+// deadline_exceeded, unless the record of the call's decision is in the log: then
+// the answer is that decision, because the log must not say otherwise. An append in
+// progress gets appendGrace to end. The watchdog runs in its own goroutine. When the main goroutine
 // holds the output mutex at the deadline, its answer is still being written
 // (a client that does not drain the pipe blocks the write): the watchdog then
 // ends the process with the fail-closed code without writing, because exit
@@ -218,6 +228,7 @@ func (o *output) watchdog(deadline <-chan time.Time) {
 	if !o.mu.TryLock() {
 		code := o.flushed.Load()
 		if code == nil {
+			o.report(FailureDeadlineExceeded)
 			o.exitOnce(exitFailClosed)
 
 			return
@@ -235,5 +246,31 @@ func (o *output) watchdog(deadline <-chan time.Time) {
 	}
 	defer o.mu.Unlock()
 
-	o.deliverLocked(failure(FailureDeadlineExceeded))
+	grace := o.appendDeadline
+	if grace == nil {
+		timer := time.NewTimer(appendGrace)
+		defer timer.Stop()
+		grace = timer.C
+	}
+	a, logged := o.failures.settled(grace)
+	if !logged {
+		a = failure(FailureDeadlineExceeded)
+	}
+	o.report(a.kind)
+	o.deliverLocked(a)
+}
+
+// report writes the diagnostics of a benchlock build before the process ends; no other build has any.
+func (o *output) report(kind FailureKind) {
+	if o.failures == nil || o.failures.reporter.Load() == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); o.failures.report(kind) }()
+	bound := time.NewTimer(reportBound)
+	defer bound.Stop()
+	select {
+	case <-done:
+	case <-bound.C:
+	}
 }

@@ -397,7 +397,7 @@ func TestAppendDurabilityStrict(t *testing.T) {
 }
 
 // TestAppendLockNotAcquired: a lock held by another writer for the whole budget is failure kind
-// log_not_writable, and nothing is written.
+// log_not_writable, and nothing is written, when the record cannot wait in events/pending either.
 func TestAppendLockNotAcquired(t *testing.T) {
 	t.Parallel()
 
@@ -406,6 +406,7 @@ func TestAppendLockNotAcquired(t *testing.T) {
 	l := openLog(t, home, clk, func(c *Config) { c.Lock.Sleep = func(time.Duration) {} })
 
 	mustAppend(t, l, clk, day(24), "test.a")
+	blockPending(t, home)
 
 	held, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
 	if err != nil {
@@ -413,7 +414,7 @@ func TestAppendLockNotAcquired(t *testing.T) {
 	}
 
 	err = l.Append(t.Context(), record(t, clk, day(24), "test.b"))
-	if !errors.Is(err, ErrNotWritable) || !strings.Contains(err.Error(), FailureKind) {
+	if !errors.Is(err, ErrNotWritable) || !errors.Is(err, fslock.ErrTimeout) || !strings.Contains(err.Error(), FailureKind) {
 		t.Errorf("Append under a held lock: %v, want ErrNotWritable", err)
 	}
 

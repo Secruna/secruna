@@ -60,7 +60,9 @@ type killConfig struct {
 	// recovered (§8.6) before any timed kill; it is set when Tear is.
 	AfterTear func(ctx context.Context) error
 	// Final runs one hook to its end: its append runs the recovery of §8.6 after the last kill.
-	Final  func(ctx context.Context) error
+	Final func(ctx context.Context) error
+	// Flush appends the records that still wait for the lock; nil: none can.
+	Flush  func(ctx context.Context) ([]time.Duration, error)
 	Verify func(ctx context.Context) (line string, code int, err error)
 }
 
@@ -174,6 +176,12 @@ func runKill(ctx context.Context, cfg killConfig) (killReport, error) {
 	}
 
 	rep.Acked = append(rep.Acked, finalCall)
+
+	if cfg.Flush != nil { // a finished hook may have left its record to the next one
+		if _, err := cfg.Flush(ctx); err != nil {
+			return rep, err
+		}
+	}
 
 	var err error
 	if rep.Verify, rep.VerifyExit, err = cfg.Verify(ctx); err != nil {
@@ -450,7 +458,7 @@ func killCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cfg := killConfig{
 		Kills: *kills, Workers: *workers, MaxDelay: *maxDelay, Seed: *seed, Home: home,
 		Spawn: killHook(bin, home, env...), AfterTear: whole(afterTearCall), Final: whole(finalCall),
-		Verify: verifyLog(bin, home),
+		Flush: flushLog(home, time.Now()), Verify: verifyLog(bin, home),
 	}
 
 	if *tearPause > 0 { // a pause leaves half a line to see: one kill inside a write, not left to timing

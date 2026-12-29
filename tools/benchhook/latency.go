@@ -556,7 +556,7 @@ func overheadCommand(ctx context.Context) *exec.Cmd {
 }
 
 // timeProcess times a command that was built on the caller's context: the timeout cannot
-// kill it, only refuse its sample after it exits (the concurrency and kill sub-commands).
+// kill it, only refuse its sample after it exits (the kill sub-command).
 func timeProcess(ctx context.Context, cmd *exec.Cmd) (sample, error) {
 	return timeCommand(ctx, spawnTimeout, func(context.Context) *exec.Cmd { return cmd })
 }
@@ -566,6 +566,38 @@ func timeProcess(ctx context.Context, cmd *exec.Cmd) (sample, error) {
 // code. A non-zero exit is a hook answer (failed closed is exit 2), not an error; a process
 // that cannot start, is killed at the timeout or dies of a signal is.
 func timeCommand(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) (sample, error) {
+	r := runMeasured(ctx, timeout, build)
+	if r.startErr != nil {
+		return sample{}, errors.New("the process did not start")
+	}
+
+	if r.timedOut {
+		return sample{}, fmt.Errorf("the process did not exit within %s and was killed", timeout)
+	}
+
+	if !r.exited() {
+		return sample{}, errors.New("the process did not exit normally")
+	}
+
+	return r.sample, nil
+}
+
+// processRun is how one measured process ended. The sample is set once it has started.
+type processRun struct {
+	sample            sample
+	state             *os.ProcessState
+	startErr, waitErr error
+	timedOut          bool // its context ended first: the timeout, or the end of the run
+}
+
+// exited reports whether the process ended by itself with an exit code.
+func (r processRun) exited() bool {
+	var exitErr *exec.ExitError
+
+	return (r.waitErr == nil || errors.As(r.waitErr, &exitErr)) && r.state != nil && r.state.Exited()
+}
+
+func runMeasured(ctx context.Context, timeout time.Duration, build func(context.Context) *exec.Cmd) processRun {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -579,27 +611,21 @@ func timeCommand(ctx context.Context, timeout time.Duration, build func(context.
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
-		return sample{}, errors.New("the process did not start")
+		return processRun{startErr: err}
 	}
 
 	rss, werr := waitMeasured(cmd)
 	elapsed := time.Since(start)
 
-	if ctx.Err() != nil {
-		return sample{}, fmt.Errorf("the process did not exit within %s and was killed", timeout)
+	return processRun{
+		sample: sample{
+			MS:     float64(elapsed) / float64(time.Millisecond),
+			RSSKiB: rss,
+			Exit:   cmd.ProcessState.ExitCode(), // -1 after a signal
+			Stderr: errBuf.Bytes(),
+		},
+		state: cmd.ProcessState, waitErr: werr, timedOut: ctx.Err() != nil,
 	}
-
-	var exitErr *exec.ExitError
-	if (werr != nil && !errors.As(werr, &exitErr)) || !cmd.ProcessState.Exited() {
-		return sample{}, errors.New("the process did not exit normally")
-	}
-
-	return sample{
-		MS:     float64(elapsed) / float64(time.Millisecond),
-		RSSKiB: rss,
-		Exit:   cmd.ProcessState.ExitCode(),
-		Stderr: errBuf.Bytes(),
-	}, nil
 }
 
 // rssKiB converts ru_maxrss to KiB: macOS reports bytes, Linux and the BSDs KiB.

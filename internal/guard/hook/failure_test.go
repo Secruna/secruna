@@ -140,11 +140,12 @@ func TestFaultObserveEarlyFailures(t *testing.T) {
 }
 
 // TestFaultDroppedDeadlineRecordIsCounted: another writer holds the event log past the record
-// budget, so the deadline record cannot be written. The drop is counted in
+// budget and the record cannot wait in events/pending, so the deadline record is lost. The drop is counted in
 // state/log-failures.json for guard status, and the answer stays fail_open.
 func TestFaultDroppedDeadlineRecordIsCounted(t *testing.T) {
 	f := newFaultInstall(t, pipelineBinary(t, "testkeys"), "observe", "unattended", "")
 	f.hold(filepath.Join("events", ".lock"))
+	f.write(filepath.Join("events", "pending"), nil)
 	if diff := cmp.Diff(faultAnswer{}, f.run(string(FailureDeadlineExceeded), f.payload(probeCommand))); diff != "" {
 		t.Fatalf("observe must fail open at the deadline (-want +got):\n%s", diff)
 	}
@@ -190,6 +191,7 @@ func TestDeadlineRecordBeforePolicy(t *testing.T) {
 					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 						t.Fatal(err)
 					}
+					f.write(filepath.Join("events", "pending"), nil) // no record can wait there
 					var err error
 					if lock, err = fslock.Acquire(t.Context(), path, fslock.Options{}); err != nil {
 						t.Fatal(err)

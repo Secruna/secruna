@@ -155,6 +155,61 @@ type failures struct {
 	// recorder is set once the call is known; the watchdog records a deadline failure through it
 	// after answering.
 	recorder atomic.Pointer[deadlineRecorder]
+	// outcome is the answer of the call from the append of its record on; the watchdog delivers it
+	// when that record is in the log.
+	outcome atomic.Pointer[loggedAnswer]
+	// reporter writes the diagnostics of a benchlock build (benchlock.go); nil in every other one.
+	reporter atomic.Pointer[func(FailureKind)]
+}
+
+// loggedAnswer is a computed answer whose record is being appended until done is closed.
+type loggedAnswer struct {
+	answer answer
+	done   chan struct{}
+	err    error // of the append; read after done
+}
+
+// computed publishes the answer of the call before its record is appended. The caller passes the
+// result of the append to the returned function, once.
+func (f *failures) computed(a answer) func(error) {
+	c := &loggedAnswer{answer: a, done: make(chan struct{})}
+	f.outcome.Store(c)
+	return func(err error) {
+		c.err = err
+		close(c.done)
+	}
+}
+
+// settled returns the published answer when its record is in the log, or waits there for the next holder
+// of the lock. An append in progress has until deadline.
+func (f *failures) settled(deadline <-chan time.Time) (answer, bool) {
+	if f == nil {
+		return answer{}, false
+	}
+	c := f.outcome.Load()
+	if c == nil {
+		return answer{}, false
+	}
+	select {
+	case <-c.done:
+	default:
+		select {
+		case <-c.done:
+		case <-deadline:
+			return answer{}, false
+		}
+	}
+	return c.answer, c.err == nil
+}
+
+// report writes the diagnostics of a benchlock build for a process that ends with kind ("": no failure).
+func (f *failures) report(kind FailureKind) {
+	if f == nil {
+		return
+	}
+	if r := f.reporter.Load(); r != nil {
+		(*r)(kind)
+	}
 }
 
 // deadlineRecord returns the record of a failure that the watchdog answered and the gate it

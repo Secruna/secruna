@@ -108,8 +108,8 @@ const residentLimit = 20 << 20
 const lockMargin = 200 * time.Millisecond
 
 // lockBudget returns the longest wait for the lock of the log or of the compiled policies with left
-// until the hook's deadline. A record dropped while time is left is lost for nothing; a wait up to
-// the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
+// until the hook's deadline. The log keeps a record that does not get its lock for the next holder; a wait
+// up to the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
 func lockBudget(left time.Duration) time.Duration {
 	if left <= lockMargin {
 		return fslock.DefaultBudget
@@ -400,7 +400,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 	})
 	recordOutcome := func(ruleID, decisionEventID string) answer {
+		settle := known.computed(answer{})
 		id, err := postOutcome(ctx, appendRecord, envelope(), call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
+		settle(err)
 		if err != nil {
 			countLogFailure(ctx, inv.Home, stamp)
 			return failure(FailureLogNotWritable)
@@ -603,7 +605,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		env.ID = cmp.Or(decisionID, env.ID)
 		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
+			settle := known.computed(renderResult(inv.Client, inv.Event, res))
 			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
+			settle(err)
 		}
 		if err != nil {
 			return rec, err

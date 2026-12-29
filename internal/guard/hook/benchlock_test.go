@@ -435,11 +435,15 @@ func TestBenchlockReportsAppendFailure(t *testing.T) {
 
 // TestBenchlockReportsLockTimeoutCause: a hook that cannot take events/.lock within the budget
 // names the cause lock_timeout on its failure line, so the benchmark tells a record lost to lock
-// contention apart from one lost to a write error (NFR-3.5). An injected write fault names none.
+// contention apart from one lost to a write error (NFR-3.5). The record is lost only when it cannot wait
+// in events/pending either. An injected write fault names none.
 func TestBenchlockReportsLockTimeoutCause(t *testing.T) {
 	bin := pipelineBinary(t, "benchlock,testkeys")
 	home := permissiveHome(t)
 	if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "events", "pending"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	held, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
