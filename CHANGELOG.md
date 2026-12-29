@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- Documentation only, the binary is unchanged: the [Guard v0.1 release notes](docs/releases/guard-v0.1.md) with the measured latency, memory and classification figures, the client versions tested and the known limits. The latency budget (NFR-3.1) and the lock budget of the event log (NFR-3.5) are not met, and the replay of recorded tool calls (NFR-3.4, NFR-3.9) is not assessed. <!-- claim: CLM-guard-hook-latency --> On an Apple M4, one Guard hook process of `v0.1.9-rc.1` with a 200-rule policy took p50 111 to 171 ms, p95 139 to 287 ms and p99 174 to 2014 ms across the clients and events of the second of two runs; the p50 and p95 of the first run were higher.
+
 ### Fixed
 
 - `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
