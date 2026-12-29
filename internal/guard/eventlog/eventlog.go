@@ -95,6 +95,8 @@ type Log struct {
 	open func(name string, flag int, perm os.FileMode) (*os.File, error)
 	// rename is os.Rename for the state files; tests inject a failure.
 	rename func(oldpath, newpath string) error
+	// prepare is the function prepare; tests probe the lock.
+	prepare func(event.Record) (prepared, error)
 	// recordHolds is set in a build with the tag benchlock: Append records the lock hold time,
 	// from the lock acquired to the lock released, in holds (§8.5, §20.3).
 	recordHolds bool
@@ -167,7 +169,7 @@ func Open(cfg Config) (*Log, error) {
 		}
 	}
 
-	return &Log{cfg: cfg, sync: (*os.File).Sync, stat: (*os.File).Stat, sleep: time.Sleep, open: os.OpenFile, rename: os.Rename, recordHolds: benchlockBuild()}, nil
+	return &Log{cfg: cfg, sync: (*os.File).Sync, stat: (*os.File).Stat, sleep: time.Sleep, open: os.OpenFile, rename: os.Rename, prepare: prepare, recordHolds: benchlockBuild()}, nil
 }
 
 func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
@@ -184,7 +186,7 @@ func notDurable(what string, err error) error {
 // file of its UTC date (§8.5). Every error wraps ErrNotWritable, or ErrNotDurable once the line is
 // written.
 func (l *Log) Append(ctx context.Context, rec event.Record) error {
-	p, err := prepare(rec)
+	p, err := l.prepare(rec)
 	if err != nil {
 		return err
 	}
@@ -196,6 +198,13 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		return err
 	}
 
+	var first *prepared
+	if s.log == nil && rec.ChainID == "" { // the record will probably open its daily file
+		if fp, err := l.prepareFirst(rec); err == nil {
+			first = &fp // on an error the locked path prepares it again, if it is needed
+		}
+	}
+
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.lockOptions())
 	if err != nil {
 		s.discard()
@@ -204,7 +213,7 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	}
 
 	start := time.Now()
-	f, err := l.appendLocked(p, fl, &s)
+	f, err := l.appendLocked(p, first, fl, &s)
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notDurable("unlock", rerr)
@@ -272,8 +281,16 @@ func (l *Log) preflush(recFile string) head {
 	return h
 }
 
+// prepareFirst prepares rec as the first record of a daily file, which carries the chain id and the OS.
+func (l *Log) prepareFirst(rec event.Record) (prepared, error) {
+	rec.ChainID, rec.OS = l.cfg.ChainID, l.cfg.OS
+
+	return l.prepare(rec)
+}
+
 // appendLocked finds the head under the lock, writes recovery records, then rec; it returns rec's file.
-func (l *Log) appendLocked(rec prepared, fl head, s *staged) (*os.File, error) {
+// first is rec prepared as the first record of a daily file, or nil.
+func (l *Log) appendLocked(rec prepared, first *prepared, fl head, s *staged) (*os.File, error) {
 	h, pending, err := l.currentHead(rec.file, s)
 	if err != nil {
 		return nil, err
@@ -282,11 +299,11 @@ func (l *Log) appendLocked(rec prepared, fl head, s *staged) (*os.File, error) {
 	for _, p := range pending {
 		var f *os.File
 
-		prepared, perr := prepare(p)
+		prepared, perr := l.prepare(p)
 		if perr != nil {
 			return nil, perr
 		}
-		if h, f, err = l.write(h, prepared, fl, s, notWritable); err != nil {
+		if h, f, err = l.write(h, prepared, nil, fl, s, notWritable); err != nil {
 			return nil, err
 		}
 
@@ -300,7 +317,7 @@ func (l *Log) appendLocked(rec prepared, fl head, s *staged) (*os.File, error) {
 	}
 
 	// Once the caller's record is in the log, recovery trusts it over the head (§8.1).
-	_, f, err := l.write(h, rec, fl, s, notDurable)
+	_, f, err := l.write(h, rec, first, fl, s, notDurable)
 
 	return f, err
 }
@@ -384,8 +401,9 @@ func (l *Log) atEnd(h head, s *staged) bool {
 
 // write seals rec after h, appends it to its daily file with one write and replaces the head,
 // using the files of s when they fit. At a day change it fsyncs unless fl covers the same head,
-// including its chain hash. headFailed is the error of a record whose head is not written.
-func (l *Log) write(h head, p prepared, fl head, s *staged, headFailed func(string, error) error) (head, *os.File, error) {
+// including its chain hash, and seals first, when set, in place of p, as the first record of the new
+// file. headFailed is the error of a record whose head is not written.
+func (l *Log) write(h head, p prepared, first *prepared, fl head, s *staged, headFailed func(string, error) error) (head, *os.File, error) {
 	file := p.file
 
 	if h.File != "" && file <= h.File {
@@ -399,11 +417,11 @@ func (l *Log) write(h head, p prepared, fl head, s *staged, headFailed func(stri
 			}
 		}
 
-		if rec := p.rec; rec.ChainID == "" {
-			rec.ChainID, rec.OS = l.cfg.ChainID, l.cfg.OS
+		if first != nil {
+			p = *first
+		} else if p.rec.ChainID == "" {
 			var err error
-			p, err = prepare(rec)
-			if err != nil {
+			if p, err = l.prepareFirst(p.rec); err != nil {
 				return h, nil, err
 			}
 		}
