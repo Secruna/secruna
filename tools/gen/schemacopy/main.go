@@ -27,6 +27,7 @@ func files() []string {
 		"evidence-manifest-v1.schema.json",
 		"feed-v1.schema.json",
 		"framework-v1.schema.json",
+		"guard-status-v1.schema.json",
 		"keyset-v1.schema.json",
 		"licence-v1.schema.json",
 		"lock-v1.schema.json",

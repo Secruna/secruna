@@ -4,9 +4,11 @@
 package secrets
 
 import (
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestSpoofedDisplayTokenIsRedacted: text after ${VAR:- that
@@ -113,6 +115,147 @@ func TestWindowStartIsNoContext(t *testing.T) {
 			if out := Default().Redact(text, FormLog); out != text {
 				t.Errorf("%s, window %d: Redact changes the text", name, window+1)
 			}
+		}
+	}
+}
+
+// TestWindowedScanProperty compares find, which walks a long text in the real
+// windows, with one scan of the whole text. A positive case of every pattern
+// lies at a random offset across the start of the second window and across the
+// end of the first, in random text with characters of two to four bytes. The
+// table holds that pattern only, because the patterns are searched one by one.
+// A scan of the two parts of the text on their own is the control: it must
+// differ, or no case would lie across the edge.
+func TestWindowedScanProperty(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(256, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
+	differs := 0
+	for _, p := range Patterns() {
+		tab, err := compileTable([]Pattern{p}, placeholderExprs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		scan := func(text string) []span {
+			return tab.findIn(text, 0, len(text), 0, false, make([]int, len(tab.patterns)))
+		}
+		for _, edge := range []int{scanWindow - scanOverlap, scanWindow} {
+			cases := keyless(p.ID)
+			c := cases[r.IntN(len(cases))]
+			secret := c.pre + c.span + c.post
+			before := edge - 1 - r.IntN(len(secret))
+			lead := randomText(r, 400) + " "
+			in := strings.Repeat(" ", before-len(lead)) + lead + secret + " " + randomText(r, 40)
+			in += strings.Repeat(" ", max(0, scanWindow+1-len(in)))
+
+			want := merge(tab, scan(in))
+			if len(want) == 0 {
+				t.Fatalf("%s, edge %d: the scan without windows finds nothing", p.ID, edge)
+			}
+			if got := merge(tab, tab.find(in, 0, false)); !slices.Equal(got, want) {
+				t.Errorf("%s, edge %d: spans %s in windows, %s without", p.ID, edge, formatSpans(got), formatSpans(want))
+			}
+			cut := scan(in[:edge])
+			for _, sp := range scan(in[edge:]) {
+				cut = append(cut, span{idx: sp.idx, start: edge + sp.start, end: edge + sp.end})
+			}
+			if !slices.Equal(merge(tab, cut), want) {
+				differs++
+			}
+		}
+	}
+	if differs < len(Patterns()) {
+		t.Errorf("a scan of the two parts differs in %d texts, want at least %d", differs, len(Patterns()))
+	}
+}
+
+// TestWindowStartInsideCharacter: a window that starts inside a character of a
+// URL password changes nothing; the span is the whole password and starts and
+// ends on a character boundary.
+func TestWindowStartInsideCharacter(t *testing.T) {
+	t.Parallel()
+
+	const step = scanWindow - scanOverlap
+	user, host := "https://deploy:", "@git.example.com/x.git"
+	password := strings.Repeat("\u00e9\u65e5\U0001f600", 12) // characters of 2, 3 and 4 bytes
+	inside := 0
+	for off := 1; off < len(password); off += 7 {
+		in := strings.Repeat(" ", step-off-len(user)) + user + password + host + strings.Repeat(" ", scanOverlap)
+		if !utf8.RuneStart(in[step]) {
+			inside++
+		}
+		start := step - off
+		want := []Match{{Pattern: "basic_auth_url", Start: start, End: start + len(password)}}
+		if got := Detect(in, ""); !slices.Equal(got, want) {
+			t.Fatalf("window start at byte %d of the password: Detect = %s, want %s", off, formatSpans(got), formatSpans(want))
+		}
+	}
+	if inside == 0 {
+		t.Error("no window started inside a character; the case is vacuous")
+	}
+}
+
+// TestPEMRuns: many BEGIN lines before one END line, or without any, are one
+// finding, and the search extends one BEGIN line per block and window. Extending
+// every BEGIN line on its own takes time quadratic in their number.
+func TestPEMRuns(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin, end := j("-----BEGIN", " PRIVATE KEY-----"), "-----END PRIVATE KEY-----"
+	run := strings.Repeat(begin+"\n", scanWindow/len(begin))
+	for name, c := range map[string]struct {
+		in, want string
+		searches int
+	}{
+		"no END":          {"a " + run, "a [REDACTED:private_key_pem]", 1},
+		"END not closed":  {"a " + run + "-----END ", "a [REDACTED:private_key_pem]", 1},
+		"one END":         {"a " + run + end + " b", "a [REDACTED:private_key_pem] b", 2},
+		"two blocks":      {run + end + " b " + run + end, "[REDACTED:private_key_pem] b [REDACTED:private_key_pem]", 4},
+		"END, then BEGIN": {end + " " + begin, end + " [REDACTED:private_key_pem]", 1},
+	} {
+		if got := Default().Redact(c.in, FormLog); got != c.want {
+			t.Errorf("%s: Redact gives %d bytes, want %q", name, len(got), c.want)
+		}
+		accepted := 0
+		for _, sp := range tab.find(c.in, 0, false) {
+			if tab.patterns[sp.idx].ID == "private_key_pem" {
+				accepted++
+			}
+		}
+		if accepted > c.searches {
+			t.Errorf("%s: %d BEGIN lines were extended, want at most %d", name, accepted, c.searches)
+		}
+	}
+}
+
+// TestPEMRunsEquivalent compares the spans with those of a search that
+// extends every BEGIN line on its own, on random runs of whole and broken PEM
+// lines, also ones that share their dashes.
+func TestPEMRunsEquivalent(t *testing.T) {
+	t.Parallel()
+
+	tab, err := builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragments := []string{
+		j("-----BEGIN", " PRIVATE KEY-----"), j("-----BEGIN", " PRIVATE KEY"), j("-----BEGIN", " RSA PRIVATE KEY-----"),
+		"-----BEGIN ", "-----END ", "-----END PRIVATE KEY-----", "END PRIVATE KEY-----", "END X", "-----", "-", "\n", " ", "\u00e9", "MIIB",
+	}
+	r := rand.New(rand.NewPCG(5, 2026)) //nolint:gosec // G404: deterministic test input, not a secret
+	for range 1000 {
+		var b strings.Builder
+		for range 1 + r.IntN(16) {
+			b.WriteString(fragments[r.IntN(len(fragments))])
+		}
+		text := b.String()
+		want := merge(tab, originalFind(tab, text, 0, false, false))
+		if got := merge(tab, tab.find(text, 0, false)); !slices.Equal(got, want) {
+			t.Fatalf("%q: spans %s, want %s", text, formatSpans(got), formatSpans(want))
 		}
 	}
 }

@@ -130,7 +130,7 @@ func TestEmbeddedSchemasAreThePublishedCopies(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		ActionV1, "applied-v1", "audit-export-v1", "audit-v1", BaselineV1, "bundle-v1", ClassifyTableV1, "compile-report-v1", DecisionV1, EventV1, "evidence-manifest-v1", FeedV1, "framework-v1", KeysetV1, "licence-v1", LockV1, "managed-config-v1", "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, "siem-event-v1", TrustV1,
+		ActionV1, "applied-v1", "audit-export-v1", "audit-v1", BaselineV1, "bundle-v1", ClassifyTableV1, "compile-report-v1", DecisionV1, EventV1, "evidence-manifest-v1", FeedV1, "framework-v1", GuardStatusV1, KeysetV1, "licence-v1", LockV1, "managed-config-v1", "membership-v1", PolicyV1, PRBaseV1, RuleV1, ScanConfigV1, ScanV1, "siem-event-v1", TrustV1,
 	}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %q, want %q", got, want)
@@ -206,7 +206,7 @@ func TestRuleBypassPatternSchema(t *testing.T) {
 	}
 }
 
-// TestExamplesValidate validates the examples of docs/examples/scan/
+// TestExamplesValidate validates the examples of docs/examples/scan/ and the guard status example
 // against their schemas (acceptance criterion 2).
 func TestExamplesValidate(t *testing.T) {
 	t.Parallel()
@@ -231,6 +231,7 @@ func TestExamplesValidate(t *testing.T) {
 		{BaselineV1, "baseline.json", readFile(t, examplesDir+"/baseline.json")},
 		{FeedV1, "feed.json", readFile(t, examplesDir+"/feed.json")},
 		{LockV1, "secruna.lock", readFile(t, examplesDir+"/secruna.lock")},
+		{GuardStatusV1, "guard-status.json", readFile(t, guardExamplesDir+"/guard-status.json")},
 	}
 
 	rules := glob(t, examplesDir+"/rules/*.yaml")

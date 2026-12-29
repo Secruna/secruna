@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "medium",
+    "scope": "project",
+    "evidence": {
+      "key": "skipDangerousModePermissionPrompt",
+      "value": true,
+      "severity_modifiers": [
+        {
+          "modifier": "case:skip-prompt",
+          "from": "high",
+          "to": "medium",
+          "note": "The confirmation dialog for bypass mode has been dismissed permanently."
+        }
+      ]
+    }
+  }
+]

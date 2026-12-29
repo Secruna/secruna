@@ -394,3 +394,41 @@ func TestFingerprintSeparatesRepositoryMarkers(t *testing.T) {
 		seen[fp] = remote
 	}
 }
+
+// TestFingerprintUnicodeForm: Fingerprint hashes a string as it stands, so two Unicode forms of
+// one name have two fingerprints and a grant for one does not cover the other. Normalise lets
+// no working directory through that is not known to be in NFC (conventions §4).
+func TestFingerprintUnicodeForm(t *testing.T) {
+	t.Parallel()
+
+	const composed, decomposed = "caf\u00e9", "cafe\u0301"
+
+	for _, m := range []struct {
+		name string
+		set  func(*Action, string)
+	}{
+		{"cwd", func(a *Action, v string) { a.CWD = "/work/" + v }},
+		{"native_tool", func(a *Action, v string) { a.NativeTool = v }},
+	} {
+		a, b := minimal(), minimal()
+		m.set(&a, composed)
+		m.set(&b, decomposed)
+
+		if fp := mustFingerprint(t, a); fp == mustFingerprint(t, b) {
+			t.Errorf("%s: two Unicode forms share the fingerprint %s", m.name, fp)
+		}
+	}
+
+	env := Env{OS: osLinux, Home: "/home/alice", Mode: interactive, ModeSource: "default", Time: minimal().Time}
+	normalise := func(name string) (Action, error) {
+		return Normalise("claude-code", "PreToolUse", []byte(`{"tool_name":"SomeNewTool","tool_input":{},"cwd":"/work/`+name+`"}`), env)
+	}
+
+	if a, err := normalise(composed); err != nil || a.CWD != "/work/"+composed {
+		t.Errorf("Normalise(NFC) = %q, %v; want the working directory as given", a.CWD, err)
+	}
+
+	if a, err := normalise(decomposed); !errors.Is(err, ErrPayload) || a.Fingerprint != "" {
+		t.Errorf("Normalise(not NFC) = %q, %v; want no fingerprint and ErrPayload", a.Fingerprint, err)
+	}
+}

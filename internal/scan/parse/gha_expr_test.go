@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // TestLexGHAExpression: strings, numbers, identifiers, property dereference,
@@ -695,7 +697,8 @@ func FuzzGHAExpression(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		for _, bare := range []bool{false, true} {
-			exprs := GHAExpressions(s, bare)
+			var exprs []GHAExpression
+			fuzzbound.Check(t, func() { exprs = GHAExpressions(s, bare) })
 			if len(exprs) > min(len(s), MaxGHAExprsPerField+2) {
 				t.Fatalf("%d expressions of %d bytes", len(exprs), len(s))
 			}
@@ -719,7 +722,7 @@ func FuzzGHAExpression(f *testing.F) {
 		src := "on: issues\njobs:\n  j:\n    env:\n      A: " + quoteYAML(s) + "\n    steps:\n      - run: " + quoteYAML(s) +
 			"\n      - uses: actions/github-script@v7\n        with:\n          script: " + quoteYAML(s) + "\n          list: [" + quoteYAML(s) + "]\n"
 		if doc, _ := YAML(context.Background(), Input{Path: workflowPath, Data: []byte(src)}); doc != nil && doc.Root != nil {
-			AnalyzeGHAJob(doc.Root, yamlMember(yamlMember(doc.Root, "jobs"), "j"))
+			fuzzbound.Check(t, func() { AnalyzeGHAJob(doc.Root, yamlMember(yamlMember(doc.Root, "jobs"), "j")) })
 		}
 	})
 }

@@ -362,6 +362,8 @@ func TestBuildContexts(t *testing.T) {
 		{name: "runner field ignored by job", file: "only_darwin_test.go", runner: "macos-15", jobRunner: "ubuntu-24.04", want: "incompatible runner"},
 		{name: "missing runner", runner: "ubuntu-24.04", jobRunner: "", want: "unknown runner"},
 		{name: "custom tag", prefix: "//go:build integration\n\n", want: "no supported build context"},
+		// Refused on every host, also on one that has cgo switched on.
+		{name: "cgo only", prefix: "//go:build cgo\n\n", want: "no supported build context"},
 		{name: "unsupported architecture", file: "only_linux_arm64_test.go", want: "no supported build context"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

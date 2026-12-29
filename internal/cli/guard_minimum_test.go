@@ -61,6 +61,9 @@ func TestGuardMinimumStatusOutput(t *testing.T) {
 					t.Fatal(err)
 				}
 				if asJSON {
+					if err := validateGuardStatus(stdout.Bytes()); err != nil {
+						t.Fatalf("schema: %v\n%s", err, stdout.String())
+					}
 					var doc map[string]json.RawMessage
 					if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
 						t.Fatal(err)

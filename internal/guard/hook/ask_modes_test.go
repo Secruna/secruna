@@ -4,8 +4,10 @@
 package hook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,7 @@ func TestAskModesReplay(t *testing.T) {
 		Native                   bool
 		Provenance               string `json:"_provenance"`
 		Stdin                    json.RawMessage
+		ProcessArgs              []string `json:"process_args"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
@@ -46,6 +49,16 @@ func TestAskModesReplay(t *testing.T) {
 			if err := provenanceCites(c.Client, c.Version, c.Provenance); err != "" {
 				t.Fatalf("provenance %q: %s", c.Provenance, err)
 			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(c.Stdin, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(c.Provenance, "permission mode absent") && fields["permission_mode"] != nil {
+				t.Fatal("absent-mode fixture still sends permission_mode")
+			}
+			if c.Surface == "print" && len(c.ProcessArgs) == 0 {
+				t.Fatal("print fixture needs process arguments, not an environment override")
+			}
 			// The client's own adapter reads the payload and writes the answer, as in the pipeline.
 			home := t.TempDir()
 			p, err := decodePayload(t.Context(), Invocation{Client: c.Client, Event: stdin.Event, Home: home}, c.Stdin)
@@ -54,7 +67,7 @@ func TestAskModesReplay(t *testing.T) {
 			}
 			in := SessionInputs{Client: c.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: env(nil), Home: home, PermissionMode: p.permissionMode}
 			if c.Surface == "print" {
-				in.Env = env(map[string]string{"SECRUNA_UNATTENDED": "1"})
+				in.ParentPID, in.Processes = hookParent, chain(c.ProcessArgs)
 			}
 			session := DetectSession(t.Context(), in)
 			wantMode := ModeInteractive
@@ -88,6 +101,9 @@ func TestAskModesReplay(t *testing.T) {
 			if out := renderedPermission(t, renderResult(c.Client, stdin.Event, got)); out != permission {
 				t.Fatalf("without a person: the client is told %q, want %q", out, permission)
 			}
+			t.Run("pipeline", func(t *testing.T) {
+				assertAskModePipeline(t, c.Client, c.Version, stdin.Event, c.Stdin, c.ProcessArgs, permission, wantMode)
+			})
 			r.Grants = withGrant() // A person's single-use grant is the only automatic execution path.
 			want = AllowByGrant
 			if session.Mode == ModeUnattended {
@@ -106,6 +122,71 @@ func TestAskModesReplay(t *testing.T) {
 				t.Fatalf("observe changed client behaviour: %+v", got)
 			}
 		})
+	}
+}
+
+// assertAskModePipeline delivers the payload through decoding, evaluation, resolution,
+// rendering and logging. The installed version comes from the manifest, as in production.
+func assertAskModePipeline(t *testing.T, client, version, nativeEvent string, raw json.RawMessage, args []string, permission string, mode Mode) {
+	t.Helper()
+	policy := hookIOPolicy("enforce",
+		`{id: confirm, when: {kind: [shell, file_read, mcp_call]}, then: ask, reason: "Confirm this action."}`,
+		`{id: confirm-write, when: {kind: file_write, path_not_in: guard}, then: ask, reason: "Confirm this write."}`,
+	)
+	manifest := fmt.Sprintf(`{"schema":"secruna.applied/v1","installs":[{"client":%q,"mode":"enforce","client_version":%q,"files":[]}]}`, client, version)
+	h := newHookIOHome(t, "", hookIOCase{policy: policy, manifest: manifest})
+	raw = h.payload(raw, []string{"/work/acme", "{repo}"})
+	ids := 0
+	in := pipelineInputs{
+		env: env(nil), version: "0.0.0-test", now: goldenStart,
+		newID: func() string { ids++; return fmt.Sprintf("evt_%026d", ids) },
+	}
+	if len(args) != 0 {
+		in.parentPID, in.processes = hookParent, chain(args)
+	}
+	run := func() {
+		t.Helper()
+		out := runPipeline(t.Context(), Invocation{Client: client, Event: nativeEvent, Home: h.home}, bytes.NewReader(raw), in)
+		if out.kind != "" || out.code != 0 || out.stderr != "" || renderedPermission(t, out) != permission {
+			t.Fatalf("pipeline answer = %+v, want permission %s", out, permission)
+		}
+		if out.after != nil {
+			out.after()
+		}
+	}
+	run()
+	if mode == ModeUnattended {
+		// A later tool in the same session carries no unattended signal.
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["permission_mode"], payload["tool_use_id"] = "default", "tool-2"
+		var err error
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.processes = nil
+		run()
+	}
+	records := recordsOfType(pipelineRecords(t, h.home), "guard.decision")
+	wantCount := 1
+	if mode == ModeUnattended {
+		wantCount = 2
+	}
+	if len(records) != wantCount {
+		t.Fatalf("got %d decisions, want %d", len(records), wantCount)
+	}
+	for _, record := range records {
+		rule := "user/confirm"
+		if record["kind"] == "file_write" {
+			rule = "user/confirm-write"
+		}
+		tool, _ := record["native_tool"].(string)
+		if record["session_mode"] != string(mode) || record["rule_id"] != rule || tool == "" || record["client_version"] != version {
+			t.Fatalf("unexpected decision metadata: %v", record)
+		}
 	}
 }
 

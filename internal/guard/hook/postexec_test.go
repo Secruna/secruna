@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,62 @@ import (
 )
 
 const decisionID = "evt_01jd7q3v2x9k8m4n6p0r5s7t1w"
+
+func TestUpdatedInputFixturePipeline(t *testing.T) {
+	raw, err := os.ReadFile("testdata/updated-input.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Client    string
+		Pre, Post map[string]any
+		Second    struct {
+			Output struct {
+				Input map[string]any `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		} `json:"second_hook"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(any(fixture.Second.Output.Input), fixture.Post["tool_input"]); diff != "" {
+		t.Fatalf("post input differs from updatedInput: %s", diff)
+	}
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprint(changed), func(t *testing.T) {
+			calls := newPostCalls(t)
+			fixture.Pre["cwd"] = t.TempDir()
+			fixture.Post["cwd"] = fixture.Pre["cwd"]
+			fixture.Post["tool_input"] = fixture.Pre["tool_input"]
+			if changed {
+				fixture.Post["tool_input"] = fixture.Second.Output.Input
+			}
+			calls.deliver(fixture.Client, fixture.Pre)
+			if out := calls.deliver(fixture.Client, fixture.Post); out.code != 0 || out.stdout != "" || out.stderr != "" {
+				t.Fatalf("post-execution event changed client behaviour: %+v", out)
+			}
+			mismatches := calls.records("guard.input_mismatch")
+			if !changed {
+				if len(mismatches) != 0 {
+					t.Fatal("unchanged input logged a mismatch")
+				}
+				return
+			}
+			decisions, outcomes := calls.records("guard.decision"), calls.records("guard.outcome")
+			if len(mismatches) != 1 || len(decisions) != 1 || len(outcomes) != 1 {
+				t.Fatalf("records: %d mismatches, %d decisions, %d outcomes", len(mismatches), len(decisions), len(outcomes))
+			}
+			want := map[string]any{"decision_event_id": decisions[0]["id"], "evaluated_fingerprint": decisions[0]["action_fingerprint"], "executed_fingerprint": outcomes[0]["action_fingerprint"]}
+			if diff := cmp.Diff(want, mismatches[0]["mismatch"]); diff != "" {
+				t.Fatalf("mismatch linkage (-want +got): %s", diff)
+			}
+			typ := event.Type(mismatches[0]["type"].(string))
+			if typ.Class() != event.ClassTamper || !typ.ImmediateSync() {
+				t.Fatal("mismatch lacks tamper classification or immediate-sync eligibility")
+			}
+		})
+	}
+}
 
 func postFixture(t *testing.T) (PostExecution, PostExecution) {
 	t.Helper()
