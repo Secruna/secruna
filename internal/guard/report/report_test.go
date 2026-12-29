@@ -303,7 +303,9 @@ func TestBuildFailsClosed(t *testing.T) {
 	}
 }
 
-// TestLoad reads the daily files of the period, decodes each line and counts the lines it cannot read.
+// TestLoad reads the daily files that can hold a record of the period, decodes each line, leaves out
+// the records after the period and counts the lines it cannot read. The log keeps a record with an
+// earlier time in its newest file, so a file dated after the period can hold a record of it.
 func TestLoad(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -315,9 +317,10 @@ func TestLoad(t *testing.T) {
 	in := decision(start().Add(time.Hour), "codex", "ask", "r", "observe", false)
 	files := map[string]string{
 		"2026-11-07.jsonl": line(decision(start().Add(-time.Hour), "codex", "ask", "r", "observe", false)),
-		"2026-11-08.jsonl": line(in) + "{not json\n" + `{"summary":"` + strings.Repeat("a", 20<<10) + `"}` + "\n",
-		"2026-11-23.jsonl": line(in),
-		"notes.txt":        "ignored",
+		"2026-11-08.jsonl": line(in) + "{not json\n" + `{"summary":"` + strings.Repeat("a", 20<<10) + `"}` + "\n" + `{"type":"guard.decision","ts":"yesterday"}` + "\n",
+		"2026-11-23.jsonl": line(decision(end().Add(24*time.Hour), "codex", "ask", "after", "observe", false)) +
+			line(decision(end().Add(-time.Second), "codex", "ask", "late", "observe", false)),
+		"notes.txt": "ignored",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -328,8 +331,8 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || unreadable != 2 || events[0].RuleID != "r" {
-		t.Errorf("Load = %d events, %d unreadable; want 1, 2", len(events), unreadable)
+	if len(events) != 2 || unreadable != 3 || events[0].RuleID != "r" || events[1].RuleID != "late" {
+		t.Errorf("Load = %d events, %d unreadable; want r and late, 3", len(events), unreadable)
 	}
 	if _, _, err := Load(t.Context(), filepath.Join(home, "absent"), start(), end()); err != nil {
 		t.Errorf("Load of an absent log: %v, want no records and no error", err)

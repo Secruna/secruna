@@ -4,6 +4,7 @@
 package report
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -12,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +35,8 @@ const (
 	topN      = 20
 )
 
-// MaxFile bounds the bytes read from one daily file; a larger file is an error, not a partial report.
+// MaxFile bounds the bytes that one Load reads from a daily file; a larger file is an error, not a
+// partial result. Walk keeps no record in memory and has no bound.
 const MaxFile = 256 << 20
 
 // MaxTotal bounds the bytes that one Load keeps in memory over all the daily files it reads.
@@ -73,85 +77,142 @@ func DayFiles(home string) ([]string, error) {
 	return out, nil
 }
 
-// ParseLines decodes the complete lines of b; a line that is too long or not a record counts as unreadable.
-func ParseLines(b []byte) (events []schema.Event, unreadable int) {
-	for line := range bytes.Lines(b) {
-		content, ok := bytes.CutSuffix(line, []byte("\n"))
-		var e schema.Event
-		if !ok || len(line) > maxLine || json.Unmarshal(content, &e) != nil {
-			unreadable++
-			continue
-		}
-		events = append(events, e)
-	}
-	return events, unreadable
+// Scanned is what Scan read: the lines it could not read, the position after the last complete line
+// and the size, which is larger when the last line is torn.
+type Scanned struct {
+	Unreadable int
+	End, Size  int64
 }
 
-// Loaded is what Load read. File and Offset are the newest daily file read and the position after
-// its last complete line, where guard log --follow continues.
-type Loaded struct {
-	Events     []schema.Event
+// Scan passes each record of r to each, one line at a time. A complete line that is over the record
+// bound, or is not a record with a time, counts as unreadable.
+func Scan(r io.Reader, each func(schema.Event)) (Scanned, error) {
+	var s Scanned
+	br := bufio.NewReaderSize(r, maxLine)
+	for {
+		part, err := br.ReadSlice('\n')
+		s.Size += int64(len(part))
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue // the rest of the line follows
+		}
+		if errors.Is(err, io.EOF) {
+			return s, nil
+		}
+		if err != nil {
+			return s, err
+		}
+		var e schema.Event
+		whole := s.Size-s.End == int64(len(part))
+		if whole && json.Unmarshal(part, &e) == nil && validTime(e.TS) {
+			each(e)
+		} else {
+			s.Unreadable++
+		}
+		s.End = s.Size
+	}
+}
+
+func validTime(ts string) bool {
+	_, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil
+}
+
+// withTorn is the number of unreadable lines with a torn last line counted as one.
+func (s Scanned) withTorn() int {
+	if s.Size > s.End {
+		return s.Unreadable + 1
+	}
+	return s.Unreadable
+}
+
+// ParseLines is Scan of b in memory; a torn last line counts as unreadable.
+func ParseLines(b []byte) (events []schema.Event, unreadable int) {
+	s, _ := Scan(bytes.NewReader(b), func(e schema.Event) { events = append(events, e) }) // reading from memory does not fail
+	return events, s.withTorn()
+}
+
+// Cursor is where a read of the log ended: the newest daily file read and the position after its
+// last complete line, where guard log --follow continues, and the number of unreadable lines.
+type Cursor struct {
 	Unreadable int
 	File       string
 	Offset     int64
 }
 
-// Load reads the records of the daily files whose date lies from since to until, without the lock.
-// The caller filters by ts; an absent log has no records. More than MaxTotal bytes is an error.
-func Load(ctx context.Context, home string, since, until time.Time) ([]schema.Event, int, error) {
-	l, err := LoadCursor(ctx, home, since, until)
-	return l.Events, l.Unreadable, err
+// Walk passes the records of the daily files dated on or after since to each, one at a time and
+// without the lock; the caller selects by ts. It has no end date: a record whose time is before the
+// day of the newest file (two hooks at midnight, a clock set back) is kept in that file. An absent
+// log has no records.
+func Walk(ctx context.Context, home string, since time.Time, each func(schema.Event)) (Cursor, error) {
+	return walk(ctx, home, since, math.MaxInt64, math.MaxInt64, each)
 }
 
-// LoadCursor is Load that also returns where the newest file read ends.
-func LoadCursor(ctx context.Context, home string, since, until time.Time) (Loaded, error) {
-	return load(ctx, home, since, until, MaxTotal)
-}
-
-func load(ctx context.Context, home string, since, until time.Time, limit int64) (Loaded, error) {
+// walk is Walk that refuses a daily file over perFile bytes, and files over total bytes together.
+func walk(ctx context.Context, home string, since time.Time, perFile, total int64, each func(schema.Event)) (Cursor, error) {
 	files, err := DayFiles(home)
 	if err != nil {
-		return Loaded{}, err
+		return Cursor{}, err
 	}
-	var out Loaded
-	total := int64(0)
+	var out Cursor
 	for _, f := range files {
-		day := strings.TrimSuffix(f, ".jsonl")
-		if (!since.IsZero() && day < since.UTC().Format(dayLayout)) || (!until.IsZero() && day > until.UTC().Format(dayLayout)) {
+		if !since.IsZero() && f < since.UTC().Format(dayLayout) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return Loaded{}, fmt.Errorf("report: %w", err)
+			return Cursor{}, fmt.Errorf("report: %w", err)
 		}
-		b, err := readFile(filepath.Join(home, "events", f))
+		s, err := scanFile(filepath.Join(home, "events", f), min(perFile, total), each)
 		if err != nil {
-			return Loaded{}, fmt.Errorf("report: read %s: %w", f, err)
+			return Cursor{}, fmt.Errorf("report: read %s: %w", f, err)
 		}
-		if total += int64(len(b)); total > limit {
-			return Loaded{}, errors.New("report: the selected daily files are larger than the limit")
-		}
-		e, n := ParseLines(b)
-		out.Events, out.Unreadable = append(out.Events, e...), out.Unreadable+n
-		out.File, out.Offset = f, int64(bytes.LastIndexByte(b, '\n')+1)
+		total -= s.Size
+		out = Cursor{Unreadable: out.Unreadable + s.withTorn(), File: f, Offset: s.End}
 	}
 	return out, nil
 }
 
-// readFile reads at most MaxFile bytes of path, or fails.
-func readFile(path string) ([]byte, error) {
+// scanFile scans the file at path up to the size it has when opened, or refuses one over limit bytes.
+func scanFile(path string, limit int64, each func(schema.Event)) (Scanned, error) {
 	fh, err := os.Open(path) //nolint:gosec // G304: a daily file of the log.
 	if err != nil {
-		return nil, err
+		return Scanned{}, err
 	}
 	defer func() { _ = fh.Close() }()
-	if fi, err := fh.Stat(); err != nil || fi.Size() > MaxFile {
-		return nil, cmp.Or(err, errors.New("larger than the limit"))
+	fi, err := fh.Stat()
+	if err != nil {
+		return Scanned{}, err
 	}
-	b, err := io.ReadAll(io.LimitReader(fh, MaxFile+1)) // the file may grow meanwhile
-	if err == nil && len(b) > MaxFile {
-		err = errors.New("larger than the limit")
+	if fi.Size() > limit {
+		return Scanned{}, errors.New("larger than the limit")
 	}
-	return b, err
+	return Scan(io.LimitReader(fh, fi.Size()), each)
+}
+
+// Loaded is the records of a period in memory, and where the read ended.
+type Loaded struct {
+	Events []schema.Event
+	Cursor
+}
+
+// Load returns the records of Walk that are before until (all of them with a zero until) and the
+// number of unreadable lines. A daily file over MaxFile, or files over MaxTotal, are an error.
+func Load(ctx context.Context, home string, since, until time.Time) ([]schema.Event, int, error) {
+	l, err := load(ctx, home, since, until, MaxTotal)
+	return l.Events, l.Unreadable, err
+}
+
+func load(ctx context.Context, home string, since, until time.Time, limit int64) (Loaded, error) {
+	var out Loaded
+	cur, err := walk(ctx, home, since, MaxFile, limit, func(e schema.Event) {
+		if ts, err := time.Parse(time.RFC3339Nano, e.TS); until.IsZero() || err != nil || ts.Before(until) {
+			out.Events = append(out.Events, e)
+		}
+	})
+	if err != nil {
+		return Loaded{}, err
+	}
+	out.Cursor = cur
+	return out, nil
 }
 
 // Options select the period of a report and describe the current effective policy.
@@ -160,8 +221,10 @@ type Options struct {
 	// Rules are the rule ids of the current effective policy; nil means it could not be read, and
 	// rules that never fired are then not assessed.
 	Rules []string
-	// Policy labels the policy in the heading; empty is the short hash of the last decision's policy.
-	Policy string
+	// Policy labels the policy in the heading and PolicyHash is its hash. The short hash of the last
+	// decision's policy is shown instead when Policy is empty or that decision has another hash; an
+	// empty PolicyHash is not compared.
+	Policy, PolicyHash string
 }
 
 // Count is a number of decisions under a key.
@@ -227,7 +290,26 @@ type facts struct {
 // could not be read. A record whose time does not parse counts as unreadable. Exception records
 // before the period are read too, for the exceptions that expire in it.
 func Build(events []schema.Event, unreadable int, o Options) Report {
-	r := Report{Since: o.Since.UTC().Format(dayLayout), Until: o.Until.UTC().Format(dayLayout), Policy: o.Policy, Unreadable: unreadable}
+	return build(slices.Values(events), func() int { return unreadable }, o)
+}
+
+// FromLog is Build of the local log of home, read one record at a time, so that its size does not matter.
+func FromLog(ctx context.Context, home string, o Options) (Report, error) {
+	var cur Cursor
+	var err error
+	records := func(yield func(schema.Event) bool) {
+		cur, err = Walk(ctx, home, o.Since.AddDate(0, 0, -ExceptionDays), func(e schema.Event) { yield(e) }) // build never stops early
+	}
+	r := build(records, func() int { return cur.Unreadable }, o)
+	if err != nil {
+		return Report{}, err
+	}
+	return r, nil
+}
+
+// build is Build of a sequence, which it reads to the end before it calls unreadable.
+func build(events iter.Seq[schema.Event], unreadable func() int, o Options) Report {
+	r := Report{Since: o.Since.UTC().Format(dayLayout), Until: o.Until.UTC().Format(dayLayout), Policy: o.Policy}
 	f := facts{unlisted: map[string]int{}, periodDays: o.Until.Sub(o.Since).Hours() / 24}
 	counts, rules, clients, fired, days := map[string]int{}, map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]int{}
 	asks, blocked := map[[2]string]*Group{}, map[[2]string]*Group{}
@@ -254,7 +336,7 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			}
 		}
 	}
-	for _, e := range events {
+	for e := range events {
 		ts, err := time.Parse(time.RFC3339Nano, e.TS)
 		if err != nil {
 			r.Unreadable++
@@ -302,6 +384,7 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 			}
 		}
 	}
+	r.Unreadable += unreadable()
 	r.Clients = len(clients)
 	for _, end := range ends {
 		if end.After(o.Since) && !end.After(o.Until) {
@@ -315,7 +398,7 @@ func Build(events []schema.Event, unreadable int, o Options) Report {
 		}
 	}
 	f.observed = r.Mode == "observe"
-	if r.Policy == "" {
+	if r.Policy == "" || (o.PolicyHash != "" && o.PolicyHash != lastPolicy) {
 		r.Policy = shortHash(lastPolicy)
 	}
 	for _, k := range []string{"auto", "ask", "would ask", "blocked", "would blocked"} {
@@ -544,7 +627,7 @@ func (r Report) perDayLine() string {
 
 func (r Report) table() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Guard report · %s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, Display(r.Policy), Display(cmp.Or(r.Mode, "unknown")), r.Clients)
+	fmt.Fprintf(&b, "Guard report · %s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, Display(cmp.Or(r.Policy, "unknown")), Display(cmp.Or(r.Mode, "unknown")), r.Clients)
 	fmt.Fprintf(&b, "%-16s%s\n%-16s%s\n\n", "Decisions", r.decisionsLine(), "Per day", r.perDayLine())
 	for i, groups := range [][]Group{r.TopAsk, r.TopBlocked} {
 		title := "Top " + r.label([]string{"ask", "block"}[i])
@@ -598,7 +681,7 @@ func code(s string) string {
 
 func (r Report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Guard report\n\n%s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, escape(Display(r.Policy)), escape(Display(cmp.Or(r.Mode, "unknown"))), r.Clients)
+	fmt.Fprintf(&b, "# Guard report\n\n%s → %s · policy %s (%s) · %d clients\n\n", r.Since, r.Until, escape(Display(cmp.Or(r.Policy, "unknown"))), escape(Display(cmp.Or(r.Mode, "unknown"))), r.Clients)
 	fmt.Fprintf(&b, "- Decisions: %s\n- Per day: %s\n", r.decisionsLine(), r.perDayLine())
 	for _, s := range r.sections() {
 		fmt.Fprintf(&b, "- %s: %s\n", s[0], escape(s[1]))
