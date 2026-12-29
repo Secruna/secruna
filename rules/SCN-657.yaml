@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-657
-version: 1
+version: 2
 title: Agent job receives an OIDC token through a context
 target: circleci
 priority: should

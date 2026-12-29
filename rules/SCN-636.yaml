@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-636
-version: 1
+version: 2
 title: Agent image, template or install not pinned
 target: azure-pipelines
 priority: should

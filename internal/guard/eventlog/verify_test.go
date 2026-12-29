@@ -5,6 +5,7 @@ package eventlog
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math/rand/v2"
 	"os"
@@ -262,5 +263,124 @@ func TestVerifyArbitraryContent(t *testing.T) {
 				t.Fatalf("input %d: intact with a %d-byte line", i, len(line))
 			}
 		}
+	}
+}
+
+// TestVerifyUnparsableLine: a complete line that is not a record is a failure, not an error: the
+// report names the file and the line number, and the exit code is 1 (§8.8 steps 2 and 5). The same
+// log without the line exits with 0.
+func TestVerifyUnparsableLine(t *testing.T) {
+	t.Parallel()
+
+	for name, line := range map[string]string{
+		"not JSON": "not json\n", "empty": "\n", "not an object": "[]\n", "no chain members": "{}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(25)}
+			l := openLog(t, home, clk, nil)
+
+			mustAppend(t, l, clk, day(24), "test.a")
+			mustAppend(t, l, clk, day(24), "test.b")
+			mustAppend(t, l, clk, day(25), "test.c")
+
+			if code := verifyIntact(t, home, 3).ExitCode(); code != 0 {
+				t.Errorf("exit code of an intact log = %d, want 0", code)
+			}
+
+			path := filepath.Join(home, eventsDir, "2026-11-25.jsonl")
+
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(path, append(b, line...), 0o600); err != nil { //nolint:gosec // G703: a file of the test log in a temporary directory.
+				t.Fatal(err)
+			}
+
+			rep, err := Verify(t.Context(), home)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+
+			if want := "chain broken at seq 4: parse_error (2026-11-25.jsonl line 2)"; rep.String() != want || rep.ExitCode() != 1 {
+				t.Errorf("Verify = %q with exit code %d, want %q with 1", rep, rep.ExitCode(), want)
+			}
+		})
+	}
+}
+
+// TestVerifyStateFileTooLarge: a head or an anchor larger than a state file may be is an error and
+// a report that is not intact, like one that does not parse.
+func TestVerifyStateFileTooLarge(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{headFile, anchorFile} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			clk := &testClock{now: day(24)}
+			l := openLog(t, home, clk, func(c *Config) { c.RetentionDays = 1 })
+
+			appendDays(t, l, clk)
+
+			if _, err := l.Prune(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(home, stateDir, name)
+
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b = append(b, bytes.Repeat([]byte(" "), maxState)...) // still one JSON object
+			if err := os.WriteFile(path, b, 0o600); err != nil {  //nolint:gosec // G703: a state file of the test log in a temporary directory.
+				t.Fatal(err)
+			}
+
+			rep, err := Verify(t.Context(), home)
+			if err == nil || rep.Intact() {
+				t.Errorf("Verify = %q, %v; want an error and not intact", rep, err)
+			}
+		})
+	}
+}
+
+// cancelAfter is a context that is cancelled once Err was asked n times.
+type cancelAfter struct {
+	context.Context
+	n int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.n--; c.n < 0 {
+		return context.Canceled
+	}
+
+	return nil
+}
+
+// TestVerifyCancelledInsideFile: a daily file has no size limit, so a cancelled verification stops
+// between two records, not only between two files, and is an error.
+func TestVerifyCancelledInsideFile(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	for range 20 {
+		mustAppend(t, l, clk, day(24), "test.a")
+	}
+
+	rep, err := Verify(&cancelAfter{Context: t.Context(), n: 10}, home)
+	if !errors.Is(err, context.Canceled) || rep.Intact() {
+		t.Errorf("Verify = %q, %v; want context.Canceled and not intact", rep, err)
 	}
 }

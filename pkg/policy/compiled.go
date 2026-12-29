@@ -24,7 +24,9 @@ var ErrCompiled = errors.New("policy: no compiled policy")
 
 const (
 	compiledSchema = "secruna.compiled-policy/v1"
-	// maxCompiledBytes is the largest encoded policy that Decode reads.
+	// maxCompiledBytes is the largest encoded policy that Encode writes and Decode reads; the
+	// cache reads no larger file. 500 rules, 64 scopes and 100 servers of three tools take
+	// 0.35 MB; 100 servers of 200 tools, the most the schema allows, take 10 MB and are refused.
 	maxCompiledBytes = 8 << 20
 )
 
@@ -399,38 +401,40 @@ func normalWhen(w When) (json.RawMessage, error) {
 	}
 
 	if !slices.ContainsFunc(patterns, func(p string) bool { return !validRegex(p) }) {
-		if text, err := json.Marshal(w); err == nil {
-			var m map[string]any
-			if strict(text, &m) == nil {
-				if s := w.SecretsInArgs; s != nil && s.Any {
-					m["secrets_in_args"] = "any"
-				} else if s != nil {
-					m["secrets_in_args"] = append([]string{}, s.Patterns...)
-				}
-
-				prune(m)
-
-				for _, key := range []string{"mcp", "session", "time"} {
-					if sub, ok := m[key].(map[string]any); ok {
-						prune(sub)
-					}
-				}
-
-				return json.Marshal(m)
-			}
+		if text, err := json.Marshal(setMembers(reflect.ValueOf(w))); err == nil {
+			return text, nil
 		}
 	}
 
 	return nil, notCompiled("a when block has no normal form: a regular expression is not RE2")
 }
 
-// prune removes the members of a matcher object that are not set.
-func prune(m map[string]any) {
-	for key, v := range m {
-		if v == nil || v == "" {
-			delete(m, key)
+// setMembers returns the members of a matcher object that are set, by key, with those of mcp,
+// session and time in the same form.
+func setMembers(v reflect.Value) map[string]any {
+	m := map[string]any{}
+
+	for i := range v.NumField() {
+		f := v.Field(i)
+		if f.IsZero() {
+			continue
 		}
+
+		value := f.Interface()
+
+		switch x := value.(type) {
+		case *SecretsInArgs:
+			if value = orEmpty(x.Patterns); x.Any {
+				value = "any"
+			}
+		case *MCPMatcher, *SessionMatcher, *TimeMatcher:
+			value = setMembers(f.Elem())
+		}
+
+		m[v.Type().Field(i).Tag.Get("json")] = value
 	}
+
+	return m
 }
 
 // resolved is the resolved form of a then.
@@ -475,7 +479,8 @@ func (r CompiledRule) rule(qualifier string) (Rule, error) {
 	return out, nil
 }
 
-// Encode returns the JSON text of the compiled policy. Equal policies give equal bytes.
+// Encode returns the JSON text of the compiled policy. Equal policies give equal bytes. A text
+// larger than Decode reads is refused.
 func (c *Compiled) Encode() ([]byte, error) {
 	if c == nil || c.effective == nil {
 		return nil, notCompiled("nothing to encode")
@@ -486,7 +491,11 @@ func (c *Compiled) Encode() ([]byte, error) {
 		return nil, notCompiled("the policy does not encode")
 	}
 
-	return append(out, '\n'), nil
+	if out = append(out, '\n'); len(out) > maxCompiledBytes {
+		return nil, notCompiled("the encoded policy is larger than Decode reads")
+	}
+
+	return out, nil
 }
 
 // Decode reads an encoded compiled policy. It refuses (fail closed) whatever is not one

@@ -182,21 +182,35 @@ func testPatterns() []Pattern {
 }
 
 // Criterion 1: only candidates are opened and skipped directories are never
-// entered, on a tree with 20,000 files in node_modules.
+// entered, on a tree with 20,000 files in node_modules. The tree is held in
+// memory, because writing it takes seconds; the skips on a real directory
+// are those of TestWalkSkipsEveryNamedDirectory.
 func TestWalkOpensOnlyCandidatesAndSkipsDirectories(t *testing.T) {
 	t.Parallel()
-	dir := tempRoot(t)
-	for i := range 20_000 {
-		writeFile(t, filepath.Join(dir, "node_modules", fmt.Sprintf("p%03d", i/100), fmt.Sprintf("f%03d.js", i%100)), "x")
+	files := []MemFile{
+		{Path: "node_modules/pkg/.mcp.json", Content: []byte("{}")},
+		{Path: "vendor/x/.mcp.json", Content: []byte("{}")},
+		{Path: "src/main.go", Content: []byte("package main\n")},
+		{Path: "src/.mcp.json", Content: []byte("{}")},
+		{Path: ".mcp.json", Content: []byte("{}")},
+		{Path: ".github/workflows/ci.yml", Content: []byte("on: push\n")},
 	}
-	writeFile(t, filepath.Join(dir, "node_modules", "pkg", ".mcp.json"), "{}")
-	writeFile(t, filepath.Join(dir, "vendor", "x", ".mcp.json"), "{}")
-	writeFile(t, filepath.Join(dir, "src", "main.go"), "package main\n")
-	writeFile(t, filepath.Join(dir, "src", ".mcp.json"), "{}")
-	writeFile(t, filepath.Join(dir, ".mcp.json"), "{}")
-	writeFile(t, filepath.Join(dir, ".github", "workflows", "ci.yml"), "on: push\n")
-
-	res, c := walkCounted(t, WalkConfig{Patterns: testPatterns()}, dir)
+	for i := range 20_000 {
+		files = append(files, MemFile{Path: fmt.Sprintf("node_modules/p%03d/f%03d.js", i/100, i%100), Content: []byte("x")})
+	}
+	src, err := NewMemSource(files)
+	if err != nil {
+		t.Fatalf("NewMemSource: %v", err)
+	}
+	w, err := NewWalker(WalkConfig{Patterns: testPatterns()})
+	if err != nil {
+		t.Fatalf("NewWalker: %v", err)
+	}
+	c := &countingFS{inner: src}
+	res, err := w.walk(context.Background(), c, Unit{})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
 	want := []string{".github/workflows/ci.yml", ".mcp.json", "src/.mcp.json"}
 	eq(t, "candidates", filePaths(res), want)
 	eq(t, "opened files", c.ops("open"), want)
@@ -508,6 +522,8 @@ func TestWalkOrderIsByteOrderAndStable(t *testing.T) {
 }
 
 // permission_denied continues the walk, for a directory and for a candidate.
+// The candidates below a denied directory are unknown, so the walk is
+// incomplete; a denied candidate is listed as refused and leaves it complete.
 func TestWalkPermissionDeniedContinues(t *testing.T) {
 	t.Parallel()
 	dir := tempRoot(t)
@@ -521,9 +537,17 @@ func TestWalkPermissionDeniedContinues(t *testing.T) {
 	})
 	eq(t, "candidates", filePaths(res), []string{"b/.mcp.json", "c/.mcp.json"})
 	eq(t, "refused b", fileByPath(t, res, "b/.mcp.json").Refused, DiagPermissionDenied)
-	if !res.Complete {
-		t.Error("permission_denied made the walk incomplete")
-	}
+	eq(t, "denied directory", []any{res.Complete, res.IncompleteReason, res.NotAssessed},
+		[]any{false, DiagPermissionDenied, NotAssessedTreeTruncated})
+
+	res, _ = walkCounted(t, WalkConfig{Patterns: testPatterns()}, dir, "b/.mcp.json")
+	eq(t, "refused candidate", fileByPath(t, res, "b/.mcp.json").Refused, DiagPermissionDenied)
+	eq(t, "denied candidate", []any{res.Complete, res.IncompleteReason, res.NotAssessed}, []any{true, "", ""})
+
+	// A limit reached after a denied directory names the limit.
+	res, _ = walkCounted(t, WalkConfig{Patterns: testPatterns(), maxEntries: 3}, dir, "a")
+	eq(t, "denied, then limit", []any{res.Complete, res.IncompleteReason, res.NotAssessed},
+		[]any{false, IncompleteWalkLimit, NotAssessedTreeTruncated})
 }
 
 func TestNewWalkerRejectsBadPatterns(t *testing.T) {

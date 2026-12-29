@@ -1072,7 +1072,10 @@ func TestLoginWizardTerminalChild(t *testing.T) {
 	if scenario == "flags" || scenario == "blind yes" {
 		f.origin, f.guard, f.noTimer, f.noScanUpload, f.yes = hostedControl, "skip", true, true, true
 	}
-	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, fx.ops(t))
+	ops, browsed := fx.ops(t), ""
+	record := ops.browse
+	ops.browse = func(ctx context.Context, target string) error { browsed = target; return record(ctx, target) }
+	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, ops)
 	if scenario == "blind yes" {
 		if code != ExitUsage || len(fx.requests) != 0 {
 			t.Fatalf("unconfirmed login: exit %d, requests %d", code, len(fx.requests))
@@ -1084,6 +1087,9 @@ func TestLoginWizardTerminalChild(t *testing.T) {
 	}
 	if code != ExitOK {
 		t.Fatalf("login exit %d", code)
+	}
+	if want := hostedControl + "/device?user_code=BCDF-GHJK"; browsed != want {
+		t.Fatalf("browser target %q, want %q", browsed, want)
 	}
 	d, choices := fx.device(t)
 	wantScan, wantGuard, wantTimer := "on (default)", "applied", true

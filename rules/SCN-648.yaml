@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-648
-version: 1
+version: 2
 title: Additional secrets exposed to the agent step
 target: bitbucket-pipelines
 priority: should
