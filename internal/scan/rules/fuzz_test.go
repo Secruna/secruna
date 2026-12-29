@@ -7,12 +7,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io/fs"
-	"math"
-	"runtime/metrics"
 	"testing"
 	"time"
 
 	builtin "github.com/secruna/secruna/rules"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // FuzzRuleFile is the rule-file target of scan-engine §13.4:
@@ -69,9 +68,7 @@ func FuzzRuleFile(f *testing.F) {
 			t.Fatal("Compile did not return within one second")
 		}
 
-		if heap := heapBytes(); heap > maxHeap {
-			t.Fatalf("heap is %d bytes after Compile, above %d", heap, maxHeap)
-		}
+		fuzzbound.CheckHeap(t)
 
 		switch {
 		case r.err != nil && r.plan != nil:
@@ -110,53 +107,84 @@ func addEvaluationSeed(f *testing.F, input evaluationFuzzInput) {
 	f.Add(encoded[:])
 }
 
-// maxHeap is the heap bound of the parser fuzz targets (scan-engine §13.4).
-const maxHeap = 300 << 20
-
-// heapBytes is the size of the live and not yet collected heap objects.
-func heapBytes() uint64 {
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	metrics.Read(sample)
-
-	if sample[0].Value.Kind() != metrics.KindUint64 {
-		return math.MaxUint64 // an unreadable heap is not below the bound
-	}
-
-	return sample[0].Value.Uint64()
-}
-
 // incomplete names what a plan without a load error lacks, or returns "": a
 // rule, one selector per match selector and branch in file order, and for
-// each selector every let binding in file order.
+// each selector every let binding exactly once.
 func incomplete(p *Plan) string {
 	if p == nil || p.Rule == nil {
 		return "no rule"
 	}
 
-	want := len(p.Rule.Match.Branches)
+	var want []planSelector
 	if p.Rule.Match.Selector != nil {
-		want++
+		want = append(want, planSelector{sel: p.Rule.Match.Selector})
+	}
+	for i := range p.Rule.Match.Branches {
+		b := &p.Rule.Match.Branches[i]
+		want = append(want, planSelector{branch: b.Name, sel: &b.Selector})
 	}
 
-	if len(p.selectors) != want {
-		return fmt.Sprintf("%d selectors for %d in the rule", len(p.selectors), want)
+	if len(p.selectors) != len(want) {
+		return fmt.Sprintf("%d selectors for %d in the rule", len(p.selectors), len(want))
 	}
 
 	for i, s := range p.selectors {
 		if s.sel == nil {
 			return fmt.Sprintf("selector %d is nil", i)
 		}
+		if s.sel != want[i].sel || s.branch != want[i].branch {
+			return fmt.Sprintf("selector %d does not match the rule", i)
+		}
 
 		if len(s.lets) != len(s.sel.Let) {
 			return fmt.Sprintf("selector %d has %d let names for %d bindings", i, len(s.lets), len(s.sel.Let))
 		}
 
+		seen := make(map[string]bool, len(s.lets))
 		for j, name := range s.lets {
 			if _, ok := s.sel.Let[name]; !ok {
 				return fmt.Sprintf("selector %d names an unbound let at %d", i, j)
 			}
+			if seen[name] {
+				return fmt.Sprintf("selector %d repeats a let at %d", i, j)
+			}
+			seen[name] = true
 		}
 	}
 
 	return ""
+}
+
+func TestIncompletePlan(t *testing.T) {
+	t.Parallel()
+
+	sel := &Selector{Let: map[string]Condition{"a": {}, "b": {}}}
+	rule := &Rule{Match: Match{Selector: sel}}
+	branches := &Rule{Match: Match{Branches: []Branch{{Name: "first"}, {Name: "second"}}}}
+	first := planSelector{branch: "first", sel: &branches.Match.Branches[0].Selector}
+	second := planSelector{branch: "second", sel: &branches.Match.Branches[1].Selector}
+
+	for _, tc := range []struct {
+		name string
+		plan *Plan
+		ok   bool
+	}{
+		{"nil plan", nil, false},
+		{"no rule", &Plan{}, false},
+		{"missing selector", &Plan{Rule: rule}, false},
+		{"complete selector", &Plan{Rule: rule, selectors: []planSelector{{sel: sel, lets: []string{"a", "b"}}}}, true},
+		{"duplicate let", &Plan{Rule: rule, selectors: []planSelector{{sel: sel, lets: []string{"a", "a"}}}}, false},
+		{"unbound let", &Plan{Rule: rule, selectors: []planSelector{{sel: sel, lets: []string{"a", "c"}}}}, false},
+		{"unrelated selector", &Plan{Rule: rule, selectors: []planSelector{{sel: &Selector{}}}}, false},
+		{"complete branches", &Plan{Rule: branches, selectors: []planSelector{first, second}}, true},
+		{"reordered branches", &Plan{Rule: branches, selectors: []planSelector{second, first}}, false},
+		{"duplicate branch", &Plan{Rule: branches, selectors: []planSelector{first, first}}, false},
+		{"wrong branch name", &Plan{Rule: branches, selectors: []planSelector{{branch: "other", sel: first.sel}, second}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := incomplete(tc.plan); (got == "") != tc.ok {
+				t.Errorf("incomplete = %q; want complete %t", got, tc.ok)
+			}
+		})
+	}
 }

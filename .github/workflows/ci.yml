@@ -19,7 +19,7 @@
 # `build` still compiles for every release platform (darwin, linux, windows) through `make build`.
 # `tools/repo-checks workflows` refuses a macOS or Windows runner in this file.
 #
-# STATUS: local only. The repository has no remote; nothing here has run on a hosted runner.
+# STATUS: this tree holds no record of a run of this workflow on a hosted runner.
 name: ci
 
 on:

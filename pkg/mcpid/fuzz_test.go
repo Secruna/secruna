@@ -5,9 +5,12 @@ package mcpid
 
 import (
 	"errors"
+	"flag"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // launchFunc is the signature of LaunchID, so that the negative control can hand the checks a
@@ -18,6 +21,7 @@ type launchFunc func(Entry, Context) (Launch, error)
 // an error is ErrInvalidEntry with a zero Launch (fail closed); a success is an sl1 identity; and
 // permuting or repeating the environment and header names, or changing the ASCII case of the
 // header names, gives the identical identity and canonical bytes.
+// In a fuzz run LaunchID also returns within one second and leaves the heap below 300 MB.
 // Lists are fuzzed as newline-separated strings. The seed corpus is every launch_id vector.
 func FuzzMCPID(f *testing.F) {
 	for _, v := range loadVectors(f).LaunchID {
@@ -31,7 +35,7 @@ func FuzzMCPID(f *testing.F) {
 			URL: url, HeaderKeys: split(headers), Cwd: cwd,
 		}
 		c := Context{Home: home, Workspace: ws}
-		if msg := launchProblem(LaunchID, e, c); msg != "" {
+		if msg := boundedLaunchProblem(e, c); msg != "" {
 			t.Fatal(msg)
 		}
 		rng := newPermuter(seed, 2026)
@@ -39,6 +43,30 @@ func FuzzMCPID(f *testing.F) {
 			t.Fatal(msg)
 		}
 	})
+}
+
+// boundedLaunchProblem is launchProblem of LaunchID and, in a fuzz run only, the bounds of the
+// parser fuzz targets. A run of the seeds as a unit test reads no clock. The shared bounds of the
+// scan targets are not used, because pkg/* imports nothing of the tools.
+func boundedLaunchProblem(e Entry, c Context) string {
+	if f := flag.Lookup("test.fuzz"); f == nil || f.Value.String() == "" {
+		return launchProblem(LaunchID, e, c)
+	}
+	done := make(chan string, 1)
+	go func() { done <- launchProblem(LaunchID, e, c) }()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	select {
+	case msg := <-done:
+		heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		metrics.Read(heap)
+		if v := heap[0].Value; v.Kind() != metrics.KindUint64 || v.Uint64() > 300<<20 {
+			return "the heap is above 300 MB or cannot be read"
+		}
+		return msg
+	case <-deadline.C:
+		return "LaunchID did not return within one second"
+	}
 }
 
 func split(s string) []string {

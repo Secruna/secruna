@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 const skillFile = `---
@@ -351,9 +353,19 @@ func FuzzFrontMatter(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, diags := FrontMatter(context.Background(), Input{Path: "a.md", Data: data})
+		var (
+			doc   *FrontMatterDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = FrontMatter(context.Background(), Input{Path: "a.md", Data: data}) })
 		if doc == nil {
 			t.Fatalf("no result: %+v", diags)
+		}
+		// Closed front matter is read or explained; without front matter the body alone is the result.
+		_, _, _, opened, closed := splitFrontMatter(strings.TrimPrefix(string(data), "\xEF\xBB\xBF"))
+		checkOutcome(t, doc.Front != nil || !closed, diags)
+		if opened && !closed && !hasCode(diags, CodeFrontmatterUnterminated) {
+			t.Fatalf("front matter without an end and no diagnostic for it: %v", codes(diags))
 		}
 		for _, d := range diags {
 			if utf8.RuneCountInString(d.Message) > MaxMessageRunes {
