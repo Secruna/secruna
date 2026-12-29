@@ -170,8 +170,9 @@ type Compiled struct {
 	Notes                  []CompileNote               `json:"notes"`
 
 	effective *Effective // what the members say; set by Compile and Decode
+	verified  bool       // set by DecodeVerified: the rules of effective lack their when block, which Layers holds
+	index     *index     // of the rules of effective; set with it, before a caller can change Layers
 	policy    *Policy    // set by Bind
-	index     *index
 }
 
 // notCompiled is an error of this file; what never holds a value of a policy.
@@ -228,6 +229,8 @@ func Compile(e *Effective, opt CompileOptions) (*Compiled, error) {
 	if c.Classify, err = permitted(c.Classify, e.AllowClassifyDowngrade, opt.Downgrades); err != nil {
 		return nil, err
 	}
+
+	c.index = newIndex(c)
 
 	return c, nil
 }
@@ -458,8 +461,9 @@ func (t CompiledThen) then() (Then, error) {
 	return out, nil
 }
 
-// rule reads a resolved rule of the layer with the given qualifier.
-func (r CompiledRule) rule(qualifier string) (Rule, error) {
+// rule reads a resolved rule of the layer with the given qualifier, for a verified policy
+// without its when block.
+func (r *CompiledRule) rule(qualifier string, verified bool) (Rule, error) {
 	id, ok := strings.CutPrefix(r.ID, qualifier+"/")
 	then, err := r.Then.then()
 	out := Rule{
@@ -468,7 +472,7 @@ func (r CompiledRule) rule(qualifier string) (Rule, error) {
 		Relaxes: r.Relaxes[strings.LastIndexByte(r.Relaxes, '/')+1:],
 	}
 
-	if !ok || id == "" || err != nil || !validMode(r.Mode) || strict(r.When, &out.When) != nil {
+	if !ok || id == "" || err != nil || !validMode(r.Mode) || len(r.When) == 0 || !verified && strict(r.When, &out.When) != nil {
 		return Rule{}, notCompiled("a rule is not in resolved form")
 	}
 
@@ -499,8 +503,18 @@ func (c *Compiled) Encode() ([]byte, error) {
 // written from the documents its layers name: a writer of the file can change a rule, its
 // mode and the hash input together. That integrity, and whether the file belongs to the
 // policy of the device (inputs_digest), is decided by the cache (G1B).
-func Decode(data []byte) (*Compiled, error) {
-	c := &Compiled{}
+func Decode(data []byte) (*Compiled, error) { return decodeCompiled(data, false) }
+
+// DecodeVerified is Decode for the bytes of an Encode that Decode accepted, which the caller
+// has compared with the digest recorded then. The digest proves the derived members and the
+// when blocks: the first are taken from the file, and the second stay text until the index
+// gives their rule or exception as a candidate. Evaluate gives the blocked record of a policy
+// that is not bound when it cannot read the block of a candidate. The checks of the document,
+// its layers, ids, modes and decision words are those of Decode.
+func DecodeVerified(data []byte) (*Compiled, error) { return decodeCompiled(data, true) }
+
+func decodeCompiled(data []byte, verified bool) (*Compiled, error) {
+	c := &Compiled{verified: verified}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	dec.UseNumber()
@@ -540,13 +554,19 @@ func Decode(data []byte) (*Compiled, error) {
 			doc.Time = &Time{Zone: l.Zone}
 		}
 
-		for _, r := range l.Rules {
-			rule, err := r.rule(l.Qualifier)
+		for n := range l.Rules {
+			r := &l.Rules[n]
+
+			rule, err := r.rule(l.Qualifier, verified)
 			if err != nil {
 				return nil, err
 			}
 
 			if !r.Unattended {
+				if doc.Rules == nil {
+					doc.Rules = make([]Rule, 0, len(l.Rules)) // a Rule is large, and growing copies them all
+				}
+
 				doc.Rules = append(doc.Rules, rule)
 			} else {
 				doc.Unattended = cmp.Or(doc.Unattended, &Unattended{})
@@ -563,7 +583,7 @@ func Decode(data []byte) (*Compiled, error) {
 			return nil, notCompiled("an exception has no layer")
 		}
 
-		r, err := x.rule(c.Layers[x.Layer].Qualifier)
+		r, err := x.rule(c.Layers[x.Layer].Qualifier, verified)
 		if err != nil {
 			return nil, err
 		}
@@ -594,11 +614,14 @@ func Decode(data []byte) (*Compiled, error) {
 		}
 	}
 
-	if err := c.fill(e, digests); err != nil {
-		return nil, err
+	if !verified {
+		if err := c.fill(e, digests); err != nil {
+			return nil, err
+		}
 	}
 
 	c.effective = e
+	c.index = newIndex(c)
 
 	return c, nil
 }
@@ -673,12 +696,15 @@ func (c *Compiled) CheckHash(engine Engine) error {
 	return nil
 }
 
-// Bind compiles the matchers of a compiled policy for a device (NewPolicy) and builds the
-// index of its rules. It does the I/O that the evaluation must not do.
+// Bind compiles the matchers of a compiled policy for a device (NewPolicy). It does the I/O
+// that the evaluation must not do. The regular expressions and path globs of a rule are
+// compiled when the rule is evaluated.
 func (c *Compiled) Bind(device Sets) error {
 	if c == nil || c.effective == nil {
 		return notCompiled("the policy was not compiled or decoded")
 	}
+
+	device.shared = &sharedSets{} // NewPolicy makes one matcher per layer, all of the same sets
 
 	p, err := NewPolicy(c.effective, device)
 	if err != nil {
@@ -690,7 +716,7 @@ func (c *Compiled) Bind(device Sets) error {
 		p.Notes[n.RuleID] = append(p.Notes[n.RuleID], n.Note)
 	}
 
-	c.policy, c.index = p, newIndex(c.effective)
+	c.policy = p
 
 	return nil
 }
