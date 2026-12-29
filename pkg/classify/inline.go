@@ -15,9 +15,11 @@ import (
 // Inline is the inline code of an interpreter and what the detectors of
 // guard-classification §6.5 found in it.
 type Inline struct {
-	// Option is the option that carried the code (-c, -e, eval, …).
+	// Option is the option that carried the code (-c, -e, eval, …), the first
+	// one when there are several.
 	Option string
-	// Code is the code string after quote removal.
+	// Code is the code string after quote removal; the strings of several
+	// options (perl -e A -e B) are joined with newlines.
 	Code string
 	// Detector is the §6.5 detector applied; empty when the interpreter has none.
 	Detector string
@@ -37,6 +39,7 @@ type interpSpec struct {
 	values   []string // other options that take a value
 	flags    string   // letters of options without a value, which can be clustered (-ne)
 	digits   string   // like flags, with optional digits after the letter (-0777)
+	repeat   bool     // options go on after inline code and may hold more of it (perl -e A -e B)
 	module   string   // python -m
 	version  []string // --version alone
 	evalSub  string   // deno eval '<code>'
@@ -52,16 +55,22 @@ type interpSpec struct {
 // not a fallback. Classify reads the body of cmd /c by the rules of §6.10.
 func interpreterFor(prog string) (interpSpec, bool) {
 	node := interpSpec{
-		inline:   []string{"-e", "--eval", "-p", "--print"},
-		values:   []string{"-r", "--require", "--import", "--loader"},
+		inline: []string{"-e", "--eval", "-p", "--print"},
+		values: []string{
+			"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+			"--input-type", "--env-file", "--env-file-if-exists", "--title", "--disable-warning",
+			"--redirect-warnings", "--unhandled-rejections", "--dns-result-order", "--inspect-port",
+			"--openssl-config", "--icu-data-dir", "--trace-event-categories",
+		},
+		repeat:   true,
 		version:  []string{"-v", "--version"},
 		detector: "node_inline",
 	}
 	switch {
 	case prog == "python" || prog == "python3" || strings.HasPrefix(prog, "python3."):
 		return interpSpec{
-			inline: []string{"-c"}, values: []string{"-W", "-X"}, module: "-m", flags: "bBdEhiIOPqRsStuvVx",
-			version: []string{"-V", "--version"}, detector: "python_inline",
+			inline: []string{"-c"}, values: []string{"-W", "-X", "--check-hash-based-pycs"}, module: "-m",
+			flags: "bBdEhiIOPqRsStuvVx", version: []string{"-V", "--version"}, detector: "python_inline",
 		}, true
 	case prog == "node" || prog == "nodejs":
 		return node, true
@@ -69,32 +78,47 @@ func interpreterFor(prog string) (interpSpec, bool) {
 		// The package commands that bun shares with npm, whose table entries it
 		// has. bun run and bun x run a file or a package and stay FormFile.
 		node.table = []string{"install", "i", "add", "remove", "rm", "update", "link", "publish"}
+		node.values = append(node.values, "--preload", "--cwd", "-d", "--define", "--tsconfig-override", "--port")
 		return node, true
 	case prog == "deno":
 		node.evalSub = "eval"
 		node.evalVals = []string{
 			"--ext", "-c", "--config", "--import-map", "--cert", "--location", "--seed", "-L", "--log-level",
 		}
+		node.values, node.repeat = node.evalVals, false // before eval too (deno -L debug eval CODE)
 		// -p prints the result of the code rather than carrying code itself.
 		node.evalOpts = []string{
 			"-p", "--print", "--check", "--no-check", "--no-config", "--no-lock", "--no-npm", "--no-remote",
-			"--cached-only", "-q", "--quiet",
+			"--cached-only", "-q", "--quiet", "-r", "--reload", "--v8-flags", "--env-file", "--frozen", "--vendor",
+			"--node-modules-dir", "--no-code-cache", "--allow-import", "--unsafely-ignore-certificate-errors",
+			"--inspect", "--inspect-brk", "--inspect-wait", "--unstable",
 		}
 		return node, true
 	case prog == "perl":
 		return interpSpec{
 			inline: []string{"-e", "-E"}, values: []string{"-I", "-M", "-m"}, flags: "acdfgnpsStTuUwWX", digits: "0l",
-			version: []string{"-v", "--version"}, detector: "perl_inline",
+			version: []string{"-v", "--version"}, detector: "perl_inline", repeat: true,
 		}, true
 	case prog == "ruby":
 		return interpSpec{
-			inline: []string{"-e"}, values: []string{"-I", "-r", "-C", "-E"}, flags: "acdlnpsSUvw", digits: "0TW",
-			version: []string{"-v", "--version"}, detector: "ruby_inline",
+			inline: []string{"-e"},
+			values: []string{
+				"-I", "-r", "-C", "-X", "-E", "--encoding", "--external-encoding", "--internal-encoding",
+				"--enable", "--disable", "--backtrace-limit",
+			},
+			flags: "acdlnpsSUvw", digits: "0TW",
+			version: []string{"-v", "--version"}, detector: "ruby_inline", repeat: true,
 		}, true
 	case prog == "php":
-		return interpSpec{inline: []string{"-r"}, version: []string{"-v", "--version"}, detector: "generic_inline"}, true
+		return interpSpec{
+			inline: []string{
+				"-r", "--run", "-B", "--process-begin", "-R", "--process-code", "-E", "--process-end",
+			},
+			values: []string{"-d", "--define", "-c", "--php-ini"}, flags: "aCeHhilmnqsvw",
+			version: []string{"-v", "--version"}, detector: "generic_inline", repeat: true,
+		}, true
 	case prog == "osascript":
-		return interpSpec{inline: []string{"-e"}, values: []string{"-l", "-s"}, tags: []string{TagInstall}}, true
+		return interpSpec{inline: []string{"-e"}, values: []string{"-l", "-s"}, tags: []string{TagInstall}, repeat: true}, true
 	case prog == "pwsh" || prog == "powershell" || prog == "powershell.exe":
 		return interpSpec{inline: []string{"-c", "-Command", "-command", "-EncodedCommand", "-e", "-enc"}}, true
 	case prog == "cmd" || prog == "cmd.exe":
@@ -104,9 +128,9 @@ func interpreterFor(prog string) (interpSpec, bool) {
 }
 
 // cluster reads w as short options in one word (-ne, -uW) and returns the
-// first one that takes a value, with the rest of the word. A letter that is
-// not listed may take the rest of the word itself (perl -i.bak, python
-// -mNAME), so it ends the cluster without a result.
+// first one that takes a value (code and a module name included), with the
+// rest of the word. A letter that is not listed may take the rest of the word
+// itself (perl -i.bak), so it ends the cluster without a result.
 func (s interpSpec) cluster(w string) (opt, rest string, ok bool) {
 	if len(w) < 2 || w[0] != '-' {
 		return "", "", false
@@ -114,7 +138,7 @@ func (s interpSpec) cluster(w string) (opt, rest string, ok bool) {
 	for j := 1; j < len(w); j++ {
 		o := "-" + w[j:j+1]
 		switch {
-		case slices.Contains(s.inline, o) || slices.Contains(s.values, o):
+		case slices.Contains(s.inline, o) || slices.Contains(s.values, o) || o == s.module:
 			return o, w[j+1:], true
 		case strings.IndexByte(s.digits, w[j]) >= 0:
 			for j+1 < len(w) && w[j+1] >= '0' && w[j+1] <= '9' {
@@ -129,7 +153,7 @@ func (s interpSpec) cluster(w string) (opt, rest string, ok bool) {
 
 // takesNext reports whether the value of option w is the next word.
 func (s interpSpec) takesNext(w string) bool {
-	if s.flags == "" {
+	if s.flags == "" || strings.HasPrefix(w, "--") {
 		return slices.Contains(s.values, w)
 	}
 	_, rest, ok := s.cluster(w)
@@ -154,7 +178,7 @@ func (s interpSpec) evalCode(args []string) (opts []string, code string, ok bool
 			if !attached {
 				i++
 			}
-		case !slices.Contains(s.evalOpts, name):
+		case !slices.Contains(s.evalOpts, name) && !strings.HasPrefix(name, "--unstable-"):
 			return args[:i], "", false
 		}
 	}
@@ -169,6 +193,9 @@ func (s interpSpec) inlineAt(ws []string) (opt, code string, ok bool) {
 	next := ""
 	if len(ws) > 1 {
 		next = ws[1]
+	}
+	if s.detector == "node_inline" && (w == "-p" || w == "--print") && strings.HasPrefix(next, "-") {
+		return "", "", false // node -p -e CODE: -p has no code of its own
 	}
 	if slices.Contains(s.inline, w) {
 		return w, next, true
@@ -209,10 +236,14 @@ func (e *Effective) interpreter(s interpSpec) error {
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if opt, code, ok := s.inlineAt(args[i:]); ok {
+			if s.repeat {
+				code, opts = s.moreCode(args[i:], opts)
+			}
 			return e.inlineCode(s, opt, code, opts)
 		}
+		mod, after, isModule := s.moduleAt(args[i:])
 		switch {
-		case s.evalSub != "" && w == s.evalSub && len(opts) == 0:
+		case s.evalSub != "" && w == s.evalSub:
 			evalOpts, code, ok := s.evalCode(args[i+1:])
 			if !ok {
 				e.Form = FormFile
@@ -232,13 +263,8 @@ func (e *Effective) interpreter(s interpSpec) error {
 			e.Form = FormFile
 			e.Tags = append(e.Tags, TagIndirection)
 			return nil
-		case s.module != "" && strings.HasPrefix(w, s.module):
-			mod := w[len(s.module):]
-			if mod == "" && i+1 < len(args) {
-				i++
-				mod = args[i]
-			}
-			e.module(mod, args[i+1:])
+		case isModule:
+			e.module(mod, after)
 			return nil
 		case s.takesNext(w):
 			opts = append(opts, w)
@@ -253,6 +279,53 @@ func (e *Effective) interpreter(s interpSpec) error {
 	e.Form = FormStdin
 	e.Tags = append(e.Tags, TagIndirection)
 	return nil
+}
+
+// moreCode reads the options from ws[0], which carries inline code, up to the
+// first word that is not one. It returns the code of all of them and opts with
+// the other options added.
+func (s interpSpec) moreCode(ws, opts []string) (code string, others []string) {
+	var codes []string
+	for i := 0; i < len(ws) && ws[i] != "--" && len(ws[i]) > 1 && ws[i][0] == '-'; i++ {
+		opt, text, ok := s.inlineAt(ws[i:])
+		switch {
+		case ok:
+			codes = append(codes, text)
+			if s.codeIsNext(ws[i], opt) {
+				i++
+			}
+		case s.takesNext(ws[i]) && i+1 < len(ws):
+			opts = append(opts, ws[i], ws[i+1])
+			i++
+		default:
+			opts = append(opts, ws[i])
+		}
+	}
+	return strings.Join(codes, "\n"), opts
+}
+
+// codeIsNext reports whether the code of opt, which inlineAt found in the word
+// w, is the next word and not the rest of w.
+func (s interpSpec) codeIsNext(w, opt string) bool {
+	if w == opt {
+		return true
+	}
+	_, rest, ok := s.cluster(w)
+	return s.flags != "" && ok && rest == ""
+}
+
+// moduleAt reports whether ws[0] names a module to run (-m NAME, -mNAME,
+// -Im NAME) and returns the name and the words after it.
+func (s interpSpec) moduleAt(ws []string) (mod string, rest []string, ok bool) {
+	opt, mod, ok := s.cluster(ws[0])
+	if !ok || opt != s.module {
+		return "", nil, false
+	}
+	rest = ws[1:]
+	if mod == "" && len(rest) > 0 {
+		mod, rest = rest[0], rest[1:]
+	}
+	return mod, rest, true
 }
 
 // module applies the python -m row of §6.4. python -m pip is pip.
