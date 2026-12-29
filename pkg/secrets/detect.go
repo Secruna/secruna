@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"regexp/syntax"
 	"slices"
 	"strconv"
@@ -37,54 +36,67 @@ type filter func(text string, s, e int) (ns, ne int, ok bool)
 
 type compiledPattern struct {
 	Pattern
-	re       *regexp.Regexp
+	re       *lazyRegexp
 	group    int
 	filters  []filter
-	literals []string // necessary alternatives; absence of all proves no match
+	literals [][]string // see patternFacts
+	hints    []string   // see patternFacts
 	run      *asciiRun
 	tail     int // see assignmentTail
 }
 
 type table struct {
 	patterns     []compiledPattern
-	placeholders []*regexp.Regexp
+	index        literalIndex // the literals of the patterns
+	placeholders []*lazyRegexp
 	// token matches a display-form token and the closing brace of the
 	// ${VAR:-default} it stands in.
-	token *regexp.Regexp
+	token *lazyRegexp
+	// pemLine matches a BEGIN or END line of a private-key block; group 1 is
+	// BEGIN or END, group 2 the key type. It is compiled when a block is found.
+	pemLine *lazyRegexp
 }
 
-// builtin is the compiled built-in table. It is immutable after the first
-// call; an error makes Detect and IsReference fail closed.
+// builtin is the built-in table, whose expressions are compiled when a text
+// needs them. An error makes Detect and IsReference fail closed.
 var builtin = sync.OnceValues(func() (*table, error) { //nolint:gochecknoglobals // immutable compiled table, built once on first use
 	return compileTable(Patterns(), placeholderExprs())
 })
 
-// compileTable compiles patterns and placeholder expressions. An expression
+// compileTable prepares patterns and placeholder expressions. An expression
 // that does not compile, a pattern without group s and an unknown post-filter
-// are errors. No error repeats an expression.
+// are errors. No error repeats an expression. The built-in expressions, which
+// the tests compile, are compiled on first use; any other is compiled here.
 func compileTable(ps []Pattern, placeholders []string) (*table, error) {
-	token, err := regexp.Compile(displayFormExpr)
-	if err != nil {
-		return nil, fmt.Errorf("display token: %w", err)
-	}
-	t := &table{token: token}
+	t := &table{token: &lazyRegexp{expr: displayFormExpr}, pemLine: &lazyRegexp{expr: pemLineExpr}}
+	known := slices.Equal(placeholders, placeholderExprs())
 	for _, expr := range placeholders {
-		re, err := regexp.Compile(expr)
+		re, err := newRegexp(expr, known)
 		if err != nil {
 			return nil, fmt.Errorf("placeholder: %s", syntaxCode(err))
 		}
 		t.placeholders = append(t.placeholders, re)
 	}
+	builtins := builtinFacts()
 	for _, p := range ps {
-		re, err := regexp.Compile(expandKeys(p))
+		expr := expandKeys(p)
+		i := slices.IndexFunc(builtins, func(f patternFacts) bool { return f.expr == expr })
+		re, err := newRegexp(expr, i >= 0)
 		if err != nil {
 			return nil, fmt.Errorf("pattern %s: %s", p.ID, syntaxCode(err))
 		}
-		parsed, err := syntax.Parse(expandKeys(p), syntax.Perl)
-		if err != nil {
+		var facts patternFacts
+		if i >= 0 {
+			facts = builtins[i]
+		} else if facts, err = analyse(p); err != nil {
 			return nil, fmt.Errorf("pattern %s: %s", p.ID, syntaxCode(err))
 		}
-		cp := compiledPattern{Pattern: p, re: re, group: re.SubexpIndex("s"), literals: requiredLiterals(parsed), run: requiredRun(parsed), tail: assignmentTail(p)}
+		cp := compiledPattern{Pattern: p, re: re, group: facts.group, literals: facts.literals, hints: facts.hints, run: facts.run(), tail: assignmentTail(p)}
+		for _, set := range cp.literals {
+			for _, lit := range set {
+				t.index.add(lit)
+			}
+		}
 		if cp.group < 0 {
 			return nil, fmt.Errorf("pattern %s: no group s", p.ID)
 		}
@@ -157,14 +169,20 @@ const (
 // searches and post-filters see the rest of the text (see findIn), and a span
 // is reported once. resume holds, per pattern, where its next search starts.
 func (t *table) find(text string, from int, keyed bool) []span {
+	return t.findPossible(text, from, keyed, t.possible(text))
+}
+
+// findPossible is find for the patterns that possible names; the expressions
+// still decide every candidate against the full raw input.
+func (t *table) findPossible(text string, from int, keyed bool, possible []bool) []span {
+	if !slices.Contains(possible, true) {
+		return nil
+	}
 	var out []span
 	seen := map[span]bool{}
 	resume := make([]int, len(t.patterns))
-	// Fold once, then use literal searches to reject impossible patterns. The
-	// original regexp still decides every candidate against the full raw input.
-	folded := foldLiteral(text)
-	for i, p := range t.patterns {
-		if !p.run.possible(text) || (len(p.literals) > 0 && !slices.ContainsFunc(p.literals, func(lit string) bool { return strings.Contains(folded, lit) })) {
+	for i := range resume {
+		if !possible[i] {
 			resume[i] = len(text) + 1
 		}
 	}
@@ -216,6 +234,14 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 				}
 				if ok && ns >= from {
 					out = append(out, span{idx: i, start: ns, end: ne})
+					// A filter that extended the span covered every match of p
+					// inside it. Resuming after it gives the same merged spans
+					// and keeps many BEGIN lines from costing quadratic time.
+					next = max(next, ne)
+					if ne == len(text) {
+						resume[i] = len(text) + 1 // the span covers the rest of the text
+						break
+					}
 				} else if ok && e > from {
 					// The rest of the key name was taken for the secret, as in
 					// "auth signing_key=…": search again from there, so that the
@@ -286,8 +312,9 @@ func requiredLiterals(re *syntax.Regexp) []string {
 	return nil
 }
 
-// asciiRun is a mandatory run of an ASCII-only class. Other classes fall
-// back to the regexp, including Unicode classes introduced by case folding.
+// asciiRun is a mandatory run of bytes. A class with characters outside ASCII,
+// also one that case folding introduced, admits every byte from 128 on: that
+// only lets more texts through to the regexp.
 type asciiRun struct {
 	bytes [256]bool
 	min   int
@@ -298,11 +325,11 @@ func requiredRun(re *syntax.Regexp) *asciiRun {
 		run := &asciiRun{min: re.Min}
 		rs := re.Sub[0].Rune
 		for i := 0; i < len(rs); i += 2 {
-			if rs[i+1] >= 128 {
-				return nil
-			}
-			for r := rs[i]; r <= rs[i+1]; r++ {
+			for r := rs[i]; r <= min(rs[i+1], 127); r++ {
 				run.bytes[r] = true
+			}
+			for c := 128; c < 256 && rs[i+1] >= 128; c++ {
+				run.bytes[c] = true // a character outside ASCII has two bytes or more, all of these
 			}
 		}
 		return run
@@ -323,20 +350,22 @@ func requiredRun(re *syntax.Regexp) *asciiRun {
 	return nil
 }
 
+// possible reports whether text holds the run. It reads each stretch of min
+// bytes from its end: a byte outside the class rules out every stretch that
+// holds it.
 func (r *asciiRun) possible(text string) bool {
 	if r == nil {
 		return true
 	}
-	n := 0
-	for i := range len(text) {
-		if r.bytes[text[i]] {
-			n++
-		} else {
-			n = 0
+	for start := 0; start+r.min <= len(text); {
+		i := start + r.min - 1
+		for i >= start && r.bytes[text[i]] {
+			i--
 		}
-		if n >= r.min {
+		if i < start {
 			return true
 		}
+		start = i + 1
 	}
 	return false
 }
@@ -406,7 +435,7 @@ func (t *table) filter(name string) (filter, error) {
 	}
 	switch name {
 	case "pem_extend_to_end":
-		return pemExtend, nil
+		return t.pemExtend, nil
 	case "not_prefix":
 		if arg == "" {
 			return nil, errors.New("not_prefix needs a prefix")
@@ -444,19 +473,34 @@ func (t *table) filter(name string) (filter, error) {
 	return nil, fmt.Errorf("unknown post-filter %q", name)
 }
 
-// pemExtend extends a PEM header span to the end of the matching END line, or
-// to the end of input when there is none.
-func pemExtend(text string, s, e int) (int, int, bool) {
-	i := strings.Index(text[e:], "-----END ")
-	if i < 0 {
-		return s, len(text), true
+// pemLineExpr matches a BEGIN or END line of a private-key block.
+const pemLineExpr = `-----(BEGIN|END) (` + pemKeyType + `)-----`
+
+// pemExtend extends the span of a BEGIN line to the end of the first later END
+// line of the same key type, or to the end of input when there is none. An END
+// line of another type does not end the block. A block of another type that
+// begins inside the span extends it to its own END line, so that the span is
+// the merge of all blocks that overlap.
+func (t *table) pemExtend(text string, s, e int) (int, int, bool) {
+	open := map[string]bool{text[s+len("-----BEGIN ") : e-len("-----")]: true}
+	for pos := e; ; {
+		loc := t.pemLine.FindStringSubmatchIndex(text[pos:])
+		if len(open) == 0 && (loc == nil || loc[0] > 0 || text[pos+loc[2]] != 'B') {
+			return s, pos + len("-----"), true
+		}
+		if loc == nil {
+			return s, len(text), true
+		}
+		typ := text[pos+loc[4] : pos+loc[5]]
+		if text[pos+loc[2]:pos+loc[3]] == "BEGIN" {
+			open[typ] = true
+			pos += loc[1]
+			continue
+		}
+		delete(open, typ)
+		// The closing dashes can also open the next line.
+		pos += loc[1] - len("-----")
 	}
-	end := e + i + len("-----END ")
-	j := strings.Index(text[end:], "-----")
-	if j < 0 {
-		return s, len(text), true
-	}
-	return s, end + j + len("-----"), true
 }
 
 // jwtHeader accepts a span whose first segment decodes to a JSON object with

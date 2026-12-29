@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/secruna/secruna/internal/guard/hook"
 )
 
 // The findings of doctor check 10 (guard-runtime §13.2, SG-1, ADR 0023 rule 4).
@@ -131,6 +133,9 @@ func checkInstallHome(ctx context.Context, in Install) Result {
 	}
 	if !checked {
 		return unassessed
+	}
+	if hook.CheckHome(in.StateHome) != nil {
+		return fail("the hook refuses the state directory: another user owns it or has access to it", "make the state directory your own with mode 0700 (chmod 700)")
 	}
 	return Result{Status: StatusOK, Detail: "registrations carry the manifest home"}
 }

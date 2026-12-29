@@ -138,9 +138,10 @@ func azureBypassOf(words []string, clis []agentCLI) string {
 	words = slices.Clone(words)
 	switch words[0] {
 	case "agent":
-		if agentOf(words, clis) != "" {
-			words[0] = "cursor-agent"
+		if agentOf(words, clis) == "" {
+			return "" // another program of that name; the shared table also holds agent
 		}
+		words[0] = "cursor-agent"
 	case "codex":
 		for i, w := range words {
 			words[i] = strings.ReplaceAll(w, `"`, "")
@@ -213,6 +214,8 @@ func azureNpmSpec(word string) string {
 
 // azurePythonSpec returns a requirement on an agent package as name==version
 // when it is exact and as the name otherwise; other words stay as they are.
+// A requirement pinned to a commit URL is pinned too: it becomes an empty word,
+// which the shared check skips.
 func azurePythonSpec(word string) string {
 	_, forms := azureShellForms()
 	m := forms.spec.FindStringSubmatch(word)
@@ -220,7 +223,7 @@ func azurePythonSpec(word string) string {
 		return word
 	}
 	name, spec := strings.ToLower(forms.separator.ReplaceAllString(m[1], "-")), strings.TrimSpace(m[2])
-	if !slices.Contains(agentPackages(), name) {
+	if _, ok := packageCLIs()[name]; !ok {
 		return word
 	}
 	exact := func(v string) bool {
@@ -228,14 +231,17 @@ func azurePythonSpec(word string) string {
 		return err == nil
 	}
 	if source, ok := strings.CutPrefix(spec, "@"); ok {
-		if exact(source) || forms.commitURL.MatchString(source) {
+		if exact(source) {
 			return name + "==" + strings.TrimSpace(source)
+		}
+		if forms.commitURL.MatchString(source) {
+			return ""
 		}
 		return name
 	}
 	for _, clause := range strings.Split(spec, ",") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(clause), "=="); ok && exact(strings.TrimPrefix(v, "=")) {
-			return name + "==" + strings.TrimSpace(v)
+			return name + "==" + strings.TrimSpace(strings.TrimPrefix(v, "=")) // === is an exact version too
 		}
 	}
 	return name

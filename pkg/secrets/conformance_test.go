@@ -171,16 +171,109 @@ func TestSecretsConformance(t *testing.T) {
 			}
 		})
 	}
+	outputs := snOutputs()
 	for _, v := range sn {
 		t.Run(v.ID, func(t *testing.T) {
 			t.Parallel()
-			for _, form := range []Form{FormLog, FormDisplay} {
+			want, ok := outputs[v.ID]
+			if ok != *v.Required {
+				t.Fatalf("an exact output is given: %v, want one exactly for a required secret", ok)
+			}
+			if !ok {
+				want = snOutput{log: v.value(), display: v.value()}
+			}
+			for form, exact := range map[Form]string{FormLog: want.log, FormDisplay: want.display} {
 				redact := func(s string) string { return Default().Redact(s, form) }
 				if err := checkVector(v, form, Detect, redact); err != nil {
 					t.Error(err)
 				}
+				if out := redact(v.value()); out != exact {
+					t.Errorf("form %d = %q, want %q", form, out, exact)
+				}
 			}
 		})
+	}
+}
+
+// snOutput is the exact redaction of a vector in both forms.
+type snOutput struct{ log, display string }
+
+// snOutputs returns the exact redaction of the SN vectors that are secrets,
+// written out by hand (the digests with sha256sum), so that the expectation does
+// not come from the code under test. Every other SN vector stays unchanged.
+// vectors.jsonl itself holds imported rows only.
+func snOutputs() map[string]snOutput {
+	return map[string]snOutput{
+		"SN-01": {"[REDACTED:aws_access_key_id]", "[REDACTED:aws_access_key_id ASIA… len=20 sha256:ba20eef0]"},
+		"SN-02": {"[REDACTED:gitlab_token]", "[REDACTED:gitlab_token glpa… len=26 sha256:67e7f521]"},
+		"SN-03": {
+			"Authorization: Bearer [REDACTED:bearer_literal]",
+			"Authorization: Bearer [REDACTED:bearer_literal len=24 sha256:93b0cabf]",
+		},
+		"SN-04": {
+			"https://user:[REDACTED:basic_auth_url]@example.com/x",
+			"https://user:[REDACTED:basic_auth_url len=14 sha256:76880d60]@example.com/x",
+		},
+		"SN-18": {"[REDACTED:google_api_key]", "[REDACTED:google_api_key AIza… len=39 sha256:e0aeef0e]"},
+	}
+}
+
+// examplePattern is one pattern of the published example table.
+type examplePattern struct {
+	Name    string   `json:"name"`
+	Profile string   `json:"profile"`
+	Regex   string   `json:"regex"`
+	Post    []string `json:"post"`
+}
+
+// TestPatternsMatchExampleTable compares the compiled-in table with the
+// published docs/examples/classification/secret-patterns.json: the same
+// patterns in the same order, with the same profile, expression and
+// post-filters. The deliberate differences are listed here, so that any other
+// one, on either side, fails.
+func TestPatternsMatchExampleTable(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "classification", "secret-patterns.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var example struct {
+		Patterns []examplePattern `json:"patterns"`
+	}
+	if err := json.Unmarshal(raw, &example); err != nil {
+		t.Fatal(err)
+	}
+	got := Patterns()
+	if len(got) != len(example.Patterns) {
+		t.Fatalf("%d patterns, the example table has %d", len(got), len(example.Patterns))
+	}
+	// Filters that keep a second redaction from changing a replacement token.
+	added := map[string]string{"basic_auth_url": "after_marker", "high_entropy_unkeyed": "not_key_of_marker"}
+	for i, want := range example.Patterns {
+		p := got[i]
+		profile := p.Profile
+		if profile == "" {
+			profile = ProfileDetect
+		}
+		if p.ID != want.Name || profile != want.Profile {
+			t.Errorf("row %d is %s (%s), the example table has %s (%s)", i+1, p.ID, profile, want.Name, want.Profile)
+			continue
+		}
+		expr := want.Regex
+		if p.ID == "password_pair" { // "api key = …" and "access key = …" count too
+			expr = strings.NewReplacer("api[_-]?key", "api[_ -]?key", "access[_-]?key", "access[_ -]?key").Replace(expr)
+		}
+		if expandKeys(p) != expr {
+			t.Errorf("%s: expression %q, the example table has %q", p.ID, expandKeys(p), expr)
+		}
+		post := want.Post
+		if f := added[p.ID]; f != "" {
+			post = append([]string{f}, post...)
+		}
+		if !slices.Equal(p.Post, post) {
+			t.Errorf("%s: post-filters %q, want %q", p.ID, p.Post, post)
+		}
 	}
 }
 

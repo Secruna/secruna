@@ -26,7 +26,7 @@ func TestPipelineMemoryLimit(t *testing.T) {
 	defer debug.SetMemoryLimit(old)
 	defer runtime.GOMAXPROCS(procs)
 	timings := &stepTimes{now: time.Now, last: time.Now()}
-	pipeline(Invocation{Client: "claude-code", Event: "PreToolUse", Home: t.TempDir()}, func(string) string { return "" }, "0.1.0", timings, &failures{}, nil, nil)
+	pipeline(Invocation{Client: "claude-code", Event: "PreToolUse", Home: privateDir(t)}, func(string) string { return "" }, "0.1.0", timings, &failures{}, nil, nil)
 	if got := debug.SetMemoryLimit(-1); got+binaryPages > budget {
 		t.Errorf("memory limit in the pipeline = %d MiB; with %d MiB of binary pages it exceeds %d MiB", got>>20, binaryPages>>20, budget>>20)
 	}

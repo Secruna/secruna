@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-635
-version: 3
+version: 4
 title: Agent runs with permission checks disabled in Azure Pipelines
 target: azure-pipelines
 priority: should

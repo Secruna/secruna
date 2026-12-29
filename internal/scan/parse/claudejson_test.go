@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/secruna/secruna/internal/scan/model"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 const (
@@ -952,6 +953,8 @@ func FuzzClaudeJSON(f *testing.F) {
 		case <-watchdog.C:
 			t.Fatalf("parse of %d bytes did not return within %v", len(data), fuzzBudget)
 		}
+		fuzzbound.CheckHeap(t)
+		checkOutcome(t, res != nil, diags)
 		errs := 0
 		for _, d := range diags {
 			if d.Class == ClassError || d.Code == CodeInvalidUTF8 {

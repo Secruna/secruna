@@ -29,7 +29,9 @@ var errMemberType = errors.New("action: decode: a member does not fit its type")
 // ContentMembers names the members of an Action that hold content of the tool call
 // (guard-classification §2.2). They are meant for memory and `explain` output only. This list
 // and WithoutContent are a convention: nothing in this package makes a projection use them, so
-// each projection must call WithoutContent itself.
+// each projection must call WithoutContent itself or copy named members only, as the event
+// record of pkg/event does. A test of this package fails for a member of Action that is
+// classified neither as content nor as safe.
 func ContentMembers() []string {
 	return []string{"mcp.args", "shell.command", "secrets[].fingerprint"}
 }
@@ -112,6 +114,11 @@ func Encode(a Action) ([]byte, error) {
 // that is not a valid secruna.action/v1, so null is not a way to write an absent member.
 // Documents must fit schema.MaxDocumentSize and have a canonical form (conventions §4),
 // including unique member names at every depth and at most 512 levels of nesting.
+//
+// Decode refuses a member that the schema does not name, at every depth outside mcp.args. The
+// description of the schema tells readers to ignore unknown members; its additionalProperties
+// is false and wins here, because a dropped member could be one that a policy has to see. A
+// new member therefore needs a reader that knows it before a writer sends it.
 func Decode(doc []byte) (Action, error) {
 	if len(doc) > schema.MaxDocumentSize {
 		return Action{}, fmt.Errorf("action: %w", schema.ErrTooLarge)

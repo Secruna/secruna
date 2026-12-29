@@ -165,3 +165,82 @@ func TestFormatIsAsserted(t *testing.T) {
 		t.Errorf("policy reference that is not a URI: Validate = %v, want nil", err)
 	}
 }
+
+// TestTimeAndUUIDFormatsAreAsserted: a time that has the shape of the schema's
+// pattern but does not exist, and an identifier that is not a UUID, are refused
+// by "format" alone, and the error does not echo them.
+func TestTimeAndUUIDFormatsAreAsserted(t *testing.T) {
+	t.Parallel()
+
+	var trust map[string]any
+	if err := json.Unmarshal(readFile(t, guardExamplesDir+"/trust.json"), &trust); err != nil {
+		t.Fatal(err)
+	}
+
+	// trustedAt returns the example trust store with the time of its first entry replaced.
+	trustedAt := func(value string) []byte {
+		trust["entries"].([]any)[0].(map[string]any)["trusted_at"] = value
+
+		out, err := json.Marshal(trust)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return out
+	}
+
+	report := readFile(t, "../../docs/examples/compile/compile-report-baseline.json")
+	licence := readFile(t, "../../docs/examples/deploy/licence.example.json")
+
+	const uuid = "0190c1a2-0000-7000-8000-000000000001"
+
+	times := []string{"2027-02-29T09:12:44.031Z", "2026-13-01T00:00:00Z", "2026-11-22T25:00:00.000Z"}
+
+	tests := []struct {
+		schema  string
+		pointer string
+		doc     func(value string) []byte
+		valid   string
+		invalid []string
+	}{
+		{TrustV1, "/entries/0/trusted_at", trustedAt, "2028-02-29T09:12:44.031Z", times},
+		{
+			"compile-report-v1", "/generated_at",
+			func(v string) []byte { return withMember(t, report, "generated_at", v) },
+			"2028-02-29T14:30:57Z", times,
+		},
+		{
+			"licence-v1", "/deployment_id",
+			func(v string) []byte { return withMember(t, licence, "deployment_id", v) },
+			uuid,
+			[]string{"", marker, uuid + "0", strings.ReplaceAll(uuid, "-", "")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.schema, func(t *testing.T) {
+			t.Parallel()
+
+			if err := Validate(tt.schema, tt.doc(tt.valid)); err != nil {
+				t.Errorf("%q: Validate = %v, want nil", tt.valid, err)
+			}
+
+			want := []Problem{{Pointer: tt.pointer, Keyword: "format"}}
+
+			for _, value := range tt.invalid {
+				err := Validate(tt.schema, tt.doc(value))
+
+				var verr *ValidationError
+				if !errors.As(err, &verr) || !slices.Equal(verr.Problems, want) {
+					t.Errorf("%q: Validate = %v, want exactly %+v", value, err, want)
+
+					continue
+				}
+
+				if value != "" && strings.Contains(err.Error(), value) {
+					t.Errorf("error text echoes the rejected value: %s", err)
+				}
+			}
+		})
+	}
+}

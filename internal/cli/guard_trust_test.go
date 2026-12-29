@@ -485,6 +485,37 @@ func TestGuardTrustRepositoryRoot(t *testing.T) {
 	}
 }
 
+// TestGuardTrustRecordsRemote: the entry records the normalised remote of the repository without
+// userinfo; a repository without a usable remote and a directory outside a repository give <local>.
+func TestGuardTrustRecordsRemote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, config, want string }{
+		{"https with userinfo", "[remote \"origin\"]\n\turl = https://alice@GitHub.com/Acme/Billing.git\n", "github.com/acme/billing"},
+		{"scp-like", "[remote \"origin\"]\n\turl = git@example.com:acme/billing.git\n", "example.com/acme/billing"},
+		{"local path", "[remote \"origin\"]\n\turl = /srv/git/billing.git\n", action.RemoteLocal},
+		{"no remote", "[core]\n\tbare = false\n", action.RemoteLocal},
+		{"not a repository", "", action.RemoteLocal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTrustFixture(t, trustV1)
+			if tc.config != "" {
+				gitDir(t, f.root)
+				if err := os.WriteFile(filepath.Join(f.root, ".git", "config"), []byte(tc.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.opts.Path = filepath.Join(f.root, ".secruna")
+			}
+			if code, stdout, stderr := f.run(t, confirms("y")); code != cli.ExitOK {
+				t.Fatalf("trust: exit %d\n%s%s", code, stdout, stderr)
+			}
+			if got := f.entries(t); len(got) != 1 || got[0].RepoRoot != f.root || got[0].RepoRemote != tc.want {
+				t.Fatalf("entries = %+v, want one for %s with the remote %s", got, f.root, tc.want)
+			}
+		})
+	}
+}
+
 // TestGuardTrustOtherRoots: a repository inside another one and a path that does not exist never
 // lead to the policy of the enclosing repository.
 func TestGuardTrustOtherRoots(t *testing.T) {

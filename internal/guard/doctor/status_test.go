@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/secruna/secruna/internal/guard/compile"
 	"github.com/secruna/secruna/internal/guard/eventlog"
@@ -31,36 +30,8 @@ import (
 // validated against secruna.guard-status/v1, the hook states of a hand-removed registration and
 // of tamper findings, and the text form against the golden files of testdata/status.
 
-// guardStatusSchema is the design copy of secruna.guard-status/v1. The published copy
-// schemas/guard-status-v1.schema.json and its embedded copy in pkg/schema are split into their own
-// task (the size gate counts both byte copies), as for compile-report-v1; they must hold these bytes.
-const guardStatusSchema = "../../../docs/schemas/guard-status-v1.schema.json"
-
-// validateGuardStatus validates doc against guardStatusSchema (draft 2020-12), offline.
-func validateGuardStatus(doc []byte) error {
-	src, err := os.ReadFile(guardStatusSchema)
-	if err != nil {
-		return err
-	}
-	sdoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
-	if err != nil {
-		return err
-	}
-	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020)
-	if err := c.AddResource("file:///guard-status-v1.schema.json", sdoc); err != nil {
-		return err
-	}
-	sch, err := c.Compile("file:///guard-status-v1.schema.json")
-	if err != nil {
-		return err
-	}
-	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
-	if err != nil {
-		return err
-	}
-	return sch.Validate(v)
-}
+// validateGuardStatus validates doc against the embedded secruna.guard-status/v1.
+func validateGuardStatus(doc []byte) error { return schema.Validate(schema.GuardStatusV1, doc) }
 
 // statusNow is the injected clock of every status test.
 func statusNow() time.Time { return time.Date(2026, 11, 22, 14, 40, 2, 118_000_000, time.UTC) }
@@ -75,7 +46,7 @@ type statusFixture struct {
 // binary, the client files, applied.json and an event log with one decision per client.
 func statusInstalls(t *testing.T, codexVerification string) statusFixture {
 	t.Helper()
-	home, cfg := t.TempDir(), t.TempDir()
+	home, cfg := privateDir(t), t.TempDir()
 	f := statusFixture{home: home, bin: filepath.Join(cfg, "secruna"), files: map[string]string{}}
 	write(t, f.bin, []byte("\x7fELF fixture"))
 	if err := os.Chmod(f.bin, 0o700); err != nil {
@@ -270,6 +241,73 @@ func TestStatusHookStates(t *testing.T) {
 			}
 			if err := validateGuardStatus(raw); err != nil {
 				t.Errorf("does not validate: %v\n%s", err, raw)
+			}
+		})
+	}
+}
+
+// TestStatusCodexTrustNeedsDecisionAfterApply: a pending Codex trust ends with the first decision at or after
+// applied_at (policy-language B.10 V10). An older decision came from another registration, and an install without a
+// readable applied_at stays pending; last_decision_at is shown either way.
+func TestStatusCodexTrustNeedsDecisionAfterApply(t *testing.T) {
+	for _, tc := range []struct{ name, appliedAt, want string }{
+		{"decision after apply", "2026-11-22T12:00:00.000Z", HookOK},
+		{"decision at apply", "2026-11-22T12:40:02.118Z", HookOK},
+		{"decision before apply", "2026-11-22T12:40:02.119Z", HookTrustPending},
+		{"no apply time", "", HookTrustPending},
+		{"malformed apply time", "yesterday", HookTrustPending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusInstalls(t, "ok") // the codex decision is at 12:40:02.118
+			path := filepath.Join(f.home, "state", "applied.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.appliedAt != "" {
+				raw = bytes.Replace(raw, []byte(`"client":"codex",`), fmt.Appendf(nil, `"client":"codex","applied_at":%q,`, tc.appliedAt), 1)
+			}
+			write(t, path, raw)
+			o := f.options(nil)
+			o.Managed = func(_ context.Context, in Install) (string, error) {
+				return map[bool]string{true: "trust_pending"}[in.Client == "codex"], nil
+			}
+			s := BuildStatus(t.Context(), o)
+			c := client(t, s, "codex")
+			if pending := tc.want == HookTrustPending; c.Hook != tc.want || slices.Contains(c.Gaps, "trust_pending") != pending || s.Failed() != pending {
+				t.Errorf("hook %q, gaps %v, failed %t; want hook %q", c.Hook, c.Gaps, s.Failed(), tc.want)
+			}
+			if c.LastDecisionAt == nil || *c.LastDecisionAt != "2026-11-22T12:40:02.118Z" {
+				t.Errorf("last_decision_at = %v", c.LastDecisionAt)
+			}
+		})
+	}
+}
+
+// TestStatusBinaryRecord: a manifest without a known install channel keeps the recorded hash, and one without a
+// readable hash shows the zero digest, never the hash of another binary.
+func TestStatusBinaryRecord(t *testing.T) {
+	recorded := "sha256:" + strings.Repeat("a6", 32)
+	for _, tc := range []struct{ name, old, new, wantSHA, wantChannel string }{
+		{"recorded", "", "", recorded, "release"},
+		{"no channel", `,"install_channel":"release"`, "", recorded, "unknown"},
+		{"unknown channel", `"release"`, `"acme"`, recorded, "unknown"},
+		{"malformed hash", recorded, "sha256:acme", zeroDigest, "release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusInstalls(t, "ok")
+			path := filepath.Join(f.home, "state", "applied.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, path, bytes.Replace(raw, []byte(tc.old), []byte(tc.new), 1))
+			s := BuildStatus(t.Context(), f.options(nil))
+			if diff := cmp.Diff(BinaryStatus{Path: f.bin, SHA256: tc.wantSHA, InstallChannel: tc.wantChannel}, s.Binary); diff != "" {
+				t.Errorf("binary (-want +got):\n%s", diff)
+			}
+			if out, err := s.JSON(); err != nil || validateGuardStatus(out) != nil {
+				t.Errorf("does not validate: %v\n%s", err, out)
 			}
 		})
 	}
@@ -675,7 +713,7 @@ func logRecord(typ, client, ts string) string {
 // once every installed client has its last decision. The oldest file holds a record with a later time, so that
 // reading it shows.
 func TestStatusLogReadStopsEarly(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	day := func(name, content string) { write(t, filepath.Join(home, "events", name+".jsonl"), []byte(content)) }
 	day("2026-11-22", logRecord("guard.decision", "cursor", "2026-11-22T10:00:00Z"))
 	day("2026-11-21", logRecord("guard.error", "", "2026-11-21T20:00:00Z")+logRecord("guard.error", "", "2026-11-21T01:00:00Z"))
@@ -712,7 +750,7 @@ func TestStatusLogReadIncomplete(t *testing.T) {
 		"file over the bound": strings.Repeat(strings.Repeat(" ", maxLogLine/2)+"\n", 2*maxLogFile/maxLogLine) + line,
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(content))
 			if _, _, complete := readLog(t.Context(), home, statusNow(), []string{"cursor"}); complete {
 				t.Error("a truncated read counts as complete")
@@ -784,7 +822,7 @@ func TestStatusMalformedState(t *testing.T) {
 		{"not UTF-8", "\xff\xfe", "\x00\xff\n", "\xff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			write(t, filepath.Join(home, "state", "applied.json"), []byte(tc.manifest))
 			write(t, filepath.Join(home, "events", "2026-11-22.jsonl"), []byte(tc.log))
 			write(t, filepath.Join(home, "state", "log-failures.json"), []byte(tc.counter))

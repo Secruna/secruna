@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/secruna/secruna/pkg/classify"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 func parseShellOK(t *testing.T, path, src string) (*ShellDoc, []Diagnostic) {
@@ -784,11 +785,13 @@ func FuzzShell(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte, kind uint8) {
 		paths := shellPaths()
 		path := paths[int(kind)%len(paths)]
-		doc, diags := Shell(context.Background(), Input{Path: path, Data: data})
+		var (
+			doc   *ShellDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = Shell(context.Background(), Input{Path: path, Data: data}) })
+		checkOutcome(t, doc != nil, diags)
 		if doc == nil {
-			if len(diags) == 0 {
-				t.Fatalf("%s: no result and no diagnostic", path)
-			}
 			return
 		}
 		last := fileLines(string(data))

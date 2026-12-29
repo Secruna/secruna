@@ -132,6 +132,11 @@ func InputSHA256(toolInput []byte) (string, error) {
 // repo_remote is repo.remote as it stands, including the markers RemoteLocal and RemoteNone, so
 // that a grant given outside a repository does not cover a repository without a remote.
 //
+// Strings are hashed as they stand: NFC is the producer's job (conventions §4), and Normalise
+// refuses a working directory that is not known to be in NFC. native_tool stays as the client
+// wrote it. Two Unicode forms of one name have two fingerprints, so a grant never covers more
+// than the form it was given for.
+//
 // An absent input_sha256 is not refused: such a fingerprint does not tell two inputs of one
 // tool apart and must not bind a grant. Normalise always sets the member, and Validate refuses
 // an action without it.

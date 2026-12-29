@@ -34,7 +34,7 @@ func TestPostPolicyFailureIsSilent(t *testing.T) {
 					f.Event = "postToolUseFailure"
 					f.Stdin = asPost(t, f.Stdin, f.Event)
 				}
-				home := t.TempDir()
+				home := privateDir(t)
 				if broken {
 					if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte("version: ["), 0o600); err != nil {
 						t.Fatal(err)
@@ -79,7 +79,7 @@ func TestCursorFailureOutcomeRecord(t *testing.T) {
 		`"failure_type":"error","duration":17`, `"failure_type":"timeout","duration":17`,
 		`"failure_type":"permission_denied","duration":17`, `"is_interrupt":true,"duration":17`,
 	} {
-		h := &hookIOHome{t: t, home: t.TempDir()}
+		h := &hookIOHome{t: t, home: privateDir(t)}
 		h.write(h.home, "policy.yaml", "version: 1\nname: prop\nmode: observe\n")
 		ids := 0
 		in := pipelineInputs{
@@ -112,7 +112,7 @@ func TestCursorOutcomeRecordHoldsNoInput(t *testing.T) {
 		for tool, input := range map[string]string{
 			"Shell": `{"command":"echo ` + marker + `"}`, "Read": `{"file_path":"/w/` + marker + `.txt"}`, "MCP:search": `{"q":"` + marker + `"}`,
 		} {
-			h := &hookIOHome{t: t, home: t.TempDir()}
+			h := &hookIOHome{t: t, home: privateDir(t)}
 			h.write(h.home, "policy.yaml", "version: 1\nname: prop\nmode: observe\n")
 			ids := 0
 			in := pipelineInputs{

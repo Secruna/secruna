@@ -938,7 +938,8 @@ func hexSum(t testing.TB, s string) string {
 }
 
 // FuzzMergeJSON checks that any input is either refused or merged into a file
-// that parses, never a panic or an unparsable result (S2).
+// that parses, never a panic or an unparsable result (S2), and that a remove
+// strips the merged file again.
 func FuzzMergeJSON(f *testing.F) {
 	entries, err := os.ReadDir(filepath.Join("testdata", "merge", "corpus"))
 	if err != nil {
@@ -960,5 +961,6 @@ func FuzzMergeJSON(f *testing.F) {
 		if _, err := parseDocument(t.Context(), bytes.TrimPrefix(got.Data, []byte("\xef\xbb\xbf"))); err != nil {
 			t.Fatalf("merged file does not parse: %v", err)
 		}
+		checkStrip(t, File{Path: userSettings, Format: "json", Strategy: "merge_json", Owned: got.Owned}, in, got.Data)
 	})
 }

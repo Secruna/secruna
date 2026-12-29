@@ -60,7 +60,7 @@ type faultInstall struct {
 
 func newFaultInstall(t *testing.T, bin, mode, session, onError string) *faultInstall {
 	t.Helper()
-	f := &faultInstall{t: t, bin: bin, home: t.TempDir(), repo: t.TempDir(), session: session}
+	f := &faultInstall{t: t, bin: bin, home: privateDir(t), repo: t.TempDir(), session: session}
 	raw, err := os.ReadFile("../../../policies/baseline.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -696,7 +696,7 @@ func TestFaultOpenCursorShape(t *testing.T) {
 // TestInputKinds tells input_too_large from input_invalid: a valid payload over 8 MiB is
 // refused for its size, not for being unparseable.
 func TestInputKinds(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	big, err := json.Marshal(map[string]any{
 		"session_id": "acme-session", "cwd": home, "hook_event_name": "PreToolUse",
 		"tool_name": "Bash", "tool_input": map[string]any{"command": strings.Repeat("a", 9<<20)}, "tool_use_id": "toolu_01",
@@ -726,7 +726,7 @@ func TestInputKinds(t *testing.T) {
 // TestCountLogFailureConcurrent: concurrent hook processes count every failed append in
 // state/log-failures.json; none of the increments is lost.
 func TestCountLogFailureConcurrent(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	const n = 16
 	at := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	var wg sync.WaitGroup

@@ -157,9 +157,20 @@ type syncHome struct {
 	house  int
 }
 
+// privateHome is a home the hook accepts: t.TempDir is mode 0755, and the hook refuses a state directory that
+// others can access.
+func privateHome(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newSyncHome(t *testing.T, keyset, membership, bundleEnv []byte, state string) *syncHome {
 	t.Helper()
-	home := t.TempDir()
+	home := privateHome(t)
 	pub, _ := testKey().Public().(ed25519.PublicKey)
 	d := Device{Schema: "secruna.device/v1", DeviceID: vectorDevice, OrgID: vectorOrg, OrgName: "acme", User: "Alice", ControlURL: "https://control.example.com", KeyStorage: "file", PublicKey: base64.StdEncoding.EncodeToString(pub), Keyset: keyset, Label: "acme", SyncTimer: "declined", EnrolledAt: "2026-11-22T14:00:00Z"}
 	if err := SaveDevice(t.Context(), home, d); err != nil {

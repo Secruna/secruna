@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // TestMain caps fuzz minimization at 3 s unless -fuzzminimizetime is given.
@@ -663,7 +663,6 @@ func checkTree(t *testing.T, tree *Tree, data []byte) {
 // diagnostic, never both and never neither. The time is checked only while
 // fuzzing: the seeds also run as a unit test, which reads no clock.
 func FuzzJSONC(f *testing.F) {
-	fuzzing := flag.Lookup("test.fuzz").Value.String() != ""
 	for _, seed := range []string{
 		`{"a":1,"a":2}`, `[1, 2,]`, "// c\n{\"a\": /* x */ [\"日本\"]}", "\xef\xbb\xbf{\"x\":null}",
 		`{"a":"é\"//"}`, `[[[[]]]]`, `{"a":`, `/*`, `1e400`, `"\ud800"`,
@@ -677,16 +676,12 @@ func FuzzJSONC(f *testing.F) {
 	}
 	f.Add(data)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		var start time.Time
-		if fuzzing {
-			start = time.Now()
-		}
-		tree, diags := JSONC(context.Background(), Input{Path: "f.json", Data: data})
-		if fuzzing {
-			if elapsed := time.Since(start); elapsed > time.Second {
-				t.Fatalf("parse took %v", elapsed)
-			}
-		}
+		var (
+			tree  *Tree
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { tree, diags = JSONC(context.Background(), Input{Path: "f.json", Data: data}) })
+		checkOutcome(t, tree != nil, diags)
 		checkJSONCFuzzResult(t, tree, diags, data)
 	})
 }

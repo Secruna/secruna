@@ -673,6 +673,130 @@ func TestGHACheckoutRunText(t *testing.T) {
 	}
 }
 
+// TestGHACheckoutDirectories: with.path and working-directory are read
+// relative to the workspace in every spelling of the workspace context. A
+// directory that cannot be placed in the workspace (absolute, above it, a
+// longer variable name) is not assessed, never another directory.
+func TestGHACheckoutDirectories(t *testing.T) {
+	t.Parallel()
+	const skipped = "rule_skipped"
+	for _, tc := range []struct{ name, path, dir, want, reason string }{
+		{name: "workspace context in path", path: "${{ github.workspace }}/pr", dir: "pr", want: "pr"},
+		{name: "workspace context in path, agent at the root", path: "${{ github.workspace }}/pr", dir: "."},
+		{name: "workspace context is the path", path: "${{ github.workspace }}", dir: "", want: "null"},
+		{name: "index syntax", path: "pr", dir: "${{ github['workspace'] }}/pr", want: "pr"},
+		{name: "other letter case", path: ".", dir: "${{ GitHub.Workspace }}", want: "null"},
+		{name: "backslashes", path: "pr/app", dir: `.\pr\app`, want: "pr/app"},
+		{name: "absolute working directory", path: ".", dir: "/home/runner/work/app/app", reason: skipped},
+		{name: "file-system root", path: ".", dir: "/", reason: skipped},
+		{name: "drive letter", path: ".", dir: `D:\a\app\app`, reason: skipped},
+		{name: "above the workspace", path: ".", dir: "../app", reason: skipped},
+		{name: "text after the context", path: ".", dir: "${{ github.workspace }}-old", reason: skipped},
+		{name: "longer variable name", path: ".", dir: "$GITHUB_WORKSPACE_OLD", reason: skipped},
+		{name: "parent of the workspace", path: ".", dir: "${{ runner.workspace }}/app", reason: skipped},
+		{name: "absolute path", path: "/home/runner/work/app/app", dir: ".", reason: skipped},
+		{name: "path above the workspace", path: "../app", dir: ".", reason: skipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkDirectory(t, `on: pull_request_target
+jobs:
+  review:
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: refs/pull/1/merge, path: "`+strings.ReplaceAll(tc.path, `\`, `\\`)+`"}
+      - run: claude -p review
+        working-directory: "`+strings.ReplaceAll(tc.dir, `\`, `\\`)+`"
+`, tc.want, tc.reason)
+		})
+	}
+	for _, tc := range []struct{ name, cd, want, reason string }{
+		{name: "cd, index syntax", cd: `cd "${{ github['workspace'] }}"`, want: "null"},
+		{name: "cd, PowerShell variable", cd: `cd $env:GITHUB_WORKSPACE`, want: "null"},
+		{name: "cd, cmd variable", cd: `cd %GITHUB_WORKSPACE%/docs/..`, want: "null"},
+		{name: "cd, longer variable name", cd: `cd "$GITHUB_WORKSPACE_OLD"`, reason: skipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkDirectory(t, "on: pull_request_target\njobs:\n  review:\n    steps:\n      - run: |\n          "+
+				tc.cd+"\n          gh pr checkout 1\n      - run: claude -p review\n", tc.want, tc.reason)
+		})
+	}
+}
+
+// checkDirectory compares the checkout_path of the only hit ("" for no hit)
+// and the reason of the only unassessed record ("" for none).
+func checkDirectory(t *testing.T, workflow, want, reason string) {
+	t.Helper()
+	out := detectCheckout(t, workflow)
+	var got, wantHits []string
+	for _, h := range out.Hits {
+		dir := "null"
+		if s, ok := h.Evidence["checkout_path"].Str(); ok {
+			dir = s
+		}
+		got = append(got, dir)
+	}
+	if want != "" {
+		wantHits = []string{want}
+	}
+	if d := cmp.Diff(wantHits, got); d != "" {
+		t.Errorf("checkout_path of the hits (-want +got):\n%s", d)
+	}
+	var wantNA []rules.Unassessed
+	if reason != "" {
+		wantNA = []rules.Unassessed{{Path: wfPath, Reason: reason}}
+	}
+	if d := cmp.Diff(wantNA, out.Unassessed, cmpopts.IgnoreFields(rules.Unassessed{}, "Detail")); d != "" {
+		t.Errorf("unassessed (-want +got):\n%s", d)
+	}
+}
+
+// TestGHACheckoutPlanSubjects: a hit of the plan carries the agent step it is
+// about, also when the unit's nodes are not in file order, other kinds stand
+// between the steps and the hits are in another order than the nodes.
+func TestGHACheckoutPlanSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(builtin.Files, "SCN-602.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := rules.Compile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := rules.Unit{ID: "local/acme-app"}
+	for _, file := range []string{"c.yml", "a.yml", "b.yml"} {
+		p := parse.ModelWorkflowSteps(t.Context(), parse.UnitInput{ID: unit.ID}, parse.FileInput{
+			Path: ".github/workflows/" + file, Client: "github-actions", Parsed: true, Format: "yaml",
+			Data: []byte("on: pull_request_target\njobs:\n  review:\n    steps:\n      - run: gh pr checkout 1\n      - run: make\n      - run: claude -p " + file + "\n"),
+		}, parse.StepInput{})
+		unit.Nodes = append(unit.Nodes, model.Node{Kind: "file", Unit: unit.ID, File: file})
+		unit.Nodes = append(unit.Nodes, p.Nodes...)
+	}
+	unit.UserNodes = model.NewIndex(model.Node{Kind: "mcp_server", Unit: "user", File: "~/.claude.json"})
+	res := plan.Evaluate(unit, rules.Env{})
+	var got []string
+	for _, h := range res.Hits {
+		run, _ := h.Node.Root().Get("run")
+		text, _ := run.Str()
+		got = append(got, h.Detector.Location.Path+" "+h.Node.File+" "+text)
+		if n := unit.Nodes[h.Index]; n.Kind != "step" || n.File != h.Node.File {
+			t.Errorf("index %d is the %s node of %s, the hit is on %s", h.Index, n.Kind, n.File, h.Node.File)
+		}
+	}
+	var want []string
+	for _, file := range []string{"a.yml", "b.yml", "c.yml"} {
+		want = append(want, ".github/workflows/"+file+" .github/workflows/"+file+" claude -p "+file)
+	}
+	if d := cmp.Diff(want, got); d != "" {
+		t.Errorf("location, node file and run text of the hits (-want +got):\n%s", d)
+	}
+	if len(res.NotAssessed) != 0 {
+		t.Errorf("not assessed = %+v, want none", res.NotAssessed)
+	}
+}
+
 // TestGHACheckoutUnknownCaller: the triggers of a workflow that starts on
 // workflow_call are those of its caller. Without a caller in the unit, a job
 // that would be a hit is not assessed; a caller in the unit is judged with

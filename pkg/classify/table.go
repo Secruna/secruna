@@ -119,17 +119,12 @@ var (
 //   - alias_of: the program uses the target's global_options, cwd_option,
 //     entries and default; its own extra_entries are tried first.
 type Table struct {
-	Schema                  string   `json:"schema"`
-	Version                 int      `json:"version"`
-	SensitiveWords          []string `json:"sensitive_words"`
-	CredentialVariableWords []string `json:"credential_variable_words"`
-	DeployWords             []string `json:"deploy_words"`
-	WriteMarkers            struct {
-		Words            []string `json:"words"`
-		Options          []string `json:"options"`
-		MethodOptions    []string `json:"method_options"`
-		ArgumentPrefixes []string `json:"argument_prefixes"`
-	} `json:"write_markers"`
+	Schema                  string    `json:"schema"`
+	Version                 int       `json:"version"`
+	SensitiveWords          []string  `json:"sensitive_words"`
+	CredentialVariableWords []string  `json:"credential_variable_words"`
+	DeployWords             []string  `json:"deploy_words"`
+	WriteMarkers            markerRow `json:"write_markers"`
 	// These members keep their map representation for downstream consumers;
 	// checkRows validates their rows before LoadTable returns them.
 	Wrappers            []map[string]any `json:"wrappers"`
@@ -139,27 +134,41 @@ type Table struct {
 	DNSPrograms         map[string]any   `json:"dns_programs"`
 	APIDestinations     []map[string]any `json:"api_destinations"`
 	DirectoryPrograms   []string         `json:"directory_programs"`
-	ReadPrograms        struct {
-		Class        Class                   `json:"class"`
-		Programs     []string                `json:"programs"`
-		WriteOptions map[string][]pathOption `json:"write_options"`
-		Paths        string                  `json:"paths"`
-	} `json:"read_programs"`
-	Programs []*progRow `json:"programs"`
+	ReadPrograms        readRow          `json:"read_programs"`
+	Programs            []*progRow       `json:"programs"`
 
 	byName   map[string]*progRow
 	noWhen   when       // the conditions of an entry that has none
 	patterns []*progRow // programs whose name ends in "*", in file order
 }
 
+// markerRow is write_markers.
+type markerRow struct {
+	Words            []string `json:"words"`
+	Options          []string `json:"options"`
+	MethodOptions    []string `json:"method_options"`
+	ArgumentPrefixes []string `json:"argument_prefixes"`
+}
+
+// readRow is read_programs.
+type readRow struct {
+	Class        Class                   `json:"class"`
+	Programs     []string                `json:"programs"`
+	WriteOptions map[string][]pathOption `json:"write_options"`
+	Paths        string                  `json:"paths"`
+}
+
+// optionRow is global_options of a program.
+type optionRow struct {
+	Value []string `json:"value"`
+	Flag  []string `json:"flag"`
+}
+
 // progRow is one row of programs.
 type progRow struct {
-	Program       string `json:"program"`
-	AliasOf       string `json:"alias_of"`
-	GlobalOptions struct {
-		Value []string `json:"value"`
-		Flag  []string `json:"flag"`
-	} `json:"global_options"`
+	Program       string      `json:"program"`
+	AliasOf       string      `json:"alias_of"`
+	GlobalOptions optionRow   `json:"global_options"`
 	CwdOption     string      `json:"cwd_option"`
 	FrozenOptions []string    `json:"frozen_options"`
 	Detector      string      `json:"detector"`
@@ -256,15 +265,22 @@ func (e *entryRow) compile() error {
 //go:embed table.yaml
 var builtinYAML []byte
 
-// loadBuiltin parses the embedded table once per process, on first use
-// (sync.OnceValues is a sync.Once that keeps the result).
+// loadBuiltin builds the built-in table once per process, on first use
+// (sync.OnceValues is a sync.Once that keeps the result). Every hook call is a
+// new process, so the rows come from table.gen.go instead of a parse of the
+// file; TestGeneratedTable compares them with what LoadTable reads.
 //
-//nolint:gochecknoglobals // guard-classification §1 rule 2 requires one parse per process under sync.Once
-var loadBuiltin = sync.OnceValues(func() (*Table, error) { return LoadTable(builtinYAML) })
+//nolint:gochecknoglobals // guard-classification §1 rule 2 requires one table per process under sync.Once
+var loadBuiltin = sync.OnceValues(func() (*Table, error) {
+	t := generatedTable()
+	if err := t.index(); err != nil {
+		return nil, err
+	}
+	return t, nil
+})
 
-// Builtin returns the built-in table, the embedded pkg/classify/table.yaml.
-// The first call parses it; later calls return the same table and parse
-// nothing.
+// Builtin returns the built-in table, pkg/classify/table.yaml. The first call
+// builds it; later calls return the same table.
 func Builtin() (*Table, error) { return loadBuiltin() }
 
 // LoadTable reads a table of schema secruna.classify-table/v1. The input is

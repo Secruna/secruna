@@ -33,7 +33,8 @@ description:
     sessions started in bypassPermissions mode load project servers without asking in any case.
   false_positives: >-
     A team that deliberately shares a reviewed server set. The finding is medium when every server in .mcp.json
-    is pinned to a version and .mcp.json is covered by CODEOWNERS.
+    is pinned to a version and .mcp.json is covered by CODEOWNERS. A server without a version to pin, such as a
+    remote server or a local script, counts as not pinned, so the finding stays high.
 remediation: >-
   Do not approve MCP servers from inside the repository. Remove enableAllProjectMcpServers and
   enabledMcpjsonServers from tracked files; let each developer approve servers, or deliver the approved set
@@ -102,3 +103,5 @@ tests:
   - { case: tn-4-untracked-local, kind: true_negative, description: "settings.local.json enables all project servers but git does not track it" }
   - { case: tn-5-no-git-index, kind: true_negative, description: "settings.local.json enables all project servers but the git index is unreadable: not assessed" }
   - { case: tn-6-user-settings, kind: true_negative, description: "enableAllProjectMcpServers true only in ~/.claude/settings.json" }
+  - { case: tp-8-remote-server, kind: true_positive, description: "A pinned server and a remote server, .mcp.json covered by CODEOWNERS: high, a remote server has no version to pin" }
+  - { case: tp-9-local-script, kind: true_positive, description: "A server that runs a script of the repository, .mcp.json covered by CODEOWNERS: high, a script has no version to pin" }

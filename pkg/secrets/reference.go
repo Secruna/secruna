@@ -51,7 +51,7 @@ func (t *table) isReference(v string) bool {
 		return t.isReference(d)
 	}
 	for _, re := range t.placeholders {
-		if re.MatchString(v) {
+		if re.get().MatchString(v) {
 			return true
 		}
 	}

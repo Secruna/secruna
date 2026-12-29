@@ -1,4 +1,4 @@
-# UNVERIFIED Azure reference §4, §5, A7, A17 (webhook payload, A32): a
+# Azure reference §4, §5, A7, A17 (webhook payload, A32): a
 # template expression pastes the sender's text into the prompt of codex exec.
 resources:
   webhooks:

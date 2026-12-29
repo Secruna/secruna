@@ -1,0 +1,6 @@
+# Azure reference §4, §5, §7, A7, A11, A17: the step that pastes the
+# commit message stands in a local template. UNVERIFIED: that it is read from the same commit (A11).
+jobs:
+- job: review
+  steps:
+  - template: ci/review-steps.yml

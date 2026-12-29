@@ -48,9 +48,9 @@ func baselineCompiled(t *testing.T, mode policy.Mode) *policy.Compiled {
 	return c
 }
 
-// roundTripPlan compiles the baseline in enforce for one client and scope (B.2) and re-roots its JSON files below
-// root. The Claude Code drop-in (owned_file) is merged into "{}" as System does. The Codex owned rules file and the
-// system requirements.toml are left out: the apply transaction writes merge_json files only in this build.
+// roundTripPlan compiles the baseline in enforce for one client and scope (B.2) and re-roots its files below root.
+// The Claude Code drop-in (owned_file) is merged into "{}" as System does. The Codex plan holds hooks.json and the
+// owned rules file, at system scope hooks.json and requirements.toml.
 func roundTripPlan(t *testing.T, root, client, scope string) InstallPlan {
 	t.Helper()
 	c := baselineCompiled(t, policy.ModeEnforce)
@@ -103,11 +103,10 @@ func roundTripPlan(t *testing.T, root, client, scope string) InstallPlan {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ip.ClientVersion = "0.171.0" // apply refuses a Codex below the minimum to install (B.9)
-		for _, f := range p.Files {
-			if f.Strategy == "merge_json" {
-				add(f.Path, f.Strategy, f.JSON)
-			}
+		t.Setenv("PATH", t.TempDir())                       // no installed Codex parser participates in unit tests
+		ip = FromCodex(p, c, scope, project, "0.171.0", "") // apply refuses a Codex below the minimum to install (B.9)
+		if want := map[bool]string{true: "merge_toml", false: "owned_file"}[scope == "system"]; len(ip.Files) != 2 || ip.Files[1].Strategy != want {
+			t.Fatalf("Codex plan at %s scope: %+v, want hooks.json and one %s", scope, ip.Files, want)
 		}
 	}
 	for i := range ip.Files {
@@ -165,7 +164,7 @@ func snapshot(t *testing.T, root string) map[string]string {
 }
 
 // corpusCases are the case directories of one client: each holds primary.json (the hooks or settings file of the
-// plan) and optionally secondary.json (the Cursor CLI configuration).
+// plan) and optionally secondary.json (the Cursor CLI configuration) or requirements.toml (Codex at system scope).
 func corpusCases(t *testing.T, client string) []string {
 	t.Helper()
 	dirs, err := filepath.Glob(filepath.Join("testdata", "corpus", client, "*"))
@@ -176,21 +175,29 @@ func corpusCases(t *testing.T, client string) []string {
 	return dirs
 }
 
-// placeCase writes the corpus files of a case to the plan's files with mode 0640. With link, the first file is a
-// symbolic link to a file in a sub-directory of its configuration root.
+// placeCase writes the corpus files of a case to the plan's files with mode 0640. With link, each of them is a
+// symbolic link to a file in a sub-directory of its configuration root. An owned file has no corpus file: apply
+// creates it.
 func placeCase(t *testing.T, ip InstallPlan, dir string, link bool) {
 	t.Helper()
-	for i, name := range []string{"primary.json", "secondary.json"} {
+	for i, fp := range ip.Files {
+		name := []string{"primary.json", "secondary.json"}[i]
+		switch fp.Strategy {
+		case "owned_file":
+			continue
+		case "merge_toml":
+			name = "requirements.toml"
+		}
 		data, err := os.ReadFile(filepath.Join(dir, name))
-		if i >= len(ip.Files) || os.IsNotExist(err) {
+		if os.IsNotExist(err) && name == "secondary.json" {
 			continue
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := ip.Files[i].Path
+		path := fp.Path
 		target := path
-		if link && i == 0 {
+		if link {
 			target = filepath.Join(filepath.Dir(path), "linked", filepath.Base(path))
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
@@ -212,8 +219,8 @@ func placeCase(t *testing.T, ip InstallPlan, dir string, link bool) {
 }
 
 // TestApplyRemoveByteIdentical: acceptance 1 and 4, §22 row "Apply then remove is byte-identical", PRD §11.4
-// criterion 5. For every client, every scope of B.2 and every corpus case (plus the file absent, and the first file
-// a symbolic link), apply then remove leaves every file below the root with its SHA-256, mode and links as before.
+// criterion 5. For every client, every scope of B.2 and every corpus case (plus the files absent, and the files
+// symbolic links), apply then remove leaves every file below the root with its SHA-256, mode and links as before.
 func TestApplyRemoveByteIdentical(t *testing.T) {
 	for _, client := range []string{"claude-code", "cursor", "codex"} {
 		cases := append(corpusCases(t, client), "absent")

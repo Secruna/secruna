@@ -101,3 +101,6 @@ tests:
   - { case: tp-5-user-bypass-container, kind: true_positive, description: "defaultMode bypassPermissions in user settings inside a container: low" }
   - { case: tp-6-user-bypass-managed-disable, kind: true_positive, description: "Managed settings set disableBypassPermissionsMode to disable: managed_disable_present true" }
   - { case: tp-7-project-bypass-github-actions, kind: true_positive, description: "The same project file with GITHUB_ACTIONS=true and no CI variable: low" }
+  - { case: tn-4-user-skip-false, kind: true_negative, description: "skipDangerousModePermissionPrompt false in ~/.claude/settings.json" }
+  - { case: tp-8-user-dont-ask, kind: true_positive, description: "defaultMode dontAsk in ~/.claude/settings.json: info" }
+  - { case: tp-9-project-skip-prompt, kind: true_positive, description: "skipDangerousModePermissionPrompt true in .claude/settings.json: medium" }

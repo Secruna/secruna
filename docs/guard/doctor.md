@@ -13,7 +13,7 @@ The checks, by the name that `doctor` prints:
 | Check | What is checked |
 |---|---|
 | `policy` | The effective policy compiles and its tests pass |
-| `registration_home` | Every registration carries `--home` with Guard's state directory, and no `env` block in the client's JSON settings sets a variable that moves that directory or the client's configuration. A settings file that cannot be read fails the check |
+| `registration_home` | Every registration carries `--home` with Guard's state directory, on macOS and Linux that directory is your own with mode 0700, and no `env` block in the client's JSON settings sets a variable that moves that directory or the client's configuration. A settings file that cannot be read fails the check |
 | `binary` | The Guard binary that the registrations call exists and answers |
 | `registration` | Every expected hook registration is present in the client's own settings file, with the fail-closed option in enforce mode where the client has one |
 | `client_version` | The client version is at least the minimum of the [capability matrix](capabilities.md) |
@@ -36,6 +36,7 @@ when a check fails.
 | Finding | Meaning and remedy |
 |---|---|
 | `registration` fail, "no readable install" | Guard is not installed; run `secruna guard apply` |
+| `registration_home` fail, "the hook refuses the state directory" | Another user owns the state directory or has access to it, so the hook does not use it. Make it your own and run `chmod 700` on it (by default `~/.secruna`) |
 | `policy` fail | The policy does not compile or a test fails; run `secruna guard validate` |
 | `log` fail, "the event log has no records yet; not assessed" | No call has gone through the hook yet. Run `secruna guard apply`, or start a client session and run one tool call, then run `doctor` again |
 | `managed_config` fail, `managed_config_untrusted` | The managed configuration has the wrong owner or permissions, and Guard ignores it; ask the IT department to correct it |

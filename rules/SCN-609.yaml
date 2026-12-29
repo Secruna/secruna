@@ -132,7 +132,7 @@ tests:
   - { case: tp-6-debug-scopes, kind: true_positive, description: "ACTIONS_STEP_DEBUG in the env of a job and of a step, also beside show_full_output false" }
   - { case: tp-7-expression, kind: true_positive, description: "Values given as an expression have low confidence" }
   - { case: tp-8-unknown-trigger, kind: true_positive, description: "A workflow whose triggers cannot be read is high; unquoted TRUE is a boolean" }
-  - { case: tn-1-false, kind: true_negative, description: "show_full_output and ACTIONS_STEP_DEBUG false" }
+  - { case: tn-1-false, kind: true_negative, description: "show_full_output and ACTIONS_STEP_DEBUG false, or a quoted string other than true" }
   - { case: tn-2-gemini-no-upload, kind: true_negative, description: "gemini_debug without upload_artifacts, and the reverse" }
   - { case: tn-3-unrelated, kind: true_negative, description: "Input on other actions; step debug without claude-code-action" }
   - { case: tn-4-debug-elsewhere, kind: true_negative, description: "Debug in a job without an agent, on another step, or false" }

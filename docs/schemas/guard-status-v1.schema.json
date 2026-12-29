@@ -32,6 +32,13 @@
       "minLength": 1,
       "maxLength": 64
     },
+    "guard_version_status": {
+      "enum": [
+        "below the organisation's minimum",
+        "minimum Guard version not assessed"
+      ],
+      "description": "Enrolled device only: the Secruna version against the minimum of the membership. Absent when the minimum is met or no membership is held."
+    },
     "policy": {
       "type": "object",
       "required": [

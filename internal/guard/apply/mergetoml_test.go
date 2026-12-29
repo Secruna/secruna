@@ -4,6 +4,7 @@
 package apply
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -275,9 +276,9 @@ func conflicted(conflicts []TOMLConflict, key string) bool {
 }
 
 // FuzzMergeTOML: any input is refused or merges into strictly valid TOML in
-// which every key Guard wrote resolves.
+// which every key Guard wrote resolves, and which a remove strips again.
 func FuzzMergeTOML(f *testing.F) {
-	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n", "s = \"\"\"\n[features]\n\"\"\"\n[features]\n", "s = \"\"\"\n" + begin + end + "\"\"\"\n", "mcp_servers = {}\n"} {
+	for _, s := range []string{"", "# c\n\na = 1\n[features]\nx = 1\n", begin + "a = 1\n" + end, "[rules]\nprefix_rules = []\n", "a.b = 1\n[[x]]\n", "s = \"\"\"\n[features]\n\"\"\"\n[features]\n", "s = \"\"\"\n" + begin + end + "\"\"\"\n", "mcp_servers = {}\n", bom + "[otel]\nenvironment = \"prod\""} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -289,7 +290,7 @@ func FuzzMergeTOML(f *testing.F) {
 			return
 		}
 		merged := map[string]any{}
-		if err := toml.Unmarshal(got.Data, &merged); err != nil {
+		if err := toml.Unmarshal(bytes.TrimPrefix(got.Data, []byte(bom)), &merged); err != nil {
 			t.Fatalf("merged file does not parse: %v", err)
 		}
 		// Where hooks = true was written rather than reported, it takes effect.
@@ -298,5 +299,6 @@ func FuzzMergeTOML(f *testing.F) {
 				t.Fatalf("features.hooks neither set nor reported")
 			}
 		}
+		checkStrip(t, File{Path: "requirements.toml", Format: "toml", Strategy: "merge_toml"}, data, got.Data)
 	})
 }

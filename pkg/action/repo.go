@@ -4,7 +4,9 @@
 package action
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -62,7 +64,10 @@ func RepoIdentity(cwd string) Repo { return repoCache.get(filepath.Clean(cwd)) }
 
 // get returns the identity of the cleaned directory dir. Concurrent first calls may each read
 // the repository; all return the identity that was stored first.
-func (c *repoIdentities) get(dir string) Repo {
+func (c *repoIdentities) get(dir string) Repo { return c.getOn(dir, realFS()) }
+
+// getOn is get with the file system that is asked for links and for .git.
+func (c *repoIdentities) getOn(dir string, host hostFS) Repo {
 	c.mu.Lock()
 	r, ok := c.byDir[dir]
 	c.mu.Unlock()
@@ -71,7 +76,7 @@ func (c *repoIdentities) get(dir string) Repo {
 		return r
 	}
 
-	r = repoIdentity(dir)
+	r = repoIdentityOn(dir, host)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -94,20 +99,28 @@ func (c *repoIdentities) get(dir string) Repo {
 // repoIdentity is RepoIdentity without the cache. The walk starts in the directory that cwd
 // leads to, as git does: the parents of a link are not those of its target. A cwd whose links
 // cannot be resolved names no repository.
-func repoIdentity(cwd string) Repo {
+func repoIdentity(cwd string) Repo { return repoIdentityOn(cwd, realFS()) }
+
+// repoIdentityOn is repoIdentity with the file system that is asked for links and for .git. A
+// directory that is known not to exist holds no .git and is not asked for one.
+func repoIdentityOn(cwd string, host hostFS) Repo {
 	if !filepath.IsAbs(cwd) {
 		return Repo{Remote: RemoteNone}
 	}
 
-	dir, ok := physicalDir(filepath.Clean(cwd))
+	dir, missing, ok := physicalDir(filepath.Clean(cwd), host)
 	if !ok {
 		return Repo{Remote: RemoteNone}
 	}
 
 	for range maxRepoLevels + 1 {
 		dotGit := filepath.Join(dir, ".git")
-		if fi, err := os.Stat(dotGit); err == nil {
-			return readRepo(dir, dotGit, fi.IsDir())
+		if absent := missing != "" && (dir == missing || strings.HasPrefix(dir, missing+string(filepath.Separator))); !absent {
+			if _, err := host.lstat(dotGit); !noSuchFile(err) {
+				if fi, err := os.Stat(dotGit); err == nil {
+					return readRepo(dir, dotGit, fi.IsDir())
+				}
+			}
 		}
 
 		parent := filepath.Dir(dir)
@@ -122,23 +135,38 @@ func repoIdentity(cwd string) Repo {
 }
 
 // physicalDir resolves the symbolic links of the clean absolute directory dir (§4.2 step 8). A
-// tail that does not exist and a network path stay as they are.
-func physicalDir(dir string) (string, bool) {
+// tail that does not exist and a network path stay as they are. missing is the last name that was
+// found not to exist, "" for none.
+func physicalDir(dir string, host hostFS) (physical, missing string, ok bool) {
 	windows := runtime.GOOS == goosWindows
 
 	s, unc := slashed(dir, windows)
 	if unc {
-		return dir, true
+		return dir, "", true
 	}
 
 	root, rest, _ := splitRoot(s, false)
+	noting := host
+	noting.lstat = func(name string) (bool, error) {
+		isLink, err := host.lstat(name)
+		if noSuchFile(err) {
+			missing = filepath.FromSlash(name)
+		}
 
-	root, segs, info := resolveLinks(root, strings.Split(rest, "/"), windows, hostFS{os: runtime.GOOS, lstat: osLstat, readlink: os.Readlink})
-	if info.Unresolved {
-		return "", false
+		return isLink, err
 	}
 
-	return filepath.FromSlash(root + strings.Join(segs, "/")), true
+	root, segs, info := resolveLinks(root, strings.Split(rest, "/"), windows, noting)
+	if info.Unresolved {
+		return "", "", false
+	}
+
+	return filepath.FromSlash(root + strings.Join(segs, "/")), missing, true
+}
+
+// noSuchFile reports whether err says that a name does not exist.
+func noSuchFile(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // readRepo reads the repository whose work tree is root. A commondir, config or remote URL

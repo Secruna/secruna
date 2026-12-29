@@ -359,14 +359,14 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 			break
 		}
 		n, opt, val, known := spec.option(args[i:])
-		if spec.opensShell(w) { // sudo -s: without a command, a shell on standard input
+		if spec.has(w, spec.shell) { // sudo -s: without a command, a shell on standard input
 			spec.defaultInner = "sh"
 		}
 		i += n
 		switch {
 		case !known:
 			return e.opaque(spec)
-		case slices.Contains(spec.query, opt):
+		case spec.has(w, spec.query):
 			e.Form = FormQuery
 			return nil, false, true
 		case prog == "env" && (opt == "-S" || opt == "--split-string"):
@@ -378,7 +378,7 @@ func (e *Effective) wrapper(prog string, spec wrapperSpec) (rest []string, viaSh
 			}
 			args = append(words, args[i:]...)
 			i = 0
-		case opt == "-x" || opt == "--exec":
+		case spec.has(w, []string{"-x", "--exec"}):
 			spec.exec = true
 		}
 	}
@@ -636,6 +636,7 @@ func isLocalPath(w string) bool {
 // wrapperSpec is one entry of the wrappers: list of §6.7.
 type wrapperSpec struct {
 	flags, values   []string
+	attached        []string // short options whose optional value is only ever attached (xargs -i{})
 	query           []string // options that make the wrapper a query
 	positionalSkip  int      // operands before the command (timeout DURATION)
 	assigns         bool     // env, sudo: leading NAME=value words are assignments
@@ -673,7 +674,7 @@ func (s wrapperSpec) option(ws []string) (n int, opt, val string, known bool) {
 	case slices.Contains(s.flags, w) || (s.numeric && strings.Trim(w[1:], "0123456789") == ""):
 		return 1, w, "", true // a flag, or a number such as nice -10
 	}
-	// A cluster of short flags, possibly ending in a value option (-nu root, -oL).
+	// A cluster of short flags, possibly ending in a value option (-nu root, -oL, -0i{}).
 	for j := 1; j < len(w); j++ {
 		o := "-" + w[j:j+1]
 		switch {
@@ -682,6 +683,8 @@ func (s wrapperSpec) option(ws []string) (n int, opt, val string, known bool) {
 				return 1, o, w[j+1:], true
 			}
 			return takes(o)
+		case slices.Contains(s.attached, o):
+			return 1, o, w[j+1:], true
 		case !slices.Contains(s.flags, o):
 			return 1, w, "", false
 		}
@@ -689,14 +692,18 @@ func (s wrapperSpec) option(ws []string) (n int, opt, val string, known bool) {
 	return 1, w, "", true
 }
 
-// opensShell reports whether the option word w holds a flag of s.shell, as
-// written or in a cluster before an option that takes a value.
-func (s wrapperSpec) opensShell(w string) bool {
+// has reports whether the option word w holds one of the flags opts, as
+// written or in a cluster before an option that takes the rest of the word.
+func (s wrapperSpec) has(w string, opts []string) bool {
 	if strings.HasPrefix(w, "--") {
-		return slices.Contains(s.shell, w)
+		return slices.Contains(opts, w)
 	}
-	for j := 1; j < len(w) && !slices.Contains(s.values, "-"+w[j:j+1]); j++ {
-		if slices.Contains(s.shell, "-"+w[j:j+1]) {
+	for j := 1; j < len(w); j++ {
+		o := "-" + w[j:j+1]
+		if slices.Contains(s.values, o) || slices.Contains(s.attached, o) {
+			return false
+		}
+		if slices.Contains(opts, o) {
 			return true
 		}
 	}
@@ -706,15 +713,19 @@ func (s wrapperSpec) opensShell(w string) bool {
 // wrapperSpecFor returns the wrapper entry of prog (§6.7 wrappers:). An
 // option an entry does not list makes unwrapping stop (wrapper, opaque), so
 // the entries here also list the long options and the platform options that
-// the table leaves out. -d of watch is a flag here and a value option in the
-// table: watch takes its value only attached (--differences=permanent), and
-// as a value option it would swallow the program.
+// the table leaves out. An option whose value is optional takes it only
+// attached: a long one is a flag here (--differences=permanent), a short one
+// is in attached. As a value option it would swallow the program; the table
+// lists -d of watch as one.
 func wrapperSpecFor(prog string) (wrapperSpec, bool) {
 	switch prog {
 	case "env":
 		return wrapperSpec{
-			values:    []string{"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"},
-			flags:     []string{"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"},
+			values: []string{"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P", "-a", "--argv0"},
+			flags: []string{
+				"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug",
+				"--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling",
+			},
 			aloneTags: []string{TagCredentialAccess},
 			assigns:   true,
 		}, true
@@ -739,7 +750,7 @@ func wrapperSpecFor(prog string) (wrapperSpec, bool) {
 	case "timeout":
 		return wrapperSpec{
 			values:         []string{"-s", "-k", "--signal", "--kill-after"},
-			flags:          []string{"--preserve-status", "--foreground", "-v", "--verbose"},
+			flags:          []string{"--preserve-status", "-p", "--foreground", "-f", "-v", "--verbose"},
 			positionalSkip: 1,
 		}, true
 	case "stdbuf":
@@ -754,38 +765,41 @@ func wrapperSpecFor(prog string) (wrapperSpec, bool) {
 				"--chdir", "--chroot", "--command-timeout", "--login-class", "--auth-type",
 			},
 			flags: []string{
-				"-E", "-H", "-n", "-S", "-i", "-s", "-k", "-b", "-P", "-A",
+				"-E", "-H", "-n", "-S", "-i", "-s", "-k", "-b", "-P", "-A", "-N", "-B",
 				"--preserve-env", "--set-home", "--non-interactive", "--stdin", "--login", "--shell",
-				"--reset-timestamp", "--background", "--preserve-groups", "--askpass",
+				"--reset-timestamp", "--background", "--preserve-groups", "--askpass", "--no-update", "--bell",
 			},
 			shell:   []string{"-s", "-i", "--shell", "--login"},
 			tags:    []string{TagPrivilege},
 			assigns: true,
 		}, true
 	case "doas":
-		return wrapperSpec{values: []string{"-u", "-C"}, flags: []string{"-n", "-s"}, shell: []string{"-s"}, tags: []string{TagPrivilege}}, true
+		return wrapperSpec{values: []string{"-u", "-C", "-a"}, flags: []string{"-n", "-s"}, shell: []string{"-s"}, tags: []string{TagPrivilege}}, true
 	case "xargs":
 		return wrapperSpec{
 			values: []string{
 				"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R", "-S",
-				"--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-lines", "--max-chars",
-				"--eof", "--process-slot-var",
+				"--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-chars",
+				"--process-slot-var",
 			},
 			flags: []string{
 				"-0", "-r", "-t", "-p", "-x", "-o",
 				"--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty",
+				"--replace", "--max-lines", "--eof", "--show-limits",
 			},
+			attached:     []string{"-i", "-l", "-e"},
 			tags:         []string{TagIndirection},
 			defaultInner: "echo",
 		}, true
 	case "watch":
 		return wrapperSpec{
-			values: []string{"-n", "--interval"},
+			values: []string{"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"},
 			flags: []string{
-				"-d", "-t", "-x", "-e", "-g", "-b", "-c", "-p", "-w",
+				"-t", "-x", "-e", "-g", "-b", "-c", "-p", "-w", "-r", "-C", "-f",
 				"--exec", "--differences", "--no-title", "--beep", "--errexit", "--chgexit", "--color",
-				"--precise", "--no-wrap",
+				"--precise", "--no-wrap", "--no-rerun", "--no-color", "--follow",
 			},
+			attached:        []string{"-d"},
 			tags:            []string{TagIndirection},
 			shellUnlessExec: true,
 		}, true

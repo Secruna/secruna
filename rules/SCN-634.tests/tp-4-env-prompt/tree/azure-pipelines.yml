@@ -1,6 +1,6 @@
-# UNVERIFIED Azure reference §4, §5, A7, A17: read as an environment variable
+# Azure reference §4, §5, A7, A17: read as an environment variable
 # and quoted, the commit author is data for the shell, but instructions for
-# the agent (medium, as SCN-604 grades that case).
+# the agent (medium, as SCN-604 grades that case). UNVERIFIED: the content of Build.SourceVersionAuthor (A6).
 jobs:
 - job: review
   steps:

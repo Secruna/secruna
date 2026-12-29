@@ -1,0 +1,2 @@
+description: "The local template cannot be read: the pipeline is not assessed, not clean."
+expected_not_assessed: ["SCN-634 azure-pipelines.yml: input_unparsed"]

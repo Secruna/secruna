@@ -130,6 +130,7 @@ func (d *dialectRun) run(text string, cmd bool, depth int) verdict {
 	if len(pieces) == 0 {
 		v.raise(ClassUnknown)
 	}
+	download := false
 	for _, p := range pieces {
 		if len(d.segs) >= MaxSegments {
 			d.limits = append(d.limits, LimitSegments)
@@ -141,7 +142,17 @@ func (d *dialectRun) run(text string, cmd bool, depth int) verdict {
 			v.raise(ClassUnknown) // §6.9: the rest is not matched
 			break
 		}
-		v.merge(d.piece(p, cmd, depth))
+		idx := len(d.segs)
+		part := d.piece(p, cmd, depth)
+		seg := &d.segs[idx]
+		// Keep download provenance through pipeline stages only. Expression
+		// execution consumes that pipeline and gets the install tag (§6.4).
+		if p.piped && download && (seg.Program == "iex" || seg.Program == "invoke-expression") {
+			part.raise(ClassUnknown, TagIndirection, TagInstall)
+			seg.Class, seg.Tags = part.class, sortedSet(part.tags)
+		}
+		download = p.piped && download || seg.Rule == "dialect."+rowNetwork
+		v.merge(part)
 	}
 	return v
 }
@@ -263,6 +274,8 @@ func (d *dialectRun) piece(p dialectPiece, cmd bool, depth int) verdict {
 		marked := d.t.dialectWriteMarker(seg.Program, texts)
 		if d.outbound(urls, texts, marked) || d.t.wordDestination(seg.Program, texts, slices.Contains(v.tags, TagNetwork), marked) != "" {
 			v.raise(ClassOutbound, TagNetwork)
+		} else if row == rowNetwork && marked {
+			v.raise(ClassPublish, TagNetwork) // §6.6 rule 2.2: HTTP writes
 		}
 	}
 	if len(p.writes) > 0 && v.class == ClassRead {
@@ -546,6 +559,7 @@ type dialectPiece struct {
 	words  []dialectWord
 	writes []string // the targets of > and >>
 	subst  bool     // PowerShell: a subexpression, parenthesis, script block or splat
+	piped  bool     // receives the preceding piece's pipeline output
 }
 
 // pieceScanner builds the pieces of splitPieces.
@@ -749,9 +763,14 @@ func splitPieces(text string, cmd bool) (pieces []dialectPiece, open bool) {
 			s.endWord()
 			i += spaceLen(text[i:]) - 1
 		case ch == '\n' || ch == '\r' || (ch == ';' && !cmd):
+			// PowerShell permits a line break after a pipe, including a
+			// comment before the break. No command has consumed it yet.
+			piped := !cmd && ch != ';' && s.cur.piped && !s.has && len(s.cur.words) == 0 && len(s.cur.writes) == 0
 			s.endPiece()
+			s.cur.piped = piped
 		case ch == '|' || (ch == '&' && (cmd || next == '&' || s.has || len(s.cur.words) > 0 || len(s.cur.writes) > 0)):
 			s.endPiece()
+			s.cur.piped = ch == '|' && next != '|'
 			if next == ch {
 				i++
 			}

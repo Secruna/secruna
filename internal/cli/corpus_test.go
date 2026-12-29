@@ -37,7 +37,7 @@ import (
 var incidentRules = map[string][]string{ //nolint:gochecknoglobals // immutable test data
 	"cve-2025-59536":     {"SCN-101", "SCN-102", "SCN-103", "SCN-701"},
 	"ms-actions-writeup": {"SCN-601", "SCN-602", "SCN-604", "SCN-608"},
-	windowsFixture:       {"SCN-104", "SCN-401", "SCN-502"},
+	windowsFixture:       {"SCN-104", "SCN-105", "SCN-401", "SCN-502", "SCN-705"},
 }
 
 // windowsFixture is the user-scope tree in Windows layouts (scan-engine
@@ -513,8 +513,59 @@ func TestCorpusInterpolationViaEnv(t *testing.T) {
 	}
 }
 
-// loadDrive copies the drive/ tree of the Windows fixture into memory, so a
-// negative control can change it without writing to testdata.
+// TestCorpusCommentTrigger runs the workflow of the ms-actions-writeup fixture
+// on issue_comment with the comment in the prompt. Anyone can comment, so the
+// agent step is still reported; SCN-602 covers pull_request_target and
+// workflow_run only, so SCN-601 is not raised to critical. The same workflow
+// on a trusted trigger loses SCN-601.
+func TestCorpusCommentTrigger(t *testing.T) {
+	bin := buildBinary(t)
+	const name = "ms-actions-writeup"
+	scan := func(t *testing.T, trigger, types string) []string {
+		t.Helper()
+		fx := materialiseCorpus(t, name, t.TempDir())
+		root, p := openRoot(t, fx.repo), filepath.Join(".github", "workflows", "agent-review.yml")
+		data, err := root.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range [][2]string{
+			{"pull_request_target:", trigger + ":"},
+			{"types: [opened, synchronize]", types},
+			{"github.event.pull_request.title", "github.event.comment.body"},
+		} {
+			if !bytes.Contains(data, []byte(r[0])) {
+				t.Fatalf("%s has no %q", p, r[0])
+			}
+			data = bytes.ReplaceAll(data, []byte(r[0]), []byte(r[1]))
+		}
+		if err := root.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, f := range scanCorpusAll(t, bin, fx).Findings {
+			out = append(out, fmt.Sprintf("%s %s %s:%d", f.RuleID, f.Severity, f.Location.Path, f.Location.StartLine))
+		}
+		slices.Sort(out)
+		return out
+	}
+	const path = ".github/workflows/agent-review.yml"
+	secrets := []string{"SCN-608 high " + path + ":12", "SCN-608 high " + path + ":20"}
+
+	want := append([]string{"SCN-601 high " + path + ":17", "SCN-604 high " + path + ":21"}, secrets...)
+	if diff := cmp.Diff(want, scan(t, "issue_comment", "types: [created]")); diff != "" {
+		t.Errorf("comment trigger (-want +got):\n%s", diff)
+	}
+	for _, f := range scan(t, "push", "branches: [main]") {
+		if strings.HasPrefix(f, "SCN-601 ") {
+			t.Errorf("a trusted trigger kept %s", f)
+		}
+	}
+}
+
+// loadDrive copies the drive/ tree of the Windows fixture into memory with
+// its dot- names restored, so a negative control can change it without writing
+// to testdata.
 func loadDrive(t *testing.T) fstest.MapFS {
 	t.Helper()
 	src := os.DirFS(filepath.Join(corpusDir, windowsFixture, "drive"))
@@ -524,7 +575,7 @@ func loadDrive(t *testing.T) fstest.MapFS {
 			return err
 		}
 		data, err := fs.ReadFile(src, p)
-		out[p] = &fstest.MapFile{Data: data}
+		out[filepath.ToSlash(undot(p))] = &fstest.MapFile{Data: data}
 		return err
 	})
 	if err != nil {
@@ -572,9 +623,8 @@ func scanWindowsUser(t *testing.T, drive fs.FS, goos, home string, vars map[stri
 	return schema.Result{Findings: r.Findings, NotAssessed: r.NotAssessed}
 }
 
-// TestCorpusWindows scans the Windows layouts of windows-paths/ (Claude
-// Desktop and VS Code under %APPDATA%, Claude Code managed settings under
-// Program Files) on any runner through the injected operating system and
+// TestCorpusWindows scans the Windows layouts of windows-paths/ (the home
+// directory, %APPDATA%, Program Files and ProgramData) on any runner through the injected operating system and
 // compares the user-scope findings with expected.json (NFR-1.5).
 func TestCorpusWindows(t *testing.T) {
 	res := scanWindowsUser(t, loadDrive(t), "windows", windowsHome, nil)
@@ -733,12 +783,21 @@ func TestCorpusNegativeControls(t *testing.T) {
 	t.Run("windows layout", func(t *testing.T) {
 		want := readExpectation(t, windowsFixture)
 		// The same files read as a Linux layout are not where the Linux
-		// table looks: every Windows finding must go missing.
-		linux := strings.Join(corpusProblems(windowsFixture, want, scanWindowsUser(t, loadDrive(t), "linux", "/C/Profiles/alice", nil)), "\n")
-		for _, id := range incidentRules[windowsFixture] {
-			if !strings.Contains(linux, id) {
-				t.Errorf("a Linux reading of the Windows layout kept %s: %s", id, linux)
+		// table looks: every finding must go missing but those of the Claude
+		// Code files that have the same place below any home directory.
+		got := scanWindowsUser(t, loadDrive(t), "linux", "/C/Profiles/alice", nil).Findings
+		gone := 0
+		for _, f := range want.Findings {
+			kept := slices.ContainsFunc(got, func(g schema.Finding) bool { return g.RuleID == f.RuleID && g.Location.Path == f.Path })
+			if same := strings.HasPrefix(f.Path, "~/.claude"); kept != same {
+				t.Errorf("a Linux reading of the Windows layout: %s %s kept = %v, want %v", f.RuleID, f.Path, kept, same)
 			}
+			if !kept {
+				gone++
+			}
+		}
+		if gone == 0 {
+			t.Error("a Linux reading of the Windows layout lost no finding")
 		}
 		// A VS Code setting turned off must lose SCN-401.
 		drive := loadDrive(t)
@@ -746,6 +805,18 @@ func TestCorpusNegativeControls(t *testing.T) {
 		drive[vscode].Data = bytes.Replace(drive[vscode].Data, []byte(`"chat.tools.global.autoApprove": true`), []byte(`"chat.tools.global.autoApprove": false`), 1)
 		if p := corpusProblems(windowsFixture, want, scanWindowsUser(t, drive, "windows", windowsHome, nil)); !strings.Contains(strings.Join(p, "\n"), "SCN-401") {
 			t.Errorf("a broken Windows fixture passed the SCN-401 comparison: %v", p)
+		}
+		// Claude Code no longer reads managed settings under ProgramData: the
+		// same content there does not stand in for the file it does read.
+		drive = loadDrive(t)
+		if _, ok := drive["C/ProgramData/ClaudeCode/managed-settings.json"]; !ok {
+			t.Fatal("the fixture has no managed settings at the former place")
+		}
+		delete(drive, "C/Program Files/ClaudeCode/managed-settings.json")
+		for _, f := range scanWindowsUser(t, drive, "windows", windowsHome, nil).Findings {
+			if strings.Contains(f.Location.Path, "ClaudeCode") || f.RuleID == "SCN-104" {
+				t.Errorf("finding %s %s from managed settings that are not read", f.RuleID, f.Location.Path)
+			}
 		}
 	})
 

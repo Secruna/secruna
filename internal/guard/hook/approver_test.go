@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func TestApproverOutcomes(t *testing.T) {
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("result (-want +got):\n%s", diff)
 			}
-			if q.Group != "payments-leads" || q.RuleID != approverRule || q.HoldS != DefaultHold || len(q.Key) != 32 || q.Fingerprint == "" {
+			if q.Group != "payments-leads" || q.RuleID != approverRule || q.HoldS != DefaultHold || len(q.Key) != 32 || q.Fingerprint == "" || q.PermissionMode != "default" {
 				t.Errorf("query: %+v", q)
 			}
 			if extended != (DefaultHold+5)*time.Second {
@@ -150,7 +151,7 @@ func TestApproverUnreachable(t *testing.T) {
 	}{
 		{"deny", "interactive", "deny", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
 		{"no client", "interactive", "deny", nil, Deny, ResolutionUnreachableDenied},
-		{"ask_self interactive", "interactive", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), DenyGrantNeeded, ResolutionLocalGrantPending},
+		{"ask_self interactive", "interactive", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), DenyGrantNeeded, ResolutionUnreachableAskSelf},
 		{"ask_self unattended", "unattended", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
 		{"ask_self unknown session", "", "ask_self", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
 		{"unknown on_unreachable", "interactive", "allow", answering(ApprovalAnswer{State: ApprovalUnreachable}, nil), Deny, ResolutionUnreachableDenied},
@@ -163,6 +164,37 @@ func TestApproverUnreachable(t *testing.T) {
 			got := r.Resolve(t.Context(), approverRequest(tc.session, tc.onUnreachable))
 			if got.Outcome != tc.want || got.Resolution != tc.resolution {
 				t.Errorf("got %s (%s), want %s (%s)", got.Outcome, got.Resolution, tc.want, tc.resolution)
+			}
+		})
+	}
+}
+
+// TestApproverAskSelfRecordsTheRoute: a grant that answers an unreachable approver route keeps the
+// resolution unreachable_ask_self (§4.4 step 3.6), so the record never reads as an ordinary local
+// grant, and a failure of the grant store stays an internal error.
+func TestApproverAskSelfRecordsTheRoute(t *testing.T) {
+	req := approverRequest("interactive", "ask_self")
+	key := grantKeyOf(req.ActionFingerprint, req.RuleID)
+	cases := []struct {
+		name       string
+		grants     GrantStore
+		outcome    Outcome
+		resolution Resolution
+		decisionID string
+	}{
+		{"no grant", &fakeGrants{dID: testDID}, DenyGrantNeeded, ResolutionUnreachableAskSelf, testDID},
+		{"grant", &fakeGrants{granted: map[string]GrantRef{key: {Key: key, Fingerprint: req.ActionFingerprint, RuleID: req.RuleID}}}, AllowByGrant, ResolutionUnreachableAskSelf, ""},
+		{"no store", nil, FailClosed, ResolutionInternalError, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Resolver{Grants: tc.grants, Approvals: answering(ApprovalAnswer{State: ApprovalUnreachable}, nil)}
+			got := r.Resolve(t.Context(), req)
+			if got.Outcome != tc.outcome || got.Resolution != tc.resolution || got.DecisionID != tc.decisionID {
+				t.Errorf("got %+v, want %s (%s) with decision id %q", got, tc.outcome, tc.resolution, tc.decisionID)
+			}
+			if !slices.Contains(OutcomeResolutions(got.Outcome), got.Resolution) {
+				t.Errorf("resolution %s is not in the §3.1 row of %s", got.Resolution, got.Outcome)
 			}
 		})
 	}

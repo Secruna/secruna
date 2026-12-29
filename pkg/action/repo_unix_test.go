@@ -6,10 +6,27 @@
 package action
 
 import (
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 )
+
+// TestRepoIdentityDanglingDotGit: a .git link whose target does not exist is no repository, and the
+// search goes on above it.
+func TestRepoIdentityDanglingDotGit(t *testing.T) {
+	outer := writeFiles(t, fixtureRoot(t), map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[remote \"origin\"]\n\turl = https://example.com/acme/one.git\n",
+		"sub/file":    "",
+	})
+	if err := os.Symlink(filepath.Join(outer, "nowhere"), filepath.Join(outer, "sub", ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := repoIdentity(filepath.Join(outer, "sub")), repoIdentity(outer); got != want || got.Root == "" {
+		t.Errorf("identity %s, want %s", show(got), show(want))
+	}
+}
 
 // TestRepoIdentityRefusesAFIFO: a FIFO in the place of a git file is not read, also when it
 // appears after the check that precedes the open. An open that waits for a writer hangs here,

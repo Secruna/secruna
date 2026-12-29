@@ -38,6 +38,8 @@ const (
 	ResolutionUnreachableDenied Resolution = "unreachable_denied"
 	ResolutionUnattendedBlocked Resolution = "unattended_blocked"
 	ResolutionInternalError     Resolution = "internal_error"
+	// Control was unreachable and ask_self of the rule let the requester decide (§4.4 step 3.6).
+	ResolutionUnreachableAskSelf Resolution = "unreachable_ask_self"
 )
 
 // Result is the one outcome of a decision, with the members of the event and the text for the
@@ -77,9 +79,9 @@ func OutcomeResolutions(o Outcome) []Resolution {
 	case AskNative:
 		return []Resolution{ResolutionNativePrompt}
 	case DenyGrantNeeded:
-		return []Resolution{ResolutionLocalGrantPending}
+		return []Resolution{ResolutionLocalGrantPending, ResolutionUnreachableAskSelf}
 	case AllowByGrant:
-		return []Resolution{ResolutionLocalGrant, ResolutionApproverApproved}
+		return []Resolution{ResolutionLocalGrant, ResolutionApproverApproved, ResolutionUnreachableAskSelf}
 	case DenyWaiting:
 		return []Resolution{ResolutionHoldElapsed}
 	case Deny:
