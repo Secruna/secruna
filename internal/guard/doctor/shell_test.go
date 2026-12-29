@@ -79,24 +79,26 @@ func TestShellPlain(t *testing.T) {
 func TestClientCommandPerPlatform(t *testing.T) {
 	const codexForm = `{"command":"'C:\\a\\secruna.exe' guard hook","commandWindows":"\"C:\\b c\\secruna.exe\" guard hook"}`
 	for _, tc := range []struct {
-		name, goos, handler string
-		argv                []string
-		line                string
+		name, goos, client, handler string
+		argv                        []string
+		line                        string
 	}{
-		{"exec form", "linux", `{"command":"/opt/secruna","args":["guard","hook"]}`, []string{"/opt/secruna", "guard", "hook"}, ""},
-		{"shell form", "darwin", `{"command":"'/opt/secruna' guard hook"}`, []string{"/opt/secruna", "guard", "hook"}, "'/opt/secruna' guard hook"},
-		{"null args", "linux", `{"command":"/opt/secruna guard hook","args":null}`, []string{"/opt/secruna", "guard", "hook"}, "/opt/secruna guard hook"},
-		{"commandWindows on Windows", "windows", codexForm, []string{`C:\b c\secruna.exe`, "guard", "hook"}, ""},
-		{"commandWindows elsewhere", "linux", codexForm, []string{`C:\a\secruna.exe`, "guard", "hook"}, `'C:\a\secruna.exe' guard hook`},
-		{"Cursor on Windows", "windows", `{"command":"& 'C:\\a\\secruna.exe' guard hook"}`, []string{`C:\a\secruna.exe`, "guard", "hook"}, ""},
-		{"unreadable", "linux", `{"command":7}`, nil, ""},
+		{"exec form", "linux", "codex", `{"command":"/opt/secruna","args":["guard","hook"]}`, []string{"/opt/secruna", "guard", "hook"}, ""},
+		{"shell form", "darwin", "claude-code", `{"command":"'/opt/secruna' guard hook"}`, []string{"/opt/secruna", "guard", "hook"}, "'/opt/secruna' guard hook"},
+		{"null args", "linux", "codex", `{"command":"/opt/secruna guard hook","args":null}`, []string{"/opt/secruna", "guard", "hook"}, "/opt/secruna guard hook"},
+		{"commandWindows on Windows", "windows", "codex", codexForm, []string{`C:\b c\secruna.exe`, "guard", "hook"}, ""},
+		{"commandWindows elsewhere", "linux", "codex", codexForm, []string{`C:\a\secruna.exe`, "guard", "hook"}, `'C:\a\secruna.exe' guard hook`},
+		{"Cursor on Windows", "windows", "cursor", `{"command":"& 'C:\\a\\secruna.exe' guard hook"}`, []string{`C:\a\secruna.exe`, "guard", "hook"}, `& 'C:\a\secruna.exe' guard hook`},
+		{"Cursor ignores Codex override", "windows", "cursor", codexForm, []string{`C:\a\secruna.exe`, "guard", "hook"}, `'C:\a\secruna.exe' guard hook`},
+		{"Cursor args not assessed", "windows", "cursor", `{"command":"& 'C:\\a\\secruna.exe'", "args":["guard","hook"]}`, nil, ""},
+		{"unreadable", "linux", "codex", `{"command":7}`, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var h map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(tc.handler), &h); err != nil {
 				t.Fatal(err)
 			}
-			argv, line, ok := clientCommand(h, tc.goos)
+			argv, line, ok := clientCommand(h, tc.goos, tc.client)
 			if diff := cmp.Diff(tc.argv, argv); diff != "" || line != tc.line || ok != (tc.argv != nil) {
 				t.Errorf("line %q, ok %v, argv (-want +got):\n%s", line, ok, diff)
 			}
@@ -130,5 +132,42 @@ func TestRunnablePerPlatform(t *testing.T) {
 		if got := runnable(tc.info, tc.goos); got != tc.want {
 			t.Errorf("%s: runnable = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestWindowsHookInvocation keeps PowerShell quoting and the native hook's exit code.
+func TestWindowsHookInvocation(t *testing.T) {
+	line := `& 'C:\Program Files\Secruna\secruna.exe' guard hook --client cursor`
+	reg := registration{argv: []string{`C:\Program Files\Secruna\secruna.exe`, "guard", "hook", "--client", "cursor"}, line: line}
+	want := []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line + "; exit $LASTEXITCODE"}
+	if diff := cmp.Diff(want, hookArgv(reg, "windows")); diff != "" {
+		t.Errorf("PowerShell invocation (-want +got):\n%s", diff)
+	}
+	reg.line = ""
+	if diff := cmp.Diff(reg.argv, hookArgv(reg, "windows")); diff != "" {
+		t.Errorf("exec invocation (-want +got):\n%s", diff)
+	}
+}
+
+func TestWindowsShellPlain(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{"", true},
+		{`& 'C:\Program Files\Secruna\secruna.exe' guard hook`, true},
+		{`& 'C:\$literal\secruna.exe' guard hook`, true},
+		{`'C:\Program Files\Secruna\secruna.exe' guard hook`, false},
+		{`& 'C:\secruna.exe' guard hook; exit 0`, false},
+		{`& 'C:\secruna.exe' guard hook $(Write-Output changed)`, false},
+		{`& 'C:\secruna.exe' guard hook --home "$HOME"`, false},
+		{`& 'C:\it''s\secruna.exe' guard hook`, false},
+	} {
+		if got := shellPlainFor(tc.line, "windows"); got != tc.want {
+			t.Errorf("shellPlainFor(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+	if shellPlainFor(`& '/opt/secruna' guard hook`, "linux") {
+		t.Error("PowerShell call operator accepted as POSIX syntax")
 	}
 }
