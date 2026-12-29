@@ -17,7 +17,7 @@ import (
 
 // TestPipelineRepositoryTrust exercises the production trust callback, cache and log.
 func TestPipelineRepositoryTrust(t *testing.T) {
-	h := &hookIOHome{t: t, home: t.TempDir()}
+	h := &hookIOHome{t: t, home: privateDir(t)}
 	repo := observeRepo(t)
 	h.write(h.home, "policy.yaml", "version: 1\nname: acme\nmode: enforce\nrules:\n  - {id: fetch, when: {kind: net_fetch}, then: auto, reason: Fetch.}\n")
 	text := "version: 1\nname: acme-repo\nmode: enforce\nrules:\n  - {id: no-fetch, when: {kind: net_fetch}, then: blocked, reason: No fetch.}\n"

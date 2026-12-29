@@ -147,17 +147,13 @@ func readBounded(ctx context.Context, path string) (string, error) {
 }
 
 // cappedBuffer prevents an unexpectedly verbose command from exhausting the
-// runner. With await set, it closes seen once the output contains await, so a
+// runner. Armed by expect, it closes seen once the output contains await, so a
 // scripted client keeps its input open until the last response has arrived.
 type cappedBuffer struct {
 	mu    sync.Mutex
 	b     strings.Builder
 	await string
 	seen  chan struct{}
-}
-
-func newCappedBuffer(await string) *cappedBuffer {
-	return &cappedBuffer{await: await, seen: make(chan struct{})}
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
@@ -195,26 +191,29 @@ func (b *cappedBuffer) String() string {
 // feedStdin writes a scripted client and closes the input only after the
 // awaited response or the deadline, because end of input stops a server.
 func feedStdin(ctx context.Context, w io.WriteCloser, inv invocation, output *cappedBuffer) {
-	_, _ = io.WriteString(w, inv.stdin)
-	if inv.await != "" {
-		select {
-		case <-output.seen:
-		case <-ctx.Done():
-		}
-	}
-	for _, s := range inv.then {
-		if ctx.Err() != nil {
-			break
-		}
-		id := regexp.MustCompile(`s_[0-9a-f]{12}`).FindString(output.String())
-		// Wait for the response of this id, a result or an error: a refused
-		// request must end the script, not hold the input open.
-		seen := output.expect(strings.TrimSuffix(s.await, `"result"`))
-		_, _ = io.WriteString(w, strings.ReplaceAll(s.send, "SCAN_ID", id))
+	// send waits for the response of the awaited id, a result or an error: a
+	// refused request must end the script, not hold the input open.
+	send := func(text, await string) {
+		seen := output.expect(strings.TrimSuffix(await, `"result"`))
+		_, _ = io.WriteString(w, text)
 		select {
 		case <-seen:
 		case <-ctx.Done():
 		}
+	}
+	send(inv.stdin, inv.await)
+	for _, s := range inv.then {
+		if ctx.Err() != nil {
+			break
+		}
+		// The member scan_id with its unescaped quotes: a path or a message that
+		// holds a text of the same form cannot match. Without it the id is empty
+		// and list_findings is refused, which fails the case.
+		id := ""
+		if m := regexp.MustCompile(`"scan_id":"(s_[0-9a-f]{12})"`).FindStringSubmatch(output.String()); m != nil {
+			id = m[1]
+		}
+		send(strings.ReplaceAll(s.send, "SCAN_ID", id), s.await)
 	}
 	_ = w.Close()
 }
@@ -273,7 +272,7 @@ func (d driver) trace(ctx context.Context, inv invocation, proxy string) (string
 	ownSession(cmd)
 	cmd.Dir = d.dir
 	cmd.Env = traceEnv(d.dir, inv, proxy)
-	output := newCappedBuffer(inv.await)
+	output := &cappedBuffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	err := runScripted(ctx, cmd, inv, output)
 	if stop := ctx.Err(); stop != nil {

@@ -86,7 +86,7 @@ func TestRuleIDOnEveryRecordProperty(t *testing.T) {
 // record problems, the number of decision and outcome records and the failure answered.
 func ruleIDCase(t *testing.T, p corpusPayload, policy string, raw []byte) ([]string, int, int, FailureKind) {
 	t.Helper()
-	h := &hookIOHome{t: t, home: t.TempDir()}
+	h := &hookIOHome{t: t, home: privateDir(t)}
 	h.write(h.home, "policy.yaml", policy)
 	ids := 0
 	inputs := pipelineInputs{

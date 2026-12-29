@@ -234,9 +234,13 @@ func TestApproverUnattendedBlackholed(t *testing.T) {
 func TestApproverInteractiveAskSelf(t *testing.T) {
 	f := readHookIO(t, "claude-code-PreToolUse-deny_unreachable.json")
 	g := newGolden(goldenScript{down: true})
-	got, _ := approverRun(t, approverPolicy(", on_unreachable: ask_self"), f.Client, f.Event, f.Stdin, nil, nil, g)
+	got, h := approverRun(t, approverPolicy(", on_unreachable: ask_self"), f.Client, f.Event, f.Stdin, nil, nil, g)
 	if !strings.Contains(got.Stdout, `"permissionDecision":"deny"`) || !decisionIDs.MatchString(got.Stdout) || got.Code != 0 {
 		t.Errorf("answer: %+v, want the out-of-band grant refusal with a decision id", got)
+	}
+	recs := recordsOfType(pipelineRecords(t, h.home), "guard.decision")
+	if len(recs) != 1 || recs[0]["resolution"] != "unreachable_ask_self" {
+		t.Errorf("decision records %v, want one with resolution unreachable_ask_self", recs)
 	}
 }
 

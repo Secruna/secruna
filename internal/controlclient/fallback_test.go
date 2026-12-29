@@ -74,7 +74,7 @@ func newFaultHook(t *testing.T) *faultHook {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	f := &faultHook{bin: bin, home: t.TempDir(), repo: t.TempDir()}
+	f := &faultHook{bin: bin, home: privateHome(t), repo: t.TempDir()}
 	baseline, err := os.ReadFile("../../policies/baseline.yaml")
 	if err != nil {
 		t.Fatal(err)

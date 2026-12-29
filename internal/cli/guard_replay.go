@@ -154,7 +154,7 @@ func guardReplay(ctx context.Context, o guardReplayOptions, dev explainDevice) (
 				}
 				out[i] = replayOutcome(p.Evaluate(subjects[i]))
 			}
-			unlogged := replayUnlogged(current.probes, subjects[0], sets[0]) || replayUnlogged(next.probes, subjects[1], sets[1])
+			unlogged := replayUnlogged(current, subjects[0], sets[0]) || replayUnlogged(next, subjects[1], sets[1])
 			return out[0], out[1], placeholder || s.Truncated || unlogged, nil
 		},
 	})
@@ -258,9 +258,10 @@ func replayNewPolicy(path string, dev explainDevice, at time.Time) (*policy.Comp
 }
 
 // replayProbes returns, for every rule and exception of c that reads a value the log never keeps (an
-// MCP argument value, the scheme or the port of a host), what the log does say about the actions it
-// applies to: the kind, the client, the tool and the MCP call. The MCP registry decides by server
-// and tool only and needs no probe.
+// MCP argument value, the scheme or the port of a host, whether a path existed, the operation on a
+// path of an MCP call), what the log does say about the actions it applies to: the kind, the client,
+// the tool, the MCP call and the paths. The MCP registry decides by server and tool only and needs
+// no probe.
 func replayProbes(c *policy.Compiled) []policy.When {
 	var probes []policy.When
 	add := func(r policy.CompiledRule) {
@@ -269,11 +270,17 @@ func replayProbes(c *policy.Compiled) []policy.When {
 			probes = append(probes, policy.When{}) // not readable: it could apply to every action
 			return
 		}
-		args := w.MCP != nil && len(w.MCP.ArgEquals)+len(w.MCP.ArgMatches) > 0
-		if !args && len(w.Scheme)+len(w.Port) == 0 {
-			return
+		probe := policy.When{
+			Kind: w.Kind, Client: w.Client, NativeTool: w.NativeTool,
+			PathIn: w.PathIn, PathAnyIn: w.PathAnyIn, PathNotIn: w.PathNotIn, PathGlob: w.PathGlob, PathOp: w.PathOp,
 		}
-		probe := policy.When{Kind: w.Kind, Client: w.Client, NativeTool: w.NativeTool}
+		args := w.MCP != nil && len(w.MCP.ArgEquals)+len(w.MCP.ArgMatches) > 0
+		if !args && len(w.Scheme)+len(w.Port) == 0 && w.FileExists == nil {
+			if w.PathOp == "" || len(w.Kind) > 0 && !slices.Contains(w.Kind, "mcp_call") {
+				return
+			}
+			probe.Kind = []string{"mcp_call"} // the operation is known for every other kind
+		}
 		if w.MCP != nil {
 			probe.MCP = &policy.MCPMatcher{Server: w.MCP.Server, Tool: w.MCP.Tool, ArgPresent: w.MCP.ArgPresent}
 		}
@@ -290,15 +297,21 @@ func replayProbes(c *policy.Compiled) []policy.When {
 	return probes
 }
 
-// replayUnlogged reports whether a rule behind one of the probes could apply to the subject, so that
-// its evaluation lacks a value the rule reads. Only an MCP call or an action with a host has such
-// values. A probe that cannot be matched counts as one that applies.
-func replayUnlogged(probes []policy.When, s policy.Subject, sets policy.Sets) bool {
-	if len(probes) == 0 || s.Action.MCP == nil && len(s.Action.Hosts) == 0 {
+// replayUnlogged reports whether a rule behind one of the probes of p could apply to the subject, so
+// that its evaluation lacks a value the rule reads. Only an MCP call or an action with a host or a
+// path has such values. A probe that cannot be matched counts as one that applies.
+func replayUnlogged(p replayPolicy, s policy.Subject, sets policy.Sets) bool {
+	a := s.Action
+	if a.MCP == nil && len(a.Hosts)+len(a.Paths) == 0 && !a.PathsUnresolved {
 		return false
 	}
+	ofKind := func(w policy.When) bool { return len(w.Kind) == 0 || slices.Contains(w.Kind, a.Kind) }
+	if !slices.ContainsFunc(p.probes, ofKind) {
+		return false // without building a matcher
+	}
+	sets.Scopes, sets.Hosts = p.Scopes, p.HostSets
 	m, err := policy.NewMatcher(sets)
-	return err != nil || slices.ContainsFunc(probes, func(w policy.When) bool {
+	return err != nil || slices.ContainsFunc(p.probes, func(w policy.When) bool {
 		ok, err := m.MatchChecked(w, s)
 		return ok || err != nil
 	})
@@ -332,7 +345,7 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSe
 		Schema: "secruna.action/v1", Client: e.Client, NativeEvent: e.NativeEvent, NativeTool: e.NativeTool, Kind: e.Kind,
 		Session: schema.Session{ID: e.SessionID, Mode: e.SessionMode, ModeSource: cmp.Or(e.SessionModeSource, "default"), ClientPermission: e.ClientPermission},
 		CWD:     filepath.ToSlash(cwd), WorkspaceRoots: []string{filepath.ToSlash(cmp.Or(root, cwd))},
-		Paths: []schema.PathRef{}, Hosts: []schema.HostRef{}, Secrets: []schema.Secret{},
+		Paths: []schema.PathRef{}, PathsUnresolved: s.PathsUnresolved, Hosts: []schema.HostRef{}, Secrets: []schema.Secret{},
 		Time: &schema.ActionTime{Local: ts.UTC().Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(ts.UTC().Weekday().String()[:3])},
 	}
 	if root != "" {
@@ -347,12 +360,24 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSe
 	for _, h := range s.Hosts {
 		a.Hosts = append(a.Hosts, schema.HostRef{Host: h})
 	}
-	op := map[bool]string{true: "write", false: "read"}[e.Kind == "file_write"]
+	ops := []string{"read"}
+	switch e.Kind {
+	case "file_write":
+		ops = []string{"write"}
+	case "mcp_call":
+		ops = []string{"read", "write"} // not logged: a rule on either applies, as approximate (replayProbes)
+	}
 	for _, p := range s.Paths {
-		if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+		// Standard detail uses ~ for paths under the home directory; matchers read absolute paths.
+		if p == "~" || strings.HasPrefix(p, "~/") {
+			p = filepath.Join(dev.UserHome, filepath.FromSlash(p[1:]))
+		}
+		if !filepath.IsAbs(p) { // "~name" too: a file of the repository, not a home directory
 			p = filepath.Join(cmp.Or(root, cwd), p)
 		}
-		a.Paths = append(a.Paths, schema.PathRef{Path: filepath.ToSlash(p), Op: op, Source: "tool"})
+		for _, op := range ops {
+			a.Paths = append(a.Paths, schema.PathRef{Path: filepath.ToSlash(p), Op: op, Source: "tool"})
+		}
 	}
 	if e.MCP != nil {
 		a.MCP = &schema.ActionMCP{Server: e.MCP.Server, ServerIdentity: e.MCP.ServerIdentity, Tool: e.MCP.Tool, ArgKeys: append([]string{}, s.ArgKeys...)}
@@ -376,13 +401,14 @@ func replaySubject(e schema.Event, s report.Standard, dev explainDevice, guardSe
 }
 
 // replayable reports whether the record holds what its kind is decided on: a command, a path, a host
-// or an MCP call. Without it the action would match no rule and pass for unchanged.
+// or an MCP call. A path that could not be resolved counts: path_not_in holds for it, as in the hook.
+// Without any of them the action would match no rule and pass for unchanged.
 func replayable(e schema.Event, s report.Standard) bool {
 	switch e.Kind {
 	case "shell":
 		return e.Shell != nil && s.Summary != ""
 	case "file_read", "file_write":
-		return len(s.Paths) > 0
+		return len(s.Paths) > 0 || s.PathsUnresolved
 	case "net_fetch":
 		return len(s.Hosts) > 0
 	case "mcp_call":

@@ -5,6 +5,7 @@ package rules_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -411,6 +412,116 @@ func TestGitLabTextUnknownVariableMap(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want, out.Unassessed); diff != "" {
 				t.Errorf("unassessed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestGitLabTextCommands: commit text that git prints and merge request or
+// issue text that is read through the GitLab API are contributor text; the
+// variable field then names the source. A hash, a file of a commit and the
+// reading of another resource are not.
+func TestGitLabTextCommands(t *testing.T) {
+	t.Parallel()
+	const api = `"$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID"`
+	for _, tc := range []struct{ name, script, variable, sink string }{
+		{"git log", `claude -p "Review $(git log -1 --format=%B)"`, "git_log", "prompt"},
+		{"git show", `claude -p "Review $(git show "$CI_COMMIT_SHA")"`, "git_log", "prompt"},
+		{"git log in a directory", `claude -p "Review $(git -C src log --oneline)"`, "git_log", "prompt"},
+		{"git log in an option", `claude -p --append-system-prompt="$(git log -1)"`, "git_log", "args"},
+		{"git log in a pipe", `git log -5 | claude -p "Summarise"`, "git_log", "prompt"},
+		{"git log through a variable", "T=$(git log -1 --format=%s)\nclaude -p \"$T\"", "git_log", "prompt"},
+		{"git log through a file", "git log -5 > log.txt\nclaude -p \"$(cat log.txt)\"", "git_log", "prompt"},
+		{"git log with an environment", `claude -p "$(GIT_PAGER=cat git log -1)"`, "git_log", "prompt"},
+		{"git log in eval", "eval \"$(git log -1 --format=%s)\"\nclaude -p Review", "git_log", "eval"},
+		{"git log unquoted", "mkdir $(git log -1 --format=%s)\nclaude -p Review", "git_log", "unquoted"},
+		{"git show of a commit search", `claude -p "$(git show ':/fix')"`, "git_log", "prompt"},
+		{"git show of a commit and a file", `claude -p "$(git show HEAD origin/main:prompt.md)"`, "git_log", "prompt"},
+		{"curl of the merge request", `claude -p "$(curl -s ` + api + ` | jq -r .description)"`, "gitlab_api", "prompt"},
+		{"curl into a file", "curl -s -o mr.json " + api + "\nclaude -p \"$(jq -r .title mr.json)\"", "gitlab_api", "prompt"},
+		{"wget of an issue", `claude -p "$(wget -qO- "$CI_API_V4_URL/projects/1/issues/2")"`, "gitlab_api", "prompt"},
+		{"curl of a commit", `claude -p "$(curl -s "$CI_API_V4_URL/projects/1/repository/commits/main")"`, "gitlab_api", "prompt"},
+		{"glab mr view", `glab mr view 7 --comments | claude -p "Review"`, "gitlab_api", "prompt"},
+		{"glab with a token", `claude -p "$(GITLAB_HOST=gitlab.example.com glab issue view 7)"`, "gitlab_api", "prompt"},
+		{"glab api", `claude -p "$(glab api projects/1/merge_requests/2/notes)"`, "gitlab_api", "prompt"},
+
+		{"hash only", `claude -p "Review $(git log -1 --format=%H)"`, "", ""},
+		{"a file of the target branch", `claude -p "$(git show origin/main:.ci/prompt.md)"`, "", ""},
+		{"a file of the target branch through a file", "git show origin/main:prompt.md > p.md\nclaude -p \"$(cat p.md)\"", "", ""},
+		{"another git command", `claude -p "Review $(git rev-parse HEAD)"`, "", ""},
+		{"another resource", `claude -p "$(curl -s "$CI_API_V4_URL/projects/1/releases")"`, "", ""},
+		{"the address alone", "echo " + api + "\nclaude -p Review", "", ""},
+		{"git log outside a sink", "git log -5\necho \"$(git log -1)\"\nclaude -p Review", "", ""},
+		{"git log in single quotes", `claude -p 'Run $(git log -1)'`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			file := "review:\n  script:\n    - |\n      " + strings.ReplaceAll(tc.script, "\n", "\n      ") + "\n"
+			out := dettest.Run(t, rules.GitLabUntrustedText{}, gitlabInput(t, "SCN-624", file))
+			var got, want []string
+			for _, h := range out.Hits {
+				got = append(got, gitlabView(h, "variable", "sink"))
+			}
+			if tc.sink != "" {
+				want = []string{glPath + ":3 variable=" + tc.variable + " sink=" + tc.sink}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unassessed = %v, want none", out.Unassessed)
+			}
+		})
+	}
+}
+
+// TestGitLabTextOverride: a job variable or a predefined variable that a line
+// always replaces with plain text no longer holds contributor text; a line
+// that may not run, runs in another shell or sets it again changes nothing.
+func TestGitLabTextOverride(t *testing.T) {
+	t.Parallel()
+	const title = "CI_MERGE_REQUEST_TITLE"
+	job := func(script string) string {
+		return "review:\n  variables:\n    TASK: \"Review $" + title + "\"\n" + script
+	}
+	const call = "    - claude -p \"$TASK\"\n"
+	for _, tc := range []struct {
+		name, file string
+		hit        bool
+	}{
+		{"replaced", job("  script:\n    - TASK=fixed\n" + call), false},
+		{"exported", job("  script:\n    - export TASK='a fixed task'\n" + call), false},
+		{"replaced in before_script", job("  before_script:\n    - TASK=fixed\n  script:\n" + call), false},
+		{"predefined variable replaced", "review:\n  script:\n    - " + title + "=fixed\n    - claude -p \"$" + title + "\"\n", false},
+		{"unrelated line between", job("  script:\n    - TASK=fixed\n    - echo \"$TASK\"\n" + call), false},
+
+		{"not replaced", job("  script:\n" + call), true},
+		{"used before", job("  script:\n" + call + "    - TASK=fixed\n"), true},
+		{"another variable replaced", job("  script:\n    - TASKS=fixed\n" + call), true},
+		{"replaced in script, used in after_script", job("  script:\n    - TASK=fixed\n  after_script:\n" + call), true},
+		{"replaced after a test", job("  script:\n    - '[ -n \"$TASK\" ] || TASK=fixed'\n" + call), true},
+		{"replaced in a branch", job("  script:\n    - if test -f x; then TASK=fixed; fi\n" + call), true},
+		{"replaced in a subshell", job("  script:\n    - (TASK=fixed)\n" + call), true},
+		{"prefix assignment", job("  script:\n    - TASK=fixed make check\n" + call), true},
+		{"set again", job("  script:\n    - TASK=fixed\n    - TASK=\"$" + title + "\"\n" + call), true},
+		{"read again", job("  script:\n    - TASK=fixed\n    - read -r TASK < title.txt\n" + call), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out := dettest.Run(t, rules.GitLabUntrustedText{}, gitlabInput(t, "SCN-624", tc.file))
+			var got, want []string
+			for _, h := range out.Hits {
+				_, view, _ := strings.Cut(gitlabView(h, "variable", "sink"), " ")
+				got = append(got, view)
+			}
+			if tc.hit {
+				want = []string{"variable=" + title + " sink=prompt"}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("hits (-want +got):\n%s", diff)
+			}
+			if len(out.Unassessed) != 0 {
+				t.Errorf("unassessed = %v, want none", out.Unassessed)
 			}
 		})
 	}

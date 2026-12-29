@@ -28,6 +28,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Changed
 
+- `secruna scan`: SCN-602 is at version 3, because of the change to how it reads checkout paths that is described under "Added".
 - `secruna scan`: SCN-656 is at version 3. Two separate changes of the CircleCI rule had both raised it to version 2 (moving references kept at high severity, and the unversioned agent installs); together they change its results again.
 - `secruna scan`: `coverage` in the JSON result names each category by its OWASP title (`Agent Goal Hijack`) instead of repeating its id. The inventory marks a client with a managed policy file (`managed_policy_present`) and lists the publish commands of repository scripts (`publish_tooling`), without their arguments.
 - A custom secret pattern of a policy (`secrets.custom`) that matches any long text, such as `.{300,}`, is refused like `.*` already was: it would redact every long line. `secruna guard validate` reports it as `POL-E012`. A pattern for a long run without spaces is still accepted.
@@ -43,9 +44,12 @@ the currently pinned v1.0.1 does not include it.
 - `secruna guard trust` can be run in any directory of a repository, with or without `--revoke`: it uses the repository root, as the hook does. Before, it looked for the policy in the named directory only. In a home directory that is a git repository, it does not offer the user policy as a repository policy.
 - `secruna guard log --verify` no longer reports a break, and the retention no longer stops deleting old files, after a clean-up of the event log that was interrupted before it had deleted every file.
 
+- SCN-602 reads a checkout `path` that starts with the workspace, such as `${{ github.workspace }}/pr`, and more spellings of the workspace directory. A checkout path or working directory that is absolute, above the workspace or starts with another variable is reported as not assessed when it decides the result. Before, it was read as a directory in the workspace, and an untrusted checkout could be missed.
+
+- `secruna guard status` on an enrolled device no longer lists the organisation and team layers as used by the hook when the hook's cache was recorded from another bundle or membership than the held ones; it says so and names `secruna sync`. Before, it compared only the version, mode and documents of the bundle.
+
 ### Security
 
-- No security-relevant change since 0.1.9.
 - On Linux, `secruna` reaches the Secret Service only through a Unix socket: a session bus address with another transport, such as `tcp:` in `DBUS_SESSION_BUS_ADDRESS`, is refused with an error and the key file is neither written nor read. Before, `secruna` connected to such an address and could send the device key over TCP.
 - The tamper check of the Guard hook goes on where the previous hook stopped when the changed files take longer to hash than one hook may spend; before, it started again at every call and reported nothing. A finding whose schedule could not be saved in time is no longer logged again by the next hook.
 - Guard finds more hosts and paths in the arguments of MCP calls. Host rules now also see a URL of any other scheme (for example `postgres://` or `s3://`), a scheme-relative URL (`//host/x`), and an IPv4 address written as a decimal, octal or hexadecimal number or as an IPv4-mapped IPv6 address. Path rules see a path with white space around it and, on Windows, the drive of a `file:` URL. A `file:` URL that names another host gives the local path and the path on that host. The SCP form of a git remote (`git@host:path/repo.git`) gives its host, a path under a key such as `to` or `path_to` counts as a write, and a JSON text in an argument that names a member twice counts as an unresolved path.
@@ -62,6 +66,8 @@ the currently pinned v1.0.1 does not include it.
 - `secruna scan`: a repository directory that cannot be read now makes the run incomplete (`incomplete_reason` is `permission_denied`), so `--strict` exits 2; before, the run counted as complete although the files below the directory were not assessed.
 - `secruna guard trust` and `secruna guard trust --revoke` ask for a code that is shown on the controlling terminal only, as the other state-changing Guard commands do. Before, `y` was enough to trust a policy and `--revoke` asked nothing, so a process could answer without reading the terminal. A wrong code exits 2 and changes nothing.
 - The local event log no longer follows a file name from `state/chain-head.json` that is not the name of a daily log file. Before, a changed head file could make the hook append records to a file outside `events/`; now the hook takes the position from the log itself. State files of the log larger than 64 KiB are not read.
+- `secruna mcp serve` also escapes a bracketed word written with full-width brackets (`［INST］`) in text from scanned files, as it already did for `[INST]`.
+- Guard hooks on macOS and Linux refuse a state directory that is not the user's own with mode 0700. One that others can only read follows the failure rule (enforce blocks, observe proceeds) and is recorded as `state_owner_mismatch`; one that another user owns or can write is not used at all, and every tool call is blocked. Before, owner and mode were not checked. `secruna guard doctor` names the cause under `registration_home`; the remedy is `chmod 700` on the directory. The permissions of the directory are not checked on Windows.
 
 ## [0.1.9] - 2026-12-28
 

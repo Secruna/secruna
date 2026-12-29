@@ -1,4 +1,4 @@
-# UNVERIFIED Azure reference §4, A7, A17: the safe form. The commit message is
+# Azure reference §4, A7, A17: the safe form. The commit message is
 # read as a quoted environment variable in a line that does not call the agent.
 jobs:
 - job: review

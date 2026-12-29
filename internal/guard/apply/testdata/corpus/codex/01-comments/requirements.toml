@@ -1,0 +1,7 @@
+# Managed by Acme IT
+
+allowed_web_search_modes = ["cached"] # no live search
+
+[otel]
+# one environment per fleet
+environment = "prod"

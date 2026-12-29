@@ -47,11 +47,14 @@ const (
 	highEntropyExpr  = `(?i)(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*` + keysMarker + `["']?(?:\s*(?::=|=>|=|:)\s*["']?|\s+)(?P<s>[A-Za-z0-9+/_=-]{32,})`
 )
 
+// pemKeyType is the type in the BEGIN and END lines of a private-key block.
+const pemKeyType = `(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?`
+
 // Patterns returns the pattern table in table order. The order decides which
 // family names a merged span (§8.1 step 3).
 func Patterns() []Pattern {
 	return []Pattern{
-		{ID: "private_key_pem", Expr: `(?P<s>-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----)`, Post: []string{"pem_extend_to_end"}},
+		{ID: "private_key_pem", Expr: `(?P<s>-----BEGIN ` + pemKeyType + `-----)`, Post: []string{"pem_extend_to_end"}},
 		{ID: "anthropic_key", Expr: `(?:^|[^A-Za-z0-9_-])(?P<s>sk-ant-[A-Za-z0-9_-]{20,})`, Prefixes: []string{"sk-ant-"}, MinLen: 20},
 		{
 			ID: "openai_key", Expr: `(?:^|[^A-Za-z0-9_-])(?P<s>sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})`,

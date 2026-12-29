@@ -27,7 +27,7 @@ func selftestClock() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, tim
 // zero, the nonce file of selftestNonce expiring at expires (guard-runtime §13.2 check 6).
 func selftestHome(t *testing.T, mode string, expires time.Time) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	raw, err := os.ReadFile("../../../policies/baseline.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestSelftestNonceValidity(t *testing.T) {
 		{"not one object", valid, "[" + selftestPayload(member) + "]", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			if tc.file != "" {
 				writeNonce(t, home, selftestNonce, tc.file)
 			}
@@ -227,7 +227,7 @@ func FuzzSelftestOf(f *testing.F) {
 	for _, seed := range []string{selftestPayload(member), selftestPayload(member + `,"secruna_selftest_fault":"panic"`), `{"secruna_selftest":"../x"}`, `{"secruna_selftest":null}`, "", "{"} {
 		f.Add([]byte(seed))
 	}
-	home := f.TempDir()
+	home := privateDir(f)
 	dir := filepath.Join(home, "state", "selftest")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		f.Fatal(err)
@@ -248,7 +248,7 @@ func FuzzSelftestOf(f *testing.F) {
 // of guard-runtime §13.2 check 6: git status in a temporary directory and a read of
 // <home>/control/device.key.
 func TestSelftestActions(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	env := action.Env{
 		OS: "linux", Home: home, Mode: "interactive", ModeSource: "default",
 		Time: &schema.ActionTime{Local: "2026-11-26T10:00:00", Weekday: "thu"},

@@ -20,8 +20,8 @@ const maxExamples = 5
 // Outcome is the decision and the deciding rule of one evaluation. The caller words the decision,
 // "would block" for one that is only observed, for example; two different words are a difference.
 type Outcome struct {
-	Decision string `json:"decision"`
-	RuleID   string `json:"rule_id"`
+	Decision string
+	RuleID   string
 }
 
 // Standard is the standard-detail content of a decision record (guard-runtime §8.4), from the
@@ -32,8 +32,10 @@ type Standard struct {
 	Truncated     bool
 	CWD, RepoRoot string
 	Paths         []string
-	Hosts         []string
-	ArgKeys       []string
+	// PathsUnresolved is true when the call named a path that could not be resolved.
+	PathsUnresolved bool
+	Hosts           []string
+	ArgKeys         []string
 }
 
 // StandardOf returns the standard-detail members of a decision record; ok is false for a record
@@ -46,6 +48,7 @@ func StandardOf(e schema.Event) (s Standard, ok bool) {
 	}
 	if hashed {
 		s = Standard{Summary: e.Summary, Truncated: e.SummaryTruncated != nil && *e.SummaryTruncated, CWD: e.CWD, Paths: e.Paths, Hosts: e.Hosts}
+		s.PathsUnresolved = positive(e.PathsUnresolved)
 		if e.Repo != nil {
 			s.RepoRoot = e.Repo.Root
 		}
@@ -56,6 +59,7 @@ func StandardOf(e schema.Event) (s Standard, ok bool) {
 	if l := e.Local; local {
 		s.Summary, s.Truncated = cmp.Or(s.Summary, l.Summary), s.Truncated || (l.SummaryTruncated != nil && *l.SummaryTruncated)
 		s.CWD, s.RepoRoot = cmp.Or(s.CWD, l.CWD), cmp.Or(s.RepoRoot, l.RepoRoot)
+		s.PathsUnresolved = s.PathsUnresolved || positive(l.PathsUnresolved)
 		s.Paths, s.Hosts, s.ArgKeys = orList(s.Paths, l.Paths), orList(s.Hosts, l.Hosts), orList(s.ArgKeys, l.ArgKeys)
 	}
 	if a := e.Local; a != nil && a.PathsAbs != nil {
@@ -64,6 +68,9 @@ func StandardOf(e schema.Event) (s Standard, ok bool) {
 	}
 	return s, true
 }
+
+// positive reports whether the count n is present and not zero.
+func positive(n *int) bool { return n != nil && *n != 0 }
 
 // orList returns a unless it is empty, then b.
 func orList(a, b []string) []string {
@@ -88,12 +95,12 @@ type ReplayOptions struct {
 // ReplayGroup is one difference: the records whose decision changed from Old to New, decided under
 // the new policy by Rule.
 type ReplayGroup struct {
-	Old         string   `json:"old"`
-	New         string   `json:"new"`
-	Rule        string   `json:"rule"`
-	N           int      `json:"count"`
-	Approximate int      `json:"approximate"`
-	Examples    []string `json:"examples"`
+	Old         string
+	New         string
+	Rule        string
+	N           int
+	Approximate int
+	Examples    []string
 }
 
 // ReplayResult is the result of secruna guard replay (guard-runtime §13.4).

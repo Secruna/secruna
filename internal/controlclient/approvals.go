@@ -58,6 +58,7 @@ type ApprovalQuery struct {
 	BundleVersion     int
 	SessionID         string
 	ClientVersion     string
+	PermissionMode    string // the client's permission mode, for the card; "" when the client has none
 	Kind              string
 	NativeTool        string
 	TwoPerson         bool
@@ -467,6 +468,7 @@ func (a Approvals) create(ctx context.Context, q ApprovalQuery, rec *approvalRec
 		body.BindingsDisplay.Files = append(body.BindingsDisplay.Files, f.Path)
 	}
 	body.Session.Mode, body.Session.Client, body.Session.SessionID, body.Session.ClientVersion = q.SessionMode, q.Client, q.SessionID, q.ClientVersion
+	body.Session.ClientPermissionMode = q.PermissionMode
 	body.Action.Kind, body.Action.NativeTool = q.Kind, q.NativeTool
 	body.Context.Level = "minimal" // no card material leaves the device until the rule's context is wired
 	status, data, err := a.call(ctx, q, 5*time.Second, "POST", "/v1/device/approvals", body, rec.IdempotencyKey)

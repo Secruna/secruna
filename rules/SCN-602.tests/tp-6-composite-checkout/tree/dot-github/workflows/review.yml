@@ -1,0 +1,13 @@
+name: review
+on: pull_request_target
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/fetch
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: Review this pull request.

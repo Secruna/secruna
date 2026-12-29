@@ -29,20 +29,22 @@ import (
 var ErrRemoveRolledBack = errors.New("remove failed; every changed file was restored")
 
 // RemoveOptions are the inputs of Remove. Home is $SECRUNA_HOME, or the system directory at system scope; Clients
-// and Scope select the installs (empty: every one); Mirror, when set, receives a copy of the manifest with mode 0644
+// and Scope select the installs (empty: every one); ProjectRoot, when set, limits the project installs to those of that
+// repository; Mirror, when set, receives a copy of the manifest with mode 0644
 // (the root-owned system manifest); Now is required; Roots gives the expected configuration roots of an install,
 // inside one of which every file must resolve (nil or none: refused); Log nil logs nothing; fault is the test seam
 // before each step, and owner the one of a file's owner (nil: fileOwner).
 type RemoveOptions struct {
-	Home    string
-	Clients []string
-	Scope   string
-	Mirror  string
-	Now     func() time.Time
-	Roots   func(Install) []string
-	Log     func(context.Context, event.Removed) error
-	owner   func(fs.FileInfo) (int, bool)
-	fault   func(step, path string) error
+	Home        string
+	Clients     []string
+	Scope       string
+	ProjectRoot string
+	Mirror      string
+	Now         func() time.Time
+	Roots       func(Install) []string
+	Log         func(context.Context, event.Removed) error
+	owner       func(fs.FileInfo) (int, bool)
+	fault       func(step, path string) error
 }
 
 // RemoveResult is the remove summary: the printed text, the number of installs removed, whether every file was
@@ -185,7 +187,8 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 	}
 	var gone, kept []Install
 	for _, in := range m.Installs {
-		if (len(opt.Clients) == 0 || slices.Contains(opt.Clients, in.Client)) && (opt.Scope == "" || opt.Scope == in.Scope) {
+		if (len(opt.Clients) == 0 || slices.Contains(opt.Clients, in.Client)) && (opt.Scope == "" || opt.Scope == in.Scope) &&
+			(opt.ProjectRoot == "" || in.Scope != "project" || sameProject(in.ProjectRoot, opt.ProjectRoot)) {
 			gone = append(gone, in)
 		} else {
 			kept = append(kept, in)
@@ -252,6 +255,20 @@ func Remove(ctx context.Context, opt RemoveOptions) (RemoveResult, error) {
 		out.WriteString("warning: guard.removed could not be logged\n")
 	}
 	return RemoveResult{Output: out.String(), Removed: len(gone), ByteIdentical: all, Manifest: data}, nil
+}
+
+// sameProject reports whether an install's recorded repository is root, by path or, when one of them goes through a
+// link, by directory. An install without a recorded repository belongs to none.
+func sameProject(recorded, root string) bool {
+	if recorded == "" || root == "" {
+		return false
+	}
+	if filepath.Clean(recorded) == filepath.Clean(root) {
+		return true
+	}
+	a, errA := os.Stat(recorded)
+	b, errB := os.Stat(root)
+	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 // logRemoved logs one guard.removed per scope, with the sorted distinct clients of that scope.
@@ -447,20 +464,28 @@ func restoreRemoved(done []*rmOp, cause error) error {
 }
 
 // stripOwned removes Guard's elements from a file edited after apply (§11.3 step 3): TOML marker blocks, or the
-// owned JSON members and array elements with byte splices that keep every other byte.
+// owned JSON members and array elements with byte splices that keep every other byte. An edited rules file is refused:
+// Guard wrote it as a whole, so nothing tells its lines from the user's.
 func stripOwned(ctx context.Context, f File, data []byte) ([]byte, error) {
+	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
 	switch f.Strategy {
 	case "merge_toml":
-		lines, ok := removeBlocks(strings.SplitAfter(string(data), "\n"))
+		lines, ok := removeBlocks(strings.SplitAfter(string(body), "\n"))
 		if !ok {
 			return nil, fmt.Errorf("%w: %s: unbalanced Guard marker", ErrRefused, f.Path)
 		}
-		return []byte(strings.Join(lines, "")), nil
+		next := []byte(strings.Join(lines, ""))
+		if hasBOM {
+			next = append([]byte(bom), next...)
+		}
+		return next, nil
 	case "merge_json", "owned_file":
+		if f.Format == "starlark" {
+			return nil, fmt.Errorf("%w: %s was edited after apply, and Guard cannot tell its rules from yours; move your own rules to another file, delete this one and run the remove again", ErrRefused, f.Path)
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s: strategy %s cannot be removed from an edited file in this build", ErrRefused, f.Path, f.Strategy)
 	}
-	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
 	m := &merger{ctx: ctx, name: f.Path, body: bytes.Clone(body)}
 	for _, o := range f.Owned {
 		o.ValueSHA256 = strings.TrimPrefix(o.ValueSHA256, "sha256:")

@@ -86,7 +86,7 @@ func TestDeferredExpressionsCompile(t *testing.T) {
 			t.Errorf("%s: group s is %d, the facts say %d", p.ID, got, p.group)
 		}
 	}
-	for _, re := range append(slices.Clone(tab.placeholders), tab.token) {
+	for _, re := range append(slices.Clone(tab.placeholders), tab.token, tab.pemLine) {
 		re.get()
 	}
 }
@@ -112,6 +112,9 @@ func compiled(tab *table) []string {
 	if slices.ContainsFunc(append(slices.Clone(tab.placeholders), tab.token), func(l *lazyRegexp) bool { return l.re != nil }) {
 		out = append(out, "reference")
 	}
+	if tab.pemLine.re != nil {
+		out = append(out, "pem line")
+	}
 	return out
 }
 
@@ -130,6 +133,8 @@ func TestOnlyPossiblePatternsAreCompiled(t *testing.T) {
 		{"key name", "short", "api_key", []string{"password_pair"}},
 		{"github", "echo " + j("gh", "p_", "Ab3dEf6hIj9kLm2nOp5qRs8t"), "command", []string{"github_token"}},
 		{"assignment", "export PASSWORD=" + j("Zq7mWp2x", "Lk9v"), "command", []string{"password_pair", "reference"}},
+		{"pem header text", "grep -n PRIVATE KEY notes.txt", "command", nil},
+		{"private key", j("-----BEGIN", " EC PRIVATE KEY-----\nMHcCAQEE\n-----END", " EC PRIVATE KEY-----"), "command", []string{"private_key_pem", "pem line"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tab := freshTable(t)

@@ -1,4 +1,4 @@
-# UNVERIFIED Azure reference §4, §5, A7, A17: a macro is pasted into the script
+# Azure reference §4, §5, A7, A17: a macro is pasted into the script
 # text, so the commit message becomes part of the agent prompt.
 trigger: [main]
 jobs:

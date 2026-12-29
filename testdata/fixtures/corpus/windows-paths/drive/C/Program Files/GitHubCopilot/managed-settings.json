@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "command": "C:/Acme/hooks/check-tool.cmd", "timeoutSec": 10 }
+    ]
+  }
+}

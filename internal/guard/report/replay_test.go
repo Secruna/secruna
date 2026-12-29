@@ -39,13 +39,16 @@ func TestStandardOf(t *testing.T) {
 	minimal := replayRecord(ts, "ask", "r", "")
 	minimal.Detail, minimal.Summary = "minimal", ""
 	local := minimal
-	yes := true
+	yes, one, none := true, 1, 0
 	local.Local = &schema.EventLocal{
 		Level: "standard", Summary: "git push origin main", SummaryTruncated: &yes, CWD: ".",
 		PathsAbs: &schema.PathsAbs{CWD: "/w/app", RepoRoot: "/w/app", Paths: []string{"/w/app/a.txt"}},
 	}
 	hashed := replayRecord(ts, "ask", "r", "git push")
 	hashed.CWD, hashed.Repo, hashed.Paths = ".", &schema.Repo{Remote: "github.com/acme/app", Root: "."}, []string{"a.txt"}
+	unresolved, unresolvedLocal, resolved := hashed, minimal, hashed
+	unresolved.PathsUnresolved, resolved.PathsUnresolved = &one, &none
+	unresolvedLocal.Local = &schema.EventLocal{Level: "standard", PathsUnresolved: &one}
 	tests := []struct {
 		name string
 		e    schema.Event
@@ -55,6 +58,9 @@ func TestStandardOf(t *testing.T) {
 		{"minimal is not replayable", minimal, Standard{}, false},
 		{"standard in local", local, Standard{Summary: "git push origin main", Truncated: true, CWD: "/w/app", RepoRoot: "/w/app", Paths: []string{"/w/app/a.txt"}}, true},
 		{"standard hashed", hashed, Standard{Summary: "git push", CWD: ".", RepoRoot: ".", Paths: []string{"a.txt"}}, true},
+		{"unresolved path hashed", unresolved, Standard{Summary: "git push", CWD: ".", RepoRoot: ".", Paths: []string{"a.txt"}, PathsUnresolved: true}, true},
+		{"unresolved path in local", unresolvedLocal, Standard{PathsUnresolved: true}, true},
+		{"no unresolved path", resolved, Standard{Summary: "git push", CWD: ".", RepoRoot: ".", Paths: []string{"a.txt"}}, true},
 		{"absent detail is not replayable", func() schema.Event { e := hashed; e.Detail = ""; return e }(), Standard{}, false},
 	}
 	for _, tt := range tests {

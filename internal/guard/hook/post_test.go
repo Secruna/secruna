@@ -28,7 +28,7 @@ import (
 
 func maintenanceFixture(t *testing.T) (string, *eventlog.Log, func() event.Envelope, *time.Time) {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	seq := 0
 	newID := func() string { seq++; return fmt.Sprintf("evt_%026d", seq) }

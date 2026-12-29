@@ -174,7 +174,7 @@ type failureHome struct {
 
 func newFailureHome(t *testing.T, policyMode, installMode string) *failureHome {
 	t.Helper()
-	f := &failureHome{hookIOHome: &hookIOHome{t: t, home: t.TempDir()}, repo: observeRepo(t)}
+	f := &failureHome{hookIOHome: &hookIOHome{t: t, home: privateDir(t)}, repo: observeRepo(t)}
 	f.write(f.home, "policy.yaml", "version: 1\nname: acme\nmode: "+policyMode+"\n")
 	f.write(f.home, "state/applied.json", string(appliedManifest(installMode)))
 	f.repoPolicy = "version: 1\nname: acme-repo\nmode: " + policyMode + "\n"

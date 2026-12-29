@@ -77,9 +77,20 @@ func pipelineBinary(t *testing.T, tags string) string {
 	return bin
 }
 
+// privateDir is a directory the hook accepts as --home: t.TempDir is readable by others
+// under the usual umask, and the hook refuses that (guard-runtime §2.1 rule 5).
+func privateDir(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func pipelineHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	raw, err := os.ReadFile("../../../policies/baseline.yaml")
 	if err != nil {
 		t.Fatal(err)

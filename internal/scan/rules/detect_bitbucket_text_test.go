@@ -306,6 +306,20 @@ func TestBitbucketTextCases(t *testing.T) {
 `,
 		},
 		{
+			name: "custom variable overwritten with a literal before the agent",
+			file: custom + `            - PR_TITLE=fixed
+            - claude -p "Triage $PR_TITLE"
+`,
+		},
+		{
+			name: "custom variable overwritten in script, used in after-script",
+			file: custom + `            - PR_TITLE=fixed
+          after-script:
+            - claude -p "Triage $PR_TITLE"
+`,
+			want: []string{bbPath + ":11 pipeline=custom/ai-triage step=triage source=custom_variable sink=prompt line=claude -p \"Triage $PR_TITLE\""},
+		},
+		{
 			name: "git log of a pull-request run without -1 is the log",
 			file: pr + `            - claude -p "Summarise $(git log --format=%B -5)"
 `,
