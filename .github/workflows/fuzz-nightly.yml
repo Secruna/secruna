@@ -131,6 +131,7 @@ jobs:
           - { target: FuzzParseBench, package: ./tools/repo-checks/bench, runner: ubuntu-24.04 }
           - { target: FuzzParsers, package: ./tools/repo-checks/deps, runner: ubuntu-24.04 }
           - { target: FuzzCheckLicences, package: ./tools/repo-checks/layout, runner: ubuntu-24.04 }
+          - { target: FuzzManifest, package: ./tools/repo-checks/npmscripts, runner: ubuntu-24.04 }
           - { target: FuzzParseSession, package: ./tools/repo-checks/sarifupload, runner: ubuntu-24.04 }
           - { target: FuzzCheck, package: ./tools/repo-checks/securitytxt, runner: ubuntu-24.04 }
           - { target: FuzzGeneratedSet, package: ./tools/repo-checks/structure, runner: ubuntu-24.04 }

@@ -18,7 +18,7 @@ Run a check with `GOWORK=off tools/go run ./tools/repo-checks <check>`; `make ch
 |---|---|---|---|
 | `names` | A term of the private deny-list in a file, a file name or (with `-commits`) the commit history; **a missing, empty or too short list** | G12, SEC-131 | [`names`](names) |
 | `negative-controls` | A test that still passes in a build with its sabotage tag | G16 | [`negctl`](negctl) |
-| `npmscripts` | A `package.json` under `integrations/npm/` or `tools/gen/npm/` whose `scripts` hold `install`, `preinstall` or `postinstall`; no such `package.json`, or one that does not parse | NFR-0.6 | [`npmscripts`](npmscripts) |
+| `npmscripts` | A `package.json` under `integrations/npm/` or `tools/gen/npm/` with install/prepare hooks (including pre/post), `gypfile: true` or a sibling `binding.gyp`; no such manifest, one over 1 MiB, or one that does not parse | NFR-0.6 | [`npmscripts`](npmscripts) |
 | `workflows` | A workflow without top-level `permissions: {}`, an action that is not pinned by commit or not on the allow-list, a privileged trigger, untrusted input outside `env:`, a switched-off gate, a self-hosted runner | G13, SEC-127 | [`workflows`](workflows) |
 | `headers` | A source file without the Apache-2.0 SPDX identifier | G11 | [`headers`](headers) |
 | `vulns` | A critical or high advisory, or one of unknown severity, in an osv-scanner report over a lock file. Lower severities are printed on every run and do not fail the gate | G8 | [`vulns`](vulns) |
