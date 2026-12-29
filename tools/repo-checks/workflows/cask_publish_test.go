@@ -27,7 +27,9 @@ func caskSums(version string) string {
 }
 
 // renderedCask is the cask of version, as GoReleaser renders it from the
-// archives of caskSums.
+// archives of caskSums: it writes the version as #{version} wherever it occurs
+// in a URL, so the tag v<version> of a release becomes v#{version} (the cask of
+// v0.1.8), while a snapshot version does not occur in the tag.
 func renderedCask(t *testing.T, version, tag string) string {
 	t.Helper()
 
@@ -36,7 +38,12 @@ func renderedCask(t *testing.T, version, tag string) string {
 		t.Fatal(err)
 	}
 
-	return strings.NewReplacer("@VERSION@", version, "@TAG@", tag,
+	tagForm := tag
+	if tag == "v"+version {
+		tagForm = "v#{version}"
+	}
+
+	return strings.NewReplacer("@VERSION@", version, "@TAG@", tagForm,
 		"@SHA256_darwin_amd64@", strings.Repeat("a", 64), "@SHA256_darwin_arm64@", strings.Repeat("b", 64),
 		"@SHA256_linux_amd64@", strings.Repeat("c", 64), "@SHA256_linux_arm64@", strings.Repeat("d", 64),
 	).Replace(string(template))
@@ -68,6 +75,7 @@ func TestCaskCheckAcceptsOnlyTheRenderedCask(t *testing.T) {
 		{"code added", strings.Replace(cask, "  zap ", "  postflight do\n    system \"true\"\n  end\n\n  zap ", 1), sums, version, tag, differs},
 		{"text after the end", cask + "system \"true\"\n", sums, version, tag, differs},
 		{"another version", renderedCask(t, "1.2.2", "v1.2.2"), sums, version, tag, differs},
+		{"release with the tag written out", strings.ReplaceAll(cask, "download/v#{version}/", "download/"+tag+"/"), sums, version, tag, differs},
 		{"empty cask", "", sums, version, tag, differs},
 		{"empty checksums", cask, "", version, tag, listed},
 		{"archive listed twice", cask, sums + sums, version, tag, listed},
