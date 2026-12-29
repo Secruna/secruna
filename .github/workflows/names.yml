@@ -194,3 +194,5 @@ jobs:
           cache: false
       - name: Without a list the check must fail with exit code 2
         run: make names-self-test
+      - name: The same, for the owner-identifier check
+        run: make ownerids-self-test
