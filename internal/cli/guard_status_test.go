@@ -20,43 +20,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
-
 	"github.com/secruna/secruna/internal/guard/doctor"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/pkg/policy"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
-// guardStatusSchema is the design copy of secruna.guard-status/v1; the published and embedded
-// copies are split into their own task (see internal/guard/doctor/status_test.go).
-const guardStatusSchema = "../../docs/schemas/guard-status-v1.schema.json"
-
-// validateGuardStatus validates doc against guardStatusSchema (draft 2020-12), offline.
-func validateGuardStatus(doc []byte) error {
-	src, err := os.ReadFile(guardStatusSchema)
-	if err != nil {
-		return err
-	}
-	sdoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(src))
-	if err != nil {
-		return err
-	}
-	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020)
-	if err := c.AddResource("file:///guard-status-v1.schema.json", sdoc); err != nil {
-		return err
-	}
-	sch, err := c.Compile("file:///guard-status-v1.schema.json")
-	if err != nil {
-		return err
-	}
-	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
-	if err != nil {
-		return err
-	}
-	return sch.Validate(v)
-}
+// validateGuardStatus validates doc against the embedded secruna.guard-status/v1.
+func validateGuardStatus(doc []byte) error { return schema.Validate(schema.GuardStatusV1, doc) }
 
 // runGuardStatus runs guard status with args under a fresh HOME and returns the exit code and
 // standard output.
@@ -172,7 +144,7 @@ func statusInstalledHomeWith(t *testing.T, verification string) (string, string)
 		path := filepath.Join(home, in.dir, in.file)
 		statusWrite(t, path, raw)
 		installs = append(installs, map[string]any{
-			"client": in.client, "client_version": in.version, "scope": "user", "mode": "enforce", "fail_closed": in.client != "codex",
+			"client": in.client, "client_version": in.version, "applied_at": "1999-12-01T00:00:00.000Z", "scope": "user", "mode": "enforce", "fail_closed": in.client != "codex",
 			"verification": map[string]any{"status": verification},
 			"files":        []any{map[string]any{"path": path, "format": "json", "strategy": "owned_file", "written_sha256": digest(raw)}},
 		})
@@ -379,6 +351,53 @@ func TestGuardStatusHelpNamesTrustAndTamper(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("guard status --help does not say %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestGuardStatusRepositoryLayer: the repository layer is the policy at the repository root, also from a
+// subdirectory, and the user policy of a home directory is no repository policy.
+func TestGuardStatusRepositoryLayer(t *testing.T) {
+	doc := []byte("version: 1\nname: acme-repo\n")
+	for _, tc := range []struct {
+		name, dir string
+		trusted   bool
+		want      string
+	}{
+		{"subdirectory, trusted", "src/billing/api/v1", true, "active"},
+		{"subdirectory, not trusted", "src/billing/api/v1", false, "present_not_trusted"},
+		{"repository without a policy", "src/other/api", false, "absent"},
+		{"home directory", ".", false, "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := statusInstalledHome(t)
+			repo := filepath.Join(home, "src", "billing")
+			statusWrite(t, filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"))
+			statusWrite(t, filepath.Join(home, "src", "other", ".git", "HEAD"), []byte("ref: refs/heads/main\n"))
+			statusWrite(t, filepath.Join(repo, ".secruna", "policy.yaml"), doc)
+			if tc.trusted {
+				store := state.TrustStore{
+					Home: filepath.Join(home, ".secruna"), Now: logNow,
+					Log: func(context.Context, string, string, string) error { return nil },
+				}
+				if _, err := store.Trust(t.Context(), repo, "", doc, state.TrustLint{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(home, filepath.FromSlash(tc.dir))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			_, out := executeGuardStatus(t, "--json")
+			var s doctor.Status
+			if err := json.Unmarshal([]byte(out), &s); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(s.Policy.Layers, func(l doctor.LayerStatus) bool { return l.Layer == "repo" })
+			if i < 0 || s.Policy.Layers[i].State != tc.want {
+				t.Fatalf("layers %+v; want repo %s", s.Policy.Layers, tc.want)
+			}
+		})
 	}
 }
 
