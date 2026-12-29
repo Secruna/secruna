@@ -61,6 +61,27 @@ func TestVolumeRoot(t *testing.T) {
 	}
 }
 
+// TestVolumeRootResult: a home directory at the root of the volume does not
+// refuse the result, although every absolute path is below it.
+func TestVolumeRootResult(t *testing.T) {
+	in := skeletonInput()
+	in.Paths = PathMap{Home: "/"}
+	id := in.Findings[0].ID
+	in.Findings[0].Location.Path = "/.claude/settings.json"
+	in.Findings[0].Message = "the hook runs /usr/bin/node"
+
+	res, err := Assemble(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range res.Findings {
+		if f.ID == id && (f.Location.Path != "~/.claude/settings.json" || f.Message != "the hook runs /usr/bin/node") {
+			t.Errorf("path %q, message %q", f.Location.Path, f.Message)
+		}
+	}
+}
+
 // TestSuppressionTextHidesHostRoots: the reason of a suppression may name a
 // host path; it is made logical and does not refuse the result.
 func TestSuppressionTextHidesHostRoots(t *testing.T) {
