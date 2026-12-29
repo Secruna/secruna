@@ -1139,6 +1139,88 @@ func TestLateSpansSortedAndDisjoint(t *testing.T) {
 	}
 }
 
+// renderedPatterns are the patterns of synthetic whose text secrets.Detect
+// finds without key context.
+func renderedPatterns() []string {
+	return []string{
+		"private_key_pem", "anthropic_key", "openai_key", "github_token", "gitlab_token", "npm_token",
+		"slack_token", "slack_webhook", "aws_access_key_id", "google_api_key", "azure_client_secret",
+		"secruna_token", "jwt", "basic_auth_url", "bearer_literal", "password_pair",
+	}
+}
+
+// renderedOutputs renders res with the real Markdown and table renderers,
+// the table at several widths and with colour, so that Markdown escapes and
+// table wrapping both reach the late writer. The key names the case.
+func renderedOutputs(t *testing.T, res schema.Result) map[string]Output {
+	t.Helper()
+
+	outs := map[string]Output{"md": {Format: "md", Data: []byte(renderMarkdown(t, res, MarkdownOptions{}))}}
+
+	for _, opts := range []TableOptions{{Width: 40}, {Width: 57}, {Width: 100}, {Width: 100, Color: true, ShowInfo: true}, {Width: 40, Color: true, ShowInfo: true}} {
+		name := fmt.Sprintf("table width %d colour %t", opts.Width, opts.Color)
+		outs[name] = Output{Format: "table", Data: []byte(renderTable(t, res, opts))}
+	}
+
+	for k, o := range outs {
+		o.Findings = res.Findings
+		outs[k] = o
+	}
+
+	return outs
+}
+
+// TestLateRedactionRenderedFormats: a secret that a renderer writes
+// unredacted is caught by the late writer although the Markdown renderer escapes it (\_, \~, &#58;, &#64;) and the
+// table renderer wraps it across lines (a PEM block, a long token cut hard
+// at the width). No 8-character fragment of its random part is left, the
+// redaction is reported as secret_redacted_late, and strict-late refuses.
+func TestLateRedactionRenderedFormats(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 1)) //nolint:gosec // G404: deterministic test input, not a secret
+
+	for _, pattern := range renderedPatterns() {
+		text, core := synthetic(r, pattern)
+		if len(secrets.Detect(text, "")) == 0 {
+			t.Fatalf("%s: the synthetic text is not detected: the case would prove nothing", pattern)
+		}
+
+		res := loadResult(t, sampleMarkdownResult)
+		res.Findings[0].Message = "token " + text + " in the server arguments"
+
+		for name, out := range renderedOutputs(t, res) {
+			t.Run(pattern+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				if !shows(out.Data, core) {
+					t.Fatal("the renderer does not show the secret: the case would prove nothing")
+				}
+
+				var stdout bytes.Buffer
+
+				diags, err := SafeWriter{Stdout: &stdout, Stderr: io.Discard}.ToStdout(t.Context(), out)
+				if err != nil {
+					t.Fatalf("write: %v", err)
+				}
+
+				if shows(stdout.Bytes(), core) {
+					t.Error("the written output still shows 8 or more characters of the secret")
+				}
+
+				if !lateReported(diags, out.Format, res.Findings[0].RuleID) {
+					t.Errorf("no %s for format %s and rule %s: %+v", CodeSecretRedactedLate, out.Format, res.Findings[0].RuleID, diags)
+				}
+
+				var strict bytes.Buffer
+				if _, err := (SafeWriter{Stdout: &strict, StrictLate: true}).ToStdout(t.Context(), out); !errors.Is(err, ErrLateRedaction) || strict.Len() != 0 {
+					t.Errorf("strict-late: error %v, %d bytes written; want ErrLateRedaction and 0", err, strict.Len())
+				}
+			})
+		}
+	}
+}
+
 // TestLateRedactionLongLines: the table of a finding whose path, like that of
 // an unreadable file, is longer than the width. wrap cuts these lines hard as
 // well, so none is wider than the width and a token cut hard on any line is
@@ -1177,10 +1259,63 @@ func TestLateRedactionLongLines(t *testing.T) {
 	}
 }
 
+// TestLateRedactionComparisonTable: the block that a --compare run adds to
+// the table is written at the width of the table, long values included, so
+// the longest line of the whole output is still the width that wrap cut at,
+// and a token cut hard in the block is redacted late.
+func TestLateRedactionComparisonTable(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(114, 6)) //nolint:gosec // G404: deterministic test input, not a secret
+
+	for _, pattern := range []string{"github_token", "anthropic_key", "jwt"} {
+		for _, opts := range []TableOptions{{Width: 40, Color: true}, {Width: 57}, {Width: 100}} {
+			text, core := synthetic(r, pattern)
+
+			res := loadResult(t, sampleMarkdownResult)
+
+			previous, err := json.Marshal(strings.Repeat("x", 130) + " token " + text)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.Comparison = json.RawMessage(`{"previous":` + string(previous) + `,"new":[],"fixed":[],"unchanged":0,"changed":[]}`)
+
+			data, err := AddComparisonTable([]byte(renderTable(t, res, opts)), res, CompareDetail{}, opts)
+			if err != nil {
+				t.Fatalf("%s, width %d: AddComparisonTable: %v", pattern, opts.Width, err)
+			}
+
+			if got := fullWidth(data); got != opts.Width {
+				t.Errorf("%s, width %d: the longest line has %d visible characters", pattern, opts.Width, got)
+			}
+
+			var stdout bytes.Buffer
+
+			diags, err := SafeWriter{Stdout: &stdout, Stderr: io.Discard}.ToStdout(t.Context(), Output{Format: "table", Data: data})
+			if err != nil {
+				t.Fatalf("%s, width %d: write: %v", pattern, opts.Width, err)
+			}
+
+			if !shows(data, core) || shows(stdout.Bytes(), core) || !lateReported(diags, "table", "") {
+				t.Errorf("%s, width %d: secret in the input %t, in the output %t, %d diagnostics; want true, false and %s",
+					pattern, opts.Width, shows(data, core), shows(stdout.Bytes(), core), len(diags), CodeSecretRedactedLate)
+			}
+		}
+	}
+}
+
 // TestLateViewsMemory: a normalised view of a large output takes about the
 // size of the output, not a multiple of it. It measures the allocations of
-// the process, so it does not run in parallel.
+// the process, so it does not run in parallel. An output whose format writes
+// its text as it is, or that holds no escape, is scanned without a view.
 func TestLateViewsMemory(t *testing.T) {
+	for _, format := range []string{"diagnostics", "html", "sarif", "md", "junit"} {
+		if n := len(normalisedViews([]byte("a plain line\n"), format)); n != 0 {
+			t.Errorf("%s: %d views of an output without an escape, want none", format, n)
+		}
+	}
+
 	line := findingIndent + strings.Repeat("word ", 17) + "\n"
 
 	for format, data := range map[string][]byte{
