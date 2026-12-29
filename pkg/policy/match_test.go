@@ -561,6 +561,38 @@ func TestUnknownProgramWord(t *testing.T) {
 	}
 }
 
+// TestDynamicProgramWord: a program word with an expansion has no base name. A pattern without "/"
+// that names a program does not match it, one with "/" is compared with its text, and a rule that
+// blocks a directory therefore also decides for a word whose last component is not known.
+func TestDynamicProgramWord(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		pattern, word string
+		want          bool
+	}{
+		{"deploy", "./ops/$X", false},
+		{"$X", "$X", false},
+		{"./ops/*", "./ops/$X", true},
+		{"./ops/deploy", "./ops/$X", false},
+		{"/usr/bin/git", "$G", false},
+		{"/usr/bin/git", "/usr/bin/$(echo git)", false},
+	} {
+		a := shell(c.word+" now", "unknown", []string{"indirection"}, schema.Segment{Program: "<dynamic>", Class: "unknown"})
+		s := Subject{Action: &a, Args: [][]string{{"now"}}, Written: []string{c.word}}
+		p := policyOf(t, org(enforce+"rules:\n"+rule("ops", `{kind: shell, program: "`+c.pattern+`"}`, "blocked")))
+
+		want := "default/shell.unknown"
+		if c.want {
+			want = "org/ops"
+		}
+
+		if got := Evaluate(s, p); got.RuleID != want {
+			t.Errorf("program %q on %q: %s decided by %s, want %s", c.pattern, c.word, got.Decision, got.RuleID, want)
+		}
+	}
+}
+
 // TestPathAnyInAndPathIn is acceptance criterion 3 (A2).
 func TestPathAnyInAndPathIn(t *testing.T) {
 	t.Parallel()

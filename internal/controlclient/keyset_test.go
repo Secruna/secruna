@@ -161,6 +161,54 @@ func TestFetchKeySetTimeout(t *testing.T) {
 	})
 }
 
+// TestFetchKeySetLateEnd: an answer whose body ends without an error only after the caller gave up, or after the 15
+// seconds have passed, is refused: its text may be cut off.
+func TestFetchKeySetLateEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		late func(cancel context.CancelFunc)
+	}{
+		{"cancelled", func(cancel context.CancelFunc) { cancel() }},
+		{"timed out", func(context.CancelFunc) { time.Sleep(16 * time.Second) }}, // of the fake clock
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				transport := lateEndTransport{late: func() { tc.late(cancel) }}
+
+				got, err := FetchKeySet(ctx, transport, "https://control.example.com")
+				if got != nil || err == nil {
+					t.Errorf("got %q, error %v; want an error and no text", got, err)
+				}
+			})
+		})
+	}
+}
+
+// lateEndTransport answers with the start of a key set and calls late before the body ends without an error.
+type lateEndTransport struct{ late func() }
+
+func (l lateEndTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := io.MultiReader(bytes.NewReader([]byte(`{"keys"`)), lateEnd(l))
+
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Header: http.Header{}, Request: r}, nil
+}
+
+// lateEnd is the end of the body of a lateEndTransport.
+type lateEnd struct{ late func() }
+
+func (l lateEnd) Read([]byte) (int, error) {
+	l.late()
+
+	return 0, io.EOF
+}
+
 // silentTransport never answers: it returns when the request is given up.
 type silentTransport struct{}
 

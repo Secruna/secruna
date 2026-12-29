@@ -228,7 +228,7 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 			Key: grantKeyOf(req.ActionFingerprint, req.RuleID), Fingerprint: req.ActionFingerprint, RuleID: req.RuleID, Group: group,
 			Reason: req.Reason, PolicyHash: req.PolicyHash, SessionMode: session, Client: req.Client, EventID: req.EventID,
 			TimeoutS: req.TimeoutS, HoldS: hold, GrantValidS: req.GrantValidS, Started: req.Started, Bind: req.Bind,
-			BundleVersion: req.BundleVersion, SessionID: req.SessionID, ClientVersion: req.ClientVersion, Kind: req.Kind,
+			BundleVersion: req.BundleVersion, SessionID: req.SessionID, ClientVersion: req.ClientVersion, PermissionMode: req.PermissionMode, Kind: req.Kind,
 			NativeTool: req.NativeTool, TwoPerson: req.TwoPerson, AllowSelfApproval: req.AllowSelfApproval,
 		})
 	}
@@ -271,7 +271,11 @@ func (r Resolver) approver(ctx context.Context, req Request, session string, msg
 		return deny(SituationUnreachable, ResolutionUnreachableDenied)
 	case ApprovalUnreachable: // step 3.6
 		if req.OnUnreachable == "ask_self" && session == string(ModeInteractive) {
-			return r.local(ctx, req, session, msg, false)
+			res = r.local(ctx, req, session, msg, false)
+			if res.Resolution != ResolutionInternalError {
+				res.Resolution = ResolutionUnreachableAskSelf // the record shows that no approver decided
+			}
+			return res
 		}
 		return deny(SituationUnreachable, ResolutionUnreachableDenied)
 	}

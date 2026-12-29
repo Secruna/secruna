@@ -265,7 +265,7 @@ func TestTestNowUnparsableRefuses(t *testing.T) {
 func TestBenchlockWritesHoldTimes(t *testing.T) {
 	t.Parallel()
 
-	home := t.TempDir()
+	home := privateDir(t)
 	var stderr bytes.Buffer
 	withBenchlock(true, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow}, func(in pipelineInputs) answer {
 		log, err := eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: "0.1.0-test", Now: in.now, NewID: func() string { return "evt_0000000000000000000000000a" }})
@@ -412,7 +412,7 @@ func TestBenchlockReportsSilentFailure(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		var stderr bytes.Buffer
 		out := withBenchlock(on, &stderr, pipelineInputs{env: testNowEnv(""), now: realNow, version: "0.0.0-test", newID: func() string { return "evt_00000000000000000000000001" }}, func(in pipelineInputs) answer {
-			return runPipeline(t.Context(), Invocation{Home: t.TempDir(), Client: "claude-code", Event: "PostToolUse"}, strings.NewReader("{"), in)
+			return runPipeline(t.Context(), Invocation{Home: privateDir(t), Client: "claude-code", Event: "PostToolUse"}, strings.NewReader("{"), in)
 		})
 		if out.kind != "" || out.code != 0 || out.stdout != "" || out.stderr != "" {
 			t.Fatal("post hook changed its answer")

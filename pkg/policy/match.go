@@ -79,6 +79,7 @@ type Subject struct {
 	// the segment's program is deploy), parallel to Action.Shell.Segments. A program pattern
 	// containing "/" is compared with it (A.3.2); when the lengths differ no such pattern holds,
 	// and MatchChecked returns ErrArgs where the base name of a segment may satisfy one.
+	// A word with an expansion ($X, ./ops/$X) is compared by its text: its value is not known.
 	Written []string
 	// Now is the evaluation time. With the zero time no time matcher holds.
 	Now time.Time

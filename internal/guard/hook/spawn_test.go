@@ -88,7 +88,7 @@ func fakeSync(args []string) {
 // enrolledHome is a home with control/device.json and an applied.json whose binary.path is bin.
 func enrolledHome(t *testing.T, bin string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	for name, content := range map[string]string{
 		"control/device.json": `{"schema":"secruna.device/v1","device_id":"dev_00000000000000000000000001"}`,
 		"state/applied.json":  `{"schema":"secruna.applied/v1","binary":{"path":` + strconv.Quote(bin) + `},"installs":[]}`,
@@ -253,7 +253,7 @@ func TestSpawnRefusesBinaryPath(t *testing.T) {
 
 // A failed spawn is logged at most once per hour (state/sync.spawn_failed carries the time of the last one).
 func TestSpawnFailureLoggedOncePerHour(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	var got []bool
 	for _, d := range []time.Duration{0, time.Minute, 59 * time.Minute, time.Hour, time.Hour + time.Second, 2 * time.Hour} {

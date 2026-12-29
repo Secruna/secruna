@@ -47,6 +47,7 @@ type ApprovalQuery struct {
 	BundleVersion     int
 	SessionID         string
 	ClientVersion     string
+	PermissionMode    string
 	Kind              string
 	NativeTool        string
 	TwoPerson         bool

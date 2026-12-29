@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +45,87 @@ const maxMarkerSize = 128
 const redirectWindow = 64 << 10
 
 const redirectState = "env_redirect"
+
+const ownerMismatchState = "state_owner_mismatch"
+
+// homeTrust is how far the hook relies on the directory --home names. The zero
+// value trusts nothing.
+type homeTrust int
+
+const (
+	homeForeign  homeTrust = iota // another user owns or may write it, or it cannot be examined
+	homeReadable                  // the user's own, but others may read or enter it
+	homePrivate                   // the user's own with mode 0700
+)
+
+// CheckHome reports whether the hook accepts home as its state directory: a
+// directory of the current user with mode 0700, or one that does not exist yet
+// (guard-runtime §2.1 rule 5). guard doctor uses it to explain a refusal.
+func CheckHome(home string) error {
+	if homeTrustOf(home, systemHome(), os.Geteuid()) != homePrivate {
+		return errors.New("hook: the state directory is not the user's own with mode 0700")
+	}
+	return nil
+}
+
+// homeTrustOf examines home for the user id self. An absent directory is
+// accepted, because the hook creates it with mode 0700. A symbolic link is
+// followed when it is the user's own. system, the state root that a
+// system-scope registration names for every user, belongs to root.
+func homeTrustOf(home, system string, self int) homeTrust {
+	link, err := os.Lstat(home)
+	if errors.Is(err, fs.ErrNotExist) {
+		return homePrivate
+	}
+	if err != nil {
+		return homeForeign
+	}
+	dir, err := os.Stat(home)
+	if err != nil || !dir.IsDir() {
+		return homeForeign
+	}
+	return judgeHome(link, dir, filepath.Clean(home) == system, self)
+}
+
+// systemHome is the state root of system-scope registrations (guard-runtime
+// §2.1 rule 6).
+func systemHome() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "/var/db/secruna"
+	case "windows":
+		return `C:\ProgramData\Secruna`
+	}
+	return "/var/lib/secruna"
+}
+
+// refuseHome is the answer when --home is not private: failure kind
+// state_unreadable under the failure rule of guard-runtime §9.1. Only a
+// directory that nobody else can write is used at all: its manifest may say
+// observe, and the finding state_owner_mismatch is recorded in its log. In any
+// other directory the manifest may be planted and the log a link, so nothing
+// is read or written there and the rule fails closed.
+func refuseHome(ctx context.Context, inv Invocation, in pipelineInputs, known *failures, trust homeTrust) answer {
+	home := ""
+	if trust == homeReadable {
+		home = inv.Home
+	}
+	known.set(func(f *failures) { f.home, f.client, f.event, f.version = home, inv.Client, inv.Event, in.version })
+	if home != "" {
+		var set *secrets.Set
+		finding := schema.TamperFinding{Client: "secruna", Path: set.Redact(home, secrets.FormLog), State: ownerMismatchState}
+		rec, err := event.NewTamperDetected(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.Tamper{Trigger: "hook", Findings: []schema.TamperFinding{finding}})
+		appendAlone(ctx, home, in, rec, err)
+	}
+	if in.failed != nil {
+		in.failed(FailureStateUnreadable)
+	}
+	if silentEvent(inv.Client, inv.Event) {
+		return answer{}
+	}
+	known.prepare(ctx)
+	return failure(FailureStateUnreadable)
+}
 
 // envRedirect reports whether the SECRUNA_HOME of the hook's environment names
 // another directory than home, the --home of the registration, and returns its

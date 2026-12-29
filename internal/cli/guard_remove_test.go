@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -278,6 +280,117 @@ func TestGuardRemoveSystemRoot(t *testing.T) {
 		got := cli.ConfigRoots(apply.Install{Client: client, Scope: "system"})
 		if diff := cmp.Diff(apply.SystemRoots(client, runtime.GOOS), got); diff != "" || slices.Contains(got, string(filepath.Separator)) {
 			t.Errorf("%s: system roots %v (-want +got):\n%s", client, got, diff)
+		}
+	}
+}
+
+// projectInstalls records one project-scope install of Claude Code in each of the repositories below dir in the
+// manifest of the Guard home, and returns their settings files. This build's guard apply writes no project scope.
+func projectInstalls(t *testing.T, dir string, repos ...string) []string {
+	t.Helper()
+	var plans []apply.InstallPlan
+	var files []string
+	for _, name := range repos {
+		root := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(root, ".claude", "settings.json")
+		files = append(files, file)
+		plans = append(plans, apply.InstallPlan{
+			Client: "claude-code", Surface: "any", Scope: "project", ProjectRoot: root, ClientVersion: "2.1.327",
+			PolicyHash: "sha256:" + strings.Repeat("a", 64), Mode: "observe", TimeoutS: 120,
+			Files: []apply.FilePlan{{Path: file, Root: root, Format: "json", Strategy: "merge_json", Elements: []apply.Element{
+				{Path: []string{"permissions", "disableBypassPermissionsMode"}, Value: json.RawMessage(`"disable"`)},
+			}}},
+		})
+	}
+	n := 0
+	res, err := apply.Apply(t.Context(), apply.Options{
+		Home: filepath.Join(dir, "home", ".secruna"), StateHome: filepath.Join(dir, "home", ".secruna"), Version: "0.1.0",
+		Binary: apply.Binary{Path: "/usr/local/bin/secruna", ResolvedPath: "/usr/local/bin/secruna", SHA256: "sha256:" + strings.Repeat("b", 64), InstallChannel: "homebrew"},
+		Now:    func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+		NewID: func() string {
+			n++
+			return fmt.Sprintf("ins_01m81tnknme00r00%010d", n)
+		},
+	}, plans)
+	if err != nil || res.Changed != len(repos) {
+		t.Fatalf("project installs: %+v, %v", res, err)
+	}
+	return files
+}
+
+// TestGuardRemoveProjectScope: --scope project removes the installs of the repository around the working directory
+// only; outside a repository it exits 2 and changes nothing. Without --scope every install goes.
+func TestGuardRemoveProjectScope(t *testing.T) {
+	exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+	for _, tc := range []struct {
+		name, cwd string
+		args      []string
+		code      int
+		left      []bool // the settings of acme and other are still there
+	}{
+		{"root", "acme", []string{"--scope", "project"}, cli.ExitOK, []bool{false, true}},
+		{"directory below", "other/docs", []string{"--scope", "project"}, cli.ExitOK, []bool{true, false}},
+		{"no repository", "plain", []string{"--scope", "project"}, cli.ExitUsage, []bool{true, true}},
+		{"every scope", "acme", nil, cli.ExitOK, []bool{false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, _ := guardHome(t, "observe", "2.1.327")
+			files := projectInstalls(t, dir, "acme", "other")
+			cwd := filepath.Join(dir, filepath.FromSlash(tc.cwd))
+			if err := os.MkdirAll(cwd, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(cwd)
+			code, out, errs := guardRemove(t, tc.args...)
+			if code != tc.code || (code != cli.ExitOK) != strings.Contains(errs, "not in a repository") {
+				t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+			}
+			if diff := cmp.Diff(tc.left, []bool{exists(files[0]), exists(files[1])}); diff != "" {
+				t.Errorf("settings left (-want +got):\n%s\n%s", diff, out)
+			}
+		})
+	}
+}
+
+// TestGuardRemoveCursorRoots: a Cursor install is below two roots when XDG_CONFIG_HOME is set: the hooks in
+// ~/.cursor and the CLI configuration in $XDG_CONFIG_HOME/cursor. Both files are restored.
+func TestGuardRemoveCursorRoots(t *testing.T) {
+	dir, _ := guardHome(t, "enforce", "2.1.327")
+	xdg, bin := filepath.Join(dir, "xdg"), t.TempDir()
+	t.Setenv("CURSOR_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("PATH", bin)
+	script(t, filepath.Join(bin, "cursor"), "echo 3.21.18\n")
+	hooks, config := filepath.Join(dir, "home", ".cursor", "hooks.json"), filepath.Join(xdg, "cursor", "cli-config.json")
+	original := map[string]string{hooks: "{\"version\": 1, \"hooks\": {}}\n", config: "{\n  \"version\": 1\n}\n"}
+	for path, data := range original {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(bin, "secruna") // a Cursor hook names a binary called secruna, which this test binary is not
+	script(t, exe, "exit 0\n")
+	var stdout, stderr bytes.Buffer
+	ctx := cli.WithExecutable(cli.WithCaller(t.Context(), typist(&codeTerm{}), false), exe)
+	if code := cli.Run(ctx, []string{"guard", "apply", "--client", "cursor"}, &stdout, &stderr, cli.Build{Version: "0.1.0"}); code != cli.ExitOK {
+		t.Fatalf("apply: exit %d; stderr:\n%s", code, &stderr)
+	}
+	if applied, err := os.ReadFile(config); err != nil || !bytes.Contains(applied, []byte("deny")) {
+		t.Fatalf("apply did not write %s (%v):\n%s", config, err, applied)
+	}
+	code, out, errs := guardRemove(t, "--client", "cursor", "--scope", "user")
+	if code != cli.ExitOK || !strings.Contains(out, "byte-identical: true") {
+		t.Fatalf("remove: exit %d; stdout:\n%s\nstderr:\n%s", code, out, errs)
+	}
+	for path, want := range original {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s not restored (%v):\n%s", path, err, got)
 		}
 	}
 }

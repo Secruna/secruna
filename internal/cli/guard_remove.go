@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/apply"
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/paths"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 )
 
@@ -32,8 +34,10 @@ func newGuardRemove(ctx context.Context, stdout, stderr io.Writer, b Build, code
 		Use:   "remove",
 		Short: "Remove Guard's hook registrations and native settings from the clients' configuration",
 		Long: "Undoes guard apply for the selected installs: a file Guard created is deleted, an unchanged file is restored\n" +
-			"byte for byte from its backup, and a file edited after apply loses only Guard's elements. A failed remove\n" +
-			"restores every file and exits 2. Without --client and --scope every install in the manifest is removed.",
+			"byte for byte from its backup, and a file edited after apply loses only Guard's elements (an edited\n" +
+			"Codex rules file is refused). A failed remove restores every file and exits 2.\n" +
+			"Without --client and --scope every install in the manifest is removed;\n" +
+			"--scope project removes only the installs of the repository that holds the working directory.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			out, err := guardRemove(ctx, clients, scope, cmp.Or(b.Version, "0.0.0-dev"), yes, callerOf(ctx, stdout))
@@ -46,7 +50,7 @@ func newGuardRemove(ctx context.Context, stdout, stderr io.Writer, b Build, code
 		},
 	}
 	c.Flags().StringSliceVar(&clients, "client", nil, "Clients to remove (claude-code, cursor, codex; default: every one)")
-	c.Flags().StringVar(&scope, "scope", "", "Scope: user, project or system (default: user and project)")
+	c.Flags().StringVar(&scope, "scope", "", "Scope: user, project (the current repository) or system (default: user and every project)")
 	c.Flags().BoolVar(&yes, "yes", false, "Skip the typed code; only as root with standard input not a terminal")
 	return c
 }
@@ -54,7 +58,8 @@ func newGuardRemove(ctx context.Context, stdout, stderr io.Writer, b Build, code
 // guardRemove selects the manifest of the scope and calls apply.Remove with the expected configuration roots of
 // §11.1 step 7.1 and the guard.removed log of the user's $SECRUNA_HOME (at system scope: systemLogHome). Every
 // refusal is an error, and so is a guard.removed that could not be logged (the files are removed then; the output
-// says so). System scope first requires administrator rights. Except in the unattended case of personAt, the caller
+// says so). Project scope is limited to the repository of the working directory; outside one it is refused. System
+// scope first requires administrator rights. Except in the unattended case of personAt, the caller
 // check of §12.5 and the typed code of §10.2 come before anything is read.
 func guardRemove(ctx context.Context, clients []string, scope, version string, yes bool, who caller) (string, error) {
 	if !slices.Contains([]string{"", "user", "project", "system"}, scope) ||
@@ -100,10 +105,16 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 	if err != nil || home == "" {
 		return "", errors.New("no home directory")
 	}
+	var project string
+	if scope == "project" {
+		if project, err = currentRepository(); err != nil {
+			return "", err
+		}
+	}
 	var logErr error
 	logRemoved := removedEvents(home, version, now)
 	opt := apply.RemoveOptions{
-		Clients: clients, Scope: scope, Now: now, Home: home,
+		Clients: clients, Scope: scope, ProjectRoot: project, Now: now, Home: home,
 		Roots: func(in apply.Install) []string { return configRoots(resolver, sys.id.GOOS, sys.root, in) },
 		Log: func(ctx context.Context, r event.Removed) error {
 			logErr = errors.Join(logErr, logRemoved(ctx, r))
@@ -122,6 +133,20 @@ func guardRemove(ctx context.Context, clients []string, scope, version string, y
 		res.Output += "guard.removed was logged in " + home + "\n"
 	}
 	return res.Output, err
+}
+
+// currentRepository is the root of the repository that holds the working directory; without one it is an error, so that
+// a remove never falls back to every repository of the manifest.
+func currentRepository() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", errors.New("the working directory cannot be read")
+	}
+	root := action.RepoIdentity(cwd).Root
+	if root == "" {
+		return "", errors.New("--scope project: the working directory is not in a repository")
+	}
+	return filepath.FromSlash(root), nil
 }
 
 // systemLogHome is the Guard home whose event log gets guard.removed of a system-scope remove. Under sudo it is

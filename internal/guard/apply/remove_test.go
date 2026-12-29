@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -744,4 +745,206 @@ func TestRemoveSystemManagedDirectory(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestRemoveEditedCodexFiles: §11.3 step 3 for the Codex files that are not JSON. From an edited requirements.toml
+// only Guard's blocks go, also when the file starts with a byte order mark. An edited rules file has no parts that
+// are Guard's alone, so the remove is refused with the way out, and nothing changes.
+func TestRemoveEditedCodexFiles(t *testing.T) {
+	for _, dir := range corpusCases(t, "codex") {
+		t.Run("requirements/"+filepath.Base(dir), func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "fs")
+			ip := roundTripPlan(t, root, "codex", "system")
+			placeCase(t, ip, dir, false)
+			path := ip.Files[1].Path
+			want := readFile(t, path)
+			if !bytes.HasSuffix(want, []byte("\n")) {
+				want = append(want, '\n') // apply ends the last line before its block
+			}
+			f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+				t.Fatal(err)
+			}
+			edit := func(b []byte) []byte { return bytes.Replace(b, []byte("prod"), []byte("test"), 1) }
+			if err := os.WriteFile(path, edit(readFile(t, path)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }})
+			if err != nil || res.ByteIdentical {
+				t.Fatalf("remove: %+v, %v", res, err)
+			}
+			if diff := cmp.Diff(string(edit(want)), string(readFile(t, path))); diff != "" {
+				t.Errorf("remove after an edit (-want +got):\n%s", diff)
+			}
+		})
+	}
+	t.Run("rules", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "fs")
+		ip := roundTripPlan(t, root, "codex", "user")
+		f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+		if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+			t.Fatal(err)
+		}
+		rules := ip.Files[1].Path
+		if err := os.WriteFile(rules, append(readFile(t, rules), "# mine\n"...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before, manifest := snapshot(t, root), readFile(t, f.manifestPath())
+		opt := RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }}
+		if _, err := Remove(t.Context(), opt); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "was edited after apply") {
+			t.Fatalf("err = %v, want the edited-rules refusal", err)
+		}
+		if diff := cmp.Diff(before, snapshot(t, root)); diff != "" || !bytes.Equal(readFile(t, f.manifestPath()), manifest) {
+			t.Errorf("a refused remove changed a file or the manifest (-before +after):\n%s", diff)
+		}
+		if err := os.Remove(rules); err != nil { // the way out that the refusal names
+			t.Fatal(err)
+		}
+		if res, err := Remove(t.Context(), opt); err != nil || res.Removed != 1 {
+			t.Fatalf("remove without the rules file: %+v, %v", res, err)
+		}
+	})
+}
+
+// TestRemoveProjectRoot: with ProjectRoot only the project installs of that repository go, also when the option
+// names it through a link; an install of another repository, or one that records no repository, stays.
+func TestRemoveProjectRoot(t *testing.T) {
+	base := t.TempDir()
+	opt := RemoveOptions{Home: filepath.Join(t.TempDir(), "secruna"), Now: fixedNow, Scope: "project", Roots: func(in Install) []string { return []string{in.ProjectRoot} }}
+	f := fixture{home: opt.Home}
+	var plans []InstallPlan
+	for _, name := range []string{"acme", "other"} {
+		ip := roundTripPlan(t, filepath.Join(base, name), "claude-code", "project")
+		ip.ProjectRoot = filepath.Join(base, name)
+		plans = append(plans, ip)
+	}
+	if _, err := Apply(t.Context(), f.options(), plans); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(plans[0].ProjectRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	applied := snapshot(t, base)
+	opt.ProjectRoot = filepath.Join(base, "absent")
+	if res, err := Remove(t.Context(), opt); err != nil || res.Removed != 0 {
+		t.Fatalf("a repository without an install: %+v, %v; want nothing removed", res, err)
+	}
+	if diff := cmp.Diff(applied, snapshot(t, base)); diff != "" {
+		t.Fatalf("files changed (-before +after):\n%s", diff)
+	}
+	opt.ProjectRoot = link
+	if res, err := Remove(t.Context(), opt); err != nil || res.Removed != 1 || !res.ByteIdentical {
+		t.Fatalf("remove: %+v, %v; want one install", res, err)
+	}
+	if _, err := os.Lstat(plans[0].Files[0].Path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the file of the selected repository is left: %v", err)
+	}
+	if path := plans[1].Files[0].Path; snapshot(t, base)[path] != applied[path] {
+		t.Error("the file of the other repository changed")
+	}
+	if m, err := loadManifest(f.manifestPath()); err != nil || len(m.Installs) != 1 || m.Installs[0].ProjectRoot != plans[1].ProjectRoot {
+		t.Errorf("manifest after remove: %+v, %v; want only the other repository", m, err)
+	}
+	if sameProject("", plans[0].ProjectRoot) || sameProject("", "") {
+		t.Error("an install without a recorded repository was selected")
+	}
+}
+
+// TestRemoveCreatedDirsRechecked: every recorded created directory is checked on its own before it is removed, for
+// a file remove deletes and for one the user already deleted. An empty directory outside the root stays.
+func TestRemoveCreatedDirsRechecked(t *testing.T) {
+	for _, absent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deleted", true: "already absent"}[absent], func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "fs")
+			ip := roundTripPlan(t, root, "claude-code", "project")
+			f := fixture{home: filepath.Join(t.TempDir(), "secruna")}
+			if err := os.MkdirAll(root, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Apply(t.Context(), f.options(), []InstallPlan{ip}); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			m, err := loadManifest(f.manifestPath())
+			if err != nil || len(m.Installs[0].Files[0].CreatedDirs) == 0 {
+				t.Fatalf("manifest: %+v, %v; want created directories", m, err)
+			}
+			created := m.Installs[0].Files[0].CreatedDirs[0]
+			m.Installs[0].Files[0].CreatedDirs = append(m.Installs[0].Files[0].CreatedDirs, outside)
+			data, err := m.encode()
+			if err == nil {
+				err = os.WriteFile(f.manifestPath(), data, 0o600)
+			}
+			if err == nil && absent {
+				err = os.Remove(ip.Files[0].Path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res, err := Remove(t.Context(), RemoveOptions{Home: f.home, Now: fixedNow, Roots: func(Install) []string { return []string{root} }}); err != nil || res.Removed != 1 {
+				t.Fatalf("remove: %+v, %v", res, err)
+			}
+			if _, err := os.Lstat(outside); err != nil {
+				t.Errorf("a directory outside the root was removed: %v", err)
+			}
+			if _, err := os.Lstat(created); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s was not removed: %v", created, err)
+			}
+		})
+	}
+}
+
+// checkStrip is the part of FuzzMergeJSON and FuzzMergeTOML that covers §11.3 step 3: merged is what a merge made of
+// in. Stripped as it is, like a file edited beyond recognition, in is refused without data or keeps no Guard block and,
+// as JSON, parses. Stripping merged undoes the merge.
+func checkStrip(t *testing.T, file File, in, merged []byte) {
+	t.Helper()
+	strip := func(data []byte) ([]byte, bool) {
+		got, err := stripOwned(t.Context(), file, data)
+		if err != nil {
+			if !errors.Is(err, ErrRefused) || got != nil {
+				t.Fatalf("strip: error without refusal: %v", err)
+			}
+			return nil, false
+		}
+		if file.Format == "json" && validateFormat(t.Context(), file.Format, got) != nil {
+			t.Fatalf("the stripped file does not parse:\n%q", got)
+		}
+		lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(string(got), bom), "\r", ""), "\n")
+		if file.Format == "toml" && slices.Contains(lines, tomlBegin) {
+			t.Fatalf("a Guard block is left:\n%q", got)
+		}
+		return got, true
+	}
+	strip(in)
+	got, ok := strip(merged)
+	if !ok || validateFormat(t.Context(), file.Format, got) != nil {
+		t.Fatalf("the merged file cannot be stripped (refused %t):\n%q", !ok, merged)
+	}
+	if bytes.Contains(in, []byte("secruna")) {
+		return // the input held elements of Guard, or ones like them
+	}
+	same := strings.TrimRight(string(got), "\r\n") == strings.TrimRight(string(in), "\r\n")
+	if file.Format == "json" {
+		want := jcsOf(t, in)
+		same = want == nil || bytes.Equal(want, jcsOf(t, got))
+	}
+	if !same {
+		t.Fatalf("strip did not undo the merge:\n%q\n%q", in, got)
+	}
+}
+
+// jcsOf is the canonical form of a JSONC document, or nil when it has none (a number out of range, say).
+func jcsOf(t *testing.T, data []byte) []byte {
+	t.Helper()
+	m := &merger{ctx: t.Context(), name: "document", body: bytes.TrimPrefix(data, []byte(bom))}
+	if m.reparse() != nil {
+		return nil
+	}
+	_, jcs, err := m.canonical(m.root)
+	if err != nil {
+		return nil
+	}
+	return jcs
 }

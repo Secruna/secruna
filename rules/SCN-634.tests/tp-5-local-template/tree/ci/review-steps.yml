@@ -1,0 +1,3 @@
+steps:
+- bash: npm ci
+- bash: claude -p "Summarise $(Build.SourceVersionMessage)"

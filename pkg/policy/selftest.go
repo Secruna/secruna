@@ -43,6 +43,8 @@ var (
 	errZone        = errors.New("the time zone of the document is not known")
 	errClassify    = errors.New("the classify entries cannot be applied")
 	errCompile     = errors.New("the policy cannot be compiled")
+	errTestSecrets = errors.New("the secret pattern set cannot be compiled")
+	errTestTool    = errors.New("the shorthand has no native tool for this client")
 )
 
 // builtinText is the built-in layer of a caller that carries none: the rules for credentials and
@@ -171,6 +173,11 @@ func runTest(tc Test, two *bool, under Source, opt TestOptions, zone *time.Locat
 	}
 
 	e := Merge(sources, MergeOptions{RepoTrusted: true})
+	for _, d := range e.Diagnostics {
+		if strings.HasPrefix(d.Code, "POL-E") {
+			return schema.Decision{}, "cannot be evaluated: policy merge reported " + d.Code
+		}
+	}
 
 	if tc.At == "" {
 		tc.At = defaultAt(under.Doc)
@@ -364,18 +371,21 @@ func testLabel(tc Test, secret bool) string {
 	return clean(kinds[0])
 }
 
-// testSecrets returns the names of the secret patterns found in the strings of a test case,
-// sorted and unique (A.8: such values belong in the Go test suite).
+// testSecrets returns the names of the secret patterns found in the strings of a test case, the
+// keys of its arguments included, sorted and unique (A.8: such values belong in the Go test
+// suite).
 func testSecrets(tc Test) []string {
-	values := []string{tc.Name, tc.PermissionMode, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	values := []string{tc.Name, tc.Session, tc.Client, tc.PermissionMode, tc.At, tc.Repo, tc.Branch, tc.Cwd, tc.Action.Identity}
+	values = append(values, tc.Teams...)
 	values = append(values, string(tc.Expect.Decision), tc.Expect.Route, tc.Expect.Rule)
-	if tc.Expect.Then != nil {
-		values = append(values, string(tc.Expect.Then.Decision), tc.Expect.Then.Ask.Approvers)
+	if then := tc.Expect.Then; then != nil {
+		values = append(values, string(then.Decision), then.Ask.Approvers, then.Ask.OnUnreachable, then.Ask.Context)
 	}
 	for _, k := range shorthands(tc.Action) {
 		_, v, _ := strings.Cut(k, ": ")
 		values = append(values, v)
 	}
+	values = append(values, argKeys(tc.Action.Args)...)
 
 	var names []string
 
@@ -385,33 +395,51 @@ func testSecrets(tc Test) []string {
 		}
 	}
 
-	for _, s := range argSecrets(tc.Action.Args, "args") {
+	for _, s := range argSecrets(tc.Action.Args, "args", secrets.Default()) {
 		names = append(names, s.Pattern)
 	}
 
 	return slices.Compact(slices.Sorted(slices.Values(names)))
 }
 
+// argKeys returns the keys of MCP arguments, at any depth, in no fixed order.
+func argKeys(v any) []string {
+	var out []string
+
+	switch t := v.(type) {
+	case map[string]any:
+		for k, item := range t {
+			out = append(append(out, k), argKeys(item)...)
+		}
+	case []any:
+		for _, item := range t {
+			out = append(out, argKeys(item)...)
+		}
+	}
+
+	return out
+}
+
 // argSecrets finds secrets in the string values of MCP arguments, at any depth.
-func argSecrets(v any, where string) []schema.Secret {
+func argSecrets(v any, where string, set *secrets.Set) []schema.Secret {
 	var out []schema.Secret
 
 	switch t := v.(type) {
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(t)) {
 			if s, ok := t[k].(string); ok {
-				for _, m := range secrets.Detect(s, k) {
+				for _, m := range set.Detect(s, k) {
 					out = append(out, schema.Secret{Pattern: m.Pattern, Where: where + "." + k})
 				}
 
 				continue
 			}
 
-			out = append(out, argSecrets(t[k], where+"."+k)...)
+			out = append(out, argSecrets(t[k], where+"."+k, set)...)
 		}
 	case []any:
 		for i, item := range t {
-			out = append(out, argSecrets(map[string]any{strconv.Itoa(i): item}, where)...)
+			out = append(out, argSecrets(map[string]any{strconv.Itoa(i): item}, where, set)...)
 		}
 	}
 
@@ -446,6 +474,10 @@ func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 	if len(kinds) != 1 {
 		return Subject{}, errShorthand
 	}
+	set, err := syntheticSecrets(e.Secrets)
+	if err != nil {
+		return Subject{}, err
+	}
 
 	cwd := place(cmp.Or(tc.Cwd, SyntheticWorkspace), SyntheticWorkspace)
 	a := &action.Action{
@@ -479,7 +511,7 @@ func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 			return Subject{}, err
 		}
 
-		a.Secrets = found(value, "command")
+		a.Secrets = found(value, "command", set)
 	case "read", "write":
 		a.Kind, a.NativeTool = "file_"+kind, map[string]string{"read": "Read", "write": "Write"}[kind]
 		exists := kind == "read"
@@ -506,19 +538,64 @@ func synthetic(tc Test, e *Effective, zone *time.Location) (Subject, error) {
 			Server: server, Tool: tool, ArgKeys: slices.Sorted(maps.Keys(args)), Args: raw,
 			ServerIdentity: cmp.Or(t.Identity, pinOf(e, server)), IdentitySource: "client_config",
 		}
-		a.Secrets = argSecrets(args, "tool_input")
+		a.Secrets = argSecrets(args, "tool_input", set)
 	case "fetch":
 		a.Kind, a.NativeTool, a.Fetch = "net_fetch", "WebFetch", &schema.Fetch{URL: value, Method: "GET"}
 		a.Hosts = hostOf(nil, value, "tool")
 		if len(a.Hosts) == 0 {
 			a.Hosts = []schema.HostRef{{Host: hostUnknown, Source: "tool"}}
 		}
-		a.Secrets = found(value, "url")
+		a.Secrets = found(value, "url", set)
 	default:
 		a.Kind, a.NativeTool = "other", value
 	}
+	// Names follow the native mappings of guard-classification §3. A shorthand
+	// without a mapped tool cannot stand in for that client's actual action.
+	switch a.Client {
+	case "claude-code":
+	case "cursor":
+		if a.Kind == "shell" {
+			a.NativeTool = "Shell"
+		} else if a.MCP != nil {
+			a.NativeTool = "MCP:" + a.MCP.Tool
+		}
+	case "codex":
+		switch a.Kind {
+		case "file_write":
+			a.NativeTool = "apply_patch"
+		case "file_read", "net_fetch":
+			return Subject{}, errTestTool
+		}
+	default:
+		return Subject{}, errTestTool
+	}
 
 	return s, nil
+}
+
+// syntheticSecrets compiles the effective detection settings, including the
+// custom-pattern thresholds. Invalid settings leave the test unevaluated.
+// action.Normalise does not apply these settings to a real tool call (doc.go, Stated limits).
+func syntheticSecrets(s Secrets) (*secrets.Set, error) {
+	if len(s.Custom)+len(s.Disable)+len(s.Allow) == 0 {
+		return secrets.Default(), nil
+	}
+	custom := make([]secrets.Custom, 0, len(s.Custom))
+	for _, c := range s.Custom {
+		x := secrets.Custom{Name: c.Name, Regex: c.Regex}
+		if c.MinLength != nil {
+			x.MinLength = *c.MinLength
+		}
+		if c.EntropyMin != nil {
+			x.EntropyMin = float64(*c.EntropyMin) / 100
+		}
+		custom = append(custom, x)
+	}
+	set, err := secrets.NewSet(secrets.Patterns(), custom, s.Disable, s.Allow)
+	if err != nil {
+		return nil, errTestSecrets
+	}
+	return set, nil
 }
 
 // place normalises a path of a test lexically: "~" is the synthetic home, a relative path is
@@ -547,10 +624,10 @@ func pinOf(e *Effective, server string) string {
 }
 
 // found returns the secrets in one value of the action input.
-func found(value, where string) []schema.Secret {
+func found(value, where string, set *secrets.Set) []schema.Secret {
 	var out []schema.Secret
 
-	for _, m := range secrets.Detect(value, "") {
+	for _, m := range set.Detect(value, "") {
 		out = append(out, schema.Secret{Pattern: m.Pattern, Where: where})
 	}
 

@@ -622,6 +622,89 @@ func requireIsolatedHost(t *testing.T) {
 	})
 }
 
+// scansUserUnit reports whether the arguments of a scan select the user unit,
+// which reads the managed and system locations of the host. Every --scope
+// value other than repo counts, so that a new one is guarded too.
+func scansUserUnit(args []string) bool {
+	for i, a := range args {
+		scope, given := strings.CutPrefix(a, "--scope=")
+		if a == "--scope" {
+			scope, given = strings.Join(args[i+1:min(i+2, len(args))], ""), true
+		}
+		if given && scope != "repo" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// unreadHomeFiles are the files of a fixture home that no row of the
+// discovery table names, relative to the home: the user unit looks up the
+// locations of the table and does not walk the home.
+var unreadHomeFiles = map[string][]string{ //nolint:gochecknoglobals // immutable test data
+	"multi-client": {"notes/helper.md"},
+}
+
+// wantFilesExamined is files_examined of each unit of a scan of fixture name,
+// counted from the snapshot of its work directory: every file of the
+// repository outside .git, a candidate or not, and every file or link of the
+// home at a location of the discovery table.
+func wantFilesExamined(files map[string]snapshotEntry, name, scope string) map[string]int {
+	want := map[string]int{}
+	for p, state := range files {
+		if state.mode.IsDir() {
+			continue
+		}
+		if rel, ok := strings.CutPrefix(p, "repo/"); ok && scope != "user" && !strings.HasPrefix(rel, ".git/") {
+			want["github.com/acme/"+name]++
+		}
+		if rel, ok := strings.CutPrefix(p, "home/"); ok && scope != "repo" && !slices.Contains(unreadHomeFiles[name], rel) {
+			want["user"]++
+		}
+	}
+
+	return want
+}
+
+// filesExaminedProblems compares files_examined of every unit of a result
+// with want, and that of the run with their sum.
+func filesExaminedProblems(data []byte, want map[string]int) []string {
+	type counted struct {
+		ID            string `json:"id"`
+		FilesExamined *int   `json:"files_examined"`
+	}
+	var doc struct {
+		Run   counted   `json:"run"`
+		Units []counted `json:"units"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return []string{"result does not decode"}
+	}
+
+	var problems []string
+	check := func(what string, got *int, want int) {
+		if got == nil {
+			problems = append(problems, what+" has no files_examined")
+		} else if *got != want {
+			problems = append(problems, fmt.Sprintf("%s examined %d files, want %d", what, *got, want))
+		}
+	}
+	total := 0
+	for _, n := range want {
+		total += n
+	}
+	check("run", doc.Run.FilesExamined, total)
+	for _, u := range doc.Units {
+		check(u.ID, u.FilesExamined, want[u.ID])
+	}
+	if len(doc.Units) != len(want) {
+		problems = append(problems, fmt.Sprintf("%d units, want %d", len(doc.Units), len(want)))
+	}
+
+	return problems
+}
+
 // clearRelocation unsets the relocation variables for the test, so that
 // HOME alone places the in-process user unit in the fixture home.
 func clearRelocation(t *testing.T) {
@@ -650,10 +733,15 @@ func missingKinds(seen map[string]bool) []string {
 // runCorpusScan runs the binary in the repository with HOME at the fixture home, no
 // relocation variable, and the repository's bin/ first on PATH (SEC-13). The
 // managed and system rows of the user unit and the trusted project paths are
-// still looked up on the host: requireIsolatedHost refuses a host that has
-// one, and hostPathLeaks reports any record of one.
+// still looked up on the host: a run that scans the user unit goes through
+// requireIsolatedHost, which refuses a host that has one, and hostPathLeaks
+// reports any record of one.
 func runCorpusScan(t *testing.T, bin string, fx corpusFixture, args ...string) run {
 	t.Helper()
+
+	if scansUserUnit(args) {
+		requireIsolatedHost(t)
+	}
 
 	var stdout, stderr bytes.Buffer
 
@@ -722,6 +810,8 @@ func TestScanE2E(t *testing.T) {
 					t.Errorf("--scope %s: read result: %v", scope, err)
 				} else if leaks, err := hostPathLeaks(data, fx.work); err != nil || len(leaks) > 0 {
 					t.Errorf("--scope %s: host files outside the fixture entered the result: %v (%v)", scope, leaks, err)
+				} else if problems := filesExaminedProblems(data, wantFilesExamined(before, name, scope)); len(problems) > 0 {
+					t.Errorf("--scope %s: %v", scope, problems)
 				}
 				t.Logf("corpus %s --scope %s: %d findings, exit code %d, %v", name, scope, len(r.Findings), got.code, elapsed.Round(time.Millisecond))
 
@@ -1407,6 +1497,44 @@ func TestScanE2ENegativeControls(t *testing.T) {
 		}
 	})
 
+	t.Run("every scope that reads the host is guarded", func(t *testing.T) {
+		for args, want := range map[string]bool{
+			"scan": false, "scan --scope repo x": false, "scan --scope=repo": false,
+			"scan --scope user": true, "scan --scope=all x": true, "scan x --scope all": true, "scan --scope other": true, "scan --scope": true,
+		} {
+			if got := scansUserUnit(strings.Fields(args)); got != want {
+				t.Errorf("%s: scans the user unit = %v, want %v", args, got, want)
+			}
+		}
+	})
+
+	t.Run("a wrong file count is caught", func(t *testing.T) {
+		file, link := snapshotEntry{mode: 0o600, content: "00"}, snapshotEntry{mode: fs.ModeSymlink | 0o755, content: "x"}
+		files := map[string]snapshotEntry{
+			"repo": {mode: fs.ModeDir | 0o750}, "repo/a.txt": file, "repo/CLAUDE.md": file, "repo/.git/index": file,
+			"home/.claude.json": file, "home/.claude/agents/helper.md": link, "home/notes/helper.md": file,
+		}
+		want := wantFilesExamined(files, "multi-client", "all")
+		if diff := cmp.Diff(map[string]int{"github.com/acme/multi-client": 2, "user": 2}, want); diff != "" {
+			t.Fatalf("expected counts (-want +got):\n%s", diff)
+		}
+		const good = `{"run":{"files_examined":4},"units":[{"id":"user","files_examined":2},{"id":"github.com/acme/multi-client","files_examined":2}]}`
+		if problems := filesExaminedProblems([]byte(good), want); len(problems) != 0 {
+			t.Errorf("the right counts are refused: %v", problems)
+		}
+		for name, broken := range map[string]string{
+			"candidates only": strings.Replace(good, `multi-client","files_examined":2`, `multi-client","files_examined":1`, 1),
+			"wrong total":     strings.Replace(good, `"files_examined":4`, `"files_examined":2`, 1),
+			"no count":        strings.Replace(good, `"user","files_examined":2`, `"user"`, 1),
+			"no user unit":    strings.Replace(good, `{"id":"user","files_examined":2},`, "", 1),
+			"not json":        `{`,
+		} {
+			if broken == good || len(filesExaminedProblems([]byte(broken), want)) == 0 {
+				t.Errorf("negative control %q passed", name)
+			}
+		}
+	})
+
 	t.Run("a regular file recorded as a followed link is caught", func(t *testing.T) {
 		broken := []schema.Diagnostic{
 			{Code: "symlink_followed", Path: "~/.claude/settings.json"}, {Code: "symlink_followed", Path: "~/.claude/agents/helper.md"},
@@ -1628,6 +1756,7 @@ func TestScanClientsExtraResult(t *testing.T) {
 	// The value of {{secret:github_token:1}}, assembled so that no
 	// secret-shaped literal is stored.
 	secret := "gh" + "p_" + "0123456789abcdefghij" + "ABCDEFGHIJKLMNOP"
+	requireIsolatedHost(t)
 	clearRelocation(t)
 	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "app")
 	t.Setenv("HOME", home)
@@ -1707,10 +1836,7 @@ func TestScanClientsExtraResult(t *testing.T) {
 	}
 	var servers []server
 	for _, s := range res.Inventory.MCPServers {
-		// The managed files of the host are read too; only the fixture's count.
-		if s.Scope != "managed" {
-			servers = append(servers, server{s.Unit, s.Client, s.Scope, s.Path, s.Name, s.Transport})
-		}
+		servers = append(servers, server{s.Unit, s.Client, s.Scope, s.Path, s.Name, s.Transport})
 	}
 	slices.SortFunc(servers, func(a, b server) int {
 		return strings.Compare(a.Unit+"\x00"+a.Path, b.Unit+"\x00"+b.Path)
@@ -1720,7 +1846,7 @@ func TestScanClientsExtraResult(t *testing.T) {
 	}
 	var findings []finding
 	for _, f := range res.Findings {
-		if strings.HasPrefix(f.RuleID, "SCN-5") && f.Scope != "managed" {
+		if strings.HasPrefix(f.RuleID, "SCN-5") {
 			findings = append(findings, finding{f.RuleID, f.Severity, f.Unit, f.Client, f.Scope, f.Location.Path, f.Location.StartLine})
 		}
 	}

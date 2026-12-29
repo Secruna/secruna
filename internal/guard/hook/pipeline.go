@@ -132,6 +132,9 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if known == nil {
 		known = &failures{}
 	}
+	if trust := homeTrustOf(inv.Home, systemHome(), os.Geteuid()); trust != homePrivate {
+		return refuseHome(ctx, inv, in, known, trust)
+	}
 	known.set(func(f *failures) { f.home, f.client, f.event, f.version = inv.Home, inv.Client, inv.Event, in.version })
 	// SECRUNA_TEST_FAULT exists only in a build with the tag testkeys (guard-runtime §22):
 	// TestKeys is a constant, so a release build drops this read and the variable's name.
@@ -140,7 +143,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		fault = in.env("SECRUNA_TEST_FAULT")
 	}
 	// Events that never answer and always exit 0 (§4 rule 1).
-	silent := postEvent(inv.Client, inv.Event) || inv.Event == "SessionStart" || inv.Event == "ConfigChange"
+	silent := silentEvent(inv.Client, inv.Event)
 	// recordFailure records a failure that observe lets through (§9.1).
 	// Until the action is known the event schema has no decision to write: guard.error names it.
 	var recordFailure func(FailureKind)
@@ -722,12 +725,22 @@ func startSync(ctx context.Context, home string, session bool, in pipelineInputs
 	})
 }
 
+// silentEvent reports whether the event never answers and always exits 0 (§4 rule 1).
+func silentEvent(client, event string) bool {
+	return postEvent(client, event) || event == "SessionStart" || event == "ConfigChange"
+}
+
 // recordError appends guard.error with code; when the log cannot take it, the failure is counted for status.
 func recordError(ctx context.Context, home string, in pipelineInputs, code string) {
 	if home == "" {
 		return
 	}
 	rec, err := event.NewError(event.Envelope{ID: in.newID(), TS: in.now(), Version: in.version}, schema.EventError{Code: code})
+	appendAlone(ctx, home, in, rec, err)
+}
+
+// appendAlone opens the log of home for the one record rec, unless building it failed with err, and counts a failure.
+func appendAlone(ctx context.Context, home string, in pipelineInputs, rec event.Record, err error) {
 	if err == nil {
 		var log *eventlog.Log
 		if log, err = eventlog.Open(eventlog.Config{Home: home, ChainID: chainID(home), OS: runtime.GOOS, Version: in.version, Now: in.now, NewID: in.newID, LockBudget: in.lockBudget}); err == nil {

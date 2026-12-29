@@ -39,7 +39,9 @@ var (
 	// pullHead is a pull request's ref in a refspec, with the ref it is stored in.
 	pullHead      = regexp.MustCompile(`\bpull/[^/\s]+/(?:head|merge)\b(?::([^\s"']+))?`)
 	checkoutMajor = regexp.MustCompile(`^v?([0-9]+)`)
-	workspaceRef  = regexp.MustCompile(`^(?:\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?)`)
+	// workspaceRef is the workspace root at the start of a directory: the
+	// context, or the variable as sh, PowerShell and cmd write it.
+	workspaceRef = regexp.MustCompile(`^(?:\$\{\{\s*(?i:github\s*(?:\.\s*workspace|\[\s*'workspace'\s*\]))\s*\}\}|\$\{?(?:(?i:env):)?GITHUB_WORKSPACE\}?|%GITHUB_WORKSPACE%)`)
 )
 
 // runTextPatterns are the forms that are masked or dropped before a run text
@@ -79,7 +81,7 @@ type GHAUntrustedCheckout struct{}
 func (GHAUntrustedCheckout) Name() string { return "gha_untrusted_checkout" }
 
 // Version is the detector version.
-func (GHAUntrustedCheckout) Version() int { return 4 }
+func (GHAUntrustedCheckout) Version() int { return 5 }
 
 // Kinds lists the node kinds the detector reads.
 func (GHAUntrustedCheckout) Kinds() []string { return []string{"step"} }
@@ -461,7 +463,12 @@ func (w *checkoutWalk) changeDir(dir string, args []string) string {
 	if len(args) != 1 {
 		return ""
 	}
-	arg := w.unmask(args[0])
+	return fromWorkspace(dir, w.unmask(args[0]))
+}
+
+// fromWorkspace is the directory arg names when it is relative to dir or
+// starts with the workspace root; "" when it cannot be judged.
+func fromWorkspace(dir, arg string) string {
 	if loc := workspaceRef.FindStringIndex(arg); loc != nil {
 		rest := arg[loc[1]:]
 		if rest != "" && rest[0] != '/' {
@@ -627,14 +634,7 @@ func actionCheckout(root, uses model.Value, p checkoutParams) (checkoutStep, str
 // is set when it cannot be judged.
 func checkoutPath(with model.Value) (dir, reason string) {
 	v, _ := with.Get("path")
-	if v.Kind() == model.KindNull {
-		return ".", ""
-	}
-	s, ok := v.Str()
-	if !ok || strings.Contains(s, "${{") {
-		return "", unjudged(v)
-	}
-	return normDir(s), ""
+	return workspaceDir(v)
 }
 
 // unsafeFlag reads allow-unsafe-pr-checkout: true for the boolean true or
@@ -689,6 +689,15 @@ func workingDir(root model.Value) (string, string) {
 		return ".", ""
 	}
 	v, _ := root.Get("working_directory")
+	return workspaceDir(v)
+}
+
+// workspaceDir is the directory a path or working-directory names, relative
+// to the workspace root ("." for the root itself and for an absent or empty
+// value); reason is set when it cannot be judged: a value that is not text,
+// an expression, or a directory that is absolute or above the workspace,
+// because the file does not say where the runner puts the workspace.
+func workspaceDir(v model.Value) (dir, reason string) {
 	if v.Kind() == model.KindNull {
 		return ".", ""
 	}
@@ -696,17 +705,14 @@ func workingDir(root model.Value) (string, string) {
 	if !ok {
 		return "", unjudged(v)
 	}
-	s = workspaceRef.ReplaceAllString(strings.TrimSpace(s), "")
-	if strings.Contains(s, "${{") {
+	s = cmp.Or(strings.ReplaceAll(strings.TrimSpace(s), `\`, "/"), ".")
+	if len(s) > 1 && s[1] == ':' { // a Windows drive
 		return "", reasonUnsupported
 	}
-	return normDir(s), ""
-}
-
-// normDir cleans a directory relative to the workspace root ("." is the root).
-func normDir(s string) string {
-	s = workspaceRef.ReplaceAllString(strings.TrimSpace(s), "")
-	return path.Clean("./" + strings.TrimLeft(s, "/"))
+	if dir = fromWorkspace(".", s); dir == "" {
+		return "", reasonUnsupported
+	}
+	return dir, ""
 }
 
 // stepLocation is the location of a step node: its file, its line and the

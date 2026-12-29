@@ -25,7 +25,7 @@ func TestInstalledVersion(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			if c.manifest != "" {
 				if err := os.MkdirAll(filepath.Join(home, "state"), 0o700); err != nil {
 					t.Fatal(err)

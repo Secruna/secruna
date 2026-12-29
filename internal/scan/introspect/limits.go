@@ -55,6 +55,10 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+// errTotalLimit is the cause of a server's context that ended at Limits.Total. A context that
+// ended with another cause was ended by the caller of Run.
+var errTotalLimit = errors.New("introspect: total time limit exceeded")
+
 // defaultTransport returns the HTTPS transport of scan-engine §8.6: TLS 1.2 or later, the
 // system roots and the proxy of the environment. The guard bounds the connection time, once
 // for the dial, the proxy and the TLS handshake together.
@@ -95,6 +99,8 @@ type guard struct {
 	left atomic.Int64 // bytes of response bodies still allowed
 
 	contacted, answered, over, foreign, unauthorized, challenge atomic.Bool
+
+	forbidden atomic.Bool // the last answer to a POST was a 403
 }
 
 func newGuard(ctx context.Context, base http.RoundTripper, u *url.URL, headers http.Header, lim Limits) *guard {
@@ -103,6 +109,9 @@ func newGuard(ctx context.Context, base http.RoundTripper, u *url.URL, headers h
 
 	return g
 }
+
+// onEnd calls f when the server's context ends, unless stop is called before.
+func (g *guard) onEnd(f func()) (stop func() bool) { return context.AfterFunc(g.ctx, f) }
 
 // RoundTrip implements http.RoundTripper.
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -120,30 +129,17 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	// (structure test TestSingleClockAccess); connected ends it without cancelling the request.
 	// For a transport that reports no connection to httptrace the connect limit lasts until
 	// the response headers, which is stricter. release runs on an error here, or when the body
-	// is closed; the goroutine returns with it.
+	// is closed. No goroutine waits for either context while the request is open.
 	reqCtx, cancel := context.WithCancel(req.Context())
+	unwatch := g.onEnd(cancel)
 	connectCtx, connected := context.WithTimeout(reqCtx, g.connect)
-	go func() {
-		connect := connectCtx.Done()
-		for {
-			select {
-			case <-g.ctx.Done():
-				cancel()
-
-				return
-			case <-reqCtx.Done():
-				return
-			case <-connect:
-				if errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
-					cancel()
-
-					return
-				}
-				connect = nil // connected in time; the request goes on
-			}
+	context.AfterFunc(connectCtx, func() {
+		if errors.Is(connectCtx.Err(), context.DeadlineExceeded) { // not connected in time
+			cancel()
 		}
-	}()
+	})
 	release := func() {
+		unwatch()
 		connected()
 		cancel()
 	}
@@ -166,6 +162,9 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	g.answered.Store(true)
+	if req.Method == http.MethodPost {
+		g.forbidden.Store(resp.StatusCode == http.StatusForbidden)
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		g.unauthorized.Store(true)
 		for _, v := range resp.Header.Values("WWW-Authenticate") {
@@ -213,10 +212,14 @@ func (g *guard) failure() string {
 		return DetailByteLimit
 	case g.foreign.Load():
 		return DetailRedirect
-	case g.ctx.Err() != nil:
+	case errors.Is(context.Cause(g.ctx), errTotalLimit):
 		return DetailTimeLimit
+	case g.ctx.Err() != nil:
+		return DetailCanceled
 	case g.unauthorized.Load():
 		return DetailAuthRequired
+	case g.forbidden.Load():
+		return DetailAccessRefused
 	case !g.answered.Load():
 		return DetailConnect
 	}

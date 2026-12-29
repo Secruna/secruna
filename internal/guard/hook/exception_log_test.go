@@ -19,7 +19,7 @@ import (
 // itself writes to the event log carries its exception_id. After expiry the rule applies again
 // and the record carries no exception_id.
 func TestPipelineExceptionLogged(t *testing.T) {
-	h := &hookIOHome{t: t, home: t.TempDir()}
+	h := &hookIOHome{t: t, home: privateDir(t)}
 	repo := observeRepo(t)
 	user := "version: 1\nname: acme\nmode: enforce\n"
 	h.write(h.home, "policy.yaml", user)

@@ -49,7 +49,7 @@ func permissiveLocations() []string {
 // everything at each of permissiveLocations.
 func permissiveHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := privateDir(t)
 	doc := "version: 1\nname: permissive\nmode: observe\ndefaults:\n" +
 		"  shell: { read: auto, local: auto, publish: auto, outbound: auto, unknown: auto }\n" +
 		"  file_read: { in_workspace: auto, elsewhere: auto }\n" +
@@ -281,7 +281,7 @@ func TestEnvRedirectMarkerUnusable(t *testing.T) {
 		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			tc.prepare(t, home)
 			n := 0
 			appendRecord := redirectLog(t, home, func() { n++ })
@@ -306,7 +306,7 @@ func TestEnvRedirectFollowsLog(t *testing.T) {
 			return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 		}
 	}
-	home := t.TempDir()
+	home := privateDir(t)
 	n := 0
 	appendRecord := redirectLog(t, home, func() { n++ })
 	step := func(name string, day int) {
@@ -413,7 +413,7 @@ func TestEnvLinkedHomeIsNotRedirect(t *testing.T) {
 // redirect record it once between them.
 func TestEnvRedirectConcurrent(t *testing.T) {
 	const hooks, rounds = 4, 40
-	home := t.TempDir()
+	home := privateDir(t)
 	envelope := func() event.Envelope {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 	}
@@ -444,7 +444,7 @@ func TestEnvRedirectConcurrent(t *testing.T) {
 // oldest go first, so the newest value stays suppressed and a dropped one is
 // recorded again rather than silenced.
 func TestEnvRedirectMarkersBounded(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	dir := filepath.Join(home, "state", "env-redirect")
 	envelope := func() event.Envelope {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
@@ -487,7 +487,7 @@ func TestEnvRedirectMarkersBounded(t *testing.T) {
 // a file of the manifest, which tamper detection reports as modified
 // (guard-runtime §10.4 step 1, ADR 0023 consequence 1).
 func TestTamperDetectsDroppedHome(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	settings := filepath.Join(t.TempDir(), "settings.json")
 	registered := `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/opt/homebrew/bin/secruna","args":["guard","hook","--client","claude-code","--event","PreToolUse","--home","` + home + `"],"timeout":120,"statusMessage":"Secruna Guard","onFailure":"block"}]}]}}`
 	if err := os.WriteFile(settings, []byte(registered), 0o600); err != nil {
@@ -534,7 +534,7 @@ func TestTamperDetectsDroppedHome(t *testing.T) {
 // call: without SECRUNA_HOME, with it equal to --home, and with an already
 // reported redirect (the marker and the record it names are read).
 func BenchmarkRecordEnvRedirect(b *testing.B) {
-	home := b.TempDir()
+	home := privateDir(b)
 	envelope := func() event.Envelope {
 		return event.Envelope{ID: "evt_00000000000000000000000001", TS: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Version: "0.0.0-test"}
 	}
@@ -559,7 +559,7 @@ func BenchmarkRecordEnvRedirect(b *testing.B) {
 // PreToolUse call with a redirecting SECRUNA_HOME in the environment (the
 // latency criterion: unchanged within 5 %).
 func BenchmarkHookPreToolUse(b *testing.B) {
-	home := b.TempDir()
+	home := privateDir(b)
 	raw, err := os.ReadFile("../../../policies/baseline.yaml")
 	if err != nil {
 		b.Fatal(err)

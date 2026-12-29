@@ -1,0 +1,10 @@
+
+
+   allowed_web_search_modes   =   [ "cached" ,
+      "live" ]
+
+
+  [ otel ]
+      environment   = 'prod'
+
+

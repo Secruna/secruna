@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "command": "C:/Acme/hooks/policy.cmd", "timeoutSec": 10 }
+    ]
+  }
+}
