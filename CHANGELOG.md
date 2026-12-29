@@ -66,6 +66,8 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard apply` takes out of a client's JSON settings what an earlier apply wrote and the current policy no longer needs, for example the native deny list after a change from enforce to observe. Before, these entries stayed in the file and `secruna guard remove` no longer knew them. Values you changed stay.
+- `secruna guard remove` on a JSON settings file that was edited after apply also removes the empty lists that Guard created and its own hook inside a matcher group to which you added a hook.
 - SARIF output describes each built-in rule from its rule file: default severity, what it checks, rationale, false positives and references. Before, the description came from the first finding of the rule, so the severity that code scanning shows for a rule could change from run to run. The help of a custom rule points to its rule file instead of `secruna rules show`, which knows the built-in rules only.
 - `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
 - The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
