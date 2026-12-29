@@ -14,10 +14,10 @@ import (
 
 // The extractors of the shell parser (scan-engine §3.1)
 // find the shell text inside container files: package.json script values,
-// Makefile and justfile recipe lines, Taskfile commands, Dockerfile RUN, CMD
-// and ENTRYPOINT lines in shell form, devcontainer.json lifecycle commands and
-// compose service commands. Every other file is one script. Each script keeps
-// the source line of each of its lines.
+// Makefile and justfile recipe lines, Taskfile commands, Dockerfile RUN, CMD,
+// ENTRYPOINT and HEALTHCHECK lines in shell form, devcontainer.json lifecycle
+// commands and compose service commands. Every other file is one script. Each
+// script keeps the source line of each of its lines.
 
 // extractScripts returns the scripts of one file chosen by its name, whose
 // text has LF line breaks and no BOM. ok is false when a container file
@@ -58,7 +58,7 @@ func endsEscaped(s string, blanks bool) bool {
 }
 
 // packageScripts returns the string values of /scripts, each on the line of
-// its value (JSON strings cannot span lines).
+// its value. Of two scripts with one name the last is the one that runs.
 func packageScripts(ctx context.Context, in Input, text string) ([]Script, []Diagnostic, bool) {
 	j := in
 	j.Data = []byte(text)
@@ -67,12 +67,19 @@ func packageScripts(ctx context.Context, in Input, text string) ([]Script, []Dia
 		return nil, diags, false
 	}
 	var out []Script
-	for _, m := range tree.Root.Get("scripts").membersOrNil() {
+	for _, m := range tree.Root.Get("scripts").lastMembers() {
 		if m.Value.Kind == KindString {
-			out = append(out, NewScript(m.Value.String, m.Value.Start.Line, false))
+			out = append(out, stringScript(m.Value))
 		}
 	}
 	return out, diags, true
+}
+
+// stringScript returns the script of a JSON string, which cannot span lines.
+func stringScript(v *Node) Script {
+	s := NewScript(v.String, v.Start.Line, false)
+	s.truncated = v.Truncated
+	return s
 }
 
 // devcontainerFile is the base name of a dev-container definition.
@@ -93,16 +100,19 @@ func devcontainerScripts(ctx context.Context, in Input, text string) ([]Script, 
 	add := func(v *Node) {
 		switch v.Kind {
 		case KindString:
-			out = append(out, NewScript(v.String, v.Start.Line, false))
+			out = append(out, stringScript(v))
 		case KindArray:
-			words := make([]string, 0, len(v.Elements))
+			words, truncated := make([]string, 0, len(v.Elements)), false
 			for _, e := range v.Elements {
 				if e.Kind != KindString {
 					return
 				}
 				words = append(words, shellQuote(e.String))
+				truncated = truncated || e.Truncated
 			}
-			out = append(out, NewScript(strings.Join(words, " "), v.Start.Line, false))
+			s := NewScript(strings.Join(words, " "), v.Start.Line, false)
+			s.truncated = truncated
+			out = append(out, s)
 		case KindNull, KindBool, KindNumber, KindObject:
 		}
 	}
@@ -115,18 +125,30 @@ func devcontainerScripts(ctx context.Context, in Input, text string) ([]Script, 
 			continue
 		}
 		add(v)
-		for _, m := range v.membersOrNil() {
+		for _, m := range v.lastMembers() {
 			add(m.Value)
 		}
 	}
 	return out, diags, true
 }
 
-func (n *Node) membersOrNil() []Member {
+// lastMembers returns the members of an object without those that a later
+// member of the same name replaces, or nil when n is no object.
+func (n *Node) lastMembers() []Member {
 	if n == nil || n.Kind != KindObject {
 		return nil
 	}
-	return n.Members
+	last := make(map[string]int, len(n.Members))
+	for i, m := range n.Members {
+		last[m.Name] = i
+	}
+	out := make([]Member, 0, len(last))
+	for i, m := range n.Members {
+		if last[m.Name] == i {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // makeScripts returns the recipe lines of the rules of a Makefile: lines that
@@ -135,7 +157,8 @@ func (n *Node) membersOrNil() []Member {
 // with backslash continuation lines (one leading prefix removed) and $$ as $.
 // Each recipe line runs in its own shell unless .ONESHELL is set. Conditional
 // directives do not end a rule. A define block may hold a canned recipe or
-// any other text: it is one raw script. Variables are not expanded.
+// any other text: it is one raw script. Variables are not expanded: they stay
+// in the text and are parsed as words (makeText).
 func makeScripts(text string) []Script {
 	lines := strings.Split(text, "\n")
 	oneShell := false
@@ -148,7 +171,9 @@ func makeScripts(text string) []Script {
 	var nums []int
 	flush := func() {
 		if len(body) > 0 {
-			out = append(out, Script{Text: strings.ReplaceAll(strings.Join(body, "\n"), "$$", "$"), Lines: nums})
+			s := Script{Lines: nums}
+			s.Text, s.masked = makeText(strings.Join(body, "\n"))
+			out = append(out, s)
 		}
 		body, nums = nil, nil
 	}
@@ -220,6 +245,84 @@ func appendRecipe(body []string, nums []int, lines []string, first string, num i
 	return body, nums
 }
 
+// makeText returns the shell text of a recipe, $$ written as $, and the same
+// text with each reference to a make variable replaced by a word of the same
+// length, as its value is not known. A recipe that calls the shell function of
+// make keeps its bracketed references, so that the commands in them are parsed
+// as those of a command substitution; so does the text from a reference
+// without an end on.
+func makeText(recipe string) (text, masked string) {
+	var t, m strings.Builder
+	refs := !strings.Contains(recipe, "$(shell") && !strings.Contains(recipe, "${shell")
+	for i := 0; i < len(recipe); i++ {
+		t.WriteByte(recipe[i])
+		if recipe[i] != '$' || i+1 == len(recipe) {
+			m.WriteByte(recipe[i])
+			continue
+		}
+		c, end := recipe[i+1], -1
+		if refs && (c == '(' || c == '{') {
+			end = makeRefEnd(recipe, i+1)
+			refs = end >= 0
+		}
+		switch {
+		case c == '$':
+			m.WriteByte('$')
+			i++
+		case end >= 0:
+			ref := strings.ReplaceAll(recipe[i:end], "$$", "$")
+			t.WriteString(ref[1:])
+			for j := 0; j < len(ref); j++ {
+				if strings.HasPrefix(ref[j:], "\\\n") {
+					m.WriteString("\\\n")
+					j++
+				} else {
+					m.WriteByte('x')
+				}
+			}
+			i = end - 1
+		case makeOneCharacter(c):
+			t.WriteByte(c)
+			m.WriteString("xx")
+			i++
+		default:
+			m.WriteByte('$')
+		}
+	}
+	return t.String(), m.String()
+}
+
+// makeOneCharacter reports whether $ and c are a reference to a make variable
+// whose name is one letter or digit, or to an automatic variable.
+func makeOneCharacter(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || strings.IndexByte("@%<?^+*|_", c) >= 0
+}
+
+// makeRefEnd returns the offset after the bracket that closes the one at
+// s[i], or -1. As in make, brackets of the other kind do not count, and a
+// reference goes on over a line break only after a backslash.
+func makeRefEnd(s string, i int) int {
+	opening, closing := s[i], byte(')')
+	if opening == '{' {
+		closing = '}'
+	}
+	for depth := 0; i < len(s); i++ {
+		switch s[i] {
+		case opening:
+			depth++
+		case closing:
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		case '\n':
+			if !endsEscaped(s[:i], false) {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
 func makeConditional(word string) bool {
 	switch word {
 	case "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif":
@@ -279,11 +382,13 @@ func makeRule(l string) (recipe int, ok bool) {
 }
 
 // makeIndex returns the index of the first byte of s in set that is outside
-// variable references, or -1.
+// variable references and not escaped by a backslash, or -1.
 func makeIndex(s, set string) int {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
+		case c == '\\' && depth == 0 && i+1 < len(s) && (s[i+1] == '\\' || strings.IndexByte(set, s[i+1]) >= 0):
+			i++
 		case c == '$' && i+1 < len(s):
 			if i++; s[i] == '(' || s[i] == '{' {
 				depth++
@@ -313,8 +418,8 @@ func justWords(list string) []string {
 }
 
 // justScripts returns the recipe lines of a justfile: the indented lines
-// after a recipe header, without the @ and - prefixes, with backslash
-// continuation lines. A shebang or [script] recipe is one script when its
+// after a recipe header, which may have continuation lines itself, without the
+// @ and - prefixes, with backslash continuation lines. A shebang or [script] recipe is one script when its
 // interpreter is a shell and is skipped otherwise. When set shell names
 // another program, each recipe is one raw script.
 func justScripts(text string) []Script {
@@ -344,7 +449,15 @@ func justScripts(text string) []Script {
 			}
 			continue
 		}
-		if !isJustRecipe(lines[i]) {
+		if lines[i] == "" || lines[i][0] == ' ' || lines[i][0] == '\t' {
+			continue
+		}
+		// A line with a # ends here: its backslash may be that of a comment.
+		header := i
+		for endsEscaped(lines[i], false) && i+1 < len(lines) && !strings.Contains(lines[i], "#") {
+			i++
+		}
+		if !isJustRecipe(strings.Join(lines[header:i+1], " ")) {
 			continue
 		}
 		start := i + 1
@@ -399,16 +512,11 @@ func joinLines(lines []string, from, to int) Script {
 }
 
 // isJustRecipe reports whether a line is a recipe header: unindented,
-// "name params: dependencies", and not a setting, alias, export, import,
-// module, attribute, comment or := assignment.
+// "name params: dependencies", and not an attribute, a comment or a := setting,
+// alias, export or assignment. The name may be a keyword of just.
 func isJustRecipe(l string) bool {
 	if l == "" || strings.ContainsRune(" \t#[", rune(l[0])) {
 		return false
-	}
-	for _, kw := range []string{"set ", "alias ", "export ", "import ", "mod "} {
-		if strings.HasPrefix(l, kw) {
-			return false
-		}
 	}
 	i := justColon(l)
 	return i > 0 && !strings.HasPrefix(l[i+1:], "=")
@@ -451,10 +559,11 @@ func shellName(program string) bool {
 
 // taskScripts returns the commands of a Taskfile: tasks.<name> as a string
 // or a list, and its cmd, cmds, preconditions and status entries as strings or
-// {cmd: …}, {defer: …} and {sh: …} maps. A scalar that several aliases reach
-// is one script. The tasks named by deps, task: and defer: {task: …} are read
-// where they are defined; platforms is ignored. Not handled: the sh: variables
-// of vars and env, and the files named by includes, which are read only when
+// {cmd: …}, {defer: …} and {sh: …} maps, and the {sh: …} variables of vars and
+// env at the top level, in a task, and in an entry of cmds, deps and includes.
+// A scalar that several aliases reach is one script. The tasks named by deps,
+// task: and defer: {task: …} are read where they are defined; platforms is
+// ignored. Not handled: the files named by includes, which are read only when
 // they are named as a Taskfile.
 func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagnostic, bool) {
 	y := in
@@ -480,32 +589,76 @@ func taskScripts(ctx context.Context, in Input, text string) ([]Script, []Diagno
 			out = append(out, s)
 		}
 	}
+	addVars := func(vars *YAMLValue) {
+		for _, m := range vars.mapMembers() {
+			if m.Value.Kind == YAMLMap {
+				add(m.Value.child("sh"))
+			}
+		}
+	}
+	// addCall adds the variables that a call of a task or an include passes on.
+	addCall := func(call *YAMLValue) {
+		for _, f := range call.mapMembers() {
+			switch f.Name {
+			case "vars":
+				addVars(f.Value)
+			case "defer":
+				addVars(yamlPath(f.Value, "vars"))
+			}
+		}
+	}
 	addAll := func(v *YAMLValue) {
-		if v == nil || v.Kind != YAMLSeq {
-			add(v)
-			return
+		entries := []*YAMLValue{v}
+		if v != nil && v.Kind == YAMLSeq {
+			entries = v.Elems
 		}
-		for _, e := range v.Elems {
+		for _, e := range entries {
 			add(e)
+			addCall(e)
 		}
 	}
-	tasks, _ := doc.Lookup("/tasks")
-	if tasks == nil || tasks.Kind != YAMLMap {
-		return nil, diags, true
-	}
-	for _, m := range tasks.Members {
-		if m.Value.Kind != YAMLMap {
-			addAll(m.Value)
-			continue
+	addTask := func(task *YAMLValue) {
+		if task.Kind != YAMLMap {
+			addAll(task)
 		}
-		for _, f := range m.Value.Members {
+		for _, f := range task.mapMembers() {
 			switch f.Name {
 			case "cmd", "cmds", "preconditions", "status":
 				addAll(f.Value)
+			case "vars", "env":
+				addVars(f.Value)
+			case "deps":
+				if f.Value.Kind == YAMLSeq {
+					for _, e := range f.Value.Elems {
+						addCall(e)
+					}
+				}
+			}
+		}
+	}
+	for _, f := range doc.Root.mapMembers() {
+		switch f.Name {
+		case "vars", "env":
+			addVars(f.Value)
+		case "includes":
+			for _, m := range f.Value.mapMembers() {
+				addCall(m.Value)
+			}
+		case "tasks":
+			for _, m := range f.Value.mapMembers() {
+				addTask(m.Value)
 			}
 		}
 	}
 	return out, diags, true
+}
+
+// mapMembers returns the members of a mapping, or nil when v is none.
+func (v *YAMLValue) mapMembers() []YAMLMember {
+	if v == nil || v.Kind != YAMLMap {
+		return nil
+	}
+	return v.Members
 }
 
 // isComposeFile reports whether a lower-case base name is one of the compose
@@ -630,18 +783,18 @@ var dockerDocPatterns = sync.OnceValues(func() (opener, tabs *regexp.Regexp) { /
 	return regexp.MustCompile(`^[0-9]*<<(-?)([^<]+)$`), regexp.MustCompile(`(?m)^\t+`)
 })
 
-// dockerScripts returns the RUN, CMD and ENTRYPOINT instructions of a
-// Dockerfile, also those of ONBUILD: shell form, a shell with -c in exec form
-// ([...]), and the body of a here-document that is the whole RUN command. The
-// instruction word (any case) and the --flags of RUN are removed, continuation
-// lines are kept as shell continuation lines whatever the escape parser
-// directive says, and blank and comment lines inside a continuation are
-// dropped. The bodies of the here-documents of a file instruction are skipped;
-// one that does not end makes the rest of the file a raw script. After a SHELL
-// that does not name a known shell, the shell form is raw until the next SHELL
-// or FROM. Not handled: a SHELL inherited from the image or stage that a stage
-// starts from, or set by ONBUILD, and HEALTHCHECK. Other programs in exec form
-// are not shell text.
+// dockerScripts returns the RUN, CMD, ENTRYPOINT and HEALTHCHECK CMD
+// instructions of a Dockerfile, also those of ONBUILD: shell form, a shell with
+// -c in exec form ([...]), and the body of a here-document that is the whole RUN
+// command. The instruction word (any case) and the --flags of RUN and
+// HEALTHCHECK are removed, continuation lines are kept as shell continuation
+// lines whatever the escape parser directive says, and blank and comment lines
+// inside a continuation are dropped. The bodies of the here-documents of a file
+// instruction are skipped; one that does not end makes the rest of the file a
+// raw script. After a SHELL that does not name a known shell, the shell form is
+// raw until the next SHELL or FROM, and in each stage that starts from this
+// one. Not handled: a SHELL inherited from an image, also by its ONBUILD. Other
+// programs in exec form are not shell text.
 func dockerScripts(text string) []Script {
 	lines := strings.Split(text, "\n")
 	directive, backtick := dockerDirectives()
@@ -655,7 +808,8 @@ func dockerScripts(text string) []Script {
 		}
 	}
 	var out []Script
-	otherShell := false
+	otherShell, stage := false, ""
+	stages := map[string]bool{} // otherShell at the end of each named stage
 	for i := 0; i < len(lines); i++ {
 		if t := strings.TrimLeft(lines[i], " \t"); t == "" || t[0] == '#' {
 			continue
@@ -674,13 +828,25 @@ func dockerScripts(text string) []Script {
 		word := s.cutWord()
 		switch word {
 		case "FROM":
-			otherShell = false
+			var from string
+			from, stage = dockerFrom(s.Text)
+			otherShell = stages[from]
+			stages[stage] = stage != "" && otherShell
 		case "SHELL":
 			var args []string
 			err := json.Unmarshal([]byte(strings.ReplaceAll(s.Text, "\\\n", "")), &args)
 			otherShell = err != nil || !shellName(runProgram(args))
+			stages[stage] = stage != "" && otherShell
 		case "ONBUILD":
 			word = s.cutWord()
+		}
+		if word == "HEALTHCHECK" {
+			for strings.HasPrefix(s.Text, "--") {
+				s.cutWord()
+			}
+			if word = s.cutWord(); word != "CMD" {
+				continue
+			}
 		}
 		starts := word == "CMD" || word == "ENTRYPOINT" // what the container runs
 		if word != "RUN" && word != "COPY" && word != "ADD" && !starts {
@@ -739,11 +905,31 @@ func dockerScripts(text string) []Script {
 	return out
 }
 
+// dockerFrom returns the image or stage that the arguments of a FROM name, and
+// the name of the stage or "", in lower case: stage names have no case.
+func dockerFrom(args string) (from, stage string) {
+	words := strings.Fields(strings.ToLower(strings.ReplaceAll(args, "\\\n", " ")))
+	for len(words) > 0 && strings.HasPrefix(words[0], "--") {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return "", ""
+	}
+	if len(words) == 3 && words[1] == "as" {
+		stage = words[2]
+	}
+	return words[0], stage
+}
+
 // dockerLine returns a line of an instruction, its continuation character
 // written as a backslash at the end, and whether it has one.
 func dockerLine(l, escape string) (string, bool) {
 	t := strings.TrimRight(l, " \t")
-	if (len(t)-len(strings.TrimRight(t, escape)))%2 == 0 {
+	continued := endsEscaped(l, true)
+	if escape != `\` {
+		continued = (len(t)-len(strings.TrimRight(t, escape)))%2 == 1
+	}
+	if !continued {
 		return l, false
 	}
 	return t[:len(t)-1] + `\`, true
