@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 const yamlBombDir = "../../../testdata/fixtures/parse-bombs/yaml"
@@ -731,7 +733,12 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: data})
+		var (
+			doc   *YAMLDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = YAML(context.Background(), Input{Path: "w.yml", Data: data}) })
+		checkOutcome(t, doc != nil, diags)
 		errs := 0
 		for _, d := range diags {
 			if d.Class == ClassError {
@@ -747,7 +754,10 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		if doc != nil && errs != 0 {
 			t.Fatalf("a tree with error diagnostics %+v", diags)
 		}
-		p := ModelWorkflow(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: data}, GHAConfig{})
+		var p Produced
+		fuzzbound.Check(t, func() {
+			p = ModelWorkflow(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: data}, GHAConfig{})
+		})
 		jobs := 0
 		if doc != nil {
 			if j := yamlMember(doc.Root, "jobs"); j != nil {

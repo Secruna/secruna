@@ -126,8 +126,7 @@
       "tool_input": {
         "command": "git status"
       },
-      "tool_use_id": "tool-1",
-      "permission_mode": ""
+      "tool_use_id": "tool-1"
     },
     "native": false,
     "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode absent; invented boundary case: payload without permission_mode; observed-behaviour.md \u00a73.3, field shapes \u00a73.5"
@@ -187,7 +186,12 @@
       "permission_mode": "default"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode default; observed-behaviour.md \u00a73.3 print mode, run b-ask-default"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode default; observed-behaviour.md \u00a73.3 print mode, run b-ask-default",
+    "process_args": [
+      "claude",
+      "-p",
+      "example"
+    ]
   },
   {
     "client": "claude-code",
@@ -206,7 +210,12 @@
       "permission_mode": "acceptEdits"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode acceptEdits; observed-behaviour.md \u00a73.3 print mode, run b-ask-acceptEdits"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode acceptEdits; observed-behaviour.md \u00a73.3 print mode, run b-ask-acceptEdits",
+    "process_args": [
+      "claude",
+      "-p",
+      "example"
+    ]
   },
   {
     "client": "claude-code",
@@ -225,7 +234,12 @@
       "permission_mode": "dontAsk"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode dontAsk; observed-behaviour.md \u00a73.3 print mode, run b-ask-dontAsk"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode dontAsk; observed-behaviour.md \u00a73.3 print mode, run b-ask-dontAsk",
+    "process_args": [
+      "claude",
+      "-p",
+      "example"
+    ]
   },
   {
     "client": "claude-code",
@@ -244,7 +258,12 @@
       "permission_mode": "bypassPermissions"
     },
     "native": false,
-    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode bypassPermissions; observed-behaviour.md \u00a73.3 print mode, run b-ask-bypassPermissions"
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode bypassPermissions; observed-behaviour.md \u00a73.3 print mode, run b-ask-bypassPermissions",
+    "process_args": [
+      "claude",
+      "-p",
+      "example"
+    ]
   },
   {
     "client": "claude-code",
@@ -424,7 +443,6 @@
         "command": "git status"
       },
       "tool_use_id": "tool-1",
-      "permission_mode": "",
       "model": "example-model",
       "turn_id": "turn-1"
     },
@@ -655,5 +673,69 @@
     },
     "native": false,
     "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode acceptEdits; observed-behaviour.md \u00a73.3 interactive table, run b-ci-acceptEdits (Bash ask answered Yes); tool Edit invented (only Bash and Write were observed)"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.331",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": ""
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.331 cli; permission mode empty; invented boundary case: empty permission_mode; observed-behaviour.md \u00a73.3, field shapes \u00a73.5"
+  },
+  {
+    "client": "claude-code",
+    "version": "2.1.327",
+    "surface": "print",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "default"
+    },
+    "native": false,
+    "_provenance": "synthetic; claude-code 2.1.327 print; permission mode default; observed-behaviour.md \u00a73.3 print mode, run b-ask-default; invented boundary case: --print spelling of the observed -p signal",
+    "process_args": [
+      "claude",
+      "--print",
+      "example"
+    ]
+  },
+  {
+    "client": "codex",
+    "version": "0.172.0",
+    "surface": "cli",
+    "stdin": {
+      "session_id": "session-1",
+      "transcript_path": "~",
+      "cwd": "/work/acme",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "git status"
+      },
+      "tool_use_id": "tool-1",
+      "permission_mode": "",
+      "model": "example-model",
+      "turn_id": "turn-1"
+    },
+    "native": false,
+    "_provenance": "synthetic; codex 0.172.0 cli; permission mode empty; invented boundary case: mode never reported by Codex; observed-behaviour.md \u00a72.3 and \u00a72.5: ask lets the call run in runs b-x3, x8"
   }
 ]

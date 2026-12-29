@@ -212,6 +212,7 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 		if keyed && len(p.KeyHints) == 0 {
 			continue
 		}
+		pemEnd := 0 // where the END line of the last PEM block starts
 		for pos := max(lo, resume[i]); pos <= hi; {
 			loc := p.re.FindStringSubmatchIndex(text[pos:])
 			if loc == nil {
@@ -223,6 +224,13 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 			if s >= 0 {
 				s, e = pos+s, pos+e
 				next = e // resume after the end of the group s (§8.1 step 1)
+				if e <= pemEnd {
+					// A BEGIN line inside the block just found extends to the same
+					// END line; looking for it again takes quadratic time.
+					pos = next
+					resume[i] = pos
+					continue
+				}
 				ns, ne, ok := p.accept(text, s, e)
 				if ok && ns < from && e > from && strings.Trim(text[ns:from], "=") == "" {
 					// The key name ends in its own separator, as in "password=":
@@ -231,6 +239,13 @@ func (t *table) findIn(text string, lo, hi, from int, keyed bool, resume []int) 
 				}
 				if ok && ns >= from {
 					out = append(out, span{idx: i, start: ns, end: ne})
+					if p.ID == "private_key_pem" {
+						if ne == len(text) {
+							resume[i] = len(text) + 1 // the block covers the rest of the text
+							break
+						}
+						pemEnd = e + strings.Index(text[e:ne], pemEndMark)
+					}
 				} else if ok && e > from {
 					// The rest of the key name was taken for the secret, as in
 					// "auth signing_key=…": search again from there, so that the
@@ -462,14 +477,17 @@ func (t *table) filter(name string) (filter, error) {
 	return nil, fmt.Errorf("unknown post-filter %q", name)
 }
 
+// pemEndMark starts the END line of a PEM block.
+const pemEndMark = "-----END "
+
 // pemExtend extends a PEM header span to the end of the matching END line, or
 // to the end of input when there is none.
 func pemExtend(text string, s, e int) (int, int, bool) {
-	i := strings.Index(text[e:], "-----END ")
+	i := strings.Index(text[e:], pemEndMark)
 	if i < 0 {
 		return s, len(text), true
 	}
-	end := e + i + len("-----END ")
+	end := e + i + len(pemEndMark)
 	j := strings.Index(text[end:], "-----")
 	if j < 0 {
 		return s, len(text), true

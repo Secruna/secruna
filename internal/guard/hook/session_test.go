@@ -499,6 +499,30 @@ func TestSessionMarkerOfRetiredSource(t *testing.T) {
 	}
 }
 
+func TestSessionClientNamespaces(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"claude-code", "codex", "cursor"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			in := SessionInputs{Client: first, SessionID: "session-1", Home: t.TempDir(), Env: env(map[string]string{"CI": "true"})}
+			if got := DetectSession(t.Context(), in); got != unattended(SourceEnvCI) {
+				t.Fatalf("initial session = %+v, want unattended", got)
+			}
+			in.Env = env(nil)
+			for _, client := range []string{"claude-code", "codex", "cursor"} {
+				in.Client = client
+				want := interactive()
+				if client == first {
+					want = unattended(SourceEnvCI)
+				}
+				if got := DetectSession(t.Context(), in); got != want {
+					t.Errorf("same session id under %s = %+v, want %+v", client, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionPersistsAcrossCalls(t *testing.T) {
 	t.Parallel()
 	for _, client := range []string{"claude-code", "codex", "cursor"} {

@@ -19,6 +19,9 @@ func dryRun(plans []InstallPlan, ops []*op, redact func(string) string) string {
 	var b strings.Builder
 	for _, o := range ops {
 		b.WriteString(summary(plans, []*op{o}))
+		if o.exists && o.mode != o.writeMode() {
+			fmt.Fprintf(&b, "old mode 100%03o\nnew mode 100%03o\n", o.mode, o.writeMode())
+		}
 		if !o.exists || string(o.orig) != string(o.next) {
 			b.WriteString(unifiedDiff(o.plan.Path, o.orig, o.next, redact))
 		}

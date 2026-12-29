@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/secruna/secruna/pkg/schema"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // customRule is a valid custom rule that flags an MCP server whose name
@@ -305,7 +306,7 @@ func TestScopeCustom(t *testing.T) {
 // repository, never panics; it returns rules or an error, never both and
 // never neither for a set with a rule file, and every rule it returns is a
 // declarative custom rule. Like FuzzRuleFile it returns within one second
-// per input, with the heap below maxHeap after it. A short run spends its
+// per input, with the heap below 300 MB after it. A short run spends its
 // time minimising new inputs, which are not counted as executions (it
 // reports 0/sec); -fuzzminimizetime=200x, as in CI, shows the throughput.
 func FuzzCustomRule(f *testing.F) {
@@ -330,9 +331,7 @@ func FuzzCustomRule(f *testing.F) {
 		case <-time.After(time.Second):
 			t.Fatal("LoadCustom did not return within one second")
 		}
-		if heap := heapBytes(); heap > maxHeap {
-			t.Fatalf("heap is %d bytes after LoadCustom, above %d", heap, maxHeap)
-		}
+		fuzzbound.CheckHeap(t)
 		if (err == nil) == (got == nil) {
 			t.Fatalf("LoadCustom = %d rules, %v; want exactly one of rules and error", len(got), err)
 		}
