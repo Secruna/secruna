@@ -67,6 +67,9 @@ const (
 	clientHooks   = 6
 )
 
+// pluginRoot is the one installed plugin: cache/<marketplace>/<plugin>/<version>.
+const pluginRoot = ".claude/plugins/cache/acme/lint/1.0.0/"
+
 // content returns the payload of one file: servers, permissions and hooks in
 // the format of the client that owns the path.
 func content(p string, seed int64) ([]byte, error) {
@@ -126,7 +129,7 @@ func permissions(tool string) map[string]any {
 func hooks(p string) map[string]any {
 	event, key, grouped, n := "PostToolUse", "command", true, clientHooks
 	switch {
-	case strings.HasPrefix(p, ".claude/plugins/"):
+	case strings.HasPrefix(p, pluginRoot):
 		n = 1 // a plugin's hook is a finding on every event
 	case strings.HasPrefix(p, ".cursor/"):
 		event, grouped = "afterShellExecution", false
@@ -215,10 +218,6 @@ func projects(seed int64) ([]byte, error) {
 func homeLocations() []string {
 	files := strings.Fields(`.claude/settings.json .claude/agents/acme.md .claude/skills/acme/SKILL.md
 .claude/commands/acme.md .claude/CLAUDE.md .claude.json .claude/remote-settings.json
-.claude/plugins/.claude-plugin/plugin.json .claude/plugins/hooks/hooks.json .claude/plugins/.mcp.json
-.claude/plugins/skills/acme/SKILL.md .claude/plugins/skills/acme/acme.sh .claude/plugins/skills/acme/acme.bash
-.claude/plugins/skills/acme/scripts/acme.sh .claude/plugins/skills/acme/scripts/acme.bash
-.claude/plugins/agents/acme.md .claude/plugins/commands/acme.md
 .claude/skills/acme/acme.sh .claude/skills/acme/acme.bash
 .cursor/hooks.json .cursor/mcp.json .cursor/permissions.json .cursor/sandbox.json .cursor/cli-config.json
 .config/cursor/cli-config.json .cursor/managed/team_acme/hooks/acme.json
@@ -229,6 +228,11 @@ func homeLocations() []string {
 Documents/PowerShell/Microsoft.PowerShell_profile.ps1 Documents/PowerShell/Profile.ps1
 Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1
 .gemini/settings.json .codeium/windsurf/mcp_config.json .aws/amazonq/mcp.json`)
+	for _, name := range strings.Fields(`.claude-plugin/plugin.json hooks/hooks.json .mcp.json
+skills/acme/SKILL.md skills/acme/acme.sh skills/acme/acme.bash skills/acme/scripts/acme.sh
+skills/acme/scripts/acme.bash agents/acme.md commands/acme.md`) {
+		files = append(files, pluginRoot+name)
+	}
 	for _, base := range []string{".config", "Library/Application Support", "AppData/Roaming"} {
 		for _, variant := range []string{"Code", "Code - Insiders"} {
 			for _, name := range []string{"settings.json", "mcp.json", "profiles/acme/settings.json", "profiles/acme/mcp.json"} {

@@ -99,7 +99,7 @@ func TestCoverageStatuses(t *testing.T) {
 					want = noRule
 				}
 
-				want.Name = id
+				want.Name = asiTitles()[i-1]
 				if diff := cmp.Diff(want, got[id]); diff != "" {
 					t.Errorf("%s (-want +got):\n%s", id, diff)
 				}
@@ -129,8 +129,9 @@ func TestCoverageUnscopedGaps(t *testing.T) {
 				Rules:       []RuleInfo{{ID: "SCN-501", ASI: []string{"ASI03"}}, {ID: "SCN-101", ASI: []string{"ASI05"}}},
 				NotAssessed: []schema.NotAssessed{{ASI: tc.asi, Unit: tc.unit, Path: tc.path, Reason: tc.name}},
 			})
+			names := map[string]string{"ASI03": "Identity & Privilege Abuse", "ASI05": "Unexpected Code Execution"}
 			for id, rule := range map[string]string{"ASI03": "SCN-501", "ASI05": "SCN-101"} {
-				want := CoverageEntry{Name: id, Status: tc.status, Rules: []string{rule}, RulesNotAssessed: []string{rule}}
+				want := CoverageEntry{Name: names[id], Status: tc.status, Rules: []string{rule}, RulesNotAssessed: []string{rule}}
 				if tc.asi != "" && tc.asi != id {
 					want.Status, want.RulesNotAssessed = "assessed", []string{}
 				}
@@ -142,5 +143,22 @@ func TestCoverageUnscopedGaps(t *testing.T) {
 				t.Error("a gap changed the no-rule category")
 			}
 		})
+	}
+}
+
+// TestCoverageNames: the name of a category is its OWASP title, the same one
+// that the Markdown and PDF tables print.
+func TestCoverageNames(t *testing.T) {
+	cov := Coverage(CoverageInput{Version: "0.1.0", Complete: true})
+	if got := cov["ASI01"].Name; got != "Agent Goal Hijack" {
+		t.Errorf("ASI01 is named %q", got)
+	}
+
+	pdf, _ := pdfASI(cov, "0.1.0")
+	for i, row := range mdASI(cov, "0.1.0") {
+		id := fmt.Sprintf("ASI%02d", i+1)
+		if want := id + " " + cov[id].Name; row[0] != want || pdf[i][0] != want {
+			t.Errorf("Markdown %q, PDF %q, coverage %q", row[0], pdf[i][0], want)
+		}
 	}
 }

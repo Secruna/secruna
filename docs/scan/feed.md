@@ -37,6 +37,19 @@ defaults to `~/.secruna`. `secruna feed` and `secruna scan` look for the updated
 when `HTTPS_PROXY` is set, it connects to that proxy and asks it for connections to these hosts only.
 It is the only Scan command that downloads the feed.
 
+Before the feed, the command downloads the key set `feed.keyset.dsse.json` from the same release. The key set lists
+the keys that may sign the feed. It is accepted only when a root key built into the binary signed it and its version
+is higher than the version in use, and it is kept in `$SECRUNA_HOME/feed/state.json`. A signing key can therefore be
+added or revoked without a new binary, once `secruna feed update` has run.
+
+- A key set that is not signed by the root key, or whose version is lower than the one in use, ends the command with
+  exit 1 before the feed is requested.
+- A key set that was accepted stays in use when the feed that follows it is refused. A feed signed by a revoked key is
+  then no longer used, also when it was installed before.
+- When `state.json` does not verify, `secruna scan` and `secruna feed status` exit 3 and `secruna feed update` exits 1.
+  They do not fall back to the keys in the binary, because one of these may be revoked. To start again, delete the
+  file and run `secruna feed update`.
+
 Without a connection to the feed host the command exits 1 and installs nothing:
 
 <!-- docs-test: exit 1 -->

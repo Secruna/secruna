@@ -4,6 +4,7 @@
 package event
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -63,4 +64,39 @@ func TestInputMismatchToolNameLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = sealed(t, rec)
+	if n := len(rec.NativeTool); n == 0 || n > 256 {
+		t.Fatalf("native_tool has %d bytes, want 1 to 256", n)
+	}
+}
+
+func TestInputMismatchSchemaRejectsInvalidPayload(t *testing.T) {
+	payload := schema.InputMismatch{DecisionEventID: testEnv(Minimal, "").ID, EvaluatedFingerprint: testHash("a"), ExecutedFingerprint: testHash("b")}
+	rec, err := NewInputMismatch(testEnv(Minimal, ""), "claude-code", "Bash", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"mismatch", "client", "native_tool", "decision_event_id", "evaluated_fingerprint", "executed_fingerprint", "tool_input"} {
+		t.Run(field, func(t *testing.T) {
+			members := sealed(t, rec)
+			mismatch, ok := members["mismatch"].(map[string]any)
+			if !ok {
+				t.Fatal("mismatch is not an object")
+			}
+			switch field {
+			case "mismatch", "client", "native_tool":
+				delete(members, field)
+			case "tool_input":
+				mismatch[field] = "must not be logged"
+			default:
+				delete(mismatch, field)
+			}
+			raw, err := json.Marshal(members)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(schema.EventV1, raw); err == nil {
+				t.Fatal("schema accepted an invalid mismatch record")
+			}
+		})
+	}
 }

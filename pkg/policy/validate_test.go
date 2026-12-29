@@ -583,3 +583,91 @@ func TestLintExpiredFreezeUnreachable(t *testing.T) {
 		[]string{CodeExpired, CodeUnreachable})
 	equal(t, "without date", codesOf(Validate([]Input{orgInput(body)}, CheckOptions{})), []string{})
 }
+
+// TestLintUnmatchedNotes: a compile note that names no rule of the validated documents (an
+// unknown id or qualifier, no id at all) is reported with its full id at the start of the highest
+// document; a note that names a rule is reported once, at the rule. Only the notes for built-in
+// rules and defaults, which the compile report lists, are left out.
+func TestLintUnmatchedNotes(t *testing.T) {
+	t.Parallel()
+
+	org := orgInput("rules:\n  - { id: a, when: { kind: shell, program: git }, then: ask, reason: r }\n")
+	team := Input{
+		Data: []byte(head + "rules:\n  - { id: b, when: { kind: shell, program: hg }, then: ask, reason: r }\n"),
+		File: "team.yaml", Layer: LayerTeam, Team: "web",
+	}
+	start := func(message string) Diagnostic {
+		return Diagnostic{File: "org.yaml", Line: 1, Column: 1, Code: CodeCompileNote, Message: message}
+	}
+
+	for _, tc := range []struct {
+		name, id string
+		want     Diagnostic
+	}{
+		{"id that only starts like a built-in", "builtins/x", start("builtins/x: codex: not enforceable")},
+		{"built-in without a slash", "builtin", start("builtin: codex: not enforceable")},
+		{"unknown rule of a known layer", "org/gone", start("org/gone: codex: not enforceable")},
+		{"rule of another layer", "org/b", start("org/b: codex: not enforceable")},
+		{"unknown team", "team:api/b", start("team:api/b: codex: not enforceable")},
+		{"team without its name", "team/b", start("team/b: codex: not enforceable")},
+		{"no qualifier", "a", start("a: codex: not enforceable")},
+		{"no id", "", start("(no rule): codex: not enforceable")},
+		{"unprintable id", "org/x\ny", start("org/x?y: codex: not enforceable")},
+		{"matched team rule", "team:web/b", Diagnostic{
+			File: "team.yaml", Line: 4, Column: 7, Code: CodeCompileNote, Message: "b: codex: not enforceable",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opt := CheckOptions{Notes: []CompileNote{{RuleID: tc.id, Client: "codex", Note: "not enforceable"}}}
+			r := Validate([]Input{team, org}, opt)
+			equal(t, "diagnostics", r.Diagnostics, []Diagnostic{tc.want})
+			equal(t, "counts", countsOf(r), counts{SchemaOK: true, Infos: 1, Valid: true})
+		})
+	}
+
+	for _, id := range []string{"builtin/guard-state", "default/net_fetch"} {
+		r := Validate([]Input{team, org}, CheckOptions{Notes: []CompileNote{{RuleID: id, Client: "codex", Note: "n"}}})
+		equal(t, id, r.Diagnostics, []Diagnostic(nil))
+	}
+}
+
+// TestLintNoteWithoutDocument: Lint keeps a compile note even when there is no document to
+// report it at.
+func TestLintNoteWithoutDocument(t *testing.T) {
+	t.Parallel()
+
+	got := Lint(&Effective{}, CheckOptions{Notes: []CompileNote{{RuleID: "org/a", Client: "codex", Note: "n"}}})
+	equal(t, "diagnostics", got, []Diagnostic{{Line: 1, Column: 1, Code: CodeCompileNote, Message: "org/a: codex: n"}})
+}
+
+// TestCountDiagnosticsUnknownCode: only a warning or info code of A.9 is counted as one; a code
+// of any other shape counts as an error, so that it cannot leave a policy valid.
+func TestCountDiagnosticsUnknownCode(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		code string
+		want [3]int
+	}{
+		{CodeSchema, [3]int{1, 0, 0}},
+		{CodeRegexMatcher, [3]int{0, 1, 0}},
+		{CodeCompileNote, [3]int{0, 0, 1}},
+		{CodeTest, [3]int{0, 0, 0}},
+		{"", [3]int{1, 0, 0}},
+		{"POL-", [3]int{1, 0, 0}},
+		{"POL-X001", [3]int{1, 0, 0}},
+		{"POL-w010", [3]int{1, 0, 0}},
+		{"POLICY-W010", [3]int{1, 0, 0}},
+		{"ABC-W010", [3]int{1, 0, 0}},
+		{"E010", [3]int{1, 0, 0}},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
+
+			errs, warns, infos := countDiagnostics([]Diagnostic{{Code: tc.code}})
+			equal(t, "errors, warnings, infos", [3]int{errs, warns, infos}, tc.want)
+		})
+	}
+}

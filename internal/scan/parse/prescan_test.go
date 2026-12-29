@@ -212,6 +212,65 @@ func TestPrescanSize(t *testing.T) {
 	}
 }
 
+func TestPrescanUnterminatedJSONTokens(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, data, message string
+		line, column        int
+	}{
+		{"opening quote", `"`, "unterminated string", 1, 2},
+		{"string", `"MARKER-VALUE-2`, "unterminated string", 1, 16},
+		{"escape at EOF", `"value\`, "unterminated string", 1, 8},
+		{"escaped quote at EOF", `"value\"`, "unterminated string", 1, 9},
+		{"odd escapes at EOF", `"value` + strings.Repeat(`\`, 3) + `"`, "unterminated string", 1, 11},
+		{"string hides brackets", `{"k":"` + strings.Repeat("[", MaxDepth+1), "unterminated string", 1, MaxDepth + 8},
+		{"unicode position", "[\n \"é\", \"value", "unterminated string", 2, 13},
+		{"opening comment", `/*`, "unterminated block comment", 1, 1},
+		{"comment ends in star", `/**`, "unterminated block comment", 1, 1},
+		{"overlapping delimiters", `/*/`, "unterminated block comment", 1, 1},
+		{"comment", `/* MARKER-VALUE-2`, "unterminated block comment", 1, 1},
+		{"comment hides brackets", `/*` + strings.Repeat("[", MaxDepth+1), "unterminated block comment", 1, 1},
+		{"comment position", "[\n \"é\", /*value", "unterminated block comment", 2, 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := Input{Unit: "u", Path: "f.json", Syntax: SyntaxJSON, Data: []byte(tc.data)}
+			d, ok := Prescan(context.Background(), in)
+			if ok {
+				t.Fatal("unterminated token accepted")
+			}
+			want := Diagnostic{
+				Code: CodeParseError, Class: ClassError, Unit: "u", Path: "f.json",
+				Line: tc.line, Column: tc.column, Message: tc.message,
+			}
+			if diff := cmp.Diff(want, d); diff != "" {
+				t.Fatalf("diagnostic (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPrescanClosedJSONTokens(t *testing.T) {
+	t.Parallel()
+
+	for _, data := range []string{
+		`""`, `"value"`, `"value\""`,
+		`"value` + strings.Repeat(`\`, 2) + `"`,
+		`"value` + strings.Repeat(`\`, 4) + `"`,
+		`"/*"`, `"//"`, `"["`,
+		`/**/`, `/* " */`, `/* [ */`, `// comment at EOF`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			t.Parallel()
+			if d, ok := Prescan(context.Background(), Input{Syntax: SyntaxJSON, Data: []byte(data)}); !ok {
+				t.Fatalf("closed token rejected: %+v", d)
+			}
+		})
+	}
+}
+
 // TestPrescanTimeBudget checks that an expired parse budget yields
 // parse_timeout, without reading the real clock.
 func TestPrescanTimeBudget(t *testing.T) {

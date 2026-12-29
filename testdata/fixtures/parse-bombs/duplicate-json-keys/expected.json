@@ -1,0 +1,11 @@
+[
+  {
+    "code": "duplicate_key",
+    "class": "warning",
+    "path": "input.json",
+    "line": 3,
+    "column": 3,
+    "key": "/a~1b",
+    "message": "duplicate member name: first at line 2 column 3, again at line 3 column 3; the last is used"
+  }
+]

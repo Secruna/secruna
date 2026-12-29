@@ -1,0 +1,6 @@
+policy   testdata/validate/base.yaml   (acme-org, version 1, sha256:4e571e005463…)
+policy   testdata/validate/overlay.yaml   (acme-overlay, version 1, sha256:50d6c9a98b32…)
+schema   ok
+lint     ok
+tests    4 passed, 0 failed
+result   valid

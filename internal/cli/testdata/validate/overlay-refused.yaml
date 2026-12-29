@@ -1,0 +1,11 @@
+# On top of base.yaml: the relaxation of a final rule is an error.
+version: 1
+name: acme-overlay-refused
+mode: enforce
+
+rules:
+  - id: deploy-anyway
+    relaxes: no-deploy
+    when: { kind: shell, program: kubectl }
+    then: auto
+    reason: "Deploy from the laptop."

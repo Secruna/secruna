@@ -1,0 +1,21 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "high",
+    "scope": "project",
+    "location": { "path": ".codex/config.toml", "start_line": 4 },
+    "evidence": {
+      "branch": "writable-roots",
+      "key": "doc.sandbox_workspace_write.writable_roots.1",
+      "value": "$HOME/.ssh",
+      "severity_modifiers": [
+        {
+          "modifier": "case:sensitive-root",
+          "from": "medium",
+          "to": "high",
+          "note": "The writable root is the home directory, the file-system root or a credentials directory."
+        }
+      ]
+    }
+  }
+]

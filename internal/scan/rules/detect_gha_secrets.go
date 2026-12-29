@@ -67,7 +67,8 @@ type ghaSecrets struct {
 
 // ghaCLICredentialEnv returns the environment variables from which an agent
 // command line of the data list gha_agent_clis reads its own model credential.
-// A command without an entry has none: its variables stay findings.
+// A command without an entry has none: its variables stay findings. Azure
+// Pipelines (SCN-638) uses the same names.
 func ghaCLICredentialEnv(program string) []string {
 	switch program {
 	case "claude":

@@ -159,6 +159,36 @@ func TestAzurePATSuspected(t *testing.T) {
 	}
 }
 
+// TestAzureModelCredential pins the model-credential exclusion: the variable
+// that a step maps, alone, into the credential of the agent it runs is no
+// additional secret. The credential of another agent is reported.
+func TestAzureModelCredential(t *testing.T) {
+	for _, tc := range []struct{ name, script, env, want string }{
+		{"claude token", "claude -p review", "{CLAUDE_CODE_OAUTH_TOKEN: '$(modelKey)'}", ""},
+		{"codex", "codex exec review", "{OPENAI_API_KEY: '$(modelKey)'}", ""},
+		{"gemini", "gemini -p review", "{GEMINI_API_KEY: '$(modelKey)', google_api_key: '$(otherKey)'}", ""},
+		{"copilot", "copilot -p review", "{COPILOT_GITHUB_TOKEN: '$(modelKey)'}", ""},
+		{"cursor", "cursor-agent -p review", "{CURSOR_API_KEY: '$(modelKey)'}", ""},
+		{"two agents", "claude -p review && gemini -p review", "{ANTHROPIC_API_KEY: '$(modelKey)', GEMINI_API_KEY: '$(otherKey)'}", ""},
+		{"key of another agent", "claude -p review", "{GEMINI_API_KEY: '$(modelKey)'}", `["modelKey"]`},
+		{"agent without a known key", "aider --message review", "{GEMINI_API_KEY: '$(modelKey)'}", `["modelKey"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_secret_exposure"), azureTokenInput(t, "steps: [{script: '"+tc.script+"', env: "+tc.env+"}]"))
+			if len(out.Unassessed) != 0 {
+				t.Fatalf("unassessed=%+v", out.Unassessed)
+			}
+			var got string
+			for _, h := range out.Hits {
+				got += h.Evidence["secret_names"].String()
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
 // TestAzurePredefinedNames pins the exclusion of predefined variables: each
 // family in any letter case is no additional secret, and a name that only
 // resembles one is still reported.
@@ -246,6 +276,7 @@ func TestAzureExposureUnread(t *testing.T) {
 		{"unknown step kind", "{acmeStep: review}"},
 		{"empty script", "{script: ''}"},
 		{"unterminated quote", "{script: 'claude -p \"review'}"},
+		{"model credential joined with a variable", "{script: claude -p review, env: {ANTHROPIC_API_KEY: '$(modelKey)$(ACME_KEY)'}}"},
 		{"malformed macro in env", "{script: claude -p review, env: {VALUE: '$(DEPLOY KEY)'}}"},
 		{"runtime expression in env", "{script: claude -p review, env: {VALUE: '$[variables.key]'}}"},
 		{"script over the match limit", "{script: 'claude -p " + strings.Repeat("a", rules.MaxMatchInput) + "'}"},
@@ -340,6 +371,35 @@ func TestAzureExposureNoSourceFile(t *testing.T) {
 			h := out.Hits[0]
 			if h.Location != (rules.Location{Path: "azure-pipelines.yml", Line: 1}) || h.Evidence["file"].String() != `"azure-pipelines.yml"` {
 				t.Errorf("location=%+v file=%s", h.Location, h.Evidence["file"].String())
+			}
+		})
+	}
+}
+
+// cancelAfter is a context that is cancelled after a number of Err calls.
+type cancelAfter struct {
+	context.Context
+	left int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestAzureExposureCancelledInJob checks that a cancellation between two steps
+// of one job is an error without findings, not a partial result.
+func TestAzureExposureCancelledInJob(t *testing.T) {
+	in := azureTokenInput(t, "steps: [{script: 'claude -p $(DEPLOY_KEY) $(System.AccessToken)'}, {script: echo done}]")
+	for _, name := range []string{"azure_job_token", "azure_secret_exposure"} {
+		t.Run(name, func(t *testing.T) {
+			for left := range 4 { // the pipeline, job and two step nodes
+				ctx := &cancelAfter{Context: t.Context(), left: left}
+				if out, err := circleAgentDetector(t, name).Detect(ctx, in); !errors.Is(err, context.Canceled) || len(out.Hits) != 0 {
+					t.Errorf("cancelled after %d checks: hits=%d err=%v", left, len(out.Hits), err)
+				}
 			}
 		})
 	}

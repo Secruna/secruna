@@ -1,0 +1,40 @@
+stages: [test, deploy]
+
+unit:
+  stage: test
+  script:
+    - make test
+
+short-form:
+  stage: deploy
+  trigger: acme/downstream
+
+long-form:
+  stage: deploy
+  trigger:
+    project: acme/deployments
+    branch: stable
+    strategy: depend
+
+child-short:
+  trigger:
+    include: ci/child.yml
+
+child-list:
+  trigger:
+    include:
+      - local: /ci/child.yml
+      - project: acme/pipelines
+        ref: 0123456789abcdef0123456789abcdef01234567
+        file: /child.yml
+      - template: Jobs/SAST.gitlab-ci.yml
+      - artifact: generated.yml
+        job: unit
+
+.child:
+  trigger:
+    include:
+      - remote: https://ci.example.com/child.yml
+
+child-inherited:
+  extends: .child

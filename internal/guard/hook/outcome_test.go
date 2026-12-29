@@ -845,6 +845,9 @@ func TestNativeAsk(t *testing.T) {
 		{"claude-code", "cli", "2.1.331", "PreToolUse", "acceptEdits", false},
 		{"claude-code", "cli", "2.1.330", "PreToolUse", "acceptEdits", false},
 		{"claude-code", "cli", "2.1.326", "PreToolUse", "default", false},
+		{"claude-code", "cli", "2.1.328", "PreToolUse", "default", false}, // between two observed versions
+		{"claude-code", "cli", "2.1.329", "PreToolUse", "default", false},
+		{"claude-code", "cli", "2.1.330", "PreToolUse", "default", false},
 		{"claude-code", "cli", "2.1.332", "PreToolUse", "default", false},
 		{"claude-code", "cli", "2.2", "PreToolUse", "default", false},
 		{"claude-code", "cli", "", "PreToolUse", "default", false},

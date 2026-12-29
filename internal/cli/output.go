@@ -22,6 +22,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/baseline"
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
+	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/report"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/sarif"
@@ -434,9 +435,10 @@ func assemble(sf *scanFlags, sc *scanned, start engine.Start, exit, rulesCount i
 
 	// The unit and client header nodes have no file; the inventory reads
 	// only nodes of a file, and an empty path has no logical form. Files of
-	// no agent client (cross-tool scripts and .env files) are not clients.
+	// no agent client (cross-tool scripts and .env files) are not clients;
+	// the commands of such scripts are kept for the publish commands.
 	for _, n := range sc.res.Nodes {
-		if id, ok := inventoryClient(n.Client); n.File != "" && ok {
+		if id, ok := inventoryClient(n.Client); n.File != "" && (ok || n.Kind == parse.KindCommand) {
 			n.Client = id
 			in.Nodes = append(in.Nodes, n)
 		}

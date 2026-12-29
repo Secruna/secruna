@@ -39,6 +39,26 @@ import (
 
 const corpus = "../../test/acceptance/guard/testdata/payloads"
 
+// Keep the less common tool surfaces in the marker corpus: removing one must fail
+// even though walking every remaining field would still succeed.
+func TestRedactionCorpusSurfaces(t *testing.T) {
+	for _, tc := range []struct{ client, kind, event, tool string }{
+		{"claude-code", "multi-edit", "PreToolUse", "MultiEdit"},
+		{"claude-code", "notebook-edit", "PreToolUse", "NotebookEdit"},
+		{"claude-code", "powershell", "PreToolUse", "PowerShell"},
+		{"cursor-native", "shell", "beforeShellExecution", ""},
+		{"cursor-native", "read", "beforeReadFile", ""},
+		{"cursor-native", "mcp-nested", "beforeMCPExecution", "create_issue"},
+	} {
+		t.Run(tc.client+"/"+tc.kind, func(t *testing.T) {
+			p := loadTemplates(t, tc.client)[tc.kind]
+			if p["hook_event_name"] != tc.event || (tc.tool != "" && p["tool_name"] != tc.tool) {
+				t.Error("missing payload for the required event and tool")
+			}
+		})
+	}
+}
+
 // redactionClient is a client of the corpus and the --client of its registration.
 type redactionClient struct{ name, hookClient, installs string }
 
@@ -47,6 +67,7 @@ func redactionClients() []redactionClient {
 		{"claude-code", "claude-code", "claude-code"},
 		{"cursor", "claude-code", "claude-code"}, // the Cursor CLI runs the imported Claude Code registration
 		{"codex", "codex", "codex"},
+		{"cursor-native", "cursor", "cursor"},
 	}
 }
 
@@ -68,8 +89,9 @@ func TestRedactionMarker(t *testing.T) {
 	t.Run("negative-control", func(t *testing.T) {
 		empty := newRedactionRun(t, m, "enforce")
 		empty.ids = []string{"toolu_marker999"}
-		if got := empty.evidence(t, bin); len(got) != 2 {
-			t.Errorf("evidence of a home with no hook run: got %q, want a missing decision and no pending record", got)
+		empty.nativeSessions = []string{"session-native999"}
+		if got := empty.evidence(t, bin); len(got) != 3 {
+			t.Errorf("evidence of a home with no hook run: got %q, want missing tool and native decisions and no pending record", got)
 		}
 		planted := filepath.Join(empty.home, "state", "grants", "pending", "d_000000.json")
 		guardtest.WriteFiles(t, map[string][]byte{planted: []byte(`{"rule_id":"` + m + `"}`)})
@@ -213,6 +235,7 @@ func build(t *testing.T, files map[string][]byte) string {
 type redactionRun struct {
 	marker, user, home, repo, stubs string
 	ids                             []string // the tool_use_id of every hook run, in order
+	nativeSessions                  []string // native Cursor events have no tool_use_id
 	problems                        []string // hook runs and commands that did not do their work
 }
 
@@ -227,6 +250,7 @@ func (r *redactionRun) evidence(t *testing.T, bin string) []string {
 		return append(problems, fmt.Sprintf("guard log --json exited %d", code))
 	}
 	decided := map[string]bool{}
+	sessions := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -234,17 +258,24 @@ func (r *redactionRun) evidence(t *testing.T, bin string) []string {
 		var e struct {
 			Type      string `json:"type"`
 			ToolUseID string `json:"tool_use_id"`
+			SessionID string `json:"session_id"`
 		}
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			return append(problems, "guard log --json printed a line that is not a JSON object")
 		}
 		if e.Type == "guard.decision" {
 			decided[e.ToolUseID] = true
+			sessions[e.SessionID] = true
 		}
 	}
 	for _, id := range r.ids {
 		if !decided[id] {
 			problems = append(problems, "no guard.decision record for "+id)
+		}
+	}
+	for _, id := range r.nativeSessions {
+		if !sessions[id] {
+			problems = append(problems, "no guard.decision record for native session "+id)
 		}
 	}
 	pending, err := filepath.Glob(filepath.Join(r.home, "state", "grants", "pending", "d_*.json"))
@@ -319,6 +350,7 @@ func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) b
 	t.Helper()
 	outputs := map[string]string{}
 	r.ids = nil
+	r.nativeSessions = nil
 	n := 0
 	for _, c := range redactionClients() {
 		for _, kind := range templateKinds(t, c.name) {
@@ -330,13 +362,21 @@ func (r *redactionRun) hooks(t *testing.T, bin string, keep func(field string) b
 					n++
 					id := fmt.Sprintf("toolu_marker%03d", n)
 					payload := r.payload(t, c.name, kind, field, id)
-					code, out := r.exec(t, unattended, payload, bin, "guard", "hook", "--client", c.hookClient, "--event", "PreToolUse", "--home", r.home)
+					event := "PreToolUse"
+					if c.name == "cursor-native" {
+						event, _ = loadTemplates(t, c.name)[kind]["hook_event_name"].(string)
+					}
+					code, out := r.exec(t, unattended, payload, bin, "guard", "hook", "--client", c.hookClient, "--event", event, "--home", r.home)
 					name := fmt.Sprintf("hook answer %s %s %s unattended=%v", c.name, kind, field, unattended)
 					if code != 0 && code != 2 {
 						r.problems = append(r.problems, fmt.Sprintf("%s: the hook exited %d, want 0 or 2: %.300q", name, code, strings.ReplaceAll(out, r.marker, "<marker>")))
 					}
 					outputs[name] = out
-					r.ids = append(r.ids, id)
+					if c.name == "cursor-native" {
+						r.nativeSessions = append(r.nativeSessions, "session-"+id)
+					} else {
+						r.ids = append(r.ids, id)
+					}
 				}
 			}
 		}
@@ -363,6 +403,14 @@ func loadTemplates(t *testing.T, client string) map[string]map[string]any {
 		if kind == "source" || json.Unmarshal(v, &p) != nil {
 			continue
 		}
+		// beforeMCPExecution carries a JSON object encoded as a string.
+		if input, ok := p["tool_input"].(string); ok {
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(input), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			p["tool_input"] = decoded
+		}
 		out[kind] = p
 	}
 	return out
@@ -382,11 +430,24 @@ func templateKinds(t *testing.T, client string) []string {
 // marker, not for the value of a member of the template.
 const memberName = "<name>"
 
-// fields are "cwd" and the dotted paths, in order, of every value of tool_input that is no
-// object or array, and of a member name in every object. An array index is a path segment.
+// fields are "cwd" and the dotted paths of every scalar value and object member name
+// in tool_input. Native Cursor events also carry inputs at the payload root; MCP
+// arguments are decoded before walking and encoded back into a string on the wire.
+// An array index is a path segment.
 func fields(t *testing.T, client, kind string) []string {
 	t.Helper()
-	input, ok := loadTemplates(t, client)[kind]["tool_input"].(map[string]any)
+	p := loadTemplates(t, client)[kind]
+	if client == "cursor-native" {
+		var out []string
+		for _, key := range []string{"cwd", "workspace_roots", "command", "file_path", "content", "attachments", "tool_input"} {
+			if value, ok := p[key]; ok {
+				out = append(out, leaves(key, value)...)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	input, ok := p["tool_input"].(map[string]any)
 	if !ok {
 		t.Fatalf("%s %s has no tool_input object", client, kind)
 	}
@@ -454,6 +515,9 @@ func TestRedactionFields(t *testing.T) {
 			"cwd", "tool_input.<name>", "tool_input.draft", "tool_input.fields.<name>", "tool_input.fields.links.0.<name>",
 			"tool_input.fields.links.0.url", "tool_input.fields.note", "tool_input.labels.0", "tool_input.parent", "tool_input.priority", "tool_input.title",
 		}
+		if c.name == "cursor-native" {
+			want = append(want[1:], "workspace_roots.0")
+		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("%s: fields of the nested template (-want +got):\n%s", c.name, diff)
 		}
@@ -487,6 +551,13 @@ func (r *redactionRun) payload(t *testing.T, client, kind, field, id string) []b
 	}
 	if _, ok := place(filled, strings.Split(field, "."), r.marker); !ok {
 		t.Fatalf("%s %s has no field %s", client, kind, field)
+	}
+	if filled["hook_event_name"] == "beforeMCPExecution" {
+		input, err := json.Marshal(filled["tool_input"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		filled["tool_input"] = string(input)
 	}
 	out, err := json.Marshal(filled)
 	if err != nil {

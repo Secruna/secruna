@@ -70,8 +70,15 @@ func TestFresh(t *testing.T) {
 func TestFreshEdges(t *testing.T) {
 	t.Parallel()
 
+	const run = `{"id":9,"path":".github/workflows/sarif-upload.yml","event":"schedule","head_branch":"main"}`
+
 	job := func(completed string) string {
-		return `{"jobs":[{"run_id":9,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"success","completed_at":` + completed + `}]}`
+		return `{"runs":[` + run + `],"jobs":[{"run_id":9,"workflow_name":"sarif-upload","head_branch":"main","name":"upload","status":"completed","conclusion":"success","completed_at":` + completed + `}]}`
+	}
+
+	// The good job, with another run than the one it names.
+	withRun := func(old, replacement string) string {
+		return strings.Replace(job(`"2026-11-30T12:00:00Z"`), run, strings.Replace(run, old, replacement, 1), 1)
 	}
 
 	tests := []struct {
@@ -79,15 +86,24 @@ func TestFreshEdges(t *testing.T) {
 		content  string
 		wantCode int
 	}{
-		{name: "no job at all", content: `{"jobs":[]}`, wantCode: kit.ExitViolation},
+		{name: "no job at all", content: `{"runs":[],"jobs":[]}`, wantCode: kit.ExitViolation},
+		{name: "manual run", content: withRun(`"schedule"`, `"workflow_dispatch"`), wantCode: kit.ExitClean},
+		{name: "path with the ref of the run", content: withRun(`.yml"`, `.yml@main"`), wantCode: kit.ExitClean},
+		{name: "another workflow file of the same name", content: withRun(`sarif-upload.yml`, `other.yml`), wantCode: kit.ExitViolation},
+		{name: "run without a path", content: withRun(`"path"`, `"other"`), wantCode: kit.ExitViolation},
+		{name: "run of another event", content: withRun(`"schedule"`, `"pull_request"`), wantCode: kit.ExitViolation},
+		{name: "run of another branch", content: withRun(`"main"`, `"other"`), wantCode: kit.ExitViolation},
+		{name: "job of a run that is not listed", content: withRun(`"id":9`, `"id":8`), wantCode: kit.ExitViolation},
+		{name: "job and run without an id", content: strings.Replace(withRun(`"id":9,`, ``), `"run_id":9,`, ``, 1), wantCode: kit.ExitViolation},
+		{name: "run list missing", content: strings.Replace(job(`"2026-11-30T12:00:00Z"`), `"runs"`, `"other"`, 1), wantCode: kit.ExitCannotRun},
 		{name: "exactly 7 days old", content: job(`"2026-11-24T12:00:00Z"`), wantCode: kit.ExitClean},
 		{name: "7 days and 1 second old", content: job(`"2026-11-24T11:59:59Z"`), wantCode: kit.ExitViolation},
 		{name: "completed in the future", content: job(`"2026-12-01T12:00:01Z"`), wantCode: kit.ExitViolation},
 		{name: "unparsable completion time", content: job(`"yesterday"`), wantCode: kit.ExitViolation},
 		{name: "no completion time", content: job(`null`), wantCode: kit.ExitViolation},
 		{name: "conclusion success, status queued", content: strings.Replace(job(`"2026-11-30T12:00:00Z"`), `"completed"`, `"queued"`, 1), wantCode: kit.ExitViolation},
-		{name: "list missing", content: `{"total_count":3}`, wantCode: kit.ExitCannotRun},
-		{name: "list null", content: `{"jobs":null}`, wantCode: kit.ExitCannotRun},
+		{name: "list missing", content: `{"runs":[],"total_count":3}`, wantCode: kit.ExitCannotRun},
+		{name: "list null", content: `{"runs":[],"jobs":null}`, wantCode: kit.ExitCannotRun},
 		{name: "not JSON", content: `<html>rate limited</html>`, wantCode: kit.ExitCannotRun},
 		{name: "empty file", content: ``, wantCode: kit.ExitCannotRun},
 	}
@@ -114,11 +130,16 @@ func TestFreshJobLimit(t *testing.T) {
 	t.Parallel()
 
 	list := func(jobs int) string {
-		return `{"jobs":[` + strings.TrimSuffix(strings.Repeat("{},", jobs), ",") + `]}`
+		return `{"runs":[],"jobs":[` + strings.TrimSuffix(strings.Repeat("{},", jobs), ",") + `]}`
 	}
 
-	if jobs, err := ParseJobs([]byte(list(maxJobs))); err != nil || len(jobs) != maxJobs {
-		t.Errorf("ParseJobs() at the limit = %d jobs, %v; want %d jobs", len(jobs), err, maxJobs)
+	atLimit := filepath.Join(t.TempDir(), "jobs.json")
+	if err := os.WriteFile(atLimit, []byte(list(maxJobs)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stdout, stderr := runMain(t, "fresh", "-jobs", atLimit, "-now", testNow); code != kit.ExitViolation || !strings.Contains(stdout, "(10000 jobs read)") {
+		t.Errorf("fresh at the limit = %d, stdout %q, stderr %q; want %d and 10000 jobs read", code, stdout, stderr, kit.ExitViolation)
 	}
 
 	path := filepath.Join(t.TempDir(), "jobs.json")

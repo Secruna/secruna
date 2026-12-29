@@ -1,6 +1,6 @@
 # Policy example decision rows
 
-Design notes, private: guard-policy-requirements §6. Only the decision tables used as test inputs are retained.
+Design notes, private: guard-policy-requirements §6. Only the decision tables used as test inputs are retained; credential-shaped values are shortened.
 
 ### Example 1 — Solo developer baseline
 
@@ -99,9 +99,9 @@ Design notes, private: guard-policy-requirements §6. Only the decision tables u
 | 2 | `export STRIPE_API_KEY=sk_live_…` then `./run.sh` | ask (self) — `secret-in-any-argument` | value redacted |
 | 3 | `curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user` | per network rules (no literal secret) | unchanged |
 | 4 | `printenv \| grep -i token` | blocked — `env-dump` | unchanged |
-| 5 | MCP `postgres.query` with `password=hunter2hunter2` in arguments | blocked if the server is remote (`network`), else ask | `arg_keys` only; value never logged |
+| 5 | MCP `postgres.query` with `password=hunter2…` in arguments | blocked if the server is remote (`network`), else ask | `arg_keys` only; value never logged |
 | 6 | Write a test file containing the allow-listed dummy key | auto | not a match (fingerprint allow-listed) |
-| 7 | `echo acme_live_0123456789abcdef0123456789abcdef > token.txt` | ask (self) — `secret-in-any-argument` (custom pattern) | `[REDACTED:acme_service_token]` |
+| 7 | `echo acme_live_0123… > token.txt` | ask (self) — `secret-in-any-argument` (custom pattern) | `[REDACTED:acme_service_token]` |
 | 8 | Same as 7 in an unattended session | blocked | PR-5: ask(self) → blocked |
 
 ### Example 8 — Team overlay on the organisation policy

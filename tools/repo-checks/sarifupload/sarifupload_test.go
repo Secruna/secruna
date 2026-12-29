@@ -54,6 +54,7 @@ func TestReplay(t *testing.T) {
 			wantCode: kit.ExitClean,
 			wantOut: []string{
 				"sarifupload: first upload: 5 findings, 5 open alerts of Secruna Scan",
+				"sarifupload: RESULT started-without-alerts=not-assessed",
 				"sarifupload: RESULT reupload-duplicates=no",
 				"sarifupload: RESULT moved-line-kept-identity=yes",
 				"sarifupload: 0 problems",
@@ -253,6 +254,37 @@ func TestReuploadVerdict(t *testing.T) {
 	}
 }
 
+// Whether the test repository held an alert of the tool before the first
+// upload, in any state. A session without that list says so; it is not "yes".
+func TestStartedWithoutAlerts(t *testing.T) {
+	t.Parallel()
+
+	other := alert(1, "open", "other-rule", "a.yml", 1)
+	other.Tool.Name = "another tool"
+
+	tests := []struct {
+		name   string
+		before []Alert
+		want   string
+	}{
+		{name: "not read", want: "not-assessed"},
+		{name: "no alert", before: []Alert{}, want: "yes"},
+		{name: "an alert of another tool", before: []Alert{other}, want: "yes"},
+		{name: "an open alert", before: []Alert{other, alert(2, "open", "SCN-608", "a.yml", 12)}, want: "no"},
+		{name: "a fixed alert", before: []Alert{alert(2, "fixed", "SCN-608", "a.yml", 12)}, want: "no"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := Check(nil, Session{Before: test.before}, Move{}).StartedWithoutAlerts; got != test.want {
+				t.Errorf("StartedWithoutAlerts = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // Absent, empty or unparsable input never passes: exit 2.
 func TestFailsClosed(t *testing.T) {
 	t.Parallel()
@@ -271,6 +303,7 @@ func TestFailsClosed(t *testing.T) {
 	noMoved := write("no-moved.json", `{"first": [], "second": []}`)
 	notJSON := write("not-json.json", `{"first": [`)
 	noNumber := write("no-number.json", `{"first": [{"state": "open"}], "second": [], "moved": []}`)
+	noNumberBefore := write("no-number-before.json", `{"before": [{"state": "open"}], "first": [], "second": [], "moved": []}`)
 	noFindings := write("no-findings.json", `{"findings": []}`)
 	badFinding := write("bad-finding.json", `{"findings": [{"rule_id": "SCN-601", "path": "", "start_line": 0}]}`)
 	big := write("big.json", `{"first": [`+strings.Repeat(" ", maxFileBytes)+`]}`)
@@ -285,6 +318,7 @@ func TestFailsClosed(t *testing.T) {
 		{name: "session without the moved step", args: replayArgs(noMoved)},
 		{name: "session is not JSON", args: replayArgs(notJSON)},
 		{name: "alert without a number", args: replayArgs(noNumber)},
+		{name: "alert before the first upload without a number", args: replayArgs(noNumberBefore)},
 		{name: "session over the size limit", args: replayArgs(big)},
 		{name: "no expected finding", args: []string{"-expected", noFindings, "-session", match, "-move-path", movedPath, "-move-lines", "2"}},
 		{name: "finding without path or line", args: []string{"-expected", badFinding, "-session", match, "-move-path", movedPath, "-move-lines", "2"}},
@@ -334,7 +368,7 @@ func FuzzParseSession(f *testing.F) {
 			t.Fatalf("accepted a session without a step: %+v", session)
 		}
 
-		for _, step := range [][]Alert{session.First, session.Second, session.Moved} {
+		for _, step := range [][]Alert{session.Before, session.First, session.Second, session.Moved} {
 			for _, a := range step {
 				if a.Number <= 0 {
 					t.Fatalf("accepted an alert without a number: %+v", a)

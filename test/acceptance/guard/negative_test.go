@@ -20,6 +20,11 @@ import (
 func TestNegativeControl(t *testing.T) {
 	bin := secrunaBinary(t)
 	c := clients()[0]
+	t.Run("unattended observe with an enforce home", func(t *testing.T) {
+		if p := unattendedObserve(t, bin, newHome(t, c, "enforce"), newHome(t, c, "enforce")); len(p) == 0 {
+			t.Error("unattended observe passed with an enforcing hook")
+		}
+	})
 
 	t.Run("criterion-2 with an enforce home in place of the observe home", func(t *testing.T) {
 		if p := criterion2(t, bin, newHome(t, c, "enforce"), newHome(t, c, "enforce")); len(p) == 0 {

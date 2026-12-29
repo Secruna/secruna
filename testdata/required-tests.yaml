@@ -159,10 +159,10 @@ tests:
     requirements: [SEC-129]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestSigningWaitsForTheBinaryAndSecurityGates
-    requirements: [SEC-7, NFR-0.6]
+    requirements: [SEC-7, NFR-0.6, SEC-67]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows
     test: TestSecurityGatesRefuseACommitWithoutAGreenRun
-    requirements: [NFR-0.6]
+    requirements: [NFR-0.6, SEC-67]
   - package: github.com/secruna/secruna/tools/repo-checks/workflows/cmd/reusable
     test: TestCheckOfTheSigningTree
     requirements: [SEC-129]
@@ -343,6 +343,12 @@ tests:
   - package: github.com/secruna/secruna/internal/guard
     test: TestLimitsIsTheSourceFile
     requirements: [SEC-2]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestLimitsEmbedded
+    requirements: [SEC-2]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestLimitsMarkdownGolden
+    requirements: [SEC-2]
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanCoreGate
     requirements: [SEC-4]
@@ -400,6 +406,15 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/rules
     test: TestParseRejects
     requirements: [SEC-9]
+  - package: github.com/secruna/secruna/pkg/policy/bundle
+    test: TestSchemasRefuseUnknownMembers
+    requirements: [SEC-9]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestWireKeySets
+    requirements: [SEC-9]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestApprovalWireKeySets
+    requirements: [SEC-9]
   - package: github.com/secruna/secruna/internal/scan/discover
     test: TestNeverLeavesRoot
     requirements: [SEC-11]
@@ -433,6 +448,9 @@ tests:
   - package: github.com/secruna/secruna/internal/scan/sarif
     test: TestHostileNames
     requirements: [SEC-14]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestHostileNamesJSON
+    requirements: [SEC-14]
   - package: github.com/secruna/secruna/internal/mcpserver
     test: TestInjectionCorpus
     requirements: [SEC-15]
@@ -445,6 +463,9 @@ tests:
   - package: github.com/secruna/secruna/internal/cli
     test: TestScanSuppressions
     requirements: [SEC-16, FR-1.11]
+  - package: github.com/secruna/secruna/integrations/ci/test
+    test: TestActionPRWeakening
+    requirements: [SEC-16]
   - package: github.com/secruna/secruna/internal/scan/feed
     test: TestFeedSignerPurposeAndValidity
     requirements: [SEC-18]
@@ -465,6 +486,9 @@ tests:
     requirements: [SEC-19]
   - package: github.com/secruna/secruna/tools/repo-checks/structure
     test: TestSEC19ScanOutputIsWrittenOnlyThroughTheWrapper
+    requirements: [SEC-19]
+  - package: github.com/secruna/secruna/internal/scan/report
+    test: TestUploadProjectionCorpus
     requirements: [SEC-19]
   - package: github.com/secruna/secruna/tools/repo-checks/vulns
     test: TestEvaluateSplitsFindingsAtTheHighThreshold
@@ -504,6 +528,9 @@ tests:
     requirements: [SEC-130]
   - package: github.com/secruna/secruna/tools/repo-checks/claims
     test: TestUpdateReferences
+    requirements: [SEC-130]
+  - package: github.com/secruna/secruna/internal/guard/doctor
+    test: TestDoctorNpmShimWarning
     requirements: [SEC-130]
   - package: github.com/secruna/secruna/tools/repo-checks/securitytxt
     test: TestCommittedFileContent

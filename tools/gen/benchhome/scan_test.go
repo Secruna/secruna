@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
@@ -72,6 +74,21 @@ func relocations() []relocation {
 	}
 }
 
+// withoutClock runs f on a fake clock, which stands still while any goroutine
+// works, and fails when time passes all the same. The scan bounds each file
+// and each detector by wall time; on the real clock a busy machine uses these
+// bounds up and small files are reported as parse_timeout.
+func withoutClock(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		f(t)
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("%s of clock time passed: the result depends on the speed of the machine", d)
+		}
+	})
+}
+
 // scanHome scans home at user scope with only the variables of moved set.
 func scanHome(t *testing.T, home string, moved []relocation) userReport {
 	t.Helper()
@@ -86,9 +103,11 @@ func scanHome(t *testing.T, home string, moved []relocation) userReport {
 	}
 	var stdout, stderr bytes.Buffer
 	args := []string{"scan", "--scope", "user", "--format", "json", "--deterministic", "--fail-on", "none", "--quiet"}
-	if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
-		t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
-	}
+	withoutClock(t, func(t *testing.T) {
+		if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
+			t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
+		}
+	})
 	var rep userReport
 	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
 		t.Fatal(err)
@@ -160,8 +179,8 @@ func TestUserScan(t *testing.T) {
 	if err := generate(t.Context(), home, 1); err != nil {
 		t.Fatal(err)
 	}
-	// The scan gives one file one second to parse. The 2 MiB state file takes
-	// longer in a slow or instrumented run, so a small one stands in for it;
+	// A small state file stands in for the one of 2 MiB, which would make each
+	// of the scans below slow in an instrumented run;
 	// TestBenchhome checks the content of the large one.
 	state := []byte(`{"projects":{"/bench/acme":{"mcpServers":{"acme":{"command":"npx","args":["-y","@acme/server@1.0.0"]}}}}}`)
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), state, 0o600); err != nil {
@@ -180,7 +199,7 @@ func TestUserScan(t *testing.T) {
 		servers[app+"/Claude/claude_desktop_config.json"] = clientServers
 	}
 	for _, p := range []string{
-		".claude/plugins/.mcp.json", ".cursor/mcp.json", ".codex/config.toml", ".codex/acme.config.toml",
+		pluginRoot + ".mcp.json", ".cursor/mcp.json", ".codex/config.toml", ".codex/acme.config.toml",
 		".copilot/mcp-config.json", ".gemini/settings.json", ".codeium/windsurf/mcp_config.json", ".aws/amazonq/mcp.json",
 		app + "/Code/User/mcp.json", app + "/Code/User/profiles/acme/mcp.json",
 		app + "/Code - Insiders/User/mcp.json", app + "/Code - Insiders/User/profiles/acme/mcp.json",
@@ -193,7 +212,7 @@ func TestUserScan(t *testing.T) {
 	// One broad shell rule per permission file, and the plugin's own hook.
 	findings := map[string]int{
 		".claude/settings.json SCN-105": 1, ".cursor/cli-config.json SCN-202": 1,
-		".claude/plugins/hooks/hooks.json SCN-108": 1,
+		pluginRoot + "hooks/hooks.json SCN-108": 1,
 	}
 	if diff := cmp.Diff(findings, want.Findings); diff != "" {
 		t.Fatalf("findings by file (-want +got):\n%s", diff)
@@ -241,7 +260,7 @@ func TestUserScan(t *testing.T) {
 // scan's hook model reads all of its hooks. The report does not list hooks.
 func TestHookFiles(t *testing.T) {
 	for p, client := range map[string]string{
-		".claude/settings.json": "claude-code", ".claude/plugins/hooks/hooks.json": "claude-code",
+		".claude/settings.json": "claude-code", pluginRoot + "hooks/hooks.json": "claude-code",
 		".cursor/hooks.json": "cursor", ".cursor/managed/team_acme/hooks/acme.json": "cursor",
 		".codex/hooks.json": "codex", ".copilot/hooks/acme.json": "copilot",
 	} {
@@ -249,11 +268,14 @@ func TestHookFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := parse.ModelHooks(t.Context(), parse.UnitInput{ID: "user", Kind: "user", Files: []parse.FileInput{
-			{Path: "~/" + p, Client: client, Scope: model.ScopeUser, Format: "json", Settings: true, Data: data},
-		}})
+		var got parse.Produced
+		withoutClock(t, func(t *testing.T) {
+			got = parse.ModelHooks(t.Context(), parse.UnitInput{ID: "user", Kind: "user", Files: []parse.FileInput{
+				{Path: "~/" + p, Client: client, Scope: model.ScopeUser, Format: "json", Settings: true, Data: data},
+			}})
+		})
 		want := clientHooks
-		if strings.HasPrefix(p, ".claude/plugins/") {
+		if strings.HasPrefix(p, pluginRoot) {
 			want = 1
 		}
 		if len(got.Nodes) != want || len(got.Diagnostics) != 0 {

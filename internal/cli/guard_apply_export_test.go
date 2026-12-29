@@ -58,6 +58,14 @@ func WithSystem(ctx context.Context, id apply.Identity, root string) context.Con
 	return context.WithValue(ctx, systemKey{}, s)
 }
 
+// WithManagedReaders returns ctx, which WithSystem made, with the property list converter and the registry query that
+// guard apply --scope system uses in place of plutil and reg.exe.
+func WithManagedReaders(ctx context.Context, plist func(context.Context, string) ([]byte, error), registry func(context.Context) ([]byte, error)) context.Context {
+	s, _ := ctx.Value(systemKey{}).(systemSeam)
+	s.plist, s.registry = plist, registry
+	return context.WithValue(ctx, systemKey{}, s)
+}
+
 // WithExecutable returns ctx with the binary that guard apply registers and verifies in place of the running one.
 func WithExecutable(ctx context.Context, path string) context.Context {
 	return context.WithValue(ctx, executableKey{}, path)

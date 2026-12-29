@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,13 +27,14 @@ const (
 	maxAnswer  = 64 // bytes of the typed line that are read
 )
 
-// ErrNotConfirmed is returned by Confirm for a mismatch, a missing terminal, a failed read or
-// write, and a code not typed within ConfirmTimeout.
+// ErrNotConfirmed is returned by Confirm for a mismatch, a missing terminal, a failed flush,
+// read or write, and a code not typed within ConfirmTimeout.
 var ErrNotConfirmed = errors.New("tty: the typed code does not match")
 
 // Confirm is the typed confirmation of guard-runtime §10.2 (SEC-26 (c)): it draws a code of
 // six characters from rnd (nil is crypto/rand), writes it to term, the controlling terminal,
-// and reads one line back from term. The line must be the code, without regard to case. A
+// and reads one line back from term. The line must be the code, without regard to case. Input
+// typed before the code is shown is discarded, so that it is not taken as the answer. A
 // process that writes to the terminal without reading it cannot know the code; one that reads
 // the terminal can (the residual limit of §12.5). Every failure is ErrNotConfirmed.
 func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
@@ -44,6 +46,9 @@ func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
 	}
 	code, err := newCode(rnd)
 	if err != nil {
+		return ErrNotConfirmed
+	}
+	if discardTypeAhead(term) != nil {
 		return ErrNotConfirmed
 	}
 	if _, err := fmt.Fprintf(term, "To confirm, type this code: %s\n> ", code); err != nil {
@@ -75,6 +80,24 @@ func Confirm(ctx context.Context, term io.ReadWriter, rnd io.Reader) error {
 		}
 		return nil
 	}
+}
+
+// discardTypeAhead discards the input that waits unread on term, a terminal device. A reader
+// without a file descriptor holds no such input.
+func discardTypeAhead(term io.ReadWriter) error {
+	device, ok := term.(syscall.Conn)
+	if !ok {
+		return nil
+	}
+	conn, err := device.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var flushErr error
+	if err := conn.Control(func(fd uintptr) { flushErr = flushInput(fd) }); err != nil {
+		return err
+	}
+	return flushErr
 }
 
 // NotAgent is the part of Check that needs no terminal: the agent markers of the environment

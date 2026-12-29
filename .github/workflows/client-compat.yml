@@ -135,6 +135,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          CLIENT_CLAUDE_MODEL: ${{ vars.CLIENT_CLAUDE_MODEL }}
+          CLIENT_CURSOR_MODEL: ${{ vars.CLIENT_CURSOR_MODEL }}
           FAIL_CLIENT: ${{ inputs.fail_client }}
         # Every suite runs even when an earlier one failed; the step fails when any suite failed.
         # The clients -timeout covers 8 scenarios x 2 real clients x 6 minutes plus a margin, so the

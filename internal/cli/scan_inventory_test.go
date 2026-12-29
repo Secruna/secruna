@@ -83,3 +83,51 @@ func TestScanInventoryFoundFiles(t *testing.T) {
 		})
 	}
 }
+
+// TestScanInventoryPublishTooling: the publish commands of repository scripts
+// are in the inventory with the files that hold them, although the scripts
+// belong to no client. A command of a workflow is not one of a script.
+func TestScanInventoryPublishTooling(t *testing.T) {
+	repo := t.TempDir()
+	gitRepo(t, repo, "app")
+	writeFile(t, filepath.Join(repo, "Makefile"), "release:\n\tnpm publish --tag acme-next\n")
+	writeFile(t, filepath.Join(repo, "scripts", "release.sh"), "npm ci\nnpm publish\n")
+	writeFile(t, filepath.Join(repo, ".github", "workflows", "ci.yml"),
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform apply\n")
+	t.Setenv("HOME", t.TempDir())
+
+	stdout, stderr, code := runCLI(t, "scan", repo, "--output", "json")
+	if code > 1 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+
+	var res struct {
+		Inventory struct {
+			Clients []struct {
+				Client string `json:"client"`
+			} `json:"clients"`
+			Publish json.RawMessage `json:"publish_tooling"`
+		} `json:"inventory"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []map[string]any
+	if err := json.Unmarshal(res.Inventory.Publish, &got); err != nil {
+		t.Fatalf("publish_tooling %s: %v", res.Inventory.Publish, err)
+	}
+
+	want := []map[string]any{{
+		"unit": "github.com/acme/app", "program": "npm", "subcommand": "publish", "sources": []any{"Makefile", "scripts/release.sh"},
+	}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("publish_tooling (-want +got):\n%s", diff)
+	}
+
+	for _, c := range res.Inventory.Clients {
+		if c.Client != "github-actions" {
+			t.Errorf("a script made the client %q present", c.Client)
+		}
+	}
+}

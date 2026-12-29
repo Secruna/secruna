@@ -23,8 +23,11 @@
 //
 // The package performs no I/O and reads no clock: fetching, storage and signing are the callers'. Signature
 // checks are those of pkg/sign: a release build refuses key sets that list the marked test keys of the design
-// examples. Check 8 validates the selected stage's documents as written; the stage mode is applied when the
-// effective policy is compiled, not here.
+// examples. Check 8 validates the selected stage's documents as written, and their embedded tests run under the
+// documents' own modes: an expectation of `enforced` is defined against those modes (policy-language A.8), so
+// promoting a stage from observe to enforce does not invalidate its documents. The stage mode is applied when the
+// effective policy is compiled, not here. The envelope text is limited to the base64 form of a 1 MiB payload and
+// 64 KiB; the margin is a choice of this package.
 //
 // Design notes (private): policy-language Part C (C.1 to C.5.1); guard-runtime §14.5;
 // ADR 0019;

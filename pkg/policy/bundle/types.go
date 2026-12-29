@@ -101,7 +101,7 @@ type Membership struct {
 	OrgID         string          `json:"org_id"`
 	DeviceID      string          `json:"device_id"`
 	UserID        string          `json:"user_id"`
-	UserDisplay   string          `json:"user_display,omitempty"`
+	UserDisplay   *string         `json:"user_display,omitempty"` // nil when absent; the schema allows ""
 	Teams         []Team          `json:"teams"`
 	IssuedAt      string          `json:"issued_at"`
 	ValidUntil    string          `json:"valid_until"`

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -462,6 +463,168 @@ func TestLoginWizardHostileAnswers(t *testing.T) {
 	}
 }
 
+// TestLoginConfirmationLink: before the browser opens, the terminal shows the confirmation link with the issued
+// code filled in and a QR code that decodes to the same link; standard output keeps the plain URL and the code.
+func TestLoginConfirmationLink(t *testing.T) {
+	for _, origin := range []string{"https://app.secruna.com", "https://control.example.com"} {
+		t.Run(origin, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			code, out, errOut := fx.run(t, loginFlags{origin: origin, label: "laptop-a", guard: "skip", noTimer: true, noScanUpload: true, yes: true})
+			if code != ExitOK || fx.browsedAt < 0 {
+				t.Fatalf("exit %d, browser shown %t; stderr %q", code, fx.browsedAt >= 0, errOut)
+			}
+			shown, link := fx.term.written()[:fx.browsedAt], origin+"/device?user_code=BCDF-GHJK"
+			if !strings.Contains(shown, link+"\n") {
+				t.Errorf("no confirmation link before the browser opened:\n%s", shown)
+			}
+			if got := readQR(t, shown); got != link {
+				t.Errorf("the QR code decodes to %q, want %q", got, link)
+			}
+			if !strings.Contains(out, "Open "+origin+"/device and enter code  BCDF-GHJK ") {
+				t.Errorf("no plain URL and code:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestLoginQRSizes: every length up to the capacity decodes to the text that was encoded; a longer text has no QR
+// code instead of a truncated one.
+func TestLoginQRSizes(t *testing.T) {
+	for _, n := range []int{1, 52, 53, 54, 77, 78, 79, 105, 106} {
+		text := strings.Repeat("https://a.test/\xff\x00", 8)[:n]
+		if got := readQR(t, qrText(text)); got != text {
+			t.Errorf("%d bytes decode to %q, want %q", n, got, text)
+		}
+	}
+	for _, n := range []int{107, 300, 2100} {
+		if got := qrText(strings.Repeat("a", n)); got != "" {
+			t.Errorf("%d bytes give a QR code:\n%s", n, got)
+		}
+	}
+}
+
+// readQR finds the QR code in terminal output and decodes it as ISO/IEC 18004 describes for one block at level L
+// with mask 0: it checks the quiet zone, both copies of the format information and the error-correction codewords.
+func readQR(t *testing.T, screen string) string {
+	t.Helper()
+	var rows [][]bool
+	for line := range strings.Lines(screen) {
+		cells, ok := strings.CutPrefix(line, "\x1b[38;5;16;48;5;231m") // black on white, whatever the theme
+		if !ok {
+			continue
+		}
+		cells, ok = strings.CutSuffix(cells, "\x1b[0m\n")
+		if !ok {
+			t.Fatalf("the colours are not reset: %q", line)
+		}
+		var top, bottom []bool
+		for _, r := range cells {
+			if !strings.ContainsRune(" ▀▄█", r) {
+				t.Fatalf("unexpected character %q", r)
+			}
+			top, bottom = append(top, r == '▀' || r == '█'), append(bottom, r == '▄' || r == '█')
+		}
+		rows = append(rows, top, bottom)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("no QR code in %q", screen)
+	}
+	const quiet = 4
+	size := len(rows[0]) - 2*quiet
+	ecc := map[int]int{29: 15, 33: 20, 37: 26}[size] // error-correction codewords of versions 3 to 5
+	if ecc == 0 || len(rows) != size+2*quiet+1 {
+		t.Fatalf("QR code of %d columns and %d rows", len(rows[0]), len(rows))
+	}
+	for r, row := range rows {
+		for c, dark := range row {
+			if dark && (min(r, c) < quiet || max(r, c) >= size+quiet) {
+				t.Fatalf("dark module %d,%d in the quiet zone", r, c)
+			}
+		}
+	}
+	at := func(r, c int) bool { return rows[r+quiet][c+quiet] }
+
+	// The format information of level L with mask 0, most significant bit first, in both places.
+	upper := [][2]int{{8, 0}, {8, 1}, {8, 2}, {8, 3}, {8, 4}, {8, 5}, {8, 7}, {8, 8}, {7, 8}, {5, 8}, {4, 8}, {3, 8}, {2, 8}, {1, 8}, {0, 8}}
+	for i, want := range "111011111000100" {
+		other := [2]int{size - 1 - i, 8}
+		if i > 6 {
+			other = [2]int{8, size - 15 + i}
+		}
+		if at(upper[i][0], upper[i][1]) != (want == '1') || at(other[0], other[1]) != (want == '1') {
+			t.Fatalf("format information bit %d is wrong", i)
+		}
+	}
+
+	reserved := func(r, c int) bool {
+		return r < 9 && c < 9 || r < 9 && c >= size-8 || r >= size-8 && c < 9 || r == 6 || c == 6 ||
+			r >= size-9 && r < size-4 && c >= size-9 && c < size-4
+	}
+	var words []byte
+	bits, up := 0, true
+	for right := size - 1; right > 0; right -= 2 {
+		if right == 6 { // the vertical timing pattern is not part of a column pair
+			right--
+		}
+		for i := range size {
+			r := i
+			if up {
+				r = size - 1 - i
+			}
+			for _, c := range []int{right, right - 1} {
+				if reserved(r, c) {
+					continue
+				}
+				if bits%8 == 0 {
+					words = append(words, 0)
+				}
+				if at(r, c) != ((r+c)%2 == 0) {
+					words[bits/8] |= 0x80 >> (bits % 8)
+				}
+				bits++
+			}
+		}
+		up = !up
+	}
+	words = words[:bits/8] // seven remainder bits
+
+	// A codeword sequence is valid when its polynomial is zero at the first powers of the generator 2.
+	times := func(a, b byte) byte {
+		p := 0
+		for i := range 8 {
+			if b>>i&1 == 1 {
+				p ^= int(a) << i
+			}
+		}
+		for i := 14; i > 7; i-- {
+			if p>>i&1 == 1 {
+				p ^= 0x11d << (i - 8)
+			}
+		}
+		return byte(p)
+	}
+	root := byte(1)
+	for i := range ecc {
+		var sum byte
+		for _, w := range words {
+			sum = times(sum, root) ^ w
+		}
+		if sum != 0 {
+			t.Fatalf("error-correction syndrome %d is %#x", i, sum)
+		}
+		root = times(root, 2)
+	}
+	n := int(words[0]&15)<<4 | int(words[1]>>4)
+	if words[0]>>4 != 4 || n+2 > len(words)-ecc {
+		t.Fatalf("mode %d, length %d", words[0]>>4, n)
+	}
+	text := make([]byte, n)
+	for i := range text {
+		text[i] = words[i+1]<<4 | words[i+2]>>4
+	}
+	return string(text)
+}
+
 // TestLoginWizardWithoutTerminal is criterion 4: with standard input not a terminal, login exits
 // 2 with the refusal and writes nothing, whatever the flags.
 func TestLoginWizardWithoutTerminal(t *testing.T) {
@@ -856,6 +1019,85 @@ func TestLoginWizardApplyBoundary(t *testing.T) {
 	settings, err := os.ReadFile(fx.settings)
 	if err != nil || string(settings) != "{\n  \"model\": \"opus\"\n}\n" {
 		t.Errorf("client settings changed without apply: %s (%v)", settings, err)
+	}
+}
+
+func TestLoginWizardGuardErrorPrivacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"path", &os.PathError{Op: "open", Path: "/home/Alice/.claude/settings.json", Err: os.ErrPermission}},
+		{"terminal controls", errors.New("\x1b[2J\n{{secret:token:1}}")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t, "{code}")
+			ops := fx.ops(t)
+			ops.guard = func(context.Context, string, []string) error { return tc.err }
+			var out, errOut bytes.Buffer
+			ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+			code := runLoginWith(ctx, loginFlags{origin: hostedControl, label: "laptop-a", yes: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+			_, choices := fx.device(t)
+			if code != ExitOK || choices.Guard != "failed" || fx.guardApplied(t) {
+				t.Fatalf("exit %d, Guard choice %q", code, choices.Guard)
+			}
+			want := "secruna: Guard was not applied; run secruna guard apply later\n"
+			if !strings.Contains(errOut.String(), want) || strings.Contains(errOut.String()+out.String()+fx.term.written(), tc.err.Error()) {
+				t.Error("Guard failure must give retry guidance without exposing the underlying error")
+			}
+		})
+	}
+}
+
+// TestLoginWizardTerminalChild runs inside the real terminal supplied by the external PTY test.
+// Only the caller ancestry and environment are replaced; terminal detection and /dev/tty are real.
+func TestLoginWizardTerminalChild(t *testing.T) {
+	if flag.NArg() != 2 || flag.Arg(0) != "login-terminal-child" {
+		return
+	}
+	scenario := flag.Arg(1)
+	fx := newWizardFixture(t)
+	in, person := tty.System(os.Stdin, os.Stdout), scriptedPerson(fx.term, true)
+	in.Getenv, in.Processes, in.Parent = person.Getenv, person.Processes, person.Parent
+	if !in.StdinTerminal || !in.StdoutTerminal {
+		t.Fatalf("PTY descriptors: stdin %t, stdout %t", in.StdinTerminal, in.StdoutTerminal)
+	}
+	terminal, err := in.Open()
+	if err != nil {
+		t.Fatalf("open controlling terminal: %v", err)
+	}
+	_ = terminal.Close()
+	ctx := withCaller(t.Context(), in, false)
+	f := loginFlags{label: "laptop-a"}
+	if scenario == "flags" || scenario == "blind yes" {
+		f.origin, f.guard, f.noTimer, f.noScanUpload, f.yes = hostedControl, "skip", true, true, true
+	}
+	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, fx.ops(t))
+	if scenario == "blind yes" {
+		if code != ExitUsage || len(fx.requests) != 0 {
+			t.Fatalf("unconfirmed login: exit %d, requests %d", code, len(fx.requests))
+		}
+		if _, err := os.Stat(filepath.Join(fx.home, "control", "device.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unconfirmed device record: %v", err)
+		}
+		return
+	}
+	if code != ExitOK {
+		t.Fatalf("login exit %d", code)
+	}
+	d, choices := fx.device(t)
+	wantScan, wantGuard, wantTimer := "on (default)", "applied", true
+	if scenario == "no scan" || scenario == "flags" || scenario == "decline all" {
+		wantScan = "off (user)"
+	}
+	if scenario == "flags" || scenario == "decline all" {
+		wantGuard, wantTimer = "declined", false
+	}
+	if d.OrgName != "acme" || d.ControlURL != hostedControl || fx.browsedAt < 0 {
+		t.Fatal("enrolment did not confirm the expected organisation and Control")
+	}
+	if fx.scanUpload(t) != wantScan || choices.ScanUpload != strings.Fields(wantScan)[0] || choices.Guard != wantGuard || fx.guardApplied(t) != (wantGuard == "applied") || fx.installed != wantTimer {
+		t.Fatalf("choices %+v, scan %s, timer %t", choices, fx.scanUpload(t), fx.installed)
 	}
 }
 

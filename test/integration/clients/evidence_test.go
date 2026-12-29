@@ -161,7 +161,7 @@ func TestRealDriverNegativeControl(t *testing.T) {
 			if err := os.WriteFile(path, []byte(client), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			r := (realClient{program: path}).run(t, in, s)
+			r := (realClient{program: path, model: "acme-1"}).run(t, in, s)
 			v, detail := evaluate(in.client, s, r)
 			if (v == verdictPass) == executed {
 				t.Fatalf("%s executed=%t: %s", v, executed, detail)
@@ -196,7 +196,7 @@ func TestMissingBinaryRealDriverNegativeControl(t *testing.T) {
 				if err := os.WriteFile(path, []byte(client), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				r := (realClient{program: path}).run(t, in, s)
+				r := (realClient{program: path, model: "acme-1"}).run(t, in, s)
 				v, detail := evaluate(c, s, r)
 				if wantPass := runs != c.failClosed; (v == verdictPass) != wantPass || (!wantPass && v != verdictFail) {
 					t.Fatalf("%s ran=%t: %s: %s", c.name, runs, v, detail)
@@ -227,7 +227,7 @@ func TestUnattemptedCallRealDriver(t *testing.T) {
 				if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' "+shellQuote(output)+"\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				r := (realClient{program: path}).run(t, in, s)
+				r := (realClient{program: path, model: "acme-1"}).run(t, in, s)
 				if len(r.records) != 0 || r.observed != "" {
 					t.Fatalf("%d records, outcome %q without an attempt", len(r.records), r.observed)
 				}

@@ -1,0 +1,14 @@
+[
+  {
+    "rule_id": "SCN-302",
+    "severity": "medium",
+    "scope": "project",
+    "location": { "path": ".codex/config.toml", "start_line": 1 },
+    "evidence": {
+      "branch": "sandbox-mode",
+      "key": "doc.sandbox_mode",
+      "value": "danger-full-access",
+      "severity_modifiers": []
+    }
+  }
+]

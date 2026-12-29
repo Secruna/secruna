@@ -311,12 +311,14 @@ jobs:
           set -euo pipefail
           since=$(date -u -d '8 days ago' +%Y-%m-%d)
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/sarif-upload.yml/runs?branch=main&created=%3E%3D$since&per_page=100" \
-            --jq '.workflow_runs[].id' > "$RUNNER_TEMP/runs.txt"
+            --jq '.workflow_runs[] | {id, path, event, head_branch}' > "$RUNNER_TEMP/runs.ndjson"
+          jq -r .id "$RUNNER_TEMP/runs.ndjson" > "$RUNNER_TEMP/runs.txt"
           : > "$RUNNER_TEMP/jobs.ndjson"
           while read -r id; do
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs[]' >> "$RUNNER_TEMP/jobs.ndjson"
           done < "$RUNNER_TEMP/runs.txt"
-          jq -s '{jobs: .}' "$RUNNER_TEMP/jobs.ndjson" > "$RUNNER_TEMP/jobs.json"
+          jq -n --slurpfile runs "$RUNNER_TEMP/runs.ndjson" --slurpfile jobs "$RUNNER_TEMP/jobs.ndjson" \
+            '{runs: $runs, jobs: $jobs}' > "$RUNNER_TEMP/jobs.json"
       - name: Job upload succeeded on main within 7 days; a skipped upload does not count
         run: go run ./tools/repo-checks/sarifupload/cmd/sarifupload fresh -jobs "$RUNNER_TEMP/jobs.json" -now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -857,14 +859,15 @@ jobs:
       - name: Pinned CircleCI CLI (integrations/circleci-orb/tool.sh), checked against its SHA-256
         if: matrix.system == 'circleci'
         env:
-          CLI_VERSION: 0.1.31151
-          CLI_SHA256: 682d6e63cab8109d09dd456942ff10a3ef2c57a02d0f14ad37a509e7e5825070
+          CLI_VERSION: 1.23.0
+          CLI_SHA256: 263a30dec51382018aec019ea0a67a0cb5b6bc263a4a9589a4422461ccdd6e99
         run: |
           name="circleci-cli_${CLI_VERSION}_linux_amd64"
           curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$name.tar.gz" \
             "https://github.com/CircleCI-Public/circleci-cli/releases/download/v$CLI_VERSION/$name.tar.gz"
           printf '%s  %s\n' "$CLI_SHA256" "$RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/circleci"
+          mkdir -p "$RUNNER_TEMP/$name"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/$name" circleci
           install -m 0755 "$RUNNER_TEMP/$name/circleci" bin/circleci
           echo "$PWD/bin" >> "$GITHUB_PATH"
       - name: Fetch published release inputs (refuse drafts)

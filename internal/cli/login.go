@@ -252,6 +252,9 @@ func loginWith(ctx context.Context, f loginFlags, home string, term io.ReadWrite
 		if err != nil {
 			return err
 		}
+		if err = confirmationLink(term, cfg.Origin, c.UserCode); err != nil {
+			return err
+		}
 		return ops.browse(ctx, c.VerificationURIComplete)
 	}
 	device, err := ops.login(ctx, cfg)
