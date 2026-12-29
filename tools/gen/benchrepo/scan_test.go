@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
@@ -46,14 +48,31 @@ type scanReport struct {
 	Diagnostics []schema.Diagnostic `json:"diagnostics"`
 }
 
+// withoutClock runs f on a fake clock, which stands still while any goroutine
+// works, and fails when time passes all the same. The scan bounds each file
+// and each detector by wall time; on the real clock a busy machine uses these
+// bounds up and small files are reported as parse_timeout.
+func withoutClock(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		f(t)
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("%s of clock time passed: the result depends on the speed of the machine", d)
+		}
+	})
+}
+
 // runScan runs `secruna scan DIR` in process, as the binary's main does.
 func runScan(t *testing.T, dir string) scanReport {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	args := []string{"scan", dir, "--scope", "repo", "--format", "json", "--deterministic", "--fail-on", "none", "--quiet"}
-	if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
-		t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
-	}
+	withoutClock(t, func(t *testing.T) {
+		if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
+			t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
+		}
+	})
 	var rep scanReport
 	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
 		t.Fatal(err)
