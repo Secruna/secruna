@@ -136,10 +136,14 @@ func TestWrapperSelfScan(t *testing.T) {
 			map[string]string{"SCN-635": "rule_skipped", "SCN-636": "rule_skipped", "SCN-639": "input_unparsed"},
 		},
 		{
+			// The task script runs install-ci.sh and the installed binary
+			// through variables. SCN-635 and SCN-636 do not judge a step that
+			// hands work to a script or program they cannot read: not
+			// assessed, never a silent pass.
 			"azure task script, backquoted", "63",
 			map[string]string{"azure-pipelines.yml": backquoted("azure task script", azureTask)},
 			azure,
-			map[string]string{"SCN-639": "input_unparsed"},
+			map[string]string{"SCN-635": "rule_skipped", "SCN-636": "rule_skipped", "SCN-639": "input_unparsed"},
 		},
 		{"recipe bitbucket", "64", map[string]string{"bitbucket-pipelines.yml": recipe("bitbucket")}, bitbucket, nil},
 		// The pipe's step runs a shell scope SCN-642 does not read yet: not assessed, never a silent pass.

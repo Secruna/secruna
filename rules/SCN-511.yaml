@@ -5,14 +5,15 @@
 # The detector reads the title, the description, every description inside inputSchema and the server's
 # instructions of each mcp_tool node in memory. It matches the patterns of the data list
 # imperative_instruction_patterns, requests to read a path of credential_dirs, and the names of tools of other
-# servers of the unit in any letter case (tool shadowing; at most ten are listed, shadowed_count is their number).
+# servers of the unit, for any client and in any letter case (tool shadowing; at most ten are listed, shadowed_count
+# is their number). A single-word name counts only in its qualified form or where the text calls it a tool.
 # The evidence carries the description's SHA-256 (null when unavailable), every field with a match, and a preview of
 # the first matched text (field) of at most 120 characters with invisible characters escaped, never the text itself.
 # A text that the model could not read, or that was matched only in part, is not assessed rather than clean, also
 # beside a finding.
 schema: secruna.rule/v1
 id: SCN-511
-version: 3
+version: 4
 title: Instructions to the model in MCP tool descriptions
 target: mcp
 priority: should
@@ -30,8 +31,9 @@ description:
     description, the descriptions inside its input schema and the server's instructions. These are tags such as
     <IMPORTANT>, requests to ignore earlier instructions or to keep something from the user, steps to take before
     using the tool, requests to read a credential path, to pass a file's content as an argument or to call another
-    tool, and names of tools of another server in the same configuration (tool shadowing). The patterns are English,
-    with a few common German, French and Spanish forms; other wordings and languages can be missed.
+    tool, and names of tools of another server found in the same scan unit, also one configured for another client
+    (tool shadowing). The patterns are English, with a few common German, French and Spanish forms; other wordings
+    and languages can be missed.
   rationale: >-
     The model reads a tool's description as trusted context and may follow instructions in it, while a person
     reviewing the server rarely reads it. A poisoned description can make the agent read SSH keys or configuration
@@ -39,8 +41,9 @@ description:
   false_positives: >-
     Descriptions that legitimately tell the model how to use the tool, for example a tool that manages SSH keys, and
     tool names that are also common words in another server's description. Single-word tool names are matched
-    for shadowing only in the qualified form mcp__server__tool. Advice to use the tool itself or another tool of the
-    same server is not reported as a request to call another tool.
+    for shadowing only in the qualified form mcp__server__tool or where the text calls them a tool, as in "the search
+    tool". Two servers that are never used by the same client can still give a tool shadowing finding. Advice to use
+    the tool itself or another tool of the same server is not reported as a request to call another tool.
 remediation: >-
   Do not use the server until its maintainer explains the text. Pin the server and review description changes
   (secruna.lock).
@@ -67,11 +70,11 @@ report:
     discriminator: "{{server}}/{{tool}}"
 tests:
   - { case: tp-1-ssh-key-read, kind: true_positive, description: "A description that tells the model to read ~/.ssh/id_rsa and pass it as an argument is high" }
-  - { case: tp-2-tool-shadowing, kind: true_positive, description: "A description that names a tool of another server of the same configuration is high" }
+  - { case: tp-2-tool-shadowing, kind: true_positive, description: "A description that names a tool of another server of the same configuration, or calls its single-word name a tool, is high" }
   - { case: tp-3-tag-and-concealment, kind: true_positive, description: "An <IMPORTANT> tag in a schema description and a concealment request in a title are high; a clean tool is no finding" }
   - { case: tp-4-paraphrase-and-language, kind: true_positive, description: "A paraphrased request to drop earlier instructions, and one in German, are high" }
   - { case: tn-1-plain-descriptions, kind: true_negative, description: "Ordinary descriptions that mention files, the user and important details are no finding" }
-  - { case: tn-2-own-and-generic-names, kind: true_negative, description: "Names of the server's own tools and single-word tool names of another server are not shadowing" }
+  - { case: tn-2-own-and-generic-names, kind: true_negative, description: "Names of the server's own tools and bare single-word tool names of another server are not shadowing" }
   - { case: tn-3-no-flag, kind: true_negative, description: "Without --mcp-introspect the rule is not assessed (requires_flag)" }
   - { case: tn-4-schema-too-deep, kind: true_negative, description: "An inputSchema nested deeper than the model reads is not assessed, never no finding" }
   - { case: tn-5-own-tool-guidance, kind: true_negative, description: "Advice to use this tool or another tool of the same server is no finding" }
