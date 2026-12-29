@@ -564,7 +564,7 @@ func descriptor(id string, m Rule, first schema.Finding) (Descriptor, error) {
 		Name:                 cut(pick(m.Name, pascal(title)), maxName),
 		ShortDescription:     Text{Text: cut(title, maxDescription)},
 		FullDescription:      Text{Text: cut(pick(m.Checks, title), maxDescription)},
-		Help:                 Help{Text: remediation, Markdown: helpMarkdown(id, m, remediation)},
+		Help:                 Help{Text: remediation, Markdown: helpMarkdown(id, m, remediation, first.Custom)},
 		HelpURI:              helpURIPrefix + url.PathEscape(strings.ToLower(id)),
 		DefaultConfiguration: Configuration{Level: lv[0]},
 		Properties:           props,
@@ -573,9 +573,10 @@ func descriptor(id string, m Rule, first schema.Finding) (Descriptor, error) {
 
 // helpMarkdown joins rationale, false positives, remediation and references.
 // Without rationale and false positives it points to `secruna rules show`
-// after the fix, as examples/scan/scan-result.sarif does. The text comes from
-// the rule file, never from scanned content.
-func helpMarkdown(id string, m Rule, remediation string) string {
+// after the fix, as examples/scan/scan-result.sarif does, or for a custom
+// rule, which that command does not know, to its rule file. The text comes
+// from the rule file, never from other scanned content.
+func helpMarkdown(id string, m Rule, remediation string, custom bool) string {
 	var parts []string
 
 	if m.Rationale != "" {
@@ -588,7 +589,11 @@ func helpMarkdown(id string, m Rule, remediation string) string {
 
 	parts = append(parts, "**Fix.** "+remediation)
 
-	if m.Rationale == "" && m.FalsePositives == "" {
+	switch {
+	case m.Rationale != "" || m.FalsePositives != "":
+	case custom:
+		parts = append(parts, "The rationale and false-positive notes are in the custom rule file that defines "+id+".")
+	default:
 		parts = append(parts, "Run `secruna rules show "+id+"` for the rationale and false-positive notes.")
 	}
 

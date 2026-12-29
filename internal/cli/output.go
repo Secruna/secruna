@@ -23,6 +23,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/discover"
 	"github.com/secruna/secruna/internal/scan/engine"
 	"github.com/secruna/secruna/internal/scan/report"
+	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/internal/scan/sarif"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -744,14 +745,42 @@ func compareDetail(c *baseline.Comparison) report.CompareDetail {
 // renderSARIF renders res as SARIF files (scan-engine §6.1): one file,
 // or one per unit with --sarif-split.
 func renderSARIF(sf *scanFlags, res *schema.Result, stderr io.Writer) ([]sarif.File, []schema.Diagnostic, int) {
+	builtin, err := builtinRules()
+	if err != nil {
+		return nil, nil, internalError(stderr, "the built-in rules cannot be loaded")
+	}
+
 	files, diags, err := sarif.Files(res, sarif.Options{
 		Category: sf.sarif.category, IncludeUser: sf.sarif.includeUser, Split: sf.sarif.split != "",
+		Rules: sarifRules(builtin),
 	})
 	if err != nil {
 		return nil, nil, sarifExit(stderr, err)
 	}
 
 	return files, diags, ExitOK
+}
+
+// sarifRules is the SARIF metadata of the built-in rules by rule id. A custom
+// rule is not in it, because its id may name another rule in each repository:
+// it is described from its first finding.
+func sarifRules(builtin []*rules.Rule) map[string]sarif.Rule {
+	out := make(map[string]sarif.Rule, len(builtin))
+
+	for _, r := range builtin {
+		refs := make([]string, 0, len(r.References))
+		for _, ref := range r.References {
+			refs = append(refs, "["+ref.Title+"]("+ref.URL+")")
+		}
+
+		out[r.ID] = sarif.Rule{
+			ID: r.ID, Title: r.Title, Checks: r.Description.Checks, Rationale: r.Description.Rationale,
+			FalsePositives: r.Description.FalsePositives, Remediation: r.Remediation, References: refs,
+			Severity: r.Severity.Default, Confidence: r.Confidence, Target: r.Target, ASI: r.ASI,
+		}
+	}
+
+	return out
 }
 
 // sarifExit reports an error of sarif.Files and returns its exit code
