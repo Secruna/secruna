@@ -77,6 +77,9 @@ type Config struct {
 	// LockBudget, when set, is asked at each append for the longest wait and replaces Lock.Budget: a
 	// hook waits until shortly before its own deadline instead of dropping the record (NFR-3.5).
 	LockBudget func() time.Duration
+	// Kept, when set, is told the id of a record that Append saved in events/pending, while Append may still
+	// wait for the lock: from then on the record is not lost, whatever happens to the caller.
+	Kept func(id string)
 	// TearPause, in a benchlock build only, splits each record write in two with a pause between,
 	// so that a SIGKILL during the pause leaves a torn tail (§8.6, §20.3).
 	TearPause time.Duration
@@ -192,7 +195,11 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	budget := l.budget()
 	first := &lockWait{left: min(budget, spoolAfter)}
 
-	err := l.drain(ctx, "", first)
+	err := ctx.Err() // a caller that is about to end has no time for the lock
+	if err == nil {
+		err = l.drain(ctx, "", first)
+	}
+
 	if err == nil {
 		err = l.appendOne(ctx, rec, "", first)
 	}
@@ -214,6 +221,10 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		}
 
 		return err
+	}
+
+	if l.cfg.Kept != nil {
+		l.cfg.Kept(rec.ID)
 	}
 
 	if rest.left <= 0 || ctx.Err() != nil {

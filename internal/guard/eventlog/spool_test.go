@@ -144,6 +144,82 @@ func TestAppendKeepsRecordWhenContextEnds(t *testing.T) {
 	verifyIntact(t, home, 2)
 }
 
+// TestAppendReportsKeptRecord: Kept names the record as soon as it is saved, while the append still waits for
+// the lock, so that a caller at its deadline knows that the record is not lost. An append that gets the lock
+// at once does not call it.
+func TestAppendReportsKeptRecord(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	held := (*fslock.Lock)(nil)
+
+	var kept []string
+
+	l := openLog(t, home, clk, func(c *Config) {
+		c.Lock.Budget = time.Second
+		c.Kept = func(id string) {
+			kept = append(kept, id)
+			if len(pendingNames(t, home)) != 1 {
+				t.Error("Kept was called before the record was saved")
+			}
+			_ = held.Release() // the append still waits: it gets the lock now
+		}
+	})
+
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	if len(kept) != 0 {
+		t.Fatalf("Kept named %q without a wait", kept)
+	}
+
+	held = holdLock(t, home)
+	rec := record(t, clk, day(24), "test.b")
+
+	if err := l.Append(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(kept, []string{rec.ID}) {
+		t.Fatalf("Kept named %q, want %q once", kept, rec.ID)
+	}
+
+	verifyIntact(t, home, 2)
+}
+
+// TestAppendWithEndedContextSavesAtOnce: a caller past its deadline is about to end. Its record is saved
+// without a file opened for an append that cannot take place.
+func TestAppendWithEndedContextSavesAtOnce(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := &testClock{now: day(24)}
+	l := openLog(t, home, clk, nil)
+
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	opened := 0
+	l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		opened++
+
+		return os.OpenFile(name, flag, perm)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := l.Append(ctx, record(t, clk, day(24), "test.b")); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(pendingNames(t, home)); n != 1 || opened != 0 {
+		t.Errorf("%d waiting records after %d opened files, want 1 after 0", n, opened)
+	}
+
+	mustAppend(t, l, clk, day(24), "test.c")
+	verifyIntact(t, home, 3)
+}
+
 // TestAppendWaitsOnAfterSpooling: a record that waits in events/pending is appended once, by its own
 // writer when the lock comes free within the budget.
 func TestAppendWaitsOnAfterSpooling(t *testing.T) {

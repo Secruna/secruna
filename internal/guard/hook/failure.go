@@ -165,18 +165,33 @@ type failures struct {
 // loggedAnswer is a computed answer whose record is being appended until done is closed.
 type loggedAnswer struct {
 	answer answer
+	id     string // of the record
+	once   sync.Once
 	done   chan struct{}
 	err    error // of the append; read after done
 }
 
-// computed publishes the answer of the call before its record is appended. The caller passes the
-// result of the append to the returned function, once.
-func (f *failures) computed(a answer) func(error) {
-	c := &loggedAnswer{answer: a, done: make(chan struct{})}
-	f.outcome.Store(c)
-	return func(err error) {
+// settle ends the wait for the record. Only the first result counts.
+func (c *loggedAnswer) settle(err error) {
+	c.once.Do(func() {
 		c.err = err
 		close(c.done)
+	})
+}
+
+// computed publishes the answer of the call before its record, with the given id, is appended. The
+// caller passes the result of the append to the returned function.
+func (f *failures) computed(a answer, id string) func(error) {
+	c := &loggedAnswer{answer: a, id: id, done: make(chan struct{})}
+	f.outcome.Store(c)
+	return c.settle
+}
+
+// kept settles the published answer when the record with that id is its own: the record waits for the
+// next holder of the lock, so nothing that the append still does can lose it.
+func (f *failures) kept(id string) {
+	if c := f.outcome.Load(); c != nil && c.id == id {
+		c.settle(nil)
 	}
 }
 

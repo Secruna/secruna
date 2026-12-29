@@ -43,7 +43,7 @@ func TestWatchdogDeliversLoggedDecision(t *testing.T) {
 
 			rec, out := newRecorder()
 			out.failures, out.appendDeadline = &failures{}, tc.grace
-			settle := out.failures.computed(decided)
+			settle := out.failures.computed(decided, "")
 			deadline := make(chan time.Time)
 			go out.watchdog(deadline)
 			tc.end(settle, func() { deadline <- time.Time{} })
@@ -94,6 +94,58 @@ func TestPipelinePublishesDecisionAroundAppend(t *testing.T) {
 
 			if !during || !after {
 				t.Errorf("answer published before the append %v, settled after it %v; want both", during, after)
+			}
+		})
+	}
+}
+
+// TestPipelineSettlesKeptRecord: while another process holds the lock of the log, the answer is settled as
+// soon as the record is saved for the next holder. A deadline during the rest of the wait therefore answers
+// with the decision, and not with a failure for a call that the log will show as decided.
+func TestPipelineSettlesKeptRecord(t *testing.T) {
+	t.Parallel()
+
+	for event, payload := range map[string]string{
+		"PreToolUse":  fmt.Sprintf(envOutboundPayload, 1),
+		"PostToolUse": `{"session_id":"acme","cwd":"/tmp","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":""},"tool_use_id":"call-1"}`,
+	} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+
+			home, known := permissiveHome(t), &failures{}
+			if err := os.MkdirAll(filepath.Join(home, "events"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			held, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				in := pipelineInputs{env: testNowEnv(""), version: "0.0.0-test", now: realNow, newID: eventlog.NewEventID, failures: known, lockBudget: func() time.Duration { return time.Hour }}
+				runPipeline(ctx, Invocation{Client: "claude-code", Event: event, Home: home}, strings.NewReader(payload), in)
+			}()
+
+			settled := false
+			for end := time.Now().Add(30 * time.Second); !settled && time.Now().Before(end); time.Sleep(time.Millisecond) {
+				_, settled = known.settled(fired())
+			}
+			select {
+			case <-returned:
+				t.Error("the append ended while the lock was held")
+			default:
+			}
+			if !settled {
+				t.Error("the answer is not settled although the record waits in events/pending")
+			}
+
+			cancel()
+			<-returned
+			if err := held.Release(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
