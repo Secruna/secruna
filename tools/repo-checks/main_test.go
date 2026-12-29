@@ -219,7 +219,7 @@ func TestMakeCheckRunsStructureClaimsAndNames(t *testing.T) {
 		"claims errors ignored":       {`@"$(CHECKS)" claims`, `@-"$(CHECKS)" claims`},
 		"claims exit code dropped":    {`@"$(CHECKS)" claims`, `@"$(CHECKS)" claims || true`},
 		"claims commented out":        {`@"$(CHECKS)" claims`, `@# "$(CHECKS)" claims`},
-		"claims not reached":          {"required-tests claims names names-self-test ownerids commit-messages", "required-tests names names-self-test ownerids commit-messages"},
+		"claims not reached":          {"required-tests claims names names-self-test ownerids ownerids-self-test commit-messages", "required-tests names names-self-test ownerids ownerids-self-test commit-messages"},
 		"names errors ignored":        {`@"$(CHECKS)" names -commits`, `-@"$(CHECKS)" names -commits`},
 		"errors ignored by target":    {"\nclaims: repo-checks", "\n.IGNORE: claims\nclaims: repo-checks"},
 	} {
@@ -866,8 +866,10 @@ func TestOwnerIDsRunsEverywhereAndFailsClosed(t *testing.T) {
 	}
 
 	check, _ := recipe(t, string(makefile), "check")
-	if !slices.Contains(strings.Fields(check), "ownerids") {
-		t.Errorf("make check does not run ownerids")
+	for _, target := range []string{"ownerids", "ownerids-self-test"} {
+		if !slices.Contains(strings.Fields(check), target) {
+			t.Errorf("make check does not run %s", target)
+		}
 	}
 
 	if _, lines := recipe(t, string(makefile), "ownerids"); !slices.Contains(lines, `@"$(CHECKS)" ownerids -commits`) {
@@ -916,6 +918,10 @@ func TestOwnerIDsRunsEverywhereAndFailsClosed(t *testing.T) {
 
 	if block := jobBlock(t, string(workflow), "pull-request"); strings.Contains(block, "ref:") || strings.Contains(block, "head.sha") || strings.Contains(block, "git fetch") {
 		t.Errorf("job pull-request checks out or fetches the change")
+	}
+
+	if block := jobBlock(t, string(workflow), "self-test"); !strings.Contains(block, "run: make ownerids-self-test\n") || strings.Contains(block, "secrets.") {
+		t.Errorf("job self-test does not run make ownerids-self-test, or it takes a secret")
 	}
 
 	t.Setenv("SECRUNA_OWNER_IDS", "")
