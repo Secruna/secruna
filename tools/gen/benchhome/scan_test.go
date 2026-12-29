@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/secruna/secruna/internal/cli"
@@ -72,6 +74,21 @@ func relocations() []relocation {
 	}
 }
 
+// withoutClock runs f on a fake clock, which stands still while any goroutine
+// works, and fails when time passes all the same. The scan bounds each file
+// and each detector by wall time; on the real clock a busy machine uses these
+// bounds up and small files are reported as parse_timeout.
+func withoutClock(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		f(t)
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("%s of clock time passed: the result depends on the speed of the machine", d)
+		}
+	})
+}
+
 // scanHome scans home at user scope with only the variables of moved set.
 func scanHome(t *testing.T, home string, moved []relocation) userReport {
 	t.Helper()
@@ -86,9 +103,11 @@ func scanHome(t *testing.T, home string, moved []relocation) userReport {
 	}
 	var stdout, stderr bytes.Buffer
 	args := []string{"scan", "--scope", "user", "--format", "json", "--deterministic", "--fail-on", "none", "--quiet"}
-	if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
-		t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
-	}
+	withoutClock(t, func(t *testing.T) {
+		if code := cli.Run(t.Context(), args, &stdout, &stderr, cli.Build{Version: "0.0.0"}); code != cli.ExitOK {
+			t.Fatalf("secruna scan: code=%d stderr=%s", code, stderr.String())
+		}
+	})
 	var rep userReport
 	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
 		t.Fatal(err)
@@ -160,8 +179,8 @@ func TestUserScan(t *testing.T) {
 	if err := generate(t.Context(), home, 1); err != nil {
 		t.Fatal(err)
 	}
-	// The scan gives one file one second to parse. The 2 MiB state file takes
-	// longer in a slow or instrumented run, so a small one stands in for it;
+	// A small state file stands in for the one of 2 MiB, which would make each
+	// of the scans below slow in an instrumented run;
 	// TestBenchhome checks the content of the large one.
 	state := []byte(`{"projects":{"/bench/acme":{"mcpServers":{"acme":{"command":"npx","args":["-y","@acme/server@1.0.0"]}}}}}`)
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), state, 0o600); err != nil {
@@ -249,9 +268,12 @@ func TestHookFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := parse.ModelHooks(t.Context(), parse.UnitInput{ID: "user", Kind: "user", Files: []parse.FileInput{
-			{Path: "~/" + p, Client: client, Scope: model.ScopeUser, Format: "json", Settings: true, Data: data},
-		}})
+		var got parse.Produced
+		withoutClock(t, func(t *testing.T) {
+			got = parse.ModelHooks(t.Context(), parse.UnitInput{ID: "user", Kind: "user", Files: []parse.FileInput{
+				{Path: "~/" + p, Client: client, Scope: model.ScopeUser, Format: "json", Settings: true, Data: data},
+			}})
+		})
 		want := clientHooks
 		if strings.HasPrefix(p, pluginRoot) {
 			want = 1
