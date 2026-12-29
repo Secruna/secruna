@@ -170,7 +170,7 @@ func TestRedactionMarkerNegativeControl(t *testing.T) {
 	}, {
 		name: "redactor, tool-input fields",
 		off:  scratch{"pkg/secrets/redact.go", "ms := s.redactMatches(text, keyName)", "ms := s.redactMatches(text, keyName)[:0]"},
-		keep: func(field string) bool { return field != "cwd" },
+		keep: func(field string) bool { return field != "cwd" && field != "workspace_roots.0" },
 		want: []string{
 			"the marker is in the output of secruna guard explain --shell ",
 			"the marker is in the output of secruna guard explain --read ",
@@ -430,7 +430,16 @@ func templateKinds(t *testing.T, client string) []string {
 // marker, not for the value of a member of the template.
 const memberName = "<name>"
 
-// fields are "cwd" and the dotted paths of every scalar value and object member name
+// workingDir is the field of p that carries the working directory: cwd, or the first workspace
+// root in the payloads that Cursor sends without cwd.
+func workingDir(p map[string]any) string {
+	if _, ok := p["cwd"]; ok {
+		return "cwd"
+	}
+	return "workspace_roots.0"
+}
+
+// fields are the working directory and the dotted paths of every scalar value and object member name
 // in tool_input. Native Cursor events also carry inputs at the payload root; MCP
 // arguments are decoded before walking and encoded back into a string on the wire.
 // An array index is a path segment.
@@ -451,7 +460,7 @@ func fields(t *testing.T, client, kind string) []string {
 	if !ok {
 		t.Fatalf("%s %s has no tool_input object", client, kind)
 	}
-	out := append([]string{"cwd"}, leaves("tool_input", input)...)
+	out := append([]string{workingDir(p)}, leaves("tool_input", input)...)
 	sort.Strings(out[1:])
 	return out
 }
@@ -515,7 +524,10 @@ func TestRedactionFields(t *testing.T) {
 			"cwd", "tool_input.<name>", "tool_input.draft", "tool_input.fields.<name>", "tool_input.fields.links.0.<name>",
 			"tool_input.fields.links.0.url", "tool_input.fields.note", "tool_input.labels.0", "tool_input.parent", "tool_input.priority", "tool_input.title",
 		}
-		if c.name == "cursor-native" {
+		switch c.name {
+		case "cursor":
+			want[0] = "workspace_roots.0"
+		case "cursor-native":
 			want = append(want[1:], "workspace_roots.0")
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
