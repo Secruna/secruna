@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/secruna/secruna/pkg/classify"
@@ -34,8 +35,9 @@ var (
 	// ErrPayload is wrapped by the error for a client, an event or a payload that gives no
 	// Action. The caller fails closed.
 	ErrPayload = errors.New("action: the payload cannot be normalised")
-	// ErrEnv is wrapped by the error for an Env without a session mode or a time.
-	ErrEnv = errors.New("action: the environment of the hook is incomplete")
+	// ErrEnv is wrapped by the error for an Env without a session mode or a time, or with a
+	// time or an identity that action-v1 cannot hold.
+	ErrEnv = errors.New("action: the environment of the hook is incomplete or invalid")
 )
 
 // Limits of Normalise: those of the schema action-v1 and of guard-classification §3.4.
@@ -51,6 +53,8 @@ const (
 	maxListed         = 256      // mcp.arg_keys[] and shell.segments[]
 	maxPathBytes      = 4096     // a path
 	maxPointerBytes   = 512      // paths[].arg_pointer
+	maxOffsetMin      = 840      // time.utc_offset_min, in both directions
+	maxTeamBytes      = 128      // identity.teams[]
 )
 
 const (
@@ -79,16 +83,21 @@ type Env struct {
 	Vars map[string]string
 	// Mode and ModeSource are the session mode and where it was detected (guard-runtime).
 	Mode, ModeSource string
-	// Time is the local time of the device. Normalise has no clock.
+	// Time is the local time of the device. Normalise has no clock; it refuses a time that does
+	// not exist or whose weekday is that of another date.
 	Time *schema.ActionTime
 	// ClientVersion is the version of the install manifest, for a payload without one.
 	ClientVersion string
 	// WorkspaceRoots are roots besides the repository root and those of the payload (§4.4).
 	WorkspaceRoots []string
-	// Identity is the verified membership of an enrolled device, or nil.
+	// Identity is the verified membership of an enrolled device, or nil. The caller verifies it;
+	// Normalise checks only the form of its members.
 	Identity *schema.Identity
 	// MCPServers are the launch definitions of the client's MCP servers by server name.
 	MCPServers map[string]MCPServer
+	// Lookups is the memory of file-system answers of the hook call, shared with the PathContext of
+	// its later steps; nil: Normalise remembers for itself only.
+	Lookups *Lookups
 
 	host *hostFS                         // the file system of path resolution; tests replace it
 	repo func(cwd string) (Repo, string) // the repository and the text of its config; tests replace it
@@ -223,8 +232,10 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 		return Action{}, fmt.Errorf("%w: no usable event name", ErrPayload)
 	case len(payload) > MaxInputSize:
 		return Action{}, fmt.Errorf("%w: larger than %d bytes", ErrPayload, MaxInputSize)
-	case (env.Mode != "interactive" && env.Mode != "unattended") || !slices.Contains(sources, env.ModeSource) || env.Time == nil:
+	case (env.Mode != "interactive" && env.Mode != "unattended") || !slices.Contains(sources, env.ModeSource) || !validTime(env.Time):
 		return Action{}, fmt.Errorf("%w: session mode or time", ErrEnv)
+	case !validIdentity(env.Identity):
+		return Action{}, fmt.Errorf("%w: identity", ErrEnv)
 	}
 
 	mapping, err := loadClientMap()
@@ -238,10 +249,13 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 	}
 
 	row := mapping.lookup(client, event, p.Tool)
-	now := *env.Time
+	now, identity := *env.Time, env.Identity
+	if identity != nil {
+		identity = &schema.Identity{UserID: identity.UserID, DeviceID: identity.DeviceID, Teams: slices.Clone(identity.Teams)}
+	}
 	a := Action{
 		Schema: "secruna.action/v1", Client: client, ClientVersion: cmp.Or(p.CursorVersion, env.ClientVersion),
-		NativeEvent: event, NativeTool: p.Tool, ToolUseID: p.ToolUseID, Kind: row.Kind, Time: &now, Identity: env.Identity,
+		NativeEvent: event, NativeTool: p.Tool, ToolUseID: p.ToolUseID, Kind: row.Kind, Time: &now, Identity: identity,
 		Session: schema.Session{ID: cmp.Or(p.SessionID, p.ConversationID), Mode: env.Mode, ModeSource: env.ModeSource, AgentType: p.AgentType},
 	}
 	if row.NativeTool != "" {
@@ -254,11 +268,15 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 		a.Session.ClientPermission = p.Permission
 	}
 
-	b := builder{a: &a, p: p, row: row, env: env, ctx: PathContext{OS: env.OS, Home: env.Home, Env: env.Vars}, host: realFS()}
-	if env.host != nil {
-		b.host = *env.host
+	b := builder{a: &a, p: p, row: row, env: env, ctx: PathContext{OS: env.OS, Home: env.Home, Env: env.Vars}}
+	switch { // the paths of one call share their directories
+	case env.host != nil:
+		b.host = memoFS(*env.host)
+	case env.Lookups != nil:
+		b.host = env.Lookups.host()
+	default:
+		b.host = memoFS(realFS())
 	}
-	b.host = memoFS(b.host) // the paths of one call share their directories
 
 	input := p.input(row)
 	if a.InputSHA256, err = InputSHA256(input); err != nil {
@@ -296,6 +314,31 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 		return Action{}, fmt.Errorf("%w: a member is longer than action-v1 allows", ErrPayload)
 	}
 	return a, nil
+}
+
+// validTime reports whether t is a time that action-v1 can hold: a date and time that exist, in
+// exactly the layout of the schema, the weekday of that date, and an offset of at most 14 hours.
+func validTime(t *schema.ActionTime) bool {
+	const layout = "2006-01-02T15:04:05"
+	if t == nil || t.UTCOffsetMin < -maxOffsetMin || t.UTCOffsetMin > maxOffsetMin {
+		return false
+	}
+	at, err := time.Parse(layout, t.Local)
+	// Parse also takes a fraction of a second and a one-digit hour; Format writes neither.
+	return err == nil && at.Format(layout) == t.Local && strings.ToLower(at.Weekday().String()[:3]) == t.Weekday
+}
+
+// validIdentity reports whether action-v1 can hold id. A device that is not enrolled has no
+// identity, and each member of an identity is optional.
+func validIdentity(id *schema.Identity) bool {
+	return id == nil || (id.UserID == "" || validID(id.UserID, "usr_")) && (id.DeviceID == "" || validID(id.DeviceID, "dev_")) &&
+		!slices.ContainsFunc(id.Teams, func(team string) bool { return len(team) > maxTeamBytes })
+}
+
+// validID reports whether id is the prefix and 26 lower-case Crockford base-32 characters.
+func validID(id, prefix string) bool {
+	tail, ok := strings.CutPrefix(id, prefix)
+	return ok && len(tail) == 26 && strings.Trim(tail, "0123456789abcdefghjkmnpqrstvwxyz") == ""
 }
 
 // withinLimits keeps the Action inside the limits of the schema action-v1 without validating
@@ -357,6 +400,9 @@ func (b *builder) place() error {
 	repoOf := b.env.repo
 	if repoOf == nil {
 		repoOf = diskRepo
+		if b.env.host == nil { // a test may replace the path resolution only
+			repoCache.getOn(filepath.Clean(cwd), b.host) // diskRepo then finds the identity in the cache
+		}
 	}
 	b.a.CWD = cwd
 	b.a.Repo, b.gitConfig = repoOf(cwd)

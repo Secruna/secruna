@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/secruna/secruna/pkg/canon"
 	"github.com/secruna/secruna/pkg/classify"
 	"github.com/secruna/secruna/pkg/schema"
 )
@@ -89,7 +90,9 @@ func (b *builder) args(v any, key, pointer string, depth int, w *argWalk) {
 
 // jsonArg decodes a string value that holds a JSON object, array or string, so that the paths
 // inside it are walked like those of a nested argument. A document longer than
-// maxArgStringBytes is not walked and marks the Action.
+// maxArgStringBytes is not walked and marks the Action. One without a canonical form, such as
+// an object that names a member twice, marks the Action as well: the server may read a value
+// that the walk does not see.
 func (b *builder) jsonArg(s string) (any, bool) {
 	text := strings.TrimFunc(s, isPadding)
 	if text == "" || !strings.ContainsRune("{[\"", rune(text[0])) || !json.Valid([]byte(text)) {
@@ -103,13 +106,16 @@ func (b *builder) jsonArg(s string) (any, bool) {
 	if json.Unmarshal([]byte(text), &doc) != nil {
 		return nil, false
 	}
+	if _, err := canon.Transform([]byte(text)); err != nil {
+		b.a.PathsUnresolved = true
+	}
 	return doc, true
 }
 
 // arg adds the host of a URL value, or the paths of a file URL and the path of a value that
 // looks like a path (§4.1). A URL of a scheme outside the network list gives its host and is
 // also taken as the path a file tool would make of it, and so is a path-like value with an
-// authority (authority). White space around a path does not hide it: a tool may trim it. A
+// authority (authority) or the scp form (scpHost). White space around a path does not hide it: a tool may trim it. A
 // path-like value longer than maxArgStringBytes is not normalised and marks the Action. A
 // pointer longer than arg_pointer holds is cut; the path is kept.
 //
@@ -137,6 +143,10 @@ func (b *builder) arg(value, key, pointer string, w *argWalk) {
 			host, ok := urlHost(raw, "mcp_argument", false)
 			b.argHost(host, ok, scheme)
 		}
+		if name, ok := scpHost(word); ok { // beside the authority: neither hides the other
+			host, ok := urlHost("ssh://"+name, "mcp_argument", false)
+			b.argHost(host, ok, "ssh")
+		}
 	default:
 		host, ok := otherHost(raw, scheme)
 		b.argHost(host, ok, scheme)
@@ -149,6 +159,9 @@ func (b *builder) arg(value, key, pointer string, w *argWalk) {
 	// A write verb in the key or the tool name makes the path a write (§3.4 rule 2), and so
 	// does a key that names where something goes.
 	op, names := opRead, strings.ToLower(key+" "+b.a.MCP.Tool)
+	if toKey(key) {
+		op = opWrite
+	}
 	for _, verb := range []string{
 		"write", "create", "edit", "update", "move", "rename", "delete", "remove", "put", "save", "upload", "append",
 		"patch", "copy", "mkdir", "chmod", "dest", "target", "output",
@@ -171,6 +184,12 @@ func (b *builder) arg(value, key, pointer string, w *argWalk) {
 			b.a.Paths = append(b.a.Paths, ref)
 		}
 	}
+}
+
+// toKey reports whether the last word of an argument key is "to": to, path_to, path-to, pathTo.
+func toKey(key string) bool {
+	lower := strings.ToLower(key)
+	return lower == "to" || strings.HasSuffix(key, "To") || strings.HasSuffix(lower, "_to") || strings.HasSuffix(lower, "-to")
 }
 
 // filePaths returns the path of a file URL and, when the URL names a server, the path it gives
@@ -273,6 +292,21 @@ func authority(value string) (raw, scheme string, ok bool) {
 		rest = s3Host
 	}
 	return "http://" + rest, scheme, true
+}
+
+// scpHost returns the host of user@host:path, the scp form of a git remote, an IPv6 address in brackets. The user and the
+// host hold no separator, so an "@" or a colon further on in a path or a URL gives none.
+func scpHost(value string) (string, bool) {
+	user, rest, _ := strings.Cut(value, "@")
+	host, _, ok := strings.Cut(rest, ":")
+	if strings.HasPrefix(rest, "[") {
+		host, _, ok = strings.Cut(rest, "]:")
+		host += "]"
+	}
+	if !ok || user == "" || host == "" || strings.ContainsAny(user, `/\: `) || strings.ContainsAny(host, `/\ `) {
+		return "", false
+	}
+	return host, true
 }
 
 // plainAddress returns the usual spelling of a normalised host that is an IPv4 address in

@@ -496,14 +496,18 @@ func holdsSecret(v any, key string) bool {
 }
 
 // report is step 7 of §14.4: the device-state report of §14.7, sent when its content changed or 15
-// minutes passed since the last one.
-func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, now time.Time, queue []eventlog.Stored) error {
+// minutes passed since the last one. rejection is the last_error of a document this run rejected, nil without one: it
+// is not in sync.json yet, so cfg.State cannot know it. It never replaces an error cfg.State reports.
+func report(ctx context.Context, cfg SyncConfig, client *Client, st *syncState, now time.Time, queue []eventlog.Stored, rejection *string) error {
 	if cfg.State == nil {
 		return nil
 	}
 	s, err := cfg.State(ctx)
 	if err != nil {
 		return errors.New("controlclient: device state unavailable")
+	}
+	if s.Policy.LastError == nil {
+		s.Policy.LastError = rejection
 	}
 	if err = reportRuntimeFailure(ctx, cfg.Home, &s); err != nil {
 		return err

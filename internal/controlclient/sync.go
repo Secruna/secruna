@@ -189,10 +189,14 @@ func Sync(ctx context.Context, cfg SyncConfig) (err error) {
 	}
 	var sendErr error
 	if fetchErr == nil || errors.Is(fetchErr, ErrRejected) {
-		// Steps 6 and 7: the event upload, then the device-state report.
+		// Steps 6 and 7: the event upload, then the device-state report, which carries a rejection of this run only.
+		var rejection *string
+		if fetchErr != nil {
+			rejection = st.LastError
+		}
 		queue, err := upload(run, cfg, client, &st, now)
 		if err == nil {
-			err = report(run, cfg, client, &st, now, queue)
+			err = report(run, cfg, client, &st, now, queue, rejection)
 		}
 		if err != nil {
 			sendErr, fetchErr = err, errors.Join(fetchErr, err)

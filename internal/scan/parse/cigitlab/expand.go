@@ -145,6 +145,78 @@ func (l *loader) merge(base, over *parse.YAMLValue) *parse.YAMLValue {
 	return out
 }
 
+// filter returns the mapping v with only the members that keep accepts.
+func filter(v *parse.YAMLValue, keep func(name string) bool) *parse.YAMLValue {
+	if v == nil || v.Kind != parse.YAMLMap {
+		return v
+	}
+	out := &parse.YAMLValue{Kind: v.Kind, Tag: v.Tag, Pos: v.Pos}
+	for _, m := range v.Members {
+		if keep(m.Name) {
+			out.Members = append(out.Members, m)
+		}
+	}
+	return out
+}
+
+// inherited returns default: and the top-level keywords top as far as job
+// takes them under its inherit:. The top-level image, services and scripts are
+// defaults as well. unread names the entries and inputs that inherit: refers
+// to and the file does not resolve.
+func (l *loader) inherited(job, top *parse.YAMLValue) (def, global *parse.YAMLValue, unread []string) {
+	def = member(top, "default")
+	inherit := member(job, "inherit")
+	if inherit == nil {
+		return def, top, nil
+	}
+	keyword, unreadKeywords := l.selection(member(inherit, "default"))
+	variable, unreadVariables := l.selection(member(inherit, "variables"))
+	unread = slices.Concat(unreadKeywords, unreadVariables)
+	vars := member(top, "variables")
+	if !l.spend(len(top.Members)) || def != nil && !l.spend(len(def.Members)) || vars != nil && !l.spend(len(vars.Members)) {
+		return def, top, unread
+	}
+	global = filter(top, func(name string) bool { return name == "default" || name == "variables" || keyword(name) })
+	for i, m := range global.Members {
+		if m.Name == "variables" {
+			global.Members[i].Value = filter(m.Value, variable)
+		}
+	}
+	return filter(def, keyword), global, unread
+}
+
+// selection returns which names an inherit:default or inherit:variables
+// takes: false for none, a list for its names. Every other form takes all of
+// them; unread names what the form refers to and the file does not resolve.
+func (l *loader) selection(v *parse.YAMLValue) (takes func(name string) bool, unread []string) {
+	all := func(string) bool { return true }
+	switch {
+	case v == nil:
+		return all, nil
+	case isReference(v) || isInput(v):
+		return all, slices.Concat(names(v), []string{""})[:1]
+	case v.Kind != parse.YAMLSeq:
+		// GitLab reads YAML 1.1, in which no and off are false.
+		if slices.Contains([]string{"false", "no", "off"}, strings.ToLower(v.Text)) {
+			return func(string) bool { return false }, nil
+		}
+		return all, nil
+	case !l.spend(len(v.Elems)):
+		return all, nil
+	}
+	set := make(map[string]bool, len(v.Elems))
+	for _, e := range v.Elems {
+		if isReference(e) || isInput(e) {
+			unread = append(unread, slices.Concat(names(e), []string{""})[0])
+		}
+		set[e.Text] = true
+	}
+	if len(unread) > 0 {
+		return all, unread
+	}
+	return func(name string) bool { return set[name] }, nil
+}
+
 // extended is a job with its extends expanded; missing names the bases that
 // are not defined in the resolved files or that are part of a cycle.
 type extended struct {

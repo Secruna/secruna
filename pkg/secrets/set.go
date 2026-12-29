@@ -165,10 +165,10 @@ func (s *Set) table() (*table, error) {
 // allow-listed values (§8.1 step 4).
 func (s *Set) Detect(value, keyName string) []Match {
 	t, err := s.table()
-	return collectAssignments(t, err, value, keyName, func(sp span) bool {
-		if t.patterns[sp.idx].Profile == ProfileRedact || s.disabled[sp.idx] {
-			return false
-		}
+	// The spans of a pattern that reports nothing are dropped before spans are
+	// merged, so its search is left out.
+	reports := func(i int) bool { return t.patterns[i].Profile != ProfileRedact && !s.disabled[i] }
+	return t.collectFrom(err, value, keyName, reports, func(sp span) bool {
 		return len(s.allow) == 0 || !s.allow[Fingerprint(value[sp.start:sp.end])]
 	})
 }
@@ -178,15 +178,30 @@ func (s *Set) Detect(value, keyName string) []Match {
 // password=password =00000000, resuming after the first secret consumes the
 // second hint. Both detection and redaction must retain that second span.
 func collectAssignments(t *table, err error, value, keyName string, keep func(span) bool) []Match {
+	return t.collectFrom(err, value, keyName, func(int) bool { return true }, keep)
+}
+
+// collectFrom is collectAssignments with only the patterns that search names.
+func (t *table) collectFrom(err error, value, keyName string, search func(i int) bool, keep func(span) bool) []Match {
 	if err != nil || t == nil {
 		return collect(t, err, value, keyName, keep)
 	}
-	found := t.find(value, 0, false)
-	found = append(found, t.assignmentSpans(value, 0)...)
-	if keyName != "" {
+	candidates := func(text string) []bool {
+		possible := t.possible(text)
+		for i := range possible {
+			possible[i] = possible[i] && search(i)
+		}
+		return possible
+	}
+	possible := candidates(value)
+	found := t.findPossible(value, 0, false, possible)
+	found = append(found, t.assignmentsPossible(value, 0, possible)...)
+	if t.keyedScan(keyName) {
 		prefix := keyName + "="
-		keyed := t.find(prefix+value, len(prefix), true)
-		keyed = append(keyed, t.assignmentSpans(prefix+value, len(prefix))...)
+		text := prefix + value
+		possible := candidates(text)
+		keyed := t.findPossible(text, len(prefix), true, possible)
+		keyed = append(keyed, t.assignmentsPossible(text, len(prefix), possible)...)
 		for _, sp := range keyed {
 			sp.start -= len(prefix)
 			sp.end -= len(prefix)
@@ -204,16 +219,16 @@ func collectAssignments(t *table, err error, value, keyName string, keep func(sp
 // that starts earlier in the value ends where the value ends. A long run of
 // key names thus takes linear, not quadratic, time.
 func (t *table) assignmentSpans(text string, from int) []span {
+	return t.assignmentsPossible(text, from, t.possible(text))
+}
+
+// assignmentsPossible is assignmentSpans for the patterns that possible names,
+// which retain the full regex search, overlapping contexts and post-filter
+// behavior below.
+func (t *table) assignmentsPossible(text string, from int, possible []bool) []span {
 	var out []span
-	folded := foldLiteral(text)
 	for i, p := range t.patterns {
-		if len(p.KeyHints) == 0 {
-			continue
-		}
-		// Reuse find's necessary conditions over the complete input. They
-		// only reject impossible patterns; candidates retain the full regex
-		// search, overlapping contexts and post-filter behavior below.
-		if !p.run.possible(text) || (len(p.literals) > 0 && !slices.ContainsFunc(p.literals, func(lit string) bool { return strings.Contains(folded, lit) })) {
+		if len(p.KeyHints) == 0 || !possible[i] {
 			continue
 		}
 		endSeen := 0

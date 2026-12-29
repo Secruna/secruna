@@ -16,14 +16,26 @@
 // expanded: the include is unresolved. A file that does not parse yields a
 // diagnostic and no node.
 //
+// A job takes the image, services, scripts, hooks and id_tokens of default:
+// and the top-level variables as its inherit: allows. The other keywords of
+// default: (artifacts, cache, interruptible, retry, tags, timeout) are not in
+// the model.
+//
 // A job that several files define carries the file and position of the last
 // one that defines it; a step carries the file of its script.
 //
 // What the model does not hold is Unknown or marked incomplete, never absent:
 //   - A !reference tag is not expanded. In a script it is an Unknown step;
-//     for a whole image, services, variables, secrets, id_tokens, hooks,
-//     parallel or matrix key the job lists the entry it names under
-//     extends_unresolved.
+//     for a whole default, inherit, image, services, variables, secrets,
+//     id_tokens, hooks, parallel or matrix key the job lists the entry it
+//     names under extends_unresolved.
+//   - An input ($[[ inputs.x ]]) is not interpolated, neither with the default
+//     of the spec: header nor with the inputs: of an include. In a text it
+//     stays as written; where it stands for a whole list or mapping the job
+//     lists it under extends_unresolved. A file included twice with other
+//     inputs is modelled once.
+//   - The rules: of an include are not evaluated: the file is read, its
+//     reference is conditional and the pipeline is incomplete.
 //   - A variable of parallel:matrix has another value in each generated job:
 //     its name is in the model and its value is Unknown.
 //   - The external_references of a trigger: job name the downstream project

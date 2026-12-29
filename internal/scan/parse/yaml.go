@@ -122,7 +122,9 @@ func (r *yamlReader) Read(p []byte) (int, error) {
 
 // YAML parses one YAML file after the pre-scan of §3.2. It returns the tree
 // and warnings (yaml_multi_document, duplicate_key), or no tree and exactly
-// one diagnostic that replaces the parse.
+// one diagnostic that replaces the parse. A later document that does not parse
+// is only a warning; text after the first document that no marker introduces is
+// a parse_error of the file.
 func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 	data := bytes.TrimPrefix(in.Data, []byte("\xEF\xBB\xBF"))
 	pre := in
@@ -162,15 +164,83 @@ func YAML(ctx context.Context, in Input) (*YAMLDoc, []Diagnostic) {
 	if r.expired {
 		return nil, []Diagnostic{r.scan.timeout()}
 	}
-	if !errors.Is(err, io.EOF) {
-		multi := at
-		multi.Line = next.Line
-		if err != nil {
-			multi.Line = yamlSyntaxError(at, err).Line
-		}
-		b.diags = append(b.diags, NewDiagnostic(CodeYAMLMultiDocument, multi, "only the first document is used"))
+	if errors.Is(err, io.EOF) {
+		return doc, b.diags
 	}
+	multi, msg := at, "only the first document is used"
+	multi.Line = next.Line
+	if err != nil {
+		off, line, found := yamlSecondDocument(data)
+		if found {
+			r = &yamlReader{scan: scanner{ctx: ctx, data: data[:off], at: at}}
+			found = yamlSingleDocument(r)
+			if r.expired {
+				return nil, []Diagnostic{r.scan.timeout()}
+			}
+		}
+		if !found {
+			return nil, []Diagnostic{yamlTrailingError(at, err)}
+		}
+		multi.Line, msg = line, msg+"; the next one does not parse"
+	}
+	b.diags = append(b.diags, NewDiagnostic(CodeYAMLMultiDocument, multi, msg))
 	return doc, b.diags
+}
+
+// yamlSecondDocument returns the offset and the line where the second document
+// of data begins: the second --- marker, or the first content after a ...
+// marker. A marker at the start of a line cannot occur inside a value, so no
+// parse is needed. Lines end at LF, CRLF and CR, as in the library.
+func yamlSecondDocument(data []byte) (off, line int, found bool) {
+	started, ended := false, false
+	for line = 1; off < len(data); line++ {
+		end, next := len(data), len(data)
+		if i := bytes.IndexAny(data[off:], "\r\n"); i >= 0 {
+			end = off + i
+			next = end + 1
+			if bytes.HasPrefix(data[end:], []byte("\r\n")) {
+				next++
+			}
+		}
+		text := data[off:end]
+		content := bytes.TrimLeft(text, " \t")
+		switch {
+		case yamlMarker(text, "..."):
+			ended = started
+		case len(content) == 0 || content[0] == '#':
+		case ended, started && yamlMarker(text, "---"):
+			return off, line, true
+		case !started:
+			// The directives of the first document stand before its marker.
+			started = text[0] != '%'
+		}
+		off = next
+	}
+	return 0, 0, false
+}
+
+// yamlMarker reports whether line starts with the document marker m.
+func yamlMarker(line []byte, m string) bool {
+	rest, ok := bytes.CutPrefix(line, []byte(m))
+	return ok && (len(rest) == 0 || rest[0] == ' ' || rest[0] == '\t')
+}
+
+// yamlSingleDocument reports whether r holds one document and nothing after it.
+func yamlSingleDocument(r *yamlReader) bool {
+	dec := yaml.NewDecoder(r)
+	var n yaml.Node
+	return dec.Decode(&n) == nil && errors.Is(dec.Decode(&n), io.EOF)
+}
+
+// yamlTrailingError is the parse_error for text after the first document that
+// is no document of its own. The library gives the line before the text when
+// it misses a marker there, and no line for an error on the first line.
+func yamlTrailingError(at Location, err error) Diagnostic {
+	d := yamlSyntaxError(at, err)
+	if d.Line == 0 || strings.HasSuffix(err.Error(), "did not find expected <document start>") {
+		d.Line++
+	}
+	return d
 }
 
 // yamlSyntaxError converts a library error ("yaml: line 3: <reason>") into a
@@ -204,7 +274,11 @@ type yamlBuilder struct {
 	nodes   int
 	aliases int
 	path    []string // pointer segments of the value being built
-	diags   []Diagnostic
+	// mergeValue is set while the value of a merge key is handed to build: a
+	// sequence there adds no pointer segments, because its elements become
+	// members of the mapping that merges them.
+	mergeValue bool
+	diags      []Diagnostic
 	// dups holds the source keys already reported as duplicate_key, so that a
 	// mapping expanded again through an alias does not repeat the warning.
 	dups map[*yaml.Node]bool
@@ -262,6 +336,8 @@ func yamlScalarKind(tag string) YAMLKind {
 // build converts the node at the given nesting depth; an alias is expanded
 // into a copy of its anchored node.
 func (b *yamlBuilder) build(n *yaml.Node, depth int) (*YAMLValue, *Diagnostic) {
+	mergeValue := b.mergeValue
+	b.mergeValue = false
 	for n.Kind == yaml.AliasNode {
 		b.aliases++
 		if b.aliases > MaxYAMLAliases {
@@ -290,10 +366,13 @@ func (b *yamlBuilder) build(n *yaml.Node, depth int) (*YAMLValue, *Diagnostic) {
 	case yaml.SequenceNode:
 		v.Kind = YAMLSeq
 		v.Elems = make([]*YAMLValue, 0, len(n.Content))
+		outer := len(b.path)
 		for i, c := range n.Content {
-			b.path = append(b.path, strconv.Itoa(i))
+			if !mergeValue {
+				b.path = append(b.path, strconv.Itoa(i))
+			}
 			e, d := b.build(c, depth+1)
-			b.path = b.path[:len(b.path)-1]
+			b.path = b.path[:outer]
 			if d != nil {
 				return nil, d
 			}
@@ -324,7 +403,8 @@ func isYAMLMerge(k *yaml.Node) bool {
 
 // mapping fills the members of v. Explicit keys win over merged keys; among
 // merged mappings the earlier one wins. A repeated explicit key keeps the
-// last value and emits duplicate_key with the position of the first one.
+// last value and emits duplicate_key with the position of the first one. A
+// repeated merge key emits it too, and all its mappings are merged.
 // MaxObjectMembers holds for the keys as written and for the members of v.
 // MaxArrayElements needs no check: MaxYAMLNodes stops such a sequence first.
 func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic {
@@ -332,6 +412,8 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 	index := map[string]int{}
 	first := map[string]*yaml.Node{}
 	mergedSeen := map[string]bool{}
+	var firstMerge *yaml.Node
+	outer := len(b.path)
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		kn, vn := n.Content[i], n.Content[i+1]
 		if i/2 >= MaxObjectMembers {
@@ -344,21 +426,29 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 		if key.Kind == YAMLMap || key.Kind == YAMLSeq {
 			return b.fail(kn, CodeParseError, "complex mapping key")
 		}
-		b.path = append(b.path, key.Text)
+		merge := isYAMLMerge(kn)
+		if !merge {
+			b.path = append(b.path, key.Text)
+		} else if firstMerge == nil {
+			firstMerge = kn
+		} else {
+			b.duplicate(firstMerge, kn, "all are merged and the earlier value of a key is used")
+		}
+		b.mergeValue = merge
 		val, d := b.build(vn, depth+1)
-		if d == nil && isYAMLMerge(kn) {
+		if d == nil && merge {
 			d = b.merge(kn, val, &merged, mergedSeen)
 		} else if d == nil {
 			m := YAMLMember{Name: key.Text, KeyPos: key.Pos, Value: val}
 			if j, dup := index[key.Text]; dup {
-				b.duplicate(first[key.Text], kn)
+				b.duplicate(first[key.Text], kn, "the last is used")
 				explicit[j] = m
 			} else {
 				index[key.Text], first[key.Text] = len(explicit), kn
 				explicit = append(explicit, m)
 			}
 		}
-		b.path = b.path[:len(b.path)-1]
+		b.path = b.path[:outer]
 		if d != nil {
 			return d
 		}
@@ -375,9 +465,10 @@ func (b *yamlBuilder) mapping(v *YAMLValue, n *yaml.Node, depth int) *Diagnostic
 	return nil
 }
 
-// duplicate emits duplicate_key for a source key the first time it is met;
-// anchors precede their aliases, so the pointer is the anchored mapping's.
-func (b *yamlBuilder) duplicate(first, kn *yaml.Node) {
+// duplicate emits duplicate_key for a source key the first time it is met, with
+// the effect of the repetition; anchors precede their aliases, so the pointer is
+// the anchored mapping's.
+func (b *yamlBuilder) duplicate(first, kn *yaml.Node, effect string) {
 	if b.dups[kn] {
 		return
 	}
@@ -385,8 +476,8 @@ func (b *yamlBuilder) duplicate(first, kn *yaml.Node) {
 		b.dups = map[*yaml.Node]bool{}
 	}
 	b.dups[kn] = true
-	d := b.fail(kn, CodeDuplicateKey, fmt.Sprintf("duplicate mapping key: first at line %d column %d, again at line %d column %d; the last is used",
-		first.Line, first.Column, kn.Line, kn.Column))
+	d := b.fail(kn, CodeDuplicateKey, fmt.Sprintf("duplicate mapping key: first at line %d column %d, again at line %d column %d; %s",
+		first.Line, first.Column, kn.Line, kn.Column, effect))
 	d.Key = b.pointer()
 	b.diags = append(b.diags, *d)
 }

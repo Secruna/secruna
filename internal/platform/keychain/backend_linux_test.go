@@ -548,3 +548,95 @@ func TestLinuxHeadlessFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestLinuxSessionBusIsLocal points the session bus address at a TCP listener: no operation connects to it, and the
+// refusal is an error, not an unavailable service, so the key file is neither written nor read.
+func TestLinuxSessionBusIsLocal(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp := "tcp:host=127.0.0.1,port=" + port
+	absent := "unix:path=" + filepath.Join(t.TempDir(), "absent")
+	for _, address := range []string{tcp, "nonce-" + tcp, absent + ";" + tcp} {
+		t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
+		var warning bytes.Buffer
+		o := options(t, nil, "", &warning)
+		if storage, err := Store(t.Context(), o, testKey()); !errors.Is(err, errBusNotLocal) || storage != "" {
+			t.Errorf("Store with %s: %q, %v", address, storage, err)
+		}
+		if _, err := os.Stat(keyFile(o)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Store with %s wrote the key file", address)
+		}
+		if err := writeFile(o.Home, testKey()); err != nil {
+			t.Fatal(err)
+		}
+		if key, _, err := Load(t.Context(), PurposeSync, o); !errors.Is(err, errBusNotLocal) || key != nil {
+			t.Errorf("Load with %s: %v", address, err)
+		}
+		if err := Delete(t.Context(), o); !errors.Is(err, errBusNotLocal) {
+			t.Errorf("Delete with %s: %v", address, err)
+		}
+		if warning.Len() != 0 {
+			t.Errorf("the refusal of %s was reported as a fallback", address)
+		}
+	}
+	// Connections are accepted in the order they were made: the first one must be the test's own.
+	own, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Close() }()
+	first, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if first.RemoteAddr().String() != own.LocalAddr().String() {
+		t.Error("the backend connected to the TCP address")
+	}
+}
+
+// TestLocalBusAddress covers the address of the environment and, without one, the two files that the client library
+// looks for in the runtime directory of the user.
+func TestLocalBusAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, sessionFile string
+		bus, want                  bool
+	}{
+		{name: "socket path", address: "unix:path=/run/user/1000/bus", want: true},
+		{name: "abstract socket", address: "unix:abstract=/tmp/dbus-x,guid=0", want: true},
+		{name: "two sockets", address: "unix:path=/a;unix:path=/b;", want: true},
+		{name: "tcp", address: "tcp:host=example.com,port=1"},
+		{name: "nonce-tcp", address: "nonce-tcp:host=example.com,port=1,noncefile=/n"},
+		{name: "tcp after a socket", address: "unix:path=/a;tcp:host=example.com,port=1"},
+		{name: "no transport", address: "/run/user/1000/bus"},
+		{name: "address wins over the files", address: "tcp:host=example.com,port=1", bus: true},
+		{name: "nothing found", want: true},
+		{name: "discovered socket", bus: true, sessionFile: "DBUS_SESSION_BUS_ADDRESS=tcp:host=example.com,port=1\n", want: true},
+		{name: "discovered file, socket", sessionFile: "DBUS_SESSION_BUS_ADDRESS=unix:abstract=/tmp/dbus-x\n", want: true},
+		{name: "discovered file, tcp", sessionFile: "DBUS_SESSION_BUS_ADDRESS=tcp:host=example.com,port=1\n"},
+		{name: "discovered file without an address", sessionFile: "x\n", want: true},
+		{name: "autolaunch with a discovered tcp file", address: "autolaunch:", sessionFile: "DBUS_SESSION_BUS_ADDRESS=tcp:host=example.com,port=1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{"bus": "", "dbus-session": tc.sessionFile} {
+				if (name == "bus" && !tc.bus) || (name == "dbus-session" && content == "") {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := localBus(tc.address, dir); got != tc.want {
+				t.Fatalf("localBus(%q) = %v, want %v", tc.address, got, tc.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "rule_id": "SCN-103",
+    "severity": "high",
+    "evidence": {
+      "all_servers_pinned": false,
+      "mcp_json_owned": true,
+      "severity_modifiers": []
+    }
+  }
+]

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,62 @@ import (
 )
 
 const decisionID = "evt_01jd7q3v2x9k8m4n6p0r5s7t1w"
+
+func TestUpdatedInputFixturePipeline(t *testing.T) {
+	raw, err := os.ReadFile("testdata/updated-input.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Client    string
+		Pre, Post map[string]any
+		Second    struct {
+			Output struct {
+				Input map[string]any `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		} `json:"second_hook"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(any(fixture.Second.Output.Input), fixture.Post["tool_input"]); diff != "" {
+		t.Fatalf("post input differs from updatedInput: %s", diff)
+	}
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprint(changed), func(t *testing.T) {
+			calls := newPostCalls(t)
+			fixture.Pre["cwd"] = t.TempDir()
+			fixture.Post["cwd"] = fixture.Pre["cwd"]
+			fixture.Post["tool_input"] = fixture.Pre["tool_input"]
+			if changed {
+				fixture.Post["tool_input"] = fixture.Second.Output.Input
+			}
+			calls.deliver(fixture.Client, fixture.Pre)
+			if out := calls.deliver(fixture.Client, fixture.Post); out.code != 0 || out.stdout != "" || out.stderr != "" {
+				t.Fatalf("post-execution event changed client behaviour: %+v", out)
+			}
+			mismatches := calls.records("guard.input_mismatch")
+			if !changed {
+				if len(mismatches) != 0 {
+					t.Fatal("unchanged input logged a mismatch")
+				}
+				return
+			}
+			decisions, outcomes := calls.records("guard.decision"), calls.records("guard.outcome")
+			if len(mismatches) != 1 || len(decisions) != 1 || len(outcomes) != 1 {
+				t.Fatalf("records: %d mismatches, %d decisions, %d outcomes", len(mismatches), len(decisions), len(outcomes))
+			}
+			want := map[string]any{"decision_event_id": decisions[0]["id"], "evaluated_fingerprint": decisions[0]["action_fingerprint"], "executed_fingerprint": outcomes[0]["action_fingerprint"]}
+			if diff := cmp.Diff(want, mismatches[0]["mismatch"]); diff != "" {
+				t.Fatalf("mismatch linkage (-want +got): %s", diff)
+			}
+			typ := event.Type(mismatches[0]["type"].(string))
+			if typ.Class() != event.ClassTamper || !typ.ImmediateSync() {
+				t.Fatal("mismatch lacks tamper classification or immediate-sync eligibility")
+			}
+		})
+	}
+}
 
 func postFixture(t *testing.T) (PostExecution, PostExecution) {
 	t.Helper()
@@ -385,5 +442,37 @@ func TestPostExecutionRepeatedEvent(t *testing.T) {
 	}
 	if len(appended) != 2 || cmp.Diff(appended[0], appended[1]) != "" {
 		t.Fatalf("appended = %+v; want the same mismatch twice", appended)
+	}
+}
+
+// TestPostEventInvalidInputIsRecorded runs the hook pipeline, not PostExecutor: after a decision,
+// an executed input that no longer describes a valid call is not compared, but it is never
+// passed over as unchanged either. The log gets the error, and the client sees nothing.
+func TestPostEventInvalidInputIsRecorded(t *testing.T) {
+	for _, call := range toolCalls(t.TempDir()) {
+		// The names become part of the home directory's path, where a brace makes the policy invalid.
+		for name, input := range map[string]string{
+			"null": `null`, "string": `"git diff"`, "array": `["git","diff"]`, "number": `7`,
+			"no command": `{}`, "duplicate member": `{"command":"a","command":"b"}`,
+		} {
+			t.Run(call.client+"/"+name, func(t *testing.T) {
+				c := newPostCalls(t)
+				c.deliver(call.client, call.event(call.pre, nil))
+				if n := len(c.records("guard.decision")); n != 1 {
+					t.Fatalf("%d decisions, want 1", n)
+				}
+				out := c.deliver(call.client, call.event(call.post, map[string]any{"tool_input": json.RawMessage(input)}))
+				if out.code != 0 || out.stdout != "" || out.stderr != "" {
+					t.Fatalf("post-execution event changed client behaviour: %+v", out)
+				}
+				errs := c.records("guard.error")
+				if len(errs) != 1 {
+					t.Fatalf("%d error records, want 1", len(errs))
+				}
+				if diff := cmp.Diff(any(map[string]any{"code": "hook.input_invalid"}), errs[0]["error"]); diff != "" {
+					t.Errorf("error (-want +got):\n%s", diff)
+				}
+			})
+		}
 	}
 }

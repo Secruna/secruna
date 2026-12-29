@@ -247,6 +247,7 @@ type statusInstall struct {
 	Client, Mode, Scope string
 	Surface             string // Cursor: ide, cli or any
 	ClientVersion       string `json:"client_version"`
+	AppliedAt           string `json:"applied_at"`
 	FailClosed          bool   `json:"fail_closed"`
 	Files               []struct{ Path, Format string }
 	Verification        struct{ Status string } `json:"verification"`
@@ -306,8 +307,11 @@ func BuildStatus(ctx context.Context, o StatusOptions) Status {
 		s.logUnread, s.unassessed = true, true
 	}
 	s.Binary = m.Binary
-	if !isDigest(s.Binary.SHA256) || !slices.Contains([]string{"homebrew", "npm", "release", "plugin", "unknown"}, s.Binary.InstallChannel) {
-		s.Binary = BinaryStatus{Path: m.Binary.Path, SHA256: zeroDigest, InstallChannel: "unknown"}
+	if !isDigest(s.Binary.SHA256) {
+		s.Binary.SHA256 = zeroDigest // not the hash of the running binary, which need not be the registered one
+	}
+	if !slices.Contains([]string{"homebrew", "npm", "release", "plugin", "unknown"}, s.Binary.InstallChannel) {
+		s.Binary.InstallChannel = "unknown"
 	}
 	for _, name := range []string{"claude-code", "cursor", "codex"} {
 		i := slices.IndexFunc(m.Installs, func(in statusInstall) bool { return in.Client == name })
@@ -421,7 +425,9 @@ func (s *Status) client(ctx context.Context, o StatusOptions, in Install, mi sta
 			s.unassessed = true
 		}
 	}
-	c.Hook = hookState(in, c.Verification, managed, findings, decided)
+	// Only a decision since the last apply shows that Codex trusts the registration of that apply (B.10 V10).
+	applied, err := time.Parse(time.RFC3339Nano, mi.AppliedAt)
+	c.Hook = hookState(in, c.Verification, managed, findings, decided && err == nil && !t.Before(applied))
 	target := map[string]string{"claude-code": "claude-code", "cursor": "cursor-ide", "codex": "codex"}[in.Client]
 	if in.Client == "cursor" && !slices.Contains([]string{"", "any", "ide"}, mi.Surface) {
 		target = "cursor-cli" // guard apply takes any for the IDE; the CLI column has the most gaps
@@ -453,8 +459,8 @@ func (s *Status) client(ctx context.Context, o StatusOptions, in Install, mi sta
 
 // hookState is the hook value of one install: tamper findings first, then the registrations read
 // from the client files (§13.2 check 2), the registered binary, the managed verification and
-// Codex trust (B.8: pending until the first decision is observed).
-func hookState(in Install, verification, managed string, findings []TamperFinding, decided bool) string {
+// Codex trust (B.8: pending until trusted, the first decision observed after apply).
+func hookState(in Install, verification, managed string, findings []TamperFinding, trusted bool) string {
 	for _, f := range findings {
 		switch {
 		case f.Client == "" && f.State == "binary_missing":
@@ -486,7 +492,7 @@ func hookState(in Install, verification, managed string, findings []TamperFindin
 	case HookModified, hooksDisabled:
 		return HookModified
 	}
-	if (managed == trustGap || verification == "trust_pending") && !decided {
+	if (managed == trustGap || verification == "trust_pending") && !trusted {
 		return HookTrustPending
 	}
 	return HookOK

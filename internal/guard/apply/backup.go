@@ -143,7 +143,7 @@ func (o *op) write(ctx context.Context, opt Options, backups string) error {
 	if err := opt.fault(stepTemp, o.plan.Path); err != nil {
 		return fmt.Errorf("temporary file: %w", err)
 	}
-	tmp, err := writeTemp(o.target, o.next, o.mode)
+	tmp, err := writeTemp(o.target, o.next, o.writeMode())
 	if err != nil {
 		return fmt.Errorf("temporary file: %w", err)
 	}

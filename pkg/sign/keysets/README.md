@@ -6,7 +6,7 @@ The key sets that a build embeds for the known-bad feed (ADR 0022).
 |---|---|
 | Module and licence | `github.com/secruna/secruna` — Apache-2.0 |
 | First release | Scan v0.1 (S1) |
-| May import | the standard library only (`embed`) |
+| May import | the standard library only (`embed`, `io/fs`) |
 | Imported by | `pkg/sign` |
 | Design | Design notes (private): conventions §5.2, ADR 0022 |
 | Status | **Prototype.** A build without tags embeds the release key sets; a build with the tag `testkeys` embeds the test key sets instead |

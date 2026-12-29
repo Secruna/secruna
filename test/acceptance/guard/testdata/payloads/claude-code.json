@@ -89,6 +89,7 @@
   },
   "notebook-edit": {
     "session_id": "@SESSION@",
+    "transcript_path": null,
     "cwd": "@CWD@",
     "permission_mode": "default",
     "hook_event_name": "PreToolUse",
@@ -98,6 +99,7 @@
   },
   "powershell": {
     "session_id": "@SESSION@",
+    "transcript_path": null,
     "cwd": "@CWD@",
     "permission_mode": "default",
     "hook_event_name": "PreToolUse",
