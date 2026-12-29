@@ -6,13 +6,18 @@ package policy
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/secruna/secruna/pkg/event"
+	"github.com/secruna/secruna/pkg/schema"
 	"github.com/secruna/secruna/pkg/secrets"
 )
 
@@ -191,6 +196,122 @@ func TestExample7SecretRowsLogged(t *testing.T) {
 		got := set.Redact(tc.command, secrets.FormLog)
 		if strings.Contains(got, tc.value) || strings.Contains(got, tc.value[len(tc.value)-8:]) || !strings.Contains(got, tc.token) {
 			t.Errorf("example 7 row %d: logged form does not hide the value or lacks %s", tc.row, tc.token)
+		}
+	}
+}
+
+// argumentsLogged reports what a decision record says about the arguments of an MCP call beyond
+// the "Logged as" cell of row 5: the hashed record names the keys in mcp.arg_keys at the
+// standard level and not at all at minimal, and holds none of the values. The credential is
+// also absent from local, which holds the redacted arguments at the full level.
+func argumentsLogged(t *testing.T, rec event.Record, args map[string]any, credential string) []string {
+	t.Helper()
+
+	var out []string
+
+	var want []string
+	if rec.Detail == string(event.Standard) {
+		want = slices.Sorted(maps.Keys(args))
+	}
+
+	if rec.MCP == nil || !slices.Equal(rec.MCP.ArgKeys, want) {
+		out = append(out, "mcp.arg_keys does not list exactly the keys of this level")
+	}
+
+	encode := func(r event.Record) string {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+
+	if strings.Contains(encode(rec), credential) {
+		out = append(out, "the record holds the credential")
+	}
+
+	rec.Local = nil
+	hashed := encode(rec)
+
+	for _, k := range slices.Sorted(maps.Keys(args)) {
+		if s, ok := args[k].(string); !ok || strings.Contains(hashed, s) {
+			out = append(out, "the hashed record holds the value of "+k)
+		}
+	}
+
+	return out
+}
+
+// TestExample7ArgumentKeysLogged: the "Logged as" cell of row 5 ("arg_keys only; value never
+// logged"), on the decision record that pkg/event builds from the action and the decision of the
+// row, at each detail level. The negative controls are a call without its keys and a summary
+// with an argument value.
+func TestExample7ArgumentKeysLogged(t *testing.T) {
+	vectors := secretVectors(t)
+
+	i := slices.IndexFunc(vectors, func(v exampleVector) bool { return v.Row == 5 })
+	if i < 0 {
+		t.Fatal("no vector for example 7 row 5")
+	}
+
+	v := vectors[i]
+	e, dec := divergenceInput(t, v, docCache{})
+
+	s, err := subjectOf(v, v.exampleCase, e, []Source{{Doc: e.Layers[len(e.Layers)-1].Doc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := s.Action
+	dec.PolicyHash = "sha256:" + strings.Repeat("0", 64) // the examples are evaluated without a hash
+
+	record := func(level event.Level, mutate func(*event.Call)) event.Record {
+		call := event.Call{
+			Client: a.Client, NativeEvent: "PreToolUse", NativeTool: a.NativeTool, Kind: a.Kind,
+			SessionModeSource: a.Session.ModeSource, Secrets: a.Secrets,
+			MCP:     &schema.EventMCP{Server: a.MCP.Server, Tool: a.MCP.Tool, ArgKeys: a.MCP.ArgKeys},
+			Summary: "mcp " + a.MCP.Server + "." + a.MCP.Tool + " {" + strings.Join(a.MCP.ArgKeys, ", ") + "}",
+			Args:    string(a.MCP.Args),
+		}
+		mutate(&call)
+
+		rec, err := event.NewDecision(event.Envelope{
+			ID: "evt_0123456789abcdefghjkmnpqrs", TS: time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC), Version: "0.0.0-test",
+			LogDetail: level, Secrets: v.detect,
+		}, call, dec, event.Resolved{Resolution: "native_prompt"})
+		if err != nil {
+			t.Fatalf("level %s: %v", level, err)
+		}
+
+		return rec
+	}
+
+	for _, level := range []event.Level{event.Minimal, event.Standard, event.Full} {
+		rec := record(level, func(*event.Call) {})
+		for _, msg := range argumentsLogged(t, rec, v.Action.Args, dbPassword()) {
+			t.Errorf("example 7 row 5 at level %s: %s", level, msg)
+		}
+
+		if len(rec.Secrets) == 0 {
+			t.Errorf("example 7 row 5 at level %s: the record does not name the finding", level)
+		}
+	}
+
+	if rec := record(event.Full, func(*event.Call) {}); rec.Local == nil || !strings.Contains(rec.Local.ArgsRedacted, "[REDACTED:") {
+		t.Error("example 7 row 5 at level full: local.args_redacted holds no redaction token")
+	}
+
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*event.Call)
+	}{
+		{"keys_missing", "mcp.arg_keys", func(c *event.Call) { c.MCP.ArgKeys = nil }},
+		{"value_in_summary", "the value of sql", func(c *event.Call) { c.Summary += " SELECT 1" }},
+	} {
+		msgs := argumentsLogged(t, record(event.Standard, tc.mutate), v.Action.Args, dbPassword())
+		if len(msgs) != 1 || !strings.Contains(msgs[0], tc.want) {
+			t.Errorf("negative control %s: want one message with %q, got %q", tc.name, tc.want, msgs)
 		}
 	}
 }

@@ -260,6 +260,109 @@ func vectorFailures(t *testing.T, v exampleVector, cache docCache) []string {
 	return msgs
 }
 
+// otherTimes are times at which the time conditions of Examples 9 and 10 differ from those of a
+// row dated "any" (Tuesday 2026-11-24 10:00): before the exception is granted, outside working
+// hours, after the exception has expired, in the freeze, and at its end.
+func otherTimes() []string {
+	return []string{"2026-11-22T10:00", "2026-11-28T22:00", "2026-12-06T10:00", "2026-12-23T10:00", "2027-01-05T08:00"}
+}
+
+// anyTimeRows returns the rows of the tables whose "Date" or "When" cell is "any", as example
+// and row number.
+func anyTimeRows(t *testing.T) [][2]int {
+	t.Helper()
+
+	var out [][2]int
+
+	for n := range exampleRows(t) {
+		column := -1
+
+		for _, line := range docSection(t, requirementsDoc, fmt.Sprintf("### Example %d ", n+1)) {
+			if !strings.HasPrefix(line, "|") {
+				continue
+			}
+
+			cells := strings.Split(strings.ReplaceAll(line, `\|`, ""), "|")[1:]
+			for i := range cells {
+				cells[i] = strings.TrimSpace(cells[i])
+			}
+
+			if cells[0] == "#" {
+				column = slices.IndexFunc(cells, func(c string) bool { return c == "Date" || c == "When" })
+			}
+
+			if row, err := strconv.Atoi(cells[0]); err == nil && column >= 0 && column < len(cells) && cells[column] == "any" {
+				out = append(out, [2]int{n + 1, row})
+			}
+		}
+	}
+
+	return out
+}
+
+// failuresAt returns the failure lines of a vector whose cases are all moved to the time at.
+func failuresAt(t *testing.T, v exampleVector, at string, cache docCache) []string {
+	t.Helper()
+
+	v.At = at
+	v.Also = slices.Clone(v.Also)
+
+	for i := range v.Also {
+		v.Also[i].At = at
+	}
+
+	return vectorFailures(t, v, cache)
+}
+
+// TestPolicyExamplesAnyTime: a row whose date is "any" gives the same record at every time of
+// otherTimes. As a negative control, a row with a date of its own fails at a time outside
+// its time condition.
+func TestPolicyExamplesAnyTime(t *testing.T) {
+	cache := docCache{}
+	vectors := map[[2]int]exampleVector{}
+
+	for _, v := range readExampleVectors(t) {
+		vectors[[2]int{v.Example, v.Row}] = v
+	}
+
+	rows := anyTimeRows(t)
+	for _, example := range []int{9, 10} {
+		if !slices.ContainsFunc(rows, func(r [2]int) bool { return r[0] == example }) {
+			t.Fatalf("example %d: no row dated any in %v", example, rows)
+		}
+	}
+
+	for _, row := range rows {
+		v, ok := vectors[row]
+		if !ok {
+			t.Fatalf("example %d row %d: dated any, without a vector", row[0], row[1])
+		}
+
+		t.Run(v.name(), func(t *testing.T) {
+			for _, at := range otherTimes() {
+				for _, msg := range failuresAt(t, v, at, cache) {
+					t.Errorf("at %s: %s", at, msg)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		row      [2]int
+		at, want string
+	}{
+		{[2]int{9, 4}, "2026-11-22T10:00", "decision: want auto, got ask"},
+		{[2]int{9, 4}, "2026-12-06T10:00", "decision: want auto, got ask"},
+		{[2]int{10, 3}, "2026-12-23T10:00", "decision: want ask, got blocked"},
+		{[2]int{10, 4}, "2027-01-05T08:00", "decision: want blocked, got ask"},
+		{[2]int{10, 5}, "2027-01-05T08:00", "decision: want blocked, got ask"},
+	} {
+		if msgs := failuresAt(t, vectors[tc.row], tc.at, cache); !slices.ContainsFunc(msgs, func(m string) bool { return strings.Contains(m, tc.want) }) {
+			t.Errorf("negative control: example %d row %d at %s: no failure line holds %q: %q", tc.row[0], tc.row[1], tc.at, tc.want, msgs)
+		}
+	}
+}
+
 // coverage reports every vector that is not a row of the tables or repeats one, and every row
 // of the tables (rows[n] rows in example n+1) without a vector.
 func coverage(vectors []exampleVector, rows []int) []string {
