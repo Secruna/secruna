@@ -186,7 +186,7 @@ jobs:
     name: test (windows)
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 95 # the tier-1 Scan selection of internal/cli adds ~10 min, the Control step up to 10
     permissions:
       contents: read
@@ -253,14 +253,16 @@ jobs:
         if: always()
         shell: bash
         env:
+          GUARD_OUTCOME: ${{ steps.guard.outcome }}
           GUARD_STATUS: ${{ steps.guard.outputs.status }}
+          SMOKE_OUTCOME: ${{ steps.guard_smoke.outcome }}
           SMOKE_STATUS: ${{ steps.guard_smoke.outputs.status }}
         run: |
           log="$RUNNER_TEMP/guard-tests.log"
           {
             echo "## Guard on Windows (tier 2)"
-            if [ -z "$GUARD_STATUS" ] || [ ! -s "$log" ]; then
-              echo "The Guard suites did not run: not assessed."
+            if [ "$GUARD_OUTCOME" != success ] || [ -z "$GUARD_STATUS" ] || [ ! -s "$log" ]; then
+              echo "The Guard suites did not complete successfully: not assessed."
             elif [ "$GUARD_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
               echo "The Guard suites failed; list these tier-2 known gaps in the release notes (NFR-0.3):"
               echo '```'
@@ -271,8 +273,8 @@ jobs:
             else
               echo "Every package passed."
             fi
-            if [ -z "$SMOKE_STATUS" ]; then
-              echo "Smoke test did not run: not assessed."
+            if [ "$SMOKE_OUTCOME" != success ] || [ -z "$SMOKE_STATUS" ]; then
+              echo "Smoke test did not complete successfully: not assessed."
             elif [ "$SMOKE_STATUS" != 0 ]; then
               echo "Smoke test failed or its exact PASS evidence is missing; list this tier-2 known gap in the release notes."
             else
@@ -378,13 +380,14 @@ jobs:
         if: always()
         shell: bash
         env:
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
           UNIT_STATUS: ${{ steps.unit.outputs.status }}
         run: |
           log="$RUNNER_TEMP/unit-tests.log"
           {
             echo "## Scan unit suite on Windows (tier 2)"
-            if [ -z "$UNIT_STATUS" ] || [ ! -s "$log" ]; then
-              echo "The unit suite did not run: not assessed."
+            if [ "$UNIT_OUTCOME" != success ] || [ -z "$UNIT_STATUS" ] || [ ! -s "$log" ]; then
+              echo "The unit suite did not complete successfully: not assessed."
             elif [ "$UNIT_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
               echo "The unit suite failed. Failing tests; each needs an issue in the README section \"Windows support\" (NFR-0.3):"
               echo '```'
