@@ -147,14 +147,23 @@ func isReference(v *parse.YAMLValue) bool {
 	return v != nil && strings.HasPrefix(v.Tag, "!") && !strings.HasPrefix(v.Tag, "!!")
 }
 
+// isInput reports whether v is a text with an input ($[[ inputs.x ]]), which
+// is not interpolated.
+func isInput(v *parse.YAMLValue) bool {
+	return v != nil && v.Kind == parse.YAMLString && strings.Contains(v.Text, "$[[")
+}
+
 // referenced returns the entries from which the maps take a whole key by a
-// !reference tag. The scripts are left out, since lines gives them an Unknown
-// step, and so are the conditions, which leave the triggers Unknown.
+// !reference tag, and the inputs that stand for a whole list or mapping. The
+// scripts are left out, since lines gives them an Unknown step, and so are the
+// conditions, which leave the triggers Unknown.
 func referenced(maps ...*parse.YAMLValue) []string {
 	var out []string
 	for _, m := range maps {
-		for _, key := range []string{"image", "services", "variables", "secrets", "id_tokens", "hooks", "parallel", "matrix"} {
-			if v := member(m, key); isReference(v) {
+		for _, key := range []string{"default", "inherit", "image", "services", "variables", "secrets", "id_tokens", "hooks", "parallel", "matrix"} {
+			v := member(m, key)
+			// An input in image: or parallel: is a name or a number.
+			if isReference(v) || isInput(v) && key != "image" && key != "parallel" {
 				out = append(out, slices.Concat(names(v), []string{""})[0])
 			}
 		}
@@ -164,7 +173,7 @@ func referenced(maps ...*parse.YAMLValue) []string {
 
 // steps returns the steps of a job: the hook before the sources are fetched,
 // the three scripts in the order in which they run, then run:.
-func (l *loader) steps(job, def, root *parse.YAMLValue, file string) []step {
+func (l *loader) steps(job, def, top *parse.YAMLValue, file string) []step {
 	fileOf := func(v *parse.YAMLValue) string {
 		if f, ok := l.fileOf[v]; ok {
 			return f
@@ -177,7 +186,7 @@ func (l *loader) steps(job, def, root *parse.YAMLValue, file string) []step {
 	for _, phase := range []string{"before_script", "script", "after_script"} {
 		v := member(job, phase)
 		if v == nil && phase != "script" {
-			v = first(phase, def, root)
+			v = first(phase, def, top)
 		}
 		steps = l.lines(v, phase, fileOf(v), steps)
 	}
@@ -263,11 +272,12 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		GitTracked: model.NewUnknown(reasonGitIndex, model.Loc{}), // the parser has no git index
 	}
 	platform := model.Member{Key: "platform", Value: str(Client)}
-	def := member(root, "default")
+	top := filter(root, func(name string) bool {
+		return slices.Contains([]string{"default", "variables", "image", "services", "before_script", "after_script"}, name)
+	})
 	wfMR, wfFork := l.mentions(member(member(root, "workflow"), "rules"))
 	r := newResolver(l, root)
 	anyMR := wfMR
-	shared := referenced(def, root)
 	children := false // a job starts a child pipeline
 	nodes := []model.Node{{}}
 	for _, m := range root.Members {
@@ -287,7 +297,8 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		job, at := e.job, model.Loc{Line: m.KeyPos.Line, Col: m.KeyPos.Column}
 		id := model.NewString(m.Name, "", at)
 		file := l.fileOf[job]
-		missing := slices.Concat(e.missing, shared, referenced(job, member(job, "parallel")))
+		def, top, unread := l.inherited(job, top)
+		missing := slices.Concat(e.missing, unread, referenced(def, top, job, member(job, "parallel")))
 		slices.Sort(missing)
 		missing = slices.Compact(missing)
 		downstream, child := l.trigger(member(job, "trigger"), file)
@@ -298,7 +309,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		anyMR = anyMR || mr
 		trig := model.Member{Key: "triggers", Value: triggers(mr, at)}
 
-		image := first("image", job, def, root)
+		image := first("image", job, def, top)
 		imageValue := l.scalar(image, "image")
 		if image != nil && image.Kind == parse.YAMLMap {
 			imageValue = l.scalar(member(image, "name"), "image")
@@ -310,7 +321,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		case !complete:
 			imageValue = model.NewUnknown(reasonUnresolved, at)
 		}
-		if services := first("services", job, def, root); isReference(services) {
+		if services := first("services", job, def, top); isReference(services) || isInput(services) {
 			refs = append(refs, l.imageReference("service", services))
 		} else if services != nil {
 			l.spend(len(services.Elems))
@@ -320,7 +331,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 		}
 		refs = append(refs, downstream...)
 		var env []model.Member
-		for _, vars := range []*parse.YAMLValue{member(root, "variables"), member(job, "variables")} {
+		for _, vars := range []*parse.YAMLValue{member(top, "variables"), member(job, "variables")} {
 			if vars == nil || !l.spend(len(vars.Members)) {
 				continue
 			}
@@ -369,7 +380,7 @@ func (l *loader) build(root *parse.YAMLValue) []model.Node {
 			model.Member{Key: "external_references", Value: model.NewList(refs, at)},
 			model.Member{Key: "agent_steps", Value: model.NewUnknown(reasonAgents, at)}))
 
-		for i, s := range l.steps(job, def, root, file) {
+		for i, s := range l.steps(job, def, top, file) {
 			source := common
 			source.File = s.file
 			source.Fields = []model.Member{
