@@ -23,6 +23,7 @@ the currently pinned v1.0.1 does not include it.
 - `secruna evidence verify --anchor` without `--keyset` or `--fetch-keyset` says on the anchor line that the signature of the anchor was checked with the embedded key set only; before, only the signature line and a warning said so. The JSON output does not change.
 - `secruna guard doctor` runs a hook registration that the client gives to a shell through `/bin/sh` (not on Windows), and fails the check `registration`, without running it, when a shell would change the command line, for example a `$` in double quotes; before, it started the program directly and could pass a hook that the client cannot start. On Windows it runs the `commandWindows` of a Codex registration and no longer reports every binary as not executable. Its help names the connection to Control.
 - Guard: a repository file `.secruna/policy.yaml` that is over 1 MiB, not a regular file or not readable is ignored like any untrusted repository policy; before, every tool call in that repository failed with "policy invalid". The compiled-policy index also no longer grows until lookups are refused.
+- `secruna guard trust` records the git remote of the repository (host and path, without credentials) in `state/trust.json`; before, every entry said `<local>`. An entry you already have keeps `<local>` until you trust a changed policy, or revoke the trust and trust the policy again. The remote does not decide about trust.
 
 ### Changed
 

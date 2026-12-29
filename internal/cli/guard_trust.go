@@ -250,7 +250,11 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		_, _ = fmt.Fprintln(stderr, "\nNot trusted: the typed code does not match.")
 		return ExitUsage
 	}
-	_, err = store.Trust(ctx, root, "", data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings})
+	remote := action.RepoIdentity(root).Remote
+	if remote == action.RemoteNone { // trust.json has no value for a directory outside a repository
+		remote = action.RemoteLocal
+	}
+	_, err = store.Trust(ctx, root, remote, data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings})
 	if err != nil && !errors.Is(err, state.ErrTrustEvent) {
 		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
 		return ExitInternal

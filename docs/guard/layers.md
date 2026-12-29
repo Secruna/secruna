@@ -34,8 +34,10 @@ relaxation without permission ([Explaining a decision](explain.md)).
 
 A repository can carry `.secruna/policy.yaml`. Guard applies it only after a person on this machine has trusted
 that exact content: the trust store `~/.secruna/state/trust.json` records the repository root and the SHA-256 of
-the file. When the file changes, it is untrusted again until it is trusted anew; the hook records
-`guard.untrusted` once per new content, and `guard status` shows the policy as present but not trusted.
+the file. It also records the git remote for information (host and path without credentials, or `<local>` without a
+usable remote); the remote does not decide about trust. When the file changes, it is untrusted again until it is
+trusted anew; the hook records `guard.untrusted` once per new content, and `guard status` shows the policy as
+present but not trusted.
 
 The command that trusts a repository policy, `secruna guard trust [PATH]`, validates the file, shows the rules it
 adds, every attempted relaxation and the changes since the last trusted version, and asks for confirmation;
