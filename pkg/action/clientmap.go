@@ -33,10 +33,11 @@ const (
 //go:embed clientmap.yaml
 var clientMapYAML []byte
 
-// loadClientMap returns the embedded mapping, parsed on first use and once per process
-// (guard-classification §1 rule 2).
+// loadClientMap returns the mapping of clientmap.yaml, built on first use and once per process
+// (guard-classification §1 rule 2). Every hook call is a new process, so the mapping comes from
+// clientmap.gen.go, which a test compares with the parsed file.
 var loadClientMap = sync.OnceValues(func() (*clientMap, error) { //nolint:gochecknoglobals // immutable mapping, built once on first use
-	return parseClientMap(clientMapYAML)
+	return generatedClientMap(), nil
 })
 
 // clientRow is one row of the mapping: what a tool of a client is and where its fields are.

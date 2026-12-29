@@ -296,7 +296,7 @@ func (p Payload) Action(env action.Env) (action.Action, error) {
 // addPath adds a path that is read, normalised as pkg/action normalises the path of a file tool.
 // A path that cannot be normalised, or that action-v1 cannot hold, marks the Action instead.
 func addPath(a *action.Action, word, source string, env action.Env) {
-	path, info := action.NormalisePath(word, action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD, Env: env.Vars})
+	path, info := action.NormalisePath(word, action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD, Env: env.Vars, Lookups: env.Lookups})
 	if info.Unresolved || len(path) > maxPathBytes {
 		a.PathsUnresolved = true
 		return

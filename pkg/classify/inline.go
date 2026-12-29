@@ -311,30 +311,31 @@ type detector struct {
 	hosts                       *regexp.Regexp
 }
 
-// detectors holds the compiled detectors of §6.5 by name. It is immutable
-// after the first call; an error makes every inline hit fail closed.
-var detectors = sync.OnceValues(func() (map[string]detector, error) { //nolint:gochecknoglobals // immutable compiled detectors, built once on first use
-	out := map[string]detector{}
-	for _, name := range []string{"python_inline", "node_inline", "perl_inline", "ruby_inline", "generic_inline"} {
-		d, err := compileDetector(name)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = d
-	}
-	return out, nil
-})
+// detectors holds the detectors of §6.5 that a command has needed, compiled, by
+// name. An entry is immutable.
+var detectors sync.Map //nolint:gochecknoglobals // immutable compiled detectors, each built on first use
 
-// detectorFor returns the compiled detector name.
+// detectorNames returns the names of the detectors of §6.5.
+func detectorNames() []string {
+	return []string{"python_inline", "node_inline", "perl_inline", "ruby_inline", "generic_inline"}
+}
+
+// detectorFor returns the detector name, compiled on its first use. An error
+// makes the inline hit fail closed.
 func detectorFor(name string) (detector, error) {
-	ds, err := detectors()
+	if stored, ok := detectors.Load(name); ok {
+		if d, ok := stored.(detector); ok {
+			return d, nil
+		}
+	}
+	if !slices.Contains(detectorNames(), name) {
+		return detector{}, fmt.Errorf("classify: no inline detector %q", name)
+	}
+	d, err := compileDetector(name)
 	if err != nil {
 		return detector{}, err
 	}
-	d, ok := ds[name]
-	if !ok {
-		return detector{}, fmt.Errorf("classify: no inline detector %q", name)
-	}
+	detectors.Store(name, d)
 	return d, nil
 }
 

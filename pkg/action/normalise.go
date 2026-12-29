@@ -89,6 +89,9 @@ type Env struct {
 	Identity *schema.Identity
 	// MCPServers are the launch definitions of the client's MCP servers by server name.
 	MCPServers map[string]MCPServer
+	// Lookups is the memory of file-system answers of the hook call, shared with the PathContext of
+	// its later steps; nil: Normalise remembers for itself only.
+	Lookups *Lookups
 
 	host *hostFS                         // the file system of path resolution; tests replace it
 	repo func(cwd string) (Repo, string) // the repository and the text of its config; tests replace it
@@ -254,11 +257,15 @@ func Normalise(client, event string, payload []byte, env Env) (Action, error) {
 		a.Session.ClientPermission = p.Permission
 	}
 
-	b := builder{a: &a, p: p, row: row, env: env, ctx: PathContext{OS: env.OS, Home: env.Home, Env: env.Vars}, host: realFS()}
-	if env.host != nil {
-		b.host = *env.host
+	b := builder{a: &a, p: p, row: row, env: env, ctx: PathContext{OS: env.OS, Home: env.Home, Env: env.Vars}}
+	switch { // the paths of one call share their directories
+	case env.host != nil:
+		b.host = memoFS(*env.host)
+	case env.Lookups != nil:
+		b.host = env.Lookups.host()
+	default:
+		b.host = memoFS(realFS())
 	}
-	b.host = memoFS(b.host) // the paths of one call share their directories
 
 	input := p.input(row)
 	if a.InputSHA256, err = InputSHA256(input); err != nil {
@@ -357,6 +364,9 @@ func (b *builder) place() error {
 	repoOf := b.env.repo
 	if repoOf == nil {
 		repoOf = diskRepo
+		if b.env.host == nil { // a test may replace the path resolution only
+			repoCache.getOn(filepath.Clean(cwd), b.host) // diskRepo then finds the identity in the cache
+		}
 	}
 	b.a.CWD = cwd
 	b.a.Repo, b.gitConfig = repoOf(cwd)
