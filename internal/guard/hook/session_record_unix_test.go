@@ -100,3 +100,34 @@ func TestSessionRecordsMustBeRegularFiles(t *testing.T) {
 		}
 	})
 }
+
+// TestSessionUnwritableStoreStaysUnattended: where the marker of an unattended session cannot
+// be created, a later call without the signal must not read its absence as interactive.
+func TestSessionUnwritableStoreStaysUnattended(t *testing.T) {
+	t.Parallel()
+
+	for _, readOnly := range []string{"state/sessions", "state", "."} {
+		t.Run(readOnly, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			dir := filepath.Join(home, readOnly)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+			in := SessionInputs{Client: "claude-code", SessionID: "session-1", Env: env(map[string]string{"CI": "true"}), Home: home}
+			if got := DetectSession(t.Context(), in); got.Mode != ModeUnattended {
+				t.Fatalf("call with the signal: %+v, want unattended", got)
+			}
+			in.Env = env(nil)
+			if got := DetectSession(t.Context(), in); got.Mode != ModeUnattended {
+				t.Errorf("later call without the signal: %+v, want unattended", got)
+			}
+		})
+	}
+}
