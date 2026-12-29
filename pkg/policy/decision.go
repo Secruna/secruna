@@ -216,6 +216,8 @@ func matched(elements []element) []schema.MatchedRule {
 // transform is the unattended transform (A.4.3, PR-5), applied after the decision is
 // computed: an ask for the person at the keyboard becomes blocked, in the record and in would.
 // Approver requests cannot fall back to the keyboard in unattended sessions (A.3.1).
+// would was selected by strictness before this transform (A.5.3); keep that evidence
+// even when the transformed result is now as strict as or stricter than would.
 func transform(rec *schema.Decision) {
 	yes := true
 

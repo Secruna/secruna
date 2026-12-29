@@ -18,6 +18,7 @@ const (
 	ClassifyTableV1 = "classify-table-v1" // secruna.classify-table/v1, guard-classification §6.7
 	DecisionV1      = "decision-v1"       // secruna.decision/v1, policy-language A.7
 	EventV1         = "event-v1"          // secruna.event/v1, guard-runtime
+	GuardStatusV1   = "guard-status-v1"   // secruna.guard-status/v1, guard-runtime §13.1
 	KeysetV1        = "keyset-v1"         // secruna.keyset/v1, policy-language C.4
 	PolicyV1        = "policy-v1"         // secruna.policy/v1, policy-language A.11
 	TrustV1         = "trust-v1"          // secruna.trust/v1, guard-runtime §12.1

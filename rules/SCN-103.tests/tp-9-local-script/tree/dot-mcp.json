@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme-tracker": {
+      "command": "node",
+      "args": [
+        "tools/tracker-mcp.js"
+      ]
+    }
+  }
+}

@@ -55,6 +55,9 @@ func TestInputMismatchMetadata(t *testing.T) {
 	if strings.Contains(rec.NativeTool, secret) {
 		t.Fatal("metadata was not redacted")
 	}
+	if rec.NativeTool != awsMarker {
+		t.Fatal("metadata did not contain the expected redaction marker")
+	}
 }
 
 func TestInputMismatchToolNameLimit(t *testing.T) {

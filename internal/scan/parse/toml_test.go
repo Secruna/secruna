@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // tomlWant is one expected key-value pair: the dotted key of location.key,
@@ -537,7 +539,12 @@ func FuzzTOML(f *testing.F) {
 	f.Add([]byte("a = 1\na = 2\n"))
 	f.Add([]byte("\uFEFF\"\" = 0x1F\r\n'k'.\"\\u00e9\" = -inf\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, diags := TOML(context.Background(), Input{Path: "f.toml", Data: data})
+		var (
+			doc   *TOMLDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = TOML(context.Background(), Input{Path: "f.toml", Data: data}) })
+		checkOutcome(t, doc != nil, diags)
 		if (doc == nil) == (len(diags) == 0) {
 			t.Fatalf("doc=%v with %d diagnostics; want exactly one of them", doc != nil, len(diags))
 		}

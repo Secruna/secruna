@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,7 +207,7 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 		return err
 	}
 	for _, o := range ops {
-		if o.exists && bytes.Equal(o.orig, o.next) {
+		if !o.needsWrite() {
 			continue
 		}
 		if err := o.write(ctx, opt, filepath.Join(state, "backups", ids[o.inst])); err != nil {
@@ -451,6 +452,19 @@ func checkOwned(ctx context.Context, data []byte, owned []Owned) error {
 	return nil
 }
 
+// writeMode preserves the original permissions for rollback, while system writes
+// use 0644 (SEC-33). Windows represents write access through ACLs instead.
+func (o *op) writeMode() fs.FileMode {
+	if o.scope == "system" && runtime.GOOS != "windows" {
+		return 0o644
+	}
+	return o.mode
+}
+
+func (o *op) needsWrite() bool {
+	return !o.exists || !bytes.Equal(o.orig, o.next) || o.mode != o.writeMode()
+}
+
 // summary lists every file of the run and whether it changes (§11.1 step 6).
 func summary(plans []InstallPlan, ops []*op) string {
 	var b strings.Builder
@@ -459,7 +473,7 @@ func summary(plans []InstallPlan, ops []*op) string {
 		switch {
 		case !o.exists:
 			state = "create"
-		case bytes.Equal(o.orig, o.next):
+		case !o.needsWrite():
 			state = "unchanged"
 		}
 		fmt.Fprintf(&b, "%s %s  %s  %s\n", p.Client, cmp.Or(p.ClientVersion, "(version unknown)"), o.plan.Path, state)

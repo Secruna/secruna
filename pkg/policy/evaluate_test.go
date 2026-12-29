@@ -367,6 +367,49 @@ func TestUnattended(t *testing.T) {
 	equal(t, "unattended_transform of a blocked rule", d.UnattendedTransform, (*bool)(nil))
 }
 
+// TestUnattendedTwoPassOrder preserves the order of A.5.3: would is selected before
+// the unattended transform. It can therefore ask approvers beside a blocked result.
+func TestUnattendedTwoPassOrder(t *testing.T) {
+	for _, policyMode := range []string{"observe", "enforce"} {
+		for _, tc := range []struct {
+			name, then, decision, route, matched string
+		}{
+			{"self", "ask", "", "", "ask(self)"},
+			{"approvers", "{ask: {approvers: leads}}", "ask", "approvers:leads", "ask(approvers:leads)"},
+			{"two people", "{ask: {approvers: leads, two_person: true}}", "ask", "approvers:leads", "ask(approvers:leads,two_person)"},
+			{"blocked", "blocked", "blocked", "", "blocked"},
+		} {
+			t.Run(policyMode+"/"+tc.name, func(t *testing.T) {
+				p := policyOf(t, org("mode: "+policyMode+"\nrules:\n"+
+					rule("hard", anyFetch, "ask", "mode: enforce")+
+					rule("watch", anyFetch, tc.then, "mode: observe")))
+				var wantWould *schema.Would
+				if tc.decision != "" {
+					wantWould = &schema.Would{Decision: tc.decision, Route: tc.route, RuleID: "org/watch", Reason: "Reason of watch."}
+				}
+
+				for _, session := range []string{"interactive", "unattended"} {
+					d := Evaluate(in(session, subject(fetch())), p)
+					want, transformed := "ask self", (*bool)(nil)
+					if session == "unattended" {
+						yes := true
+						want, transformed = "blocked", &yes
+					}
+
+					equal(t, session+": record", brief(d), want+" by org/hard, enforced true, mode enforce")
+					equal(t, session+": would", d.Would, wantWould)
+					equal(t, session+": unattended_transform", d.UnattendedTransform, transformed)
+					equal(t, session+": matched_rules", statuses(d), []string{
+						"org/hard ask(self) applied",
+						"org/watch " + tc.matched + " observe_only",
+					})
+					validRecord(t, d)
+				}
+			})
+		}
+	}
+}
+
 // TestRecords sweeps policies and actions in both session modes: every record validates
 // against secruna.decision/v1 and names its rule, its reason and the policy (FR-3.8,
 // NFR-0.11); no unattended record asks the person at the keyboard (acceptance criterion 4);

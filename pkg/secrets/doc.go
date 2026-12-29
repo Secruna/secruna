@@ -49,6 +49,11 @@
 //   - Redact does not truncate; callers truncate its result (or use
 //     Set.RedactLimit, which does not mark the cut) (TestStatedLimits,
 //     TestTruncateNeverInsideToken).
+//   - It does not limit the size of its input or the time it takes: no text is
+//     skipped for its size. The time grows with the length of the text, by
+//     seconds per MiB for text dense in matches, so a caller with a deadline
+//     limits the size first (TestPEMRuns covers the one pattern that reads ahead
+//     to a closing line).
 //   - The display form is not anonymous: it shows the length and an unsalted
 //     SHA-256 prefix of the value, and the first four characters for families
 //     with a public prefix, so a guess of a weak value can be confirmed. The log

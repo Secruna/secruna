@@ -39,8 +39,22 @@ func TestCmdAcceptance2(t *testing.T) {
 	}
 	bothDialects(t, []classCase{
 		{`cmd /c "dir & curl https://hooks.slack.com/..."`, ClassUnknown, a("indirection", "network")},
-		{`cmd /c "dir & curl -X POST https://example.com/..."`, ClassUnknown, a("indirection", "network")},
+		{`cmd /c "dir & curl -X POST https://example.com/..."`, ClassPublish, a("indirection", "network")},
 	})
+}
+
+func TestCmdHTTPWritesAndWordLimit(t *testing.T) {
+	t.Parallel()
+	bothDialects(t, []classCase{
+		{`cmd /c "curl --data=data https://example.com"`, ClassPublish, a(TagIndirection, TagNetwork)},
+		{`cmd /c "curl https://example.com"`, ClassUnknown, a(TagIndirection, TagNetwork)},
+	})
+	for _, dialect := range []string{dialectPOSIX, DialectPowerShell} {
+		r, _ := classifyIn(t, dialect, `cmd /c "echo`+strings.Repeat(" a", MaxWords)+`"`)
+		if r.Class != ClassUnknown || !reflect.DeepEqual(r.Tags, a(TagIndirection)) || !slices.Contains(r.Limits, LimitWords) {
+			t.Errorf("%s: got %+v; want unknown, indirection and words limit", dialect, r)
+		}
+	}
 }
 
 // TestCmdSeparators: &, &&, || and | separate the pieces of a cmd body,

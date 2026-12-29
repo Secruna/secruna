@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -1015,12 +1016,11 @@ func FuzzNormalise(f *testing.F) {
 	})
 }
 
-// BenchmarkNormalise measures Normalise over the eight example payloads against a real
+// BenchmarkNormalise measures warm Normalise calls over the eight example payloads against a real
 // directory tree and fails when the budget of guard-classification §1 rule 4 is exceeded:
-// p50 at most 1.0 ms and p95 at most 3.0 ms.
+// p50 at most 1.0 ms and p95 at most 3.0 ms. Runs with fewer than 100 samples report
+// that the budget was not checked. Initial table loading is excluded from these timings.
 func BenchmarkNormalise(b *testing.B) {
-	const p50Budget, p95Budget = time.Millisecond, 3 * time.Millisecond
-
 	all, env := diskEnv(b)
 	seeded := seededVectors()
 
@@ -1069,8 +1069,64 @@ func BenchmarkNormalise(b *testing.B) {
 	b.ReportMetric(float64(p50.Microseconds())/1000, "p50-ms")
 	b.ReportMetric(float64(p95.Microseconds())/1000, "p95-ms")
 
-	if len(durations) >= 100 && (p50 > p50Budget || p95 > p95Budget) {
+	reportNormaliseBudget(b, len(durations), p50, p95)
+}
+
+func reportNormaliseBudget(b interface {
+	Logf(string, ...any)
+	Errorf(string, ...any)
+}, samples int, p50, p95 time.Duration,
+) {
+	const p50Budget, p95Budget = time.Millisecond, 3 * time.Millisecond
+
+	if samples < 100 {
+		b.Logf("latency budget not checked: %d samples; need at least 100", samples)
+		return
+	}
+	if p50 > p50Budget || p95 > p95Budget {
 		b.Errorf("p50 = %v, p95 = %v; the budget is %v and %v", p50, p95, p50Budget, p95Budget)
+	}
+}
+
+type normaliseBudgetReport struct {
+	log    string
+	failed bool
+}
+
+func (r *normaliseBudgetReport) Logf(format string, args ...any) {
+	r.log = fmt.Sprintf(format, args...)
+}
+
+func (r *normaliseBudgetReport) Errorf(string, ...any) {
+	r.failed = true
+}
+
+func TestNormaliseBudgetReport(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name        string
+		samples     int
+		p50, p95    time.Duration
+		wantLog     string
+		wantFailure bool
+	}{
+		{"single sample", 1, 0, 0, "latency budget not checked: 1 samples; need at least 100", false},
+		{"short slow run", 99, 2 * time.Millisecond, 4 * time.Millisecond, "latency budget not checked: 99 samples; need at least 100", false},
+		{"at budget", 100, time.Millisecond, 3 * time.Millisecond, "", false},
+		{"p50 exceeded", 100, time.Millisecond + 1, 3 * time.Millisecond, "", true},
+		{"p95 exceeded", 100, time.Millisecond, 3*time.Millisecond + 1, "", true},
+		{"long slow run", 1000, 2 * time.Millisecond, 4 * time.Millisecond, "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var report normaliseBudgetReport
+			reportNormaliseBudget(&report, tt.samples, tt.p50, tt.p95)
+			if report.log != tt.wantLog || report.failed != tt.wantFailure {
+				t.Errorf("log = %q, failed = %v; want %q, %v", report.log, report.failed, tt.wantLog, tt.wantFailure)
+			}
+		})
 	}
 }
 
