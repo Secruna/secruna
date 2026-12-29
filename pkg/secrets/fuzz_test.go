@@ -33,11 +33,14 @@ const maxFuzzInput = 64 << 10
 //   - a scan in small windows finds the spans of a scan without windows
 //     (S-R5; the real window of 256 KiB is too slow to fuzz).
 //
-// The seeds are the conformance vectors, every case of the pattern table
-// tests and the key-name cases of TestNoEntropyOnlyDetection.
+// The seeds are the conformance vectors, each without a key name and under a
+// credential-like one, every case of the pattern table tests and the key-name
+// cases of TestNoEntropyOnlyDetection.
 func FuzzDetectRedact(f *testing.F) {
-	for _, v := range loadVectors(f, "vectors.jsonl") {
-		f.Add(v.value(), "")
+	values := fuzzVectorValues(f)
+	for _, id := range slices.Sorted(maps.Keys(values)) {
+		f.Add(values[id], "")
+		f.Add(values[id], "password")
 	}
 	fams := families()
 	for _, id := range slices.Sorted(maps.Keys(fams)) {
@@ -205,9 +208,10 @@ var tokenBeforeAt = regexp.MustCompile(`://[^\s/?#@]*\[REDACTED:[a-z_]+\][^\s/?#
 // changes nothing, except in the open case of settle (tokenBeforeAt). The seeds are the conformance vectors and every positive
 // case of the pattern table tests.
 func FuzzRedact(f *testing.F) {
-	for _, v := range loadVectors(f, "vectors.jsonl") {
-		f.Add(v.value(), false, uint16(512))
-		f.Add(v.value(), true, uint16(7))
+	values := fuzzVectorValues(f)
+	for _, id := range slices.Sorted(maps.Keys(values)) {
+		f.Add(values[id], false, uint16(512))
+		f.Add(values[id], true, uint16(7))
 	}
 	fams := families()
 	for _, id := range slices.Sorted(maps.Keys(fams)) {
@@ -456,6 +460,37 @@ func TestFuzzStabilityNegativeControl(t *testing.T) {
 	}
 	if checkWindows(secret, cut) == nil {
 		t.Error("window end taken for the end of input: checkWindows did not catch it")
+	}
+}
+
+// fuzzVectorValues returns the joined value of every conformance vector by id.
+func fuzzVectorValues(tb testing.TB) map[string]string {
+	tb.Helper()
+	out := map[string]string{}
+	for _, v := range loadVectors(tb, "vectors.jsonl") {
+		out[v.ID] = v.value()
+	}
+	for _, v := range loadSecVectors(tb) {
+		out[v.ID] = strings.Join(v.Parts, "")
+	}
+	return out
+}
+
+// TestFuzzSeedsCoverVectors checks that the fuzz targets start from every
+// conformance vector of both files, not only from the SN vectors.
+func TestFuzzSeedsCoverVectors(t *testing.T) {
+	t.Parallel()
+
+	values := fuzzVectorValues(t)
+	for _, v := range loadSecVectors(t) {
+		if got, ok := values[v.ID]; !ok || got != strings.Join(v.Parts, "") {
+			t.Errorf("%s is not a fuzz seed (present %v)", v.ID, ok)
+		}
+	}
+	for _, v := range loadVectors(t, "vectors.jsonl") {
+		if got, ok := values[v.ID]; !ok || got != v.value() {
+			t.Errorf("%s is not a fuzz seed (present %v)", v.ID, ok)
+		}
 	}
 }
 
