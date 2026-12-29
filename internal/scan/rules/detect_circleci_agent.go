@@ -147,7 +147,18 @@ func circleAgentImage(job model.Value, clis []agentCLI) bool {
 			continue // CLI names that are too generic for an image
 		}
 		if slices.ContainsFunc(clis, func(c agentCLI) bool { return c.program == name }) ||
-			slices.ContainsFunc(agentPackages(), func(p string) bool { return path.Base(p) == name }) {
+			packageImage(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// packageImage reports whether an image is named after a known agent package
+// (the last part of the package name: claude-code, codex, gemini-cli).
+func packageImage(name string) bool {
+	for p := range packageCLIs() {
+		if path.Base(p) == name {
 			return true
 		}
 	}

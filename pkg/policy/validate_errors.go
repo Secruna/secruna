@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	resyntax "regexp/syntax"
 	"slices"
@@ -188,16 +189,26 @@ func (v *validator) layer() {
 	v.classify(l)
 }
 
-// defined returns the scope, host set, freeze and window names of the document of layer v.i
-// and of the layers above it, keyed by namespace and name, and the built-in scopes.
+// visible reports whether the document of layer v.i may use what l defines: l is of a higher
+// layer or of the same one. A layer can hold several documents, as the user policy and the
+// user's exceptions do; the overlays of two teams are not one layer here, because neither team
+// sees the document of the other.
+func (v *validator) visible(l EffectiveLayer) bool {
+	own := v.e.Layers[v.i]
+
+	return l.Qualifier == own.Qualifier || rank(l.Layer) < rank(own.Layer)
+}
+
+// defined returns the scope, host set, freeze and window names of the documents that the
+// document of layer v.i can use, keyed by namespace and name, and the built-in scopes.
 func (v *validator) defined() map[string]bool {
-	m, own := map[string]bool{}, rank(v.e.Layers[v.i].Layer)
+	m := map[string]bool{}
 	for _, s := range []string{action.ScopeWorkspace, action.ScopeHome, action.ScopeTemp, action.ScopeSecrets, action.ScopeGuard} {
 		m["scopes\x00"+s] = true
 	}
 
-	for j, l := range v.e.Layers {
-		if j != v.i && rank(l.Layer) >= own {
+	for _, l := range v.e.Layers {
+		if !v.visible(l) {
 			continue
 		}
 
@@ -223,26 +234,26 @@ func (v *validator) defined() map[string]bool {
 	return m
 }
 
-// secrets returns the built-in secret patterns with the custom patterns of the document of
-// layer v.i and of the layers above it, for POL-E013 and POL-E044. A custom pattern of the
+// secrets returns the built-in secret patterns with the custom patterns of the documents that
+// the document of layer v.i can use, for POL-E013 and POL-E044. A custom pattern of the
 // document that the detection refuses although it is RE2 is reported (POL-E012), so that a
 // pattern without effect is never silent. min_length and entropy_min apply as in detection.
 func (v *validator) secrets() *secrets.Set {
 	var (
 		custom []secrets.Custom
-		at     []string // the pointer of an own pattern; empty for one of a higher layer
+		at     []string // the pointer of an own pattern; empty for one of another document
 	)
 
-	own, higher := rank(v.e.Layers[v.i].Layer), map[string]bool{}
+	others := map[string]bool{} // the names that the documents before this one define
 
 	for i, l := range v.e.Layers {
-		if i != v.i && rank(l.Layer) >= own || l.Doc.Secrets == nil {
+		if !v.visible(l) || l.Doc.Secrets == nil {
 			continue
 		}
 
 		for j, c := range l.Doc.Secrets.Custom {
 			// POL-E012 by sets, and POL-E024 by Merge.
-			if !matcherRegexCompiles(c.Regex) || i == v.i && higher[c.Name] {
+			if !matcherRegexCompiles(c.Regex) || i == v.i && others[c.Name] {
 				continue
 			}
 
@@ -258,7 +269,7 @@ func (v *validator) secrets() *secrets.Set {
 			if i == v.i {
 				pointer = fmt.Sprintf("/secrets/custom/%d/regex", j)
 			} else {
-				higher[c.Name] = true
+				others[c.Name] = true
 			}
 
 			custom, at = append(custom, x), append(at, pointer)
@@ -554,7 +565,7 @@ func (v *validator) touchesGuard(w *When) bool {
 
 	if len(w.PathIn)+len(w.PathAnyIn)+len(w.PathGlob) == 0 {
 		// A matcher on a field that a file write does not have never matches one (A.3.2 rule 2).
-		other := len(w.Program)+len(w.Subcommand)+len(w.ArgsMatch)+len(w.ArgsMatchNone)+len(w.CommandExact)+
+		other := len(w.Class)+len(w.Tags)+len(w.TagsAny)+len(w.TagsNone)+len(w.Program)+len(w.Subcommand)+len(w.ArgsMatch)+len(w.ArgsMatchNone)+len(w.CommandExact)+
 			len(w.HostIn)+len(w.HostAnyIn)+len(w.HostNotIn)+len(w.Scheme)+len(w.Port) > 0 || w.CommandRegex != "" || w.MCP != nil
 
 		return !other && (len(w.Kind) == 0 || slices.Contains(w.Kind, "file_write"))
@@ -618,6 +629,7 @@ func guardMembers() []string {
 	return []string{
 		".secruna/**", "etc/secruna/**", "cellar/secruna/**", "node_modules/@secruna/**",
 		"var/db/secruna/**", "var/lib/secruna/**", "programdata/secruna/**", "secruna/sync",
+		"tasks/secruna/**", "secruna-guard/**",
 		"library/launchagents/com.secruna.sync.plist",
 		".config/systemd/user/secruna-sync.service", ".config/systemd/user/secruna-sync.timer",
 		".claude/settings.json", ".claude/settings.local.json",
@@ -630,8 +642,9 @@ func guardMembers() []string {
 }
 
 // globReachesGuard reports whether a path glob can match a member of the protected set. The
-// glob is compared segment by segment, case-folded; a segment with "**" reaches every member,
-// and a segment that does not compile counts as reaching (fail closed).
+// glob is compared segment by segment, case-folded and cleaned of "", "." and ".." as the path
+// matcher cleans it; a segment with "**" reaches every member. A segment that does not compile
+// and a brace that can stand for one of the cleaned segments count as reaching (fail closed).
 func globReachesGuard(glob string) bool {
 	// Backslashes can be escapes or Windows separators. Negated classes can consume a
 	// separator in globRegexp. Neither can be proved disjoint by splitting on slash.
@@ -641,7 +654,16 @@ func globReachesGuard(glob string) bool {
 	}
 
 	glob = strings.NewReplacer("${home}", "~", "${workspace}", "/ws", "${temp}", "/tmp").Replace(strings.ToLower(glob))
-	segments := strings.Split(glob, "/")
+
+	// Before the glob is cleaned, because a brace over several segments is not a path.
+	for s := range strings.SplitSeq(glob, "/") {
+		re := globRegexp(s, false)
+		if re == nil || strings.Contains(s, "{") && slices.ContainsFunc([]string{"", ".", ".."}, re.MatchString) {
+			return true
+		}
+	}
+
+	segments := strings.Split(path.Clean(glob), "/")
 	res := make([]*regexp.Regexp, len(segments))
 
 	for i, s := range segments {
@@ -695,9 +717,8 @@ func (v *validator) registry(d *Document) {
 }
 
 // registryRelaxed reports the rules of the document of layer v.i that relax a tool that a
-// registry of the same layer blocks (POL-E040). A layer can hold several documents, as the user
-// policy and the user's exceptions do; the overlays of two teams are not one layer here, because
-// neither team sees the document of the other. A tool that two documents block is reported once.
+// registry of the same layer blocks (POL-E040), in any document of the layer (see visible). A
+// tool that two documents block is reported once.
 func (v *validator) registryRelaxed(d *Document) {
 	var (
 		list  = lintEntries(d)
@@ -728,43 +749,53 @@ func (v *validator) registryRelaxed(d *Document) {
 }
 
 // relaxesBlocked reports x when it relaxes towards a tool of server that the registry entry s
-// blocks (POL-E040): a tool listed as blocked, or, under a blocked server default, a tool of x
-// that s does not list or, when x names no tool, every unlisted tool ("<server>.*"). A rule
-// without a server list can match every server.
+// blocks (POL-E040): a tools key that is blocked and that a tool of x matches or falls under,
+// or, under a blocked server default, a tool of x that no key covers or, when x names no tool,
+// every unlisted tool ("<server>.*"). A rule without a server list can match every server. Two
+// globs of which neither covers the other ("*_repo", "delete_*") are not compared; the blocked
+// entry is final at evaluation in any case.
 func (v *validator) relaxesBlocked(x lintEntry, server string, s MCPServer) {
 	m := x.when.MCP
 	if x.relaxes == "" || m == nil || x.then.Decision == DecisionBlocked || (len(m.Server) > 0 && !anyGlob(m.Server, server, true)) {
 		return
 	}
 
-	blocked := func(tool string) bool {
-		t, listed := s.Tools[tool]
-		if listed {
-			return t.Decision == DecisionBlocked
-		}
-
-		return s.Default != nil && s.Default.Decision == DecisionBlocked
-	}
+	keys := slices.Sorted(maps.Keys(s.Tools))
+	blocked := func(key string) bool { return s.Tools[key].Decision == DecisionBlocked }
+	byDefault := s.Default != nil && s.Default.Decision == DecisionBlocked
 
 	var tools []string
 
-	for _, tool := range slices.Sorted(maps.Keys(s.Tools)) {
-		if blocked(tool) && (len(m.Tool) == 0 || anyGlob(m.Tool, tool, true)) {
-			tools = append(tools, tool)
+	for _, key := range keys {
+		if blocked(key) && (len(m.Tool) == 0 || anyGlob(m.Tool, key, true)) {
+			tools = append(tools, key)
 		}
 	}
 
+	// The keys that cover a tool, as resolveAt reads them: the key equal to its name, otherwise
+	// every glob that matches it, of which the strictest decides, otherwise the server default.
 	for _, tool := range m.Tool {
-		if _, listed := s.Tools[tool]; !listed && blocked(tool) {
+		if _, listed := s.Tools[tool]; listed && !isGlob(tool) {
+			continue // decided by the key itself, above
+		}
+
+		covering := slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+			return key != tool && !anyGlob([]string{key}, tool, true)
+		})
+		if len(covering) == 0 && byDefault {
 			tools = append(tools, tool)
 		}
+
+		tools = append(tools, slices.DeleteFunc(covering, func(key string) bool { return !blocked(key) })...)
 	}
 
-	if len(m.Tool) == 0 && blocked("") {
+	if len(m.Tool) == 0 && byDefault {
 		tools = append(tools, "*")
 	}
 
-	for _, tool := range tools {
+	slices.Sort(tools)
+
+	for _, tool := range slices.Compact(tools) {
 		v.report(CodeRegistryRelaxed, x.at+"/relaxes", "registry entry "+clean(server)+"."+clean(tool)+" is blocked and cannot be relaxed")
 	}
 }

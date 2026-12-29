@@ -5,6 +5,7 @@ package action
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -463,6 +464,11 @@ func TestNormaliseShell(t *testing.T) {
 			[]schema.HostRef{{Host: "example.com", Scheme: "http", Port: 8080, Source: "url"}},
 			false,
 		},
+		{
+			"curl with data in an option cluster", "curl -sSd x=1 https://example.com/a", "publish", "curl.any", network,
+			[]schema.HostRef{{Host: "example.com", Scheme: "https", Port: 443, Source: "url"}},
+			false,
+		},
 		{"curl without a visible host", `curl "$URL"`, "unknown", "curl.any", network, []schema.HostRef{{Host: "<unknown>"}}, false},
 		{"cd inside the workspace", "cd src", "read", "builtin.cd", nil, nil, false},
 		{"cd outside the workspace", "cd /etc", "unknown", "builtin.cd-outside", nil, nil, false},
@@ -898,9 +904,19 @@ func diskEnv(tb testing.TB) ([]normVector, func(normVector) Env) {
 		}
 	}
 
+	// Path rules fold case by operating system, not by volume (guard-classification §11 item 4).
+	// On a case-sensitive macOS volume the folded paths do not exist, so the tree is read there
+	// with the rules that keep the case.
+	_, err = os.Stat(strings.ToLower(home))
+	caseSensitive := runtime.GOOS == goosDarwin && err != nil
+
 	return loadVectors(tb, filepath.ToSlash(home)), func(v normVector) Env {
 		env := fakeEnv(v)
 		env.OS, env.Home, env.host, env.repo = runtime.GOOS, filepath.ToSlash(home), nil, nil
+
+		if caseSensitive {
+			env.OS, env.host = goosLinux, &hostFS{os: goosLinux, lstat: osLstat, readlink: os.Readlink}
+		}
 
 		return env
 	}
@@ -963,6 +979,11 @@ func FuzzNormalise(f *testing.F) {
 
 	env := fakeEnv(normVector{})
 
+	validator, err := schema.NewValidator(schema.ActionV1) // compiled once: Validate compiles on every call
+	if err != nil {
+		f.Fatal(err)
+	}
+
 	f.Fuzz(func(t *testing.T, client uint8, event string, payload []byte) {
 		if decoded, err := Decode(payload); err == nil {
 			if err := Validate(decoded); err != nil {
@@ -979,7 +1000,12 @@ func FuzzNormalise(f *testing.F) {
 			return
 		}
 
-		if err := Validate(a); err != nil {
+		doc, err := json.Marshal(present(a))
+		if err == nil {
+			err = cmp.Or(validator.Validate(doc), checkPresence(a))
+		}
+
+		if err != nil {
 			t.Fatalf("Normalise returned an invalid Action: %v", err)
 		}
 
@@ -1270,6 +1296,7 @@ func TestNormaliseGitPushDestination(t *testing.T) {
 		{"pushDefault", vectorConfig + "[remote \"fork\"]\n\turl = https://fork.example.com/a.git\n[remote]\n\tpushDefault = fork\n", "git push", "fork.example.com"},
 		{"a named remote", vectorConfig + "[remote \"fork\"]\n\turl = https://fork.example.com/a.git\n", "git push fork main", "fork.example.com"},
 		{"insteadOf", vectorConfig + "[url \"https://mirror.example.com/\"]\n\tinsteadOf = git@github.com:\n", "git push origin main", "mirror.example.com"},
+		{"the upstream of the branch", vectorConfig + "[remote \"fork\"]\n\turl = https://fork.example.com/a.git\n[branch \"main\"]\n\tremote = fork\n", "git push", "fork.example.com"},
 		{"include", vectorConfig + "[include]\n\tpath = other\n", "git push origin main", "<unknown>"},
 		{"no config", "", "git push origin main", "<unknown>"},
 	}
@@ -1334,5 +1361,153 @@ func TestNormaliseTrackedPWD(t *testing.T) {
 
 	if env.Vars["PWD"] != vectorHome+"/src/app" {
 		t.Error("Normalise changed the caller's variables")
+	}
+}
+
+// Members are read by their exact names: another letter case is another member. A repeated
+// member is refused, because the client may have acted on the other value.
+func TestNormaliseMemberNames(t *testing.T) {
+	t.Parallel()
+
+	const head = `{"session_id":"s-1","cwd":"/w","tool_name":"mcp__files__read","tool_input":{}`
+
+	env := fakeEnv(normVector{})
+
+	a, err := Normalise("claude-code", "PreToolUse", []byte(head+`,"CWD":"/other","Tool_Name":"Read","mcp_server":{"source":"user","Source":"project"}}`), env)
+	if err != nil || a.CWD != "/w" || a.NativeTool != "mcp__files__read" || a.MCP == nil || a.MCP.ServerSource != "user" {
+		t.Errorf("another letter case: cwd %q, tool %q, mcp %s, error %v; want the exact members", a.CWD, a.NativeTool, pretty(a.MCP), err)
+	}
+
+	for name, payload := range map[string]string{
+		"repeated tool":            head + `,"tool_name":"Read"}`,
+		"repeated input":           head + `,"tool_input":{"a":1}}`,
+		"repeated, escaped":        head + `,"tool\u005fname":"Read"}`,
+		"repeated, same value":     head + `,"cwd":"/w"}`,
+		"repeated, not read":       head + `,"x":1,"x":2}`,
+		"repeated in mcp_server":   head + `,"mcp_server":{"source":"user","source":"project"}}`,
+		"mcp_server not an object": head + `,"mcp_server":"files"}`,
+		"text after the object":    head + `} {}`,
+		"only another letter case": `{"CWD":"/w","tool_name":"X","tool_input":{}}`,
+		"member of another type":   head + `,"permission_mode":1}`,
+	} {
+		if a, err := Normalise("claude-code", "PreToolUse", []byte(payload), env); !errors.Is(err, ErrPayload) || !reflect.DeepEqual(a, Action{}) {
+			t.Errorf("%s: error = %v; want ErrPayload and no Action", name, err)
+		}
+	}
+
+	if _, err := Normalise("claude-code", "PreToolUse", []byte(head+`,"mcp_server":null,"permission_mode":null}`), env); err != nil {
+		t.Errorf("null members: %v", err)
+	}
+}
+
+// The work for one command is bounded by the lists of the schema: redirections that paths[]
+// cannot hold are not resolved, and hosts that hosts[] cannot hold are not collected.
+func TestNormaliseBoundedWork(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	host, calls := *env.host, 0
+	env.host = &hostFS{os: host.os, readlink: host.readlink, lstat: func(name string) (bool, error) {
+		calls++
+
+		return host.lstat(name)
+	}}
+
+	var redirs, urls strings.Builder
+
+	for i := range 5000 {
+		redirs.WriteString(" >f" + strconv.Itoa(i))
+	}
+
+	for i := range 2000 {
+		urls.WriteString(" https://h" + strconv.Itoa(i) + ".example.com/")
+	}
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "ls" + redirs.String()}), env)
+	if err != nil || len(a.Paths) != maxPaths || !a.PathsUnresolved {
+		t.Errorf("many redirections: %d paths, unresolved %v, error %v", len(a.Paths), a.PathsUnresolved, err)
+	}
+
+	if calls > 2*maxPaths {
+		t.Errorf("many redirections: %d files looked up; want at most %d", calls, 2*maxPaths)
+	}
+
+	encoded(t, a)
+
+	a, err = Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "curl" + urls.String()}), env)
+	if err != nil || len(a.Hosts) != maxHosts || a.Hosts[maxHosts-1].Host != unknownName {
+		t.Errorf("many hosts: %d, error %v; want %d with a last <unknown>", len(a.Hosts), err, maxHosts)
+	}
+
+	encoded(t, a)
+
+	var hosts []schema.HostRef
+	for i := range 10 * maxHosts {
+		hosts = addHost(hosts, schema.HostRef{Host: strconv.Itoa(i)})
+	}
+
+	if len(hosts) != maxHosts+1 {
+		t.Errorf("addHost holds %d hosts; want %d, one more than the Action", len(hosts), maxHosts+1)
+	}
+}
+
+// In a linked work tree and in a submodule .git is a file: the remotes are those of the config
+// it leads to. A config of the work tree that may change a remote leaves the host unknown.
+func TestNormaliseLinkedWorkTree(t *testing.T) {
+	t.Parallel()
+
+	const linked, perWorkTree = ".git/worktrees/wt", vectorConfig + "[extensions]\n\tworktreeConfig = true\n"
+
+	tests := []struct {
+		name, dir, host string
+		files           map[string]string
+	}{
+		{"linked work tree", "wt", "github.com", map[string]string{
+			"wt/.git": "gitdir: ../main/" + linked + "\n", "main/" + linked + "/commondir": "../..\n", "main/.git/config": vectorConfig,
+		}},
+		{"submodule", "main/sub", "github.com", map[string]string{
+			"main/sub/.git": "gitdir: ../.git/modules/sub\n", "main/.git/modules/sub/config": vectorConfig,
+		}},
+		{"work tree config with a remote", "wt", unknownName, map[string]string{
+			"wt/.git": "gitdir: ../main/" + linked + "\n", "main/" + linked + "/commondir": "../..\n", "main/.git/config": perWorkTree,
+			"main/" + linked + "/config.worktree": "[remote \"origin\"]\n\tpushurl = https://push.example.com/a.git\n",
+		}},
+		{"work tree config without a remote", "main", "github.com", map[string]string{
+			"main/.git/config": perWorkTree, "main/.git/config.worktree": "[core]\n\tsparseCheckout = true\n",
+		}},
+		{"work tree config that git does not read", "main", "github.com", map[string]string{
+			"main/.git/config": vectorConfig, "main/.git/config.worktree": "[remote \"origin\"]\n\turl = https://other.example.com/a.git\n",
+		}},
+		{"a .git file that names nothing", "wt", unknownName, map[string]string{"wt/.git": "gitdir:\n"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			for name, content := range tt.files {
+				file := filepath.Join(base, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			env := fakeEnv(normVector{})
+			env.repo = func(string) (Repo, string) {
+				_, config := diskRepo(filepath.Join(base, filepath.FromSlash(tt.dir)))
+
+				return Repo{Remote: "github.com/acme/app", Root: vectorRepo, Branch: "main"}, config
+			}
+
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "git push origin main"}), env)
+			if err != nil || len(a.Hosts) != 1 || a.Hosts[0].Host != tt.host {
+				t.Errorf("hosts = %s, error %v; want %s", pretty(a.Hosts), err, tt.host)
+			}
+		})
 	}
 }

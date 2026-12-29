@@ -15,19 +15,26 @@ verified_at: 2026-11-24
 native_prompt:
   # Interactive terminal client: a hook "ask" showed "Do you want to proceed? 1. Yes 2. No" and the call ran only
   # after "Yes" (observed-behaviour §3.3). The IDE extensions were not observed.
-  # Open limitation: the "No" answer was never sent, and row 1's range also covers 2.1.328 to 2.1.330, which
-  # were not observed. The remaining row is mirrored in internal/guard/hook/ask.go (DefaultNativePrompt).
-  # observed_versions and answers_observed record what was really seen; the code does not read them.
-  # Retained evidence: tools/hookprobe/testdata/evidence/archive.json, runs named below.
-  # Narrow the range together with DefaultNativePrompt in a task that can edit both paths; R3 remains needed
-  # independently for the untested No answer. A YAML-only change leaves runtime behaviour unchanged.
+  # One row per observed version: a range would also list versions nobody ran, for example 2.1.328 to 2.1.330.
+  # Open limitation: the "No" answer was never sent; answers_observed records that.
+  # The rows are mirrored in internal/guard/hook/ask.go (DefaultNativePrompt): change both together, a YAML-only
+  # change leaves runtime behaviour unchanged. observed_versions and answers_observed record what was really seen;
+  # the code does not read them.
   - client: claude-code
     surface: cli
-    versions: ">=2.1.327, <=2.1.331"
+    versions: "2.1.327"
     event: PreToolUse
     permission_modes: [default]
-    evidence: "observed runs b-ci-default (2.1.327), ci-user (2.1.331)"
-    observed_versions: ["2.1.327", "2.1.331"]
+    evidence: "observed run b-ci-default (2.1.327)"
+    observed_versions: ["2.1.327"]
+    answers_observed: ["yes"]
+  - client: claude-code
+    surface: cli
+    versions: "2.1.331"
+    event: PreToolUse
+    permission_modes: [default]
+    evidence: "observed run ci-user (2.1.331)"
+    observed_versions: ["2.1.331"]
     answers_observed: ["yes"]
 
 # Rows { surface, versions, tool_kind, specific_event, order: pre_tool_use_first } (guard-runtime §4.2 rule 4).

@@ -4,7 +4,7 @@
 # the catalogue, so that branch ships confidence: low.
 schema: secruna.rule/v1
 id: SCN-609
-version: 1
+version: 2
 title: Agent output may publish secrets
 target: gha
 priority: should
@@ -15,30 +15,40 @@ confidence: high
 severity:
   default: medium
   cases:
-    - id: untrusted-trigger
+    # The first case that holds sets the severity: triggers that cannot be read do not meet the first, so they are high.
+    - id: no-untrusted-trigger
       when:
-        unit_has:
+        unit_lacks:
           subject: { kind: workflow, each: /trigger_classes/* }
           same: [file]
           where: { value: "", in: [priv_untrusted, pr] }
+      severity: medium
+    - id: untrusted-trigger
+      when: { path: /file, exists: true }
       severity: high
-      note: "The workflow has an untrusted trigger; the logs of a public repository are public."
+      note: "The workflow has an untrusted trigger, or its triggers could not be read; the logs of a public repository are public."
     - id: gemini-unconfirmed
       when: { path: /agent/id, equals: google-github-actions/run-gemini-cli }
       confidence: low
       note: "The run-gemini-cli inputs gemini_debug and upload_artifacts are not yet confirmed against the vendor."
+    - id: expression
+      when: { value: "", matches: '\$\{\{' }
+      confidence: low
+      note: "The value is an expression, which is known only when the workflow runs."
 description:
   checks: >-
-    anthropics/claude-code-action with show_full_output true; ACTIONS_STEP_DEBUG true in the workflow env of a
-    workflow with claude-code-action, which turns full output on; google-github-actions/run-gemini-cli with
-    gemini_debug and upload_artifacts both true.
+    anthropics/claude-code-action with show_full_output true; ACTIONS_STEP_DEBUG true in the env of the workflow,
+    the job or the step that runs claude-code-action, which turns full output on even when show_full_output is
+    false; google-github-actions/run-gemini-cli with gemini_debug and upload_artifacts both true. A value given as
+    an expression is reported with low confidence.
   rationale: >-
     Full agent output includes tool results, which may contain secrets, and it is written to the job log or
     uploaded as an artifact. On an untrusted trigger outside users can steer the agent and, in a public
     repository, read the log.
   false_positives: >-
     Private repositories with restricted log access. Log visibility of a private repository cannot be seen
-    offline, so the finding is reported regardless.
+    offline, so the finding is reported regardless. An expression may be false when the workflow runs. A job with
+    ACTIONS_STEP_DEBUG and another agent is reported when a different job of the workflow runs claude-code-action.
 remediation: "Keep full agent output off in workflows that handle secrets, and never enable it on workflows that outside users can trigger."
 references:
   - { title: "anthropics/claude-code-action security guide", url: "https://github.com/anthropics/claude-code-action/blob/main/docs/security.md", kind: vendor }
@@ -50,38 +60,79 @@ match:
       where:
         all_of:
           - { path: /agent/id, equals: anthropics/claude-code-action }
-          - { value: "", in: ["true", true] }
+          - any_of:
+              - { value: "", in: ["true", true] }
+              - { value: "", matches: '\$\{\{' }
     - name: step-debug
       subject: { kind: workflow, each: /env/ACTIONS_STEP_DEBUG }
       where:
         all_of:
-          - { value: "", in: ["true", true] }
+          - any_of:
+              - { value: "", in: ["true", true] }
+              - { value: "", matches: '\$\{\{' }
           - unit_has:
               subject: { kind: step, filter: { is_agent: true } }
               same: [file]
               where: { path: /agent/id, equals: anthropics/claude-code-action }
+    - name: step-debug-job
+      subject: { kind: job, each: /env/ACTIONS_STEP_DEBUG }
+      where:
+        all_of:
+          - any_of:
+              - { value: "", in: ["true", true] }
+              - { value: "", matches: '\$\{\{' }
+          - { path: /agent_steps, length_gt: 0 }
+          - unit_has:
+              subject: { kind: step, filter: { is_agent: true } }
+              same: [file]
+              where: { path: /agent/id, equals: anthropics/claude-code-action }
+    - name: step-debug-step
+      subject: { kind: step, filter: { is_agent: true }, each: /env/ACTIONS_STEP_DEBUG }
+      where:
+        all_of:
+          - { path: /agent/id, equals: anthropics/claude-code-action }
+          - any_of:
+              - { value: "", in: ["true", true] }
+              - { value: "", matches: '\$\{\{' }
     - name: gemini-debug
       subject: { kind: step, filter: { is_agent: true }, each: /with/gemini_debug }
       where:
         all_of:
           - { path: /agent/id, equals: google-github-actions/run-gemini-cli }
-          - { value: "", in: ["true", true] }
-          - { path: /with/upload_artifacts, in: ["true", true] }
+          - any_of:
+              - { value: "", in: ["true", true] }
+              - { value: "", matches: '\$\{\{' }
+          - any_of:
+              - { path: /with/upload_artifacts, in: ["true", true] }
+              - { path: /with/upload_artifacts, matches: '\$\{\{' }
 report:
   message: "Agent output may be published by {{input}} in {{workflow}}."
   location: value
   evidence:
     workflow: { from: "path:/file" }
     job: { from: "path:/job" }
+    # The step's index in its job tells the agent steps of one job apart. The discriminator does not need it: the
+    # location of a step is part of its fingerprint.
+    step: { from: "path:/index" }
+    # The id of the step, or of the job when the value is a job variable: job is then null, and only the id keeps
+    # the variables of two jobs apart in the fingerprint.
+    id: { from: "path:/id" }
     input: { from: value_pointer, fn: dotted }
+    # The triggers are in trigger for a step and in workflow_trigger for a workflow variable. A job variable has
+    # neither, because a job node does not hold them.
     trigger: { from: "path:/workflow_triggers" }
     workflow_trigger: { from: "path:/triggers" }
-  fingerprint: { discriminator: "{{job}}|{{input}}" }
+  fingerprint: { discriminator: "{{job}}|{{id}}|{{input}}" }
 tests:
   - { case: tp-1-comment, kind: true_positive, description: "show_full_output true on issue_comment is high" }
   - { case: tp-2-dispatch, kind: true_positive, description: "show_full_output string and boolean true on workflow_dispatch are medium" }
   - { case: tp-3-step-debug, kind: true_positive, description: "Workflow env ACTIONS_STEP_DEBUG with claude-code-action" }
   - { case: tp-4-gemini, kind: true_positive, description: "run-gemini-cli debug with artifact upload has low confidence" }
+  - { case: tp-5-step-debug-comment, kind: true_positive, description: "Workflow env ACTIONS_STEP_DEBUG with claude-code-action on issue_comment is high" }
+  - { case: tp-6-debug-scopes, kind: true_positive, description: "ACTIONS_STEP_DEBUG in the env of a job and of a step, also beside show_full_output false" }
+  - { case: tp-7-expression, kind: true_positive, description: "Values given as an expression have low confidence" }
+  - { case: tp-8-unknown-trigger, kind: true_positive, description: "A workflow whose triggers cannot be read is high; unquoted TRUE is a boolean" }
   - { case: tn-1-false, kind: true_negative, description: "show_full_output and ACTIONS_STEP_DEBUG false" }
   - { case: tn-2-gemini-no-upload, kind: true_negative, description: "gemini_debug without upload_artifacts, and the reverse" }
   - { case: tn-3-unrelated, kind: true_negative, description: "Input on other actions; step debug without claude-code-action" }
+  - { case: tn-4-debug-elsewhere, kind: true_negative, description: "Debug in a job without an agent, on another step, or false" }

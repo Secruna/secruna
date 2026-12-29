@@ -332,6 +332,9 @@ func contextsOf(each []string, root model.Value) []valueContext {
 	}
 	var out []valueContext
 	for _, ptr := range each {
+		if len(out) > MaxContexts {
+			return out
+		}
 		res, err := model.Resolve(root, ptr)
 		if err != nil {
 			out = append(out, valueContext{node: root, pointer: ptr, value: model.NewUnknown(reasonUnsupported, model.Loc{})})

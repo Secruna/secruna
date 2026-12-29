@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/secruna/secruna/internal/guard/grants"
 )
 
 func TestAskModesReplay(t *testing.T) {
@@ -23,13 +25,7 @@ func TestAskModesReplay(t *testing.T) {
 		Client, Version, Surface string
 		Native                   bool
 		Provenance               string `json:"_provenance"`
-		Stdin                    struct {
-			SessionID      string `json:"session_id"`
-			ConversationID string `json:"conversation_id"`
-			PermissionMode string `json:"permission_mode"`
-			Event          string `json:"hook_event_name"`
-			Tool           string `json:"tool_name"`
-		}
+		Stdin                    json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
@@ -38,17 +34,31 @@ func TestAskModesReplay(t *testing.T) {
 		t.Fatal("empty replay corpus")
 	}
 	for _, c := range cases {
-		t.Run(strings.Join([]string{c.Client, c.Version, c.Surface, c.Stdin.Event, c.Stdin.PermissionMode, c.Stdin.Tool}, "/"), func(t *testing.T) {
-			if !strings.Contains(c.Provenance, "synthetic") {
-				t.Fatal("missing provenance")
+		var stdin struct {
+			PermissionMode string `json:"permission_mode"`
+			Event          string `json:"hook_event_name"`
+			Tool           string `json:"tool_name"`
+		}
+		if err := json.Unmarshal(c.Stdin, &stdin); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(strings.Join([]string{c.Client, c.Version, c.Surface, stdin.Event, stdin.PermissionMode, stdin.Tool}, "/"), func(t *testing.T) {
+			if err := provenanceCites(c.Client, c.Version, c.Provenance); err != "" {
+				t.Fatalf("provenance %q: %s", c.Provenance, err)
 			}
-			in := SessionInputs{Client: c.Client, SessionID: c.Stdin.SessionID, ConversationID: c.Stdin.ConversationID, Env: env(nil), Home: t.TempDir(), PermissionMode: c.Stdin.PermissionMode}
+			// The client's own adapter reads the payload and writes the answer, as in the pipeline.
+			home := t.TempDir()
+			p, err := decodePayload(t.Context(), Invocation{Client: c.Client, Event: stdin.Event, Home: home}, c.Stdin)
+			if err != nil || p.handling != handleEvaluate || p.permissionMode != stdin.PermissionMode {
+				t.Fatalf("decode: handling %v, permission mode %q, %v", p.handling, p.permissionMode, err)
+			}
+			in := SessionInputs{Client: c.Client, SessionID: p.sessionID, ConversationID: p.conversationID, Env: env(nil), Home: home, PermissionMode: p.permissionMode}
 			if c.Surface == "print" {
 				in.Env = env(map[string]string{"SECRUNA_UNATTENDED": "1"})
 			}
 			session := DetectSession(t.Context(), in)
 			wantMode := ModeInteractive
-			if c.Surface == "print" || c.Stdin.PermissionMode == "bypassPermissions" || c.Stdin.PermissionMode == "dontAsk" {
+			if c.Surface == "print" || stdin.PermissionMode == "bypassPermissions" || stdin.PermissionMode == "dontAsk" {
 				wantMode = ModeUnattended
 			}
 			if diff := cmp.Diff(wantMode, session.Mode); diff != "" {
@@ -56,7 +66,7 @@ func TestAskModesReplay(t *testing.T) {
 			}
 			req := Request{
 				Decision: "ask", Mode: "enforce", Route: "self", RuleID: testRule, Reason: testReason, ActionFingerprint: testFP, EventID: testEvent,
-				Client: c.Client, ClientVersion: c.Version, Surface: c.Surface, Event: c.Stdin.Event, PermissionMode: c.Stdin.PermissionMode, SessionMode: string(session.Mode),
+				Client: p.resolveClient, ClientVersion: c.Version, Surface: c.Surface, Event: p.resolveEvent, PermissionMode: p.permissionMode, SessionMode: string(session.Mode),
 			}
 			grants := &fakeGrants{dID: testDID}
 			r := Resolver{NativePrompt: DefaultNativePrompt(), Grants: grants}
@@ -67,8 +77,16 @@ func TestAskModesReplay(t *testing.T) {
 			if session.Mode == ModeUnattended {
 				want = Deny
 			}
-			if got := r.Resolve(t.Context(), req); got.Outcome != want {
+			got := r.Resolve(t.Context(), req)
+			if got.Outcome != want {
 				t.Fatalf("without a person: outcome %s, want %s", got.Outcome, want)
+			}
+			permission := "deny"
+			if want == AskNative {
+				permission = "ask"
+			}
+			if out := renderedPermission(t, renderResult(c.Client, stdin.Event, got)); out != permission {
+				t.Fatalf("without a person: the client is told %q, want %q", out, permission)
 			}
 			r.Grants = withGrant() // A person's single-use grant is the only automatic execution path.
 			want = AllowByGrant
@@ -86,6 +104,73 @@ func TestAskModesReplay(t *testing.T) {
 			r.Grants = grants
 			if got := r.Resolve(t.Context(), req); got.Outcome != NoObjection || got.Message != "" || len(grants.consumed)+len(grants.created) != 0 {
 				t.Fatalf("observe changed client behaviour: %+v", got)
+			}
+		})
+	}
+}
+
+// renderedPermission is the permission word of an answer in the format of any client; "" when the
+// answer leaves the call to the client.
+func renderedPermission(t *testing.T, a answer) string {
+	t.Helper()
+	if a.stdout == "" {
+		return ""
+	}
+	var out struct {
+		Permission string `json:"permission"`
+		Hook       struct {
+			Decision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(a.stdout), &out); err != nil {
+		t.Fatalf("answer %q: %v", a.stdout, err)
+	}
+	return out.Permission + out.Hook.Decision
+}
+
+// TestAskGrantLifecycle resolves an Ask over the grant files of the hook, in a mode that has no
+// native prompt: a pending decision allows nothing, a grant allows one call before its expiry,
+// and an expired grant or one of another action allows none.
+func TestAskGrantLifecycle(t *testing.T) {
+	start := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	otherFP := "sha256:" + strings.Repeat("b", 64)
+	for _, c := range []struct {
+		name        string
+		key         string
+		fingerprint string
+		after       time.Duration
+		want        Outcome
+	}{
+		{"before the expiry", grantKey(testFP, testRule), testFP, 5*time.Minute - time.Nanosecond, AllowByGrant},
+		{"at the expiry", grantKey(testFP, testRule), testFP, 5 * time.Minute, DenyGrantNeeded},
+		{"after the expiry", grantKey(testFP, testRule), testFP, time.Hour, DenyGrantNeeded},
+		{"another action", grantKey(otherFP, testRule), otherFP, 0, DenyGrantNeeded},
+		{"another rule", grantKey(testFP, "org/other"), testFP, 0, DenyGrantNeeded},
+		{"another action under this key", grantKey(testFP, testRule), otherFP, 0, DenyGrantNeeded},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, stamp := t.TempDir(), start
+			r := Resolver{NativePrompt: DefaultNativePrompt(), Grants: localGrants{store: grants.Store{
+				Home: home, Now: func() time.Time { return stamp }, Rand: strings.NewReader("0123456789abcdef"),
+			}}}
+			req := request(decision("ask", "self", "enforce", "interactive"))
+			req.EventID = "evt_1"
+			req.PermissionMode = "acceptEdits"
+			for range 2 { // the pending decision of the first call does not allow the second
+				if got := r.Resolve(t.Context(), req); got.Outcome != DenyGrantNeeded || got.DecisionID == "" {
+					t.Fatalf("without a grant: %+v", got)
+				}
+			}
+			grant := grants.Record{GrantKey: c.key, ActionFingerprint: c.fingerprint, RuleID: testRule, CreatedAt: start, GrantExpiresAt: start.Add(5 * time.Minute)}
+			if err := writeState(t.Context(), filepath.Join(home, "state", "grants", "granted", c.key+".json"), grant); err != nil {
+				t.Fatal(err)
+			}
+			stamp = start.Add(c.after)
+			if got := r.Resolve(t.Context(), req); got.Outcome != c.want {
+				t.Fatalf("with the grant: %s, want %s", got.Outcome, c.want)
+			}
+			if got := r.Resolve(t.Context(), req); got.Outcome != DenyGrantNeeded {
+				t.Fatalf("second call: %s, want %s", got.Outcome, DenyGrantNeeded)
 			}
 		})
 	}
@@ -227,4 +312,27 @@ func TestOutsideHoursNeverAsksSelf(t *testing.T) {
 	if got.Outcome != Deny || !strings.Contains(got.Message, "outside working hours") {
 		t.Fatalf("%+v", got)
 	}
+}
+
+// provenanceCites checks the provenance note of one replay case: it says synthetic,
+// names the client and version, cites the observed-behaviour.md section of that
+// client's observations and either names the recorded run it follows or says that
+// the case is an invented boundary case.
+func provenanceCites(client, version, provenance string) string {
+	section := map[string]string{
+		"claude-code": "observed-behaviour.md §3.3",
+		"codex":       "observed-behaviour.md §2.",
+		"cursor":      "observed-behaviour.md Question 1",
+	}[client]
+	switch {
+	case !strings.Contains(provenance, "synthetic"):
+		return "not marked synthetic"
+	case !strings.Contains(provenance, client+" "+version):
+		return "client and version not named"
+	case section == "" || !strings.Contains(provenance, section):
+		return "section of the client's observations not cited"
+	case !strings.Contains(provenance, "run ") && !strings.Contains(provenance, "runs ") && !strings.Contains(provenance, "invented boundary case"):
+		return "neither a recorded run id nor an invented boundary case"
+	}
+	return ""
 }

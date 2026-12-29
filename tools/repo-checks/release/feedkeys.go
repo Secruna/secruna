@@ -35,9 +35,9 @@ type feedKey struct {
 // Main checks keySet, the text of the embedded DSSE envelope of the feed key set, against the release date of
 // the flag -date YYYY-MM-DD (required). Exit codes of kit: clean when every feed key expires at most
 // MaxFeedKeyLife after the release date (00:00 UTC); violation, naming each key, otherwise; cannot run without a
-// date, without a key set, or with one that does not parse or lists no feed key. The signature is not checked
-// here: the binary verifies it (sign.EmbeddedFeedKeys); the gate reads validity only.
-func Main(_ context.Context, args []string, stdout, stderr io.Writer, keySet string) int {
+// date, without a key set, or with one that does not parse, lists no feed key or is not certified by a feed-root
+// key of root, the text of the embedded root key set (sign.CertifyFeedKeys, as in the binary).
+func Main(_ context.Context, args []string, stdout, stderr io.Writer, root, keySet string) int {
 	fs := flag.NewFlagSet("feed-keys", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	date := fs.String("date", "", "the release date YYYY-MM-DD")
@@ -58,6 +58,10 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer, keySet str
 	}
 
 	keys, err := feedKeys([]byte(keySet))
+	if err == nil {
+		err = certified([]byte(root), []byte(keySet))
+	}
+
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "feed-keys: the embedded feed key set is not usable: %v\n", err)
 		return kit.ExitCannotRun
@@ -82,7 +86,25 @@ func Main(_ context.Context, args []string, stdout, stderr io.Writer, keySet str
 	return kit.ExitClean
 }
 
-// feedKeys returns the keys of purpose feed of a key-set envelope. The errors carry no bytes of the input.
+// certified returns nil when the envelope text verifies under a feed-root key of the root key set.
+func certified(root, text []byte) error {
+	ks, err := sign.ParseKeySet(root)
+	if err != nil {
+		return fmt.Errorf("the feed-root key set: %w", err)
+	}
+
+	env, err := sign.ParseEnvelope(text)
+	if err != nil {
+		return fmt.Errorf("not a DSSE envelope: %w", err)
+	}
+
+	_, err = sign.CertifyFeedKeys(ks, env)
+
+	return err
+}
+
+// feedKeys returns the keys of purpose feed of a key-set envelope, whose signature certified checks. The errors
+// carry no bytes of the input.
 func feedKeys(text []byte) ([]feedKey, error) {
 	if len(text) > maxKeySetBytes {
 		return nil, errors.New("larger than 64 KiB")

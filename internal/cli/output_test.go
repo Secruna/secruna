@@ -66,10 +66,14 @@ func TestScanCoverageSelectedRules(t *testing.T) {
 			if len(res.Coverage) != 10 {
 				t.Fatalf("coverage has %d keys, want 10", len(res.Coverage))
 			}
-			for i := 1; i <= 10; i++ {
-				id := fmt.Sprintf("ASI%02d", i)
+			for i, name := range []string{
+				"Agent Goal Hijack", "Tool Misuse", "Identity & Privilege Abuse", "Agentic Supply Chain Vulnerabilities",
+				"Unexpected Code Execution", "Memory & Context Poisoning", "Insecure Inter-Agent Communication",
+				"Cascading Failures", "Human-Agent Trust Exploitation", "Rogue Agents",
+			} {
+				id := fmt.Sprintf("ASI%02d", i+1)
 				want := report.CoverageEntry{
-					Name: id, Status: "not_assessed", Rules: []string{}, RulesNotAssessed: []string{},
+					Name: name, Status: "not_assessed", Rules: []string{}, RulesNotAssessed: []string{},
 					Note: "not assessed by Scan 0.1.0",
 				}
 				if id == "ASI03" {

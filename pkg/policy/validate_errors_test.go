@@ -433,6 +433,11 @@ func TestLintBranches(t *testing.T) {
 		{"registry default blocked", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked, tools: { list_issues: auto } }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github, tool: delete_repo } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
 		{"registry default blocked, any tool", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", "registry entry github.* is blocked"},
 		{"registry default blocked, allowed tool", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked, tools: { list_issues: auto } }\nrules:\n  - { id: u, relaxes: m, when: { kind: mcp_call, mcp: { server: github, tool: list_issues } }, then: auto, reason: r }\n")}, ValidateOptions{}, "POL-E040", ""},
+		{"registry glob key, one tool", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { \"delete_*\": blocked } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_* is blocked"},
+		{"registry glob key, narrower glob", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { \"delete_*\": blocked } }\n" + strings.ReplaceAll(mcpException, "delete_repo", "\"delete_r*\""))}, ValidateOptions{}, "POL-E040", "registry entry github.delete_* is blocked"},
+		{"registry glob keys, the strictest", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { \"*_repo\": auto, \"delete_*\": blocked } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_* is blocked"},
+		{"registry glob key, exact key allows", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { \"delete_*\": blocked, delete_repo: ask } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", ""},
+		{"registry default blocked, glob key allows", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { default: blocked, tools: { \"delete_*\": ask } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", ""},
 		{"registry tool blocked in another document of the layer", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), user(mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
 		{"registry tool blocked in both documents, reported once", []src{org(mcpRule), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), user("mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n" + mcpException)}, ValidateOptions{}, "POL-E040", "registry entry github.delete_repo is blocked"},
 		{"registry tool blocked by another team", []src{org(teamRule), team("ops", "mcp:\n  servers:\n    github: { tools: { delete_repo: blocked } }\n"), team("docs", mcpException)}, ValidateOptions{}, "POL-E040", ""},
@@ -585,6 +590,53 @@ func TestLintDuplicateIDs(t *testing.T) {
 	}
 }
 
+// TestLintNameOfLayer: a scope, host set, freeze or window name counts as defined in every
+// document of the same layer (the user policy and the user's exceptions) and of a higher one,
+// and not in the overlay of another team or in a lower layer (POL-E011).
+func TestLintNameOfLayer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		sets = "scopes:\n  mine: [\"~/notes/**\"]\nhosts:\n  docs: [example.com]\n" +
+			"time:\n  freezes:\n    - { name: f, from: \"2026-12-01T00:00\", to: \"2026-12-02T00:00\" }\n  windows:\n    w: { hours: \"08:00-18:00\" }\n"
+		uses = "rules:\n" +
+			"  - { id: a, when: { kind: file_read, path_in: mine }, then: ask, reason: r }\n" +
+			"  - { id: b, when: { kind: net_fetch, host_in: docs }, then: ask, reason: r }\n" +
+			"  - { id: c, when: { kind: shell, time: { in_freeze: f, within: w } }, then: ask, reason: r }\n"
+	)
+
+	for _, tc := range []struct {
+		name string
+		docs []src
+		want int
+	}{
+		{"the same document", []src{user(sets + uses)}, 0},
+		{"another document of the layer", []src{user(sets), user(uses)}, 0},
+		{"a higher layer", []src{org(sets), user(uses)}, 0},
+		{"another team", []src{team("ops", sets), team("docs", uses)}, 4},
+		{"a lower layer", []src{org(uses), user(sets)}, 4},
+	} {
+		if got := lintMessages(Check(merged(t, tc.docs...), ValidateOptions{}), "POL-E011"); len(got) != tc.want {
+			t.Errorf("%s: POL-E011 messages %q, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestLintWeekdays: the schema refuses a weekday of a window that is not mon to sun, and an
+// empty list, so that no code of Check is needed.
+func TestLintWeekdays(t *testing.T) {
+	t.Parallel()
+
+	for days, valid := range map[string]bool{
+		"[mon, sun]": true, "[someday]": false, "[Mon]": false, "[monday]": false, "[mon, mon]": false, "[]": false,
+	} {
+		res := Validate([]Input{orgInput("time:\n  windows:\n    w: { weekdays: " + days + ", hours: \"08:00-18:00\" }\n")}, CheckOptions{})
+		if res.Valid != valid || !valid && (len(res.Diagnostics) == 0 || res.Diagnostics[0].Code != "POL-E002") {
+			t.Errorf("%s: valid=%v, want %v: %v", days, res.Valid, valid, res.Diagnostics)
+		}
+	}
+}
+
 // TestLintCustomSecrets: the texts of a document are checked with the custom secret patterns of
 // its own and of the higher layers too (POL-E013, POL-E044), and a custom pattern that the
 // secret detection refuses is reported instead of being left out silently.
@@ -610,6 +662,9 @@ func TestLintCustomSecrets(t *testing.T) {
 	}{
 		{"own pattern", []src{org(custom + leak)}, []string{reason, hint, title}},
 		{"pattern of a higher layer", []src{org(custom), user(leak)}, []string{reason, hint, title}},
+		{"pattern of another document of the layer", []src{user(custom), user(leak)}, []string{reason, hint, title}},
+		{"the same name in two documents of the layer", []src{user(custom), user(custom + leak)}, []string{reason, hint, title}}, // and POL-E024 of Merge
+		{"pattern of another team", []src{team("ops", custom), team("docs", leak)}, nil},
 		{"pattern of a lower layer", []src{org(leak), user(custom)}, nil},
 		{"no match", []src{org(custom + harmless)}, nil},
 		{"min_length", []src{org(pattern("name: ticket, regex: \"acme-[0-9]{8}\", min_length: 20") + leak)}, nil},
@@ -749,6 +804,17 @@ func TestLintSelfProtection(t *testing.T) {
 		{"shell write", LayerUser, `{ kind: shell, path_glob: ["~/.secruna/**"] }`, "auto", true},
 		{"ask", LayerRepo, `{ kind: file_write, path_glob: ["~/.secruna/**"] }`, "ask", true},
 
+		{"parent segment", LayerUser, `{ kind: file_write, path_glob: ["/etc/x/../secruna/policy.yaml"] }`, "auto", true},
+		{"parent segment in a brace", LayerUser, `{ kind: file_write, path_glob: ["/etc/x/{..,y}/secruna/policy.yaml"] }`, "auto", true},
+		{"brace over two segments", LayerUser, `{ kind: file_write, path_glob: ["/etc/{x/../secruna,y}/policy.yaml"] }`, "auto", true},
+		{"dot segment", LayerUser, `{ kind: file_write, path_glob: ["~/.claude/./settings.json"] }`, "auto", true},
+		{"empty segment", LayerUser, `{ kind: file_write, path_glob: ["~/.claude//settings.json"] }`, "auto", true},
+		{"Guard plugin", LayerUser, `{ kind: file_write, path_glob: ["~/.claude/plugins/cache/secruna-guard/hooks/hooks.json"] }`, "auto", true},
+		{"Windows task folder", LayerUser, `{ kind: file_write, path_glob: ["C:/Windows/System32/Tasks/Secruna/Other"] }`, "auto", true},
+
+		{"parent segment that leaves the set", LayerUser, `{ kind: file_write, path_glob: ["~/.secruna/../notes/a.md"] }`, "auto", false},
+		{"class only", LayerUser, `{ class: read }`, "auto", false},
+		{"tags only", LayerRepo, `{ tags_none: [destructive] }`, "auto", false},
 		{"notes", LayerUser, `{ kind: file_write, path_glob: ["~/notes/*.md"] }`, "auto", false},
 		{"sources", LayerRepo, `{ kind: file_write, path_glob: ["${workspace}/src/*.go"] }`, "auto", false},
 		{"outside guard", LayerUser, `{ kind: file_write, path_glob: ["~/**"], path_not_in: [guard] }`, "auto", false},

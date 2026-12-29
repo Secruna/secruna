@@ -80,7 +80,7 @@ func TestBenchhome(t *testing.T) {
 	}
 	// A server name that a project also uses is a conflict finding per project:
 	// the benchmark would then time those findings instead of the reading.
-	pluginData, err := os.ReadFile(filepath.Join(dirs[0], ".claude", "plugins", ".mcp.json"))
+	pluginData, err := os.ReadFile(filepath.Join(dirs[0], filepath.FromSlash(pluginRoot), ".mcp.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,10 +111,26 @@ func TestBenchhome(t *testing.T) {
 			if !ok || row.NotRead != "" || p == "" {
 				continue
 			}
-			pattern := filepath.ToSlash(filepath.Join(base, strings.ReplaceAll(p, "**/", "")))
-			matches, err := fs.Glob(os.DirFS(dirs[0]), pattern)
-			if err != nil || len(matches) == 0 {
-				t.Errorf("%s unpopulated row %s: %v", goos, pattern, err)
+			// "**/" stands for up to MaxDepth directories. A plugin sits at
+			// the deepest level, cache/<marketplace>/<plugin>/<version>.
+			levels := []string{""}
+			for range row.MaxDepth {
+				levels = append(levels, levels[len(levels)-1]+"*/")
+			}
+			if strings.HasPrefix(p, "plugins/**/") {
+				levels = levels[row.MaxDepth:]
+			}
+			found := false
+			for _, level := range levels {
+				pattern := filepath.ToSlash(filepath.Join(base, strings.ReplaceAll(p, "**/", level)))
+				matches, err := fs.Glob(os.DirFS(dirs[0]), pattern)
+				if err != nil {
+					t.Fatalf("%s row %s: %v", goos, p, err)
+				}
+				found = found || len(matches) > 0
+			}
+			if !found {
+				t.Errorf("%s unpopulated row %s/%s", goos, base, p)
 			}
 		}
 	}

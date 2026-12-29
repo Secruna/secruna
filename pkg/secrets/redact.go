@@ -43,7 +43,8 @@ func Fingerprint(value string) string {
 // URL userinfo keeps the user name, and a PEM block is replaced from its BEGIN
 // line to its END line, because detection spans only the value. When the table does not compile, the whole text is
 // replaced (fail closed). The display form carries a prefix and a hash
-// prefix of the value; a writer of the local log must use
+// prefix of the value, from which a guess of the value can be confirmed; a
+// writer of the local log must use
 // Default().Redact(text, FormLog) instead (§8.4, NFR-3.8).
 func Redact(text string) string {
 	return Default().Redact(text, FormDisplay)
@@ -57,8 +58,9 @@ func (s *Set) Redact(text string, form Form) string {
 }
 
 // RedactLimit returns Redact(text, form) truncated to at most limit bytes, on
-// a UTF-8 boundary and never inside a replacement token (§8.4). A limit of
-// zero or less gives the empty string.
+// a UTF-8 boundary and never inside a replacement token (§8.4). Nothing in the
+// result marks the cut; a caller that shows the result as complete text adds its
+// own mark. A limit of zero or less gives the empty string.
 func (s *Set) RedactLimit(text string, form Form, limit int) string {
 	out, tokens := s.redact(text, "", form)
 	return truncate(out, tokens, limit)

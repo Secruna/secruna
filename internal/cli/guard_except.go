@@ -48,8 +48,9 @@ func isExceptionID(id string) bool {
 type guardExceptOptions struct {
 	Rule, When, Then, Reason, Expires, Ticket, Scope string
 	GrantedBy                                        string // the operating-system user name
-	All                                              bool   // list: also expired exceptions
+	All                                              bool   // list: also exceptions outside their dates
 	SystemPath                                       string
+	Dir, Version                                     string    // as in guardPauseOptions
 	Rand                                             io.Reader // the source of the typed code; nil is crypto/rand
 }
 
@@ -61,12 +62,14 @@ func newGuardExcept(ctx context.Context, stdin *os.File, stdout, stderr io.Write
 		caller := tty.System(stdin, out)
 		home, err := guardHome(caller.Getenv)
 		account, uerr := user.Current()
-		if err != nil || uerr != nil {
+		dir, derr := os.Getwd()
+		if errors.Join(err, uerr, derr) != nil {
 			*code = ExitInternal
 			return caller, state.ExceptionStore{}, false
 		}
 		opts.SystemPath, opts.GrantedBy = systemPolicyPath(), account.Username
-		return caller, state.ExceptionStore{Home: home, Now: time.Now, Log: exceptionEvents(home, b.Version, time.Now)}, true
+		opts.Dir, opts.Version = dir, b.Version
+		return caller, state.ExceptionStore{Home: home, Now: time.Now, Log: exceptionEvents(home, b.Version, time.Now), Builtin: mustBuiltin()}, true
 	}
 	g := &cobra.Command{Use: "except", Short: "Add, list and remove time-boxed exceptions", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return errUsage }}
 	add := &cobra.Command{
@@ -103,7 +106,7 @@ func newGuardExcept(ctx context.Context, stdin *os.File, stdout, stderr io.Write
 			return nil
 		},
 	}
-	list.Flags().BoolVar(&opts.All, "all", false, "Also list expired exceptions")
+	list.Flags().BoolVar(&opts.All, "all", false, "Also list exceptions that are expired or not yet valid")
 	remove := &cobra.Command{
 		Use: "remove <id>", Short: "Remove a user-layer exception", Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -129,7 +132,7 @@ func guardExceptAdd(ctx context.Context, opts guardExceptOptions, caller tty.Inp
 		_, _ = fmt.Fprintln(stderr, "secruna guard except add: --scope must be user or repo.")
 		return ExitUsage
 	}
-	layers, err := policyLayers(opts.SystemPath, store.Home)
+	layers, err := deviceLayers(ctx, store.Home, opts.Version, opts.SystemPath, opts.Dir)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna guard except add: a policy layer cannot be read.")
 		return ExitInternal
@@ -147,7 +150,7 @@ func guardExceptAdd(ctx context.Context, opts guardExceptOptions, caller tty.Inp
 		return ExitOK
 	}
 	if !confirmCode(ctx, term, opts.Rand) {
-		_, _ = fmt.Fprintln(stderr, "Not added: the typed code does not match.")
+		_, _ = fmt.Fprintln(stderr, "Not added: the code was not typed correctly within 60 seconds.")
 		return ExitUsage
 	}
 	x, diags, err := store.Add(ctx, req, layers)
@@ -180,22 +183,28 @@ func printableLines(text string) string {
 	return b.String()
 }
 
-// guardExceptList is secruna guard except list [--all]: the exceptions of every local layer.
+// guardExceptList is secruna guard except list [--all]: the exceptions of every layer.
 func guardExceptList(ctx context.Context, opts guardExceptOptions, store state.ExceptionStore, stdout, stderr io.Writer) int {
-	layers, err := policyLayers(opts.SystemPath, store.Home)
+	layers, err := deviceLayers(ctx, store.Home, opts.Version, opts.SystemPath, opts.Dir)
 	own, ownErr := store.Input(ctx)
 	views, listErr := state.ListExceptions(append(layers, own...), store.Now().UTC().Format(time.DateOnly))
 	if errors.Join(err, ownErr, listErr) != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna guard except list: a policy layer or exceptions.yaml cannot be read.")
 		return ExitInternal
 	}
-	shown := 0
+	shown, pending := 0, 0
 	for _, v := range views {
+		if v.NotYetValid {
+			pending++
+		}
 		if v.Expired && !opts.All {
 			continue
 		}
 		status := "active"
-		if v.Expired {
+		switch {
+		case v.NotYetValid:
+			status = "not yet valid, ignored"
+		case v.Expired:
 			status = "expired, ignored"
 		}
 		x := v.Exception
@@ -208,6 +217,13 @@ func guardExceptList(ctx context.Context, opts guardExceptOptions, store state.E
 	}
 	if text := state.ExpiredText(views); text != "" && !opts.All {
 		_, _ = fmt.Fprintf(stdout, "(%s, ignored; --all lists it)\n", text)
+	}
+	if pending > 0 && !opts.All {
+		noun := "exceptions"
+		if pending == 1 {
+			noun = "exception"
+		}
+		_, _ = fmt.Fprintf(stdout, "(%d %s not yet valid, ignored; --all lists it)\n", pending, noun)
 	}
 	return ExitOK
 }
@@ -225,7 +241,7 @@ func guardExceptRemove(ctx context.Context, id string, opts guardExceptOptions, 
 		return ExitUsage
 	}
 	if !confirmCode(ctx, term, opts.Rand) {
-		_, _ = fmt.Fprintln(stderr, "Not removed: the typed code does not match.")
+		_, _ = fmt.Fprintln(stderr, "Not removed: the code was not typed correctly within 60 seconds.")
 		return ExitUsage
 	}
 	_, err = store.Remove(ctx, id)

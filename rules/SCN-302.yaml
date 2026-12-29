@@ -110,6 +110,10 @@ tests:
   - { case: tp-9-ci, kind: true_positive, description: "danger-full-access and writable root ~/.aws on a CI runner: medium and high, not lowered" }
   - { case: tp-10-container, kind: true_positive, description: "danger-full-access and writable root ~/.aws in a container: medium and high, not lowered" }
   - { case: tp-11-split-files, kind: true_positive, description: "approval_policy never in config.toml, danger-full-access in the profile file dev: SCN-302 for profile dev, no SCN-301" }
+  - { case: tp-12-ssh-root-only, kind: true_positive, description: "The sole weakened setting is writable root ~/.ssh: high, without an SCN-301 finding" }
+  - { case: tp-13-absent-policy-only, kind: true_positive, description: "danger-full-access alone with no approval_policy or writable roots: medium, without an SCN-301 finding" }
+  - { case: tp-14-mixed-variable-roots, kind: true_positive, description: "An unresolved $PROJECT/x root is not assessed; the same list still reports $HOME/.ssh as high" }
   - { case: tn-1-never-full-access, kind: true_negative, description: "approval_policy never with danger-full-access is SCN-301, not SCN-302" }
   - { case: tn-2-safe-roots, kind: true_negative, description: "workspace-write with project, /tmp and home subdirectory roots, network and proxy keys false" }
   - { case: tn-3-values-elsewhere, kind: true_negative, description: "danger-full-access, ~/.ssh and network access only in a comment and in MCP server arguments and env" }
+  - { case: tn-4-variable-roots, kind: true_negative, description: "Unresolved writable-root variables are not assessed, rather than a clean result" }

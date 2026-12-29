@@ -192,12 +192,25 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 			ids[i] = opt.NewID()
 		}
 	}
+	undo := func(cause error) error {
+		err := rollback(ops, cause, opt.fault)
+		if errors.Is(err, ErrRolledBack) {
+			var recovery []string
+			for _, o := range ops {
+				recovery = append(recovery, o.backup)
+			}
+			if cleanup := pruneBackups(ctx, state, ids, prior, recovery...); cleanup != nil {
+				err = fmt.Errorf("%w; backup cleanup: %w", err, cleanup)
+			}
+		}
+		return err
+	}
 	for _, o := range ops {
 		if o.exists && bytes.Equal(o.orig, o.next) {
 			continue
 		}
 		if err := o.write(ctx, opt, filepath.Join(state, "backups", ids[o.inst])); err != nil {
-			return Result{}, rollback(ops, fmt.Errorf("%s: %w", o.plan.Path, err), opt.fault)
+			return Result{}, undo(fmt.Errorf("%s: %w", o.plan.Path, err))
 		}
 		changed++
 	}
@@ -207,10 +220,13 @@ func commit(ctx context.Context, opt Options, state string, plans []InstallPlan,
 		err = writeManifest(filepath.Join(state, "applied.json"), data, opt.fault)
 	}
 	if err != nil {
-		return Result{}, rollback(ops, fmt.Errorf("manifest: %w", err), opt.fault)
+		return Result{}, undo(fmt.Errorf("manifest: %w", err))
 	}
 	data, verified := m.verify(ctx, opt, filepath.Join(state, "applied.json"), plans, data)
 	out := summary(plans, ops) + compileReport(plans) + fmt.Sprintf("Applied: %d file(s) written; manifest revision %d.\n", changed, m.Revision) + verified
+	if err := pruneBackups(ctx, state, ids, m); err != nil {
+		out += "warning: unreferenced backups could not be pruned\n"
+	}
 	if opt.Log != nil {
 		var clients []string
 		for _, p := range plans {

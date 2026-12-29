@@ -6,6 +6,7 @@ package apply
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,94 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
+
+// pruneBackups removes unreferenced originals only in this transaction's install directories, after the
+// manifest commits or rollback succeeds. The first originals referenced by any install remain for remove,
+// as do the final recovery backups of a failed run. An incomplete rollback keeps every backup.
+func pruneBackups(ctx context.Context, state string, ids []string, manifest *Manifest, recovery ...string) error {
+	root, err := os.OpenRoot(state)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	keep := map[string]bool{}
+	for _, path := range recovery {
+		keep[filepath.Clean(path)] = true
+	}
+	for _, in := range manifest.Installs {
+		for _, f := range in.Files {
+			keep[filepath.Clean(f.BackupPath)] = true
+		}
+	}
+	for _, id := range ids {
+		if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
+			return errors.New("invalid backup directory")
+		}
+		dir := filepath.Join("backups", id)
+		var before fs.FileInfo
+		for _, p := range []string{"backups", dir} {
+			info, err := root.Lstat(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil || !info.IsDir() {
+				return errors.New("backup directory is not a regular directory")
+			}
+			before = info
+		}
+		directory, err := root.OpenRoot(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		after, err := directory.Stat(".")
+		if err == nil && !os.SameFile(before, after) {
+			err = errors.New("backup directory changed while it was opened")
+		}
+		if err == nil {
+			err = pruneBackupFiles(ctx, directory, filepath.Join(state, dir), keep)
+		}
+		_ = directory.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pruneBackupFiles(ctx context.Context, dir *os.Root, path string, keep map[string]bool) error {
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	for {
+		entries, readErr := f.ReadDir(128)
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			name := entry.Name()
+			sum, err := hex.DecodeString(strings.TrimSuffix(name, ".orig"))
+			if err != nil || len(sum) != 6 || !strings.HasSuffix(name, ".orig") || !entry.Type().IsRegular() || keep[filepath.Join(path, name)] {
+				continue
+			}
+			if err := dir.Remove(name); err != nil {
+				return err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+}
 
 // write runs §11.1 step 7 for one file: byte-exact backup into backups, re-check of the original (re-planned at
 // most three times), temporary file, fsync, rename, directory fsync, re-read and validation.

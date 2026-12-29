@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -25,7 +26,8 @@ import (
 
 // TestScanAssessesSelectorJoinRules: a built-in rule without a requires
 // block and without a detector is assessed by the production path on its own
-// true-positive fixtures: it reports a finding and is never rule_skipped.
+// true-positive fixtures: it reports a finding and is not rule_skipped, but
+// where the case.yaml expects that (a value the scan cannot resolve).
 // Selector rules with let bindings or a unit_has/unit_lacks join (SCN-101,
 // SCN-103 and others) and branch rules, with or without let bindings, joins
 // and severity cases, run on their plan, as the rule-test harness runs them
@@ -68,8 +70,9 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 				if len(res.Findings) == 0 {
 					t.Errorf("%s reports nothing on its true positive", r.ID)
 				}
+				expected := readCase(t, c.Dir).ExpectedNotAssessed
 				for _, n := range res.NotAssessed {
-					if n.RuleID == r.ID && n.Reason == "rule_skipped" {
+					if n.RuleID == r.ID && n.Reason == "rule_skipped" && !slices.Contains(expected, r.ID+" "+n.Path+": rule_skipped") {
 						t.Errorf("%s is rule_skipped in %s %s: the production path did not assess it", r.ID, n.Unit, n.Path)
 					}
 				}
@@ -84,22 +87,31 @@ func TestScanAssessesSelectorJoinRules(t *testing.T) {
 // emptyAllowLists is a scan configuration that sets no allow-list.
 func emptyAllowLists() model.Value { return model.NewMap(nil, model.Loc{}) }
 
+// caseConfig is what these tests read of a case.yaml.
+type caseConfig struct {
+	OS                  string   `yaml:"os"`
+	ExpectedNotAssessed []string `yaml:"expected_not_assessed"`
+}
+
+// readCase reads the case.yaml of a case directory; a case may have none.
+func readCase(t *testing.T, dir string) (cfg caseConfig) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "case.yaml"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 // caseUserEnv is the user environment of a materialised user-scope case: the
 // operating system of its case.yaml (linux by default), work/home as the
 // home directory and work/managed as the file-system root.
 func caseUserEnv(t *testing.T, caseDir, work string) *engine.UserEnv {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(caseDir, "case.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		OS string `yaml:"os"`
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	goos := cmp.Or(cfg.OS, "linux")
+	goos := cmp.Or(readCase(t, caseDir).OS, "linux")
 	home := map[string]string{"darwin": "/Volumes/Data/alice", "linux": "/home/alice", "windows": `C:\Profiles\alice`}[goos]
 	root := map[string]string{"darwin": "Volumes/Data/alice", "linux": "home/alice", "windows": "C/Profiles/alice"}[goos]
 

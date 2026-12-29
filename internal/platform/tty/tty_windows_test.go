@@ -51,7 +51,16 @@ func TestWindowsConsoleHandles(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); err != nil {
+				// The files stand for a console but have no input buffer to flush: Confirm refuses them
+				// as they are, and reads the answer once their descriptor is hidden.
+				if err := Confirm(t.Context(), term, bytes.NewReader(make([]byte, 6))); !errors.Is(err, ErrNotConfirmed) {
+					t.Fatalf("confirmation without the flush of the console input: %v", err)
+				}
+				plain := struct {
+					io.Reader
+					io.Writer
+				}{term, term}
+				if err := Confirm(t.Context(), plain, bytes.NewReader(make([]byte, 6))); err != nil {
 					t.Fatalf("confirmation using separate handles: %v", err)
 				}
 				if err := term.Close(); err != nil {
@@ -214,8 +223,9 @@ func TestToolhelpTreeWalksToTheTop(t *testing.T) {
 	}
 }
 
-// TestControllingConsoleWrites: the controlling terminal accepts the prompt of Confirm. The
-// input handle CONIN$ alone cannot be written to.
+// TestControllingConsoleWrites: the controlling terminal accepts the prompt of Confirm, and
+// what was typed ahead on it can be discarded. The input handle CONIN$ alone cannot be written
+// to.
 func TestControllingConsoleWrites(t *testing.T) {
 	term, err := openControlling()
 	if err != nil { // the test runner has no console: give this process one
@@ -229,5 +239,11 @@ func TestControllingConsoleWrites(t *testing.T) {
 	defer func() { _ = term.Close() }()
 	if _, err := term.Write([]byte("console test\n")); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+	if _, ok := term.(syscall.Conn); !ok {
+		t.Fatal("the console hides its input handle: Confirm would not discard what was typed ahead")
+	}
+	if err := discardTypeAhead(term); err != nil {
+		t.Fatalf("discard what was typed ahead: %v", err)
 	}
 }

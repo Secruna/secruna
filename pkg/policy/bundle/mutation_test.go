@@ -18,9 +18,9 @@ import (
 )
 
 // checkOutcome requires a rejection to be one of the eleven values with an empty result, and an accepted document
-// to be the only one set and to pass its Build function. BuildBundle must reproduce the accepted payload byte for
-// byte: the rollback check re-encodes the held bundle, so a bundle that the Go types cannot reproduce would later
-// be refused as a rollback of itself. A membership is never compared with a held one.
+// to be the only one set and its Build function to reproduce the accepted payload byte for byte: the Go types lose
+// no member. The rollback check re-encodes the held bundle, so a bundle that the types cannot reproduce would
+// later be refused as a rollback of itself.
 func checkOutcome(t *testing.T, name string, res Result, rej Rejection) {
 	t.Helper()
 	if rej != "" {
@@ -39,8 +39,8 @@ func checkOutcome(t *testing.T, name string, res Result, rej Rejection) {
 			t.Errorf("%s: the accepted payload is not rebuilt from its bundle (%v)", name, err)
 		}
 	case res.Membership != nil && res.Bundle == nil && res.Stage == nil:
-		if _, err := BuildMembership(res.Membership); err != nil {
-			t.Errorf("%s: BuildMembership refuses the accepted document: %v", name, err)
+		if rebuilt, err := BuildMembership(res.Membership); err != nil || !bytes.Equal(rebuilt, res.Payload) {
+			t.Errorf("%s: the accepted payload is not rebuilt from its membership (%v)", name, err)
 		}
 	default:
 		t.Errorf("%s: accepted without exactly one document: %+v", name, res)
@@ -81,7 +81,7 @@ func mutate(v any, path string, visit func(change string)) {
 
 // TestVerifyMutatedPayloads (SEC-9, SEC-42): every single-member change of a bundle and of a membership
 // carrying a key set, validly signed, is refused with a known value and no result, or accepted as a document that
-// its Build function accepts. Verify does not panic on any of them.
+// its Build function reproduces. Verify does not panic on any of them.
 func TestVerifyMutatedPayloads(t *testing.T) {
 	t.Parallel()
 	signer, err := sign.NewEd25519Signer(kidPinned, confKey(kidPinned))
