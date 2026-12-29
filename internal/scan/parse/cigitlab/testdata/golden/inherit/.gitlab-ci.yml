@@ -1,0 +1,47 @@
+default:
+  image: alpine:3.20
+  before_script:
+    - echo default
+  after_script:
+    - echo after
+  hooks:
+    pre_get_sources_script:
+      - echo hook
+  id_tokens:
+    VAULT_TOKEN:
+      aud: https://vault.example.com
+
+services:
+  - postgres:16
+
+variables:
+  REGION: eu
+  STAGE: test
+
+everything:
+  script: [echo everything]
+
+nothing:
+  inherit:
+    default: false
+    variables: false
+  variables:
+    OWN: value
+  script: [echo nothing]
+
+some:
+  inherit:
+    default: [image, services]
+    variables: [REGION]
+  script: [echo some]
+
+.isolated:
+  inherit:
+    default: false
+
+extended:
+  extends: .isolated
+  inherit:
+    variables: [STAGE]
+  image: debian:12
+  script: [echo extended]

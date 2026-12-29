@@ -444,3 +444,35 @@ func TestPostExecutionRepeatedEvent(t *testing.T) {
 		t.Fatalf("appended = %+v; want the same mismatch twice", appended)
 	}
 }
+
+// TestPostEventInvalidInputIsRecorded runs the hook pipeline, not PostExecutor: after a decision,
+// an executed input that no longer describes a valid call is not compared, but it is never
+// passed over as unchanged either. The log gets the error, and the client sees nothing.
+func TestPostEventInvalidInputIsRecorded(t *testing.T) {
+	for _, call := range toolCalls(t.TempDir()) {
+		// The names become part of the home directory's path, where a brace makes the policy invalid.
+		for name, input := range map[string]string{
+			"null": `null`, "string": `"git diff"`, "array": `["git","diff"]`, "number": `7`,
+			"no command": `{}`, "duplicate member": `{"command":"a","command":"b"}`,
+		} {
+			t.Run(call.client+"/"+name, func(t *testing.T) {
+				c := newPostCalls(t)
+				c.deliver(call.client, call.event(call.pre, nil))
+				if n := len(c.records("guard.decision")); n != 1 {
+					t.Fatalf("%d decisions, want 1", n)
+				}
+				out := c.deliver(call.client, call.event(call.post, map[string]any{"tool_input": json.RawMessage(input)}))
+				if out.code != 0 || out.stdout != "" || out.stderr != "" {
+					t.Fatalf("post-execution event changed client behaviour: %+v", out)
+				}
+				errs := c.records("guard.error")
+				if len(errs) != 1 {
+					t.Fatalf("%d error records, want 1", len(errs))
+				}
+				if diff := cmp.Diff(any(map[string]any{"code": "hook.input_invalid"}), errs[0]["error"]); diff != "" {
+					t.Errorf("error (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}

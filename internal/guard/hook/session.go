@@ -104,7 +104,9 @@ type CursorSession struct {
 // client can resume a session under its old id; an empty or partial marker
 // counts as unattended. Missing or invalid identity or state home is
 // unattended: without them a later invocation cannot recover the session's
-// earlier unattended signal, so it fails closed.
+// earlier unattended signal, so it fails closed. The same holds where the
+// marker directory is read-only, because an earlier signal may have left no
+// marker there; a full disk is not detected.
 // A session record that exists and cannot be read counts as a match; a process
 // that cannot be looked up ends signal 5 with SourceProcessUnavailable.
 func DetectSession(ctx context.Context, in SessionInputs) Session {
@@ -124,6 +126,9 @@ func DetectSession(ctx context.Context, in SessionInputs) Session {
 		return previous
 	}
 	if current.Mode != ModeUnattended {
+		if !markerWritable(in.Home) {
+			return closed
+		}
 		return current
 	}
 	if err := os.MkdirAll(dir, sessionDirPerm); err != nil {
@@ -155,6 +160,21 @@ func DetectSession(ctx context.Context, in SessionInputs) Session {
 		_ = d.Close()
 	}
 	return current
+}
+
+// markerWritable reports whether the permissions let a marker be created: those of
+// state/sessions, or of the nearest directory up to home that exists. It reads the
+// owner's bit only, so a directory of another user is not noticed. An absent home
+// has never held a session and is created by the first marker.
+func markerWritable(home string) bool {
+	for _, dir := range [...]string{filepath.Join("state", "sessions"), "state", "."} {
+		info, err := os.Stat(filepath.Join(home, dir))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return err == nil && info.IsDir() && info.Mode().Perm()&0o200 != 0
+	}
+	return true
 }
 
 // existingMarker reads the marker that exclusive creation found. A marker that vanished

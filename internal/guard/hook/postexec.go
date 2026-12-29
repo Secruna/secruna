@@ -32,8 +32,12 @@ type InputMismatch struct {
 
 // PostExecutor checks the input after execution. Lookup must match all three identifiers
 // within the decision index's retention period. Append writes guard.input_mismatch to the
-// local log. The pipeline supplies both adapters, keeping schema and log initialisation off
-// the hook's fast-path import graph (§2.1). Errors must reach the pipeline failure rule.
+// local log. Errors must reach the caller's failure rule.
+//
+// The hook does not use it: its pipeline compares the inputs through inputMismatch, which
+// reads the duplicate record of the permission event. The two differ for an input that is
+// valid JSON but no valid call (a string, an array): PostExecutor reports a mismatch, the
+// pipeline refuses to decode the event and records guard.error hook.input_invalid.
 type PostExecutor struct {
 	Lookup func(ctx context.Context, client, sessionID, toolUseID string) (EvaluatedDecision, bool, error)
 	Append func(ctx context.Context, mismatch InputMismatch) error
