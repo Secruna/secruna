@@ -53,6 +53,7 @@ type pipelineInputs struct {
 	extend      func(time.Duration)
 	resolving   func(schema.Decision, Request) // tests only: sees each decision and its request before it is resolved; nil in a release
 	selftested  func(schema.Decision)          // tests only: sees the decision of a self-test's first action; nil in a release
+	lookups     *action.Lookups                // nil: a fresh memory of file-system answers, which one call shares
 	parentPID   int                            // the parent of the hook process, read with processes
 	processes   ProcessTree                    // tests only: nil in a release, so signal 5 of §5 is not evaluated
 }
@@ -336,7 +337,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	if err != nil {
 		return failure(FailureStateUnreadable)
 	}
-	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
+	disk := in.lookups
+	if disk == nil {
+		disk = action.NewLookups()
+	}
+	env := action.Env{OS: runtime.GOOS, Home: account.HomeDir, Lookups: disk, Mode: string(session.Mode), ModeSource: recordedSource(session.Source), Time: &schema.ActionTime{Local: stamp.Format("2006-01-02T15:04:05"), Weekday: strings.ToLower(stamp.Weekday().String()[:3])}, ClientVersion: installedVersion(ctx, inv.Home, p.resolveClient)}
 	steps.mark(5)
 	// The adapter performs normalization and its initial secret scan together. That is step 3,
 	// which runs in two parts: the action carries the session mode of step 4 and the client
@@ -512,7 +517,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	known.set(func(f *failures) { f.policy = loaded.Policy })
 
-	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD}
+	paths := action.PathContext{OS: env.OS, Home: env.Home, Cwd: a.CWD, Lookups: disk}
 	scopes, err := action.NewScopes(paths, a.WorkspaceRoots, guardSet)
 	if err != nil {
 		return failure("policy_invalid")

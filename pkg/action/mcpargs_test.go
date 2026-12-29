@@ -191,6 +191,12 @@ func TestMCPArgsOtherAuthority(t *testing.T) {
 		{"three slashes", "///srv/data", "", "", false},
 		{"double slash inside a path", "docs//readme.md", "", "", false},
 		{"plain path", "/srv/data", "", "", false},
+		{"scp form", "git@Git.internal.test:acme/app.git", "git.internal.test", "ssh", false},
+		{"scp form with a home path", "git@git.internal.test:~/app.git", "git.internal.test", "ssh", false},
+		{"scp form with a decimal address", "git@2852039166:acme/app.git", "169.254.169.254", "ssh", false},
+		{"scoped package", "@acme/app@1.0", "", "", false},
+		{"at sign and colon behind a slash", "docs/a@b:c", "", "", false},
+		{"at sign without a colon", "alice@example.com/x", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,5 +297,88 @@ func TestMCPFileURLServer(t *testing.T) {
 				t.Errorf("%s: paths %q, unresolved %v, hosts %s; want %q, %v and none", tc.value, got, a.PathsUnresolved, pretty(a.Hosts), tc.want, tc.unresolved)
 			}
 		})
+	}
+}
+
+// TestMCPArgsDestinationKey: a key that names where something goes makes its path a write, also
+// when the name is only the word "to"; a key that merely contains the letters does not.
+func TestMCPArgsDestinationKey(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	for key, want := range map[string]string{
+		"destination": opWrite, "dest": opWrite, "target": opWrite, "output_dir": opWrite,
+		"to": opWrite, "To": opWrite, "path_to": opWrite, "path-to": opWrite, "pathTo": opWrite, "PATH_TO": opWrite,
+		"from": opRead, "photo": opRead, "store": opRead, "token": opRead, "into_view": opRead,
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			a := normaliseArgs(t, env, "mcp__files__sync", map[string]any{key: "./notes/a.txt"})
+			if len(a.Paths) != 1 || a.Paths[0].Op != want || a.PathsUnresolved {
+				t.Errorf("%s: paths %s, unresolved %v; want one %s", key, pretty(a.Paths), a.PathsUnresolved, want)
+			}
+		})
+	}
+}
+
+// TestMCPArgsAmbiguousJSONString: a JSON string whose members a server may read in another way
+// marks the Action at every depth of the document; the same members in different objects do not.
+func TestMCPArgsAmbiguousJSONString(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	for _, tc := range []struct {
+		name, value string
+		paths       int
+		unresolved  bool
+	}{
+		{"duplicate member", `{"path":"~/.aws/credentials","path":"./a"}`, 1, true},
+		{"duplicate member spelled with an escape", `{"path":"~/.aws/credentials","p\u0061th":"./a"}`, 1, true},
+		{"duplicate member in an array", `[{"path":"~/.aws/credentials","path":"plain"}]`, 0, true},
+		{"one member in two objects", `[{"path":"./a"},{"path":"./b"}]`, 2, false},
+		{"a string", `"./a"`, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := normaliseArgs(t, env, "mcp__files__call", map[string]any{"request": tc.value})
+			if len(a.Paths) != tc.paths || a.PathsUnresolved != tc.unresolved {
+				t.Errorf("%s: paths %s, unresolved %v; want %d and %v", tc.value, pretty(a.Paths), a.PathsUnresolved, tc.paths, tc.unresolved)
+			}
+		})
+	}
+}
+
+// TestMCPArgsDriveForm: a value that begins with a drive letter is a path on every system
+// (guard-classification §4.1), and the drive-relative form cannot be resolved (§4.2 step 5).
+func TestMCPArgsDriveForm(t *testing.T) {
+	t.Parallel()
+
+	for _, system := range []string{goosLinux, goosDarwin, goosWindows} {
+		t.Run(system, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeEnv(normVector{})
+			env.OS = system
+			if a := normaliseArgs(t, env, "mcp__files__open", map[string]any{"v": "a:b"}); len(a.Paths) != 0 || !a.PathsUnresolved {
+				t.Errorf("paths %s, unresolved %v; want none and true", pretty(a.Paths), a.PathsUnresolved)
+			}
+		})
+	}
+}
+
+// TestMCPArgsSCPFormBesideURL: the scp form never hides the authority of a URL behind it.
+func TestMCPArgsSCPFormBesideURL(t *testing.T) {
+	t.Parallel()
+
+	a := normaliseArgs(t, fakeEnv(normVector{}), "mcp__any__get", map[string]any{"v": "a@b.internal.test:http://169.254.169.254/x"})
+	got := []string{}
+	for _, h := range a.Hosts {
+		got = append(got, h.Scheme+" "+h.Host)
+	}
+	slices.Sort(got)
+	if want := []string{"http 169.254.169.254", "ssh b.internal.test"}; !slices.Equal(got, want) {
+		t.Errorf("hosts %q, want %q", got, want)
 	}
 }
