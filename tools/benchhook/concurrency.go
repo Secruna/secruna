@@ -95,7 +95,7 @@ func hookPayload(event string, n int) []byte {
 		return []byte(`{}`)
 	}
 
-	return raw
+	return corpusForOS(runtime.GOOS, raw) // the home a user of the host has, as in the latency corpus
 }
 
 // toolUseID is the tool_use_id of call n; its records carry it.

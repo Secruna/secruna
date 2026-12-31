@@ -700,13 +700,25 @@ func loadCorpus(dir string) ([]group, error) {
 	return groups, nil
 }
 
-// corpusForOS adapts the fixture home to an absolute Windows path. Keep command
+// corpusForOS adapts the fixture home to the home a real user of goos has. Keep command
 // operands, working directories and workspace roots under the same home.
+//
+// The fixtures stay written with /home/alice: the hook's functional tests compare decisions and
+// output bytes for exactly those payloads, so Linux paths remain covered there. The benchmark
+// measures what a user of the host sees instead. On macOS /home is an automount point (auto_master
+// maps it to auto_home), and every lookup below it, as the hook does when it normalises a path
+// and looks for a repository, waits on the automounter for about 11 ms, while user homes live
+// under /Users. On Windows the home is C:/Users/alice.
 func corpusForOS(goos string, raw []byte) []byte {
-	if goos != "windows" {
+	switch goos {
+	case "windows":
+		return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
+	case "darwin":
+		raw = bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("/Users/alice/"))
+		return bytes.ReplaceAll(raw, []byte(`/home/alice"`), []byte(`/Users/alice"`))
+	default:
 		return raw
 	}
-	return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
 }
 
 func readBounded(name string, limit int64) ([]byte, error) {
