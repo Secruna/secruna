@@ -290,7 +290,7 @@ func expectedEvents(client string) []expected {
 // registration is one Guard registration read from a client file.
 type registration struct {
 	argv       []string
-	line       string // shell form outside Windows: the command line the client gives to a shell
+	line       string // the command line the client gives to a shell; empty for exec form
 	timeout    int
 	failClosed bool
 }
@@ -362,7 +362,7 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 					continue
 				}
 				for _, h := range handlers {
-					argv, line, ok := clientCommand(h, runtime.GOOS)
+					argv, line, ok := clientCommand(h, runtime.GOOS, in.Client)
 					if !ok {
 						continue
 					}
@@ -393,7 +393,7 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 			switch {
 			case !filepath.IsAbs(r.argv[0]):
 				return regs, fail(w.event+": the binary path is not absolute", "re-run secruna guard apply")
-			case !shellPlain(r.line):
+			case !shellPlainFor(r.line, runtime.GOOS):
 				return regs, fail(w.event+": a shell would change the command line", "re-run secruna guard apply")
 			case r.timeout != w.timeout:
 				return regs, fail(fmt.Sprintf("%s: timeout %d s, expected %d s", w.event, r.timeout, w.timeout), "re-run secruna guard apply")
@@ -413,14 +413,21 @@ func readRegistrations(in Install) (map[string][]registration, Result) {
 
 // clientCommand is the command of a handler as the client runs it on goos: its argument vector and,
 // for the shell form (no args) outside Windows, the command line the client gives to a shell. On
-// Windows Codex runs commandWindows, and line is always empty: doctor starts argv without a shell.
-func clientCommand(h map[string]json.RawMessage, goos string) (argv []string, line string, ok bool) {
+// Windows Codex runs commandWindows directly, while Cursor runs command through PowerShell.
+func clientCommand(h map[string]json.RawMessage, goos, client string) (argv []string, line string, ok bool) {
 	lines, ok := commandLines(h)
 	if !ok {
 		return nil, "", false
 	}
 	if goos == "windows" {
-		return lines[len(lines)-1], "", true
+		if client == "cursor" {
+			if raw := h["args"]; raw != nil && string(raw) != "null" {
+				return nil, "", false
+			}
+			line, _ = jsonString(h["command"])
+			return lines[0], line, true
+		}
+		return lines[len(lines)-1], line, true
 	}
 	if raw := h["args"]; raw == nil || string(raw) == "null" {
 		line, _ = jsonString(h["command"])
@@ -448,6 +455,19 @@ func shellPlain(line string) bool {
 		}
 	}
 	return quote == 0
+}
+
+// shellPlainFor accepts only the compiler's literal command form. PowerShell's call operator
+// is required on Windows; doubled single quotes have different meanings to splitCommand.
+func shellPlainFor(line, goos string) bool {
+	if goos == "windows" && line != "" {
+		var call bool
+		line, call = strings.CutPrefix(strings.TrimSpace(line), "& ")
+		if !call || !strings.HasPrefix(strings.TrimSpace(line), "'") || strings.Contains(line, "''") {
+			return false
+		}
+	}
+	return shellPlain(line)
 }
 
 func mustJSON(h map[string]json.RawMessage) []byte {
@@ -540,7 +560,7 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 		return notAssessed, notAssessed
 	}
 	for _, e := range events {
-		if slices.ContainsFunc(regs[e], func(r registration) bool { return !shellPlain(r.line) }) {
+		if slices.ContainsFunc(regs[e], func(r registration) bool { return !shellPlainFor(r.line, runtime.GOOS) }) {
 			return notAssessed, notAssessed // never run what the shell would expand
 		}
 	}
@@ -592,15 +612,23 @@ func roundTrips(ctx context.Context, o Options, in Install, regs map[string][]re
 	return trip, path
 }
 
-// runHook runs reg with payload on standard input and returns what the client would see. A shell form
-// runs through /bin/sh in place of the client's own shell, which reads a plain line the same way.
+// hookArgv preserves the shell command and, for PowerShell, the native program's exit code.
+func hookArgv(reg registration, goos string) []string {
+	if reg.line == "" {
+		return reg.argv
+	}
+	if goos == "windows" {
+		return []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", reg.line + "; exit $LASTEXITCODE"}
+	}
+	return []string{"/bin/sh", "-c", reg.line}
+}
+
+// runHook runs reg with payload on standard input and returns what the client would see. Shell forms
+// run through /bin/sh on POSIX and PowerShell for Cursor on Windows (guard-runtime §16).
 func runHook(ctx context.Context, now func() time.Time, reg registration, payload []byte) (stdout, stderr string, code int, took time.Duration, err error) {
 	ctx, cancel := context.WithTimeout(ctx, hookLimit)
 	defer cancel()
-	argv := reg.argv
-	if reg.line != "" {
-		argv = []string{"/bin/sh", "-c", reg.line}
-	}
+	argv := hookArgv(reg, runtime.GOOS)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the exact command line of a Guard registration (§13.2).
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.WaitDelay = pipeLimit // a child of a killed shell may still hold the output

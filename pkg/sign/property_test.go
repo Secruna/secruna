@@ -4,6 +4,7 @@
 package sign
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -90,6 +91,24 @@ func TestPayloadMutationProperty(t *testing.T) {
 					assertRejected(t, env, ks, ErrPayloadType)
 					if ks.keys[0].verifies(PAE(env.payloadType, payload), sig) {
 						t.Fatalf("signature verifies over changed type %q", env.payloadType)
+					}
+				}
+				// The lengths are signed too: one byte more, one byte less, or one byte moved across the
+				// boundary between type and payload changes the message.
+				for _, m := range []struct {
+					typ     string
+					payload []byte
+				}{
+					{typ, append(bytes.Clone(payload), state[4])},
+					{typ, payload[:len(payload)-1]},
+					{typ, payload[1:]},
+					{typ + string(state[5:6]), payload},
+					{typ[:len(typ)-1], payload},
+					{typ + string(payload[:1]), payload[1:]},
+					{typ[:len(typ)-1], append([]byte(typ[len(typ)-1:]), payload...)},
+				} {
+					if ks.keys[0].verifies(PAE(m.typ, m.payload), sig) {
+						t.Fatalf("signature verifies over type %q with %d payload bytes; signed %q with %d", m.typ, len(m.payload), typ, len(payload))
 					}
 				}
 				// Another valid bundle-purpose type reaches the signature check and fails there.

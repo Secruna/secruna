@@ -157,16 +157,20 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 			r := model.NewMap(n.Fields, model.Loc{})
 			if azureScriptStep(r) {
 				raw, ok := ghaField(r, "script").Str()
-				if !ok || len(raw) > MaxMatchInput || strings.Contains(raw, "${{") || strings.Contains(raw, "$[") {
+				_, file := r.Get("script_from_file")
+				if !ok || file != model.StatusAbsent || len(raw) > MaxMatchInput || strings.Contains(raw, "${{") || strings.Contains(raw, "$[") {
 					unknown(n.File)
 				} else if facts, err := classify.Facts(raw); err != nil {
 					unknown(n.File)
 				} else {
+					if effs, err := classify.Unwrap(raw); err != nil || azureHiddenProgram(effs, clis) {
+						unknown(n.File)
+					}
 					for _, seg := range facts.Segments {
 						if seg.Program == classify.ProgramDynamic || slices.ContainsFunc([]string{".sh", ".ps1", ".cmd", ".bat"}, func(ext string) bool { return strings.HasSuffix(seg.Program, ext) }) {
 							unknown(n.File) // the called program may hide an agent invocation
 						}
-						agent = agent || agentOf(append([]string{seg.Program}, seg.Args...), clis) != ""
+						agent = agent || agentOf(runnerCall(append([]string{seg.Program}, seg.Args...)), clis) != ""
 					}
 					if agent {
 						j.agents = append(j.agents, i)
@@ -237,12 +241,32 @@ func (azureLogging) Detect(ctx context.Context, in DetectInput) (DetectOutput, e
 	return out, nil
 }
 
+// azureHiddenProgram reports whether a command runs code that is not read and
+// may call an agent: a shell or an interpreter on a file or on its standard
+// input, a sourced file, a shell body or eval words that are not literal, or a
+// program named by a relative path that is no agent CLI.
+func azureHiddenProgram(effs []classify.Effective, clis []agentCLI) bool {
+	return slices.ContainsFunc(effs, func(e classify.Effective) bool {
+		if slices.Contains([]classify.Form{classify.FormShellFile, classify.FormSource, classify.FormFile, classify.FormShellStdin, classify.FormStdin}, e.Form) {
+			return true
+		}
+		if (e.Form == classify.FormShellCommand || e.Form == classify.FormEval) && len(e.Inner) == 0 {
+			return true
+		}
+		local := strings.Contains(e.Word, "/") && !strings.HasPrefix(e.Word, "/")
+		agent := slices.ContainsFunc(clis, func(c agentCLI) bool { return c.program == e.Program })
+		return local && !agent || azureHiddenProgram(e.Inner, clis)
+	})
+}
+
+// azureScriptStep reports a step whose script the model holds: a shell step
+// or a task at the major version whose inputs the reference describes.
 func azureScriptStep(r model.Value) bool {
 	switch stringAt(r, "kind") {
 	case "script", "bash", "pwsh", "powershell":
 		return true
 	case "task":
-		return slices.Contains([]string{"Bash", "CmdLine", "PowerShell", "AzureCLI"}, stringAt(r, "task"))
+		return slices.Contains([]string{"Bash@3", "CmdLine@2", "PowerShell@2", "AzureCLI@2"}, stringAt(r, "task")+"@"+stringAt(r, "task_major"))
 	default:
 		return false
 	}

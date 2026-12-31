@@ -117,8 +117,8 @@ type scopeGlob struct {
 // resolved (§4.2: the scope roots are resolved once per process), and must be absolute:
 // ctx.Cwd is not used. They are directories, so a glob character in them is text. NewScopes
 // fails with ErrBadScope when one of them is unresolved, when the operating system is unknown,
-// or when a temp variable names a root, home or an ancestor of home, and with ErrBadGlob for
-// an invalid guard glob.
+// or when a temp variable names a root, home or an ancestor of home, or a directory inside or
+// above a location of secrets or guard, and with ErrBadGlob for an invalid guard glob.
 func NewScopes(ctx PathContext, workspaceRoots, guard []string) (*Scopes, error) {
 	return newScopes(ctx, workspaceRoots, guard, ctx.Lookups.host())
 }
@@ -156,6 +156,8 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 		}
 	}
 
+	var tempDirs []string // the values of the temp variables
+
 	for _, scope := range [...]string{ScopeHome, ScopeTemp, ScopeSecrets} {
 		for _, text := range builtinGlobs(ctx.OS, scope) {
 			bases, pattern, ok := builtinBases(text, home, ctx, host)
@@ -164,6 +166,10 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 			}
 
 			for _, base := range bases {
+				if scope == ScopeTemp && base != "" {
+					tempDirs = append(tempDirs, base)
+				}
+
 				if err := add(scope, text, base, pattern); err != nil {
 					return nil, err
 				}
@@ -180,7 +186,31 @@ func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*S
 		s.globs[ScopeGuard] = append(s.globs[ScopeGuard], scopeGlob{text: text, glob: glob})
 	}
 
+	for _, dir := range tempDirs {
+		if s.overlaps(dir, ScopeSecrets) || s.overlaps(dir, ScopeGuard) {
+			return nil, fmt.Errorf("%w: a variable of scope %s names a protected location", ErrBadScope, ScopeTemp)
+		}
+	}
+
 	return s, nil
+}
+
+// overlaps reports whether dir, a normalised directory, is inside scope or above a location
+// that a glob of scope names. A glob that begins with "**" names no location: every directory
+// is above it.
+func (s *Scopes) overlaps(dir, scope string) bool {
+	name, ok := pathSegments(dir)
+	if !ok {
+		return true
+	}
+
+	for _, g := range s.globs[scope] {
+		if g.glob.matchSegments(name) || g.glob.below(name) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // builtinBases splits an entry of builtinGlobs into the directories it is below (one empty

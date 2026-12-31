@@ -108,6 +108,9 @@ func clientFile(t *testing.T, client, bin, home string, enforce, dropFailClosed 
 	for _, e := range fixtureEvents(client) {
 		fc := enforce && e.failClosed && (!dropFailClosed || e.name != fixtureEvents(client)[0].name)
 		line := "'" + bin + "' guard hook --client " + client + " --event " + e.name + " --home '" + home + "'"
+		if runtime.GOOS == "windows" && client == "cursor" {
+			line = "& " + line
+		}
 		switch client {
 		case "claude-code":
 			h := map[string]any{"type": "command", "command": bin, "args": []string{"guard", "hook", "--client", client, "--event", e.name, "--home", home}, "timeout": e.timeout}

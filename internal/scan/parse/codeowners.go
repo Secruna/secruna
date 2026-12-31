@@ -34,16 +34,17 @@ type coRule struct {
 	segs []string
 	// dirOnly: the pattern ended in "/", so it matches directories only.
 	dirOnly bool
-	// exact: the last segment is "*", which matches files directly inside
-	// and not deeper (GitHub's "docs/*" example).
+	// exact: the pattern ended in the segment "*" without a "/" after it,
+	// which matches files directly inside and not deeper (GitHub's "docs/*"
+	// example).
 	exact bool
 	owned bool
 }
 
 // ReadCodeowners parses a CODEOWNERS file with GitHub's semantics. Lines
-// GitHub treats as invalid (negation, character ranges, an owner that
-// validOwner refuses) are skipped, as GitHub skips them. A file over
-// MaxCodeownersBytes, or whose valid lines together have more than
+// GitHub treats as invalid (negation, character ranges, an escaped leading
+// "#", an owner that validOwner refuses) are skipped, as GitHub skips them. A
+// file over MaxCodeownersBytes, or whose valid lines together have more than
 // MaxCodeownersSegments pattern segments, yields nil and false.
 func ReadCodeowners(data []byte) (*Codeowners, bool) {
 	if len(data) > MaxCodeownersBytes {
@@ -116,7 +117,7 @@ func codeownersLine(line string) (coRule, bool) {
 			return coRule{}, false
 		}
 	}
-	if strings.HasPrefix(pat, "!") || strings.ContainsAny(pat, "[]") {
+	if strings.HasPrefix(pat, "!") || strings.HasPrefix(pat, `\#`) || strings.ContainsAny(pat, "[]") {
 		return coRule{}, false
 	}
 	r := coRule{owned: len(owners) > 0, dirOnly: strings.HasSuffix(pat, "/")}
@@ -133,7 +134,13 @@ func codeownersLine(line string) (coRule, bool) {
 	if len(r.segs) > maxCodeownersSegments {
 		return coRule{}, false
 	}
-	r.exact = r.segs[len(r.segs)-1] == "*"
+	last := len(r.segs) - 1
+	r.exact = r.segs[last] == "*" && !r.dirOnly
+	if r.segs[last] == "**" {
+		// A trailing "**" matches everything inside a directory, not the
+		// directory itself: a "*" that is not exact.
+		r.segs[last] = "*"
+	}
 	return r, true
 }
 
@@ -158,7 +165,7 @@ func (c *Codeowners) Owned(p string) bool {
 func (r coRule) matches(m *segMatcher, parts []string) bool {
 	ok := m.run(r.segs, parts)
 	if r.exact {
-		return !r.dirOnly && ok[len(parts)]
+		return ok[len(parts)]
 	}
 	last := len(parts)
 	if r.dirOnly {
