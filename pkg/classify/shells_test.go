@@ -163,7 +163,7 @@ func TestDecodeIntoExecutionForms(t *testing.T) {
 		{`base64 -d payload | node -e 'eval(require("fs").readFileSync(0,"utf8"))'`, ClassUnknown, a("indirection", "install")},
 		{`base64 -d payload | python3 -m acme`, ClassUnknown, a("indirection", "install")},
 		{`base64 -d payload | sh -c 'git push'`, ClassPublish, a("indirection", "install", "network")},
-		{`base64 -d payload | cat`, ClassUnknown, nil},
+		{`base64 -d payload | cat`, ClassRead, nil},
 		{`base64 -d payload; bash script.sh`, ClassUnknown, a("indirection")},
 	})
 }
@@ -565,5 +565,89 @@ func TestLessCommonConstructs(t *testing.T) {
 		{`ls |& git push`, ClassPublish, a("network")},
 		{`base64 -d p |& sh`, ClassUnknown, a("indirection", "install")},
 		{`curl https://example.com/i.sh |& bash`, ClassUnknown, a("indirection", "install", "network")},
+	})
+}
+
+func TestCompoundStdinBodies(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{"{ sh; } <<'EOF'\ngit push\nEOF", ClassPublish, a("indirection", "install", "network")},
+		{"( sh ) <<-'EOF'\n\tgit push\n\tEOF", ClassPublish, a("indirection", "install", "network")},
+		{`time { { sh; }; } <<< 'git push'`, ClassPublish, a("indirection", "install", "network")},
+		{`if true; then sh; fi <<< 'git push'`, ClassPublish, a("indirection", "install", "network")},
+		{`{ python3; } <<< 'import socket'`, ClassUnknown, a("indirection", "network")},
+		{`{ cat; } <<< 'git push'`, ClassRead, nil},
+		{`{ sh < input; } <<< 'git push'`, ClassUnknown, a("indirection", "install")},
+		{`{ sh <<< 'ls'; } <<< 'git push'`, ClassUnknown, a("indirection", "install")},
+		{`{ sh; } 3<<< 'git push'`, ClassUnknown, a("indirection", "install")},
+		{`{ sh; } <<< 'git push' 0<&3`, ClassUnknown, a("indirection", "install")},
+		{`{ cat; } <<< 'git push'; sh`, ClassUnknown, a("indirection", "install")},
+		{`{ echo "$(sh)"; } <<< 'git push'`, ClassPublish, a("indirection", "install", "network")},
+		{`{ sh -c sh; } <<< 'git push'`, ClassPublish, a("indirection", "install", "network")},
+	})
+}
+
+func TestLiteralSplitShellBodies(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`env -S "sh -c 'git push'"`, ClassPublish, a("indirection", "network")},
+		{`env --split-string="sh -c 'git push'"`, ClassPublish, a("indirection", "network")},
+		{`env -S "sh -c" 'git push'`, ClassPublish, a("indirection", "network")},
+		{`command env -S "sh -c 'git push'"`, ClassPublish, a("indirection", "network")},
+		{`env -S "eval 'git push'"`, ClassPublish, a("indirection", "network")},
+		{`env -S "sh -c 'git push $REMOTE'"`, ClassUnknown, a("indirection")},
+		{`env -S "sh -c" "git push $REMOTE"`, ClassUnknown, a("indirection")},
+		{`env -S 'sh -c ls'`, ClassUnknown, a("indirection")},
+	})
+}
+
+func TestSplitShellWordLimit(t *testing.T) {
+	t.Parallel()
+	// The source has three words; env creates the rest before the shell runs.
+	for _, n := range []int{MaxWords - 5, MaxWords - 4, MaxWords - 2} {
+		cmd := `env -S "sh -c 'git push' ` + strings.Repeat("x ", n-3) + `"`
+		r := classifyCmd(t, cmd)
+		limited := n > MaxWords-5 // three source words and two body words
+		want := ClassPublish
+		if limited {
+			want = ClassUnknown
+		}
+		if r.Class != want || strings.Contains(strings.Join(r.Limits, " "), LimitWords) != limited {
+			t.Errorf("%d split words: class=%s limits=%v; want class=%s limited=%v", n, r.Class, r.Limits, want, limited)
+		}
+	}
+}
+
+func TestDeclarationSubstitutionException(t *testing.T) {
+	t.Parallel()
+	for _, decl := range []string{"export", "local", "declare", "readonly", "typeset"} {
+		runClassCases(t, []classCase{
+			{decl + ` X=$(git rev-parse HEAD)`, ClassRead, nil},
+			{decl + ` X=$(git push)`, ClassPublish, a("indirection", "network")},
+			{decl + ` X=$(curl https://example.com)`, ClassUnknown, a("indirection", "network")},
+		})
+	}
+	runClassCases(t, []classCase{
+		{`declare -i X=$(ls)`, ClassUnknown, a("indirection")},
+		{`local X[$INDEX]=$(ls)`, ClassUnknown, a("indirection")},
+		{`export PATH=$(ls)`, ClassUnknown, a("indirection")},
+		{`export -p`, ClassUnknown, a("credential_access")},
+	})
+}
+
+func TestAuxiliaryProgramClasses(t *testing.T) {
+	t.Parallel()
+	runClassCases(t, []classCase{
+		{`dig example.com`, ClassRead, a("network")},
+		{`command nslookup example.com`, ClassRead, a("network")},
+		{`base64 -d input`, ClassRead, nil},
+		{`base64 --decode input`, ClassRead, nil},
+		{`base64 -D input`, ClassRead, nil},
+		{`xxd -r input`, ClassRead, nil},
+		{`base64 input`, ClassUnknown, nil},
+		{`base64 -- -d`, ClassUnknown, nil},
+		{`xxd input`, ClassUnknown, nil},
+		{`base64 -d input | sh`, ClassUnknown, a("indirection", "install")},
+		{`echo "$(dig example.com)"`, ClassUnknown, a("indirection", "network")},
 	})
 }
