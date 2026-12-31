@@ -20,6 +20,7 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- Documentation: the earlier removal entries describe the implementation exercised directly by tests, not evidence that a released binary exposes the command. <!-- claim: CLM-guard-remove-unregistered --> In this source checkout, `secruna guard remove` is not registered as a command. The [release notes](docs/releases/guard-v0.1.md#removal) record both help-command checks and their scope.
 - `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
 - `secruna sync` declares unsent events that left the device in several steps (dropped from the offline queue by more than one run, or deleted by log retention and then dropped) as one gap; before, Control recorded a break in the event log of the device. A sync interrupted while it drops old events no longer records the same gap twice, and `state/sync.json` no longer grows while Control refuses the events.
 - `secruna sync` reports a rejected policy bundle or membership document to Control in the device state of the same run (`policy.last_error`); before, Control received the event but did not count the device as rejected.

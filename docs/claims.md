@@ -94,6 +94,9 @@ of the text does.
 | CLM-guard-codex-fail-open | On Codex, a crashed, killed or timed-out hook lets the call run. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#limits-of-the-hook-model | doc | G1 | active |
 | CLM-guard-client-versions | No version of Claude Code, Cursor CLI or Codex has a passing run of the weekly compatibility job yet, and the job does not run the Cursor IDE. | docs/releases/guard-v0.1.md | doc:docs/compatibility.md#tested-versions | doc | G1 | active |
 | CLM-guard-windows-tier | Guard on Windows is tier 2: the unit and conformance suites run on Windows, and their failures are listed in the release notes instead of blocking a release. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#windows-tier-2 | doc | G1 | active |
+| CLM-guard-remove-unregistered | In this source checkout, `secruna guard remove` is not registered as a command. | CHANGELOG.md; docs/releases/guard-v0.1.md | doc:docs/guard/quickstart.md#4-install | doc | G1 | active |
+| CLM-guard-claude-failure | Claude Code 2.1.274 to 2.1.294 runs the call when the hook fails; enforce mode needs `--allow-fail-open`, while versions from 2.1.295 support the fail-closed option. | docs/releases/guard-v0.1.md | doc:docs/guard/capabilities.md#capabilities-per-client-version | doc | G1 | active |
+| CLM-guard-apply-backup | At user scope, `guard apply` keeps a copy of each existing file it changes and records the backup path in its installation manifest. | docs/releases/guard-v0.1.md | doc:docs/guard/quickstart.md#4-install | doc | G1 | active |
 
 ## Reading the evidence
 
@@ -137,6 +140,11 @@ the JSON file. Closing this gap requires direct evidence-file backing in the che
 an enforced test that requires the evidence file.
 The replay requirements NFR-3.4 and NFR-3.9 have no row: no replay result is recorded. Their release requirements
 remain unmet; the absence of a result is not evidence of zero legitimate blocks or of meeting the Ask budget.
+
+The Guard README and user-guide claims are not fully registered: adding rows also requires markers in those
+texts. The release notes' measured memory and concurrency figures still have no independent backing accepted
+by the claims check. Their source is `docs/claims-evidence/latency-2026-12-28.json`, which the check cannot use
+directly as a document backing. These gaps leave NFR-0.14 unmet even when the marked claims pass the check.
 
 ## Release gate
 
