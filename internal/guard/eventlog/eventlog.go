@@ -26,8 +26,9 @@ import (
 // FailureKind is the failure kind (guard-runtime §9.2) of every error wrapping ErrNotWritable.
 const FailureKind = "log_not_writable"
 
-// ErrNotWritable wraps every error of Prune and every error of Append before the record's line is
-// written (lock not acquired, file not read or written): the record is not in the log.
+// ErrNotWritable wraps every error of Prune and Flush and every error of Append before the record's line
+// is written (file not read or written; lock not acquired and the record not saved in events/pending
+// either): the record is not in the log.
 var ErrNotWritable = errors.New("eventlog: " + FailureKind)
 
 // ErrNotDurable wraps an error of Append after the record's line is written (file size not read,
@@ -76,6 +77,9 @@ type Config struct {
 	// LockBudget, when set, is asked at each append for the longest wait and replaces Lock.Budget: a
 	// hook waits until shortly before its own deadline instead of dropping the record (NFR-3.5).
 	LockBudget func() time.Duration
+	// Kept, when set, is told the id of a record that Append saved in events/pending, while Append may still
+	// wait for the lock: from then on the record is not lost, whatever happens to the caller.
+	Kept func(id string)
 	// TearPause, in a benchlock build only, splits each record write in two with a pause between,
 	// so that a SIGKILL during the pause leaves a torn tail (§8.6, §20.3).
 	TearPause time.Duration
@@ -185,9 +189,59 @@ func notDurable(what string, err error) error {
 }
 
 // Append seals rec (built by the caller outside the lock) and writes it as one line of the daily
-// file of its UTC date (§8.5). Every error wraps ErrNotWritable, or ErrNotDurable once the line is
-// written.
+// file of its UTC date (§8.5), after the records that wait in events/pending. A record that does not get
+// the lock is saved there after spoolAfter, so that a caller that is killed while it waits loses
+// nothing; when the lock does not come free within the budget it stays there for the next holder, and
+// Append returns nil. Every error wraps ErrNotWritable, or ErrNotDurable once the line is written.
 func (l *Log) Append(ctx context.Context, rec event.Record) error {
+	budget := l.budget()
+	first := &lockWait{left: min(budget, spoolAfter)}
+
+	err := ctx.Err() // a caller that is about to end has no time for the lock
+	if err == nil {
+		err = l.drain(ctx, "", first)
+	}
+
+	if err == nil {
+		err = l.appendOne(ctx, rec, "", first)
+	}
+
+	if !lockMissed(err) {
+		return err
+	}
+
+	if _, perr := l.prepare(rec); perr != nil {
+		return perr // it could never be appended
+	}
+
+	rest := &lockWait{left: budget - spoolAfter}
+
+	name, serr := l.spool(rec)
+	if serr != nil {
+		if err = l.appendOne(ctx, rec, "", rest); lockMissed(err) {
+			err = errors.Join(err, notWritable("save the record for the next holder of the lock", serr))
+		}
+
+		return err
+	}
+
+	if l.cfg.Kept != nil {
+		l.cfg.Kept(rec.ID)
+	}
+
+	if rest.left <= 0 || ctx.Err() != nil {
+		return nil
+	}
+
+	if err := l.drain(ctx, name, rest); !lockMissed(err) {
+		return err
+	}
+
+	return nil
+}
+
+// appendOne appends rec under one lock. waiting is the name of its file in events/pending, or "".
+func (l *Log) appendOne(ctx context.Context, rec event.Record, waiting string, w *lockWait) error {
 	p, err := l.prepare(rec)
 	if err != nil {
 		return err
@@ -197,6 +251,7 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	if err != nil {
 		return err
 	}
+	defer s.discard()
 
 	fl := l.preflush(p.file, &s)
 
@@ -207,15 +262,29 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		}
 	}
 
-	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.lockOptions())
+	lk, err := l.acquire(ctx, w)
 	if err != nil {
-		s.discard()
-
 		return notWritable("lock", err)
 	}
 
 	start := time.Now()
+
+	if waiting != "" {
+		if ok, err := l.claim(waiting, rec); !ok {
+			if rerr := lk.Release(); rerr != nil && err == nil {
+				err = notWritable("unlock", rerr)
+			}
+
+			return err
+		}
+	}
+
 	f, err := l.appendLocked(p, first, fl, &s)
+
+	inLog := err == nil || errors.Is(err, ErrNotDurable)
+	if waiting != "" && inLog && !l.cfg.Strict {
+		l.unclaim(waiting)
+	}
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notDurable("unlock", rerr)
@@ -227,8 +296,6 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		l.holdsMu.Unlock()
 	}
 
-	s.discard()
-
 	if f == nil {
 		return err
 	}
@@ -239,6 +306,10 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		}
 	}
 
+	if waiting != "" && err == nil && l.cfg.Strict {
+		l.unclaim(waiting) // until the fsync the waiting file is the durable copy
+	}
+
 	if cerr := f.Close(); cerr != nil && err == nil {
 		err = notDurable("close", cerr)
 	}
@@ -246,12 +317,23 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	return err
 }
 
-// lockOptions returns the options of one append: the budget of now, and a yield before each attempt.
+// budget returns the longest wait for the lock of one append.
+func (l *Log) budget() time.Duration {
+	budget := l.cfg.Lock.Budget
+	if l.cfg.LockBudget != nil {
+		budget = l.cfg.LockBudget()
+	}
+
+	if budget <= 0 {
+		return fslock.DefaultBudget
+	}
+
+	return budget
+}
+
+// lockOptions returns the options of one append, with a yield before each attempt; acquire sets the budget.
 func (l *Log) lockOptions() fslock.Options {
 	opt := l.cfg.Lock
-	if l.cfg.LockBudget != nil {
-		opt.Budget = l.cfg.LockBudget()
-	}
 
 	sleep := opt.Sleep
 	if sleep == nil {

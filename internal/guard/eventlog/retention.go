@@ -16,8 +16,13 @@ import (
 // after verifying them and writing state/chain-anchor.json from the last record deleted (§8.7; the
 // upload-pending rule is not implemented). A file that does not verify is kept and is an error. A file
 // that the anchor already covers, left by an interrupted run, is only deleted. It returns the deleted
-// names in date order; errors wrap ErrNotWritable.
+// names in date order; errors wrap ErrNotWritable. It appends the waiting records first (Flush).
 func (l *Log) Prune(ctx context.Context) ([]string, error) {
+	ferr := l.Flush(ctx)
+	if lockMissed(ferr) {
+		return nil, ferr
+	}
+
 	lk, err := fslock.Acquire(ctx, l.path(eventsDir, lockFile), l.cfg.Lock)
 	if err != nil {
 		return nil, notWritable("lock", err)
@@ -30,7 +35,7 @@ func (l *Log) Prune(ctx context.Context) ([]string, error) {
 		err = notWritable("unlock", rerr)
 	}
 
-	return deleted, err
+	return deleted, errors.Join(err, ferr)
 }
 
 func (l *Log) pruneLocked(ctx context.Context) ([]string, error) {

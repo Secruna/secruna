@@ -504,6 +504,22 @@ func TestMaintenanceCutAfterRecord(t *testing.T) {
 	}
 }
 
+// The wall-time cap of maintenance can end before the lock is tried. That is not a refused lock: the
+// hook adds no record, in the log or waiting in events/pending, where the next hook would append it.
+func TestMaintenanceCutBeforeLock(t *testing.T) {
+	home, log, envelope, stamp := maintenanceFixture(t)
+	before := len(pipelineRecords(t, home))
+	gate := newWriteGate(t.Context())
+	gate.cancel() // close has begun: it cancels first and refuses writes after that
+	maintenance(gate, home, log, envelope, func() time.Time { return *stamp }, true)
+	if err := log.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pipelineRecords(t, home); len(got) != before {
+		t.Errorf("maintenance that was cut off added records: %v", got[before:])
+	}
+}
+
 func TestMaintenanceLockUnavailable(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {

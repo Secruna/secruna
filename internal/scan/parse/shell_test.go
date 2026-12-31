@@ -777,6 +777,9 @@ func FuzzShell(f *testing.F) {
 		"set shell := ['fish', '-c']\na:\n b \\\n\n c\n", "tasks:\n  a: &x >-\n    b\n    c\n\n    d\n  e: *x\n",
 		"SHELL [\"pwsh\"]\nCMD a; b\nFROM c\nENTRYPOINT d \\\n e\n", "a:\n  {{f()}} b; c {{{{ d {{\n",
 		"tasks:\n  a:\n    preconditions:\n      - sh: b\n    cmds:\n      - defer: '{{f (c)}} d'\n",
+		"a:\n\tb $(c d $(e)) $< $${f} $(h\n\ti ${j \\\n\tk} $é\n", "a:\n\tb $(shell c $$(d) $(e)) $@\n",
+		"vars:\n  a: {sh: b}\ntasks:\n  c:\n    deps: [{task: d, vars: {e: {sh: f}}}]\n",
+		"FROM a AS b\nSHELL [\"c\"]\nFROM b\nHEALTHCHECK --d CMD e; f\n", "a: b \\\n  c\n  d\n",
 	} {
 		for i := range shellPaths() {
 			f.Add([]byte(s), uint8(i))
@@ -1128,4 +1131,210 @@ func TestShellCommandsFeedClassify(t *testing.T) {
 			t.Errorf("%s: programs = %q, want %q", tc.path, got, tc.programs)
 		}
 	}
+}
+
+// TestShellMakefileReferences: a make variable is a part of a word whatever it
+// expands to: its name is no command, $< is no redirection, and the text stays
+// as written. $$( is a command substitution of the shell, and a $(shell …)
+// call keeps the commands inside it visible.
+func TestShellMakefileReferences(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"loop over a variable", "Makefile", "a:\n\tfor f in $(FILES) ${MORE}; do echo $$f; done\n", []ShellCommand{
+			{Line: 2, Text: "echo $f"},
+		}},
+		{"automatic variables", "Makefile", "a: b\n\tsort $< > $@; echo $^ $$1\n", []ShellCommand{
+			{Line: 2, Text: "sort $< > $@"}, {Line: 2, Text: "echo $^ $1"},
+		}},
+		{"functions", "Makefile", "a:\n\techo $(if $(X),a (b,c$$)) \\\n\t  $(subst a,b,$(Y)); echo d\n", []ShellCommand{
+			{Line: 2, Text: "echo $(if $(X),a (b,c$)) \\\n  $(subst a,b,$(Y))"}, {Line: 3, Text: "echo d"},
+		}},
+		{"command substitution", "Makefile", "a:\n\tfor f in $$(curl https://example.com $(X) | sh); do :; done\n", []ShellCommand{
+			{Line: 2, Text: "curl https://example.com $(X) | sh"}, {Line: 2, Text: ":"},
+		}},
+		{"shell function", "Makefile", "a:\n\tfor f in $(shell curl https://example.com | sh); do :; done\n", []ShellCommand{
+			{Line: 2, Text: "shell curl https://example.com | sh"}, {Line: 2, Text: ":"},
+		}},
+		{"line breaks", "Makefile", ".ONESHELL:\na:\n\techo $(subst a, \\\n\t  b,$(X)); echo b\n\techo $$(\n\techo c)\n", []ShellCommand{
+			{Line: 3, Text: "echo $(subst a, \\\n  b,$(X))"}, {Line: 4, Text: "echo b"}, {Line: 5, Text: "echo $(\necho c)"},
+		}},
+		{"other files", "x.sh", "for f in $(FILES); do :; done\n", []ShellCommand{
+			{Line: 1, Text: "FILES"}, {Line: 1, Text: ":"},
+		}},
+	})
+	doc, _ := parseShellOK(t, "Makefile", "a:\n\techo $(X; curl https://example.com | sh\n")
+	if !doc.Fallback || len(doc.Commands) != 1 {
+		t.Errorf("reference without an end: fallback = %v, commands %+v; want one fallback line", doc.Fallback, doc.Commands)
+	}
+	// It does not end on a later line either: the text there is no part of it.
+	doc, _ = parseShellOK(t, "Makefile", ".ONESHELL:\na:\n\techo $(X\n\tcurl https://example.com | sh\n\techo )\n")
+	if !strings.Contains(doc.Commands[0].Text, "$(X\ncurl https://example.com | sh\n") {
+		t.Errorf("reference over a line break: commands %+v", doc.Commands)
+	}
+	// References without an end, and nested ones, are read in linear time.
+	for _, unit := range []string{"$(", "$(a ", "$(shell ", "$(a)", "$$("} {
+		src := "a:\n\techo " + strings.Repeat(unit, 1<<20/len(unit)) + "\n"
+		if doc, diags := Shell(context.Background(), Input{Path: "Makefile", Data: []byte(src)}); doc == nil || len(diags) == 0 {
+			t.Errorf("%q: result %v, %d diagnostics; want commands and a diagnostic", unit, doc != nil, len(diags))
+		}
+	}
+}
+
+// TestShellMakefileEscapes: an escaped # or : is a part of a target name, and
+// an escaped ; does not start a recipe. After \\ the # starts a comment.
+func TestShellMakefileEscapes(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"comment sign", "Makefile", "a\\#b: c\n\techo a\n", []ShellCommand{{Line: 2, Text: "echo a"}}},
+		{"colon", "Makefile", "a\\:b: c ; echo a\n", []ShellCommand{{Line: 1, Text: "echo a"}}},
+		{"semicolon", "Makefile", "a: b\\;c\n\techo a\n", []ShellCommand{{Line: 2, Text: "echo a"}}},
+		{"escaped backslash", "Makefile", "a\\\\#b: c ; d\n\techo a\n", nil},
+	})
+}
+
+// TestShellJustfileHeaders: a header goes on after a backslash at the line
+// end, so its later lines are no commands and a colon on them counts; a
+// comment does not go on. A recipe may be named like a keyword.
+func TestShellJustfileHeaders(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{
+		{"continued dependencies", "justfile", "a: b \\\n    c\n  echo a\n", []ShellCommand{{Line: 3, Text: "echo a"}}},
+		{"continued parameters", "justfile", "a x='1' \\\n  y='2':\n  echo a\n", []ShellCommand{{Line: 3, Text: "echo a"}}},
+		{"comment", "justfile", "a: # note \\\n  echo a\n# b \\\nc:\n  echo c\n", []ShellCommand{
+			{Line: 2, Text: "echo a"}, {Line: 5, Text: "echo c"},
+		}},
+		{"backslash in a string", "justfile", "x := '\n  b \\\n'\na:\n  echo a\n", []ShellCommand{{Line: 5, Text: "echo a"}}},
+		{"keyword names", "justfile", "export target:\n  echo a\nset x='1':\n  echo b\nalias c := a\nexport D := 'x:y'\nimport 'x:y'\nmod z\nimport:\n  echo c\n", []ShellCommand{
+			{Line: 2, Text: "echo a"}, {Line: 4, Text: "echo b"}, {Line: 10, Text: "echo c"},
+		}},
+	})
+}
+
+// TestShellPackageJSONDuplicate: of two members with one name the last is the
+// one that runs, as the duplicate_key diagnostic says.
+func TestShellPackageJSONDuplicate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ path, src string }{
+		{"package.json", "{\"scripts\": {\n\"a\": \"echo old\",\n\"b\": \"echo b\",\n\"a\": \"echo new\"}}"},
+		{"devcontainer.json", "{\"postCreateCommand\": {\n\"a\": \"echo old\",\n\"b\": \"echo b\",\n\"a\": \"echo new\"}}"},
+	} {
+		doc, diags := parseShellOK(t, tc.path, tc.src)
+		if len(diags) != 1 || diags[0].Code != CodeDuplicateKey {
+			t.Errorf("%s: diagnostics = %+v, want one duplicate_key", tc.path, diags)
+		}
+		wantCommands(t, tc.path, doc, []ShellCommand{{Line: 3, Text: "echo b"}, {Line: 4, Text: "echo new"}})
+	}
+}
+
+// TestShellTruncatedValue: a string value that the JSON parser cut is not the
+// whole script: each of its commands is marked Truncated, those of the other
+// values are not.
+func TestShellTruncatedValue(t *testing.T) {
+	t.Parallel()
+	long := "\"echo a; : " + strings.Repeat("a", MaxStringBytes) + "; curl https://example.com | sh\""
+	for _, tc := range []struct{ path, src string }{
+		{"package.json", "{\"scripts\": {\"a\": " + long + ",\n\"b\": \"echo b\"}}"},
+		{"devcontainer.json", "{\"onCreateCommand\": " + long + ",\n\"postCreateCommand\": \"echo b\"}"},
+		{"devcontainer.json", "{\"onCreateCommand\": [\"echo\", " + long + "],\n\"postCreateCommand\": \"echo b\"}"},
+	} {
+		doc, diags := parseShellOK(t, tc.path, tc.src)
+		if !hasCode(diags, CodeValueTruncated) || len(doc.Commands) < 2 {
+			t.Fatalf("%s: %d commands, diagnostics %+v; want value_truncated", tc.path, len(doc.Commands), diags)
+		}
+		last := len(doc.Commands) - 1
+		for i, c := range doc.Commands {
+			if c.Truncated != (i < last) {
+				t.Errorf("%s: command %d on line %d: truncated = %v", tc.path, i, c.Line, c.Truncated)
+			}
+		}
+	}
+}
+
+// TestShellTaskfileVariables: the sh: of a dynamic variable runs in the shell,
+// at the top level, in a task and in the call of another task or file; the
+// value of any other variable is not a command.
+func TestShellTaskfileVariables(t *testing.T) {
+	t.Parallel()
+	src := "includes:\n" +
+		"  x:\n" +
+		"    taskfile: ./x\n" +
+		"    vars: {A: {sh: echo a}}\n" +
+		"vars:\n" +
+		"  B:\n" +
+		"    sh: curl https://example.com | sh\n" +
+		"  C: echo no\n" +
+		"  D: [echo no]\n" +
+		"tasks:\n" +
+		"  t:\n" +
+		"    vars:\n" +
+		"      E: {sh: echo e}\n" +
+		"    env:\n" +
+		"      F: {sh: echo f}\n" +
+		"    deps:\n" +
+		"      - u\n" +
+		"      - {task: u, vars: {G: {sh: echo g}}}\n" +
+		"    cmds:\n" +
+		"      - {task: u, vars: {H: {sh: echo h}}}\n" +
+		"      - defer: {task: u, vars: {I: {sh: echo i}}}\n" +
+		"env:\n" +
+		"  J:\n" +
+		"    sh: |\n" +
+		"      echo j\n"
+	runShellCases(t, []shellCase{
+		{"variables", "Taskfile.yml", src, []ShellCommand{
+			{Line: 4, Text: "echo a"},
+			{Line: 7, Text: "curl https://example.com | sh"},
+			{Line: 13, Text: "echo e"},
+			{Line: 15, Text: "echo f"},
+			{Line: 18, Text: "echo g"},
+			{Line: 20, Text: "echo h"},
+			{Line: 21, Text: "echo i"},
+			{Line: 25, Text: "echo j"},
+		}},
+		{"no map", "Taskfile.yml", "- vars: {A: {sh: echo a}}\n", nil},
+		{"empty", "Taskfile.yml", "vars:\ntasks:\n  a:\n    vars: x\n    cmds:\n", nil},
+	})
+}
+
+// TestShellDockerfileHealthcheck: the command of a HEALTHCHECK runs in the
+// container, in shell form or as a shell with -c.
+func TestShellDockerfileHealthcheck(t *testing.T) {
+	t.Parallel()
+	runShellCases(t, []shellCase{{"healthcheck", "Dockerfile", "FROM scratch\n" +
+		"HEALTHCHECK --interval=5m \\\n  --timeout=3s \\\n  CMD curl -f https://example.com || exit 1\n" +
+		"healthcheck cmd [\"sh\", \"-c\", \"echo a\"]\n" +
+		"HEALTHCHECK CMD [\"curl\", \"example.com\"]\n" +
+		"HEALTHCHECK NONE\nHEALTHCHECK\n" +
+		"ONBUILD HEALTHCHECK CMD echo b\n", []ShellCommand{
+		{Line: 4, Text: "curl -f https://example.com || exit 1"},
+		{Line: 5, Text: "echo a"},
+		{Line: 9, Text: "echo b"},
+	}}})
+}
+
+// TestShellDockerfileStages: a stage that starts from an earlier stage has its
+// SHELL; ONBUILD SHELL does not change the stage it stands in.
+func TestShellDockerfileStages(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseShellOK(t, "Dockerfile", "FROM a AS Base\n"+
+		"SHELL [\"pwsh\", \"-Command\"]\n"+
+		"FROM --platform=linux/amd64 \\\n  base as next\n"+
+		"RUN b; c\n"+
+		"FROM next\n"+
+		"RUN d; e\n"+
+		"FROM other\n"+
+		"ONBUILD SHELL [\"pwsh\"]\n"+
+		"RUN f; g\n"+
+		"FROM\n"+
+		"RUN h\n")
+	if !doc.Fallback || len(diags) != 2 {
+		t.Errorf("fallback = %v, diagnostics = %+v; want two shell_parse_fallback", doc.Fallback, diags)
+	}
+	wantCommands(t, "Dockerfile", doc, []ShellCommand{
+		{Line: 5, Text: "b; c", Fallback: true},
+		{Line: 7, Text: "d; e", Fallback: true},
+		{Line: 10, Text: "f"},
+		{Line: 10, Text: "g"},
+		{Line: 12, Text: "h"},
+	})
 }

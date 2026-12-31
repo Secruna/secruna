@@ -39,6 +39,16 @@ decision of the period was made under it, and otherwise shows the first 12 digit
 made it. "Never fired" compares the log with the rules of the current policy for the repository you are in, built-in
 rules (`builtin/…`) included.
 
+## Records that wait
+
+One process at a time appends to the log. When a hook does not get the lock in time, it saves its record as a file
+in `~/.secruna/events/pending`, and the next process that takes the lock appends it. Until then, `guard log`,
+`guard log --verify`, `guard report` and `secruna sync` do not see the record. Appended records follow each other in
+the order in which they entered the log, so a record that waited can have an earlier time than the one before it.
+
+A file there that holds no valid record is kept under a name that ends in `.invalid`, and the log gets a
+`guard.error` record with the code `log.pending_invalid`.
+
 ## Verifying the chain
 
 ```text
