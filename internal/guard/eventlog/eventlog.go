@@ -93,6 +93,8 @@ type Log struct {
 	sleep func(time.Duration)
 	// open is os.OpenFile for the daily files, the head and its temporary file; tests probe the lock.
 	open func(name string, flag int, perm os.FileMode) (*os.File, error)
+	// readState is the function readState; tests count the reads of the head by its name.
+	readState func(home, name string) ([]byte, error)
 	// rename is os.Rename for the state files; tests inject a failure.
 	rename func(oldpath, newpath string) error
 	// prepare is the function prepare; tests probe the lock.
@@ -169,7 +171,7 @@ func Open(cfg Config) (*Log, error) {
 		}
 	}
 
-	return &Log{cfg: cfg, sync: (*os.File).Sync, stat: (*os.File).Stat, sleep: time.Sleep, open: os.OpenFile, rename: os.Rename, prepare: prepare, recordHolds: benchlockBuild()}, nil
+	return &Log{cfg: cfg, sync: (*os.File).Sync, stat: (*os.File).Stat, sleep: time.Sleep, open: os.OpenFile, readState: readState, rename: os.Rename, prepare: prepare, recordHolds: benchlockBuild()}, nil
 }
 
 func (l *Log) path(dir, name string) string { return filepath.Join(l.cfg.Home, dir, name) }
@@ -191,12 +193,12 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 		return err
 	}
 
-	fl := l.preflush(p.file)
-
 	s, err := l.stage(p.file)
 	if err != nil {
 		return err
 	}
+
+	fl := l.preflush(p.file, &s)
 
 	var first *prepared
 	if s.log == nil && rec.ChainID == "" { // the record will probably open its daily file
@@ -266,12 +268,18 @@ func (l *Log) lockOptions() fslock.Options {
 	return opt
 }
 
-// preflush syncs the previous daily file outside the lock. A failure leaves the locked
-// path responsible for syncing; a concurrent append or recovery invalidates the saved head.
-func (l *Log) preflush(recFile string) head {
-	b, err := readState(l.cfg.Home, headFile)
-	var h head
-	if err != nil || json.Unmarshal(b, &h) != nil || !isDayFile(h.File) || recFile <= h.File {
+// preflush syncs the previous daily file outside the lock when recFile starts a new day after the
+// head that stage read. A failure leaves the locked path responsible for syncing; a concurrent append
+// or recovery invalidates the saved head.
+func (l *Log) preflush(recFile string, s *staged) head {
+	h := s.seenAs
+	if !s.seenOK { // no head that this version writes: another version's may still name the previous file
+		b, err := l.readState(l.cfg.Home, headFile)
+		if h = (head{}); err != nil || json.Unmarshal(b, &h) != nil || !isDayFile(h.File) {
+			return head{}
+		}
+	}
+	if recFile <= h.File {
 		return head{}
 	}
 	info, err := os.Stat(l.path(eventsDir, h.File)) // size before fsync
@@ -354,7 +362,7 @@ func (l *Log) currentHead(recFile string, s *staged) (head, []event.Record, erro
 	// The head opened before the lock may have been replaced since: use the one that has the name now.
 	l.openHead(s)
 
-	b, err := readState(l.cfg.Home, headFile)
+	b, err := l.readState(l.cfg.Home, headFile)
 	tooLarge := errors.Is(err, errStateTooLarge)
 
 	if err != nil && !tooLarge && !errors.Is(err, fs.ErrNotExist) {
