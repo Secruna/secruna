@@ -544,7 +544,8 @@ func TestHelperProcess(t *testing.T) {
 
 // TestAppendConcurrentProcesses: 16 processes append 1,000 records each to one log; the chain
 // verifies with 16,000 records (NFR-3.5, acceptance criterion 1); every append gets the lock.
-// A benchlock build without -race enforces the p99 bound of 5 ms. Every other build only logs the
+// A benchlock build without -race enforces p99 <= 20 ms and p99.9 <= 100 ms (NFR-3.5, ADR 0038).
+// The maximum is reported, not gated. Every other build only logs the
 // measured value, because race instrumentation and the packages tested in parallel on the same host
 // distort it. Integrity is always checked.
 func TestAppendConcurrentProcesses(t *testing.T) {
@@ -609,17 +610,23 @@ func TestAppendConcurrentProcesses(t *testing.T) {
 	}
 
 	slices.Sort(holds)
-	p50, p99, maxHold := holds[len(holds)/2], holds[len(holds)*99/100], holds[len(holds)-1]
-	t.Logf("lock hold time: p50 %v, p99 %v, max %v", p50, p99, maxHold)
+	// Nearest-rank tail percentiles, matching the concurrency benchmark.
+	p50, p99, maxHold := holds[len(holds)/2], holds[(len(holds)*99+99)/100-1], holds[len(holds)-1]
+	p999 := holds[(len(holds)*999+999)/1000-1]
+	t.Logf("lock hold time: p50 %v, p99 %v, p99.9 %v, max %v", p50, p99, p999, maxHold)
 
 	if !benchlockBuild() || raceBuild {
-		t.Log("lock hold p99 bound not asserted in this build; measure with -tags benchlock without -race")
+		t.Log("lock hold percentile bounds not asserted in this build; measure with -tags benchlock without -race")
 
 		return
 	}
 
-	if p99 > 5*time.Millisecond {
-		t.Errorf("lock hold p99 %v, want at most 5ms (NFR-3.5)", p99)
+	if p99 > 20*time.Millisecond {
+		t.Errorf("lock hold p99 %v, want at most 20ms (NFR-3.5, ADR 0038)", p99)
+	}
+
+	if len(holds) >= 1000 && p999 > 100*time.Millisecond {
+		t.Errorf("lock hold p99.9 %v, want at most 100ms (NFR-3.5, ADR 0038)", p999)
 	}
 }
 
