@@ -1065,7 +1065,7 @@ func compiledWith(t *testing.T, e *Effective, c *Compiled) *Policy {
 
 // FuzzDecode: Decode never panics and never returns a policy with an error. What it accepts
 // encodes to bytes that decode to the same bytes, and after Bind it evaluates to a record
-// with a decision (SEC-4).
+// with a decision (SEC-4). DecodeVerified agrees with it (checkVerified).
 func FuzzDecode(f *testing.F) {
 	doc, err := Parse(gen.Policy(20, 2, 2), Options{File: "fuzz.json", Layer: LayerOrg})
 	if err != nil {
@@ -1073,12 +1073,13 @@ func FuzzDecode(f *testing.F) {
 	}
 
 	good := encoded(f, compileOf(f, Merge([]Source{{Doc: doc}}, MergeOptions{})))
-	device := testDevice(f)
+	device, list := testDevice(f), append(benchSubjects()[:8], pushMain(), readKey())
 
 	f.Add(good)
 	f.Add(good[:len(good)/2])
 	f.Add([]byte("null"))
 	f.Add(bytes.Replace(good, []byte(`"layer":"org"`), []byte(`"layer":"user"`), 1))
+	f.Add(bytes.Replace(good, []byte(`"when":{`), []byte(`"when":{"a":1,`), 1))
 
 	named := bytes.Replace(good, []byte(`"when":`), []byte(`"title":"Push to main","description":"Why the rule exists.","when":`), 1)
 	if c, err := Decode(named); err != nil || bytes.Equal(named, good) || !bytes.Equal(encoded(f, c), named) {
@@ -1088,6 +1089,8 @@ func FuzzDecode(f *testing.F) {
 	f.Add(named)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		checkVerified(t, data, device, list)
+
 		c, err := Decode(data)
 		if err != nil {
 			if c != nil || !errors.Is(err, ErrCompiled) {

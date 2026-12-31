@@ -26,7 +26,8 @@ const LimitWords = "words"
 //     (rejected), so that padding does not hide a stricter command before it;
 //   - syntax error: the whole command is unknown + indirection with
 //     Result.ParseError and no segment; Result.Hosts has the hosts of the URL
-//     literals in the raw text;
+//     literals in the raw text. In a shell body it is the same for that body,
+//     without Result.ParseError;
 //   - nesting deeper than MaxDepth: the part below is not matched and is
 //     unknown + indirection; the parts above are matched;
 //   - more than MaxSegments segments: the rest is unknown + indirection;
@@ -73,6 +74,18 @@ func (c *classifier) rejected(text string, depth int) verdict {
 	}
 	v.merge(c.shellList(f.Stmts, depth))
 	return v
+}
+
+// operatorAtEnd is the syntax error of a text that pipeAtEnd accepts: its
+// position is the operator at the end, which needs a command after it.
+func operatorAtEnd(text string) error {
+	pos := &SyntaxError{Line: 1, Col: 1}
+	for _, b := range []byte(strings.TrimRight(strings.TrimRight(text, " \t\n"), "|&")) {
+		if pos.Col++; b == '\n' {
+			pos.Line, pos.Col = pos.Line+1, 1
+		}
+	}
+	return pos
 }
 
 // failClosed is the verdict of what is not matched: unknown + indirection.

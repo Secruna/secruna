@@ -22,7 +22,8 @@ type Result struct {
 	Segments []ClassifiedSegment
 	// Hosts are the lower-cased hosts of the URL literals in inline code whose
 	// detector matched a network pattern (§6.5) and, after a parse error, of
-	// the URL literals in the raw text (§6.9); sorted and unique.
+	// the URL literals in the raw text of the command or of the shell body that
+	// does not parse (§6.9); sorted and unique.
 	Hosts []string
 	// ParseError is set when the parser rejected the command (§6.9). It
 	// carries the position, never the input. There are then no Segments, unless
@@ -138,7 +139,9 @@ func newClassifier(t *Table, truncated bool) *classifier {
 
 // command parses text, whose segments are at depth, and classifies it. A
 // text that does not parse (err is the syntax error), is nested too deep or
-// is empty is not read: it is at least unknown.
+// is empty is not read: it is at least unknown. Like Parse it uses the Bash
+// dialect only (§6.1): Bash runs the lines before a syntax error, and the tree
+// of another dialect can hide a command in them.
 func (c *classifier) command(text string, depth int) (verdict, error) {
 	if depth > MaxDepth {
 		return c.limit(LimitDepth), nil
@@ -146,15 +149,12 @@ func (c *classifier) command(text string, depth int) (verdict, error) {
 	if bracketsTooDeep(text) {
 		return c.limit(LimitNesting), nil
 	}
+	if !c.truncated && pipeAtEnd(text) { // never parses: skip the parse
+		return failClosed(), operatorAtEnd(text)
+	}
 	f, err := parseShell(text, syntax.LangBash)
 	if err != nil {
-		if pipeAtEnd(text) { // the POSIX parse fails too: skip it
-			return c.rejected(text, depth), err
-		}
-		var posixErr error
-		if f, posixErr = parseShell(text, syntax.LangPOSIX); posixErr != nil {
-			return c.rejected(text, depth), err
-		}
+		return c.rejected(text, depth), err
 	}
 	if treeTooDeep(f) {
 		return c.limit(LimitNesting), nil
@@ -522,11 +522,15 @@ func (c *classifier) interpreter(e *Effective, s *syntax.Stmt, spec interpSpec) 
 
 // body classifies the text that a shell runs (sh -c, eval, watch, a
 // here-document) one level deeper: max(body, unknown) + indirection. A text
-// that is not literal is not classified (§6.4).
+// that is not literal is not classified (§6.4). A syntax error in a body is
+// unknown + indirection and leaves the URL hosts of its raw text (§6.9).
 func (c *classifier) body(text string, literal bool, depth int) verdict {
 	v := failClosed()
 	if literal {
-		inner, _ := c.command(text, depth+1) // a syntax error in a body is unknown + indirection
+		inner, err := c.command(text, depth+1)
+		if err != nil {
+			c.hosts = append(c.hosts, urlHosts(text)...)
+		}
 		v.merge(inner)
 	}
 	return v

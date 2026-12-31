@@ -93,3 +93,5 @@ tests:
   - { case: tn-4-value-not-a-string, kind: true_negative, description: "Helper values that are not strings: not assessed, never no finding" }
   - { case: tp-9-download-cross-reference, kind: true_positive, description: "statusLine download execution links SCN-107 and SCN-701 in both directions" }
   - { case: tp-10-followed-script-cross-reference, kind: true_positive, description: "Dangerous content inside a tracked status script raises its helper to critical through SCN-701" }
+  - { case: tp-11-status-line-missing-type, kind: true_positive, description: "statusLine without type running a download pipeline: high, download_exec" }
+  - { case: tp-12-file-suggestion-missing-type, kind: true_positive, description: "fileSuggestion without type running a tracked harmless script: medium" }

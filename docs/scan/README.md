@@ -197,7 +197,7 @@ and destinations.
 | `table` | A terminal | Findings grouped by severity, each with its location and fix |
 | `md` | A pull request, a job summary, a file | Summary, coverage by OWASP Agentic Top 10 category, inventory of clients and MCP servers, findings, suppressed findings, not-assessed rules, limits |
 | `json` | Programs | The result `secruna.scan/v1`; the schema is in `schemas/` |
-| `sarif` | GitHub code scanning and other SARIF readers | SARIF 2.1.0 |
+| `sarif` | GitHub code scanning and other SARIF readers | SARIF 2.1.0, one run per unit. A file holds at most 20 runs (exit 2 above that) and 10 MB after gzip (exit 3): use `--sarif-split`. Of a run with more than 5,000 results, those of the lowest severity are dropped with the warning `sarif_truncated` |
 | `codequality` | GitLab Code Quality | A JSON array with one entry per finding |
 | `junit` | CI test reports | JUnit XML: one test case per unit and rule; its failures follow `--fail-on` |
 | `html` | A browser, and its print view | One self-contained page: summary, findings per unit, OWASP grid, not assessed, limits ([HTML report](html-report.md)). Also `secruna report --format html` |

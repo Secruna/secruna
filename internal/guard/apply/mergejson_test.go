@@ -625,6 +625,154 @@ func TestMergeKeepsUserCopyOfOwnedElement(t *testing.T) {
 	}
 }
 
+// TestMergeReapplySmallerPlan re-applies with a plan that no longer writes an
+// event, an array and a scalar of the first one: what the records name leaves
+// the file, so that the result equals a fresh apply of the smaller plan.
+func TestMergeReapplySmallerPlan(t *testing.T) {
+	t.Parallel()
+	for _, name := range corpusNames(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := readFixture(t, filepath.Join("corpus", name))
+			for keep := range 3 { // no element, the first event, both events
+				first, err := MergeJSON(t.Context(), userSettings, in, testPlan(t, binA), nil)
+				if err != nil {
+					t.Fatalf("first apply: %v", err)
+				}
+				second, err := MergeJSON(t.Context(), userSettings, first.Data, testPlan(t, binB)[:keep], first.Owned)
+				if err != nil {
+					t.Fatalf("re-apply of %d elements: %v", keep, err)
+				}
+				fresh, err := MergeJSON(t.Context(), userSettings, in, testPlan(t, binB)[:keep], nil)
+				if err != nil {
+					t.Fatalf("fresh apply of %d elements: %v", keep, err)
+				}
+				if diff := cmp.Diff(fresh.Owned, second.Owned); diff != "" {
+					t.Errorf("records of %d elements differ (-fresh +reapply):\n%s", keep, diff)
+				}
+				if bytes.Contains(second.Data, []byte(binA)) {
+					t.Errorf("re-apply of %d elements kept a registration the plan dropped:\n%s", keep, second.Data)
+				}
+				if bytes.Contains(in, []byte("Secruna Guard")) {
+					continue // the fresh apply leaves an earlier registration without a record in a dropped event
+				}
+				if diff := cmp.Diff(string(fresh.Data), string(second.Data)); diff != "" {
+					t.Errorf("re-apply of %d elements differs from a fresh apply (-fresh +reapply):\n%s", keep, diff)
+				}
+			}
+		})
+	}
+}
+
+// TestMergeSmallerPlanKeepsUserContent drops Guard's elements after the user
+// edited around them: only what still has the recorded value or the marker
+// leaves, and a container goes only when nothing of the user's is in it.
+func TestMergeSmallerPlanKeepsUserContent(t *testing.T) {
+	t.Parallel()
+	const audit = `{"type": "command", "command": "/home/alice/bin/audit.sh"}`
+	for _, tt := range []struct{ name, in, old, edit, want string }{
+		{"string added to a created array", "{}\n", `"Read(./secrets/**)",`, `"Bash(rm:*)", "Read(./secrets/**)",`, `{"permissions":{"deny":["Bash(rm:*)"]}}`},
+		{"member added to a created object", "{}\n", `"permissions": {`, `"permissions": {"allow": ["Read(./src/**)"],`, `{"permissions":{"allow":["Read(./src/**)"]}}`},
+		{"scalar changed", "{}\n", `"disableBypassPermissionsMode": "disable"`, `"disableBypassPermissionsMode": "enable"`, `{"permissions":{"disableBypassPermissionsMode":"enable"}}`},
+		{"comment in a created array", "{}\n", `"deny": [`, `"deny": [ // mine`, `{"permissions":{"deny":[]}}`},
+		{"handler added to Guard's group", "{}\n", `"hooks": [`, `"hooks": [` + audit + `,`, `{"hooks":{"PreToolUse":[{"hooks":[{"command":"/home/alice/bin/audit.sh","type":"command"}],"matcher":"*"}]}}`},
+		{"empty containers of the user", `{"permissions": {"deny": []}}`, `"hooks"`, `"hooks"`, `{"permissions":{"deny":[]}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			first, err := MergeJSON(t.Context(), userSettings, []byte(tt.in), testPlan(t, binA), nil)
+			if err != nil {
+				t.Fatalf("first apply: %v", err)
+			}
+			if !bytes.Contains(first.Data, []byte(tt.old)) {
+				t.Fatalf("the edit does not apply to:\n%s", first.Data)
+			}
+			edited := bytes.Replace(first.Data, []byte(tt.old), []byte(tt.edit), 1)
+			second, err := MergeJSON(t.Context(), userSettings, edited, nil, first.Owned)
+			if err != nil {
+				t.Fatalf("re-apply: %v", err)
+			}
+			if diff := cmp.Diff(tt.want, string(standardJSON(t, second.Data))); diff != "" {
+				t.Errorf("after the drop (-want +got):\n%s", diff)
+			}
+			if len(second.Owned) != 0 {
+				t.Errorf("an empty plan owns %+v", second.Owned)
+			}
+			if strings.Contains(tt.edit, "// mine") && !bytes.Contains(second.Data, []byte("// mine")) {
+				t.Errorf("the user's comment is lost:\n%s", second.Data)
+			}
+		})
+	}
+}
+
+// TestMergeSmallerPlanForeignRecords gives the merge records that no longer
+// match the shape of the file: nothing is removed and nothing fails.
+func TestMergeSmallerPlanForeignRecords(t *testing.T) {
+	t.Parallel()
+	in := `{"hooks": "none", "permissions": {"deny": {"a": 1}}}`
+	got, err := MergeJSON(t.Context(), userSettings, []byte(in), nil, []Owned{
+		{Pointer: "/hooks/PreToolUse", Kind: "array_element", ValueSHA256: hexSum(t, "1"), Prior: "absent"},
+		{Pointer: "/permissions/deny", Kind: "array_element", ValueSHA256: hexSum(t, "1"), Prior: "absent"},
+		{Pointer: "/permissions/deny/a", Kind: "member", ValueSHA256: hexSum(t, "1"), Prior: "present"},
+		{Pointer: "/gone", Kind: "member", ValueSHA256: hexSum(t, "1"), Prior: "absent"},
+		{Pointer: "", Kind: "member", ValueSHA256: hexSum(t, `{"hooks":"none","permissions":{"deny":{"a":1}}}`), Prior: "absent"},
+	})
+	if err != nil {
+		t.Fatalf("MergeJSON: %v", err)
+	}
+	if string(got.Data) != in {
+		t.Errorf("file changed: %s", got.Data)
+	}
+}
+
+// TestRemoveAfterUserFillsCreatedContainers: the value_sha256 of a container
+// Guard created covers the whole container and stops matching when the user
+// adds to it. Remove then takes Guard's own children and leaves the user's.
+func TestRemoveAfterUserFillsCreatedContainers(t *testing.T) {
+	t.Parallel()
+	first, err := MergeJSON(t.Context(), userSettings, []byte("{}\n"), testPlan(t, binA), nil)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	edited := strings.Replace(string(first.Data), `"PreToolUse": [`, `"PreToolUse": [`+userGroup+",", 1)
+	edited = strings.Replace(edited, `"permissions": {`, `"permissions": {"allow": ["Read(./src/**)"],`, 1)
+	left, err := stripOwned(t.Context(), File{Path: userSettings, Strategy: "merge_json", Owned: first.Owned}, []byte(edited))
+	if err != nil {
+		t.Fatalf("stripOwned: %v", err)
+	}
+	for _, s := range []string{userGroup, `"allow": ["Read(./src/**)"]`} {
+		if !bytes.Contains(left, []byte(s)) {
+			t.Errorf("remove took the user's %s:\n%s", s, left)
+		}
+	}
+	for _, s := range []string{binA, `"deny"`, "disableBypassPermissionsMode"} {
+		if bytes.Contains(left, []byte(s)) {
+			t.Errorf("remove left Guard's %s:\n%s", s, left)
+		}
+	}
+}
+
+// TestRemoveTakesGuardHandlerFromMixedGroup: a group that got a handler of the
+// user no longer has the recorded value; remove takes Guard's handler out by
+// the marker, so that no Guard hook stays registered, and leaves the user's.
+func TestRemoveTakesGuardHandlerFromMixedGroup(t *testing.T) {
+	t.Parallel()
+	const audit = `{"type": "command", "command": "/home/alice/bin/audit.sh"}`
+	first, err := MergeJSON(t.Context(), userSettings, []byte("{}\n"), testPlan(t, binA), nil)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	edited := bytes.Replace(first.Data, []byte(`"hooks": [`), []byte(`"hooks": [`+audit+`,`), 1)
+	left, err := stripOwned(t.Context(), File{Path: userSettings, Strategy: "merge_json", Owned: first.Owned}, edited)
+	if err != nil {
+		t.Fatalf("stripOwned: %v", err)
+	}
+	want := `{"hooks":{"PreToolUse":[{"hooks":[{"command":"/home/alice/bin/audit.sh","type":"command"}],"matcher":"*"}]}}`
+	if diff := cmp.Diff(want, string(standardJSON(t, left))); diff != "" {
+		t.Errorf("after the remove (-want +got):\n%s", diff)
+	}
+}
+
 // TestMergeReplacesCursorEntries recognises a Cursor registration by the
 // marker, without a prior record: it is replaced and the user's entry stays.
 func TestMergeReplacesCursorEntries(t *testing.T) {
@@ -938,7 +1086,8 @@ func hexSum(t testing.TB, s string) string {
 }
 
 // FuzzMergeJSON checks that any input is either refused or merged into a file
-// that parses, never a panic or an unparsable result (S2), and that a remove
+// that parses, never a panic or an unparsable result (S2), that a re-apply
+// of an empty plan takes every registration out again, and that a remove
 // strips the merged file again.
 func FuzzMergeJSON(f *testing.F) {
 	entries, err := os.ReadDir(filepath.Join("testdata", "merge", "corpus"))
@@ -960,6 +1109,13 @@ func FuzzMergeJSON(f *testing.F) {
 		}
 		if _, err := parseDocument(t.Context(), bytes.TrimPrefix(got.Data, []byte("\xef\xbb\xbf"))); err != nil {
 			t.Fatalf("merged file does not parse: %v", err)
+		}
+		dropped, err := MergeJSON(t.Context(), userSettings, got.Data, nil, got.Owned)
+		if err != nil {
+			t.Fatalf("re-apply of an empty plan: %v", err)
+		}
+		if bytes.Contains(dropped.Data, []byte(binA)) && !bytes.Contains(in, []byte(binA)) {
+			t.Fatalf("an empty plan left a Guard registration:\n%s", dropped.Data)
 		}
 		checkStrip(t, File{Path: userSettings, Format: "json", Strategy: "merge_json", Owned: got.Owned}, in, got.Data)
 	})

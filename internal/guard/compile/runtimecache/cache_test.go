@@ -22,7 +22,6 @@ import (
 	"github.com/secruna/secruna/internal/scan/rules/ruletest"
 	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/policy"
-	"github.com/secruna/secruna/pkg/policy/gen"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -878,7 +877,7 @@ func TestCacheSharedFileAndLocalContexts(t *testing.T) {
 
 func BenchmarkCacheHit(b *testing.B) {
 	c, repo, _ := fixture(b)
-	writePolicy(b, filepath.Join(c.Home, "policy.yaml"), string(gen.Policy(200, 20, 50)))
+	writePolicy(b, filepath.Join(c.Home, "policy.yaml"), devicePolicy(b))
 	first := lookup(b, c, repo)
 	count := 0
 	for _, l := range first.Policy.Layers {

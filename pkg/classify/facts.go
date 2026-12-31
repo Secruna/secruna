@@ -27,12 +27,16 @@ const (
 	// Invoke-WebRequest, http/https, xh/xhs, aria2c) in an earlier pipeline
 	// stage or a script process substitution feeds this shell or interpreter
 	// (download_exec). A segment of a shell body reads the input of its shell
-	// unless an inner pipeline feeds it.
+	// unless an inner pipeline feeds it. Also a segment whose code begins a line
+	// with a substitution of a downloader (sh -c "$(curl …)"), powershell -Command
+	// whose iex runs one, and a shell whose literal here-document or here-string
+	// holds a segment with this fact.
 	FactDownloadIntoInterpreter Fact = "download_into_interpreter"
 	// FactDecodeExec: a decoder (base64 or base32 -d, uudecode, xxd -r,
 	// openssl enc -d or a cipher command with -d) in an earlier stage or a
 	// script process substitution feeds this shell or interpreter, or the
-	// segment is PowerShell -EncodedCommand (decode_exec).
+	// segment is PowerShell -EncodedCommand (decode_exec). Code substitutions and
+	// literal shell input count as for FactDownloadIntoInterpreter.
 	FactDecodeExec Fact = "decode_and_execute"
 	// FactInlineInterpreter: the segment runs inline code: sh -c, eval, or an
 	// interpreter with inline code such as python -c (inline_interpreter).
@@ -90,8 +94,8 @@ var (
 
 // Facts unwraps command and returns the facts of every effective segment. It
 // never executes anything. On any error the result has no segments: a
-// *SyntaxError when the command or a nested body does not parse, a
-// *LimitError when a limit is exceeded. An error means the command was not
+// *SyntaxError when the command, a nested body or the literal input of a shell
+// does not parse, a *LimitError when a limit is exceeded. An error means the command was not
 // assessed; the caller lowers its confidence (scan-engine §3.1 rule 5) and
 // must not read the empty result as a command without dangerous facts.
 func Facts(command string) (CommandFacts, error) {
@@ -109,6 +113,16 @@ func Facts(command string) (CommandFacts, error) {
 type factsBuilder struct {
 	out   []SegmentFacts
 	pipes int // pipelines numbered so far, over all levels
+	// bodies are the facts of the here-documents and here-strings read so far:
+	// the segments of a group share one, which is read once.
+	bodies map[bodyKey][]Fact
+}
+
+// bodyKey is the text of a here-document or here-string that a segment at
+// depth runs.
+type bodyKey struct {
+	depth int
+	text  string
 }
 
 // level adds the facts of effs, the effective segments of command, and of
@@ -173,6 +187,14 @@ func (b *factsBuilder) levelAt(command string, effs []Effective, depth int, stdi
 			facts = append(facts, FactDecodeExec)
 		}
 		facts = append(facts, substitutionFacts(e, effs)...)
+		if e.Form == FormInline && e.Inline.Option == "-Command" && isPowerShell(e.Program) && powerShellDownload(e.Inline.Code) {
+			facts = append(facts, FactDownloadIntoInterpreter)
+		}
+		body, err := b.bodyFacts(e)
+		if err != nil {
+			return err
+		}
+		facts = append(facts, body...)
 		slices.Sort(facts)
 		segs[i].Facts = slices.Compact(facts)
 	}
@@ -216,7 +238,103 @@ func readsCodeFromStdin(e Effective) bool {
 		form, _ := shellForm(e.Args)
 		return form == FormShellStdin
 	}
-	return len(e.Args) == 0 && (strings.EqualFold(e.Program, "iex") || strings.EqualFold(e.Program, "Invoke-Expression"))
+	return len(e.Args) == 0 && isInvokeExpression(e.Program)
+}
+
+func isInvokeExpression(p string) bool {
+	return strings.EqualFold(p, "iex") || strings.EqualFold(p, "Invoke-Expression")
+}
+
+// bodyFacts returns the download and decode facts of the literal here-document
+// or here-string that e runs as its commands (stdinBody). Its commands are no
+// segments, as in Parse, so e carries their facts. Like the body of sh -c, a
+// text that does not parse or exceeds a limit is an error.
+func (b *factsBuilder) bodyFacts(e Effective) ([]Fact, error) {
+	if !readsCodeFromStdin(e) {
+		return nil, nil
+	}
+	text := stdinBody(e.Source.Redirs)
+	switch {
+	case text == "":
+		return nil, nil
+	case isPowerShell(e.Program):
+		if powerShellDownload(text) {
+			return []Fact{FactDownloadIntoInterpreter}, nil
+		}
+		return nil, nil
+	case !isShell(e.Program) && e.Form != FormSource:
+		return nil, nil
+	}
+	key := bodyKey{e.Depth, text}
+	if facts, ok := b.bodies[key]; ok {
+		return facts, nil
+	}
+	if b.bodies == nil {
+		b.bodies = map[bodyKey][]Fact{}
+	}
+	u := unwrapper{}
+	effs, _, err := u.tree(text, e.Depth+1)
+	if err != nil {
+		return nil, err
+	}
+	inner := factsBuilder{bodies: b.bodies}
+	if err := inner.levelAt(text, effs, e.Depth+1, nil); err != nil {
+		return nil, err
+	}
+	var facts []Fact
+	for _, f := range []Fact{FactDecodeExec, FactDownloadIntoInterpreter} {
+		if (CommandFacts{Segments: inner.out}).Has(f) {
+			facts = append(facts, f)
+		}
+	}
+	b.bodies[key] = facts
+	return facts, nil
+}
+
+// powerShellDownload reports that Invoke-Expression runs the output of a
+// downloader in the PowerShell text code: iex (iwr …), iex "$(iwr …)", or iex
+// without an argument in a piece after the downloader (iwr … | iex). The
+// pieces do not say which separator was between them, so iwr …; iex counts too.
+func powerShellDownload(code string) bool {
+	pieces, _ := splitPieces(code, false)
+	fetched := false
+	for _, p := range pieces {
+		if len(p.words) == 0 {
+			continue
+		}
+		first, operands := p.words[0], p.words[1:]
+		name, attached, ok := strings.Cut(first.text, "(")
+		if ok && isInvokeExpression(name) { // iex(iwr …)
+			operands = append([]dialectWord{{text: "(" + attached, dynamic: true}}, operands...)
+		}
+		switch {
+		case !isInvokeExpression(name):
+			fetched = fetched || isDownloader(strings.TrimLeft(first.text, "($"))
+			continue
+		case len(operands) > 1 && strings.EqualFold(operands[0].text, "-Command"):
+			operands = operands[1:]
+		}
+		if len(operands) == 0 && fetched || isDownloader(subexpressionProgram(operands)) {
+			return true
+		}
+	}
+	return false
+}
+
+// subexpressionProgram returns the first word inside the parenthesis or
+// subexpression that words begins with, empty when it begins with neither. In
+// a quoted word only $(…) outside '…' is one.
+func subexpressionProgram(words []dialectWord) string {
+	if len(words) == 0 || !words[0].dynamic || !strings.HasPrefix(words[0].text, "$(") &&
+		(words[0].quoted || !strings.HasPrefix(words[0].text, "(")) {
+		return ""
+	}
+	for _, w := range words {
+		if inside := strings.Fields(strings.TrimLeft(w.text, "($")); len(inside) > 0 {
+			return strings.TrimRight(inside[0], ")")
+		}
+	}
+	return ""
 }
 
 func isInline(e Effective) bool {
@@ -339,12 +457,16 @@ func isDownloader(p string) bool {
 	return slices.Contains([]string{"curl", "wget", "iwr", "invoke-webrequest", "http", "https", "xh", "xhs", "aria2c"}, p)
 }
 
-// substitutionFacts connects a script operand <(...) to its immediate
-// producer segments. Original word nodes distinguish substitutions from
-// quoted text, option values, concatenated paths and later script arguments.
+// substitutionFacts connects a script operand <(...) or a substitution that is
+// code to its immediate producer segments. Original word nodes distinguish
+// substitutions from quoted text, option values, concatenated paths and later
+// script arguments.
 func substitutionFacts(e Effective, effs []Effective) []Fact {
-	ps := scriptSubstitution(e)
-	if ps == nil {
+	from := codeSubstitutions(e)
+	if ps := scriptSubstitution(e); ps != nil {
+		from = append(from, ps)
+	}
+	if len(from) == 0 {
 		return nil
 	}
 	var out []Fact
@@ -353,7 +475,7 @@ func substitutionFacts(e Effective, effs []Effective) []Fact {
 			continue
 		}
 		at := producer.words[0].Pos().Offset()
-		if at < ps.Pos().Offset() || at >= ps.End().Offset() {
+		if !slices.ContainsFunc(from, func(n syntax.Node) bool { return at >= n.Pos().Offset() && at < n.End().Offset() }) {
 			continue
 		}
 		if isDownloader(producer.Program) {
@@ -364,6 +486,79 @@ func substitutionFacts(e Effective, effs []Effective) []Fact {
 		}
 	}
 	return out
+}
+
+// codeSubstitutions returns the command substitutions whose output is a
+// command of the code argument of e: those at the start of a line of it, as
+// in sh -c "$(curl …)", but not sh -c "echo $(curl …)".
+func codeSubstitutions(e Effective) []syntax.Node {
+	word, option := codeWord(e)
+	if word == nil {
+		return nil
+	}
+	var out []syntax.Node
+	start := true // only blanks on the line so far
+	text := func(s string) {
+		s, option = strings.TrimPrefix(s, option), ""
+		if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+			s, start = s[i+1:], true
+		}
+		start = start && strings.TrimSpace(s) == ""
+	}
+	var walk func([]syntax.WordPart)
+	walk = func(parts []syntax.WordPart) {
+		for _, part := range parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				text(p.Value)
+			case *syntax.SglQuoted:
+				text(p.Value)
+			case *syntax.DblQuoted:
+				walk(p.Parts)
+			case *syntax.CmdSubst:
+				if start {
+					out = append(out, p)
+				}
+				start = false
+			default:
+				start = false
+			}
+		}
+	}
+	walk(word.Parts)
+	return out
+}
+
+// codeWord returns the original word that holds the start of the code argument
+// of e, with the option that is attached to it (-c"…", --eval=…); nil when e
+// has none or its words were rewritten (env -S).
+func codeWord(e Effective) (word *syntax.Word, option string) {
+	if isLocalPath(e.Word) || len(e.Args) == 0 || !e.everyWord(e.Args, 0, 0, nil) {
+		return nil, ""
+	}
+	code := e.body
+	switch {
+	case e.Form == FormEval:
+		return e.word(e.Args, 0), ""
+	case isInvokeExpression(e.Program):
+		if len(e.Args) > 1 && strings.EqualFold(e.Args[0], "-Command") {
+			return e.word(e.Args, 1), ""
+		}
+		return e.word(e.Args, 0), ""
+	case e.Form == FormInline:
+		code = e.Inline.Code
+	case e.Form != FormShellCommand || !isShell(e.Program):
+		return nil, ""
+	}
+	if code == "" {
+		return nil, ""
+	}
+	for i, a := range e.Args {
+		if before, ok := strings.CutSuffix(a, code); ok {
+			return e.word(e.Args, i), before
+		}
+	}
+	return nil, ""
 }
 
 func scriptSubstitution(e Effective) *syntax.ProcSubst {

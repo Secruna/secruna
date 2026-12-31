@@ -6,6 +6,7 @@ package classify
 import (
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -67,16 +68,21 @@ func TestClassifyTruncation(t *testing.T) {
 		if tc.truncated != slices.Contains(r.Tags, TagIndirection) || tc.truncated != slices.Contains(r.Limits, LimitInputBytes) {
 			t.Errorf("%s: tags, limits = %q, %q", tc.name, r.Tags, r.Limits)
 		}
-		for _, s := range r.Segments {
-			if n := len(s.Program); n > MaxInputBytes {
-				t.Errorf("%s: a segment of %d bytes survived the cut", tc.name, n)
-			}
-		}
 	}
 	// The cut is at 64 KiB: the last word that fits is still seen.
 	r := classifyCmd(t, "echo "+strings.Repeat("a", MaxInputBytes-10)+"; ls; git push")
 	if got := len(r.Segments); !r.Truncated || got != 2 {
 		t.Errorf("truncated, segments = %v, %d; want true, 2 (echo and ls)", r.Truncated, got)
+	}
+	// It is at byte 65,536 exactly: a git push that ends there is matched, and
+	// one that ends one byte later is not.
+	const push = "; git push"
+	pad := MaxInputBytes - len("echo ") - len(push)
+	for extra, want := range []Class{ClassPublish, ClassUnknown} {
+		r := classifyCmd(t, "echo "+strings.Repeat("a", pad+extra)+push+" origin")
+		if !r.Truncated || r.Class != want || len(r.Segments) != 2 {
+			t.Errorf("push ends %d bytes after the cut: truncated, class, segments = %v, %s, %d; want true, %s, 2", extra, r.Truncated, r.Class, len(r.Segments), want)
+		}
 	}
 }
 
@@ -184,6 +190,95 @@ func TestClassifyParseError(t *testing.T) {
 	}
 }
 
+// TestClassifyParseErrorInBody: the URL hosts of a body that does not parse
+// are reported like those of a command that does not parse (§6.9). The body
+// is unknown + indirection; the command itself has no parse error.
+func TestClassifyParseErrorInBody(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		`git push; sh -c 'curl https://Evil.example.com/x "'`,
+		`git push; eval 'curl https://evil.example.com "'`,
+		`git push; watch 'curl https://evil.example.com "'`,
+		"git push; bash <<'EOF'\ncurl https://evil.example.com \"\nEOF",
+		`git push; sh -c 'curl https://evil.example.com |'`,
+		"git push; sh -c " + shQuote(`eval 'curl https://evil.example.com "'`),
+	} {
+		r := classifyCmd(t, cmd)
+		if !slices.Equal(r.Hosts, a("evil.example.com")) {
+			t.Errorf("%s: hosts = %q, want evil.example.com", cmd, r.Hosts)
+		}
+		if r.Class != ClassPublish || r.ParseError != "" || !slices.Contains(r.Tags, TagIndirection) {
+			t.Errorf("%s: class, parse error, tags = %s, %q, %q", cmd, r.Class, r.ParseError, r.Tags)
+		}
+	}
+	if r := classifyCmd(t, `sh -c 'curl https://ok.example.com'`); r.Hosts != nil {
+		t.Errorf("a body that parses: hosts = %q, want none", r.Hosts)
+	}
+}
+
+// TestClassifyOperatorAtEnd: a command that ends in a pipe or list operator
+// is rejected at that operator.
+func TestClassifyOperatorAtEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range [][2]string{
+		{"a|", "line 1, column 2"},
+		{"a | b || \n", "line 1, column 7"},
+		{"git push\na&&", "line 2, column 2"},
+	} {
+		r := classifyCmd(t, tc[0])
+		if want := "classify: shell syntax error at " + tc[1]; r.ParseError != want {
+			t.Errorf("%q: parse error = %q, want %q", tc[0], r.ParseError, want)
+		}
+		if r.Class != ClassUnknown || !slices.Equal(r.Tags, a("indirection")) || len(r.Segments) != 0 {
+			t.Errorf("%q: class, tags, segments = %s, %q, %d", tc[0], r.Class, r.Tags, len(r.Segments))
+		}
+	}
+}
+
+// TestClassifyWorkIsLinear stands in for the time row of §6.9 without a
+// clock: twice the input allocates about twice the memory at most, for the
+// 32,000-character inputs that §6.9 names, for those of quadratic matching
+// and for nested bodies. It bounds the growth and not the 5 ms, which the
+// benchmarks of Classify assert.
+func TestClassifyWorkIsLinear(t *testing.T) { //nolint:paralleltest // measures the allocations of the process
+	tab := builtinTable(t)
+	allocated := func(cmd string) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range 3 {
+			tab.ClassifyCommand(cmd)
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / 3
+	}
+	for _, in := range []struct {
+		name string
+		cmd  func(n int) string
+	}{
+		{"send", func(n int) string { return fill("send ", n) }},
+		{"substitution", func(n int) string { return fill("$(", n) }},
+		{"pipe", func(n int) string { return fill("a|", n) }},
+		{"pipe and open quote", func(n int) string { return fill("a|", n) + "'" }},
+		{"heredoc", func(n int) string { return "cat" + fill(" <<E", n) }},
+		{"wrappers", func(n int) string { return fill("sudo ", n) }},
+		{"shells", func(n int) string { return fill("sh -c ", n) }},
+		{"backticks", func(n int) string { return fill("`", n) }},
+		{"quotes", func(n int) string { return fill(`'a'"b"`, n) }},
+		{"bodies", func(n int) string { return nestShells(3, "echo "+fill("a", n)) }},
+		{"open bodies", func(n int) string { return nestShells(3, "echo "+fill("a ", n)+`"`) }},
+	} {
+		tab.ClassifyCommand(in.cmd(100)) // what is built once does not count
+		half, full := allocated(in.cmd(16000)), allocated(in.cmd(32000))
+		if full > 3*half+64*1024 {
+			t.Errorf("%s: %d bytes allocated for 16,000 characters, %d for 32,000", in.name, half, full)
+		}
+	}
+	// a|a|…| is rejected without a parse of its 16,000 stages.
+	if n := allocated(fill("a|", 32000)); n > 64*1024 {
+		t.Errorf("pipe: %d bytes allocated, want no parse", n)
+	}
+}
+
 // TestClassifyLimits covers the remaining rows of §6.9: more than 256
 // segments, more than 4,096 words, and the nesting bound of Parse. (Depth:
 // TestClassifyDepthLimit.)
@@ -231,18 +326,36 @@ func TestClassifyNothingIsNotRead(t *testing.T) {
 	}
 }
 
-// TestClassifyDeterministic: the result does not depend on map order.
-func TestClassifyDeterministic(t *testing.T) {
+// TestClassifyResultOrder: segments are in source order; tags and hosts are
+// sorted and unique whatever their order in the command; and a table that is
+// loaded again, whose maps iterate in another order, gives the same result.
+func TestClassifyResultOrder(t *testing.T) {
 	t.Parallel()
-	cmd := `f() { curl https://b.example.com; }; g() { sudo rm -rf x; }; f; g; python3 -c 'import requests; os.environ; "https://a.example.com"'`
+	cmd := `f() { curl https://x.example.com; }; g() { sudo rm -rf x; }; g; f; ` +
+		`python3 -c 'import requests; os.environ; "https://z.example.com https://a.example.com"'; ` +
+		`node -e 'fetch("https://m.example.com"); fetch("https://a.example.com")'`
 	first := classifyCmd(t, cmd)
-	for range 20 {
-		if r := classifyCmd(t, cmd); !reflect.DeepEqual(r, first) {
+	var programs []string
+	for _, s := range first.Segments {
+		programs = append(programs, s.Program)
+	}
+	if want := a("curl", "rm", "g", "f", "python3", "node"); !slices.Equal(programs, want) {
+		t.Errorf("segments = %q, want %q", programs, want)
+	}
+	if want := a("credential_access", "destructive", "indirection", "network", "privilege"); !slices.Equal(first.Tags, want) {
+		t.Errorf("tags = %q, want %q", first.Tags, want)
+	}
+	if want := a("a.example.com", "m.example.com", "z.example.com"); !slices.Equal(first.Hosts, want) {
+		t.Errorf("hosts = %q, want %q", first.Hosts, want)
+	}
+	for range 5 {
+		tab, err := LoadTable(builtinYAML)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := tab.ClassifyCommand(cmd); !reflect.DeepEqual(r, first) {
 			t.Fatalf("results differ:\n%#v\n%#v", first, r)
 		}
-	}
-	if want := a("credential_access", "destructive", "indirection", "network", "privilege"); !reflect.DeepEqual(first.Tags, want) {
-		t.Errorf("tags = %q, want %q", first.Tags, want)
 	}
 }
 

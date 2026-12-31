@@ -23,7 +23,9 @@ import (
 func scanned() []string { return []string{"integrations/npm/", "tools/gen/npm/"} }
 
 // hooks returns the lifecycle scripts npm runs when a package is installed.
-func hooks() []string { return []string{"preinstall", "install", "postinstall"} }
+func hooks() []string {
+	return []string{"preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"}
+}
 
 // maxManifest bounds a package.json; a larger one is refused, not read.
 const maxManifest = 1 << 20
@@ -116,21 +118,40 @@ var errTooLarge = errors.New("larger than 1 MiB")
 // hooksOf returns, in lifecycle order, the install-time hooks that the
 // package.json at file declares.
 func hooksOf(file string) ([]string, error) {
-	content, err := os.ReadFile(file)
+	info, err := os.Stat(file)
 	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
+		return nil, fmt.Errorf("stat: %w", err)
 	}
-
-	if len(content) > maxManifest {
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("manifest is not a regular file")
+	}
+	if info.Size() > maxManifest {
 		return nil, errTooLarge
 	}
 
-	var pkg struct {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	content, err := readManifest(f)
+	closeErr := f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close: %w", closeErr)
+	}
+
+	var pkg *struct {
 		Scripts map[string]json.RawMessage `json:"scripts"`
+		Gypfile bool                       `json:"gypfile"`
 	}
 
 	if err := json.Unmarshal(content, &pkg); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
+	}
+	if pkg == nil {
+		return nil, errors.New("manifest must be an object")
 	}
 
 	var found []string
@@ -140,6 +161,31 @@ func hooksOf(file string) ([]string, error) {
 			found = append(found, hook)
 		}
 	}
+	if pkg.Gypfile {
+		found = append(found, "gypfile (implicit node-gyp install)")
+	}
+	// Presence alone is refused, including a symlink, without reading its contents.
+	_, err = os.Lstat(filepath.Join(filepath.Dir(file), "binding.gyp"))
+	switch {
+	case err == nil:
+		found = append(found, "binding.gyp (implicit node-gyp install)")
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("stat binding.gyp: %w", err)
+	}
 
 	return found, nil
+}
+
+// readManifest also bounds reads if the manifest grows after the size check.
+func readManifest(r io.Reader) ([]byte, error) {
+	content, err := io.ReadAll(io.LimitReader(r, maxManifest+1))
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+
+	if len(content) > maxManifest {
+		return nil, errTooLarge
+	}
+
+	return content, nil
 }
