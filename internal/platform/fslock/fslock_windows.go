@@ -8,6 +8,7 @@ package fslock
 import (
 	"errors"
 	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -18,10 +19,17 @@ const (
 	errorLockViolation      = syscall.Errno(33)
 )
 
+// Reusing the lazy procedures retains their resolved addresses across retries
+// and concurrent callers without loading a DLL during package initialization.
+var windowsLockProcedures = sync.OnceValues(func() (*syscall.LazyProc, *syscall.LazyProc) { //nolint:gochecknoglobals // immutable procedure cache, initialized on first use
+	dll := syscall.NewLazyDLL("kernel32.dll")
+	return dll.NewProc("LockFileEx"), dll.NewProc("UnlockFileEx")
+})
+
 // tryLock takes LockFileEx(LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY) on the first byte
 // of f; it returns false when another handle holds it.
 func tryLock(f *os.File) (bool, error) {
-	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("LockFileEx")
+	proc, _ := windowsLockProcedures()
 	ol := new(syscall.Overlapped)
 
 	r, _, err := proc.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0,
@@ -38,7 +46,7 @@ func tryLock(f *os.File) (bool, error) {
 }
 
 func unlock(f *os.File) error {
-	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("UnlockFileEx")
+	_, proc := windowsLockProcedures()
 	ol := new(syscall.Overlapped)
 
 	r, _, err := proc.Call(f.Fd(), 0, 1, 0,
