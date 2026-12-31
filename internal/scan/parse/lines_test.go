@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 func parseLinesOK(t *testing.T, path, src string) (*LineDoc, []Diagnostic) {
@@ -298,7 +300,12 @@ func FuzzLines(f *testing.F) {
 		if ps1 {
 			path = "a.ps1"
 		}
-		doc, diags := Lines(context.Background(), Input{Path: path, Data: data})
+		var (
+			doc   *LineDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = Lines(context.Background(), Input{Path: path, Data: data}) })
+		checkOutcome(t, doc != nil, diags)
 		if doc == nil {
 			if len(data) > MaxFileBytes {
 				return

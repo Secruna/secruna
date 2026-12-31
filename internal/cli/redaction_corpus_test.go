@@ -438,8 +438,13 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 	}
 
 	enc, dec := json.NewEncoder(stdin), json.NewDecoder(io.TeeReader(stdout, &transcript))
+	called := map[string]bool{}
 
 	call := func(id int, method string, params map[string]any) map[string]any {
+		if name, ok := params["name"].(string); ok && method == "tools/call" {
+			called[name] = true
+		}
+
 		if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 			t.Fatalf("mcp %s: %v", method, err)
 		}
@@ -476,7 +481,7 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 
 	// Every finding record through list_findings, in pages, and the rule text
 	// of explain_rule: the full records carry the evidence.
-	listed, cursor := 0, any(nil)
+	listed, cursor := map[string]bool{}, any(nil)
 
 	for id := 3; id < 60; id++ {
 		args := map[string]any{"scan_id": structured["scan_id"], "limit": 25}
@@ -493,7 +498,17 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 			t.Fatalf("mcp list_findings returned no result (isError %v)", result["isError"])
 		}
 
-		listed += len(findings)
+		// A page returned twice must not stand in for one that is missing.
+		for _, f := range findings {
+			record, _ := f.(map[string]any)
+
+			key, _ := record["id"].(string)
+			if key == "" || listed[key] {
+				t.Fatal("mcp list_findings returned a record without an id, or one record twice")
+			}
+
+			listed[key] = true
+		}
 
 		if cursor = page["next_cursor"]; cursor == nil {
 			break
@@ -503,13 +518,28 @@ func mcpServeOutput(t *testing.T, bin string, fx corpusFixture) redactionOutput 
 	// Every record of the scan, not only the projection of scan_path (at most
 	// 50): summary.total counts the findings of the scan (scan-engine §5.6).
 	summary, _ := structured["summary"].(map[string]any)
-	if total, ok := summary["total"].(float64); !ok || float64(listed) != total || cursor != nil {
-		t.Fatalf("mcp list_findings returned %d findings of summary.total %v, next_cursor nil: %v", listed, summary["total"], cursor == nil)
+	if total, ok := summary["total"].(float64); !ok || float64(len(listed)) != total || cursor != nil {
+		t.Fatalf("mcp list_findings returned %d findings of summary.total %v, next_cursor nil: %v", len(listed), summary["total"], cursor == nil)
 	}
 
 	reply = call(60, "tools/call", map[string]any{"name": "explain_rule", "arguments": map[string]any{"rule_id": "SCN-101"}})
 	if result, _ = reply["result"].(map[string]any); result["isError"] == true || result["structuredContent"] == nil {
 		t.Fatalf("mcp explain_rule returned no result (isError %v)", result["isError"])
+	}
+
+	// The transcript holds a response of every tool that the server offers.
+	reply = call(61, "tools/list", map[string]any{})
+	result, _ = reply["result"].(map[string]any)
+
+	tools, _ := result["tools"].([]any)
+	if len(tools) == 0 || result["nextCursor"] != nil {
+		t.Fatalf("mcp tools/list returned %d tools, nextCursor nil: %v", len(tools), result["nextCursor"] == nil)
+	}
+
+	for _, tool := range tools {
+		if name, _ := tool.(map[string]any)["name"].(string); !called[name] {
+			t.Errorf("mcp serve offers the tool %q, which the redaction corpus does not call", name)
+		}
 	}
 
 	_ = stdin.Close()
@@ -546,6 +576,76 @@ func strictProblems(outs []redactionOutput, idx leakIndex, planted []plantedSecr
 	return problems, leaks
 }
 
+// claimedChannels maps each output channel that the published redaction
+// sentence may name to the outputs of collectOutputs that search it. The
+// scans of the corpus write no diagnostics to stderr, so the sentence does not
+// name them; naming them fails until the corpus produces some.
+var claimedChannels = map[string][]string{ //nolint:gochecknoglobals // immutable test data
+	"table":          {"table stdout", "table --verbose file"},
+	"Markdown":       {"md stdout", "md --verbose file"},
+	"JSON":           {"json stdout", "json --verbose file"},
+	"SARIF":          {"sarif stdout", "sarif --verbose file"},
+	"diagnostics":    {"table diagnostics (stderr)", "md diagnostics (stderr)", "json diagnostics (stderr)", "sarif diagnostics (stderr)"},
+	"verbose output": {"table --verbose file", "md --verbose file", "json --verbose file", "sarif --verbose file"},
+	"MCP responses":  {"mcp serve responses"},
+}
+
+// redactionSentence matches the published sentence of the claim
+// CLM-scan-redaction-corpus with its white space folded.
+var redactionSentence = regexp.MustCompile(`<!-- claim: CLM-scan-redaction-corpus --> In the redaction corpus, Scan emits no fragment of eight or more secret characters in ([^.]+)\.`)
+
+// channelProblems returns every channel named by the redaction sentence of
+// doc that outs do not search. An output without a byte searches nothing.
+func channelProblems(doc string, outs []redactionOutput) []string {
+	m := redactionSentence.FindStringSubmatch(strings.Join(strings.Fields(doc), " "))
+	if m == nil {
+		return []string{"the document has no redaction sentence"}
+	}
+
+	var problems []string
+
+	for _, channel := range strings.Split(strings.ReplaceAll(m[1], " or ", ", "), ", ") {
+		names, ok := claimedChannels[channel]
+		if !ok {
+			problems = append(problems, "no output is known for the channel "+channel)
+		}
+
+		for _, name := range names {
+			if !slices.ContainsFunc(outs, func(o redactionOutput) bool { return o.name == name && len(o.data) > 0 }) {
+				problems = append(problems, channel+": "+name+" was not searched")
+			}
+		}
+	}
+
+	return problems
+}
+
+// TestRedactionSentenceChannels is the test of channelProblems: a channel that
+// no output searches, an output that is absent or empty, and a document
+// without the sentence are each a problem.
+func TestRedactionSentenceChannels(t *testing.T) {
+	const sentence = "<!-- claim: CLM-scan-redaction-corpus -->\nIn the redaction corpus, Scan emits no fragment of eight or more secret characters in "
+
+	outs := []redactionOutput{{"json stdout", []byte("{}")}, {"json --verbose file", []byte("{}")}, {"mcp serve responses", nil}}
+
+	for _, tc := range []struct {
+		name, doc string
+		want      int
+	}{
+		{"searched", sentence + "JSON.", 0},
+		{"output absent", sentence + "JSON or\nMarkdown.", 2},
+		{"output empty", sentence + "JSON or MCP responses.", 1},
+		{"channel unknown", sentence + "JSON, log files or JSON.", 1},
+		{"no sentence", "Scan emits no secret.", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if p := channelProblems(tc.doc, outs); len(p) != tc.want {
+				t.Errorf("got %d problems, want %d: %v", len(p), tc.want, p)
+			}
+		})
+	}
+}
+
 // reportsLate reports whether data names secret_redacted_late or holds the
 // replacement <redacted:pattern> of report.SafeWriter. The angle bracket is
 // left out, because secruna mcp serve and encoding/json escape it; the
@@ -562,7 +662,8 @@ func reportsLate(data []byte) bool {
 // reports secret_redacted_late. A value of the redaction-only pattern is
 // planted as well; the last line of defence does not know it, so the
 // renderers' redaction alone must hold, and every format that shows the text
-// of a finding (not ciFormat) must show that it did.
+// of a finding (not ciFormat) must show that it did. The searched outputs
+// include every channel that docs/scan/README.md names.
 func TestRedactionCorpus(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(corpusDir, redactionCorpus, "tree/dot-github/workflows/ci.yml"))
 	if err != nil {
@@ -591,6 +692,15 @@ func TestRedactionCorpus(t *testing.T) {
 	checkModelReads(t, fx, planted)
 
 	outs := collectOutputs(t, buildBinary(t), fx)
+
+	guide, err := os.ReadFile(filepath.FromSlash("../../docs/scan/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range channelProblems(string(guide), outs) {
+		t.Errorf("docs/scan/README.md: %s", p)
+	}
 
 	problems, leaks := strictProblems(outs, newLeakIndex(t, all), all)
 	for _, p := range problems {

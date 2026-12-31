@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -46,48 +47,14 @@ func TestGuardQuickstartApplyChild(t *testing.T) {
 }
 
 // TestGuardQuickstartSteps runs every step of docs/guard/quickstart.md, in document order, on
-// a fixture home with a stand-in claude, and requires exit 0 from each. It needs no
-// pseudo-terminal: guard apply confirms through the caller seam of the package's tests. The
+// a fixture home with a stand-in claude, and requires exit 0 from each; guard status may exit 1
+// when a slow round trip of guard apply is all that failed (onlySlowTripFailed). It needs no
+// pseudo-terminal:guard apply confirms through the caller seam of the package's tests. The
 // docs test of the quick start (docs/guard/quickstart_test.go) runs the same steps with guard
 // apply on a real pseudo-terminal.
 func TestGuardQuickstartSteps(t *testing.T) {
-	bin := buildBinary(t)
-	applyBin := copyTestBinary(t)
-	if err := os.WriteFile(filepath.Join(filepath.Dir(applyBin), "registered-binary"), []byte(bin), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	user, repo, path := filepath.Join(dir, "user"), filepath.Join(dir, "repo"), filepath.Join(dir, "bin")
-	for _, d := range []string{user, filepath.Join(repo, ".git"), path} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script(t, filepath.Join(path, "claude"), "echo '2.1.330 (Claude Code)'\n")
-	env := []string{"HOME=" + user, "PATH=" + path}
-	run := func(name, stdin string, args ...string) (int, string) {
-		cmd := exec.CommandContext(t.Context(), name, args...)
-		cmd.Dir, cmd.Env = repo, env
-		if stdin != "" {
-			cmd.Stdin = strings.NewReader(stdin)
-		}
-		out, err := cmd.CombinedOutput()
-		var exit *exec.ExitError
-		if err != nil && !errors.As(err, &exit) {
-			t.Fatal(err)
-		}
-		return cmd.ProcessState.ExitCode(), string(out)
-	}
-	payload := `{"session_id":"docs-quickstart","transcript_path":null,"cwd":` + strconv.Quote(repo) +
-		`,"permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash",` +
-		`"tool_input":{"command":"git status","description":"quick start"},"tool_use_id":"toolu_docs_01"}`
-	policy := filepath.Join(user, ".secruna", "policy.yaml")
+	f := newQuickstart(t)
+	policy := filepath.Join(f.user, ".secruna", "policy.yaml")
 	for _, s := range quickstartSteps(t) {
 		var exit int
 		var out string
@@ -108,24 +75,250 @@ func TestGuardQuickstartSteps(t *testing.T) {
 			}
 			continue
 		case s.marker == "agent tool call":
-			exit, out = run(bin, payload, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", filepath.Join(user, ".secruna"))
+			exit, out = f.toolCall()
 		case slices.Equal(s.args, []string{"guard", "apply"}):
-			exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
-			for retry := 0; retry < slowApplyRetries && exit == 0 && slowApply(user); retry++ {
+			exit, out = f.apply()
+			for retry := 0; retry < slowApplyRetries && exit == 0 && len(slowApply(f.user)) > 0; retry++ {
 				t.Logf("quickstart.md:%d: a round trip exceeded the budget; guard apply again", s.line)
-				exit, out = run(applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
+				exit, out = f.apply()
+			}
+		case slices.Equal(s.args, []string{"guard", "status"}):
+			exit, out = f.run(f.bin, "", s.args...)
+			if exit == cli.ExitFindings && f.onlySlowTripFailed() {
+				t.Logf("quickstart.md:%d: %s: exit 1 only because every guard apply had a slow round trip: %q", s.line, s.String(), slowApply(f.user))
+				continue
 			}
 		default:
-			exit, out = run(bin, "", s.args...)
+			exit, out = f.run(f.bin, "", s.args...)
 		}
 		if exit != 0 {
-			t.Fatalf("quickstart.md:%d: %s exited %d:\n%s", s.line, s.String(), exit, out)
+			manifest, err := os.ReadFile(f.manifest())
+			t.Fatalf("quickstart.md:%d: %s exited %d:\n%s\nmanifest (%v):\n%s", s.line, s.String(), exit, out, err, manifest)
 		}
 		t.Logf("quickstart.md:%d: %s: exit 0", s.line, s.String())
 	}
-	applied, err := os.ReadFile(filepath.Join(user, ".secruna", "state", "applied.json"))
+	applied, err := os.ReadFile(f.manifest())
 	if err != nil || !bytes.Contains(applied, []byte(`"mode":"enforce"`)) && !bytes.Contains(applied, []byte(`"mode": "enforce"`)) {
 		t.Fatalf("after the quick start the manifest does not record enforce (%v):\n%s", err, applied)
+	}
+}
+
+// quickstart is the fixture of the quick start: a home, a repository and a PATH with a stand-in claude.
+type quickstart struct {
+	bin, applyBin, user, repo string
+	env                       []string
+	t                         *testing.T
+}
+
+func newQuickstart(t *testing.T) quickstart {
+	t.Helper()
+	f := quickstart{t: t, bin: buildBinary(t), applyBin: copyTestBinary(t)}
+	f.register(f.bin)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, tmp := filepath.Join(dir, "bin"), filepath.Join(dir, "tmp")
+	f.user, f.repo = filepath.Join(dir, "user"), filepath.Join(dir, "repo")
+	for _, d := range []string{f.user, filepath.Join(f.repo, ".git"), path, tmp} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script(t, filepath.Join(path, "claude"), "echo '2.1.330 (Claude Code)'\n")
+	// The round trip of guard apply works in a temporary directory; without TMPDIR it would need a writable /tmp.
+	f.env = []string{"HOME=" + f.user, "PATH=" + path, "TMPDIR=" + tmp}
+	return f
+}
+
+// register names the binary that guard apply registers as the hook.
+func (f quickstart) register(bin string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(f.applyBin), "registered-binary"), []byte(bin), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// slowHook is a program that becomes the built binary after more than the doctor's 150 ms budget. It is compiled because
+// the doctor refuses a registration of a script.
+const slowHook = `package main
+
+import (
+	"os"
+	"syscall"
+	"time"
+)
+
+func main() {
+	time.Sleep(200 * time.Millisecond)
+	if err := syscall.Exec(%[1]q, append([]string{%[1]q}, os.Args[1:]...), os.Environ()); err != nil {
+		panic(err)
+	}
+}
+`
+
+// registerSlow makes guard apply register slowHook, so that every round trip exceeds the budget.
+func (f quickstart) registerSlow() {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	source, slow := filepath.Join(dir, "main.go"), filepath.Join(dir, "secruna")
+	if err := os.WriteFile(source, fmt.Appendf(nil, slowHook, f.bin), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(f.t.Context(), "go", "build", "-o", slow, source).CombinedOutput(); err != nil {
+		f.t.Fatalf("go build: %v\n%s", err, out)
+	}
+	f.register(slow)
+}
+
+func (f quickstart) run(name, stdin string, args ...string) (int, string) {
+	f.t.Helper()
+	cmd := exec.CommandContext(f.t.Context(), name, args...)
+	cmd.Dir, cmd.Env = f.repo, f.env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		f.t.Fatal(err)
+	}
+	return cmd.ProcessState.ExitCode(), string(out)
+}
+
+func (f quickstart) apply() (int, string) {
+	f.t.Helper()
+	return f.run(f.applyBin, "", "-test.run=^TestGuardQuickstartApplyChild$")
+}
+
+func (f quickstart) toolCall() (int, string) {
+	f.t.Helper()
+	payload := `{"session_id":"docs-quickstart","transcript_path":null,"cwd":` + strconv.Quote(f.repo) +
+		`,"permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash",` +
+		`"tool_input":{"command":"git status","description":"quick start"},"tool_use_id":"toolu_docs_01"}`
+	return f.run(f.bin, payload, "guard", "hook", "--client", "claude-code", "--event", "PreToolUse", "--home", filepath.Join(f.user, ".secruna"))
+}
+
+func (f quickstart) manifest() string {
+	return filepath.Join(f.user, ".secruna", "state", "applied.json")
+}
+
+func (f quickstart) writeManifest(data []byte) {
+	f.t.Helper()
+	if err := os.WriteFile(f.manifest(), data, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// setVerification records status and notes as the verification of every install and returns the manifest as it was.
+func (f quickstart) setVerification(status string, notes ...string) []byte {
+	f.t.Helper()
+	before, err := os.ReadFile(f.manifest())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(before, &m); err != nil {
+		f.t.Fatal(err)
+	}
+	installs, _ := m["installs"].([]any)
+	if len(installs) == 0 {
+		f.t.Fatal("the manifest has no installs")
+	}
+	for _, in := range installs {
+		install, _ := in.(map[string]any)
+		v, ok := install["verification"].(map[string]any)
+		if !ok {
+			f.t.Fatal("an install of the manifest has no verification")
+		}
+		v["status"], v["notes"] = status, notes
+	}
+	after, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.writeManifest(after)
+	return before
+}
+
+// onlySlowTripFailed reports whether a slow round trip is the sole reason why guard status fails: the manifest records
+// no other failed verification, and with that verification recorded as ok guard status exits 0. A busy machine can
+// exceed the budget in every guard apply; the quick start checks the steps, not the speed of one call.
+func (f quickstart) onlySlowTripFailed() bool {
+	f.t.Helper()
+	if len(slowApply(f.user)) == 0 {
+		return false
+	}
+	before := f.setVerification("ok")
+	defer f.writeManifest(before)
+	exit, _ := f.run(f.bin, "", "guard", "status")
+	return exit == cli.ExitOK
+}
+
+// TestGuardQuickstartSlowStatus is the control of onlySlowTripFailed: it accepts a slow round trip and nothing else.
+func TestGuardQuickstartSlowStatus(t *testing.T) {
+	const (
+		failed = "round_trip_failed"
+		wrong  = "round_trip: PreToolUse: wrong answer to the self-test; re-run secruna guard apply"
+		path   = "failure_path: PreToolUse: an internal error in observe does not allow; re-run secruna guard apply"
+	)
+	f := newQuickstart(t)
+	f.registerSlow()
+	for _, step := range []func() (int, string){
+		func() (int, string) { return f.run(f.bin, "", "guard", "init") }, f.apply, f.toolCall,
+	} {
+		if exit, out := step(); exit != cli.ExitOK {
+			t.Fatalf("exit %d:\n%s", exit, out)
+		}
+	}
+	// The note as the doctor words it. A busy machine can add another one, so only this one is taken.
+	recorded := verifications(f.user)
+	if len(recorded) != 1 || !slices.ContainsFunc(recorded[0].Notes, slowNote.MatchString) {
+		t.Fatalf("verifications %+v, want one with the note of a slow round trip", recorded)
+	}
+	slow := recorded[0].Notes[slices.IndexFunc(recorded[0].Notes, slowNote.MatchString)]
+	settings := filepath.Join(f.user, ".claude", "settings.json")
+	for _, tc := range []struct {
+		name         string
+		status       string
+		notes        []string
+		unregistered bool
+		want         bool
+	}{
+		{name: "slow round trip", status: failed, notes: []string{slow}, want: true},
+		{name: "wrong answer", status: failed, notes: []string{wrong}},
+		{name: "slow round trip and failure path", status: failed, notes: []string{slow, path}},
+		{name: "no notes", status: failed},
+		{name: "slow note under another status", status: "managed_precedence_discards", notes: []string{slow}},
+		// Last: the hook stays removed.
+		{name: "slow round trip and hook removed", status: failed, notes: []string{slow}, unregistered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := f
+			f.t = t
+			f.setVerification(tc.status, tc.notes...)
+			if tc.unregistered {
+				if err := os.WriteFile(settings, []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(f.manifest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exit, out := f.run(f.bin, "", "guard", "status"); exit != cli.ExitFindings {
+				t.Fatalf("guard status exited %d, want 1:\n%s", exit, out)
+			}
+			if got := f.onlySlowTripFailed(); got != tc.want {
+				t.Errorf("accepted = %t, want %t", got, tc.want)
+			}
+			if after, err := os.ReadFile(f.manifest()); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the manifest was not put back (%v)", err)
+			}
+		})
 	}
 }
 
@@ -328,42 +521,53 @@ func copyTestBinary(t *testing.T) string {
 // check machine ran three slow round trips in a row; the steps, not the speed of one call, are what this test checks.
 const slowApplyRetries = 6
 
-// slowApply reports whether the manifest under home records a verification that failed only because a round trip took
-// longer than the doctor's budget. One hook start can exceed it on a loaded CI host although nothing is wrong (owner
-// decision 2026-12-07, as in the doctor's own timed tests); the quick start's remedy for it is to run guard apply again.
-func slowApply(home string) bool {
-	data, err := os.ReadFile(filepath.Join(home, ".secruna", "state", "applied.json"))
-	if err != nil {
-		return false
-	}
-	var m struct {
-		Installs []struct {
-			Verification struct {
-				Status string   `json:"status"`
-				Notes  []string `json:"notes"`
-			} `json:"verification"`
-		} `json:"installs"`
-	}
-	if json.Unmarshal(data, &m) != nil {
-		return false
-	}
-	slow := false
-	for _, in := range m.Installs {
-		v := in.Verification
+// slowApply returns the notes of a verification, recorded in the manifest under home, that failed only because a round
+// trip took longer than the doctor's budget, and none for any other result. One hook start can exceed it on a loaded CI
+// host although nothing is wrong, as in the doctor's own timed tests; the quick start's remedy is to run guard apply again.
+func slowApply(home string) []string {
+	var slow []string
+	for _, v := range verifications(home) {
 		if v.Status == "ok" {
 			continue
 		}
 		if v.Status != "round_trip_failed" || len(v.Notes) == 0 {
-			return false
+			return nil
 		}
 		for _, n := range v.Notes {
 			if !slowNote.MatchString(n) {
-				return false
+				return nil
 			}
 		}
-		slow = true
+		slow = append(slow, v.Notes...)
 	}
 	return slow
+}
+
+// verification is the result of one install as the manifest records it.
+type verification struct {
+	Status string   `json:"status"`
+	Notes  []string `json:"notes"`
+}
+
+// verifications are those of the manifest under home, none when it cannot be read.
+func verifications(home string) []verification {
+	data, err := os.ReadFile(filepath.Join(home, ".secruna", "state", "applied.json"))
+	if err != nil {
+		return nil
+	}
+	var m struct {
+		Installs []struct {
+			Verification verification `json:"verification"`
+		} `json:"installs"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return nil
+	}
+	var out []verification
+	for _, in := range m.Installs {
+		out = append(out, in.Verification)
+	}
+	return out
 }
 
 var slowNote = regexp.MustCompile(`^round_trip: \w+: \d+ ms, more than \d+ ms;`)

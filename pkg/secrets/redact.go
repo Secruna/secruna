@@ -45,7 +45,8 @@ func Fingerprint(value string) string {
 // replaced (fail closed). The display form carries a prefix and a hash
 // prefix of the value, from which a guess of the value can be confirmed; a
 // writer of the local log must use
-// Default().Redact(text, FormLog) instead (§8.4, NFR-3.8).
+// Default().Redact(text, FormLog) instead (§8.4, NFR-3.8). The size of text is
+// not limited; see "Stated limits" in the package documentation.
 func Redact(text string) string {
 	return Default().Redact(text, FormDisplay)
 }

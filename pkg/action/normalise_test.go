@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -425,6 +426,106 @@ func TestNormaliseFailsClosed(t *testing.T) {
 				t.Errorf("the error repeats the payload: %v", err)
 			}
 		})
+	}
+}
+
+// Normalise takes the time and the identity from the hook, not from the payload, and still
+// refuses what action-v1 cannot hold or what contradicts itself: the hook then fails closed.
+func TestNormaliseChecksTimeAndIdentity(t *testing.T) {
+	t.Parallel()
+
+	tail := strings.Repeat("0", 25) + "z"
+	at := func(local, weekday string, offset int) func(*Env) {
+		return func(e *Env) {
+			e.Time = &schema.ActionTime{Local: local, Weekday: weekday, UTCOffsetMin: offset}
+		}
+	}
+	member := func(id schema.Identity) func(*Env) { return func(e *Env) { e.Identity = &id } }
+
+	tests := []struct {
+		name string
+		edit func(*Env)
+		ok   bool
+	}{
+		{"offset at the lower limit", at("2026-11-22T14:31:05", "sun", -840), true},
+		{"offset at the upper limit", at("2026-11-22T14:31:05", "sun", 840), true},
+		{"leap day", at("2028-02-29T00:00:00", "tue", 0), true},
+		{"zero time", at("", "", 0), false},
+		{"time with a zone", at("2026-11-22T14:31:05Z", "sun", 0), false},
+		{"time with a fraction", at("2026-11-22T14:31:05.5", "sun", 0), false},
+		{"time with a one-digit hour", at("2026-11-22T4:31:05", "sun", 0), false},
+		{"time with a line feed", at("2026-11-22T14:31:05\n", "sun", 0), false},
+		{"day that does not exist", at("2026-02-30T14:31:05", "mon", 0), false},
+		{"hour that does not exist", at("2026-11-22T24:00:00", "sun", 0), false},
+		{"no weekday", at("2026-11-22T14:31:05", "", 0), false},
+		{"weekday in another form", at("2026-11-22T14:31:05", "Sun", 0), false},
+		{"weekday of another date", at("2026-11-22T14:31:05", "mon", 0), false},
+		{"offset below the limit", at("2026-11-22T14:31:05", "sun", -841), false},
+		{"offset above the limit", at("2026-11-22T14:31:05", "sun", 841), false},
+
+		{"not enrolled", func(e *Env) { e.Identity = nil }, true},
+		{"full identity", member(schema.Identity{UserID: "usr_" + tail, DeviceID: "dev_" + tail, Teams: []string{"payments"}}), true},
+		{"teams only", member(schema.Identity{Teams: []string{"payments"}}), true},
+		{"team at the limit", member(schema.Identity{Teams: []string{strings.Repeat("t", 128)}}), true},
+		{"user id without its prefix", member(schema.Identity{UserID: "alice"}), false},
+		{"user id with the prefix of a device", member(schema.Identity{UserID: "dev_" + tail}), false},
+		{"user id that is too short", member(schema.Identity{UserID: "usr_" + tail[1:]}), false},
+		{"user id that is too long", member(schema.Identity{UserID: "usr_0" + tail}), false},
+		{"user id with an unused letter", member(schema.Identity{UserID: "usr_" + tail[1:] + "u"}), false},
+		{"device id in upper case", member(schema.Identity{DeviceID: "dev_" + strings.ToUpper(tail)}), false},
+		{"device id with the prefix of a user", member(schema.Identity{DeviceID: "usr_" + tail}), false},
+		{"team over the limit", member(schema.Identity{Teams: []string{"payments", strings.Repeat("t", 129)}}), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeEnv(normVector{})
+			tt.edit(&env)
+
+			a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "ls"}), env)
+			if !tt.ok {
+				if !errors.Is(err, ErrEnv) || !reflect.DeepEqual(a, Action{}) {
+					t.Fatalf("Normalise = %s, %v; want the zero Action and ErrEnv", pretty(a), err)
+				}
+
+				if strings.Contains(err.Error(), "alice") || strings.Contains(err.Error(), "2026") {
+					t.Errorf("the error repeats the value: %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Normalise: %v", err)
+			}
+
+			if !reflect.DeepEqual(a.Time, env.Time) || !reflect.DeepEqual(a.Identity, env.Identity) {
+				t.Errorf("time = %s, identity = %s; want those of the Env", pretty(a.Time), pretty(a.Identity))
+			}
+
+			encoded(t, a)
+		})
+	}
+}
+
+// One Env serves several calls, so an Action shares neither the time nor the identity with it.
+func TestNormaliseCopiesTimeAndIdentity(t *testing.T) {
+	t.Parallel()
+
+	env := fakeEnv(normVector{})
+	env.Identity = &schema.Identity{Teams: []string{"payments"}}
+
+	a, err := Normalise("claude-code", "PreToolUse", claudePayload(t, "Bash", map[string]any{"command": "ls"}), env)
+	if err != nil {
+		t.Fatalf("Normalise: %v", err)
+	}
+
+	env.Time.Weekday, env.Identity.UserID, env.Identity.Teams[0] = "mon", "usr_x", "admins"
+
+	if want := (&schema.Identity{Teams: []string{"payments"}}); a.Time.Weekday != "sun" || !reflect.DeepEqual(a.Identity, want) {
+		t.Errorf("time = %s, identity = %s; want them unchanged", pretty(a.Time), pretty(a.Identity))
 	}
 }
 
@@ -1015,12 +1116,11 @@ func FuzzNormalise(f *testing.F) {
 	})
 }
 
-// BenchmarkNormalise measures Normalise over the eight example payloads against a real
+// BenchmarkNormalise measures warm Normalise calls over the eight example payloads against a real
 // directory tree and fails when the budget of guard-classification §1 rule 4 is exceeded:
-// p50 at most 1.0 ms and p95 at most 3.0 ms.
+// p50 at most 1.0 ms and p95 at most 3.0 ms. Runs with fewer than 100 samples report
+// that the budget was not checked. Initial table loading is excluded from these timings.
 func BenchmarkNormalise(b *testing.B) {
-	const p50Budget, p95Budget = time.Millisecond, 3 * time.Millisecond
-
 	all, env := diskEnv(b)
 	seeded := seededVectors()
 
@@ -1069,8 +1169,64 @@ func BenchmarkNormalise(b *testing.B) {
 	b.ReportMetric(float64(p50.Microseconds())/1000, "p50-ms")
 	b.ReportMetric(float64(p95.Microseconds())/1000, "p95-ms")
 
-	if len(durations) >= 100 && (p50 > p50Budget || p95 > p95Budget) {
+	reportNormaliseBudget(b, len(durations), p50, p95)
+}
+
+func reportNormaliseBudget(b interface {
+	Logf(string, ...any)
+	Errorf(string, ...any)
+}, samples int, p50, p95 time.Duration,
+) {
+	const p50Budget, p95Budget = time.Millisecond, 3 * time.Millisecond
+
+	if samples < 100 {
+		b.Logf("latency budget not checked: %d samples; need at least 100", samples)
+		return
+	}
+	if p50 > p50Budget || p95 > p95Budget {
 		b.Errorf("p50 = %v, p95 = %v; the budget is %v and %v", p50, p95, p50Budget, p95Budget)
+	}
+}
+
+type normaliseBudgetReport struct {
+	log    string
+	failed bool
+}
+
+func (r *normaliseBudgetReport) Logf(format string, args ...any) {
+	r.log = fmt.Sprintf(format, args...)
+}
+
+func (r *normaliseBudgetReport) Errorf(string, ...any) {
+	r.failed = true
+}
+
+func TestNormaliseBudgetReport(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name        string
+		samples     int
+		p50, p95    time.Duration
+		wantLog     string
+		wantFailure bool
+	}{
+		{"single sample", 1, 0, 0, "latency budget not checked: 1 samples; need at least 100", false},
+		{"short slow run", 99, 2 * time.Millisecond, 4 * time.Millisecond, "latency budget not checked: 99 samples; need at least 100", false},
+		{"at budget", 100, time.Millisecond, 3 * time.Millisecond, "", false},
+		{"p50 exceeded", 100, time.Millisecond + 1, 3 * time.Millisecond, "", true},
+		{"p95 exceeded", 100, time.Millisecond, 3*time.Millisecond + 1, "", true},
+		{"long slow run", 1000, 2 * time.Millisecond, 4 * time.Millisecond, "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var report normaliseBudgetReport
+			reportNormaliseBudget(&report, tt.samples, tt.p50, tt.p95)
+			if report.log != tt.wantLog || report.failed != tt.wantFailure {
+				t.Errorf("log = %q, failed = %v; want %q, %v", report.log, report.failed, tt.wantLog, tt.wantFailure)
+			}
+		})
 	}
 }
 

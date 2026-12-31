@@ -220,6 +220,7 @@ func (s *textStep) walk(nodes []model.Node, steps []int, clis []agentCLI) {
 		root := nodes[i].Root()
 		if phase := s.p.shellOf(stringAt(root, "phase")); phase != s.phase || s.vars == nil {
 			s.phase, s.vars = phase, map[string]string{}
+			s.fixed, s.compound = map[string]bool{}, false
 		}
 		if pipe, _ := root.Get("pipe"); pipe.Kind() != model.KindNull {
 			s.pipe = true

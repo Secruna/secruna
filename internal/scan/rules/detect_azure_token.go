@@ -58,6 +58,9 @@ func (d *azureScan) unknown(path string) {
 func azureJobKey(n model.Node) string { return n.File + "\x00" + fieldValue(n, "job_index").String() }
 
 func azureExposures(ctx context.Context, in DetectInput, secrets bool) (DetectOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return DetectOutput{}, err
+	}
 	clis, err := fetchParamsOf(in.Params, in.Lists)
 	if err != nil {
 		return DetectOutput{}, err

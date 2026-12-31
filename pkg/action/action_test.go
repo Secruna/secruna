@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -360,6 +361,7 @@ func TestDecodeFailsClosed(t *testing.T) {
 		{"null optional member", withMember(`"tool_use_id":null`)},
 		{"null optional object", withMember(`"identity":null`)},
 		{"unknown member", withMember(`"command":"ls"`)},
+		{"unknown nested member", bytes.Replace(valid, []byte(`"mode":"interactive"`), []byte(`"mode":"interactive","note":"x"`), 1)},
 		{"duplicate kind invalid first", withMember(`"kind":"exec"`)},
 		{"duplicate kind invalid last", bytes.Replace(valid, []byte(`"kind":"other"`), []byte(`"kind":"other","kind":"exec"`), 1)},
 		{"duplicate kind identical", withMember(`"kind":"other"`)},
@@ -497,6 +499,126 @@ func TestContentMembers(t *testing.T) {
 	shell, _ := generic(t, enc).(map[string]any)["shell"].(map[string]any)
 	if command, ok := shell["command"]; !ok || command != "" {
 		t.Errorf("the stripped shell.command is %v (present: %t), want the empty string", command, ok)
+	}
+}
+
+// safeMembers lists every member of an Action that is not content, that is, every member a
+// projection may read. A new member belongs here or in ContentMembers and WithoutContent.
+const safeMembers = `
+schema client client_version native_event native_tool tool_use_id kind
+session.id session.mode session.mode_source session.client_permission_mode session.agent_type
+cwd repo.root repo.remote repo.branch workspace_roots[]
+shell.truncated shell.dialect shell.parse_error shell.class shell.tags[] shell.programs[]
+shell.segments[].program shell.segments[].subcommand shell.segments[].class shell.segments[].tags[]
+shell.segments[].rule shell.segments[].cwd shell.segments[].wrappers[] shell.segments[].depth
+shell.segments[].paths[].path shell.segments[].paths[].op shell.segments[].paths[].source
+shell.segments[].paths[].exists shell.segments[].paths[].symlink_resolved
+shell.segments[].paths[].arg_pointer shell.segments[].paths[].operand_role
+shell.segments[].hosts[].host shell.segments[].hosts[].scheme shell.segments[].hosts[].port
+shell.segments[].hosts[].source
+paths[].path paths[].op paths[].source paths[].exists paths[].symlink_resolved
+paths[].arg_pointer paths[].operand_role paths_unresolved
+hosts[].host hosts[].scheme hosts[].port hosts[].source
+mcp.server mcp.server_identity mcp.identity_source mcp.server_source mcp.tool mcp.arg_keys[]
+fetch.url fetch.method fetch.query subagent.type
+secrets[].pattern secrets[].where
+time.local time.weekday time.utc_offset_min
+identity.user_id identity.device_id identity.teams[]
+input_sha256 fingerprint fingerprint_v2
+bindings.git.head bindings.git.remote_url bindings.file.sha256[].path bindings.file.sha256[].sha256
+bindings.file.unbound bindings.env.sha256 bindings.mcp.launch_id bindings.mcp.tool_hash`
+
+// fill sets every member below v to a value that is not zero, with one element per slice.
+func fill(t *testing.T, v reflect.Value) {
+	t.Helper()
+
+	if v.Type() == reflect.TypeFor[json.RawMessage]() {
+		v.SetBytes([]byte(`{"x":1}`))
+		return
+	}
+
+	switch v.Kind() { //nolint:exhaustive // default stops the test for every other kind
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(t, v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(t, v.Index(0))
+	case reflect.Struct:
+		for i := range v.NumField() {
+			fill(t, v.Field(i))
+		}
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int:
+		v.SetInt(1)
+	default:
+		t.Fatalf("fill: no value for the kind %s", v.Kind())
+	}
+}
+
+// leaves calls visit with the name and the value of every member below v that holds no other
+// member, named as in ContentMembers.
+func leaves(name string, v reflect.Value, visit func(string, reflect.Value)) {
+	if v.Type() == reflect.TypeFor[json.RawMessage]() {
+		visit(name, v)
+		return
+	}
+
+	switch v.Kind() { //nolint:exhaustive // default visits every other kind
+	case reflect.Pointer:
+		leaves(name, v.Elem(), visit)
+	case reflect.Slice:
+		leaves(name+"[]", v.Index(0), visit)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			member, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+			leaves(strings.TrimPrefix(name+"."+member, "."), v.Field(i), visit)
+		}
+	default:
+		visit(name, v)
+	}
+}
+
+// TestEveryMemberIsClassified: every member of an Action is either content or listed in
+// safeMembers, so that a member added to the record type fails here until someone decides, and
+// WithoutContent empties the content members and no other (guard-classification §2.2).
+func TestEveryMemberIsClassified(t *testing.T) {
+	t.Parallel()
+
+	var full Action
+
+	fill(t, reflect.ValueOf(&full).Elem())
+
+	var all, emptied []string
+
+	leaves("", reflect.ValueOf(full), func(name string, _ reflect.Value) { all = append(all, name) })
+	leaves("", reflect.ValueOf(WithoutContent(full)), func(name string, v reflect.Value) {
+		if v.IsZero() {
+			emptied = append(emptied, name)
+		}
+	})
+
+	content := slices.Sorted(slices.Values(ContentMembers()))
+	classified := slices.Sorted(slices.Values(append(strings.Fields(safeMembers), content...)))
+
+	slices.Sort(all)
+	slices.Sort(emptied)
+
+	for _, name := range all {
+		if !slices.Contains(classified, name) {
+			t.Errorf("%s is a member of Action that is classified neither as content nor as safe", name)
+		}
+	}
+
+	if !slices.Equal(all, classified) {
+		t.Errorf("the members of an Action and their classification differ:\n   members %q\nclassified %q", all, classified)
+	}
+
+	if !slices.Equal(emptied, content) {
+		t.Errorf("WithoutContent empties %q, want the content members %q", emptied, content)
 	}
 }
 

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 const yamlBombDir = "../../../testdata/fixtures/parse-bombs/yaml"
@@ -201,6 +203,112 @@ func TestYAMLMultiDocument(t *testing.T) {
 	_, diags = parseYAMLOK(t, "---\na: 1\n...\n")
 	if len(diags) != 0 {
 		t.Errorf("single document with markers: diagnostics = %+v, want none", diags)
+	}
+}
+
+// TestYAMLMultiDocumentPosition: the warning points at the line where the
+// second document begins, also when that document does not parse, which the
+// message then says.
+func TestYAMLMultiDocumentPosition(t *testing.T) {
+	t.Parallel()
+	const broken = "does not parse"
+	cases := []struct {
+		name, src string
+		line      int
+		broken    bool
+	}{
+		{"whole", "a: 1\n---\nb: 2\n", 2, false},
+		{"empty first document", "---\n---\nb: 2\n", 2, false},
+		{"error on a later line", "a: 1\n---\nc: 1\nb: [secret-value\n", 2, true},
+		{"error without a line", "a: 1\n---\nb: *secret-value\n", 2, true},
+		{"error on the marker line", "a: 1\n--- ]\n", 2, true},
+		{"explicit first document", "# c\n\n---\na: 1\n---\n]\n", 5, true},
+		{"content on the first marker line", "--- {a: 1}\n---\n]\n", 2, true},
+		{"marker inside a comment and a longer word", "a: ---x\n# ---\n---x: 1\n---\n]\n", 4, true},
+		{"CRLF", "a: 1\r\n---\r\nb: [\r\n", 2, true},
+		{"CR", "a: 1\r---\rb: [\r", 2, true},
+		{"after an end marker", "a: 1\n...\n# c\n\n]\n", 5, true},
+	}
+	for _, c := range cases {
+		doc, diags := parseYAMLOK(t, c.src)
+		if doc.Root == nil {
+			t.Errorf("%s: the first document has no root", c.name)
+		}
+		if len(diags) != 1 || diags[0].Code != CodeYAMLMultiDocument || diags[0].Line != c.line {
+			t.Errorf("%s: diagnostics = %+v, want one yaml_multi_document at line %d", c.name, diags, c.line)
+			continue
+		}
+		if m := diags[0].Message; strings.Contains(m, broken) != c.broken || strings.Contains(m, "secret-value") {
+			t.Errorf("%s: message = %q, want %q in it: %v, and no input", c.name, m, broken, c.broken)
+		}
+	}
+}
+
+// TestYAMLTrailingContentIsNoDocument: text after the root of the first
+// document that no document marker introduces makes the file malformed. It is a
+// parse_error without a tree, not a second document.
+func TestYAMLTrailingContentIsNoDocument(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, src string
+		line      int
+	}{
+		{"mapping", "{on: push}\njobs: {}\n", 2},
+		{"bracket", "{on: push}\n\n}\n", 3},
+		{"same line", "{on: push} }\n", 1},
+		{"scanner error", "{on: push}\n'x\n", 2},
+		{"before a second document", "{on: push}\n}\n---\nb: 1\n", 2},
+		{"before a broken document", "{on: push}\n}\n---\n]\n", 2},
+		{"explicit document", "---\n[a]\nb: 2\n", 3},
+	}
+	for _, c := range cases {
+		doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: []byte(c.src)})
+		if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseError || diags[0].Line != c.line {
+			t.Errorf("%s: YAML = %v, %+v; want nil and one parse_error at line %d", c.name, doc, diags, c.line)
+		}
+	}
+}
+
+// TestYAMLRepeatedMergeKey: a mapping with more than one merge key merges them
+// all, the earlier value of a key wins, and duplicate_key says so at the
+// mapping's pointer.
+func TestYAMLRepeatedMergeKey(t *testing.T) {
+	t.Parallel()
+	doc, diags := parseYAMLOK(t, "a: &a {x: 1}\nb: &b {x: 2, y: 2}\nc: &c\n  <<: *a\n  <<: *b\nd: *c\n")
+	c := lookupYAML(t, doc, "/c")
+	if got, want := memberNames(c), []string{"x", "y"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("c keys = %q, want %q", got, want)
+	}
+	if v := lookupYAML(t, doc, "/c/x"); v.Text != "1" {
+		t.Errorf("/c/x = %q, want the earlier value 1", v.Text)
+	}
+	if len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Line != 5 || diags[0].Key != "/c" ||
+		!strings.Contains(diags[0].Message, "first at line 4 column 3, again at line 5 column 3;") ||
+		strings.Contains(diags[0].Message, "the last is used") {
+		t.Errorf("diagnostics = %+v, want one duplicate_key at line 5 key /c that names both positions", diags)
+	}
+}
+
+// TestYAMLMergeValuePointer: the members of a merge value belong to the mapping
+// that merges it, so a diagnostic inside the value has a pointer that resolves.
+func TestYAMLMergeValuePointer(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, src, key string }{
+		{"mapping", "c:\n  <<: {a: 1, a: 2}\n", "/c/a"},
+		{"sequence", "c:\n  <<: [{b: 1}, {a: 1, a: 2}]\n", "/c/a"},
+		{"sequence inside the merged mapping", "c:\n  <<: {l: [0, {a: 1, a: 2}]}\n", "/c/l/1/a"},
+		{"nested", "c:\n  <<: {<<: [{a: 1, a: 2}]}\n", "/c/a"},
+		{"after a merge", "c:\n  <<: [{b: 1}]\n  l: [{a: 1, a: 2}]\n", "/c/l/0/a"},
+		{"string key", "c:\n  \"<<\": {a: 1, a: 2}\n", "/c/<</a"},
+	} {
+		doc, diags := parseYAMLOK(t, c.src)
+		if len(diags) != 1 || diags[0].Code != CodeDuplicateKey || diags[0].Key != c.key {
+			t.Errorf("%s: diagnostics = %+v, want one duplicate_key with key %s", c.name, diags, c.key)
+			continue
+		}
+		if v := lookupYAML(t, doc, diags[0].Key); v.Text != "2" {
+			t.Errorf("%s: %s = %q, want 2", c.name, c.key, v.Text)
+		}
 	}
 }
 
@@ -418,6 +526,21 @@ func TestYAMLDecodeTimeout(t *testing.T) {
 	}
 }
 
+// TestYAMLSecondDocumentTimeout: the budget also stops the check that the first
+// document ends where a broken second one begins; that check reads last.
+func TestYAMLSecondDocumentTimeout(t *testing.T) {
+	t.Parallel()
+	in := Input{Path: "w.yml", Data: []byte("a: 1\n---\n]\n")}
+	count := &errCountCtx{Context: context.Background()}
+	if doc, diags := YAML(count, in); doc == nil {
+		t.Fatalf("YAML without a deadline = nil, %+v", diags)
+	}
+	doc, diags := YAML(&errCountCtx{Context: context.Background(), cancelAt: count.calls}, in)
+	if doc != nil || len(diags) != 1 || diags[0].Code != CodeParseTimeout {
+		t.Errorf("YAML = %v, %+v; want nil and one parse_timeout", doc, diags)
+	}
+}
+
 // TestYAMLMemberLimit: a mapping has at most MaxObjectMembers keys, counted as
 // written, so that repeated keys count, and again after its merge keys are
 // resolved.
@@ -594,6 +717,9 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		"on:\n  push:\n    branches: [main]\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
 		"a: &a {x: 1}\nb:\n  <<: [*a, {y: 2}]\n",
 		"a: 1\n---\nb: 2\n",
+		"{a: 1}\n}\n---\n]\n",
+		"a: 1\n...\n]\n",
+		"c:\n  <<: {a: 1, a: 2}\n  <<: [{b: 1}]\n",
 		"? [a]\n: b\n",
 		"*x\n",
 		"a: !!binary aGk=\nb: !custom 1\nc: 2001-12-14\n",
@@ -607,7 +733,12 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, diags := YAML(context.Background(), Input{Path: "w.yml", Data: data})
+		var (
+			doc   *YAMLDoc
+			diags []Diagnostic
+		)
+		fuzzbound.Check(t, func() { doc, diags = YAML(context.Background(), Input{Path: "w.yml", Data: data}) })
+		checkOutcome(t, doc != nil, diags)
 		errs := 0
 		for _, d := range diags {
 			if d.Class == ClassError {
@@ -623,7 +754,10 @@ func FuzzYAMLWorkflow(f *testing.F) {
 		if doc != nil && errs != 0 {
 			t.Fatalf("a tree with error diagnostics %+v", diags)
 		}
-		p := ModelWorkflow(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: data}, GHAConfig{})
+		var p Produced
+		fuzzbound.Check(t, func() {
+			p = ModelWorkflow(context.Background(), UnitInput{ID: "u"}, FileInput{Path: ".github/workflows/w.lock.yml", Data: data}, GHAConfig{})
+		})
 		jobs := 0
 		if doc != nil {
 			if j := yamlMember(doc.Root, "jobs"); j != nil {

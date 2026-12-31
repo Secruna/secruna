@@ -10,7 +10,8 @@
 # in make test) fails when a Fuzz function is missing from the matrix of the job fuzz, a line
 # names none, a runner cannot build the target, or the fuzz step does not fuzz for 10 minutes.
 #
-# STATUS: this workflow has not yet run on a hosted runner.
+# STATUS: this tree holds no record of a run of this workflow on a hosted runner, neither of the
+# Linux entries nor of the macOS one.
 name: fuzz-nightly
 
 on:

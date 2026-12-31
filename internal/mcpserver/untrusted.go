@@ -65,10 +65,11 @@ func fixedErrors(next mcp.MethodHandler) mcp.MethodHandler {
 // line and paragraph separators U+2028 and U+2029, are shown as \u{…}. Markup
 // that a model may read as a system prompt or a tool call is broken at its
 // opening character: every "<" and its look-alikes (tags, <|…|> tokens) and
-// the "[" of a bracketed word such as [INST] or [/TOOL_CALLS] become \u{…}. A
-// backslash becomes \\, so that an escape written by the scanned file cannot
-// pass for one of these. A value is cut at maxValue characters with a visible
-// …[+N] (§6.7, every format), before escaping.
+// the "[" of a bracketed word such as [INST] or [/TOOL_CALLS], full-width
+// brackets included, become \u{…}. A backslash becomes \\, so that an escape
+// written by the scanned file cannot pass for one of these. A value is cut at
+// maxValue characters with a visible …[+N] (§6.7, every format), before
+// escaping.
 func neutralise(s string) string {
 	s = strings.ToValidUTF8(s, string(utf8.RuneError))
 
@@ -95,7 +96,7 @@ func neutralise(s string) string {
 			b.WriteString(`\\`)
 		case r < 0x20, r >= 0x7f && r <= 0x9f:
 			// removed
-		case invisible(r), opener(r), r == '[' && bracketWord(s[i+1:]):
+		case invisible(r), opener(r), (r == '[' || r == 0xff3b) && bracketWord(s[i+utf8.RuneLen(r):]):
 			fmt.Fprintf(&b, `\u{%X}`, r)
 		default:
 			b.WriteRune(r)
@@ -128,14 +129,14 @@ func invisible(r rune) bool {
 }
 
 // bracketWord reports that rest, the text after a "[", continues as an
-// optional "/", 1 to 32 letters or underscores, and "]".
+// optional "/", 1 to 32 letters or underscores, and "]" or its full-width form.
 func bracketWord(rest string) bool {
 	rest = strings.TrimPrefix(rest, "/")
 	n := strings.IndexFunc(rest, func(r rune) bool {
 		return r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
 	})
 
-	return n >= 1 && n <= 32 && rest[n] == ']'
+	return n >= 1 && n <= 32 && (rest[n] == ']' || strings.HasPrefix(rest[n:], "\uff3d"))
 }
 
 // neutraliseValue returns a copy of a decoded JSON value with every string,

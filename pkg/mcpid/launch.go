@@ -37,8 +37,8 @@ type Entry struct {
 type Launch struct {
 	ID        string // "sl1:" + 26 Crockford base32 characters
 	Canonical []byte // JCS bytes that were hashed; for tests and explanations; never written to outputs
-	Pinned    *bool  // true, false, or nil when the concept does not apply
-	Package   string // canonical coordinate, "" if none
+	Pinned    *bool  // true, false, or nil when the concept does not apply; false for a launcher without a package
+	Package   string // canonical coordinate with URL credentials redacted, "" if none; for outputs, not hashed
 	AutoYes   bool   // -y or --yes among the launcher's own options; not part of the identity
 }
 
@@ -103,7 +103,7 @@ func LaunchID(e Entry, c Context) (Launch, error) {
 		return Launch{}, fmt.Errorf("%w: %w", ErrInvalidEntry, err)
 	}
 	sum := sha256.Sum256(b)
-	return Launch{ID: "sl1:" + crockford26(sum[:]), Canonical: b, Pinned: r.pinned, Package: r.coord, AutoYes: r.autoYes}, nil
+	return Launch{ID: "sl1:" + crockford26(sum[:]), Canonical: b, Pinned: r.pinned, Package: outputPackage(r.coord), AutoYes: r.autoYes}, nil
 }
 
 func validate(e Entry, c Context) error {

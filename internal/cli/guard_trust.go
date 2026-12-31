@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/state"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 )
@@ -29,15 +31,17 @@ import (
 // trustRefusal is the §12.2-style refusal of guard-runtime §12.5.
 const trustRefusal = "secruna guard trust must be run by a person in an interactive terminal, not by an agent."
 
-// Bounds of the diff against the last trusted version: lines compared, lines printed.
+// Bounds of the diff against the last trusted version: lines from the first to the last change,
+// changed lines printed, unchanged lines printed around a change.
 const (
 	maxDiffInput  = 1000
 	maxDiffOutput = 200
+	diffContext   = 3
 )
 
 // guardTrustOptions are the argument and flags of secruna guard trust [PATH] [--revoke].
 type guardTrustOptions struct {
-	Path       string // the repository root
+	Path       string // the repository root or a directory below it
 	SystemPath string // the system policy, a base layer of the validation; empty is none
 	Version    string // this binary, for the identity the held Control bundle is verified with
 	Revoke     bool
@@ -49,9 +53,10 @@ func newGuardTrust(ctx context.Context, stdin *os.File, stdout, stderr io.Writer
 	c := &cobra.Command{
 		Use:   "trust [PATH]",
 		Short: "Trust this repository's policy (by content hash)",
-		Long: "Shows the repository policy .secruna/policy.yaml of PATH (default: the current directory), its lint result,\n" +
-			"the rules it adds, every relaxation it attempts and the changes since the last trusted version, and asks you\n" +
-			"to trust it. Guard ignores a repository policy until its exact content is trusted. --revoke removes the trust.",
+		Long: "Shows the repository policy .secruna/policy.yaml of the repository that holds PATH (default: the\n" +
+			"current directory), its lint result, the rules it adds, every relaxation it attempts and the changes since the\n" +
+			"last trusted version, and asks you to trust it. Guard ignores a repository policy until its exact content is\n" +
+			"trusted. --revoke removes the trust. Both ask for a code that is shown on the terminal.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			out, _ := stdout.(*os.File)
@@ -97,6 +102,7 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the repository path cannot be resolved.")
 		return ExitUsage
 	}
+	root = trustRoot(ctx, store, root, opts.Revoke)
 	userHome, _ := os.UserHomeDir()
 	// The person's own path: control characters removed, not redacted.
 	shown := strings.Map(func(r rune) rune {
@@ -106,7 +112,14 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		return r
 	}, state.DisplayRoot(userHome, root))
 	if opts.Revoke {
-		found, err := store.Revoke(ctx, root)
+		_, found, err := store.Lookup(ctx, root)
+		if err == nil && found {
+			if !confirmCode(ctx, term, nil) {
+				_, _ = fmt.Fprintln(stderr, "Not revoked: the typed code does not match.")
+				return ExitUsage
+			}
+			found, err = store.Revoke(ctx, root)
+		}
 		switch {
 		case errors.Is(err, state.ErrTrustEvent):
 			_, _ = fmt.Fprintf(stdout, "Trust revoked for %s. Guard ignores its policy until you trust it again.\n", shown)
@@ -130,6 +143,9 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		return ExitFindings
 	case !present:
 		_, _ = fmt.Fprintf(stderr, "No repository policy at %s/.secruna/policy.yaml.\n", shown)
+		return ExitFindings
+	case sameFile(state.PolicyPath(root), filepath.Join(store.Home, "policy.yaml")):
+		_, _ = fmt.Fprintf(stderr, "%s/.secruna/policy.yaml is the user policy, not a repository policy; it needs no trust.\n", shown)
 		return ExitFindings
 	}
 	sum := state.Digest(data)
@@ -229,7 +245,16 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		_, _ = fmt.Fprintln(stdout, "\nNot trusted.")
 		return ExitFindings
 	}
-	_, err = store.Trust(ctx, root, "", data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings})
+	// A process can write "y" without reading the terminal, but not the code of §10.2.
+	if !confirmCode(ctx, term, nil) {
+		_, _ = fmt.Fprintln(stderr, "\nNot trusted: the typed code does not match.")
+		return ExitUsage
+	}
+	remote := action.RepoIdentity(root).Remote
+	if remote == action.RemoteNone { // trust.json has no value for a directory outside a repository
+		remote = action.RemoteLocal
+	}
+	_, err = store.Trust(ctx, root, remote, data, state.TrustLint{Errors: res.Errors, Warnings: res.Warnings})
 	if err != nil && !errors.Is(err, state.ErrTrustEvent) {
 		_, _ = fmt.Fprintln(stderr, "secruna guard trust: the trust store could not be updated.")
 		return ExitInternal
@@ -240,6 +265,29 @@ func guardTrust(ctx context.Context, opts guardTrustOptions, caller tty.Inputs, 
 		return ExitInternal
 	}
 	return ExitOK
+}
+
+// trustRoot returns the root that trust or --revoke acts on for the normalised path: the
+// repository root that the hook uses for an action there, else the path itself. A path that does
+// not exist never leads to an enclosing repository. --revoke prefers an entry of the path itself,
+// which could not be removed otherwise.
+func trustRoot(ctx context.Context, store state.TrustStore, path string, revoke bool) string {
+	if revoke {
+		if _, found, err := store.Lookup(ctx, path); err != nil || found {
+			return path
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		return path
+	}
+	return filepath.FromSlash(cmp.Or(action.RepoIdentity(path).Root, filepath.ToSlash(path)))
+}
+
+// sameFile reports whether a and b are one existing file.
+func sameFile(a, b string) bool {
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
 // describeRules prints the rules the repository document adds and every relaxation it
@@ -300,12 +348,79 @@ func describeRules(b *strings.Builder, data []byte, res policy.Result) {
 	}
 }
 
+// diffLine is one line of a diff: mark is '-' (removed), '+' (added) or ' ' (in both versions).
+type diffLine struct {
+	mark byte
+	text string
+}
+
 // lineDiff returns the removed ("- ") and added ("+ ") lines of a longest-common-subsequence
-// diff from a to b, each made printable, at most maxDiffOutput of them.
+// diff from a to b, at most maxDiffOutput of them, each group with diffContext unchanged lines
+// ("  ") around it and "..." between groups. Every line is made printable.
 func lineDiff(a, b []string) []string {
-	if len(a) > maxDiffInput || len(b) > maxDiffInput {
-		return []string{"(the diff is not shown: a version has more than 1000 lines)"}
+	// Only the part between the first and the last change is compared.
+	start, end := 0, 0
+	for start < min(len(a), len(b)) && a[start] == b[start] {
+		start++
 	}
+	for end < min(len(a), len(b))-start && a[len(a)-1-end] == b[len(b)-1-end] {
+		end++
+	}
+	if max(len(a), len(b))-start-end > maxDiffInput {
+		return []string{"(the diff is not shown: the changes span more than 1000 lines)"}
+	}
+	var lines []diffLine
+	for _, text := range a[max(0, start-diffContext):start] {
+		lines = append(lines, diffLine{' ', text})
+	}
+	lines = append(lines, changes(a[start:len(a)-end], b[start:len(b)-end])...)
+	for _, text := range a[len(a)-end : len(a)-end+min(end, diffContext)] {
+		lines = append(lines, diffLine{' ', text})
+	}
+
+	changed, cut := 0, len(lines)
+	for i, l := range lines {
+		if l.mark == ' ' {
+			continue
+		}
+		if changed == maxDiffOutput {
+			cut = i
+		}
+		changed++
+	}
+	lines = lines[:cut]
+	var out []string
+	next := 0 // the first line that is not printed yet
+	for i, l := range lines {
+		if l.mark == ' ' {
+			continue
+		}
+		from := max(next, i-diffContext)
+		if from > next && next > 0 {
+			out = append(out, "...")
+		}
+		// The unchanged lines after this change, up to the next one.
+		to := i + 1
+		for to < min(len(lines), i+1+diffContext) && lines[to].mark == ' ' {
+			to++
+		}
+		for _, l := range lines[from:to] {
+			text := l.text
+			if text != "" {
+				text = printable(text)
+			}
+			out = append(out, string(l.mark)+" "+text)
+		}
+		next = to
+	}
+	if changed > maxDiffOutput {
+		out = append(out, fmt.Sprintf("(%d more changed lines)", changed-maxDiffOutput))
+	}
+	return out
+}
+
+// changes is the longest-common-subsequence diff from a to b with every line of both.
+func changes(a, b []string) []diffLine {
 	n, m := len(a), len(b)
 	lcs := make([][]int32, n+1)
 	for i := range lcs {
@@ -320,25 +435,16 @@ func lineDiff(a, b []string) []string {
 			}
 		}
 	}
-	var out []string
-	show := func(s string) string {
-		if s == "" {
-			return ""
-		}
-		return printable(s)
-	}
+	var out []diffLine
 	for i, j := 0, 0; i < n || j < m; {
 		switch {
 		case i < n && j < m && a[i] == b[j]:
-			i, j = i+1, j+1
+			out, i, j = append(out, diffLine{' ', a[i]}), i+1, j+1
 		case j >= m || (i < n && lcs[i+1][j] >= lcs[i][j+1]):
-			out, i = append(out, "- "+show(a[i])), i+1
+			out, i = append(out, diffLine{'-', a[i]}), i+1
 		default:
-			out, j = append(out, "+ "+show(b[j])), j+1
+			out, j = append(out, diffLine{'+', b[j]}), j+1
 		}
-	}
-	if len(out) > maxDiffOutput {
-		out = append(out[:maxDiffOutput], fmt.Sprintf("(%d more changed lines)", len(out)-maxDiffOutput))
 	}
 	return out
 }

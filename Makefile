@@ -63,7 +63,7 @@ PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64
 	lint lint-go lint-repo type test test-go scan-core build build-cross snapshot snapshot-repro \
 	release-sums rebuild-compare rebuild-negctl rebuild-local reproduce reproduce-tool \
 	gen gen-docs gen-notices gen-feed generated generated-feed deps negative-controls required-tests claims names names-self-test ownerids \
-	commit-messages workflows vuln sast licences secrets check clean bench bench-negctl
+	ownerids-self-test commit-messages workflows vuln sast licences secrets check clean bench bench-negctl
 
 help: ## list the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -673,6 +673,18 @@ ownerids: repo-checks ## owner-identifier list over files, file names and histor
 	@echo "== ownerids"
 	@"$(CHECKS)" ownerids -commits
 
+ownerids-self-test: repo-checks ## without a list the owner-identifier check must fail with exit code 2
+	@echo "== ownerids-self-test"
+	@code=0; SECRUNA_OWNER_IDS= "$(CHECKS)" ownerids >/dev/null 2>&1 || code=$$?; \
+		if [ "$$code" -ne 2 ]; then \
+			echo "ownerids-self-test: exit code $$code with an empty SECRUNA_OWNER_IDS, want 2 (fail closed)"; exit 1; \
+		fi
+	@code=0; "$(CHECKS)" ownerids -list .cache/no-such-owner-list >/dev/null 2>&1 || code=$$?; \
+		if [ "$$code" -ne 2 ]; then \
+			echo "ownerids-self-test: exit code $$code with a missing list file, want 2 (fail closed)"; exit 1; \
+		fi
+	@echo "ownerids-self-test: the check fails closed (exit code 2) with an empty list and with a missing list"
+
 commit-messages: repo-checks ## Conventional Commits, 72 characters, no attribution lines
 	@echo "== commit-messages"
 	@"$(CHECKS)" commit-messages
@@ -755,7 +767,7 @@ secrets: ## G10: gitleaks over the history and over uncommitted changes
 	@echo "== secrets: gitleaks (unstaged changes)"
 	@"$(BIN)/gitleaks" git --no-banner --redact --exit-code 1 --pre-commit .
 
-check: lint type test test-azure scan-core scan-conformance build generated deps negative-controls required-tests claims names names-self-test ownerids commit-messages workflows vuln licences secrets ## all gates
+check: lint type test test-azure scan-core scan-conformance build generated deps negative-controls required-tests claims names names-self-test ownerids ownerids-self-test commit-messages workflows vuln licences secrets ## all gates
 	@echo "check: all gates passed"
 
 # The measurement of the CI job bench-scan (.github/workflows/bench.yml) with the M1 budgets of

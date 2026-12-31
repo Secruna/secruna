@@ -69,7 +69,7 @@ func (s globSeg) matches(name string) bool {
 // expanded: "$" is refused, as is "%" on Windows. The home directory is resolved like a path
 // and inserted as text, never as a pattern.
 func CompileGlob(pattern string, ctx PathContext) (*Glob, error) {
-	return compileGlob(pattern, ctx, realFS())
+	return compileGlob(pattern, ctx, ctx.Lookups.host())
 }
 
 // realFS is the file system of this process, the one NormalisePath consults.

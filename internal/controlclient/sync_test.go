@@ -1374,6 +1374,104 @@ func TestDeviceStateReport(t *testing.T) {
 	}
 }
 
+// reportedErrors runs one sync of h against control at now, whose State callback returns local as policy.last_error,
+// and returns the error of Sync and the policy.last_error of each device-state report the run sent.
+func reportedErrors(t *testing.T, h *syncHome, control *stateControl, now time.Time, local *string) ([]*string, error) {
+	t.Helper()
+	cfg := h.config("manual")
+	h.now, cfg.Transport, control.states = now, control, nil
+	cfg.State = func(context.Context) (DeviceState, error) {
+		s := DeviceState{SyncTimer: "declined"}
+		s.Policy.LastError = local
+		return s, nil
+	}
+	err := Sync(t.Context(), cfg)
+	var got []*string
+	for _, raw := range control.states {
+		var sent DeviceState
+		if e := json.Unmarshal(raw, &sent); e != nil {
+			t.Fatal(e)
+		}
+		got = append(got, sent.Policy.LastError)
+	}
+	return got, err
+}
+
+// TestDeviceStateReportsRejection: the report of a run that rejected a document carries the rejection of that run as
+// policy.last_error, which is how Control counts the device as rejected. The next clean run sends a new report without
+// it.
+func TestDeviceStateReportsRejection(t *testing.T) {
+	vs := syncVectors(t)
+	v, membership := vs["BV-01"], []byte(vs["BV-04"].Envelope)
+	stranger := sealWith(t, kidStranger, bundle.MembershipPayloadType, payloadOf[bundle.Membership](t, membership))
+	for _, tc := range []struct {
+		name, state        string
+		membership, bundle []byte
+		local              *string
+		want               string
+	}{
+		{name: "bundle", membership: membership, bundle: vs["BV-13"].Envelope, want: "bundle rejected: signature_invalid"},
+		{name: "membership", membership: stranger, bundle: v.Envelope, want: "membership rejected: unknown_key"},
+		{name: "another rejection in the run before", state: `{"last_error":"membership rejected: rollback"}`, membership: membership, bundle: vs["BV-13"].Envelope, want: "bundle rejected: signature_invalid"},
+		{name: "an error of the local state is kept", membership: membership, bundle: vs["BV-13"].Envelope, local: ptr("local policy not assessed"), want: "local policy not assessed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, v.KeySet, membership, heldBundle(t, vs), tc.state)
+			now := at(t, v.Now)
+			got, err := reportedErrors(t, h, &stateControl{membership: tc.membership, bundle: tc.bundle}, now, tc.local)
+			if !errors.Is(err, ErrRejected) {
+				t.Fatalf("Sync = %v, want ErrRejected", err)
+			}
+			if diff := cmp.Diff([]*string{&tc.want}, got); diff != "" {
+				t.Fatalf("last_error of the reports of the rejected run (-want +got):\n%s", diff)
+			}
+			got, err = reportedErrors(t, h, &stateControl{membership: membership, bundle: v.Envelope}, now.Add(time.Minute), nil)
+			if err != nil {
+				t.Fatalf("clean Sync: %v", err)
+			}
+			if diff := cmp.Diff([]*string{nil}, got); diff != "" {
+				t.Errorf("last_error of the reports of the clean run (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestDeviceStateOmitsOtherErrors: a last_error that an earlier run left in sync.json, and a failed fsync of the event
+// log in this run, are not reported as a rejection by a run that rejected nothing.
+func TestDeviceStateOmitsOtherErrors(t *testing.T) {
+	vs := syncVectors(t)
+	v, membership := vs["BV-01"], []byte(vs["BV-04"].Envelope)
+	for _, tc := range []struct {
+		name, state string
+		flush       error
+	}{
+		{name: "stale rejection", state: `{"last_error":"bundle rejected: signature_invalid"}`},
+		{name: "event log not flushed", flush: errors.New("fsync")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHome(t, v.KeySet, membership, heldBundle(t, vs), tc.state)
+			control := &stateControl{membership: membership, bundle: v.Envelope}
+			cfg := h.config("manual")
+			h.now, cfg.Transport = at(t, v.Now), control
+			cfg.FlushLog = func(context.Context) error { return tc.flush }
+			cfg.State = func(context.Context) (DeviceState, error) { return DeviceState{SyncTimer: "declined"}, nil }
+			if err := Sync(t.Context(), cfg); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if len(control.states) != 1 {
+				t.Fatalf("%d state reports, want 1", len(control.states))
+			}
+			var sent DeviceState
+			if err := json.Unmarshal(control.states[0], &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.Policy.LastError != nil {
+				t.Errorf("last_error = %q, want none", *sent.Policy.LastError)
+			}
+		})
+	}
+}
+
 // TestDeviceStateAnswer: revoked in the answer to a state report stops the device as 403 device.revoked does;
 // an answer that does not say whether the device is revoked is a failure, and the report is sent again. outdated
 // changes nothing: the minimum version in force is the one of the signed membership.

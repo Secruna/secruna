@@ -14,6 +14,12 @@ MCP introspection: what a configured server says about itself and its tools.
 
 ## What a caller must know
 
+- `Run` reports a server that answers `403` as `access refused (HTTP 403)`, apart from `authentication required`
+  (`401`): the answer does not say whether a credential would help, so `auth_posture` stays `unknown` or
+  `static_header`. When the context of the caller ends, by a cancel or a deadline, the reason is
+  `introspection canceled by the caller`, not a time limit.
+- A `--mcp-server` value that matches no server gives a diagnostic whose `select` member is the value, with
+  invisible characters escaped and cut to 128 bytes.
 - A record with status `introspected` is complete. `truncated` (a limit cut the listing) and `failed` carry no
   `surface_hash`; `not_introspected` carries the reason, for example `requires --allow-exec`.
 - Requests go only to the host of the server's own `https` URL. A redirect to another host ends the introspection.

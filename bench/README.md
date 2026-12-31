@@ -7,17 +7,31 @@ Stored benchmark baselines per operating system and architecture.
 | Licence | Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | Design | Design notes (private): nfr §9, tech-stack §6, scan-engine §11 |
-| Status | `policy-evaluate200-darwin-arm64.txt`. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails. `baseline-windows-amd64.json` (the job `latency (windows)` of `platforms.yml`) is **not recorded yet** either: until the owner copies it from the report of that job, the job only reports |
+| Status | `policy-evaluate200-darwin-arm64.txt` and `policy-evaluate200-linux-amd64.txt`: the output of `BenchmarkEvaluate200`, neither recorded on the M1 reference; `TestEvaluate200Baseline` compares their allocations with the code, no gate compares their times. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails. `baseline-windows-amd64.json` (the job `latency (windows)` of `platforms.yml`) is **not recorded yet** either: until the owner copies it from the report of that job, the job only reports |
 
 `latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
 sum of the `preToolUse` process and the specific-event process of one call; its `peak_rss_kib` is the
-larger of the two), `cache_miss` (the first call on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib` and, with
+larger of the two), `cache_miss` (the first call on a fresh home), `harness_overhead` (`/usr/bin/true`, not subtracted), `peak_rss_kib`,
+`harness_rss_kib` (the peak RSS of `/usr/bin/true`, sampled last: Linux carries the peak of the harness over to
+the processes it starts, so a `peak_rss_kib` close to it may be the harness's and not the hook's) and, with
 `--steps`, the 13 step timings. `steps_missing` counts the answered processes that wrote no step line; a hook
 that fails closed writes none by design and is counted in `failed_closed` only. `failed_closed` counts, per row, the measured calls that the hook did not
 answer with its pipeline (exit other than 0); a few corpus payloads are refused by design. The run stops
 when a cache-miss call fails closed or every measured call of a row does, and a hook still running after
 `--timeout` (default 10 s) is killed and stops the run.
+
+Paths of the corpus: the payloads under `testdata/fixtures/hook-payloads` name the home `/home/alice`, and the
+hook's functional tests replay them as written, so Linux paths stay covered there. `benchhook latency` and
+`benchhook concurrency` give the hook the home a user of the host has instead: `C:/Users/alice` on Windows and,
+since 2026-12-31, `/Users/alice` on macOS. On macOS `/home` is an automount point (`/etc/auto_master`), so each
+lookup below it waits on the automounter (about 11 ms on the reference Mac, three of them in the parse and
+normalise step), and a report with `/home` paths measured the automounter rather than the hook. Reports on
+Linux are unchanged; a macOS report from before that date is not comparable with a later one.
+
+`benchhook concurrency` (jobs `concurrency and kill`, NFR-3.5) keeps no baseline here: it gates the lock hold
+times at p99 ≤ 20 ms and p99.9 ≤ 100 ms and prints the maximum without gating it (ADR 0038, 2026-12-31; before
+that date p99 ≤ 5 ms and maximum ≤ 20 ms). The record count, the chain and the kill test stay hard gates.
 
 `benchhook compare` refuses a baseline that is not comparable: another schema, `goos`, `goarch`, `runs`,
 `warmup` or `policy`, another number of samples in a row, or fewer `failed_closed` calls than this run.

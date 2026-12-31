@@ -146,8 +146,10 @@ func TestBindIgnoresChangedLayers(t *testing.T) {
 	}
 }
 
-// TestVerifiedLoadAllocations bounds the work of a load without a clock: DecodeVerified and Bind stay under a
-// third of the allocations of Decode and Bind.
+// TestVerifiedLoadAllocations bounds the work of a load without a clock: DecodeVerified and Bind stay under half
+// of the allocations of Decode and Bind, and under maxVerifiedLoadAllocs for the bench policy. The full decode got
+// cheaper on its own (about 27k allocations before, 18k after), so a ratio alone no longer tells a regression of
+// the verified load (about 6.7k) from a faster full path.
 func TestVerifiedLoadAllocations(t *testing.T) {
 	data, device := encoded(t, compileOf(t, benchPolicy(t))), testDevice(t)
 	load := func(decode func([]byte) (*Compiled, error)) float64 {
@@ -162,10 +164,15 @@ func TestVerifiedLoadAllocations(t *testing.T) {
 	fast, full := load(DecodeVerified), load(Decode)
 	t.Logf("allocations of a load: %.0f verified, %.0f in full", fast, full)
 
-	if fast > full/3 {
-		t.Errorf("%.0f allocations to load a verified policy, %.0f to decode it in full; want at most a third", fast, full)
+	if fast > full/2 || fast > maxVerifiedLoadAllocs {
+		t.Errorf("%.0f allocations to load a verified policy, %.0f to decode it in full; want at most half and at most %d",
+			fast, full, maxVerifiedLoadAllocs)
 	}
 }
+
+// maxVerifiedLoadAllocs is the allocation budget of DecodeVerified and Bind for the bench policy, with about a
+// fifth of headroom over the measured load.
+const maxVerifiedLoadAllocs = 8000
 
 // TestBindSharesScopesOfLayers: the scopes and host sets of a policy are compiled once and not once per layer, and
 // each layer keeps its own zone.

@@ -692,6 +692,8 @@ func TestHookSecretRedacted(t *testing.T) {
 // content, read as an MCP server file, holds the properties of checkMCPContent
 // and, read as an MCP file of each client, those of checkMCPProducers. Read as
 // each file type of a Claude Code plugin, it holds those of checkPluginContent.
+// Run through the per-file guard and the node budget of a unit, it holds those
+// of checkGuardContent.
 func FuzzModelHooks(f *testing.F) {
 	addMCPSeeds(f)
 	for _, c := range hookCases() {
@@ -703,6 +705,9 @@ func FuzzModelHooks(f *testing.F) {
 	}
 	addMCPClientSeeds(f)
 	for _, data := range pluginSeeds(f) {
+		f.Add(data)
+	}
+	for _, data := range guardSeeds() {
 		f.Add(data)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -718,5 +723,6 @@ func FuzzModelHooks(f *testing.F) {
 		checkMCPContent(t, data)
 		checkMCPProducers(t, data)
 		checkPluginContent(t, data)
+		checkGuardContent(t, data)
 	})
 }

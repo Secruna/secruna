@@ -40,7 +40,7 @@ of the text does.
 | CLM-claude-json-three-keys | Of `~/.claude.json`, Scan keeps only the top-level `mcpServers` and, for each project, `mcpServers` and `hasTrustDialogAccepted`; every other value is discarded without being stored. | PRIVACY.md | test:internal/scan/parse#TestClaudeJSONDiscards | test | S1 | active |
 | CLM-quick-start-is-install-matrix | These commands are the sequence that the install matrix runs for the release installer. | README.md | test:tools/repo-checks/docs#TestQuickStartMatchesInstallMatrix | test | S1 | active |
 | CLM-scan-no-execution | Scan does not execute hooks, scripts or MCP server commands found in scanned configuration. | docs/scan/README.md | test:tools/repo-checks/claims#TestScanNoExecution | test | S1 | active |
-| CLM-scan-redaction-corpus | In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON, SARIF, diagnostics, verbose output or MCP responses. | docs/scan/README.md | test:internal/cli#TestRedactionCorpus | test | S1 | active |
+| CLM-scan-redaction-corpus | In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON, SARIF, verbose output or MCP responses. | docs/scan/README.md | test:internal/cli#TestRedactionCorpus | test | S1 | active |
 | CLM-scan-html-self-contained | The HTML report is self-contained: it holds no script and loads nothing from the network. | docs/scan/html-report.md | test:internal/scan/report#TestHTMLSelfContained | test | S2 | active |
 | CLM-scan-html-escaped | File names, MCP server names and finding text from scanned files are escaped and shown as text, never as markup. | docs/scan/html-report.md | test:internal/scan/report#TestHTMLGolden | test | S2 | active |
 | CLM-scan-html-redaction | In the redaction corpus, the HTML report holds no fragment of eight or more secret characters. | docs/scan/html-report.md | test:internal/scan/report#TestHTMLCorpus | test | S2 | active |
@@ -112,7 +112,11 @@ resolved inside the scanned root or through a relative path. The owner reviews w
 that qualification in its own text.
 
 The redaction row describes the corpus test's eight-character leak threshold, not detection of every possible
-secret. The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
+secret; the public prefix or suffix that a token format shares is not counted as secret characters. The test fails
+when `docs/scan/README.md` names a channel for which it searched no output or an empty one, and when
+`secruna mcp serve` offers a tool that it does not call. The sentence does not name the diagnostics on standard
+error: the test searches them, but the scans of this corpus write none, so they are no evidence.
+The determinism row is limited to the formats, fixed date and checkout comparison of `ci / determinism`.
 The signed-release row names `release / build-sign`, which calls the reusable signing workflow at a commit.
 `make claims` confirms only that this job exists; the required test
 `tools/repo-checks/claims#TestJobBackingsHoldTheirSteps` asserts the call and reads the source of the signing

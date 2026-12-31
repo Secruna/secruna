@@ -46,6 +46,9 @@ type loginChoices struct {
 // errLoginFlags is the refusal of a flag value; the value itself is not echoed.
 var errLoginFlags = errors.New("--guard must be apply or skip, --guard-clients a list of claude-code, cursor, codex, and --control-url an HTTPS origin")
 
+// errGuardUnverified reports that Guard is installed but its verification did not pass for every client.
+var errGuardUnverified = errors.New("the verification of the applied Guard did not pass")
+
 // checkLoginFlags refuses a flag value before the terminal is opened or anything is written.
 func checkLoginFlags(f loginFlags) error {
 	if f.guard != "" && f.guard != "apply" && f.guard != "skip" || f.origin != "" && !httpsOrigin(f.origin) {
@@ -139,10 +142,13 @@ func loginWizard(ctx context.Context, f loginFlags, home string, term io.ReadWri
 		}
 		if e.Guard || f.guard == "apply" || f.guard == "" && ask("Install Guard for "+names+" (observe mode)?") {
 			c.Guard = "applied"
-			if err := ops.guard(ctx, home, c.GuardClients); err != nil {
+			switch err := ops.guard(ctx, home, c.GuardClients); {
+			case errors.Is(err, errGuardUnverified):
+				_, _ = fmt.Fprintln(errOut, "secruna: Guard is applied, but its verification did not pass; run secruna guard doctor")
+			case err != nil:
 				c.Guard = "failed"
 				_, _ = fmt.Fprintln(errOut, "secruna: Guard was not applied; run secruna guard apply later")
-			} else {
+			default:
 				_, _ = fmt.Fprintf(term, "✓ Guard applied (%s).\n", names)
 			}
 		}
@@ -237,6 +243,7 @@ func loginSummary(org, host string, c loginChoices) string {
 // wizardGuardApply is wizard step 4: guard init with the baseline template in observe mode when
 // no user policy exists, then apply.Apply for the clients. The person has passed the caller
 // check, typed the confirmation code of login and accepted the step, so apply asks no second code.
+// It holds the install to the rules of guardApply for user scope; errGuardUnverified leaves it in place.
 func wizardGuardApply(ctx context.Context, home string, clients []string, b Build) error {
 	return wizardGuardApplyWith(ctx, home, clients, b, apply.Apply)
 }
@@ -260,15 +267,24 @@ func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b 
 		return err
 	}
 	exe, err := os.Executable()
+	if path, ok := ctx.Value(executableKey{}).(string); ok && path != "" {
+		exe = path
+	}
 	resolved, rerr := filepath.EvalSymlinks(exe)
 	data, derr := os.ReadFile(resolved)
 	if err != nil || rerr != nil || derr != nil {
 		return errors.New("the running binary cannot be hashed")
 	}
 	version := cmp.Or(b.Version, "0.0.0-dev")
+	unverified, verify := false, verifyWithDoctor(home, time.Now)
 	opt := apply.Options{
 		Home: home, Binary: apply.Binary{Path: exe, ResolvedPath: resolved, SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), InstallChannel: "unknown"},
 		StateHome: home, Version: version, Now: time.Now, NewID: newInstallID, Redact: secrets.Redact,
+		Verify: func(ctx context.Context, p apply.InstallPlan) apply.Verification {
+			v := verify(ctx, p)
+			unverified = unverified || v.Status != "ok"
+			return v
+		},
 		Log: func(ctx context.Context, a event.Applied) error {
 			return appendGuardEvent(ctx, home, version, time.Now, func(env event.Envelope) (event.Record, error) {
 				env.ChainID, env.OS = eventlog.HomeChainID(home), runtime.GOOS
@@ -276,16 +292,29 @@ func wizardGuardApplyWith(ctx context.Context, home string, clients []string, b 
 			})
 		},
 	}
-	detected := map[string]string{}
-	for _, v := range versions.Detect(ctx, versions.Options{}).Versions {
-		detected[v.Client] = v.Version
-	}
-	plans, err := compileApplyPlans(guardApplyFlags{clients: clients, scope: "user"}, compiled, resolver, applyTarget{goos: runtime.GOOS, stateHome: home, exe: exe}, detected)
+	detected := versions.Detect(ctx, versions.Options{})
+	clientVersions := detectedApplyClients(detected)
+	surface, cursorVersion := cursorInstalled(detected)
+	clientVersions["cursor"] = cursorVersion
+	target := applyTarget{goos: runtime.GOOS, stateHome: home, exe: exe, resolved: resolved}
+	plans, err := compileApplyPlans(guardApplyFlags{clients: clients, scope: "user"}, compiled, resolver, target, clientVersions)
 	if err != nil {
 		return err
 	}
-	_, err = install(ctx, opt, plans)
-	return err
+	for i := range plans {
+		if plans[i].Client == "cursor" {
+			plans[i].Surface = surface
+		}
+	}
+	if _, err = install(ctx, opt, plans); err != nil {
+		return err
+	}
+	// A policy that is not in the cache yet is compiled by the hook at its next call.
+	_ = precompile(ctx, home, version)
+	if unverified {
+		return errGuardUnverified
+	}
+	return nil
 }
 
 // confirmationLink shows the browser confirmation link of origin with the issued code filled in, as text and as a

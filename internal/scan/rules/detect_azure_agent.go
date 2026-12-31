@@ -26,6 +26,10 @@ func (AzureBypass) Kinds() []string {
 
 // Detect uses the shared CI CLI flag classifier.
 func (AzureBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, error) {
+	clis, err := fetchParamsOf(in.Params, in.Lists)
+	if err != nil {
+		return DetectOutput{}, err
+	}
 	return azureAgents(ctx, in, func(job, pipeline model.Value, _ int, steps []int, lines []agentLine, nodes []model.Node, out *DetectOutput) {
 		persisted := model.NewBool(false, model.Loc{})
 		for _, i := range steps {
@@ -43,7 +47,7 @@ func (AzureBypass) Detect(ctx context.Context, in DetectInput) (DetectOutput, er
 					continue
 				}
 				for _, words := range l.words {
-					flag := bypassOf(words, cliBypasses())
+					flag := azureBypassOf(words, clis)
 					if flag == "" {
 						continue
 					}
@@ -157,8 +161,9 @@ func azureAgents(ctx context.Context, in DetectInput, hit func(model.Value, mode
 		for _, i := range steps {
 			root := nodes[i].Root()
 			script := ghaField(root, "script")
-			if stringAt(model.NewMap(nodes[i].Fields, model.Loc{}), "kind") == "task" {
-				task := stringAt(root, "task") + "@" + stringAt(root, "task_major")
+			kind, task := stringAt(model.NewMap(nodes[i].Fields, model.Loc{}), "kind"), ""
+			if kind == "task" {
+				task = stringAt(root, "task") + "@" + stringAt(root, "task_major")
 				switch task {
 				case "Bash@3", "CmdLine@2", "PowerShell@2", "AzureCLI@2":
 					if script.Kind() == model.KindNull {
@@ -201,18 +206,28 @@ func azureAgents(ctx context.Context, in DetectInput, hit func(model.Value, mode
 				azureUnknown(&out, n.File)
 				continue
 			}
-			facts, err := classify.Facts(classified)
+			powershell, known := azureStepShell(kind, task, ghaField(root, "script_type"))
+			text, readable := azureShellText(classified, powershell)
+			if !known || !readable {
+				azureUnknown(&out, n.File)
+				continue
+			}
+			facts, err := classify.Facts(text)
 			if err != nil {
 				azureUnknown(&out, n.File)
 				continue
 			}
 			l := agentLine{at: i, loc: azureLocation(nodes[i])}
 			for k, seg := range facts.Segments {
-				words := append([]string{seg.Program}, seg.Args...)
+				bodyRead := k+1 < len(facts.Segments) && facts.Segments[k+1].Depth > seg.Depth
+				words, ok := azureCommand(seg, bodyRead, powershell, clis)
+				if !ok {
+					azureUnknown(&out, n.File)
+				}
 				piped := k > 0 && seg.Pipeline != 0 && seg.Pipeline == facts.Segments[k-1].Pipeline && seg.Stage == facts.Segments[k-1].Stage+1
 				l.cmds = append(l.cmds, shellCommand{piped: piped})
 				l.words = append(l.words, words)
-				agent = agent || agentOf(words, clis) != "" || bypassOf(words, cliBypasses()) != ""
+				agent = agent || agentOf(words, clis) != "" || azureBypassOf(words, clis) != ""
 			}
 			lines = append(lines, l)
 		}
@@ -291,11 +306,7 @@ func (AzureUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, 
 		}
 		for _, l := range lines {
 			for k, words := range l.words {
-				var prev []string
-				if k > 0 && l.cmds[k].piped {
-					prev = l.words[k-1]
-				}
-				for _, ref := range unpinnedInstalls(words, prev) {
+				for _, ref := range azureInstalls(words, azureDownload(l, k)) {
 					hit(l.at, "install", ref, "none", "")
 				}
 			}
@@ -306,6 +317,10 @@ func (AzureUnpinned) Detect(ctx context.Context, in DetectInput) (DetectOutput, 
 func azureImageKind(ref string) string {
 	if strings.Contains(ref, "$") {
 		return "variable"
+	}
+	// A malformed digest pins nothing: the reference before it is graded.
+	if !pinnedByDigest(ref) {
+		ref, _, _ = strings.Cut(ref, "@")
 	}
 	// The catalogue treats every explicit tag, including latest, as medium.
 	return circleImageKind(ref, "image")
@@ -318,6 +333,9 @@ func azureTemplateKind(ref model.Value) string {
 	s, ok := ref.Str()
 	if !ok || strings.Contains(s, "$") {
 		return "variable"
+	}
+	if s = strings.TrimSpace(s); s == "" || s == "refs/tags/" {
+		return "none"
 	}
 	if len(s) == 40 && strings.Trim(s, "0123456789abcdefABCDEF") == "" {
 		return "sha"

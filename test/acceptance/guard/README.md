@@ -34,12 +34,20 @@ trusted, an `explain` that writes a file) and requires each to fail.
 `guardtest` holds the helpers that this suite shares with the redaction marker test of `internal/guard`: the synthetic
 token and its search, the environment without the caller's CI variables, and the baseline policy in a given mode.
 
-Not covered here: what a real client does when the hook is killed or its binary is missing. The `missing-binary` scenario
-of [`test/integration/clients`](../../integration/clients/README.md) covers the missing binary and needs a real client.
+`TestCorpusMatchesRecorded` compares the payload templates with the payload keys observed from the real clients
+([`test/integration/clients/testdata/recorded`](../../integration/clients/testdata/recorded)): the event, tool, members
+and tool input of each recorded call. A template of a tool that was never recorded (file writes, fetches, PowerShell)
+must have the members of some recorded call of the same client. Its negative controls damage a template and require a
+problem.
 
-The marker test of `internal/guard` places the token in the working directory and in every tool-input field of
-`testdata/payloads`: every value at any depth and a member name of every object. The corpus includes MultiEdit,
-NotebookEdit, PowerShell and Cursor native shell, read and MCP events. Native MCP arguments retain their string-encoded
+Not covered here: real clients. The suite replays payloads and checks what the hook answers, not what a client does with
+the answer, nor when the hook is killed or its binary is missing. `cursor-native.json` has no recording to compare with.
+[`test/integration/clients`](../../integration/clients/README.md) runs Claude Code and the Cursor CLI with `-clients.real`,
+including a missing binary; it has no real Codex driver and no killed-hook scenario.
+
+The marker test of `internal/guard` places the token in the working directory (`cwd`, or the workspace root in the
+Cursor payloads that have no `cwd`) and in every tool-input field of `testdata/payloads`: every value at any depth and
+a member name of every object. The corpus includes MultiEdit, NotebookEdit, PowerShell and Cursor native shell, read and MCP events. Native MCP arguments retain their string-encoded
 JSON wire format; native decisions are checked by session because those events carry no tool-use id.
 `TestRedactionCorpusSurfaces` fails if these tool surfaces disappear from the corpus.
 

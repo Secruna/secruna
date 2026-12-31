@@ -48,7 +48,8 @@ const (
 const (
 	// IncompleteWalkLimit is run.incomplete_reason of a truncated walk.
 	IncompleteWalkLimit = "walk_limit_reached"
-	// NotAssessedTreeTruncated is the unit's not_assessed reason.
+	// NotAssessedTreeTruncated is the unit's not_assessed reason, also when a
+	// directory could not be read.
 	NotAssessedTreeTruncated = "tree_truncated"
 )
 
@@ -114,11 +115,14 @@ type WalkResult struct {
 	Files []File
 	// Diagnostics are in walk order.
 	Diagnostics []WalkDiagnostic
-	// FilesExamined counts the regular files visited.
+	// FilesExamined counts the regular files visited, without excluded files
+	// and those in skipped or unreadable directories.
 	FilesExamined int
-	// Complete is false when a walk limit stopped the walk.
+	// Complete is false when a walk limit stopped the walk or a directory
+	// could not be read.
 	Complete bool
-	// IncompleteReason is IncompleteWalkLimit when Complete is false.
+	// IncompleteReason is IncompleteWalkLimit or DiagPermissionDenied when
+	// Complete is false; a limit reached later replaces the latter.
 	IncompleteReason string
 	// NotAssessed is NotAssessedTreeTruncated when Complete is false.
 	NotAssessed string
@@ -311,6 +315,15 @@ func (st *walkState) limit(p, which string) {
 	st.res.NotAssessed = NotAssessedTreeTruncated
 }
 
+// denied records a directory whose entries are unknown: the walk goes on, but
+// its result is never complete.
+func (st *walkState) denied(p string) {
+	st.diag(DiagPermissionDenied, p, "")
+	st.res.Complete = false
+	st.res.IncompleteReason = DiagPermissionDenied
+	st.res.NotAssessed = NotAssessedTreeTruncated
+}
+
 func (w *Walker) walk(ctx context.Context, fsys walkFS, u Unit) (WalkResult, error) {
 	st, err := w.scan(ctx, fsys, u)
 	if err != nil {
@@ -393,7 +406,7 @@ func (w *Walker) dir(st *walkState, rel string, depth int) (bool, error) {
 		// Nothing of the unit could be read: no empty, complete result.
 		return true, &entryError{"read unit root", rel, err}
 	case errors.Is(err, fs.ErrPermission):
-		st.diag(DiagPermissionDenied, rel, "")
+		st.denied(rel)
 		return false, nil
 	case err != nil && !errors.Is(err, io.EOF):
 		return true, &entryError{"read directory", rel, err}

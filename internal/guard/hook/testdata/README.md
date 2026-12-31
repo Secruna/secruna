@@ -4,6 +4,11 @@
 Each case records client, version, permission mode and its observed-behaviour document section or run id in `_provenance`.
 Payload shapes follow `testdata/fixtures/hook-payloads/` and `hook-io/`.
 The updated-input sequence models a second hook changing input after the decision.
+Print cases supply synthetic `process_args` to the process-tree seam: `-p`
+follows the print runs and `--print` is an explicit boundary case. No environment
+override stands in for process detection. Absent and empty permission modes are
+separate cases. Replay tests pass these payloads through the hook pipeline,
+with client versions supplied by a synthetic installation manifest.
 The compatibility workflow is to replace these with sanitised recordings and run the cases against real clients weekly.
 
 # Expected actions

@@ -211,6 +211,7 @@ func TestMCPArgsURLVariantsAnywhere(t *testing.T) {
 		{"short address", "http://169.254.43518/", "169.254.169.254", false},
 		{"IPv4-mapped address", "http://[::ffff:169.254.169.254]/", "169.254.169.254", false},
 		{"number over 32 bits", "http://4294967296/", "4294967296", false},
+		{"scp form with an IPv6 address", "git@[fd00::1]:acme/app", "[fd00::1]", true}, // "[" is a glob in a path
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

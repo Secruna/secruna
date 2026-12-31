@@ -122,7 +122,7 @@ func TestLoginWizardOnPseudoTerminal(t *testing.T) {
 				t.Fatalf("child: %v, answered %d/%d prompts\n%s", err, next, len(prompts), text)
 			}
 			if scenario != "blind yes" {
-				for _, want := range []string{"https://app.secruna.com/device?user_code=BCDF-GHJK", "What this device sends to acme at app.secruna.com"} {
+				for _, want := range []string{"Open https://app.secruna.com/device and enter code  BCDF-GHJK ", "What this device sends to acme at app.secruna.com"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("terminal missing %q", want)
 					}

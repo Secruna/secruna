@@ -229,8 +229,9 @@ func TestEventLogRedactsAndVerifies(t *testing.T) {
 	}
 }
 
-// TestDoctorPageMatchesDoctor: doctor.md names every check of the doctor package, and each finding it quotes for a
-// home without an installation is what guard doctor prints there.
+// TestDoctorPageMatchesDoctor: doctor.md names every check of the doctor package, and guard doctor prints each finding
+// it quotes: the one on the state directory for an installation whose directory others can read, the others for a home
+// without an installation.
 func TestDoctorPageMatchesDoctor(t *testing.T) {
 	data, err := os.ReadFile("doctor.md")
 	if err != nil {
@@ -259,17 +260,56 @@ func TestDoctorPageMatchesDoctor(t *testing.T) {
 		t.Errorf("found %d checks in the doctor package, want at least 12", checks)
 	}
 
-	exit, out := newFixture(t).run(t, build(t), "guard", "doctor")
+	bin := build(t)
+	exit, out := newFixture(t).run(t, bin, "guard", "doctor")
 	if exit != 1 {
 		t.Errorf("guard doctor without an installation exited %d, want 1", exit)
 	}
+	exposed := exposedDoctor(t, bin)
 	findings := regexp.MustCompile("(?m)^\\| `(\\w+)` fail, \"([^\"]+)\"").FindAllStringSubmatch(page, -1)
 	if len(findings) == 0 {
 		t.Error("doctor.md quotes no finding")
 	}
 	for _, m := range findings {
-		if !regexp.MustCompile(`(?m)^fail +all +` + m[1] + ` .*` + regexp.QuoteMeta(m[2])).MatchString(out) {
+		client, out := "all", out
+		if m[1] == "registration_home" {
+			client, out = "claude-code", exposed
+		}
+		if !regexp.MustCompile(`(?m)^fail +` + client + ` +` + m[1] + ` .*` + regexp.QuoteMeta(m[2])).MatchString(out) {
 			t.Errorf("guard doctor does not print %s fail %q:\n%s", m[1], m[2], out)
 		}
 	}
+}
+
+// exposedDoctor writes an installation with one Claude Code registration, checks that doctor accepts its state
+// directory, lets other users read that directory and returns what doctor prints then.
+func exposedDoctor(t *testing.T, bin string) string {
+	t.Helper()
+	f := newFixture(t)
+	f.initPolicy(t, bin)
+	home, settings := filepath.Join(f.user, ".secruna"), filepath.Join(f.user, ".claude", "settings.json")
+	for path, text := range map[string]string{
+		settings: fmt.Sprintf(`{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":%q,`+
+			`"args":["guard","hook","--client","claude-code","--event","PreToolUse","--home",%q]}]}]}}`, bin, home),
+		filepath.Join(home, "state", "applied.json"): fmt.Sprintf(`{"schema":"secruna.applied/v1","state_home":%q,`+
+			`"installs":[{"client":"claude-code","mode":"observe","files":[{"path":%q,"format":"json"}]}]}`, home, settings),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, out := f.run(t, bin, "guard", "doctor"); !regexp.MustCompile(`(?m)^ok +claude-code +registration_home `).MatchString(out) {
+		t.Fatalf("guard doctor does not accept a private state directory:\n%s", out)
+	}
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exit, out := f.run(t, bin, "guard", "doctor")
+	if exit != 1 {
+		t.Errorf("guard doctor with a state directory others can read exited %d, want 1", exit)
+	}
+	return out
 }

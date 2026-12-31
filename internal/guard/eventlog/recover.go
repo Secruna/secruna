@@ -99,7 +99,7 @@ func (l *Log) logHead() (head, []event.Record, int64, error) {
 		return h, pending, torn, nil
 	}
 
-	start, err := readAnchor(l.cfg.Home)
+	start, _, err := readAnchor(l.cfg.Home)
 	if err != nil {
 		return head{}, nil, 0, notWritable("recover", err)
 	}

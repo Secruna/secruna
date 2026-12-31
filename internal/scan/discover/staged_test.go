@@ -28,6 +28,7 @@ import (
 	"github.com/secruna/secruna/internal/scan/parse"
 	"github.com/secruna/secruna/internal/scan/rules"
 	"github.com/secruna/secruna/pkg/mcpid"
+	"github.com/secruna/secruna/tools/repo-checks/fuzzlist/fuzzbound"
 )
 
 // The .mcp.json of the staged tests: only the staged version has an
@@ -644,7 +645,11 @@ func FuzzLooseObject(f *testing.F) {
 		oid := hex.EncodeToString(sum[:])
 		// The inflated stream, as looseContent sees it.
 		cr := &countingReader{r: bytes.NewReader(data)}
-		out, err := looseContent(cr, gitindex.SHA1, oid, limit)
+		var (
+			out []byte
+			err error
+		)
+		fuzzbound.Check(t, func() { out, err = looseContent(cr, gitindex.SHA1, oid, limit) })
 		if cr.n > maxLooseHeader+limit+1 {
 			t.Fatalf("read %d inflated bytes, bound %d", cr.n, maxLooseHeader+limit+1)
 		}
@@ -660,7 +665,10 @@ func FuzzLooseObject(f *testing.F) {
 			in = deflate(t, data)
 		}
 		cr = &countingReader{r: bytes.NewReader(in)}
-		out, err = looseObject(cr, gitindex.SHA1, oid, limit)
+		fuzzbound.Check(t, func() { out, err = looseObject(cr, gitindex.SHA1, oid, limit) })
+		if err != nil && out != nil {
+			t.Fatal("content of a compressed object returned with an error")
+		}
 		if cr.n > maxLooseCompressed(limit) {
 			t.Fatalf("read %d compressed bytes, bound %d", cr.n, maxLooseCompressed(limit))
 		}

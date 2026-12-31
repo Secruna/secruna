@@ -27,6 +27,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 	"github.com/secruna/secruna/internal/guard/state"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/event"
 	"github.com/secruna/secruna/pkg/policy"
 	"github.com/secruna/secruna/pkg/policy/bundle"
@@ -233,8 +234,8 @@ func statusOptionsAt(home, version string, now func() time.Time) doctor.StatusOp
 }
 
 // statusPolicy is the policy member: the user policy compiled with its embedded tests, or on an enrolled
-// device with a held bundle the effective policy of that bundle (§14.5), and the repository layer of the
-// working directory with its trust state.
+// device with a held bundle the effective policy of that bundle (§14.5), and the repository layer with its
+// trust state.
 func statusPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	if _, err := os.Stat(filepath.Join(home, "control", "bundle.dsse.json")); err == nil {
 		return controlPolicy(ctx, home)
@@ -278,11 +279,18 @@ func statusPolicyAge(ctx context.Context, home string, now time.Time, p *doctor.
 	}
 }
 
-// statusRepoLayer is the repository layer of the working directory with its trust state.
+// statusRepoLayer is the repository layer with its trust state: the policy at the root of the repository that
+// holds the working directory, or of the working directory itself outside a repository, as the hook reads it.
 func statusRepoLayer(ctx context.Context, home string) doctor.LayerStatus {
 	repo := state.RepoUntrusted // unreadable: not trusted
 	if wd, err := os.Getwd(); err == nil {
-		repo, _ = state.TrustStore{Home: home}.RepoState(ctx, wd)
+		if wd, err = state.NormaliseRoot(wd); err == nil {
+			root := cmp.Or(filepath.FromSlash(action.RepoIdentity(wd).Root), wd)
+			repo, _ = state.TrustStore{Home: home}.RepoState(ctx, root)
+			if repo == state.RepoUntrusted && sameFile(state.PolicyPath(root), filepath.Join(home, "policy.yaml")) {
+				repo = state.RepoAbsent // the user policy itself, seen from the home directory
+			}
+		}
 	}
 	repo = map[string]string{state.RepoTrusted: "active", state.RepoAbsent: "absent"}[repo]
 	return doctor.LayerStatus{Layer: "repo", State: cmp.Or(repo, "present_not_trusted")}
@@ -323,15 +331,17 @@ func controlPolicy(ctx context.Context, home string) doctor.PolicyStatus {
 	return p
 }
 
-// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: the same
-// bundle version, mode and documents. A stage that is absent, unreadable or another one is not.
+// hookUsesHeld reports whether the stage that sync recorded for the hook is the selected stage of held: recorded
+// from the same bundle and membership, by which the hook also judges the policy age, with the same bundle version,
+// mode and documents. A stage that is absent, unreadable or another one is not.
 func hookUsesHeld(ctx context.Context, home string, held controlclient.Held) bool {
 	staged, err := (&runtimecache.Cache{Home: home}).Staged(ctx)
 	if err != nil || staged == nil || held.Bundle == nil || held.Stage == nil {
 		return false
 	}
 	docs := append([]bundle.Document{held.Stage.OrgPolicy}, held.Stage.Overlays...)
-	return int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
+	return staged.Bundle == held.BundleDigest && staged.Membership == held.MembershipDigest &&
+		int64(staged.Version) == held.Bundle.BundleVersion && string(staged.Mode) == held.Stage.Mode &&
 		slices.EqualFunc(staged.Docs, docs, func(in policy.Input, d bundle.Document) bool {
 			return in.File == d.ID && in.Team == d.TeamName && string(in.Data) == d.Content
 		})

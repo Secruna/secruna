@@ -20,7 +20,7 @@ secruna guard log --follow
 | `--since`, `--until` | The period, from `--since` up to but not including `--until`; a duration back from now such as `2h` or `7d` (a day is 24 hours), a date (its start, UTC) or an RFC 3339 time |
 | `--decision` | Only these decisions: `auto`, `ask`, `blocked` |
 | `--rule`, `--client` | Only records decided by this rule, or from this client |
-| `--enforced` | `true` or `false`; in observe mode decisions are recorded with `enforced: false` |
+| `--enforced` | `true` or `false`; in observe mode `ask` and `blocked` decisions are recorded with `enforced: false`, `auto` decisions with `enforced: true` |
 | `--json` | One JSON object per line |
 | `--follow` | Print new records as they are written. It does not verify the chain; when the log becomes shorter meanwhile, it says so and exits 1 at the end |
 

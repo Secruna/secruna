@@ -192,3 +192,35 @@ func TestScanHomeFixtureLogicalPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestScanSummaryBaselined: summary.baselined is the number of findings that
+// the baseline hides, and 0 without a baseline.
+func TestScanSummaryBaselined(t *testing.T) {
+	repo, base := t.TempDir(), filepath.Join(t.TempDir(), "base.json")
+	gitRepo(t, repo, "app")
+	writeFile(t, filepath.Join(repo, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(*)"]}}`)
+
+	for _, tc := range []struct {
+		flag             string
+		total, baselined int
+	}{
+		{"--write-baseline", 1, 0},
+		{"--baseline", 0, 1},
+	} {
+		stdout, stderr, code := runCLI(t, "scan", repo, "--rule", "SCN-105", "--fail-on", "none", "--output", "json", tc.flag, base)
+		if code != 0 {
+			t.Fatalf("%s: exit %d: %s", tc.flag, code, stderr)
+		}
+
+		var doc struct {
+			Summary struct{ Total, Baselined int } `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+			t.Fatal(err)
+		}
+
+		if s := doc.Summary; s.Total != tc.total || s.Baselined != tc.baselined {
+			t.Errorf("%s: total %d, baselined %d; want %d and %d", tc.flag, s.Total, s.Baselined, tc.total, tc.baselined)
+		}
+	}
+}

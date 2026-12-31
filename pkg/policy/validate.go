@@ -205,11 +205,13 @@ func sortDiagnostics(diags []Diagnostic) {
 // warning or an info counts as an error, so that no message leaves a policy valid by its shape.
 func countDiagnostics(diags []Diagnostic) (errs, warns, infos int) {
 	for _, d := range diags {
-		switch {
-		case d.Code == CodeTest:
-		case strings.HasPrefix(d.Code, "POL-W"):
+		switch d.Code {
+		case CodeTest:
+		case CodeRegexMatcher, CodeAllInside, CodeNativeTool, CodeKindNever, CodeUnreachable,
+			CodeShadowed, CodeConflict, CodeRouteTie, CodeTopOnly, CodeExpired, CodeNotEnrolled,
+			CodeObserveUnattended, CodeDuplicateTitle, CodeApproversCLI:
 			warns++
-		case strings.HasPrefix(d.Code, "POL-I"):
+		case CodeSkipPrompt, CodeCompileNote:
 			infos++
 		default:
 			errs++

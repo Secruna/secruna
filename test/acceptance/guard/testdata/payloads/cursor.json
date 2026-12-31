@@ -27,8 +27,7 @@
     "hook_event_name": "preToolUse",
     "tool_name": "Read",
     "tool_input": { "file_path": "@PATH@" },
-    "tool_use_id": "@ID@",
-    "cwd": "@CWD@"
+    "tool_use_id": "@ID@"
   },
   "write": {
     "conversation_id": "@SESSION@",
@@ -72,8 +71,7 @@
     "hook_event_name": "preToolUse",
     "tool_name": "MCP:create_issue",
     "tool_input": { "title": "acceptance", "body": "issue text" },
-    "tool_use_id": "@ID@",
-    "cwd": "@CWD@"
+    "tool_use_id": "@ID@"
   },
   "mcp-nested": {
     "conversation_id": "@SESSION@",
@@ -94,7 +92,6 @@
       "draft": true,
       "parent": null
     },
-    "tool_use_id": "@ID@",
-    "cwd": "@CWD@"
+    "tool_use_id": "@ID@"
   }
 }

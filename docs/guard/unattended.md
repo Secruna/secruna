@@ -24,7 +24,9 @@ status` reports `untested_version` for a client newer than the highest version t
 - Nobody can answer an Ask, so the `unattended` section of the policy applies: its `defaults`, `mcp.unlisted` and
   `rules` apply only to unattended sessions. The `unattended` template (`secruna guard init --template
   unattended`) is a starting point.
-- `settings.on_error` is ignored: an error in the hook gives a Blocked decision.
+- In enforce mode an error that the hook reports blocks the call, and `settings.on_error` is ignored; in observe mode
+  the call runs. What happens when the hook itself crashes or is killed depends on the client
+  ([capability matrix](capabilities.md), row "Fail-closed on hook failure").
 - A pause does not apply, and a local grant from an interactive session does not apply.
 
 `secruna guard explain --mode unattended` shows the decision for an unattended session.

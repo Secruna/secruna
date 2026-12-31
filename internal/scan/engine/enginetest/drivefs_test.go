@@ -65,3 +65,47 @@ func TestDriveFSFiles(t *testing.T) {
 		t.Error("IsDir must hold for the directory only")
 	}
 }
+
+// TestDriveFSEvalSymlinks: a path is returned with its links resolved, in the
+// form it was given in; a missing target, a loop, an absolute target and a
+// file system without links are errors, never an unresolved path.
+func TestDriveFSEvalSymlinks(t *testing.T) {
+	t.Parallel()
+
+	link := func(target string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte(target), Mode: fs.ModeSymlink}
+	}
+	d := enginetest.DriveFS{FS: fstest.MapFS{
+		"C/Profiles/alice/a.json": {},
+		"C/Profiles/alice/b.json": link("a.json"),
+		"C/Profiles/alice/twice":  link("b.json"),
+		"C/Profiles/dir":          link("alice"),
+		"C/Profiles/gone":         link("missing"),
+		"C/Profiles/loop":         link("loop"),
+		"C/Profiles/abs":          link("/C/Profiles/alice"),
+		"C/Profiles/above":        link("../../../x"),
+		"home/bob":                link("alice"),
+		"home/alice/a.json":       {},
+	}}
+	for name, want := range map[string]string{
+		`C:\`:                      `C:\`,
+		`C:\Profiles\alice\a.json`: `C:\Profiles\alice\a.json`,
+		`C:\Profiles\alice\twice`:  `C:\Profiles\alice\a.json`,
+		`C:\Profiles\dir\b.json`:   `C:\Profiles\alice\a.json`,
+		"/":                        "/",
+		"/home/bob/a.json":         "/home/alice/a.json",
+	} {
+		if got, err := d.EvalSymlinks(name); err != nil || got != want {
+			t.Errorf("EvalSymlinks(%q) = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	for _, name := range []string{`C:\Profiles\nobody`, `C:\Profiles\gone`, `C:\Profiles\loop`, `C:\Profiles\abs`, `C:\Profiles\above`} {
+		if got, err := d.EvalSymlinks(name); err == nil {
+			t.Errorf("EvalSymlinks(%q) = %q without an error", name, got)
+		}
+	}
+	noLinks := enginetest.DriveFS{FS: struct{ fs.FS }{d.FS}}
+	if got, err := noLinks.EvalSymlinks(`C:\Profiles\alice\a.json`); err == nil {
+		t.Errorf("a file system without links resolved %q", got)
+	}
+}

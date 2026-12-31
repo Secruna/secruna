@@ -1079,6 +1079,9 @@ tests:
   - package: github.com/secruna/secruna/internal/controlclient
     test: TestFetchKeySetTimeout
     requirements: [SEC-4, SEC-98]
+  - package: github.com/secruna/secruna/internal/controlclient
+    test: TestFetchKeySetLateEnd
+    requirements: [SEC-4, SEC-98]
   - package: github.com/secruna/secruna/internal/cli
     test: TestEvidenceVerifyHostileSignedMembers
     requirements: [SEC-4, SEC-109]

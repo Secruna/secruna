@@ -106,7 +106,7 @@ func DryRun(ctx context.Context, cfg SyncConfig) ([]byte, error) {
 		cfg.Log = func(context.Context, func(event.Envelope) (event.Record, error)) error { return nil }
 		queue, err := upload(ctx, cfg, client, &st, now)
 		if err == nil {
-			err = report(ctx, cfg, client, &st, now, queue)
+			err = report(ctx, cfg, client, &st, now, queue, nil)
 		}
 		if err != nil {
 			return nil, err

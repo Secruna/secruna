@@ -157,9 +157,20 @@ func install(t *testing.T, client, mode, bin string) fixture {
 	return fixture{}
 }
 
+// privateDir is a state directory the hook accepts: t.TempDir is readable by others under
+// the usual umask, and the hook refuses that (guard-runtime §2.1 rule 5).
+func privateDir(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func installOnce(t *testing.T, client, mode, bin string) (fixture, error) {
 	t.Helper()
-	home, cfg := t.TempDir(), t.TempDir()
+	home, cfg := privateDir(t), t.TempDir()
 	home, _ = filepath.EvalSymlinks(home)
 	home = filepath.ToSlash(home) // the same text in the command lines, the client file and the manifest
 	policy, err := os.ReadFile("../../../policies/baseline.yaml")
@@ -720,7 +731,7 @@ func TestOnlySlowRoundTrips(t *testing.T) {
 // duplicate Guard registrations, and accepts only each client's own fail-closed key.
 func TestDoctorRegistrationMultipleAndClientFailClosed(t *testing.T) {
 	bin := secrunaBinary(t)
-	home := t.TempDir()
+	home := privateDir(t)
 	home, _ = filepath.EvalSymlinks(home)
 
 	mutateHooks := func(t *testing.T, client string, fn func(hooks map[string][]any)) Install {
@@ -1021,7 +1032,7 @@ func TestRegistrationsDamagedFile(t *testing.T) {
 // TestInstallsDamagedManifest: an unreadable manifest yields no install, and a manifest that is
 // not JSON is never accepted.
 func TestInstallsDamagedManifest(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	for _, raw := range []string{
 		`{"state_home":"/s","installs":[{"client":"cursor","surface":"cli","mode":"enforce","files":[{"path":"/c","format":"json"},{"path":"/r","format":"text"}]}]}`,
 		`{"installs":[{}]}`,

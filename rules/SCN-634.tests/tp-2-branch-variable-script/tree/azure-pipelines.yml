@@ -1,6 +1,6 @@
-# UNVERIFIED Azure reference §4, §5, A7, A35: a variables: entry holds the
+# Azure reference §4, §5, A7, A35: a variables: entry holds the
 # source branch, whose name may contain $, ;, | and quotes, and a macro pastes
-# it into the script of an agent job.
+# it into the script of an agent job. UNVERIFIED: limits that Azure Repos adds to branch names (A35).
 variables:
   SOURCE: $(System.PullRequest.SourceBranch)
 jobs:

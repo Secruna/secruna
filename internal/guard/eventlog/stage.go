@@ -25,6 +25,10 @@ type staged struct {
 	log  *os.File // that file opened for appending; nil when it does not exist yet
 	head *os.File // state/chain-head.json opened to be overwritten; nil when it must be replaced
 	tmp  *os.File // without head only: a new temporary file, state/chain-head.json.<pid>-<random>.tmp
+
+	seen   []byte // the bytes that readHead decoded last, and what it returned for them
+	seenAs head
+	seenOK bool
 }
 
 // stage opens the record's daily file and the head, when they exist; without a head it creates a head
@@ -37,6 +41,12 @@ func (l *Log) stage(file string) (staged, error) {
 	}
 
 	if l.openHead(&s); s.head != nil {
+		// Read and encode the head once here: under the lock, readHead then decodes only a head that
+		// changed since, and the code of both is in memory, which counts in a process that appends once.
+		if h, ok := s.readHead(); ok {
+			_, _ = h.encode()
+		}
+
 		return s, nil
 	}
 
@@ -86,10 +96,13 @@ func (s *staged) readHead() (head, bool) {
 		return head{}, false
 	}
 
-	var h head
-	err = json.Unmarshal(buf[:n], &h)
+	if s.seen == nil || !bytes.Equal(s.seen, buf[:n]) {
+		var h head
+		err = json.Unmarshal(buf[:n], &h)
+		s.seen, s.seenAs, s.seenOK = bytes.Clone(buf[:n]), h, err == nil && isDayFile(h.File)
+	}
 
-	return h, err == nil && h.File != ""
+	return s.seenAs, s.seenOK
 }
 
 // encode returns h as one JSON object of headSize bytes. The numbers have a fixed width, so that the

@@ -1072,7 +1072,10 @@ func TestLoginWizardTerminalChild(t *testing.T) {
 	if scenario == "flags" || scenario == "blind yes" {
 		f.origin, f.guard, f.noTimer, f.noScanUpload, f.yes = hostedControl, "skip", true, true, true
 	}
-	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, fx.ops(t))
+	ops, browsed := fx.ops(t), ""
+	record := ops.browse
+	ops.browse = func(ctx context.Context, target string) error { browsed = target; return record(ctx, target) }
+	code := runLoginWith(ctx, f, fx.home, os.Stdout, os.Stderr, Build{Version: "0.1.0"}, ops)
 	if scenario == "blind yes" {
 		if code != ExitUsage || len(fx.requests) != 0 {
 			t.Fatalf("unconfirmed login: exit %d, requests %d", code, len(fx.requests))
@@ -1084,6 +1087,9 @@ func TestLoginWizardTerminalChild(t *testing.T) {
 	}
 	if code != ExitOK {
 		t.Fatalf("login exit %d", code)
+	}
+	if want := hostedControl + "/device?user_code=BCDF-GHJK"; browsed != want {
+		t.Fatalf("browser target %q, want %q", browsed, want)
 	}
 	d, choices := fx.device(t)
 	wantScan, wantGuard, wantTimer := "on (default)", "applied", true
@@ -1133,5 +1139,99 @@ func TestLoginWizardGuardAppliedChainID(t *testing.T) {
 		if rec.ChainID != want || !eventlog.ValidChainID(rec.ChainID) {
 			t.Errorf("%s: chain_id %q, want %q", rec.Type, rec.ChainID, want)
 		}
+	}
+}
+
+// TestLoginWizardGuardMatchesApply: the wizard's Guard step holds an install to the rules of guard apply. The Cursor
+// IDE counts with its own version, not with the one of the CLI; the file that a linked binary resolves to is
+// protected too; the manifest records the outcome of the verification; and the policy is compiled into the hook's cache.
+func TestLoginWizardGuardMatchesApply(t *testing.T) {
+	const cliBuild = "2026.01.28-fd13201"
+	for _, tc := range []struct {
+		name, ide, cli   string // the versions of the fake cursor and cursor-agent; "" is not installed
+		surface, version string // the recorded install; "" is a refusal
+	}{
+		{name: "ide beside the cli", ide: "3.21.18", cli: cliBuild, surface: "any", version: "3.21.18"},
+		{name: "cli alone", cli: cliBuild, surface: "cli", version: cliBuild},
+		{name: "old ide beside the cli", ide: "2.9.0", cli: cliBuild},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newWizardFixture(t)
+			dir := filepath.Dir(fx.home)
+			for _, d := range []string{".codex", ".config"} {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			program := func(path, body string) {
+				statusWrite(t, path, []byte("#!/bin/sh\n"+body+"\n"))
+				if err := os.Chmod(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, version := range map[string]string{"cursor": tc.ide, "cursor-agent": tc.cli} {
+				if version != "" {
+					program(filepath.Join(dir, "bin", name), "echo '"+version+"'")
+				}
+			}
+			// Only enforce mode writes the native deny list.
+			statusWrite(t, filepath.Join(fx.home, "policy.yaml"), []byte("version: 1\nname: acme\nmode: enforce\n"))
+			// The installed binary is a link, as a package manager makes it; what it leads to is not a working Guard.
+			program(filepath.Join(dir, "opt", "secruna-1.0"), "exit 3")
+			exe := filepath.Join(dir, "links", "secruna")
+			if err := os.Mkdir(filepath.Dir(exe), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "opt", "secruna-1.0"), exe); err != nil {
+				t.Fatal(err)
+			}
+			err := wizardGuardApply(context.WithValue(t.Context(), executableKey{}, exe), fx.home, []string{"claude-code", "cursor"}, Build{Version: "0.1.0"})
+			data, readErr := os.ReadFile(filepath.Join(fx.home, "state", "applied.json"))
+			if tc.surface == "" {
+				if !errors.Is(err, apply.ErrRefused) || !errors.Is(readErr, os.ErrNotExist) {
+					t.Fatalf("an unsupported Cursor IDE was not refused: %v, manifest %v", err, readErr)
+				}
+				return
+			}
+			if !errors.Is(err, errGuardUnverified) {
+				t.Errorf("error %v, want %v", err, errGuardUnverified)
+			}
+			var m apply.Manifest
+			if readErr != nil || json.Unmarshal(data, &m) != nil || len(m.Installs) != 2 {
+				t.Fatalf("manifest: %v\n%s", readErr, data)
+			}
+			for _, in := range m.Installs {
+				if in.Client == "cursor" && (in.Surface != tc.surface || in.ClientVersion != tc.version) {
+					t.Errorf("recorded surface %q version %q, want %q %q", in.Surface, in.ClientVersion, tc.surface, tc.version)
+				}
+				if in.Verification.Status != "round_trip_failed" {
+					t.Errorf("%s: verification %+v, want round_trip_failed", in.Client, in.Verification)
+				}
+			}
+			settings, err := os.ReadFile(fx.settings)
+			if err != nil || !bytes.Contains(settings, []byte("/opt/secruna-1.0")) {
+				t.Errorf("the resolved binary is not in the native deny list (%v)", err)
+			}
+			if _, err := os.Stat(filepath.Join(fx.home, "state", "compiled", "index.json")); err != nil {
+				t.Errorf("the policy is not compiled into the cache: %v", err)
+			}
+		})
+	}
+}
+
+// TestLoginWizardReportsUnverifiedGuard: an install whose verification did not pass stays applied, and the wizard says
+// so with the command that shows the cause instead of the plain success line.
+func TestLoginWizardReportsUnverifiedGuard(t *testing.T) {
+	fx := newWizardFixture(t, "{code}")
+	ops := fx.ops(t)
+	ops.guard = func(context.Context, string, []string) error { return errGuardUnverified }
+	var out, errOut bytes.Buffer
+	ctx := withCaller(t.Context(), scriptedPerson(fx.term, true), false)
+	code := runLoginWith(ctx, loginFlags{origin: hostedControl, label: "laptop-a", yes: true}, fx.home, &out, &errOut, Build{Version: "0.1.0"}, ops)
+	if _, choices := fx.device(t); code != ExitOK || choices.Guard != "applied" {
+		t.Errorf("exit %d, Guard choice %q", code, choices.Guard)
+	}
+	if !strings.Contains(errOut.String(), "run secruna guard doctor") || strings.Contains(fx.term.written(), "✓ Guard applied") {
+		t.Errorf("the failed verification is not reported:\n%s\n%s", errOut.String(), fx.term.written())
 	}
 }

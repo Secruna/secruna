@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-635
-version: 2
+version: 4
 title: Agent runs with permission checks disabled in Azure Pipelines
 target: azure-pipelines
 priority: should
@@ -36,12 +36,12 @@ report:
   message: "Agent permission bypass in job {{job}} of {{file}}."
   location: detector
   evidence:
-    file: {from: detector}
-    job: {from: detector}
+    file: {from: detector, upload: true}
+    job: {from: detector, upload: true}
     flag: {from: detector}
-    pr_trigger: {from: detector}
+    pr_trigger: {from: detector, upload: true}
     webhooks: {from: detector}
-    token_to_agent: {from: detector}
+    token_to_agent: {from: detector, upload: true}
     env_secrets: {from: detector}
     agent_kind: {from: detector}
   fingerprint:

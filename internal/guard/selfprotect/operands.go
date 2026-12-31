@@ -1072,8 +1072,10 @@ func rawReachesGuard(cmd, cwd string, paths action.PathContext, scopes *action.S
 		}
 		for n, w := range words {
 			w = substitute(w, cwd, paths)
-			if p, ok := resolveBraces(w, cwd, paths); ok && n > len(g.args) && scopes.InScope(p, action.ScopeGuard) {
-				return true // a redirection target
+			if n > len(g.args) { // a redirection target; only its path counts here
+				if p, ok := resolveBraces(w, cwd, paths); ok && scopes.InScope(p, action.ScopeGuard) {
+					return true
+				}
 			}
 			if key, value, ok := strings.Cut(w, "="); ok && identifier(key) {
 				if p, ok := resolveBraces(value, cwd, paths); ok && scopes.InScope(p, action.ScopeGuard) {

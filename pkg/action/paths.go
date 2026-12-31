@@ -7,9 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"runtime"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -43,6 +41,9 @@ type PathContext struct {
 	// Env is the environment snapshot of the hook process. Only the allow-listed variables of
 	// §4.2 step 3 are read from it. A caller that tracks cd sets PWD to the tracked directory.
 	Env map[string]string
+	// Lookups answers the file-system questions of the paths of one call from memory; nil asks
+	// the file system every time.
+	Lookups *Lookups
 }
 
 // PathInfo is what NormalisePath found out about a path.
@@ -78,7 +79,7 @@ type hostFS struct {
 // PathInfo.Exists false. Each lstat passes the whole name so far, so the cost of a long path
 // grows with the square of its length, up to MaxPathBytes or the shorter limit of the system.
 func NormalisePath(p string, ctx PathContext) (string, PathInfo) {
-	return normalisePath(p, ctx, hostFS{os: runtime.GOOS, lstat: osLstat, readlink: os.Readlink})
+	return normalisePath(p, ctx, ctx.Lookups.host())
 }
 
 func osLstat(name string) (bool, error) {
@@ -438,7 +439,7 @@ func resolveLinks(root string, segs []string, windows bool, host hostFS) (string
 
 			info.SymlinkResolved = true
 			segs = append(strings.Split(target, "/"), segs...)
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		case noSuchFile(err):
 			info.Exists, existing = false, len(done)
 			done = append(done, seg)
 			prefix = append(prefix, seg...)

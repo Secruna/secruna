@@ -105,7 +105,7 @@ func TestCompositeKeptWhenWorkflowsWereNotWalked(t *testing.T) {
 				t.Fatal(err)
 			}
 			eq(t, "files", paths0(res.Files), tc.want)
-			eq(t, "complete", res.Complete, tc.maxEntries == 0)
+			eq(t, "complete", res.Complete, tc.maxEntries == 0 && tc.denied == "")
 			for _, f := range res.Files {
 				if f.Content == nil {
 					t.Errorf("%s was kept but not read", f.Path)

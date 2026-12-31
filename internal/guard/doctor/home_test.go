@@ -284,6 +284,9 @@ func TestRegistrationHomeWindows(t *testing.T) {
 // removed by its finding; with the argument in place the same files pass.
 func TestRunChecksManifestFilesForDroppedHome(t *testing.T) {
 	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	settings := filepath.Join(home, "settings.json")
 	native := filepath.Join(home, "managed.json")
 	manifest, err := json.Marshal(map[string]any{

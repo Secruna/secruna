@@ -2,7 +2,7 @@
 # Repository location: rules/SCN-602.yaml; detector: internal/scan/rules/detect_gha.go (gha_untrusted_checkout)
 schema: secruna.rule/v1
 id: SCN-602
-version: 1
+version: 3
 title: Untrusted pull-request code checked out before the agent runs
 target: gha
 priority: must

@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/secruna/secruna/internal/scan/model"
 )
@@ -25,9 +26,20 @@ var gitlabContributorVariables = []string{ //nolint:gochecknoglobals // immutabl
 	"CI_EXTERNAL_PULL_REQUEST_SOURCE_BRANCH_NAME", "CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME",
 }
 
+// textSourceGitLabAPI is the evidence variable of merge request, issue or
+// commit text that a command reads through the GitLab API.
+const textSourceGitLabAPI = "gitlab_api"
+
+// gitlabTextResources mark a command that reads such text: the REST
+// resources and the commands of GitLab's CLI.
+var gitlabTextResources = []string{ //nolint:gochecknoglobals // immutable table
+	"/merge_requests", "/issues", "/repository/commits", "glab mr ", "glab issue ",
+}
+
 // GitLabUntrustedText is the detector gitlab_untrusted_text of SCN-624: in
 // a GitLab CI job that calls an agent CLI, a contributor-controlled
-// variable, or a job variable whose value references one, that reaches the
+// variable, a job variable whose value references one, or the output of git
+// log, git show or a read of the GitLab API (gitlabTextSource), that reaches the
 // prompt or an argument of the agent (directly, through a shell variable or
 // a file written from it), or that eval, a sh -c or bash -c string, an
 // unquoted expansion or a here-document fed to a shell or an interpreter
@@ -83,9 +95,10 @@ func gitlabText(g gitlabJob) textPlatform {
 		}
 	}
 	return textPlatform{
-		named:    func(name string) string { return cmp.Or(direct(name), held[name]) },
-		shellOf:  func(phase string) string { return cmp.Or(map[string]string{"before_script": "script"}[phase], phase) },
-		unquoted: true,
+		named:         func(name string) string { return cmp.Or(direct(name), held[name]) },
+		commandSource: gitlabTextSource,
+		shellOf:       func(phase string) string { return cmp.Or(map[string]string{"before_script": "script"}[phase], phase) },
+		unquoted:      true,
 		// GitLab writes the webhook body to a file and sets the variable to
 		// its path. An agent call that names the path stays a hit: the agent
 		// can read the file.
@@ -104,4 +117,50 @@ func gitlabText(g gitlabJob) textPlatform {
 			}
 		},
 	}
+}
+
+// gitlabTextSource is the source of the contributor text that a simple
+// command prints: git log or git show of commits, or curl, wget or glab
+// reading a merge request, an issue or a commit; "" when none.
+func gitlabTextSource(seg string) string {
+	words := shellWords(seg)
+	for len(words) > 0 && shell().assign.MatchString(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	switch words[0] {
+	case "curl", "wget", "glab":
+		if slices.ContainsFunc(gitlabTextResources, func(r string) bool { return strings.Contains(seg, r) }) {
+			return textSourceGitLabAPI
+		}
+	case "git":
+		if !showsFile(words) {
+			return gitLogSource(words)
+		}
+	}
+	return ""
+}
+
+// showsFile reports whether a git show command prints only files of commits
+// (<rev>:<path>). :/<text> and <rev>^{/<text>} name a commit.
+func showsFile(words []string) bool {
+	k := slices.Index(words, "show")
+	if k < 0 {
+		return false
+	}
+	file := false
+	for _, w := range words[k+1:] {
+		switch {
+		case strings.Contains(w, ">"): // the redirection ends the operands
+			return file
+		case strings.HasPrefix(w, "-"):
+		case strings.Index(w, ":") > 0 && !strings.Contains(w, "^{/"):
+			file = true
+		default:
+			return false
+		}
+	}
+	return file
 }

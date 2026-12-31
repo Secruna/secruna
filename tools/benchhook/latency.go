@@ -113,6 +113,7 @@ type report struct {
 	CacheMiss       stats        `json:"cache_miss"`
 	HarnessOverhead stats        `json:"harness_overhead"`
 	PeakRSSKiB      int64        `json:"peak_rss_kib"`
+	HarnessRSSKiB   int64        `json:"harness_rss_kib"` // peak RSS of the empty process
 	Steps           []stepRow    `json:"steps,omitempty"`
 	StepsMissing    int          `json:"steps_missing,omitempty"` // answered measured processes without a step line
 }
@@ -254,6 +255,8 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 		}
 	}
 
+	// Linux carries the peak RSS of the parent over to a child it starts: the RSS of an empty
+	// process is the harness's own, and an RSS of a hook close to it is not the hook's.
 	var overhead []float64
 
 	for range cfg.Runs {
@@ -262,7 +265,7 @@ func measure(ctx context.Context, cfg latencyConfig) (report, error) {
 			return rep, fmt.Errorf("harness overhead: %w", err)
 		}
 
-		overhead = append(overhead, s.MS)
+		overhead, rep.HarnessRSSKiB = append(overhead, s.MS), max(rep.HarnessRSSKiB, s.RSSKiB)
 	}
 
 	for g, grp := range cfg.Groups {
@@ -608,7 +611,8 @@ func rssKiB(goos string, maxrss int64) int64 {
 	return maxrss
 }
 
-// loadCorpus reads <dir>/<client>/<event>/*.json in name order.
+// loadCorpus reads <dir>/<client>/<event>/*.json in name order. Other entries are left out; an
+// event directory without a payload is an error, because its latency would be missing silently.
 func loadCorpus(dir string) ([]group, error) {
 	clients, err := os.ReadDir(dir)
 	if err != nil {
@@ -637,17 +641,21 @@ func loadCorpus(dir string) ([]group, error) {
 
 			g := group{Client: c.Name(), Event: e.Name()}
 
-			names, err := filepath.Glob(filepath.Join(dir, c.Name(), e.Name(), "*.json"))
+			entries, err := os.ReadDir(filepath.Join(dir, c.Name(), e.Name()))
 			if err != nil {
-				return nil, errors.New("cannot list the corpus")
+				return nil, errors.New("cannot read an event directory of the corpus")
 			}
 
-			for _, name := range names {
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+
 				if files++; files > maxCorpusFiles {
 					return nil, fmt.Errorf("the corpus has more than %d files", maxCorpusFiles)
 				}
 
-				raw, err := readBounded(name, maxPayloadBytes)
+				raw, err := readBounded(filepath.Join(dir, c.Name(), e.Name(), entry.Name()), maxPayloadBytes)
 				if err != nil {
 					return nil, err
 				}
@@ -655,22 +663,36 @@ func loadCorpus(dir string) ([]group, error) {
 				g.Payloads = append(g.Payloads, corpusForOS(runtime.GOOS, raw))
 			}
 
-			if len(g.Payloads) > 0 {
-				groups = append(groups, g)
+			if len(g.Payloads) == 0 {
+				return nil, fmt.Errorf("the corpus has no payload for %s %s", g.Client, g.Event)
 			}
+
+			groups = append(groups, g)
 		}
 	}
 
 	return groups, nil
 }
 
-// corpusForOS adapts the fixture home to an absolute Windows path. Keep command
+// corpusForOS adapts the fixture home to the home a real user of goos has. Keep command
 // operands, working directories and workspace roots under the same home.
+//
+// The fixtures stay written with /home/alice: the hook's functional tests compare decisions and
+// output bytes for exactly those payloads, so Linux paths remain covered there. The benchmark
+// measures what a user of the host sees instead. On macOS /home is an automount point (auto_master
+// maps it to auto_home), and every lookup below it, as the hook does when it normalises a path
+// and looks for a repository, waits on the automounter for about 11 ms, while user homes live
+// under /Users. On Windows the home is C:/Users/alice.
 func corpusForOS(goos string, raw []byte) []byte {
-	if goos != "windows" {
+	switch goos {
+	case "windows":
+		return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
+	case "darwin":
+		raw = bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("/Users/alice/"))
+		return bytes.ReplaceAll(raw, []byte(`/home/alice"`), []byte(`/Users/alice"`))
+	default:
 		return raw
 	}
-	return bytes.ReplaceAll(raw, []byte("/home/alice/"), []byte("C:/Users/alice/"))
 }
 
 func readBounded(name string, limit int64) ([]byte, error) {

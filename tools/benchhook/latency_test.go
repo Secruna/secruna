@@ -25,15 +25,20 @@ import (
 )
 
 // TestCorpusForOS keeps fixture paths absolute on Windows, including nested tool
-// inputs and Cursor workspace roots, without changing the source payload.
+// inputs and Cursor workspace roots, without changing the source payload. On macOS the
+// home moves to /Users (the bare home too): /home is an automount point there, and a lookup
+// below it would measure the automounter instead of the hook. Linux keeps the fixture paths.
 func TestCorpusForOS(t *testing.T) {
 	raw := []byte(`{"cwd":"/home/alice/src/acme-app","workspace_roots":["/home/alice/src/acme-app"],"tool_input":{"command":"cat /home/alice/notes.txt","file_path":"/home/alice/src/acme-app/README.md"},"relative":"./README.md"}`)
 	original := bytes.Clone(raw)
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			want := string(original)
-			if goos == "windows" {
+			switch goos {
+			case "windows":
 				want = `{"cwd":"C:/Users/alice/src/acme-app","workspace_roots":["C:/Users/alice/src/acme-app"],"tool_input":{"command":"cat C:/Users/alice/notes.txt","file_path":"C:/Users/alice/src/acme-app/README.md"},"relative":"./README.md"}`
+			case "darwin":
+				want = `{"cwd":"/Users/alice/src/acme-app","workspace_roots":["/Users/alice/src/acme-app"],"tool_input":{"command":"cat /Users/alice/notes.txt","file_path":"/Users/alice/src/acme-app/README.md"},"relative":"./README.md"}`
 			}
 			got := corpusForOS(goos, raw)
 			if string(got) != want || !json.Valid(got) {
@@ -64,11 +69,94 @@ func TestLoadCorpusUsesHostPaths(t *testing.T) {
 		t.Fatalf("groups = %+v, want one payload", groups)
 	}
 	want := string(raw)
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		want = `{"cwd":"C:/Users/alice/src/acme-app"}`
+	case "darwin":
+		want = `{"cwd":"/Users/alice/src/acme-app"}`
 	}
 	if got := string(groups[0].Payloads[0]); got != want {
 		t.Fatalf("loaded payload = %s, want %s", got, want)
+	}
+}
+
+// TestCorpusForOSBareHome: on macOS a home named as a whole operand (an MCP server started
+// in the home) moves with the rest of the payload; a longer name that only starts like the
+// home stays as written.
+func TestCorpusForOSBareHome(t *testing.T) {
+	raw := []byte(`{"command":"npx -y @acme/files-mcp /home/alice","other":"/home/alicea/x"}`)
+	want := `{"command":"npx -y @acme/files-mcp /Users/alice","other":"/home/alicea/x"}`
+	if got := string(corpusForOS("darwin", raw)); got != want {
+		t.Errorf("payload = %s, want %s", got, want)
+	}
+	if got := string(corpusForOS("linux", raw)); got != string(raw) {
+		t.Errorf("linux payload = %s, want it unchanged", got)
+	}
+}
+
+// TestLoadCorpus: a directory name is a name and not a pattern, files of other types are left
+// out, and a corpus that would leave an event unmeasured is refused instead of shortened.
+func TestLoadCorpus(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []group // nil: loadCorpus refuses the corpus
+	}{
+		{
+			"name order, other files left out",
+			map[string]string{
+				"README.md":                     "x",
+				"cursor/README.md":              "x",
+				"cursor/preToolUse/2.json":      `{"n":2}`,
+				"cursor/preToolUse/1.json":      `{"n":1}`,
+				"cursor/preToolUse/README.md":   "x",
+				"claude-code/PreToolUse/1.json": `{"n":3}`,
+			},
+			[]group{
+				{Client: "claude-code", Event: "PreToolUse", Payloads: [][]byte{[]byte(`{"n":3}`)}},
+				{Client: "cursor", Event: "preToolUse", Payloads: [][]byte{[]byte(`{"n":1}`), []byte(`{"n":2}`)}},
+			},
+		},
+		{
+			"pattern characters in names",
+			map[string]string{"cursor/pre[Tool]Use/1.json": `{}`, "cursor/pre[/1.json": `{}`},
+			[]group{
+				{Client: "cursor", Event: "pre[", Payloads: [][]byte{[]byte(`{}`)}},
+				{Client: "cursor", Event: "pre[Tool]Use", Payloads: [][]byte{[]byte(`{}`)}},
+			},
+		},
+		{"event without a payload", map[string]string{"cursor/preToolUse/1.json": `{}`, "cursor/stop/1.jsonl": `{}`}, nil},
+		{"directory named like a payload", map[string]string{"cursor/preToolUse/1.json/x": `{}`}, nil},
+		{"payload above the limit", map[string]string{"cursor/preToolUse/1.json": strings.Repeat(" ", maxPayloadBytes+1)}, nil},
+	} {
+		dir := filepath.Join(t.TempDir(), "corpus[1]")
+
+		for name, content := range tc.files {
+			path := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, err := loadCorpus(dir)
+		if (err != nil) != (tc.want == nil) {
+			t.Errorf("%s: error %v, want a refusal: %v", tc.name, err, tc.want == nil)
+			continue
+		}
+
+		if diff := cmp.Diff(tc.want, got); err == nil && diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tc.name, diff)
+		}
+	}
+
+	if _, err := loadCorpus(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Error("an absent corpus was accepted")
 	}
 }
 
@@ -80,6 +168,8 @@ type fakeHook struct {
 
 	failWarm    bool   // every call after the first of a home fails closed (exit 2)
 	failCommand string // a payload with this command fails closed
+
+	delay float64 // milliseconds added to every call after the first of a home
 }
 
 func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload []byte) (sample, error) {
@@ -103,7 +193,7 @@ func (f *fakeHook) spawn(_ context.Context, home, client, event string, payload 
 		return sample{MS: 1, RSSKiB: 7000, Exit: 2}, nil
 	}
 
-	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event]
+	ms := map[string]float64{"PreToolUse": 10, "preToolUse": 4, "beforeShellExecution": 6}[event] + f.delay
 
 	exit := 0
 	if input, _ := m["tool_input"].(map[string]any); f.failCommand != "" && input["command"] == f.failCommand {
@@ -144,7 +234,7 @@ func fakeConfig(f *fakeHook) latencyConfig {
 		NewHome:  func() (string, error) { homes++; return fmt.Sprintf("/home-%d", homes), nil },
 		Ready:    func(string) error { return nil },
 		Spawn:    f.spawn,
-		Overhead: func(context.Context) (sample, error) { return sample{MS: 1}, nil },
+		Overhead: func(context.Context) (sample, error) { return sample{MS: 1, RSSKiB: 5000}, nil },
 	}
 }
 
@@ -184,6 +274,11 @@ func TestMeasureReportsEveryFigure(t *testing.T) {
 
 	if rep.PeakRSSKiB != 9000 {
 		t.Errorf("peak RSS = %d KiB, want 9000 (the cache-miss call)", rep.PeakRSSKiB)
+	}
+
+	// What the harness measures for an empty process, not for a hook.
+	if rep.HarnessRSSKiB != 5000 {
+		t.Errorf("harness RSS = %d KiB, want 5000 (the empty process)", rep.HarnessRSSKiB)
 	}
 
 	if len(rep.Steps) != 13 {
@@ -653,6 +748,31 @@ func TestCompareGate(t *testing.T) {
 		if pass := len(violations) == 0; pass != tc.pass {
 			t.Errorf("%s: pass = %v, want %v (%v)", tc.name, pass, tc.pass, violations)
 		}
+	}
+}
+
+// TestGateFailsOnSlowerHook: a hook that takes 30 ms longer fails the gate in every row of the
+// measured report, per process and per call, and the same hook measured again passes.
+func TestGateFailsOnSlowerHook(t *testing.T) {
+	t.Parallel()
+
+	measured := func(delay float64) report {
+		rep, err := measure(t.Context(), fakeConfig(&fakeHook{seen: map[string]bool{}, delay: delay}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return rep
+	}
+
+	base := measured(0)
+	if violations := compareReports(base, measured(0), 20, 40*1024); len(violations) != 0 {
+		t.Errorf("the same hook fails: %v", violations)
+	}
+
+	violations := compareReports(base, measured(30), 20, 40*1024)
+	if want := len(base.PerProcess) + len(base.PerCall); len(violations) != want {
+		t.Errorf("a 30 ms slower hook: %d violations, want one per row (%d): %v", len(violations), want, violations)
 	}
 }
 

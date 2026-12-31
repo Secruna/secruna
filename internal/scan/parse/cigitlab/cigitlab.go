@@ -279,8 +279,11 @@ func count(v *parse.YAMLValue) int {
 // the unit, returns its loaded mapping. ok is false for an entry of no
 // known form.
 func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*parse.YAMLValue, bool) {
+	if isConditional(e) {
+		l.complete = false
+	}
 	if v := localTarget(e); v != nil {
-		return l.local(v, file, stack), true
+		return l.local(v, origin(e, file), file, stack), true
 	}
 	refs, ok := l.external(e, file)
 	if ok {
@@ -288,6 +291,23 @@ func (l *loader) include(e *parse.YAMLValue, file string, stack []string) (*pars
 		l.complete = false
 	}
 	return nil, ok
+}
+
+// isConditional reports whether an include entry has rules:. They are not
+// evaluated, so it is not known whether the pipeline has the included file.
+func isConditional(e *parse.YAMLValue) bool {
+	v := member(e, "rules")
+	return v != nil && v.Kind != parse.YAMLNull
+}
+
+// origin returns the members that every reference of the include entry e of
+// file has.
+func origin(e *parse.YAMLValue, file string) []model.Member {
+	out := []model.Member{{Key: "file", Value: str(file)}}
+	if isConditional(e) {
+		out = append(out, model.Member{Key: "conditional", Value: model.NewBool(true, loc(e))})
+	}
+	return out
 }
 
 // localTarget returns the path of an include entry of kind local, or nil.
@@ -307,7 +327,7 @@ func (l *loader) external(e *parse.YAMLValue, file string) (refs []model.Value, 
 		if !l.spend(referenceWork) {
 			return
 		}
-		extra = append([]model.Member{{Key: "file", Value: str(file)}}, extra...)
+		extra = append(origin(e, file), extra...)
 		refs = append(refs, reference(kind, l.scalar(target, ""), pin, false, "external", extra...))
 	}
 	if e.Kind == parse.YAMLString {
@@ -403,11 +423,10 @@ func (l *loader) limit(lim parse.Limit, file string, pos parse.YAMLPos) {
 // local resolves one include of kind local. Whatever is not read (a cycle,
 // a chain deeper than MaxIncludeDepth, a path outside the unit, an absent
 // or unparsable file) is recorded as unresolved and leaves the pipeline
-// incomplete.
-func (l *loader) local(target *parse.YAMLValue, file string, stack []string) *parse.YAMLValue {
-	from := model.Member{Key: "file", Value: str(file)}
+// incomplete. from are the members of its reference.
+func (l *loader) local(target *parse.YAMLValue, from []model.Member, file string, stack []string) *parse.YAMLValue {
 	unresolved := func(reason string) *parse.YAMLValue {
-		l.includes = append(l.includes, reference("local", l.scalar(target, ""), "", false, reason, from))
+		l.includes = append(l.includes, reference("local", l.scalar(target, ""), "", false, reason, from...))
 		l.complete = false
 		return nil
 	}
@@ -452,10 +471,10 @@ func (l *loader) local(target *parse.YAMLValue, file string, stack []string) *pa
 	}
 	l.bytes += len(data)
 	at := len(l.includes)
-	l.includes = append(l.includes, reference("local", l.scalar(target, ""), model.CIPinCommit, true, "", from))
+	l.includes = append(l.includes, reference("local", l.scalar(target, ""), model.CIPinCommit, true, "", from...))
 	sub, ok := l.load(p, data, append(slices.Clip(stack), p))
 	if !ok {
-		l.includes[at] = reference("local", l.scalar(target, ""), "", false, "parse_failed", from)
+		l.includes[at] = reference("local", l.scalar(target, ""), "", false, "parse_failed", from...)
 		l.complete = false
 	}
 	return sub

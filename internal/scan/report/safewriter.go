@@ -566,9 +566,10 @@ func joinedView(data []byte, hard bool) runView {
 }
 
 // fullWidth is the width of a table: its longest line counted in visible
-// characters (visibleWidth). RenderTable passes every line through wrap, so
-// no line is wider than the width and a line cut hard is a longest one, also
-// when it carries the colour of a severity word.
+// characters (visibleWidth). RenderTable and AddComparisonTable pass every
+// line through wrap at the same width, so no line is wider than the width and
+// a line cut hard is a longest one, also when it carries the colour of a
+// severity word.
 func fullWidth(data []byte) int {
 	full := 0
 	for line := range bytes.SplitSeq(data, []byte("\n")) {

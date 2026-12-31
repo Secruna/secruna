@@ -496,6 +496,14 @@ func outcomeOf(t *testing.T, b bomb) outcome {
 		return scan(t, build(t, b), b, true)
 	}
 
+	return fakeClockOutcomeOf(t, b)
+}
+
+// fakeClockOutcomeOf is outcomeOf on a fake clock, which stands still while a
+// parser computes: only a stall spends the parse budget, not a loaded machine.
+func fakeClockOutcomeOf(t *testing.T, b bomb) outcome {
+	t.Helper()
+
 	var got outcome
 
 	synctest.Test(t, func(t *testing.T) {
@@ -613,7 +621,7 @@ func TestBombsNegativeControl(t *testing.T) {
 		b := set[slices.IndexFunc(set, func(b bomb) bool { return b.name == "parse-wall-time" })]
 		b.stall = 0
 
-		got := outcomeOf(t, b)
+		got := fakeClockOutcomeOf(t, b)
 		if d := cmp.Diff([]string{"input.json"}, got.Modelled); d != "" {
 			t.Errorf("modelled files (-want +got):\n%s", d)
 		}

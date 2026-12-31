@@ -1,0 +1,20 @@
+[
+  {
+    "rule_id": "SCN-634",
+    "severity": "high",
+    "confidence": "low",
+    "scope": "project",
+    "location": {
+      "path": "ci/review-steps.yml",
+      "start_line": 3
+    },
+    "evidence": {
+      "file": "ci/review-steps.yml",
+      "job": "review",
+      "value": "Build.SourceVersionMessage",
+      "syntax": "macro",
+      "sink": "prompt",
+      "line": "claude -p \"Summarise $(Build.SourceVersionMessage)\""
+    }
+  }
+]

@@ -164,7 +164,7 @@ func TestEscapedHostRoots(t *testing.T) {
 		{"backslash", `/tmp/acme\home`, `/tmp/acme\home/config.json`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, field := range []string{"message", "diagnostic", "detail", "evidence", "remediation", "target", "evidence key"} {
+			for _, field := range []string{"title", "message", "diagnostic", "detail", "evidence", "remediation", "executed", "target", "evidence key"} {
 				t.Run(field, func(t *testing.T) {
 					in := skeletonInput()
 					in.Paths.Home = tc.root
@@ -172,6 +172,10 @@ func TestEscapedHostRoots(t *testing.T) {
 					f := &in.Findings[0]
 					var err error
 					switch field {
+					case "title":
+						f.Title = tc.path
+					case "executed":
+						in.Run.Flags, in.Run.Executed = []string{"--detect-versions"}, []string{tc.path + " --version"}
 					case "message":
 						f.Message = tc.path
 					case "diagnostic":

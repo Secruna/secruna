@@ -120,7 +120,7 @@ type scopeGlob struct {
 // or when a temp variable names a root, home or an ancestor of home, or a directory inside or
 // above a location of secrets or guard, and with ErrBadGlob for an invalid guard glob.
 func NewScopes(ctx PathContext, workspaceRoots, guard []string) (*Scopes, error) {
-	return newScopes(ctx, workspaceRoots, guard, realFS())
+	return newScopes(ctx, workspaceRoots, guard, ctx.Lookups.host())
 }
 
 func newScopes(ctx PathContext, workspaceRoots, guard []string, host hostFS) (*Scopes, error) {

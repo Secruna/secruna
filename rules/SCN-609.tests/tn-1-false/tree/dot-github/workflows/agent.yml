@@ -13,3 +13,14 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           show_full_output: false
+      # A quoted value is a string, and only the string "true" turns the output on.
+      - uses: anthropics/claude-code-action@v1
+        env:
+          ACTIONS_STEP_DEBUG: "TRUE"
+        with:
+          show_full_output: "True"
+      - uses: anthropics/claude-code-action@v1
+        env:
+          ACTIONS_STEP_DEBUG: "1"
+        with:
+          show_full_output: "yes"

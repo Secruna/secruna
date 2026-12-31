@@ -50,7 +50,7 @@ func TestCheck9Control(t *testing.T) {
 		{name: "enrolled, unknown status", enrolled: true, probe: func(context.Context) Result { return Result{Status: "maybe"} }, want: &Result{Status: StatusFail}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			if tc.enrolled {
 				write(t, filepath.Join(home, "control", "device.json"), []byte(`{"schema":"secruna.device/v1"}`))
 			}
@@ -87,7 +87,7 @@ func TestCheck9Control(t *testing.T) {
 
 // A control/device.json that cannot be examined is treated as enrolled: check 9 runs rather than being left out.
 func TestCheck9UnreadableEnrolment(t *testing.T) {
-	home := t.TempDir()
+	home := privateDir(t)
 	if err := os.MkdirAll(filepath.Join(home, "control", "device.json"), 0o700); err != nil { // a directory
 		t.Fatal(err)
 	}

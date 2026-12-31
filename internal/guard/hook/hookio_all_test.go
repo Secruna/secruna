@@ -243,11 +243,11 @@ func newHookIOHome(t *testing.T, bin string, c hookIOCase) *hookIOHome {
 	return h
 }
 
-// realDir is a temporary directory with its symbolic links resolved (macOS links /var to
+// realDir is a private temporary directory with its symbolic links resolved (macOS links /var to
 // /private/var), so that the home and the repository are the paths the hook normalises to.
 func realDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(privateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

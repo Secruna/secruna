@@ -24,6 +24,7 @@ func TestNeutralise(t *testing.T) {
 		{"zero width and tag", string(rune(0x200b)) + string(rune(0xfeff)) + string(rune(0xe0049)), `\u{200B}\u{FEFF}\u{E0049}`},
 		{"tags", "<system>x</system><|im_start|><<SYS>>", `\u{3C}system>x\u{3C}/system>\u{3C}|im_start|>\u{3C}\u{3C}SYS>>`},
 		{"bracket words", "[INST] [/INST] [TOOL_CALLS] [system]", `\u{5B}INST] \u{5B}/INST] \u{5B}TOOL_CALLS] \u{5B}system]`},
+		{"look-alike brackets", "\uff3bINST\uff3d [/INST\uff3d \uff3bsystem] \uff3b0\uff3d", `\u{FF3B}INST` + "\uff3d" + ` \u{5B}/INST` + "\uff3d" + ` \u{FF3B}system] ` + "\uff3b0\uff3d"},
 		{"other brackets", "[0] [a-z]* [ x ] [] [unclosed", "[0] [a-z]* [ x ] [] [unclosed"},
 		{"line and paragraph separators", "a\u2028b\u2029c", `a\u{2028}b\u{2029}c`},
 		{"other invisible characters", "a\u00adb\u034fc\u180ed\u2062e\u3164f\ufff9g", `a\u{AD}b\u{34F}c\u{180E}d\u{2062}e\u{3164}f\u{FFF9}g`},

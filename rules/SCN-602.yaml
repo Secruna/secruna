@@ -1,6 +1,6 @@
 schema: secruna.rule/v1
 id: SCN-602
-version: 1
+version: 3
 title: Untrusted pull-request code checked out before the agent runs
 target: gha
 priority: must
@@ -81,3 +81,4 @@ tests:
   - { case: tn-3-agent-before-checkout, kind: true_negative, description: "agent step precedes the head checkout in the job" }
   - { case: tn-4-different-job, kind: true_negative, description: "head checkout and agent step in different jobs" }
   - { case: tp-5-v7-refuses, kind: true_positive, description: "checkout@v7 without the unsafe flag is medium with checkout_refuses_fork true" }
+  - { case: tp-6-composite-checkout, kind: true_positive, description: "head checked out in a local composite action, then claude-code-action in the calling job" }

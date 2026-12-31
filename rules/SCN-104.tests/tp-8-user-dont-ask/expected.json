@@ -1,0 +1,19 @@
+[
+  {
+    "rule_id": "SCN-104",
+    "severity": "info",
+    "scope": "user",
+    "evidence": {
+      "key": "defaultMode",
+      "value": "dontAsk",
+      "severity_modifiers": [
+        {
+          "modifier": "case:quiet-mode",
+          "from": "high",
+          "to": "info",
+          "note": "dontAsk and auto are reported as inventory."
+        }
+      ]
+    }
+  }
+]

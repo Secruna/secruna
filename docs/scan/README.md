@@ -16,7 +16,7 @@ For optional client execution, see `--detect-versions` in the flags below.
 
 <!-- claim: CLM-scan-redaction-corpus -->
 In the redaction corpus, Scan emits no fragment of eight or more secret characters in table, Markdown, JSON,
-SARIF, diagnostics, verbose output or MCP responses.
+SARIF, verbose output or MCP responses.
 
 <!-- claim: CLM-scan-deterministic-output -->
 With `--deterministic` and a fixed `--today`, the same corpus input produces byte-identical JSON and SARIF in the
