@@ -1,0 +1,544 @@
+{
+  "schema": "secruna.claims-evidence.latency/v1",
+  "date": "2026-12-31",
+  "requirement": "NFR-3.1 (guard-runtime §20.1 item 5) and NFR-3.5 (§20.3) on the reference developer machine",
+  "result": "fail",
+  "summary": "Per hook process p50 29-32 ms, p95 38-49 ms, p99 45-92 ms against 20/50/150 ms; Cursor per tool call p95 68-78 ms against 100 ms; peak RSS 38.9 MiB (limit 40 MiB); concurrency: 16000 of 16000 records, chain intact, lock hold p99 8.761 ms and p99.9 86.574 ms against 20/100 ms (maximum 155.289 ms, reported, not gated). Result: fail.",
+  "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+  "corpus": "testdata/fixtures/hook-payloads, fixture home /home/alice mapped to /Users/alice on macOS by benchhook (owner decision 2026-12-31: /home is an automount point on macOS; secruna e65a2c30)",
+  "conditions": "Agent build sessions on the machine were drained before and during the runs (none killed); desktop applications and Spotlight indexing kept running. The 1-minute load average sampled every 10 s is given per run.",
+  "window": {
+    "start": "2026-12-31T10:54:46+0000",
+    "end": "2026-12-31T11:05:19+0000"
+  },
+  "machine": {
+    "model": "MacBook Pro (Mac16,1), Apple M4, 10 cores",
+    "memory_gib": 32,
+    "os": "macOS 15.1",
+    "reference": "The project's reference developer machine for this measurement is this Apple M4 by the maintainer's decision of 2026-12-28; NFR-0.5 names an Apple M1 with 8 GB, which was not measured."
+  },
+  "binary": {
+    "commit": "fb5150979aa34962c115760a6d3391a9032fa8cc",
+    "version": "0.1.9-270-gfb515097",
+    "date": "2026-12-31T10:38:43+00:00",
+    "build": "GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=true -ldflags \"-s -w -X main.version=... -X main.commit=... -X main.date=...\" ./cmd/secruna (the flags of .goreleaser.yaml; tools/go pins the toolchain of go.mod)",
+    "signature": "ad-hoc (linker-signed), not the notarised release signature"
+  },
+  "gates": {
+    "per_process": {
+      "limits_ms": {
+        "p50": 20,
+        "p95": 50,
+        "p99": 150
+      },
+      "result": "fail",
+      "failures": [
+        "run 1 claude-code PreToolUse p50 30.207 > 20",
+        "run 1 codex PreToolUse p50 29.222 > 20",
+        "run 1 cursor beforeMCPExecution p50 32.19 > 20",
+        "run 1 cursor beforeReadFile p50 29.066 > 20",
+        "run 1 cursor beforeShellExecution p50 29.001 > 20",
+        "run 1 cursor preToolUse p50 31.434 > 20",
+        "run 2 claude-code PreToolUse p50 29.623 > 20",
+        "run 2 codex PreToolUse p50 29.142 > 20",
+        "run 2 cursor beforeMCPExecution p50 32.377 > 20",
+        "run 2 cursor beforeReadFile p50 29.382 > 20",
+        "run 2 cursor beforeShellExecution p50 29.819 > 20",
+        "run 2 cursor preToolUse p50 32.172 > 20"
+      ]
+    },
+    "per_call_cursor": {
+      "limit_ms": {
+        "p95": 100
+      },
+      "result": "pass",
+      "failures": []
+    },
+    "peak_rss": {
+      "limit_mib": 40,
+      "measured_mib": 38.9,
+      "result": "pass"
+    },
+    "concurrency_lock_hold": {
+      "limits_ms": {
+        "p99": 20.0,
+        "p999": 100.0
+      },
+      "maximum": "reported, not gated (ADR 0038)",
+      "measured_ms": {
+        "n": 16000,
+        "p50": 0.529,
+        "p99": 8.761,
+        "p999": 86.574,
+        "max": 155.289
+      },
+      "result": "pass"
+    }
+  },
+  "latency_runs": [
+    {
+      "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20",
+      "load_average_1m": {
+        "mean": 5.63,
+        "max": 5.99
+      },
+      "duration_s": 184.1,
+      "report": {
+        "schema": "secruna.bench.latency/v1",
+        "goos": "darwin",
+        "goarch": "arm64",
+        "runs": 500,
+        "warmup": 20,
+        "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+        "per_process": [
+          {
+            "client": "claude-code",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 30.207,
+            "p95_ms": 45.845,
+            "p99_ms": 74.396,
+            "max_ms": 96.435,
+            "peak_rss_kib": 36256,
+            "failed_closed": 80
+          },
+          {
+            "client": "codex",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 29.222,
+            "p95_ms": 38.79,
+            "p99_ms": 74.695,
+            "max_ms": 113.209,
+            "peak_rss_kib": 31840,
+            "failed_closed": 70
+          },
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 32.19,
+            "p95_ms": 39.794,
+            "p99_ms": 44.704,
+            "max_ms": 49.362,
+            "peak_rss_kib": 30272,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 29.066,
+            "p95_ms": 38.365,
+            "p99_ms": 45.245,
+            "max_ms": 79.936,
+            "peak_rss_kib": 29136,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 29.001,
+            "p95_ms": 41.828,
+            "p99_ms": 75.474,
+            "max_ms": 124.96,
+            "peak_rss_kib": 32064,
+            "failed_closed": 60
+          },
+          {
+            "client": "cursor",
+            "event": "preToolUse",
+            "n": 500,
+            "p50_ms": 31.434,
+            "p95_ms": 43.178,
+            "p99_ms": 49.744,
+            "max_ms": 113.205,
+            "peak_rss_kib": 31152,
+            "failed_closed": 45
+          }
+        ],
+        "per_call": [
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 56.843,
+            "p95_ms": 70.531,
+            "p99_ms": 77.772,
+            "max_ms": 107.494,
+            "peak_rss_kib": 29680,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 53.574,
+            "p95_ms": 68.44,
+            "p99_ms": 76.492,
+            "max_ms": 118.137,
+            "peak_rss_kib": 29280,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 54.739,
+            "p95_ms": 76.14,
+            "p99_ms": 127.277,
+            "max_ms": 344.95,
+            "peak_rss_kib": 31920,
+            "failed_closed": 60
+          }
+        ],
+        "cache_miss": {
+          "n": 10,
+          "p50_ms": 75.968,
+          "p95_ms": 453.668,
+          "p99_ms": 453.668,
+          "max_ms": 453.668
+        },
+        "harness_overhead": {
+          "n": 500,
+          "p50_ms": 3.734,
+          "p95_ms": 5.167,
+          "p99_ms": 6.022,
+          "max_ms": 6.645
+        },
+        "peak_rss_kib": 36256,
+        "harness_rss_kib": 1616
+      }
+    },
+    {
+      "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20",
+      "load_average_1m": {
+        "mean": 6.22,
+        "max": 7.28
+      },
+      "duration_s": 187.0,
+      "report": {
+        "schema": "secruna.bench.latency/v1",
+        "goos": "darwin",
+        "goarch": "arm64",
+        "runs": 500,
+        "warmup": 20,
+        "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+        "per_process": [
+          {
+            "client": "claude-code",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 29.623,
+            "p95_ms": 48.663,
+            "p99_ms": 92.192,
+            "max_ms": 149.051,
+            "peak_rss_kib": 39856,
+            "failed_closed": 80
+          },
+          {
+            "client": "codex",
+            "event": "PreToolUse",
+            "n": 500,
+            "p50_ms": 29.142,
+            "p95_ms": 42.833,
+            "p99_ms": 83.746,
+            "max_ms": 117.912,
+            "peak_rss_kib": 32400,
+            "failed_closed": 70
+          },
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 32.377,
+            "p95_ms": 41.073,
+            "p99_ms": 50.231,
+            "max_ms": 206.598,
+            "peak_rss_kib": 29904,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 29.382,
+            "p95_ms": 40.439,
+            "p99_ms": 50.537,
+            "max_ms": 56.19,
+            "peak_rss_kib": 29072,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 29.819,
+            "p95_ms": 46.141,
+            "p99_ms": 79.666,
+            "max_ms": 100.258,
+            "peak_rss_kib": 31904,
+            "failed_closed": 60
+          },
+          {
+            "client": "cursor",
+            "event": "preToolUse",
+            "n": 500,
+            "p50_ms": 32.172,
+            "p95_ms": 45.913,
+            "p99_ms": 57.361,
+            "max_ms": 113.074,
+            "peak_rss_kib": 31072,
+            "failed_closed": 45
+          }
+        ],
+        "per_call": [
+          {
+            "client": "cursor",
+            "event": "beforeMCPExecution",
+            "n": 500,
+            "p50_ms": 57.405,
+            "p95_ms": 71.828,
+            "p99_ms": 85.51,
+            "max_ms": 154.69,
+            "peak_rss_kib": 29712,
+            "failed_closed": 95
+          },
+          {
+            "client": "cursor",
+            "event": "beforeReadFile",
+            "n": 500,
+            "p50_ms": 54.015,
+            "p95_ms": 69.628,
+            "p99_ms": 76.79,
+            "max_ms": 86.465,
+            "peak_rss_kib": 29056,
+            "failed_closed": 45
+          },
+          {
+            "client": "cursor",
+            "event": "beforeShellExecution",
+            "n": 500,
+            "p50_ms": 56.048,
+            "p95_ms": 77.516,
+            "p99_ms": 123.554,
+            "max_ms": 148.51,
+            "peak_rss_kib": 31504,
+            "failed_closed": 60
+          }
+        ],
+        "cache_miss": {
+          "n": 10,
+          "p50_ms": 91.364,
+          "p95_ms": 148.937,
+          "p99_ms": 148.937,
+          "max_ms": 148.937
+        },
+        "harness_overhead": {
+          "n": 500,
+          "p50_ms": 2.898,
+          "p95_ms": 3.815,
+          "p99_ms": 4.856,
+          "max_ms": 5.642
+        },
+        "peak_rss_kib": 39856,
+        "harness_rss_kib": 1248
+      }
+    }
+  ],
+  "steps_run": {
+    "command": "benchhook latency --binary ./dist/secruna --runs 500 --warmup 20 --steps (benchsteps build)",
+    "load_average_1m": {
+      "mean": 9.06,
+      "max": 16.47
+    },
+    "duration_s": 154.0,
+    "per_process": [
+      {
+        "client": "claude-code",
+        "event": "PreToolUse",
+        "n": 500,
+        "p50_ms": 25.666,
+        "p95_ms": 37.144,
+        "p99_ms": 55.208,
+        "max_ms": 104.339,
+        "peak_rss_kib": 37072,
+        "failed_closed": 80
+      },
+      {
+        "client": "codex",
+        "event": "PreToolUse",
+        "n": 500,
+        "p50_ms": 23.934,
+        "p95_ms": 34.684,
+        "p99_ms": 56.149,
+        "max_ms": 222.251,
+        "peak_rss_kib": 31440,
+        "failed_closed": 70
+      },
+      {
+        "client": "cursor",
+        "event": "beforeMCPExecution",
+        "n": 500,
+        "p50_ms": 27.428,
+        "p95_ms": 33.078,
+        "p99_ms": 40.249,
+        "max_ms": 135.985,
+        "peak_rss_kib": 29728,
+        "failed_closed": 95
+      },
+      {
+        "client": "cursor",
+        "event": "beforeReadFile",
+        "n": 500,
+        "p50_ms": 24.377,
+        "p95_ms": 31.026,
+        "p99_ms": 38.229,
+        "max_ms": 71.505,
+        "peak_rss_kib": 28960,
+        "failed_closed": 45
+      },
+      {
+        "client": "cursor",
+        "event": "beforeShellExecution",
+        "n": 500,
+        "p50_ms": 23.961,
+        "p95_ms": 34.466,
+        "p99_ms": 57.638,
+        "max_ms": 152.886,
+        "peak_rss_kib": 32688,
+        "failed_closed": 60
+      },
+      {
+        "client": "cursor",
+        "event": "preToolUse",
+        "n": 500,
+        "p50_ms": 26.771,
+        "p95_ms": 36.991,
+        "p99_ms": 42.426,
+        "max_ms": 130.26,
+        "peak_rss_kib": 30880,
+        "failed_closed": 45
+      }
+    ],
+    "steps": [
+      {
+        "step": "step_00_ms",
+        "n": 2605,
+        "p50_ms": 10.128,
+        "p95_ms": 12.358,
+        "mean_ms": 10.492
+      },
+      {
+        "step": "step_01_ms",
+        "n": 2605,
+        "p50_ms": 0.022,
+        "p95_ms": 0.073,
+        "mean_ms": 0.029
+      },
+      {
+        "step": "step_02_ms",
+        "n": 2605,
+        "p50_ms": 0.01,
+        "p95_ms": 0.013,
+        "mean_ms": 0.014
+      },
+      {
+        "step": "step_03_ms",
+        "n": 2605,
+        "p50_ms": 0.273,
+        "p95_ms": 0.545,
+        "mean_ms": 0.425
+      },
+      {
+        "step": "step_04_ms",
+        "n": 2605,
+        "p50_ms": 0.041,
+        "p95_ms": 0.06,
+        "mean_ms": 0.043
+      },
+      {
+        "step": "step_05_ms",
+        "n": 2605,
+        "p50_ms": 1.363,
+        "p95_ms": 1.628,
+        "mean_ms": 1.41
+      },
+      {
+        "step": "step_06_ms",
+        "n": 2605,
+        "p50_ms": 2.785,
+        "p95_ms": 3.619,
+        "mean_ms": 2.98
+      },
+      {
+        "step": "step_07_ms",
+        "n": 2605,
+        "p50_ms": 0.005,
+        "p95_ms": 0.397,
+        "mean_ms": 0.28
+      },
+      {
+        "step": "step_08_ms",
+        "n": 2605,
+        "p50_ms": 0.274,
+        "p95_ms": 2.07,
+        "mean_ms": 0.874
+      },
+      {
+        "step": "step_09_ms",
+        "n": 2605,
+        "p50_ms": 0.032,
+        "p95_ms": 6.409,
+        "mean_ms": 2.693
+      },
+      {
+        "step": "step_10_ms",
+        "n": 2605,
+        "p50_ms": 5.819,
+        "p95_ms": 7.074,
+        "mean_ms": 5.609
+      },
+      {
+        "step": "step_11_ms",
+        "n": 2605,
+        "p50_ms": 0.009,
+        "p95_ms": 0.032,
+        "mean_ms": 0.013
+      },
+      {
+        "step": "step_12_ms",
+        "n": 2605,
+        "p50_ms": 0.131,
+        "p95_ms": 5.498,
+        "mean_ms": 1.107
+      }
+    ]
+  },
+  "concurrency": {
+    "command": "benchhook concurrency --workers 16 --calls 1000 --binary <secruna built with -tags benchlock,testkeys>",
+    "rc": 0,
+    "records": 16000,
+    "records_wanted": 16000,
+    "duplicate_seq": 0,
+    "chain": "intact",
+    "lock_hold_ms": {
+      "n": 16000,
+      "p50": 0.529,
+      "p99": 8.761,
+      "p999": 86.574,
+      "max": 155.289
+    },
+    "limits_ms": {
+      "p99": 20.0,
+      "p999": 100.0
+    },
+    "result": "pass",
+    "load_average_1m": {
+      "mean": 13.81,
+      "max": 19.4
+    },
+    "duration_s": 107.3
+  }
+}
