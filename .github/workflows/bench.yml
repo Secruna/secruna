@@ -18,7 +18,8 @@
 # against one SECRUNA_HOME across a simulated UTC midnight; they fail unless the log holds exactly
 # 16,000 records, one per call, in at least two daily files with consecutive seq and no duplicate,
 # the chain verifies (eventlog.Verify, the check behind `guard log --verify`), every append reported
-# a lock hold time and the hold time is p99 <= 5 ms and max <= 20 ms. Then `benchhook kill` ends at
+# a lock hold time and the hold time is p99 <= 20 ms and p99.9 <= 100 ms (the maximum is printed,
+# not gated: NFR-3.5, ADR 0038). Then `benchhook kill` ends at
 # least 200 hooks with SIGKILL (benchlock hooks pause inside each write so that kills tear lines) and
 # fails unless at least one torn tail was recovered (§8.6) and the chain then verifies.
 #
