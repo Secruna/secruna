@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -48,6 +49,9 @@ func readState(ctx context.Context, home, name string, optional bool) (map[strin
 		return nil, err
 	}
 	root, err := os.OpenRoot(home)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("controlclient: state root unavailable: %w", os.ErrNotExist)
+	}
 	if err != nil {
 		return nil, errors.New("controlclient: state root unavailable")
 	}
@@ -55,6 +59,9 @@ func readState(ctx context.Context, home, name string, optional bool) (map[strin
 	f, err := root.Open(name)
 	if optional && errors.Is(err, os.ErrNotExist) {
 		return map[string]json.RawMessage{}, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("controlclient: state unavailable: %w", os.ErrNotExist)
 	}
 	if err != nil {
 		return nil, errors.New("controlclient: state unavailable")
