@@ -243,6 +243,27 @@ func TestCursorRecordInvalidIsNotReplayed(t *testing.T) {
 	}
 }
 
+// A first-event record that a power failure left empty or full of zeros is no answer: the event is evaluated and
+// logged, and state.unreadable is recorded. The hook therefore does not wait for the disk when it writes one.
+func TestCursorRecordLostInPowerFailure(t *testing.T) {
+	for name, raw := range map[string]string{"empty": "", "zeros": strings.Repeat("\x00", 512)} {
+		t.Run(name, func(t *testing.T) {
+			c := newCursorCall(t)
+			first := c.run(cursor.EventPreToolUse, nil)
+			if err := os.WriteFile(c.recordPath(), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			again := c.run(cursor.EventPreToolUse, nil)
+			if a, b := permission(t, first), permission(t, again); a != "deny" || b != "deny" {
+				t.Errorf("answers %q and %q, want deny for both", a, b)
+			}
+			if n, e := c.decisions(), c.stateErrors(); n != 2 || e != 1 {
+				t.Errorf("%d decision records and %d state.unreadable records, want 2 and 1", n, e)
+			}
+		})
+	}
+}
+
 // A first-event record is replayed for 10 s and never from the future.
 func TestCursorRecordWindow(t *testing.T) {
 	home, key := t.TempDir(), strings.Repeat("a", 32)

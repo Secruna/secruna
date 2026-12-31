@@ -81,6 +81,8 @@ func TestPipelineInvalidDuplicateNotReplayed(t *testing.T) {
 			r.Result.Outcome, r.Result.Resolution = DenyGrantNeeded, ResolutionLocalGrantPending
 		}), false},
 		{"not JSON", "{", false},
+		{"empty, as after a power failure", "", false},
+		{"zeros, as after a power failure", strings.Repeat("\x00", 512), false},
 		{"too large", stored(func(r *dedupRecord) { r.Result.Message = strings.Repeat("a", 1<<20) }), false},
 		{"too deep", `{"result":` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + "}", false},
 	} {

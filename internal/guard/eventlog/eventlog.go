@@ -188,6 +188,14 @@ func notDurable(what string, err error) error {
 // file of its UTC date (§8.5). Every error wraps ErrNotWritable, or ErrNotDurable once the line is
 // written.
 func (l *Log) Append(ctx context.Context, rec event.Record) error {
+	return l.AppendThen(ctx, rec, nil)
+}
+
+// AppendThen is Append that calls then, when set, under the same lock hold once the record and its head
+// are written, so that a file that belongs to the record is published without a second wait for the lock.
+// then must be as short as a rename (NFR-3.5). It is not called when the append fails before that point;
+// an error after it (unlock, strict fsync, close) wraps ErrNotDurable.
+func (l *Log) AppendThen(ctx context.Context, rec event.Record, then func()) error {
 	p, err := l.prepare(rec)
 	if err != nil {
 		return err
@@ -216,6 +224,10 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 
 	start := time.Now()
 	f, err := l.appendLocked(p, first, fl, &s)
+
+	if err == nil && then != nil {
+		then()
+	}
 
 	if rerr := lk.Release(); rerr != nil && err == nil {
 		err = notDurable("unlock", rerr)
