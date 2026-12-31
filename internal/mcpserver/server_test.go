@@ -709,8 +709,16 @@ func TestThreeTools(t *testing.T) {
 	}
 	want := map[string]any{
 		"id": r.ID, "title": r.Title, "target": r.Target, "severity": r.Severity.Default, "confidence": r.Confidence, "asi": asi,
+		"severity_cases": append([]rules.SeverityCase{}, r.Severity.Cases...), "data_lists": []any{}, "detector": r.Match.Detector,
 		"checks": r.Description.Checks, "rationale": r.Description.Rationale, "false_positives": r.Description.FalsePositives,
 		"remediation": r.Remediation, "references": refs,
+	}
+	wire, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(wire, &want); err != nil {
+		t.Fatal(err)
 	}
 	got, code := call("explain_rule", map[string]any{"rule_id": "SCN-101"})
 	if diff := cmp.Diff(want, got); diff != "" || code != "" {
