@@ -56,7 +56,8 @@ temporary directory, from the repository around the working directory: `benchloc
 times to stderr, and only such a build honours `SECRUNA_TEST_NOW` (the `testkeys` constant keeps the
 variable out of release builds). `concurrency` exits with 1 unless the log holds exactly workers × calls
 records in at least two daily files with consecutive `seq`, no duplicate `seq`, a verifying chain, and
-lock hold p99 ≤ 5 ms and maximum ≤ 20 ms. After the last hook, both append the records that still wait for the
+lock hold p99 ≤ 20 ms and p99.9 ≤ 100 ms; it prints the maximum hold and gates nothing on it (NFR-3.5,
+ADR 0038). After the last hook, both append the records that still wait for the
 lock, as the next hook would. `concurrency` goes on when a hook fails and counts it by the kind that the hook
 names. For a hook that names none it prints the exit code, the signal, the elapsed time against the hook's own
 deadline and the last 512 bytes of stderr, grouped: `start_failure`, `signal`, `benchhook_timeout` (killed by

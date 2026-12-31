@@ -147,13 +147,14 @@ func TestConcurrencyNegativeControls(t *testing.T) {
 			c.Step = time.Nanosecond
 			c.Midnight = testMidnight().Add(time.Hour)
 		}, expect: "1 daily file"},
-		{name: "hold p99 above 5 ms", hold: func(int) []time.Duration { return []time.Duration{6 * time.Millisecond} }, skip: -1, expect: "lock hold p99"},
-		{name: "hold max above 20 ms", hold: func(n int) []time.Duration {
+		{name: "hold p99 above 20 ms", hold: func(int) []time.Duration { return []time.Duration{21 * time.Millisecond} }, skip: -1, expect: "lock hold p99 "},
+		// 100 holds: the nearest-rank p99.9 is the largest one, while p99 stays at 1 ms.
+		{name: "hold p99.9 above 100 ms", hold: func(n int) []time.Duration {
 			if n == 50 {
-				return []time.Duration{21 * time.Millisecond}
+				return []time.Duration{101 * time.Millisecond}
 			}
 			return []time.Duration{time.Millisecond}
-		}, skip: -1, expect: "lock hold maximum"},
+		}, skip: -1, expect: "lock hold p99.9"},
 		{name: "no hold times (not a benchlock build)", hold: func(int) []time.Duration { return nil }, skip: -1, expect: "hold times of 0 appends"},
 		{name: "a hook without a hold line", hold: oneMS, skip: -1, mod: func(_ *testing.T, c *concurrencyConfig) {
 			spawn := c.Spawn
