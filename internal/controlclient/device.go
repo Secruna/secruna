@@ -11,10 +11,17 @@ import (
 	"path/filepath"
 )
 
+// ErrNotEnrolled means the home or its device record is absent.
+var ErrNotEnrolled = errors.New("controlclient: not enrolled")
+
 // ReadDevice reads bounded public state; it never loads the private key.
+// An absent home or device record returns ErrNotEnrolled; invalid state remains an error.
 func ReadDevice(ctx context.Context, home string) (Device, error) {
 	var d Device
 	state, err := readState(ctx, home, "control/device.json", false)
+	if errors.Is(err, os.ErrNotExist) {
+		return d, ErrNotEnrolled
+	}
 	if err != nil {
 		return d, err
 	}

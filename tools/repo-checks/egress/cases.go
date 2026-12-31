@@ -243,7 +243,7 @@ func cases(command string) ([]invocation, error) {
 	case "sync":
 		// The fixture home is not enrolled: refused before any request.
 		// TestControlRequestRecording records the fetches of an enrolled device.
-		return []invocation{{args: []string{"sync", "--reason", "timer"}, code: 1, await: "secruna sync: controlclient: state unavailable"}}, nil
+		return []invocation{{args: []string{"sync", "--reason", "timer"}, code: 1, await: "secruna sync: not enrolled; run secruna login"}}, nil
 	case "feed update":
 		// Behind the refusing proxy the update is refused: exit 1, as the CLI
 		// exits for any refused update (a downgrade or a refused redirect too).

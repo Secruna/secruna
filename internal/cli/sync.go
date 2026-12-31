@@ -168,6 +168,10 @@ func runSyncDryRun(ctx context.Context, home, reason string, stdout, stderr io.W
 		return ExitUsage
 	}
 	out, err := controlclient.DryRun(ctx, cfg)
+	if errors.Is(err, controlclient.ErrNotEnrolled) {
+		_, _ = io.WriteString(stderr, "secruna sync: not enrolled; run secruna login\n")
+		return ExitFindings
+	}
 	if err == nil && scanQueueListed(ctx, home, cfg.Now()) {
 		out, err = controlclient.ScanQueue{Home: home, Now: cfg.Now}.Preview(ctx, out)
 	}
@@ -195,6 +199,10 @@ func runSync(ctx context.Context, home, reason string, _, stderr io.Writer, b Bu
 		return ExitUsage
 	}
 	syncErr := controlclient.Sync(ctx, cfg)
+	if errors.Is(syncErr, controlclient.ErrNotEnrolled) {
+		_, _ = io.WriteString(stderr, "secruna sync: not enrolled; run secruna login\n")
+		return ExitFindings
+	}
 	var queueErr error
 	if scanQueueDue(ctx, home, cfg.Now(), syncErr) {
 		queueErr = sendScanQueue(ctx, home, cfg) // the queued scan uploads, after the event upload (§14.8)
