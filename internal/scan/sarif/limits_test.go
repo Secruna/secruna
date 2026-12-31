@@ -208,6 +208,42 @@ func TestTruncation(t *testing.T) {
 	}
 }
 
+// TestRuleLimit: truncation precedes descriptor collection, so even more than
+// 25,000 distinct rules cannot exceed the code-scanning rule limit.
+func TestRuleLimit(t *testing.T) {
+	t.Parallel()
+
+	fs := make([]schema.Finding, 25001)
+	metadata := make(map[string]Rule, len(fs))
+	for i := range fs {
+		f := oneFinding()
+		f.RuleID, f.Fingerprint = fmt.Sprintf("ACME-%05d", i), fp(i)
+		fs[i] = f
+		metadata[f.RuleID] = Rule{Title: "Rule metadata"}
+	}
+
+	files, diags, err := Files(oneResult(fs...), Options{Rules: metadata})
+	if err != nil {
+		t.Fatalf("Files: %v", err)
+	}
+
+	run := decodeLog(t, files[0].Data).Runs[0]
+	if len(run.Results) != maxResults || len(run.Tool.Driver.Rules) != maxResults {
+		t.Fatalf("results = %d, rules = %d; want %d each", len(run.Results), len(run.Tool.Driver.Rules), maxResults)
+	}
+
+	for i, result := range run.Results {
+		d := run.Tool.Driver.Rules[result.RuleIndex]
+		if d.ID != fs[i].RuleID || result.RuleID != d.ID || d.ShortDescription.Text != "Rule metadata" {
+			t.Fatalf("result %d: descriptor does not match the retained finding and its metadata", i)
+		}
+	}
+
+	if len(diags) != 1 || diags[0].Code != CodeTruncated {
+		t.Errorf("diagnostics = %+v, want one sarif_truncated warning", diags)
+	}
+}
+
 // TestSizeEstimate: a file whose gzip size exceeds the limit is ErrTooLarge
 // naming --sarif-split; the estimate is the real gzip size, so compressible
 // data passes where random data of the same length fails.

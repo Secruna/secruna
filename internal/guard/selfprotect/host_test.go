@@ -14,6 +14,44 @@ import (
 	"github.com/secruna/secruna/internal/guard/selfprotect"
 )
 
+// TestProtectedResolvesOnce: every hook computes the protected set, and each resolution of a path reads the file
+// system once per component. A directory with several protected files is resolved once, and the set is the one
+// that Resolve gives for each member alone.
+func TestProtectedResolvesOnce(t *testing.T) {
+	t.Parallel()
+	for _, osName := range []string{"linux", "darwin", "windows"} {
+		h := selfprotect.Host{
+			OS: osName, Home: "/home/dev", GuardHome: "/home/dev/.secruna", Env: map[string]string{"CODEX_HOME": "/srv/codex"},
+			Files: []string{"/srv/a.json", "/srv/a.json"},
+		}
+		if osName == "windows" {
+			h.Home, h.GuardHome, h.Env, h.Files = "C:/Users/dev", "C:/Users/dev/.secruna", nil, nil
+		}
+		calls := map[string]int{}
+		h.Resolve = func(p string) (string, bool) { calls[p]++; return p, true }
+		got, err := selfprotect.Protected(h)
+		if err != nil {
+			t.Fatalf("%s: %v", osName, err)
+		}
+		if len(calls) == 0 {
+			t.Fatalf("%s: nothing was resolved", osName)
+		}
+		for p, n := range calls {
+			if n != 1 {
+				t.Errorf("%s: %s was resolved %d times", osName, p, n)
+			}
+		}
+		h.Resolve = nil // the same paths, as they are
+		want, err := selfprotect.Protected(h)
+		if err != nil {
+			t.Fatalf("%s: %v", osName, err)
+		}
+		if d := cmp.Diff(want, got); d != "" {
+			t.Errorf("%s (-want +got):\n%s", osName, d)
+		}
+	}
+}
+
 // TestDeviceHostEmptyManifestPaths (FR-3.18, guard-runtime §10.1): an applied.json whose binary
 // and files[] carry empty path, resolved_path or backup_path strings yields the same protected
 // set and the same built-in layer as the same host with those strings removed. An empty string

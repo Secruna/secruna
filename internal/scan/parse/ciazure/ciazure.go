@@ -435,6 +435,7 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 	null := model.NewNull(model.Loc{})
 	kind, script, task, version, major := model.NewUnknown(reasonUnparsed, loc(st)), null, null, null, null
 	refs := []model.Value{}
+	var fromFile *model.Value
 	for _, m := range st.Members {
 		switch m.Name {
 		case "script", "bash", "pwsh", "powershell":
@@ -443,9 +444,15 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 			var pin string
 			task, version, major, pin = taskReference(m.Value)
 			in := get(st, "inputs")
-			if script = str(get(in, "script"), ""); script.Kind() == model.KindNull {
-				script = str(get(in, "inlineScript"), "")
+			taskName, _ := task.Str()
+			first, second := "script", "inlineScript"
+			if taskName == "AzureCLI" {
+				first, second = second, first
 			}
+			if script = str(get(in, first), ""); script.Kind() == model.KindNull {
+				script = str(get(in, second), "")
+			}
+			fromFile = scriptFromFile(taskName, in)
 			if b.spend() {
 				refs = append(refs, reference("task", str(m.Value, ""), pin))
 			}
@@ -490,7 +497,36 @@ func (b *builder) step(st *parse.YAMLValue, s src, job model.Value, jobIndex, in
 	if target := get(st, "target"); target != nil {
 		node.Fields = append(node.Fields, mb("commands_restricted", loggingRestriction(target)))
 	}
+	if fromFile != nil {
+		node.Fields = append(node.Fields, mb("script_from_file", *fromFile))
+	}
 	b.nodes = append(b.nodes, node)
+}
+
+// scriptFromFile tells whether a task runs a script file, so that its inline
+// script input is not what runs: true, Unknown for a mode that cannot be read,
+// and nil for the inline mode or a task without modes. A task that names
+// neither a mode nor a file is read as inline.
+func scriptFromFile(task string, in *parse.YAMLValue) *model.Value {
+	mode, inline, file := "targetType", "inline", "filePath"
+	switch task {
+	case "Bash", "PowerShell":
+	case "AzureCLI":
+		mode, inline, file = "scriptLocation", "inlineScript", "scriptPath"
+	default:
+		return nil
+	}
+	v, path := get(in, mode), get(in, file)
+	out := model.NewUnknown(reasonUnparsed, loc(v))
+	switch {
+	case v == nil && path == nil, strings.EqualFold(text(v), inline):
+		return nil
+	case v == nil:
+		out = model.NewBool(true, loc(path))
+	case strings.EqualFold(text(v), file):
+		out = model.NewBool(true, loc(v))
+	}
+	return &out
 }
 
 func loggingRestriction(target *parse.YAMLValue) model.Value {

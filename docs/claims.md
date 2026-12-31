@@ -87,6 +87,13 @@ of the text does.
 | CLM-feed-invalid-never-active | A local feed that is unsigned, signed by an unknown key or altered after signing is ignored with the diagnostic `feed_invalid`, and the embedded feed stays in use. | docs/scan/feed.md | test:internal/scan/feed#TestInvalidLocalFeedNeverBecomesActive | test | S2 | active |
 | CLM-windows-scan-gate | A failure of the Scan rule-fixture, end-to-end or corpus tests in the Windows job fails the job that the release workflow needs. | docs/release-notes/scan-v0.2.md | test:tools/benchhook#TestWindowsReleaseGate | test | S2 | active |
 | CLM-scan-org-bench-simulated | In the simulated benchmark `bench-org-300`, the organisation-mode library scanned 300 repositories in 4m30.75s of simulated time with 1005 requests, within the budget of 15 minutes. | docs/release-notes/scan-v0.2.md | doc:docs/release-notes/scan-v0.2-performance.md#scan-v02-performance-simulated-organisation-mode | doc | S2 | active |
+| CLM-guard-hook-latency | On an Apple M4, one Guard hook process of `v0.1.9-rc.1` with a 200-rule policy took p50 111 to 171 ms, p95 139 to 287 ms and p99 174 to 2014 ms across the clients and events of the second of two runs; the p50 and p95 of the first run were higher. | CHANGELOG.md; docs/releases/guard-v0.1.md | doc:docs/releases/guard-v0.1.md#hook-latency | doc | G1 | active |
+| CLM-guard-classifier-corpus | On the labelled command corpus, no command labelled `publish` or `outbound` is classified `read` or `local`, and at least 98 % of the commands outside the obfuscation set get their label. | docs/releases/guard-v0.1.md | test:pkg/classify#TestCorpus | test | G1 | active |
+| CLM-guard-control-down-local | When Control is unreachable, the hook gives the same answer to a call that the policy decides locally as `auto` or `blocked`. | docs/releases/guard-v0.1.md | test:internal/guard/hook#TestControlDownKeepsLocalDecisions | test | G1 | active |
+| CLM-guard-hook-best-effort | Hooks are not a security boundary on any client. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#limits-of-the-hook-model | doc | G1 | active |
+| CLM-guard-codex-fail-open | On Codex, a crashed, killed or timed-out hook lets the call run. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#limits-of-the-hook-model | doc | G1 | active |
+| CLM-guard-client-versions | No version of Claude Code, Cursor CLI or Codex has a passing run of the weekly compatibility job yet, and the job does not run the Cursor IDE. | docs/releases/guard-v0.1.md | doc:docs/compatibility.md#tested-versions | doc | G1 | active |
+| CLM-guard-windows-tier | Guard on Windows is tier 2: the unit and conformance suites run on Windows, and their failures are listed in the release notes instead of blocking a release. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#windows-tier-2 | doc | G1 | active |
 
 ## Reading the evidence
 
@@ -119,6 +126,13 @@ against the identity of the signing workflow, `sha256sum --check --strict`, an S
 `gh attestation verify`, without tolerating a failure, before the step that creates the draft.
 The install-matrix row describes an enforced time limit, not a published performance measurement; the same test
 asserts that the job `install` lists five platforms and fails a cell at 300 seconds.
+
+The Guard latency row reports a missed budget (NFR-3.1), not a met one. Its measurement is
+`docs/claims-evidence/latency-2026-12-28.json`. `make claims` accepts a Markdown heading, not a JSON file, as a
+document backing, so the row names the section of the release notes that holds the figures; the test
+`docs/releases#TestGuardNotesStateTheEvidence` compares that section and the row with the JSON file and fails when
+the file is absent. That test is not in `testdata/required-tests.yaml`.
+The replay requirements NFR-3.4 and NFR-3.9 have no row: no replay result is recorded.
 
 ## Release gate
 

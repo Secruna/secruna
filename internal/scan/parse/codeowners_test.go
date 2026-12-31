@@ -40,6 +40,19 @@ func TestCodeownersOwned(t *testing.T) {
 		{"double star middle many dirs", "/a/**/z @alice\n", "a/b/c/z", true},
 		{"double star middle exact segment", "/a/**/z @alice\n", "a/b/zz", false},
 		{"trailing double star", "/docs/** @alice\n", "docs/a/b", true},
+		{"trailing double star nested", "/docs/** @alice\n", "docs/a/b/c", true},
+		{"trailing double star is not the name itself", "/docs/** @alice\n", "docs", false},
+		{"double star alone", "** @alice\n", "a.md", true},
+		{"star directory owns nested files", "docs/*/ @alice\n", "docs/b/c.md", true},
+		{"star directory owns deep files", "docs/*/ @alice\n", "docs/b/c/d.md", true},
+		{"star directory does not match a file", "docs/*/ @alice\n", "docs/a.md", false},
+		// Without the match the path would keep the owner of the first line.
+		{"star directory without an owner", "* @acme/devs\ndocs/*/\n", "docs/b/c.md", false},
+		{"any directory", "*/ @alice\n", "a/b.md", true},
+		{"any directory does not match a root file", "*/ @alice\n", "b.md", false},
+		{"double star directory owns nested files", "/docs/**/ @alice\n", "docs/b/c.md", true},
+		{"double star directory does not match a file", "/docs/**/ @alice\n", "docs/a.md", false},
+		{"root star does not reach a directory", "/* @alice\n", "docs/a.md", false},
 		{"directory without slash owns contents", "/.claude @acme/sec\n", ".claude/settings.json", true},
 		{"anchored file", "/.mcp.json @alice\n", ".mcp.json", true},
 		{"anchored file not nested", "/.mcp.json @alice\n", "x/.mcp.json", false},
@@ -47,9 +60,14 @@ func TestCodeownersOwned(t *testing.T) {
 		{"question mark one char", "/a?.txt @alice\n", "ab.txt", true},
 		{"question mark not two chars", "/a?.txt @alice\n", "abc.txt", false},
 		{"case sensitive", "/Docs/ @alice\n", "docs/a.md", false},
+		{"case sensitive file name", "claude.md @alice\n", "CLAUDE.md", false},
 		{"email owner", "* alice@example.com\n", "a.go", true},
 		{"inline comment after owner", "* @alice # team\n", "a.go", true},
-		{"escaped hash", "\\#notes @alice\n", "#notes", true},
+		// GitHub documents that escaping a leading "#" does not work, as it
+		// does for "!" and "[ ]", so the line owns nothing.
+		{"escaped hash line is skipped", "\\#notes @alice\n", "#notes", false},
+		{"escaped hash without an owner is skipped", "* @alice\n\\#notes\n", "#notes", true},
+		{"hash inside a pattern", "/a#b @alice\n", "a#b", true},
 		// Without the "!" check the line "!x.md" would match the literal
 		// path "!x.md" and, having no owner, make it unowned.
 		{"negation line is skipped", "* @alice\n!x.md\n", "!x.md", true},

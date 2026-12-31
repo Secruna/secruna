@@ -821,8 +821,7 @@ func FuzzParse(f *testing.F) {
 
 // TestPipeAtEndNeverParses is the property behind the shortcut of parseTree:
 // a command that pipeAtEnd accepts parses in neither dialect, so
-// skipping the parse (Classify) or the POSIX parse (ClassifyCommand) changes
-// no result. The commands are random sequences of shell tokens, with every
+// skipping the parse (Classify, ClassifyCommand) changes no result. The commands are random sequences of shell tokens, with every
 // construct that could leave a final | or && open, ending in such an
 // operator.
 func TestPipeAtEndNeverParses(t *testing.T) {

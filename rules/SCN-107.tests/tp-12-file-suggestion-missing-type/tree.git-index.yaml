@@ -1,0 +1,4 @@
+# The settings file and the harmless script it runs are both committed
+tracked:
+  - .claude/settings.json
+  - scripts/status.sh

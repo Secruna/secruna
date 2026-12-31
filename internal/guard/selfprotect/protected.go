@@ -104,10 +104,15 @@ func Protected(h Host) ([]string, error) {
 		return nil, fmt.Errorf("%w: no home or Guard home", ErrProtected)
 	}
 	out := anywhere()
+	resolved := map[string]string{} // several files of one directory share its resolution
 	add := func(dir, glob string) error {
-		lit, err := h.literal(dir)
-		if err != nil {
-			return err
+		lit, ok := resolved[dir]
+		if !ok {
+			var err error
+			if lit, err = h.literal(dir); err != nil {
+				return err
+			}
+			resolved[dir] = lit
 		}
 		out = append(out, lit+glob)
 		return nil

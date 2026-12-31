@@ -293,6 +293,15 @@ tests:
     test: TestCheckRefusesInstallHooks
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
+    test: TestCheckRefusesImplicitInstall
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
+    test: TestManifestSizeLimit
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
+    test: TestManifestReadIsBounded
+    requirements: [NFR-0.6]
+  - package: github.com/secruna/secruna/tools/repo-checks/npmscripts
     test: TestRepositoryNpmPackagesHaveNoInstallHooks
     requirements: [NFR-0.6]
   - package: github.com/secruna/secruna/tools/gen/npm

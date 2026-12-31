@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -373,6 +374,24 @@ func (g *Glob) matchSegments(name []string) bool {
 	}
 
 	return false
+}
+
+// below reports whether the glob names a location below the directory name: the segments of
+// the directory match the first segments of an alternative, before any "**".
+func (g *Glob) below(name []string) bool {
+	return slices.ContainsFunc(g.alts, func(alt []globSeg) bool {
+		if len(alt) <= len(name) {
+			return false
+		}
+
+		for i, seg := range name {
+			if alt[i].any || !alt[i].matches(seg) {
+				return false
+			}
+		}
+
+		return true
+	})
 }
 
 // matchSegments matches segment by segment. After a mismatch it returns to the last "**" and

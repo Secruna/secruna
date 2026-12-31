@@ -65,15 +65,15 @@ type Merged struct {
 // MergeJSON merges the elements into a JSON or JSON-with-comments file by the
 // rules of policy-language B.4: it removes every Guard-owned element (hook
 // entries by the ownership marker, other array elements by the value_sha256 of
-// a prior owned record, one element per record), appends the new ones as the
-// last elements, skips an element the user already has, writes scalars only
-// when absent and reports a weaker existing value as a conflict. Every byte
-// outside the inserted and removed ranges is unchanged. name labels the file in
-// errors; the content is never echoed. A refused file returns ErrRefused and no
-// data.
+// a prior owned record, one element per record) and every member a prior record
+// names that the elements no longer write, appends the new ones as the last
+// elements, skips an element the user already has, writes scalars only when
+// absent and reports a weaker existing value as a conflict. Every byte outside
+// the inserted and removed ranges is unchanged. name labels the file in errors;
+// the content is never echoed. A refused file returns ErrRefused and no data.
 func MergeJSON(ctx context.Context, name string, data []byte, elems []Element, prior []Owned) (Merged, error) {
 	body, hasBOM := bytes.CutPrefix(data, []byte(bom))
-	m := &merger{ctx: ctx, name: name, body: bytes.Clone(body), prior: slices.Clone(prior)}
+	m := &merger{ctx: ctx, name: name, body: bytes.Clone(body), elems: elems, prior: slices.Clone(prior)}
 	if bytes.HasPrefix(body, []byte(bom)) {
 		return Merged{}, m.refuse("second byte order mark")
 	}
@@ -82,6 +82,9 @@ func MergeJSON(ctx context.Context, name string, data []byte, elems []Element, p
 	}
 	m.unit = detectUnit(m.body)
 	m.keep(prior)
+	if err := m.dropStale(); err != nil {
+		return Merged{}, err
+	}
 	for _, e := range elems {
 		if err := m.element(e); err != nil {
 			return Merged{}, err
@@ -129,8 +132,9 @@ type merger struct {
 	body    []byte // the document without its BOM
 	root    *parse.Node
 	unit    string
-	prior   []Owned // removeOwned drops the array_element records it has used
-	created []int   // indexes into res.Owned of containers Guard created
+	elems   []Element // the plan; none in a remove
+	prior   []Owned   // removeElements drops the array_element records it has used
+	created []int     // indexes into res.Owned of containers Guard created
 	kept    map[string]bool
 	res     Merged
 }
@@ -169,7 +173,7 @@ func (m *merger) element(e Element) error {
 	ptr, existed := "", true
 	for i, seg := range e.Path {
 		parentPtr := ptr
-		ptr += "/" + strings.ReplaceAll(strings.ReplaceAll(seg, "~", "~0"), "/", "~1")
+		ptr = pointer(e.Path[:i+1])
 		last := i == len(e.Path)-1
 		if last && !e.Append {
 			return m.scalar(m.lookup(parentPtr), seg, ptr, e.Value)
@@ -200,13 +204,6 @@ func (m *merger) element(e Element) error {
 	if err := m.removeOwned(ptr); err != nil {
 		return err
 	}
-	if isHookEvent(ptr) {
-		for k := range len(m.lookup(ptr).Elements) {
-			if err := m.removeWhere(ptr+"/"+strconv.Itoa(k)+"/hooks", m.guardHandler); err != nil {
-				return err
-			}
-		}
-	}
 	prior := map[bool]string{true: "present", false: "absent"}[existed]
 	for _, it := range items {
 		if err := m.appendItem(ptr, it, prior); err != nil {
@@ -216,10 +213,106 @@ func (m *merger) element(e Element) error {
 	return nil
 }
 
-// removeOwned removes every Guard-owned element of the array at ptr. A prior
+// pointer returns the JSON pointer of a member path.
+func pointer(path []string) string {
+	ptr := ""
+	for _, seg := range path {
+		ptr += "/" + strings.ReplaceAll(strings.ReplaceAll(seg, "~", "~0"), "/", "~1")
+	}
+	return ptr
+}
+
+// planned reports whether an element of the plan writes at ptr or below it.
+func (m *merger) planned(ptr string) bool {
+	return slices.ContainsFunc(m.elems, func(e Element) bool {
+		return strings.HasPrefix(pointer(e.Path)+"/", ptr+"/")
+	})
+}
+
+// dropStale removes what an earlier apply wrote and the plan no longer writes:
+// the array elements of the prior records, then the members that still hold
+// the recorded value, scalars before the containers that hold them. Without
+// this they would stay in the file with no record that names them.
+func (m *merger) dropStale() error {
+	stale := slices.DeleteFunc(slices.Clone(m.prior), func(o Owned) bool {
+		return !strings.HasPrefix(o.Pointer, "/") || m.planned(o.Pointer)
+	})
+	for _, o := range stale {
+		if o.Kind == "array_element" {
+			if err := m.removeOwned(o.Pointer); err != nil {
+				return err
+			}
+		}
+	}
+	slices.SortStableFunc(stale, func(a, b Owned) int {
+		return strings.Count(b.Pointer, "/") - strings.Count(a.Pointer, "/")
+	})
+	for _, o := range stale {
+		if o.Kind != "member" || o.Prior != "absent" {
+			continue
+		}
+		if _, jcs, err := m.canonical(m.lookup(o.Pointer)); err == nil && sha256Hex(jcs) == o.ValueSHA256 {
+			if err := m.removeMember(o.Pointer); err != nil {
+				return err
+			}
+		}
+		if err := m.prune(o.Pointer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prune removes the containers from ptr upwards that Guard created, that the
+// plan does not write into and that are now empty. A record names only the
+// outermost created container and its value_sha256 covers all of it, so that it
+// no longer matches once the user adds a child: emptiness decides, not the
+// hash. A container that holds a comment stays.
+func (m *merger) prune(ptr string) error {
+	for ; strings.HasPrefix(ptr, "/") && !m.planned(ptr) && m.guardMade(ptr); ptr = ptr[:strings.LastIndexByte(ptr, '/')] {
+		n := m.lookup(ptr)
+		if n == nil {
+			continue
+		}
+		if !hollow(n) || bytes.ContainsRune(m.body[n.StartOffset:n.EndOffset], '/') {
+			return nil
+		}
+		if err := m.removeMember(ptr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// guardMade reports whether a prior record shows that Guard created the member
+// at ptr or a container around it.
+func (m *merger) guardMade(ptr string) bool {
+	return slices.ContainsFunc(m.prior, func(o Owned) bool {
+		return o.Kind == "member" && o.Prior == "absent" && o.Pointer != "" && strings.HasPrefix(ptr+"/", o.Pointer+"/")
+	})
+}
+
+// removeOwned removes every Guard-owned element of the array at ptr, the Guard
+// handlers inside the user's matcher groups of a hook event, and the containers
+// this leaves empty (prune).
+func (m *merger) removeOwned(ptr string) error {
+	if err := m.removeElements(ptr); err != nil {
+		return err
+	}
+	if arr := m.lookup(ptr); arr != nil && isHookEvent(ptr) {
+		for k := range len(arr.Elements) {
+			if err := m.removeWhere(ptr+"/"+strconv.Itoa(k)+"/hooks", m.guardHandler); err != nil {
+				return err
+			}
+		}
+	}
+	return m.prune(ptr)
+}
+
+// removeElements removes the Guard-owned elements of the array at ptr. A prior
 // record stands for one element: when the user added an exact copy since, the
 // first one goes (Guard's was there before) and the copy stays the user's.
-func (m *merger) removeOwned(ptr string) error {
+func (m *merger) removeElements(ptr string) error {
 	return m.removeWhere(ptr, func(n *parse.Node) bool {
 		std, jcs, err := m.canonical(n)
 		if err != nil {

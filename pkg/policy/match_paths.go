@@ -46,13 +46,19 @@ func (m *Matcher) pathGlobs(pattern string) ([]*action.Glob, error) {
 
 	patterns := []string{pattern}
 
-	for variable, values := range map[string][]string{"${workspace}": m.quoted(m.roots), "${home}": m.quoted([]string{m.home}), "${temp}": m.tempDirs()} {
-		if rest, ok := strings.CutPrefix(pattern, variable); ok {
-			patterns = nil
-			for _, value := range values {
-				patterns = append(patterns, value+rest)
-			}
+	expand := func(rest string, values []string) {
+		patterns = nil
+		for _, value := range values {
+			patterns = append(patterns, value+rest)
 		}
+	}
+
+	if rest, ok := strings.CutPrefix(pattern, "${workspace}"); ok {
+		expand(rest, m.quoted(m.roots))
+	} else if rest, ok := strings.CutPrefix(pattern, "${home}"); ok {
+		expand(rest, m.quoted([]string{m.home}))
+	} else if rest, ok := strings.CutPrefix(pattern, "${temp}"); ok {
+		expand(rest, m.tempDirs())
 	}
 
 	globs := make([]*action.Glob, 0, len(patterns))
@@ -77,7 +83,7 @@ func (m *Matcher) quoted(dirs []string) []string {
 	out := make([]string, 0, len(dirs))
 
 	for _, dir := range dirs {
-		if m.ctx.OS != "windows" {
+		if m.ctx.OS != "windows" && strings.ContainsAny(dir, `\*?[{`) { // a Replacer costs kilobytes, for every scope
 			dir = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `{`, `\{`).Replace(dir)
 		}
 

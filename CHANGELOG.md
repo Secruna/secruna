@@ -14,6 +14,10 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Added
+
+- Documentation only, the binary is unchanged: the [Guard v0.1 release notes](docs/releases/guard-v0.1.md) with the measured latency, memory and classification figures, the client versions tested and the known limits. The latency budget (NFR-3.1) and the lock budget of the event log (NFR-3.5) are not met, and the replay of recorded tool calls (NFR-3.4, NFR-3.9) is not assessed. <!-- claim: CLM-guard-hook-latency --> On an Apple M4, one Guard hook process of `v0.1.9-rc.1` with a 200-rule policy took p50 111 to 171 ms, p95 139 to 287 ms and p99 174 to 2014 ms across the clients and events of the second of two runs; the p50 and p95 of the first run were higher.
+
 ### Fixed
 
 - `secruna scan` scans every clone of one remote: the second and later ones have the unit id with the suffix `#2`, `#3` and the diagnostic `duplicate_unit_id`. Before, a clone found below a path was skipped with a warning while the run counted as complete, and two clones named as paths exited 2.
@@ -88,6 +92,12 @@ the currently pinned v1.0.1 does not include it.
 - SCN-607 rates an agent job with `id-token: write` high also when the job logs in to a cloud provider's container registry (`aws-actions/amazon-ecr-login`, or `docker/login-action` with an Amazon ECR, Azure or Google registry) or when `anthropics/claude-code-base-action` uses workload identity federation.
 - `secruna scan` reads the lines of PowerShell scripts (`*.ps1`) and, in user scope, PowerShell profiles as commands for SCN-702, with confidence medium at most. A line in PowerShell syntax that the shell parser does not read makes SCN-702 not assessed for the file. Before, these files were left out without a record.
 - `secruna scan` resolves scripts below `$CURSOR_PROJECT_DIR` and `${workspaceRoot}`, reads a statement that starts within the first 200 lines of a followed script to its end, and reads followed scripts of other languages (Python, JavaScript) line by line with confidence medium at most. It reads at most 12,800 commands of followed scripts per repository; the script that exceeds this is recorded as not assessed.
+- `secruna guard report` names the current policy in its heading, and in `policy` of `--format json`, when the last decision of the period was made under it. Otherwise it shows the short hash of the policy of that decision, as it always did before.
+- `--until` of `secruna guard log` excludes its own instant, as in `secruna guard report`; before, a record at exactly that time was shown.
+- `secruna guard log --until` and `secruna guard report` find a record that the log keeps in a later daily file than its own date, as after two hooks at midnight or a clock set back. Before, such a record was missing without a message.
+- `secruna guard log` and `secruna guard report` read the event log line by line; before, a daily file over 256 MiB was an error. A record without a readable time counts as an unreadable line in `guard log` too.
+- `secruna guard log --follow` reports on standard error, with exit 1 at the end, when records were removed from the log while following, and says so when the log can no longer be read; before, both were silent.
+- `secruna guard report` in a subdirectory of a repository compares the log with the trusted policy of that repository; before, its rules were left out.
 - SCN-503 finds a PyPI package of the known-bad feed also when the MCP server starts it with extras (`uvx --from "package[extra]==1.0"`). Before, the extras were part of the package name and the package was not found. The inventory and SCN-502 show the name without extras, and for a Python package from a git repository the branch, tag or commit as its version.
 - SCN-503 is reported as not assessed for a container image pinned by digest when the known-bad feed lists versions of that image by tag. Before, such a server looked like one without a finding.
 - SCN-602 also finds an agent `run` step whose working directory comes from `defaults.run.working-directory` of the job or the workflow. Before, such a step counted as one at the workspace root, and an untrusted checkout into that directory was missed.
@@ -105,6 +115,9 @@ the currently pinned v1.0.1 does not include it.
 
 ### Fixed
 
+- `secruna guard apply` takes out of a client's JSON settings what an earlier apply wrote and the current policy no longer needs, for example the native deny list after a change from enforce to observe. Before, these entries stayed in the file and `secruna guard remove` no longer knew them. Values you changed stay.
+- `secruna guard remove` on a JSON settings file that was edited after apply also removes the empty lists that Guard created and its own hook inside a matcher group to which you added a hook.
+- SARIF output describes each built-in rule from its rule file: default severity, what it checks, rationale, false positives and references. Before, the description came from the first finding of the rule, so the severity that code scanning shows for a rule could change from run to run. The help of a custom rule points to its rule file instead of `secruna rules show`, which knows the built-in rules only.
 - `secruna guard approve` shows the client, the action, the directory, the repository and the reason of the refused call; the hook did not record them before. The hook now logs `guard.grant.created` and `guard.grant.consumed`.
 - The hook's check of the files that `guard apply` wrote continues in the next hook when one hook has no time to finish it.
 - `secruna guard explain` shows an absolute path among the arguments of a command as it is; before, a long path could be redacted as a high-entropy value. For Cursor, it says when the pinned identity of an MCP server was not checked.

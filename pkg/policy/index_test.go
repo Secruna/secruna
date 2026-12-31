@@ -16,13 +16,21 @@ import (
 func TestIndexOverlongValues(t *testing.T) {
 	t.Parallel()
 
-	c := decoded(t, merged(t, org(rules(
+	e := merged(t, org(rules(
 		rule("npm-command", `{kind: shell, program: npm, args_match: ["--force"], command_regex: "x"}`, "blocked"),
 		rule("npm-branch", `{kind: shell, program: npm, args_match: ["--force"], branch: [main]}`, "blocked"),
 		rule("npm-repo", `{kind: shell, program: npm, args_match: ["--force"], repo: ["github.com/example/*"]}`, "blocked"),
 		rule("npm-tool", `{kind: shell, program: npm, args_match: ["--force"], native_tool: "B*"}`, "blocked"),
 		rule("npm-server", `{kind: shell, program: npm, args_match: ["--force"], mcp: {server: "s*", tool: "t*", arg_matches: {sql: "x"}}}`, "blocked"),
-		rule("rest", "{kind: [shell, file_read, mcp_call]}", "auto")))))
+		rule("rest", "{kind: [shell, file_read, mcp_call]}", "auto"))))
+	c := decoded(t, e)
+
+	// A verified load keeps the when blocks as text until a rule is a candidate: an action the index cannot
+	// narrow must still be evaluated with every block read.
+	verified, err := DecodeVerified(encoded(t, compileOf(t, e)))
+	if err != nil || verified.Bind(testDevice(t)) != nil {
+		t.Fatalf("verified load: %v", err)
+	}
 
 	long := strings.Repeat("a", maxSubjectBytes+1)
 
@@ -57,6 +65,7 @@ func TestIndexOverlongValues(t *testing.T) {
 
 			for _, s := range []Subject{tc.s, in("unattended", tc.s)} {
 				equal(t, "indexed record", string(record(t, c.Evaluate(s))), string(record(t, Evaluate(s, c.policy))))
+				equal(t, "verified record", string(record(t, verified.Evaluate(s))), string(record(t, Evaluate(s, c.policy))))
 			}
 
 			equal(t, "record", brief(c.Evaluate(in("interactive", tc.s))), tc.want+", enforced true, mode enforce")

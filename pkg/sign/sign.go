@@ -17,6 +17,12 @@ import (
 // once with SHA-256 and signs that digest, returning ASN.1 DER. A KMS adapter
 // uses ECDSA_SHA_256 and MessageType:DIGEST. Metadata must remain stable.
 // Implementations must respect cancellation and return no signature on error.
+//
+// The port names no public key, so Seal checks only the form of a signature, not
+// that it verifies. An implementation whose key is held elsewhere (KMS, HSM) must
+// verify each signature under the public key of KeyID before it returns it;
+// otherwise a wrong key is found only by the first verifier. NewEd25519Signer
+// checks its key once, when it is constructed.
 type Signer interface {
 	KeyID() string
 	Algorithm() string

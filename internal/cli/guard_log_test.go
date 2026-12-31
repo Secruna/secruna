@@ -405,35 +405,36 @@ func TestGuardReportExceptionBeforePeriod(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "events", "2026-10-30.jsonl"), []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	code := 0
-	c := guardReportCommand(t.Context(), &stdout, &stderr, &code, func() (reportDevice, error) {
-		return reportDevice{Home: home, Now: logNow, Rules: func(context.Context) []string { return nil }}, nil
-	})
-	c.SetArgs([]string{"--since", "14d"})
-	if err := c.Execute(); err != nil || code != ExitOK || !strings.Contains(stdout.String(), "Exceptions      1 expired") {
-		t.Errorf("exit %d, out:\n%s", code, stdout.String())
+	code, out := runGuardReport(t, home, devicePolicy{}, "--since", "14d")
+	if code != ExitOK || !strings.Contains(out, "Exceptions      1 expired") {
+		t.Errorf("exit %d, out:\n%s", code, out)
 	}
 }
 
 // TestPolicyRuleIDsMatchDecisions: the rule ids that guard report compares with the log are in the
-// qualified form that a decision of the same policy names, so a rule that fired is not "never fired".
+// qualified form that a decision of the same policy names, for a rule of the user policy and for a
+// built-in rule, so a rule that fired is not "never fired".
 func TestPolicyRuleIDsMatchDecisions(t *testing.T) {
 	t.Parallel()
 	f := newExplainFixture(t, readTestdata(t, "a55-user.yaml"))
-	ids := policyRuleIDs(t.Context(), f.dev)
-	code, stdout, stderr := explain(t, f, "--shell", "git push origin main", "--format", "json")
-	var doc struct{ Decision schema.Decision }
-	if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
-		t.Fatalf("explain: exit %d, stderr %q", code, stderr)
-	}
-	if doc.Decision.RuleID != "user/my-pushes-are-fine" || !slices.Contains(ids, doc.Decision.RuleID) {
-		t.Errorf("decision rule %q, policy rule ids %q", doc.Decision.RuleID, ids)
-	}
-	r := report.Build([]schema.Event{{Type: "guard.decision", TS: "2026-11-22T09:00:00.000Z", Decision: "auto", RuleID: doc.Decision.RuleID}}, 0,
-		report.Options{Since: logNow().AddDate(0, 0, -1), Until: logNow(), Rules: ids})
-	if slices.Contains(r.NeverFired, doc.Decision.RuleID) {
-		t.Errorf("the rule that decided is listed as never fired: %q", r.NeverFired)
+	ids := reportPolicy(t.Context(), f.dev).Rules
+	for want, args := range map[string][]string{
+		"user/my-pushes-are-fine":   {"--shell", "git push origin main"},
+		"builtin/guard-files-write": {"--write", filepath.Join(f.dev.Home, "policy.yaml")},
+	} {
+		code, stdout, stderr := explain(t, f, append(args, "--format", "json")...)
+		var doc struct{ Decision schema.Decision }
+		if code != ExitOK || json.Unmarshal([]byte(stdout), &doc) != nil {
+			t.Fatalf("explain %v: exit %d, stderr %q", args, code, stderr)
+		}
+		if doc.Decision.RuleID != want || !slices.Contains(ids, want) {
+			t.Errorf("%v: decision rule %q, want %q; policy rule ids %q", args, doc.Decision.RuleID, want, ids)
+		}
+		r := report.Build([]schema.Event{{Type: "guard.decision", TS: "2026-11-22T09:00:00.000Z", Decision: "auto", RuleID: doc.Decision.RuleID}}, 0,
+			report.Options{Since: logNow().AddDate(0, 0, -1), Until: logNow(), Rules: ids})
+		if slices.Contains(r.NeverFired, want) || len(r.NeverFired) != len(ids)-1 {
+			t.Errorf("%s decided; never fired %q of %q", want, r.NeverFired, ids)
+		}
 	}
 }
 
@@ -442,16 +443,7 @@ func TestGuardReportCommand(t *testing.T) {
 	t.Parallel()
 	home := writeSynthLog(t, synthDay())
 	run := func(args ...string) (int, string) {
-		var stdout, stderr bytes.Buffer
-		code := 0
-		c := guardReportCommand(t.Context(), &stdout, &stderr, &code, func() (reportDevice, error) {
-			return reportDevice{Home: home, Now: logNow, Rules: func(context.Context) []string { return []string{"publish-default", "silent-rule"} }}, nil
-		})
-		c.SetArgs(args)
-		if err := c.Execute(); err != nil {
-			code = ExitUsage
-		}
-		return code, stdout.String()
+		return runGuardReport(t, home, devicePolicy{Rules: []string{"publish-default", "silent-rule"}}, args...)
 	}
 	if code, out := run("--since", "14d"); code != ExitOK || !strings.Contains(out, "Guard report · 2026-11-08 → 2026-11-22") || !strings.Contains(out, "silent-rule") {
 		t.Errorf("table: exit %d, out:\n%s", code, out)
@@ -549,18 +541,13 @@ func TestGuardReportPolicyUnreadable(t *testing.T) {
 	t.Parallel()
 	for name, text := range map[string]string{"absent": "", "invalid": "version: [\n"} {
 		f := newExplainFixture(t, []byte(text))
-		if ids := policyRuleIDs(t.Context(), f.dev); ids != nil {
-			t.Errorf("%s policy: rule ids %q, want nil", name, ids)
+		p := reportPolicy(t.Context(), f.dev)
+		if p.Rules != nil || p.Hash != "" {
+			t.Errorf("%s policy: rule ids %q, hash %q, want none", name, p.Rules, p.Hash)
 		}
-		home := writeSynthLog(t, synthDay())
-		var stdout, stderr bytes.Buffer
-		code := 0
-		c := guardReportCommand(t.Context(), &stdout, &stderr, &code, func() (reportDevice, error) {
-			return reportDevice{Home: home, Now: logNow, Rules: func(ctx context.Context) []string { return policyRuleIDs(ctx, f.dev) }}, nil
-		})
-		c.SetArgs([]string{"--since", "14d"})
-		if err := c.Execute(); err != nil || code != ExitOK || !strings.Contains(stdout.String(), "Never fired     not assessed (the current policy could not be read)") {
-			t.Errorf("%s policy: exit %d, out:\n%s", name, code, stdout.String())
+		code, out := runGuardReport(t, writeSynthLog(t, synthDay()), p, "--since", "14d")
+		if code != ExitOK || !strings.Contains(out, "Never fired     not assessed (the current policy could not be read)") {
+			t.Errorf("%s policy: exit %d, out:\n%s", name, code, out)
 		}
 	}
 }
