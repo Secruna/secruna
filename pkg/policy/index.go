@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -50,13 +51,15 @@ func ruleLists(d *Document) [2][]Rule {
 type indexed struct {
 	layer      int
 	unattended bool
-	rule       Rule
+	rule       *Rule
+	when       json.RawMessage // the when block of a verified policy, which rule lacks; otherwise nil
 }
 
 // indexedException is one exception of the policy with its layer.
 type indexedException struct {
 	layer     int
-	exception Exception
+	exception *Exception
+	when      json.RawMessage // as for a rule
 }
 
 // postings finds the entries of a list, by ordinal, whose when block can match an action.
@@ -71,8 +74,8 @@ func newPostings() postings {
 }
 
 // add indexes the entry with the ordinal; always makes it a candidate for every action.
-func (ps *postings) add(ordinal int, w When, always bool) {
-	switch key := indexOf(w); {
+func (ps *postings) add(ordinal int, key RuleIndex, always bool) {
+	switch {
 	case always || len(key.Kinds)+len(key.Programs) == 0:
 		ps.always = append(ps.always, ordinal)
 	case len(key.Programs) > 0:
@@ -116,43 +119,95 @@ type index struct {
 	exceptionsBy postings
 }
 
-// newIndex indexes the rules and exceptions of an effective policy. A rule that a relaxation
+// newIndex indexes the rules and exceptions of a compiled policy. A rule that a relaxation
 // or an exception names is always a candidate: step 3 of A.5.3 reads its final and
-// relaxable_by even when it does not match the action. Nothing names an exception.
-func newIndex(e *Effective) *index {
+// relaxable_by even when it does not match the action. Nothing names an exception. The keys
+// are the index members, which Compile and Decode compute from the when blocks.
+func newIndex(c *Compiled) *index {
 	ix := &index{postings: newPostings(), exceptionsBy: newPostings()}
-	targets := map[string]bool{}
+	targets, total := map[string]bool{}, 0
 
-	for i, l := range e.Layers {
-		lists := ruleLists(l.Doc)
-		for _, r := range slices.Concat(lists[0], lists[1]) {
-			targets[r.Relaxes] = true
+	for i, l := range c.effective.Layers {
+		total += len(c.Layers[i].Rules)
+
+		for _, list := range ruleLists(l.Doc) {
+			for n := range list {
+				targets[list[n].Relaxes] = true
+			}
 		}
 
-		for _, x := range l.Doc.Exceptions {
-			targets[x.Relaxes] = true
-
-			ix.exceptionsBy.add(len(ix.exceptions), x.When, false)
-			ix.exceptions = append(ix.exceptions, indexedException{layer: i, exception: x})
+		for n := range l.Doc.Exceptions {
+			targets[l.Doc.Exceptions[n].Relaxes] = true
 		}
 	}
 
-	for i, l := range e.Layers {
-		for n, list := range ruleLists(l.Doc) {
-			for _, r := range list {
-				ix.add(len(ix.rules), r.When, targets[r.ID])
-				ix.rules = append(ix.rules, indexed{layer: i, unattended: n == 1, rule: r})
+	ix.rules = make([]indexed, 0, total)
+
+	for i, l := range c.effective.Layers {
+		lists, next := ruleLists(l.Doc), [2]int{} // each list has the order of the compiled rules
+
+		for k := range c.Layers[i].Rules {
+			r, n := &c.Layers[i].Rules[k], 0
+			if r.Unattended {
+				n = 1
 			}
+
+			entry := indexed{layer: i, unattended: r.Unattended, rule: &lists[n][next[n]]}
+			if c.verified {
+				entry.when = r.When
+			}
+
+			next[n]++
+
+			ix.add(len(ix.rules), r.Index, targets[entry.rule.ID])
+			ix.rules = append(ix.rules, entry)
 		}
+	}
+
+	next := make([]int, len(c.effective.Layers))
+
+	for k := range c.Exceptions {
+		x := &c.Exceptions[k]
+
+		entry := indexedException{layer: x.Layer, exception: &c.effective.Layers[x.Layer].Doc.Exceptions[next[x.Layer]]}
+		if c.verified {
+			entry.when = x.When
+		}
+
+		next[x.Layer]++
+
+		ix.exceptionsBy.add(len(ix.exceptions), x.Index, false)
+		ix.exceptions = append(ix.exceptions, entry)
 	}
 
 	return ix
 }
 
 // view returns p with the candidate rules and exceptions of a as the only ones of its layers.
-// Defaults, registry and matchers are those of p. The ordinals ascend by layer and list, so
-// every list is a part of one copy of the candidates.
+// Defaults, registry and matchers are those of p. The view is nil when the when block of a
+// candidate cannot be read.
 func (ix *index) view(p *Policy, a *action.Action) *Policy {
+	return ix.viewOf(p, ix.candidates(a), ix.exceptionsBy.candidates(a))
+}
+
+// every is view with every rule and exception as a candidate: the policy that the evaluation
+// of an action the index cannot narrow reads, with the when blocks of a verified policy read.
+func (ix *index) every(p *Policy) *Policy {
+	rules, exceptions := make([]int, len(ix.rules)), make([]int, len(ix.exceptions))
+	for n := range rules {
+		rules[n] = n
+	}
+
+	for n := range exceptions {
+		exceptions[n] = n
+	}
+
+	return ix.viewOf(p, rules, exceptions)
+}
+
+// viewOf is view with the given candidate ordinals, ascending. Ordinals of one layer and list
+// that follow each other are a part of one copy of the candidates.
+func (ix *index) viewOf(p *Policy, ordinals, exceptionOrdinals []int) *Policy {
 	layers := p.Effective.Layers
 	docs, unattended := make([]Document, len(layers)), make([]Unattended, len(layers))
 	e, v := *p.Effective, *p
@@ -164,7 +219,6 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 		e.Layers[i].Doc = &docs[i]
 	}
 
-	ordinals := ix.candidates(a)
 	rules := make([]Rule, len(ordinals))
 
 	for from := 0; from < len(ordinals); {
@@ -176,21 +230,37 @@ func (ix *index) view(p *Policy, a *action.Action) *Policy {
 				break
 			}
 
-			rules[to] = r.rule
+			rules[to] = *r.rule
+			if r.when != nil && strict(r.when, &rules[to].When) != nil {
+				return nil
+			}
 		}
 
-		if list := rules[from:to:to]; first.unattended {
-			unattended[first.layer].Rules = list
+		// The compiled order of a layer may mix its rules and unattended rules: a later part of
+		// the same list is appended, never put in place of the first.
+		list, into := rules[from:to:to], &docs[first.layer].Rules
+		if first.unattended {
+			into = &unattended[first.layer].Rules
+		}
+
+		if *into == nil {
+			*into = list
 		} else {
-			docs[first.layer].Rules = list
+			*into = append(*into, list...)
 		}
 
 		from = to
 	}
 
-	for _, ordinal := range ix.exceptionsBy.candidates(a) {
+	for _, ordinal := range exceptionOrdinals {
 		x := &ix.exceptions[ordinal]
-		docs[x.layer].Exceptions = append(docs[x.layer].Exceptions, x.exception)
+		exception := *x.exception
+
+		if x.when != nil && strict(x.when, &exception.When) != nil {
+			return nil
+		}
+
+		docs[x.layer].Exceptions = append(docs[x.layer].Exceptions, exception)
 	}
 
 	v.Effective = &e
@@ -221,13 +291,18 @@ func overlong(s Subject) bool {
 // Evaluate is Evaluate of A.5.3 over a decoded and bound policy. It visits only the rules
 // and exceptions that the index gives as candidates for the action, or all of them for an
 // action with an overlong value. For a policy that Check accepts the record is the one that
-// the evaluation over all of them gives. A policy that is not bound has no rules to trust: the
-// record is blocked, as for Evaluate without a policy.
+// the evaluation over all of them gives. A policy that is not bound, or that has a candidate
+// whose when block cannot be read, has no rules to trust: the record is blocked, as for
+// Evaluate without a policy.
 func (c *Compiled) Evaluate(s Subject) schema.Decision {
 	switch {
 	case c == nil || c.policy == nil || c.index == nil:
 		return Evaluate(s, nil)
-	case s.Action == nil || overlong(s):
+	case s.Action == nil:
+		return Evaluate(s, c.policy)
+	case overlong(s) && c.verified:
+		return Evaluate(s, c.index.every(c.policy)) // the rules of a verified policy lack their when block
+	case overlong(s):
 		return Evaluate(s, c.policy)
 	}
 

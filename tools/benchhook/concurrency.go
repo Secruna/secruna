@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,8 +29,8 @@ import (
 const (
 	maxWorkers      = 256
 	maxCallsPerWork = 100000
-	holdP99LimitMS  = 5.0
-	holdMaxLimitMS  = 20.0
+	holdP99LimitMS  = 20.0
+	holdP999LimitMS = 100.0
 	maxHold         = 10 * time.Second // a hold time above it is not a measurement
 	maxHoldsPerLine = 64
 	maxLogLine      = 64 << 10 // a stored record is at most 16 KiB (§8.6 step 1)
@@ -86,7 +87,7 @@ func hookPayload(event string, n int) []byte {
 		return []byte(`{}`)
 	}
 
-	return raw
+	return corpusForOS(runtime.GOOS, raw) // the home a user of the host has, as in the latency corpus
 }
 
 // toolUseID is the tool_use_id of call n; its records carry it.
@@ -114,6 +115,7 @@ type logScan struct {
 // concurrencyReport is the outcome of one run.
 type concurrencyReport struct {
 	Workers, Calls int
+	HoldP999       float64 // 99.9th percentile of the lock hold times in milliseconds (NFR-3.5)
 	logScan
 	Verify     string
 	VerifyExit int
@@ -189,6 +191,7 @@ func runConcurrency(ctx context.Context, cfg concurrencyConfig) (concurrencyRepo
 	}
 
 	rep.logScan, rep.Hold = scan, summarize(holds)
+	rep.HoldP999 = holdPercentile(holds, 99.9)
 
 	rep.Verify, rep.VerifyExit, err = cfg.Verify(ctx)
 
@@ -241,8 +244,10 @@ func concurrencyViolations(rep concurrencyReport) []string {
 		v = append(v, fmt.Sprintf("lock hold p99 %.3f ms is above %g ms", rep.Hold.P99, holdP99LimitMS))
 	}
 
-	if rep.Hold.N > 0 && rep.Hold.Max > holdMaxLimitMS {
-		v = append(v, fmt.Sprintf("lock hold maximum %.3f ms is above %g ms", rep.Hold.Max, holdMaxLimitMS))
+	// The maximum is reported and not gated (ADR 0038): over 16,000 holds it is one descheduling
+	// of the lock holder by the kernel. The record counts and the chain above stay hard gates.
+	if rep.Hold.N > 0 && rep.HoldP999 > holdP999LimitMS {
+		v = append(v, fmt.Sprintf("lock hold p99.9 %.3f ms is above %g ms", rep.HoldP999, holdP999LimitMS))
 	}
 
 	return v
@@ -591,10 +596,10 @@ func concurrencyCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 
 	_, err = fmt.Fprintf(stdout, "workers %d × calls %d across the simulated midnight %s\nrecords %d (want %d)\n"+
-		"duplicate seq %d\ndaily files %s\nverify %s (exit %d)\nlock hold n %d · p50 %.3f ms · p99 %.3f ms · max %.3f ms (limits p99 %g ms, max %g ms)\n"+
+		"duplicate seq %d\ndaily files %s\nverify %s (exit %d)\nlock hold n %d · p50 %.3f ms · p99 %.3f ms · p99.9 %.3f ms · max %.3f ms (limits p99 %g ms, p99.9 %g ms; maximum reported, not gated)\n"+
 		"hooks without a hold line %d\n",
 		rep.Workers, rep.Calls, mid.Format(time.RFC3339), rep.Records, rep.Workers*rep.Calls, rep.DuplicateSeq,
-		strings.Join(files, " · "), rep.Verify, rep.VerifyExit, rep.Hold.N, rep.Hold.P50, rep.Hold.P99, rep.Hold.Max, holdP99LimitMS, holdMaxLimitMS,
+		strings.Join(files, " · "), rep.Verify, rep.VerifyExit, rep.Hold.N, rep.Hold.P50, rep.Hold.P99, rep.HoldP999, rep.Hold.Max, holdP99LimitMS, holdP999LimitMS,
 		rep.Unmeasured)
 	if err != nil {
 		return exitInternal

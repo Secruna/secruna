@@ -25,15 +25,20 @@ import (
 )
 
 // TestCorpusForOS keeps fixture paths absolute on Windows, including nested tool
-// inputs and Cursor workspace roots, without changing the source payload.
+// inputs and Cursor workspace roots, without changing the source payload. On macOS the
+// home moves to /Users (the bare home too): /home is an automount point there, and a lookup
+// below it would measure the automounter instead of the hook. Linux keeps the fixture paths.
 func TestCorpusForOS(t *testing.T) {
 	raw := []byte(`{"cwd":"/home/alice/src/acme-app","workspace_roots":["/home/alice/src/acme-app"],"tool_input":{"command":"cat /home/alice/notes.txt","file_path":"/home/alice/src/acme-app/README.md"},"relative":"./README.md"}`)
 	original := bytes.Clone(raw)
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		t.Run(goos, func(t *testing.T) {
 			want := string(original)
-			if goos == "windows" {
+			switch goos {
+			case "windows":
 				want = `{"cwd":"C:/Users/alice/src/acme-app","workspace_roots":["C:/Users/alice/src/acme-app"],"tool_input":{"command":"cat C:/Users/alice/notes.txt","file_path":"C:/Users/alice/src/acme-app/README.md"},"relative":"./README.md"}`
+			case "darwin":
+				want = `{"cwd":"/Users/alice/src/acme-app","workspace_roots":["/Users/alice/src/acme-app"],"tool_input":{"command":"cat /Users/alice/notes.txt","file_path":"/Users/alice/src/acme-app/README.md"},"relative":"./README.md"}`
 			}
 			got := corpusForOS(goos, raw)
 			if string(got) != want || !json.Valid(got) {
@@ -64,11 +69,28 @@ func TestLoadCorpusUsesHostPaths(t *testing.T) {
 		t.Fatalf("groups = %+v, want one payload", groups)
 	}
 	want := string(raw)
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		want = `{"cwd":"C:/Users/alice/src/acme-app"}`
+	case "darwin":
+		want = `{"cwd":"/Users/alice/src/acme-app"}`
 	}
 	if got := string(groups[0].Payloads[0]); got != want {
 		t.Fatalf("loaded payload = %s, want %s", got, want)
+	}
+}
+
+// TestCorpusForOSBareHome: on macOS a home named as a whole operand (an MCP server started
+// in the home) moves with the rest of the payload; a longer name that only starts like the
+// home stays as written.
+func TestCorpusForOSBareHome(t *testing.T) {
+	raw := []byte(`{"command":"npx -y @acme/files-mcp /home/alice","other":"/home/alicea/x"}`)
+	want := `{"command":"npx -y @acme/files-mcp /Users/alice","other":"/home/alicea/x"}`
+	if got := string(corpusForOS("darwin", raw)); got != want {
+		t.Errorf("payload = %s, want %s", got, want)
+	}
+	if got := string(corpusForOS("linux", raw)); got != string(raw) {
+		t.Errorf("linux payload = %s, want it unchanged", got)
 	}
 }
 

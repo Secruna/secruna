@@ -76,8 +76,15 @@
 //     starts (item 1).
 //
 // Facts does not model downloader output destinations: file-writing options can still
-// yield a download fact. Script process substitutions use immediate producer segments;
+// yield a download fact, and a file that is saved and then executed yields none; that
+// pattern is matched over the segments in internal/scan/rules. Script process substitutions
+// and substitutions that are code (sh -c "$(curl …)") use immediate producer segments;
 // nested producer shells, substitutions and indirect file-descriptor flows are not followed.
+// The literal here-document or here-string of a shell is read as its commands, whose
+// download and decode facts the shell segment carries; a command with a substitution in such
+// a text is a syntax error, and a text with another expansion is not read. PowerShell code is
+// not parsed: only iex on a downloader is found in it, and a PowerShell line outside
+// powershell -Command, such as iex (iwr …), is mostly a syntax error.
 //
 // Design notes (private): guard-classification §1, §4.1, §6, §7, §9, §11.
 package classify

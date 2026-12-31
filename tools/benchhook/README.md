@@ -56,7 +56,8 @@ temporary directory, from the repository around the working directory: `benchloc
 times to stderr, and only such a build honours `SECRUNA_TEST_NOW` (the `testkeys` constant keeps the
 variable out of release builds). `concurrency` exits with 1 unless the log holds exactly workers × calls
 records in at least two daily files with consecutive `seq`, no duplicate `seq`, a verifying chain, and
-lock hold p99 ≤ 5 ms and maximum ≤ 20 ms. `kill` exits with 1 unless the chain verifies after at least
+lock hold p99 ≤ 20 ms and p99.9 ≤ 100 ms; it prints the maximum hold and gates nothing on it (NFR-3.5,
+ADR 0038). `kill` exits with 1 unless the chain verifies after at least
 `--kills` hooks died by `SIGKILL`; `--max-delay 0` (the default) spreads the kills over 1.5 × the
 duration of a warm hook. It also fails when a hook that ended by itself and reported its append has no
 record, when a hook has two, when no timed hook wrote, or when no torn tail was recovered. Both read the

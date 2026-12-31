@@ -773,6 +773,29 @@ func TestReapplyRefreshesRecord(t *testing.T) {
 	}
 }
 
+// TestReapplyObserveDropsNativeSettings: observe mode writes no native setting, so a re-apply from enforce to observe
+// takes out the native settings of the first apply; the file equals an apply of observe alone.
+func TestReapplyObserveDropsNativeSettings(t *testing.T) {
+	f := newFixture(t)
+	original := readFile(t, f.settings)
+	enforce, observe := f.claudePlan(t, policy.ModeEnforce, "2.1.327"), f.claudePlan(t, policy.ModeObserve, "2.1.327")
+	if len(observe.Files[0].Elements) >= len(enforce.Files[0].Elements) {
+		t.Fatal("the observe plan does not write less than the enforce plan")
+	}
+	for _, plan := range []InstallPlan{enforce, observe} {
+		if _, err := Apply(t.Context(), f.options(), []InstallPlan{plan}); err != nil {
+			t.Fatalf("Apply %s: %v", plan.Mode, err)
+		}
+	}
+	want, err := MergeJSON(t.Context(), f.settings, original, observe.Files[0].Elements, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want.Data), string(readFile(t, f.settings))); diff != "" {
+		t.Errorf("enforce then observe differs from observe alone (-want +got):\n%s", diff)
+	}
+}
+
 // TestReapplyThroughLinkInsideRoot: a settings.json that is a link to a file inside the configuration root is
 // written at its target, which the manifest records (§11.1 step 7.1); a second apply finds that record, writes
 // nothing and keeps the pre-Guard original and backup.

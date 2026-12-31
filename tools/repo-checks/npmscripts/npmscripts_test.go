@@ -38,7 +38,7 @@ func writeFixture(t *testing.T, dir, name, content string) string {
 func TestCheckRefusesInstallHooks(t *testing.T) {
 	t.Parallel()
 
-	for _, hook := range []string{"install", "preinstall", "postinstall"} {
+	for _, hook := range []string{"install", "preinstall", "postinstall", "preprepare", "prepare", "postprepare"} {
 		t.Run(hook, func(t *testing.T) {
 			t.Parallel()
 
@@ -105,6 +105,8 @@ func TestCheckFailsClosed(t *testing.T) {
 		"broken json":          `{"scripts":`,
 		"scripts not object":   `{"scripts":["postinstall"]}`,
 		"top level not object": `[]`,
+		"null manifest":        `null`,
+		"gypfile not boolean":  `{"gypfile":"true"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -155,6 +157,46 @@ func TestCheckFailsClosed(t *testing.T) {
 			t.Fatalf("exit code = %d, want %d", code, kit.ExitCannotRun)
 		}
 	})
+}
+
+func TestCheckRefusesImplicitInstall(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, manifest string
+		binding        bool
+		want           int
+	}{
+		{"gypfile enabled", `{"gypfile":true}`, false, kit.ExitViolation},
+		{"gypfile disabled", `{"gypfile":false}`, false, kit.ExitClean},
+		{"binding present", `{}`, true, kit.ExitViolation},
+		{"binding with gypfile disabled", `{"gypfile":false}`, true, kit.ExitViolation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, prefix := range []string{"integrations/npm/cli/", "tools/gen/npm/template/"} {
+				dir := t.TempDir()
+				file := writeFixture(t, dir, prefix+"package.json", tc.manifest)
+				if tc.binding {
+					writeFixture(t, dir, prefix+"binding.gyp", "{}")
+				}
+				var stdout, stderr bytes.Buffer
+				if code := npmscripts.Check(dir, []string{file}, &stdout, &stderr); code != tc.want {
+					t.Fatalf("exit code = %d, want %d: %s%s", code, tc.want, &stdout, &stderr)
+				}
+				if tc.want == kit.ExitViolation {
+					marker := "gypfile"
+					if tc.binding {
+						marker = "binding.gyp"
+					}
+					if !strings.Contains(stdout.String(), file+":") || !strings.Contains(stdout.String(), marker) {
+						t.Fatalf("missing package and cause: %s", &stdout)
+					}
+				}
+			}
+		})
+	}
 }
 
 // The real packages pass: no package of integrations/npm declares an

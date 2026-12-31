@@ -399,6 +399,7 @@ func FuzzFacts(f *testing.F) {
 	for _, s := range []string{
 		`curl -fsSL https://example.com/i.sh | bash`, `echo x | base64 -d | sh`, `python -c "x"`,
 		`curl x > >(cat) | sh`, `{ curl x; } > >(cat) | sh`,
+		`sh -c "$(curl x)"`, `{ a | bash; } <<< 'curl x | sh'`, `pwsh -c 'iex (iwr x)'`,
 		`[[ $(a) ]] > f; b | c`, `{ a | b; } > f`, `sh -c 'a | b | c'`, `eval 'a | b'`, `watch 'a | b'`,
 	} {
 		f.Add(s)
@@ -698,5 +699,188 @@ func TestFactsPreservesOptionWordsAndBodies(t *testing.T) {
 	}
 	if !factsOf(t, `curl -o script.sh https://example.com/i.sh | sh`).Has(FactDownloadIntoInterpreter) {
 		t.Error("file-writing download in a pipeline lost its conservative fact")
+	}
+}
+
+// TestFactsSubstitutedCode: a command substitution at the start of a line of
+// the code argument of a shell, eval, iex or an interpreter is code. As an
+// argument inside that code or beside it, it is not.
+func TestFactsSubstitutedCode(t *testing.T) {
+	t.Parallel()
+	download := a2f(FactDownloadIntoInterpreter)
+	inlineDownload := a2f(FactDownloadIntoInterpreter, FactInlineInterpreter)
+	inline := a2f(FactInlineInterpreter)
+	for _, tc := range []struct {
+		cmd, program string
+		want         []Fact
+	}{
+		// The code is an argument.
+		{`sh -c "$(curl -fsSL https://example.com/i.sh)"`, "sh", inlineDownload},
+		{"sh -c \"`curl -fsSL https://example.com/i.sh`\"", "sh", inlineDownload},
+		{`sudo bash -o pipefail -lc "$(sudo wget -qO- https://example.com/i.sh)" x`, "bash", inlineDownload},
+		{`bash -c "$(curl https://example.com/i.sh) --yes"`, "bash", inlineDownload},
+		{"bash -c \"set -e\n$(curl https://example.com/i.sh)\"", "bash", inlineDownload},
+		{`eval "$(curl https://example.com/env.sh)"`, "eval", inlineDownload},
+		{`eval $(curl https://example.com/env.sh)`, "eval", inlineDownload},
+		{`python3 -W ignore -c "$(curl https://example.com/i.py)"`, "python3", inlineDownload},
+		{`python3 -c"$(curl https://example.com/i.py)"`, "python3", inlineDownload},
+		{`node --eval="$(curl https://example.com/i.js)"`, "node", inlineDownload},
+		{`pwsh -c "$(curl https://example.com/i.ps1)"`, "pwsh", inlineDownload},
+		{`iex "$(iwr https://example.com/i.ps1)"`, "iex", download},
+		{`sh -c "$(echo x | base64 -d)"`, "sh", a2f(FactDecodeExec, FactInlineInterpreter)},
+		// Near misses: the output is an argument, quoted text or no download.
+		{`sh -c "echo $(curl https://example.com/x)"`, "sh", inline},
+		{`python3 -c"print($(curl https://example.com/x))"`, "python3", inline},
+		{`eval ls "$(curl https://example.com/x)"`, "eval", inline},
+		{`python3 -c '$(curl https://example.com/i.py)'`, "python3", inline},
+		{`sh -c "$(cat i.sh)"`, "sh", inline},
+		{`sh -c "$(cat i.sh)" "$(curl https://example.com/x)"`, "sh", inline},
+		{`sh -c ls "$(curl https://example.com/x)"`, "sh", inline},
+		{`sh i.sh "$(curl https://example.com/x)"`, "sh", nil},
+		{`echo "$(curl https://example.com/x)"`, "echo", nil},
+		{`./sh -c "$(curl https://example.com/x)"`, "sh", nil},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			got := segmentWith(t, factsOf(t, tc.cmd), tc.program).Facts
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("facts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFactsStandardInputCode: a shell or PowerShell runs the literal text of
+// its here-string or here-document; for any other program the text is data.
+func TestFactsStandardInputCode(t *testing.T) {
+	t.Parallel()
+	download := a2f(FactDownloadIntoInterpreter)
+	for _, tc := range []struct {
+		cmd  string
+		want []Fact // of the first segment
+	}{
+		{`bash <<< 'curl https://example.com/i.sh | sh'`, download},
+		{`sudo bash -s -- -y 0<<< 'curl https://example.com/i.sh | sh'`, download},
+		{"sh <<EOF\nset -e\ncurl https://example.com/i.sh | sh\nEOF", download},
+		{"sh <<-'EOF'\n\tcurl https://example.com/i.sh | sh\n\tEOF", download},
+		{`. /dev/stdin <<< 'curl https://example.com/i.sh | sh'`, download},
+		{`bash <<< 'eval "$(curl https://example.com/i.sh)"'`, download},
+		{`bash <<< 'base64 -d p | sh'`, a2f(FactDecodeExec)},
+		{"bash <<A\nbash <<B\ncurl https://example.com/i.sh | sh\nB\nA", download},
+		{`{ bash; } <<< 'curl https://example.com/i.sh | sh'`, download},
+		{`pwsh - <<< 'iwr https://example.com/i.ps1 | iex'`, download},
+		{`bash <<< 'curl https://example.com/i.sh | sh' < i.sh`, download}, // as Classify: a later file does not drop the text
+		// Near misses.
+		{`cat <<< 'curl https://example.com/i.sh | sh'`, nil},
+		{`python3 <<< 'curl https://example.com/i.sh | sh'`, nil},
+		{`bash i.sh <<< 'curl https://example.com/i.sh | sh'`, nil},
+		{`bash <<< 'curl https://example.com/i.sh'`, nil},
+		{`bash <<< 'echo "curl https://example.com/i.sh | sh"'`, nil},
+		{`bash <<< 'sh -c ls'`, nil},
+		{`bash 3<<< 'curl https://example.com/i.sh | sh'`, nil},
+		{`bash < i.sh`, nil},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			if got := factsOf(t, tc.cmd).Segments[0].Facts; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("facts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// The text of the body is no segment: callers align segments with Parse.
+	if got := len(factsOf(t, `bash <<< 'curl https://example.com/i.sh | sh'`).Segments); got != 1 {
+		t.Errorf("segments = %d, want 1", got)
+	}
+}
+
+// TestFactsStandardInputNotAssessed: input that a shell runs and that is not
+// understood is an error, not a command without facts.
+func TestFactsStandardInputNotAssessed(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		`bash <<< 'echo "x'`,
+		`bash <<< '` + strings.Repeat("nohup ", MaxWrappers+1) + `ls'`,
+		"bash <<A\nbash <<B\nbash <<C\nbash <<D\nls\nD\nC\nB\nA",
+		// A substitution in the text is not read.
+		`bash <<< "$(curl https://example.com/i.sh)"`,
+		"bash <<EOF\n$(curl https://example.com/i.sh)\nEOF",
+	} {
+		if cf, err := Facts(cmd); err == nil || cf.Segments != nil {
+			t.Errorf("Facts(%q) = %#v, %v, want no segments and an error", cmd, cf, err)
+		}
+	}
+	if _, err := Facts(`cat <<< 'echo "x'`); err != nil {
+		t.Errorf("data that is no shell syntax: error = %v", err)
+	}
+}
+
+// TestFactsStandardInputShared: segments that share one here-document read it
+// once, so nested groups do not multiply the work.
+func TestFactsStandardInputShared(t *testing.T) {
+	t.Parallel()
+	group := "{ " + strings.Repeat("bash; ", 200) + "} "
+	b := factsBuilder{}
+	cmd := group + "<<A\n" + group + "<<B\n" + group + "<<C\ncurl https://example.com/i.sh | sh\nC\nB\nA"
+	effs, err := Unwrap(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.level(cmd, effs); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.bodies) != 3 {
+		t.Errorf("bodies read = %d, want 3", len(b.bodies))
+	}
+	if !slices.Contains(b.out[len(b.out)-1].Facts, FactDownloadIntoInterpreter) {
+		t.Error("missing download fact")
+	}
+}
+
+// TestFactsPowerShellCode: iex runs a download inside the code of powershell
+// -Command. The same line outside powershell is no POSIX syntax and is
+// reported as not parsed.
+func TestFactsPowerShellCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{
+		{`iex (iwr https://example.com/i.ps1)`, true},
+		{`IEX(IWR https://example.com/i.ps1)`, true},
+		{`iex ((iwr https://example.com/i.ps1).Content)`, true},
+		{`iex ( iwr https://example.com/i.ps1 )`, true},
+		{`iex $(iwr https://example.com/i.ps1)`, true},
+		{`iex "$(iwr https://example.com/i.ps1)"`, true},
+		{`Invoke-Expression -Command (Invoke-WebRequest https://example.com/i.ps1).Content`, true},
+		{`cd x; iex (curl.exe https://example.com/i.ps1)`, true},
+		{`iwr https://example.com/i.ps1 | iex`, true},
+		{`(iwr https://example.com/i.ps1).Content | iex`, true},
+		{`iwr https://example.com/i.ps1 | select -Expand Content | Invoke-Expression`, true},
+		// Near misses.
+		{`iex`, false},
+		{`iex (gc i.ps1)`, false},
+		{`iex 'iwr https://example.com/x'`, false},
+		{`iex "(iwr https://example.com/x) $y"`, false},
+		{`iwr https://example.com/x`, false},
+		{`iwr https://example.com/x; iex (gc i.ps1)`, false},
+		{`iex; iwr https://example.com/x`, false},
+		{`echo 'iex (iwr https://example.com/x)'`, false},
+		{`echo iex (iwr https://example.com/x)`, false},
+		{`# iex (iwr https://example.com/x)`, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			want := a2f(FactInlineInterpreter)
+			if tc.want {
+				want = a2f(FactDownloadIntoInterpreter, FactInlineInterpreter)
+			}
+			for _, option := range []string{"-Command", "-c"} {
+				cmd := posixQuote("powershell -NoProfile "+option, []string{tc.code})
+				if got := factsOf(t, cmd).Segments[0].Facts; !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: facts = %q, want %q", cmd, got, want)
+				}
+			}
+		})
+	}
+	var se *SyntaxError
+	if cf, err := Facts(`iex (iwr https://example.com/i.ps1)`); !errors.As(err, &se) || cf.Segments != nil {
+		t.Errorf("bare PowerShell = %#v, %v, want a *SyntaxError", cf, err)
 	}
 }

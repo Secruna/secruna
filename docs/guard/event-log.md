@@ -17,14 +17,27 @@ secruna guard log --follow
 
 | Flag | Meaning |
 |---|---|
-| `--since`, `--until` | The period; a duration such as `2h` or `7d` (a day is 24 hours), a date (UTC) or an RFC 3339 time |
+| `--since`, `--until` | The period, from `--since` up to but not including `--until`; a duration back from now such as `2h` or `7d` (a day is 24 hours), a date (its start, UTC) or an RFC 3339 time |
 | `--decision` | Only these decisions: `auto`, `ask`, `blocked` |
 | `--rule`, `--client` | Only records decided by this rule, or from this client |
 | `--enforced` | `true` or `false`; in observe mode `ask` and `blocked` decisions are recorded with `enforced: false`, `auto` decisions with `enforced: true` |
 | `--json` | One JSON object per line |
-| `--follow` | Print new records as they are written |
+| `--follow` | Print new records as they are written. It does not verify the chain; when the log becomes shorter meanwhile, it says so and exits 1 at the end |
 
-`secruna guard report` summarises the same records for a period ([Quick start](quickstart.md), step 6).
+A line that is not a readable record is counted on standard error, and the exit code is then 1.
+
+## Summarising a period
+
+```text
+secruna guard report
+secruna guard report --since 14d --format md
+```
+
+`secruna guard report` summarises the same records for a period ([Quick start](quickstart.md), step 6). `--since`
+and `--until` work as above; the default is the last seven days. The heading names the current policy when the last
+decision of the period was made under it, and otherwise shows the first 12 digits of the hash of the policy that
+made it. "Never fired" compares the log with the rules of the current policy for the repository you are in, built-in
+rules (`builtin/…`) included.
 
 ## Verifying the chain
 

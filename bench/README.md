@@ -21,6 +21,18 @@ answer with its pipeline (exit other than 0); a few corpus payloads are refused 
 when a cache-miss call fails closed or every measured call of a row does, and a hook still running after
 `--timeout` (default 10 s) is killed and stops the run.
 
+Paths of the corpus: the payloads under `testdata/fixtures/hook-payloads` name the home `/home/alice`, and the
+hook's functional tests replay them as written, so Linux paths stay covered there. `benchhook latency` and
+`benchhook concurrency` give the hook the home a user of the host has instead: `C:/Users/alice` on Windows and,
+since 2026-12-31, `/Users/alice` on macOS. On macOS `/home` is an automount point (`/etc/auto_master`), so each
+lookup below it waits on the automounter (about 11 ms on the reference Mac, three of them in the parse and
+normalise step), and a report with `/home` paths measured the automounter rather than the hook. Reports on
+Linux are unchanged; a macOS report from before that date is not comparable with a later one.
+
+`benchhook concurrency` (jobs `concurrency and kill`, NFR-3.5) keeps no baseline here: it gates the lock hold
+times at p99 ≤ 20 ms and p99.9 ≤ 100 ms and prints the maximum without gating it (ADR 0038, 2026-12-31; before
+that date p99 ≤ 5 ms and maximum ≤ 20 ms). The record count, the chain and the kill test stay hard gates.
+
 `benchhook compare` refuses a baseline that is not comparable: another schema, `goos`, `goarch`, `runs`,
 `warmup` or `policy`, another number of samples in a row, or fewer `failed_closed` calls than this run.
 A pull request that changes a `bench/baseline-*.json` file needs the label `gate-change-reviewed`.

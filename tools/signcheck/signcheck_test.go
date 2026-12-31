@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,35 @@ func treeDigest(t *testing.T, dirs ...string) [32]byte {
 		}
 	}
 	return [32]byte(h.Sum(nil))
+}
+
+// TestReferenceIsOffline loads the adapter without vectors and then tries what its audit hook refuses. The addresses
+// are numeric and local, so that no attempt leaves the machine even without the hook.
+func TestReferenceIsOffline(t *testing.T) {
+	python, err := referencePython(pythonCandidates(os.Getenv("BIN")), exec.LookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const load = "import os, runpy, socket, subprocess, sys; runpy.run_path('reference.py'); "
+	run := func(probe string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "-c", load+probe)
+		cmd.Stdin = strings.NewReader("[]")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("pass"); err != nil || !strings.HasSuffix(out, "[]") {
+		t.Fatalf("adapter without vectors: %v\n%s", err, out)
+	}
+	for _, probe := range []string{
+		"socket.socket()",
+		"socket.getaddrinfo('127.0.0.1', 9)",
+		"subprocess.run([sys.executable, '-I', '-c', ''])",
+		"os.system('exit 0')",
+	} {
+		if out, err := run(probe); err == nil || !strings.Contains(out, "refused in the reference adapter") {
+			t.Errorf("%s was not refused: %v\n%s", probe, err, out)
+		}
+	}
 }
 
 func TestCrossImplementationPython(t *testing.T) {

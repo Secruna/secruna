@@ -4,7 +4,6 @@
 package cli
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,6 +25,7 @@ import (
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/guard/report"
 	"github.com/secruna/secruna/internal/platform/tty"
+	"github.com/secruna/secruna/pkg/action"
 	"github.com/secruna/secruna/pkg/schema"
 )
 
@@ -90,7 +90,7 @@ func guardLogCommand(ctx context.Context, stdout, stderr io.Writer, code *int, d
 	c.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	f := c.Flags()
 	f.StringVar(&o.Since, "since", "", "Earliest time: a duration back from now (90m, 2h, 7d), a date or an RFC 3339 time")
-	f.StringVar(&o.Until, "until", "", "Latest time, in the forms of --since (default: now)")
+	f.StringVar(&o.Until, "until", "", "End of the period, not included, in the forms of --since (default: no end)")
 	f.StringSliceVar(&o.Decision, "decision", nil, "Decisions to show: auto, ask, blocked (comma-separated)")
 	f.StringVar(&o.Rule, "rule", "", "Show only decisions of this rule id")
 	f.StringVar(&o.Client, "client", "", "Show only decisions of this client")
@@ -156,7 +156,7 @@ func newLogFilter(o guardLogOptions, now time.Time) (logFilter, error) {
 func (f logFilter) match(e schema.Event) bool {
 	ts, err := time.Parse(time.RFC3339Nano, e.TS)
 	return err == nil && e.Type == "guard.decision" &&
-		(f.since.IsZero() || !ts.Before(f.since)) && (f.until.IsZero() || !ts.After(f.until)) &&
+		(f.since.IsZero() || !ts.Before(f.since)) && (f.until.IsZero() || ts.Before(f.until)) &&
 		(len(f.decisions) == 0 || slices.Contains(f.decisions, e.Decision)) &&
 		(f.rule == "" || e.RuleID == f.rule) && (f.client == "" || e.Client == f.client) &&
 		(f.any || (e.Enforced != nil && *e.Enforced) == f.enforced)
@@ -178,12 +178,6 @@ func guardLog(ctx context.Context, o guardLogOptions, dev logDevice, stdout, std
 		_, _ = fmt.Fprintf(stderr, "secruna guard log: %v\n", err)
 		return ExitUsage
 	}
-	loaded, err := report.LoadCursor(ctx, dev.Home, f.since, f.until)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "secruna guard log: the event log cannot be read")
-		return ExitInternal
-	}
-	events, unreadable := loaded.Events, loaded.Unreadable
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	if !o.JSON {
 		_, _ = fmt.Fprintln(w, "TIME\tCLIENT\tDECISION\tRULE\tACTION\tREASON")
@@ -193,15 +187,22 @@ func guardLog(ctx context.Context, o guardLogOptions, dev logDevice, stdout, std
 			printEvent(w, e, o.JSON)
 		}
 	}
-	for _, e := range events {
-		emit(e)
+	read, err := report.Walk(ctx, dev.Home, f.since, emit)
+	if err != nil {
+		return logUnreadable(stderr)
 	}
 	_ = w.Flush()
-	code := reportUnreadable(stderr, unreadable)
+	code := reportUnreadable(stderr, read.Unreadable)
 	if o.Follow {
-		code = max(code, followLog(ctx, dev, loaded.File, loaded.Offset, stderr, func(e schema.Event) { emit(e); _ = w.Flush() }))
+		code = max(code, followLog(ctx, dev, read.File, read.Offset, stderr, func(e schema.Event) { emit(e); _ = w.Flush() }))
 	}
 	return code
+}
+
+// logUnreadable reports that the log itself cannot be read.
+func logUnreadable(stderr io.Writer) int {
+	_, _ = fmt.Fprintln(stderr, "secruna guard log: the event log cannot be read")
+	return ExitInternal
 }
 
 // reportUnreadable reports n unreadable lines on stderr; it returns ExitFindings when n > 0.
@@ -248,19 +249,25 @@ func printEvent(w io.Writer, e schema.Event, asJSON bool) {
 
 // followLog polls the daily file cur from off every followInterval without the lock and emits each
 // new complete line, moving on to a newer daily file when one appears; with no cur it starts at the
-// newest file. Unreadable lines are reported on stderr. It returns when ctx ends.
+// first available file. Unreadable lines, and a file that lost lines already read, are reported on stderr. It
+// returns when ctx ends or the log cannot be read. It does not verify the chain; --verify does.
 func followLog(ctx context.Context, dev logDevice, cur string, off int64, stderr io.Writer, emit func(schema.Event)) int {
 	code := ExitOK
+	shortened := func() {
+		_, _ = fmt.Fprintln(stderr, "secruna guard log: records were removed from the event log while following; run secruna guard log --verify")
+		code = ExitFindings
+	}
 	for {
 		if dev.Sleep(ctx, followInterval) != nil {
 			return code
 		}
 		files, err := report.DayFiles(dev.Home)
 		if err != nil {
-			return ExitInternal
+			return logUnreadable(stderr)
 		}
-		if cur == "" && len(files) > 0 {
-			cur = files[len(files)-1]
+		if off > 0 && !slices.Contains(files, cur) {
+			shortened()
+			off = 0
 		}
 		for _, name := range files {
 			if name < cur {
@@ -269,32 +276,50 @@ func followLog(ctx context.Context, dev logDevice, cur string, off int64, stderr
 			if name != cur {
 				cur, off = name, 0
 			}
-			fh, err := os.Open(filepath.Join(dev.Home, "events", name)) //nolint:gosec // G304: a daily file of the log.
+			from, read, err := followFile(filepath.Join(dev.Home, "events", name), off, emit)
 			if err != nil {
-				return ExitInternal
+				return logUnreadable(stderr)
 			}
-			b, err := io.ReadAll(io.NewSectionReader(fh, off, report.MaxFile))
-			_ = fh.Close()
-			if err != nil {
-				return ExitInternal
+			if from < off {
+				shortened()
 			}
-			n := bytes.LastIndexByte(b, '\n') + 1 // a line still being written waits for the next poll
-			events, bad := report.ParseLines(b[:n])
-			code = max(code, reportUnreadable(stderr, bad))
-			for _, e := range events {
-				emit(e)
-			}
-			off += int64(n)
+			code = max(code, reportUnreadable(stderr, read.Unreadable))
+			off = from + read.End // a line still being written waits for the next poll
 		}
 	}
 }
 
+// followFile emits the records of the file at path from off, restarting when it is shorter than
+// off, and returns the position it started at. Restarting may repeat surviving records.
+func followFile(path string, off int64, emit func(schema.Event)) (int64, report.Scanned, error) {
+	fh, err := os.Open(path) //nolint:gosec // G304: a daily file of the log.
+	if err != nil {
+		return 0, report.Scanned{}, err
+	}
+	defer func() { _ = fh.Close() }()
+	fi, err := fh.Stat()
+	if err != nil {
+		return 0, report.Scanned{}, err
+	}
+	from := off
+	if fi.Size() < off {
+		from = 0
+	}
+	read, err := report.Scan(io.NewSectionReader(fh, from, fi.Size()-from), emit)
+	return from, read, err
+}
+
 // reportDevice is what guard report reads from the machine.
 type reportDevice struct {
-	Home string
-	Now  func() time.Time
-	// Rules returns the rule ids of the current effective policy, or nil when it cannot be read.
-	Rules func(context.Context) []string
+	Home   string
+	Now    func() time.Time
+	Policy func(context.Context) devicePolicy
+}
+
+// devicePolicy is the current effective policy of the device; the zero value is one that cannot be read.
+type devicePolicy struct {
+	Name, Hash string   // the name that guard status shows, and the policy_hash
+	Rules      []string // the qualified rule ids
 }
 
 // newGuardReport returns the report subcommand of the guard command (guard-runtime §13.3).
@@ -307,26 +332,26 @@ func newGuardReport(ctx context.Context, stdout, stderr io.Writer, b Build, code
 			Home: home, UserHome: userHome, Cwd: cwd, SystemPath: systemPolicyPath(), OS: runtime.GOOS,
 			Version: cmp.Or(b.Version, "0.0.0-dev"), Now: time.Now,
 		}
-		return reportDevice{Home: home, Now: time.Now, Rules: func(ctx context.Context) []string { return policyRuleIDs(ctx, dev) }},
+		return reportDevice{Home: home, Now: time.Now, Policy: func(ctx context.Context) devicePolicy { return reportPolicy(ctx, dev) }},
 			errors.Join(err, uerr, cerr)
 	})
 }
 
-// policyRuleIDs returns the qualified rule ids of the effective policy as guard explain compiles it,
-// or nil. It reads only local files (system, user and trusted repository layers); the device has no
-// Control documents here, so nothing is fetched.
-func policyRuleIDs(ctx context.Context, dev explainDevice) []string {
-	c, err := explainPolicy(ctx, guardExplainOptions{}, dev, dev.Cwd, dev.Now())
+// reportPolicy returns the effective policy as guard explain compiles it for the repository of the
+// working directory. It reads only local files; nothing is fetched.
+func reportPolicy(ctx context.Context, dev explainDevice) devicePolicy {
+	root := filepath.FromSlash(cmp.Or(action.RepoIdentity(dev.Cwd).Root, filepath.ToSlash(dev.Cwd)))
+	c, err := explainPolicy(ctx, guardExplainOptions{}, dev, root, dev.Now())
 	if err != nil {
-		return nil
+		return devicePolicy{}
 	}
-	ids := []string{}
+	p := devicePolicy{Name: statusPolicy(ctx, dev.Home).Name, Hash: c.PolicyHash, Rules: []string{}}
 	for _, l := range c.Layers {
 		for _, r := range l.Rules {
-			ids = append(ids, r.ID)
+			p.Rules = append(p.Rules, r.ID)
 		}
 	}
-	return ids
+	return p
 }
 
 // guardReportCommand builds the command with the device that device returns.
@@ -344,7 +369,7 @@ func guardReportCommand(ctx context.Context, stdout, stderr io.Writer, code *int
 	c.SilenceErrors, c.SilenceUsage = true, true
 	c.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	c.Flags().StringVar(&since, "since", "7d", "Start of the period, in the forms of guard log --since")
-	c.Flags().StringVar(&until, "until", "", "End of the period (default: now)")
+	c.Flags().StringVar(&until, "until", "", "End of the period, not included (default: now)")
 	c.Flags().StringVar(&format, "format", "table", "table, md or json")
 	return c
 }
@@ -362,12 +387,12 @@ func guardReport(ctx context.Context, device func() (reportDevice, error), since
 		_, _ = fmt.Fprintf(stderr, "secruna guard report: %v; --since must be before --until; --format takes table, md or json\n", errWhen)
 		return ExitUsage
 	}
-	loaded, err := report.LoadCursor(ctx, dev.Home, from.AddDate(0, 0, -report.ExceptionDays), to)
+	p := dev.Policy(ctx)
+	r, err := report.FromLog(ctx, dev.Home, report.Options{Since: from, Until: to, Rules: p.Rules, Policy: p.Name, PolicyHash: p.Hash})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "secruna guard report: the event log cannot be read")
 		return ExitInternal
 	}
-	r := report.Build(loaded.Events, loaded.Unreadable, report.Options{Since: from, Until: to, Rules: dev.Rules(ctx)})
 	out, err := r.Render(format)
 	if err != nil {
 		return ExitInternal

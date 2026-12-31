@@ -4,6 +4,7 @@
 package runtimecache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -375,15 +376,16 @@ type Decoded struct {
 	policy *policy.Compiled
 }
 
-// decode returns a policy of the caller's own for data, whose digest the caller has checked. A nil d decodes always.
+// decode returns a policy of the caller's own for data, whose digest the caller has checked against the index: store
+// recorded it for bytes that policy.Decode accepted, so they are not checked in full again. A nil d decodes always.
 func (d *Decoded) decode(data []byte, digest string) (*policy.Compiled, error) {
 	if d == nil {
-		return policy.Decode(data)
+		return policy.DecodeVerified(data)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.policy == nil || d.digest != digest {
-		compiled, err := policy.Decode(data)
+		compiled, err := policy.DecodeVerified(data)
 		if err != nil {
 			return nil, err
 		}
@@ -434,12 +436,15 @@ func readBounded(ctx context.Context, path string, limit int64) ([]byte, bool, e
 	if err != nil {
 		return nil, false, fileError(err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(f, limit+1))
+	// One buffer of the size of the file: growing it would touch several times the memory. A file that changed its
+	// size since is still read to its end, within the limit.
+	buf := bytes.NewBuffer(make([]byte, 0, info.Size()+bytes.MinRead))
+	_, readErr := buf.ReadFrom(io.LimitReader(f, limit+1))
 	closeErr := f.Close()
-	if readErr != nil || closeErr != nil || int64(len(data)) > limit {
+	if readErr != nil || closeErr != nil || int64(buf.Len()) > limit {
 		return nil, false, ErrInput
 	}
-	return data, true, nil
+	return buf.Bytes(), true, nil
 }
 
 func atomicWrite(ctx context.Context, path string, data []byte) error {

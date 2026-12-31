@@ -3,14 +3,26 @@
 """C.9 test adapter; stdin/stdout JSON only.
 
 The bundle script is loaded under another module name, so its `if __name__ == "__main__"` guard keeps its
-generator (the only code that writes files) from running; the Go driver checks that no file changes."""
+generator (the only code that writes files) from running; the Go driver checks that no file changes.
+
+An audit hook refuses sockets, name resolution and child processes, before any other module is loaded. It sees the
+calls of Python code, not system calls that a native library makes itself."""
+import sys
+
+
+def offline(event, _args):
+    if event.startswith("socket.") or event in ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.fork", "os.forkpty"):
+        raise RuntimeError(event + " refused in the reference adapter")
+
+
+sys.addaudithook(offline)
+
 import base64
 import copy
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import sys
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization

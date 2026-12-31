@@ -48,6 +48,9 @@ var ErrArgs = errors.New("policy: the words of a shell command are not known")
 // sets do not define. Validation refuses it first (POL-E011).
 var ErrUndefined = errors.New("policy: a when block names an undefined set")
 
+// compileRegexp compiles every regular expression of the matchers.
+var compileRegexp = regexp.Compile //nolint:gochecknoglobals // replaced only by the test that counts the compilations of a policy load
+
 // Sets are the named sets and the device data that the matchers of A.3.2 read. Which
 // definition of a name is effective across layers is decided by the caller (A.2.1); Time is
 // that of the document whose rules are matched, because a document's time conditions are
@@ -63,6 +66,16 @@ type Sets struct {
 	// guard holds the compiled globs of Scopes[guard]; NewPolicy compiles them once for the
 	// matchers of all its layers.
 	guard []*action.Glob
+	// shared, when set, carries the sets that the first NewMatcher compiled to the next ones,
+	// whose Sets may differ in Time only. Bind sets it for one NewPolicy.
+	shared *sharedSets
+}
+
+// sharedSets are the compiled sets that the matchers of the layers of one policy share.
+type sharedSets struct {
+	home   string
+	scopes map[string][]*action.Glob // nil before the first matcher
+	hosts  map[string][]string
 }
 
 // Subject is what a when block is matched against: a classified action, the argument words of
@@ -118,10 +131,28 @@ func NewMatcher(s Sets) (*Matcher, error) {
 		return nil, fmt.Errorf("%w: no built-in scopes", ErrSets)
 	}
 
-	m := &Matcher{
-		builtin: s.Builtin, ctx: s.Paths, roots: s.WorkspaceRoots,
-		scopes: map[string][]*action.Glob{}, hosts: map[string][]string{},
+	m := &Matcher{builtin: s.Builtin, ctx: s.Paths, roots: s.WorkspaceRoots}
+
+	if s.shared != nil && s.shared.scopes != nil {
+		m.home, m.scopes, m.hosts = s.shared.home, s.shared.scopes, s.shared.hosts
+	} else if err := m.compileSets(s); err != nil {
+		return nil, err
 	}
+
+	if s.shared != nil {
+		*s.shared = sharedSets{home: m.home, scopes: m.scopes, hosts: m.hosts}
+	}
+
+	if err := m.compileTime(s.Time); err != nil {
+		return nil, err
+	}
+
+	return m, nil
+}
+
+// compileSets resolves the home directory and compiles the custom scopes and the host sets.
+func (m *Matcher) compileSets(s Sets) error {
+	m.scopes, m.hosts = map[string][]*action.Glob{}, map[string][]string{}
 
 	if home, info := action.NormalisePath("~", s.Paths); !info.Unresolved {
 		m.home = home
@@ -133,7 +164,7 @@ func NewMatcher(s Sets) (*Matcher, error) {
 			if guard == nil {
 				var err error
 				if guard, err = guardGlobs(globs, s.Paths); err != nil {
-					return nil, err
+					return err
 				}
 			}
 
@@ -143,7 +174,7 @@ func NewMatcher(s Sets) (*Matcher, error) {
 		}
 
 		if builtinScope(name) {
-			return nil, fmt.Errorf("%w: a built-in scope is redefined", ErrSets)
+			return fmt.Errorf("%w: a built-in scope is redefined", ErrSets)
 		}
 
 		m.scopes[name] = []*action.Glob{}
@@ -151,7 +182,7 @@ func NewMatcher(s Sets) (*Matcher, error) {
 		for _, glob := range globs {
 			compiled, err := m.pathGlobs(glob)
 			if err != nil {
-				return nil, fmt.Errorf("%w: scope glob: %w", ErrSets, err)
+				return fmt.Errorf("%w: scope glob: %w", ErrSets, err)
 			}
 
 			m.scopes[name] = append(m.scopes[name], compiled...)
@@ -163,18 +194,14 @@ func NewMatcher(s Sets) (*Matcher, error) {
 
 		for _, p := range patterns {
 			if !validHostPattern(p) {
-				return nil, fmt.Errorf("%w: a host pattern is not a host name, *.domain or a bracketed IPv6 literal", ErrSets)
+				return fmt.Errorf("%w: a host pattern is not a host name, *.domain or a bracketed IPv6 literal", ErrSets)
 			}
 
 			m.hosts[name] = append(m.hosts[name], strings.ToLower(p))
 		}
 	}
 
-	if err := m.compileTime(s.Time); err != nil {
-		return nil, err
-	}
-
-	return m, nil
+	return nil
 }
 
 // guardGlobs compiles the globs of an embedded scope guard as action.NewScopes compiles the
@@ -443,7 +470,7 @@ func matcherRegexCompiles(pattern string) bool {
 		return false
 	}
 
-	_, err := regexp.Compile(pattern)
+	_, err := compileRegexp(pattern)
 
 	return err == nil
 }
@@ -739,7 +766,7 @@ func matchRegex(pattern, s string) bool {
 		return false
 	}
 
-	re, err := regexp.Compile(pattern)
+	re, err := compileRegexp(pattern)
 
 	return err == nil && re.MatchString(s)
 }
@@ -833,7 +860,7 @@ func globRegexp(glob string, word bool) *regexp.Regexp {
 
 	b.WriteString(`)$`)
 
-	re, err := regexp.Compile(b.String())
+	re, err := compileRegexp(b.String())
 	if err != nil || len(opens) > 0 {
 		return nil
 	}

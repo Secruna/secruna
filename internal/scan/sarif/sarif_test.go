@@ -942,6 +942,25 @@ func TestDescriptorMapping(t *testing.T) {
 	}
 }
 
+// TestCustomRuleHelp: secruna rules show knows the built-in rules only, so the
+// help of a custom rule points to its rule file.
+func TestCustomRuleHelp(t *testing.T) {
+	t.Parallel()
+
+	f := oneFinding()
+	f.RuleID, f.Custom = "ACME-001", true
+
+	out, err := Render(oneResult(f), Options{})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	want := "**Fix.** Remove the hook.\n\nThe rationale and false-positive notes are in the custom rule file that defines ACME-001."
+	if got := decodeLog(t, out).Runs[0].Tool.Driver.Rules[0].Help.Markdown; got != want {
+		t.Errorf("help.markdown = %q, want %q", got, want)
+	}
+}
+
 // TestRelatedLocations: related_locations first, then the locations of
 // related[] findings of the run, at most 10, ids 1…n, the message naming the
 // label or the relation; a location that is not unit-relative and a related
