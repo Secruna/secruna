@@ -129,10 +129,14 @@ asserts that the job `install` lists five platforms and fails a cell at 300 seco
 
 The Guard latency row reports a missed budget (NFR-3.1), not a met one. Its measurement is
 `docs/claims-evidence/latency-2026-12-28.json`. `make claims` accepts a Markdown heading, not a JSON file, as a
-document backing, so the row names the section of the release notes that holds the figures; the test
-`docs/releases#TestGuardNotesStateTheEvidence` compares that section and the row with the JSON file and fails when
-the file is absent. That test is not in `testdata/required-tests.yaml`.
-The replay requirements NFR-3.4 and NFR-3.9 have no row: no replay result is recorded.
+document backing. The row currently points to the release notes that publish the claim: this is circular backing,
+not independent evidence, and leaves NFR-0.14 unmet for this claim. A passing claims check does not resolve that gap.
+The test `docs/releases#TestGuardNotesStateTheEvidence` compares the notes and the row with the JSON file and fails
+when the file is absent, but it is not in `testdata/required-tests.yaml`. The claims check itself does not require
+the JSON file. Closing this gap requires direct evidence-file backing in the check, or independent backing with
+an enforced test that requires the evidence file.
+The replay requirements NFR-3.4 and NFR-3.9 have no row: no replay result is recorded. Their release requirements
+remain unmet; the absence of a result is not evidence of zero legitimate blocks or of meeting the Ask budget.
 
 ## Release gate
 

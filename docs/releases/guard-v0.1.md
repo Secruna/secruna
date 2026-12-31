@@ -120,7 +120,9 @@ The corpus is a fixed list. It does not show how often a command outside it is c
 
 NFR-3.4 and NFR-3.9 are not assessed. They require a replay of at least 5,000 recorded tool calls under the
 `baseline` template, with no legitimate call blocked and a median of at most 5 Ask decisions per developer-day. No
-result is recorded in `docs/claims-evidence/`.
+result is recorded in `docs/claims-evidence/`. The release measurement requirements remain unmet: "not assessed"
+is not a passing replay result. A recorded replay must supply the call count, legitimate blocks, review of every
+Ask and median Asks per developer-day, together with its evidence file, before these requirements can be met.
 
 | Measurement | Result | Limit |
 |---|---|---:|
